@@ -883,15 +883,29 @@ async function ensureThumbs(paths) {
 }
 
 /// Hovering a stack scrubs through it: the top sheet shows the first / middle /
-/// last frame as the cursor crosses the left / middle / right third.
+/// last frame as the cursor crosses the left / middle / right third, each at its
+/// own jaunty angle so it reads like flipping through loose prints.
 function wireStackScrub(tile, samplePaths) {
   const s = (samplePaths || []).filter(Boolean);
   if (s.length < 2) return;
   const chosen = [s[0], s[Math.floor((s.length - 1) / 2)], s[s.length - 1]];
-  const topImg = tile.querySelector(".sheet:last-child img");
+  const ANGLES = ["-7deg", "4deg", "-2deg"]; // one per third
+  const topSheet = tile.querySelector(".sheet:last-child");
+  const topImg = topSheet && topSheet.querySelector("img");
   if (!topImg) return;
-  const orig = topImg.dataset.path;
+  const origSrcPath = topImg.dataset.path;
+  const origTransform = topSheet.style.transform;
   let last = -1;
+
+  const show = (third) => {
+    topSheet.style.transform = `rotate(${ANGLES[third]})`;
+    const uri = thumbCache.get(chosen[third]);
+    if (uri) topImg.src = uri;
+    else ensureThumbs(chosen).then(() => {
+      const u = thumbCache.get(chosen[third]);
+      if (u && last === third) topImg.src = u;
+    });
+  };
 
   tile.addEventListener("pointerenter", () => ensureThumbs(chosen));
   tile.addEventListener("pointermove", (e) => {
@@ -900,16 +914,12 @@ function wireStackScrub(tile, samplePaths) {
     const third = Math.max(0, Math.min(2, Math.floor(((e.clientX - r.left) / r.width) * 3)));
     if (third === last) return;
     last = third;
-    const uri = thumbCache.get(chosen[third]);
-    if (uri) topImg.src = uri;
-    else ensureThumbs(chosen).then(() => {
-      const u = thumbCache.get(chosen[third]);
-      if (u && last === third) topImg.src = u;
-    });
+    show(third);
   });
   tile.addEventListener("pointerleave", () => {
     last = -1;
-    const uri = thumbCache.get(orig);
+    topSheet.style.transform = origTransform;
+    const uri = thumbCache.get(origSrcPath);
     if (uri) topImg.src = uri;
   });
 }
