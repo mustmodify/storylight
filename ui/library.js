@@ -924,44 +924,36 @@ function wireStackScrub(tile, samplePaths) {
   });
 }
 
-// Home presentation style — three variants to compare, persisted per user.
+// Home presentation style — the collection art treatment, persisted per user.
 const HOME_STYLES = [
   { id: "mosaic", label: "Mosaic" },
   { id: "framed", label: "Framed" },
-  { id: "labeled", label: "Mosaic + label" },
 ];
 let homeStyle = (() => {
+  let s;
   try {
-    return localStorage.getItem("home-style") || "labeled";
-  } catch {
-    return "labeled";
-  }
+    s = localStorage.getItem("home-style");
+  } catch {}
+  return HOME_STYLES.some((x) => x.id === s) ? s : "mosaic";
 })();
 
-/// A collection tile, rendered three ways so the styles can be compared live.
+/// A collection tile: double-wide, with the label below the art (like stacks),
+/// and one of two cover treatments.
 function collectionTile(c, i, style) {
-  const inner = () => {
-    if (style === "framed") {
-      // Option 3: the cover matted inside a frame; stacks stay loose prints.
-      return `<div class="mat"><img class="thumb ph" ${
-        c.sample[0] ? `data-path="${esc(c.sample[0])}"` : ""
-      } alt=""></div><span class="tag">${c.count}</span>`;
-    }
-    // Options 2 & "labeled": a 2x2 mosaic of representative frames.
+  let inner;
+  if (style === "framed") {
+    inner = `<div class="mat"><img class="thumb ph" ${
+      c.sample[0] ? `data-path="${esc(c.sample[0])}"` : ""
+    } alt=""></div><span class="tag">${c.count}</span>`;
+  } else {
     const cells = (c.sample.length ? c.sample : [c.sample[0]])
       .slice(0, 4)
       .map((p) => `<img class="thumb ph" data-path="${esc(p || "")}" alt="">`)
       .join("");
-    return `<div class="mosaic">${cells}</div><span class="tag">${c.count}</span>`;
-  };
-  // "labeled" puts the name inside the art as a spine; the others caption below.
-  const labeledSpine =
-    style === "labeled"
-      ? `<div class="spine">${esc(c.name)}</div>`
-      : "";
-  const caption = style === "labeled" ? "" : `<div class="cap">${esc(c.name)}</div>`;
+    inner = `<div class="mosaic">${cells}</div><span class="tag">${c.count}</span>`;
+  }
   return `<div class="home-tile home-coll style-${style}" data-t="coll" data-i="${i}">
-    <div class="art">${inner()}${labeledSpine}</div>${caption}</div>`;
+    <div class="art">${inner}</div><div class="cap">${esc(c.name)}</div></div>`;
 }
 
 function renderHome() {
@@ -988,14 +980,24 @@ function renderHome() {
     ).join("") +
     `</div>`;
 
-  // How many fit below the switcher? Fixed square tiles, no scroll.
+  // How many fit below the switcher? Fixed row height, no scroll. Collections
+  // cost two cells (they span two columns); everything else costs one.
   const CELL = 176;
   const CELLH = 176 + 30;
   const GAP = 18;
   const rect = host.getBoundingClientRect();
   const cols = Math.max(1, Math.floor((rect.width + GAP) / (CELL + GAP)));
   const rows = Math.max(1, Math.floor((rect.height - 44 + GAP) / (CELLH + GAP)));
-  const shown = tiles.slice(0, cols * rows);
+  const totalCells = cols * rows;
+  const cost = (t) => (t.type === "coll" ? 2 : 1);
+  const shown = [];
+  let used = 0;
+  for (const t of tiles) {
+    if (used + cost(t) <= totalCells) {
+      shown.push(t);
+      used += cost(t);
+    }
+  }
 
   host.style.setProperty("--home-cols", cols);
   host.innerHTML =

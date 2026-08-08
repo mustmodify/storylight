@@ -201,12 +201,17 @@
       display: grid;
       grid-template-columns: repeat(var(--home-cols, 6), 176px);
       gap: 18px; justify-content: start; align-content: start;
+      grid-auto-flow: dense;
     }
     .home-tile { cursor: pointer; width: 176px; }
     .home-tile .art {
       width: 176px; height: 176px; border-radius: 10px; background: #131315;
       border: 1px solid var(--line); overflow: hidden; position: relative;
     }
+    /* Collections are bigger: two cells wide (2x area), same row height, so the
+       grid stays a plain uniform-row grid — no masonry. */
+    .home-coll { grid-column: span 2; width: auto; }
+    .home-coll .art { width: 100%; }
     .home-tile .art img { width: 100%; height: 100%; object-fit: cover; display: block; }
     .home-tile:hover .art { border-color: var(--dim); }
     .home-tile .cap {
@@ -232,7 +237,7 @@
       position: absolute; inset: 8%; border-radius: 6px; overflow: hidden;
       border: 1px solid #45454c; box-shadow: 0 5px 14px rgba(0,0,0,.55);
     }
-    .home-pile .sheet img { width: 100%; height: 100%; object-fit: cover; }
+    .home-pile .sheet img { width: 100%; height: 100%; object-fit: cover; }
     .home-pile .cnt {
       position: absolute; right: 4px; top: 4px; z-index: 20; background: var(--accent);
       color: #1a1408; font-weight: 700; font-size: 12px; border-radius: 12px; padding: 2px 9px;
