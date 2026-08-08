@@ -169,6 +169,31 @@
     .dev-nav button:disabled { opacity: .35; cursor: default; }
     .dev-nav .pos { font-variant-numeric: tabular-nums; min-width: 62px; text-align: center; }
 
+    /* develop panel */
+    #develop-controls { display: flex; flex-direction: column; gap: 2px; }
+    .dev-section { border-top: 1px solid var(--line); }
+    .dev-section:first-child { border-top: 0; }
+    .dev-section-head {
+      display: flex; align-items: center; gap: 8px; cursor: pointer;
+      padding: 9px 2px; color: var(--text); font-weight: 600; font-size: 12.5px;
+      text-transform: uppercase; letter-spacing: .04em;
+    }
+    .dev-section-head span:first-child { flex: 1; }
+    .dev-section-head .chev { color: var(--dim); transition: transform .15s; }
+    .dev-section.collapsed .chev { transform: rotate(-90deg); }
+    .dev-section.collapsed .dev-section-body { display: none; }
+    .dev-reset {
+      background: none; border: 0; color: var(--faint); font: inherit;
+      text-transform: none; letter-spacing: 0; font-weight: 400; font-size: 11.5px;
+      cursor: pointer; text-decoration: underline; opacity: 0;
+    }
+    .dev-section-head:hover .dev-reset { opacity: 1; }
+    .dev-reset:hover { color: var(--text); }
+    .dev-section-body { padding: 2px 0 12px; display: flex; flex-direction: column; gap: 11px; }
+    .dev-note { color: var(--faint); font-size: 11.5px; line-height: 1.4; }
+    .control.soon { opacity: .5; }
+    .control.soon input { accent-color: var(--faint); }
+
     /* library */
     #view-library { grid-template-rows: 1fr; overflow-y: auto; }
     .crumbs { color: var(--dim); margin-bottom: 18px; display: flex; gap: 8px; align-items: center; }
@@ -318,14 +343,7 @@
     <div id="viewport"></div>
     <aside>
       <button class="primary" id="open">Open photo&hellip;</button>
-      <div class="control">
-        <label>Exposure <output id="exposure-out">0.00 EV</output></label>
-        <input type="range" id="exposure" min="-5" max="5" step="0.01" value="0" />
-      </div>
-      <div class="control">
-        <label>Contrast <output id="contrast-out">0</output></label>
-        <input type="range" id="contrast" min="-100" max="100" step="1" value="0" />
-      </div>
+      <div id="develop-controls"></div>
       <div class="stats" id="stats">No image loaded.</div>
     </aside>
   </section>
@@ -376,5 +394,6 @@
 
   <script src="./main.js"></script>
   <script src="./library.js"></script>
+  <script src="./develop.js"></script>
 </body>
 </html>

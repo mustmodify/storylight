@@ -15,16 +15,61 @@ use raw_window_handle::{
     RawDisplayHandle, RawWindowHandle, Win32WindowHandle, WindowsDisplayHandle,
 };
 
+/// The Basic-panel edit state. All fields are the UI's own units (mostly
+/// -100..100 or -1..1); the shader does the scaling. Only the per-pixel ops
+/// live here — Texture/Clarity/Dehaze and Detail need neighbour passes and are
+/// added when those passes exist.
 #[derive(Clone, Copy, Debug)]
 pub struct PipelineParams {
-    pub exposure_ev: f32,
-    /// -1.0 .. 1.0
-    pub contrast: f32,
+    pub exposure_ev: f32, // EV, roughly -5..5
+    pub contrast: f32,    // -1..1
+    pub temp: f32,        // -1..1  (warmer positive)
+    pub tint: f32,        // -1..1  (magenta positive)
+    pub highlights: f32,  // -1..1
+    pub shadows: f32,     // -1..1
+    pub whites: f32,      // -1..1
+    pub blacks: f32,      // -1..1
+    pub vibrance: f32,    // -1..1
+    pub saturation: f32,  // -1..1
+    // Parametric tone curve regions, -1..1
+    pub curve_highlights: f32,
+    pub curve_lights: f32,
+    pub curve_darks: f32,
+    pub curve_shadows: f32,
+    // Vignette
+    pub vignette_amount: f32,   // -1..1 (negative darkens)
+    pub vignette_midpoint: f32, // 0..1
+    pub vignette_feather: f32,  // 0..1
+    pub vignette_roundness: f32, // -1..1
+    // Grain
+    pub grain_amount: f32, // 0..1
+    pub grain_size: f32,   // 0..1
 }
 
 impl Default for PipelineParams {
     fn default() -> Self {
-        Self { exposure_ev: 0.0, contrast: 0.0 }
+        Self {
+            exposure_ev: 0.0,
+            contrast: 0.0,
+            temp: 0.0,
+            tint: 0.0,
+            highlights: 0.0,
+            shadows: 0.0,
+            whites: 0.0,
+            blacks: 0.0,
+            vibrance: 0.0,
+            saturation: 0.0,
+            curve_highlights: 0.0,
+            curve_lights: 0.0,
+            curve_darks: 0.0,
+            curve_shadows: 0.0,
+            vignette_amount: 0.0,
+            vignette_midpoint: 0.5,
+            vignette_feather: 0.5,
+            vignette_roundness: 0.0,
+            grain_amount: 0.0,
+            grain_size: 0.25,
+        }
     }
 }
 
@@ -187,7 +232,7 @@ impl Viewport {
 
         let params_buf = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("params"),
-            size: 32,
+            size: 96, // 6 * vec4<f32>
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -303,15 +348,21 @@ impl Viewport {
             None => (1.0, 1.0),
         };
         let orient = self.image.as_ref().map(|i| i.orientation).unwrap_or(1) as f32;
-        let data: [f32; 8] = [
-            self.params.exposure_ev,
-            self.params.contrast,
-            sx,
-            sy,
-            orient,
-            0.0,
-            0.0,
-            0.0,
+        let p = &self.params;
+        // Six vec4s, matching the shader's Params layout exactly.
+        let data: [f32; 24] = [
+            // ev_contrast
+            p.exposure_ev, p.contrast, sx, sy,
+            // orient_wb_sat
+            orient, p.temp, p.tint, p.saturation,
+            // vib_tone
+            p.vibrance, p.highlights, p.shadows, p.whites,
+            // blacks_curve
+            p.blacks, p.curve_highlights, p.curve_lights, p.curve_darks,
+            // curve_vig
+            p.curve_shadows, p.vignette_amount, p.vignette_midpoint, p.vignette_feather,
+            // vig_grain
+            p.vignette_roundness, p.grain_amount, p.grain_size, 0.0,
         ];
         self.queue.write_buffer(&self.params_buf, 0, bytemuck::cast_slice(&data));
 

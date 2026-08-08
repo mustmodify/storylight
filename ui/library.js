@@ -411,17 +411,88 @@ function updateGroupingMergeBar() {
   };
 }
 
-async function openInDevelop(path) {
+
+// --- opening an image, with a way back to its grouping -----------------
+// Where Develop was opened from, so there is a back-link and prev/next through
+// the pile without returning to the grid each time.
+let developContext = null;
+
+async function openInDevelop(path, grouping) {
+  if (grouping) {
+    developContext = {
+      collection: openCollection,
+      key: grouping.key,
+      title: grouping.name || timeRange(grouping.start, grouping.end),
+      frames: grouping.frames,
+      index: Math.max(0, grouping.frames.findIndex((f) => f.path === path)),
+    };
+  }
   showView("develop");
+  renderDevelopNav();
+  if (typeof resetDevelop === "function") resetDevelop();
   statsEl.textContent = "Decoding…";
   try {
     const res = await invoke("open_image", { path });
-    $("filename").textContent = path.split(/[\\/]/).pop();
+    $("filename").textContent = path.split(/[\/]/).pop();
     statsEl.textContent =
       `Image: ${res.width}×${res.height} (half-res preview)\nDecode: ${res.decode_ms.toFixed(0)} ms`;
   } catch (e) {
     statsEl.textContent = `Open failed: ${e}`;
   }
 }
+
+function renderDevelopNav() {
+  const el = $("develop-nav");
+  if (!el) return;
+  if (!developContext) {
+    el.innerHTML = "";
+    return;
+  }
+  const { title, frames, index } = developContext;
+  el.innerHTML =
+    `<button id="dev-back" title="Back to the grouping (Esc)">&larr; ${esc(title)}</button>` +
+    `<button id="dev-prev" title="Previous (Left arrow)" ${index <= 0 ? "disabled" : ""}>&lsaquo;</button>` +
+    `<span class="pos">${index + 1} of ${frames.length}</span>` +
+    `<button id="dev-next" title="Next (Right arrow)" ${
+      index >= frames.length - 1 ? "disabled" : ""
+    }>&rsaquo;</button>`;
+  $("dev-back").onclick = () => backToGrouping();
+  $("dev-prev").onclick = () => stepDevelop(-1);
+  $("dev-next").onclick = () => stepDevelop(1);
+}
+
+function backToGrouping() {
+  if (!developContext) return;
+  openCollection = developContext.collection;
+  openGrouping = developContext.key;
+  showLibrary();
+}
+
+async function stepDevelop(delta) {
+  if (!developContext) return;
+  const next = developContext.index + delta;
+  if (next < 0 || next >= developContext.frames.length) return;
+  developContext.index = next;
+  const frame = developContext.frames[next];
+  renderDevelopNav();
+  if (typeof resetDevelop === "function") resetDevelop();
+  try {
+    const res = await invoke("open_image", { path: frame.path });
+    $("filename").textContent = frame.filename;
+    statsEl.textContent =
+      `Image: ${res.width}×${res.height} (half-res preview)\nDecode: ${res.decode_ms.toFixed(0)} ms`;
+  } catch (e) {
+    statsEl.textContent = `Open failed: ${e}`;
+  }
+}
+
+// Keyboard: flip through the pile, Esc goes back to it.
+window.addEventListener("keydown", (e) => {
+  if (!views.develop.classList.contains("active") || !developContext) return;
+  if (e.target.matches("input, textarea")) return;
+  if (e.key === "ArrowLeft") { e.preventDefault(); stepDevelop(-1); }
+  else if (e.key === "ArrowRight") { e.preventDefault(); stepDevelop(1); }
+  else if (e.key === "Escape") { e.preventDefault(); backToGrouping(); }
+});
 
 tabs.library.onclick = () => showLibrary();

@@ -689,6 +689,7 @@ $("open").onclick = async () => {
     developContext = null;
     renderDevelopNav();
   }
+  if (typeof resetDevelop === "function") resetDevelop();
   statsEl.textContent = "Decoding…";
   try {
     const res = await invoke("open_image", { path });
@@ -701,38 +702,7 @@ $("open").onclick = async () => {
   }
 };
 
-let rendering = false;
-let pending = null;
-async function pushParams() {
-  const params = {
-    exposure: parseFloat($("exposure").value),
-    contrast: parseFloat($("contrast").value) / 100,
-  };
-  $("exposure-out").textContent = `${params.exposure.toFixed(2)} EV`;
-  $("contrast-out").textContent = `${Math.round(params.contrast * 100)}`;
-  if (rendering) {
-    pending = params;
-    return;
-  }
-  rendering = true;
-  try {
-    const t0 = performance.now();
-    const res = await invoke("set_params", params);
-    statsEl.textContent = `Render: ${res.latency_ms.toFixed(1)} ms core\nRound-trip: ${(
-      performance.now() - t0
-    ).toFixed(1)} ms`;
-  } catch (e) {
-    if (!String(e).includes("viewport not ready")) statsEl.textContent = `Render failed: ${e}`;
-  } finally {
-    rendering = false;
-    if (pending) {
-      pending = null;
-      pushParams();
-    }
-  }
-}
-$("exposure").addEventListener("input", pushParams);
-$("contrast").addEventListener("input", pushParams);
+// Develop sliders now live in develop.js (buildDevelopPanel / pushDevelop).
 
 // ------------------------------------------------------------------ boot
 

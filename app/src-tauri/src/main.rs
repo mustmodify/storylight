@@ -137,17 +137,63 @@ fn open_image(state: tauri::State<'_, AppState>, path: String) -> Result<OpenRes
     Ok(OpenResult { width, height, decode_ms: start.elapsed().as_secs_f32() * 1000.0 })
 }
 
+/// The Basic panel's edit state, in UI units (mostly -100..100). Serde default
+/// means the front end can send only the fields it changed.
+#[derive(serde::Deserialize, Default)]
+#[serde(default)]
+struct DevelopEdit {
+    exposure: f32, // EV, -5..5
+    contrast: f32, // -100..100
+    temp: f32,
+    tint: f32,
+    highlights: f32,
+    shadows: f32,
+    whites: f32,
+    blacks: f32,
+    texture: f32,   // accepted, not yet applied (needs a blur pass)
+    clarity: f32,   // accepted, not yet applied
+    dehaze: f32,    // accepted, not yet applied
+    vibrance: f32,
+    saturation: f32,
+    curve_highlights: f32,
+    curve_lights: f32,
+    curve_darks: f32,
+    curve_shadows: f32,
+    vignette_amount: f32,
+    vignette_midpoint: f32,
+    vignette_feather: f32,
+    vignette_roundness: f32,
+    grain_amount: f32,
+    grain_size: f32,
+}
+
 #[tauri::command]
-fn set_params(
-    state: tauri::State<'_, AppState>,
-    exposure: f32,
-    contrast: f32,
-) -> Result<RenderResult, String> {
+fn set_params(state: tauri::State<'_, AppState>, edit: DevelopEdit) -> Result<RenderResult, String> {
     let start = std::time::Instant::now();
     let mut vp = state.viewport.lock().unwrap();
     let v = vp.as_mut().ok_or("viewport not ready")?;
-    v.params.exposure_ev = exposure;
-    v.params.contrast = contrast;
+    let n = |x: f32| x / 100.0; // -100..100 slider -> -1..1
+    v.params.exposure_ev = edit.exposure;
+    v.params.contrast = n(edit.contrast);
+    v.params.temp = n(edit.temp);
+    v.params.tint = n(edit.tint);
+    v.params.highlights = n(edit.highlights);
+    v.params.shadows = n(edit.shadows);
+    v.params.whites = n(edit.whites);
+    v.params.blacks = n(edit.blacks);
+    v.params.vibrance = n(edit.vibrance);
+    v.params.saturation = n(edit.saturation);
+    v.params.curve_highlights = n(edit.curve_highlights);
+    v.params.curve_lights = n(edit.curve_lights);
+    v.params.curve_darks = n(edit.curve_darks);
+    v.params.curve_shadows = n(edit.curve_shadows);
+    v.params.vignette_amount = n(edit.vignette_amount);
+    v.params.vignette_midpoint = edit.vignette_midpoint / 100.0;
+    v.params.vignette_feather = edit.vignette_feather / 100.0;
+    v.params.vignette_roundness = n(edit.vignette_roundness);
+    v.params.grain_amount = edit.grain_amount / 100.0;
+    v.params.grain_size = edit.grain_size / 100.0;
+    let _ = (edit.texture, edit.clarity, edit.dehaze); // reserved
     v.render().map_err(|e| e.to_string())?;
     Ok(RenderResult { latency_ms: start.elapsed().as_secs_f32() * 1000.0 })
 }
