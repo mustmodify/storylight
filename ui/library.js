@@ -955,8 +955,10 @@ function collectionTile(c, i, style) {
     .join("");
   return `<div class="home-tile home-coll style-${style}" data-t="coll" data-i="${i}">
     <div class="art">
-      <div class="cover"><div class="slideshow">${layers}</div></div>
-      ${strip ? `<div class="stack-strip">${strip}</div>` : ""}
+      <div class="cover">
+        <div class="slideshow">${layers}</div>
+        ${strip ? `<div class="stack-strip">${strip}</div>` : ""}
+      </div>
     </div>
     <div class="cap">${esc(c.name)}</div></div>`;
 }

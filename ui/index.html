@@ -275,28 +275,29 @@
     .home-switch button:hover { color: var(--text); }
     .home-switch button.on { color: var(--accent); border-color: var(--accent); }
 
-    /* collection art = a slideshow cover on top, a stack-nominee strip below */
-    .home-coll .art { display: flex; flex-direction: column; }
-    .home-coll .cover { flex: 1; position: relative; overflow: hidden; min-height: 0; }
+    /* collection art: a full slideshow cover, with a strip of small stack
+       nominees floating over its lower portion so most of the cover still shows */
+    .home-coll .cover { position: absolute; inset: 0; overflow: hidden; }
     .home-coll .slideshow { position: absolute; inset: 0; overflow: hidden; }
     .home-coll .slideshow img {
       position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover;
       display: block; opacity: 0; transition: opacity .8s ease;
     }
     .home-coll .slideshow img.on { opacity: 1; }
-    /* one nominee frame per stack, spread evenly across the bottom */
     .home-coll .stack-strip {
-      flex: 0 0 62px; display: flex; gap: 3px; padding: 3px; background: #0e0e11;
+      position: absolute; left: 0; right: 0; bottom: 7px; z-index: 5;
+      display: flex; justify-content: center; gap: 6px; padding: 0 8px;
     }
     .home-coll .stack-strip .snip {
-      flex: 1; border-radius: 3px; overflow: hidden; background: #17171a;
+      width: 58px; height: 44px; flex: 0 0 auto; border-radius: 3px; overflow: hidden;
+      border: 1px solid rgba(0,0,0,.55); box-shadow: 0 2px 7px rgba(0,0,0,.6); background: #17171a;
     }
     .home-coll .stack-strip img { width: 100%; height: 100%; object-fit: cover; display: block; }
-    /* framed: a thin 2px border with ~5px padding around the cover */
+    /* framed: a thin 2px border around the cover */
     .home-coll.style-framed .art { background: #0e0e11; }
     .home-coll.style-framed .cover {
-      margin: 7px 7px 0; border: 2px solid #55555e; border-radius: 4px;
-    }
+      inset: 7px; border: 2px solid #55555e; border-radius: 4px;
+    }
 
     /* library */
     #view-library { grid-template-rows: 1fr; overflow-y: auto; }
