@@ -1,0 +1,397 @@
+//! Storylight image pipeline — Phase 0 walking skeleton.
+//!
+//! Scope: decode a raw file (rawler), quick half-size CPU demosaic into a
+//! linear-light f16 texture, then GPU exposure/contrast + display on a native
+//! window surface. GPU demosaic and the full op graph replace the CPU path in
+//! later phases; the seam being proven here is raw → texture → shader → HWND.
+
+use std::num::NonZeroIsize;
+use std::path::Path;
+use std::time::Instant;
+
+use anyhow::{anyhow, Context, Result};
+use half::f16;
+use raw_window_handle::{
+    RawDisplayHandle, RawWindowHandle, Win32WindowHandle, WindowsDisplayHandle,
+};
+
+#[derive(Clone, Copy, Debug)]
+pub struct PipelineParams {
+    pub exposure_ev: f32,
+    /// -1.0 .. 1.0
+    pub contrast: f32,
+}
+
+impl Default for PipelineParams {
+    fn default() -> Self {
+        Self { exposure_ev: 0.0, contrast: 0.0 }
+    }
+}
+
+pub struct RenderStats {
+    pub cpu_encode_ms: f32,
+}
+
+struct ImagePlane {
+    texture: wgpu::Texture,
+    width: u32,
+    height: u32,
+}
+
+pub struct Viewport {
+    surface: wgpu::Surface<'static>,
+    device: wgpu::Device,
+    queue: wgpu::Queue,
+    config: wgpu::SurfaceConfiguration,
+    pipeline: wgpu::RenderPipeline,
+    bind_layout: wgpu::BindGroupLayout,
+    sampler: wgpu::Sampler,
+    params_buf: wgpu::Buffer,
+    bind_group: Option<wgpu::BindGroup>,
+    image: Option<ImagePlane>,
+    pub params: PipelineParams,
+}
+
+impl Viewport {
+    /// Create a viewport rendering to a native Win32 window.
+    ///
+    /// # Safety contract
+    /// `hwnd` must be a valid window handle that outlives this Viewport.
+    pub fn new(hwnd: isize, width: u32, height: u32) -> Result<Self> {
+        let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor {
+            backends: wgpu::Backends::DX12,
+            ..Default::default()
+        });
+
+        let raw_window = RawWindowHandle::Win32(Win32WindowHandle::new(
+            NonZeroIsize::new(hwnd).ok_or_else(|| anyhow!("null hwnd"))?,
+        ));
+        let raw_display = RawDisplayHandle::Windows(WindowsDisplayHandle::new());
+        // SAFETY: caller guarantees hwnd validity/lifetime (see doc comment).
+        let surface = unsafe {
+            instance.create_surface_unsafe(wgpu::SurfaceTargetUnsafe::RawHandle {
+                raw_display_handle: raw_display,
+                raw_window_handle: raw_window,
+            })?
+        };
+
+        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+            power_preference: wgpu::PowerPreference::HighPerformance,
+            compatible_surface: Some(&surface),
+            force_fallback_adapter: false,
+        }))
+        .context("no suitable GPU adapter")?;
+
+        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+            label: Some("storylight-device"),
+            ..Default::default()
+        }))?;
+
+        let caps = surface.get_capabilities(&adapter);
+        let format = caps
+            .formats
+            .iter()
+            .copied()
+            .find(|f| !f.is_srgb())
+            .unwrap_or(caps.formats[0]);
+        let config = wgpu::SurfaceConfiguration {
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            format,
+            width: width.max(1),
+            height: height.max(1),
+            present_mode: wgpu::PresentMode::AutoNoVsync,
+            alpha_mode: caps.alpha_modes[0],
+            view_formats: vec![],
+            desired_maximum_frame_latency: 1,
+        };
+        surface.configure(&device, &config);
+
+        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("display"),
+            source: wgpu::ShaderSource::Wgsl(include_str!("shaders/display.wgsl").into()),
+        });
+
+        let bind_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("display-bind"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
+            ],
+        });
+
+        let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("display-layout"),
+            bind_group_layouts: &[&bind_layout],
+            push_constant_ranges: &[],
+        });
+
+        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("display-pipeline"),
+            layout: Some(&layout),
+            vertex: wgpu::VertexState {
+                module: &shader,
+                entry_point: Some("vs_main"),
+                buffers: &[],
+                compilation_options: Default::default(),
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &shader,
+                entry_point: Some("fs_main"),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format,
+                    blend: None,
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+                compilation_options: Default::default(),
+            }),
+            primitive: wgpu::PrimitiveState::default(),
+            depth_stencil: None,
+            multisample: wgpu::MultisampleState::default(),
+            multiview: None,
+            cache: None,
+        });
+
+        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("display-sampler"),
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            ..Default::default()
+        });
+
+        let params_buf = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("params"),
+            size: 16,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+
+        Ok(Self {
+            surface,
+            device,
+            queue,
+            config,
+            pipeline,
+            bind_layout,
+            sampler,
+            params_buf,
+            bind_group: None,
+            image: None,
+            params: PipelineParams::default(),
+        })
+    }
+
+    pub fn resize(&mut self, width: u32, height: u32) {
+        self.config.width = width.max(1);
+        self.config.height = height.max(1);
+        self.surface.configure(&self.device, &self.config);
+    }
+
+    /// Decode a raw file and upload it as the working image.
+    /// Returns (width, height) of the working image.
+    pub fn load_image(&mut self, path: &Path) -> Result<(u32, u32)> {
+        let raw = rawler::decode_file(path)
+            .with_context(|| format!("failed to decode {}", path.display()))?;
+
+        let (rgb, w, h) = demosaic_half(&raw)?;
+
+        // f32 → f16 for a filterable linear texture.
+        let mut pixels: Vec<f16> = Vec::with_capacity(rgb.len() / 3 * 4);
+        for px in rgb.chunks_exact(3) {
+            pixels.push(f16::from_f32(px[0]));
+            pixels.push(f16::from_f32(px[1]));
+            pixels.push(f16::from_f32(px[2]));
+            pixels.push(f16::from_f32(1.0));
+        }
+
+        let texture = self.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("working-image"),
+            size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba16Float,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        self.queue.write_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture: &texture,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            bytemuck::cast_slice(&pixels),
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(w * 8),
+                rows_per_image: Some(h),
+            },
+            wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+        );
+
+        let view = texture.create_view(&Default::default());
+        self.bind_group = Some(self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("display-bind"),
+            layout: &self.bind_layout,
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&view) },
+                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&self.sampler) },
+                wgpu::BindGroupEntry { binding: 2, resource: self.params_buf.as_entire_binding() },
+            ],
+        }));
+        self.image = Some(ImagePlane { texture, width: w, height: h });
+        Ok((w, h))
+    }
+
+    /// Render with current params. Returns CPU-side encode+submit time in ms
+    /// (the latency the user feels between slider and screen, minus GPU time,
+    /// which at this resolution is negligible).
+    pub fn render(&mut self) -> Result<RenderStats> {
+        let start = Instant::now();
+
+        // Letterbox: uv span the image occupies inside the viewport.
+        let (sx, sy) = match &self.image {
+            Some(img) => {
+                let img_aspect = img.width as f32 / img.height as f32;
+                let vp_aspect = self.config.width as f32 / self.config.height as f32;
+                if img_aspect > vp_aspect {
+                    (1.0, vp_aspect / img_aspect)
+                } else {
+                    (img_aspect / vp_aspect, 1.0)
+                }
+            }
+            None => (1.0, 1.0),
+        };
+        let data: [f32; 4] = [self.params.exposure_ev, self.params.contrast, sx, sy];
+        self.queue.write_buffer(&self.params_buf, 0, bytemuck::cast_slice(&data));
+
+        let frame = match self.surface.get_current_texture() {
+            Ok(f) => f,
+            Err(_) => {
+                self.surface.configure(&self.device, &self.config);
+                self.surface.get_current_texture()?
+            }
+        };
+        let view = frame.texture.create_view(&Default::default());
+        let mut encoder = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("frame") });
+        {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("display"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &view,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color { r: 0.06, g: 0.06, b: 0.07, a: 1.0 }),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+            });
+            if let Some(bg) = &self.bind_group {
+                pass.set_pipeline(&self.pipeline);
+                pass.set_bind_group(0, bg, &[]);
+                pass.draw(0..3, 0..1);
+            }
+        }
+        self.queue.submit([encoder.finish()]);
+        frame.present();
+
+        Ok(RenderStats { cpu_encode_ms: start.elapsed().as_secs_f32() * 1000.0 })
+    }
+}
+
+/// Quick half-resolution demosaic: each Bayer 2×2 quad becomes one linear RGB
+/// pixel (R, mean of the two Gs, B), black-level subtracted, white-balanced,
+/// normalized to [0,1]. Placeholder until the WGSL demosaic lands.
+fn demosaic_half(raw: &rawler::RawImage) -> Result<(Vec<f32>, u32, u32)> {
+    use rawler::RawImageData;
+
+    let data: Vec<u16> = match &raw.data {
+        RawImageData::Integer(d) => d.clone(),
+        RawImageData::Float(d) => d.iter().map(|f| *f as u16).collect(),
+    };
+
+    let full_w = raw.width;
+    let full_h = raw.height;
+    let w = (full_w / 2) as u32;
+    let h = (full_h / 2) as u32;
+
+    let black = raw.blacklevel.levels.first().map(|b| b.as_f32()).unwrap_or(0.0);
+    let white = raw.whitelevel.0.first().copied().unwrap_or(u16::MAX as u32) as f32;
+    let range = (white - black).max(1.0);
+
+    // White balance from camera as-shot multipliers, normalized to green.
+    let wb = raw.wb_coeffs;
+    let g = if wb[1].is_finite() && wb[1] > 0.0 { wb[1] } else { 1.0 };
+    let (wr, wg, wb_) = (
+        if wb[0].is_finite() && wb[0] > 0.0 { wb[0] / g } else { 2.0 },
+        1.0,
+        if wb[2].is_finite() && wb[2] > 0.0 { wb[2] / g } else { 1.5 },
+    );
+
+    // CFA pattern offsets for R and B within the 2x2 quad (RGGB default).
+    let cfa = raw.camera.cfa.to_string();
+    let (r_off, b_off) = match cfa.as_str() {
+        "BGGR" => ((1usize, 1usize), (0usize, 0usize)),
+        "GRBG" => ((0, 1), (1, 0)),
+        "GBRG" => ((1, 0), (0, 1)),
+        _ => ((0, 0), (1, 1)), // RGGB
+    };
+
+    let mut out = vec![0f32; (w * h * 3) as usize];
+    let norm = |v: u16| ((v as f32 - black) / range).max(0.0);
+
+    for y in 0..h as usize {
+        for x in 0..w as usize {
+            let x0 = x * 2;
+            let y0 = y * 2;
+            let px = |dx: usize, dy: usize| data[(y0 + dy) * full_w + (x0 + dx)];
+
+            let r = norm(px(r_off.0, r_off.1));
+            let b = norm(px(b_off.0, b_off.1));
+            // The two greens are the other two positions of the quad.
+            let mut gsum = 0.0f32;
+            for (dx, dy) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+                if (dx, dy) != r_off && (dx, dy) != b_off {
+                    gsum += norm(px(dx, dy));
+                }
+            }
+            let gval = gsum * 0.5;
+
+            let i = (y * w as usize + x) * 3;
+            out[i] = (r * wr).min(1.0);
+            out[i + 1] = (gval * wg).min(1.0);
+            out[i + 2] = (b * wb_).min(1.0);
+        }
+    }
+
+    Ok((out, w, h))
+}
