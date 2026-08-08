@@ -140,6 +140,7 @@ raw file ─ decode ─ black/white level ─ (HDR merge point) ─ demosaic ─
 - L-5.6 Scale target: 500k images per catalog; grid scroll stays 60 fps via virtualized thumbnails.
 - L-5.7 Crash safety: SQLite WAL, sidecar write-through, catalog backup on close (rotating N copies).
 - L-5.8 Duplicate detection on import (content hash of raw data, not filename).
+- L-5.9 **Scene/group clustering (auto-stacking)**: group shots into scenes using capture-time gap clustering plus visual-embedding similarity (CLIP-family model — MobileCLIP/SigLIP — via ONNX/DirectML on thumbnails; cosine similarity, agglomerative clustering constrained to time neighborhoods), with a perceptual-hash pass inside each scene for near-duplicate stacks. One user-facing "scene similarity" threshold; groups become stacks. Embeddings are computed at import, cached in the catalog, and reused by the culling assistant (A-10.7). Fully local — no cloud calls.
 
 ---
 
@@ -227,6 +228,8 @@ The unifying design decision: **every user-triggerable action is a Command** —
 - E-11.2 Destinations behind one Rust trait (`ExportDestination`), shipped: **local folder**, **Google Photos**, **Immich**, **WebDAV/SMB path**, **custom command hook** (run any exe/script per exported file — the universal escape hatch).
 - E-11.3 Google Photos: OAuth 2 with the `photoslibrary.appendonly` scope. Note: since Google's March 2025 API change, third-party apps can upload and manage *their own* uploads but can no longer read your whole library — uploading (our use case) is unaffected. Uploads land in the main library; optional auto-album per export.
 - E-11.4 Background export queue with progress, retry, and per-destination rate limiting.
+- E-11.5 **Contact sheet export**: render a group/selection as a labeled grid image (filename + capture time + exposure summary per tile; configurable columns, tile size, images per page), designed for AI-assisted review outside the app. Tile-size guidance is part of the feature: AI vision models downscale each uploaded image to ~1.15 MP, so a 9-up sheet yields ~520 px effective tiles (composition/expression judgments) while 4–6-up yields ~700+ px (edit-quality judgments); sending images as separate attachments beats any sheet for critical sharpness.
+- E-11.6 **Headless CLI (`slcli`)**: library and export operations scriptable from PowerShell/cmd — first commands: `slcli sheets <dir>` (time-gap scene grouping → contact sheets + JSON manifest). The CLI shares the core crates with the app; anything the command registry can do should eventually be reachable headlessly.
 
 ---
 

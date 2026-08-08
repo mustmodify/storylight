@@ -331,7 +331,8 @@ impl Viewport {
 /// Quick half-resolution demosaic: each Bayer 2×2 quad becomes one linear RGB
 /// pixel (R, mean of the two Gs, B), black-level subtracted, white-balanced,
 /// normalized to [0,1]. Placeholder until the WGSL demosaic lands.
-fn demosaic_half(raw: &rawler::RawImage) -> Result<(Vec<f32>, u32, u32)> {
+/// Public so slcli can reuse it for contact-sheet thumbnails.
+pub fn demosaic_half(raw: &rawler::RawImage) -> Result<(Vec<f32>, u32, u32)> {
     use rawler::RawImageData;
 
     let data: Vec<u16> = match &raw.data {
