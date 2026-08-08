@@ -14,6 +14,7 @@ serde = { version = "1", features = ["derive"] }
 anyhow = { workspace = true }
 storylight-pipeline = { path = "../../crates/pipeline" }
 storylight-ingest = { path = "../../crates/ingest" }
+storylight-library = { path = "../../crates/library" }
 base64 = "0.22"
 rayon = "1"
 chrono = "0.4"

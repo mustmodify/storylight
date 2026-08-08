@@ -1,0 +1,294 @@
+// Storylight library view — catalog → collection → grouping → image.
+// Loaded after main.js and shares its helpers.
+
+let collections = [];
+let openCollection = null;
+let groupings = [];
+let openGrouping = null;
+const selectedGroupings = new Set();
+
+/// Deterministic per-stack scatter. Seeded from the grouping so a pile looks
+/// identical every render instead of reshuffling as you scroll.
+function scatterAngles(seed, n) {
+  let s = (seed >>> 0) || 1;
+  const rnd = () => {
+    s ^= s << 13; s >>>= 0;
+    s ^= s >>> 17;
+    s ^= s << 5; s >>>= 0;
+    return s / 4294967296;
+  };
+  const out = [];
+  for (let i = 0; i < n; i++) {
+    // Deeper sheets lean further out.
+    const mag = 4 + rnd() * 10;
+    out.push((rnd() < 0.5 ? -1 : 1) * mag);
+  }
+  // The top sheet sits square to the viewer so the picture stays readable.
+  out[out.length - 1] = 0;
+  return out;
+}
+
+async function showLibrary() {
+  showView("library");
+  if (openCollection) renderCollection();
+  else await renderCatalog();
+}
+
+async function renderCatalog() {
+  openCollection = null;
+  $("library-crumbs").innerHTML = "<span>Catalog</span>";
+  $("library-body").innerHTML = '<div class="empty">Reading library…</div>';
+  collections = await invoke("library_collections");
+  if (!collections.length) {
+    $("library-body").innerHTML =
+      '<div class="empty">Nothing imported yet.<br><small>Import a card and it will appear here.</small></div>';
+    return;
+  }
+  $("library-body").innerHTML =
+    '<div class="collections">' +
+    collections
+      .map(
+        (c, i) =>
+          `<div class="coll-card ${c.present ? "" : "missing"}" data-i="${i}">
+             <img class="thumb ph" ${c.cover ? `data-path="${esc(c.cover)}"` : ""} alt="">
+             <h3>${esc(c.name)}</h3>
+             <small>${c.present ? "" : "folder missing · "}${
+            c.start ? esc(dateAndRange(c.start, c.end)) : ""
+          }</small>
+             <small>${c.count} photos · ${fmtBytes(c.total_bytes)}</small>
+           </div>`
+      )
+      .join("") +
+    "</div>";
+  document.querySelectorAll(".coll-card").forEach((el) => {
+    el.onclick = () => {
+      const c = collections[Number(el.dataset.i)];
+      if (!c.present) {
+        alert(`This folder is no longer at:\n${c.path}`);
+        return;
+      }
+      enterCollection(c);
+    };
+  });
+  loadThumbs();
+}
+
+async function enterCollection(c) {
+  openCollection = c;
+  openGrouping = null;
+  selectedGroupings.clear();
+  $("library-crumbs").innerHTML =
+    `<button id="crumb-catalog">Catalog</button><span>›</span><span>${esc(c.name)}</span>`;
+  $("crumb-catalog").onclick = () => renderCatalog();
+  $("library-body").innerHTML =
+    `<div class="empty">Grouping ${c.count} photos by similarity…</div>`;
+  try {
+    groupings = await invoke("library_scan", { path: c.path, params: null });
+    renderCollection();
+  } catch (e) {
+    $("library-body").innerHTML = `<div class="empty">${esc(e)}</div>`;
+  }
+}
+
+function renderCollection() {
+  const c = openCollection;
+  const head = `
+    <div class="collection-head">
+      <h2>${esc(c.name)}</h2>
+      <div class="event-meta">
+        <span>${c.start ? esc(dateAndRange(c.start, c.end)) : ""}</span>
+        <span>${c.count} photos</span>
+        <span>${groupings.length} groupings</span>
+        <span>${fmtBytes(c.total_bytes)}</span>
+      </div>
+      <div class="actions">
+        <button class="btn" id="reset-groupings">Reset grouping</button>
+        <button class="btn" id="reveal-collection">Show in Explorer</button>
+      </div>
+    </div>`;
+
+  const body = groupings
+    .map((g) => {
+      const expanded = openGrouping === g.key;
+      const sheets = sampleAcross(g.frames, Math.min(4, g.count));
+      const angles = scatterAngles(g.seed, sheets.length);
+      const pile = sheets
+        .map(
+          (f, i) =>
+            `<div class="sheet" style="--a:${angles[i]}deg;transform:rotate(${angles[i]}deg);z-index:${i + 1}">
+               <img class="thumb ph" data-path="${esc(f.path)}" alt="">
+             </div>`
+        )
+        .join("");
+      const label = g.name
+        ? `<span class="grouping-name named">${esc(g.name)}</span>`
+        : '<span class="grouping-name unnamed">Name this grouping</span>';
+      return `
+        <div class="grouping" data-key="${esc(g.key)}">
+          <div class="stack" data-act="open">
+            ${g.count > 1 ? `<span class="count">${g.count}</span>` : ""}
+            ${pile}
+          </div>
+          <div class="grouping-cap">
+            <span data-act="rename">${label}</span>
+            <small>${esc(timeRange(g.start, g.end))} · ${g.count} photo${
+        g.count === 1 ? "" : "s"
+      }</small>
+            <label style="display:flex;gap:5px;align-items:center;color:var(--faint);margin-top:4px">
+              <input type="checkbox" data-act="select" ${
+                selectedGroupings.has(g.key) ? "checked" : ""
+              }> merge</label>
+          </div>
+        </div>
+        ${expanded ? framePanel(g) : ""}`;
+    })
+    .join("");
+
+  $("library-body").innerHTML = head + `<div class="groupings">${body}</div>`;
+  $("reset-groupings").onclick = async () => {
+    groupings = await invoke("library_reset_groupings", { path: c.path, params: null });
+    selectedGroupings.clear();
+    renderCollection();
+  };
+  $("reveal-collection").onclick = () => invoke("ingest_reveal", { path: c.path });
+  groupings.forEach(wireGrouping);
+  loadThumbs();
+  updateGroupingMergeBar();
+}
+
+function framePanel(g) {
+  return `
+    <div class="frame-panel" data-panel="${esc(g.key)}">
+      <header>
+        <b>${esc(g.name || timeRange(g.start, g.end))}</b>
+        <span style="color:var(--dim)">${g.count} photos</span>
+        <span style="flex:1"></span>
+        <button class="link" data-act="close">Close</button>
+      </header>
+      <div class="frame-grid">
+        ${g.frames
+          .map(
+            (f) =>
+              `<figure data-path="${esc(f.path)}" data-file="${esc(f.filename)}">
+                 <img class="thumb ph" data-path="${esc(f.path)}" alt="">
+                 <figcaption>${esc(f.filename)}</figcaption>
+               </figure>`
+          )
+          .join("")}
+      </div>
+      <div style="color:var(--dim);margin-top:8px;font-size:12px">
+        Click a photo to open it in Develop · shift-click to split the grouping there
+      </div>
+    </div>`;
+}
+
+function wireGrouping(g) {
+  const root = document.querySelector(`.grouping[data-key="${CSS.escape(g.key)}"]`);
+  if (!root) return;
+  root.querySelector('[data-act="open"]').onclick = () => {
+    openGrouping = openGrouping === g.key ? null : g.key;
+    renderCollection();
+  };
+  root.querySelector('[data-act="rename"]').onclick = () => beginGroupingRename(g, root);
+  const sel = root.querySelector('[data-act="select"]');
+  sel.onchange = () => {
+    if (sel.checked) selectedGroupings.add(g.key);
+    else selectedGroupings.delete(g.key);
+    updateGroupingMergeBar();
+  };
+
+  const panel = document.querySelector(`.frame-panel[data-panel="${CSS.escape(g.key)}"]`);
+  if (!panel) return;
+  panel.querySelector('[data-act="close"]').onclick = () => {
+    openGrouping = null;
+    renderCollection();
+  };
+  panel.querySelectorAll("figure").forEach((fig) => {
+    fig.onclick = async (ev) => {
+      if (ev.shiftKey) {
+        groupings = await invoke("library_split_grouping", {
+          path: openCollection.path,
+          key: g.key,
+          filename: fig.dataset.file,
+          params: null,
+        });
+        openGrouping = null;
+        renderCollection();
+        return;
+      }
+      openInDevelop(fig.dataset.path);
+    };
+  });
+}
+
+function beginGroupingRename(g, root) {
+  const holder = root.querySelector('[data-act="rename"]');
+  const input = document.createElement("input");
+  input.className = "grouping-name-input";
+  input.value = g.name || "";
+  input.placeholder = timeRange(g.start, g.end);
+  holder.replaceWith(input);
+  input.focus();
+  input.select();
+  const commit = async (save) => {
+    if (save) {
+      await invoke("library_name_grouping", { key: g.key, name: input.value });
+      g.name = input.value.trim() || null;
+    }
+    renderCollection();
+  };
+  input.onkeydown = (e) => {
+    if (e.key === "Enter") commit(true);
+    if (e.key === "Escape") commit(false);
+  };
+  input.onblur = () => commit(true);
+}
+
+function updateGroupingMergeBar() {
+  let bar = $("gmerge-bar");
+  if (selectedGroupings.size < 2) {
+    if (bar) bar.remove();
+    return;
+  }
+  if (!bar) {
+    bar = document.createElement("div");
+    bar.id = "gmerge-bar";
+    bar.style.cssText =
+      "position:fixed;left:50%;transform:translateX(-50%);bottom:22px;background:var(--raised);" +
+      "border:1px solid var(--accent);border-radius:8px;padding:10px 14px;display:flex;" +
+      "gap:10px;align-items:center;z-index:50";
+    document.body.appendChild(bar);
+  }
+  bar.innerHTML =
+    `<span>${selectedGroupings.size} groupings selected</span>` +
+    '<button class="btn" id="do-gmerge">Merge</button>' +
+    '<button class="link" id="clear-gmerge">Cancel</button>';
+  $("do-gmerge").onclick = async () => {
+    groupings = await invoke("library_merge_groupings", {
+      path: openCollection.path,
+      keys: [...selectedGroupings],
+      params: null,
+    });
+    selectedGroupings.clear();
+    renderCollection();
+  };
+  $("clear-gmerge").onclick = () => {
+    selectedGroupings.clear();
+    renderCollection();
+  };
+}
+
+async function openInDevelop(path) {
+  showView("develop");
+  statsEl.textContent = "Decoding…";
+  try {
+    const res = await invoke("open_image", { path });
+    $("filename").textContent = path.split(/[\\/]/).pop();
+    statsEl.textContent =
+      `Image: ${res.width}×${res.height} (half-res preview)\nDecode: ${res.decode_ms.toFixed(0)} ms`;
+  } catch (e) {
+    statsEl.textContent = `Open failed: ${e}`;
+  }
+}
+
+tabs.library.onclick = () => showLibrary();

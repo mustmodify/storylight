@@ -1,0 +1,15 @@
+[package]
+name = "storylight-library"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-or-later"
+
+[dependencies]
+anyhow = { workspace = true }
+serde = { version = "1", features = ["derive"] }
+chrono = "0.4"
+walkdir = "2"
+rayon = "1"
+blake3 = "1"
+image = "0.25"
+storylight-ingest = { path = "../ingest" }

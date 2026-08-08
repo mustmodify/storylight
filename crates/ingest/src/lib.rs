@@ -328,6 +328,48 @@ fn orientation_of(p: &Path) -> u32 {
         .unwrap_or(1)
 }
 
+// -------------------------------------------------------------- thumb cache
+
+/// On-disk thumbnail cache. Keyed by path + mtime + size + requested size, so
+/// an edited or replaced file misses the cache rather than showing a stale tile.
+pub fn thumb_cache_dir() -> PathBuf {
+    let base = std::env::var("LOCALAPPDATA")
+        .or_else(|_| std::env::var("APPDATA"))
+        .unwrap_or_else(|_| ".".into());
+    PathBuf::from(base).join("Storylight").join("thumbs")
+}
+
+fn thumb_cache_key(path: &str, max_px: u32) -> Option<String> {
+    let md = fs::metadata(path).ok()?;
+    let mtime = md.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?;
+    let mut h = blake3::Hasher::new();
+    h.update(path.to_ascii_lowercase().as_bytes());
+    h.update(&mtime.as_secs().to_le_bytes());
+    h.update(&md.len().to_le_bytes());
+    h.update(&max_px.to_le_bytes());
+    Some(h.finalize().to_hex().to_string())
+}
+
+/// Thumbnail bytes, from cache when possible.
+pub fn thumbnail_cached(path: &str, max_px: u32) -> Result<Vec<u8>> {
+    let key = thumb_cache_key(path, max_px);
+    if let Some(k) = &key {
+        let f = thumb_cache_dir().join(format!("{k}.jpg"));
+        if let Ok(bytes) = fs::read(&f) {
+            if !bytes.is_empty() {
+                return Ok(bytes);
+            }
+        }
+    }
+    let bytes = thumbnail_jpeg(path, max_px)?;
+    if let Some(k) = key {
+        let dir = thumb_cache_dir();
+        let _ = fs::create_dir_all(&dir);
+        let _ = fs::write(dir.join(format!("{k}.jpg")), &bytes);
+    }
+    Ok(bytes)
+}
+
 // ------------------------------------------------------------------- import
 
 #[derive(Serialize, Clone, Debug)]
@@ -535,6 +577,14 @@ pub struct Ledger {
     /// merge is not lost when the card is re-inserted.
     #[serde(default)]
     pub merges: Vec<Vec<String>>,
+    /// Optional names for groupings inside a collection, keyed by grouping key.
+    #[serde(default)]
+    pub grouping_names: BTreeMap<String, String>,
+    /// Grouping merges and splits the user has made, per collection.
+    #[serde(default)]
+    pub grouping_merges: Vec<Vec<String>>,
+    #[serde(default)]
+    pub grouping_splits: Vec<(String, String)>,
     #[serde(default)]
     pub settings: Settings,
 }

@@ -85,7 +85,7 @@ pub fn ingest_thumbs(paths: Vec<String>, max_px: u32) -> Vec<Option<String>> {
     paths
         .par_iter()
         .map(|p| {
-            ing::thumbnail_jpeg(p, max_px).ok().map(|bytes| {
+            ing::thumbnail_cached(p, max_px).ok().map(|bytes| {
                 format!(
                     "data:image/jpeg;base64,{}",
                     base64::engine::general_purpose::STANDARD.encode(bytes)

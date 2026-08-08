@@ -5,6 +5,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod ingest_cmds;
+mod library_cmds;
 
 use std::path::PathBuf;
 use std::sync::Mutex;
@@ -179,7 +180,14 @@ fn main() {
             ingest_cmds::ingest_destination,
             ingest_cmds::ingest_import,
             ingest_cmds::ingest_delete_from_card,
-            ingest_cmds::ingest_reveal
+            ingest_cmds::ingest_reveal,
+            library_cmds::library_collections,
+            library_cmds::library_describe,
+            library_cmds::library_scan,
+            library_cmds::library_name_grouping,
+            library_cmds::library_merge_groupings,
+            library_cmds::library_split_grouping,
+            library_cmds::library_reset_groupings
         ])
         .run(tauri::generate_context!())
         .expect("error while running Storylight");

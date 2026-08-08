@@ -11,8 +11,16 @@ const esc = (s) =>
 
 // ------------------------------------------------------------------ views
 
-const views = { import: $("view-import"), develop: $("view-develop") };
-const tabs = { import: $("tab-import"), develop: $("tab-develop") };
+const views = {
+  import: $("view-import"),
+  library: $("view-library"),
+  develop: $("view-develop"),
+};
+const tabs = {
+  import: $("tab-import"),
+  library: $("tab-library"),
+  develop: $("tab-develop"),
+};
 
 function showView(name) {
   for (const [k, el] of Object.entries(views)) el.classList.toggle("active", k === name);
