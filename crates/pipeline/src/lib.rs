@@ -98,6 +98,12 @@ pub struct Viewport {
     bind_group: Option<wgpu::BindGroup>,
     image: Option<ImagePlane>,
     pub params: PipelineParams,
+    /// Human-readable GPU adapter description, e.g. "NVIDIA GeForce RTX 2060
+    /// (Dx12, DiscreteGpu)". Surfaced so the shell can log the hardware once.
+    pub adapter_info: String,
+    /// True when wgpu fell back to a CPU/software adapter — a slow path worth a
+    /// warning in the logs.
+    pub is_software: bool,
 }
 
 impl Viewport {
@@ -129,6 +135,10 @@ impl Viewport {
             force_fallback_adapter: false,
         }))
         .context("no suitable GPU adapter")?;
+
+        let info = adapter.get_info();
+        let adapter_info = format!("{} ({:?}, {:?})", info.name, info.backend, info.device_type);
+        let is_software = matches!(info.device_type, wgpu::DeviceType::Cpu);
 
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
             label: Some("storylight-device"),
@@ -249,6 +259,8 @@ impl Viewport {
             bind_group: None,
             image: None,
             params: PipelineParams::default(),
+            adapter_info,
+            is_software,
         })
     }
 

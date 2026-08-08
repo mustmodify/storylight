@@ -75,6 +75,11 @@ pub async fn library_scan_progress(
     use tauri::Emitter;
 
     let total = count_media(&path);
+    let t0 = std::time::Instant::now();
+    crate::applog::proc(&format!(
+        "grouping scan START: {} ({total} frames)",
+        crate::applog::base(&path)
+    ));
     let counter = Arc::new(AtomicUsize::new(0));
     let done = Arc::new(AtomicBool::new(false));
 
@@ -100,10 +105,30 @@ pub async fn library_scan_progress(
     })
     .await;
     done.store(true, Relaxed);
+    let fingerprint_ms = t0.elapsed().as_secs_f64() * 1000.0;
 
     let groupings = scanned.map_err(err)?.map_err(err)?;
     let ledger = ing::load_ledger();
-    Ok(apply_ledger(groupings, &path, &ledger))
+    let decorated = apply_ledger(groupings, &path, &ledger);
+
+    // Per-frame cost distinguishes a cold first pass (real raw decodes, tens of
+    // ms/frame) from a warm re-open off the fingerprint cache (sub-ms). The perf
+    // WARN fires when the average frame is expensive, which is our signal that
+    // this run actually decoded rather than hitting cache.
+    let per_frame = if total > 0 { fingerprint_ms / total as f64 } else { 0.0 };
+    crate::applog::proc(&format!(
+        "grouping scan DONE: {} — {total} frames → {} groupings in {:.0} ms ({:.1} ms/frame)",
+        crate::applog::base(&path),
+        decorated.len(),
+        fingerprint_ms,
+        per_frame
+    ));
+    crate::applog::perf(
+        &format!("grouping fingerprint {} ({total} frames)", crate::applog::base(&path)),
+        per_frame,
+        40.0,
+    );
+    Ok(decorated)
 }
 
 /// Cheap count of media files directly under a folder, for the progress total.
@@ -474,9 +499,22 @@ pub fn record_recent_photo(path: String) {
 /// on a large collection is slow; the UI calls it in the background.
 #[tauri::command]
 pub async fn library_quality(path: String) -> Result<std::collections::BTreeMap<String, lib::FrameQuality>, String> {
-    tauri::async_runtime::spawn_blocking(move || lib::collection_quality(&path))
+    let label = crate::applog::base(&path).to_string();
+    crate::applog::proc(&format!("sharpness pass START: {label}"));
+    let t0 = std::time::Instant::now();
+    let scored = tauri::async_runtime::spawn_blocking(move || lib::collection_quality(&path))
         .await
-        .map_err(err)
+        .map_err(err)?;
+    let ms = t0.elapsed().as_secs_f64() * 1000.0;
+    let per_frame = if !scored.is_empty() { ms / scored.len() as f64 } else { 0.0 };
+    crate::applog::proc(&format!(
+        "sharpness pass DONE: {label} — {} frames in {:.0} ms ({:.1} ms/frame)",
+        scored.len(),
+        ms,
+        per_frame
+    ));
+    crate::applog::perf(&format!("sharpness {label}"), per_frame, 40.0);
+    Ok(scored)
 }
 
 /// Carve a set of frames into a new pile within the same collection.

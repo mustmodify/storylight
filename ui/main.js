@@ -9,6 +9,23 @@ const esc = (s) =>
     ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c])
   );
 
+// ---- diagnostics -------------------------------------------------------
+// Forward discrete UI actions (and any error) to the Rust logger, which files
+// them under the `ui` bucket. Fire-and-forget: logging must never block or throw
+// into the UI. Keep calls to real user actions — never per-pointer-move.
+function slog(msg, level = "info") {
+  try { invoke("log_ui", { level, msg }); } catch (_) {}
+  if (level === "error") console.error(msg);
+  else if (level === "warn") console.warn(msg);
+}
+window.addEventListener("error", (e) => {
+  slog(`JS error: ${e.message} @ ${(e.filename || "").split(/[\\/]/).pop()}:${e.lineno}:${e.colno}`, "error");
+});
+window.addEventListener("unhandledrejection", (e) => {
+  const r = e.reason;
+  slog(`unhandled rejection: ${r && r.message ? r.message : r}`, "error");
+});
+
 // ------------------------------------------------------------------ views
 
 const views = {
@@ -25,6 +42,7 @@ const tabs = {
 };
 
 function showView(name) {
+  slog(`view → ${name}`);
   for (const [k, el] of Object.entries(views)) el.classList.toggle("active", k === name);
   for (const [k, el] of Object.entries(tabs)) el.classList.toggle("active", k === name);
   // The GPU viewport is a native window: hide it when we leave Develop,

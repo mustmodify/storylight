@@ -4,6 +4,7 @@
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod applog;
 mod ingest_cmds;
 mod library_cmds;
 
@@ -118,8 +119,14 @@ fn set_viewport_rect(
             v.render().map_err(|e| e.to_string())?;
         }
         None => {
+            let t = std::time::Instant::now();
             let mut v =
                 Viewport::new(state.viewport_hwnd, pw as u32, ph as u32).map_err(|e| e.to_string())?;
+            applog::sys(&format!("GPU adapter: {}", v.adapter_info));
+            if v.is_software {
+                applog::warn("perf", "GPU is a software/CPU adapter — the develop pipeline will be slow");
+            }
+            applog::perf("viewport init (wgpu device + swapchain)", t.elapsed().as_secs_f64() * 1000.0, 800.0);
             v.render().map_err(|e| e.to_string())?;
             *vp = Some(v);
         }
@@ -136,9 +143,13 @@ fn open_image(state: tauri::State<'_, AppState>, path: String) -> Result<OpenRes
     // photo does not sit on screen while the new one loads.
     v.clear();
     v.render().map_err(|e| e.to_string())?;
-    let (width, height) = v.load_image(&PathBuf::from(path)).map_err(|e| e.to_string())?;
+    let (width, height) = v.load_image(&PathBuf::from(&path)).map_err(|e| e.to_string())?;
     v.render().map_err(|e| e.to_string())?;
-    Ok(OpenResult { width, height, decode_ms: start.elapsed().as_secs_f32() * 1000.0 })
+    let ms = start.elapsed().as_secs_f64() * 1000.0;
+    // Budget: the placeholder half-res CPU demosaic runs ~950 ms on a 45 MP raw;
+    // anything past ~1.5 s is worth flagging (a huge file, or a cold disk).
+    applog::perf(&format!("open_image {} ({width}×{height})", applog::base(&path)), ms, 1500.0);
+    Ok(OpenResult { width, height, decode_ms: ms as f32 })
 }
 
 /// The Basic panel's edit state, in UI units (mostly -100..100). Serde default
@@ -202,7 +213,15 @@ fn set_params(state: tauri::State<'_, AppState>, edit: DevelopEdit) -> Result<Re
     Ok(RenderResult { latency_ms: start.elapsed().as_secs_f32() * 1000.0 })
 }
 
+/// A UI action or error forwarded from the WebView, written under the `ui`
+/// bucket. Fire-and-forget from the frontend's `slog()` helper.
+#[tauri::command]
+fn log_ui(level: String, msg: String) {
+    applog::ui_line(&level, &msg);
+}
+
 fn main() {
+    applog::init();
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
@@ -219,6 +238,7 @@ fn main() {
             set_viewport_rect,
             open_image,
             set_params,
+            log_ui,
             ingest_cmds::ingest_devices,
             ingest_cmds::ingest_settings,
             ingest_cmds::ingest_save_settings,

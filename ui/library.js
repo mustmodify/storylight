@@ -143,13 +143,19 @@ async function enterCollection(c) {
     `<button id="crumb-catalog">Library</button><span>›</span><span>${esc(c.name)}</span>`;
   $("crumb-catalog").onclick = () => renderLibraryRoot();
   $("library-body").innerHTML = scanProgressHtml(c.count);
+  slog(`open collection: ${c.name} (${c.count} photos)`);
+  const t = performance.now();
   try {
     // Flags load in parallel with the (much slower) grouping scan.
     const flagsP = invoke("library_flags", { dir: c.path }).catch(() => ({}));
     groupings = await invoke("library_scan_progress", { path: c.path, params: groupingParams });
     flagMap = await flagsP;
+    // UI-observed wall-clock, to compare against the backend's own timing —
+    // the gap is queueing / IPC overhead.
+    slog(`collection ready: ${c.name} — ${groupings.length} groupings in ${Math.round(performance.now() - t)} ms (ui)`);
     renderCollection();
   } catch (e) {
+    slog(`open collection failed: ${c.name} — ${e}`, "error");
     $("library-body").innerHTML = `<div class="empty">${esc(e)}</div>`;
   }
 }
@@ -496,6 +502,7 @@ function expandStack(g, stackEl) {
   document.body.classList.add("loupe-open");
 
   const title = g.name || timeRange(g.start, g.end);
+  slog(`open stack: ${title} (${g.count} frames)`);
   $("library-crumbs").innerHTML =
     `<button id="crumb-catalog">Library</button><span>›</span>` +
     `<button id="crumb-coll">${esc(openCollection.name)}</button><span>›</span>` +
@@ -600,9 +607,11 @@ async function applyFlag(flag) {
     else flagMap[p.toLowerCase()] = flag;
   }
   paintFlags(panel);
+  slog(`flag ${flag === 1 ? "pick" : flag === -1 ? "reject" : "clear"}: ${paths.length} frame${paths.length === 1 ? "" : "s"}`);
   try {
     await invoke("library_set_flag", { paths, flag });
-  } catch (_) {
+  } catch (e) {
+    slog(`flag set failed: ${e}`, "error");
     /* best-effort: the optimistic paint stands */
   }
 }
@@ -1008,6 +1017,7 @@ function updateGroupingMergeBar() {
 let developContext = null;
 
 async function openInDevelop(path, grouping) {
+  slog(`develop open: ${path.split(/[\\/]/).pop()}`);
   invoke("record_recent_photo", { path }).catch(() => {});
   if (grouping) {
     developContext = {

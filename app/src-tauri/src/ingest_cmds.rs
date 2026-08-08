@@ -130,7 +130,9 @@ pub fn ingest_relink(key: String, new_path: String) -> Result<(), String> {
 #[tauri::command]
 pub fn ingest_thumbs(paths: Vec<String>, max_px: u32) -> Vec<Option<String>> {
     use rayon::prelude::*;
-    paths
+    let t0 = std::time::Instant::now();
+    let n = paths.len();
+    let out: Vec<Option<String>> = paths
         .par_iter()
         .map(|p| {
             ing::thumbnail_cached(p, max_px).ok().map(|bytes| {
@@ -140,7 +142,18 @@ pub fn ingest_thumbs(paths: Vec<String>, max_px: u32) -> Vec<Option<String>> {
                 )
             })
         })
-        .collect()
+        .collect();
+    // Thumbnails stream in small batches, so this fires constantly — only note a
+    // batch that runs pathologically slow (cold disk, oversized files), to keep
+    // the log quiet during normal scrolling.
+    let ms = t0.elapsed().as_secs_f64() * 1000.0;
+    if ms > 1500.0 {
+        crate::applog::warn(
+            "perf",
+            &format!("ingest_thumbs slow — {n} thumbs in {ms:.0} ms ({:.0} ms/thumb)", ms / n.max(1) as f64),
+        );
+    }
+    out
 }
 
 /// Where a group would land, given its name and the folder template.
