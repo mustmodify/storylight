@@ -271,12 +271,10 @@ impl Viewport {
     pub fn load_image(&mut self, path: &Path) -> Result<(u32, u32)> {
         let raw = rawler::decode_file(path)
             .with_context(|| format!("failed to decode {}", path.display()))?;
-        let orientation = match raw.orientation {
-            rawler::decoders::Orientation::Rotate180 => 3u32,
-            rawler::decoders::Orientation::Rotate90 => 6,
-            rawler::decoders::Orientation::Rotate270 => 8,
-            _ => 1,
-        };
+        // The RawImage's own `orientation` is Normal for CR3 (and others); the
+        // real EXIF orientation lives in the decoder's metadata, so read it the
+        // same way the import grid does. Falls back to 1 (no rotation).
+        let orientation = exif_orientation(path).unwrap_or(1);
 
         let (rgb, w, h) = demosaic_half(&raw)?;
 
@@ -339,7 +337,7 @@ impl Viewport {
         let (sx, sy) = match &self.image {
             Some(img) => {
                 // A quarter turn swaps the displayed dimensions.
-                let rotated = img.orientation == 6 || img.orientation == 8;
+                let rotated = matches!(img.orientation, 5 | 6 | 7 | 8);
                 let (dw, dh) = if rotated {
                     (img.height as f32, img.width as f32)
                 } else {
@@ -417,6 +415,16 @@ impl Viewport {
 /// pixel (R, mean of the two Gs, B), black-level subtracted, white-balanced,
 /// normalized to [0,1]. Placeholder until the WGSL demosaic lands.
 /// Public so slcli can reuse it for contact-sheet thumbnails.
+/// EXIF orientation (1..8) read from the raw's metadata. The RawImage's own
+/// `orientation` field is unreliable (Normal on CR3), so go through the decoder.
+fn exif_orientation(path: &Path) -> Option<u32> {
+    let input = std::io::BufReader::new(std::fs::File::open(path).ok()?);
+    let mut rf = rawler::RawFile::new(path, input);
+    let dec = rawler::get_decoder(&mut rf).ok()?;
+    let md = dec.raw_metadata(&mut rf, Default::default()).ok()?;
+    md.exif.orientation.map(|o| o as u32)
+}
+
 pub fn demosaic_half(raw: &rawler::RawImage) -> Result<(Vec<f32>, u32, u32)> {
     use rawler::RawImageData;
 

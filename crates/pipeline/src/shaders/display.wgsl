@@ -148,9 +148,14 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     // Orientation applied here, so rotated images cost nothing to display.
     let o = i32(params.orient_wb_sat.x);
     var suv = uv;
-    if (o == 3) { suv = vec2<f32>(1.0 - uv.x, 1.0 - uv.y); }
-    else if (o == 6) { suv = vec2<f32>(uv.y, 1.0 - uv.x); }
-    else if (o == 8) { suv = vec2<f32>(1.0 - uv.y, uv.x); }
+    // Full EXIF orientation set (1..8).
+    if (o == 2) { suv = vec2<f32>(1.0 - uv.x, uv.y); }          // flip H
+    else if (o == 3) { suv = vec2<f32>(1.0 - uv.x, 1.0 - uv.y); } // 180
+    else if (o == 4) { suv = vec2<f32>(uv.x, 1.0 - uv.y); }     // flip V
+    else if (o == 5) { suv = vec2<f32>(uv.y, uv.x); }           // transpose
+    else if (o == 6) { suv = vec2<f32>(uv.y, 1.0 - uv.x); }     // 90 CW
+    else if (o == 7) { suv = vec2<f32>(1.0 - uv.y, 1.0 - uv.x); } // transverse
+    else if (o == 8) { suv = vec2<f32>(1.0 - uv.y, uv.x); }     // 270 CW
 
     var c = textureSample(img, samp, suv).rgb;
 

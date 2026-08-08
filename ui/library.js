@@ -295,7 +295,7 @@ function framePanel(g) {
           .map(
             (f) =>
               `<figure data-path="${esc(f.path)}" data-file="${esc(f.filename)}">
-                 <img class="thumb ph" data-path="${esc(f.path)}" alt="">
+                 <img class="thumb ph" draggable="false" data-path="${esc(f.path)}" alt="">
                  <figcaption>${esc(f.filename)}</figcaption>
                </figure>`
           )
@@ -504,6 +504,7 @@ function wireFrameDrag(fig, g, panel) {
   let st = null;
   fig.addEventListener("pointerdown", (e) => {
     if (e.button !== 0) return;
+    e.preventDefault(); // suppress native image drag / text selection
     st = { x: e.clientX, y: e.clientY, moved: false, ghost: null, target: null, pid: e.pointerId };
   });
   fig.addEventListener("pointermove", (e) => {

@@ -324,6 +324,8 @@
     }
     .frame-grid figcaption { color: var(--faint); font-size: 11px; margin-top: 3px; }
     .frame-grid figure { border-radius: 5px; padding: 3px; user-select: none; touch-action: none; position: relative; }
+    /* Stop the browser's native image drag from preempting our pointer drag. */
+    .frame-grid img { -webkit-user-drag: none; user-select: none; }
     .q-badge {
       position: absolute; top: 7px; right: 7px; z-index: 5;
       min-width: 18px; height: 18px; padding: 0 4px; border-radius: 9px;
