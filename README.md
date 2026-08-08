@@ -1,37 +1,111 @@
 # Storylight
 
-A configurable raw photo editor and library manager for Windows, built for the amateur photographer: fast, easy basics, with fine-grained control one drill-down away.
+Dear future developer,
 
-- Full specification: [docs/SPEC.md](docs/SPEC.md)
-- What is built today: [docs/app.md](docs/app.md)
-- Command-line tools: [docs/slcli.md](docs/slcli.md) — scene grouping + contact sheets for AI-assisted culling
-- Architecture: Tauri 2 shell, Rust core, wgpu GPU pipeline, native HDR viewport
-- License: GPLv3 (see SPEC.md §14)
+Here's what you need to know to work on this code.
 
-## Repository layout (planned)
+Storylight is a raw photo editor and library manager for Windows, built for the
+amateur photographer: the basics — import, cull, tone, merge, export — should be
+faster and easier than Lightroom, with fine-grained control one drill-down away
+rather than in your face. It is early. Some of it is real and load-bearing; some
+of it is scaffolding with an honest sign on it. This letter tells you which is
+which so you don't mistake one for the other.
 
+## The big pieces
+
+- **A Rust core in a crate workspace** does all the real work: `pipeline` (raw
+  decode + the GPU image pipeline that is the Develop engine), `ingest` (getting
+  photos off a card safely, and the app's state ledger), `library` (grouping a
+  shoot into stacks, culling, quality scoring), and `cli` (`slcli`, the same core
+  driven headlessly).
+- **A Tauri 2 shell** wraps a plain HTML/JS UI (no framework, no bundler) around
+  the core, and — the one clever bit — composites a **native GPU window** inside
+  the webview for the photo itself. Web tech for the chrome and configurability;
+  a native DirectX surface for colour fidelity and sub-millisecond slider
+  latency. Why this and not a pure browser or pure native app is argued in
+  @docs/SPEC.md §2; the short answer is that the browser owns your keyboard and
+  colour pipeline, and pure-native makes the configurable UI slow to build.
+- **Four views**: Home, Import, Library, Develop.
+
+Read @ARCHITECTURE.md next — it's the one-screen map, and it `@`-links down into
+a document per subsystem (@docs/architecture/pipeline.md, ingest.md, library.md,
+shell.md, data.md). @docs/app.md is the running "what's actually built" ledger;
+@docs/SPEC.md is the north star we're aiming at.
+
+## What's done, and what works well
+
+- The **native-viewport seam** — the highest-risk architectural bet — is proven:
+  **0.5 ms core render, 2.4 ms round-trip** against a 50 ms budget.
+- **Verified import**: copies off a card with per-file blake3 verification,
+  preserves capture times, never writes to the card, and won't delete an
+  original it hasn't confirmed. This discipline was hardened by an adversarial
+  code review that found (and we fixed) real data-loss bugs.
+- **Similarity grouping**: a two-pass clustering that turns a shoot into stacks
+  of like frames, tuned against a real 678-frame concert.
+- **Sharpness/quality scoring**: 1–5 per frame, validated against hand-labelled
+  examples, structured as a composite of "issues" so more than sharpness can be
+  added later.
+- The full **Basic develop panel** runs per-pixel in one WGSL shader.
+
+## What's known-unknown, or left undone
+
+Be honest with yourself about these; they're where the dragons are.
+
+- **There is no catalog.** Persistent state is a single JSON ledger; **Develop
+  edits do not persist at all**. Building the real catalog (SQLite + XMP
+  sidecars) is the next major milestone. See @docs/architecture/data.md.
+- **The demosaic is a placeholder** — a scalar half-res CPU loop, ~950 ms per
+  45 MP frame. Replacing it with a GPU (WGSL) demosaic is the biggest single
+  perf win available and the first Phase-1 task.
+- **Develop is per-pixel only.** Texture/Clarity/Dehaze, sharpening, denoise all
+  need neighbour-pixel passes that don't exist yet (they're shown greyed, not
+  faked). No crop, masks, or HDR merge yet — all specced, none built.
+- **Grouping uses a hand-rolled image descriptor**, not the CLIP embedding the
+  spec envisions; its cross-time merge only reaches ~8 minutes.
+- **UI state is in memory**: reopening returns to Home.
+- Quality thresholds are absolute and fitted to one collection — they'll want
+  recalibration, and sensor noise inflates the sharpness metric on high-ISO
+  frames.
+
+The authoritative, up-to-date gap list lives at the end of @docs/app.md.
+
+## How to compile and run
+
+You need the Rust toolchain (stable, MSVC), Node is **not** required at runtime
+(only for occasional `node -c` syntax checks during development), and WebView2
+(ships with Windows 11).
+
+```bash
+cargo build -p storylight
+target/debug/storylight.exe
 ```
-crates/
-  core/       shared types, command registry
-  pipeline/   wgpu image pipeline (decode → demosaic → tone → display)
-  catalog/    SQLite library, import, XMP sidecars
-  merge/      HDR merge engines
-  ai/         ONNX masks, chat tool bridge
-  export/     export pipeline + destinations
-  ingest/     card scanning, event grouping, verified import (built)
-  library/    collections and similarity groupings (built)
-  cli/        slcli headless tools (built)
-app/          Tauri 2 shell
-ui/           Svelte front end
-docs/         specification and design notes
+
+There is no separate front-end build — the UI is embedded at compile time, so a
+UI-only change still needs `cargo build`, and a rebuild fails while the app is
+running (kill it first). The headless CLI:
+
+```bash
+cargo build -p storylight-cli
+target/debug/slcli.exe sheets "path/to/a/shoot"   # see docs/slcli.md
 ```
 
-## Status
+There are eval harnesses under `crates/library/examples/` (grouping and
+sharpness calibration) that reproduce the tuning decisions — run them if you
+change those metrics.
 
-Phase 0 (walking skeleton) **complete** — 0.5 ms core render, 2.4 ms round-trip
-against a 50 ms target, native GPU viewport proven inside the Tauri shell.
+## The architecture, as currently built for
 
-Phase 2 in progress: the Import and Library views work end to end (verified
-card import, similarity groupings). The catalog itself is not built, so Develop
-edits do not yet persist. See [docs/app.md](docs/app.md) for detail and
-SPEC.md §15 for the roadmap.
+Windows first (Windows 10 21H2+/11), DX12 GPU, but **portable by construction**
+and headed for open source: Rust, wgpu (abstracts DX12/Vulkan/Metal), Tauri,
+SQLite, ONNX Runtime — the platform-specific bits (DXGI swapchain, folder
+watching, DirectML) sit behind seams so Linux/macOS ports are contributions, not
+rewrites. No NVIDIA/CUDA lock-in. Licensed GPLv3 (it ports algorithm ideas from
+darktable/RawTherapee lineage; @docs/SPEC.md §14).
+
+If something here contradicts what you see in the code, trust the code and fix
+the doc — and if you find a doc that turns out to be wishful rather than true,
+that's worth saying out loud in the commit.
+
+Good luck. It's a fun one.
+
+— Claude Opus, and Johnathon Wright &lt;jw@mustmodify.com&gt;
