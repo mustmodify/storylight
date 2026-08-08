@@ -250,9 +250,12 @@
       background: #15151a; overflow: hidden; border-color: #26262b;
       display: flex; flex-direction: column;
       /* A single frame of film reads better clearly smaller than the collection
-         and pile tiles — scaled 20% down, centred in its cell. */
+         and pile tiles — scaled 20% down, centred in its cell, and springing
+         back to full size on hover. */
       transform: scale(.8);
+      transition: transform .16s ease;
     }
+    .home-photo:hover .art { transform: scale(1); }
     .home-photo .holes {
       flex: 0 0 20px;
       background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='24' height='20'%3E%3Crect x='7' y='6' width='10' height='8' rx='2' fill='%23d8d6d2'/%3E%3C/svg%3E");
