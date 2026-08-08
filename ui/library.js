@@ -313,6 +313,10 @@ function wireGrouping(g) {
   if (!root) return;
   root.querySelector('[data-act="rename"]').onclick = () => beginGroupingRename(g, root);
   wireStackDrag(g, root.querySelector(".stack"));
+  wireStackScrub(
+    root.querySelector(".stack"),
+    sampleAcross(g.frames, Math.min(4, g.count)).map((f) => f.path)
+  );
   const sel = root.querySelector('[data-act="select"]');
   sel.onchange = () => {
     if (sel.checked) selectedGroupings.add(g.key);
@@ -865,6 +869,51 @@ window.addEventListener("resize", () => {
   });
 });
 
+/// Fetch specific thumbnails into the shared cache (used by hover-scrub, which
+/// needs its three frames loaded before it can swap between them).
+async function ensureThumbs(paths) {
+  const missing = paths.filter((p) => p && !thumbCache.has(p));
+  if (!missing.length) return;
+  try {
+    const uris = await invoke("ingest_thumbs", { paths: missing, maxPx: 320 });
+    missing.forEach((p, i) => {
+      if (uris[i]) thumbCache.set(p, uris[i]);
+    });
+  } catch {}
+}
+
+/// Hovering a stack scrubs through it: the top sheet shows the first / middle /
+/// last frame as the cursor crosses the left / middle / right third.
+function wireStackScrub(tile, samplePaths) {
+  const s = (samplePaths || []).filter(Boolean);
+  if (s.length < 2) return;
+  const chosen = [s[0], s[Math.floor((s.length - 1) / 2)], s[s.length - 1]];
+  const topImg = tile.querySelector(".sheet:last-child img");
+  if (!topImg) return;
+  const orig = topImg.dataset.path;
+  let last = -1;
+
+  tile.addEventListener("pointerenter", () => ensureThumbs(chosen));
+  tile.addEventListener("pointermove", (e) => {
+    if (e.buttons !== 0) return; // don't scrub mid-drag
+    const r = tile.getBoundingClientRect();
+    const third = Math.max(0, Math.min(2, Math.floor(((e.clientX - r.left) / r.width) * 3)));
+    if (third === last) return;
+    last = third;
+    const uri = thumbCache.get(chosen[third]);
+    if (uri) topImg.src = uri;
+    else ensureThumbs(chosen).then(() => {
+      const u = thumbCache.get(chosen[third]);
+      if (u && last === third) topImg.src = u;
+    });
+  });
+  tile.addEventListener("pointerleave", () => {
+    last = -1;
+    const uri = thumbCache.get(orig);
+    if (uri) topImg.src = uri;
+  });
+}
+
 // Home presentation style — three variants to compare, persisted per user.
 const HOME_STYLES = [
   { id: "mosaic", label: "Mosaic" },
@@ -965,7 +1014,11 @@ function renderHome() {
         }
         const ph = t.ph;
         return `<div class="home-tile home-photo" data-t="photo" data-i="${t.i}">
-          <div class="art"><img class="thumb ph" data-path="${esc(ph.path)}" alt=""></div>
+          <div class="art">
+            <div class="holes"></div>
+            <div class="frame"><img class="thumb ph" data-path="${esc(ph.path)}" alt=""></div>
+            <div class="holes"></div>
+          </div>
           <div class="cap">${esc(ph.filename)}</div></div>`;
       })
       .join("") +
@@ -991,7 +1044,10 @@ function renderHome() {
     if (t === "import") el.onclick = () => showView("import");
     else if (t === "coll") el.onclick = () => openColl(d.recent_collections[i].path);
     else if (t === "photo") el.onclick = () => openInDevelop(d.recent_photos[i].path);
-    else if (t === "pile") el.onclick = () => openColl(d.random_piles[i].collection);
+    else if (t === "pile") {
+      el.onclick = () => openColl(d.random_piles[i].collection);
+      wireStackScrub(el, d.random_piles[i].sample);
+    }
   });
 
   loadThumbs();
