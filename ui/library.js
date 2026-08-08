@@ -1190,17 +1190,9 @@ function wireStackScrub(tile, samplePaths) {
 }
 
 // Home presentation style — the collection art treatment, persisted per user.
-const HOME_STYLES = [
-  { id: "mosaic", label: "Mosaic" },
-  { id: "framed", label: "Framed" },
-];
-let homeStyle = (() => {
-  let s;
-  try {
-    s = localStorage.getItem("home-style");
-  } catch {}
-  return HOME_STYLES.some((x) => x.id === s) ? s : "mosaic";
-})();
+// Home tiles render in the one "mosaic" style; the old Mosaic/Framed switcher
+// was retired.
+const homeStyle = "mosaic";
 
 /// A collection tile: double-wide, label below (like stacks). The cover is a
 /// crossfading slideshow, and below it a strip of up to four nominee frames —
@@ -1281,15 +1273,7 @@ function renderHome() {
   d.random_piles.forEach((p, i) => tiles.push({ type: "pile", i, p }));
   d.recent_photos.forEach((ph, i) => tiles.push({ type: "photo", i, ph }));
 
-  const switcher =
-    `<div class="home-switch">` +
-    HOME_STYLES.map(
-      (s) =>
-        `<button data-style="${s.id}" class="${s.id === homeStyle ? "on" : ""}">${s.label}</button>`
-    ).join("") +
-    `</div>`;
-
-  // How many fit below the switcher? Fixed row height, no scroll. Collections
+  // How many fit? Fixed row height, no scroll. Collections
   // cost two cells (they span two columns); everything else costs one.
   const CELL = 176;
   const CELLH = 176 + 30;
@@ -1310,7 +1294,6 @@ function renderHome() {
 
   host.style.setProperty("--home-cols", cols);
   host.innerHTML =
-    switcher +
     `<div class="home-grid">` +
     shown
       .map((t) => {
@@ -1344,16 +1327,6 @@ function renderHome() {
       })
       .join("") +
     `</div>`;
-
-  host.querySelectorAll(".home-switch button").forEach((b) => {
-    b.onclick = () => {
-      homeStyle = b.dataset.style;
-      try {
-        localStorage.setItem("home-style", homeStyle);
-      } catch {}
-      renderHome();
-    };
-  });
 
   const openColl = async (path) => {
     const c = await invoke("library_describe", { path }).catch(() => null);
