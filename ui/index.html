@@ -208,7 +208,11 @@
       -webkit-user-drag: none; user-select: none;
     }
     .stack:hover .sheet { transform: rotate(var(--a)) translateY(-2px) scale(1.01); }
-    .stack[draggable="true"] { cursor: grab; }
+    .stack { cursor: grab; touch-action: none; }
+    .drag-ghost {
+      position: fixed; z-index: 999; pointer-events: none; opacity: .9;
+      filter: drop-shadow(0 10px 22px rgba(0,0,0,.65)); transform: scale(.9) rotate(-2deg);
+    }
     .stack.dragging { opacity: .35; cursor: grabbing; }
     .stack.drop-target::after {
       content: ""; position: absolute; inset: -8px; border-radius: 8px;

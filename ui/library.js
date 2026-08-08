@@ -143,7 +143,7 @@ function renderCollection() {
         : '<span class="grouping-name unnamed">Name this grouping</span>';
       return `
         <div class="grouping" data-key="${esc(g.key)}">
-          <div class="stack" data-act="open" draggable="true">
+          <div class="stack" data-act="open">
             ${g.count > 1 ? `<span class="count">${g.count}</span>` : ""}
             ${pile}
           </div>
@@ -215,19 +215,8 @@ function framePanel(g) {
 function wireGrouping(g) {
   const root = document.querySelector(`.grouping[data-key="${CSS.escape(g.key)}"]`);
   if (!root) return;
-  const stackEl = root.querySelector('[data-act="open"]');
-  // A drag ends with a click event on some platforms; ignore the click that
-  // immediately follows a drag so gathering piles does not also open one.
-  let dragged = false;
-  stackEl.addEventListener("dragstart", () => (dragged = true));
-  stackEl.onclick = () => {
-    if (dragged) {
-      dragged = false;
-      return;
-    }
-    openGrouping = openGrouping === g.key ? null : g.key;
-    renderCollection();
-  };
+  // Opening a pile is handled by the pointer-drag code below, which can tell a
+  // click from a drag; a separate onclick would fire on both.
   root.querySelector('[data-act="rename"]').onclick = () => beginGroupingRename(g, root);
   wireStackDrag(g, root.querySelector(".stack"));
   const sel = root.querySelector('[data-act="select"]');
@@ -261,42 +250,95 @@ function wireGrouping(g) {
   });
 }
 
-/// Drag one stack onto another to gather them into a single grouping. If the
-/// dragged stack is part of a checkbox selection, the whole selection comes
-/// with it, so you can sweep several piles together in one gesture.
+/// Drag one stack onto another to gather them into a single grouping.
+///
+/// Driven by pointer events rather than HTML5 drag-and-drop: the webview hosts
+/// a native file-drop target that swallows dragstart/drop, and pointer events
+/// also give us a ghost that actually follows the cursor.
+let dragState = null;
+
 function wireStackDrag(g, stack) {
   if (!stack) return;
 
-  stack.addEventListener("dragstart", (e) => {
-    e.dataTransfer.effectAllowed = "move";
-    e.dataTransfer.setData("text/plain", g.key);
-    stack.classList.add("dragging");
+  stack.addEventListener("pointerdown", (e) => {
+    if (e.button !== 0) return;
+    dragState = {
+      key: g.key,
+      stack,
+      startX: e.clientX,
+      startY: e.clientY,
+      moved: false,
+      ghost: null,
+      target: null,
+      pointerId: e.pointerId,
+    };
+    stack.setPointerCapture(e.pointerId);
   });
-  stack.addEventListener("dragend", () => {
+
+  stack.addEventListener("pointermove", (e) => {
+    if (!dragState || dragState.key !== g.key) return;
+    const dx = e.clientX - dragState.startX;
+    const dy = e.clientY - dragState.startY;
+    if (!dragState.moved && Math.hypot(dx, dy) < 6) return;
+
+    if (!dragState.moved) {
+      dragState.moved = true;
+      stack.classList.add("dragging");
+      const ghost = stack.cloneNode(true);
+      ghost.className = "stack drag-ghost";
+      const r = stack.getBoundingClientRect();
+      ghost.style.width = `${r.width}px`;
+      ghost.style.height = `${r.height}px`;
+      document.body.appendChild(ghost);
+      dragState.ghost = ghost;
+      dragState.offX = dragState.startX - r.left;
+      dragState.offY = dragState.startY - r.top;
+    }
+
+    dragState.ghost.style.left = `${e.clientX - dragState.offX}px`;
+    dragState.ghost.style.top = `${e.clientY - dragState.offY}px`;
+
+    // The ghost sits under the cursor, so hide it while hit-testing.
+    dragState.ghost.style.display = "none";
+    const under = document.elementFromPoint(e.clientX, e.clientY);
+    dragState.ghost.style.display = "";
+    const targetStack = under && under.closest ? under.closest(".stack") : null;
+
+    if (dragState.target && dragState.target !== targetStack) {
+      dragState.target.classList.remove("drop-target");
+      dragState.target = null;
+    }
+    if (targetStack && targetStack !== stack) {
+      targetStack.classList.add("drop-target");
+      dragState.target = targetStack;
+    }
+  });
+
+  const finish = async (e) => {
+    if (!dragState || dragState.key !== g.key) return;
+    const state = dragState;
+    dragState = null;
+    try {
+      stack.releasePointerCapture(state.pointerId);
+    } catch {}
     stack.classList.remove("dragging");
-    document
-      .querySelectorAll(".stack.drop-target")
-      .forEach((el) => el.classList.remove("drop-target"));
-  });
+    if (state.ghost) state.ghost.remove();
+    if (state.target) state.target.classList.remove("drop-target");
 
-  stack.addEventListener("dragover", (e) => {
-    // Only a stack drag is a valid drop here.
-    if (!e.dataTransfer.types.includes("text/plain")) return;
-    e.preventDefault();
-    e.dataTransfer.dropEffect = "move";
-    if (!stack.classList.contains("dragging")) stack.classList.add("drop-target");
-  });
-  stack.addEventListener("dragleave", () => stack.classList.remove("drop-target"));
+    if (!state.moved) {
+      // A click, not a drag: open the pile.
+      openGrouping = openGrouping === g.key ? null : g.key;
+      renderCollection();
+      return;
+    }
+    if (!state.target) return;
 
-  stack.addEventListener("drop", async (e) => {
-    e.preventDefault();
-    stack.classList.remove("drop-target");
-    const from = e.dataTransfer.getData("text/plain");
-    if (!from || from === g.key) return;
+    const targetKey = state.target.closest(".grouping")?.dataset.key;
+    if (!targetKey || targetKey === g.key) return;
 
-    const keys = new Set([from, g.key]);
+    const keys = new Set([g.key, targetKey]);
     // A dragged member of a selection brings the rest of the selection along.
-    if (selectedGroupings.has(from)) selectedGroupings.forEach((k) => keys.add(k));
+    if (selectedGroupings.has(g.key)) selectedGroupings.forEach((k) => keys.add(k));
 
     groupings = await invoke("library_merge_groupings", {
       path: openCollection.path,
@@ -306,7 +348,10 @@ function wireStackDrag(g, stack) {
     selectedGroupings.clear();
     openGrouping = null;
     renderCollection();
-  });
+  };
+
+  stack.addEventListener("pointerup", finish);
+  stack.addEventListener("pointercancel", finish);
 }
 
 function beginGroupingRename(g, root) {
