@@ -13,6 +13,10 @@ tauri-plugin-dialog = "2"
 serde = { version = "1", features = ["derive"] }
 anyhow = { workspace = true }
 storylight-pipeline = { path = "../../crates/pipeline" }
+storylight-ingest = { path = "../../crates/ingest" }
+base64 = "0.22"
+rayon = "1"
+chrono = "0.4"
 
 [dependencies.windows]
 version = "0.61"

@@ -7,9 +7,13 @@
     :root {
       --bg: #1c1c1f;
       --panel: #242428;
+      --raised: #2b2b30;
       --text: #d8d6d2;
       --dim: #8a8884;
+      --faint: #5f5d5a;
       --accent: #d9a441;
+      --good: #6fae7a;
+      --bad: #cd5a55;
       --line: #333338;
     }
     * { margin: 0; padding: 0; box-sizing: border-box; }
@@ -19,84 +23,220 @@
       color: var(--text);
       font: 13px/1.5 "Segoe UI", system-ui, sans-serif;
       display: grid;
-      grid-template-columns: 1fr 300px;
-      grid-template-rows: 40px 1fr;
-      grid-template-areas: "top top" "viewport panel";
+      grid-template-rows: 44px 1fr;
       user-select: none;
+      overflow: hidden;
     }
     header {
-      grid-area: top;
-      display: flex;
-      align-items: center;
-      gap: 12px;
-      padding: 0 14px;
-      border-bottom: 1px solid var(--line);
+      display: flex; align-items: center; gap: 16px;
+      padding: 0 14px; border-bottom: 1px solid var(--line);
     }
-    header .brand { font-weight: 600; letter-spacing: 0.04em; }
-    header .brand span { color: var(--accent); }
-    #viewport {
-      grid-area: viewport;
-      /* The native wgpu window is positioned over this element. */
-      background: #101012;
+    .brand { font-weight: 600; letter-spacing: .04em; }
+    .brand span { color: var(--accent); }
+    nav { display: flex; gap: 4px; margin-left: 8px; }
+    nav button {
+      background: none; border: 0; color: var(--dim);
+      font: inherit; padding: 6px 12px; border-radius: 5px; cursor: pointer;
     }
+    nav button:hover { background: var(--raised); color: var(--text); }
+    nav button.active { background: var(--raised); color: var(--accent); }
+    .spacer { flex: 1; }
+    .icon-btn {
+      background: none; border: 1px solid var(--line); color: var(--dim);
+      border-radius: 5px; padding: 5px 9px; cursor: pointer; font: inherit;
+    }
+    .icon-btn:hover { color: var(--text); border-color: var(--dim); }
+
+    /* ---------------- views ---------------- */
+    .view { display: none; overflow: hidden; }
+    .view.active { display: grid; }
+
+    /* develop */
+    #view-develop { grid-template-columns: 1fr 300px; }
+    #viewport { background: #101012; }
     aside {
-      grid-area: panel;
-      background: var(--panel);
-      border-left: 1px solid var(--line);
-      padding: 14px;
-      display: flex;
-      flex-direction: column;
-      gap: 16px;
+      background: var(--panel); border-left: 1px solid var(--line);
+      padding: 14px; display: flex; flex-direction: column; gap: 16px;
+      overflow-y: auto;
     }
-    button {
-      background: var(--accent);
-      color: #1a1408;
-      border: 0;
-      border-radius: 4px;
-      padding: 8px 12px;
-      font: inherit;
-      font-weight: 600;
-      cursor: pointer;
+    button.primary {
+      background: var(--accent); color: #1a1408; border: 0; border-radius: 4px;
+      padding: 8px 12px; font: inherit; font-weight: 600; cursor: pointer;
     }
-    button:hover { filter: brightness(1.08); }
-    .control label {
-      display: flex;
-      justify-content: space-between;
-      color: var(--dim);
-      margin-bottom: 4px;
-    }
+    button.primary:hover { filter: brightness(1.08); }
+    button.primary:disabled { opacity: .45; cursor: default; filter: none; }
+    .control label { display: flex; justify-content: space-between; color: var(--dim); margin-bottom: 4px; }
     .control label output { color: var(--text); font-variant-numeric: tabular-nums; }
-    input[type="range"] { width: 100%; accent-color: var(--accent); }
+    input[type=range] { width: 100%; accent-color: var(--accent); }
     .stats {
-      margin-top: auto;
-      border-top: 1px solid var(--line);
-      padding-top: 10px;
-      color: var(--dim);
-      font-variant-numeric: tabular-nums;
-      white-space: pre-line;
+      margin-top: auto; border-top: 1px solid var(--line); padding-top: 10px;
+      color: var(--dim); font-variant-numeric: tabular-nums; white-space: pre-line;
     }
+
+    /* import */
+    #view-import { grid-template-rows: 1fr; overflow-y: auto; }
+    .import-wrap { padding: 22px 26px 60px; max-width: 1100px; width: 100%; margin: 0 auto; }
+    .devices { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin-bottom: 22px; }
+    .device-chip {
+      background: var(--raised); border: 1px solid var(--line); border-radius: 6px;
+      padding: 8px 12px; cursor: pointer; display: flex; gap: 10px; align-items: baseline;
+    }
+    .device-chip.active { border-color: var(--accent); }
+    .device-chip b { font-weight: 600; }
+    .device-chip small { color: var(--dim); }
+    .empty { color: var(--dim); padding: 40px 0; text-align: center; }
+
+    .event {
+      border-top: 1px solid var(--line); padding: 26px 0 22px; position: relative;
+    }
+    .event.imported .thumbs, .event.imported .event-title { opacity: .38; }
+    .event-title {
+      font-size: 30px; font-weight: 300; letter-spacing: -.01em;
+      cursor: text; padding: 2px 6px; margin-left: -6px; border-radius: 5px;
+      display: inline-block; line-height: 1.15;
+    }
+    .event-title:hover { background: var(--raised); }
+    .event-title.named { font-weight: 500; }
+    .event-title-input {
+      font: 300 30px/1.15 "Segoe UI", system-ui, sans-serif;
+      background: var(--raised); color: var(--text); border: 1px solid var(--accent);
+      border-radius: 5px; padding: 2px 6px; margin-left: -6px; width: min(640px, 100%);
+    }
+    .event-meta {
+      color: var(--dim); margin: 6px 0 14px;
+      display: flex; gap: 14px; align-items: center; flex-wrap: wrap;
+      font-variant-numeric: tabular-nums;
+    }
+    .badge {
+      border: 1px solid var(--line); border-radius: 20px; padding: 1px 9px;
+      font-size: 11.5px; color: var(--dim);
+    }
+    .badge.ok { color: var(--good); border-color: #35513a; }
+    .badge.warn { color: var(--accent); border-color: #5a4622; }
+    .badge.err { color: var(--bad); border-color: #5b2f2d; }
+    .dest { color: var(--faint); font-size: 12px; }
+
+    .thumbs { display: flex; gap: 8px; flex-wrap: wrap; }
+    .thumbs.all { display: grid; grid-template-columns: repeat(auto-fill, minmax(132px, 1fr)); }
+    .thumb {
+      width: 168px; height: 112px; border-radius: 4px; background: #131315;
+      object-fit: cover; display: block;
+    }
+    .thumbs.all .thumb { width: 100%; height: 92px; }
+    .thumb.ph { background: linear-gradient(100deg, #131315, #1d1d20, #131315); }
+
+    .actions { display: flex; gap: 8px; align-items: center; margin-top: 14px; flex-wrap: wrap; }
+    .btn {
+      background: var(--raised); color: var(--text); border: 1px solid var(--line);
+      border-radius: 5px; padding: 7px 13px; font: inherit; cursor: pointer;
+    }
+    .btn:hover { border-color: var(--dim); }
+    .btn.danger:hover { border-color: var(--bad); color: var(--bad); }
+    .btn:disabled { opacity: .4; cursor: default; }
+    .link { background: none; border: 0; color: var(--dim); cursor: pointer; font: inherit; text-decoration: underline; }
+    .link:hover { color: var(--text); }
+
+    .progress { height: 4px; background: var(--raised); border-radius: 2px; overflow: hidden; margin-top: 12px; }
+    .progress > div { height: 100%; background: var(--accent); width: 0; transition: width .12s linear; }
+    .progress-note { color: var(--dim); font-size: 12px; margin-top: 6px; font-variant-numeric: tabular-nums; }
+
+    .done-card {
+      margin-top: 14px; background: var(--raised); border: 1px solid var(--line);
+      border-radius: 7px; padding: 14px 16px; display: flex; gap: 10px;
+      align-items: center; flex-wrap: wrap;
+    }
+    .done-card .msg { margin-right: auto; }
+    .done-card .msg small { display: block; color: var(--dim); }
+
+    /* settings */
+    dialog {
+      background: var(--panel); color: var(--text); border: 1px solid var(--line);
+      border-radius: 9px; padding: 20px; width: min(560px, 92vw);
+    }
+    dialog::backdrop { background: rgba(0,0,0,.55); }
+    dialog h2 { font-size: 17px; font-weight: 600; margin-bottom: 4px; }
+    dialog p.hint { color: var(--dim); margin-bottom: 16px; }
+    .field { margin-bottom: 14px; }
+    .field label { display: block; color: var(--dim); margin-bottom: 5px; }
+    .field input[type=text], .field input[type=number] {
+      width: 100%; background: var(--bg); border: 1px solid var(--line);
+      color: var(--text); border-radius: 5px; padding: 8px 10px; font: inherit;
+    }
+    .field .row { display: flex; gap: 8px; }
+    .field .row input { flex: 1; }
+    .checkline { display: flex; gap: 8px; align-items: flex-start; margin-bottom: 14px; }
+    .checkline small { display: block; color: var(--dim); }
+    .dialog-actions { display: flex; gap: 8px; justify-content: flex-end; margin-top: 8px; }
   </style>
 </head>
 <body>
   <header>
     <div class="brand">story<span>light</span></div>
+    <nav>
+      <button id="tab-import" class="active">Import</button>
+      <button id="tab-develop">Develop</button>
+    </nav>
     <div id="filename" style="color: var(--dim)"></div>
+    <div class="spacer"></div>
+    <button class="icon-btn" id="rescan" title="Rescan devices">Rescan</button>
+    <button class="icon-btn" id="open-settings" title="Import settings">&#9881;</button>
   </header>
 
-  <div id="viewport"></div>
+  <!-- ---------------- import ---------------- -->
+  <section id="view-import" class="view active">
+    <div class="import-wrap">
+      <div class="devices" id="devices"></div>
+      <div id="groups"></div>
+    </div>
+  </section>
 
-  <aside>
-    <button id="open">Open photo…</button>
-    <div class="control">
-      <label>Exposure <output id="exposure-out">0.00 EV</output></label>
-      <input type="range" id="exposure" min="-5" max="5" step="0.01" value="0" />
+  <!-- ---------------- develop ---------------- -->
+  <section id="view-develop" class="view">
+    <div id="viewport"></div>
+    <aside>
+      <button class="primary" id="open">Open photo&hellip;</button>
+      <div class="control">
+        <label>Exposure <output id="exposure-out">0.00 EV</output></label>
+        <input type="range" id="exposure" min="-5" max="5" step="0.01" value="0" />
+      </div>
+      <div class="control">
+        <label>Contrast <output id="contrast-out">0</output></label>
+        <input type="range" id="contrast" min="-100" max="100" step="1" value="0" />
+      </div>
+      <div class="stats" id="stats">No image loaded.</div>
+    </aside>
+  </section>
+
+  <dialog id="settings">
+    <h2>Import settings</h2>
+    <p class="hint">Where imported events are filed, and how they are grouped.</p>
+    <div class="field">
+      <label for="lib-root">Library folder</label>
+      <div class="row">
+        <input type="text" id="lib-root" placeholder="E:\Photography" />
+        <button class="btn" id="browse-root">Browse&hellip;</button>
+      </div>
     </div>
-    <div class="control">
-      <label>Contrast <output id="contrast-out">0</output></label>
-      <input type="range" id="contrast" min="-100" max="100" step="1" value="0" />
+    <div class="field">
+      <label for="tmpl">Subfolder pattern &mdash; tokens: {name} {yyyy} {mm} {dd} {date}</label>
+      <input type="text" id="tmpl" />
+      <div class="dest" id="tmpl-preview" style="margin-top:6px"></div>
     </div>
-    <div class="stats" id="stats">No image loaded.</div>
-  </aside>
+    <div class="field">
+      <label for="gap">Start a new event after a gap of (seconds)</label>
+      <input type="number" id="gap" min="5" max="3600" />
+    </div>
+    <div class="checkline">
+      <input type="checkbox" id="verify" />
+      <label for="verify" style="margin:0">Verify every file after copying
+        <small>Re-reads each copy and compares content hashes. Required before Storylight will offer to delete originals.</small>
+      </label>
+    </div>
+    <div class="dialog-actions">
+      <button class="btn" id="settings-cancel">Cancel</button>
+      <button class="primary" id="settings-save">Save</button>
+    </div>
+  </dialog>
 
   <script src="./main.js"></script>
 </body>

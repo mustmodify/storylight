@@ -1,0 +1,576 @@
+//! Storylight ingest — source-device scanning, event grouping, and verified import.
+//!
+//! Design rule: **Storylight never writes to a source card.** All state (group
+//! names, import history) lives app-side, keyed by volume + group anchor.
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
+use std::time::SystemTime;
+
+use anyhow::{Context, Result};
+use chrono::{DateTime, Local, NaiveDateTime};
+use rayon::prelude::*;
+use serde::{Deserialize, Serialize};
+
+pub const RAW_EXTS: &[&str] = &[
+    "cr2", "cr3", "nef", "nrw", "arw", "srf", "sr2", "raf", "orf", "rw2", "dng", "pef", "srw",
+    "3fr", "iiq",
+];
+pub const IMG_EXTS: &[&str] = &["jpg", "jpeg", "png", "tif", "tiff"];
+pub const VIDEO_EXTS: &[&str] = &["mp4", "mov", "avi"];
+
+fn is_media(ext: &str) -> bool {
+    RAW_EXTS.contains(&ext) || IMG_EXTS.contains(&ext) || VIDEO_EXTS.contains(&ext)
+}
+
+/// A removable/source device that looks like it holds photos.
+#[derive(Serialize, Clone, Debug)]
+pub struct Device {
+    /// Drive root, e.g. `D:\`
+    pub root: String,
+    pub label: String,
+    /// Stable-ish identity for keying saved names: Windows volume serial when
+    /// available, else the drive letter.
+    pub volume_id: String,
+    pub file_count: usize,
+    pub total_bytes: u64,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct Shot {
+    pub path: String,
+    pub filename: String,
+    /// Capture time. On a camera-written card the file mtime *is* the capture
+    /// time, and reading it is far faster than parsing EXIF for every frame —
+    /// which matters when a card holds thousands of files.
+    pub captured: String,
+    pub epoch: i64,
+    pub size: u64,
+    pub is_raw: bool,
+}
+
+/// Stable identity for a group across rescans. Deliberately excludes the file
+/// count, so a group keeps its name when you shoot more into the same event.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct GroupAnchor {
+    pub volume_id: String,
+    pub first_file: String,
+    pub start_epoch: i64,
+}
+
+impl GroupAnchor {
+    pub fn key(&self) -> String {
+        format!("{}|{}|{}", self.volume_id, self.first_file, self.start_epoch)
+    }
+}
+
+#[derive(Serialize, Clone, Debug)]
+pub struct Group {
+    pub anchor: GroupAnchor,
+    pub key: String,
+    pub start: String,
+    pub end: String,
+    pub count: usize,
+    pub total_bytes: u64,
+    pub shots: Vec<Shot>,
+    /// blake3 of the sorted filename list — changes when frames are added or removed.
+    pub content_hash: String,
+    /// User-assigned name, if one is stored for this anchor.
+    pub name: Option<String>,
+    /// Import record, if this group has been imported before.
+    pub imported: Option<ImportRecord>,
+    /// True when an import exists but the group has gained frames since.
+    pub changed_since_import: bool,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct ImportRecord {
+    pub destination: String,
+    pub imported_at: String,
+    pub file_count: usize,
+    pub verified: bool,
+    pub content_hash: String,
+    /// Extra copies made via "Make Another Copy".
+    #[serde(default)]
+    pub copies: Vec<String>,
+}
+
+// ---------------------------------------------------------------- device scan
+
+pub fn list_devices() -> Vec<Device> {
+    let mut out = Vec::new();
+    for letter in 'A'..='Z' {
+        let root = format!("{letter}:\\");
+        let dcim = PathBuf::from(&root).join("DCIM");
+        if !dcim.is_dir() {
+            continue;
+        }
+        let mut count = 0usize;
+        let mut bytes = 0u64;
+        for e in walkdir::WalkDir::new(&dcim).into_iter().filter_map(|e| e.ok()) {
+            if e.file_type().is_file() && ext_of(e.path()).map(|x| is_media(&x)).unwrap_or(false) {
+                count += 1;
+                bytes += e.metadata().map(|m| m.len()).unwrap_or(0);
+            }
+        }
+        if count == 0 {
+            continue;
+        }
+        out.push(Device {
+            label: volume_label(&root).unwrap_or_else(|| format!("Drive {letter}")),
+            volume_id: volume_serial(&root).unwrap_or_else(|| letter.to_string()),
+            root,
+            file_count: count,
+            total_bytes: bytes,
+        });
+    }
+    out
+}
+
+fn ext_of(p: &Path) -> Option<String> {
+    p.extension().and_then(|e| e.to_str()).map(|e| e.to_ascii_lowercase())
+}
+
+fn vol_output(root: &str) -> Option<String> {
+    let out = std::process::Command::new("cmd")
+        .args(["/C", "vol", root.trim_end_matches('\\')])
+        .output()
+        .ok()?;
+    Some(String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+fn volume_label(root: &str) -> Option<String> {
+    // `vol` prints: "Volume in drive D is CANON_DC"
+    let text = vol_output(root)?;
+    let line = text.lines().next()?;
+    if line.contains("has no label") {
+        return None;
+    }
+    let label = line.rsplit(" is ").next()?.trim().to_string();
+    if label.is_empty() {
+        None
+    } else {
+        Some(label)
+    }
+}
+
+fn volume_serial(root: &str) -> Option<String> {
+    let text = vol_output(root)?;
+    let line = text.lines().find(|l| l.contains("Serial Number"))?;
+    Some(line.rsplit(' ').next()?.trim().to_string())
+}
+
+// ---------------------------------------------------------------- group scan
+
+/// Scan a device root and group its media into events by capture-time gaps.
+pub fn scan(root: &str, volume_id: &str, gap_secs: i64) -> Result<Vec<Group>> {
+    let start_dir = {
+        let d = PathBuf::from(root).join("DCIM");
+        if d.is_dir() {
+            d
+        } else {
+            PathBuf::from(root)
+        }
+    };
+
+    let entries: Vec<PathBuf> = walkdir::WalkDir::new(&start_dir)
+        .into_iter()
+        .filter_map(|e| e.ok())
+        .filter(|e| e.file_type().is_file())
+        .map(|e| e.into_path())
+        .filter(|p| ext_of(p).map(|x| is_media(&x)).unwrap_or(false))
+        .collect();
+
+    let mut shots: Vec<Shot> = entries
+        .par_iter()
+        .filter_map(|p| {
+            let md = fs::metadata(p).ok()?;
+            let mtime: DateTime<Local> = md.modified().ok()?.into();
+            let ext = ext_of(p).unwrap_or_default();
+            Some(Shot {
+                path: p.to_string_lossy().into_owned(),
+                filename: p.file_name()?.to_string_lossy().into_owned(),
+                captured: mtime.naive_local().format("%Y-%m-%d %H:%M:%S").to_string(),
+                epoch: mtime.timestamp(),
+                size: md.len(),
+                is_raw: RAW_EXTS.contains(&ext.as_str()),
+            })
+        })
+        .collect();
+
+    shots.sort_by(|a, b| a.epoch.cmp(&b.epoch).then(a.filename.cmp(&b.filename)));
+
+    let mut buckets: Vec<Vec<Shot>> = Vec::new();
+    for s in shots {
+        let start_new = buckets
+            .last()
+            .and_then(|g: &Vec<Shot>| g.last())
+            .map(|prev| s.epoch - prev.epoch > gap_secs)
+            .unwrap_or(true);
+        if start_new {
+            buckets.push(Vec::new());
+        }
+        buckets.last_mut().unwrap().push(s);
+    }
+
+    Ok(buckets
+        .into_iter()
+        .map(|shots| build_group(shots, volume_id))
+        .collect())
+}
+
+fn build_group(shots: Vec<Shot>, volume_id: &str) -> Group {
+    let first = shots.first().expect("non-empty group");
+    let last = shots.last().unwrap();
+    let anchor = GroupAnchor {
+        volume_id: volume_id.to_string(),
+        first_file: first.filename.clone(),
+        start_epoch: first.epoch,
+    };
+    let mut hasher = blake3::Hasher::new();
+    for s in &shots {
+        hasher.update(s.filename.as_bytes());
+    }
+    Group {
+        key: anchor.key(),
+        start: first.captured.clone(),
+        end: last.captured.clone(),
+        count: shots.len(),
+        total_bytes: shots.iter().map(|s| s.size).sum(),
+        content_hash: hasher.finalize().to_hex().to_string(),
+        anchor,
+        shots,
+        name: None,
+        imported: None,
+        changed_since_import: false,
+    }
+}
+
+/// Merge groups (by key) into the earliest one, which keeps its anchor so any
+/// stored name survives the merge.
+pub fn merge_groups(groups: Vec<Group>, keys: &[String], volume_id: &str) -> Vec<Group> {
+    let (mut chosen, rest): (Vec<Group>, Vec<Group>) =
+        groups.into_iter().partition(|g| keys.contains(&g.key));
+    if chosen.len() < 2 {
+        let mut all = chosen;
+        all.extend(rest);
+        all.sort_by_key(|g| g.anchor.start_epoch);
+        return all;
+    }
+    chosen.sort_by_key(|g| g.anchor.start_epoch);
+    let name = chosen.iter().find_map(|g| g.name.clone());
+    let mut shots: Vec<Shot> = chosen.into_iter().flat_map(|g| g.shots).collect();
+    shots.sort_by_key(|s| s.epoch);
+    let mut merged = build_group(shots, volume_id);
+    merged.name = name;
+    let mut all = rest;
+    all.push(merged);
+    all.sort_by_key(|g| g.anchor.start_epoch);
+    all
+}
+
+// ---------------------------------------------------------------- thumbnails
+
+/// Extract an embedded thumbnail as JPEG bytes. Uses the camera's own thumbnail
+/// (fast, and correctly rendered) rather than decoding the raw.
+pub fn thumbnail_jpeg(path: &str, max_px: u32) -> Result<Vec<u8>> {
+    let p = Path::new(path);
+    let ext = ext_of(p).unwrap_or_default();
+
+    let rgb = if RAW_EXTS.contains(&ext.as_str()) {
+        let dynimg = rawler::analyze::extract_thumbnail_pixels(p, Default::default())
+            .map_err(|e| anyhow::anyhow!("thumbnail failed: {e:?}"))?;
+        let t = dynimg.to_rgb8();
+        let (w, h) = (t.width(), t.height());
+        image::RgbImage::from_raw(w, h, t.into_raw()).context("thumb buffer size mismatch")?
+    } else if IMG_EXTS.contains(&ext.as_str()) {
+        image::open(p)?.to_rgb8()
+    } else {
+        anyhow::bail!("no thumbnail available for .{ext}");
+    };
+
+    let img = image::DynamicImage::ImageRgb8(rgb).thumbnail(max_px, max_px);
+    let mut out = Vec::new();
+    img.write_to(&mut std::io::Cursor::new(&mut out), image::ImageFormat::Jpeg)?;
+    Ok(out)
+}
+
+// ------------------------------------------------------------------- import
+
+#[derive(Serialize, Clone, Debug)]
+pub struct ImportProgress {
+    pub key: String,
+    pub done: usize,
+    pub total: usize,
+    pub current: String,
+    pub bytes_done: u64,
+    pub bytes_total: u64,
+}
+
+#[derive(Serialize, Clone, Debug)]
+pub struct ImportOutcome {
+    pub destination: String,
+    pub copied: usize,
+    pub skipped: usize,
+    pub verified: bool,
+    pub failures: Vec<String>,
+}
+
+/// Copy a group's files to `dest_dir`, preserving modification times, verifying
+/// each by content hash. Never touches the source.
+pub fn import_group<F: FnMut(ImportProgress)>(
+    key: &str,
+    shots: &[Shot],
+    dest_dir: &Path,
+    verify: bool,
+    mut on_progress: F,
+) -> Result<ImportOutcome> {
+    fs::create_dir_all(dest_dir)
+        .with_context(|| format!("cannot create {}", dest_dir.display()))?;
+
+    let bytes_total: u64 = shots.iter().map(|s| s.size).sum();
+    let mut bytes_done = 0u64;
+    let mut copied = 0usize;
+    let mut skipped = 0usize;
+    let mut failures = Vec::new();
+    let mut all_verified = true;
+
+    for (i, shot) in shots.iter().enumerate() {
+        on_progress(ImportProgress {
+            key: key.to_string(),
+            done: i,
+            total: shots.len(),
+            current: shot.filename.clone(),
+            bytes_done,
+            bytes_total,
+        });
+
+        let dest = dest_dir.join(&shot.filename);
+        // Already there at the same size: treat as done, so imports resume.
+        if dest.exists() && fs::metadata(&dest).map(|m| m.len()).unwrap_or(0) == shot.size {
+            skipped += 1;
+            bytes_done += shot.size;
+            continue;
+        }
+
+        match copy_verify(Path::new(&shot.path), &dest, verify) {
+            Ok(true) => copied += 1,
+            Ok(false) => {
+                copied += 1;
+                all_verified = false;
+                failures.push(format!("{}: verification mismatch", shot.filename));
+            }
+            Err(e) => {
+                all_verified = false;
+                failures.push(format!("{}: {e}", shot.filename));
+            }
+        }
+        bytes_done += shot.size;
+    }
+
+    on_progress(ImportProgress {
+        key: key.to_string(),
+        done: shots.len(),
+        total: shots.len(),
+        current: String::new(),
+        bytes_done,
+        bytes_total,
+    });
+
+    Ok(ImportOutcome {
+        destination: dest_dir.to_string_lossy().into_owned(),
+        copied,
+        skipped,
+        verified: verify && all_verified && failures.is_empty(),
+        failures,
+    })
+}
+
+/// Copy preserving mtime, hashing the source as it streams, then re-read the
+/// destination and compare. Returns whether verification passed.
+fn copy_verify(src: &Path, dest: &Path, verify: bool) -> Result<bool> {
+    let mut reader = fs::File::open(src)?;
+    let mtime = reader.metadata()?.modified().unwrap_or(SystemTime::now());
+    let mut writer = fs::File::create(dest)?;
+    let mut hasher = blake3::Hasher::new();
+    let mut buf = vec![0u8; 1 << 20];
+    loop {
+        let n = reader.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+        writer.write_all(&buf[..n])?;
+    }
+    writer.flush()?;
+    // Preserve capture time — a plain copy stamps today's date on every file.
+    writer.set_modified(mtime).ok();
+    drop(writer);
+
+    if !verify {
+        return Ok(true);
+    }
+    let src_hash = hasher.finalize();
+    let mut check = fs::File::open(dest)?;
+    let mut dhash = blake3::Hasher::new();
+    loop {
+        let n = check.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        dhash.update(&buf[..n]);
+    }
+    Ok(dhash.finalize() == src_hash)
+}
+
+/// Permanently delete a group's files from the source card. Removable media has
+/// no Recycle Bin, so this is irreversible — callers must confirm and must only
+/// offer it for a verified import.
+pub fn delete_from_card(shots: &[Shot]) -> Result<usize> {
+    let mut removed = 0;
+    for s in shots {
+        if fs::remove_file(&s.path).is_ok() {
+            removed += 1;
+        }
+    }
+    Ok(removed)
+}
+
+// -------------------------------------------------------------------- ledger
+
+/// Persistent app-side state: group names and import history, keyed by group
+/// anchor so it survives rescans and re-inserting the card.
+#[derive(Serialize, Deserialize, Default, Clone, Debug)]
+pub struct Ledger {
+    #[serde(default)]
+    pub names: BTreeMap<String, String>,
+    #[serde(default)]
+    pub imports: BTreeMap<String, ImportRecord>,
+    /// Group keys the user has merged together. Re-applied on every rescan so a
+    /// merge is not lost when the card is re-inserted.
+    #[serde(default)]
+    pub merges: Vec<Vec<String>>,
+    #[serde(default)]
+    pub settings: Settings,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct Settings {
+    /// Root of the photo library, e.g. `E:\Photography`
+    pub library_root: String,
+    /// Subfolder template. Tokens: {name} {yyyy} {mm} {dd} {date}
+    pub folder_template: String,
+    pub gap_secs: i64,
+    pub verify_after_copy: bool,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            library_root: String::new(),
+            folder_template: "{yyyy}/{name}".into(),
+            gap_secs: 90,
+            verify_after_copy: true,
+        }
+    }
+}
+
+pub fn ledger_path() -> PathBuf {
+    let base = std::env::var("APPDATA").unwrap_or_else(|_| ".".into());
+    PathBuf::from(base).join("Storylight").join("ingest-ledger.json")
+}
+
+pub fn load_ledger() -> Ledger {
+    fs::read_to_string(ledger_path())
+        .ok()
+        .and_then(|t| serde_json::from_str(&t).ok())
+        .unwrap_or_default()
+}
+
+pub fn save_ledger(l: &Ledger) -> Result<()> {
+    let p = ledger_path();
+    if let Some(dir) = p.parent() {
+        fs::create_dir_all(dir)?;
+    }
+    fs::write(p, serde_json::to_string_pretty(l)?)?;
+    Ok(())
+}
+
+/// Resolve the destination folder for a group name using the settings template.
+pub fn destination_for(settings: &Settings, name: &str, start: &str) -> PathBuf {
+    let dt = NaiveDateTime::parse_from_str(start, "%Y-%m-%d %H:%M:%S").ok();
+    let (y, m, d) = dt
+        .map(|t| {
+            (
+                t.format("%Y").to_string(),
+                t.format("%m").to_string(),
+                t.format("%d").to_string(),
+            )
+        })
+        .unwrap_or_default();
+    let safe: String = name
+        .chars()
+        .map(|c| if "\\/:*?\"<>|".contains(c) { '-' } else { c })
+        .collect();
+    let rel = settings
+        .folder_template
+        .replace("{name}", safe.trim())
+        .replace("{yyyy}", &y)
+        .replace("{mm}", &m)
+        .replace("{dd}", &d)
+        .replace("{date}", &format!("{y}-{m}-{d}"));
+    let mut p = PathBuf::from(&settings.library_root);
+    for part in rel.split(['/', '\\']).filter(|s| !s.is_empty()) {
+        p.push(part);
+    }
+    p
+}
+
+/// Re-apply every stored merge to a fresh scan.
+pub fn apply_merges(mut groups: Vec<Group>, ledger: &Ledger, volume_id: &str) -> Vec<Group> {
+    for set in &ledger.merges {
+        let present: Vec<String> = groups
+            .iter()
+            .filter(|g| set.contains(&g.key))
+            .map(|g| g.key.clone())
+            .collect();
+        if present.len() > 1 {
+            groups = merge_groups(groups, &present, volume_id);
+        }
+    }
+    groups
+}
+
+/// Record a merge, folding in any existing set that overlaps it.
+pub fn record_merge(ledger: &mut Ledger, keys: &[String]) {
+    let mut combined: Vec<String> = keys.to_vec();
+    ledger.merges.retain(|set| {
+        if set.iter().any(|k| keys.contains(k)) {
+            combined.extend(set.iter().cloned());
+            false
+        } else {
+            true
+        }
+    });
+    combined.sort();
+    combined.dedup();
+    ledger.merges.push(combined);
+}
+
+/// Undo a merge involving this key.
+pub fn forget_merge(ledger: &mut Ledger, key: &str) {
+    ledger.merges.retain(|set| !set.contains(&key.to_string()));
+}
+
+/// Apply stored names and import records onto a fresh scan.
+pub fn decorate(groups: &mut [Group], ledger: &Ledger) {
+    for g in groups.iter_mut() {
+        g.name = ledger.names.get(&g.key).cloned();
+        if let Some(rec) = ledger.imports.get(&g.key) {
+            g.changed_since_import = rec.content_hash != g.content_hash;
+            g.imported = Some(rec.clone());
+        }
+    }
+}

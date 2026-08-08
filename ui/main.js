@@ -1,26 +1,508 @@
-// Storylight Phase 0 UI.
+// Storylight UI — import + develop.
 const { invoke } = window.__TAURI__.core;
 const { open } = window.__TAURI__.dialog;
+const { listen } = window.__TAURI__.event;
 
-const viewportEl = document.getElementById("viewport");
-const statsEl = document.getElementById("stats");
-const filenameEl = document.getElementById("filename");
-const exposureEl = document.getElementById("exposure");
-const contrastEl = document.getElementById("contrast");
-const exposureOut = document.getElementById("exposure-out");
-const contrastOut = document.getElementById("contrast-out");
+const $ = (id) => document.getElementById(id);
+const esc = (s) =>
+  String(s).replace(/[&<>"']/g, (c) =>
+    ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c])
+  );
 
-// Keep the native viewport window glued to the #viewport div.
+// ------------------------------------------------------------------ views
+
+const views = { import: $("view-import"), develop: $("view-develop") };
+const tabs = { import: $("tab-import"), develop: $("tab-develop") };
+
+function showView(name) {
+  for (const [k, el] of Object.entries(views)) el.classList.toggle("active", k === name);
+  for (const [k, el] of Object.entries(tabs)) el.classList.toggle("active", k === name);
+  // The GPU viewport is a native window: hide it when we leave Develop,
+  // otherwise it floats above the import screen.
+  if (name === "develop") syncViewportRect();
+  else invoke("set_viewport_rect", { x: 0, y: 0, w: 0, h: 0 }).catch(() => {});
+}
+tabs.import.onclick = () => showView("import");
+tabs.develop.onclick = () => showView("develop");
+
+// ------------------------------------------------------------------ helpers
+
+const fmtBytes = (b) => {
+  if (b > 1e9) return (b / 1e9).toFixed(1) + " GB";
+  if (b > 1e6) return Math.round(b / 1e6) + " MB";
+  return Math.round(b / 1e3) + " KB";
+};
+const MONTHS = ["January","February","March","April","May","June","July","August","September","October","November","December"];
+function prettyDate(s) {
+  // "2026-08-08 12:27:46"
+  const [d, t] = s.split(" ");
+  const [y, m, day] = d.split("-").map(Number);
+  let [hh, mm] = t.split(":").map(Number);
+  const ap = hh >= 12 ? "pm" : "am";
+  hh = hh % 12 || 12;
+  return `${MONTHS[m - 1]} ${day}, ${y} · ${hh}:${String(mm).padStart(2, "0")}${ap}`;
+}
+function timeRange(a, b) {
+  const t = (s) => {
+    let [hh, mm] = s.split(" ")[1].split(":").map(Number);
+    const ap = hh >= 12 ? "pm" : "am";
+    hh = hh % 12 || 12;
+    return `${hh}:${String(mm).padStart(2, "0")}${ap}`;
+  };
+  return t(a) === t(b) ? t(a) : `${t(a)} – ${t(b)}`;
+}
+
+// ------------------------------------------------------------------ state
+
+let devices = [];
+let device = null;
+let groups = [];
+let settings = null;
+let expanded = new Set();
+let selected = new Set();
+const thumbCache = new Map();
+
+// ------------------------------------------------------------------ devices
+
+async function loadDevices() {
+  $("groups").innerHTML = `<div class="empty">Looking for cards…</div>`;
+  devices = await invoke("ingest_devices");
+  const el = $("devices");
+  if (!devices.length) {
+    el.innerHTML = "";
+    $("groups").innerHTML =
+      `<div class="empty">No camera card found.<br><small>Insert a card with a DCIM folder and press Rescan.</small></div>`;
+    return;
+  }
+  if (!device || !devices.find((d) => d.volume_id === device.volume_id)) device = devices[0];
+  el.innerHTML = devices
+    .map(
+      (d) => `<div class="device-chip ${d.volume_id === device.volume_id ? "active" : ""}"
+                   data-vol="${esc(d.volume_id)}">
+        <b>${esc(d.label)}</b>
+        <small>${esc(d.root)} · ${d.file_count} files · ${fmtBytes(d.total_bytes)}</small>
+      </div>`
+    )
+    .join("");
+  el.querySelectorAll(".device-chip").forEach((c) => {
+    c.onclick = () => {
+      device = devices.find((d) => d.volume_id === c.dataset.vol);
+      loadDevices().then(scan);
+    };
+  });
+  await scan();
+}
+
+async function scan() {
+  if (!device) return;
+  $("groups").innerHTML = `<div class="empty">Reading ${esc(device.label)}…</div>`;
+  try {
+    groups = await invoke("ingest_scan", { root: device.root, volumeId: device.volume_id });
+    render();
+  } catch (e) {
+    $("groups").innerHTML = `<div class="empty">Could not read the card: ${esc(e)}</div>`;
+  }
+}
+
+// ------------------------------------------------------------------ render
+
+function render() {
+  if (!groups.length) {
+    $("groups").innerHTML = `<div class="empty">No photos on this card.</div>`;
+    return;
+  }
+  $("groups").innerHTML = groups.map(groupHtml).join("");
+  groups.forEach(wireGroup);
+  loadThumbs();
+}
+
+function groupHtml(g) {
+  const title = g.name || prettyDate(g.start);
+  const imported = g.imported;
+  const isOpen = expanded.has(g.key);
+  const shown = isOpen ? g.shots : g.shots.slice(0, 6);
+  const raws = g.shots.filter((s) => s.is_raw).length;
+
+  let badges = "";
+  if (imported) {
+    badges += imported.verified
+      ? `<span class="badge ok">Imported &amp; verified</span>`
+      : `<span class="badge err">Imported, NOT verified</span>`;
+    if (g.changed_since_import)
+      badges += `<span class="badge warn">Card changed since import</span>`;
+    if (imported.copies.length)
+      badges += `<span class="badge">${imported.copies.length} extra cop${
+        imported.copies.length === 1 ? "y" : "ies"
+      }</span>`;
+  }
+
+  const meta = `
+    <div class="event-meta">
+      ${g.name ? `<span>${esc(prettyDate(g.start))}</span>` : ""}
+      <span>${timeRange(g.start, g.end)}</span>
+      <span>${g.count} photo${g.count === 1 ? "" : "s"}${
+    raws && raws !== g.count ? ` (${raws} raw)` : ""
+  }</span>
+      <span>${fmtBytes(g.total_bytes)}</span>
+      ${badges}
+    </div>`;
+
+  const thumbs = `
+    <div class="thumbs ${isOpen ? "all" : ""}" data-key="${esc(g.key)}">
+      ${shown
+        .map(
+          (s) =>
+            `<img class="thumb ph" data-path="${esc(s.path)}" title="${esc(s.filename)}" alt="">`
+        )
+        .join("")}
+    </div>`;
+
+  const more =
+    g.count > 6
+      ? `<button class="link" data-act="expand">${
+          isOpen ? "Show fewer" : `See all ${g.count} images`
+        }</button>`
+      : "";
+
+  const mergeBox = `<label style="display:flex;gap:6px;align-items:center;color:var(--dim)">
+      <input type="checkbox" data-act="select" ${selected.has(g.key) ? "checked" : ""}> merge</label>`;
+
+  let actions;
+  if (imported) {
+    actions = `
+      <button class="btn" data-act="open">Open collection</button>
+      <button class="btn" data-act="copy">Make another copy</button>
+      <button class="btn danger" data-act="delete">Delete from card</button>
+      ${more} ${mergeBox}
+      <span class="dest">${esc(imported.destination)}</span>`;
+  } else {
+    actions = `
+      <button class="btn primary" data-act="import">Import ${g.count} photos</button>
+      ${more} ${mergeBox}
+      <span class="dest" data-role="dest"></span>`;
+  }
+
+  return `
+    <div class="event ${imported && !g.changed_since_import ? "imported" : ""}" data-key="${esc(g.key)}">
+      <div class="event-title ${g.name ? "named" : ""}" data-act="rename"
+           title="Click to name this event">${esc(title)}</div>
+      ${meta}
+      ${thumbs}
+      <div class="actions">${actions}</div>
+      <div class="progress" style="display:none"><div></div></div>
+      <div class="progress-note" style="display:none"></div>
+      <div class="done-slot"></div>
+    </div>`;
+}
+
+function wireGroup(g) {
+  const root = document.querySelector(`.event[data-key="${CSS.escape(g.key)}"]`);
+  if (!root) return;
+  const act = (name) => root.querySelector(`[data-act="${name}"]`);
+
+  act("rename").onclick = () => beginRename(g, root);
+
+  const exp = act("expand");
+  if (exp)
+    exp.onclick = () => {
+      expanded.has(g.key) ? expanded.delete(g.key) : expanded.add(g.key);
+      render();
+    };
+
+  const sel = act("select");
+  if (sel)
+    sel.onchange = () => {
+      sel.checked ? selected.add(g.key) : selected.delete(g.key);
+      updateMergeBar();
+    };
+
+  const imp = act("import");
+  if (imp) imp.onclick = () => runImport(g, root, false);
+
+  const cp = act("copy");
+  if (cp) cp.onclick = () => runImport(g, root, true);
+
+  const op = act("open");
+  if (op)
+    op.onclick = () =>
+      invoke("ingest_reveal", { path: g.imported.destination }).catch((e) => alert(e));
+
+  const del = act("delete");
+  if (del) del.onclick = () => confirmDelete(g);
+
+  // Show where an un-imported group would land.
+  const destEl = root.querySelector('[data-role="dest"]');
+  if (destEl) {
+    invoke("ingest_destination", { name: g.name || "", start: g.start })
+      .then((d) => {
+        destEl.textContent = g.name ? `→ ${d}` : "Name this event to choose its folder";
+      })
+      .catch(() => {});
+  }
+}
+
+function beginRename(g, root) {
+  const el = root.querySelector(".event-title");
+  const input = document.createElement("input");
+  input.className = "event-title-input";
+  input.value = g.name || "";
+  input.placeholder = prettyDate(g.start);
+  el.replaceWith(input);
+  input.focus();
+  input.select();
+  const commit = async (save) => {
+    if (save) {
+      await invoke("ingest_set_name", { key: g.key, name: input.value });
+      g.name = input.value.trim() || null;
+    }
+    render();
+  };
+  input.onkeydown = (e) => {
+    if (e.key === "Enter") commit(true);
+    if (e.key === "Escape") commit(false);
+  };
+  input.onblur = () => commit(true);
+}
+
+// ------------------------------------------------------------------ merge
+
+function updateMergeBar() {
+  let bar = $("merge-bar");
+  if (selected.size < 2) {
+    if (bar) bar.remove();
+    return;
+  }
+  if (!bar) {
+    bar = document.createElement("div");
+    bar.id = "merge-bar";
+    bar.style.cssText =
+      "position:fixed;left:50%;transform:translateX(-50%);bottom:22px;background:var(--raised);" +
+      "border:1px solid var(--accent);border-radius:8px;padding:10px 14px;display:flex;gap:10px;align-items:center";
+    document.body.appendChild(bar);
+  }
+  bar.innerHTML = `<span>${selected.size} events selected</span>
+    <button class="btn" id="do-merge">Merge into one</button>
+    <button class="link" id="clear-merge">Cancel</button>`;
+  $("do-merge").onclick = async () => {
+    groups = await invoke("ingest_merge", {
+      root: device.root,
+      volumeId: device.volume_id,
+      keys: [...selected],
+    });
+    selected.clear();
+    updateMergeBar();
+    render();
+  };
+  $("clear-merge").onclick = () => {
+    selected.clear();
+    updateMergeBar();
+    render();
+  };
+}
+
+// ------------------------------------------------------------------ thumbs
+
+async function loadThumbs() {
+  const imgs = [...document.querySelectorAll("img.thumb")];
+  const todo = [];
+  for (const img of imgs) {
+    const cached = thumbCache.get(img.dataset.path);
+    if (cached) {
+      img.src = cached;
+      img.classList.remove("ph");
+    } else todo.push(img);
+  }
+  // Batch so a 500-frame group streams in instead of stalling on one call.
+  const BATCH = 12;
+  for (let i = 0; i < todo.length; i += BATCH) {
+    const slice = todo.slice(i, i + BATCH);
+    const uris = await invoke("ingest_thumbs", {
+      paths: slice.map((e) => e.dataset.path),
+      maxPx: 320,
+    });
+    slice.forEach((img, j) => {
+      if (!uris[j]) return;
+      thumbCache.set(img.dataset.path, uris[j]);
+      img.src = uris[j];
+      img.classList.remove("ph");
+    });
+  }
+}
+
+// ------------------------------------------------------------------ import
+
+listen("ingest://progress", (e) => {
+  const p = e.payload;
+  const root = document.querySelector(`.event[data-key="${CSS.escape(p.key)}"]`);
+  if (!root) return;
+  const bar = root.querySelector(".progress");
+  const note = root.querySelector(".progress-note");
+  bar.style.display = "block";
+  note.style.display = "block";
+  bar.firstElementChild.style.width = `${(p.bytes_done / Math.max(p.bytes_total, 1)) * 100}%`;
+  note.textContent = p.current
+    ? `Copying ${p.done + 1} of ${p.total} — ${p.current} (${fmtBytes(p.bytes_done)} of ${fmtBytes(
+        p.bytes_total
+      )})`
+    : `Verifying…`;
+});
+
+async function runImport(g, root, extraCopy) {
+  let dest = null;
+  if (extraCopy) {
+    dest = await open({ directory: true, title: "Choose a folder for the extra copy" });
+    if (!dest) return;
+  } else {
+    if (!settings.library_root.trim()) {
+      alert("Choose a library folder first (the cog, top right).");
+      return openSettings();
+    }
+    if (!g.name) {
+      alert("Name this event first — click the date heading. The name becomes its folder.");
+      return;
+    }
+  }
+
+  root.querySelectorAll("button").forEach((b) => (b.disabled = true));
+  try {
+    const res = await invoke("ingest_import", {
+      key: g.key,
+      name: g.name || "",
+      start: g.start,
+      contentHash: g.content_hash,
+      shots: g.shots,
+      overrideDest: dest,
+      extraCopy,
+    });
+    g.imported = res.record;
+    g.changed_since_import = false;
+    showDone(g, root, res.outcome, extraCopy);
+  } catch (e) {
+    root.querySelector(".progress-note").textContent = `Import failed: ${e}`;
+    root.querySelectorAll("button").forEach((b) => (b.disabled = false));
+  }
+}
+
+function showDone(g, root, outcome, wasCopy) {
+  root.querySelector(".progress").style.display = "none";
+  root.querySelector(".progress-note").style.display = "none";
+  const ok = outcome.verified;
+  const slot = root.querySelector(".done-slot");
+  slot.innerHTML = `
+    <div class="done-card">
+      <div class="msg">
+        <b>${ok ? "Imported and verified" : "Imported with problems"}</b>
+        <small>${outcome.copied} copied${
+    outcome.skipped ? `, ${outcome.skipped} already there` : ""
+  } → ${esc(outcome.destination)}</small>
+        ${
+          outcome.failures.length
+            ? `<small style="color:var(--bad)">${esc(outcome.failures.slice(0, 3).join("; "))}</small>`
+            : ""
+        }
+      </div>
+      ${
+        ok && !wasCopy
+          ? `<button class="btn danger" data-done="delete">Delete from card</button>`
+          : ""
+      }
+      <button class="btn" data-done="copy">Make another copy</button>
+      <button class="btn primary" data-done="done">Done</button>
+    </div>`;
+  const q = (n) => slot.querySelector(`[data-done="${n}"]`);
+  if (q("delete")) q("delete").onclick = () => confirmDelete(g);
+  q("copy").onclick = () => runImport(g, root, true);
+  q("done").onclick = () => render();
+}
+
+async function confirmDelete(g) {
+  if (!g.imported?.verified) {
+    alert("Storylight only deletes originals after a verified import.");
+    return;
+  }
+  const ok = confirm(
+    `Permanently delete ${g.count} photos from the card?\n\n` +
+      `They are copied and verified at:\n${g.imported.destination}\n\n` +
+      `Cards have no Recycle Bin — this cannot be undone.`
+  );
+  if (!ok) return;
+  try {
+    const n = await invoke("ingest_delete_from_card", {
+      key: g.key,
+      contentHash: g.content_hash,
+      shots: g.shots,
+    });
+    alert(`Deleted ${n} files from the card.`);
+    await loadDevices();
+  } catch (e) {
+    alert(`Not deleted: ${e}`);
+  }
+}
+
+// ------------------------------------------------------------------ settings
+
+async function loadSettings() {
+  settings = await invoke("ingest_settings");
+}
+function openSettings() {
+  $("lib-root").value = settings.library_root;
+  $("tmpl").value = settings.folder_template;
+  $("gap").value = settings.gap_secs;
+  $("verify").checked = settings.verify_after_copy;
+  updateTmplPreview();
+  $("settings").showModal();
+}
+function updateTmplPreview() {
+  const root = $("lib-root").value || "<library>";
+  const rel = $("tmpl")
+    .value.replace("{name}", "Oak Chorus Prom")
+    .replace("{yyyy}", "2026")
+    .replace("{mm}", "08")
+    .replace("{dd}", "29")
+    .replace("{date}", "2026-08-29");
+  $("tmpl-preview").textContent = `Example: ${root}\\${rel.replace(/\//g, "\\")}`;
+}
+$("tmpl").oninput = updateTmplPreview;
+$("lib-root").oninput = updateTmplPreview;
+$("open-settings").onclick = openSettings;
+$("settings-cancel").onclick = () => $("settings").close();
+$("browse-root").onclick = async () => {
+  const d = await open({ directory: true, title: "Choose your library folder" });
+  if (d) {
+    $("lib-root").value = d;
+    updateTmplPreview();
+  }
+};
+$("settings-save").onclick = async () => {
+  const prevGap = settings.gap_secs;
+  settings = {
+    library_root: $("lib-root").value,
+    folder_template: $("tmpl").value,
+    gap_secs: Number($("gap").value),
+    verify_after_copy: $("verify").checked,
+  };
+  await invoke("ingest_save_settings", { settings });
+  $("settings").close();
+  if (settings.gap_secs !== prevGap) await scan();
+  else render();
+};
+$("rescan").onclick = () => loadDevices();
+
+// ------------------------------------------------------------------ develop
+
+const viewportEl = $("viewport");
+const statsEl = $("stats");
+
 function syncViewportRect() {
+  if (!views.develop.classList.contains("active")) return;
   const r = viewportEl.getBoundingClientRect();
   invoke("set_viewport_rect", { x: r.x, y: r.y, w: r.width, h: r.height }).catch(
     (e) => (statsEl.textContent = `viewport error: ${e}`)
   );
 }
 new ResizeObserver(syncViewportRect).observe(viewportEl);
-window.addEventListener("DOMContentLoaded", syncViewportRect);
 
-document.getElementById("open").addEventListener("click", async () => {
+$("open").onclick = async () => {
   const path = await open({
     multiple: false,
     filters: [
@@ -34,26 +516,24 @@ document.getElementById("open").addEventListener("click", async () => {
   statsEl.textContent = "Decoding…";
   try {
     const res = await invoke("open_image", { path });
-    filenameEl.textContent = path.split(/[\\/]/).pop();
-    statsEl.textContent = `Image: ${res.width}×${res.height} (half-res preview)\nDecode: ${res.decode_ms.toFixed(0)} ms`;
+    $("filename").textContent = path.split(/[\\/]/).pop();
+    statsEl.textContent = `Image: ${res.width}×${res.height} (half-res preview)\nDecode: ${res.decode_ms.toFixed(
+      0
+    )} ms`;
   } catch (e) {
     statsEl.textContent = `Open failed: ${e}`;
   }
-});
+};
 
-// Slider → render, with latency readout. Coalesce while a render is in flight
-// so a fast slider drag doesn't queue stale frames.
 let rendering = false;
 let pending = null;
-
 async function pushParams() {
   const params = {
-    exposure: parseFloat(exposureEl.value),
-    contrast: parseFloat(contrastEl.value) / 100,
+    exposure: parseFloat($("exposure").value),
+    contrast: parseFloat($("contrast").value) / 100,
   };
-  exposureOut.textContent = `${params.exposure.toFixed(2)} EV`;
-  contrastOut.textContent = `${Math.round(params.contrast * 100)}`;
-
+  $("exposure-out").textContent = `${params.exposure.toFixed(2)} EV`;
+  $("contrast-out").textContent = `${Math.round(params.contrast * 100)}`;
   if (rendering) {
     pending = params;
     return;
@@ -62,11 +542,11 @@ async function pushParams() {
   try {
     const t0 = performance.now();
     const res = await invoke("set_params", params);
-    const roundtrip = performance.now() - t0;
-    statsEl.textContent = `Render: ${res.latency_ms.toFixed(1)} ms core\nRound-trip: ${roundtrip.toFixed(1)} ms`;
+    statsEl.textContent = `Render: ${res.latency_ms.toFixed(1)} ms core\nRound-trip: ${(
+      performance.now() - t0
+    ).toFixed(1)} ms`;
   } catch (e) {
-    if (!String(e).includes("viewport not ready"))
-      statsEl.textContent = `Render failed: ${e}`;
+    if (!String(e).includes("viewport not ready")) statsEl.textContent = `Render failed: ${e}`;
   } finally {
     rendering = false;
     if (pending) {
@@ -75,6 +555,13 @@ async function pushParams() {
     }
   }
 }
+$("exposure").addEventListener("input", pushParams);
+$("contrast").addEventListener("input", pushParams);
 
-exposureEl.addEventListener("input", pushParams);
-contrastEl.addEventListener("input", pushParams);
+// ------------------------------------------------------------------ boot
+
+(async () => {
+  await loadSettings();
+  showView("import");
+  await loadDevices();
+})();

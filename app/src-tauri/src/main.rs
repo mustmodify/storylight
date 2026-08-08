@@ -4,6 +4,8 @@
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod ingest_cmds;
+
 use std::path::PathBuf;
 use std::sync::Mutex;
 
@@ -14,8 +16,9 @@ use windows::core::w;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, MoveWindow, RegisterClassW, CS_HREDRAW, CS_VREDRAW,
-    WINDOW_EX_STYLE, WNDCLASSW, WS_CHILD, WS_CLIPSIBLINGS, WS_VISIBLE,
+    CreateWindowExW, DefWindowProcW, MoveWindow, RegisterClassW, SetWindowPos, CS_HREDRAW,
+    CS_VREDRAW, HWND_TOP, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, WINDOW_EX_STYLE,
+    WNDCLASSW, WS_CHILD, WS_CLIPSIBLINGS, WS_VISIBLE,
 };
 
 struct AppState {
@@ -94,6 +97,17 @@ fn set_viewport_rect(
     let hwnd = HWND(state.viewport_hwnd as *mut _);
     unsafe {
         let _ = MoveWindow(hwnd, px, py, pw, ph, true);
+        // WebView2 hosts its own child HWND covering the client area. Ours must
+        // sit above it in sibling z-order or the page paints over the GPU surface.
+        let _ = SetWindowPos(
+            hwnd,
+            Some(HWND_TOP),
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW,
+        );
     }
 
     let mut vp = state.viewport.lock().unwrap();
@@ -150,7 +164,23 @@ fn main() {
             });
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![set_viewport_rect, open_image, set_params])
+        .invoke_handler(tauri::generate_handler![
+            set_viewport_rect,
+            open_image,
+            set_params,
+            ingest_cmds::ingest_devices,
+            ingest_cmds::ingest_settings,
+            ingest_cmds::ingest_save_settings,
+            ingest_cmds::ingest_scan,
+            ingest_cmds::ingest_set_name,
+            ingest_cmds::ingest_merge,
+            ingest_cmds::ingest_unmerge,
+            ingest_cmds::ingest_thumbs,
+            ingest_cmds::ingest_destination,
+            ingest_cmds::ingest_import,
+            ingest_cmds::ingest_delete_from_card,
+            ingest_cmds::ingest_reveal
+        ])
         .run(tauri::generate_context!())
         .expect("error while running Storylight");
 }

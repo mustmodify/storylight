@@ -5,6 +5,8 @@
 struct Params {
     // x: exposure in EV, y: contrast (-1..1), z/w: letterbox scale (uv span of image in viewport space)
     ev_contrast: vec4<f32>,
+    // x: EXIF orientation (1 normal, 3 = 180, 6 = 90 CW, 8 = 270 CW)
+    misc: vec4<f32>,
 };
 
 @group(0) @binding(0) var img: texture_2d<f32>;
@@ -33,9 +35,16 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     // Map viewport uv into image uv with aspect-fit letterboxing.
     let uv = (in.uv - vec2<f32>(0.5)) / scale + vec2<f32>(0.5);
     if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0) {
-        return vec4<f32>(0.06, 0.06, 0.07, 1.0);
+        return vec4<f32>(0.055, 0.055, 0.062, 1.0);
     }
-    var c = textureSample(img, samp, uv).rgb;
+    // Orientation is applied here rather than by shuffling pixels on the CPU,
+    // so rotated images cost nothing to display.
+    let o = i32(params.misc.x);
+    var suv = uv;
+    if (o == 3) { suv = vec2<f32>(1.0 - uv.x, 1.0 - uv.y); }
+    else if (o == 6) { suv = vec2<f32>(uv.y, 1.0 - uv.x); }
+    else if (o == 8) { suv = vec2<f32>(1.0 - uv.y, uv.x); }
+    var c = textureSample(img, samp, suv).rgb;
 
     // Exposure: linear gain in EV.
     c = c * exp2(params.ev_contrast.x);

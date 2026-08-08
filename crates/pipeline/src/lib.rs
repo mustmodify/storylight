@@ -36,6 +36,9 @@ struct ImagePlane {
     texture: wgpu::Texture,
     width: u32,
     height: u32,
+    /// EXIF-style orientation code; 6 and 8 mean the displayed image is rotated
+    /// a quarter turn, so its display aspect is the inverse of the stored one.
+    orientation: u32,
 }
 
 pub struct Viewport {
@@ -184,7 +187,7 @@ impl Viewport {
 
         let params_buf = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("params"),
-            size: 16,
+            size: 32,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -215,6 +218,12 @@ impl Viewport {
     pub fn load_image(&mut self, path: &Path) -> Result<(u32, u32)> {
         let raw = rawler::decode_file(path)
             .with_context(|| format!("failed to decode {}", path.display()))?;
+        let orientation = match raw.orientation {
+            rawler::decoders::Orientation::Rotate180 => 3u32,
+            rawler::decoders::Orientation::Rotate90 => 6,
+            rawler::decoders::Orientation::Rotate270 => 8,
+            _ => 1,
+        };
 
         let (rgb, w, h) = demosaic_half(&raw)?;
 
@@ -263,7 +272,7 @@ impl Viewport {
                 wgpu::BindGroupEntry { binding: 2, resource: self.params_buf.as_entire_binding() },
             ],
         }));
-        self.image = Some(ImagePlane { texture, width: w, height: h });
+        self.image = Some(ImagePlane { texture, width: w, height: h, orientation });
         Ok((w, h))
     }
 
@@ -276,7 +285,14 @@ impl Viewport {
         // Letterbox: uv span the image occupies inside the viewport.
         let (sx, sy) = match &self.image {
             Some(img) => {
-                let img_aspect = img.width as f32 / img.height as f32;
+                // A quarter turn swaps the displayed dimensions.
+                let rotated = img.orientation == 6 || img.orientation == 8;
+                let (dw, dh) = if rotated {
+                    (img.height as f32, img.width as f32)
+                } else {
+                    (img.width as f32, img.height as f32)
+                };
+                let img_aspect = dw / dh;
                 let vp_aspect = self.config.width as f32 / self.config.height as f32;
                 if img_aspect > vp_aspect {
                     (1.0, vp_aspect / img_aspect)
@@ -286,7 +302,17 @@ impl Viewport {
             }
             None => (1.0, 1.0),
         };
-        let data: [f32; 4] = [self.params.exposure_ev, self.params.contrast, sx, sy];
+        let orient = self.image.as_ref().map(|i| i.orientation).unwrap_or(1) as f32;
+        let data: [f32; 8] = [
+            self.params.exposure_ev,
+            self.params.contrast,
+            sx,
+            sy,
+            orient,
+            0.0,
+            0.0,
+            0.0,
+        ];
         self.queue.write_buffer(&self.params_buf, 0, bytemuck::cast_slice(&data));
 
         let frame = match self.surface.get_current_texture() {
@@ -307,7 +333,7 @@ impl Viewport {
                     view: &view,
                     resolve_target: None,
                     ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color { r: 0.06, g: 0.06, b: 0.07, a: 1.0 }),
+                        load: wgpu::LoadOp::Clear(wgpu::Color { r: 0.055, g: 0.055, b: 0.062, a: 1.0 }),
                         store: wgpu::StoreOp::Store,
                     },
                 })],
