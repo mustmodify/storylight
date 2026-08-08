@@ -948,7 +948,7 @@ function collectionTile(c, i, style) {
     `<img class="thumb ph a on" data-path="${esc(a)}" alt="">` +
     `<img class="thumb ph b" data-path="${esc(b)}" alt="">`;
   return `<div class="home-tile home-coll style-${style}" data-t="coll" data-i="${i}">
-    <div class="art"><div class="slideshow">${layers}</div><span class="tag">${c.count}</span></div>
+    <div class="art"><div class="slideshow">${layers}</div></div>
     <div class="cap">${esc(c.name)}</div></div>`;
 }
 
@@ -1051,7 +1051,7 @@ function renderHome() {
             )
             .join("");
           return `<div class="home-tile home-pile" data-t="pile" data-i="${t.i}">
-            <div class="art"><span class="cnt">${p.count}</span>${sheets}</div>
+            <div class="art">${sheets}</div>
             <div class="cap">${esc(p.name || p.count + " images")}</div></div>`;
         }
         const ph = t.ph;
