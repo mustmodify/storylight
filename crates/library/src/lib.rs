@@ -644,16 +644,34 @@ fn sharpness_cached(path: &str) -> Option<Sharpness> {
     Some(s)
 }
 
+/// One thing that might be wrong with a frame. Quality is the umbrella;
+/// sharpness is only the first issue. Adding exposure, closed eyes, composition,
+/// etc. later means pushing another `Issue` in `frame_issues` — the overall
+/// score and the UI badge fold them in automatically.
+#[derive(Clone, Debug, Serialize)]
+pub struct Issue {
+    /// Stable slug: "soft", "underexposed", "eyes-closed", …
+    pub kind: String,
+    /// 1 (minor) .. 5 (severe), in the same scale as the overall score.
+    pub severity: u8,
+    /// Short human phrase for a tooltip.
+    pub detail: String,
+}
+
+/// A frame's overall quality (1 best .. 5 worst) with the issues behind it.
+#[derive(Clone, Debug, Serialize)]
+pub struct FrameQuality {
+    pub score: u8,
+    pub issues: Vec<Issue>,
+}
+
 /// Bucket a best-region sharpness (variance of Laplacian on the 1000px preview)
-/// into 1 (tack sharp) .. 5 (probably useless). These absolute thresholds were
-/// fitted to JW's hand-labelled frames — 7569/7570 = 5, 7670/7671 = 3-4,
-/// 7673/7674 = 1 — rather than to the collection's distribution, because
-/// "probably useless" should mean genuinely soft, not merely worst-in-batch.
-///
-/// Caveats to revisit with more labelled collections: absolute VoL rises with
-/// sensor noise, so a noisy high-ISO frame can score too sharp; and it assumes
-/// the fixed 1000px preview scale. This is a first cut, meant to be recalibrated.
-pub fn quality_score(best_region: f64) -> u8 {
+/// into 1 (tack sharp) .. 5 (probably useless). Absolute thresholds fitted to
+/// JW's hand-labelled frames — 7569/7570 = 5, 7670/7671 = 3, 7673/7674 = 1 —
+/// rather than to the collection's distribution, so "useless" means genuinely
+/// soft, not merely worst-in-batch. Caveat: absolute VoL rises with sensor
+/// noise, so high-ISO frames can read too sharp; recalibrate with more labels.
+pub fn sharpness_severity(best_region: f64) -> u8 {
     if best_region >= 700.0 {
         1
     } else if best_region >= 420.0 {
@@ -667,7 +685,30 @@ pub fn quality_score(best_region: f64) -> u8 {
     }
 }
 
-pub fn collection_quality(dir: &str) -> std::collections::BTreeMap<String, u8> {
+/// All issues detected for one frame. Today: sharpness only.
+pub fn frame_issues(path: &str) -> Vec<Issue> {
+    let mut issues = Vec::new();
+    if let Some(s) = sharpness_cached(path) {
+        let sev = sharpness_severity(s.best_region);
+        if sev >= 2 {
+            issues.push(Issue {
+                kind: "soft".into(),
+                severity: sev,
+                detail: match sev {
+                    5 => "probably too soft to use".into(),
+                    4 => "soft — a challenge to recover".into(),
+                    3 => "a little soft — usable with work".into(),
+                    _ => "slightly soft".into(),
+                },
+            });
+        }
+    }
+    // Future: exposure, clipped highlights, closed eyes, composition …
+    issues
+}
+
+/// Overall quality for every frame in a collection: the worst issue wins.
+pub fn collection_quality(dir: &str) -> std::collections::BTreeMap<String, FrameQuality> {
     let root = PathBuf::from(dir);
     let paths: Vec<PathBuf> = walkdir::WalkDir::new(&root)
         .max_depth(1)
@@ -681,8 +722,9 @@ pub fn collection_quality(dir: &str) -> std::collections::BTreeMap<String, u8> {
         .par_iter()
         .filter_map(|p| {
             let name = p.file_name()?.to_string_lossy().into_owned();
-            let s = sharpness_cached(&p.to_string_lossy())?;
-            Some((name, quality_score(s.best_region)))
+            let issues = frame_issues(&p.to_string_lossy());
+            let score = issues.iter().map(|i| i.severity).max().unwrap_or(1);
+            Some((name, FrameQuality { score, issues }))
         })
         .collect()
 }

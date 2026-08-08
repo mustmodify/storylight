@@ -259,7 +259,8 @@ async function ensureQuality(path) {
 
 function paintQualityBadges() {
   document.querySelectorAll(".frame-grid figure").forEach((fig) => {
-    const s = qualityScores[fig.dataset.file];
+    const q = qualityScores[fig.dataset.file];
+    const s = q && q.score;
     let badge = fig.querySelector(".q-badge");
     if (s && s >= 3) {
       if (!badge) {
@@ -269,7 +270,8 @@ function paintQualityBadges() {
       }
       badge.dataset.q = s;
       badge.textContent = s === 5 ? "⚠" : s;
-      badge.title = `Sharpness ${s}/5 — ${QUALITY_LABEL[s] || ""}`;
+      const reasons = (q.issues || []).map((i) => i.detail).join("; ");
+      badge.title = `Quality ${s}/5${reasons ? " — " + reasons : ""}`;
     } else if (badge) {
       badge.remove();
     }

@@ -115,7 +115,7 @@ pub fn library_split_grouping(
 /// (probably useless). Decodes each frame's preview (cached), so the first call
 /// on a large collection is slow; the UI calls it in the background.
 #[tauri::command]
-pub async fn library_quality(path: String) -> Result<std::collections::BTreeMap<String, u8>, String> {
+pub async fn library_quality(path: String) -> Result<std::collections::BTreeMap<String, lib::FrameQuality>, String> {
     tauri::async_runtime::spawn_blocking(move || lib::collection_quality(&path))
         .await
         .map_err(err)
