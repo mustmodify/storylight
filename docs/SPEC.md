@@ -1,0 +1,295 @@
+# Storylight — Specification & Technical Requirements
+
+*A configurable raw photo editor and library manager for Windows, built for the amateur photographer: fast, easy basics, with fine-grained control one drill-down away.*
+
+**Status:** Draft v0.3 · **Owner:** JW · **Date:** 2026-08-08
+
+---
+
+## 1. Vision & Scope
+
+Reproduce the parts of Lightroom Classic that actually get used — Library and Develop — with a different center of gravity: **the amateur photographer's workflow**. Basic tasks (import, cull, tone, HDR merge, export) should be faster and easier than in Lightroom; depth is never removed, just kept out of the way until asked for.
+
+Four deliberate upgrades over Adobe:
+
+1. **Progressive disclosure everywhere.** Every automatic behavior — auto-tone starting points, one-click HDR merge, auto-straighten, AI masks — sets visible, overridable values, never hidden state. Each panel shows its simple surface by default; advanced controls live in a drawer that remembers whether you left it open. Nothing is a black box.
+2. **HDR merging with real control when you open the drawer** (alignment, deghosting, per-region source selection, weighting, and output format are all user-visible knobs).
+3. **Configurability as an architectural principle** — hotkeys, menus, panels, and themes are data, not code.
+4. **AI chat as a first-class input method** — for edits ("make her less orange" resolves to a subject mask plus temperature/saturation moves, one undoable step) and for library work ("select two shots from this group focusing on her hair and eyes").
+
+### In scope
+- Non-destructive raw develop (exposure → dehaze, vibrance, saturation, tone curves, white balance)
+- Crop / rotate / straighten / perspective
+- Full masking suite: brush, linear/radial gradients, luminance range, color range, AI subject/sky/background — with add/subtract/intersect/invert combinations
+- HDR bracket merge (raw-domain and exposure-fusion modes)
+- Library: catalog, import, folders, collections, smart collections, ratings/flags/labels, search
+- Export pipeline with pluggable destinations (folders, Google Photos, Immich, WebDAV, custom command)
+- AI chat control of edits and culling
+- Configurable hotkeys, menus, command palette
+
+### Explicitly out of scope
+- Map, Book, Slideshow, Print, Web modules (per requirements — never used)
+- Cloud sync / mobile app
+- Tethered capture (possible later; not v1)
+- Video
+
+---
+
+## 2. Architecture Decision: Local Web Server vs Compiled Desktop
+
+The question asked. Three honest options, then the recommendation.
+
+### Option A — Pure web app served from a local server (UI runs in your browser)
+
+A native backend process (does all the image work) serving a UI at `http://localhost:port`, opened in Chrome/Edge.
+
+**Pros**
+- Fastest UI development by a wide margin: hot reload, CSS, DevTools, the entire React/Svelte ecosystem. Configurable menus/themes are nearly free in web tech.
+- Free bonus: edit from a laptop or tablet on your LAN by pointing a browser at the desktop's IP. Nothing else on this list gives you that.
+- The backend is native anyway, so decode/GPU work is unaffected.
+
+**Cons**
+- **The browser owns your keyboard.** Ctrl+W closes your session, Ctrl+T/N/L are taken, F-keys are contested. For a hotkey-driven app — your stated priority — this is close to a deal-breaker. Workarounds (PWA "install", kiosk mode) only partially recover keys.
+- **Color management is the browser's, not yours.** Browsers convert everything through their own pipeline; ICC control is coarse, 10-bit output is unreliable, and HDR canvas support (Rec.2100 canvases in Chromium) is still uneven. For an app whose flagship feature is HDR merge, not being able to reliably *display* HDR is painful.
+- Every preview frame crosses a process/socket boundary (GPU → CPU → websocket/HTTP → browser → GPU). Fine at fit-view resolution, but it's latency and CPU you pay on every slider tick.
+- No shell integration: real file dialogs, drag-out to Explorer, "Show in Explorer", taskbar/jump lists — all hacks or missing.
+- Two processes to babysit; port conflicts; a Chrome update can break you on its schedule, not yours.
+
+### Option B — Fully compiled native desktop
+
+You said "WinForms" — flagging first: **WinForms is the wrong native framework** for this. It's GDI+-based (no GPU compositing), predates per-monitor DPI, and styling it is misery. Native done right means WPF, WinUI 3, Qt, Avalonia, or Rust (egui/Slint).
+
+**Pros**
+- Direct DirectX/Vulkan swapchain: zero-copy GPU pipeline from demosaic to screen. **True 10-bit and HDR output (scRGB / HDR10) on HDR monitors** — the only option where displaying your HDR merges properly is a solved problem.
+- Full ICC/color pipeline control end to end.
+- Real menus, native dialogs, shell integration, app-global hotkeys with zero conflicts.
+- One process, one .exe, no server, no browser.
+
+**Cons**
+- UI iteration is slower everywhere. Configurable menus, themable panels, and a command palette are all hand-built instead of being CSS + JSON.
+- Smaller ecosystem for rich, customizable UI chrome; WinUI 3 in particular has sharp edges and thin community answers.
+- Every hour spent fighting XAML/Qt layout is an hour not spent on the image pipeline.
+
+### Option C — Hybrid: web UI inside a native shell, native GPU viewport (RECOMMENDED)
+
+**Tauri 2**: a Rust core (catalog, raw decode, wgpu compute pipeline, exports) in-process with a WebView2-based UI (Svelte/React). Critically, the **image viewport is not rendered by the webview** — it's a native wgpu surface (child HWND / shared DXGI texture) composited into the window, with the web UI drawn around and over it.
+
+**Why this wins**
+- Web-tech UI where configurability lives (menus, hotkey editor, panels, themes, chat panel) → Option A's development speed.
+- It's *your* window: all keyboard shortcuts are yours, no browser chrome, no server process, single installer. WebView2 ships with Windows 11, so the installer is ~15 MB, not Electron's 150 MB.
+- The native viewport sidesteps the webview's color limitations entirely: the image is presented on a DirectX swapchain with scRGB/HDR10 output and full ICC handling → Option B's display fidelity exactly where it matters, which is the one rectangle showing the photo.
+- Rust core is in-process — no serialization boundary for the hot path.
+
+**Costs (stated honestly)**
+- The native-viewport-inside-webview seam is the hardest engineering in the shell: input routing, per-monitor DPI, and drawing mask handles/crop overlays *over* the native surface (solved by rendering overlays in the wgpu layer itself, or a transparent webview region on top). Budget real time for this.
+- Two languages (Rust + TypeScript). Given the core must be native regardless, this is nearly unavoidable in every option.
+
+**Verdict:** Option C. If you'd rather trade UI velocity for a simpler single-technology build, Option B with **Rust + Slint** or **C++/Qt** (the darktable/RawTherapee lineage) is the fallback. Option A is only right if LAN/tablet editing becomes a must-have — and even then, C can later grow a read-only web remote.
+
+---
+
+## 3. Technology Stack
+
+| Layer | Choice | Notes |
+|---|---|---|
+| Shell | Tauri 2 (WebView2) | Single window, custom chrome, no server |
+| UI | Svelte 5 + TypeScript | React acceptable; Svelte is lighter for panel-heavy UIs |
+| Core | Rust | One crate workspace: `core`, `pipeline`, `catalog`, `merge`, `ai`, `export` |
+| GPU | wgpu (WGSL compute + render) | DX12 backend on Windows; portable if ever needed |
+| Raw decode | **rawler** (Rust-native), LibRaw via FFI as fallback | rawler covers most Bayer/X-Trans; LibRaw catches stragglers |
+| Demosaic | Port AMaZE / RCD to WGSL | Reference implementations in RawTherapee/darktable (GPL — see §14) |
+| Lens corrections | lensfun database + own GPU warp | Distortion, vignette, CA |
+| Color | lcms2 (ICC) + fixed scene-referred working space (linear Rec.2020) | Display transform per-monitor ICC; HDR via scRGB swapchain |
+| Metadata | exiv2 FFI (or `nom-exif`) + XMP sidecars | **Sidecars in LR-compatible XMP** → ratings/labels interop |
+| Catalog | SQLite (rusqlite, WAL mode) | One `.slcat` file + previews cache dir |
+| AI masks | ONNX Runtime (DirectML EP) + SAM 2 / MobileSAM, sky-seg model | GPU-accelerated on any DX12 device, no CUDA required |
+| AI chat | Provider-agnostic: Claude API default, Ollama for local | Tool-use API mapped onto the command registry |
+| HDR merge | Own code (see §8), OpenCV only if alignment demands it | This is the differentiator — owned end to end |
+
+---
+
+## 4. Image Pipeline
+
+Non-destructive, scene-referred, GPU-resident.
+
+```
+raw file ─ decode ─ black/white level ─ (HDR merge point) ─ demosaic ─ lens corr
+  ─ white balance ─ exposure/tone ─ tone curve ─ color (vib/sat/HSL) ─ dehaze
+  ─ local adjustments (per mask) ─ output transform (display or export)
+```
+
+**Requirements**
+- P-4.1 All working-image math in linear float16/float32 on GPU; no 8-bit intermediates.
+- P-4.2 Edits are an ordered parameter set stored in catalog + XMP sidecar; original files never modified.
+- P-4.3 Full edit history with named snapshots and virtual copies (LR "versions").
+- P-4.4 Slider-to-screen latency: **≤ 50 ms at fit view, ≤ 120 ms at 1:1** on a 45 MP raw (mid-range DX12 GPU). Achieved via proxy pyramid: edit at viewport resolution, full-res only on export/1:1.
+- P-4.5 Preview cache: embedded-jpeg instant previews on import; standard previews built in background.
+- P-4.6 CPU fallback exists but only needs to be correct, not fast.
+
+**Develop controls (v1)** — Basic panel: WB temp/tint + eyedropper; Exposure, Contrast, Highlights, Shadows, Whites, Blacks; Texture, Clarity, Dehaze; Vibrance, Saturation. Tone curve: parametric + point curve, per-channel RGB. Geometry: crop with aspect presets, rotate/straighten (with auto-level), perspective upright, flip. HSL panel and sharpening/denoise are v1.5.
+
+---
+
+## 5. Library & Catalog
+
+- L-5.1 SQLite catalog; folders reflect disk truth (watched via `ReadDirectoryChangesW`); moves/renames done in-app update both.
+- L-5.2 Import modes: **add in place**, copy, move; filename templating; optional second-copy backup on import.
+- L-5.3 Ratings (0–5), pick/reject flags, color labels, keywords with hierarchy — all written to XMP sidecars so Lightroom/darktable/Ansel can read them (and vice versa on import).
+- L-5.4 Collections and smart collections (query DSL over rating/date/camera/lens/ISO/keyword/filename, AND/OR trees).
+- L-5.5 Filmstrip + grid + compare (2-up) + survey views; instant filtering by any metadata facet.
+- L-5.6 Scale target: 500k images per catalog; grid scroll stays 60 fps via virtualized thumbnails.
+- L-5.7 Crash safety: SQLite WAL, sidecar write-through, catalog backup on close (rotating N copies).
+- L-5.8 Duplicate detection on import (content hash of raw data, not filename).
+
+---
+
+## 6. Masking & Local Adjustments
+
+Each mask carries the full basic-panel adjustment set applied locally.
+
+- M-6.1 Mask types: brush (size/feather/flow, erase, auto-mask edge detect), linear gradient, radial gradient, luminance range (with smoothness), color range (eyedropper + tolerance), **AI: subject, sky, background, person-parts (face/skin/hair/clothes)** via SAM 2 + semantic models on ONNX Runtime.
+- M-6.2 Mask algebra: any mask combines with add / subtract / intersect / invert — same model as LR's, but exposed as a visible expression tree, not buried menus.
+- M-6.3 Red/color overlay visualization, per-mask opacity, mask density/feather post-controls.
+- M-6.4 AI masks compute in ≤ 2 s on GPU at proxy resolution and refine at full res on demand; results cached in catalog.
+- M-6.5 Masks are named and referenceable — the AI chat (§10) can target "the subject mask" or create new ones.
+
+---
+
+## 7. Crop / Geometry
+
+- G-7.1 Crop tool with aspect lock presets + custom, rule-of-thirds/golden overlays, angle readout.
+- G-7.2 Straighten by drag-a-line; auto-straighten from horizon detection.
+- G-7.3 Perspective: auto upright (vertical/full) via line detection + manual 4-corner and keystone sliders.
+- G-7.4 All geometry non-destructive and re-editable, applied as a single GPU warp pass (combined with lens correction — one resample, not two).
+
+---
+
+## 8. HDR Merge — the flagship example of progressive disclosure
+
+The default path is **one click**: select a bracket, hit Merge, get a float DNG with automatic alignment, weighting, and deghosting. Everything below is the Advanced drawer — every knob Lightroom hides, exposed when you want it. Two merge engines, one UI.
+
+- H-0 One-click merge with sensible defaults; the resulting merge's auto-chosen settings are inspectable afterward (open the drawer and see exactly what it did), and any of them can be changed and re-merged.
+
+### 8.1 Bracket handling
+- H-1 Auto-detect brackets: group by EXIF timestamp proximity + exposure-delta pattern; manual grouping override.
+- H-2 Merge dialog shows every frame with: thumbnail, EV, include/exclude toggle, per-frame weight multiplier, and "reference frame" selector (Lightroom picks this silently; here it's yours).
+
+### 8.2 Engine 1 — Raw-domain merge (default, the HDRMerge idea done better)
+Merge **before demosaic**, in Bayer space, producing a 32-bit float linear DNG that then flows through the normal develop pipeline. No baked tone mapping — "tone mapping" is just your normal sliders on a file with 20+ stops in it.
+
+- H-3 Alignment: selectable — none / translation (median-threshold-bitmap) / affine (ECC) / full homography (feature match + RANSAC) — with a manual nudge mode (arrow keys shift a frame in ¼-px steps while viewing a difference blink).
+- H-4 Weighting: noise-optimal per-pixel weights from a sensor noise model (shot + read noise, calibrated per ISO from the files themselves); user-editable weight-vs-level curve per frame for artistic override.
+- H-5 Deghosting: algorithm choice (off / reference-based / consensus), strength slider, and — the big one — a **paintable ghost map**: view the detected ghost mask as an overlay, brush to force "use reference frame here" or "blend here". Lightroom's low/med/high becomes a mask you can edit.
+- H-5b **Per-region source selection masks** — the ghost map generalized: paint any region and assign it an arbitrary subset of the source frames ("only photo A here", "A and B here"). Noise-optimal blending (H-4) still applies *within* the chosen subset; unpainted regions use the automatic merge. Source masks are per-merge, savable in merge presets, and verifiable via the frame-contribution view (H-6).
+- H-6 Highlight strategy: per-channel clipping-aware fill from shorter exposures; visualization of which frame "won" each region (frame-contribution false-color view).
+- H-7 Output: Bayer float DNG (compact) or demosaiced linear float DNG; full EXIF carried over; merged file auto-stacked with sources in the library.
+
+### 8.3 Engine 2 — Exposure fusion (Mertens)
+For the "natural look straight to SDR" path — no radiance map, no tone mapping step.
+- H-8 Exposed controls: contrast / saturation / well-exposedness weight exponents, pyramid depth, per-frame weights. Same alignment + deghost stack as Engine 1.
+
+### 8.4 HDR output (display and export)
+- H-9 Display: merged results viewable in true HDR on HDR monitors via the native scRGB viewport (§2C) with a live clipping/nits heatmap.
+- H-10 Export: SDR (tone-mapped by your develop settings), **HDR AVIF / JPEG XL (PQ/HLG)**, and **gain-map JPEG (Ultra HDR)** — one file that looks right on both SDR and HDR screens; this is what Google Photos and modern phones use.
+- H-11 Batch: save any merge configuration as a preset; queue N brackets through it in background.
+
+---
+
+## 9. Configurability System
+
+The unifying design decision: **every user-triggerable action is a Command** — `{ id, title, category, args-schema, handler }` — registered in one registry. Hotkeys, menus, the command palette, *and the AI chat* are all just different front-ends binding to command IDs. Build this in week one; everything else hangs off it.
+
+- C-9.1 `keymap.json5` (user file, hot-reloaded) over shipped defaults. **Default profile mirrors Lightroom Classic's shortcuts** (R = crop, K = brush, J = clipping, ± ratings, etc.) so muscle memory transfers; a second "clean" profile for fresh starts.
+- C-9.2 In-app hotkey editor: searchable command list, press-to-bind, conflict detection, per-module contexts (Library vs Develop bindings can differ, as in LR).
+- C-9.3 `menus.json5` defines the entire menu tree as data referencing command IDs — add, remove, reorder, nest anything. Broken references degrade gracefully with a lint warning, never a crash.
+- C-9.4 Command palette (Ctrl+K): fuzzy-search every command; shows current binding; hit Enter to run.
+- C-9.5 Panels collapsible/reorderable/hideable per module; layouts saved as named workspaces.
+- C-9.6 Theming via CSS custom properties; dark default; user themes are a CSS file drop-in.
+- C-9.7 All config lives in plain JSON5/CSS files in one directory → versionable in git, syncable, sharable.
+
+---
+
+## 10. AI Chat Control
+
+- A-10.1 Chat panel (toggleable, hotkey). Provider-agnostic backend: Claude API by default; Ollama/local endpoint configurable for offline use.
+- A-10.2 The model gets tools generated from the command registry plus editing-specific tools: `get_edit_state`, `set_adjustment(s)`, `create_mask(type, target)`, `adjust_mask`, `crop`, `describe_image` (vision on the current preview so "her" resolves to the person in frame).
+- A-10.3 "Make her less orange" → vision identifies subject → `create_mask(subject/person-skin)` → temperature/saturation deltas on that mask. The chat states what it did in one line.
+- A-10.4 Every chat turn's edits collapse into **one history step**, undoable with a single Ctrl+Z.
+- A-10.5 Hard boundary: the chat can only manipulate edit parameters and library metadata. It cannot delete, overwrite, or export files without an explicit confirmation dialog.
+- A-10.6 Ambiguity → the model asks, briefly, in the panel; it never guesses destructively.
+- A-10.7 **Culling assistant**: the chat operates on the current selection or stack, not just the open image — "select two shots from this group focusing on her hair and eyes." Implementation: vision passes over proxy previews of the group, plus 1:1 crops of detected faces/eyes for sharpness judgment; the model ranks against the stated criteria and **proposes** — marks its candidates in the filmstrip and says why — and picks/ratings are written only on user confirmation, as one undoable metadata step. Same mechanism covers batch requests ("prep these 40 for export").
+
+---
+
+## 11. Export & Integrations
+
+- E-11.1 Export presets: format (JPEG/TIFF/PNG/AVIF/JXL, incl. HDR + gain-map per H-10), resize rules, output sharpening, color space, metadata inclusion, filename template.
+- E-11.2 Destinations behind one Rust trait (`ExportDestination`), shipped: **local folder**, **Google Photos**, **Immich**, **WebDAV/SMB path**, **custom command hook** (run any exe/script per exported file — the universal escape hatch).
+- E-11.3 Google Photos: OAuth 2 with the `photoslibrary.appendonly` scope. Note: since Google's March 2025 API change, third-party apps can upload and manage *their own* uploads but can no longer read your whole library — uploading (our use case) is unaffected. Uploads land in the main library; optional auto-album per export.
+- E-11.4 Background export queue with progress, retry, and per-destination rate limiting.
+
+---
+
+## 12. Non-Functional Requirements
+
+- N-1 Windows 10 21H2+ / Windows 11; DX12-capable GPU required for the full experience (DirectML for AI); 16 GB RAM recommended.
+- N-2 Cold start ≤ 3 s to interactive grid on a 100k-image catalog.
+- N-3 Latency targets per P-4.4; import of 1,000 raws indexes (embedded previews) in ≤ 60 s, standard previews build in background.
+- N-4 Data safety: originals are read-only to the app except explicit user-invoked move/rename/delete (delete = Recycle Bin, always).
+- N-5 Everything reachable by keyboard; UI scales per-monitor DPI correctly.
+- N-6 No telemetry. No network traffic except user-configured export destinations and AI provider.
+- N-7 Installer < 30 MB (excluding optional ONNX models, downloaded on first use ~200 MB).
+- N-8 **Portability**: v1 targets Windows, but the app must stay portable for its open-source future. The stack is cross-platform by construction (Rust, wgpu abstracting DX12/Vulkan/Metal, Tauri, SQLite, ONNX Runtime); all genuinely platform-specific code — HDR swapchain setup (DXGI), folder watching (`ReadDirectoryChangesW`), the ONNX execution provider (DirectML) — lives behind Rust traits with a documented porting surface, so Linux/macOS ports are contributions, not rewrites. No vendor lock-in: nothing may require NVIDIA/CUDA; AI runs on DirectML (any DX12 GPU) with CPU fallback.
+
+---
+
+## 13. Build vs Reuse
+
+| Capability | Reuse | Build |
+|---|---|---|
+| Raw decode | rawler / LibRaw | — |
+| Demosaic | algorithms from RT/darktable | WGSL ports (GPU) |
+| Lens correction DB | lensfun | GPU warp shader |
+| ICC | lcms2 | display/HDR transform glue |
+| Metadata/XMP | exiv2 | LR-compatible sidecar schema |
+| Alignment (HDR) | OpenCV ECC (maybe) | MTB + manual nudge UI |
+| Merge/weights/deghost | concepts from HDRMerge | **all code — this is the moat** |
+| Exposure fusion | Mertens paper | WGSL implementation |
+| Tone curve, dehaze, clarity | darktable references | own WGSL |
+| AI masks | SAM 2, sky-seg models, ONNX Runtime | prompting/refinement UI |
+| Catalog | SQLite | schema + watcher + query DSL |
+| UI shell | Tauri 2, Svelte | command registry, viewport seam |
+| Chat | Claude API / Ollama | tool bridge to command registry |
+
+**Also on the radar:** Ansel (the darktable fork) plus darktable and RawTherapee are the reference codebases for pipeline math. Read them freely; port algorithms deliberately (see licensing below).
+
+---
+
+## 14. Licensing
+
+darktable / RawTherapee / Ansel / HDRMerge are **GPLv3**. Porting their code (even translated to WGSL) makes Storylight a derivative → Storylight should simply **be GPLv3**. For a personal/open tool this costs nothing and unlocks two decades of raw-processing math. LibRaw (LGPL/CDDL), lensfun (LGPL), lcms2 (MIT), OpenCV (Apache-2), SAM 2 (Apache-2), ONNX Runtime (MIT) all coexist fine under a GPLv3 app.
+
+---
+
+## 15. Roadmap
+
+| Phase | Deliverable | Exit criterion |
+|---|---|---|
+| 0 | **Walking skeleton**: open a raw, GPU demosaic, exposure+contrast sliders, native HDR viewport inside Tauri shell | 45 MP raw, slider latency target met; viewport seam proven |
+| 1 | Develop v1: full basic panel, tone curves, crop/rotate, history, XMP sidecars | Edit a real shoot start-to-finish |
+| 2 | Library: catalog, import, grid/filmstrip, ratings/flags, collections, folder export | Replace LR for culling |
+| 3 | **HDR merge Engine 1** + bracket detection + float DNG + HDR display/export | Better merges than LR on your own brackets |
+| 4 | Masks: brush/gradients/ranges + local adjustments | — |
+| 5 | AI masks (SAM 2) + mask algebra UI | — |
+| 6 | Command registry UX polish: hotkey editor, menu editor, palette (registry itself exists from Phase 0) | — |
+| 7 | AI chat: edit control + culling assistant | "Make her less orange" works; "pick the two sharpest of these five" works |
+| 8 | Destinations: Google Photos, Immich, WebDAV, command hook; Engine 2 fusion; gain-map export | LR uninstalled |
+
+Phase 0 is deliberately front-loaded with the two highest-risk items (pipeline latency, viewport seam). If either fails, fall back to Option B (Rust + Slint native UI) with the same core crates — the architecture isolates the shell precisely so this pivot is cheap.
+
+## 16. Top Risks
+
+1. **Viewport-in-webview seam** (input, DPI, overlays) — prototyped in Phase 0; fallback documented above.
+2. **Raw-format long tail** — rawler + LibRaw fallback covers ~everything; unknown cameras degrade to embedded JPEG with a warning.
+3. **Scope creep** — Lightroom is 20 years of code. The spec's cuts (no Map/Book/Print/Web, no sync, no video) are load-bearing; defend them.
+4. **AI model performance on iGPUs** — DirectML covers most; proxy-resolution masking keeps it usable, full-res refine is on-demand.
