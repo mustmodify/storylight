@@ -85,7 +85,7 @@ frame to split there. All three persist in the ledger and are re-applied on
 rescan — splits before merges, since a split can create the anchor a merge
 refers to.
 
-### Develop (`crates/pipeline`)
+### Develop (`crates/pipeline`, `ui/develop.js`)
 
 The Phase 0 walking skeleton, now proven: a native Win32 child window inside the
 Tauri window, rendered by wgpu on a DX12 swapchain, positioned from the web UI
@@ -102,6 +102,16 @@ Two traps worth knowing:
 - EXIF orientation is applied **in the shader** by swizzling UVs, so rotation is
   free. The import grid can't do that (it makes real thumbnails) and rotates
   pixels instead.
+
+The Basic panel runs the **per-pixel** half of Lightroom in pipeline order:
+white balance, exposure, highlights/shadows/whites/blacks, contrast, a four-region
+parametric tone curve, vibrance/saturation, vignette, grain. Params travel as six
+vec4s in a 96-byte uniform. The panel (`ui/develop.js`) is data-driven with
+collapsible sections and per-section / double-click-per-slider reset, and uses
+plain language with the Lightroom term as a tooltip ("Effects" -> "Vignette &
+grain"). Texture/Clarity/Dehaze and the Detail panel are shown but inert: they
+need neighbour passes (blur/sharpen/denoise), so they are dimmed rather than
+faked. Edits reset on each image because nothing persists them yet.
 
 Opening an image from a grouping keeps a back-link: `← grouping`, `‹ n of m ›`,
 arrow keys to step, Esc to return.
@@ -126,7 +136,9 @@ by `collection path | first filename`.
   catalog should own and should fold into it.
 - **Demosaic is a placeholder**: a scalar half-resolution CPU loop, ~950 ms on a
   45 MP CR3. The WGSL demosaic is the first Phase 1 pipeline task.
-- Develop has only exposure and contrast.
+- Develop has the full per-pixel Basic panel; Texture/Clarity/Dehaze, the tone-
+  curve *graph* (only the region sliders exist), HSL, and Detail (sharpen/
+  denoise) still need neighbour passes.
 - Grouping's pass-2 merge only reaches ~8 minutes, so a subject revisited much
   later stays in separate piles. The descriptor is hand-rolled, not the CLIP
   embedding SPEC L-5.9b calls for.
