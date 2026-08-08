@@ -951,16 +951,19 @@ function collectionTile(c, i, style) {
   const layers =
     `<img class="thumb ph a on" data-path="${esc(a)}" alt="">` +
     `<img class="thumb ph b" data-path="${esc(b)}" alt="">`;
-  const strip = (c.stacks || [])
-    .filter(Boolean)
-    .slice(0, 4)
-    .map((p) => `<div class="snip"><img class="thumb ph" data-path="${esc(p)}" alt=""></div>`)
-    .join("");
+  const nominees = (c.stacks || []).filter(Boolean).slice(0, 4);
+  // A one- or two-image strip looks odd; only show it once there are a few.
+  const strip =
+    nominees.length >= 3
+      ? `<div class="stack-strip">${nominees
+          .map((p) => `<div class="snip"><img class="thumb ph" data-path="${esc(p)}" alt=""></div>`)
+          .join("")}</div>`
+      : "";
   return `<div class="home-tile home-coll style-${style}" data-t="coll" data-i="${i}">
     <div class="art">
       <div class="cover">
         <div class="slideshow">${layers}</div>
-        ${strip ? `<div class="stack-strip">${strip}</div>` : ""}
+        ${strip}
       </div>
     </div>
     <div class="cap">${esc(c.name)}</div></div>`;
