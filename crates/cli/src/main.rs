@@ -12,7 +12,7 @@ use anyhow::{Context, Result};
 use chrono::NaiveDateTime;
 use clap::Parser;
 use image::{imageops, Rgb, RgbImage};
-use imageproc::drawing::draw_text_mut;
+use imageproc::drawing::{draw_text_mut, text_size};
 use serde::Serialize;
 
 const RAW_EXTS: &[&str] = &[
@@ -56,6 +56,19 @@ struct SheetsArgs {
     /// Include shots flagged as rejected in Lightroom (default: skipped)
     #[arg(long)]
     include_rejects: bool,
+    /// Render one tile per detected bracket instead of every frame
+    #[arg(long)]
+    collapse_brackets: bool,
+    /// Frames this far apart (seconds) can belong to the same bracket
+    #[arg(long, default_value_t = 2.0)]
+    bracket_window: f64,
+    /// A bracket must span at least this many stops of metered EV
+    #[arg(long, default_value_t = 1.0)]
+    bracket_span: f64,
+    /// Multiplier on the 1/focal shutter rule: 2.0 demands 1/(2*focal) and so
+    /// warns more often, 0.5 tolerates 1/(0.5*focal) and warns less
+    #[arg(long, default_value_t = 1.0)]
+    shutter_rule: f64,
 }
 
 #[derive(Clone, Copy)]
@@ -69,7 +82,121 @@ struct Shot {
     path: PathBuf,
     time: NaiveDateTime,
     time_from_exif: bool,
+    orientation: u32,
+    exposure: String,
+    exp: Exposure,
+    bracket: Option<Bracket>,
     lr: Option<LrEntry>,
+}
+
+/// Numeric exposure settings, kept alongside the display string so grouping
+/// and the shutter check have something to compute with.
+#[derive(Clone, Copy, Default)]
+struct Exposure {
+    /// Seconds.
+    shutter: Option<f64>,
+    fnum: Option<f64>,
+    iso: Option<u32>,
+    /// Millimetres, as recorded — not corrected for sensor crop.
+    focal: Option<f64>,
+}
+
+impl Exposure {
+    /// Metered EV referred to ISO 100. Higher means a darker rendering, so a
+    /// bracket set shows up as a spread of values a stop or more apart while a
+    /// burst at fixed settings collapses to a single value.
+    fn ev100(&self) -> Option<f64> {
+        let (t, n) = (self.shutter?, self.fnum?);
+        if t <= 0.0 || n <= 0.0 {
+            return None;
+        }
+        let iso = self.iso.unwrap_or(100).max(1) as f64;
+        Some((n * n / t).log2() - (iso / 100.0).log2())
+    }
+
+    /// Stops past the reciprocal rule (1/focal), scaled by `rule`. Positive
+    /// means slower than the rule allows. None when either half is unknown.
+    ///
+    /// This is a camera-shake heuristic only: it says nothing about subject
+    /// movement, which needs a faster shutter than 1/focal at any focal length.
+    fn stops_below_reciprocal(&self, rule: f64) -> Option<f64> {
+        let (t, f) = (self.shutter?, self.focal?);
+        if t <= 0.0 || f <= 0.0 || rule <= 0.0 {
+            return None;
+        }
+        Some((t * f * rule).log2())
+    }
+}
+
+/// Where a frame sits inside a detected bracket set.
+#[derive(Clone, Copy, PartialEq)]
+enum BracketRole {
+    /// The raw nearest the middle of the set — the one to merge from.
+    Base,
+    /// An over- or under-exposed raw.
+    Wing,
+    /// A non-raw sharing the set's timestamps: the camera's own HDR composite.
+    Hdr,
+}
+
+#[derive(Clone, Copy)]
+struct Bracket {
+    id: usize,
+    role: BracketRole,
+    /// 1-based position in the set, and how many frames it holds.
+    index: usize,
+    size: usize,
+}
+
+struct RawExtra {
+    time: Option<NaiveDateTime>,
+    orientation: u32,
+    exposure: String,
+    exp: Exposure,
+}
+
+/// Metadata for raw formats via rawler (kamadak-exif can't parse CR3's
+/// ISO-BMFF container). Reads headers only — no pixel decode.
+fn raw_extra(path: &Path) -> Option<RawExtra> {
+    let input = std::io::BufReader::new(fs::File::open(path).ok()?);
+    let mut rawfile = rawler::RawFile::new(path, input);
+    let decoder = rawler::get_decoder(&mut rawfile).ok()?;
+    let md = decoder.raw_metadata(&mut rawfile, Default::default()).ok()?;
+    let e = &md.exif;
+    let time = e
+        .date_time_original
+        .as_deref()
+        .or(e.create_date.as_deref())
+        .and_then(|s| NaiveDateTime::parse_from_str(s.trim(), "%Y:%m:%d %H:%M:%S").ok());
+    let mut parts = Vec::new();
+    let mut exp = Exposure::default();
+    if let Some(t) = &e.exposure_time {
+        parts.push(if t.n == 1 {
+            format!("1/{}", t.d)
+        } else if t.d == 1 {
+            format!("{}s", t.n)
+        } else {
+            format!("{}/{}", t.n, t.d)
+        });
+        exp.shutter = Some(t.n as f64 / t.d.max(1) as f64);
+    }
+    if let Some(f) = &e.fnumber {
+        parts.push(format!("f/{:.1}", f.n as f32 / f.d.max(1) as f32));
+        exp.fnum = Some(f.n as f64 / f.d.max(1) as f64);
+    }
+    if let Some(iso) = e.iso_speed_ratings {
+        parts.push(format!("ISO {iso}"));
+        exp.iso = Some(iso as u32);
+    }
+    if let Some(f) = &e.focal_length {
+        exp.focal = Some(f.n as f64 / f.d.max(1) as f64);
+    }
+    Some(RawExtra {
+        time,
+        orientation: e.orientation.unwrap_or(1) as u32,
+        exposure: parts.join("  "),
+        exp,
+    })
 }
 
 #[derive(Serialize)]
@@ -79,6 +206,20 @@ struct ManifestFile {
     /// "pick" | "reject" | "none" | null (not in catalog / no catalog given)
     flag: Option<String>,
     rating: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    bracket: Option<ManifestBracket>,
+    /// Stops slower than the reciprocal rule; absent when within it or unknown.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    slow_shutter_stops: Option<f64>,
+}
+
+#[derive(Serialize)]
+struct ManifestBracket {
+    id: usize,
+    /// "base" | "wing" | "hdr"
+    role: String,
+    index: usize,
+    size: usize,
 }
 
 #[derive(Serialize)]
@@ -137,6 +278,91 @@ fn normalize_path(p: &str) -> String {
     p.replace('\\', "/").to_ascii_lowercase()
 }
 
+fn is_raw_path(p: &Path) -> bool {
+    p.extension()
+        .and_then(|e| e.to_str())
+        .map(|e| RAW_EXTS.contains(&e.to_ascii_lowercase().as_str()))
+        .unwrap_or(false)
+}
+
+/// Tag exposure brackets in a time-sorted list.
+///
+/// A bracket is a run of frames each within `window` seconds of the previous
+/// one, holding at least two raws whose metered EV spans `min_span` stops or
+/// more. The span test is what separates a bracket from a burst: frames fired
+/// at fixed settings collapse to a single EV no matter how fast they came.
+///
+/// Returns (sets, frames covered).
+fn detect_brackets(shots: &mut [Shot], window: f64, min_span: f64) -> (usize, usize) {
+    /// Beyond this a run is a burst that happened to drift in exposure, not a
+    /// bracket — no camera brackets more than nine frames.
+    const MAX_LEN: usize = 9;
+
+    let mut sets = 0;
+    let mut covered = 0;
+    let mut i = 0;
+    while i < shots.len() {
+        let mut j = i + 1;
+        while j < shots.len() && (shots[j].time - shots[j - 1].time).num_seconds() as f64 <= window
+        {
+            j += 1;
+        }
+        let len = j - i;
+        if (2..=MAX_LEN).contains(&len) && tag_bracket(&mut shots[i..j], min_span, sets + 1) {
+            sets += 1;
+            covered += len;
+        }
+        i = j;
+    }
+    (sets, covered)
+}
+
+/// Decide whether one run is a bracket and, if so, label each frame's role.
+fn tag_bracket(run: &mut [Shot], min_span: f64, id: usize) -> bool {
+    let size = run.len();
+    // Only raws are exposures. A non-raw sharing these timestamps was written
+    // by the camera alongside them — the in-camera HDR composite.
+    let raws: Vec<usize> = (0..size).filter(|&k| is_raw_path(&run[k].path)).collect();
+    if raws.len() < 2 {
+        return false;
+    }
+    let Some(evs) = raws.iter().map(|&k| run[k].exp.ev100()).collect::<Option<Vec<f64>>>() else {
+        return false;
+    };
+    let lo = evs.iter().copied().fold(f64::INFINITY, f64::min);
+    let hi = evs.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+    if hi - lo < min_span {
+        return false;
+    }
+
+    // Base = the raw nearest the middle of the spread; that is the frame to
+    // merge from and the one worth showing when the set is collapsed.
+    let median = {
+        let mut sorted = evs.clone();
+        sorted.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        sorted[sorted.len() / 2]
+    };
+    let base = raws
+        .iter()
+        .zip(&evs)
+        .min_by(|(_, a), (_, b)| {
+            (*a - median).abs().partial_cmp(&(*b - median).abs()).unwrap()
+        })
+        .map(|(&k, _)| k);
+
+    for k in 0..size {
+        let role = if !is_raw_path(&run[k].path) {
+            BracketRole::Hdr
+        } else if Some(k) == base {
+            BracketRole::Base
+        } else {
+            BracketRole::Wing
+        };
+        run[k].bracket = Some(Bracket { id, role, index: k + 1, size });
+    }
+    true
+}
+
 fn main() -> Result<()> {
     match Cmd::parse() {
         Cmd::Sheets(args) => sheets(args),
@@ -172,7 +398,17 @@ fn sheets(args: SheetsArgs) -> Result<()> {
         if !RAW_EXTS.contains(&ext.as_str()) && !IMG_EXTS.contains(&ext.as_str()) {
             continue;
         }
-        let (time, from_exif) = match capture_time(path) {
+        let is_raw = RAW_EXTS.contains(&ext.as_str());
+        let (time_opt, orientation, exposure, exp) = if is_raw {
+            match raw_extra(path) {
+                Some(rx) => (rx.time, rx.orientation, rx.exposure, rx.exp),
+                None => (None, 1, String::new(), Exposure::default()),
+            }
+        } else {
+            let (summary, exp) = exposure_summary(path);
+            (capture_time(path), exif_orientation(path), summary, exp)
+        };
+        let (time, from_exif) = match time_opt {
             Some(t) => (t, true),
             None => {
                 let mtime = entry.metadata()?.modified()?;
@@ -180,7 +416,16 @@ fn sheets(args: SheetsArgs) -> Result<()> {
                 (dt.naive_local(), false)
             }
         };
-        shots.push(Shot { path: path.to_path_buf(), time, time_from_exif: from_exif, lr: None });
+        shots.push(Shot {
+            path: path.to_path_buf(),
+            time,
+            time_from_exif: from_exif,
+            orientation,
+            exposure,
+            exp,
+            bracket: None,
+            lr: None,
+        });
     }
 
     if shots.is_empty() {
@@ -221,6 +466,36 @@ fn sheets(args: SheetsArgs) -> Result<()> {
         );
     }
 
+    // Exposure brackets.
+    let (sets, covered) = detect_brackets(&mut shots, args.bracket_window, args.bracket_span);
+    if sets > 0 {
+        println!(
+            "brackets: {sets} set(s) covering {covered} frames -> {} distinct exposures",
+            shots.len() - covered + sets
+        );
+        if args.collapse_brackets {
+            let before = shots.len();
+            shots.retain(|s| s.bracket.map_or(true, |b| b.role == BracketRole::Base));
+            println!("collapsing brackets: hiding {} frame(s)", before - shots.len());
+        } else {
+            println!("  --collapse-brackets renders one tile per set");
+        }
+    }
+
+    // Shutter-speed check against the reciprocal rule.
+    let slow: Vec<f64> = shots
+        .iter()
+        .filter_map(|s| s.exp.stops_below_reciprocal(args.shutter_rule))
+        .filter(|&stops| stops > 0.0)
+        .collect();
+    if !slow.is_empty() {
+        let severe = slow.iter().filter(|&&s| s >= 1.0).count();
+        println!(
+            "shutter: {} shot(s) slower than 1/focal, {severe} of them by a stop or more",
+            slow.len()
+        );
+    }
+
     // Time-gap grouping.
     let mut groups: Vec<Vec<&Shot>> = Vec::new();
     for shot in &shots {
@@ -256,8 +531,17 @@ fn sheets(args: SheetsArgs) -> Result<()> {
             };
             let sheet_path = out_dir.join(&name);
             render_sheet(page, &sheet_path, &args, &font, gnum)?;
+            let slow = group
+                .iter()
+                .filter(|s| {
+                    s.exp
+                        .stops_below_reciprocal(args.shutter_rule)
+                        .is_some_and(|stops| stops > 0.0)
+                })
+                .count();
+            let note = if slow > 0 { format!("  [{slow} slow]") } else { String::new() };
             println!(
-                "  group {gnum:2}: {} shots  {} .. {}  -> {}",
+                "  group {gnum:2}: {} shots{note}  {} .. {}  -> {}",
                 group.len(),
                 group.first().unwrap().time.format("%H:%M:%S"),
                 group.last().unwrap().time.format("%H:%M:%S"),
@@ -283,6 +567,22 @@ fn sheets(args: SheetsArgs) -> Result<()> {
                         .to_string()
                     }),
                     rating: s.lr.and_then(|e| e.rating),
+                    bracket: s.bracket.map(|b| ManifestBracket {
+                        id: b.id,
+                        role: match b.role {
+                            BracketRole::Base => "base",
+                            BracketRole::Wing => "wing",
+                            BracketRole::Hdr => "hdr",
+                        }
+                        .to_string(),
+                        index: b.index,
+                        size: b.size,
+                    }),
+                    slow_shutter_stops: s
+                        .exp
+                        .stops_below_reciprocal(args.shutter_rule)
+                        .filter(|&stops| stops > 0.0)
+                        .map(|stops| (stops * 100.0).round() / 100.0),
                 })
                 .collect(),
             sheets: sheet_files,
@@ -314,17 +614,25 @@ fn capture_time(path: &Path) -> Option<NaiveDateTime> {
     None
 }
 
-fn exposure_summary(path: &Path) -> String {
-    let Ok(file) = fs::File::open(path) else { return String::new() };
+fn exposure_summary(path: &Path) -> (String, Exposure) {
+    let Ok(file) = fs::File::open(path) else { return (String::new(), Exposure::default()) };
     let mut reader = std::io::BufReader::new(file);
     let Ok(exif) = exif::Reader::new().read_from_container(&mut reader) else {
-        return String::new();
+        return (String::new(), Exposure::default());
     };
     let get = |tag| {
         exif.get_field(tag, exif::In::PRIMARY)
             .map(|f| f.display_value().with_unit(&exif).to_string())
     };
+    let rational = |tag| {
+        exif.get_field(tag, exif::In::PRIMARY)
+            .and_then(|f| match f.value {
+                exif::Value::Rational(ref v) => v.first().map(|r| r.to_f64()),
+                _ => None,
+            })
+    };
     let mut parts = Vec::new();
+    let mut exp = Exposure::default();
     if let Some(v) = get(exif::Tag::ExposureTime) {
         parts.push(v);
     }
@@ -334,10 +642,16 @@ fn exposure_summary(path: &Path) -> String {
     if let Some(v) = get(exif::Tag::PhotographicSensitivity) {
         parts.push(format!("ISO {v}"));
     }
-    parts.join("  ")
+    exp.shutter = rational(exif::Tag::ExposureTime);
+    exp.fnum = rational(exif::Tag::FNumber);
+    exp.focal = rational(exif::Tag::FocalLength);
+    exp.iso = exif
+        .get_field(exif::Tag::PhotographicSensitivity, exif::In::PRIMARY)
+        .and_then(|f| f.value.get_uint(0));
+    (parts.join("  "), exp)
 }
 
-fn load_rgb(path: &Path) -> Result<RgbImage> {
+fn load_rgb(path: &Path, orientation: u32) -> Result<RgbImage> {
     let ext = path
         .extension()
         .and_then(|e| e.to_str())
@@ -377,7 +691,7 @@ fn load_rgb(path: &Path) -> Result<RgbImage> {
             .to_rgb8()
     };
     // Apply EXIF orientation (neither rawler previews nor image::open do).
-    Ok(match exif_orientation(path) {
+    Ok(match orientation {
         3 => imageops::rotate180(&img),
         6 => imageops::rotate90(&img),
         8 => imageops::rotate270(&img),
@@ -450,7 +764,7 @@ fn render_sheet(
         let cx = PAD + col * (tile + PAD);
         let cy = HEADER_H + PAD + row * (cell_h + PAD);
 
-        match load_rgb(&shot.path) {
+        match load_rgb(&shot.path, shot.orientation) {
             Ok(img) => {
                 let (w, h) = (img.width() as f32, img.height() as f32);
                 let s = (tile as f32 / w).min(tile as f32 / h);
@@ -502,20 +816,38 @@ fn render_sheet(
                 draw_text_mut(&mut sheet, accent, bx as i32, (cy + tile + 6) as i32, PxScale::from(22.0), font, &stars);
             }
         }
-        let meta = format!(
-            "{}   {}",
-            shot.time.format("%H:%M:%S"),
-            exposure_summary(&shot.path)
-        );
-        draw_text_mut(
-            &mut sheet,
-            text_dim,
-            cx as i32,
-            (cy + tile + 30) as i32,
-            PxScale::from(17.0),
-            font,
-            meta.trim(),
-        );
+        let meta = format!("{}   {}", shot.time.format("%H:%M:%S"), shot.exposure);
+        let meta_scale = PxScale::from(17.0);
+        let meta_y = (cy + tile + 30) as i32;
+        let meta = meta.trim();
+        draw_text_mut(&mut sheet, text_dim, cx as i32, meta_y, meta_scale, font, meta);
+
+        // Badges run on after the exposure, each measured so they don't overlap.
+        let mut bx = cx as i32 + text_size(meta_scale, font, meta).0 as i32 + 14;
+        let mut badge = |text: &str, color: Rgb<u8>, sheet: &mut RgbImage| {
+            draw_text_mut(sheet, color, bx, meta_y, meta_scale, font, text);
+            bx += text_size(meta_scale, font, text).0 as i32 + 12;
+        };
+        if let Some(b) = shot.bracket {
+            let label = match b.role {
+                BracketRole::Base => format!("BKT {}/{} base", b.index, b.size),
+                BracketRole::Wing => format!("BKT {}/{}", b.index, b.size),
+                BracketRole::Hdr => format!("BKT {}/{} hdr", b.index, b.size),
+            };
+            let color = match b.role {
+                BracketRole::Base => accent,
+                BracketRole::Wing => text_dim,
+                BracketRole::Hdr => Rgb([120u8, 170, 205]),
+            };
+            badge(&label, color, &mut sheet);
+        }
+        if let Some(stops) = shot.exp.stops_below_reciprocal(args.shutter_rule) {
+            if stops >= 1.0 {
+                badge("SHAKE RISK", Rgb([205u8, 90, 85]), &mut sheet);
+            } else if stops > 0.0 {
+                badge("SLOW", accent, &mut sheet);
+            }
+        }
     }
 
     let mut out = fs::File::create(out_path)
