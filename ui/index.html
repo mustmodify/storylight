@@ -249,6 +249,9 @@
     .home-photo .art {
       background: #15151a; overflow: hidden; border-color: #26262b;
       display: flex; flex-direction: column;
+      /* A single frame of film reads better a touch smaller than the collection
+         and pile tiles — scaled 10% down, centred in its cell. */
+      transform: scale(.9);
     }
     .home-photo .holes {
       flex: 0 0 20px;
