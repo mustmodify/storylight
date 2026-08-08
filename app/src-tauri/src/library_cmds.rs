@@ -129,8 +129,8 @@ pub struct PhotoCard {
     pub filename: String,
 }
 
-/// A collection as the home screen wants it: identity plus a few sample frame
-/// paths spread across the shoot, so the tile can draw a mosaic cover.
+/// A collection as the home screen wants it: identity, a few sample frames for
+/// the slideshow cover, and one nominee frame per stack for the strip.
 #[derive(serde::Serialize)]
 pub struct CollCard {
     pub path: String,
@@ -139,6 +139,69 @@ pub struct CollCard {
     pub start: String,
     pub end: String,
     pub sample: Vec<String>,
+    /// Up to a few representative frames, one per stack (scene), for the tile's
+    /// stack strip. Chosen cheaply by time-gap scenes for now.
+    pub stacks: Vec<String>,
+}
+
+fn is_media_path(p: &Path) -> bool {
+    p.is_file()
+        && p.extension()
+            .and_then(|e| e.to_str())
+            .map(|e| {
+                let e = e.to_ascii_lowercase();
+                ing::RAW_EXTS.contains(&e.as_str()) || ing::IMG_EXTS.contains(&e.as_str())
+            })
+            .unwrap_or(false)
+}
+
+/// One nominee frame per stack (scene), up to `k`, spread across the shoot.
+/// Stacks are found by capture-time gaps only — cheap, no image decoding — and
+/// each nominee is the scene's middle frame. Lightweight stand-in until the real
+/// visual grouping + "best frame" (sharpness) picks it.
+fn scene_samples(dir: &str, k: usize, gap_secs: i64) -> Vec<String> {
+    let mut files: Vec<(i64, PathBuf)> = match std::fs::read_dir(dir) {
+        Ok(rd) => rd
+            .filter_map(|e| e.ok())
+            .map(|e| e.path())
+            .filter(|p| is_media_path(p))
+            .filter_map(|p| {
+                let m = std::fs::metadata(&p).ok()?;
+                let epoch = chrono::DateTime::<chrono::Local>::from(m.modified().ok()?).timestamp();
+                Some((epoch, p))
+            })
+            .collect(),
+        Err(_) => Vec::new(),
+    };
+    files.sort_by_key(|(e, _)| *e);
+    if files.is_empty() {
+        return Vec::new();
+    }
+
+    let mut scenes: Vec<Vec<PathBuf>> = Vec::new();
+    let mut prev: Option<i64> = None;
+    for (e, p) in files {
+        if prev.map_or(true, |pe| e - pe > gap_secs) {
+            scenes.push(Vec::new());
+        }
+        scenes.last_mut().unwrap().push(p);
+        prev = Some(e);
+    }
+
+    let n = scenes.len();
+    let pick: Vec<usize> = if n <= k {
+        (0..n).collect()
+    } else {
+        (0..k).map(|i| i * (n - 1) / (k - 1)).collect()
+    };
+    pick.into_iter()
+        .collect::<std::collections::BTreeSet<_>>()
+        .into_iter()
+        .filter_map(|i| {
+            let scene = &scenes[i];
+            scene.get(scene.len() / 2).map(|p| p.to_string_lossy().into_owned())
+        })
+        .collect()
 }
 
 #[derive(serde::Serialize)]
@@ -222,6 +285,7 @@ pub fn home_data() -> HomeData {
                 start: c.start,
                 end: c.end,
                 sample: sample_frames(p, 6),
+                stacks: scene_samples(p, 4, 120),
             }
         })
         .collect();

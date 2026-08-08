@@ -937,9 +937,10 @@ let homeStyle = (() => {
   return HOME_STYLES.some((x) => x.id === s) ? s : "mosaic";
 })();
 
-/// A collection tile: double-wide, label below (like stacks), cover is a
-/// crossfading slideshow of the collection's sample frames. `framed` wraps it
-/// in a thin border; otherwise it's full-bleed.
+/// A collection tile: double-wide, label below (like stacks). The cover is a
+/// crossfading slideshow, and below it a strip of up to four nominee frames —
+/// one per stack — so the tile previews what the collection contains. `framed`
+/// draws a thin border around the cover.
 function collectionTile(c, i, style) {
   const s = (c.sample || []).filter(Boolean);
   const a = s[0] || "";
@@ -947,8 +948,16 @@ function collectionTile(c, i, style) {
   const layers =
     `<img class="thumb ph a on" data-path="${esc(a)}" alt="">` +
     `<img class="thumb ph b" data-path="${esc(b)}" alt="">`;
+  const strip = (c.stacks || [])
+    .filter(Boolean)
+    .slice(0, 4)
+    .map((p) => `<div class="snip"><img class="thumb ph" data-path="${esc(p)}" alt=""></div>`)
+    .join("");
   return `<div class="home-tile home-coll style-${style}" data-t="coll" data-i="${i}">
-    <div class="art"><div class="slideshow">${layers}</div></div>
+    <div class="art">
+      <div class="cover"><div class="slideshow">${layers}</div></div>
+      ${strip ? `<div class="stack-strip">${strip}</div>` : ""}
+    </div>
     <div class="cap">${esc(c.name)}</div></div>`;
 }
 

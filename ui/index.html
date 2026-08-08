@@ -275,23 +275,28 @@
     .home-switch button:hover { color: var(--text); }
     .home-switch button.on { color: var(--accent); border-color: var(--accent); }
 
-    /* collection cover is a crossfading slideshow (two stacked layers) */
+    /* collection art = a slideshow cover on top, a stack-nominee strip below */
+    .home-coll .art { display: flex; flex-direction: column; }
+    .home-coll .cover { flex: 1; position: relative; overflow: hidden; min-height: 0; }
     .home-coll .slideshow { position: absolute; inset: 0; overflow: hidden; }
     .home-coll .slideshow img {
       position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover;
       display: block; opacity: 0; transition: opacity .8s ease;
     }
     .home-coll .slideshow img.on { opacity: 1; }
-    /* framed: a thin 2px border with ~5px padding around the slideshow */
+    /* one nominee frame per stack, spread evenly across the bottom */
+    .home-coll .stack-strip {
+      flex: 0 0 62px; display: flex; gap: 3px; padding: 3px; background: #0e0e11;
+    }
+    .home-coll .stack-strip .snip {
+      flex: 1; border-radius: 3px; overflow: hidden; background: #17171a;
+    }
+    .home-coll .stack-strip img { width: 100%; height: 100%; object-fit: cover; display: block; }
+    /* framed: a thin 2px border with ~5px padding around the cover */
     .home-coll.style-framed .art { background: #0e0e11; }
-    .home-coll.style-framed .slideshow {
-      inset: 7px; border: 2px solid #55555e; border-radius: 4px;
-    }
-    .home-coll .tag {
-      position: absolute; right: 6px; top: 6px; z-index: 7;
-      background: rgba(0,0,0,.6); color: #fff; font-size: 11px; font-weight: 700;
-      border-radius: 10px; padding: 1px 7px; font-variant-numeric: tabular-nums;
-    }
+    .home-coll.style-framed .cover {
+      margin: 7px 7px 0; border: 2px solid #55555e; border-radius: 4px;
+    }
 
     /* library */
     #view-library { grid-template-rows: 1fr; overflow-y: auto; }
