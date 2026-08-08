@@ -4614,6 +4614,7 @@ dependencies = [
  "blake3",
  "chrono",
  "image 0.25.10",
+ "rawler",
  "rayon",
  "serde",
  "storylight-ingest",

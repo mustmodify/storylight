@@ -453,8 +453,12 @@ pub fn extract_pile(
             // Rebuild so key/anchor/times reflect the remaining frames. If the
             // grouping had a name and still starts where it did, decorate() will
             // re-apply it; otherwise a carved remainder becomes unnamed.
+            let was_pile = g.is_pile;
             let mut r = build_grouping(dir, keep.into_iter().map(|f| (f, 0)).collect());
             r.name = g.name;
+            // A pile untouched by this extraction stays a pile across later
+            // passes; only the freshly pulled set below is newly a pile.
+            r.is_pile = was_pile;
             rest.push(r);
         }
     }
@@ -517,4 +521,51 @@ pub fn describe_folder(dir: &str) -> Result<Collection> {
         .map(|s| s.to_string_lossy().into_owned())
         .context("folder has no name")?;
     Ok(describe_collection(dir, &name))
+}
+
+// ----------------------------------------------------------------- sharpness
+
+/// A relative sharpness score for a frame, computed as the variance of the
+/// Laplacian over a mid-resolution grayscale of the camera's embedded preview.
+///
+/// Judged from the *preview*, not the 320px grid thumbnail — a frame can look
+/// crisp small yet be soft enlarged (JW's 7569/7570), and the thumbnail throws
+/// away exactly the detail that tells them apart. Absolute values are content-
+/// dependent, so this is only meaningful compared within a grouping of the same
+/// subject.
+pub fn sharpness(path: &str) -> Option<f64> {
+    let p = Path::new(path);
+    let ext = p.extension().and_then(|e| e.to_str()).map(|e| e.to_ascii_lowercase())
+        .unwrap_or_default();
+    // rawler re-exports an older `image`, so normalise both branches to a
+    // grayscale buffer in *this* crate's image version via raw bytes.
+    let gray: image::GrayImage = if storylight_ingest::RAW_EXTS.contains(&ext.as_str()) {
+        let dynimg = rawler::analyze::extract_preview_pixels(p, Default::default()).ok()?;
+        let luma = dynimg.to_luma8();
+        let (w, h) = (luma.width(), luma.height());
+        image::GrayImage::from_raw(w, h, luma.into_raw())?
+    } else {
+        image::open(p).ok()?.to_luma8()
+    };
+    // ~1000px long edge keeps fine detail while bounding cost.
+    let g = image::imageops::resize(&gray, 1000, 1000, image::imageops::FilterType::Triangle);
+    let (w, h) = (g.width() as i64, g.height() as i64);
+    if w < 3 || h < 3 {
+        return None;
+    }
+    let at = |x: i64, y: i64| g.get_pixel(x as u32, y as u32).0[0] as f64;
+    // 4-neighbour Laplacian; accumulate mean and variance in one pass.
+    let mut n = 0f64;
+    let mut mean = 0f64;
+    let mut m2 = 0f64;
+    for y in 1..h - 1 {
+        for x in 1..w - 1 {
+            let lap = 4.0 * at(x, y) - at(x - 1, y) - at(x + 1, y) - at(x, y - 1) - at(x, y + 1);
+            n += 1.0;
+            let d = lap - mean;
+            mean += d / n;
+            m2 += d * (lap - mean);
+        }
+    }
+    if n > 0.0 { Some(m2 / n) } else { None }
 }

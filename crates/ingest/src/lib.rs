@@ -531,9 +531,31 @@ fn copy_file(src: &Path, dest: &Path) -> Result<blake3::Hash> {
         writer.write_all(&buf[..n])?;
     }
     writer.flush()?;
+    // Durability before we ever tell a caller it is safe to delete the source.
+    writer.sync_all().ok();
     // Preserve capture time — a plain copy stamps today's date on every file.
     writer.set_modified(mtime).ok();
     Ok(hasher.finalize())
+}
+
+/// Copy `src` to `dest`, preserving mtime, and confirm the written bytes by
+/// re-reading `dest` and comparing blake3. Errors (and removes the partial
+/// destination) on any mismatch, so a caller may safely delete the source only
+/// after this returns Ok. This is the discipline the import path uses; anything
+/// that moves a user's originals must use it too.
+pub fn copy_verified(src: &Path, dest: &Path) -> Result<()> {
+    let src_hash = copy_file(src, dest)?;
+    match hash_file(dest) {
+        Ok(h) if h == src_hash => Ok(()),
+        Ok(_) => {
+            let _ = fs::remove_file(dest);
+            anyhow::bail!("verification mismatch after copy")
+        }
+        Err(e) => {
+            let _ = fs::remove_file(dest);
+            Err(e)
+        }
+    }
 }
 
 fn hash_file(p: &Path) -> Result<blake3::Hash> {

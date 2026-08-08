@@ -179,9 +179,18 @@ pub fn library_add_collection(path: String) -> Result<lib::Collection, String> {
 }
 
 /// Move a set of frames out of `source_path` into a brand-new collection folder
-/// under the library root, and register it. Files move (rename) rather than
-/// copy, so nothing is duplicated; on a different volume this falls back to
-/// copy-then-remove. The source collection simply loses those frames.
+/// under the library root, and register it.
+///
+/// Safety is the whole point of this function, because it relocates a user's
+/// irreplaceable originals. The order guarantees the worst case is a harmless
+/// duplicate, never a loss:
+///   1. validate names (must be bare filenames living in the source folder),
+///   2. copy every file to the destination and verify each by content hash,
+///      aborting (and cleaning up the partial destination) on any failure —
+///      the source is untouched at this stage,
+///   3. register the new collection and update piles, then SAVE the ledger,
+///   4. only now remove the source originals; a failure here leaves a
+///      duplicate, which is reported, not a lost photo.
 #[tauri::command]
 pub fn library_new_collection(
     source_path: String,
@@ -200,41 +209,69 @@ pub fn library_new_collection(
         return Err("Set a library folder first (Import → the cog).".into());
     }
 
-    // Reuse the import folder template so new collections file consistently.
-    // Date the folder from the earliest selected frame.
     let src = PathBuf::from(&source_path);
+    if !src.is_dir() {
+        return Err(format!("Source collection is missing: {source_path}"));
+    }
+
+    // (1) Every entry must be a plain filename that exists in the source folder.
+    // A path-bearing entry ("../other/x", "C:\\...") could read or write outside
+    // the intended folders, so reject it outright.
+    for f in &files {
+        let is_bare = Path::new(f).file_name().map(|n| n == f.as_str()).unwrap_or(false);
+        if f.is_empty() || !is_bare || f.contains('/') || f.contains('\\') || f.contains("..") {
+            return Err(format!("Refusing suspicious filename: {f:?}"));
+        }
+        if !src.join(f).is_file() {
+            return Err(format!("Not in this collection: {f}"));
+        }
+    }
+
+    // Destination folder from the import template, dated by the earliest frame.
     let start = files
         .iter()
         .filter_map(|f| std::fs::metadata(src.join(f)).ok())
         .filter_map(|m| m.modified().ok())
-        .map(|t| chrono::DateTime::<chrono::Local>::from(t))
+        .map(chrono::DateTime::<chrono::Local>::from)
         .min()
         .map(|t| t.naive_local().format("%Y-%m-%d %H:%M:%S").to_string())
         .unwrap_or_default();
     let dest = ing::destination_for(&ledger.settings, name, &start);
-    if dest.exists() && dest.read_dir().map(|mut d| d.next().is_some()).unwrap_or(false) {
+
+    // Guard against the destination being (or sitting inside) the source, and
+    // against writing into a folder that already holds files.
+    let canon = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    if canon(&dest) == canon(&src) {
+        return Err("The new collection would be the same folder as the source.".into());
+    }
+    if dest.is_dir()
+        && std::fs::read_dir(&dest)
+            .map(|mut d| d.next().is_some())
+            .unwrap_or(true)
+    {
         return Err(format!("A non-empty folder already exists at {}", dest.display()));
     }
     std::fs::create_dir_all(&dest).map_err(err)?;
 
-    let mut moved = 0usize;
-    let mut failures = Vec::new();
+    // (2) Copy + verify all, before deleting anything. Refuse same-name clobber.
+    let mut copied: Vec<String> = Vec::new();
     for f in &files {
-        let from = src.join(f);
         let to = dest.join(f);
-        if let Err(e) = move_file(&from, &to) {
-            failures.push(format!("{f}: {e}"));
-        } else {
-            moved += 1;
+        if to.exists() {
+            cleanup(&dest, &copied);
+            return Err(format!("A file named {f} already exists at the destination."));
         }
-    }
-    if moved == 0 {
-        return Err(format!("Nothing moved. {}", failures.join("; ")));
+        if let Err(e) = ing::copy_verified(&src.join(f), &to) {
+            cleanup(&dest, &copied);
+            return Err(format!("Copy of {f} could not be verified ({e}); nothing was moved."));
+        }
+        copied.push(f.clone());
     }
 
+    // (3) Register the collection and detach the moved files from source piles,
+    // then persist — at this point files exist in BOTH places, which is safe.
     let dest_str = dest.to_string_lossy().into_owned();
     let mut l = ing::load_ledger();
-    // The moved files no longer belong to any pile in the source collection.
     let src_key = source_path.to_ascii_lowercase();
     for p in l.grouping_piles.iter_mut() {
         if p.collection == src_key {
@@ -248,22 +285,29 @@ pub fn library_new_collection(
     });
     ing::save_ledger(&l).map_err(err)?;
 
+    // (4) Remove the now-verified source originals. A failure here is a
+    // duplicate, not a loss, so report it rather than aborting.
+    let mut orphaned = Vec::new();
+    for f in &files {
+        if std::fs::remove_file(src.join(f)).is_err() {
+            orphaned.push(f.clone());
+        }
+    }
+
     let mut c = lib::describe_collection(&dest_str, name);
-    if !failures.is_empty() {
-        // Surface partial failure without losing what did move.
-        c.name = format!("{name} ({} of {} moved)", moved, files.len());
+    if !orphaned.is_empty() {
+        c.name = format!(
+            "{name} (copied; {} original(s) could not be removed from the source)",
+            orphaned.len()
+        );
     }
     Ok(c)
 }
 
-/// Rename within a volume, falling back to copy+remove across volumes.
-fn move_file(from: &Path, to: &Path) -> std::io::Result<()> {
-    match std::fs::rename(from, to) {
-        Ok(()) => Ok(()),
-        Err(_) => {
-            std::fs::copy(from, to)?;
-            std::fs::remove_file(from)
-        }
+/// Remove partial destination files after an aborted new-collection copy.
+fn cleanup(dest: &Path, files: &[String]) {
+    for f in files {
+        let _ = std::fs::remove_file(dest.join(f));
     }
 }
 

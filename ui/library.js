@@ -156,9 +156,12 @@ function renderCollection() {
              </div>`
         )
         .join("");
+      // Unnamed groupings show their count as the label (click to name).
       const label = g.name
         ? `<span class="grouping-name named">${esc(g.name)}</span>`
-        : '<span class="grouping-name unnamed">Name this grouping</span>';
+        : `<span class="grouping-name unnamed" title="Click to name">${g.count} image${
+            g.count === 1 ? "" : "s"
+          }</span>`;
       return `
         <div class="grouping" data-key="${esc(g.key)}">
           <div class="stack" data-act="open">
@@ -369,14 +372,18 @@ function showFrameMenu(x, y, g) {
 
   menu.querySelector('[data-mact="pile"]').onclick = async () => {
     hideFrameMenu();
-    groupings = await invoke("library_new_pile", {
-      path: openCollection.path,
-      files,
-      name: null,
-      params: groupingParams,
-    });
-    clearFrameSelection();
-    openGrouping = null;
+    try {
+      groupings = await invoke("library_new_pile", {
+        path: openCollection.path,
+        files,
+        name: null,
+        params: groupingParams,
+      });
+      clearFrameSelection();
+      openGrouping = null;
+    } catch (e) {
+      alert(`Could not create pile: ${e}`);
+    }
     renderCollection();
   };
   menu.querySelector('[data-mact="collection"]').onclick = async () => {
@@ -469,30 +476,34 @@ function wireFrameDrag(fig, g, panel) {
     if (!s.moved) return; // a plain click; handled by the click listener
 
     const files = [...frameSelection];
-    if (s.target) {
-      // Dropped on a stack: add these frames to that grouping's pile.
-      const destKey = s.target.closest(".grouping")?.dataset.key;
-      const dest = groupings.find((x) => x.key === destKey);
-      if (dest && destKey !== g.key) {
-        const union = Array.from(new Set([...dest.frames.map((f) => f.filename), ...files]));
+    try {
+      if (s.target) {
+        // Dropped on a stack: add these frames to that grouping's pile.
+        const destKey = s.target.closest(".grouping")?.dataset.key;
+        const dest = groupings.find((x) => x.key === destKey);
+        if (dest && destKey !== g.key) {
+          const union = Array.from(new Set([...dest.frames.map((f) => f.filename), ...files]));
+          groupings = await invoke("library_new_pile", {
+            path: openCollection.path,
+            files: union,
+            name: dest.name || null,
+            params: groupingParams,
+          });
+        }
+      } else {
+        // Dropped on empty space: a new pile.
         groupings = await invoke("library_new_pile", {
           path: openCollection.path,
-          files: union,
-          name: dest.name || null,
+          files,
+          name: null,
           params: groupingParams,
         });
       }
-    } else {
-      // Dropped on empty space: a new pile.
-      groupings = await invoke("library_new_pile", {
-        path: openCollection.path,
-        files,
-        name: null,
-        params: groupingParams,
-      });
+      clearFrameSelection();
+      openGrouping = null;
+    } catch (e) {
+      alert(`Could not update piles: ${e}`);
     }
-    clearFrameSelection();
-    openGrouping = null;
     renderCollection();
   };
   fig.addEventListener("pointerup", finish);

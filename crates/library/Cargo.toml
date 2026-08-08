@@ -12,4 +12,5 @@ walkdir = "2"
 rayon = "1"
 blake3 = "1"
 image = "0.25"
+rawler = "0.6"
 storylight-ingest = { path = "../ingest" }
