@@ -2,7 +2,7 @@
 
 *A configurable raw photo editor and library manager for Windows, built for the amateur photographer: fast, easy basics, with fine-grained control one drill-down away.*
 
-**Status:** Draft v0.3 · **Owner:** JW · **Date:** 2026-08-08
+**Status:** Draft v0.4 · **Owner:** JW · **Date:** 2026-08-08
 
 ---
 
