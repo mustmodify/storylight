@@ -2,7 +2,9 @@
 
 *A configurable raw photo editor and library manager for Windows, built for the amateur photographer: fast, easy basics, with fine-grained control one drill-down away.*
 
-**Status:** Draft v0.4 · **Owner:** JW · **Date:** 2026-08-08
+**Status:** Draft v0.5 · **Owner:** JW · **Date:** 2026-08-08
+
+*Built so far: [docs/app.md](app.md). Terminology: **Library** is the UI module; **catalog** is the data store.*
 
 ---
 
@@ -140,6 +142,8 @@ raw file ─ decode ─ black/white level ─ (HDR merge point) ─ demosaic ─
 - L-5.6 Scale target: 500k images per catalog; grid scroll stays 60 fps via virtualized thumbnails.
 - L-5.7 Crash safety: SQLite WAL, sidecar write-through, catalog backup on close (rotating N copies).
 - L-5.8 Duplicate detection on import (content hash of raw data, not filename).
+- L-5.10 **Import screen** (built): detect cards by `DCIM`, group into events by hour-scale capture-time gap, show each with a large date heading, a sample of frames spread across the event's *duration*, an editable name, and a live destination path from the folder template. Copy preserves modification times, verifies every file by content hash with a separate progress bar, and records the result. Delete-from-card is offered only after a verified import of exactly that content, with the destination confirmed present. Events can be merged, split, named, and reset; all of it persists keyed by a stable anchor so it survives re-inserting the card. Storylight never writes to a source card.
+- L-5.11 **Library view** (built): library → collection → grouping → image. Groupings are runs of visually similar frames, drawn as piles of prints with deterministic scatter, and may be named, gathered by dragging one onto another, or split at a frame. A similarity control retunes a collection live.
 - L-5.9a **Two levels of grouping — deliberately different things.** An **event** is a whole shoot: the unit you name once and import once ("Asheville Oak Chorus Concert"). It is detected purely by capture-time gaps at hour scale (default 1 hour), because a shoot has pauses — you stop between songs, walk to a new spot, wait for the light — and none of those should become separate imports. A **scene** is a subdivision *within* an already-imported event, used for culling and contact sheets, detected at minute scale plus visual similarity. Import screen shows events; the library splits events into scenes. Never share one threshold between them.
 - L-5.9b **Scene/group clustering (auto-stacking)**: group shots into scenes using capture-time gap clustering plus visual-embedding similarity (CLIP-family model — MobileCLIP/SigLIP — via ONNX/DirectML on thumbnails; cosine similarity, agglomerative clustering constrained to time neighborhoods), with a perceptual-hash pass inside each scene for near-duplicate stacks. One user-facing "scene similarity" threshold; groups become stacks. Embeddings are computed at import, cached in the catalog, and reused by the culling assistant (A-10.7). Fully local — no cloud calls.
 
@@ -279,9 +283,9 @@ darktable / RawTherapee / Ansel / HDRMerge are **GPLv3**. Porting their code (ev
 
 | Phase | Deliverable | Exit criterion |
 |---|---|---|
-| 0 | **Walking skeleton**: open a raw, GPU demosaic, exposure+contrast sliders, native HDR viewport inside Tauri shell | 45 MP raw, slider latency target met; viewport seam proven |
+| 0 ✅ | **Walking skeleton**: open a raw, GPU demosaic, exposure+contrast sliders, native HDR viewport inside Tauri shell | **Done** — 0.5 ms core, 2.4 ms round-trip vs a 50 ms target; seam proven |
 | 1 | Develop v1: full basic panel, tone curves, crop/rotate, history, XMP sidecars | Edit a real shoot start-to-finish |
-| 2 | Library: catalog, import, grid/filmstrip, ratings/flags, collections, folder export | Replace LR for culling |
+| 2 ◐ | Library: catalog, import, grid/filmstrip, ratings/flags, collections, folder export<br>*(import + library views built; catalog, ratings and flags not yet)* | Replace LR for culling |
 | 3 | **HDR merge Engine 1** + bracket detection + float DNG + HDR display/export | Better merges than LR on your own brackets |
 | 4 | Masks: brush/gradients/ranges + local adjustments | — |
 | 5 | AI masks (SAM 2) + mask algebra UI | — |

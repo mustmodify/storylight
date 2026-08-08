@@ -1,0 +1,135 @@
+# Storylight app — what exists today
+
+Companion to [SPEC.md](SPEC.md) (what we intend) and [slcli.md](slcli.md) (the
+CLI). This file is what is *actually built*, why it is shaped that way, and
+where the sharp edges are. Written for whoever — human or model — picks this up
+next.
+
+**Run it:** `cargo build -p storylight` then `target/debug/storylight.exe`.
+There is no `tauri dev` step; the UI is plain HTML/JS in `ui/`, embedded into
+the binary at compile time, so **a UI-only change still needs a rebuild**, and a
+rebuild fails with "Access is denied" while the app is running — kill it first.
+
+## Terminology
+
+**Library** is the place in the UI. **Catalog** is the technical term for the
+data store (SPEC L-5.1's `.slcat`, not yet built). Lightroom draws the same
+line, and JW uses both words interchangeably in conversation, so the UI commits
+to "Library" and only internals say "catalog".
+
+The hierarchy is **library → collection → grouping → image**:
+
+| Level | What it is | Where it comes from |
+|---|---|---|
+| Collection | one imported shoot | a folder on disk + an import record |
+| Grouping | a run of visually similar frames | clustering, then user merge/split |
+| Image | one file | — |
+
+## Views
+
+`ui/index.html` holds all three views; `main.js` owns Import + Develop, and
+`library.js` owns Library and is loaded second so it can use main.js's helpers.
+
+### Import (`crates/ingest`, `app/src-tauri/src/ingest_cmds.rs`)
+
+Detects cards by looking for a `DCIM` folder on every drive letter. Groups their
+media into **events** by capture-time gap — hour-scale by default, because an
+event is a whole shoot, the thing you name and import once. (See SPEC L-5.9a:
+this is deliberately *not* the minute-scale threshold used for culling scenes.
+On a real card, 90 s gave 77 events where an hour gave 11.)
+
+- Capture time comes from **file mtime**, not EXIF. On a camera-written card the
+  mtime *is* the capture time and reading it is orders of magnitude faster than
+  parsing EXIF for thousands of files.
+- Import copies with a 1 MB streaming loop, **preserves mtime** (a plain copy
+  stamps today's date on every file — this bit us once already), hashes the
+  source as it streams, then re-reads the destination and compares blake3.
+- A file already present at the right size is **not** assumed good: if
+  verification is on, both sides are hashed before it counts. That flag gates
+  deleting originals, so it must never over-claim.
+- `delete_from_card` refuses unless a verified import of *exactly this content*
+  exists and the destination folder is still there. Removable media has no
+  Recycle Bin.
+- **Storylight never writes to a source card.** All state lives app-side.
+
+### Library (`crates/library`, `app/src-tauri/src/library_cmds.rs`)
+
+Lists collections from the import ledger, then clusters one into **groupings**.
+
+Clustering is two passes, and the shape matters — the first attempt chained each
+frame to its immediate predecessor and fragmented a 678-frame concert into 251
+piles, because one twitchy frame severs a run permanently and a difference hash
+on a dim stage is noisy enough for that to happen constantly.
+
+1. Each frame gets a **signature**: a 64-bit difference hash (structure) plus a
+   4×4 RGB grid (colour layout, which stays steady while the camera points at
+   the same thing). Distance is `64 × (0.6·structure + 0.4·colour)`, kept on a
+   0–64 scale so it reads in the same units as a plain Hamming threshold.
+2. **Pass 1** grows runs, admitting a frame if it is close to the run's
+   *centroid* or to the previous frame. Capture-time gap is a hard boundary.
+3. **Pass 2** unions runs whose centroids look alike and that sit within four
+   gaps of each other in time — this is what lets a grouping hold
+   **non-consecutive** frames.
+
+`examples/grouping_sweep.rs` reproduces the tuning sweep on a real folder. On
+the oak-chorus concert: threshold 12 → 229 groupings, **22 → 78** (the default),
+30 → 11.
+
+Groupings render as piles of prints. Scatter angles are seeded from the grouping
+key via xorshift so a pile looks **identical on every render** rather than
+reshuffling as you scroll; the top sheet sits at exactly 0°.
+
+Users can name a grouping, drag one stack onto another to gather them (a dragged
+member of a checkbox selection brings the selection with it), and shift-click a
+frame to split there. All three persist in the ledger and are re-applied on
+rescan — splits before merges, since a split can create the anchor a merge
+refers to.
+
+### Develop (`crates/pipeline`)
+
+The Phase 0 walking skeleton, now proven: a native Win32 child window inside the
+Tauri window, rendered by wgpu on a DX12 swapchain, positioned from the web UI
+via a `ResizeObserver`.
+
+**Measured: 0.5 ms core render, 2.4 ms round-trip** against a 50 ms target.
+
+Two traps worth knowing:
+
+- WebView2 hosts its own child HWND covering the client area. Ours must be
+  raised with `SetWindowPos(HWND_TOP)` on every move or the page paints over the
+  GPU surface — the symptom is a viewport that stays background-coloured while
+  every command reports success.
+- EXIF orientation is applied **in the shader** by swizzling UVs, so rotation is
+  free. The import grid can't do that (it makes real thumbnails) and rotates
+  pixels instead.
+
+Opening an image from a grouping keeps a back-link: `← grouping`, `‹ n of m ›`,
+arrow keys to step, Esc to return.
+
+## State on disk
+
+| What | Where |
+|---|---|
+| Names, merges, splits, import records, settings | `%APPDATA%\Storylight\ingest-ledger.json` |
+| Thumbnail cache | `%LOCALAPPDATA%\Storylight\thumbs\<blake3>.jpg` |
+| Edits (exposure, contrast) | **nowhere — in memory, lost on close** |
+
+Events are keyed by `volume serial | first filename | start epoch`, deliberately
+excluding the file count so a name survives shooting more into the same event; a
+separate content hash detects frames added since an import. Groupings are keyed
+by `collection path | first filename`.
+
+## Known gaps
+
+- **No catalog.** Develop edits do not persist. This is the biggest hole and the
+  next real milestone (SPEC P-4.2, L-5.1). The ingest ledger duplicates what the
+  catalog should own and should fold into it.
+- **Demosaic is a placeholder**: a scalar half-resolution CPU loop, ~950 ms on a
+  45 MP CR3. The WGSL demosaic is the first Phase 1 pipeline task.
+- Develop has only exposure and contrast.
+- Grouping's pass-2 merge only reaches ~8 minutes, so a subject revisited much
+  later stays in separate piles. The descriptor is hand-rolled, not the CLIP
+  embedding SPEC L-5.9b calls for.
+- Thumbnail cache never evicts.
+- No split for a *collection*, only for events and groupings.
+- Library state is in memory: reopening the app returns to the library root.
