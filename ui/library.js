@@ -102,6 +102,9 @@ function wireAddCollection() {
 }
 
 async function enterCollection(c) {
+  // Entry points include the Home tiles, which are on another view — make sure
+  // the Library view is the one showing.
+  showView("library");
   openCollection = c;
   openGrouping = null;
   selectedGroupings.clear();
