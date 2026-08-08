@@ -77,6 +77,12 @@ impl Default for GroupingParams {
     }
 }
 
+/// Public predicate for "is this a media file we group", for callers that want
+/// to count or filter a folder the same way `scan_collection` does.
+pub fn is_media_path(p: &Path) -> bool {
+    is_media(p)
+}
+
 fn is_media(p: &Path) -> bool {
     p.extension()
         .and_then(|e| e.to_str())
@@ -231,6 +237,45 @@ fn centroid(sigs: &[Signature]) -> Signature {
     Signature { dhash, color }
 }
 
+fn sig_cache_dir() -> PathBuf {
+    let base = std::env::var("LOCALAPPDATA")
+        .or_else(|_| std::env::var("APPDATA"))
+        .unwrap_or_else(|_| ".".into());
+    PathBuf::from(base).join("Storylight").join("signatures")
+}
+
+/// A frame's signature, from an on-disk cache keyed by path+mtime+size. The
+/// first visit to a collection still decodes every preview (to build the shared
+/// thumbnail cache and the signature); after that, grouping is 56 bytes/frame
+/// off disk with no image work at all.
+fn cached_signature(path: &str, mtime_secs: u64, size: u64) -> Signature {
+    let mut h = blake3::Hasher::new();
+    h.update(path.to_ascii_lowercase().as_bytes());
+    h.update(&mtime_secs.to_le_bytes());
+    h.update(&size.to_le_bytes());
+    let key = h.finalize().to_hex().to_string();
+    let f = sig_cache_dir().join(format!("{key}.sig"));
+
+    if let Ok(bytes) = fs::read(&f) {
+        if bytes.len() == 56 {
+            let dhash = u64::from_le_bytes(bytes[..8].try_into().unwrap());
+            let mut color = [0u8; 48];
+            color.copy_from_slice(&bytes[8..56]);
+            return Signature { dhash, color };
+        }
+    }
+    let sig = storylight_ingest::thumbnail_cached(path, 320)
+        .ok()
+        .and_then(|b| signature(&b))
+        .unwrap_or_default();
+    let _ = fs::create_dir_all(sig_cache_dir());
+    let mut out = Vec::with_capacity(56);
+    out.extend_from_slice(&sig.dhash.to_le_bytes());
+    out.extend_from_slice(&sig.color);
+    let _ = fs::write(&f, out);
+    sig
+}
+
 /// Read a collection folder and cluster its frames into groupings.
 ///
 /// Two passes, because chaining each frame to the one before it fragments badly:
@@ -239,6 +284,17 @@ fn centroid(sigs: &[Signature]) -> Signature {
 /// against the run's *centroid*, then runs that look alike and sit near each
 /// other in time are merged even when they are not adjacent.
 pub fn scan_collection(dir: &str, params: GroupingParams) -> Result<Vec<Grouping>> {
+    scan_collection_progress(dir, params, &std::sync::atomic::AtomicUsize::new(0))
+}
+
+/// As `scan_collection`, but bumps `progress` once per frame fingerprinted so a
+/// caller can show a determinate progress bar while the slow first pass runs.
+pub fn scan_collection_progress(
+    dir: &str,
+    params: GroupingParams,
+    progress: &std::sync::atomic::AtomicUsize,
+) -> Result<Vec<Grouping>> {
+    use std::sync::atomic::Ordering::Relaxed;
     let root = PathBuf::from(dir);
     if !root.is_dir() {
         anyhow::bail!("collection folder is missing: {dir}");
@@ -252,18 +308,22 @@ pub fn scan_collection(dir: &str, params: GroupingParams) -> Result<Vec<Grouping
         .map(|e| e.into_path())
         .collect();
 
-    // Thumbnails come from the shared on-disk cache, so a second visit to a
-    // collection costs a few JPEG reads rather than hundreds of raw decodes.
+    // Fingerprints come from an on-disk cache, so a second visit to a collection
+    // costs a few disk reads rather than hundreds of raw decodes.
     let mut items: Vec<(Frame, Signature)> = paths
         .par_iter()
         .filter_map(|p| {
             let md = fs::metadata(p).ok()?;
             let mtime: DateTime<Local> = md.modified().ok()?.into();
-            let path = p.to_string_lossy().into_owned();
-            let sig = storylight_ingest::thumbnail_cached(&path, 320)
+            let mtime_secs = md
+                .modified()
                 .ok()
-                .and_then(|b| signature(&b))
-                .unwrap_or_default();
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|d| d.as_secs())
+                .unwrap_or(0);
+            let path = p.to_string_lossy().into_owned();
+            let sig = cached_signature(&path, mtime_secs, md.len());
+            progress.fetch_add(1, Relaxed);
             Some((
                 Frame {
                     filename: p.file_name()?.to_string_lossy().into_owned(),

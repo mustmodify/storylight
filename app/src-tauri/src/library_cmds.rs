@@ -20,21 +20,13 @@ pub fn library_describe(path: String) -> Result<lib::Collection, String> {
     lib::describe_folder(&path).map_err(err)
 }
 
-/// Read one collection and cluster it into groupings, applying any stored
-/// names, merges and splits.
-#[tauri::command]
-pub fn library_scan(
-    path: String,
-    params: Option<lib::GroupingParams>,
-) -> Result<Vec<lib::Grouping>, String> {
-    let ledger = ing::load_ledger();
-    let mut groupings =
-        lib::scan_collection(&path, params.unwrap_or_default()).map_err(err)?;
-
+/// Apply the stored names, merges, splits and manual piles to freshly clustered
+/// groupings. Shared by the sync and progress-reporting scan paths.
+fn apply_ledger(mut groupings: Vec<lib::Grouping>, path: &str, ledger: &ing::Ledger) -> Vec<lib::Grouping> {
     // Splits first: a split can create the anchor a later merge refers to.
     for (key, filename) in &ledger.grouping_splits {
         if key.starts_with(&path.to_ascii_lowercase()) {
-            groupings = lib::split_grouping(groupings, key, filename, &path);
+            groupings = lib::split_grouping(groupings, key, filename, path);
         }
     }
     for set in &ledger.grouping_merges {
@@ -44,16 +36,86 @@ pub fn library_scan(
             .map(|g| g.key.clone())
             .collect();
         if present.len() > 1 {
-            groupings = lib::merge_groupings(groupings, &present, &path);
+            groupings = lib::merge_groupings(groupings, &present, path);
         }
     }
     // Manual piles last: they are authoritative sets that override clustering.
     let key = path.to_ascii_lowercase();
     for pile in ledger.grouping_piles.iter().filter(|p| p.collection == key) {
-        groupings = lib::extract_pile(groupings, &pile.files, pile.name.clone(), &path);
+        groupings = lib::extract_pile(groupings, &pile.files, pile.name.clone(), path);
     }
     lib::decorate(&mut groupings, &ledger.grouping_names);
-    Ok(groupings)
+    groupings
+}
+
+/// Read one collection and cluster it into groupings, applying any stored
+/// names, merges and splits.
+#[tauri::command]
+pub fn library_scan(
+    path: String,
+    params: Option<lib::GroupingParams>,
+) -> Result<Vec<lib::Grouping>, String> {
+    let ledger = ing::load_ledger();
+    let groupings = lib::scan_collection(&path, params.unwrap_or_default()).map_err(err)?;
+    Ok(apply_ledger(groupings, &path, &ledger))
+}
+
+/// Like `library_scan`, but runs off the UI thread and emits
+/// `library://scan-progress` events as `[done, total]` so the collection screen
+/// can show a determinate bar during the slow first fingerprinting pass. Once
+/// fingerprints are cached on disk, a re-open skips straight to the result.
+#[tauri::command]
+pub async fn library_scan_progress(
+    app: tauri::AppHandle,
+    path: String,
+    params: Option<lib::GroupingParams>,
+) -> Result<Vec<lib::Grouping>, String> {
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
+    use std::sync::Arc;
+    use tauri::Emitter;
+
+    let total = count_media(&path);
+    let counter = Arc::new(AtomicUsize::new(0));
+    let done = Arc::new(AtomicBool::new(false));
+
+    // A ticker turns the shared atomic into paced UI events, so we emit at a
+    // steady ~12 fps rather than once per frame across many rayon threads.
+    {
+        let (c, d, app) = (counter.clone(), done.clone(), app.clone());
+        std::thread::spawn(move || {
+            let _ = app.emit("library://scan-progress", (0usize, total));
+            while !d.load(Relaxed) {
+                std::thread::sleep(std::time::Duration::from_millis(80));
+                let _ = app.emit("library://scan-progress", (c.load(Relaxed), total));
+            }
+            let _ = app.emit("library://scan-progress", (total, total));
+        });
+    }
+
+    let scan_path = path.clone();
+    let counter2 = counter.clone();
+    let params = params.unwrap_or_default();
+    let scanned = tauri::async_runtime::spawn_blocking(move || {
+        lib::scan_collection_progress(&scan_path, params, &counter2)
+    })
+    .await;
+    done.store(true, Relaxed);
+
+    let groupings = scanned.map_err(err)?.map_err(err)?;
+    let ledger = ing::load_ledger();
+    Ok(apply_ledger(groupings, &path, &ledger))
+}
+
+/// Cheap count of media files directly under a folder, for the progress total.
+fn count_media(dir: &str) -> usize {
+    std::fs::read_dir(dir)
+        .map(|rd| {
+            rd.filter_map(|e| e.ok())
+                .filter(|e| e.file_type().map(|t| t.is_file()).unwrap_or(false))
+                .filter(|e| lib::is_media_path(&e.path()))
+                .count()
+        })
+        .unwrap_or(0)
 }
 
 #[tauri::command]
@@ -109,6 +171,40 @@ pub fn library_split_grouping(
     }
     ing::save_ledger(&l).map_err(err)?;
     library_scan(path, params)
+}
+
+// ---------------------------------------------------------------- pick/reject flags
+
+/// All pick/reject flags for photos under a collection folder, keyed by
+/// lowercased absolute path. `1` = pick, `-1` = reject.
+#[tauri::command]
+pub fn library_flags(dir: String) -> std::collections::BTreeMap<String, i8> {
+    let prefix = dir.to_ascii_lowercase();
+    ing::load_ledger()
+        .flags
+        .into_iter()
+        .filter(|(k, _)| k.starts_with(&prefix))
+        .collect()
+}
+
+/// Set (or, with `flag == 0`, clear) the pick/reject flag on one or more photos.
+/// Returns the flags that now apply to the given paths so the UI can repaint
+/// without a full rescan.
+#[tauri::command]
+pub fn library_set_flag(paths: Vec<String>, flag: i8) -> Result<std::collections::BTreeMap<String, i8>, String> {
+    let mut l = ing::load_ledger();
+    let mut out = std::collections::BTreeMap::new();
+    for p in &paths {
+        let key = p.to_ascii_lowercase();
+        if flag == 0 {
+            l.flags.remove(&key);
+        } else {
+            l.flags.insert(key.clone(), flag.clamp(-1, 1));
+            out.insert(key, flag.clamp(-1, 1));
+        }
+    }
+    ing::save_ledger(&l).map_err(err)?;
+    Ok(out)
 }
 
 // ---------------------------------------------------------------- home screen

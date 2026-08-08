@@ -9,6 +9,35 @@ const selectedGroupings = new Set();
 /// null means "use the backend default"; the slider fills this in.
 let groupingParams = { gap_secs: 120, max_distance: 22 };
 
+// Pick/reject flags for the open collection: lowercased path -> 1 (pick) or -1
+// (reject). Loaded when a collection opens; kept in sync as the user flags.
+let flagMap = {};
+// The loupe's single "current image" cursor (a filename), moved by the arrow
+// keys. Distinct from the multi-frame `frameSelection` used for piles: pick and
+// reject act on the selection if there is one, otherwise on this cursor.
+let focusFile = null;
+let loupeFrames = []; // frame objects of the open stack, in display order
+
+// Key bindings. Deliberately a lookup table, not hard-coded keys, so this can
+// later be surfaced in settings / driven from the ledger. Values are matched
+// case-insensitively against KeyboardEvent.key.
+const KEYMAP = {
+  pick: ["p"],
+  reject: ["x"],
+  unflag: ["u"],
+  next: ["ArrowRight", "ArrowDown"],
+  prev: ["ArrowLeft", "ArrowUp"],
+  edit: ["Enter", "e"],
+  back: ["Escape"],
+};
+function keyAction(e) {
+  const k = e.key.length === 1 ? e.key.toLowerCase() : e.key;
+  for (const [act, keys] of Object.entries(KEYMAP)) {
+    if (keys.some((b) => (b.length === 1 ? b.toLowerCase() : b) === k)) return act;
+  }
+  return null;
+}
+
 function similarityWord(d) {
   if (d <= 12) return "tight";
   if (d <= 19) return "fine";
@@ -113,18 +142,40 @@ async function enterCollection(c) {
   $("library-crumbs").innerHTML =
     `<button id="crumb-catalog">Library</button><span>›</span><span>${esc(c.name)}</span>`;
   $("crumb-catalog").onclick = () => renderLibraryRoot();
-  $("library-body").innerHTML =
-    `<div class="empty">Grouping ${c.count} photos by similarity…</div>`;
+  $("library-body").innerHTML = scanProgressHtml(c.count);
   try {
-    groupings = await invoke("library_scan", { path: c.path, params: groupingParams });
+    // Flags load in parallel with the (much slower) grouping scan.
+    const flagsP = invoke("library_flags", { dir: c.path }).catch(() => ({}));
+    groupings = await invoke("library_scan_progress", { path: c.path, params: groupingParams });
+    flagMap = await flagsP;
     renderCollection();
   } catch (e) {
     $("library-body").innerHTML = `<div class="empty">${esc(e)}</div>`;
   }
 }
 
+// A determinate bar the first fingerprinting pass fills. Re-opening a collection
+// is near-instant (fingerprints are cached), so this mostly flashes; on a fresh
+// 600-frame collection it fills over a few seconds.
+function scanProgressHtml(count) {
+  return `
+    <div class="scan-progress">
+      <div class="scan-label">Grouping <b id="scan-num">0</b> / ${count} photos by similarity…</div>
+      <div class="scan-track"><div class="scan-fill" id="scan-fill"></div></div>
+    </div>`;
+}
+listen("library://scan-progress", (ev) => {
+  const [done, total] = ev.payload || [0, 0];
+  const fill = document.getElementById("scan-fill");
+  const num = document.getElementById("scan-num");
+  if (fill && total) fill.style.width = `${Math.round((done / total) * 100)}%`;
+  if (num) num.textContent = done;
+});
+
 function renderCollection() {
   const c = openCollection;
+  // A re-render (merge, pile, regroup) tears down any open stack loupe.
+  removeLoupe();
   const head = `
     <div class="collection-head">
       <h2>${esc(c.name)}</h2>
@@ -151,7 +202,6 @@ function renderCollection() {
 
   const body = groupings
     .map((g) => {
-      const expanded = openGrouping === g.key;
       const sheets = sampleAcross(g.frames, Math.min(4, g.count));
       const angles = scatterAngles(g.seed, sheets.length);
       const pile = sheets
@@ -184,8 +234,7 @@ function renderCollection() {
                 selectedGroupings.has(g.key) ? "checked" : ""
               }> merge</label>
           </div>
-        </div>
-        ${expanded ? framePanel(g) : ""}`;
+        </div>`;
     })
     .join("");
 
@@ -282,74 +331,48 @@ function paintQualityBadges() {
   });
 }
 
+// The grid of frames shown inside an open stack loupe. Chrome (title, back,
+// flag legend, selection count) lives on the loupe header, so this is just the
+// scrollable grid. Each figure carries a flag badge slot painted by paintFlags.
 function framePanel(g) {
   return `
     <div class="frame-panel" data-panel="${esc(g.key)}">
-      <header>
-        <b>${esc(g.name || timeRange(g.start, g.end))}</b>
-        <span style="color:var(--dim)">${g.count} photos</span>
-        <span style="flex:1"></span>
-        <span class="sel-count" data-sel-count style="color:var(--accent)"></span>
-        <button class="link" data-act="dissolve" title="Merge this pile back into automatic grouping" style="display:none">dissolve pile</button>
-        <button class="link" data-act="close">Close</button>
-      </header>
       <div class="frame-grid" data-grid="${esc(g.key)}">
         ${g.frames
           .map(
             (f) =>
               `<figure data-path="${esc(f.path)}" data-file="${esc(f.filename)}">
+                 <span class="flag-badge" aria-hidden="true"></span>
                  <img class="thumb ph" draggable="false" data-path="${esc(f.path)}" alt="">
                  <figcaption>${esc(f.filename)}</figcaption>
                </figure>`
           )
           .join("")}
       </div>
-      <div class="frame-hint">
-        Click to select · shift-click for a range · double-click to edit ·
-        right-click for actions
-      </div>
     </div>`;
 }
 
+// Wire a compact stack: rename, drag-to-merge, hover-scrub. Click-to-open the
+// loupe is handled inside wireStackDrag (a click is a drag that never moved).
 function wireGrouping(g) {
   const root = document.querySelector(`.grouping[data-key="${CSS.escape(g.key)}"]`);
   if (!root) return;
   root.querySelector('[data-act="rename"]').onclick = () => beginGroupingRename(g, root);
-  wireStackDrag(g, root.querySelector(".stack"));
-  wireStackScrub(
-    root.querySelector(".stack"),
-    sampleAcross(g.frames, Math.min(4, g.count)).map((f) => f.path)
-  );
+  const stack = root.querySelector(".stack");
+  wireStackDrag(g, stack);
+  wireStackScrub(stack, sampleAcross(g.frames, Math.min(4, g.count)).map((f) => f.path));
   const sel = root.querySelector('[data-act="select"]');
   sel.onchange = () => {
     if (sel.checked) selectedGroupings.add(g.key);
     else selectedGroupings.delete(g.key);
     updateGroupingMergeBar();
   };
+}
 
-  const panel = document.querySelector(`.frame-panel[data-panel="${CSS.escape(g.key)}"]`);
-  if (!panel) return;
-  panel.querySelector('[data-act="close"]').onclick = () => {
-    openGrouping = null;
-    clearFrameSelection();
-    renderCollection();
-  };
-
-  const dissolve = panel.querySelector('[data-act="dissolve"]');
-  if (g.is_pile) {
-    dissolve.style.display = "";
-    dissolve.onclick = async () => {
-      groupings = await invoke("library_dissolve_pile", {
-        path: openCollection.path,
-        files: g.frames.map((f) => f.filename),
-        params: groupingParams,
-      });
-      openGrouping = null;
-      clearFrameSelection();
-      renderCollection();
-    };
-  }
-
+/// Wire the figures inside an open stack loupe: click/shift/ctrl selection (which
+/// also moves the focus cursor), double-click to edit, right-click for actions,
+/// and drag-to-pile. Shared shape with the old inline panel so piles etc. work.
+function wireFrameFigures(g, panel) {
   const order = g.frames.map((f) => f.filename);
   panel.querySelectorAll("figure").forEach((fig) => {
     const file = fig.dataset.file;
@@ -372,6 +395,7 @@ function wireGrouping(g) {
         frameSelection = new Set([file]);
         frameAnchor = file;
       }
+      focusFile = file;
       paintFrameSelection(panel);
     });
 
@@ -386,6 +410,7 @@ function wireGrouping(g) {
       if (!frameSelection.has(file)) {
         frameSelection = new Set([file]);
         frameAnchor = file;
+        focusFile = file;
         paintFrameSelection(panel);
       }
       showFrameMenu(ev.clientX, ev.clientY, g);
@@ -406,10 +431,240 @@ function clearFrameSelection() {
 function paintFrameSelection(panel) {
   panel.querySelectorAll("figure").forEach((fig) => {
     fig.classList.toggle("selected", frameSelection.has(fig.dataset.file));
+    fig.classList.toggle("focus", fig.dataset.file === focusFile);
   });
-  const c = panel.querySelector("[data-sel-count]");
+  const c = document.querySelector(".stack-loupe [data-sel-count]");
   if (c) c.textContent = frameSelection.size ? `${frameSelection.size} selected` : "";
+  paintFlags(panel);
 }
+
+// ===================================================================== stack loupe
+// Clicking a stack opens it: the other stacks recede and this pile's frames fly
+// out into a grid that takes over the collection area. Only the frames that land
+// on-screen animate; the rest fade in as you scroll. Esc / Back / the collection
+// crumb returns. The loupe lives inside #view-library, so a hop to Develop and
+// back simply re-renders the collection beneath it.
+
+function removeLoupe() {
+  document.querySelectorAll(".stack-loupe").forEach((l) => l.remove());
+  const gg = document.querySelector(".groupings");
+  if (gg) gg.classList.remove("receding");
+  document.body.classList.remove("loupe-open");
+  openGrouping = null;
+  focusFile = null;
+  loupeFrames = [];
+}
+
+function closeLoupe() {
+  const l = document.querySelector(".stack-loupe");
+  const gg = document.querySelector(".groupings");
+  clearFrameSelection();
+  if (gg) gg.classList.remove("receding");
+  document.body.classList.remove("loupe-open");
+  openGrouping = null;
+  focusFile = null;
+  loupeFrames = [];
+  // Restore the two-level crumb.
+  if (openCollection) {
+    $("library-crumbs").innerHTML =
+      `<button id="crumb-catalog">Library</button><span>›</span><span>${esc(openCollection.name)}</span>`;
+    $("crumb-catalog").onclick = () => renderLibraryRoot();
+  }
+  if (l) {
+    l.classList.add("leaving");
+    l.addEventListener("transitionend", () => l.remove(), { once: true });
+    setTimeout(() => l.remove(), 400); // fallback if the transition never fires
+  }
+}
+
+function expandStack(g, stackEl) {
+  // Clicking the pile that is already open closes it.
+  if (openGrouping === g.key && document.querySelector(".stack-loupe")) {
+    closeLoupe();
+    return;
+  }
+  removeLoupe();
+  openGrouping = g.key;
+  loupeFrames = g.frames;
+  frameSelection = new Set();
+  frameAnchor = null;
+  focusFile = g.frames[0] ? g.frames[0].filename : null;
+
+  const rect = stackEl ? stackEl.getBoundingClientRect() : null;
+  const gg = document.querySelector(".groupings");
+  if (gg) gg.classList.add("receding");
+  document.body.classList.add("loupe-open");
+
+  const title = g.name || timeRange(g.start, g.end);
+  $("library-crumbs").innerHTML =
+    `<button id="crumb-catalog">Library</button><span>›</span>` +
+    `<button id="crumb-coll">${esc(openCollection.name)}</button><span>›</span>` +
+    `<span>${esc(title)}</span>`;
+  $("crumb-catalog").onclick = () => { closeLoupe(); renderLibraryRoot(); };
+  $("crumb-coll").onclick = () => closeLoupe();
+
+  const loupe = document.createElement("div");
+  loupe.className = "stack-loupe entering";
+  loupe.innerHTML = `
+    <header class="loupe-head">
+      <button class="btn" data-act="back">‹ Back</button>
+      <h2>${esc(title)}</h2>
+      <span class="loupe-sub">${g.count} photo${g.count === 1 ? "" : "s"}</span>
+      <button class="link" data-act="dissolve" style="display:none">Dissolve pile</button>
+      <span style="flex:1"></span>
+      <span class="sel-count" data-sel-count></span>
+      <span class="flag-legend"><b class="pick">⚑</b>&nbsp;P&nbsp;pick&nbsp;&nbsp;<b class="rej">✕</b>&nbsp;X&nbsp;reject&nbsp;&nbsp;U&nbsp;clear</span>
+    </header>
+    <div class="loupe-scroll">${framePanel(g)}</div>`;
+  document.getElementById("view-library").appendChild(loupe);
+
+  const panel = loupe.querySelector(".frame-panel");
+  loupe.querySelector('[data-act="back"]').onclick = () => closeLoupe();
+  const dissolve = loupe.querySelector('[data-act="dissolve"]');
+  if (g.is_pile) {
+    dissolve.style.display = "";
+    dissolve.onclick = async () => {
+      groupings = await invoke("library_dissolve_pile", {
+        path: openCollection.path,
+        files: g.frames.map((f) => f.filename),
+        params: groupingParams,
+      });
+      renderCollection(); // tears the loupe down
+    };
+  }
+  wireFrameFigures(g, panel);
+  paintQualityBadges(); // show sharpness marks if the pass has already run
+
+  // Fly-out: FLIP the on-screen figures from the pile's rect into their cells.
+  requestAnimationFrame(() => {
+    loupe.classList.remove("entering");
+    if (rect) {
+      const cx = rect.left + rect.width / 2;
+      const cy = rect.top + rect.height / 2;
+      let stagger = 0;
+      panel.querySelectorAll("figure").forEach((fig) => {
+        const fr = fig.getBoundingClientRect();
+        if (fr.top > window.innerHeight + 120 || fr.bottom < -40) return; // below the fold
+        const dx = cx - (fr.left + fr.width / 2);
+        const dy = cy - (fr.top + fr.height / 2);
+        fig.style.transition = "none";
+        fig.style.transform = `translate(${dx}px, ${dy}px) scale(.1)`;
+        fig.style.opacity = "0";
+        requestAnimationFrame(() => {
+          fig.style.transition =
+            `transform .44s cubic-bezier(.2,.75,.25,1) ${stagger}ms, opacity .28s ease ${stagger}ms`;
+          fig.style.transform = "";
+          fig.style.opacity = "";
+          fig.addEventListener(
+            "transitionend",
+            () => { fig.style.transition = ""; fig.style.transform = ""; fig.style.opacity = ""; },
+            { once: true }
+          );
+        });
+        stagger += 10;
+      });
+    }
+    loadThumbs();
+  });
+}
+
+// --- pick / reject flags ------------------------------------------------
+
+const flagOf = (path) => flagMap[path.toLowerCase()] || 0;
+
+function paintFlags(panel) {
+  panel.querySelectorAll("figure").forEach((fig) => {
+    const f = flagOf(fig.dataset.path);
+    fig.classList.toggle("pick", f === 1);
+    fig.classList.toggle("reject", f === -1);
+    const badge = fig.querySelector(".flag-badge");
+    if (badge) badge.textContent = f === 1 ? "⚑" : f === -1 ? "✕" : "";
+  });
+}
+
+/// Flag the current target — the frame selection if there is one, else the
+/// focused frame — as pick (1), reject (-1) or clear (0), and persist it.
+async function applyFlag(flag) {
+  const panel = document.querySelector(".stack-loupe .frame-panel");
+  if (!panel) return;
+  const files = frameSelection.size
+    ? [...frameSelection]
+    : focusFile
+    ? [focusFile]
+    : [];
+  if (!files.length) return;
+  const byFile = new Map(loupeFrames.map((f) => [f.filename, f.path]));
+  const paths = files.map((f) => byFile.get(f)).filter(Boolean);
+  for (const p of paths) {
+    if (flag === 0) delete flagMap[p.toLowerCase()];
+    else flagMap[p.toLowerCase()] = flag;
+  }
+  paintFlags(panel);
+  try {
+    await invoke("library_set_flag", { paths, flag });
+  } catch (_) {
+    /* best-effort: the optimistic paint stands */
+  }
+}
+
+/// Grid columns, so Up/Down move the focus cursor a full row at a time.
+function gridCols(panel) {
+  const grid = panel && panel.querySelector(".frame-grid");
+  if (!grid) return 1;
+  const n = getComputedStyle(grid).gridTemplateColumns.split(" ").filter(Boolean).length;
+  return Math.max(1, n);
+}
+
+/// Move the focus cursor by `delta` frames, select just that frame, scroll to it.
+function moveFocus(delta) {
+  const panel = document.querySelector(".stack-loupe .frame-panel");
+  if (!panel || !loupeFrames.length) return;
+  const order = loupeFrames.map((f) => f.filename);
+  let i = focusFile ? order.indexOf(focusFile) : -1;
+  i = Math.max(0, Math.min(order.length - 1, (i < 0 ? 0 : i) + delta));
+  focusFile = order[i];
+  frameSelection = new Set([focusFile]);
+  frameAnchor = focusFile;
+  paintFrameSelection(panel);
+  const fig = panel.querySelector(`figure[data-file="${CSS.escape(focusFile)}"]`);
+  if (fig) fig.scrollIntoView({ block: "nearest" });
+}
+
+function editFocused() {
+  const g = groupings.find((x) => x.key === openGrouping);
+  if (!g) return;
+  const target = focusFile ? g.frames.find((f) => f.filename === focusFile) : g.frames[0];
+  if (target) openInDevelop(target.path, g);
+}
+
+// Keyboard for the open loupe: arrows move the focus cursor, bindings from
+// KEYMAP pick/reject/clear/edit/back act on it (or the multi-selection).
+window.addEventListener("keydown", (e) => {
+  const loupe = document.querySelector(".stack-loupe");
+  if (!loupe) return;
+  if (e.target.matches("input, textarea")) return;
+  const panel = loupe.querySelector(".frame-panel");
+  const menuOpen = !!document.getElementById("frame-menu");
+
+  switch (e.key) {
+    case "ArrowRight": e.preventDefault(); return moveFocus(1);
+    case "ArrowLeft":  e.preventDefault(); return moveFocus(-1);
+    case "ArrowDown":  e.preventDefault(); return moveFocus(gridCols(panel));
+    case "ArrowUp":    e.preventDefault(); return moveFocus(-gridCols(panel));
+  }
+
+  const act = keyAction(e);
+  if (act === "pick") { e.preventDefault(); applyFlag(1); }
+  else if (act === "reject") { e.preventDefault(); applyFlag(-1); }
+  else if (act === "unflag") { e.preventDefault(); applyFlag(0); }
+  else if (act === "edit") { e.preventDefault(); editFocused(); }
+  else if (act === "back") {
+    // Escape closes an open context menu first, the loupe second.
+    if (menuOpen) return;
+    e.preventDefault();
+    closeLoupe();
+  }
+});
 
 // --- right-click actions on a frame selection --------------------------
 
@@ -662,11 +917,8 @@ function wireStackDrag(g, stack) {
     if (state.target) state.target.classList.remove("drop-target");
 
     if (!state.moved) {
-      // A click, not a drag: open the pile. Selection belongs to one grouping,
-      // so drop it when switching.
-      openGrouping = openGrouping === g.key ? null : g.key;
-      clearFrameSelection();
-      renderCollection();
+      // A click, not a drag: fly the pile open into the loupe.
+      expandStack(g, stack);
       return;
     }
     if (!state.target) return;

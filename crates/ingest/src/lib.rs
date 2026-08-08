@@ -629,6 +629,12 @@ pub struct Ledger {
     /// Most-recently-viewed photo paths, newest first.
     #[serde(default)]
     pub recent_photos: Vec<String>,
+    /// Pick/reject flags per photo, keyed by lowercased absolute path.
+    /// `1` = pick, `-1` = reject; an absent entry is unflagged. Keyed by path
+    /// (not grouping) so a flag survives re-clustering and follows the photo if
+    /// it moves between piles.
+    #[serde(default)]
+    pub flags: BTreeMap<String, i8>,
     #[serde(default)]
     pub settings: Settings,
 }
