@@ -448,6 +448,7 @@ function openSettings() {
   $("lib-root").value = settings.library_root;
   $("tmpl").value = settings.folder_template;
   $("gap").value = settings.gap_secs;
+  syncGapPreset();
   $("verify").checked = settings.verify_after_copy;
   updateTmplPreview();
   $("settings").showModal();
@@ -462,6 +463,15 @@ function updateTmplPreview() {
     .replace("{date}", "2026-08-29");
   $("tmpl-preview").textContent = `Example: ${root}\\${rel.replace(/\//g, "\\")}`;
 }
+function syncGapPreset() {
+  const v = String($("gap").value);
+  const sel = $("gap-preset");
+  sel.value = [...sel.options].some((o) => o.value === v) ? v : "";
+}
+$("gap-preset").onchange = () => {
+  if ($("gap-preset").value) $("gap").value = $("gap-preset").value;
+};
+$("gap").oninput = syncGapPreset;
 $("tmpl").oninput = updateTmplPreview;
 $("lib-root").oninput = updateTmplPreview;
 $("open-settings").onclick = openSettings;

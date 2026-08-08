@@ -291,10 +291,38 @@ pub fn thumbnail_jpeg(path: &str, max_px: u32) -> Result<Vec<u8>> {
         anyhow::bail!("no thumbnail available for .{ext}");
     };
 
-    let img = image::DynamicImage::ImageRgb8(rgb).thumbnail(max_px, max_px);
+    let img = match orientation_of(p) {
+        3 => image::DynamicImage::ImageRgb8(image::imageops::rotate180(&rgb)),
+        6 => image::DynamicImage::ImageRgb8(image::imageops::rotate90(&rgb)),
+        8 => image::DynamicImage::ImageRgb8(image::imageops::rotate270(&rgb)),
+        _ => image::DynamicImage::ImageRgb8(rgb),
+    };
+    let img = img.thumbnail(max_px, max_px);
     let mut out = Vec::new();
     img.write_to(&mut std::io::Cursor::new(&mut out), image::ImageFormat::Jpeg)?;
     Ok(out)
+}
+
+/// EXIF orientation, read from headers only. Embedded thumbnails are stored
+/// unrotated, so the import grid has to apply this itself.
+fn orientation_of(p: &Path) -> u32 {
+    let ext = ext_of(p).unwrap_or_default();
+    if RAW_EXTS.contains(&ext.as_str()) {
+        let Ok(file) = fs::File::open(p) else { return 1 };
+        let mut rawfile = rawler::RawFile::new(p, std::io::BufReader::new(file));
+        let Ok(decoder) = rawler::get_decoder(&mut rawfile) else { return 1 };
+        return decoder
+            .raw_metadata(&mut rawfile, Default::default())
+            .ok()
+            .and_then(|m| m.exif.orientation)
+            .unwrap_or(1) as u32;
+    }
+    let Ok(file) = fs::File::open(p) else { return 1 };
+    let mut r = std::io::BufReader::new(file);
+    let Ok(ex) = exif::Reader::new().read_from_container(&mut r) else { return 1 };
+    ex.get_field(exif::Tag::Orientation, exif::In::PRIMARY)
+        .and_then(|f| f.value.get_uint(0))
+        .unwrap_or(1)
 }
 
 // ------------------------------------------------------------------- import
@@ -462,6 +490,9 @@ pub struct Settings {
     pub library_root: String,
     /// Subfolder template. Tokens: {name} {yyyy} {mm} {dd} {date}
     pub folder_template: String,
+    /// Gap that starts a new *event* on the import screen. An event is a
+    /// shoot - the thing you name and import once - so this is hour-scale.
+    /// Fine-grained scene grouping for culling happens later, in the library.
     pub gap_secs: i64,
     pub verify_after_copy: bool,
 }
@@ -471,7 +502,7 @@ impl Default for Settings {
         Self {
             library_root: String::new(),
             folder_template: "{yyyy}/{name}".into(),
-            gap_secs: 90,
+            gap_secs: 3600,
             verify_after_copy: true,
         }
     }

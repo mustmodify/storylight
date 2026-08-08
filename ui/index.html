@@ -164,6 +164,8 @@
     }
     .field .row { display: flex; gap: 8px; }
     .field .row input { flex: 1; }
+    .field select { background: var(--bg); border: 1px solid var(--line); color: var(--text);
+      border-radius: 5px; padding: 8px 10px; font: inherit; }
     .checkline { display: flex; gap: 8px; align-items: flex-start; margin-bottom: 14px; }
     .checkline small { display: block; color: var(--dim); }
     .dialog-actions { display: flex; gap: 8px; justify-content: flex-end; margin-top: 8px; }
@@ -223,8 +225,21 @@
       <div class="dest" id="tmpl-preview" style="margin-top:6px"></div>
     </div>
     <div class="field">
-      <label for="gap">Start a new event after a gap of (seconds)</label>
-      <input type="number" id="gap" min="5" max="3600" />
+      <label for="gap">Start a new event after a gap of</label>
+      <div class="row">
+        <select id="gap-preset">
+          <option value="1800">30 minutes</option>
+          <option value="3600">1 hour</option>
+          <option value="7200">2 hours</option>
+          <option value="21600">6 hours</option>
+          <option value="86400">a day</option>
+          <option value="">Custom&hellip;</option>
+        </select>
+        <input type="number" id="gap" min="30" max="172800" style="max-width:120px" />
+        <span style="align-self:center;color:var(--dim)">seconds</span>
+      </div>
+      <div class="dest" style="margin-top:6px">An <b>event</b> is a whole shoot &mdash; the thing you name and import once.
+        Splitting a shoot into scenes for culling happens later, in the library.</div>
     </div>
     <div class="checkline">
       <input type="checkbox" id="verify" />
