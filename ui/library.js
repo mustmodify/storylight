@@ -937,23 +937,53 @@ let homeStyle = (() => {
   return HOME_STYLES.some((x) => x.id === s) ? s : "mosaic";
 })();
 
-/// A collection tile: double-wide, with the label below the art (like stacks),
-/// and one of two cover treatments.
+/// A collection tile: double-wide, label below (like stacks), cover is a
+/// crossfading slideshow of the collection's sample frames. `framed` wraps it
+/// in a thin border; otherwise it's full-bleed.
 function collectionTile(c, i, style) {
-  let inner;
-  if (style === "framed") {
-    inner = `<div class="mat"><img class="thumb ph" ${
-      c.sample[0] ? `data-path="${esc(c.sample[0])}"` : ""
-    } alt=""></div><span class="tag">${c.count}</span>`;
-  } else {
-    const cells = (c.sample.length ? c.sample : [c.sample[0]])
-      .slice(0, 4)
-      .map((p) => `<img class="thumb ph" data-path="${esc(p || "")}" alt="">`)
-      .join("");
-    inner = `<div class="mosaic">${cells}</div><span class="tag">${c.count}</span>`;
-  }
+  const s = (c.sample || []).filter(Boolean);
+  const a = s[0] || "";
+  const b = s[1] || a;
+  const layers =
+    `<img class="thumb ph a on" data-path="${esc(a)}" alt="">` +
+    `<img class="thumb ph b" data-path="${esc(b)}" alt="">`;
   return `<div class="home-tile home-coll style-${style}" data-t="coll" data-i="${i}">
-    <div class="art">${inner}</div><div class="cap">${esc(c.name)}</div></div>`;
+    <div class="art"><div class="slideshow">${layers}</div><span class="tag">${c.count}</span></div>
+    <div class="cap">${esc(c.name)}</div></div>`;
+}
+
+/// Rotate a collection cover through its frames, crossfading, on a per-tile
+/// randomised interval (3–8 s) so the tiles don't pulse in unison. Stops on its
+/// own once the tile leaves the DOM (a re-render), so no timers leak.
+function wireSlideshow(tile, samplePaths) {
+  const s = (samplePaths || []).filter(Boolean).slice(0, 6);
+  if (s.length < 2) return;
+  const a = tile.querySelector(".slideshow img.a");
+  const b = tile.querySelector(".slideshow img.b");
+  if (!a || !b) return;
+  ensureThumbs(s);
+  let idx = 0;
+  let front = a; // the layer currently shown
+  let back = b;
+
+  const swapTo = (path) => {
+    const uri = thumbCache.get(path);
+    if (!uri) return;
+    back.src = uri;
+    back.classList.add("on");
+    front.classList.remove("on");
+    [front, back] = [back, front];
+  };
+  const tick = () => {
+    if (!tile.isConnected) return; // re-rendered away — stop
+    idx = (idx + 1) % s.length;
+    const path = s[idx];
+    if (thumbCache.get(path)) swapTo(path);
+    else ensureThumbs([path]).then(() => tile.isConnected && swapTo(path));
+    schedule();
+  };
+  const schedule = () => setTimeout(tick, (3 + Math.random() * 5) * 1000);
+  schedule();
 }
 
 function renderHome() {
@@ -1054,8 +1084,10 @@ function renderHome() {
     const t = el.dataset.t;
     const i = Number(el.dataset.i);
     if (t === "import") el.onclick = () => showView("import");
-    else if (t === "coll") el.onclick = () => openColl(d.recent_collections[i].path);
-    else if (t === "photo") el.onclick = () => openInDevelop(d.recent_photos[i].path);
+    else if (t === "coll") {
+      el.onclick = () => openColl(d.recent_collections[i].path);
+      wireSlideshow(el, d.recent_collections[i].sample);
+    } else if (t === "photo") el.onclick = () => openInDevelop(d.recent_photos[i].path);
     else if (t === "pile") {
       el.onclick = () => openColl(d.random_piles[i].collection);
       wireStackScrub(el, d.random_piles[i].sample);

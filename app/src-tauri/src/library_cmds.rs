@@ -221,7 +221,7 @@ pub fn home_data() -> HomeData {
                 count: c.count,
                 start: c.start,
                 end: c.end,
-                sample: sample_frames(p, 4),
+                sample: sample_frames(p, 6),
             }
         })
         .collect();

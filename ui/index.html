@@ -275,25 +275,17 @@
     .home-switch button:hover { color: var(--text); }
     .home-switch button.on { color: var(--accent); border-color: var(--accent); }
 
-    /* collection — mosaic cover (options 2 and labeled) */
-    .home-coll .mosaic {
-      position: absolute; inset: 0; display: grid;
-      grid-template-columns: 1fr 1fr; grid-template-rows: 1fr 1fr; gap: 2px;
+    /* collection cover is a crossfading slideshow (two stacked layers) */
+    .home-coll .slideshow { position: absolute; inset: 0; overflow: hidden; }
+    .home-coll .slideshow img {
+      position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover;
+      display: block; opacity: 0; transition: opacity .8s ease;
     }
-    .home-coll .mosaic img { width: 100%; height: 100%; object-fit: cover; display: block; }
-    /* collection — framed / matted cover (option 3) */
-    .home-coll.style-framed .art { background: #e9e6df; border-color: #cbc7bd; }
-    .home-coll .mat {
-      position: absolute; inset: 12px; background: #131315; border-radius: 3px;
-      overflow: hidden; box-shadow: inset 0 0 0 1px rgba(0,0,0,.4), 0 1px 3px rgba(0,0,0,.4);
-    }
-    .home-coll .mat img { width: 100%; height: 100%; object-fit: cover; display: block; }
-    /* collection — the "labeled" spine across the bottom of the art */
-    .home-coll .spine {
-      position: absolute; left: 0; right: 0; bottom: 0; z-index: 6;
-      background: linear-gradient(to top, rgba(0,0,0,.82), rgba(0,0,0,0));
-      color: #fff; font-size: 12.5px; font-weight: 600; padding: 18px 9px 7px;
-      white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+    .home-coll .slideshow img.on { opacity: 1; }
+    /* framed: a thin 2px border with ~5px padding around the slideshow */
+    .home-coll.style-framed .art { background: #0e0e11; }
+    .home-coll.style-framed .slideshow {
+      inset: 7px; border: 2px solid #55555e; border-radius: 4px;
     }
     .home-coll .tag {
       position: absolute; right: 6px; top: 6px; z-index: 7;
