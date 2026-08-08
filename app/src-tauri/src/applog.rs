@@ -105,7 +105,9 @@ pub fn proc(msg: &str) {
 }
 
 /// A discrete UI action from the backend's own point of view. UI lines coming
-/// *up* from the WebView go through [`ui_line`].
+/// *up* from the WebView go through [`ui_line`]. Part of the logging API; not
+/// every bucket has a caller yet.
+#[allow(dead_code)]
 pub fn ui(msg: &str) {
     write("INFO", "ui", msg);
 }
@@ -114,6 +116,7 @@ pub fn warn(cat: &str, msg: &str) {
     write("WARN", cat, msg);
 }
 
+#[allow(dead_code)]
 pub fn error(cat: &str, msg: &str) {
     write("ERROR", cat, msg);
 }
