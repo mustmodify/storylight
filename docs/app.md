@@ -122,7 +122,9 @@ arrow keys to step, Esc to return.
 |---|---|
 | Names, merges, splits, import records, settings | `%APPDATA%\Storylight\ingest-ledger.json` |
 | Thumbnail cache | `%LOCALAPPDATA%\Storylight\thumbs\<blake3>.jpg` |
-| Edits (exposure, contrast) | **nowhere — in memory, lost on close** |
+| Edits (full Basic panel) | **nowhere -- in memory, lost on close** |
+| Sharpness scores | `%LOCALAPPDATA%Storylightsharpness<hash>.txt` |
+| Recents (home screen) | ingest-ledger.json (recent_collections, recent_photos) |
 
 Events are keyed by `volume serial | first filename | start epoch`, deliberately
 excluding the file count so a name survives shooting more into the same event; a
@@ -144,4 +146,7 @@ by `collection path | first filename`.
   embedding SPEC L-5.9b calls for.
 - Thumbnail cache never evicts.
 - No split for a *collection*, only for events and groupings.
+- Quality is sharpness-only so far (a composite Issue model is in place; exposure/eyes/composition are future one-line additions). Absolute VoL thresholds want recalibration across more collections; sensor noise inflates VoL.
+- New-collection MOVES originals (copy-verify-then-delete); tested for safety by the review workflow but not yet exercised on a real cross-volume move.
+- Frame drag-to-stack "moves" via a union pile; built without live testing.
 - Library state is in memory: reopening the app returns to the library root.
