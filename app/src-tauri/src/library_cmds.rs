@@ -167,7 +167,7 @@ pub fn home_data() -> HomeData {
         .recent_collections
         .iter()
         .filter(|p| PathBuf::from(p).is_dir())
-        .take(3)
+        .take(10)
         .map(|p| lib::describe_collection(p, &name_of(p)))
         .collect();
 
@@ -180,7 +180,7 @@ pub fn home_data() -> HomeData {
     shuffle(&mut piles);
     let random_piles: Vec<PileCard> = piles
         .into_iter()
-        .take(3)
+        .take(10)
         .filter_map(|p| {
             let dir = known.get(&p.collection)?;
             let base = PathBuf::from(dir);
@@ -207,7 +207,7 @@ pub fn home_data() -> HomeData {
         .recent_photos
         .iter()
         .filter(|p| PathBuf::from(p).is_file())
-        .take(24)
+        .take(48)
         .map(|p| PhotoCard {
             filename: PathBuf::from(p)
                 .file_name()

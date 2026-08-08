@@ -1,0 +1,81 @@
+# Architecture: library (collections, groupings, quality)
+
+Up: @ARCHITECTURE.md · Source: @crates/library/src/lib.rs, commands
+@app/src-tauri/src/library_cmds.rs, UI @ui/library.js · Intent: @docs/SPEC.md §5, §L-5.9b
+
+The `library` crate turns a folder of photos into a browsable, cullable
+collection. It never moves or edits files except the one explicit "new
+collection" operation.
+
+## Grouping: two passes, and why
+
+The naive approach — chain each frame to its predecessor — fragmented a
+678-frame concert into 251 piles, because one twitchy frame severs a run
+permanently and a difference hash on a dim stage is noisy enough for that to
+happen constantly. So `scan_collection` does:
+
+1. **Signature per frame**: a 64-bit difference hash (structure) *plus* a 4×4
+   RGB grid (colour layout, stable while the camera points at the same thing).
+   `distance = 64 · (0.6·structure + 0.4·colour)`, kept on a 0–64 scale.
+2. **Pass 1** grows runs, admitting a frame if it is close to the run's
+   **centroid** or to the previous frame; capture-time gap is a hard boundary.
+3. **Pass 2** unions runs whose centroids look alike and sit within a few gaps
+   of each other in time — this is what lets a grouping hold **non-consecutive**
+   frames.
+
+Tuned against the real concert (@crates/library/examples/grouping_sweep.rs):
+threshold 12 → 229 groupings, **22 → 78** (the default), 30 → 11. The UI exposes
+this as a "Grouping: tight … very loose" slider.
+
+This is a hand-rolled descriptor, not the CLIP embedding the spec wants
+(@docs/SPEC.md §L-5.9b); that is the eventual upgrade.
+
+## Piles: the authoritative override
+
+Automatic grouping is a starting point; the user reshapes it. **Manual piles**
+(`grouping_piles` in the ledger) are authoritative *sets of filenames*, applied
+after clustering by `extract_pile`, and — unlike merges/splits, which reference
+fragile auto keys — they survive re-clustering. This is the mechanism behind
+"New pile", drag-to-gather-frames, and dragging a selection onto another stack
+(which moves those frames into that pile). `Grouping.is_pile` tells the UI to
+offer "dissolve pile".
+
+## Quality (not just sharpness)
+
+Per-frame quality is **a composite of issues**, of which sharpness is the first.
+`frame_issues(path)` returns `Vec<Issue { kind, severity, detail }>`; the overall
+score is the worst severity. Adding exposure, closed-eyes, or composition later
+is a one-line push into that vec, and the score + UI badge fold it in
+automatically.
+
+Sharpness itself is **variance of Laplacian on the camera preview** (not the
+grid thumbnail — a frame can look crisp small yet be soft enlarged), scored by
+the **sharpest region** of a 6×4 grid, so "subject in focus, motion blur
+elsewhere" reads as recoverable rather than useless. Thresholds are absolute,
+fitted to hand-labelled frames (@crates/library/examples/quality_check.rs), and
+cached on disk. Known confound: sensor noise inflates VoL, so high-ISO frames
+can read too sharp. Needs recalibration across more labelled collections.
+
+## "New collection" moves files — safely
+
+`library_new_collection` (@app/src-tauri/src/library_cmds.rs) is the only
+file-moving operation, and it was rewritten after an adversarial review found 11
+data-loss bugs in the first version. The order guarantees the worst case is a
+harmless duplicate, never a loss:
+
+1. validate names (bare filenames in the source folder — no traversal),
+2. `copy_verified` every file *before* removing any source, cleaning up on
+   mismatch,
+3. register the collection and save the ledger,
+4. only then remove sources; a failed removal is reported as an orphan.
+
+If you touch this function, keep that order and re-read the review findings
+first. The general lesson — verify before you delete — is the same discipline as
+@docs/architecture/ingest.md.
+
+## Known gaps
+
+- No real catalog; collections are folders + ledger metadata
+  (@docs/architecture/data.md).
+- Grouping's pass-2 merge only reaches ~8 minutes in time.
+- Library view state is in memory; reopening returns to the library root.

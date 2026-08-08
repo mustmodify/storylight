@@ -1,0 +1,102 @@
+# Storylight — Architecture (top level)
+
+This is the map. It explains the shape of the whole system in one screen, then
+hands off to a deeper document per subsystem. Every `@`-reference below points
+at a file you can open; follow them down as far as you need.
+
+- What we intend to build (the north star): @docs/SPEC.md
+- What is actually built today, and every known gap: @docs/app.md
+- The headless CLI companion: @docs/slcli.md
+- Start here if you are new: @README.md
+
+## The one big idea
+
+Storylight is a **hybrid desktop app**: a Rust core doing all the image and
+catalog work, in one process with a WebView2 UI, **plus a native GPU viewport**
+for the one rectangle that shows the photo. The web UI is where configurability
+and iteration speed live; the native DirectX surface is where colour fidelity
+and latency live. The seam between them — a native child window composited
+inside the webview — is the hardest and most important piece of the shell, and
+it is proven working (0.5 ms core render vs a 50 ms budget). The reasoning
+behind choosing this over a pure browser app or a pure native app is in
+@docs/SPEC.md §2.
+
+```
+        ┌─────────────────────────── Tauri window ───────────────────────────┐
+        │  WebView2 (HTML/JS UI)                                              │
+        │   Home · Import · Library · Develop  →  invoke() commands           │
+        │                                                                     │
+        │   ┌───────────────── native Win32 child HWND ─────────────────┐     │
+        │   │  wgpu / DX12 swapchain  ← the image, GPU-rendered         │     │
+        │   └───────────────────────────────────────────────────────────┘     │
+        └─────────────────────────────────────────────────────────────────────┘
+                         │ (in-process, no serialization on the hot path)
+        ┌────────────────┴───────────── Rust core (crate workspace) ──────────┐
+        │  pipeline · ingest · library · cli                                  │
+        └─────────────────────────────────────────────────────────────────────┘
+```
+
+## The crate workspace (@Cargo.toml)
+
+Each crate is a subsystem with its own architecture note:
+
+| Crate | Does | Deep dive |
+|---|---|---|
+| `pipeline` | raw decode → GPU image pipeline → native viewport; the Develop engine | @docs/architecture/pipeline.md |
+| `ingest` | card detection, event grouping, verified import, the app-state ledger | @docs/architecture/ingest.md |
+| `library` | collections, similarity grouping, manual piles, quality scoring | @docs/architecture/library.md |
+| `cli` | `slcli` — the same core, driven headlessly (contact sheets, culling) | @docs/slcli.md |
+| the shell | Tauri app: views, the viewport seam, the `#[tauri::command]` surface | @docs/architecture/shell.md |
+
+Source anchors: pipeline @crates/pipeline/src/lib.rs · ingest
+@crates/ingest/src/lib.rs · library @crates/library/src/lib.rs · shell
+@app/src-tauri/src/main.rs.
+
+## The data model
+
+Two nouns dominate and are worth internalising before reading code:
+
+- **The hierarchy is catalog → collection → grouping → image.** A *collection*
+  is one imported shoot (a folder on disk). A *grouping* is a run of visually
+  similar frames inside it, drawn as a pile of prints. An *image* is one file.
+  "Library" is the UI name for the catalog; the two are used interchangeably in
+  conversation but the UI commits to "Library".
+- **Events vs scenes are different things at different scales.** An *event*
+  (import screen) is a whole shoot, split by hour-scale time gaps — the unit you
+  name and import once. A *scene/grouping* (library) is a subdivision within it,
+  split by minute-scale gaps plus visual similarity. Never share one threshold
+  between them. Full reasoning: @docs/SPEC.md §L-5.9a.
+
+Where state lives is its own note: @docs/architecture/data.md. The short version
+is that there is **no catalog database yet** — persistent state is a single JSON
+ledger at `%APPDATA%\Storylight\ingest-ledger.json` (@crates/ingest/src/lib.rs,
+`struct Ledger`), plus on-disk caches for thumbnails and sharpness. Develop edits
+do not persist at all. Building the real catalog is the next major milestone.
+
+## How a photo flows through the system
+
+1. **Import** (@docs/architecture/ingest.md): a card is detected, its media
+   grouped into events by capture-time gaps, copied to the library with
+   per-file hash verification, and recorded in the ledger. Originals are never
+   modified; a card is never written to.
+2. **Library** (@docs/architecture/library.md): a collection's frames are
+   clustered into groupings by a two-pass similarity algorithm, shown as stacks.
+   You cull by naming, merging, splitting, and carving piles; a "Check
+   sharpness" pass scores each frame 1–5.
+3. **Develop** (@docs/architecture/pipeline.md): opening a frame decodes the raw,
+   uploads it to a GPU texture, and runs the Basic-panel op chain in a WGSL
+   shader on every slider move. Edits live in memory only.
+
+## What is proven, and what is scaffolding
+
+- **Proven:** the viewport seam and its latency; verified import with real
+  data-safety discipline; two-pass similarity grouping (tuned against a real
+  shoot); the sharpness metric (validated against hand-labelled frames).
+- **Scaffolding / placeholder:** the demosaic is a scalar half-resolution CPU
+  loop (~950 ms/frame) standing in for a WGSL demosaic; there is no catalog;
+  Develop has only per-pixel ops (no Texture/Clarity/Dehaze/Detail, which need
+  neighbour passes); grouping uses a hand-rolled descriptor, not the CLIP
+  embedding the spec envisions.
+
+The authoritative, continuously-updated list of gaps is the end of
+@docs/app.md.

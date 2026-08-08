@@ -1,0 +1,60 @@
+# Architecture: ingest (import)
+
+Up: @ARCHITECTURE.md · Source: @crates/ingest/src/lib.rs, commands
+@app/src-tauri/src/ingest_cmds.rs, UI @ui/main.js · Intent: @docs/SPEC.md §5
+
+The `ingest` crate owns getting photos off a card and into the library, and it
+owns the app's persistent state (the ledger — shared with `library`).
+
+## The prime directive
+
+**Storylight never writes to a source card.** Every piece of state — names,
+merges, splits, import records — lives app-side. This is why the ledger exists.
+
+## Event grouping
+
+`scan(root, volume_id, gap_secs)` walks a drive's `DCIM`, reads each file's
+**mtime as capture time** (on a camera-written card the mtime *is* the capture
+time, and reading it is orders of magnitude faster than parsing EXIF for
+thousands of files), sorts, and cuts a new **event** wherever the gap exceeds
+`gap_secs` — default **one hour**, because an event is a whole shoot. On a real
+card, 90 s gave 77 events where an hour gave 11. See @docs/SPEC.md §L-5.9a for
+why this is deliberately not the minute-scale threshold used for library scenes.
+
+## Verified import (the data-safety core)
+
+`import_group` copies each file with a streaming 1 MB loop that **preserves
+mtime** (a plain copy stamps today's date on every file — this bit us once),
+hashes the source as it streams, then re-reads the destination and compares
+blake3. Copy and verify interleave per file (the bytes are still in cache right
+after the write). A file already present at the right size is **not** assumed
+good: with verify on, both sides are hashed before it counts — because the
+`verified` flag is what gates deleting originals, so it must never over-claim.
+
+`delete_from_card` refuses unless a verified import of *exactly this content*
+exists and the destination folder is still present. Removable media has no
+Recycle Bin.
+
+`copy_verified` (public) is the reusable form of this discipline; the library's
+"new collection" move uses it too (@docs/architecture/library.md).
+
+## The ledger
+
+`struct Ledger` (@crates/ingest/src/lib.rs), serialized to
+`%APPDATA%\Storylight\ingest-ledger.json`. It holds: import records, event
+names/merges/splits, grouping names/merges/splits/piles, registered collections,
+recents, and settings. It is loaded and saved whole on each mutation — fine at
+this scale, and the thing the future catalog should absorb.
+
+**Keys are the subtle part.** An event is keyed by
+`volume serial | first filename | start epoch`, deliberately excluding the file
+count so a name survives shooting *more* into the same event; a separate content
+hash detects frames added since an import. Groupings are keyed by
+`collection path | first filename`.
+
+## Known gaps
+
+- No split for a *collection* (only events and groupings).
+- The ledger is a whole-file read/write; concurrent app instances would race.
+- Timestamp fidelity depends on the camera; files with no usable mtime fall back
+  to "now" and would mis-group (the CLI warns about this; the app does not yet).
