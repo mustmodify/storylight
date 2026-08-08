@@ -132,6 +132,10 @@ fn open_image(state: tauri::State<'_, AppState>, path: String) -> Result<OpenRes
     let start = std::time::Instant::now();
     let mut vp = state.viewport.lock().unwrap();
     let v = vp.as_mut().ok_or("viewport not ready")?;
+    // Clear to background and present *before* the ~1 s decode, so the previous
+    // photo does not sit on screen while the new one loads.
+    v.clear();
+    v.render().map_err(|e| e.to_string())?;
     let (width, height) = v.load_image(&PathBuf::from(path)).map_err(|e| e.to_string())?;
     v.render().map_err(|e| e.to_string())?;
     Ok(OpenResult { width, height, decode_ms: start.elapsed().as_secs_f32() * 1000.0 })
@@ -236,6 +240,10 @@ fn main() {
             library_cmds::library_name_grouping,
             library_cmds::library_merge_groupings,
             library_cmds::library_split_grouping,
+            library_cmds::library_new_pile,
+            library_cmds::library_dissolve_pile,
+            library_cmds::library_add_collection,
+            library_cmds::library_new_collection,
             library_cmds::library_reset_groupings
         ])
         .run(tauri::generate_context!())

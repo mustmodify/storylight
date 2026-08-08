@@ -40,6 +40,10 @@ pub struct Grouping {
     /// Deterministic seed for the stack's scatter angles, so a grouping looks
     /// the same every time it is drawn instead of reshuffling on each render.
     pub seed: u32,
+    /// True when this grouping is a user-made manual pile (so the UI can offer
+    /// to dissolve it back into automatic clustering).
+    #[serde(default)]
+    pub is_pile: bool,
     pub frames: Vec<Frame>,
 }
 
@@ -366,6 +370,7 @@ fn build_grouping(dir: &str, items: Vec<(Frame, u64)>) -> Grouping {
         count: frames.len(),
         name: None,
         seed,
+        is_pile: false,
         key,
         frames,
     }
@@ -423,33 +428,84 @@ pub fn split_grouping(groupings: Vec<Grouping>, key: &str, filename: &str, dir: 
     out
 }
 
-/// Apply stored grouping names.
+/// Pull a set of files out of whatever groupings currently hold them and form
+/// them into one new grouping — the mechanism behind "create new pile" and
+/// dragging frames together. Files not present are ignored; a grouping emptied
+/// by the extraction is dropped, and one left with a hole simply keeps its
+/// remaining frames (a grouping may already be non-contiguous).
+pub fn extract_pile(
+    groupings: Vec<Grouping>,
+    files: &[String],
+    name: Option<String>,
+    dir: &str,
+) -> Vec<Grouping> {
+    let want: std::collections::HashSet<&str> = files.iter().map(|s| s.as_str()).collect();
+    let mut pulled: Vec<Frame> = Vec::new();
+    let mut rest: Vec<Grouping> = Vec::new();
+
+    for g in groupings {
+        let (mine, keep): (Vec<Frame>, Vec<Frame>) = g
+            .frames
+            .into_iter()
+            .partition(|f| want.contains(f.filename.as_str()));
+        pulled.extend(mine);
+        if !keep.is_empty() {
+            // Rebuild so key/anchor/times reflect the remaining frames. If the
+            // grouping had a name and still starts where it did, decorate() will
+            // re-apply it; otherwise a carved remainder becomes unnamed.
+            let mut r = build_grouping(dir, keep.into_iter().map(|f| (f, 0)).collect());
+            r.name = g.name;
+            rest.push(r);
+        }
+    }
+
+    if !pulled.is_empty() {
+        pulled.sort_by_key(|f| f.epoch);
+        pulled.dedup_by(|a, b| a.filename == b.filename);
+        let mut pile = build_grouping(dir, pulled.into_iter().map(|f| (f, 0)).collect());
+        pile.name = name;
+        pile.is_pile = true;
+        rest.push(pile);
+    }
+
+    rest.sort_by_key(|g| g.frames.first().map(|f| f.epoch).unwrap_or(0));
+    rest
+}
+
+/// Apply stored grouping names. Only overrides when a name is stored, so a name
+/// already set on a manual pile is preserved.
 pub fn decorate(groupings: &mut [Grouping], names: &std::collections::BTreeMap<String, String>) {
     for g in groupings.iter_mut() {
-        g.name = names.get(&g.key).cloned();
+        if let Some(n) = names.get(&g.key) {
+            g.name = Some(n.clone());
+        }
     }
 }
 
 /// Read a whole catalog of collections from the import ledger, plus anything
 /// else the user has pinned.
 pub fn collections_from_ledger(ledger: &storylight_ingest::Ledger) -> Vec<Collection> {
-    let mut out: Vec<Collection> = ledger
-        .imports
-        .iter()
-        .map(|(key, rec)| {
-            let name = ledger
-                .names
-                .get(key)
-                .cloned()
-                .unwrap_or_else(|| {
-                    PathBuf::from(&rec.destination)
-                        .file_name()
-                        .map(|s| s.to_string_lossy().into_owned())
-                        .unwrap_or_else(|| rec.destination.clone())
-                });
-            describe_collection(&rec.destination, &name)
-        })
-        .collect();
+    let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut out: Vec<Collection> = Vec::new();
+
+    for (key, rec) in &ledger.imports {
+        let name = ledger.names.get(key).cloned().unwrap_or_else(|| {
+            PathBuf::from(&rec.destination)
+                .file_name()
+                .map(|s| s.to_string_lossy().into_owned())
+                .unwrap_or_else(|| rec.destination.clone())
+        });
+        if seen.insert(rec.destination.to_ascii_lowercase()) {
+            out.push(describe_collection(&rec.destination, &name));
+        }
+    }
+    // Collections the user added directly or carved out of another.
+    for rc in &ledger.collections {
+        if seen.insert(rc.path.to_ascii_lowercase()) {
+            out.push(describe_collection(&rc.path, &rc.name));
+        }
+    }
+
     out.sort_by(|a, b| b.start.cmp(&a.start));
     out
 }

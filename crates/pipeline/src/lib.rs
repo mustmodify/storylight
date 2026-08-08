@@ -258,6 +258,14 @@ impl Viewport {
         self.surface.configure(&self.device, &self.config);
     }
 
+    /// Drop the current image so the next render shows only the background.
+    /// Also resets edits, since they belong to the image that just left.
+    pub fn clear(&mut self) {
+        self.image = None;
+        self.bind_group = None;
+        self.params = PipelineParams::default();
+    }
+
     /// Decode a raw file and upload it as the working image.
     /// Returns (width, height) of the working image.
     pub fn load_image(&mut self, path: &Path) -> Result<(u32, u32)> {

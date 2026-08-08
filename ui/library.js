@@ -46,12 +46,15 @@ async function showLibrary() {
 
 async function renderLibraryRoot() {
   openCollection = null;
-  $("library-crumbs").innerHTML = "<span>Library</span>";
+  $("library-crumbs").innerHTML =
+    `<span>Library</span><span style="flex:1"></span>` +
+    `<button class="btn" id="add-collection">+ Add collection</button>`;
+  wireAddCollection();
   $("library-body").innerHTML = '<div class="empty">Reading library…</div>';
   collections = await invoke("library_collections");
   if (!collections.length) {
     $("library-body").innerHTML =
-      '<div class="empty">Nothing imported yet.<br><small>Import a card and it will appear here.</small></div>';
+      '<div class="empty">No collections yet.<br><small>Import a card, or “+ Add collection” to point at an existing folder.</small></div>';
     return;
   }
   $("library-body").innerHTML =
@@ -81,6 +84,21 @@ async function renderLibraryRoot() {
     };
   });
   loadThumbs();
+}
+
+function wireAddCollection() {
+  const b = $("add-collection");
+  if (!b) return;
+  b.onclick = async () => {
+    const dir = await open({ directory: true, title: "Choose a folder of photos to add as a collection" });
+    if (!dir) return;
+    try {
+      await invoke("library_add_collection", { path: dir });
+      await renderLibraryRoot();
+    } catch (e) {
+      alert(`Could not add collection: ${e}`);
+    }
+  };
 }
 
 async function enterCollection(c) {
@@ -186,6 +204,10 @@ function renderCollection() {
   updateGroupingMergeBar();
 }
 
+// Selection lives within the currently open grouping's frame grid.
+let frameSelection = new Set(); // filenames
+let frameAnchor = null; // filename of the last plain click, for shift-range
+
 function framePanel(g) {
   return `
     <div class="frame-panel" data-panel="${esc(g.key)}">
@@ -193,9 +215,11 @@ function framePanel(g) {
         <b>${esc(g.name || timeRange(g.start, g.end))}</b>
         <span style="color:var(--dim)">${g.count} photos</span>
         <span style="flex:1"></span>
+        <span class="sel-count" data-sel-count style="color:var(--accent)"></span>
+        <button class="link" data-act="dissolve" title="Merge this pile back into automatic grouping" style="display:none">dissolve pile</button>
         <button class="link" data-act="close">Close</button>
       </header>
-      <div class="frame-grid">
+      <div class="frame-grid" data-grid="${esc(g.key)}">
         ${g.frames
           .map(
             (f) =>
@@ -206,8 +230,9 @@ function framePanel(g) {
           )
           .join("")}
       </div>
-      <div style="color:var(--dim);margin-top:8px;font-size:12px">
-        Click a photo to open it in Develop · shift-click to split the grouping there
+      <div class="frame-hint">
+        Click to select · shift-click for a range · double-click to edit ·
+        right-click for actions
       </div>
     </div>`;
 }
@@ -215,8 +240,6 @@ function framePanel(g) {
 function wireGrouping(g) {
   const root = document.querySelector(`.grouping[data-key="${CSS.escape(g.key)}"]`);
   if (!root) return;
-  // Opening a pile is handled by the pointer-drag code below, which can tell a
-  // click from a drag; a separate onclick would fire on both.
   root.querySelector('[data-act="rename"]').onclick = () => beginGroupingRename(g, root);
   wireStackDrag(g, root.querySelector(".stack"));
   const sel = root.querySelector('[data-act="select"]');
@@ -230,24 +253,250 @@ function wireGrouping(g) {
   if (!panel) return;
   panel.querySelector('[data-act="close"]').onclick = () => {
     openGrouping = null;
+    clearFrameSelection();
     renderCollection();
   };
+
+  const dissolve = panel.querySelector('[data-act="dissolve"]');
+  if (g.is_pile) {
+    dissolve.style.display = "";
+    dissolve.onclick = async () => {
+      groupings = await invoke("library_dissolve_pile", {
+        path: openCollection.path,
+        files: g.frames.map((f) => f.filename),
+        params: groupingParams,
+      });
+      openGrouping = null;
+      clearFrameSelection();
+      renderCollection();
+    };
+  }
+
+  const order = g.frames.map((f) => f.filename);
   panel.querySelectorAll("figure").forEach((fig) => {
-    fig.onclick = async (ev) => {
-      if (ev.shiftKey) {
-        groupings = await invoke("library_split_grouping", {
+    const file = fig.dataset.file;
+
+    fig.addEventListener("click", (ev) => {
+      ev.preventDefault();
+      if (ev.shiftKey && frameAnchor) {
+        // Range from the anchor to here, in displayed order.
+        const a = order.indexOf(frameAnchor);
+        const b = order.indexOf(file);
+        if (a >= 0 && b >= 0) {
+          const [lo, hi] = a < b ? [a, b] : [b, a];
+          for (let i = lo; i <= hi; i++) frameSelection.add(order[i]);
+        }
+      } else if (ev.ctrlKey || ev.metaKey) {
+        if (frameSelection.has(file)) frameSelection.delete(file);
+        else frameSelection.add(file);
+        frameAnchor = file;
+      } else {
+        frameSelection = new Set([file]);
+        frameAnchor = file;
+      }
+      paintFrameSelection(panel);
+    });
+
+    fig.addEventListener("dblclick", (ev) => {
+      ev.preventDefault();
+      openInDevelop(fig.dataset.path, g);
+    });
+
+    fig.addEventListener("contextmenu", (ev) => {
+      ev.preventDefault();
+      // Right-clicking a frame that is not selected selects just it first.
+      if (!frameSelection.has(file)) {
+        frameSelection = new Set([file]);
+        frameAnchor = file;
+        paintFrameSelection(panel);
+      }
+      showFrameMenu(ev.clientX, ev.clientY, g);
+    });
+
+    wireFrameDrag(fig, g, panel);
+  });
+
+  paintFrameSelection(panel);
+}
+
+function clearFrameSelection() {
+  frameSelection = new Set();
+  frameAnchor = null;
+  hideFrameMenu();
+}
+
+function paintFrameSelection(panel) {
+  panel.querySelectorAll("figure").forEach((fig) => {
+    fig.classList.toggle("selected", frameSelection.has(fig.dataset.file));
+  });
+  const c = panel.querySelector("[data-sel-count]");
+  if (c) c.textContent = frameSelection.size ? `${frameSelection.size} selected` : "";
+}
+
+// --- right-click actions on a frame selection --------------------------
+
+function hideFrameMenu() {
+  const m = $("frame-menu");
+  if (m) m.remove();
+}
+
+function showFrameMenu(x, y, g) {
+  hideFrameMenu();
+  const n = frameSelection.size;
+  const files = [...frameSelection];
+  const menu = document.createElement("div");
+  menu.id = "frame-menu";
+  menu.className = "ctx-menu";
+  const items = [
+    { label: `New pile from ${n} photo${n === 1 ? "" : "s"}`, act: "pile" },
+    { label: `New collection from ${n} photo${n === 1 ? "" : "s"}…`, act: "collection" },
+    { sep: true },
+    { label: n === 1 ? "Edit this photo" : "Edit first selected", act: "edit" },
+    { label: "Clear selection", act: "clear" },
+  ];
+  menu.innerHTML = items
+    .map((it) =>
+      it.sep
+        ? `<div class="ctx-sep"></div>`
+        : `<button data-mact="${it.act}">${esc(it.label)}</button>`
+    )
+    .join("");
+  document.body.appendChild(menu);
+  // Keep the menu on screen.
+  const r = menu.getBoundingClientRect();
+  menu.style.left = `${Math.min(x, window.innerWidth - r.width - 8)}px`;
+  menu.style.top = `${Math.min(y, window.innerHeight - r.height - 8)}px`;
+
+  menu.querySelector('[data-mact="pile"]').onclick = async () => {
+    hideFrameMenu();
+    groupings = await invoke("library_new_pile", {
+      path: openCollection.path,
+      files,
+      name: null,
+      params: groupingParams,
+    });
+    clearFrameSelection();
+    openGrouping = null;
+    renderCollection();
+  };
+  menu.querySelector('[data-mact="collection"]').onclick = async () => {
+    hideFrameMenu();
+    const name = prompt(`Name the new collection (${n} photos):`, "");
+    if (!name || !name.trim()) return;
+    try {
+      const c = await invoke("library_new_collection", {
+        sourcePath: openCollection.path,
+        files,
+        name: name.trim(),
+      });
+      clearFrameSelection();
+      // The frames left this collection; refresh it, then reveal the new one.
+      const path = openCollection.path;
+      groupings = await invoke("library_scan", { path, params: groupingParams });
+      openGrouping = null;
+      renderCollection();
+      alert(`Created “${c.name}” with ${c.count} photos.`);
+    } catch (e) {
+      alert(`Could not create collection: ${e}`);
+    }
+  };
+  menu.querySelector('[data-mact="edit"]').onclick = () => {
+    hideFrameMenu();
+    const first = g.frames.find((f) => frameSelection.has(f.filename)) || g.frames[0];
+    openInDevelop(first.path, g);
+  };
+  menu.querySelector('[data-mact="clear"]').onclick = () => {
+    hideFrameMenu();
+    clearFrameSelection();
+    renderCollection();
+  };
+}
+
+// Dismiss the menu on any outside click or Escape.
+window.addEventListener("pointerdown", (e) => {
+  const m = $("frame-menu");
+  if (m && !m.contains(e.target)) hideFrameMenu();
+});
+window.addEventListener("keydown", (e) => {
+  if (e.key === "Escape") hideFrameMenu();
+});
+
+// --- dragging a frame selection ----------------------------------------
+
+/// Drag selected frames: drop on another stack to add them to that pile, or on
+/// empty space to make a new pile. Pointer-driven for the same reason stacks are.
+function wireFrameDrag(fig, g, panel) {
+  let st = null;
+  fig.addEventListener("pointerdown", (e) => {
+    if (e.button !== 0) return;
+    st = { x: e.clientX, y: e.clientY, moved: false, ghost: null, target: null, pid: e.pointerId };
+  });
+  fig.addEventListener("pointermove", (e) => {
+    if (!st) return;
+    if (!st.moved && Math.hypot(e.clientX - st.x, e.clientY - st.y) < 8) return;
+    if (!st.moved) {
+      st.moved = true;
+      // If dragging an unselected frame, select just it.
+      if (!frameSelection.has(fig.dataset.file)) {
+        frameSelection = new Set([fig.dataset.file]);
+        frameAnchor = fig.dataset.file;
+        paintFrameSelection(panel);
+      }
+      fig.setPointerCapture(st.pid);
+      const ghost = document.createElement("div");
+      ghost.className = "drag-ghost frame-ghost";
+      ghost.textContent = `${frameSelection.size} photo${frameSelection.size === 1 ? "" : "s"}`;
+      document.body.appendChild(ghost);
+      st.ghost = ghost;
+    }
+    st.ghost.style.left = `${e.clientX + 8}px`;
+    st.ghost.style.top = `${e.clientY + 8}px`;
+    st.ghost.style.display = "none";
+    const under = document.elementFromPoint(e.clientX, e.clientY);
+    st.ghost.style.display = "";
+    const stack = under && under.closest ? under.closest(".stack") : null;
+    if (st.target && st.target !== stack) st.target.classList.remove("drop-target");
+    if (stack) stack.classList.add("drop-target");
+    st.target = stack;
+  });
+  const finish = async () => {
+    if (!st) return;
+    const s = st;
+    st = null;
+    try { fig.releasePointerCapture(s.pid); } catch {}
+    if (s.ghost) s.ghost.remove();
+    if (s.target) s.target.classList.remove("drop-target");
+    if (!s.moved) return; // a plain click; handled by the click listener
+
+    const files = [...frameSelection];
+    if (s.target) {
+      // Dropped on a stack: add these frames to that grouping's pile.
+      const destKey = s.target.closest(".grouping")?.dataset.key;
+      const dest = groupings.find((x) => x.key === destKey);
+      if (dest && destKey !== g.key) {
+        const union = Array.from(new Set([...dest.frames.map((f) => f.filename), ...files]));
+        groupings = await invoke("library_new_pile", {
           path: openCollection.path,
-          key: g.key,
-          filename: fig.dataset.file,
+          files: union,
+          name: dest.name || null,
           params: groupingParams,
         });
-        openGrouping = null;
-        renderCollection();
-        return;
       }
-      openInDevelop(fig.dataset.path, g);
-    };
-  });
+    } else {
+      // Dropped on empty space: a new pile.
+      groupings = await invoke("library_new_pile", {
+        path: openCollection.path,
+        files,
+        name: null,
+        params: groupingParams,
+      });
+    }
+    clearFrameSelection();
+    openGrouping = null;
+    renderCollection();
+  };
+  fig.addEventListener("pointerup", finish);
+  fig.addEventListener("pointercancel", finish);
 }
 
 /// Drag one stack onto another to gather them into a single grouping.
@@ -326,8 +575,10 @@ function wireStackDrag(g, stack) {
     if (state.target) state.target.classList.remove("drop-target");
 
     if (!state.moved) {
-      // A click, not a drag: open the pile.
+      // A click, not a drag: open the pile. Selection belongs to one grouping,
+      // so drop it when switching.
       openGrouping = openGrouping === g.key ? null : g.key;
+      clearFrameSelection();
       renderCollection();
       return;
     }

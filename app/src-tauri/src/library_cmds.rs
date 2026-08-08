@@ -1,5 +1,7 @@
 //! Tauri commands for the library view: catalog → collection → grouping → image.
 
+use std::path::{Path, PathBuf};
+
 use storylight_ingest as ing;
 use storylight_library as lib;
 
@@ -44,6 +46,11 @@ pub fn library_scan(
         if present.len() > 1 {
             groupings = lib::merge_groupings(groupings, &present, &path);
         }
+    }
+    // Manual piles last: they are authoritative sets that override clustering.
+    let key = path.to_ascii_lowercase();
+    for pile in ledger.grouping_piles.iter().filter(|p| p.collection == key) {
+        groupings = lib::extract_pile(groupings, &pile.files, pile.name.clone(), &path);
     }
     lib::decorate(&mut groupings, &ledger.grouping_names);
     Ok(groupings)
@@ -104,7 +111,163 @@ pub fn library_split_grouping(
     library_scan(path, params)
 }
 
-/// Undo any manual merges/splits for one collection, returning to what
+/// Carve a set of frames into a new pile within the same collection.
+#[tauri::command]
+pub fn library_new_pile(
+    path: String,
+    files: Vec<String>,
+    name: Option<String>,
+    params: Option<lib::GroupingParams>,
+) -> Result<Vec<lib::Grouping>, String> {
+    if files.is_empty() {
+        return Err("No photos selected.".into());
+    }
+    let key = path.to_ascii_lowercase();
+    let mut l = ing::load_ledger();
+    // A file lives in one pile: drop these files from any existing pile first.
+    for p in l.grouping_piles.iter_mut() {
+        if p.collection == key {
+            p.files.retain(|f| !files.contains(f));
+        }
+    }
+    l.grouping_piles.retain(|p| !p.files.is_empty());
+    l.grouping_piles.push(ing::GroupingPile {
+        collection: key,
+        files,
+        name: name.filter(|n| !n.trim().is_empty()),
+    });
+    ing::save_ledger(&l).map_err(err)?;
+    library_scan(path, params)
+}
+
+/// Dissolve a manual pile back into automatic clustering. `files` identifies it
+/// (any of its frames); the pile containing them for this collection is removed.
+#[tauri::command]
+pub fn library_dissolve_pile(
+    path: String,
+    files: Vec<String>,
+    params: Option<lib::GroupingParams>,
+) -> Result<Vec<lib::Grouping>, String> {
+    let key = path.to_ascii_lowercase();
+    let mut l = ing::load_ledger();
+    l.grouping_piles
+        .retain(|p| !(p.collection == key && p.files.iter().any(|f| files.contains(f))));
+    ing::save_ledger(&l).map_err(err)?;
+    library_scan(path, params)
+}
+
+/// Register an existing folder as a library collection.
+#[tauri::command]
+pub fn library_add_collection(path: String) -> Result<lib::Collection, String> {
+    let p = PathBuf::from(&path);
+    if !p.is_dir() {
+        return Err(format!("Not a folder: {path}"));
+    }
+    let name = p
+        .file_name()
+        .map(|s| s.to_string_lossy().into_owned())
+        .ok_or("Folder has no name")?;
+    let mut l = ing::load_ledger();
+    let low = path.to_ascii_lowercase();
+    let known = l.imports.values().any(|r| r.destination.to_ascii_lowercase() == low)
+        || l.collections.iter().any(|c| c.path.to_ascii_lowercase() == low);
+    if !known {
+        l.collections.push(ing::RegisteredCollection { path: path.clone(), name: name.clone() });
+        ing::save_ledger(&l).map_err(err)?;
+    }
+    Ok(lib::describe_collection(&path, &name))
+}
+
+/// Move a set of frames out of `source_path` into a brand-new collection folder
+/// under the library root, and register it. Files move (rename) rather than
+/// copy, so nothing is duplicated; on a different volume this falls back to
+/// copy-then-remove. The source collection simply loses those frames.
+#[tauri::command]
+pub fn library_new_collection(
+    source_path: String,
+    files: Vec<String>,
+    name: String,
+) -> Result<lib::Collection, String> {
+    if files.is_empty() {
+        return Err("No photos selected.".into());
+    }
+    let name = name.trim();
+    if name.is_empty() {
+        return Err("Give the new collection a name.".into());
+    }
+    let ledger = ing::load_ledger();
+    if ledger.settings.library_root.trim().is_empty() {
+        return Err("Set a library folder first (Import → the cog).".into());
+    }
+
+    // Reuse the import folder template so new collections file consistently.
+    // Date the folder from the earliest selected frame.
+    let src = PathBuf::from(&source_path);
+    let start = files
+        .iter()
+        .filter_map(|f| std::fs::metadata(src.join(f)).ok())
+        .filter_map(|m| m.modified().ok())
+        .map(|t| chrono::DateTime::<chrono::Local>::from(t))
+        .min()
+        .map(|t| t.naive_local().format("%Y-%m-%d %H:%M:%S").to_string())
+        .unwrap_or_default();
+    let dest = ing::destination_for(&ledger.settings, name, &start);
+    if dest.exists() && dest.read_dir().map(|mut d| d.next().is_some()).unwrap_or(false) {
+        return Err(format!("A non-empty folder already exists at {}", dest.display()));
+    }
+    std::fs::create_dir_all(&dest).map_err(err)?;
+
+    let mut moved = 0usize;
+    let mut failures = Vec::new();
+    for f in &files {
+        let from = src.join(f);
+        let to = dest.join(f);
+        if let Err(e) = move_file(&from, &to) {
+            failures.push(format!("{f}: {e}"));
+        } else {
+            moved += 1;
+        }
+    }
+    if moved == 0 {
+        return Err(format!("Nothing moved. {}", failures.join("; ")));
+    }
+
+    let dest_str = dest.to_string_lossy().into_owned();
+    let mut l = ing::load_ledger();
+    // The moved files no longer belong to any pile in the source collection.
+    let src_key = source_path.to_ascii_lowercase();
+    for p in l.grouping_piles.iter_mut() {
+        if p.collection == src_key {
+            p.files.retain(|x| !files.contains(x));
+        }
+    }
+    l.grouping_piles.retain(|p| !p.files.is_empty());
+    l.collections.push(ing::RegisteredCollection {
+        path: dest_str.clone(),
+        name: name.to_string(),
+    });
+    ing::save_ledger(&l).map_err(err)?;
+
+    let mut c = lib::describe_collection(&dest_str, name);
+    if !failures.is_empty() {
+        // Surface partial failure without losing what did move.
+        c.name = format!("{name} ({} of {} moved)", moved, files.len());
+    }
+    Ok(c)
+}
+
+/// Rename within a volume, falling back to copy+remove across volumes.
+fn move_file(from: &Path, to: &Path) -> std::io::Result<()> {
+    match std::fs::rename(from, to) {
+        Ok(()) => Ok(()),
+        Err(_) => {
+            std::fs::copy(from, to)?;
+            std::fs::remove_file(from)
+        }
+    }
+}
+
+/// Undo manual merges, splits and piles for one collection, returning to what
 /// similarity detection produced on its own.
 #[tauri::command]
 pub fn library_reset_groupings(
@@ -116,6 +279,7 @@ pub fn library_reset_groupings(
     l.grouping_merges
         .retain(|set| !set.iter().any(|k| k.starts_with(&prefix)));
     l.grouping_splits.retain(|(k, _)| !k.starts_with(&prefix));
+    l.grouping_piles.retain(|p| p.collection != prefix);
     ing::save_ledger(&l).map_err(err)?;
     library_scan(path, params)
 }

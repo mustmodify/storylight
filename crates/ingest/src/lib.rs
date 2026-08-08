@@ -588,8 +588,35 @@ pub struct Ledger {
     pub grouping_merges: Vec<Vec<String>>,
     #[serde(default)]
     pub grouping_splits: Vec<(String, String)>,
+    /// Manual piles: authoritative sets of frames the user has carved out or
+    /// gathered, applied after automatic clustering. This is the mechanism
+    /// behind "create new pile" and drag-to-gather-frames, and unlike merges /
+    /// splits (which reference fragile auto keys) a pile is defined by the
+    /// filenames it contains, so it survives re-clustering.
+    #[serde(default)]
+    pub grouping_piles: Vec<GroupingPile>,
+    /// Collections registered in the library that did not come from a card
+    /// import — folders the user added directly, or new collections carved out
+    /// of an existing one. Stored as {path, name}.
+    #[serde(default)]
+    pub collections: Vec<RegisteredCollection>,
     #[serde(default)]
     pub settings: Settings,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct RegisteredCollection {
+    pub path: String,
+    pub name: String,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct GroupingPile {
+    /// Lowercased collection folder path.
+    pub collection: String,
+    /// Filenames in this pile.
+    pub files: Vec<String>,
+    pub name: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
