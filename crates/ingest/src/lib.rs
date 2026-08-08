@@ -577,6 +577,9 @@ pub struct Ledger {
     /// merge is not lost when the card is re-inserted.
     #[serde(default)]
     pub merges: Vec<Vec<String>>,
+    /// Events the user split, as (group key, filename the split happens before).
+    #[serde(default)]
+    pub splits: Vec<(String, String)>,
     /// Optional names for groupings inside a collection, keyed by grouping key.
     #[serde(default)]
     pub grouping_names: BTreeMap<String, String>,
@@ -659,6 +662,58 @@ pub fn destination_for(settings: &Settings, name: &str, start: &str) -> PathBuf 
         p.push(part);
     }
     p
+}
+
+/// Split an event immediately before `filename`, yielding two events. The
+/// earlier half keeps the original anchor, so a name already given to it stays.
+pub fn split_group(groups: Vec<Group>, key: &str, filename: &str, volume_id: &str) -> Vec<Group> {
+    let mut out: Vec<Group> = Vec::new();
+    for g in groups {
+        if g.key != key {
+            out.push(g);
+            continue;
+        }
+        match g.shots.iter().position(|s| s.filename == filename) {
+            Some(i) if i > 0 && i < g.shots.len() => {
+                let (a, b) = g.shots.split_at(i);
+                let mut first = build_group(a.to_vec(), volume_id);
+                first.name = g.name.clone();
+                out.push(first);
+                out.push(build_group(b.to_vec(), volume_id));
+            }
+            _ => out.push(g),
+        }
+    }
+    out.sort_by_key(|g| g.anchor.start_epoch);
+    out
+}
+
+/// Re-apply stored splits to a fresh scan.
+pub fn apply_splits(mut groups: Vec<Group>, ledger: &Ledger, volume_id: &str) -> Vec<Group> {
+    for (key, filename) in &ledger.splits {
+        if groups.iter().any(|g| &g.key == key) {
+            groups = split_group(groups, key, filename, volume_id);
+        }
+    }
+    groups
+}
+
+pub fn record_split(ledger: &mut Ledger, key: &str, filename: &str) {
+    // Splitting inside a merged set means that merge is no longer wanted.
+    ledger.merges.retain(|set| !set.contains(&key.to_string()));
+    if !ledger
+        .splits
+        .iter()
+        .any(|(k, f)| k == key && f == filename)
+    {
+        ledger.splits.push((key.to_string(), filename.to_string()));
+    }
+}
+
+/// Forget any manual split or merge involving this event.
+pub fn forget_edits(ledger: &mut Ledger, key: &str) {
+    ledger.merges.retain(|set| !set.contains(&key.to_string()));
+    ledger.splits.retain(|(k, _)| k != key);
 }
 
 /// Re-apply every stored merge to a fresh scan.

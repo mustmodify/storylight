@@ -37,6 +37,8 @@ pub fn ingest_save_settings(settings: ing::Settings) -> Result<(), String> {
 pub fn ingest_scan(root: String, volume_id: String) -> Result<Vec<ing::Group>, String> {
     let ledger = ing::load_ledger();
     let groups = ing::scan(&root, &volume_id, ledger.settings.gap_secs).map_err(err)?;
+    // Splits first: a split can create the event a later merge refers to.
+    let groups = ing::apply_splits(groups, &ledger, &volume_id);
     let mut groups = ing::apply_merges(groups, &ledger, &volume_id);
     ing::decorate(&mut groups, &ledger);
     Ok(groups)
@@ -75,6 +77,52 @@ pub fn ingest_unmerge(
     ing::forget_merge(&mut l, &key);
     ing::save_ledger(&l).map_err(err)?;
     ingest_scan(root, volume_id)
+}
+
+/// Split an event before `filename`, so one shoot that the hour rule welded
+/// together can be pulled apart without lowering the threshold everywhere.
+#[tauri::command]
+pub fn ingest_split(
+    root: String,
+    volume_id: String,
+    key: String,
+    filename: String,
+) -> Result<Vec<ing::Group>, String> {
+    let mut l = ing::load_ledger();
+    ing::record_split(&mut l, &key, &filename);
+    ing::save_ledger(&l).map_err(err)?;
+    ingest_scan(root, volume_id)
+}
+
+/// Undo manual merges/splits for one event.
+#[tauri::command]
+pub fn ingest_forget_edits(
+    root: String,
+    volume_id: String,
+    key: String,
+) -> Result<Vec<ing::Group>, String> {
+    let mut l = ing::load_ledger();
+    ing::forget_edits(&mut l, &key);
+    ing::save_ledger(&l).map_err(err)?;
+    ingest_scan(root, volume_id)
+}
+
+/// Point an import record at a folder that has moved. The delete-from-card
+/// guard refuses while the recorded destination is missing, so without this a
+/// moved collection is stuck.
+#[tauri::command]
+pub fn ingest_relink(key: String, new_path: String) -> Result<(), String> {
+    let p = PathBuf::from(&new_path);
+    if !p.is_dir() {
+        return Err(format!("Not a folder: {new_path}"));
+    }
+    let mut l = ing::load_ledger();
+    let rec = l
+        .imports
+        .get_mut(&key)
+        .ok_or("No import record for this event.")?;
+    rec.destination = new_path;
+    ing::save_ledger(&l).map_err(err)
 }
 
 /// Thumbnails as data URIs. Called in batches by the UI so a 500-frame group

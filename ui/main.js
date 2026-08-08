@@ -213,11 +213,16 @@ function groupHtml(g) {
       ${shown
         .map(
           (s) =>
-            `<img class="thumb ph" data-path="${esc(s.path)}" title="${esc(s.filename)}" alt="">`
+            `<img class="thumb ph" data-path="${esc(s.path)}" data-file="${esc(s.filename)}"
+                  title="${esc(s.filename)}${isOpen ? " — shift-click to split the event here" : ""}" alt="">`
         )
         .join("")}
     </div>`;
 
+  const splitHint =
+    isOpen && !imported
+      ? `<div class="dest" style="margin-top:6px">Shift-click a photo to split the event there</div>`
+      : "";
   const more =
     g.count > 6
       ? `<button class="link" data-act="expand">${
@@ -240,6 +245,7 @@ function groupHtml(g) {
     actions = `
       <button class="btn primary" data-act="import">Import ${g.count} photos</button>
       ${more} ${mergeBox}
+      <button class="link" data-act="forget" title="Undo merges and splits for this event">reset</button>
       <span class="dest" data-role="dest"></span>`;
   }
 
@@ -249,6 +255,7 @@ function groupHtml(g) {
            title="Click to name this event">${esc(title)}</div>
       ${meta}
       ${thumbs}
+      ${splitHint}
       <div class="actions">${actions}</div>
       <div class="progress-block" style="display:none">
         <div class="bar-label">Copying</div>
@@ -285,18 +292,69 @@ function wireGroup(g) {
   const imp = act("import");
   if (imp) imp.onclick = () => runImport(g, root, false);
 
+  const forget = act("forget");
+  if (forget)
+    forget.onclick = async () => {
+      groups = await invoke("ingest_forget_edits", {
+        root: device.root,
+        volumeId: device.volume_id,
+        key: g.key,
+      });
+      render();
+    };
+
   const cp = act("copy");
   if (cp) cp.onclick = () => runImport(g, root, true);
 
   const op = act("open");
   if (op)
-    op.onclick = () =>
-      invoke("ingest_reveal", { path: g.imported.destination }).catch((e) => alert(e));
+    op.onclick = async () => {
+      try {
+        const c = await invoke("library_describe", { path: g.imported.destination });
+        if (!c.present) throw new Error(`Folder is missing:
+${g.imported.destination}`);
+        await enterCollection(c);
+        showView("library");
+      } catch (e) {
+        // A moved or renamed folder is recoverable — offer to relink it.
+        const relink = confirm(
+          `${e}
+
+Has this collection moved? Choose its new folder to relink it.`
+        );
+        if (!relink) return;
+        const dir = await open({ directory: true, title: "Locate this collection" });
+        if (!dir) return;
+        try {
+          await invoke("ingest_relink", { key: g.key, newPath: dir });
+          await scan();
+        } catch (e2) {
+          alert(e2);
+        }
+      }
+    };
 
   const del = act("delete");
   if (del) del.onclick = () => confirmDelete(g);
 
   // Show where an un-imported group would land.
+  // Shift-click inside the expanded grid splits the event at that frame.
+  if (expanded.has(g.key) && !g.imported) {
+    root.querySelectorAll(".thumbs.all img.thumb").forEach((img) => {
+      img.onclick = async (ev) => {
+        if (!ev.shiftKey) return;
+        groups = await invoke("ingest_split", {
+          root: device.root,
+          volumeId: device.volume_id,
+          key: g.key,
+          filename: img.dataset.file,
+        });
+        expanded.delete(g.key);
+        render();
+      };
+    });
+  }
+
   const destEl = root.querySelector('[data-role="dest"]');
   if (destEl) {
     invoke("ingest_destination", { name: g.name || "", start: g.start })

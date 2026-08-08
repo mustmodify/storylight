@@ -41,12 +41,12 @@ function scatterAngles(seed, n) {
 async function showLibrary() {
   showView("library");
   if (openCollection) renderCollection();
-  else await renderCatalog();
+  else await renderLibraryRoot();
 }
 
-async function renderCatalog() {
+async function renderLibraryRoot() {
   openCollection = null;
-  $("library-crumbs").innerHTML = "<span>Catalog</span>";
+  $("library-crumbs").innerHTML = "<span>Library</span>";
   $("library-body").innerHTML = '<div class="empty">Reading library…</div>';
   collections = await invoke("library_collections");
   if (!collections.length) {
@@ -88,8 +88,8 @@ async function enterCollection(c) {
   openGrouping = null;
   selectedGroupings.clear();
   $("library-crumbs").innerHTML =
-    `<button id="crumb-catalog">Catalog</button><span>›</span><span>${esc(c.name)}</span>`;
-  $("crumb-catalog").onclick = () => renderCatalog();
+    `<button id="crumb-catalog">Library</button><span>›</span><span>${esc(c.name)}</span>`;
+  $("crumb-catalog").onclick = () => renderLibraryRoot();
   $("library-body").innerHTML =
     `<div class="empty">Grouping ${c.count} photos by similarity…</div>`;
   try {
