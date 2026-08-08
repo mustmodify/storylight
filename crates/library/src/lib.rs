@@ -6,6 +6,7 @@
 //! inside it (a burst, a pose, a setup), which the UI draws as a stack of prints
 //! and the user may optionally name.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -68,7 +69,7 @@ pub struct GroupingParams {
 
 impl Default for GroupingParams {
     fn default() -> Self {
-        Self { gap_secs: 120, max_distance: 12 }
+        Self { gap_secs: 120, max_distance: 22 }
     }
 }
 
@@ -139,28 +140,100 @@ pub fn describe_collection(dir: &str, name: &str) -> Collection {
     }
 }
 
-/// 64-bit difference hash: resize to 9x8 grey, compare each pixel to its right
-/// neighbour. Cheap, and good at exactly the job here — telling "another frame
-/// of the same pose" from "she moved / the light changed".
-fn dhash(thumb_jpeg: &[u8]) -> Option<u64> {
+/// What a frame looks like, compactly: structure plus colour layout.
+///
+/// A difference hash alone proved too twitchy on a dim stage — small movement
+/// or a lighting shift flips many bits — so it is paired with a coarse colour
+/// grid, which stays stable while the camera points at the same thing.
+#[derive(Clone, Copy, Debug)]
+pub struct Signature {
+    /// 64-bit difference hash of the luma image.
+    pub dhash: u64,
+    /// Mean RGB of a 4x4 grid, as 48 channel values.
+    pub color: [u8; 48],
+}
+
+impl Default for Signature {
+    fn default() -> Self {
+        // Arrays above 32 elements have no derived Default.
+        Self { dhash: 0, color: [0u8; 48] }
+    }
+}
+
+fn signature(thumb_jpeg: &[u8]) -> Option<Signature> {
     let img = image::load_from_memory(thumb_jpeg).ok()?;
+
     let small = img.resize_exact(9, 8, image::imageops::FilterType::Triangle).to_luma8();
-    let mut bits = 0u64;
+    let mut dhash = 0u64;
     let mut i = 0;
     for y in 0..8u32 {
         for x in 0..8u32 {
-            let l = small.get_pixel(x, y).0[0];
-            let r = small.get_pixel(x + 1, y).0[0];
-            if l > r {
-                bits |= 1 << i;
+            if small.get_pixel(x, y).0[0] > small.get_pixel(x + 1, y).0[0] {
+                dhash |= 1 << i;
             }
             i += 1;
         }
     }
-    Some(bits)
+
+    let grid = img.resize_exact(4, 4, image::imageops::FilterType::Triangle).to_rgb8();
+    let mut color = [0u8; 48];
+    for y in 0..4u32 {
+        for x in 0..4u32 {
+            let px = grid.get_pixel(x, y).0;
+            let base = ((y * 4 + x) * 3) as usize;
+            color[base] = px[0];
+            color[base + 1] = px[1];
+            color[base + 2] = px[2];
+        }
+    }
+
+    Some(Signature { dhash, color })
+}
+
+/// Distance between two frames on a 0..64 scale, so it reads in the same units
+/// as the old pure-Hamming threshold. Structure and colour both get a say.
+fn distance(a: &Signature, b: &Signature) -> f32 {
+    let structure = (a.dhash ^ b.dhash).count_ones() as f32 / 64.0;
+    let sum: u32 = a
+        .color
+        .iter()
+        .zip(b.color.iter())
+        .map(|(x, y)| x.abs_diff(*y) as u32)
+        .sum();
+    // ~40 levels of mean channel difference counts as completely unalike.
+    let colour = ((sum as f32 / 48.0) / 40.0).min(1.0);
+    64.0 * (0.6 * structure + 0.4 * colour)
+}
+
+/// Running mean of a set of signatures, used as a grouping's representative so
+/// membership is judged against the whole pile rather than the last frame.
+fn centroid(sigs: &[Signature]) -> Signature {
+    if sigs.is_empty() {
+        return Signature::default();
+    }
+    let mut color = [0u8; 48];
+    for c in 0..48 {
+        let sum: u32 = sigs.iter().map(|s| s.color[c] as u32).sum();
+        color[c] = (sum / sigs.len() as u32) as u8;
+    }
+    // Majority bit vote for the structural half.
+    let mut dhash = 0u64;
+    for bit in 0..64 {
+        let ones = sigs.iter().filter(|s| s.dhash & (1 << bit) != 0).count();
+        if ones * 2 > sigs.len() {
+            dhash |= 1 << bit;
+        }
+    }
+    Signature { dhash, color }
 }
 
 /// Read a collection folder and cluster its frames into groupings.
+///
+/// Two passes, because chaining each frame to the one before it fragments badly:
+/// a single twitchy frame severs a run permanently, which on a dim stage with
+/// moving people happens constantly. So frames are first grown into runs judged
+/// against the run's *centroid*, then runs that look alike and sit near each
+/// other in time are merged even when they are not adjacent.
 pub fn scan_collection(dir: &str, params: GroupingParams) -> Result<Vec<Grouping>> {
     let root = PathBuf::from(dir);
     if !root.is_dir() {
@@ -177,53 +250,106 @@ pub fn scan_collection(dir: &str, params: GroupingParams) -> Result<Vec<Grouping
 
     // Thumbnails come from the shared on-disk cache, so a second visit to a
     // collection costs a few JPEG reads rather than hundreds of raw decodes.
-    let mut items: Vec<(Frame, u64)> = paths
+    let mut items: Vec<(Frame, Signature)> = paths
         .par_iter()
         .filter_map(|p| {
             let md = fs::metadata(p).ok()?;
             let mtime: DateTime<Local> = md.modified().ok()?.into();
             let path = p.to_string_lossy().into_owned();
-            let hash = storylight_ingest::thumbnail_cached(&path, 320)
+            let sig = storylight_ingest::thumbnail_cached(&path, 320)
                 .ok()
-                .and_then(|b| dhash(&b))
-                .unwrap_or(0);
+                .and_then(|b| signature(&b))
+                .unwrap_or_default();
             Some((
                 Frame {
                     filename: p.file_name()?.to_string_lossy().into_owned(),
                     captured: mtime.naive_local().format("%Y-%m-%d %H:%M:%S").to_string(),
                     epoch: mtime.timestamp(),
                     size: md.len(),
-                    phash: format!("{hash:016x}"),
+                    phash: format!("{:016x}", sig.dhash),
                     path,
                 },
-                hash,
+                sig,
             ))
         })
         .collect();
 
     items.sort_by(|a, b| a.0.epoch.cmp(&b.0.epoch).then(a.0.filename.cmp(&b.0.filename)));
 
-    let mut groups: Vec<Vec<(Frame, u64)>> = Vec::new();
+    let threshold = params.max_distance as f32;
+
+    // --- pass 1: grow runs, comparing against the run so far -------------
+    let mut runs: Vec<Vec<(Frame, Signature)>> = Vec::new();
+    let mut run_sigs: Vec<Vec<Signature>> = Vec::new();
     for item in items {
-        let start_new = match groups.last().and_then(|g| g.last()) {
-            None => true,
-            Some((prev, phash)) => {
-                let apart = item.0.epoch - prev.epoch;
-                // Time is the hard boundary; similarity decides within it.
-                apart > params.gap_secs
-                    || (*phash ^ item.1).count_ones() > params.max_distance
+        let joins = match (runs.last(), run_sigs.last()) {
+            (Some(run), Some(sigs)) => {
+                let prev: &(Frame, Signature) = run.last().unwrap();
+                let apart = item.0.epoch - prev.0.epoch;
+                if apart > params.gap_secs {
+                    false
+                } else {
+                    // Close to the pile as a whole, or to the frame just before
+                    // it — either is enough, so one odd frame cannot split a run.
+                    distance(&centroid(sigs), &item.1) <= threshold
+                        || distance(&prev.1, &item.1) <= threshold
+                }
             }
+            _ => false,
         };
-        if start_new {
-            groups.push(Vec::new());
+        if !joins {
+            runs.push(Vec::new());
+            run_sigs.push(Vec::new());
         }
-        groups.last_mut().unwrap().push(item);
+        run_sigs.last_mut().unwrap().push(item.1);
+        runs.last_mut().unwrap().push(item);
     }
 
-    Ok(groups
-        .into_iter()
-        .map(|g| build_grouping(dir, g))
-        .collect())
+    // --- pass 2: merge lookalike runs that are near each other in time ----
+    // This is what lets a stack hold non-consecutive frames: you turn away and
+    // come back to the same subject, and both runs land in one pile.
+    let cents: Vec<Signature> = run_sigs.iter().map(|s| centroid(s)).collect();
+    let mut parent: Vec<usize> = (0..runs.len()).collect();
+    fn find(parent: &mut Vec<usize>, i: usize) -> usize {
+        if parent[i] != i {
+            let r = find(parent, parent[i]);
+            parent[i] = r;
+        }
+        parent[i]
+    }
+    // Runs may be separated by other subjects, so look a few gaps out in time.
+    let reach = params.gap_secs * 4;
+    for i in 0..runs.len() {
+        for j in (i + 1)..runs.len() {
+            let a_end = runs[i].last().unwrap().0.epoch;
+            let b_start = runs[j].first().unwrap().0.epoch;
+            if b_start - a_end > reach {
+                break;
+            }
+            if distance(&cents[i], &cents[j]) <= threshold {
+                let (ri, rj) = (find(&mut parent, i), find(&mut parent, j));
+                if ri != rj {
+                    parent[ri] = rj;
+                }
+            }
+        }
+    }
+
+    let mut merged: BTreeMap<usize, Vec<(Frame, Signature)>> = BTreeMap::new();
+    for (i, run) in runs.into_iter().enumerate() {
+        let root_i = find(&mut parent, i);
+        merged.entry(root_i).or_default().extend(run);
+    }
+
+    let mut out: Vec<Grouping> = merged
+        .into_values()
+        .map(|mut g| {
+            g.sort_by_key(|(f, _)| f.epoch);
+            build_grouping(dir, g.into_iter().map(|(f, _)| (f, 0u64)).collect())
+        })
+        .collect();
+    out.sort_by_key(|g| g.frames.first().map(|f| f.epoch).unwrap_or(0));
+    Ok(out)
 }
 
 fn build_grouping(dir: &str, items: Vec<(Frame, u64)>) -> Grouping {

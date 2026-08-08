@@ -626,6 +626,11 @@ $("open").onclick = async () => {
     ],
   });
   if (!path) return;
+  // A hand-picked file is not part of a grouping, so drop any back-link.
+  if (typeof developContext !== "undefined") {
+    developContext = null;
+    renderDevelopNav();
+  }
   statsEl.textContent = "Decoding…";
   try {
     const res = await invoke("open_image", { path });

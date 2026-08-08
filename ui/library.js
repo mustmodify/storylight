@@ -6,6 +6,16 @@ let openCollection = null;
 let groupings = [];
 let openGrouping = null;
 const selectedGroupings = new Set();
+/// null means "use the backend default"; the slider fills this in.
+let groupingParams = { gap_secs: 120, max_distance: 22 };
+
+function similarityWord(d) {
+  if (d <= 12) return "tight";
+  if (d <= 19) return "fine";
+  if (d <= 24) return "normal";
+  if (d <= 28) return "loose";
+  return "very loose";
+}
 
 /// Deterministic per-stack scatter. Seeded from the grouping so a pile looks
 /// identical every render instead of reshuffling as you scroll.
@@ -83,7 +93,7 @@ async function enterCollection(c) {
   $("library-body").innerHTML =
     `<div class="empty">Grouping ${c.count} photos by similarity…</div>`;
   try {
-    groupings = await invoke("library_scan", { path: c.path, params: null });
+    groupings = await invoke("library_scan", { path: c.path, params: groupingParams });
     renderCollection();
   } catch (e) {
     $("library-body").innerHTML = `<div class="empty">${esc(e)}</div>`;
@@ -102,6 +112,14 @@ function renderCollection() {
         <span>${fmtBytes(c.total_bytes)}</span>
       </div>
       <div class="actions">
+        <label style="display:flex;gap:8px;align-items:center;color:var(--dim)">
+          Grouping
+          <input type="range" id="similarity" min="8" max="32" step="1"
+                 value="${groupingParams.max_distance}" style="width:150px">
+          <span id="similarity-label" style="color:var(--text);min-width:52px">${
+            similarityWord(groupingParams.max_distance)
+          }</span>
+        </label>
         <button class="btn" id="reset-groupings">Reset grouping</button>
         <button class="btn" id="reveal-collection">Show in Explorer</button>
       </div>
@@ -125,7 +143,7 @@ function renderCollection() {
         : '<span class="grouping-name unnamed">Name this grouping</span>';
       return `
         <div class="grouping" data-key="${esc(g.key)}">
-          <div class="stack" data-act="open">
+          <div class="stack" data-act="open" draggable="true">
             ${g.count > 1 ? `<span class="count">${g.count}</span>` : ""}
             ${pile}
           </div>
@@ -146,7 +164,19 @@ function renderCollection() {
 
   $("library-body").innerHTML = head + `<div class="groupings">${body}</div>`;
   $("reset-groupings").onclick = async () => {
-    groupings = await invoke("library_reset_groupings", { path: c.path, params: null });
+    groupings = await invoke("library_reset_groupings", { path: c.path, params: groupingParams });
+    selectedGroupings.clear();
+    renderCollection();
+  };
+  const sim = $("similarity");
+  sim.oninput = () => {
+    $("similarity-label").textContent = similarityWord(Number(sim.value));
+  };
+  sim.onchange = async () => {
+    groupingParams = { ...groupingParams, max_distance: Number(sim.value) };
+    $("library-body").innerHTML = `<div class="empty">Regrouping ${c.count} photos…</div>`;
+    groupings = await invoke("library_scan", { path: c.path, params: groupingParams });
+    openGrouping = null;
     selectedGroupings.clear();
     renderCollection();
   };
@@ -185,11 +215,21 @@ function framePanel(g) {
 function wireGrouping(g) {
   const root = document.querySelector(`.grouping[data-key="${CSS.escape(g.key)}"]`);
   if (!root) return;
-  root.querySelector('[data-act="open"]').onclick = () => {
+  const stackEl = root.querySelector('[data-act="open"]');
+  // A drag ends with a click event on some platforms; ignore the click that
+  // immediately follows a drag so gathering piles does not also open one.
+  let dragged = false;
+  stackEl.addEventListener("dragstart", () => (dragged = true));
+  stackEl.onclick = () => {
+    if (dragged) {
+      dragged = false;
+      return;
+    }
     openGrouping = openGrouping === g.key ? null : g.key;
     renderCollection();
   };
   root.querySelector('[data-act="rename"]').onclick = () => beginGroupingRename(g, root);
+  wireStackDrag(g, root.querySelector(".stack"));
   const sel = root.querySelector('[data-act="select"]');
   sel.onchange = () => {
     if (sel.checked) selectedGroupings.add(g.key);
@@ -210,14 +250,62 @@ function wireGrouping(g) {
           path: openCollection.path,
           key: g.key,
           filename: fig.dataset.file,
-          params: null,
+          params: groupingParams,
         });
         openGrouping = null;
         renderCollection();
         return;
       }
-      openInDevelop(fig.dataset.path);
+      openInDevelop(fig.dataset.path, g);
     };
+  });
+}
+
+/// Drag one stack onto another to gather them into a single grouping. If the
+/// dragged stack is part of a checkbox selection, the whole selection comes
+/// with it, so you can sweep several piles together in one gesture.
+function wireStackDrag(g, stack) {
+  if (!stack) return;
+
+  stack.addEventListener("dragstart", (e) => {
+    e.dataTransfer.effectAllowed = "move";
+    e.dataTransfer.setData("text/plain", g.key);
+    stack.classList.add("dragging");
+  });
+  stack.addEventListener("dragend", () => {
+    stack.classList.remove("dragging");
+    document
+      .querySelectorAll(".stack.drop-target")
+      .forEach((el) => el.classList.remove("drop-target"));
+  });
+
+  stack.addEventListener("dragover", (e) => {
+    // Only a stack drag is a valid drop here.
+    if (!e.dataTransfer.types.includes("text/plain")) return;
+    e.preventDefault();
+    e.dataTransfer.dropEffect = "move";
+    if (!stack.classList.contains("dragging")) stack.classList.add("drop-target");
+  });
+  stack.addEventListener("dragleave", () => stack.classList.remove("drop-target"));
+
+  stack.addEventListener("drop", async (e) => {
+    e.preventDefault();
+    stack.classList.remove("drop-target");
+    const from = e.dataTransfer.getData("text/plain");
+    if (!from || from === g.key) return;
+
+    const keys = new Set([from, g.key]);
+    // A dragged member of a selection brings the rest of the selection along.
+    if (selectedGroupings.has(from)) selectedGroupings.forEach((k) => keys.add(k));
+
+    groupings = await invoke("library_merge_groupings", {
+      path: openCollection.path,
+      keys: [...keys],
+      params: groupingParams,
+    });
+    selectedGroupings.clear();
+    openGrouping = null;
+    renderCollection();
   });
 }
 
@@ -267,7 +355,7 @@ function updateGroupingMergeBar() {
     groupings = await invoke("library_merge_groupings", {
       path: openCollection.path,
       keys: [...selectedGroupings],
-      params: null,
+      params: groupingParams,
     });
     selectedGroupings.clear();
     renderCollection();

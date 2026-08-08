@@ -160,6 +160,15 @@
     .done-card .msg { margin-right: auto; }
     .done-card .msg small { display: block; color: var(--dim); }
 
+    .dev-nav { display: flex; gap: 8px; align-items: center; color: var(--dim); }
+    .dev-nav button {
+      background: var(--raised); border: 1px solid var(--line); color: var(--text);
+      border-radius: 5px; padding: 3px 9px; font: inherit; cursor: pointer;
+    }
+    .dev-nav button:hover { border-color: var(--dim); }
+    .dev-nav button:disabled { opacity: .35; cursor: default; }
+    .dev-nav .pos { font-variant-numeric: tabular-nums; min-width: 62px; text-align: center; }
+
     /* library */
     #view-library { grid-template-rows: 1fr; overflow-y: auto; }
     .crumbs { color: var(--dim); margin-bottom: 18px; display: flex; gap: 8px; align-items: center; }
@@ -194,8 +203,19 @@
       box-shadow: 0 4px 14px rgba(0,0,0,.5);
       transition: transform .16s ease;
     }
-    .stack .sheet img { width: 100%; height: 100%; object-fit: cover; display: block; }
+    .stack .sheet img {
+      width: 100%; height: 100%; object-fit: cover; display: block;
+      -webkit-user-drag: none; user-select: none;
+    }
     .stack:hover .sheet { transform: rotate(var(--a)) translateY(-2px) scale(1.01); }
+    .stack[draggable="true"] { cursor: grab; }
+    .stack.dragging { opacity: .35; cursor: grabbing; }
+    .stack.drop-target::after {
+      content: ""; position: absolute; inset: -8px; border-radius: 8px;
+      border: 2px dashed var(--accent); background: rgba(217,164,65,.10);
+      z-index: 30; pointer-events: none;
+    }
+    .stack.drop-target .sheet { transform: rotate(var(--a)) scale(.95); }
     .stack .count {
       position: absolute; right: -6px; top: -8px; z-index: 20;
       background: var(--accent); color: #1a1408; font-weight: 700; font-size: 11.5px;
@@ -267,6 +287,7 @@
       <button id="tab-develop">Develop</button>
     </nav>
     <div id="filename" style="color: var(--dim)"></div>
+    <div id="develop-nav" class="dev-nav"></div>
     <div class="spacer"></div>
     <button class="icon-btn" id="rescan" title="Rescan devices">Rescan</button>
     <button class="icon-btn" id="open-settings" title="Import settings">&#9881;</button>
