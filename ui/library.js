@@ -67,6 +67,33 @@ function scatterAngles(seed, n) {
   return out;
 }
 
+/// Stable 32-bit seed from a string, so a pile scatters the same way every render
+/// regardless of its position on screen.
+function strHash(str) {
+  let h = 2166136261 >>> 0; // FNV-1a
+  for (let i = 0; i < str.length; i++) {
+    h ^= str.charCodeAt(i);
+    h = Math.imul(h, 16777619) >>> 0;
+  }
+  return h;
+}
+
+/// The sheets of a stack, scattered by a stable seed. Shared by the catalog
+/// stacks and the home pile tiles so the two can't drift. Each sheet records its
+/// angle in data-a (and --a for the hover-lift), so the hover-scrub can put each
+/// image back at its own remembered angle when it brings it to the front.
+function stackSheets(paths, seed) {
+  const p = (paths || []).filter(Boolean);
+  const angles = scatterAngles(seed, p.length);
+  return p
+    .map(
+      (path, i) =>
+        `<div class="sheet" data-a="${angles[i]}" style="--a:${angles[i]}deg;transform:rotate(${angles[i]}deg);z-index:${i + 1}">
+           <img class="thumb ph" draggable="false" data-path="${esc(path)}" alt=""></div>`
+    )
+    .join("");
+}
+
 async function showLibrary() {
   showView("library");
   if (openCollection) renderCollection();
@@ -209,15 +236,7 @@ function renderCollection() {
   const body = groupings
     .map((g) => {
       const sheets = sampleAcross(g.frames, Math.min(4, g.count));
-      const angles = scatterAngles(g.seed, sheets.length);
-      const pile = sheets
-        .map(
-          (f, i) =>
-            `<div class="sheet" style="--a:${angles[i]}deg;transform:rotate(${angles[i]}deg);z-index:${i + 1}">
-               <img class="thumb ph" data-path="${esc(f.path)}" alt="">
-             </div>`
-        )
-        .join("");
+      const pile = stackSheets(sheets.map((f) => f.path), g.seed);
       // Unnamed groupings show their count as the label (click to name).
       const label = g.name
         ? `<span class="grouping-name named">${esc(g.name)}</span>`
@@ -1111,14 +1130,15 @@ let homeData = null;
 async function showHome() {
   showView("home");
   const host = $("home-body");
-  if (!homeData) {
-    host.innerHTML = '<div class="home-empty">Loading…</div>';
-    try {
-      homeData = await invoke("home_data");
-    } catch (e) {
-      host.innerHTML = `<div class="home-empty">${esc(e)}</div>`;
-      return;
-    }
+  // Render whatever we have instantly (no flash), but always refetch so a pile
+  // or collection just created in the library shows up without a manual refresh.
+  if (homeData) renderHome();
+  else host.innerHTML = '<div class="home-empty">Loading…</div>';
+  try {
+    homeData = await invoke("home_data");
+  } catch (e) {
+    if (!homeData) host.innerHTML = `<div class="home-empty">${esc(e)}</div>`;
+    return;
   }
   renderHome();
 }
@@ -1153,8 +1173,18 @@ async function ensureThumbs(paths) {
 function wireStackScrub(tile, samplePaths) {
   const s = (samplePaths || []).filter(Boolean);
   if (s.length < 2) return;
-  const chosen = [s[0], s[Math.floor((s.length - 1) / 2)], s[s.length - 1]];
-  const ANGLES = ["-7deg", "4deg", "-2deg"]; // one per third
+  // The three frames the thirds swap between, and the index of each within the
+  // rendered sheets (so we can read that sheet's remembered angle).
+  const idxs = [0, Math.floor((s.length - 1) / 2), s.length - 1];
+  const chosen = idxs.map((i) => s[i]);
+  const sheets = tile.querySelectorAll(".sheet");
+  // Each image's remembered angle comes from its own sheet's data-a, so bringing
+  // it to the front shows it at exactly the angle it sits at in the pile.
+  const angleFor = (third) => {
+    const sh = sheets[idxs[third]];
+    const a = sh && sh.dataset.a;
+    return a != null ? `${a}deg` : "0deg";
+  };
   const topSheet = tile.querySelector(".sheet:last-child");
   const topImg = topSheet && topSheet.querySelector("img");
   if (!topImg) return;
@@ -1163,7 +1193,7 @@ function wireStackScrub(tile, samplePaths) {
   let last = -1;
 
   const show = (third) => {
-    topSheet.style.transform = `rotate(${ANGLES[third]})`;
+    topSheet.style.transform = `rotate(${angleFor(third)})`;
     const uri = thumbCache.get(chosen[third]);
     if (uri) topImg.src = uri;
     else ensureThumbs(chosen).then(() => {
@@ -1268,13 +1298,16 @@ function renderHome() {
     return;
   }
 
-  const tiles = [{ type: "import" }];
-  d.recent_collections.forEach((c, i) => tiles.push({ type: "coll", i, c }));
-  d.random_piles.forEach((p, i) => tiles.push({ type: "pile", i, p }));
-  d.recent_photos.forEach((ph, i) => tiles.push({ type: "photo", i, ph }));
+  // Import, collections and piles always show — they're the library itself, and
+  // dropping a pile the user just made is the bug we're fixing. Recent photos are
+  // the only filler, trimmed to what's left after the essentials.
+  const essential = [{ type: "import" }];
+  d.recent_collections.forEach((c, i) => essential.push({ type: "coll", i, c }));
+  d.random_piles.forEach((p, i) => essential.push({ type: "pile", i, p }));
 
-  // How many fit? Fixed row height, no scroll. Collections
-  // cost two cells (they span two columns); everything else costs one.
+  // How many cells fit without scrolling? Collections cost two (they span two
+  // columns); everything else costs one. Essentials may overrun this on a small
+  // window — the home area scrolls rather than hiding them.
   const CELL = 176;
   const CELLH = 176 + 30;
   const GAP = 18;
@@ -1283,13 +1316,13 @@ function renderHome() {
   const rows = Math.max(1, Math.floor((rect.height - 44 + GAP) / (CELLH + GAP)));
   const totalCells = cols * rows;
   const cost = (t) => (t.type === "coll" ? 2 : 1);
-  const shown = [];
-  let used = 0;
-  for (const t of tiles) {
-    if (used + cost(t) <= totalCells) {
-      shown.push(t);
-      used += cost(t);
-    }
+
+  const shown = [...essential];
+  let used = essential.reduce((n, t) => n + cost(t), 0);
+  for (let i = 0; i < d.recent_photos.length; i++) {
+    if (used + 1 > totalCells) break;
+    shown.push({ type: "photo", i, ph: d.recent_photos[i] });
+    used += 1;
   }
 
   host.style.setProperty("--home-cols", cols);
@@ -1305,13 +1338,10 @@ function renderHome() {
         if (t.type === "coll") return collectionTile(t.c, t.i, homeStyle);
         if (t.type === "pile") {
           const p = t.p;
-          const sheets = p.sample
-            .map(
-              (path, j) =>
-                `<div class="sheet" style="transform:rotate(${(j - 1.5) * 4}deg);z-index:${j}">
-                   <img class="thumb ph" data-path="${esc(path)}" alt=""></div>`
-            )
-            .join("");
+          // Same scattered treatment as the catalog stacks (shared stackSheets),
+          // seeded from the pile's identity so it's stable across visits.
+          const seed = strHash(`${p.collection}|${p.name || ""}|${p.count}`);
+          const sheets = stackSheets(p.sample, seed);
           return `<div class="home-tile home-pile" data-t="pile" data-i="${t.i}">
             <div class="art">${sheets}</div>
             <div class="cap">${esc(p.name || p.count + " images")}</div></div>`;
@@ -1349,7 +1379,4 @@ function renderHome() {
   loadThumbs();
 }
 
-tabs.home.onclick = () => {
-  homeData = null; // refresh recents/piles each visit
-  showHome();
-};
+tabs.home.onclick = () => showHome(); // showHome always refetches

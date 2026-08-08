@@ -411,13 +411,15 @@ pub fn home_data() -> HomeData {
         })
         .collect();
 
-    // Random manual piles whose collection folder still exists.
+    // Manual piles whose collection folder still exists, newest-created first.
+    // Stable order (no shuffle) so the home layout doesn't reshuffle every visit
+    // and a freshly made pile lands at the front rather than at a random slot.
     let mut piles: Vec<&ing::GroupingPile> = l
         .grouping_piles
         .iter()
         .filter(|p| known.contains_key(&p.collection) && !p.files.is_empty())
         .collect();
-    shuffle(&mut piles);
+    piles.reverse();
     let random_piles: Vec<PileCard> = piles
         .into_iter()
         .take(10)
@@ -459,25 +461,6 @@ pub fn home_data() -> HomeData {
 
     let has_any = !known.is_empty();
     HomeData { recent_collections, random_piles, recent_photos, has_any }
-}
-
-/// Time-seeded Fisher-Yates. Randomness need not be cryptographic; it just makes
-/// the home screen's piles feel fresh each visit.
-fn shuffle<T>(v: &mut [T]) {
-    use std::time::{SystemTime, UNIX_EPOCH};
-    let mut state = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_nanos() as u64)
-        .unwrap_or(0x9E3779B9)
-        | 1;
-    for i in (1..v.len()).rev() {
-        // xorshift64
-        state ^= state << 13;
-        state ^= state >> 7;
-        state ^= state << 17;
-        let j = (state % (i as u64 + 1)) as usize;
-        v.swap(i, j);
-    }
 }
 
 #[tauri::command]
