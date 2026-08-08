@@ -111,6 +111,16 @@ pub fn library_split_grouping(
     library_scan(path, params)
 }
 
+/// Per-frame sharpness quality for a collection: filename -> 1 (sharp) .. 5
+/// (probably useless). Decodes each frame's preview (cached), so the first call
+/// on a large collection is slow; the UI calls it in the background.
+#[tauri::command]
+pub async fn library_quality(path: String) -> Result<std::collections::BTreeMap<String, u8>, String> {
+    tauri::async_runtime::spawn_blocking(move || lib::collection_quality(&path))
+        .await
+        .map_err(err)
+}
+
 /// Carve a set of frames into a new pile within the same collection.
 #[tauri::command]
 pub fn library_new_pile(

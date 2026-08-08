@@ -533,12 +533,66 @@ pub fn describe_folder(dir: &str) -> Result<Collection> {
 /// away exactly the detail that tells them apart. Absolute values are content-
 /// dependent, so this is only meaningful compared within a grouping of the same
 /// subject.
-pub fn sharpness(path: &str) -> Option<f64> {
+/// Sharpness assessed both overall and by region. `best_region` is the sharpest
+/// tile of a grid, which is what tells "subject in focus, motion blur elsewhere"
+/// (recoverable) apart from a uniformly soft frame (not). `overall` is the whole-
+/// frame variance of Laplacian.
+#[derive(Clone, Copy, Debug, Serialize)]
+pub struct Sharpness {
+    pub overall: f64,
+    pub best_region: f64,
+}
+
+pub fn assess_sharpness(path: &str) -> Option<Sharpness> {
+    let g = preview_luma(path)?;
+    let (w, h) = (g.width() as i64, g.height() as i64);
+    if w < 6 || h < 6 {
+        return None;
+    }
+    let at = |x: i64, y: i64| g.get_pixel(x as u32, y as u32).0[0] as f64;
+
+    // A 6x4 grid of tiles; VoL within each. best_region = the second-highest
+    // tile (a high percentile, so a single hot edge doesn't dominate).
+    const GX: i64 = 6;
+    const GY: i64 = 4;
+    let mut tiles: Vec<(f64, f64, f64)> = vec![(0.0, 0.0, 0.0); (GX * GY) as usize]; // n, mean, m2
+    let (mut on, mut omean, mut om2) = (0f64, 0f64, 0f64);
+    for y in 1..h - 1 {
+        let ty = (y * GY / h).min(GY - 1);
+        for x in 1..w - 1 {
+            let lap = 4.0 * at(x, y) - at(x - 1, y) - at(x + 1, y) - at(x, y - 1) - at(x, y + 1);
+            // overall
+            on += 1.0;
+            let d = lap - omean;
+            omean += d / on;
+            om2 += d * (lap - omean);
+            // tile
+            let tx = (x * GX / w).min(GX - 1);
+            let t = &mut tiles[(ty * GX + tx) as usize];
+            t.0 += 1.0;
+            let td = lap - t.1;
+            t.1 += td / t.0;
+            t.2 += td * (lap - t.1);
+        }
+    }
+    let overall = if on > 0.0 { om2 / on } else { 0.0 };
+    let mut tile_vols: Vec<f64> = tiles
+        .iter()
+        .filter(|t| t.0 > 4.0)
+        .map(|t| t.2 / t.0)
+        .collect();
+    tile_vols.sort_by(|a, b| b.partial_cmp(a).unwrap());
+    let best_region = tile_vols.get(1).or_else(|| tile_vols.first()).copied().unwrap_or(overall);
+    Some(Sharpness { overall, best_region })
+}
+
+fn preview_luma(path: &str) -> Option<image::GrayImage> {
     let p = Path::new(path);
-    let ext = p.extension().and_then(|e| e.to_str()).map(|e| e.to_ascii_lowercase())
+    let ext = p
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.to_ascii_lowercase())
         .unwrap_or_default();
-    // rawler re-exports an older `image`, so normalise both branches to a
-    // grayscale buffer in *this* crate's image version via raw bytes.
     let gray: image::GrayImage = if storylight_ingest::RAW_EXTS.contains(&ext.as_str()) {
         let dynimg = rawler::analyze::extract_preview_pixels(p, Default::default()).ok()?;
         let luma = dynimg.to_luma8();
@@ -547,25 +601,88 @@ pub fn sharpness(path: &str) -> Option<f64> {
     } else {
         image::open(p).ok()?.to_luma8()
     };
-    // ~1000px long edge keeps fine detail while bounding cost.
-    let g = image::imageops::resize(&gray, 1000, 1000, image::imageops::FilterType::Triangle);
-    let (w, h) = (g.width() as i64, g.height() as i64);
-    if w < 3 || h < 3 {
-        return None;
-    }
-    let at = |x: i64, y: i64| g.get_pixel(x as u32, y as u32).0[0] as f64;
-    // 4-neighbour Laplacian; accumulate mean and variance in one pass.
-    let mut n = 0f64;
-    let mut mean = 0f64;
-    let mut m2 = 0f64;
-    for y in 1..h - 1 {
-        for x in 1..w - 1 {
-            let lap = 4.0 * at(x, y) - at(x - 1, y) - at(x + 1, y) - at(x, y - 1) - at(x, y + 1);
-            n += 1.0;
-            let d = lap - mean;
-            mean += d / n;
-            m2 += d * (lap - mean);
+    Some(image::imageops::resize(&gray, 1000, 1000, image::imageops::FilterType::Triangle))
+}
+
+/// Convenience for the eval harness / callers that just want one number.
+pub fn sharpness(path: &str) -> Option<f64> {
+    assess_sharpness(path).map(|s| s.best_region)
+}
+
+// ------------------------------------------------------- sharpness cache/score
+
+fn sharpness_cache_dir() -> PathBuf {
+    let base = std::env::var("LOCALAPPDATA")
+        .or_else(|_| std::env::var("APPDATA"))
+        .unwrap_or_else(|_| ".".into());
+    PathBuf::from(base).join("Storylight").join("sharpness")
+}
+
+/// Sharpness with an on-disk cache keyed by path+mtime+size, since computing it
+/// decodes the full preview (~50 ms/frame) — too slow to repeat every visit.
+fn sharpness_cached(path: &str) -> Option<Sharpness> {
+    let md = fs::metadata(path).ok()?;
+    let mtime = md.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?;
+    let mut h = blake3::Hasher::new();
+    h.update(path.to_ascii_lowercase().as_bytes());
+    h.update(&mtime.as_secs().to_le_bytes());
+    h.update(&md.len().to_le_bytes());
+    let key = h.finalize().to_hex().to_string();
+    let f = sharpness_cache_dir().join(format!("{key}.txt"));
+
+    if let Ok(s) = fs::read_to_string(&f) {
+        let mut it = s.split_whitespace();
+        if let (Some(o), Some(r)) = (it.next(), it.next()) {
+            if let (Ok(overall), Ok(best_region)) = (o.parse(), r.parse()) {
+                return Some(Sharpness { overall, best_region });
+            }
         }
     }
-    if n > 0.0 { Some(m2 / n) } else { None }
+    let s = assess_sharpness(path)?;
+    let _ = fs::create_dir_all(sharpness_cache_dir());
+    let _ = fs::write(&f, format!("{} {}", s.overall, s.best_region));
+    Some(s)
+}
+
+/// Bucket a best-region sharpness (variance of Laplacian on the 1000px preview)
+/// into 1 (tack sharp) .. 5 (probably useless). These absolute thresholds were
+/// fitted to JW's hand-labelled frames — 7569/7570 = 5, 7670/7671 = 3-4,
+/// 7673/7674 = 1 — rather than to the collection's distribution, because
+/// "probably useless" should mean genuinely soft, not merely worst-in-batch.
+///
+/// Caveats to revisit with more labelled collections: absolute VoL rises with
+/// sensor noise, so a noisy high-ISO frame can score too sharp; and it assumes
+/// the fixed 1000px preview scale. This is a first cut, meant to be recalibrated.
+pub fn quality_score(best_region: f64) -> u8 {
+    if best_region >= 700.0 {
+        1
+    } else if best_region >= 420.0 {
+        2
+    } else if best_region >= 250.0 {
+        3
+    } else if best_region >= 140.0 {
+        4
+    } else {
+        5
+    }
+}
+
+pub fn collection_quality(dir: &str) -> std::collections::BTreeMap<String, u8> {
+    let root = PathBuf::from(dir);
+    let paths: Vec<PathBuf> = walkdir::WalkDir::new(&root)
+        .max_depth(1)
+        .into_iter()
+        .filter_map(|e| e.ok())
+        .filter(|e| e.file_type().is_file() && is_media(e.path()))
+        .map(|e| e.into_path())
+        .collect();
+
+    paths
+        .par_iter()
+        .filter_map(|p| {
+            let name = p.file_name()?.to_string_lossy().into_owned();
+            let s = sharpness_cached(&p.to_string_lossy())?;
+            Some((name, quality_score(s.best_region)))
+        })
+        .collect()
 }

@@ -240,6 +240,7 @@ fn main() {
             library_cmds::library_name_grouping,
             library_cmds::library_merge_groupings,
             library_cmds::library_split_grouping,
+            library_cmds::library_quality,
             library_cmds::library_new_pile,
             library_cmds::library_dissolve_pile,
             library_cmds::library_add_collection,

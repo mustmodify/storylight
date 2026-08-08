@@ -282,7 +282,16 @@
       content-visibility: auto; contain-intrinsic-size: 140px 96px;
     }
     .frame-grid figcaption { color: var(--faint); font-size: 11px; margin-top: 3px; }
-    .frame-grid figure { border-radius: 5px; padding: 3px; user-select: none; touch-action: none; }
+    .frame-grid figure { border-radius: 5px; padding: 3px; user-select: none; touch-action: none; position: relative; }
+    .q-badge {
+      position: absolute; top: 7px; right: 7px; z-index: 5;
+      min-width: 18px; height: 18px; padding: 0 4px; border-radius: 9px;
+      font-size: 11px; font-weight: 700; line-height: 18px; text-align: center;
+      color: #1a1408; box-shadow: 0 1px 4px rgba(0,0,0,.5);
+    }
+    .q-badge[data-q="3"] { background: #d9c341; }
+    .q-badge[data-q="4"] { background: #d98a41; }
+    .q-badge[data-q="5"] { background: var(--bad); color: #fff; }
     .frame-grid figure:hover img { outline: 2px solid var(--dim); }
     .frame-grid figure.selected { background: rgba(217,164,65,.16); }
     .frame-grid figure.selected img { outline: 2px solid var(--accent); }

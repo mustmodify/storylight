@@ -105,6 +105,7 @@ async function enterCollection(c) {
   openCollection = c;
   openGrouping = null;
   selectedGroupings.clear();
+  qualityScores = {};
   $("library-crumbs").innerHTML =
     `<button id="crumb-catalog">Library</button><span>›</span><span>${esc(c.name)}</span>`;
   $("crumb-catalog").onclick = () => renderLibraryRoot();
@@ -138,6 +139,7 @@ function renderCollection() {
             similarityWord(groupingParams.max_distance)
           }</span>
         </label>
+        <button class="btn" id="check-sharpness">Check sharpness</button>
         <button class="btn" id="reset-groupings">Reset grouping</button>
         <button class="btn" id="reveal-collection">Show in Explorer</button>
       </div>
@@ -202,14 +204,77 @@ function renderCollection() {
     renderCollection();
   };
   $("reveal-collection").onclick = () => invoke("ingest_reveal", { path: c.path });
+  const cs = $("check-sharpness");
+  if (Object.keys(qualityScores).length) {
+    cs.textContent = "Sharpness ✓";
+  }
+  cs.onclick = () => ensureQuality(c.path);
   groupings.forEach(wireGrouping);
   loadThumbs();
   updateGroupingMergeBar();
+  // Re-apply badges to any expanded grid after a re-render.
+  paintQualityBadges();
 }
 
 // Selection lives within the currently open grouping's frame grid.
 let frameSelection = new Set(); // filenames
 let frameAnchor = null; // filename of the last plain click, for shift-range
+
+// Sharpness scores for the open collection: filename -> 1(sharp)..5(useless).
+let qualityScores = {};
+let qualityRunning = false;
+
+const QUALITY_LABEL = {
+  3: "usable, needs work",
+  4: "hard to recover",
+  5: "probably unusable",
+};
+
+/// Kick off (or reuse) the sharpness pass for the open collection, then repaint
+/// badges. Runs in the background — the first pass on a big collection decodes
+/// every preview, so it can take a bit; scores cache after that.
+async function ensureQuality(path) {
+  if (qualityRunning) return;
+  qualityRunning = true;
+  const btn = $("check-sharpness");
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = "Checking sharpness…";
+  }
+  try {
+    qualityScores = await invoke("library_quality", { path });
+    paintQualityBadges();
+  } catch (e) {
+    if (btn) btn.textContent = "Sharpness check failed";
+    console.error(e);
+  } finally {
+    qualityRunning = false;
+    if (btn && qualityScores && Object.keys(qualityScores).length) {
+      btn.textContent = "Sharpness ✓";
+    } else if (btn) {
+      btn.disabled = false;
+    }
+  }
+}
+
+function paintQualityBadges() {
+  document.querySelectorAll(".frame-grid figure").forEach((fig) => {
+    const s = qualityScores[fig.dataset.file];
+    let badge = fig.querySelector(".q-badge");
+    if (s && s >= 3) {
+      if (!badge) {
+        badge = document.createElement("span");
+        badge.className = "q-badge";
+        fig.appendChild(badge);
+      }
+      badge.dataset.q = s;
+      badge.textContent = s === 5 ? "⚠" : s;
+      badge.title = `Sharpness ${s}/5 — ${QUALITY_LABEL[s] || ""}`;
+    } else if (badge) {
+      badge.remove();
+    }
+  });
+}
 
 function framePanel(g) {
   return `
