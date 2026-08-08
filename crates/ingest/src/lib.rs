@@ -14,6 +14,9 @@ use chrono::{DateTime, Local, NaiveDateTime};
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 
+mod sanitize;
+pub use sanitize::sanitize_folder_name;
+
 pub const RAW_EXTS: &[&str] = &[
     "cr2", "cr3", "nef", "nrw", "arw", "srf", "sr2", "raf", "orf", "rw2", "dng", "pef", "srw",
     "3fr", "iiq",
@@ -330,10 +333,14 @@ fn orientation_of(p: &Path) -> u32 {
 #[derive(Serialize, Clone, Debug)]
 pub struct ImportProgress {
     pub key: String,
+    /// "copy" or "verify" — copying and verifying interleave per file (the data
+    /// is still in cache right after the write), so both bars advance together.
+    pub phase: String,
     pub done: usize,
     pub total: usize,
     pub current: String,
     pub bytes_done: u64,
+    pub bytes_verified: u64,
     pub bytes_total: u64,
 }
 
@@ -360,50 +367,100 @@ pub fn import_group<F: FnMut(ImportProgress)>(
 
     let bytes_total: u64 = shots.iter().map(|s| s.size).sum();
     let mut bytes_done = 0u64;
+    let mut bytes_verified = 0u64;
     let mut copied = 0usize;
     let mut skipped = 0usize;
     let mut failures = Vec::new();
     let mut all_verified = true;
 
+    let total = shots.len();
     for (i, shot) in shots.iter().enumerate() {
-        on_progress(ImportProgress {
-            key: key.to_string(),
-            done: i,
-            total: shots.len(),
-            current: shot.filename.clone(),
-            bytes_done,
-            bytes_total,
-        });
+        let mut emit = |phase: &str, done: usize, bd: u64, bv: u64, cur: &str, f: &mut F| {
+            f(ImportProgress {
+                key: key.to_string(),
+                phase: phase.to_string(),
+                done,
+                total,
+                current: cur.to_string(),
+                bytes_done: bd,
+                bytes_verified: bv,
+                bytes_total,
+            })
+        };
 
+        emit("copy", i, bytes_done, bytes_verified, &shot.filename, &mut on_progress);
+
+        let src = Path::new(&shot.path);
         let dest = dest_dir.join(&shot.filename);
-        // Already there at the same size: treat as done, so imports resume.
-        if dest.exists() && fs::metadata(&dest).map(|m| m.len()).unwrap_or(0) == shot.size {
-            skipped += 1;
-            bytes_done += shot.size;
-            continue;
+        let already = dest.exists()
+            && fs::metadata(&dest).map(|m| m.len()).unwrap_or(0) == shot.size;
+
+        // A file already present at the right size is not proof it is correct.
+        // If verification is on, hash both sides before claiming it is done —
+        // otherwise a resumed import would report "verified" for bytes nobody
+        // ever checked, and that flag is what gates deleting the originals.
+        if already {
+            if !verify {
+                skipped += 1;
+                bytes_done += shot.size;
+                bytes_verified += shot.size;
+                continue;
+            }
+            emit("verify", i, bytes_done, bytes_verified, &shot.filename, &mut on_progress);
+            match (hash_file(src), hash_file(&dest)) {
+                (Ok(a), Ok(b)) if a == b => {
+                    skipped += 1;
+                    bytes_done += shot.size;
+                    bytes_verified += shot.size;
+                    continue;
+                }
+                (Ok(_), Ok(_)) => { /* differs — fall through and re-copy */ }
+                (Err(e), _) | (_, Err(e)) => {
+                    all_verified = false;
+                    failures.push(format!("{}: {e}", shot.filename));
+                    bytes_done += shot.size;
+                    continue;
+                }
+            }
         }
 
-        match copy_verify(Path::new(&shot.path), &dest, verify) {
-            Ok(true) => copied += 1,
-            Ok(false) => {
+        match copy_file(src, &dest) {
+            Ok(src_hash) => {
                 copied += 1;
-                all_verified = false;
-                failures.push(format!("{}: verification mismatch", shot.filename));
+                bytes_done += shot.size;
+                if verify {
+                    emit("verify", i, bytes_done, bytes_verified, &shot.filename, &mut on_progress);
+                    match hash_file(&dest) {
+                        Ok(h) if h == src_hash => bytes_verified += shot.size,
+                        Ok(_) => {
+                            all_verified = false;
+                            failures.push(format!("{}: verification mismatch", shot.filename));
+                        }
+                        Err(e) => {
+                            all_verified = false;
+                            failures.push(format!("{}: {e}", shot.filename));
+                        }
+                    }
+                } else {
+                    bytes_verified += shot.size;
+                }
             }
             Err(e) => {
                 all_verified = false;
                 failures.push(format!("{}: {e}", shot.filename));
+                bytes_done += shot.size;
             }
         }
-        bytes_done += shot.size;
     }
 
     on_progress(ImportProgress {
         key: key.to_string(),
-        done: shots.len(),
-        total: shots.len(),
+        phase: "done".into(),
+        done: total,
+        total,
         current: String::new(),
         bytes_done,
+        bytes_verified,
         bytes_total,
     });
 
@@ -416,9 +473,8 @@ pub fn import_group<F: FnMut(ImportProgress)>(
     })
 }
 
-/// Copy preserving mtime, hashing the source as it streams, then re-read the
-/// destination and compare. Returns whether verification passed.
-fn copy_verify(src: &Path, dest: &Path, verify: bool) -> Result<bool> {
+/// Copy preserving mtime, returning the blake3 of the bytes written.
+fn copy_file(src: &Path, dest: &Path) -> Result<blake3::Hash> {
     let mut reader = fs::File::open(src)?;
     let mtime = reader.metadata()?.modified().unwrap_or(SystemTime::now());
     let mut writer = fs::File::create(dest)?;
@@ -435,22 +491,21 @@ fn copy_verify(src: &Path, dest: &Path, verify: bool) -> Result<bool> {
     writer.flush()?;
     // Preserve capture time — a plain copy stamps today's date on every file.
     writer.set_modified(mtime).ok();
-    drop(writer);
+    Ok(hasher.finalize())
+}
 
-    if !verify {
-        return Ok(true);
-    }
-    let src_hash = hasher.finalize();
-    let mut check = fs::File::open(dest)?;
-    let mut dhash = blake3::Hasher::new();
+fn hash_file(p: &Path) -> Result<blake3::Hash> {
+    let mut f = fs::File::open(p)?;
+    let mut hasher = blake3::Hasher::new();
+    let mut buf = vec![0u8; 1 << 20];
     loop {
-        let n = check.read(&mut buf)?;
+        let n = f.read(&mut buf)?;
         if n == 0 {
             break;
         }
-        dhash.update(&buf[..n]);
+        hasher.update(&buf[..n]);
     }
-    Ok(dhash.finalize() == src_hash)
+    Ok(hasher.finalize())
 }
 
 /// Permanently delete a group's files from the source card. Removable media has
@@ -541,13 +596,10 @@ pub fn destination_for(settings: &Settings, name: &str, start: &str) -> PathBuf 
             )
         })
         .unwrap_or_default();
-    let safe: String = name
-        .chars()
-        .map(|c| if "\\/:*?\"<>|".contains(c) { '-' } else { c })
-        .collect();
+    let safe = sanitize_folder_name(name);
     let rel = settings
         .folder_template
-        .replace("{name}", safe.trim())
+        .replace("{name}", &safe)
         .replace("{yyyy}", &y)
         .replace("{mm}", &m)
         .replace("{dd}", &d)

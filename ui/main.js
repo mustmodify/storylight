@@ -42,6 +42,24 @@ function prettyDate(s) {
   hh = hh % 12 || 12;
   return `${MONTHS[m - 1]} ${day}, ${y} · ${hh}:${String(mm).padStart(2, "0")}${ap}`;
 }
+/// "August 29, 2026 · 4:02pm – 5:30pm", or with both dates when a shoot runs
+/// past midnight. The date belongs here even when it is also the title, because
+/// once an event is named the title no longer says when it happened.
+function dateAndRange(a, b) {
+  const day = (s) => {
+    const [y, m, d] = s.split(" ")[0].split("-").map(Number);
+    return `${MONTHS[m - 1]} ${d}, ${y}`;
+  };
+  const t = (s) => {
+    let [hh, mm] = s.split(" ")[1].split(":").map(Number);
+    const ap = hh >= 12 ? "pm" : "am";
+    hh = hh % 12 || 12;
+    return `${hh}:${String(mm).padStart(2, "0")}${ap}`;
+  };
+  if (day(a) !== day(b)) return `${day(a)} · ${t(a)} – ${day(b)} · ${t(b)}`;
+  return t(a) === t(b) ? `${day(a)} · ${t(a)}` : `${day(a)} · ${t(a)} – ${t(b)}`;
+}
+
 function timeRange(a, b) {
   const t = (s) => {
     let [hh, mm] = s.split(" ")[1].split(":").map(Number);
@@ -50,6 +68,42 @@ function timeRange(a, b) {
     return `${hh}:${String(mm).padStart(2, "0")}${ap}`;
   };
   return t(a) === t(b) ? t(a) : `${t(a)} – ${t(b)}`;
+}
+
+/// Pick `k` frames spread across the event's *duration*, not its first few
+/// seconds. Spacing by time rather than by index matters because a shoot is
+/// mostly bursts: index-spacing would return six frames of one burst.
+function sampleAcross(shots, k) {
+  if (shots.length <= k) return shots;
+  const t0 = shots[0].epoch;
+  const span = shots[shots.length - 1].epoch - t0;
+  if (span <= 0) {
+    // All one instant: fall back to even index spacing.
+    return Array.from({ length: k }, (_, i) =>
+      shots[Math.round((i * (shots.length - 1)) / (k - 1))]
+    );
+  }
+  const picked = [];
+  const used = new Set();
+  for (let i = 0; i < k; i++) {
+    const target = t0 + (span * i) / (k - 1);
+    // Nearest unused frame to this moment.
+    let best = -1;
+    let bestD = Infinity;
+    for (let j = 0; j < shots.length; j++) {
+      if (used.has(j)) continue;
+      const d = Math.abs(shots[j].epoch - target);
+      if (d < bestD) {
+        bestD = d;
+        best = j;
+      }
+    }
+    if (best >= 0) {
+      used.add(best);
+      picked.push(best);
+    }
+  }
+  return picked.sort((a, b) => a - b).map((i) => shots[i]);
 }
 
 // ------------------------------------------------------------------ state
@@ -120,7 +174,7 @@ function groupHtml(g) {
   const title = g.name || prettyDate(g.start);
   const imported = g.imported;
   const isOpen = expanded.has(g.key);
-  const shown = isOpen ? g.shots : g.shots.slice(0, 6);
+  const shown = isOpen ? g.shots : sampleAcross(g.shots, 6);
   const raws = g.shots.filter((s) => s.is_raw).length;
 
   let badges = "";
@@ -138,8 +192,7 @@ function groupHtml(g) {
 
   const meta = `
     <div class="event-meta">
-      ${g.name ? `<span>${esc(prettyDate(g.start))}</span>` : ""}
-      <span>${timeRange(g.start, g.end)}</span>
+      <span>${esc(dateAndRange(g.start, g.end))}</span>
       <span>${g.count} photo${g.count === 1 ? "" : "s"}${
     raws && raws !== g.count ? ` (${raws} raw)` : ""
   }</span>
@@ -189,7 +242,12 @@ function groupHtml(g) {
       ${meta}
       ${thumbs}
       <div class="actions">${actions}</div>
-      <div class="progress" style="display:none"><div></div></div>
+      <div class="progress-block" style="display:none">
+        <div class="bar-label">Copying</div>
+        <div class="progress" data-bar="copy"><div></div></div>
+        <div class="bar-label">Verifying</div>
+        <div class="progress verify" data-bar="verify"><div></div></div>
+      </div>
       <div class="progress-note" style="display:none"></div>
       <div class="done-slot"></div>
     </div>`;
@@ -302,30 +360,59 @@ function updateMergeBar() {
 
 // ------------------------------------------------------------------ thumbs
 
-async function loadThumbs() {
-  const imgs = [...document.querySelectorAll("img.thumb")];
-  const todo = [];
-  for (const img of imgs) {
-    const cached = thumbCache.get(img.dataset.path);
-    if (cached) {
-      img.src = cached;
-      img.classList.remove("ph");
-    } else todo.push(img);
-  }
-  // Batch so a 500-frame group streams in instead of stalling on one call.
-  const BATCH = 12;
-  for (let i = 0; i < todo.length; i += BATCH) {
-    const slice = todo.slice(i, i + BATCH);
-    const uris = await invoke("ingest_thumbs", {
-      paths: slice.map((e) => e.dataset.path),
-      maxPx: 320,
-    });
-    slice.forEach((img, j) => {
-      if (!uris[j]) return;
-      thumbCache.set(img.dataset.path, uris[j]);
-      img.src = uris[j];
-      img.classList.remove("ph");
-    });
+let thumbObserver = null;
+const thumbQueue = [];
+let thumbPumping = false;
+
+/// Fetch thumbnails only for images near the viewport. Eagerly decoding a
+/// 678-frame event meant ~600 raw header reads plus 10 MB of base64 in the DOM,
+/// which is what made scrolling stutter.
+function loadThumbs() {
+  if (thumbObserver) thumbObserver.disconnect();
+  thumbQueue.length = 0;
+  thumbObserver = new IntersectionObserver(
+    (entries) => {
+      for (const e of entries) {
+        if (!e.isIntersecting) continue;
+        const img = e.target;
+        thumbObserver.unobserve(img);
+        const cached = thumbCache.get(img.dataset.path);
+        if (cached) {
+          img.src = cached;
+          img.classList.remove("ph");
+        } else {
+          thumbQueue.push(img);
+        }
+      }
+      pumpThumbs();
+    },
+    { rootMargin: "600px 0px" }
+  );
+  document.querySelectorAll("img.thumb").forEach((img) => thumbObserver.observe(img));
+}
+
+async function pumpThumbs() {
+  if (thumbPumping) return;
+  thumbPumping = true;
+  try {
+    while (thumbQueue.length) {
+      // Small batches keep the UI thread responsive and let newly scrolled-to
+      // images jump the queue on the next pass.
+      const slice = thumbQueue.splice(0, 8).filter((img) => img.isConnected);
+      if (!slice.length) continue;
+      const uris = await invoke("ingest_thumbs", {
+        paths: slice.map((e) => e.dataset.path),
+        maxPx: 320,
+      });
+      slice.forEach((img, j) => {
+        if (!uris[j]) return;
+        thumbCache.set(img.dataset.path, uris[j]);
+        img.src = uris[j];
+        img.classList.remove("ph");
+      });
+    }
+  } finally {
+    thumbPumping = false;
   }
 }
 
@@ -335,16 +422,24 @@ listen("ingest://progress", (e) => {
   const p = e.payload;
   const root = document.querySelector(`.event[data-key="${CSS.escape(p.key)}"]`);
   if (!root) return;
-  const bar = root.querySelector(".progress");
+  const copyBar = root.querySelector('[data-bar="copy"] > div');
+  const verifyBar = root.querySelector('[data-bar="verify"] > div');
   const note = root.querySelector(".progress-note");
-  bar.style.display = "block";
+  root.querySelectorAll(".progress-block").forEach((b) => (b.style.display = "block"));
   note.style.display = "block";
-  bar.firstElementChild.style.width = `${(p.bytes_done / Math.max(p.bytes_total, 1)) * 100}%`;
-  note.textContent = p.current
-    ? `Copying ${p.done + 1} of ${p.total} — ${p.current} (${fmtBytes(p.bytes_done)} of ${fmtBytes(
-        p.bytes_total
-      )})`
-    : `Verifying…`;
+
+  const pct = (n) => `${(n / Math.max(p.bytes_total, 1)) * 100}%`;
+  copyBar.style.width = pct(p.bytes_done);
+  verifyBar.style.width = pct(p.bytes_verified);
+
+  if (p.phase === "done") {
+    note.textContent = `${p.total} of ${p.total} — finishing…`;
+  } else {
+    const verb = p.phase === "verify" ? "Verifying" : "Copying";
+    note.textContent = `${verb} ${p.done + 1} of ${p.total} — ${p.current} · copied ${fmtBytes(
+      p.bytes_done
+    )} / verified ${fmtBytes(p.bytes_verified)} of ${fmtBytes(p.bytes_total)}`;
+  }
 });
 
 async function runImport(g, root, extraCopy) {
@@ -384,7 +479,7 @@ async function runImport(g, root, extraCopy) {
 }
 
 function showDone(g, root, outcome, wasCopy) {
-  root.querySelector(".progress").style.display = "none";
+  root.querySelectorAll(".progress-block").forEach((b) => (b.style.display = "none"));
   root.querySelector(".progress-note").style.display = "none";
   const ok = outcome.verified;
   const slot = root.querySelector(".done-slot");
