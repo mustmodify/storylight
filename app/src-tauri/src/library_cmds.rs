@@ -111,6 +111,149 @@ pub fn library_split_grouping(
     library_scan(path, params)
 }
 
+// ---------------------------------------------------------------- home screen
+
+#[derive(serde::Serialize)]
+pub struct PileCard {
+    pub collection: String,
+    pub collection_name: String,
+    pub name: Option<String>,
+    pub count: usize,
+    /// A few frame paths to draw the little stack, earliest first.
+    pub sample: Vec<String>,
+}
+
+#[derive(serde::Serialize)]
+pub struct PhotoCard {
+    pub path: String,
+    pub filename: String,
+}
+
+#[derive(serde::Serialize)]
+pub struct HomeData {
+    pub recent_collections: Vec<lib::Collection>,
+    pub random_piles: Vec<PileCard>,
+    pub recent_photos: Vec<PhotoCard>,
+    pub has_any: bool,
+}
+
+/// Everything the home screen shows: recent collections, a few random manual
+/// piles, and recently-viewed photos. Read-only; missing files/folders are
+/// skipped so the home screen never shows dead tiles.
+#[tauri::command]
+pub fn home_data() -> HomeData {
+    let l = ing::load_ledger();
+
+    let known: std::collections::HashMap<String, String> = l
+        .imports
+        .values()
+        .map(|r| (r.destination.to_ascii_lowercase(), r.destination.clone()))
+        .chain(l.collections.iter().map(|c| (c.path.to_ascii_lowercase(), c.path.clone())))
+        .collect();
+    let name_of = |path: &str| -> String {
+        l.collections
+            .iter()
+            .find(|c| c.path.eq_ignore_ascii_case(path))
+            .map(|c| c.name.clone())
+            .or_else(|| {
+                PathBuf::from(path)
+                    .file_name()
+                    .map(|s| s.to_string_lossy().into_owned())
+            })
+            .unwrap_or_else(|| path.to_string())
+    };
+
+    let recent_collections: Vec<lib::Collection> = l
+        .recent_collections
+        .iter()
+        .filter(|p| PathBuf::from(p).is_dir())
+        .take(3)
+        .map(|p| lib::describe_collection(p, &name_of(p)))
+        .collect();
+
+    // Random manual piles whose collection folder still exists.
+    let mut piles: Vec<&ing::GroupingPile> = l
+        .grouping_piles
+        .iter()
+        .filter(|p| known.contains_key(&p.collection) && !p.files.is_empty())
+        .collect();
+    shuffle(&mut piles);
+    let random_piles: Vec<PileCard> = piles
+        .into_iter()
+        .take(3)
+        .filter_map(|p| {
+            let dir = known.get(&p.collection)?;
+            let base = PathBuf::from(dir);
+            // Sample a few evenly across the pile for the stack.
+            let n = p.files.len();
+            let sample: Vec<String> = (0..4.min(n))
+                .map(|i| i * (n.saturating_sub(1)) / 3.max(1))
+                .collect::<std::collections::BTreeSet<_>>()
+                .into_iter()
+                .map(|i| base.join(&p.files[i]).to_string_lossy().into_owned())
+                .filter(|pp| PathBuf::from(pp).is_file())
+                .collect();
+            Some(PileCard {
+                collection: dir.clone(),
+                collection_name: name_of(dir),
+                name: p.name.clone(),
+                count: n,
+                sample,
+            })
+        })
+        .collect();
+
+    let recent_photos: Vec<PhotoCard> = l
+        .recent_photos
+        .iter()
+        .filter(|p| PathBuf::from(p).is_file())
+        .take(24)
+        .map(|p| PhotoCard {
+            filename: PathBuf::from(p)
+                .file_name()
+                .map(|s| s.to_string_lossy().into_owned())
+                .unwrap_or_default(),
+            path: p.clone(),
+        })
+        .collect();
+
+    let has_any = !known.is_empty();
+    HomeData { recent_collections, random_piles, recent_photos, has_any }
+}
+
+/// Time-seeded Fisher-Yates. Randomness need not be cryptographic; it just makes
+/// the home screen's piles feel fresh each visit.
+fn shuffle<T>(v: &mut [T]) {
+    use std::time::{SystemTime, UNIX_EPOCH};
+    let mut state = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos() as u64)
+        .unwrap_or(0x9E3779B9)
+        | 1;
+    for i in (1..v.len()).rev() {
+        // xorshift64
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        let j = (state % (i as u64 + 1)) as usize;
+        v.swap(i, j);
+    }
+}
+
+#[tauri::command]
+pub fn record_recent_collection(path: String) {
+    let mut l = ing::load_ledger();
+    ing::push_recent(&mut l.recent_collections, &path, 20);
+    let _ = ing::save_ledger(&l);
+}
+
+#[tauri::command]
+pub fn record_recent_photo(path: String) {
+    let mut l = ing::load_ledger();
+    ing::push_recent(&mut l.recent_photos, &path, 60);
+    let _ = ing::save_ledger(&l);
+}
+
 /// Per-frame sharpness quality for a collection: filename -> 1 (sharp) .. 5
 /// (probably useless). Decodes each frame's preview (cached), so the first call
 /// on a large collection is slow; the UI calls it in the background.

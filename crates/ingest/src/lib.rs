@@ -622,8 +622,22 @@ pub struct Ledger {
     /// of an existing one. Stored as {path, name}.
     #[serde(default)]
     pub collections: Vec<RegisteredCollection>,
+    /// Most-recently-viewed collection folder paths, newest first. Drives the
+    /// home screen.
+    #[serde(default)]
+    pub recent_collections: Vec<String>,
+    /// Most-recently-viewed photo paths, newest first.
+    #[serde(default)]
+    pub recent_photos: Vec<String>,
     #[serde(default)]
     pub settings: Settings,
+}
+
+/// Push `item` to the front of a recents list, de-duplicated, capped at `cap`.
+pub fn push_recent(list: &mut Vec<String>, item: &str, cap: usize) {
+    list.retain(|x| !x.eq_ignore_ascii_case(item));
+    list.insert(0, item.to_string());
+    list.truncate(cap);
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]

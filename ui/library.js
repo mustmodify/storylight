@@ -106,6 +106,7 @@ async function enterCollection(c) {
   openGrouping = null;
   selectedGroupings.clear();
   qualityScores = {};
+  invoke("record_recent_collection", { path: c.path }).catch(() => {});
   $("library-crumbs").innerHTML =
     `<button id="crumb-catalog">Library</button><span>›</span><span>${esc(c.name)}</span>`;
   $("crumb-catalog").onclick = () => renderLibraryRoot();
@@ -747,6 +748,7 @@ function updateGroupingMergeBar() {
 let developContext = null;
 
 async function openInDevelop(path, grouping) {
+  invoke("record_recent_photo", { path }).catch(() => {});
   if (grouping) {
     developContext = {
       collection: openCollection,
@@ -803,6 +805,7 @@ async function stepDevelop(delta) {
   if (next < 0 || next >= developContext.frames.length) return;
   developContext.index = next;
   const frame = developContext.frames[next];
+  invoke("record_recent_photo", { path: frame.path }).catch(() => {});
   renderDevelopNav();
   if (typeof resetDevelop === "function") resetDevelop();
   try {
@@ -825,3 +828,103 @@ window.addEventListener("keydown", (e) => {
 });
 
 tabs.library.onclick = () => showLibrary();
+
+// ====================================================================== home
+// Larger-tile landing: Import, recent collections, random piles, recent photos.
+
+async function showHome() {
+  showView("home");
+  const host = $("home-body");
+  host.innerHTML = '<div class="home-empty">Loading…</div>';
+  let d;
+  try {
+    d = await invoke("home_data");
+  } catch (e) {
+    host.innerHTML = `<div class="home-empty">${esc(e)}</div>`;
+    return;
+  }
+
+  const importTile = `
+    <div class="home-section">
+      <div class="home-row">
+        <div class="home-tile home-import" id="home-import">
+          <div class="art"><span class="big">+</span><span class="cap">Import Photos</span></div>
+        </div>
+      </div>
+    </div>`;
+
+  const collSection = d.recent_collections.length
+    ? `<div class="home-section"><h2>Recent collections</h2><div class="home-row">${d.recent_collections
+        .map(
+          (c, i) => `
+        <div class="home-tile home-coll" data-ci="${i}">
+          <div class="art"><img class="thumb ph" ${
+            c.cover ? `data-path="${esc(c.cover)}"` : ""
+          } alt=""></div>
+          <h3>${esc(c.name)}</h3>
+          <small>${c.count} photos${c.start ? " · " + esc(dateAndRange(c.start, c.end)) : ""}</small>
+        </div>`
+        )
+        .join("")}</div></div>`
+    : "";
+
+  const pileSection = d.random_piles.length
+    ? `<div class="home-section"><h2>Piles</h2><div class="home-row">${d.random_piles
+        .map((p, i) => {
+          const sheets = p.sample
+            .map(
+              (path, j) =>
+                `<div class="sheet" style="transform:rotate(${
+                  (j - 1.5) * 4
+                }deg);z-index:${j}"><img class="thumb ph" data-path="${esc(path)}" alt=""></div>`
+            )
+            .join("");
+          const title = p.name || `${p.count} images`;
+          return `
+        <div class="home-tile home-pile" data-pi="${i}">
+          <div class="art"><span class="cnt">${p.count}</span>${sheets}</div>
+          <h3>${esc(title)}</h3>
+          <small>${esc(p.collection_name)}</small>
+        </div>`;
+        })
+        .join("")}</div></div>`
+    : "";
+
+  const photoSection = d.recent_photos.length
+    ? `<div class="home-section"><h2>Recently viewed</h2><div class="home-row photos">${d.recent_photos
+        .map(
+          (ph, i) => `
+        <div class="home-tile home-photo" data-fi="${i}">
+          <div class="art"><img class="thumb ph" data-path="${esc(ph.path)}" alt=""></div>
+          <small>${esc(ph.filename)}</small>
+        </div>`
+        )
+        .join("")}</div></div>`
+    : "";
+
+  const empty = !d.has_any
+    ? `<div class="home-empty">Nothing in your library yet. Start by importing a card.</div>`
+    : "";
+
+  host.innerHTML = importTile + empty + collSection + pileSection + photoSection;
+
+  $("home-import").onclick = () => showView("import");
+  host.querySelectorAll(".home-coll").forEach((el) => {
+    el.onclick = () => enterCollection(d.recent_collections[Number(el.dataset.ci)]);
+  });
+  host.querySelectorAll(".home-pile").forEach((el) => {
+    el.onclick = async () => {
+      const p = d.random_piles[Number(el.dataset.pi)];
+      // Open the pile's collection; the pile will be one of its groupings.
+      const c = await invoke("library_describe", { path: p.collection }).catch(() => null);
+      if (c) enterCollection(c);
+    };
+  });
+  host.querySelectorAll(".home-photo").forEach((el) => {
+    el.onclick = () => openInDevelop(d.recent_photos[Number(el.dataset.fi)].path);
+  });
+
+  loadThumbs();
+}
+
+tabs.home.onclick = () => showHome();

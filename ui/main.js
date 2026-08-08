@@ -12,11 +12,13 @@ const esc = (s) =>
 // ------------------------------------------------------------------ views
 
 const views = {
+  home: $("view-home"),
   import: $("view-import"),
   library: $("view-library"),
   develop: $("view-develop"),
 };
 const tabs = {
+  home: $("tab-home"),
   import: $("tab-import"),
   library: $("tab-library"),
   develop: $("tab-develop"),
@@ -32,6 +34,7 @@ function showView(name) {
 }
 tabs.import.onclick = () => showView("import");
 tabs.develop.onclick = () => showView("develop");
+tabs.home.onclick = () => showHome();
 
 // ------------------------------------------------------------------ helpers
 
@@ -708,6 +711,7 @@ $("open").onclick = async () => {
 
 (async () => {
   await loadSettings();
-  showView("import");
-  await loadDevices();
+  // Land on Home; scan for cards in the background so the Import tab is ready.
+  showHome();
+  loadDevices();
 })();
