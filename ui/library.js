@@ -865,37 +865,82 @@ window.addEventListener("resize", () => {
   });
 });
 
+// Home presentation style — three variants to compare, persisted per user.
+const HOME_STYLES = [
+  { id: "mosaic", label: "Mosaic" },
+  { id: "framed", label: "Framed" },
+  { id: "labeled", label: "Mosaic + label" },
+];
+let homeStyle = (() => {
+  try {
+    return localStorage.getItem("home-style") || "labeled";
+  } catch {
+    return "labeled";
+  }
+})();
+
+/// A collection tile, rendered three ways so the styles can be compared live.
+function collectionTile(c, i, style) {
+  const inner = () => {
+    if (style === "framed") {
+      // Option 3: the cover matted inside a frame; stacks stay loose prints.
+      return `<div class="mat"><img class="thumb ph" ${
+        c.sample[0] ? `data-path="${esc(c.sample[0])}"` : ""
+      } alt=""></div><span class="tag">${c.count}</span>`;
+    }
+    // Options 2 & "labeled": a 2x2 mosaic of representative frames.
+    const cells = (c.sample.length ? c.sample : [c.sample[0]])
+      .slice(0, 4)
+      .map((p) => `<img class="thumb ph" data-path="${esc(p || "")}" alt="">`)
+      .join("");
+    return `<div class="mosaic">${cells}</div><span class="tag">${c.count}</span>`;
+  };
+  // "labeled" puts the name inside the art as a spine; the others caption below.
+  const labeledSpine =
+    style === "labeled"
+      ? `<div class="spine">${esc(c.name)}</div>`
+      : "";
+  const caption = style === "labeled" ? "" : `<div class="cap">${esc(c.name)}</div>`;
+  return `<div class="home-tile home-coll style-${style}" data-t="coll" data-i="${i}">
+    <div class="art">${inner()}${labeledSpine}</div>${caption}</div>`;
+}
+
 function renderHome() {
   const d = homeData;
   const host = $("home-body");
   if (!d) return;
 
-  // A flat, prioritised list of tiles.
+  if (!d.has_any) {
+    host.innerHTML =
+      '<div class="home-empty">Nothing in your library yet. Start by importing a card.</div>';
+    return;
+  }
+
   const tiles = [{ type: "import" }];
   d.recent_collections.forEach((c, i) => tiles.push({ type: "coll", i, c }));
   d.random_piles.forEach((p, i) => tiles.push({ type: "pile", i, p }));
   d.recent_photos.forEach((ph, i) => tiles.push({ type: "photo", i, ph }));
 
-  if (!d.has_any) {
-    host.innerHTML =
-      '<div class="home-empty">Nothing in your library yet. Start by importing a card.</div>';
-    $("home-body").querySelector(".home-empty");
-    return;
-  }
+  const switcher =
+    `<div class="home-switch">` +
+    HOME_STYLES.map(
+      (s) =>
+        `<button data-style="${s.id}" class="${s.id === homeStyle ? "on" : ""}">${s.label}</button>`
+    ).join("") +
+    `</div>`;
 
-  // How many fit? Tile art is a fixed square + a caption; derive columns/rows
-  // from the available box so nothing scrolls.
-  const CELL = 176; // square art width
-  const CELLH = 176 + 30; // + caption
+  // How many fit below the switcher? Fixed square tiles, no scroll.
+  const CELL = 176;
+  const CELLH = 176 + 30;
   const GAP = 18;
   const rect = host.getBoundingClientRect();
   const cols = Math.max(1, Math.floor((rect.width + GAP) / (CELL + GAP)));
-  const rows = Math.max(1, Math.floor((rect.height + GAP) / (CELLH + GAP)));
-  const capacity = cols * rows;
-  const shown = tiles.slice(0, capacity);
+  const rows = Math.max(1, Math.floor((rect.height - 44 + GAP) / (CELLH + GAP)));
+  const shown = tiles.slice(0, cols * rows);
 
   host.style.setProperty("--home-cols", cols);
   host.innerHTML =
+    switcher +
     `<div class="home-grid">` +
     shown
       .map((t) => {
@@ -904,14 +949,7 @@ function renderHome() {
             <div class="art"><span class="big">+</span></div>
             <div class="cap">Import photos</div></div>`;
         }
-        if (t.type === "coll") {
-          const c = t.c;
-          return `<div class="home-tile home-coll" data-t="coll" data-i="${t.i}">
-            <div class="art"><img class="thumb ph" ${
-              c.cover ? `data-path="${esc(c.cover)}"` : ""
-            } alt=""><span class="tag">${c.count}</span></div>
-            <div class="cap">${esc(c.name)}</div></div>`;
-        }
+        if (t.type === "coll") return collectionTile(t.c, t.i, homeStyle);
         if (t.type === "pile") {
           const p = t.p;
           const sheets = p.sample
@@ -933,18 +971,27 @@ function renderHome() {
       .join("") +
     `</div>`;
 
+  host.querySelectorAll(".home-switch button").forEach((b) => {
+    b.onclick = () => {
+      homeStyle = b.dataset.style;
+      try {
+        localStorage.setItem("home-style", homeStyle);
+      } catch {}
+      renderHome();
+    };
+  });
+
+  const openColl = async (path) => {
+    const c = await invoke("library_describe", { path }).catch(() => null);
+    if (c) enterCollection(c);
+  };
   host.querySelectorAll(".home-tile").forEach((el) => {
     const t = el.dataset.t;
     const i = Number(el.dataset.i);
     if (t === "import") el.onclick = () => showView("import");
-    else if (t === "coll") el.onclick = () => enterCollection(d.recent_collections[i]);
+    else if (t === "coll") el.onclick = () => openColl(d.recent_collections[i].path);
     else if (t === "photo") el.onclick = () => openInDevelop(d.recent_photos[i].path);
-    else if (t === "pile")
-      el.onclick = async () => {
-        const p = d.random_piles[i];
-        const c = await invoke("library_describe", { path: p.collection }).catch(() => null);
-        if (c) enterCollection(c);
-      };
+    else if (t === "pile") el.onclick = () => openColl(d.random_piles[i].collection);
   });
 
   loadThumbs();

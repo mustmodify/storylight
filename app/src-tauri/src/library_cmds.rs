@@ -129,12 +129,57 @@ pub struct PhotoCard {
     pub filename: String,
 }
 
+/// A collection as the home screen wants it: identity plus a few sample frame
+/// paths spread across the shoot, so the tile can draw a mosaic cover.
+#[derive(serde::Serialize)]
+pub struct CollCard {
+    pub path: String,
+    pub name: String,
+    pub count: usize,
+    pub start: String,
+    pub end: String,
+    pub sample: Vec<String>,
+}
+
 #[derive(serde::Serialize)]
 pub struct HomeData {
-    pub recent_collections: Vec<lib::Collection>,
+    pub recent_collections: Vec<CollCard>,
     pub random_piles: Vec<PileCard>,
     pub recent_photos: Vec<PhotoCard>,
     pub has_any: bool,
+}
+
+/// Up to `k` media paths spread evenly across a folder, by sorted filename.
+fn sample_frames(dir: &str, k: usize) -> Vec<String> {
+    let mut files: Vec<PathBuf> = match std::fs::read_dir(dir) {
+        Ok(rd) => rd
+            .filter_map(|e| e.ok())
+            .map(|e| e.path())
+            .filter(|p| {
+                p.is_file()
+                    && p.extension()
+                        .and_then(|e| e.to_str())
+                        .map(|e| {
+                            let e = e.to_ascii_lowercase();
+                            ing::RAW_EXTS.contains(&e.as_str())
+                                || ing::IMG_EXTS.contains(&e.as_str())
+                        })
+                        .unwrap_or(false)
+            })
+            .collect(),
+        Err(_) => Vec::new(),
+    };
+    files.sort();
+    if files.is_empty() {
+        return Vec::new();
+    }
+    let n = files.len();
+    (0..k.min(n))
+        .map(|i| i * (n - 1) / k.max(1))
+        .collect::<std::collections::BTreeSet<_>>()
+        .into_iter()
+        .map(|i| files[i].to_string_lossy().into_owned())
+        .collect()
 }
 
 /// Everything the home screen shows: recent collections, a few random manual
@@ -163,12 +208,22 @@ pub fn home_data() -> HomeData {
             .unwrap_or_else(|| path.to_string())
     };
 
-    let recent_collections: Vec<lib::Collection> = l
+    let recent_collections: Vec<CollCard> = l
         .recent_collections
         .iter()
         .filter(|p| PathBuf::from(p).is_dir())
         .take(10)
-        .map(|p| lib::describe_collection(p, &name_of(p)))
+        .map(|p| {
+            let c = lib::describe_collection(p, &name_of(p));
+            CollCard {
+                path: c.path,
+                name: c.name,
+                count: c.count,
+                start: c.start,
+                end: c.end,
+                sample: sample_frames(p, 4),
+            }
+        })
         .collect();
 
     // Random manual piles whose collection folder still exists.
