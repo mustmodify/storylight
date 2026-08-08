@@ -20,4 +20,5 @@ walkdir = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 chrono = "0.4"
+rusqlite = { version = "0.32", features = ["bundled"] }
 storylight-pipeline = { path = "../pipeline" }

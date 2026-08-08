@@ -3,6 +3,7 @@
 //! `slcli sheets <dir>` groups photos into scenes by capture-time gaps and
 //! renders labeled contact sheets per group, sized for AI review.
 
+use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -49,12 +50,35 @@ struct SheetsArgs {
     /// Recurse into subdirectories
     #[arg(long)]
     recurse: bool,
+    /// Lightroom catalog (.lrcat) to read pick/reject flags and ratings from
+    #[arg(long)]
+    lr_catalog: Option<PathBuf>,
+    /// Include shots flagged as rejected in Lightroom (default: skipped)
+    #[arg(long)]
+    include_rejects: bool,
+}
+
+#[derive(Clone, Copy)]
+struct LrEntry {
+    /// 1 = pick, -1 = reject, 0 = unflagged
+    pick: i64,
+    rating: Option<i64>,
 }
 
 struct Shot {
     path: PathBuf,
     time: NaiveDateTime,
     time_from_exif: bool,
+    lr: Option<LrEntry>,
+}
+
+#[derive(Serialize)]
+struct ManifestFile {
+    name: String,
+    time: String,
+    /// "pick" | "reject" | "none" | null (not in catalog / no catalog given)
+    flag: Option<String>,
+    rating: Option<i64>,
 }
 
 #[derive(Serialize)]
@@ -62,8 +86,55 @@ struct ManifestGroup {
     group: usize,
     start: String,
     end: String,
-    files: Vec<String>,
+    files: Vec<ManifestFile>,
     sheets: Vec<String>,
+}
+
+/// Read pick flags and ratings from a Lightroom catalog. Returns a map keyed
+/// by normalized (lowercase, forward-slash) absolute file path. The catalog
+/// is copied to a temp file first so an open Lightroom session can't block us.
+fn read_lr_catalog(catalog: &Path) -> Result<HashMap<String, LrEntry>> {
+    let tmp = std::env::temp_dir().join("slcli-lrcat-snapshot.lrcat");
+    fs::copy(catalog, &tmp)
+        .with_context(|| format!("cannot copy catalog {}", catalog.display()))?;
+    // Best effort: a -wal file holds recent commits if Lightroom is open.
+    let wal = catalog.with_extension("lrcat-wal");
+    let tmp_wal = tmp.with_extension("lrcat-wal");
+    if wal.exists() {
+        let _ = fs::copy(&wal, &tmp_wal);
+    } else {
+        let _ = fs::remove_file(&tmp_wal);
+    }
+
+    let conn = rusqlite::Connection::open(&tmp)
+        .with_context(|| format!("cannot open catalog copy {}", tmp.display()))?;
+    let mut stmt = conn.prepare(
+        "SELECT rf.absolutePath || fo.pathFromRoot || fi.idx_filename, i.pick, i.rating
+         FROM Adobe_images i
+         JOIN AgLibraryFile fi ON i.rootFile = fi.id_local
+         JOIN AgLibraryFolder fo ON fi.folder = fo.id_local
+         JOIN AgLibraryRootFolder rf ON fo.rootFolder = rf.id_local",
+    )?;
+    let mut map = HashMap::new();
+    let rows = stmt.query_map([], |row| {
+        Ok((
+            row.get::<_, String>(0)?,
+            row.get::<_, f64>(1)?,
+            row.get::<_, Option<f64>>(2)?,
+        ))
+    })?;
+    for row in rows {
+        let (path, pick, rating) = row?;
+        map.insert(
+            normalize_path(&path),
+            LrEntry { pick: pick as i64, rating: rating.map(|r| r as i64) },
+        );
+    }
+    Ok(map)
+}
+
+fn normalize_path(p: &str) -> String {
+    p.replace('\\', "/").to_ascii_lowercase()
 }
 
 fn main() -> Result<()> {
@@ -109,11 +180,38 @@ fn sheets(args: SheetsArgs) -> Result<()> {
                 (dt.naive_local(), false)
             }
         };
-        shots.push(Shot { path: path.to_path_buf(), time, time_from_exif: from_exif });
+        shots.push(Shot { path: path.to_path_buf(), time, time_from_exif: from_exif, lr: None });
     }
 
     if shots.is_empty() {
         anyhow::bail!("no photos found in {}", args.dir.display());
+    }
+
+    // Lightroom flags.
+    if let Some(catalog) = &args.lr_catalog {
+        let lr = read_lr_catalog(catalog)?;
+        let mut picks = 0;
+        let mut rejects = 0;
+        let mut missing = 0;
+        for shot in &mut shots {
+            let key = normalize_path(&shot.path.to_string_lossy());
+            shot.lr = lr.get(&key).copied();
+            match shot.lr {
+                Some(e) if e.pick == 1 => picks += 1,
+                Some(e) if e.pick == -1 => rejects += 1,
+                Some(_) => {}
+                None => missing += 1,
+            }
+        }
+        println!(
+            "lightroom: {picks} picked, {rejects} rejected, {} unflagged, {missing} not in catalog",
+            shots.len() - picks - rejects - missing
+        );
+        if !args.include_rejects {
+            let before = shots.len();
+            shots.retain(|s| s.lr.map(|e| e.pick != -1).unwrap_or(true));
+            println!("skipping {} rejected shot(s); --include-rejects to keep them", before - shots.len());
+        }
     }
     shots.sort_by_key(|s| s.time);
     let no_exif = shots.iter().filter(|s| !s.time_from_exif).count();
@@ -173,7 +271,19 @@ fn sheets(args: SheetsArgs) -> Result<()> {
             end: group.last().unwrap().time.to_string(),
             files: group
                 .iter()
-                .map(|s| s.path.file_name().unwrap().to_string_lossy().into_owned())
+                .map(|s| ManifestFile {
+                    name: s.path.file_name().unwrap().to_string_lossy().into_owned(),
+                    time: s.time.to_string(),
+                    flag: s.lr.map(|e| {
+                        match e.pick {
+                            1 => "pick",
+                            -1 => "reject",
+                            _ => "none",
+                        }
+                        .to_string()
+                    }),
+                    rating: s.lr.and_then(|e| e.rating),
+                })
                 .collect(),
             sheets: sheet_files,
         });
@@ -233,26 +343,55 @@ fn load_rgb(path: &Path) -> Result<RgbImage> {
         .and_then(|e| e.to_str())
         .map(|e| e.to_ascii_lowercase())
         .unwrap_or_default();
-    if RAW_EXTS.contains(&ext.as_str()) {
-        let raw = rawler::decode_file(path)
-            .with_context(|| format!("raw decode failed: {}", path.display()))?;
-        let (rgb, w, h) = storylight_pipeline::demosaic_half(&raw)?;
-        let mut img = RgbImage::new(w, h);
-        for (i, px) in img.pixels_mut().enumerate() {
-            let encode =
-                |v: f32| (v.clamp(0.0, 1.0).powf(1.0 / 2.2) * 255.0).round() as u8;
-            *px = Rgb([
-                encode(rgb[i * 3]),
-                encode(rgb[i * 3 + 1]),
-                encode(rgb[i * 3 + 2]),
-            ]);
+    let img = if RAW_EXTS.contains(&ext.as_str()) {
+        // Fast path: camera-rendered embedded JPEG preview.
+        match rawler::analyze::extract_preview_pixels(path, Default::default()) {
+            Ok(preview) => {
+                // rawler re-exports an older `image`; rebuild via raw bytes.
+                let rgb = preview.to_rgb8();
+                let (w, h) = (rgb.width(), rgb.height());
+                RgbImage::from_raw(w, h, rgb.into_raw())
+                    .context("preview buffer size mismatch")?
+            }
+            Err(_) => {
+                // Fallback: full raw decode + quick demosaic.
+                let raw = rawler::decode_file(path)
+                    .with_context(|| format!("raw decode failed: {}", path.display()))?;
+                let (rgb, w, h) = storylight_pipeline::demosaic_half(&raw)?;
+                let mut img = RgbImage::new(w, h);
+                for (i, px) in img.pixels_mut().enumerate() {
+                    let encode =
+                        |v: f32| (v.clamp(0.0, 1.0).powf(1.0 / 2.2) * 255.0).round() as u8;
+                    *px = Rgb([
+                        encode(rgb[i * 3]),
+                        encode(rgb[i * 3 + 1]),
+                        encode(rgb[i * 3 + 2]),
+                    ]);
+                }
+                img
+            }
         }
-        Ok(img)
     } else {
-        Ok(image::open(path)
+        image::open(path)
             .with_context(|| format!("image open failed: {}", path.display()))?
-            .to_rgb8())
-    }
+            .to_rgb8()
+    };
+    // Apply EXIF orientation (neither rawler previews nor image::open do).
+    Ok(match exif_orientation(path) {
+        3 => imageops::rotate180(&img),
+        6 => imageops::rotate90(&img),
+        8 => imageops::rotate270(&img),
+        _ => img,
+    })
+}
+
+fn exif_orientation(path: &Path) -> u32 {
+    let Ok(file) = fs::File::open(path) else { return 1 };
+    let mut reader = std::io::BufReader::new(file);
+    let Ok(exif) = exif::Reader::new().read_from_container(&mut reader) else { return 1 };
+    exif.get_field(exif::Tag::Orientation, exif::In::PRIMARY)
+        .and_then(|f| f.value.get_uint(0))
+        .unwrap_or(1)
 }
 
 fn load_font() -> Result<FontVec> {
@@ -346,6 +485,23 @@ fn render_sheet(
             font,
             &filename,
         );
+        // Flag badge to the right of the filename.
+        if let Some(e) = shot.lr {
+            let (badge, color) = match e.pick {
+                1 => (Some("PICK"), accent),
+                -1 => (Some("REJECT"), Rgb([205u8, 90, 85])),
+                _ => (None, text_dim),
+            };
+            let mut bx = cx + tile - 110;
+            if let Some(b) = badge {
+                draw_text_mut(&mut sheet, color, bx as i32, (cy + tile + 6) as i32, PxScale::from(22.0), font, b);
+            }
+            if let Some(r) = e.rating.filter(|r| *r > 0) {
+                bx = cx + tile - 190;
+                let stars = "*".repeat(r as usize);
+                draw_text_mut(&mut sheet, accent, bx as i32, (cy + tile + 6) as i32, PxScale::from(22.0), font, &stars);
+            }
+        }
         let meta = format!(
             "{}   {}",
             shot.time.format("%H:%M:%S"),
