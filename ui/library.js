@@ -1197,10 +1197,13 @@ async function openInDevelop(path, grouping) {
   }
   showView("develop");
   renderDevelopNav();
-  if (typeof resetDevelop === "function") resetDevelop();
+  flushDevelopSave(); // bank pending edits of the photo we're leaving
+  currentDevelopPath = path;
+  resetDevelop();
   statsEl.textContent = "Decoding…";
   try {
     const res = await invoke("open_image", { path });
+    if (res.edit) applyDevelop(res.edit);
     $("filename").textContent = path.split(/[\/]/).pop();
     statsEl.textContent =
       `Image: ${res.width}×${res.height} (half-res preview)\nDecode: ${res.decode_ms.toFixed(0)} ms`;
@@ -1244,9 +1247,12 @@ async function stepDevelop(delta) {
   const frame = developContext.frames[next];
   invoke("record_recent_photo", { path: frame.path }).catch(() => {});
   renderDevelopNav();
-  if (typeof resetDevelop === "function") resetDevelop();
+  flushDevelopSave(); // bank pending edits of the photo we're leaving
+  currentDevelopPath = frame.path;
+  resetDevelop();
   try {
     const res = await invoke("open_image", { path: frame.path });
+    if (res.edit) applyDevelop(res.edit);
     $("filename").textContent = frame.filename;
     statsEl.textContent =
       `Image: ${res.width}×${res.height} (half-res preview)\nDecode: ${res.decode_ms.toFixed(0)} ms`;

@@ -77,6 +77,9 @@ struct OpenResult {
     width: u32,
     height: u32,
     decode_ms: f32,
+    /// The stored develop edit this image was just rendered with, if any —
+    /// the UI sets its sliders from this instead of resetting.
+    edit: Option<DevelopEdit>,
 }
 
 #[derive(Serialize)]
@@ -140,7 +143,11 @@ fn set_viewport_rect(
 }
 
 #[tauri::command]
-fn open_image(state: tauri::State<'_, AppState>, path: String) -> Result<OpenResult, String> {
+fn open_image(
+    state: tauri::State<'_, AppState>,
+    cat: tauri::State<'_, CatalogState>,
+    path: String,
+) -> Result<OpenResult, String> {
     let start = std::time::Instant::now();
     let mut vp = state.viewport.lock().unwrap();
     let v = vp.as_mut().ok_or("viewport not ready")?;
@@ -149,6 +156,17 @@ fn open_image(state: tauri::State<'_, AppState>, path: String) -> Result<OpenRes
     v.clear();
     v.render().map_err(|e| e.to_string())?;
     let stats = v.load_image(&PathBuf::from(&path)).map_err(|e| e.to_string())?;
+    // Stored edit, applied before the first visible paint so the photo opens
+    // looking the way it was left.
+    let edit: Option<DevelopEdit> = cat
+        .0
+        .develop_get(&path)
+        .ok()
+        .flatten()
+        .and_then(|(json, _version)| serde_json::from_str(&json).ok());
+    if let Some(e) = &edit {
+        apply_edit(v, e);
+    }
     v.render().map_err(|e| e.to_string())?;
     let (width, height) = (stats.width, stats.height);
     let ms = start.elapsed().as_secs_f64() * 1000.0;
@@ -156,12 +174,14 @@ fn open_image(state: tauri::State<'_, AppState>, path: String) -> Result<OpenRes
     applog::perf("bayer upload", stats.upload_ms as f64, 150.0);
     applog::perf("gpu demosaic (half)", stats.demosaic_ms as f64, 100.0);
     applog::perf(&format!("open_image {} ({width}×{height})", applog::base(&path)), ms, 1300.0);
-    Ok(OpenResult { width, height, decode_ms: ms as f32 })
+    Ok(OpenResult { width, height, decode_ms: ms as f32, edit })
 }
 
 /// The Basic panel's edit state, in UI units (mostly -100..100). Serde default
-/// means the front end can send only the fields it changed.
-#[derive(serde::Deserialize, Default)]
+/// means the front end can send only the fields it changed — and that stored
+/// edits stay readable when new sliders are added (they're JSON in the
+/// catalog, not columns, for exactly that reason).
+#[derive(serde::Deserialize, serde::Serialize, Clone, Default)]
 #[serde(default)]
 struct DevelopEdit {
     exposure: f32, // EV, -5..5
@@ -189,11 +209,9 @@ struct DevelopEdit {
     grain_size: f32,
 }
 
-#[tauri::command]
-fn set_params(state: tauri::State<'_, AppState>, edit: DevelopEdit) -> Result<RenderResult, String> {
-    let start = std::time::Instant::now();
-    let mut vp = state.viewport.lock().unwrap();
-    let v = vp.as_mut().ok_or("viewport not ready")?;
+/// Map a UI-unit edit onto the viewport's pipeline params. Shared by the
+/// per-slider `set_params` and the stored-edit path in `open_image`.
+fn apply_edit(v: &mut Viewport, edit: &DevelopEdit) {
     let n = |x: f32| x / 100.0; // -100..100 slider -> -1..1
     v.params.exposure_ev = edit.exposure;
     v.params.contrast = n(edit.contrast);
@@ -216,8 +234,29 @@ fn set_params(state: tauri::State<'_, AppState>, edit: DevelopEdit) -> Result<Re
     v.params.grain_amount = edit.grain_amount / 100.0;
     v.params.grain_size = edit.grain_size / 100.0;
     let _ = (edit.texture, edit.clarity, edit.dehaze); // reserved
+}
+
+#[tauri::command]
+fn set_params(state: tauri::State<'_, AppState>, edit: DevelopEdit) -> Result<RenderResult, String> {
+    let start = std::time::Instant::now();
+    let mut vp = state.viewport.lock().unwrap();
+    let v = vp.as_mut().ok_or("viewport not ready")?;
+    apply_edit(v, &edit);
     v.render().map_err(|e| e.to_string())?;
     Ok(RenderResult { latency_ms: start.elapsed().as_secs_f32() * 1000.0 })
+}
+
+/// Persist a develop edit for one photo (fired by the UI on slider release,
+/// debounced). Rendering already happened via `set_params`; this is storage
+/// only — and it queues the XMP sidecar refresh via the xmp_dirty flag.
+#[tauri::command]
+fn develop_save(
+    cat: tauri::State<'_, CatalogState>,
+    path: String,
+    edit: DevelopEdit,
+) -> Result<(), String> {
+    let json = serde_json::to_string(&edit).map_err(|e| e.to_string())?;
+    cat.0.develop_set(&path, &json).map_err(|e| e.to_string())
 }
 
 /// A UI action or error forwarded from the WebView, written under the `ui`
@@ -351,6 +390,7 @@ fn main() {
             set_viewport_rect,
             open_image,
             set_params,
+            develop_save,
             log_ui,
             tasks_list,
             ingest_cmds::ingest_devices,

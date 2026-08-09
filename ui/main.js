@@ -676,10 +676,13 @@ $("open").onclick = async () => {
     developContext = null;
     renderDevelopNav();
   }
-  if (typeof resetDevelop === "function") resetDevelop();
+  flushDevelopSave(); // bank pending edits of the photo we're leaving
+  currentDevelopPath = path;
+  resetDevelop();
   statsEl.textContent = "Decoding…";
   try {
     const res = await invoke("open_image", { path });
+    if (res.edit) applyDevelop(res.edit);
     $("filename").textContent = path.split(/[\\/]/).pop();
     statsEl.textContent = `Image: ${res.width}×${res.height} (half-res preview)\nDecode: ${res.decode_ms.toFixed(
       0

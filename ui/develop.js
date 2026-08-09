@@ -107,11 +107,14 @@ function buildDevelopPanel() {
       host.querySelector(`[data-out="${k}"]`).textContent = fmt(v);
       pushDevelop();
     });
+    // Persist on release only — input fires per drag pixel, change once.
+    sl.addEventListener("change", () => saveDevelop());
     // Double-click a slider to reset that one control.
     sl.addEventListener("dblclick", () => {
       const row = DEVELOP_SECTIONS.flatMap((s) => s.rows).find((r) => r.k === sl.dataset.slider);
       sl.value = row.def;
       sl.dispatchEvent(new Event("input"));
+      saveDevelop();
     });
   });
 
@@ -134,12 +137,62 @@ function buildDevelopPanel() {
         if (out) out.textContent = fmt(r.def);
       });
       pushDevelop();
+      saveDevelop();
     });
   });
 }
 
-/// Reset every control — used when a new image opens so edits do not bleed
-/// across photos (there is no per-image catalog yet).
+// ---- persistence -------------------------------------------------------
+// Edits save per photo into the catalog: debounced ~400 ms after a slider
+// release (never per drag pixel), flushed before switching photos.
+
+let currentDevelopPath = null;
+let saveTimer = null;
+
+function saveDevelop() {
+  if (!currentDevelopPath) return;
+  clearTimeout(saveTimer);
+  const path = currentDevelopPath;
+  saveTimer = setTimeout(() => {
+    saveTimer = null;
+    invoke("develop_save", { path, edit: { ...developState } }).catch((e) =>
+      slog(`develop_save failed: ${e}`, "warn")
+    );
+  }, 400);
+}
+
+/// Send any pending save NOW (with the state as it stands), then clear the
+/// timer. Callers switch photos right after, so this must run before
+/// resetDevelop/applyDevelop touch developState.
+function flushDevelopSave() {
+  if (!saveTimer) return;
+  clearTimeout(saveTimer);
+  saveTimer = null;
+  if (currentDevelopPath) {
+    invoke("develop_save", { path: currentDevelopPath, edit: { ...developState } }).catch(() => {});
+  }
+}
+
+/// Set sliders + readouts + state from a stored edit WITHOUT invoking
+/// set_params — the backend already rendered with it in open_image.
+function applyDevelop(edit) {
+  DEVELOP_SECTIONS.forEach((s) =>
+    s.rows.forEach((r) => {
+      const v = edit && edit[r.k] != null ? edit[r.k] : r.def;
+      developState[r.k] = v;
+      const sl = document.querySelector(`[data-slider="${r.k}"]`);
+      if (sl) sl.value = v;
+      const out = document.querySelector(`[data-out="${r.k}"]`);
+      if (out) {
+        const fmt = r.fmt || ((x) => `${x > 0 && r.min < 0 ? "+" : ""}${Math.round(x)}`);
+        out.textContent = fmt(v);
+      }
+    })
+  );
+}
+
+/// Reset every control — used when a new image opens with no stored edit, so
+/// edits do not bleed across photos.
 function resetDevelop() {
   DEVELOP_SECTIONS.forEach((s) =>
     s.rows.forEach((r) => {
