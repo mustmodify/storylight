@@ -4558,6 +4558,7 @@ name = "storylight"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "base64 0.22.1",
  "chrono",
  "serde",
  "serde_json",
@@ -4583,6 +4584,7 @@ dependencies = [
  "serde",
  "serde_json",
  "storylight-ingest",
+ "uuid",
 ]
 
 [[package]]
@@ -4624,10 +4626,12 @@ dependencies = [
 name = "storylight-library"
 version = "0.1.0"
 dependencies = [
+ "ab_glyph",
  "anyhow",
  "blake3",
  "chrono",
  "image 0.25.10",
+ "imageproc",
  "rawler",
  "rayon",
  "serde",
@@ -4646,6 +4650,7 @@ dependencies = [
  "raw-window-handle",
  "rawler",
  "wgpu",
+ "windows 0.61.3",
 ]
 
 [[package]]

@@ -8,7 +8,11 @@ at a file you can open; follow them down as far as you need.
 - What is actually built today, and every known gap: @docs/app.md
 - The headless CLI companion: @docs/slcli.md
 - Async / background work / memory model (and the Lightroom research behind it): @docs/async.md
+- Observed-but-deferred issues, with real data, for when there's appetite to revisit: @docs/concerns.md
+- What's not done yet, prioritized: @TODO.md
+- Landed plans, kept only for their reasoning — **not needed on init, skip them**: @docs/old/README.md
 - Start here if you are new: @README.md
+- The MCP server Claude Code talks to (`storylight.exe --mcp`): @app/src-tauri/src/mcp.rs
 
 ## The one big idea
 
@@ -50,6 +54,20 @@ Each crate is a subsystem with its own architecture note:
 | `cli` | `slcli` — the same core, driven headlessly (contact sheets, culling) | @docs/slcli.md |
 | the shell | Tauri app: views, the viewport seam, the `#[tauri::command]` surface | @docs/architecture/shell.md |
 
+Two cross-cutting rules live in `crates/ingest` and `crates/catalog` and are
+worth knowing before touching either:
+
+- **Paths have one canonical spelling** — lowercased, forward-slashed — defined
+  in @crates/ingest/src/pathkey.rs. Never lowercase or join a path inline;
+  `canon`, `dir_prefix` and `join` exist because doing it by hand produced two
+  separate data-loss bugs. Windows accepts forward slashes, so nothing converts
+  on the way to the filesystem; only display does.
+- **Schema changes go through the numbered ladder** in
+  @crates/catalog/src/schema.rs. The version is read at open, each step runs in
+  its own transaction and is stamped only on success, and a catalog from a
+  newer build is refused rather than downgraded. Never edit a migration that
+  has shipped — add the next one.
+
 Source anchors: pipeline @crates/pipeline/src/lib.rs · ingest
 @crates/ingest/src/lib.rs · library @crates/library/src/lib.rs · shell
 @app/src-tauri/src/main.rs.
@@ -90,14 +108,27 @@ The old JSON ledger migrates automatically on first run.
    modified; a card is never written to.
 2. **Library** (@docs/architecture/library.md): a collection's frames are
    clustered into draft piles by a two-pass similarity algorithm — streamed
-   live to the screen while the scan runs (@docs/async.md). You cull by opening
-   a pile into the loupe and flagging picks/rejects (P/X/U), naming (which
-   keeps a draft), merging, splitting, and carving piles; a "Check sharpness"
-   pass scores each frame 1–5.
+   live to the screen while the scan runs (@docs/async.md). Clicking a pile
+   opens a **drawer** (a bottom sheet, not a full-screen swap — the collection
+   grid stays visible and interactive above it, since dragging a photo out of
+   the drawer onto another stack is a core move) where you flag picks/rejects
+   (P/X/U), rubber-band-select (drag over empty space; shift adds; ctrl
+   toggles one), name (which keeps a draft), merge, split, and carve piles; a
+   "Check sharpness" pass scores each frame 1–5. Key bindings are a lookup
+   table (`KEYMAP` in `ui/library.js`), overridable and persisted to the
+   catalog, not hard-coded.
 3. **Develop** (@docs/architecture/pipeline.md): opening a frame decodes the
-   raw, demosaics it in a WGSL compute pass, and runs the Basic-panel op chain
-   in a WGSL fragment shader on every slider move. Edits persist per photo in
-   the catalog (saved on slider release) and mirror to XMP sidecars.
+   raw, demosaics it in a WGSL compute pass, builds a mip-chain blur pyramid
+   from it, and runs the Basic-panel op chain — now including
+   Texture/Clarity/Dehaze/Encrisp, which read that pyramid as a real
+   neighbour-pixel blur — in a WGSL fragment shader on every slider move. A
+   256-bucket RGB+luma histogram runs as a compute shader sharing the exact
+   same grading math (both shaders are built by concatenating
+   `pipeline_common.wgsl` onto a stage-specific entry point at shader-module
+   build time — wgpu/WGSL has no `#include`, so this is how the display shader
+   and the histogram stay in lockstep instead of hand-duplicated and drifting).
+   Edits persist per photo in the catalog (saved on slider release, undoable
+   with Ctrl+Z for the life of the session) and mirror to XMP sidecars.
 
 ## What is proven, and what is scaffolding
 
@@ -105,13 +136,22 @@ The old JSON ledger migrates automatically on first run.
   data-safety discipline; two-pass similarity grouping (tuned against a real
   shoot); the sharpness metric (validated against hand-labelled frames); the
   background-work model (isolated index pool, live partial grouping, task
-  registry + Tasks button — @docs/async.md).
+  registry + Tasks button — @docs/async.md); the catalog's crash-safety paths
+  (migration retry, corruption rebuild, a `catch_unwind` boundary around every
+  third-party raw/thumbnail decode after `rawler` was found to *panic*, not
+  return `Err`, on an in-camera HDR-merged DNG) — all verified against real
+  user data, not just tests, after a real incident (@docs/concerns.md).
 - **Scaffolding / placeholder:** the demosaic is a WGSL compute pass but still
   simple-quad and half-resolution (quality interpolation and 1:1 zoom are
-  ahead); the catalog is new and lightly travelled;
-  Develop has only per-pixel ops (no Texture/Clarity/Dehaze/Detail, which need
-  neighbour passes); grouping uses a hand-rolled descriptor, not the CLIP
-  embedding the spec envisions.
+  ahead); the catalog is new and lightly travelled; Texture/Clarity/Dehaze
+  work now (a real GPU blur pyramid, not faked) but are approximations of
+  their reference algorithms (local-contrast ratio instead of a true Local
+  Laplacian filter; Encrisp's dark-channel-prior dehaze uses a coarse/sharp
+  mip blend instead of a proper guided filter) — see @TODO.md for the
+  upgrade path; Detail (sharpen/denoise) is still absent; grouping uses a
+  hand-rolled descriptor, not the CLIP embedding the spec envisions, and its
+  pass-2 merge can transitively chain a whole slowly-drifting session into
+  one pile (@docs/concerns.md).
 
 The authoritative, continuously-updated list of gaps is the end of
 @docs/app.md.

@@ -131,14 +131,29 @@ brings the selection with it), and shift-click a frame to split there. All of it
 persists in the catalog and is re-applied on rescan — splits before merges,
 since a split can create the anchor a merge refers to.
 
-**The loupe:** clicking a stack flies its frames out into a full-screen grid
-(only on-screen frames animate; the rest lazy-load on scroll). A focus cursor
-moves with the arrow keys (Up/Down by a grid row); **P picks, X rejects, U
-clears** — acting on the multi-selection when there is one, else the focused
-frame — with green ⚑ / red ✕ badges, dimmed rejects, and persistence to the
-catalog + XMP. Bindings live in a `KEYMAP` table in `library.js`, ready to be
-made user-configurable. Esc / Back / the crumb return to the collection;
-double-click or Enter opens Develop. Frames drag into piles from here too.
+**The drawer:** clicking a stack opens a bottom sheet (`min(40vh, 420px)`),
+not a full-screen swap — the collection grid stays visible, dimmed but fully
+interactive (scrollable, a real drop target), above it. Dragging a frame out
+of the drawer onto another stack keeps the drawer open: the frame flies
+(Solitaire-style arc-and-tumble, `fly-ghost`/`@keyframes fly-ghost`) to its
+new home and the drawer's remaining on-screen frames slide to fill the gap
+(a FLIP animation gated on actual visibility, so a 1000-frame pile doesn't
+animate what nobody can see). A focus cursor moves with the arrow keys
+(Up/Down by a grid row); **P picks, X rejects, U clears, C pins the
+collection's cover** — acting on the multi-selection when there is one
+(cover excepted: it's a no-op on more than one), else the focused frame —
+with green ⚑ / red ✕ badges, dimmed rejects, and persistence to the catalog +
+XMP. Rubber-band drag-select (empty-space drag; shift adds; ctrl toggles one)
+works here (individual frames) and on the collection grid (whole stacks, the
+same selection the merge bar and drag-to-merge use) — wired once via
+`document`-level delegation since both grids get replaced wholesale on every
+render. Bindings live in a `KEYMAP` table in `library.js`, persisted to the
+catalog (`keymap_get`/`keymap_set`) though there's no settings UI to drive it
+yet — see @TODO.md. Esc / Back / the crumb / the mouse's side button return to
+the collection (the last one needs a native `WM_XBUTTONUP` forward from
+Develop's viewport — see `viewport_wndproc` — since that view's photo area
+isn't part of the DOM at all); double-click or Enter opens Develop. Frames
+drag into piles from here too.
 
 ### Develop (`crates/pipeline`, `ui/develop.js`)
 
@@ -158,20 +173,46 @@ Two traps worth knowing:
   free. The import grid can't do that (it makes real thumbnails) and rotates
   pixels instead.
 
-The Basic panel runs the **per-pixel** half of Lightroom in pipeline order:
-white balance, exposure, highlights/shadows/whites/blacks, contrast, a four-region
-parametric tone curve, vibrance/saturation, vignette, grain. Params travel as six
-vec4s in a 96-byte uniform. The panel (`ui/develop.js`) is data-driven with
-collapsible sections and per-section / double-click-per-slider reset, and uses
-plain language with the Lightroom term as a tooltip ("Effects" -> "Vignette &
-grain"). Texture/Clarity/Dehaze and the Detail panel are shown but inert: they
-need neighbour passes (blur/sharpen/denoise), so they are dimmed rather than
-faked. Edits persist per photo: saved to the catalog on slider release
-(debounced), applied before the first paint on reopen, and mirrored to the
-photo's XMP sidecar ~2 s later.
+The Basic panel runs white balance, exposure, highlights/shadows/whites/blacks,
+contrast, a four-region parametric tone curve, vibrance/saturation, vignette,
+grain — all per-pixel — plus Texture/Clarity/Dehaze/Encrisp, which sample a
+real GPU blur pyramid (`load_image` box-downsamples the working image into a
+mip chain after demosaic; the display shader reads it via `textureSampleLevel`
+at a nonzero LOD as a local-contrast reference) rather than a per-pixel fake.
+Dehaze applies one veil-removal amount across the whole frame; Encrisp is a
+second, adaptive dehaze in the same spirit as the dark-channel prior (He, Sun
+& Tang) — it estimates transmission per pixel from the blur pyramid, so a hazy
+patch of the frame gets more correction than a clear patch right next to it,
+without a fixed global setting. Params travel as seven vec4s in a 112-byte
+uniform. The panel (`ui/develop.js`) is data-driven with collapsible sections
+and per-section / double-click-per-slider reset, and uses plain language with
+the Lightroom term as a tooltip ("Effects" -> "Vignette & grain"). The Detail
+panel (sharpen/denoise) is still shown but inert — it needs its own pass.
+Edits persist per photo: saved to the catalog on slider release (debounced),
+applied before the first paint on reopen, and mirrored to the photo's XMP
+sidecar ~2 s later. Ctrl+Z / Ctrl+Shift+Z (or Ctrl+Y) undo/redo one slider
+drag or reset action at a time, kept per photo for the life of the app
+session — leave a photo and come back and its history is still there — but
+not persisted across a restart (the catalog stores only the latest edit per
+photo, not a history; see @TODO.md). Sliders use a power-curve position
+mapping (gamma 2, auto-applied when a slider's default sits at the centre of
+a symmetric range or one edge of a one-sided one), not a linear one: fine
+control near the default, coarse near the extremes.
 
 Opening an image from a grouping keeps a back-link: `← grouping`, `‹ n of m ›`,
-arrow keys to step, Esc to return.
+arrow keys to step, Esc to return. Develop is only ever entered this way (or
+via `stepDevelop`) — there is no standalone file picker into Develop.
+
+A 256-bucket RGB+luma histogram sits above the sliders, computed by a GPU
+compute pass (`histogram.wgsl`) sharing the exact colour-grading math the
+display shader paints — both are built by concatenating
+`pipeline_common.wgsl` onto the shader-specific entry point at shader-module
+build time (see `Viewport::new`/`HistogramPass::new` in `pipeline.rs`), so the
+histogram can never drift from what's on screen. It skips vignette/grain and
+orientation/letterboxing (position-dependent, not part of the tonal edit).
+Refreshed once immediately on open, then debounced ~150 ms after slider
+changes settle — separately from `set_params`'s per-drag-tick render, since a
+GPU readback is too costly to do on every frame of a drag.
 
 ## State on disk
 
@@ -190,6 +231,9 @@ by `collection path | first filename`.
 
 ## Known gaps
 
+Forward-looking work (not started, or only partly) lives in @TODO.md instead
+of here — this list is what's built but incomplete or approximate.
+
 - **The catalog is new and lightly travelled.** Migration from the JSON ledger,
   the corruption rebuild, and LR sidecar interop all work in tests and on this
   machine, but haven't seen real-world mileage. The LR-import interop test
@@ -198,9 +242,11 @@ by `collection path | first filename`.
 - **Demosaic is simple-quad, half-res only**: the WGSL compute pass landed
   (~950 ms CPU → a few ms GPU), but it is still a 2×2 quad collapse, not
   AMaZE/RCD-grade interpolation, and there is no full-res path for 1:1 zoom.
-- Develop has the full per-pixel Basic panel; Texture/Clarity/Dehaze, the tone-
-  curve *graph* (only the region sliders exist), HSL, and Detail (sharpen/
-  denoise) still need neighbour passes.
+- Develop has the full Basic panel including Texture/Clarity/Dehaze (a GPU mip
+  pyramid built per image load, sampled as local contrast — see
+  `crates/pipeline/src/shaders/mipgen.wgsl`). The tone-curve *graph* (only the
+  region sliders exist), HSL, and Detail (sharpen/denoise) still need their own
+  passes.
 - **Flags don't pay off yet**: picks/rejects exist and persist, but there is no
   filter (show picks / hide rejects), no auto-advance culling mode, and no
   export — the cull → deliver loop is open at the deliver end.
