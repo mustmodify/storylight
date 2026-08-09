@@ -16,6 +16,7 @@ anyhow = { workspace = true }
 storylight-pipeline = { path = "../../crates/pipeline" }
 storylight-ingest = { path = "../../crates/ingest" }
 storylight-library = { path = "../../crates/library" }
+storylight-catalog = { path = "../../crates/catalog" }
 chrono = "0.4"
 # Only the sync primitives (the thumb-generation semaphore); tokio itself is
 # already in the tree via tauri.

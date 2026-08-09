@@ -598,8 +598,9 @@ pub fn delete_from_card(shots: &[Shot]) -> Result<usize> {
 
 // -------------------------------------------------------------------- ledger
 
-/// Persistent app-side state: group names and import history, keyed by group
-/// anchor so it survives rescans and re-inserting the card.
+/// The retired JSON ledger's shape. Live state now lives in the SQLite
+/// catalog (`storylight-catalog`); this struct remains as the migration
+/// source type for old `ingest-ledger.json` files.
 #[derive(Serialize, Deserialize, Default, Clone, Debug)]
 pub struct Ledger {
     #[serde(default)]
@@ -701,22 +702,6 @@ pub fn ledger_path() -> PathBuf {
     PathBuf::from(base).join("Storylight").join("ingest-ledger.json")
 }
 
-pub fn load_ledger() -> Ledger {
-    fs::read_to_string(ledger_path())
-        .ok()
-        .and_then(|t| serde_json::from_str(&t).ok())
-        .unwrap_or_default()
-}
-
-pub fn save_ledger(l: &Ledger) -> Result<()> {
-    let p = ledger_path();
-    if let Some(dir) = p.parent() {
-        fs::create_dir_all(dir)?;
-    }
-    fs::write(p, serde_json::to_string_pretty(l)?)?;
-    Ok(())
-}
-
 /// Resolve the destination folder for a group name using the settings template.
 pub fn destination_for(settings: &Settings, name: &str, start: &str) -> PathBuf {
     let dt = NaiveDateTime::parse_from_str(start, "%Y-%m-%d %H:%M:%S").ok();
@@ -769,8 +754,8 @@ pub fn split_group(groups: Vec<Group>, key: &str, filename: &str, volume_id: &st
 }
 
 /// Re-apply stored splits to a fresh scan.
-pub fn apply_splits(mut groups: Vec<Group>, ledger: &Ledger, volume_id: &str) -> Vec<Group> {
-    for (key, filename) in &ledger.splits {
+pub fn apply_splits(mut groups: Vec<Group>, splits: &[(String, String)], volume_id: &str) -> Vec<Group> {
+    for (key, filename) in splits {
         if groups.iter().any(|g| &g.key == key) {
             groups = split_group(groups, key, filename, volume_id);
         }
@@ -778,27 +763,28 @@ pub fn apply_splits(mut groups: Vec<Group>, ledger: &Ledger, volume_id: &str) ->
     groups
 }
 
-pub fn record_split(ledger: &mut Ledger, key: &str, filename: &str) {
+pub fn record_split(
+    merges: &mut Vec<Vec<String>>,
+    splits: &mut Vec<(String, String)>,
+    key: &str,
+    filename: &str,
+) {
     // Splitting inside a merged set means that merge is no longer wanted.
-    ledger.merges.retain(|set| !set.contains(&key.to_string()));
-    if !ledger
-        .splits
-        .iter()
-        .any(|(k, f)| k == key && f == filename)
-    {
-        ledger.splits.push((key.to_string(), filename.to_string()));
+    merges.retain(|set| !set.contains(&key.to_string()));
+    if !splits.iter().any(|(k, f)| k == key && f == filename) {
+        splits.push((key.to_string(), filename.to_string()));
     }
 }
 
 /// Forget any manual split or merge involving this event.
-pub fn forget_edits(ledger: &mut Ledger, key: &str) {
-    ledger.merges.retain(|set| !set.contains(&key.to_string()));
-    ledger.splits.retain(|(k, _)| k != key);
+pub fn forget_edits(merges: &mut Vec<Vec<String>>, splits: &mut Vec<(String, String)>, key: &str) {
+    merges.retain(|set| !set.contains(&key.to_string()));
+    splits.retain(|(k, _)| k != key);
 }
 
 /// Re-apply every stored merge to a fresh scan.
-pub fn apply_merges(mut groups: Vec<Group>, ledger: &Ledger, volume_id: &str) -> Vec<Group> {
-    for set in &ledger.merges {
+pub fn apply_merges(mut groups: Vec<Group>, merges: &[Vec<String>], volume_id: &str) -> Vec<Group> {
+    for set in merges {
         let present: Vec<String> = groups
             .iter()
             .filter(|g| set.contains(&g.key))
@@ -812,9 +798,9 @@ pub fn apply_merges(mut groups: Vec<Group>, ledger: &Ledger, volume_id: &str) ->
 }
 
 /// Record a merge, folding in any existing set that overlaps it.
-pub fn record_merge(ledger: &mut Ledger, keys: &[String]) {
+pub fn record_merge(merges: &mut Vec<Vec<String>>, keys: &[String]) {
     let mut combined: Vec<String> = keys.to_vec();
-    ledger.merges.retain(|set| {
+    merges.retain(|set| {
         if set.iter().any(|k| keys.contains(k)) {
             combined.extend(set.iter().cloned());
             false
@@ -824,19 +810,23 @@ pub fn record_merge(ledger: &mut Ledger, keys: &[String]) {
     });
     combined.sort();
     combined.dedup();
-    ledger.merges.push(combined);
+    merges.push(combined);
 }
 
 /// Undo a merge involving this key.
-pub fn forget_merge(ledger: &mut Ledger, key: &str) {
-    ledger.merges.retain(|set| !set.contains(&key.to_string()));
+pub fn forget_merge(merges: &mut Vec<Vec<String>>, key: &str) {
+    merges.retain(|set| !set.contains(&key.to_string()));
 }
 
 /// Apply stored names and import records onto a fresh scan.
-pub fn decorate(groups: &mut [Group], ledger: &Ledger) {
+pub fn decorate(
+    groups: &mut [Group],
+    names: &BTreeMap<String, String>,
+    imports: &BTreeMap<String, ImportRecord>,
+) {
     for g in groups.iter_mut() {
-        g.name = ledger.names.get(&g.key).cloned();
-        if let Some(rec) = ledger.imports.get(&g.key) {
+        g.name = names.get(&g.key).cloned();
+        if let Some(rec) = imports.get(&g.key) {
             g.changed_since_import = rec.content_hash != g.content_hash;
             g.imported = Some(rec.clone());
         }

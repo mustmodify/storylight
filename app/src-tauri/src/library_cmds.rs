@@ -5,14 +5,28 @@ use std::path::{Path, PathBuf};
 use storylight_ingest as ing;
 use storylight_library as lib;
 
+use crate::CatalogState;
+
+/// Scope tag for grouping-level names / merges / splits in the catalog.
+const SCOPE: &str = "grouping";
+
 fn err<E: std::fmt::Display>(e: E) -> String {
     e.to_string()
 }
 
-/// Every collection Storylight knows about — currently everything imported.
+/// Every collection Storylight knows about (imported or registered).
 #[tauri::command]
-pub fn library_collections() -> Vec<lib::Collection> {
-    lib::collections_from_ledger(&ing::load_ledger())
+pub fn library_collections(
+    cat: tauri::State<'_, CatalogState>,
+) -> Result<Vec<lib::Collection>, String> {
+    let entries: Vec<(String, String)> = cat
+        .0
+        .collections()
+        .map_err(err)?
+        .into_iter()
+        .map(|(path, name, _source)| (path, name))
+        .collect();
+    Ok(lib::collections_from_registry(&entries))
 }
 
 #[tauri::command]
@@ -20,16 +34,35 @@ pub fn library_describe(path: String) -> Result<lib::Collection, String> {
     lib::describe_folder(&path).map_err(err)
 }
 
+/// Everything needed to decorate freshly clustered groupings, fetched from the
+/// catalog once per scan — the partial-delivery ticker must not hit the DB at
+/// 12 fps, and none of this can change mid-scan.
+struct Decoration {
+    names: std::collections::BTreeMap<String, String>,
+    merges: Vec<Vec<String>>,
+    splits: Vec<(String, String)>,
+    piles: Vec<ing::GroupingPile>,
+}
+
+fn fetch_decoration(cat: &storylight_catalog::Catalog, path: &str) -> Result<Decoration, String> {
+    Ok(Decoration {
+        names: cat.names(SCOPE).map_err(err)?,
+        merges: cat.merges(SCOPE).map_err(err)?,
+        splits: cat.splits(SCOPE).map_err(err)?,
+        piles: cat.piles_for(&path.to_ascii_lowercase()).map_err(err)?,
+    })
+}
+
 /// Apply the stored names, merges, splits and manual piles to freshly clustered
 /// groupings. Shared by the sync and progress-reporting scan paths.
-fn apply_ledger(mut groupings: Vec<lib::Grouping>, path: &str, ledger: &ing::Ledger) -> Vec<lib::Grouping> {
+fn apply_stored(mut groupings: Vec<lib::Grouping>, path: &str, d: &Decoration) -> Vec<lib::Grouping> {
     // Splits first: a split can create the anchor a later merge refers to.
-    for (key, filename) in &ledger.grouping_splits {
+    for (key, filename) in &d.splits {
         if key.starts_with(&path.to_ascii_lowercase()) {
             groupings = lib::split_grouping(groupings, key, filename, path);
         }
     }
-    for set in &ledger.grouping_merges {
+    for set in &d.merges {
         let present: Vec<String> = groupings
             .iter()
             .filter(|g| set.contains(&g.key))
@@ -40,11 +73,10 @@ fn apply_ledger(mut groupings: Vec<lib::Grouping>, path: &str, ledger: &ing::Led
         }
     }
     // Manual piles last: they are authoritative sets that override clustering.
-    let key = path.to_ascii_lowercase();
-    for pile in ledger.grouping_piles.iter().filter(|p| p.collection == key) {
+    for pile in &d.piles {
         groupings = lib::extract_pile(groupings, &pile.files, pile.name.clone(), path);
     }
-    lib::decorate(&mut groupings, &ledger.grouping_names);
+    lib::decorate(&mut groupings, &d.names);
     groupings
 }
 
@@ -52,12 +84,13 @@ fn apply_ledger(mut groupings: Vec<lib::Grouping>, path: &str, ledger: &ing::Led
 /// names, merges and splits.
 #[tauri::command]
 pub fn library_scan(
+    cat: tauri::State<'_, CatalogState>,
     path: String,
     params: Option<lib::GroupingParams>,
 ) -> Result<Vec<lib::Grouping>, String> {
-    let ledger = ing::load_ledger();
+    let deco = fetch_decoration(&cat.0, &path)?;
     let groupings = lib::scan_collection(&path, params.unwrap_or_default()).map_err(err)?;
-    Ok(apply_ledger(groupings, &path, &ledger))
+    Ok(apply_stored(groupings, &path, &deco))
 }
 
 /// Like `library_scan`, but runs off the UI thread — on the dedicated index
@@ -75,6 +108,7 @@ pub fn library_scan(
 #[tauri::command]
 pub async fn library_scan_progress(
     app: tauri::AppHandle,
+    cat: tauri::State<'_, CatalogState>,
     path: String,
     params: Option<lib::GroupingParams>,
     scan_id: Option<u64>,
@@ -83,6 +117,9 @@ pub async fn library_scan_progress(
     use std::sync::Arc;
     use tauri::Emitter;
 
+    // Fetched once, shared with the ticker: names/merges/splits/piles cannot
+    // change mid-scan, and the ticker must not lock the catalog at 12 fps.
+    let deco = Arc::new(fetch_decoration(&cat.0, &path)?);
     let total = count_media(&path);
     let sid = scan_id.unwrap_or(0);
     let name = crate::applog::base(&path).to_string();
@@ -101,6 +138,7 @@ pub async fn library_scan_progress(
     {
         let (c, d, app) = (counter.clone(), done.clone(), app.clone());
         let (buf, tick_path, tick_params) = (buf.clone(), path.clone(), params.clone());
+        let tick_deco = deco.clone();
         std::thread::spawn(move || {
             let started = std::time::Instant::now();
             let mut last_partial = std::time::Instant::now();
@@ -132,8 +170,7 @@ pub async fn library_scan_progress(
                         last_partial = std::time::Instant::now();
                         let partial = buf.cluster(&tick_path, &tick_params);
                         if !partial.is_empty() {
-                            let ledger = ing::load_ledger();
-                            let decorated = apply_ledger(partial, &tick_path, &ledger);
+                            let decorated = apply_stored(partial, &tick_path, &tick_deco);
                             let _ = app.emit(
                                 "library://scan-partial",
                                 serde_json::json!({ "scanId": sid, "groupings": decorated, "done": frames_now, "total": total }),
@@ -164,8 +201,7 @@ pub async fn library_scan_progress(
             return Err(e);
         }
     };
-    let ledger = ing::load_ledger();
-    let decorated = apply_ledger(groupings, &path, &ledger);
+    let decorated = apply_stored(groupings, &path, &deco);
 
     // Per-frame cost distinguishes a cold first pass (real raw decodes, tens of
     // ms/frame) from a warm re-open off the fingerprint cache (sub-ms). The perf
@@ -203,69 +239,54 @@ fn count_media(dir: &str) -> usize {
 }
 
 #[tauri::command]
-pub fn library_name_grouping(key: String, name: String) -> Result<(), String> {
-    let mut l = ing::load_ledger();
-    let trimmed = name.trim().to_string();
-    if trimmed.is_empty() {
-        l.grouping_names.remove(&key);
-    } else {
-        l.grouping_names.insert(key.clone(), trimmed.clone());
-    }
+pub fn library_name_grouping(
+    cat: tauri::State<'_, CatalogState>,
+    key: String,
+    name: String,
+) -> Result<(), String> {
+    let trimmed = name.trim();
+    cat.0
+        .set_name(SCOPE, &key, (!trimmed.is_empty()).then_some(trimmed))
+        .map_err(err)?;
     // If this grouping is a manual pile, write the name through to the pile
     // record too — the home screen reads pile.name directly. The key is
     // "dir|anchor", and the anchor file belongs to exactly one pile.
     if let Some((dir, anchor)) = key.rsplit_once('|') {
-        for p in l.grouping_piles.iter_mut() {
-            if p.collection == dir && p.files.iter().any(|f| f == anchor) {
-                p.name = if trimmed.is_empty() { None } else { Some(trimmed.clone()) };
-            }
-        }
+        cat.0
+            .pile_set_name_by_member(dir, anchor, (!trimmed.is_empty()).then_some(trimmed))
+            .map_err(err)?;
     }
-    ing::save_ledger(&l).map_err(err)
+    Ok(())
 }
 
 #[tauri::command]
 pub fn library_merge_groupings(
+    cat: tauri::State<'_, CatalogState>,
     path: String,
     keys: Vec<String>,
     params: Option<lib::GroupingParams>,
 ) -> Result<Vec<lib::Grouping>, String> {
-    let mut l = ing::load_ledger();
-    let mut combined = keys.clone();
-    l.grouping_merges.retain(|set| {
-        if set.iter().any(|k| keys.contains(k)) {
-            combined.extend(set.iter().cloned());
-            false
-        } else {
-            true
-        }
-    });
-    combined.sort();
-    combined.dedup();
-    l.grouping_merges.push(combined);
-    ing::save_ledger(&l).map_err(err)?;
-    library_scan(path, params)
+    let mut merges = cat.0.merges(SCOPE).map_err(err)?;
+    ing::record_merge(&mut merges, &keys);
+    cat.0.set_merges(SCOPE, &merges).map_err(err)?;
+    library_scan(cat, path, params)
 }
 
 #[tauri::command]
 pub fn library_split_grouping(
+    cat: tauri::State<'_, CatalogState>,
     path: String,
     key: String,
     filename: String,
     params: Option<lib::GroupingParams>,
 ) -> Result<Vec<lib::Grouping>, String> {
-    let mut l = ing::load_ledger();
+    let mut merges = cat.0.merges(SCOPE).map_err(err)?;
+    let mut splits = cat.0.splits(SCOPE).map_err(err)?;
     // A split inside a merged set means the user no longer wants that merge.
-    l.grouping_merges.retain(|set| !set.contains(&key));
-    if !l
-        .grouping_splits
-        .iter()
-        .any(|(k, f)| k == &key && f == &filename)
-    {
-        l.grouping_splits.push((key.clone(), filename.clone()));
-    }
-    ing::save_ledger(&l).map_err(err)?;
-    library_scan(path, params)
+    ing::record_split(&mut merges, &mut splits, &key, &filename);
+    cat.0.set_merges(SCOPE, &merges).map_err(err)?;
+    cat.0.set_splits(SCOPE, &splits).map_err(err)?;
+    library_scan(cat, path, params)
 }
 
 // ---------------------------------------------------------------- pick/reject flags
@@ -273,32 +294,36 @@ pub fn library_split_grouping(
 /// All pick/reject flags for photos under a collection folder, keyed by
 /// lowercased absolute path. `1` = pick, `-1` = reject.
 #[tauri::command]
-pub fn library_flags(dir: String) -> std::collections::BTreeMap<String, i8> {
-    let prefix = dir.to_ascii_lowercase();
-    ing::load_ledger()
-        .flags
-        .into_iter()
-        .filter(|(k, _)| k.starts_with(&prefix))
-        .collect()
+pub fn library_flags(
+    cat: tauri::State<'_, CatalogState>,
+    dir: String,
+) -> Result<std::collections::BTreeMap<String, i8>, String> {
+    cat.0.flags_under(&dir).map_err(err)
 }
 
 /// Set (or, with `flag == 0`, clear) the pick/reject flag on one or more photos.
 /// Returns the flags that now apply to the given paths so the UI can repaint
 /// without a full rescan.
 #[tauri::command]
-pub fn library_set_flag(paths: Vec<String>, flag: i8) -> Result<std::collections::BTreeMap<String, i8>, String> {
-    let mut l = ing::load_ledger();
+pub fn library_set_flag(
+    cat: tauri::State<'_, CatalogState>,
+    paths: Vec<String>,
+    flag: i8,
+) -> Result<std::collections::BTreeMap<String, i8>, String> {
+    let t0 = std::time::Instant::now();
     let mut out = std::collections::BTreeMap::new();
     for p in &paths {
-        let key = p.to_ascii_lowercase();
-        if flag == 0 {
-            l.flags.remove(&key);
-        } else {
-            l.flags.insert(key.clone(), flag.clamp(-1, 1));
-            out.insert(key, flag.clamp(-1, 1));
+        cat.0.set_flag(p, flag).map_err(err)?;
+        if flag != 0 {
+            out.insert(p.to_ascii_lowercase(), flag.clamp(-1, 1));
         }
     }
-    ing::save_ledger(&l).map_err(err)?;
+    // Culling fires this per keystroke — it must stay single-digit ms, and the
+    // log stays quiet unless it doesn't.
+    let ms = t0.elapsed().as_secs_f64() * 1000.0;
+    if ms > 20.0 {
+        crate::applog::perf("set_flag", ms, 20.0);
+    }
     Ok(out)
 }
 
@@ -463,20 +488,17 @@ fn sample_frames(dir: &str, k: usize) -> Vec<String> {
 /// piles, and recently-viewed photos. Read-only; missing files/folders are
 /// skipped so the home screen never shows dead tiles.
 #[tauri::command]
-pub fn home_data() -> HomeData {
-    let l = ing::load_ledger();
-
-    let known: std::collections::HashMap<String, String> = l
-        .imports
-        .values()
-        .map(|r| (r.destination.to_ascii_lowercase(), r.destination.clone()))
-        .chain(l.collections.iter().map(|c| (c.path.to_ascii_lowercase(), c.path.clone())))
+pub fn home_data(cat: tauri::State<'_, CatalogState>) -> HomeData {
+    let colls = cat.0.collections().unwrap_or_default();
+    let known: std::collections::HashMap<String, String> = colls
+        .iter()
+        .map(|(path, _, _)| (path.to_ascii_lowercase(), path.clone()))
         .collect();
     let name_of = |path: &str| -> String {
-        l.collections
+        colls
             .iter()
-            .find(|c| c.path.eq_ignore_ascii_case(path))
-            .map(|c| c.name.clone())
+            .find(|(p, _, _)| p.eq_ignore_ascii_case(path))
+            .map(|(_, n, _)| n.clone())
             .or_else(|| {
                 PathBuf::from(path)
                     .file_name()
@@ -484,9 +506,12 @@ pub fn home_data() -> HomeData {
             })
             .unwrap_or_else(|| path.to_string())
     };
+    let grouping_names = cat.0.names(SCOPE).unwrap_or_default();
 
-    let recent_collections: Vec<CollCard> = l
-        .recent_collections
+    let recent_collections: Vec<CollCard> = cat
+        .0
+        .recents("collection", 20)
+        .unwrap_or_default()
         .iter()
         .filter(|p| PathBuf::from(p).is_dir())
         .take(10)
@@ -507,8 +532,8 @@ pub fn home_data() -> HomeData {
     // Manual piles whose collection folder still exists, newest-created first.
     // Stable order (no shuffle) so the home layout doesn't reshuffle every visit
     // and a freshly made pile lands at the front rather than at a random slot.
-    let mut piles: Vec<&ing::GroupingPile> = l
-        .grouping_piles
+    let all_piles = cat.0.piles_all().unwrap_or_default();
+    let mut piles: Vec<&ing::GroupingPile> = all_piles
         .iter()
         .filter(|p| known.contains_key(&p.collection) && !p.files.is_empty())
         .collect();
@@ -534,7 +559,7 @@ pub fn home_data() -> HomeData {
             let name = p.name.clone().or_else(|| {
                 p.files
                     .iter()
-                    .find_map(|f| l.grouping_names.get(&lib::grouping_key(dir, f)).cloned())
+                    .find_map(|f| grouping_names.get(&lib::grouping_key(dir, f)).cloned())
             });
             Some(PileCard {
                 collection: dir.clone(),
@@ -546,8 +571,10 @@ pub fn home_data() -> HomeData {
         })
         .collect();
 
-    let recent_photos: Vec<PhotoCard> = l
-        .recent_photos
+    let recent_photos: Vec<PhotoCard> = cat
+        .0
+        .recents("photo", 60)
+        .unwrap_or_default()
         .iter()
         .filter(|p| PathBuf::from(p).is_file())
         .take(48)
@@ -565,17 +592,13 @@ pub fn home_data() -> HomeData {
 }
 
 #[tauri::command]
-pub fn record_recent_collection(path: String) {
-    let mut l = ing::load_ledger();
-    ing::push_recent(&mut l.recent_collections, &path, 20);
-    let _ = ing::save_ledger(&l);
+pub fn record_recent_collection(cat: tauri::State<'_, CatalogState>, path: String) {
+    let _ = cat.0.record_recent("collection", &path, 20);
 }
 
 #[tauri::command]
-pub fn record_recent_photo(path: String) {
-    let mut l = ing::load_ledger();
-    ing::push_recent(&mut l.recent_photos, &path, 60);
-    let _ = ing::save_ledger(&l);
+pub fn record_recent_photo(cat: tauri::State<'_, CatalogState>, path: String) {
+    let _ = cat.0.record_recent("photo", &path, 60);
 }
 
 /// Per-frame sharpness quality for a collection: filename -> 1 (sharp) .. 5
@@ -604,6 +627,7 @@ pub async fn library_quality(path: String) -> Result<std::collections::BTreeMap<
 /// Carve a set of frames into a new pile within the same collection.
 #[tauri::command]
 pub fn library_new_pile(
+    cat: tauri::State<'_, CatalogState>,
     path: String,
     files: Vec<String>,
     name: Option<String>,
@@ -612,43 +636,38 @@ pub fn library_new_pile(
     if files.is_empty() {
         return Err("No photos selected.".into());
     }
-    let key = path.to_ascii_lowercase();
-    let mut l = ing::load_ledger();
-    // A file lives in one pile: drop these files from any existing pile first.
-    for p in l.grouping_piles.iter_mut() {
-        if p.collection == key {
-            p.files.retain(|f| !files.contains(f));
-        }
-    }
-    l.grouping_piles.retain(|p| !p.files.is_empty());
-    l.grouping_piles.push(ing::GroupingPile {
-        collection: key,
-        files,
-        name: name.filter(|n| !n.trim().is_empty()),
-    });
-    ing::save_ledger(&l).map_err(err)?;
-    library_scan(path, params)
+    // Make sure the collection is registered (a no-op when it already is) so
+    // the pile has a row to hang off.
+    let folder_name = PathBuf::from(&path)
+        .file_name()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_else(|| path.clone());
+    cat.0.collection_add(&path, &folder_name, "registered").map_err(err)?;
+    cat.0
+        .pile_create(&path, &files, name.as_deref())
+        .map_err(err)?;
+    library_scan(cat, path, params)
 }
 
 /// Dissolve a manual pile back into automatic clustering. `files` identifies it
 /// (any of its frames); the pile containing them for this collection is removed.
 #[tauri::command]
 pub fn library_dissolve_pile(
+    cat: tauri::State<'_, CatalogState>,
     path: String,
     files: Vec<String>,
     params: Option<lib::GroupingParams>,
 ) -> Result<Vec<lib::Grouping>, String> {
-    let key = path.to_ascii_lowercase();
-    let mut l = ing::load_ledger();
-    l.grouping_piles
-        .retain(|p| !(p.collection == key && p.files.iter().any(|f| files.contains(f))));
-    ing::save_ledger(&l).map_err(err)?;
-    library_scan(path, params)
+    cat.0.pile_dissolve_containing(&path, &files).map_err(err)?;
+    library_scan(cat, path, params)
 }
 
 /// Register an existing folder as a library collection.
 #[tauri::command]
-pub fn library_add_collection(path: String) -> Result<lib::Collection, String> {
+pub fn library_add_collection(
+    cat: tauri::State<'_, CatalogState>,
+    path: String,
+) -> Result<lib::Collection, String> {
     let p = PathBuf::from(&path);
     if !p.is_dir() {
         return Err(format!("Not a folder: {path}"));
@@ -657,14 +676,7 @@ pub fn library_add_collection(path: String) -> Result<lib::Collection, String> {
         .file_name()
         .map(|s| s.to_string_lossy().into_owned())
         .ok_or("Folder has no name")?;
-    let mut l = ing::load_ledger();
-    let low = path.to_ascii_lowercase();
-    let known = l.imports.values().any(|r| r.destination.to_ascii_lowercase() == low)
-        || l.collections.iter().any(|c| c.path.to_ascii_lowercase() == low);
-    if !known {
-        l.collections.push(ing::RegisteredCollection { path: path.clone(), name: name.clone() });
-        ing::save_ledger(&l).map_err(err)?;
-    }
+    cat.0.collection_add(&path, &name, "registered").map_err(err)?;
     Ok(lib::describe_collection(&path, &name))
 }
 
@@ -683,6 +695,7 @@ pub fn library_add_collection(path: String) -> Result<lib::Collection, String> {
 ///      duplicate, which is reported, not a lost photo.
 #[tauri::command]
 pub fn library_new_collection(
+    cat: tauri::State<'_, CatalogState>,
     source_path: String,
     files: Vec<String>,
     name: String,
@@ -694,8 +707,8 @@ pub fn library_new_collection(
     if name.is_empty() {
         return Err("Give the new collection a name.".into());
     }
-    let ledger = ing::load_ledger();
-    if ledger.settings.library_root.trim().is_empty() {
+    let settings = cat.0.settings();
+    if settings.library_root.trim().is_empty() {
         return Err("Set a library folder first (Import → the cog).".into());
     }
 
@@ -726,7 +739,7 @@ pub fn library_new_collection(
         .min()
         .map(|t| t.naive_local().format("%Y-%m-%d %H:%M:%S").to_string())
         .unwrap_or_default();
-    let dest = ing::destination_for(&ledger.settings, name, &start);
+    let dest = ing::destination_for(&settings, name, &start);
 
     // Guard against the destination being (or sitting inside) the source, and
     // against writing into a folder that already holds files.
@@ -758,22 +771,11 @@ pub fn library_new_collection(
         copied.push(f.clone());
     }
 
-    // (3) Register the collection and detach the moved files from source piles,
-    // then persist — at this point files exist in BOTH places, which is safe.
+    // (3) Register the collection and detach the moved files from source piles
+    // — at this point files exist in BOTH places, which is safe.
     let dest_str = dest.to_string_lossy().into_owned();
-    let mut l = ing::load_ledger();
-    let src_key = source_path.to_ascii_lowercase();
-    for p in l.grouping_piles.iter_mut() {
-        if p.collection == src_key {
-            p.files.retain(|x| !files.contains(x));
-        }
-    }
-    l.grouping_piles.retain(|p| !p.files.is_empty());
-    l.collections.push(ing::RegisteredCollection {
-        path: dest_str.clone(),
-        name: name.to_string(),
-    });
-    ing::save_ledger(&l).map_err(err)?;
+    cat.0.pile_detach_files(&source_path, &files).map_err(err)?;
+    cat.0.collection_add(&dest_str, name, "registered").map_err(err)?;
 
     // (4) Remove the now-verified source originals. A failure here is a
     // duplicate, not a loss, so report it rather than aborting.
@@ -805,15 +807,17 @@ fn cleanup(dest: &Path, files: &[String]) {
 /// similarity detection produced on its own.
 #[tauri::command]
 pub fn library_reset_groupings(
+    cat: tauri::State<'_, CatalogState>,
     path: String,
     params: Option<lib::GroupingParams>,
 ) -> Result<Vec<lib::Grouping>, String> {
     let prefix = path.to_ascii_lowercase();
-    let mut l = ing::load_ledger();
-    l.grouping_merges
-        .retain(|set| !set.iter().any(|k| k.starts_with(&prefix)));
-    l.grouping_splits.retain(|(k, _)| !k.starts_with(&prefix));
-    l.grouping_piles.retain(|p| p.collection != prefix);
-    ing::save_ledger(&l).map_err(err)?;
-    library_scan(path, params)
+    let mut merges = cat.0.merges(SCOPE).map_err(err)?;
+    merges.retain(|set| !set.iter().any(|k| k.starts_with(&prefix)));
+    cat.0.set_merges(SCOPE, &merges).map_err(err)?;
+    let mut splits = cat.0.splits(SCOPE).map_err(err)?;
+    splits.retain(|(k, _)| !k.starts_with(&prefix));
+    cat.0.set_splits(SCOPE, &splits).map_err(err)?;
+    cat.0.piles_delete_for(&path).map_err(err)?;
+    library_scan(cat, path, params)
 }

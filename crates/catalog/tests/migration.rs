@@ -19,7 +19,7 @@ fn scratch_dir(tag: &str) -> PathBuf {
 fn fixture_ledger() -> ing::Ledger {
     let mut l = ing::Ledger::default();
     l.settings.library_root = r"E:\Photography".into();
-    l.names.insert("VOL1|IMG_0001.CR3|1700000000".into(), "Concert".into());
+    l.names.insert("VOL1|IMG_0001.CR3|1700000000".into(), "Concert Night".into());
     l.imports.insert(
         "VOL1|IMG_0001.CR3|1700000000".into(),
         ing::ImportRecord {
@@ -98,7 +98,9 @@ fn migrates_every_concern() {
     // Collections: import + registered, deduped NOCASE (concert-dupe lost).
     let colls = cat.collections().unwrap();
     assert_eq!(colls.len(), 2);
-    assert!(colls.iter().any(|(p, _, s)| p.contains("Concert") && s == "import"));
+    assert!(colls
+        .iter()
+        .any(|(p, n, s)| p.contains("Concert") && n == "Concert Night" && s == "import"));
     assert!(colls.iter().any(|(p, _, s)| p.contains("Safari") && s == "registered"));
 
     // Imports round-trip, copies included.

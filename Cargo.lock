@@ -4561,6 +4561,7 @@ dependencies = [
  "chrono",
  "serde",
  "serde_json",
+ "storylight-catalog",
  "storylight-ingest",
  "storylight-library",
  "storylight-pipeline",

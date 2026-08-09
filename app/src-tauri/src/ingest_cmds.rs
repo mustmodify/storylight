@@ -1,6 +1,7 @@
 //! Tauri command surface for the import screen.
 //!
-//! All persistent state lives in the ingest ledger (`%APPDATA%\Storylight`).
+//! All persistent state lives in the SQLite catalog
+//! (`%APPDATA%\Storylight\catalog.slcat`, see `storylight-catalog`).
 //! Nothing here ever writes to a source card except `delete_from_card`, which
 //! the UI only offers after a verified import.
 
@@ -8,6 +9,11 @@ use std::path::PathBuf;
 
 use storylight_ingest as ing;
 use tauri::Emitter;
+
+use crate::CatalogState;
+
+/// Scope tag for event-level names / merges / splits in the catalog.
+const SCOPE: &str = "event";
 
 fn err<E: std::fmt::Display>(e: E) -> String {
     e.to_string()
@@ -19,116 +25,158 @@ pub fn ingest_devices() -> Vec<ing::Device> {
 }
 
 #[tauri::command]
-pub fn ingest_settings() -> ing::Settings {
-    ing::load_ledger().settings
+pub fn ingest_settings(cat: tauri::State<'_, CatalogState>) -> ing::Settings {
+    cat.0.settings()
 }
 
 #[tauri::command]
-pub fn ingest_save_settings(settings: ing::Settings) -> Result<(), String> {
-    let mut l = ing::load_ledger();
-    l.settings = settings;
-    ing::save_ledger(&l).map_err(err)
+pub fn ingest_save_settings(
+    cat: tauri::State<'_, CatalogState>,
+    settings: ing::Settings,
+) -> Result<(), String> {
+    cat.0.save_settings(&settings).map_err(err)
 }
 
 /// Scan a card: group by time gap, then re-apply stored merges, names, and
 /// import records so the screen looks the way the user left it.
 #[tauri::command]
-pub fn ingest_scan(root: String, volume_id: String) -> Result<Vec<ing::Group>, String> {
-    let ledger = ing::load_ledger();
-    let groups = ing::scan(&root, &volume_id, ledger.settings.gap_secs).map_err(err)?;
+pub fn ingest_scan(
+    cat: tauri::State<'_, CatalogState>,
+    root: String,
+    volume_id: String,
+) -> Result<Vec<ing::Group>, String> {
+    let settings = cat.0.settings();
+    let groups = ing::scan(&root, &volume_id, settings.gap_secs).map_err(err)?;
     // Splits first: a split can create the event a later merge refers to.
-    let groups = ing::apply_splits(groups, &ledger, &volume_id);
-    let mut groups = ing::apply_merges(groups, &ledger, &volume_id);
-    ing::decorate(&mut groups, &ledger);
+    let splits = cat.0.splits(SCOPE).map_err(err)?;
+    let merges = cat.0.merges(SCOPE).map_err(err)?;
+    let groups = ing::apply_splits(groups, &splits, &volume_id);
+    let mut groups = ing::apply_merges(groups, &merges, &volume_id);
+    let names = cat.0.names(SCOPE).map_err(err)?;
+    let imports = cat.0.imports().map_err(err)?;
+    ing::decorate(&mut groups, &names, &imports);
     Ok(groups)
 }
 
 #[tauri::command]
-pub fn ingest_set_name(key: String, name: String) -> Result<(), String> {
-    let mut l = ing::load_ledger();
-    if name.trim().is_empty() {
-        l.names.remove(&key);
-    } else {
-        l.names.insert(key, name.trim().to_string());
+pub fn ingest_set_name(
+    cat: tauri::State<'_, CatalogState>,
+    key: String,
+    name: String,
+) -> Result<(), String> {
+    let trimmed = name.trim();
+    cat.0
+        .set_name(SCOPE, &key, (!trimmed.is_empty()).then_some(trimmed))
+        .map_err(err)?;
+    // An imported event's name is also its collection's display name — keep
+    // the collections row in step so a rename shows up in the library.
+    if let Some(rec) = cat.0.import_get(&key).map_err(err)? {
+        let display = if trimmed.is_empty() {
+            PathBuf::from(&rec.destination)
+                .file_name()
+                .map(|s| s.to_string_lossy().into_owned())
+                .unwrap_or_else(|| rec.destination.clone())
+        } else {
+            trimmed.to_string()
+        };
+        cat.0.collection_rename(&rec.destination, &display).map_err(err)?;
     }
-    ing::save_ledger(&l).map_err(err)
+    Ok(())
 }
 
 #[tauri::command]
 pub fn ingest_merge(
+    cat: tauri::State<'_, CatalogState>,
     root: String,
     volume_id: String,
     keys: Vec<String>,
 ) -> Result<Vec<ing::Group>, String> {
-    let mut l = ing::load_ledger();
-    ing::record_merge(&mut l, &keys);
-    ing::save_ledger(&l).map_err(err)?;
-    ingest_scan(root, volume_id)
+    let mut merges = cat.0.merges(SCOPE).map_err(err)?;
+    ing::record_merge(&mut merges, &keys);
+    cat.0.set_merges(SCOPE, &merges).map_err(err)?;
+    ingest_scan(cat, root, volume_id)
 }
 
 #[tauri::command]
 pub fn ingest_unmerge(
+    cat: tauri::State<'_, CatalogState>,
     root: String,
     volume_id: String,
     key: String,
 ) -> Result<Vec<ing::Group>, String> {
-    let mut l = ing::load_ledger();
-    ing::forget_merge(&mut l, &key);
-    ing::save_ledger(&l).map_err(err)?;
-    ingest_scan(root, volume_id)
+    let mut merges = cat.0.merges(SCOPE).map_err(err)?;
+    ing::forget_merge(&mut merges, &key);
+    cat.0.set_merges(SCOPE, &merges).map_err(err)?;
+    ingest_scan(cat, root, volume_id)
 }
 
 /// Split an event before `filename`, so one shoot that the hour rule welded
 /// together can be pulled apart without lowering the threshold everywhere.
 #[tauri::command]
 pub fn ingest_split(
+    cat: tauri::State<'_, CatalogState>,
     root: String,
     volume_id: String,
     key: String,
     filename: String,
 ) -> Result<Vec<ing::Group>, String> {
-    let mut l = ing::load_ledger();
-    ing::record_split(&mut l, &key, &filename);
-    ing::save_ledger(&l).map_err(err)?;
-    ingest_scan(root, volume_id)
+    let mut merges = cat.0.merges(SCOPE).map_err(err)?;
+    let mut splits = cat.0.splits(SCOPE).map_err(err)?;
+    ing::record_split(&mut merges, &mut splits, &key, &filename);
+    cat.0.set_merges(SCOPE, &merges).map_err(err)?;
+    cat.0.set_splits(SCOPE, &splits).map_err(err)?;
+    ingest_scan(cat, root, volume_id)
 }
 
 /// Undo manual merges/splits for one event.
 #[tauri::command]
 pub fn ingest_forget_edits(
+    cat: tauri::State<'_, CatalogState>,
     root: String,
     volume_id: String,
     key: String,
 ) -> Result<Vec<ing::Group>, String> {
-    let mut l = ing::load_ledger();
-    ing::forget_edits(&mut l, &key);
-    ing::save_ledger(&l).map_err(err)?;
-    ingest_scan(root, volume_id)
+    let mut merges = cat.0.merges(SCOPE).map_err(err)?;
+    let mut splits = cat.0.splits(SCOPE).map_err(err)?;
+    ing::forget_edits(&mut merges, &mut splits, &key);
+    cat.0.set_merges(SCOPE, &merges).map_err(err)?;
+    cat.0.set_splits(SCOPE, &splits).map_err(err)?;
+    ingest_scan(cat, root, volume_id)
 }
 
 /// Point an import record at a folder that has moved. The delete-from-card
 /// guard refuses while the recorded destination is missing, so without this a
 /// moved collection is stuck.
 #[tauri::command]
-pub fn ingest_relink(key: String, new_path: String) -> Result<(), String> {
+pub fn ingest_relink(
+    cat: tauri::State<'_, CatalogState>,
+    key: String,
+    new_path: String,
+) -> Result<(), String> {
     let p = PathBuf::from(&new_path);
     if !p.is_dir() {
         return Err(format!("Not a folder: {new_path}"));
     }
-    let mut l = ing::load_ledger();
-    let rec = l
-        .imports
-        .get_mut(&key)
+    let mut rec = cat
+        .0
+        .import_get(&key)
+        .map_err(err)?
         .ok_or("No import record for this event.")?;
-    rec.destination = new_path;
-    ing::save_ledger(&l).map_err(err)
+    let old = rec.destination.clone();
+    rec.destination = new_path.clone();
+    cat.0.import_put(&key, &rec).map_err(err)?;
+    cat.0.collection_relink(&old, &new_path).map_err(err)?;
+    Ok(())
 }
 
 /// Where a group would land, given its name and the folder template.
 #[tauri::command]
-pub fn ingest_destination(name: String, start: String) -> String {
-    let l = ing::load_ledger();
-    ing::destination_for(&l.settings, &name, &start)
+pub fn ingest_destination(
+    cat: tauri::State<'_, CatalogState>,
+    name: String,
+    start: String,
+) -> String {
+    ing::destination_for(&cat.0.settings(), &name, &start)
         .to_string_lossy()
         .into_owned()
 }
@@ -145,6 +193,7 @@ pub struct ImportResult {
 #[tauri::command]
 pub async fn ingest_import(
     app: tauri::AppHandle,
+    cat: tauri::State<'_, CatalogState>,
     key: String,
     name: String,
     start: String,
@@ -153,15 +202,17 @@ pub async fn ingest_import(
     override_dest: Option<String>,
     extra_copy: bool,
 ) -> Result<ImportResult, String> {
-    let ledger = ing::load_ledger();
-    if ledger.settings.library_root.trim().is_empty() && override_dest.is_none() {
+    // Deliberately two reads (before/after the long copy) so a name typed
+    // during the copy isn't clobbered by stale state.
+    let settings = cat.0.settings();
+    if settings.library_root.trim().is_empty() && override_dest.is_none() {
         return Err("No library folder set — choose one with the settings cog first.".into());
     }
     let dest: PathBuf = match &override_dest {
         Some(d) => PathBuf::from(d),
-        None => ing::destination_for(&ledger.settings, &name, &start),
+        None => ing::destination_for(&settings, &name, &start),
     };
-    let verify = ledger.settings.verify_after_copy;
+    let verify = settings.verify_after_copy;
 
     let app2 = app.clone();
     let key2 = key.clone();
@@ -175,10 +226,9 @@ pub async fn ingest_import(
     .map_err(err)?
     .map_err(err)?;
 
-    let mut ledger = ing::load_ledger();
     let record = if extra_copy {
         // Keep the original record; note the additional copy.
-        let mut rec = ledger.imports.get(&key).cloned().ok_or_else(|| {
+        let mut rec = cat.0.import_get(&key).map_err(err)?.ok_or_else(|| {
             "Cannot make another copy before the first import succeeds.".to_string()
         })?;
         rec.copies.push(outcome.destination.clone());
@@ -190,15 +240,31 @@ pub async fn ingest_import(
             file_count: outcome.copied + outcome.skipped,
             verified: outcome.verified,
             content_hash,
-            copies: ledger
-                .imports
-                .get(&key)
-                .map(|r| r.copies.clone())
+            copies: cat
+                .0
+                .import_get(&key)
+                .map_err(err)?
+                .map(|r| r.copies)
                 .unwrap_or_default(),
         }
     };
-    ledger.imports.insert(key, record.clone());
-    ing::save_ledger(&ledger).map_err(err)?;
+    cat.0.import_put(&key, &record).map_err(err)?;
+    if !extra_copy {
+        // The freshly imported folder is a collection; name it after the event
+        // (falling back to the current name if the row already exists — the
+        // catalog dedupes by path).
+        let display = if name.trim().is_empty() {
+            PathBuf::from(&record.destination)
+                .file_name()
+                .map(|s| s.to_string_lossy().into_owned())
+                .unwrap_or_else(|| record.destination.clone())
+        } else {
+            name.trim().to_string()
+        };
+        cat.0
+            .collection_add(&record.destination, &display, "import")
+            .map_err(err)?;
+    }
 
     Ok(ImportResult { outcome, record })
 }
@@ -207,14 +273,15 @@ pub async fn ingest_import(
 /// import of exactly this content exists — removable media has no Recycle Bin.
 #[tauri::command]
 pub fn ingest_delete_from_card(
+    cat: tauri::State<'_, CatalogState>,
     key: String,
     content_hash: String,
     shots: Vec<ing::Shot>,
 ) -> Result<usize, String> {
-    let ledger = ing::load_ledger();
-    let rec = ledger
-        .imports
-        .get(&key)
+    let rec = cat
+        .0
+        .import_get(&key)
+        .map_err(err)?
         .ok_or("This event has not been imported yet.")?;
     if !rec.verified {
         return Err("Import was not verified — refusing to delete the originals.".into());

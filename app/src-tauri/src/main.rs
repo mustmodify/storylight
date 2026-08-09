@@ -29,6 +29,10 @@ struct AppState {
     viewport: Mutex<Option<Viewport>>,
 }
 
+/// The SQLite catalog, managed once at setup. Commands take
+/// `tauri::State<'_, CatalogState>` and go through `.0`'s typed accessors.
+pub struct CatalogState(pub storylight_catalog::Catalog);
+
 // The Viewport holds wgpu resources that are Send; the HWND is just an integer.
 unsafe impl Send for AppState {}
 unsafe impl Sync for AppState {}
@@ -320,6 +324,20 @@ fn main() {
         })
         .setup(|app| {
             tasks::init(app.handle().clone());
+            // The catalog opens (and, first run after the update, migrates the
+            // JSON ledger) before any command can run.
+            let t = std::time::Instant::now();
+            let (catalog, recovery) = storylight_catalog::Catalog::open_default()?;
+            if let Some(note) = recovery {
+                applog::warn("sys", &note);
+            }
+            if let Some(from) = catalog.meta_get("migrated_from").ok().flatten() {
+                applog::sys(&format!("catalog open (migrated from {from})"));
+            } else {
+                applog::sys("catalog open");
+            }
+            applog::perf("catalog open", t.elapsed().as_secs_f64() * 1000.0, 500.0);
+            app.manage(CatalogState(catalog));
             let window = app.get_webview_window("main").expect("main window");
             let parent = HWND(window.hwnd()?.0);
             let child = create_viewport_child(parent)?;
@@ -368,6 +386,17 @@ fn main() {
             library_cmds::library_new_collection,
             library_cmds::library_reset_groupings
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running Storylight");
+        .build(tauri::generate_context!())
+        .expect("error while building Storylight")
+        .run(|app, event| {
+            // Rotating catalog backup on clean exit (bak1 newest … bak3).
+            if let tauri::RunEvent::Exit = event {
+                if let Some(cat) = app.try_state::<CatalogState>() {
+                    match cat.0.backup_rotate() {
+                        Ok(()) => applog::sys("catalog backup rotated on exit"),
+                        Err(e) => applog::warn("sys", &format!("catalog backup failed: {e}")),
+                    }
+                }
+            }
+        });
 }

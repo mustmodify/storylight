@@ -630,28 +630,16 @@ pub fn decorate(groupings: &mut [Grouping], names: &std::collections::BTreeMap<S
 
 /// Read a whole catalog of collections from the import ledger, plus anything
 /// else the user has pinned.
-pub fn collections_from_ledger(ledger: &storylight_ingest::Ledger) -> Vec<Collection> {
+/// Describe registered collections given as (path, display name) pairs,
+/// deduped case-insensitively, newest shoot first.
+pub fn collections_from_registry(entries: &[(String, String)]) -> Vec<Collection> {
     let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
     let mut out: Vec<Collection> = Vec::new();
-
-    for (key, rec) in &ledger.imports {
-        let name = ledger.names.get(key).cloned().unwrap_or_else(|| {
-            PathBuf::from(&rec.destination)
-                .file_name()
-                .map(|s| s.to_string_lossy().into_owned())
-                .unwrap_or_else(|| rec.destination.clone())
-        });
-        if seen.insert(rec.destination.to_ascii_lowercase()) {
-            out.push(describe_collection(&rec.destination, &name));
+    for (path, name) in entries {
+        if seen.insert(path.to_ascii_lowercase()) {
+            out.push(describe_collection(path, name));
         }
     }
-    // Collections the user added directly or carved out of another.
-    for rc in &ledger.collections {
-        if seen.insert(rc.path.to_ascii_lowercase()) {
-            out.push(describe_collection(&rc.path, &rc.name));
-        }
-    }
-
     out.sort_by(|a, b| b.start.cmp(&a.start));
     out
 }
