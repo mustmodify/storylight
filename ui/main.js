@@ -143,7 +143,18 @@ let groups = [];
 let settings = null;
 let expanded = new Set();
 let selected = new Set();
+// Thumbnail data-URIs, capped as an LRU so a long culling session can't grow
+// the webview heap without bound (~45KB per entry × cap ≈ 35MB worst case).
+// Map iteration order is insertion order, so eviction is just "delete oldest".
 const thumbCache = new Map();
+const THUMB_CACHE_MAX = 800;
+function thumbCachePut(path, uri) {
+  if (thumbCache.has(path)) thumbCache.delete(path);
+  thumbCache.set(path, uri);
+  while (thumbCache.size > THUMB_CACHE_MAX) {
+    thumbCache.delete(thumbCache.keys().next().value);
+  }
+}
 
 // ------------------------------------------------------------------ devices
 
@@ -493,7 +504,7 @@ async function pumpThumbs() {
       });
       slice.forEach((img, j) => {
         if (!uris[j]) return;
-        thumbCache.set(img.dataset.path, uris[j]);
+        thumbCachePut(img.dataset.path, uris[j]);
         img.src = uris[j];
         img.classList.remove("ph");
       });
@@ -724,6 +735,72 @@ $("open").onclick = async () => {
 };
 
 // Develop sliders now live in develop.js (buildDevelopPanel / pushDevelop).
+
+// ------------------------------------------------------------- background tasks
+// The tasks button mirrors the backend task registry: a spinner + count while
+// anything runs, and a dropdown panel listing every queued/running/finished
+// task with live progress. Everything here is fed by `tasks://changed` events.
+
+let tasksList = [];
+
+function renderTasksButton() {
+  const btn = $("tasks-btn");
+  if (!btn) return;
+  const running = tasksList.filter((t) => t.state === "running").length;
+  btn.classList.toggle("busy", running > 0);
+  btn.innerHTML = running ? `<span class="spin"></span>${running} task${running === 1 ? "" : "s"}` : "Tasks";
+  const panel = $("tasks-panel");
+  if (panel && !panel.hidden) renderTasksPanel();
+}
+
+function renderTasksPanel() {
+  const panel = $("tasks-panel");
+  if (!panel) return;
+  const rows = [...tasksList]
+    .sort((a, b) => b.started_ms - a.started_ms)
+    .map((t) => {
+      const pct = t.total ? Math.round((t.done / t.total) * 100) : 0;
+      const secs = (((t.finished_ms || Date.now()) - t.started_ms) / 1000).toFixed(1);
+      const state =
+        t.state === "running" ? `${t.done} / ${t.total}` : t.state === "done" ? "✓ done" : "✗ failed";
+      const body =
+        t.state === "running"
+          ? `<div class="scan-track"><div class="scan-fill" style="width:${pct}%"></div></div>`
+          : `<div class="task-detail">${esc(t.detail || "")} · ${secs}s</div>`;
+      return `<div class="task-row ${t.state}">
+        <div class="task-top"><span class="task-label">${esc(t.label)}</span><span class="task-state">${state}</span></div>
+        ${body}</div>`;
+    })
+    .join("");
+  panel.innerHTML = rows || `<div class="task-empty">No background tasks yet this session.</div>`;
+}
+
+listen("tasks://changed", (ev) => {
+  tasksList = ev.payload || [];
+  renderTasksButton();
+});
+
+$("tasks-btn").onclick = async () => {
+  const panel = $("tasks-panel");
+  if (panel.hidden) {
+    try {
+      tasksList = await invoke("tasks_list");
+    } catch {}
+    renderTasksPanel();
+    panel.hidden = false;
+  } else {
+    panel.hidden = true;
+  }
+};
+
+// Click-away closes the panel.
+window.addEventListener("pointerdown", (e) => {
+  const panel = $("tasks-panel");
+  const btn = $("tasks-btn");
+  if (panel && !panel.hidden && !panel.contains(e.target) && !(btn && btn.contains(e.target))) {
+    panel.hidden = true;
+  }
+});
 
 // ------------------------------------------------------------------ boot
 

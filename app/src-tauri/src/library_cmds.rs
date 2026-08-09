@@ -60,54 +60,99 @@ pub fn library_scan(
     Ok(apply_ledger(groupings, &path, &ledger))
 }
 
-/// Like `library_scan`, but runs off the UI thread and emits
-/// `library://scan-progress` events as `[done, total]` so the collection screen
-/// can show a determinate bar during the slow first fingerprinting pass. Once
-/// fingerprints are cached on disk, a re-open skips straight to the result.
+/// Like `library_scan`, but runs off the UI thread — on the dedicated index
+/// pool, so the foreground stays snappy — and streams its work back live:
+///
+/// - `library://scan-progress` `(scan_id, done, total)` at ~12 fps for the bar;
+/// - `library://scan-partial` `{scan_id, groupings}` every ~1.2 s with the
+///   clusters formed *so far*, so the user can start culling the first stacks
+///   while the rest of a 1300-frame import is still being fingerprinted;
+/// - a registered task in the tasks registry, visible in the tasks button.
+///
+/// `scan_id` is the frontend's generation token, echoed back in every event so
+/// a departed collection's late events can be recognised and ignored — while
+/// the scan itself still runs to completion and banks the fingerprint cache.
 #[tauri::command]
 pub async fn library_scan_progress(
     app: tauri::AppHandle,
     path: String,
     params: Option<lib::GroupingParams>,
+    scan_id: Option<u64>,
 ) -> Result<Vec<lib::Grouping>, String> {
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
     use std::sync::Arc;
     use tauri::Emitter;
 
     let total = count_media(&path);
+    let sid = scan_id.unwrap_or(0);
+    let name = crate::applog::base(&path).to_string();
     let t0 = std::time::Instant::now();
-    crate::applog::proc(&format!(
-        "grouping scan START: {} ({total} frames)",
-        crate::applog::base(&path)
-    ));
+    crate::applog::proc(&format!("grouping scan START: {name} ({total} frames)"));
+    let task = crate::tasks::start("grouping", &format!("Grouping {name}"), total);
+
     let counter = Arc::new(AtomicUsize::new(0));
     let done = Arc::new(AtomicBool::new(false));
+    let buf = Arc::new(lib::ScanBuffer::default());
+    let params = params.unwrap_or_default();
 
-    // A ticker turns the shared atomic into paced UI events, so we emit at a
-    // steady ~12 fps rather than once per frame across many rayon threads.
+    // The ticker: paced progress events, plus periodic partial clustering so
+    // stacks appear on screen while the scan is still running. Clustering a
+    // snapshot is pure distance math — cheap enough to redo every tick.
     {
         let (c, d, app) = (counter.clone(), done.clone(), app.clone());
+        let (buf, tick_path, tick_params) = (buf.clone(), path.clone(), params.clone());
         std::thread::spawn(move || {
-            let _ = app.emit("library://scan-progress", (0usize, total));
+            let mut last_partial = std::time::Instant::now();
+            let mut last_frames = 0usize;
+            let _ = app.emit("library://scan-progress", (sid, 0usize, total));
             while !d.load(Relaxed) {
                 std::thread::sleep(std::time::Duration::from_millis(80));
-                let _ = app.emit("library://scan-progress", (c.load(Relaxed), total));
+                let n = c.load(Relaxed);
+                let _ = app.emit("library://scan-progress", (sid, n, total));
+                crate::tasks::progress(task, n);
+
+                // Partial delivery: only when new frames have landed since the
+                // last one, and never for an empty buffer (avoids a wipe if the
+                // final take() races this tick).
+                if last_partial.elapsed().as_millis() >= 1200 {
+                    let frames_now = buf.len();
+                    if frames_now > last_frames {
+                        last_frames = frames_now;
+                        last_partial = std::time::Instant::now();
+                        let partial = buf.cluster(&tick_path, &tick_params);
+                        if !partial.is_empty() {
+                            let ledger = ing::load_ledger();
+                            let decorated = apply_ledger(partial, &tick_path, &ledger);
+                            let _ = app.emit(
+                                "library://scan-partial",
+                                serde_json::json!({ "scanId": sid, "groupings": decorated, "done": frames_now, "total": total }),
+                            );
+                        }
+                    }
+                }
             }
-            let _ = app.emit("library://scan-progress", (total, total));
+            let _ = app.emit("library://scan-progress", (sid, total, total));
         });
     }
 
     let scan_path = path.clone();
     let counter2 = counter.clone();
-    let params = params.unwrap_or_default();
+    let buf2 = buf.clone();
+    let scan_params = params.clone();
     let scanned = tauri::async_runtime::spawn_blocking(move || {
-        lib::scan_collection_progress(&scan_path, params, &counter2)
+        lib::scan_collection_into(&scan_path, scan_params, &counter2, &buf2)
     })
     .await;
     done.store(true, Relaxed);
     let fingerprint_ms = t0.elapsed().as_secs_f64() * 1000.0;
 
-    let groupings = scanned.map_err(err)?.map_err(err)?;
+    let groupings = match scanned.map_err(err).and_then(|r| r.map_err(err)) {
+        Ok(g) => g,
+        Err(e) => {
+            crate::tasks::fail(task, &e);
+            return Err(e);
+        }
+    };
     let ledger = ing::load_ledger();
     let decorated = apply_ledger(groupings, &path, &ledger);
 
@@ -117,16 +162,19 @@ pub async fn library_scan_progress(
     // this run actually decoded rather than hitting cache.
     let per_frame = if total > 0 { fingerprint_ms / total as f64 } else { 0.0 };
     crate::applog::proc(&format!(
-        "grouping scan DONE: {} — {total} frames → {} groupings in {:.0} ms ({:.1} ms/frame)",
-        crate::applog::base(&path),
+        "grouping scan DONE: {name} — {total} frames → {} groupings in {:.0} ms ({:.1} ms/frame)",
         decorated.len(),
         fingerprint_ms,
         per_frame
     ));
     crate::applog::perf(
-        &format!("grouping fingerprint {} ({total} frames)", crate::applog::base(&path)),
+        &format!("grouping fingerprint {name} ({total} frames)"),
         per_frame,
         40.0,
+    );
+    crate::tasks::finish(
+        task,
+        &format!("{} groupings from {total} frames in {:.1} s", decorated.len(), fingerprint_ms / 1000.0),
     );
     Ok(decorated)
 }

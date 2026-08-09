@@ -442,6 +442,44 @@
     .scan-label b { color: var(--text); font-variant-numeric: tabular-nums; }
     .scan-track { height: 4px; background: var(--raised); border-radius: 2px; overflow: hidden; }
     .scan-fill { height: 100%; width: 0%; background: var(--accent); transition: width .16s linear; }
+    /* the slim strip shown in the collection head while partials stream in */
+    .scan-strip { display: flex; align-items: center; gap: 12px; color: var(--dim); margin: 4px 0 2px; }
+    .scan-strip b { color: var(--text); font-variant-numeric: tabular-nums; }
+    .scan-strip .scan-track { flex: 0 0 220px; }
+
+    /* a stack absorbed into another mid-scan flies a ghost to its new home */
+    .fly-ghost {
+      position: fixed; z-index: 900; pointer-events: none;
+      border-radius: 6px; background-color: #202024; background-size: cover; background-position: center;
+      border: 1px solid #3a3a40; box-shadow: 0 6px 18px rgba(0,0,0,.5); opacity: .95;
+      transition: transform .45s cubic-bezier(.3,.7,.3,1), opacity .45s ease;
+    }
+
+    /* ---- background tasks button + panel ---- */
+    #tasks-btn.busy { color: var(--accent); border-color: var(--accent); }
+    #tasks-btn .spin {
+      display: inline-block; width: 10px; height: 10px; margin-right: 6px;
+      border: 2px solid var(--accent); border-top-color: transparent; border-radius: 50%;
+      animation: task-spin 0.9s linear infinite; vertical-align: -1px;
+    }
+    @keyframes task-spin { to { transform: rotate(360deg); } }
+    .tasks-panel {
+      position: fixed; top: 48px; right: 12px; z-index: 600; width: 360px;
+      max-height: 70vh; overflow-y: auto;
+      background: var(--panel); border: 1px solid var(--line); border-radius: 10px;
+      box-shadow: 0 16px 40px rgba(0,0,0,.55); padding: 8px;
+    }
+    .task-row { padding: 9px 10px; border-radius: 7px; }
+    .task-row + .task-row { margin-top: 2px; }
+    .task-row:hover { background: var(--raised); }
+    .task-top { display: flex; justify-content: space-between; gap: 10px; align-items: baseline; }
+    .task-label { font-weight: 600; }
+    .task-state { color: var(--dim); font-variant-numeric: tabular-nums; white-space: nowrap; }
+    .task-row.done .task-state { color: var(--good); }
+    .task-row.error .task-state { color: var(--bad); }
+    .task-row .scan-track { margin-top: 6px; }
+    .task-detail { color: var(--dim); font-size: 12px; margin-top: 3px; }
+    .task-empty { color: var(--dim); padding: 16px; text-align: center; }
 
     /* ---- collection: stack loupe (an opened pile) ---- */
     .groupings { transition: opacity .22s ease, transform .22s ease; }
@@ -523,6 +561,8 @@
     <div id="filename" style="color: var(--dim)"></div>
     <div id="develop-nav" class="dev-nav"></div>
     <div class="spacer"></div>
+    <div id="tasks-panel" class="tasks-panel" hidden></div>
+    <button class="icon-btn" id="tasks-btn" title="Background tasks">Tasks</button>
     <button class="icon-btn" id="rescan" title="Rescan devices">Rescan</button>
     <button class="icon-btn" id="open-settings" title="Import settings">&#9881;</button>
   </header>

@@ -7,6 +7,7 @@
 mod applog;
 mod ingest_cmds;
 mod library_cmds;
+mod tasks;
 
 use std::path::PathBuf;
 use std::sync::Mutex;
@@ -220,11 +221,18 @@ fn log_ui(level: String, msg: String) {
     applog::ui_line(&level, &msg);
 }
 
+/// Every registered background task, for the tasks button/panel.
+#[tauri::command]
+fn tasks_list() -> Vec<tasks::TaskInfo> {
+    tasks::list()
+}
+
 fn main() {
     applog::init();
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
+            tasks::init(app.handle().clone());
             let window = app.get_webview_window("main").expect("main window");
             let parent = HWND(window.hwnd()?.0);
             let child = create_viewport_child(parent)?;
@@ -239,6 +247,7 @@ fn main() {
             open_image,
             set_params,
             log_ui,
+            tasks_list,
             ingest_cmds::ingest_devices,
             ingest_cmds::ingest_settings,
             ingest_cmds::ingest_save_settings,

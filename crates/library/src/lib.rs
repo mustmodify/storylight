@@ -287,12 +287,78 @@ pub fn scan_collection(dir: &str, params: GroupingParams) -> Result<Vec<Grouping
     scan_collection_progress(dir, params, &std::sync::atomic::AtomicUsize::new(0))
 }
 
+/// The dedicated thread pool for background index passes (fingerprinting,
+/// sharpness). Isolating them here — instead of rayon's global pool — means the
+/// foreground raw decode and visible-thumbnail batches never queue behind
+/// hundreds of index tasks: they keep the global pool entirely to themselves.
+/// Sized to roughly half the machine so the OS always has plenty of cores for
+/// interactive work even while an index pass runs flat out. Pure portable Rust;
+/// if this ever proves too gentle or too greedy, OS thread priority can be
+/// added behind a seam later without touching the callers.
+fn index_pool() -> &'static rayon::ThreadPool {
+    use std::sync::OnceLock;
+    static POOL: OnceLock<rayon::ThreadPool> = OnceLock::new();
+    POOL.get_or_init(|| {
+        let cores = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4);
+        let n = (cores / 2).saturating_sub(1).max(1);
+        rayon::ThreadPoolBuilder::new()
+            .num_threads(n)
+            .thread_name(|i| format!("sl-index-{i}"))
+            .build()
+            .expect("index pool")
+    })
+}
+
+/// A live, thread-safe accumulation of fingerprinted frames. The scan pushes
+/// each frame in as it completes; a caller on another thread can snapshot and
+/// cluster it at any moment to show partial groupings while the scan runs.
+#[derive(Default)]
+pub struct ScanBuffer {
+    inner: std::sync::Mutex<Vec<(Frame, Signature)>>,
+}
+
+impl ScanBuffer {
+    pub fn len(&self) -> usize {
+        self.inner.lock().map(|v| v.len()).unwrap_or(0)
+    }
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+    /// Cluster whatever has been fingerprinted so far. Cheap (pure distance
+    /// math on tiny signatures), so it can run every second or two during a
+    /// scan without noticeable cost.
+    pub fn cluster(&self, dir: &str, params: &GroupingParams) -> Vec<Grouping> {
+        let items = self.inner.lock().map(|v| v.clone()).unwrap_or_default();
+        cluster_items(dir, items, params)
+    }
+    fn push(&self, item: (Frame, Signature)) {
+        if let Ok(mut v) = self.inner.lock() {
+            v.push(item);
+        }
+    }
+    fn take(&self) -> Vec<(Frame, Signature)> {
+        self.inner.lock().map(|mut v| std::mem::take(&mut *v)).unwrap_or_default()
+    }
+}
+
 /// As `scan_collection`, but bumps `progress` once per frame fingerprinted so a
 /// caller can show a determinate progress bar while the slow first pass runs.
 pub fn scan_collection_progress(
     dir: &str,
     params: GroupingParams,
     progress: &std::sync::atomic::AtomicUsize,
+) -> Result<Vec<Grouping>> {
+    scan_collection_into(dir, params, progress, &ScanBuffer::default())
+}
+
+/// The full scan: fingerprint every frame (on the dedicated index pool, so the
+/// foreground stays snappy), streaming each completed frame into `buf` so the
+/// caller can cluster-and-show partial results, then cluster the lot.
+pub fn scan_collection_into(
+    dir: &str,
+    params: GroupingParams,
+    progress: &std::sync::atomic::AtomicUsize,
+    buf: &ScanBuffer,
 ) -> Result<Vec<Grouping>> {
     use std::sync::atomic::Ordering::Relaxed;
     let root = PathBuf::from(dir);
@@ -309,35 +375,51 @@ pub fn scan_collection_progress(
         .collect();
 
     // Fingerprints come from an on-disk cache, so a second visit to a collection
-    // costs a few disk reads rather than hundreds of raw decodes.
-    let mut items: Vec<(Frame, Signature)> = paths
-        .par_iter()
-        .filter_map(|p| {
-            let md = fs::metadata(p).ok()?;
-            let mtime: DateTime<Local> = md.modified().ok()?.into();
-            let mtime_secs = md
-                .modified()
-                .ok()
-                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-                .map(|d| d.as_secs())
-                .unwrap_or(0);
-            let path = p.to_string_lossy().into_owned();
-            let sig = cached_signature(&path, mtime_secs, md.len());
+    // costs a few disk reads rather than hundreds of raw decodes. The par_iter
+    // runs inside the dedicated index pool: install() binds the parallelism (and
+    // any nested decode work) to that pool instead of the global one.
+    index_pool().install(|| {
+        paths.par_iter().for_each(|p| {
+            let Some(item) = fingerprint_one(p) else { return };
             progress.fetch_add(1, Relaxed);
-            Some((
-                Frame {
-                    filename: p.file_name()?.to_string_lossy().into_owned(),
-                    captured: mtime.naive_local().format("%Y-%m-%d %H:%M:%S").to_string(),
-                    epoch: mtime.timestamp(),
-                    size: md.len(),
-                    phash: format!("{:016x}", sig.dhash),
-                    path,
-                },
-                sig,
-            ))
-        })
-        .collect();
+            buf.push(item);
+        });
+    });
 
+    let items = buf.take();
+    Ok(cluster_items(dir, items, &params))
+}
+
+/// Fingerprint a single frame: identity from fs metadata, signature from the
+/// on-disk cache (decoding the preview only on a cache miss).
+fn fingerprint_one(p: &PathBuf) -> Option<(Frame, Signature)> {
+    let md = fs::metadata(p).ok()?;
+    let mtime: DateTime<Local> = md.modified().ok()?.into();
+    let mtime_secs = md
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let path = p.to_string_lossy().into_owned();
+    let sig = cached_signature(&path, mtime_secs, md.len());
+    Some((
+        Frame {
+            filename: p.file_name()?.to_string_lossy().into_owned(),
+            captured: mtime.naive_local().format("%Y-%m-%d %H:%M:%S").to_string(),
+            epoch: mtime.timestamp(),
+            size: md.len(),
+            phash: format!("{:016x}", sig.dhash),
+            path,
+        },
+        sig,
+    ))
+}
+
+/// The two clustering passes, as a pure function of fingerprinted frames — so
+/// partial snapshots can be clustered live during a scan, and the final result
+/// is just the same function over the complete set.
+pub fn cluster_items(dir: &str, mut items: Vec<(Frame, Signature)>, params: &GroupingParams) -> Vec<Grouping> {
     items.sort_by(|a, b| a.0.epoch.cmp(&b.0.epoch).then(a.0.filename.cmp(&b.0.filename)));
 
     let threshold = params.max_distance as f32;
@@ -413,7 +495,7 @@ pub fn scan_collection_progress(
         })
         .collect();
     out.sort_by_key(|g| g.frames.first().map(|f| f.epoch).unwrap_or(0));
-    Ok(out)
+    out
 }
 
 fn build_grouping(dir: &str, items: Vec<(Frame, u64)>) -> Grouping {
@@ -769,6 +851,16 @@ pub fn frame_issues(path: &str) -> Vec<Issue> {
 
 /// Overall quality for every frame in a collection: the worst issue wins.
 pub fn collection_quality(dir: &str) -> std::collections::BTreeMap<String, FrameQuality> {
+    collection_quality_progress(dir, &std::sync::atomic::AtomicUsize::new(0))
+}
+
+/// As `collection_quality`, but bumps `progress` per frame scored, and runs on
+/// the dedicated index pool so it never contends with foreground decode.
+pub fn collection_quality_progress(
+    dir: &str,
+    progress: &std::sync::atomic::AtomicUsize,
+) -> std::collections::BTreeMap<String, FrameQuality> {
+    use std::sync::atomic::Ordering::Relaxed;
     let root = PathBuf::from(dir);
     let paths: Vec<PathBuf> = walkdir::WalkDir::new(&root)
         .max_depth(1)
@@ -778,13 +870,16 @@ pub fn collection_quality(dir: &str) -> std::collections::BTreeMap<String, Frame
         .map(|e| e.into_path())
         .collect();
 
-    paths
-        .par_iter()
-        .filter_map(|p| {
-            let name = p.file_name()?.to_string_lossy().into_owned();
-            let issues = frame_issues(&p.to_string_lossy());
-            let score = issues.iter().map(|i| i.severity).max().unwrap_or(1);
-            Some((name, FrameQuality { score, issues }))
-        })
-        .collect()
+    index_pool().install(|| {
+        paths
+            .par_iter()
+            .filter_map(|p| {
+                let name = p.file_name()?.to_string_lossy().into_owned();
+                let issues = frame_issues(&p.to_string_lossy());
+                let score = issues.iter().map(|i| i.severity).max().unwrap_or(1);
+                progress.fetch_add(1, Relaxed);
+                Some((name, FrameQuality { score, issues }))
+            })
+            .collect()
+    })
 }

@@ -157,6 +157,16 @@ function wireAddCollection() {
   };
 }
 
+// Generation token for scans. Every enterCollection bumps it; every scan event
+// and result carries the generation it belongs to, so a collection the user has
+// left can never repaint the current view — while its scan still runs to
+// completion in the background and banks the fingerprint cache.
+let scanGen = 0;
+let scanActive = false;
+// A structural change (or the final result) arrived while a loupe was open —
+// re-render the grid underneath when the loupe closes.
+let pendingRegroup = false;
+
 async function enterCollection(c) {
   // Entry points include the Home tiles, which are on another view — make sure
   // the Library view is the one showing.
@@ -165,6 +175,8 @@ async function enterCollection(c) {
   openGrouping = null;
   selectedGroupings.clear();
   qualityScores = {};
+  const gen = ++scanGen;
+  scanActive = true;
   invoke("record_recent_collection", { path: c.path }).catch(() => {});
   $("library-crumbs").innerHTML =
     `<button id="crumb-catalog">Library</button><span>›</span><span>${esc(c.name)}</span>`;
@@ -175,13 +187,24 @@ async function enterCollection(c) {
   try {
     // Flags load in parallel with the (much slower) grouping scan.
     const flagsP = invoke("library_flags", { dir: c.path }).catch(() => ({}));
-    groupings = await invoke("library_scan_progress", { path: c.path, params: groupingParams });
+    const scanP = invoke("library_scan_progress", {
+      path: c.path,
+      params: groupingParams,
+      scanId: gen,
+    });
     flagMap = await flagsP;
+    const result = await scanP;
+    if (gen !== scanGen) return; // user moved on; the scan still banked its cache
+    scanActive = false;
+    groupings = result;
     // UI-observed wall-clock, to compare against the backend's own timing —
     // the gap is queueing / IPC overhead.
     slog(`collection ready: ${c.name} — ${groupings.length} groupings in ${Math.round(performance.now() - t)} ms (ui)`);
-    renderCollection();
+    if (document.querySelector(".stack-loupe")) pendingRegroup = true;
+    else renderCollectionLive();
   } catch (e) {
+    if (gen !== scanGen) return;
+    scanActive = false;
     slog(`open collection failed: ${c.name} — ${e}`, "error");
     $("library-body").innerHTML = `<div class="empty">${esc(e)}</div>`;
   }
@@ -189,7 +212,7 @@ async function enterCollection(c) {
 
 // A determinate bar the first fingerprinting pass fills. Re-opening a collection
 // is near-instant (fingerprints are cached), so this mostly flashes; on a fresh
-// 600-frame collection it fills over a few seconds.
+// collection the first partial groupings replace it within a second or two.
 function scanProgressHtml(count) {
   return `
     <div class="scan-progress">
@@ -197,13 +220,109 @@ function scanProgressHtml(count) {
       <div class="scan-track"><div class="scan-fill" id="scan-fill"></div></div>
     </div>`;
 }
+
 listen("library://scan-progress", (ev) => {
-  const [done, total] = ev.payload || [0, 0];
-  const fill = document.getElementById("scan-fill");
-  const num = document.getElementById("scan-num");
-  if (fill && total) fill.style.width = `${Math.round((done / total) * 100)}%`;
-  if (num) num.textContent = done;
+  const [sid, done, total] = ev.payload || [0, 0, 0];
+  if (sid !== scanGen) return; // a departed collection's ticker
+  // The big bar (before the first partial) and the slim strip (after) — update
+  // whichever is on screen.
+  for (const [fillId, numId] of [["scan-fill", "scan-num"], ["scan-strip-fill", "scan-strip-num"]]) {
+    const fill = document.getElementById(fillId);
+    const num = document.getElementById(numId);
+    if (fill && total) fill.style.width = `${Math.round((done / total) * 100)}%`;
+    if (num) num.textContent = done;
+  }
 });
+
+// Partial groupings streamed while the scan runs: stacks appear and merge live,
+// so a 1300-frame import is browsable within seconds. Fully interactive — the
+// user can open a stack and start culling while the rest keeps arriving.
+listen("library://scan-partial", (ev) => {
+  const p = ev.payload || {};
+  if (p.scanId !== scanGen || !scanActive) return;
+  if (!Array.isArray(p.groupings) || !p.groupings.length) return;
+  groupings = p.groupings;
+  if (document.querySelector(".stack-loupe")) {
+    // Don't yank a loupe out from under the user mid-cull; catch up on close.
+    pendingRegroup = true;
+    return;
+  }
+  renderCollectionLive();
+});
+
+/// Re-render the groupings grid with motion: surviving stacks slide to their new
+/// spot, newly formed stacks materialize, and stacks that were absorbed into
+/// another fly into their new home — so live regrouping reads as "images flying
+/// together into piles" rather than a blink.
+function renderCollectionLive() {
+  const prev = new Map();
+  document.querySelectorAll("#library-body .grouping").forEach((el) => {
+    const img = el.querySelector(".sheet:last-child img");
+    prev.set(el.dataset.key, {
+      rect: el.getBoundingClientRect(),
+      src: img && img.src && !img.classList.contains("ph") ? img.src : "",
+    });
+  });
+  renderCollection();
+  if (!prev.size) return; // first paint — nothing to animate from
+
+  const now = new Map();
+  document.querySelectorAll("#library-body .grouping").forEach((el) => now.set(el.dataset.key, el));
+
+  for (const [key, el] of now) {
+    const old = prev.get(key);
+    if (old) {
+      prev.delete(key);
+      const r = el.getBoundingClientRect();
+      const dx = old.rect.left - r.left;
+      const dy = old.rect.top - r.top;
+      if (Math.abs(dx) > 1 || Math.abs(dy) > 1) {
+        el.style.transition = "none";
+        el.style.transform = `translate(${dx}px, ${dy}px)`;
+        requestAnimationFrame(() => {
+          el.style.transition = "transform .34s cubic-bezier(.2,.75,.25,1)";
+          el.style.transform = "";
+          el.addEventListener("transitionend", () => (el.style.transition = ""), { once: true });
+        });
+      }
+    } else {
+      // A stack that didn't exist last render: materialize.
+      el.style.opacity = "0";
+      el.style.transform = "scale(.7)";
+      requestAnimationFrame(() => {
+        el.style.transition = "opacity .3s ease, transform .3s ease";
+        el.style.opacity = "";
+        el.style.transform = "";
+        setTimeout(() => (el.style.transition = ""), 350);
+      });
+    }
+  }
+
+  // Vanished stacks were merged into another: fly a ghost of their top sheet
+  // from where they were into the stack that now holds their anchor frame.
+  for (const [key, old] of prev) {
+    const file = key.split("|").pop();
+    const host = groupings.find((g) => g.frames.some((f) => f.filename === file));
+    const target = host && now.get(host.key);
+    if (!target) continue;
+    const t = target.getBoundingClientRect();
+    const ghost = document.createElement("div");
+    ghost.className = "fly-ghost";
+    ghost.style.left = `${old.rect.left}px`;
+    ghost.style.top = `${old.rect.top}px`;
+    ghost.style.width = `${old.rect.width}px`;
+    ghost.style.height = `${old.rect.height}px`;
+    if (old.src) ghost.style.backgroundImage = `url("${old.src}")`;
+    document.body.appendChild(ghost);
+    requestAnimationFrame(() => {
+      ghost.style.transform =
+        `translate(${t.left - old.rect.left + (t.width - old.rect.width) / 2}px, ` +
+        `${t.top - old.rect.top + (t.height - old.rect.height) / 2}px) scale(.15)`;
+      ghost.style.opacity = "0";
+    });
+    setTimeout(() => ghost.remove(), 500);
+  }
+}
 
 function renderCollection() {
   const c = openCollection;
@@ -218,6 +337,11 @@ function renderCollection() {
         <span>${groupings.length} groupings</span>
         <span>${fmtBytes(c.total_bytes)}</span>
       </div>
+      ${scanActive ? `
+      <div class="scan-strip">
+        <span>Still grouping — <b id="scan-strip-num">…</b> / ${c.count}</span>
+        <div class="scan-track"><div class="scan-fill" id="scan-strip-fill"></div></div>
+      </div>` : ""}
       <div class="actions">
         <label style="display:flex;gap:8px;align-items:center;color:var(--dim)">
           Grouping
@@ -273,13 +397,11 @@ function renderCollection() {
   sim.oninput = () => {
     $("similarity-label").textContent = similarityWord(Number(sim.value));
   };
-  sim.onchange = async () => {
+  sim.onchange = () => {
     groupingParams = { ...groupingParams, max_distance: Number(sim.value) };
-    $("library-body").innerHTML = `<div class="empty">Regrouping ${c.count} photos…</div>`;
-    groupings = await invoke("library_scan", { path: c.path, params: groupingParams });
-    openGrouping = null;
-    selectedGroupings.clear();
-    renderCollection();
+    // Re-enter the collection: the rescan gets a fresh generation, streams
+    // partials, and its stale predecessors are ignored.
+    enterCollection(c);
   };
   $("reveal-collection").onclick = () => invoke("ingest_reveal", { path: c.path });
   const cs = $("check-sharpness");
@@ -320,7 +442,11 @@ async function ensureQuality(path) {
     btn.textContent = "Checking sharpness…";
   }
   try {
-    qualityScores = await invoke("library_quality", { path });
+    const scored = await invoke("library_quality", { path });
+    // Stale guard: if the user has moved to another collection, don't paint
+    // these scores onto it. The pass still ran and cached its results.
+    if (openCollection && openCollection.path !== path) return;
+    qualityScores = scored;
     paintQualityBadges();
   } catch (e) {
     if (btn) btn.textContent = "Sharpness check failed";
@@ -499,6 +625,12 @@ function closeLoupe() {
     l.classList.add("leaving");
     l.addEventListener("transitionend", () => l.remove(), { once: true });
     setTimeout(() => l.remove(), 400); // fallback if the transition never fires
+  }
+  // Grouping moved on while the loupe was open (a scan finished or streamed
+  // new partials): bring the grid underneath up to date now.
+  if (pendingRegroup) {
+    pendingRegroup = false;
+    renderCollectionLive();
   }
 }
 
@@ -1162,7 +1294,7 @@ async function ensureThumbs(paths) {
   try {
     const uris = await invoke("ingest_thumbs", { paths: missing, maxPx: 320 });
     missing.forEach((p, i) => {
-      if (uris[i]) thumbCache.set(p, uris[i]);
+      if (uris[i]) thumbCachePut(p, uris[i]);
     });
   } catch {}
 }
