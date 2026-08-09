@@ -57,14 +57,20 @@ Source anchors: pipeline @crates/pipeline/src/lib.rs · ingest
 
 Two nouns dominate and are worth internalising before reading code:
 
-- **The hierarchy is catalog → collection → grouping → image.** A *collection*
-  is one imported shoot (a folder on disk). A *grouping* is a run of visually
-  similar frames inside it, drawn as a pile of prints. An *image* is one file.
+- **The hierarchy is catalog → collection → pile → image.** A *collection* is
+  one imported shoot (a folder on disk). A *pile* is a run of visually similar
+  frames inside it, drawn as a pile of prints. Piles come in two states: a
+  **draft pile** is the clustering algorithm's suggestion (ephemeral, recomputed
+  every scan), and a **pile** proper is one the user has kept — by naming it or
+  carving it out by hand — stored authoritatively in the ledger by filename, so
+  it survives re-clustering. Naming a draft promotes it. An *image* is one file.
   "Library" is the UI name for the catalog; the two are used interchangeably in
-  conversation but the UI commits to "Library".
+  conversation but the UI commits to "Library". (In code and in ledger keys the
+  older word `grouping` survives for serialization compatibility — read
+  `Grouping`/`grouping_*` as "pile".)
 - **Events vs scenes are different things at different scales.** An *event*
   (import screen) is a whole shoot, split by hour-scale time gaps — the unit you
-  name and import once. A *scene/grouping* (library) is a subdivision within it,
+  name and import once. A *scene/pile* (library) is a subdivision within it,
   split by minute-scale gaps plus visual similarity. Never share one threshold
   between them. Full reasoning: @docs/SPEC.md §L-5.9a.
 

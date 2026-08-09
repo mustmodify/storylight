@@ -17,13 +17,19 @@ data store (SPEC L-5.1's `.slcat`, not yet built). Lightroom draws the same
 line, and JW uses both words interchangeably in conversation, so the UI commits
 to "Library" and only internals say "catalog".
 
-The hierarchy is **library → collection → grouping → image**:
+The hierarchy is **library → collection → pile → image**:
 
 | Level | What it is | Where it comes from |
 |---|---|---|
 | Collection | one imported shoot | a folder on disk + an import record |
-| Grouping | a run of visually similar frames | clustering, then user merge/split |
+| Pile | a run of visually similar frames | drafts from clustering; kept piles from naming / carving by hand |
 | Image | one file | — |
+
+A **draft pile** is the algorithm's suggestion — recomputed every scan, free to
+reshuffle. A **kept pile** is a user decision — stored in the ledger by
+filename, survives everything, always re-applied on top of fresh drafts. Naming
+a draft promotes it to a kept pile. (Code and ledger keys still say `grouping`
+for serialization compatibility.)
 
 ## Views
 

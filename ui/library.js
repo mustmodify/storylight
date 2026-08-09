@@ -334,7 +334,7 @@ function renderCollection() {
       <div class="event-meta">
         <span>${c.start ? esc(dateAndRange(c.start, c.end)) : ""}</span>
         <span>${c.count} photos</span>
-        <span>${groupings.length} groupings</span>
+        <span>${groupings.length} piles</span>
         <span>${fmtBytes(c.total_bytes)}</span>
       </div>
       ${scanActive ? `
@@ -343,8 +343,9 @@ function renderCollection() {
         <div class="scan-track"><div class="scan-fill" id="scan-strip-fill"></div></div>
       </div>` : ""}
       <div class="actions">
-        <label style="display:flex;gap:8px;align-items:center;color:var(--dim)">
-          Grouping
+        <label style="display:flex;gap:8px;align-items:center;color:var(--dim)"
+               title="How alike frames must look to land in the same draft pile">
+          Similarity
           <input type="range" id="similarity" min="8" max="32" step="1"
                  value="${groupingParams.max_distance}" style="width:150px">
           <span id="similarity-label" style="color:var(--text);min-width:52px">${
@@ -352,7 +353,7 @@ function renderCollection() {
           }</span>
         </label>
         <button class="btn" id="check-sharpness">Check sharpness</button>
-        <button class="btn" id="reset-groupings">Reset grouping</button>
+        <button class="btn" id="reset-groupings" title="Forget merges, splits and kept piles — back to fresh drafts">Reset to drafts</button>
         <button class="btn" id="reveal-collection">Show in Explorer</button>
       </div>
     </div>`;
@@ -361,10 +362,10 @@ function renderCollection() {
     .map((g) => {
       const sheets = sampleAcross(g.frames, Math.min(4, g.count));
       const pile = stackSheets(sheets.map((f) => f.path), g.seed);
-      // Unnamed groupings show their count as the label (click to name).
+      // Draft piles show their count as the label; naming one keeps it.
       const label = g.name
         ? `<span class="grouping-name named">${esc(g.name)}</span>`
-        : `<span class="grouping-name unnamed" title="Click to name">${g.count} image${
+        : `<span class="grouping-name unnamed" title="Draft pile — naming it keeps it">${g.count} image${
             g.count === 1 ? "" : "s"
           }</span>`;
       return `
@@ -653,7 +654,7 @@ function expandStack(g, stackEl) {
   document.body.classList.add("loupe-open");
 
   const title = g.name || timeRange(g.start, g.end);
-  slog(`open stack: ${title} (${g.count} frames)`);
+  slog(`open pile: ${title} (${g.count} frames)`);
   $("library-crumbs").innerHTML =
     `<button id="crumb-catalog">Library</button><span>›</span>` +
     `<button id="crumb-coll">${esc(openCollection.name)}</button><span>›</span>` +
@@ -668,7 +669,8 @@ function expandStack(g, stackEl) {
       <button class="btn" data-act="back">‹ Back</button>
       <h2>${esc(title)}</h2>
       <span class="loupe-sub">${g.count} photo${g.count === 1 ? "" : "s"}</span>
-      <button class="link" data-act="dissolve" style="display:none">Dissolve pile</button>
+      <button class="link" data-act="dissolve" style="display:none"
+              title="Un-keep this pile: return its frames to draft piles">Dissolve pile</button>
       <span style="flex:1"></span>
       <span class="sel-count" data-sel-count></span>
       <span class="flag-legend"><b class="pick">⚑</b>&nbsp;P&nbsp;pick&nbsp;&nbsp;<b class="rej">✕</b>&nbsp;X&nbsp;reject&nbsp;&nbsp;U&nbsp;clear</span>
@@ -1115,8 +1117,25 @@ function beginGroupingRename(g, root) {
   input.select();
   const commit = async (save) => {
     if (save) {
-      await invoke("library_name_grouping", { key: g.key, name: input.value });
-      g.name = input.value.trim() || null;
+      const name = input.value.trim();
+      if (name && !g.is_pile) {
+        // Naming a draft is the act of keeping it: promote it to a real pile,
+        // so the name (and the pile itself) survives re-clustering.
+        try {
+          groupings = await invoke("library_new_pile", {
+            path: openCollection.path,
+            files: g.frames.map((f) => f.filename),
+            name,
+            params: groupingParams,
+          });
+          slog(`draft promoted to pile: ${name} (${g.frames.length} frames)`);
+        } catch (e) {
+          slog(`promote to pile failed: ${e}`, "error");
+        }
+      } else {
+        await invoke("library_name_grouping", { key: g.key, name: input.value });
+        g.name = name || null;
+      }
     }
     renderCollection();
   };
@@ -1143,7 +1162,7 @@ function updateGroupingMergeBar() {
     document.body.appendChild(bar);
   }
   bar.innerHTML =
-    `<span>${selectedGroupings.size} groupings selected</span>` +
+    `<span>${selectedGroupings.size} piles selected</span>` +
     '<button class="btn" id="do-gmerge">Merge</button>' +
     '<button class="link" id="clear-gmerge">Cancel</button>';
   $("do-gmerge").onclick = async () => {

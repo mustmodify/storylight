@@ -40,8 +40,9 @@ shell.md, data.md). @docs/app.md is the running "what's actually built" ledger;
   preserves capture times, never writes to the card, and won't delete an
   original it hasn't confirmed. This discipline was hardened by an adversarial
   code review that found (and we fixed) real data-loss bugs.
-- **Similarity grouping**: a two-pass clustering that turns a shoot into stacks
-  of like frames, tuned against a real 678-frame concert.
+- **Similarity grouping**: a two-pass clustering that turns a shoot into piles
+  of like frames (draft piles; naming one keeps it), tuned against a real
+  678-frame concert.
 - **Sharpness/quality scoring**: 1–5 per frame, validated against hand-labelled
   examples, structured as a composite of "issues" so more than sharpness can be
   added later.
