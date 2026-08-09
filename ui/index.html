@@ -338,7 +338,13 @@
        it gives four tiles of 248px (1.41x); narrower windows fall to three.
        An exact 264 (1.5x) minimum snaps to three 337px tiles at that width,
        which is the 2x look again. */
-    .child-colls { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 18px; margin-bottom: 30px; }
+    .child-colls {
+      display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 18px;
+      /* A rule and real space below it: without them the piles read as more
+         of the same grid, and nothing says you have crossed from "folders in
+         here" to "this folder's own photos". */
+      padding-bottom: 34px; margin-bottom: 40px; border-bottom: 1px solid var(--line);
+    }
     .child-colls .home-coll { grid-column: auto; width: auto; }
     .child-colls-head { color: var(--dim); margin: 4px 0 12px; }
 
@@ -475,6 +481,30 @@
     .scan-track { height: 4px; background: var(--raised); border-radius: 2px; overflow: hidden; }
     .scan-fill { height: 100%; width: 0%; background: var(--accent); transition: width .16s linear; }
     /* the slim strip shown in the collection head while partials stream in */
+    /* Condensed collection header, shown once the real one scrolls away.
+       Fixed rather than sticky: a sticky bar stays in flow, so revealing it
+       would push the content down, which can bounce the trigger back and
+       forth. `top` is set in JS from the view's own top edge, since the
+       Lightroom banner above it may or may not be there. */
+    .coll-compact {
+      position: fixed; left: 0; right: 0; z-index: 30;
+      display: flex; align-items: center; gap: 18px;
+      padding: 7px 26px;
+      background: rgba(28, 28, 31, .93); backdrop-filter: blur(8px);
+      border-bottom: 1px solid var(--line);
+    }
+    /* The lesson from the Lightroom banner: an author `display` outranks the
+       UA stylesheet's [hidden] rule, so say it explicitly. */
+    .coll-compact[hidden] { display: none; }
+    .coll-compact .title {
+      font-weight: 600; cursor: pointer; white-space: nowrap;
+      overflow: hidden; text-overflow: ellipsis; max-width: 40%;
+    }
+    .coll-compact .title:hover { color: var(--accent); }
+    .coll-compact .scan-strip { margin: 0; flex: 1; }
+    .coll-compact .spacer { flex: 1; }
+    .coll-compact .btn { padding: 5px 10px; }
+
     .scan-strip { display: flex; align-items: center; gap: 12px; color: var(--dim); margin: 4px 0 2px; }
     .scan-strip b { color: var(--text); font-variant-numeric: tabular-nums; }
     .scan-strip .scan-track { flex: 0 0 220px; }

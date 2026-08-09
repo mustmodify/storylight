@@ -434,7 +434,11 @@ listen("library://scan-progress", (ev) => {
   if (sid !== scanGen) return; // a departed collection's ticker
   // The big bar (before the first partial) and the slim strip (after) — update
   // whichever is on screen.
-  for (const [fillId, numId] of [["scan-fill", "scan-num"], ["scan-strip-fill", "scan-strip-num"]]) {
+  for (const [fillId, numId] of [
+    ["scan-fill", "scan-num"],
+    ["scan-strip-fill", "scan-strip-num"],
+    ["scan-compact-fill", "scan-compact-num"],
+  ]) {
     const fill = document.getElementById(fillId);
     const num = document.getElementById(numId);
     if (fill && total) fill.style.width = `${Math.round((done / total) * 100)}%`;
@@ -464,8 +468,59 @@ listen("library://scan-partial", (ev) => {
     pendingRegroup = true;
     return;
   }
-  renderCollectionLive();
+  scheduleLiveRender();
 });
+
+/// How often a streaming partial may rebuild the grid.
+///
+/// Every live render tears the whole grid down and builds it again, which on a
+/// large collection is the difference between "stacks appear as they form" and
+/// an unusable screen. Observed 2026-08-09 on Safari (4097 frames, hundreds of
+/// mostly-single-image stacks): thumbnails never appeared at all, because each
+/// rebuild replaced every <img> and discarded its in-flight load, and hover
+/// states and drags both died because the render thread never got a break.
+///
+/// So the pace is tied to the size of the thing being rebuilt. A small shoot
+/// keeps the original ~1.2 s liveliness; a big one settles for updating every
+/// few seconds, which is still "forming before your eyes" and leaves the
+/// browser time to actually paint an image.
+const LIVE_RENDER_GAP_MS = (n) => (n > 250 ? 6000 : n > 120 ? 3000 : n > 60 ? 1500 : 0);
+
+/// Above this many stacks the fly-together animation is skipped: it reads two
+/// getBoundingClientRect() per stack (forced layout, twice over) plus a ghost
+/// per merged stack, and at several hundred stacks the motion is illegible
+/// anyway — you cannot follow 300 things moving at once.
+const LIVE_ANIM_MAX_STACKS = 60;
+
+let liveRenderAt = 0;
+let liveRenderTimer = null;
+
+function scheduleLiveRender() {
+  const gap = LIVE_RENDER_GAP_MS(groupings.length);
+  const since = performance.now() - liveRenderAt;
+  if (since >= gap) {
+    if (liveRenderTimer) {
+      clearTimeout(liveRenderTimer);
+      liveRenderTimer = null;
+    }
+    liveRenderAt = performance.now();
+    renderCollectionLive();
+    return;
+  }
+  // Too soon: land on the trailing edge so the newest partial still shows,
+  // rather than dropping it.
+  if (liveRenderTimer) return;
+  liveRenderTimer = setTimeout(() => {
+    liveRenderTimer = null;
+    if (!scanActive && !pendingRegroup) return;
+    if (dragState || document.querySelector(".stack-loupe")) {
+      pendingRegroup = true;
+      return;
+    }
+    liveRenderAt = performance.now();
+    renderCollectionLive();
+  }, gap - since);
+}
 
 /// Re-render the groupings grid with motion: surviving stacks slide to their new
 /// spot, newly formed stacks materialize, and stacks that were absorbed into
@@ -478,6 +533,12 @@ function renderCollectionLive(keepLoupe = false) {
     // past the load mark, default 500ms) — no flying-stacks this early, just
     // render plainly. Every render after that gets the full animated
     // treatment.
+    renderCollection(keepLoupe);
+    return;
+  }
+  if (groupings.length > LIVE_ANIM_MAX_STACKS) {
+    // Too many to animate legibly, and the measuring alone would cost more
+    // than the render — see LIVE_ANIM_MAX_STACKS.
     renderCollection(keepLoupe);
     return;
   }
@@ -724,6 +785,7 @@ function renderCollection(keepLoupe = false) {
   }
   cs.onclick = () => ensureQuality(c.path);
   groupings.forEach(wireGrouping);
+  mountCompactHeader(c);
   updateGroupingMergeBar();
   // Re-apply badges to any expanded grid after a re-render.
   paintQualityBadges();
@@ -1498,6 +1560,59 @@ function wireStackDrag(g, stack) {
 
   stack.addEventListener("pointerup", finish);
   stack.addEventListener("pointercancel", finish);
+}
+
+/// A condensed collection header for when the real one has scrolled away:
+/// the name, whatever progress is running, and the actions worth reaching
+/// without scrolling back up. The buttons delegate to the real ones rather
+/// than duplicating their handlers, so there is one definition of what
+/// "Check sharpness" does.
+let compactObserver = null;
+
+function mountCompactHeader(c) {
+  if (compactObserver) {
+    compactObserver.disconnect();
+    compactObserver = null;
+  }
+  document.querySelector(".coll-compact")?.remove();
+
+  const view = $("view-library");
+  const sentinel = $("library-body").querySelector(".collection-head");
+  if (!view || !sentinel) return;
+
+  const bar = document.createElement("div");
+  bar.className = "coll-compact";
+  bar.hidden = true;
+  bar.innerHTML =
+    `<span class="title" title="Back to the top">${esc(c.name)}</span>` +
+    (scanActive
+      ? `<div class="scan-strip">
+           <span>Grouping <b id="scan-compact-num">…</b> / ${c.count}</span>
+           <div class="scan-track"><div class="scan-fill" id="scan-compact-fill"></div></div>
+         </div>`
+      : `<span class="spacer"></span>`) +
+    `<button class="btn" data-act="sharpness">Check sharpness</button>`;
+  view.appendChild(bar);
+
+  const place = () => {
+    bar.style.top = `${Math.max(0, Math.round(view.getBoundingClientRect().top))}px`;
+  };
+  place();
+  window.addEventListener("resize", place);
+
+  bar.querySelector(".title").onclick = () => view.scrollTo({ top: 0, behavior: "smooth" });
+  bar.querySelector('[data-act="sharpness"]').onclick = () => $("check-sharpness")?.click();
+
+  // Reveal it exactly when the real header leaves, and hide it when it
+  // returns — no scroll-position maths, no threshold to tune.
+  compactObserver = new IntersectionObserver(
+    ([entry]) => {
+      bar.hidden = entry.isIntersecting;
+      if (!bar.hidden) place();
+    },
+    { root: view, threshold: 0 }
+  );
+  compactObserver.observe(sentinel);
 }
 
 function beginGroupingRename(g, root) {
