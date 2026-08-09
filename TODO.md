@@ -48,6 +48,26 @@ looking work, not yet started or only partly started.
   the noise and the lack of paging will get worse; the scan that registers
   collections should probably skip its own output directories.
 
+- **Bracket / HDR sets are not grouped.** Observed 2026-08-09 watching Craggy
+  Sunset cluster: frames shot 1–2 seconds apart as an exposure bracket land in
+  separate stacks, because the similarity pass compares them as ordinary
+  neighbours and a bracket's frames differ by exposure more than by content.
+
+  JW's proposed first rule: **frames within ~2 seconds of each other belong
+  together before any other grouping runs** — a pre-pass, not a tweak to the
+  existing thresholds. The better signal, if it holds up, is EXIF: `slcli`
+  already detects brackets and classifies each frame as base/wing/hdr
+  (`Bracket`, `BracketRole` in `crates/cli/src/main.rs`) from exposure
+  compensation and shutter progression. That detector should move into
+  `crates/library` and feed grouping rather than being CLI-only.
+
+  Open question JW flagged: a bracket may not be a *stack* at all — a stack is
+  "several tries at one shot, pick one", whereas a bracket is "several
+  exposures that become one photo". That may want its own kind of group, with
+  its own affordance (merge to HDR) rather than cull-one-of-many. Worth
+  deciding before building, because it changes the data model, not just the
+  clustering.
+
 ## Medium — real features, bounded scope
 
 - **Local Laplacian filter for Clarity/Texture**, replacing the current
@@ -95,6 +115,29 @@ looking work, not yet started or only partly started.
 - **Crop, perspective/upright, HSL panel, tone-curve graph** (only the region
   sliders exist today) — all specced (SPEC.md "Develop controls (v1)" /
   "v1.5"), none built.
+
+## Carried over from the code review
+
+@CODE-REVIEW-FINDINGS.md now lists only what is still open — 21 items. The ones
+worth surfacing here because they are ordinary work rather than review notes:
+
+- **Tier 3 is entirely unstarted** (#21–#28): sidecar seeding XML-parses every
+  `.xmp` before checking freshness (1300 files per scan on a culled
+  collection), `import_get` reads the whole imports table for one key,
+  `flags_under` is a non-sargable scan, `PRAGMA integrity_check` runs on every
+  launch, `library_set_flag` autocommits per photo, the sidecar thread polls
+  every 2 s forever. All measured against this app's own budgets.
+- **#19 `thumb://` URLs are cached immutable but keyed only by path+px**, so a
+  file replaced at the same path can serve a week-stale thumbnail. Cheap fix:
+  append `&v=<mtime>` (the disk cache key already uses mtime).
+- **#40 two preload-then-swap image loaders** with different cached-image
+  handling (hover-scrub vs slideshow); the slideshow's is the correct one.
+- **`ui/library.js` is ~2000 lines and 51 functions**, with its first section
+  marker at line 954. The largest maintainability liability in the tree.
+- **`canon(dir_prefix(x))` silently strips the separator boundary** that
+  `dir_prefix` just added — reintroducing finding #8. It is commented, and a
+  test catches it, but a distinct type for "prefix" would make it
+  unrepresentable.
 
 ## Product decisions, not engineering
 

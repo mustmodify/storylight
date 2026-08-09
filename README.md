@@ -137,6 +137,51 @@ them yourself:
   `textureLoad` with an explicit LOD, which matters the moment you try to
   share a function between the two stages.
 
+## Working conventions
+
+**Commit often — an unfinished or unverified feature is not a reason to wait.**
+A commit is a restore point, not a certification; anything can be amended,
+reworded or rebased later, and this repo has no remote, so uncommitted work has
+exactly one copy. Say plainly in the message what is unverified. A day's work
+sitting in a dirty tree is a worse outcome than a commit you later revise.
+
+**Keep the docs true in the same commit as the change.** Before each commit,
+re-read whatever documents your change touched — @README.md, @ARCHITECTURE.md,
+@docs/app.md, @TODO.md, @docs/architecture/*.md — and fix anything it just made
+wrong. Docs here are load-bearing: they are how the next session knows what is
+real, and a stale one costs more than no doc at all.
+
+**Delete finished work from the lists.** @TODO.md and @CODE-REVIEW-FINDINGS.md
+should describe what is still true. A fixed bug left on a list gets re-read,
+re-investigated and re-explained by whoever comes next — the review findings
+were mistaken for an open list of ten data-loss bugs long after nine were
+closed. Remove it, or move it to the commit message where it belongs.
+
+## MCP surface conventions
+
+Storylight exposes an MCP server (`storylight.exe --mcp`, @app/src-tauri/src/mcp.rs)
+so an assistant can ask the app about itself. Tools are named and shaped like a
+REST API, not like a remote procedure call:
+
+- **`verb_noun`**, and prefer the small set of verbs a resource actually
+  supports: `list_collections`, `get_sheet`, `create_pile`, `update_pile`,
+  `delete_pile`. The noun is the resource; the verb is what you are doing to
+  it. Not `sheet_for_stack` or `do_grouping_scan`.
+- **Address resources by their public id — the `uuid`, never the rowid.**
+  Integers are a position in one catalog; they collide the moment two catalogs
+  meet and mean nothing in a URL.
+- **RPC-shaped tools are a last resort**, and image processing is where they
+  will legitimately show up ("apply this edit", "render at this size") because
+  the operation genuinely is a verb with no resource behind it. Reach for a
+  resource first; when you can't, say so in the tool description.
+- **Anything slow returns a task resource, not a blocked call.** Give it a
+  status (`in_progress`, `done`, `failed`), a percentage where one is
+  meaningful, and a result reference when it finishes. Pair it with
+  `list_tasks` and, where the operation can sensibly be stopped,
+  `cancel_task`. The app already has a task registry for exactly this
+  (@app/src-tauri/src/tasks.rs, feeding the header Tasks button) — an MCP task
+  should be the same object, not a parallel one.
+
 ## How to compile and run
 
 You need the Rust toolchain (stable, MSVC), Node is **not** required at runtime
