@@ -27,7 +27,7 @@ use anyhow::{bail, Context, Result};
 use rusqlite::{Connection, OptionalExtension, Transaction};
 
 /// The schema this build writes and understands.
-pub const CURRENT_VERSION: i64 = 5;
+pub const CURRENT_VERSION: i64 = 6;
 
 /// Bring `conn` up to [`CURRENT_VERSION`], or explain why it cannot.
 pub fn migrate(conn: &mut Connection, db_path: &std::path::Path) -> Result<()> {
@@ -100,6 +100,7 @@ fn apply(tx: &Transaction, version: i64) -> Result<()> {
         3 => v3_portable_paths(tx),
         4 => v4_stable_ids(tx),
         5 => v5_timestamps(tx),
+        6 => v6_edited_at(tx),
         other => bail!("no migration defined for schema v{other}"),
     }
 }
@@ -385,6 +386,111 @@ fn v5_timestamps(tx: &Transaction) -> Result<()> {
     }
     Ok(())
 }
+
+/// The columns whose change means a photo's *content* changed, per table.
+/// Everything else on these rows is bookkeeping.
+const EDITED_BY: &[(&str, &str)] = &[
+    ("photos", "path, collection_id, filename, mtime, size, flag, label_slot, decode_error"),
+    ("develop_edits", "params, params_version"),
+];
+
+/// v6 — separate "this row was touched" from "this photo was edited".
+///
+/// v5 gave every table `updated_at` and then had to special-case two of them,
+/// because `photos.updated_at` and `develop_edits.updated_at` were already
+/// doing a second job: they are the version token the XMP sidecar drain does
+/// its compare-and-swap on (`sidecar_state` reads a stamp, `sidecar_mark_clean`
+/// clears `xmp_dirty` only if that stamp is unchanged), and the value the
+/// reconcile pass compares against a sidecar's mtime to decide which side is
+/// newer. So `updated_at` could not mean what it means everywhere else — any
+/// bookkeeping write would have looked like an edit — and v5 kept it honest
+/// with `AFTER UPDATE OF <content columns>` triggers.
+///
+/// That was a workaround for one column doing two jobs. Now there are two:
+///
+/// - `updated_at` goes back to the ordinary meaning — **any** write touches
+///   it, on every table, no exceptions. Integer seconds.
+/// - `edited_at` is the version token, on the two tables that need one, and
+///   only content columns bump it.
+///
+/// `edited_at` is `REAL`: unix seconds **with a fractional part**
+/// (`unixepoch('subsec')`). Seconds is the unit everywhere else, and the
+/// decimal carries the sub-second resolution `develop_edits` needs — you can
+/// release two sliders inside one second and the drain has to tell those apart.
+/// That also retires the last unit split in the schema: `develop_edits.updated_at`
+/// was in milliseconds, and this migration converts it to seconds like every
+/// other `updated_at`.
+///
+/// A welcome side effect: `photos.updated_at` was whole seconds, so the
+/// reconcile pass compared `row_secs < sidecar_ms / 1000` with ties going to
+/// the database — a sidecar Lightroom wrote in the *same second* as a drain
+/// was discarded. Comparing `REAL` seconds against the sidecar's millisecond
+/// mtime closes that window.
+fn v6_edited_at(tx: &Transaction) -> Result<()> {
+    for (table, content) in EDITED_BY {
+        if !has_column(tx, table, "edited_at")? {
+            tx.execute(&format!("ALTER TABLE {table} ADD COLUMN edited_at REAL"), [])?;
+        }
+
+        // Backfill from the column that was carrying the meaning. photos was
+        // in seconds and converts straight across; develop_edits was in
+        // milliseconds.
+        let from = if *table == "develop_edits" {
+            "updated_at / 1000.0"
+        } else {
+            "CAST(updated_at AS REAL)"
+        };
+        tx.execute(
+            &format!("UPDATE {table} SET edited_at = {from} WHERE edited_at IS NULL"),
+            [],
+        )?;
+
+        // v5's content-scoped update trigger becomes an ordinary one: with
+        // edited_at carrying the version token, updated_at has no reason to
+        // skip a bookkeeping write any more.
+        tx.execute(&format!("DROP TRIGGER IF EXISTS {table}_stamp_update"), [])?;
+        tx.execute(
+            &format!(
+                "CREATE TRIGGER {table}_stamp_update AFTER UPDATE ON {table}
+                 WHEN NEW.updated_at IS OLD.updated_at
+                 BEGIN UPDATE {table} SET updated_at = {NOW_SECS} WHERE rowid = NEW.rowid; END"
+            ),
+            [],
+        )?;
+
+        // And edited_at picks up the job the OF-list used to do.
+        tx.execute(
+            &format!(
+                "CREATE TRIGGER IF NOT EXISTS {table}_edited_insert AFTER INSERT ON {table}
+                 WHEN NEW.edited_at IS NULL
+                 BEGIN UPDATE {table} SET edited_at = {NOW_SUBSEC} WHERE rowid = NEW.rowid; END"
+            ),
+            [],
+        )?;
+        tx.execute(
+            &format!(
+                "CREATE TRIGGER IF NOT EXISTS {table}_edited AFTER UPDATE OF {content} ON {table}
+                 WHEN NEW.edited_at IS OLD.edited_at
+                 BEGIN UPDATE {table} SET edited_at = {NOW_SUBSEC} WHERE rowid = NEW.rowid; END"
+            ),
+            [],
+        )?;
+    }
+
+    // The last millisecond column in the schema. Guarded by magnitude rather
+    // than a flag: 1e11 seconds is the year 5138, so anything above it is a
+    // millisecond value and anything below it has already been converted (or
+    // was written as seconds by a build after this migration).
+    tx.execute(
+        "UPDATE develop_edits SET updated_at = CAST(updated_at / 1000 AS INTEGER)
+         WHERE updated_at > 100000000000",
+        [],
+    )?;
+    Ok(())
+}
+
+/// Unix seconds carrying a fractional part, for `edited_at`.
+const NOW_SUBSEC: &str = "unixepoch('subsec')";
 
 /// A UUIDv4 assembled in SQL, for the insert triggers. `randomblob` draws on
 /// SQLite's own CSPRNG; the literal `4` and the `89ab` pick set the version

@@ -64,10 +64,14 @@ worth knowing before touching either:
   on the way to the filesystem; only display does.
 - **Every table has `created_at` and `updated_at`**, in unix seconds, stamped
   by the database (column defaults and triggers — SQLite has no `ON UPDATE`),
-  not by callers. Two columns are exceptions with reasons attached; both are
-  documented on `STAMPED` in @crates/catalog/src/schema.rs and in
-  @docs/architecture/data.md. A new table gets both, and adding a column to
-  `photos` or `develop_edits` means updating that table's content-column list.
+  not by callers. **Any** write touches `updated_at`, with no exceptions.
+  `photos` and `develop_edits` additionally carry **`edited_at`** (`REAL` unix
+  seconds with a fraction), moved only by a *content* change: it is the version
+  token the XMP sidecar drain compares, and a bookkeeping write must not
+  disturb it. Both are documented in @docs/architecture/data.md and on
+  `v6_edited_at` in @crates/catalog/src/schema.rs. A new table gets the first
+  two; a column added to `photos` or `develop_edits` must join that table's
+  `EDITED_BY` list or edits to it will not stamp.
 - **Schema changes go through the numbered ladder** in
   @crates/catalog/src/schema.rs. The version is read at open, each step runs in
   its own transaction and is stamped only on success, and a catalog from a

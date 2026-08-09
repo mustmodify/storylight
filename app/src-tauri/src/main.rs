@@ -59,6 +59,12 @@ fn drain_sidecars(
     cat: &storylight_catalog::Catalog,
     warned: &mut std::collections::HashSet<String>,
 ) -> usize {
+    // Settings live in the catalog, so this is re-read each drain rather than
+    // captured once — toggling it in Settings takes effect on the next pass,
+    // with no restart and no thread to tear down.
+    if !cat.settings().store_lightroom_sidecars {
+        return 0; // rows stay dirty, and are written if it is switched back on
+    }
     let Ok(dirty) = cat.sidecar_dirty() else { return 0 };
     let mut written = 0usize;
     for path in dirty {
@@ -376,6 +382,43 @@ fn log_ui(level: String, msg: String) {
     applog::ui_line(&level, &msg);
 }
 
+/// Is Lightroom Classic running right now?
+///
+/// Both apps write the same XMP sidecars, and neither was designed to be a
+/// live sync partner for the other: Storylight drains every 2 s, Lightroom
+/// writes on Save Metadata to File (or continuously, with auto-write XMP on).
+/// Concurrent editing resolves per photo by last writer, so the loser's change
+/// is simply gone. Rather than build a merge nobody asked for, the UI shows an
+/// advisory banner — this is the signal behind it.
+///
+/// A *heuristic*, deliberately: a running Lightroom may be pointed at an
+/// entirely different library, or sitting idle, and the cloud Lightroom is a
+/// different binary. It answers "is that process alive", nothing more, which
+/// is why it drives a warning rather than blocking anything.
+#[tauri::command]
+fn lightroom_running() -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        // CREATE_NO_WINDOW: this is a GUI app, and a console flashing on every
+        // window focus would be worse than the problem being warned about.
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let out = std::process::Command::new("tasklist")
+            .args(["/NH", "/FI", "IMAGENAME eq Lightroom.exe"])
+            .creation_flags(CREATE_NO_WINDOW)
+            .output();
+        // tasklist prints "INFO: No tasks are running..." when the filter
+        // matches nothing, so look for the image name rather than trusting
+        // that the output is empty.
+        return match out {
+            Ok(o) => String::from_utf8_lossy(&o.stdout).to_ascii_lowercase().contains("lightroom.exe"),
+            Err(_) => false,
+        };
+    }
+    #[cfg(not(windows))]
+    false
+}
+
 /// Publish which screen the UI is on, for the `current_screen_type` MCP tool.
 /// Fire-and-forget from `reportScreen()` in ui/main.js on every view change.
 ///
@@ -685,6 +728,7 @@ fn main() {
             histogram,
             develop_save,
             log_ui,
+            lightroom_running,
             ui_screen_report,
             claude_code_status,
             claude_code_setup,

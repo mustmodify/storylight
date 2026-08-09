@@ -657,6 +657,7 @@ function openSettings() {
   $("gap").value = settings.gap_secs;
   syncGapPreset();
   $("verify").checked = settings.verify_after_copy;
+  $("xmp-sidecars").checked = settings.store_lightroom_sidecars !== false;
   updateTmplPreview();
   refreshClaudeStatus();
   $("settings").showModal();
@@ -746,6 +747,7 @@ $("settings-save").onclick = async () => {
     folder_template: $("tmpl").value,
     gap_secs: Number($("gap").value),
     verify_after_copy: $("verify").checked,
+    store_lightroom_sidecars: $("xmp-sidecars").checked,
   };
   await invoke("ingest_save_settings", { settings });
   $("settings").close();
@@ -836,6 +838,33 @@ window.addEventListener("pointerdown", (e) => {
     panel.hidden = true;
   }
 });
+
+// ------------------------------------------- Lightroom-is-also-running warning
+
+// Both apps write the same .xmp sidecars and neither is a live sync partner
+// for the other, so concurrent editing silently loses whichever change was
+// written first. Checked on every focus rather than once at startup: Lightroom
+// is usually launched *after* Storylight is already open, and focus is exactly
+// the moment the user came back from doing something else.
+let lrWarningDismissed = false;
+
+async function checkLightroom() {
+  let running = false;
+  try {
+    running = await invoke("lightroom_running");
+  } catch (e) {
+    return; // never let a heuristic break the app
+  }
+  if (!running) lrWarningDismissed = false; // re-arm once it goes away
+  $("lr-warning").hidden = !running || lrWarningDismissed;
+}
+
+$("lr-warning-close").onclick = () => {
+  lrWarningDismissed = true;
+  $("lr-warning").hidden = true;
+};
+window.addEventListener("focus", checkLightroom);
+checkLightroom();
 
 // ------------------------------------------------------------------ boot
 

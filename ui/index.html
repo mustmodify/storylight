@@ -589,6 +589,15 @@
     .field .row input { flex: 1; }
     .field select { background: var(--bg); border: 1px solid var(--line); color: var(--text);
       border-radius: 5px; padding: 8px 10px; font: inherit; }
+    /* Shown when Lightroom is running too — both apps writing the same XMP
+       sidecars is a conflict nobody has designed for. Advisory, not a block. */
+    .lr-warning {
+      display: flex; gap: 10px; align-items: baseline;
+      padding: 8px 14px; line-height: 1.45;
+      background: #3a2f1c; color: #e8d9b8; border-bottom: 1px solid #5c4a28;
+    }
+    .lr-warning b { color: #f2e2bd; }
+    .lr-warning .icon-btn { margin-left: auto; align-self: center; color: #c9b888; }
     .checkline { display: flex; gap: 8px; align-items: flex-start; margin-bottom: 14px; }
     .checkline small { display: block; color: var(--dim); }
     .dialog-actions { display: flex; gap: 8px; justify-content: flex-end; margin-top: 8px; }
@@ -629,6 +638,12 @@
     <button class="icon-btn" id="rescan" title="Rescan devices">Rescan</button>
     <button class="icon-btn" id="open-settings" title="Import settings">&#9881;</button>
   </header>
+  <div id="lr-warning" class="lr-warning" hidden>
+    <b>Lightroom seems to also be running.</b> If that's true, PLEASE don't edit files in both Lightroom and
+    Storylight. It's not clear what would happen, and we don't feel like handling that in the code &mdash;
+    we'd rather write features.
+    <button class="icon-btn" id="lr-warning-close" title="Dismiss until it next regains focus">&times;</button>
+  </div>
 
   <!-- ---------------- home ---------------- -->
   <section id="view-home" class="view active">
@@ -697,6 +712,15 @@
       <input type="checkbox" id="verify" />
       <label for="verify" style="margin:0">Verify every file after copying
         <small>Re-reads each copy and compares content hashes. Required before Storylight will offer to delete originals.</small>
+      </label>
+    </div>
+    <div class="checkline">
+      <input type="checkbox" id="xmp-sidecars" />
+      <label for="xmp-sidecars" style="margin:0">Store Lightroom-compatible edits
+        <small>Writes an <b>.xmp</b> sidecar next to each raw carrying your picks, color labels and develop
+          settings, so Lightroom and other XMP-aware apps can read them. Turning this off keeps that work in
+          Storylight's catalog only &mdash; nothing is deleted, and switching it back on writes every pending
+          sidecar. Sidecars other apps leave behind are still read either way.</small>
       </label>
     </div>
     <h3 class="adv-head">Advanced</h3>

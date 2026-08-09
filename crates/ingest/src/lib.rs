@@ -784,6 +784,22 @@ pub struct Settings {
     /// Fine-grained scene grouping for culling happens later, in the library.
     pub gap_secs: i64,
     pub verify_after_copy: bool,
+    /// Write XMP sidecars next to each raw, so Lightroom (and anything else
+    /// that reads XMP) sees Storylight's picks, labels and develop settings.
+    ///
+    /// Off means the catalog is the only record of that work — nothing is
+    /// deleted, and turning it back on re-writes every sidecar, since the
+    /// rows stay marked dirty until one is written. Reading sidecars is not
+    /// affected: a sidecar Lightroom left behind is still imported, because
+    /// declining to publish is not the same as declining to listen.
+    #[serde(default = "yes")]
+    pub store_lightroom_sidecars: bool,
+}
+
+/// `serde(default)` for a bool is `false`; these want `true` when absent from
+/// an older settings blob.
+fn yes() -> bool {
+    true
 }
 
 impl Default for Settings {
@@ -793,6 +809,7 @@ impl Default for Settings {
             folder_template: "{yyyy}/{name}".into(),
             gap_secs: 3600,
             verify_after_copy: true,
+            store_lightroom_sidecars: true,
         }
     }
 }

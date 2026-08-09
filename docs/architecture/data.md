@@ -60,26 +60,30 @@ catalog ─┬─ collection (a folder on disk = one imported shoot)
 unix seconds, maintained by the database rather than by whoever is writing:
 `created_at` from a column `DEFAULT` on a fresh catalog and an `AFTER INSERT`
 trigger on a migrated one, `updated_at` from an `AFTER UPDATE` trigger, since
-SQLite has no `ON UPDATE` clause. A writer that sets `updated_at` explicitly
-wins — the triggers are guarded with `WHEN NEW.updated_at IS OLD.updated_at`.
-Two details are worth knowing before touching them:
+SQLite has no `ON UPDATE` clause. **Any** write touches `updated_at` — it means
+what it means in Rails, with no exceptions. A writer that sets it explicitly
+wins; the triggers are guarded with `WHEN NEW.updated_at IS OLD.updated_at`.
 
-- **`photos.updated_at` and `develop_edits.updated_at` are load-bearing
-  version tokens**, not decoration: the sidecar drain reads a stamp, writes
-  the XMP, and clears `xmp_dirty` only if the stamp is unchanged, and the
-  reconcile pass compares the stamp against the sidecar's mtime to decide
-  which side wins. Their triggers are therefore `AFTER UPDATE OF <content
-  columns>`, so clearing a dirty bit is not mistaken for an edit. **A column
-  added to either table must be added to that list** (`STAMPED` in
-  `schema.rs`) or edits to it won't stamp.
-- **`develop_edits.updated_at` is in milliseconds** — the one exception to
-  seconds. It predates the convention and the drain compares it exactly, so
-  it keeps its unit; `STAMPED` gives that table a millisecond `now`.
+**`photos` and `develop_edits` also carry `edited_at`** (schema v6): `REAL`
+unix seconds *with a fractional part*, bumped only when a content column
+changes (`AFTER UPDATE OF ...`). This is the version token, and it is separate
+from `updated_at` because it does a job an ordinary timestamp cannot:
 
-`Connection` is `Send` but not `Sync`: the `Catalog` holds it in a `Mutex`,
-same pattern as the viewport. WAL means readers never block the writer — a
-pick/reject keystroke is one UPSERT (single-digit ms), and the scan ticker
-never touches the DB at all (decoration data is prefetched once per scan).
+- The **sidecar drain** reads `edited_at` alongside the state
+  (`sidecar_state`), writes the XMP, then clears `xmp_dirty` only for rows
+  whose stamp is unchanged (`sidecar_mark_clean`) — a compare-and-swap, so a
+  flag pressed mid-write stays dirty instead of being silently marked clean.
+- The **reconcile pass** compares it against a sidecar's mtime to decide
+  which side is newer.
+
+Both break if a bookkeeping write moves the stamp, which is why clearing
+`xmp_dirty` must not — it touches `updated_at` and leaves `edited_at` alone.
+The fraction carries the sub-second resolution the drain needs (two slider
+releases inside one second must be distinguishable) in the same unit as every
+other timestamp; v6 retired the millisecond `develop_edits.updated_at` that
+used to serve that purpose. **A column added to either table must be added to
+that table's content list** (`EDITED_BY` in `schema.rs`) or edits to it will
+not stamp.
 
 ## Keys (the subtle bit)
 

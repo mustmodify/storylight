@@ -77,7 +77,7 @@ INSERT INTO collections(id,path,name) VALUES(1,'e:/photos/shoot','Shoot');
 INSERT INTO photos(id,path,collection_id,filename,updated_at) VALUES
   (1,'e:/photos/shoot/a.cr3',1,'a.cr3',777);
 INSERT INTO recents(kind,path,viewed_at) VALUES('photo','e:/photos/shoot/a.cr3',12345);
-INSERT INTO develop_edits(path,params,updated_at) VALUES('e:/photos/shoot/a.cr3','{}',999000);
+INSERT INTO develop_edits(path,params,updated_at) VALUES('e:/photos/shoot/a.cr3','{}',1767268800123);
 INSERT INTO names(scope,key,name) VALUES('grouping','e:/photos/shoot/a.cr3','Set A');
 INSERT INTO imports(key,destination,imported_at,file_count,verified,content_hash)
   VALUES('k','e:/photos/shoot','2026-01-01 12:00:00',2,1,'h');
@@ -140,14 +140,14 @@ fn a_writer_can_still_set_updated_at_itself() {
     assert_eq!(updated, 4242, "an explicit stamp wins over the trigger");
 }
 
-/// The sidecar drain reads `photos.updated_at`, writes the XMP, then clears
-/// `xmp_dirty` only if the stamp still matches what it read — and the
-/// reconcile pass compares that stamp against the sidecar's mtime to decide
-/// which side is newer. If clearing the dirty bit bumped the stamp, a
-/// bookkeeping write would read as an edit and the catalog would win
-/// conflicts it should lose.
+/// v6 split the two jobs `updated_at` was doing. `updated_at` now behaves
+/// like Rails: any write touches it, including clearing a dirty bit.
+/// `edited_at` is the version token the XMP sidecar drain compares, so only a
+/// content change may move it — the drain reads a stamp, writes the sidecar,
+/// and clears `xmp_dirty` only if the stamp is unchanged. If a bookkeeping
+/// write bumped `edited_at`, that clear would look like a lost edit.
 #[test]
-fn clearing_the_dirty_bit_is_not_a_modification() {
+fn clearing_the_dirty_bit_touches_updated_at_but_never_edited_at() {
     let db = tmpdir("bookkeeping").join("catalog.slcat");
     let (cat, _) = Catalog::open_at(&db, None, None).unwrap();
     cat.set_flag("e:/photos/shoot/a.cr3", 1).unwrap();
@@ -157,7 +157,7 @@ fn clearing_the_dirty_bit_is_not_a_modification() {
     let conn = Connection::open(&db).unwrap();
     for t in ["photos", "develop_edits"] {
         conn.execute(
-            &format!("UPDATE {t} SET updated_at=1000 WHERE path='e:/photos/shoot/a.cr3'"),
+            &format!("UPDATE {t} SET updated_at=1000, edited_at=1000.5 WHERE path='e:/photos/shoot/a.cr3'"),
             [],
         )
         .unwrap();
@@ -166,6 +166,16 @@ fn clearing_the_dirty_bit_is_not_a_modification() {
             [],
         )
         .unwrap();
+
+        let edited: f64 = conn
+            .query_row(
+                &format!("SELECT edited_at FROM {t} WHERE path='e:/photos/shoot/a.cr3'"),
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(edited, 1000.5, "clearing {t}.xmp_dirty must not move edited_at");
+
         let updated: i64 = conn
             .query_row(
                 &format!("SELECT updated_at FROM {t} WHERE path='e:/photos/shoot/a.cr3'"),
@@ -173,38 +183,50 @@ fn clearing_the_dirty_bit_is_not_a_modification() {
                 |r| r.get(0),
             )
             .unwrap();
-        assert_eq!(updated, 1000, "clearing {t}.xmp_dirty must not bump updated_at");
+        assert!(updated > 1000, "{t}.updated_at tracks any write, including this one");
     }
 
-    // ...but an actual edit to the same row still does.
+    // ...and a real edit does move edited_at.
+    conn.execute("UPDATE photos SET edited_at=1000.5 WHERE path='e:/photos/shoot/a.cr3'", [])
+        .unwrap();
     conn.execute("UPDATE photos SET flag=-1 WHERE path='e:/photos/shoot/a.cr3'", []).unwrap();
-    let updated: i64 = conn
-        .query_row("SELECT updated_at FROM photos WHERE path='e:/photos/shoot/a.cr3'", [], |r| {
+    let edited: f64 = conn
+        .query_row("SELECT edited_at FROM photos WHERE path='e:/photos/shoot/a.cr3'", [], |r| {
             r.get(0)
         })
         .unwrap();
-    assert!(updated > 1000, "a flag change is a modification");
+    assert!(edited > 1000.5, "a flag change is an edit");
 }
 
-/// `develop_edits.updated_at` is the one column in milliseconds; the trigger
-/// has to respect that or the drain's exact comparison breaks.
+/// `edited_at` carries sub-second resolution in the same unit as everything
+/// else — seconds, with the fraction doing the work milliseconds used to.
 #[test]
-fn develop_edits_stays_in_milliseconds() {
-    let db = tmpdir("millis").join("catalog.slcat");
+fn edited_at_is_fractional_seconds_not_milliseconds() {
+    let db = tmpdir("subsec").join("catalog.slcat");
     let (cat, _) = Catalog::open_at(&db, None, None).unwrap();
     cat.develop_set("e:/photos/shoot/a.cr3", "{}").unwrap();
     drop(cat);
 
     let conn = Connection::open(&db).unwrap();
-    conn.execute("UPDATE develop_edits SET updated_at=1000", []).unwrap();
-    conn.execute(r#"UPDATE develop_edits SET params='{"exposure":1.0}'"#, []).unwrap();
-
-    let (millis, secs) = stamps(&conn, "SELECT updated_at, unixepoch() FROM develop_edits");
+    let (edited, now): (f64, i64) = conn
+        .query_row("SELECT edited_at, unixepoch() FROM develop_edits", [], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })
+        .unwrap();
     assert!(
-        millis > (secs - 5) * 1000 && millis < (secs + 5) * 1000,
-        "expected ~{}ms, got {millis}",
-        secs * 1000
+        (edited - now as f64).abs() < 5.0,
+        "edited_at should be seconds near {now}, got {edited}"
     );
+
+    // Two edits inside one second must be distinguishable - that is the whole
+    // reason this column is not whole seconds.
+    conn.execute(r#"UPDATE develop_edits SET params='{"exposure":1.0}'"#, []).unwrap();
+    let first: f64 =
+        conn.query_row("SELECT edited_at FROM develop_edits", [], |r| r.get(0)).unwrap();
+    conn.execute(r#"UPDATE develop_edits SET params='{"exposure":2.0}'"#, []).unwrap();
+    let second: f64 =
+        conn.query_row("SELECT edited_at FROM develop_edits", [], |r| r.get(0)).unwrap();
+    assert!(second > first, "a second edit must produce a later stamp ({first} -> {second})");
 }
 
 #[test]
@@ -248,9 +270,21 @@ fn a_legacy_catalog_is_backfilled_from_the_stamps_it_already_had() {
     let photo: i64 =
         conn.query_row("SELECT updated_at FROM photos WHERE id=1", [], |r| r.get(0)).unwrap();
     assert_eq!(photo, 777, "photos.updated_at is left as it was");
+    // v5 left develop_edits.updated_at in milliseconds; v6 converts it to
+    // seconds like every other updated_at, and moves the version-token role
+    // to edited_at, which keeps the sub-second precision.
     let edit: i64 =
         conn.query_row("SELECT updated_at FROM develop_edits", [], |r| r.get(0)).unwrap();
-    assert_eq!(edit, 999000, "develop_edits.updated_at is left as it was");
+    assert_eq!(edit, 1767268800, "a millisecond stamp becomes seconds");
+    let edited: f64 =
+        conn.query_row("SELECT edited_at FROM develop_edits", [], |r| r.get(0)).unwrap();
+    assert!(
+        (edited - 1767268800.123).abs() < 0.001,
+        "edited_at is backfilled from the millisecond stamp, got {edited}"
+    );
+    let photo_edited: f64 =
+        conn.query_row("SELECT edited_at FROM photos WHERE id=1", [], |r| r.get(0)).unwrap();
+    assert_eq!(photo_edited, 777.0, "photos.edited_at is backfilled from its seconds stamp");
 }
 
 fn stamps(conn: &Connection, sql: &str) -> (i64, i64) {

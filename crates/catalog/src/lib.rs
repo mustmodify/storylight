@@ -51,10 +51,13 @@ pub fn catalog_path() -> PathBuf {
 }
 
 /// Every table carries `created_at` and `updated_at` in unix **seconds**,
-/// stamped by the database itself (see [`schema::v5_timestamps`] for the
-/// triggers and the two exceptions). `develop_edits.updated_at` is the one
-/// column in milliseconds, because it predates the convention and is a
-/// version token the sidecar drain compares exactly.
+/// stamped by the database itself — any write touches `updated_at`, with no
+/// exceptions (`schema::v5_timestamps`).
+///
+/// `photos` and `develop_edits` also carry **`edited_at`**: `REAL` unix
+/// seconds with a fractional part, bumped only when a *content* column
+/// changes. That is the version token the XMP sidecar drain compares — see
+/// `schema::v6_edited_at` for why the two jobs need two columns.
 const SCHEMA: &str = r#"
 CREATE TABLE IF NOT EXISTS meta      (key TEXT PRIMARY KEY, value TEXT NOT NULL,
   created_at INTEGER NOT NULL DEFAULT (unixepoch()),
@@ -86,6 +89,7 @@ CREATE TABLE IF NOT EXISTS photos (
   label_slot INTEGER REFERENCES labels(slot) ON DELETE SET NULL,
   created_at INTEGER NOT NULL DEFAULT (unixepoch()),
   updated_at INTEGER NOT NULL DEFAULT (unixepoch()),
+  edited_at REAL NOT NULL DEFAULT (unixepoch('subsec')),
   xmp_dirty INTEGER NOT NULL DEFAULT 0);
 CREATE INDEX IF NOT EXISTS idx_photos_collection ON photos(collection_id);
 CREATE TABLE IF NOT EXISTS imports (key TEXT PRIMARY KEY, destination TEXT NOT NULL,
@@ -125,7 +129,8 @@ CREATE TABLE IF NOT EXISTS develop_edits (
   params TEXT NOT NULL,
   params_version INTEGER NOT NULL DEFAULT 1,
   created_at INTEGER NOT NULL DEFAULT (unixepoch()),
-  updated_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL DEFAULT (unixepoch()),
+  edited_at REAL NOT NULL DEFAULT (unixepoch('subsec')),
   xmp_dirty INTEGER NOT NULL DEFAULT 1);
 "#;
 
@@ -153,14 +158,14 @@ pub struct Catalog {
     db_path: PathBuf,
 }
 
-/// `updated_at` stamps captured alongside a `sidecar_state()` read, so
+/// `edited_at` stamps captured alongside a `sidecar_state()` read, so
 /// `sidecar_mark_clean()` can clear the dirty bit only for rows that still
 /// have the same stamp — a flag/edit change that lands mid-write bumps
-/// `updated_at` and is correctly left dirty for the next drain.
+/// `edited_at` and is correctly left dirty for the next drain.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct SidecarStamps {
-    pub photo_updated_at: Option<i64>,
-    pub develop_updated_at: Option<i64>,
+    pub photo_edited_at: Option<f64>,
+    pub develop_edited_at: Option<f64>,
 }
 
 fn now_ms() -> i64 {
@@ -530,10 +535,10 @@ impl Catalog {
         let conn = self.conn();
         let coll = Self::collection_for_photo(&conn, &key);
         conn.execute(
-            "INSERT INTO photos(path, collection_id, filename, flag, updated_at, xmp_dirty)
-             VALUES(?1, ?2, ?3, ?4, unixepoch(), 1)
-             ON CONFLICT(path) DO UPDATE SET flag=excluded.flag, updated_at=unixepoch(),
-               xmp_dirty=1",
+            "INSERT INTO photos(path, collection_id, filename, flag, edited_at, xmp_dirty)
+             VALUES(?1, ?2, ?3, ?4, unixepoch('subsec'), 1)
+             ON CONFLICT(path) DO UPDATE SET flag=excluded.flag,
+               edited_at=unixepoch('subsec'), xmp_dirty=1",
             params![key, coll, filename, flag.clamp(-1, 1)],
         )?;
         Ok(())
@@ -1079,11 +1084,11 @@ impl Catalog {
             }
         }
         conn.execute(
-            "INSERT INTO develop_edits(path, params, params_version, updated_at, xmp_dirty)
-             VALUES(?1, ?2, 1, ?3, 1)
+            "INSERT INTO develop_edits(path, params, params_version, edited_at, xmp_dirty)
+             VALUES(?1, ?2, 1, unixepoch('subsec'), 1)
              ON CONFLICT(path) DO UPDATE SET params=excluded.params,
-               updated_at=excluded.updated_at, xmp_dirty=1",
-            params![path, params_json, now_ms()],
+               edited_at=unixepoch('subsec'), xmp_dirty=1",
+            params![path, params_json],
         )?;
         Ok(())
     }
@@ -1127,7 +1132,7 @@ impl Catalog {
     }
 
     /// Everything the sidecar of one photo should carry right now, plus the
-    /// `updated_at` stamps the state was read at — pass these back to
+    /// `edited_at` stamps the state was read at — pass these back to
     /// `sidecar_mark_clean` so a change landing mid-write isn't marked clean
     /// out from under it.
     pub fn sidecar_state(&self, path: &str) -> Result<(xmp::SidecarState, SidecarStamps)> {
@@ -1137,16 +1142,16 @@ impl Catalog {
         let (flag, label) = self.photo_flag_label(path)?;
         let dev = self.develop_get(path)?;
         let conn = self.conn();
-        let photo_updated_at: Option<i64> = conn
+        let photo_edited_at: Option<f64> = conn
             .query_row(
-                "SELECT updated_at FROM photos WHERE path=?1",
+                "SELECT edited_at FROM photos WHERE path=?1",
                 [pathkey::canon(path)],
                 |r| r.get(0),
             )
             .optional()?;
-        let develop_updated_at: Option<i64> = conn
+        let develop_edited_at: Option<f64> = conn
             .query_row(
-                "SELECT updated_at FROM develop_edits WHERE path=?1",
+                "SELECT edited_at FROM develop_edits WHERE path=?1",
                 [path],
                 |r| r.get(0),
             )
@@ -1158,30 +1163,30 @@ impl Catalog {
                 params_json: dev.as_ref().map(|(j, _)| j.clone()),
                 params_version: dev.map(|(_, v)| v).unwrap_or(1),
             },
-            SidecarStamps { photo_updated_at, develop_updated_at },
+            SidecarStamps { photo_edited_at, develop_edited_at },
         ))
     }
 
     /// Clear the dirty marks after a successful sidecar write — but only the
-    /// rows that still carry the `updated_at` stamp they had when the state
+    /// rows that still carry the `edited_at` stamp they had when the state
     /// was read. A flag/edit change that landed while the write was in
-    /// flight bumps `updated_at` and stays dirty for the next drain instead
+    /// flight bumps `edited_at` and stays dirty for the next drain instead
     /// of being silently cleared.
     pub fn sidecar_mark_clean(&self, path: &str, stamps: &SidecarStamps) -> Result<()> {
         // Canonical form at the boundary: callers pass whatever the OS or the
         // UI handed them, and every stored path is canonical (see pathkey).
         let path = &pathkey::canon(path);
         let conn = self.conn();
-        if let Some(ms) = stamps.develop_updated_at {
+        if let Some(edited) = stamps.develop_edited_at {
             conn.execute(
-                "UPDATE develop_edits SET xmp_dirty=0 WHERE path=?1 AND updated_at=?2",
-                params![path, ms],
+                "UPDATE develop_edits SET xmp_dirty=0 WHERE path=?1 AND edited_at=?2",
+                params![path, edited],
             )?;
         }
-        if let Some(secs) = stamps.photo_updated_at {
+        if let Some(edited) = stamps.photo_edited_at {
             conn.execute(
-                "UPDATE photos SET xmp_dirty=0 WHERE path=?1 AND updated_at=?2",
-                params![pathkey::canon(path), secs],
+                "UPDATE photos SET xmp_dirty=0 WHERE path=?1 AND edited_at=?2",
+                params![pathkey::canon(path), edited],
             )?;
         }
         Ok(())
@@ -1215,17 +1220,18 @@ impl Catalog {
 
             if read.flag.is_some() || read.label.is_some() {
                 let conn = self.conn();
-                // photos.updated_at is whole seconds — compare at that
-                // granularity, ties going to the DB, so an in-app change made
-                // in the same second as a sidecar write is never clobbered.
-                let row_secs: Option<i64> = conn
+                // edited_at is REAL seconds, so this compares at the sidecar's
+                // own millisecond resolution rather than rounding both to the
+                // second (which used to discard a sidecar written in the same
+                // second as a drain). Ties still go to the DB.
+                let row_edited: Option<f64> = conn
                     .query_row(
-                        "SELECT updated_at FROM photos WHERE path=?1",
+                        "SELECT edited_at FROM photos WHERE path=?1",
                         [&key],
                         |r| r.get(0),
                     )
                     .optional()?;
-                if row_secs.map_or(true, |secs| secs < side_ms / 1000) {
+                if row_edited.map_or(true, |secs| secs < side_ms as f64 / 1000.0) {
                     let filename = media
                         .file_name()
                         .map(|s| s.to_string_lossy().into_owned())
@@ -1239,12 +1245,12 @@ impl Catalog {
                         None => None,
                     };
                     conn.execute(
-                        "INSERT INTO photos(path, collection_id, filename, flag, label_slot, updated_at, xmp_dirty)
-                         VALUES(?1, ?2, ?3, ?4, ?5, unixepoch(), 0)
+                        "INSERT INTO photos(path, collection_id, filename, flag, label_slot, edited_at, xmp_dirty)
+                         VALUES(?1, ?2, ?3, ?4, ?5, unixepoch('subsec'), 0)
                          ON CONFLICT(path) DO UPDATE SET
                            flag=CASE WHEN ?6 THEN excluded.flag ELSE photos.flag END,
                            label_slot=CASE WHEN ?7 THEN excluded.label_slot ELSE photos.label_slot END,
-                           updated_at=unixepoch(), xmp_dirty=0",
+                           edited_at=unixepoch('subsec'), xmp_dirty=0",
                         params![key, coll, filename, flag, slot, read.flag.is_some(), read.label.is_some()],
                     )?;
                     flags += 1;
@@ -1252,21 +1258,21 @@ impl Catalog {
             }
             if let Some(json) = read.params_json {
                 let conn = self.conn();
-                let row_ms: Option<i64> = conn
+                let row_edited: Option<f64> = conn
                     .query_row(
-                        "SELECT updated_at FROM develop_edits WHERE path=?1",
+                        "SELECT edited_at FROM develop_edits WHERE path=?1",
                         [&path],
                         |r| r.get(0),
                     )
                     .optional()?;
-                if row_ms.map_or(true, |ms| ms < side_ms) {
+                if row_edited.map_or(true, |secs| secs < side_ms as f64 / 1000.0) {
                     conn.execute(
-                        "INSERT INTO develop_edits(path, params, params_version, updated_at, xmp_dirty)
-                         VALUES(?1, ?2, ?3, ?4, 0)
+                        "INSERT INTO develop_edits(path, params, params_version, edited_at, xmp_dirty)
+                         VALUES(?1, ?2, ?3, unixepoch('subsec'), 0)
                          ON CONFLICT(path) DO UPDATE SET params=excluded.params,
                            params_version=excluded.params_version,
-                           updated_at=excluded.updated_at, xmp_dirty=0",
-                        params![path, json, read.params_version.unwrap_or(1), now_ms()],
+                           edited_at=unixepoch('subsec'), xmp_dirty=0",
+                        params![path, json, read.params_version.unwrap_or(1)],
                     )?;
                     edits += 1;
                 }
