@@ -102,6 +102,7 @@ pub async fn library_scan_progress(
         let (c, d, app) = (counter.clone(), done.clone(), app.clone());
         let (buf, tick_path, tick_params) = (buf.clone(), path.clone(), params.clone());
         std::thread::spawn(move || {
+            let started = std::time::Instant::now();
             let mut last_partial = std::time::Instant::now();
             let mut last_frames = 0usize;
             let _ = app.emit("library://scan-progress", (sid, 0usize, total));
@@ -111,12 +112,22 @@ pub async fn library_scan_progress(
                 let _ = app.emit("library://scan-progress", (sid, n, total));
                 crate::tasks::progress(task, n);
 
-                // Partial delivery: only when new frames have landed since the
-                // last one, and never for an empty buffer (avoids a wipe if the
-                // final take() races this tick).
-                if last_partial.elapsed().as_millis() >= 1200 {
+                // Partial delivery, adaptively: a scan that will finish in a
+                // couple of seconds shouldn't flash intermediate states — but a
+                // slow one (fresh import, cold thumbnails) should start showing
+                // stacks almost immediately. Estimate the remainder from the
+                // pace so far; stream only when it's worth it. First partial can
+                // land as early as ~400ms, then ~1.2s apart.
+                let due_ms = if last_frames == 0 { 400 } else { 1200 };
+                if last_partial.elapsed().as_millis() >= due_ms {
                     let frames_now = buf.len();
-                    if frames_now > last_frames {
+                    let elapsed = started.elapsed().as_millis() as f64;
+                    let est_remaining_ms = if n > 0 {
+                        elapsed / n as f64 * (total.saturating_sub(n)) as f64
+                    } else {
+                        f64::INFINITY
+                    };
+                    if frames_now > last_frames && frames_now >= 4 && est_remaining_ms > 2500.0 {
                         last_frames = frames_now;
                         last_partial = std::time::Instant::now();
                         let partial = buf.cluster(&tick_path, &tick_params);
@@ -194,10 +205,21 @@ fn count_media(dir: &str) -> usize {
 #[tauri::command]
 pub fn library_name_grouping(key: String, name: String) -> Result<(), String> {
     let mut l = ing::load_ledger();
-    if name.trim().is_empty() {
+    let trimmed = name.trim().to_string();
+    if trimmed.is_empty() {
         l.grouping_names.remove(&key);
     } else {
-        l.grouping_names.insert(key, name.trim().to_string());
+        l.grouping_names.insert(key.clone(), trimmed.clone());
+    }
+    // If this grouping is a manual pile, write the name through to the pile
+    // record too — the home screen reads pile.name directly. The key is
+    // "dir|anchor", and the anchor file belongs to exactly one pile.
+    if let Some((dir, anchor)) = key.rsplit_once('|') {
+        for p in l.grouping_piles.iter_mut() {
+            if p.collection == dir && p.files.iter().any(|f| f == anchor) {
+                p.name = if trimmed.is_empty() { None } else { Some(trimmed.clone()) };
+            }
+        }
     }
     ing::save_ledger(&l).map_err(err)
 }
@@ -506,10 +528,18 @@ pub fn home_data() -> HomeData {
                 .map(|i| base.join(&p.files[i]).to_string_lossy().into_owned())
                 .filter(|pp| PathBuf::from(pp).is_file())
                 .collect();
+            // The pile's own name, or the grouping name the user gave it in the
+            // library view (keyed by "dir|anchor"; the anchor is one of the
+            // pile's files) — older renames only wrote the latter.
+            let name = p.name.clone().or_else(|| {
+                p.files
+                    .iter()
+                    .find_map(|f| l.grouping_names.get(&lib::grouping_key(dir, f)).cloned())
+            });
             Some(PileCard {
                 collection: dir.clone(),
                 collection_name: name_of(dir),
-                name: p.name.clone(),
+                name,
                 count: n,
                 sample,
             })
