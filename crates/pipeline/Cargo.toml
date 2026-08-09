@@ -14,3 +14,7 @@ raw-window-handle = "0.6"
 
 [dev-dependencies]
 half = { version = "2", features = ["bytemuck"] }
+
+[dev-dependencies.windows]
+version = "0.61"
+features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging", "Win32_System_LibraryLoader", "Win32_Graphics_Gdi"]

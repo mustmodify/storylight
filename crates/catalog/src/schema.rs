@@ -1,0 +1,403 @@
+//! The numbered migration ladder.
+//!
+//! Replaces the arrangement CODE-REVIEW-FINDINGS.md #12 called "decorative and
+//! self-clobbering": `meta.schema_version` was stamped `"1"` unconditionally at
+//! the end of every open and never read, so a catalog written by a newer build
+//! was silently downgraded in place, and upgrades were ad-hoc
+//! `pragma_table_info` probes scattered through `open_at`.
+//!
+//! The rules here:
+//!
+//! - The version is **read** at open, migrations run in order, and the new
+//!   version is stamped **only after** its migration commits.
+//! - Each step runs in its own transaction, so a crash leaves the catalog at
+//!   the last version that fully succeeded — never half-migrated.
+//! - A catalog from a **newer** build is refused rather than opened, because
+//!   opening it would mean writing a format we do not understand.
+//! - The database is copied aside once before the first structural step, so
+//!   there is always a way back.
+//!
+//! ## Adding a version
+//!
+//! Bump [`CURRENT_VERSION`], add an arm to [`apply`], and write the migration
+//! so it is safe to run against any catalog that reached the previous version.
+//! Never edit an existing arm: someone's catalog already ran it.
+
+use anyhow::{bail, Context, Result};
+use rusqlite::{Connection, OptionalExtension, Transaction};
+
+/// The schema this build writes and understands.
+pub const CURRENT_VERSION: i64 = 5;
+
+/// Bring `conn` up to [`CURRENT_VERSION`], or explain why it cannot.
+pub fn migrate(conn: &mut Connection, db_path: &std::path::Path) -> Result<()> {
+    let have = read_version(conn)?;
+    if have > CURRENT_VERSION {
+        bail!(
+            "this catalog was written by a newer version of Storylight \
+             (schema v{have}); this build understands v{CURRENT_VERSION}. \
+             Update Storylight rather than letting an older build write to it."
+        );
+    }
+    if have == CURRENT_VERSION {
+        return Ok(());
+    }
+
+    // One copy aside before any structural change. Cheap next to the cost of
+    // getting a migration wrong on someone's only catalog.
+    if have > 0 && db_path.exists() {
+        let aside = db_path.with_extension(format!("slcat.pre-v{CURRENT_VERSION}"));
+        if !aside.exists() {
+            // A WAL-mode copy needs the -wal alongside it to be complete, so
+            // checkpoint first and copy the single settled file.
+            let _ = conn.pragma_update(None, "wal_checkpoint", "TRUNCATE");
+            std::fs::copy(db_path, &aside)
+                .with_context(|| format!("backing up catalog to {}", aside.display()))?;
+        }
+    }
+
+    for v in (have + 1)..=CURRENT_VERSION {
+        let tx = conn.transaction()?;
+        apply(&tx, v).with_context(|| format!("applying schema migration v{v}"))?;
+        tx.execute(
+            "INSERT INTO meta(key,value) VALUES('schema_version', ?1)
+             ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+            [v.to_string()],
+        )?;
+        tx.commit()?;
+    }
+    Ok(())
+}
+
+/// The version recorded in the catalog. `0` means "never stamped" — either a
+/// brand-new database or one from before the ladder existed.
+fn read_version(conn: &Connection) -> Result<i64> {
+    // `meta` may not exist yet on a truly fresh file.
+    let has_meta: bool = conn
+        .query_row(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='meta'",
+            [],
+            |_| Ok(true),
+        )
+        .optional()?
+        .unwrap_or(false);
+    if !has_meta {
+        return Ok(0);
+    }
+    let raw: Option<String> = conn
+        .query_row("SELECT value FROM meta WHERE key='schema_version'", [], |r| r.get(0))
+        .optional()?;
+    Ok(raw.and_then(|v| v.parse().ok()).unwrap_or(0))
+}
+
+fn apply(tx: &Transaction, version: i64) -> Result<()> {
+    match version {
+        1 => {
+            tx.execute_batch(super::SCHEMA)?;
+            Ok(())
+        }
+        2 => v2_legacy_columns(tx),
+        3 => v3_portable_paths(tx),
+        4 => v4_stable_ids(tx),
+        5 => v5_timestamps(tx),
+        other => bail!("no migration defined for schema v{other}"),
+    }
+}
+
+/// v2 — reconcile catalogs built by the pre-ladder code.
+///
+/// Those were all stamped `"1"` regardless of which of the ad-hoc columns they
+/// actually had, so v1 alone is not a reliable description of them. These
+/// probes bring every legacy catalog to one known shape; on a catalog that
+/// just ran v1 they all find the column present and do nothing.
+fn v2_legacy_columns(tx: &Transaction) -> Result<()> {
+    for (table, column, ddl) in [
+        ("photos", "xmp_dirty", "ALTER TABLE photos ADD COLUMN xmp_dirty INTEGER NOT NULL DEFAULT 0"),
+        ("collections", "cover_path", "ALTER TABLE collections ADD COLUMN cover_path TEXT"),
+        ("photos", "decode_error", "ALTER TABLE photos ADD COLUMN decode_error TEXT"),
+    ] {
+        if !has_column(tx, table, column)? {
+            tx.execute(ddl, [])?;
+        }
+    }
+    Ok(())
+}
+
+/// v3 — one portable spelling for every stored path.
+///
+/// Keys were Windows-native and backslashed, which meant every layer below the
+/// catalog had to escape them: SQL string literals, JSON payloads, JS regexes,
+/// and any URL the path ever appears in. Backslashes are also not path
+/// separators anywhere except Windows, so the format could not survive a port
+/// or a web surface.
+///
+/// After this, stored paths are lowercased and forward-slashed
+/// (`e:/photography/2026/shoot/img.cr3`). Windows file APIs accept forward
+/// slashes natively, so nothing has to convert on the way to the filesystem;
+/// only *display* converts back, in `pathkey::display`.
+///
+/// Every path-keyed column is rewritten. `names`, `merges` and `splits` are
+/// included because their keys are grouping keys derived from paths — opaque
+/// to the catalog, but path-shaped, and they must stay joinable with the rest.
+fn v3_portable_paths(tx: &Transaction) -> Result<()> {
+    // Straight column rewrites. REPLACE is exact and index-friendly enough at
+    // catalog sizes, and lower() matches the ASCII folding the keys already use.
+    for (table, column) in [
+        ("photos", "path"),
+        ("develop_edits", "path"),
+        ("recents", "path"),
+        ("collections", "path"),
+        ("collections", "cover_path"),
+        ("imports", "destination"),
+        ("names", "key"),
+        ("splits", "key"),
+    ] {
+        // UNIQUE constraints can collide if two rows differed only by
+        // separator or case; keep the first and drop the rest rather than
+        // failing the whole migration on a duplicate that was already broken.
+        tx.execute(
+            &format!("UPDATE OR IGNORE {table} SET {column} = replace({column}, '\\', '/')"),
+            [],
+        )?;
+    }
+    // `merges.keys` is a JSON array of grouping keys, so it is rewritten whole.
+    tx.execute("UPDATE merges SET keys = replace(keys, '\\\\', '/')", [])?;
+
+    // Path *keys* are lowercased; `collections.path` and `imports.destination`
+    // are locations shown to the user, so their case is preserved.
+    // Only true path *keys* are lowercased. `names.key`, `splits.key` and the
+    // entries in `merges.keys` are grouping keys of the form
+    // "<lowercased dir>|<original-case filename>" — opaque to the catalog, and
+    // their case has to survive so they still match the keys the scan builds
+    // at runtime.
+    for (table, column) in [("photos", "path"), ("develop_edits", "path"), ("recents", "path")] {
+        tx.execute(&format!("UPDATE OR IGNORE {table} SET {column} = lower({column})"), [])?;
+    }
+    Ok(())
+}
+
+/// v4 — a stable public id for everything that can be referred to from outside
+/// this one catalog.
+///
+/// `INTEGER PRIMARY KEY` is SQLite's rowid: fast to join on, but it is a
+/// position in *this* database. Two catalogs merged together collide on every
+/// id, and an integer in a URL both leaks how many things exist and points at
+/// a different photo in someone else's library.
+///
+/// So each row gains a `uuid` alongside — the integer stays as the internal
+/// join key (changing that would rewrite every foreign key for no benefit),
+/// and the uuid is what leaves the process: MCP arguments, exports, anything
+/// web-facing.
+fn v4_stable_ids(tx: &Transaction) -> Result<()> {
+    for table in ["collections", "piles", "photos"] {
+        if !has_column(tx, table, "uuid")? {
+            tx.execute(&format!("ALTER TABLE {table} ADD COLUMN uuid TEXT"), [])?;
+        }
+        // Backfill existing rows in Rust: SQLite has no uuid generator, and
+        // assembling one from randomblob() by hand is easy to get subtly wrong.
+        let ids: Vec<i64> = {
+            let mut st = tx.prepare(&format!("SELECT id FROM {table} WHERE uuid IS NULL"))?;
+            let rows = st.query_map([], |r| r.get(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
+            rows
+        };
+        for id in ids {
+            tx.execute(
+                &format!("UPDATE {table} SET uuid = ?2 WHERE id = ?1"),
+                rusqlite::params![id, uuid::Uuid::new_v4().to_string()],
+            )?;
+        }
+
+        // ...and a trigger for every row inserted from here on. A trigger
+        // rather than code at the insert sites because `photos` alone is
+        // inserted from four different paths (flagging, decode failures,
+        // sidecar seeding, ledger migration) and any new one would silently
+        // produce a row with no public id. This cannot be a column DEFAULT:
+        // SQLite has no way to add one to an existing column without
+        // rebuilding the table.
+        tx.execute(
+            &format!(
+                "CREATE TRIGGER IF NOT EXISTS {table}_uuid AFTER INSERT ON {table}
+                 WHEN NEW.uuid IS NULL
+                 BEGIN UPDATE {table} SET uuid = {UUID_EXPR} WHERE id = NEW.id; END"
+            ),
+            [],
+        )?;
+
+        tx.execute(
+            &format!("CREATE UNIQUE INDEX IF NOT EXISTS idx_{table}_uuid ON {table}(uuid)"),
+            [],
+        )?;
+    }
+    Ok(())
+}
+
+/// One table's timestamp treatment. Everything about v5 that is not uniform
+/// across the schema lives here rather than in the loop.
+struct Stamped {
+    table: &'static str,
+    /// SQL for `updated_at`'s "now". Seconds everywhere but `develop_edits`.
+    now: &'static str,
+    /// Where a backfilled `created_at` comes from for rows that predate the
+    /// column. `None` means "no better answer than now".
+    seed: Option<&'static str>,
+    /// When set, the update trigger is `AFTER UPDATE OF <these>` — it fires
+    /// only when one of these columns is named in the `SET` clause. Used to
+    /// keep pure bookkeeping writes from counting as modifications.
+    content: Option<&'static str>,
+}
+
+/// Unix seconds — the unit for every timestamp in the catalog except one.
+const NOW_SECS: &str = "unixepoch()";
+
+/// Unix milliseconds, for `develop_edits.updated_at` alone.
+const NOW_MILLIS: &str = "CAST(unixepoch('subsec') * 1000 AS INTEGER)";
+
+const STAMPED: &[Stamped] = &[
+    Stamped { table: "meta", now: NOW_SECS, seed: None, content: None },
+    Stamped { table: "settings", now: NOW_SECS, seed: None, content: None },
+    Stamped { table: "collections", now: NOW_SECS, seed: None, content: None },
+    Stamped { table: "labels", now: NOW_SECS, seed: None, content: None },
+    Stamped { table: "names", now: NOW_SECS, seed: None, content: None },
+    Stamped { table: "merges", now: NOW_SECS, seed: None, content: None },
+    Stamped { table: "splits", now: NOW_SECS, seed: None, content: None },
+    Stamped { table: "piles", now: NOW_SECS, seed: None, content: None },
+    Stamped { table: "pile_members", now: NOW_SECS, seed: None, content: None },
+    // Both of these already carry a timestamp of their own, and it is a
+    // better answer for a backfilled `created_at` than "now" is.
+    // `imported_at` is a datetime string; `unixepoch()` returns NULL rather
+    // than failing if one does not parse, hence the COALESCE.
+    Stamped {
+        table: "imports",
+        now: NOW_SECS,
+        seed: Some("COALESCE(unixepoch(imported_at), unixepoch())"),
+        content: None,
+    },
+    Stamped { table: "recents", now: NOW_SECS, seed: Some("viewed_at"), content: None },
+    // The two exceptions, and the reason `Stamped` has a `content` field.
+    //
+    // `photos.updated_at` and `develop_edits.updated_at` are not decoration:
+    // the XMP sidecar drain reads a stamp, writes the sidecar, then clears
+    // the dirty bit only if the stamp is still what it read
+    // (`clear_dirty_if_unchanged`), and the reconcile pass compares the stamp
+    // against the sidecar's mtime to decide which side wins. A blanket
+    // trigger would bump the stamp on the `xmp_dirty=0` write itself, making
+    // a bookkeeping write look like an edit and letting the catalog win a
+    // conflict it should lose. `AFTER UPDATE OF <content columns>` keeps the
+    // trigger off those writes. The cost is that a column added later must be
+    // added to this list too, or edits to it will not stamp.
+    Stamped {
+        table: "photos",
+        now: NOW_SECS,
+        seed: None,
+        content: Some("path, collection_id, filename, mtime, size, flag, label_slot, decode_error"),
+    },
+    Stamped {
+        table: "develop_edits",
+        // Milliseconds: this column predates the convention, and the drain
+        // compares it exactly, so it keeps its unit. Writers set it
+        // explicitly on every edit; the trigger is the backstop for a writer
+        // that forgets.
+        now: NOW_MILLIS,
+        seed: None,
+        content: Some("params, params_version"),
+    },
+];
+
+/// v5 — `created_at` and `updated_at` on every table, maintained by the
+/// database rather than by whoever happens to be writing.
+///
+/// Before this, timestamps were ad hoc: `collections` and `piles` had
+/// `created_at`, `photos` and `develop_edits` had `updated_at`, `imports` had
+/// `imported_at`, `recents` had `viewed_at`, and seven tables had nothing at
+/// all — so "when did this row appear?" was answerable for some rows and not
+/// others. That question turned out to matter: 115 of 120 collections were
+/// registered in one two-second burst by the corruption rebuild on
+/// 2026-08-09, and `created_at` is the only reason that is knowable.
+///
+/// Both columns are unix **seconds** (the exception is noted on [`STAMPED`]),
+/// and both are stamped by trigger rather than at the call sites, for the same
+/// reason v4's uuid is: `photos` alone is inserted from four different paths,
+/// and a new one must not be able to produce a row with no timestamps.
+///
+/// Two SQLite constraints shape the implementation:
+///
+/// - **`ALTER TABLE ADD COLUMN` cannot take a non-constant `DEFAULT`**, so
+///   `unixepoch()` is not available to it. The column arrives nullable,
+///   existing rows are backfilled once, and the insert trigger stamps
+///   everything from there on. A catalog that migrated therefore has nullable
+///   timestamp columns where a fresh one has `NOT NULL DEFAULT (unixepoch())`
+///   — the same shape difference v4's `uuid` already has. Both are always
+///   populated in practice; only a table rebuild could unify the declaration,
+///   which is not worth doing to two dozen columns.
+/// - **There is no `ON UPDATE` clause**, which is why `updated_at` needs an
+///   `AFTER UPDATE` trigger at all. Each one is guarded with
+///   `WHEN NEW.updated_at IS OLD.updated_at`, so a writer that sets the
+///   column explicitly wins, and the trigger's own write cannot re-fire it.
+fn v5_timestamps(tx: &Transaction) -> Result<()> {
+    for spec in STAMPED {
+        let t = spec.table;
+        for column in ["created_at", "updated_at"] {
+            if !has_column(tx, t, column)? {
+                tx.execute(&format!("ALTER TABLE {t} ADD COLUMN {column} INTEGER"), [])?;
+            }
+        }
+
+        // Backfill. A row that predates the column has no recoverable
+        // creation time beyond what the table already stored, so `seed` is
+        // the best available answer and "now" is the fallback: a lie about
+        // the past, but a consistent one, and better than a NULL every
+        // consumer has to special-case.
+        let seed = spec.seed.unwrap_or(NOW_SECS);
+        tx.execute(&format!("UPDATE {t} SET created_at = {seed} WHERE created_at IS NULL"), [])?;
+        // `updated_at` starts equal to `created_at` — an unmodified row, which
+        // is what these are. Guarded by the NULL check, so the two tables that
+        // already had a populated `updated_at` (including the one in
+        // milliseconds) keep every value they had.
+        tx.execute(
+            &format!("UPDATE {t} SET updated_at = created_at WHERE updated_at IS NULL"),
+            [],
+        )?;
+
+        let now = spec.now;
+        tx.execute(
+            &format!(
+                "CREATE TRIGGER IF NOT EXISTS {t}_stamp_insert AFTER INSERT ON {t}
+                 WHEN NEW.created_at IS NULL OR NEW.updated_at IS NULL
+                 BEGIN UPDATE {t}
+                         SET created_at = COALESCE(NEW.created_at, {NOW_SECS}),
+                             updated_at = COALESCE(NEW.updated_at, {now})
+                       WHERE rowid = NEW.rowid; END"
+            ),
+            [],
+        )?;
+
+        // `rowid` rather than a primary key: half these tables key on a text
+        // or composite primary key, and every one of them is a rowid table.
+        let of = spec.content.map(|c| format!(" OF {c}")).unwrap_or_default();
+        tx.execute(
+            &format!(
+                "CREATE TRIGGER IF NOT EXISTS {t}_stamp_update AFTER UPDATE{of} ON {t}
+                 WHEN NEW.updated_at IS OLD.updated_at
+                 BEGIN UPDATE {t} SET updated_at = {now} WHERE rowid = NEW.rowid; END"
+            ),
+            [],
+        )?;
+    }
+    Ok(())
+}
+
+/// A UUIDv4 assembled in SQL, for the insert triggers. `randomblob` draws on
+/// SQLite's own CSPRNG; the literal `4` and the `89ab` pick set the version
+/// and variant nibbles the format requires.
+const UUID_EXPR: &str = "lower(hex(randomblob(4))) || '-' ||      lower(hex(randomblob(2))) || '-4' || substr(lower(hex(randomblob(2))), 2) || '-' ||      substr('89ab', abs(random()) % 4 + 1, 1) || substr(lower(hex(randomblob(2))), 2) || '-' ||      lower(hex(randomblob(6)))";
+
+fn has_column(tx: &Transaction, table: &str, column: &str) -> Result<bool> {
+    Ok(tx
+        .query_row(
+            "SELECT 1 FROM pragma_table_info(?1) WHERE name=?2",
+            rusqlite::params![table, column],
+            |_| Ok(true),
+        )
+        .optional()?
+        .unwrap_or(false))
+}

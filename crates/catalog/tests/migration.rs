@@ -37,23 +37,23 @@ fn fixture_ledger() -> ing::Ledger {
     });
     // A registered collection that duplicates an import destination (NOCASE).
     l.collections.push(ing::RegisteredCollection {
-        path: r"e:\photography\2026\concert".into(),
+        path: r"e:/photography/2026/concert".into(),
         name: "concert-dupe".into(),
     });
     l.grouping_names
-        .insert(r"e:\photography\2026\concert|IMG_0042.CR3".into(), "Finale".into());
+        .insert(r"e:/photography/2026/concert|IMG_0042.CR3".into(), "Finale".into());
     l.merges.push(vec!["k1".into(), "k2".into()]);
     l.grouping_merges.push(vec!["g1".into(), "g2".into(), "g3".into()]);
     l.splits.push(("k3".into(), "IMG_0100.CR3".into()));
     l.grouping_splits.push(("g4".into(), "IMG_0200.CR3".into()));
     l.grouping_piles.push(ing::GroupingPile {
-        collection: r"e:\photography\2026\concert".into(),
+        collection: r"e:/photography/2026/concert".into(),
         files: vec!["IMG_0042.CR3".into(), "IMG_0043.CR3".into()],
         name: Some("Finale".into()),
     });
     // Orphan pile: collection not in imports or registered.
     l.grouping_piles.push(ing::GroupingPile {
-        collection: r"e:\photography\2026\gone".into(),
+        collection: r"e:/photography/2026/gone".into(),
         files: vec!["IMG_9999.CR3".into()],
         name: None,
     });
@@ -63,9 +63,9 @@ fn fixture_ledger() -> ing::Ledger {
     ];
     l.recent_photos = vec![r"E:\Photography\2026\Concert\IMG_0042.CR3".into()];
     l.flags
-        .insert(r"e:\photography\2026\concert\img_0042.cr3".into(), 1);
+        .insert(r"e:/photography/2026/concert/img_0042.cr3".into(), 1);
     l.flags
-        .insert(r"e:\photography\2026\concert\img_0050.cr3".into(), -1);
+        .insert(r"e:/photography/2026/concert/img_0050.cr3".into(), -1);
     l.flags.insert(r"c:\elsewhere\loose.cr3".into(), 1);
     l
 }
@@ -100,8 +100,8 @@ fn migrates_every_concern() {
     assert_eq!(colls.len(), 2);
     assert!(colls
         .iter()
-        .any(|(p, n, s)| p.contains("Concert") && n == "Concert Night" && s == "import"));
-    assert!(colls.iter().any(|(p, _, s)| p.contains("Safari") && s == "registered"));
+        .any(|(p, n, s, _)| p.contains("Concert") && n == "Concert Night" && s == "import"));
+    assert!(colls.iter().any(|(p, _, s, _)| p.contains("Safari") && s == "registered"));
 
     // Imports round-trip, copies included.
     let imports = cat.imports().unwrap();
@@ -113,7 +113,7 @@ fn migrates_every_concern() {
     // Names in both scopes.
     assert_eq!(cat.names("event").unwrap().len(), 1);
     assert_eq!(
-        cat.names("grouping").unwrap()[r"e:\photography\2026\concert|IMG_0042.CR3"],
+        cat.names("grouping").unwrap()[r"e:/photography/2026/concert|IMG_0042.CR3"],
         "Finale"
     );
 
@@ -128,20 +128,20 @@ fn migrates_every_concern() {
     assert_eq!(piles.len(), 1);
     assert_eq!(piles[0].name.as_deref(), Some("Finale"));
     assert_eq!(piles[0].files.len(), 2);
-    assert_eq!(piles[0].collection, r"e:\photography\2026\concert");
+    assert_eq!(piles[0].collection, r"e:/photography/2026/concert");
 
     // Flags: prefix query, lowercased keys; the loose flag is outside.
     let flags = cat.flags_under(r"E:\Photography\2026\Concert").unwrap();
     assert_eq!(flags.len(), 2);
-    assert_eq!(flags[r"e:\photography\2026\concert\img_0042.cr3"], 1);
-    assert_eq!(flags[r"e:\photography\2026\concert\img_0050.cr3"], -1);
+    assert_eq!(flags[r"e:/photography/2026/concert/img_0042.cr3"], 1);
+    assert_eq!(flags[r"e:/photography/2026/concert/img_0050.cr3"], -1);
 
     // Recents keep their order.
     assert_eq!(
         cat.recents("collection", 10).unwrap(),
         vec![
-            r"E:\Photography\2026\Concert".to_string(),
-            r"E:\Photography\2026\Safari".to_string()
+            "e:/photography/2026/concert".to_string(),
+            "e:/photography/2026/safari".to_string()
         ]
     );
     assert_eq!(cat.recents("photo", 10).unwrap().len(), 1);
@@ -177,13 +177,13 @@ fn accessors_round_trip() {
 
     // set_flag UPSERT + clear.
     cat.set_flag(r"E:\Photography\2026\Concert\IMG_0060.CR3", 1).unwrap();
-    let flags = cat.flags_under(r"e:\photography\2026\concert").unwrap();
-    assert_eq!(flags[r"e:\photography\2026\concert\img_0060.cr3"], 1);
+    let flags = cat.flags_under(r"e:/photography/2026/concert").unwrap();
+    assert_eq!(flags[r"e:/photography/2026/concert/img_0060.cr3"], 1);
     cat.set_flag(r"E:\Photography\2026\Concert\IMG_0060.CR3", 0).unwrap();
     assert!(!cat
-        .flags_under(r"e:\photography\2026\concert")
+        .flags_under(r"e:/photography/2026/concert")
         .unwrap()
-        .contains_key(r"e:\photography\2026\concert\img_0060.cr3"));
+        .contains_key(r"e:/photography/2026/concert/img_0060.cr3"));
 
     // Pile create detaches from existing piles; rename-by-member writes through.
     cat.pile_create(
@@ -192,20 +192,20 @@ fn accessors_round_trip() {
         None,
     )
     .unwrap();
-    let piles = cat.piles_for(r"e:\photography\2026\concert").unwrap();
+    let piles = cat.piles_for(r"e:/photography/2026/concert").unwrap();
     assert_eq!(piles.len(), 2);
     assert_eq!(piles[0].files, vec!["IMG_0042.CR3".to_string()], "0043 detached from Finale");
     cat.pile_set_name_by_member(r"E:\Photography\2026\Concert", "IMG_0070.CR3", Some("Encore"))
         .unwrap();
     assert_eq!(
-        cat.piles_for(r"e:\photography\2026\concert").unwrap()[1].name.as_deref(),
+        cat.piles_for(r"e:/photography/2026/concert").unwrap()[1].name.as_deref(),
         Some("Encore")
     );
 
     // Dissolve by member.
     cat.pile_dissolve_containing(r"E:\Photography\2026\Concert", &["IMG_0070.CR3".into()])
         .unwrap();
-    assert_eq!(cat.piles_for(r"e:\photography\2026\concert").unwrap().len(), 1);
+    assert_eq!(cat.piles_for(r"e:/photography/2026/concert").unwrap().len(), 1);
 
     // Recents cap + ordering.
     for i in 0..25 {
@@ -214,14 +214,14 @@ fn accessors_round_trip() {
     }
     let r = cat.recents("collection", 50).unwrap();
     assert_eq!(r.len(), 20);
-    assert_eq!(r[0], r"E:\c24");
+    assert_eq!(r[0], "e:/c24");
 
     // Develop edits + the unified sidecar dirty queue (the set_flag calls
     // above already dirtied img_0060).
     cat.develop_set(r"E:\Photography\2026\Concert\IMG_0042.CR3", r#"{"exposure":0.5}"#)
         .unwrap();
     let (json, ver) = cat
-        .develop_get(r"e:\photography\2026\concert\img_0042.cr3") // NOCASE lookup
+        .develop_get(r"e:/photography/2026/concert/img_0042.cr3") // NOCASE lookup
         .unwrap()
         .unwrap();
     assert_eq!(ver, 1);
@@ -230,11 +230,12 @@ fn accessors_round_trip() {
     assert!(dirty.iter().any(|p| p.to_lowercase().contains("img_0042")));
     assert!(dirty.iter().any(|p| p.to_lowercase().contains("img_0060")));
     for p in &dirty {
-        cat.sidecar_mark_clean(p).unwrap();
+        let (_, stamps) = cat.sidecar_state(p).unwrap();
+        cat.sidecar_mark_clean(p, &stamps).unwrap();
     }
     assert!(cat.sidecar_dirty().unwrap().is_empty());
     // The gathered sidecar state joins flag and edit.
-    let s = cat.sidecar_state(r"E:\Photography\2026\Concert\IMG_0042.CR3").unwrap();
+    let (s, _) = cat.sidecar_state(r"E:\Photography\2026\Concert\IMG_0042.CR3").unwrap();
     assert_eq!(s.flag, 1);
     assert!(s.params_json.unwrap().contains("0.5"));
 
@@ -279,8 +280,14 @@ fn seeds_from_sidecars_unless_db_is_fresher() {
     assert_eq!(flags.values().next(), Some(&-1));
     let (json, _) = cat.develop_get(&media.to_string_lossy()).unwrap().unwrap();
     assert!(json.contains("1.25"));
-    // Seeded rows are clean — their content CAME from the sidecar.
-    assert!(cat.sidecar_dirty().unwrap().is_empty());
+    // Seeded rows are clean — their content CAME from the sidecar. (The
+    // fixture ledger's own migrated flags are dirty by design — they need a
+    // first sidecar write too — so check the seeded path specifically.)
+    let media_key = media.to_string_lossy().to_ascii_lowercase();
+    assert!(
+        !cat.sidecar_dirty().unwrap().iter().any(|p| p.to_ascii_lowercase() == media_key),
+        "seeded row must not be dirty"
+    );
 
     // The DB row is now fresher than the sidecar file: re-seeding must not
     // clobber a newer in-app change.

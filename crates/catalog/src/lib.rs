@@ -50,19 +50,32 @@ pub fn catalog_path() -> PathBuf {
     appdata_dir().join("catalog.slcat")
 }
 
+/// Every table carries `created_at` and `updated_at` in unix **seconds**,
+/// stamped by the database itself (see [`schema::v5_timestamps`] for the
+/// triggers and the two exceptions). `develop_edits.updated_at` is the one
+/// column in milliseconds, because it predates the convention and is a
+/// version token the sidecar drain compares exactly.
 const SCHEMA: &str = r#"
-CREATE TABLE IF NOT EXISTS meta      (key TEXT PRIMARY KEY, value TEXT NOT NULL);
-CREATE TABLE IF NOT EXISTS settings  (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS meta      (key TEXT PRIMARY KEY, value TEXT NOT NULL,
+  created_at INTEGER NOT NULL DEFAULT (unixepoch()),
+  updated_at INTEGER NOT NULL DEFAULT (unixepoch()));
+CREATE TABLE IF NOT EXISTS settings  (key TEXT PRIMARY KEY, value TEXT NOT NULL,
+  created_at INTEGER NOT NULL DEFAULT (unixepoch()),
+  updated_at INTEGER NOT NULL DEFAULT (unixepoch()));
 CREATE TABLE IF NOT EXISTS collections (
   id INTEGER PRIMARY KEY,
   path TEXT NOT NULL UNIQUE COLLATE NOCASE,
   name TEXT NOT NULL,
   source TEXT NOT NULL DEFAULT 'registered' CHECK (source IN ('import','registered')),
-  created_at INTEGER NOT NULL DEFAULT (unixepoch()));
+  cover_path TEXT,
+  created_at INTEGER NOT NULL DEFAULT (unixepoch()),
+  updated_at INTEGER NOT NULL DEFAULT (unixepoch()));
 CREATE TABLE IF NOT EXISTS labels (
   slot INTEGER PRIMARY KEY CHECK (slot BETWEEN 1 AND 8),
   color TEXT NOT NULL,
-  name TEXT NOT NULL);
+  name TEXT NOT NULL,
+  created_at INTEGER NOT NULL DEFAULT (unixepoch()),
+  updated_at INTEGER NOT NULL DEFAULT (unixepoch()));
 CREATE TABLE IF NOT EXISTS photos (
   id INTEGER PRIMARY KEY,
   path TEXT NOT NULL UNIQUE COLLATE NOCASE,
@@ -71,36 +84,83 @@ CREATE TABLE IF NOT EXISTS photos (
   mtime INTEGER, size INTEGER,
   flag INTEGER NOT NULL DEFAULT 0 CHECK (flag IN (-1,0,1)),
   label_slot INTEGER REFERENCES labels(slot) ON DELETE SET NULL,
+  created_at INTEGER NOT NULL DEFAULT (unixepoch()),
   updated_at INTEGER NOT NULL DEFAULT (unixepoch()),
   xmp_dirty INTEGER NOT NULL DEFAULT 0);
 CREATE INDEX IF NOT EXISTS idx_photos_collection ON photos(collection_id);
 CREATE TABLE IF NOT EXISTS imports (key TEXT PRIMARY KEY, destination TEXT NOT NULL,
   imported_at TEXT NOT NULL, file_count INTEGER NOT NULL, verified INTEGER NOT NULL,
-  content_hash TEXT NOT NULL, copies TEXT NOT NULL DEFAULT '[]');
+  content_hash TEXT NOT NULL, copies TEXT NOT NULL DEFAULT '[]',
+  created_at INTEGER NOT NULL DEFAULT (unixepoch()),
+  updated_at INTEGER NOT NULL DEFAULT (unixepoch()));
 CREATE TABLE IF NOT EXISTS names (scope TEXT NOT NULL CHECK (scope IN ('event','grouping')),
-  key TEXT NOT NULL, name TEXT NOT NULL, PRIMARY KEY (scope, key));
-CREATE TABLE IF NOT EXISTS merges (id INTEGER PRIMARY KEY, scope TEXT NOT NULL, keys TEXT NOT NULL);
+  key TEXT NOT NULL, name TEXT NOT NULL,
+  created_at INTEGER NOT NULL DEFAULT (unixepoch()),
+  updated_at INTEGER NOT NULL DEFAULT (unixepoch()),
+  PRIMARY KEY (scope, key));
+CREATE TABLE IF NOT EXISTS merges (id INTEGER PRIMARY KEY, scope TEXT NOT NULL, keys TEXT NOT NULL,
+  created_at INTEGER NOT NULL DEFAULT (unixepoch()),
+  updated_at INTEGER NOT NULL DEFAULT (unixepoch()));
 CREATE TABLE IF NOT EXISTS splits (scope TEXT NOT NULL, key TEXT NOT NULL, filename TEXT NOT NULL,
+  created_at INTEGER NOT NULL DEFAULT (unixepoch()),
+  updated_at INTEGER NOT NULL DEFAULT (unixepoch()),
   PRIMARY KEY (scope, key, filename));
 CREATE TABLE IF NOT EXISTS piles (id INTEGER PRIMARY KEY,
   collection_id INTEGER NOT NULL REFERENCES collections(id) ON DELETE CASCADE,
-  name TEXT, created_at INTEGER NOT NULL DEFAULT (unixepoch()));
+  name TEXT,
+  created_at INTEGER NOT NULL DEFAULT (unixepoch()),
+  updated_at INTEGER NOT NULL DEFAULT (unixepoch()));
 CREATE TABLE IF NOT EXISTS pile_members (pile_id INTEGER NOT NULL REFERENCES piles(id) ON DELETE CASCADE,
-  filename TEXT NOT NULL, PRIMARY KEY (pile_id, filename));
+  filename TEXT NOT NULL,
+  created_at INTEGER NOT NULL DEFAULT (unixepoch()),
+  updated_at INTEGER NOT NULL DEFAULT (unixepoch()),
+  PRIMARY KEY (pile_id, filename));
 CREATE TABLE IF NOT EXISTS recents (kind TEXT NOT NULL CHECK (kind IN ('collection','photo')),
-  path TEXT NOT NULL COLLATE NOCASE, viewed_at INTEGER NOT NULL, PRIMARY KEY (kind, path));
+  path TEXT NOT NULL COLLATE NOCASE, viewed_at INTEGER NOT NULL,
+  created_at INTEGER NOT NULL DEFAULT (unixepoch()),
+  updated_at INTEGER NOT NULL DEFAULT (unixepoch()),
+  PRIMARY KEY (kind, path));
 CREATE TABLE IF NOT EXISTS develop_edits (
   path TEXT PRIMARY KEY COLLATE NOCASE,
   params TEXT NOT NULL,
   params_version INTEGER NOT NULL DEFAULT 1,
+  created_at INTEGER NOT NULL DEFAULT (unixepoch()),
   updated_at INTEGER NOT NULL,
   xmp_dirty INTEGER NOT NULL DEFAULT 1);
 "#;
+
+/// One pile, resolved for display: members as both bare filenames and
+/// absolute paths.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct PileDetail {
+    pub id: i64,
+    /// The stable public id — what a caller outside this catalog should use.
+    pub uuid: String,
+    pub name: Option<String>,
+    pub collection_name: String,
+    pub files: Vec<String>,
+    pub paths: Vec<String>,
+}
+
+pub mod schema;
+pub use ing::pathkey;
+pub use ing::pathkey::{canon, dir_prefix};
+
 
 pub struct Catalog {
     conn: Mutex<Connection>,
     /// Path the DB lives at, for backups.
     db_path: PathBuf,
+}
+
+/// `updated_at` stamps captured alongside a `sidecar_state()` read, so
+/// `sidecar_mark_clean()` can clear the dirty bit only for rows that still
+/// have the same stamp — a flag/edit change that lands mid-write bumps
+/// `updated_at` and is correctly left dirty for the next drain.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct SidecarStamps {
+    pub photo_updated_at: Option<i64>,
+    pub develop_updated_at: Option<i64>,
 }
 
 fn now_ms() -> i64 {
@@ -156,19 +216,12 @@ impl Catalog {
         conn.pragma_update(None, "journal_mode", "WAL")?;
         conn.pragma_update(None, "synchronous", "NORMAL")?;
         conn.pragma_update(None, "foreign_keys", "ON")?;
-        conn.execute_batch(SCHEMA)?;
-        // In-place upgrade for catalogs created before photos.xmp_dirty.
-        let has_dirty: bool = conn
-            .query_row(
-                "SELECT 1 FROM pragma_table_info('photos') WHERE name='xmp_dirty'",
-                [],
-                |_| Ok(true),
-            )
-            .optional()?
-            .unwrap_or(false);
-        if !has_dirty {
-            conn.execute("ALTER TABLE photos ADD COLUMN xmp_dirty INTEGER NOT NULL DEFAULT 0", [])?;
-        }
+
+        // Numbered migration ladder: reads the recorded version, applies only
+        // the steps this catalog has not seen, stamps each after it commits,
+        // and refuses a catalog from a newer build (finding #12).
+        let mut conn = conn;
+        schema::migrate(&mut conn, db_path)?;
 
         let cat = Self { conn: Mutex::new(conn), db_path: db_path.to_path_buf() };
 
@@ -189,6 +242,18 @@ impl Catalog {
             }
         }
 
+        // One-time backfill for catalogs migrated before migrated flags were
+        // marked dirty: those flags never got a sidecar written, so the
+        // sidecar safety net silently held none of them. Mark them dirty
+        // once so the drain writer catches up; gated so it never re-fires.
+        if cat.meta_get("migrated_from")?.is_some()
+            && cat.meta_get("migrated_xmp_backfill")?.is_none()
+        {
+            cat.conn()
+                .execute("UPDATE photos SET xmp_dirty=1 WHERE flag != 0", [])?;
+            cat.meta_set("migrated_xmp_backfill", "1")?;
+        }
+
         // A rebuilt-after-corruption catalog re-registers collections by
         // walking the library root (breadcrumb file, since the DB can no
         // longer tell us).
@@ -196,7 +261,6 @@ impl Catalog {
             cat.rebuild_collections_from_breadcrumb();
         }
 
-        cat.meta_set("schema_version", "1")?;
         Ok((cat, recovery))
     }
 
@@ -261,17 +325,35 @@ impl Catalog {
     // ----------------------------------------------------------- collections
 
     /// Every collection the catalog knows: (path, name, source), insertion order.
-    pub fn collections(&self) -> Result<Vec<(String, String, String)>> {
+    pub fn collections(&self) -> Result<Vec<(String, String, String, Option<String>)>> {
         let conn = self.conn();
-        let mut st = conn.prepare("SELECT path, name, source FROM collections ORDER BY id")?;
+        let mut st = conn.prepare("SELECT path, name, source, cover_path FROM collections ORDER BY id")?;
         let rows = st
-            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         Ok(rows)
     }
 
+    /// Pin (or, with `None`, clear) the frame a collection's tile shows —
+    /// otherwise it's the earliest-modified frame in the folder, recomputed
+    /// live on every describe. Matched by path (NOCASE, like the table's own
+    /// unique constraint), not id, since callers work in paths throughout.
+    pub fn collection_set_cover(&self, path: &str, cover_path: Option<&str>) -> Result<()> {
+        // Canonical form at the boundary: callers pass whatever the OS or the
+        // UI handed them, and every stored path is canonical (see pathkey).
+        let path = &pathkey::canon_keep_case(path);
+        self.conn().execute(
+            "UPDATE collections SET cover_path=?2 WHERE path=?1 COLLATE NOCASE",
+            params![path, cover_path],
+        )?;
+        Ok(())
+    }
+
     /// Register a collection if its path is new (NOCASE); returns its id.
     pub fn collection_add(&self, path: &str, name: &str, source: &str) -> Result<i64> {
+        // Canonical form at the boundary: callers pass whatever the OS or the
+        // UI handed them, and every stored path is canonical (see pathkey).
+        let path = &pathkey::canon_keep_case(path);
         let conn = self.conn();
         conn.execute(
             "INSERT INTO collections(path,name,source) VALUES(?1,?2,?3)
@@ -283,26 +365,58 @@ impl Catalog {
         Ok(id)
     }
 
-    pub fn collection_id_for_path(&self, path: &str) -> Result<Option<i64>> {
-        Ok(self
-            .conn()
-            .query_row("SELECT id FROM collections WHERE path=?1", [path], |r| r.get(0))
-            .optional()?)
-    }
 
     /// Rename the collection row at `path`, if any.
     pub fn collection_rename(&self, path: &str, name: &str) -> Result<()> {
+        // Canonical form at the boundary: callers pass whatever the OS or the
+        // UI handed them, and every stored path is canonical (see pathkey).
+        let path = &pathkey::canon_keep_case(path);
         self.conn()
             .execute("UPDATE collections SET name=?2 WHERE path=?1", params![path, name])?;
         Ok(())
     }
 
     /// Point a collection row at a moved folder.
+    /// Point a collection at a new folder, moving everything keyed by the old
+    /// location with it.
+    ///
+    /// The photo rows, develop edits and recents are keyed by absolute path,
+    /// so relinking only `collections.path` left every flag and edit stranded
+    /// under a folder that no longer exists — they silently "disappeared"
+    /// (CODE-REVIEW-FINDINGS.md #15). One transaction, so a failure part-way
+    /// cannot leave the collection moved and its photos behind (#13).
     pub fn collection_relink(&self, old_path: &str, new_path: &str) -> Result<()> {
-        self.conn().execute(
+        let old_path = &pathkey::canon_keep_case(old_path);
+        let new_path = &pathkey::canon_keep_case(new_path);
+        let old_prefix = pathkey::dir_prefix(old_path);
+        let new_prefix = pathkey::dir_prefix(new_path);
+
+        let mut conn = self.conn();
+        let tx = conn.transaction()?;
+        tx.execute(
             "UPDATE collections SET path=?2 WHERE path=?1",
             params![old_path, new_path],
         )?;
+        // Re-root every path-keyed row. `substr` past the old prefix keeps the
+        // rest of the path (subfolders and filename) intact.
+        for (table, column) in
+            [("photos", "path"), ("develop_edits", "path"), ("recents", "path")]
+        {
+            tx.execute(
+                &format!(
+                    "UPDATE OR IGNORE {table}
+                     SET {column} = ?2 || substr({column}, length(?1) + 1)
+                     WHERE substr({column}, 1, length(?1)) = ?1"
+                ),
+                // NOT canon()'d again: `dir_prefix` already returns the
+                // canonical form *with* the trailing separator, and canon()
+                // strips trailing separators — which would delete the very
+                // boundary that stops this from also re-rooting a sibling
+                // collection whose name starts the same way (finding #8).
+                params![&old_prefix, &new_prefix],
+            )?;
+        }
+        tx.commit()?;
         Ok(())
     }
 
@@ -325,8 +439,73 @@ impl Catalog {
 
     /// Pick/reject flags for photos under `dir`, keyed by lowercased absolute
     /// path (the shape the UI's flagMap expects).
+    /// Record that a decoder could not read this file, so we neither retry
+    /// the (expensive, panicking) decode nor leave the user staring at a
+    /// placeholder with no explanation. Creates the photo row if the file has
+    /// never been seen — a thumbnail request can arrive before any scan.
+    pub fn set_decode_error(&self, path: &str, reason: &str) -> Result<()> {
+        // Canonical form at the boundary: callers pass whatever the OS or the
+        // UI handed them, and every stored path is canonical (see pathkey).
+        let path = &pathkey::canon(path);
+        let key = pathkey::canon(path);
+        let filename = std::path::Path::new(path)
+            .file_name()
+            .map(|f| f.to_string_lossy().into_owned())
+            .unwrap_or_else(|| path.to_string());
+        self.conn().execute(
+            "INSERT INTO photos(path, filename, decode_error) VALUES(?1, ?2, ?3)
+             ON CONFLICT(path) DO UPDATE SET decode_error=excluded.decode_error",
+            params![key, filename, reason],
+        )?;
+        Ok(())
+    }
+
+    /// The recorded decode failure for one file, if any.
+    pub fn decode_error(&self, path: &str) -> Result<Option<String>> {
+        // Canonical form at the boundary: callers pass whatever the OS or the
+        // UI handed them, and every stored path is canonical (see pathkey).
+        let path = &pathkey::canon(path);
+        Ok(self
+            .conn()
+            .query_row(
+                "SELECT decode_error FROM photos WHERE path=?1",
+                [pathkey::canon(path)],
+                |r| r.get::<_, Option<String>>(0),
+            )
+            .optional()?
+            .flatten())
+    }
+
+    /// Every file in the catalog the decoder has refused. Home shows tiles
+    /// from many collections at once, so it can't scope the query to one.
+    pub fn decode_errors_all(&self) -> Result<BTreeMap<String, String>> {
+        let conn = self.conn();
+        let mut st = conn
+            .prepare("SELECT path, decode_error FROM photos WHERE decode_error IS NOT NULL AND decode_error != ''")?;
+        let rows = st
+            .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows.into_iter().map(|(p, e)| (pathkey::canon(&p), e)).collect())
+    }
+
+    /// Every file under `dir` the decoder has refused, as lowercased paths.
+    /// The UI marks these tiles rather than showing an empty placeholder.
+    pub fn decode_errors_under(&self, dir: &str) -> Result<BTreeMap<String, String>> {
+        let prefix = pathkey::dir_prefix(dir);
+        let conn = self.conn();
+        let mut st = conn.prepare(
+            "SELECT path, decode_error FROM photos
+             WHERE decode_error IS NOT NULL AND decode_error != ''
+               AND substr(lower(path), 1, length(?1)) = ?1",
+        )?;
+        let rows = st
+            .query_map([&prefix], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows.into_iter().map(|(p, e)| (pathkey::canon(&p), e)).collect())
+    }
+
     pub fn flags_under(&self, dir: &str) -> Result<BTreeMap<String, i8>> {
-        let prefix = dir.to_lowercase();
+        let prefix = pathkey::dir_prefix(dir);
         let conn = self.conn();
         let mut st = conn.prepare(
             "SELECT path, flag FROM photos
@@ -335,12 +514,15 @@ impl Catalog {
         let rows = st
             .query_map([&prefix], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i8>(1)?)))?
             .collect::<rusqlite::Result<Vec<_>>>()?;
-        Ok(rows.into_iter().map(|(p, f)| (p.to_lowercase(), f)).collect())
+        Ok(rows.into_iter().map(|(p, f)| (pathkey::canon(&p), f)).collect())
     }
 
     /// Set (or clear, with 0) the flag on one photo path. One UPSERT.
     pub fn set_flag(&self, path: &str, flag: i8) -> Result<()> {
-        let key = path.to_lowercase();
+        // Canonical form at the boundary: callers pass whatever the OS or the
+        // UI handed them, and every stored path is canonical (see pathkey).
+        let path = &pathkey::canon(path);
+        let key = pathkey::canon(path);
         let filename = Path::new(&key)
             .file_name()
             .map(|s| s.to_string_lossy().into_owned())
@@ -495,6 +677,94 @@ impl Catalog {
 
     /// All piles, in creation order (oldest first — parity with the ledger's
     /// vector, which callers reverse for newest-first).
+    /// Collections with their row ids. The rest of the app addresses
+    /// collections by path; the MCP surface addresses them by id, because an
+    /// id survives a rename and is far less awkward to pass around than a
+    /// Windows path.
+    pub fn collections_with_ids(&self) -> Result<Vec<(String, String, String)>> {
+        let conn = self.conn();
+        let mut st =
+            conn.prepare("SELECT uuid, path, name FROM collections ORDER BY id")?;
+        let rows = st
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
+    }
+
+    /// Resolve a public collection id to the internal row id.
+    pub fn collection_row_for_uuid(&self, uuid: &str) -> Result<Option<i64>> {
+        Ok(self
+            .conn()
+            .query_row("SELECT id FROM collections WHERE uuid=?1", [uuid], |r| r.get(0))
+            .optional()?)
+    }
+
+    /// The kept piles of one collection, by collection id, each with its own
+    /// id and members.
+    ///
+    /// Only *kept* piles exist here. A draft pile is the clustering
+    /// algorithm's suggestion, recomputed on every scan and never stored, so
+    /// it has no id to address and cannot appear in this list.
+    pub fn piles_with_ids(
+        &self,
+        collection_id: i64,
+    ) -> Result<Vec<(String, Option<String>, Vec<String>)>> {
+        let conn = self.conn();
+        let mut st = conn
+            .prepare("SELECT id, uuid, name FROM piles WHERE collection_id=?1 ORDER BY id")?;
+        let heads = st
+            .query_map([collection_id], |r| {
+                Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, Option<String>>(2)?))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        let mut mem =
+            conn.prepare("SELECT filename FROM pile_members WHERE pile_id=?1 ORDER BY rowid")?;
+        let mut out = Vec::with_capacity(heads.len());
+        for (id, uuid, name) in heads {
+            let files = mem
+                .query_map([id], |r| r.get::<_, String>(0))?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            out.push((uuid, name, files));
+        }
+        Ok(out)
+    }
+
+    /// One pile by id, with the absolute paths of its members — resolved
+    /// against its collection's folder, since pile membership is stored by
+    /// filename so it survives the collection moving.
+    pub fn pile_by_uuid(&self, pile_uuid: &str) -> Result<Option<PileDetail>> {
+        let conn = self.conn();
+        let head = conn
+            .query_row(
+                "SELECT p.name, c.path, c.name, p.id FROM piles p
+                 JOIN collections c ON c.id = p.collection_id WHERE p.uuid=?1",
+                [pile_uuid],
+                |r| {
+                    Ok((
+                        r.get::<_, Option<String>>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, String>(2)?,
+                        r.get::<_, i64>(3)?,
+                    ))
+                },
+            )
+            .optional()?;
+        let Some((name, coll_path, coll_name, pile_id)) = head else { return Ok(None) };
+        let mut st =
+            conn.prepare("SELECT filename FROM pile_members WHERE pile_id=?1 ORDER BY rowid")?;
+        let files = st
+            .query_map([pile_id], |r| r.get::<_, String>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(Some(PileDetail {
+            id: pile_id,
+            uuid: pile_uuid.to_string(),
+            name,
+            collection_name: coll_name,
+            paths: files.iter().map(|f| pathkey::join(&coll_path, f)).collect(),
+            files,
+        }))
+    }
+
     pub fn piles_all(&self) -> Result<Vec<ing::GroupingPile>> {
         self.piles_query(None)
     }
@@ -539,6 +809,9 @@ impl Catalog {
         files: &[String],
         name: Option<&str>,
     ) -> Result<()> {
+        // Canonical form at the boundary: callers pass whatever the OS or the
+        // UI handed them, and every stored path is canonical (see pathkey).
+        let collection_path = &pathkey::canon_keep_case(collection_path);
         let mut conn = self.conn();
         let tx = conn.transaction()?;
         let coll: i64 = tx
@@ -568,6 +841,9 @@ impl Catalog {
     /// Remove `files` from every pile of the collection, dropping emptied
     /// piles (drag-out / new-collection detach).
     pub fn pile_detach_files(&self, collection_path: &str, files: &[String]) -> Result<()> {
+        // Canonical form at the boundary: callers pass whatever the OS or the
+        // UI handed them, and every stored path is canonical (see pathkey).
+        let collection_path = &pathkey::canon_keep_case(collection_path);
         let mut conn = self.conn();
         let tx = conn.transaction()?;
         if let Some(coll) = tx
@@ -598,6 +874,9 @@ impl Catalog {
 
     /// Delete every pile of the collection containing any of `files`.
     pub fn pile_dissolve_containing(&self, collection_path: &str, files: &[String]) -> Result<()> {
+        // Canonical form at the boundary: callers pass whatever the OS or the
+        // UI handed them, and every stored path is canonical (see pathkey).
+        let collection_path = &pathkey::canon_keep_case(collection_path);
         let conn = self.conn();
         for f in files {
             conn.execute(
@@ -611,14 +890,49 @@ impl Catalog {
     }
 
     /// Delete all piles of a collection (reset-groupings).
-    pub fn piles_delete_for(&self, collection_path: &str) -> Result<()> {
-        self.conn().execute(
+    /// Undo every structural decision the user made about one collection —
+    /// merges, splits and kept piles — as a single unit.
+    ///
+    /// This was three independent commits (CODE-REVIEW-FINDINGS.md #13), so a
+    /// crash or error part-way left half-reset state the old single-file save
+    /// could never have produced: piles gone but merges still applied, or the
+    /// reverse. One user gesture, one transaction.
+    pub fn reset_collection_structure(&self, collection_path: &str, scope: &str) -> Result<()> {
+        let prefix = pathkey::dir_prefix(collection_path);
+        let mut conn = self.conn();
+        let tx = conn.transaction()?;
+
+        // Merge sets are opaque JSON arrays of keys, so they are filtered in
+        // Rust rather than SQL.
+        let sets: Vec<(i64, String)> = {
+            let mut st = tx.prepare("SELECT id, keys FROM merges WHERE scope=?1")?;
+            let rows = st
+                .query_map([scope], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            rows
+        };
+        for (id, keys) in sets {
+            let touches = serde_json::from_str::<Vec<String>>(&keys)
+                .map(|ks| ks.iter().any(|k| pathkey::canon(k).starts_with(&prefix)))
+                .unwrap_or(false);
+            if touches {
+                tx.execute("DELETE FROM merges WHERE id=?1", [id])?;
+            }
+        }
+
+        tx.execute(
+            "DELETE FROM splits WHERE scope=?1 AND substr(lower(key), 1, length(?2)) = ?2",
+            params![scope, &prefix],
+        )?;
+        tx.execute(
             "DELETE FROM piles WHERE collection_id IN
                (SELECT id FROM collections WHERE path=?1)",
-            [collection_path],
+            [pathkey::canon_keep_case(collection_path)],
         )?;
+        tx.commit()?;
         Ok(())
     }
+
 
     /// Name (or clear the name of) the pile of `collection_path` that contains
     /// `member` — the grouping-rename write-through that keeps Home pile names
@@ -629,6 +943,9 @@ impl Catalog {
         member: &str,
         name: Option<&str>,
     ) -> Result<()> {
+        // Canonical form at the boundary: callers pass whatever the OS or the
+        // UI handed them, and every stored path is canonical (see pathkey).
+        let collection_path = &pathkey::canon_keep_case(collection_path);
         self.conn().execute(
             "UPDATE piles SET name=?3 WHERE collection_id IN
                (SELECT id FROM collections WHERE path=?1)
@@ -654,6 +971,9 @@ impl Catalog {
 
     /// Record a view now, keeping at most `cap` entries of this kind.
     pub fn record_recent(&self, kind: &str, path: &str, cap: usize) -> Result<()> {
+        // Canonical form at the boundary: callers pass whatever the OS or the
+        // UI handed them, and every stored path is canonical (see pathkey).
+        let path = &pathkey::canon(path);
         let conn = self.conn();
         conn.execute(
             "INSERT INTO recents(kind, path, viewed_at) VALUES(?1, ?2, ?3)
@@ -724,6 +1044,9 @@ impl Catalog {
 
     /// The stored develop edit for a photo, as (params JSON, version).
     pub fn develop_get(&self, path: &str) -> Result<Option<(String, i64)>> {
+        // Canonical form at the boundary: callers pass whatever the OS or the
+        // UI handed them, and every stored path is canonical (see pathkey).
+        let path = &pathkey::canon(path);
         Ok(self
             .conn()
             .query_row(
@@ -734,9 +1057,28 @@ impl Catalog {
             .optional()?)
     }
 
-    /// Store a develop edit and mark its sidecar dirty.
+    /// Store a develop edit and mark its sidecar dirty. If the row being
+    /// replaced holds unparseable JSON (corrupt — from a prior crash or bug,
+    /// never written by us intentionally), it is stashed in `meta` first
+    /// instead of being silently overwritten and lost.
     pub fn develop_set(&self, path: &str, params_json: &str) -> Result<()> {
-        self.conn().execute(
+        // Canonical form at the boundary: callers pass whatever the OS or the
+        // UI handed them, and every stored path is canonical (see pathkey).
+        let path = &pathkey::canon(path);
+        let conn = self.conn();
+        let existing: Option<String> = conn
+            .query_row("SELECT params FROM develop_edits WHERE path=?1", [path], |r| r.get(0))
+            .optional()?;
+        if let Some(prev) = &existing {
+            if serde_json::from_str::<serde_json::Value>(prev).is_err() {
+                conn.execute(
+                    "INSERT INTO meta(key,value) VALUES(?1,?2)
+                     ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                    params![format!("develop_corrupt_backup:{}", pathkey::canon(path)), prev],
+                )?;
+            }
+        }
+        conn.execute(
             "INSERT INTO develop_edits(path, params, params_version, updated_at, xmp_dirty)
              VALUES(?1, ?2, 1, ?3, 1)
              ON CONFLICT(path) DO UPDATE SET params=excluded.params,
@@ -748,13 +1090,16 @@ impl Catalog {
 
     /// Flag + label for one photo (for the sidecar writer).
     pub fn photo_flag_label(&self, path: &str) -> Result<(i8, Option<String>)> {
+        // Canonical form at the boundary: callers pass whatever the OS or the
+        // UI handed them, and every stored path is canonical (see pathkey).
+        let path = &pathkey::canon(path);
         Ok(self
             .conn()
             .query_row(
                 "SELECT p.flag, l.name FROM photos p
                  LEFT JOIN labels l ON l.slot = p.label_slot
                  WHERE p.path = ?1",
-                [path.to_lowercase()],
+                [pathkey::canon(path)],
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )
             .optional()?
@@ -777,30 +1122,68 @@ impl Catalog {
         let mut seen = std::collections::HashSet::new();
         Ok(rows
             .into_iter()
-            .filter(|p| seen.insert(p.to_lowercase()))
+            .filter(|p| seen.insert(pathkey::canon(p)))
             .collect())
     }
 
-    /// Everything the sidecar of one photo should carry right now.
-    pub fn sidecar_state(&self, path: &str) -> Result<xmp::SidecarState> {
+    /// Everything the sidecar of one photo should carry right now, plus the
+    /// `updated_at` stamps the state was read at — pass these back to
+    /// `sidecar_mark_clean` so a change landing mid-write isn't marked clean
+    /// out from under it.
+    pub fn sidecar_state(&self, path: &str) -> Result<(xmp::SidecarState, SidecarStamps)> {
+        // Canonical form at the boundary: callers pass whatever the OS or the
+        // UI handed them, and every stored path is canonical (see pathkey).
+        let path = &pathkey::canon(path);
         let (flag, label) = self.photo_flag_label(path)?;
         let dev = self.develop_get(path)?;
-        Ok(xmp::SidecarState {
-            flag,
-            label,
-            params_json: dev.as_ref().map(|(j, _)| j.clone()),
-            params_version: dev.map(|(_, v)| v).unwrap_or(1),
-        })
+        let conn = self.conn();
+        let photo_updated_at: Option<i64> = conn
+            .query_row(
+                "SELECT updated_at FROM photos WHERE path=?1",
+                [pathkey::canon(path)],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let develop_updated_at: Option<i64> = conn
+            .query_row(
+                "SELECT updated_at FROM develop_edits WHERE path=?1",
+                [path],
+                |r| r.get(0),
+            )
+            .optional()?;
+        Ok((
+            xmp::SidecarState {
+                flag,
+                label,
+                params_json: dev.as_ref().map(|(j, _)| j.clone()),
+                params_version: dev.map(|(_, v)| v).unwrap_or(1),
+            },
+            SidecarStamps { photo_updated_at, develop_updated_at },
+        ))
     }
 
-    /// Clear the dirty marks after a successful sidecar write.
-    pub fn sidecar_mark_clean(&self, path: &str) -> Result<()> {
+    /// Clear the dirty marks after a successful sidecar write — but only the
+    /// rows that still carry the `updated_at` stamp they had when the state
+    /// was read. A flag/edit change that landed while the write was in
+    /// flight bumps `updated_at` and stays dirty for the next drain instead
+    /// of being silently cleared.
+    pub fn sidecar_mark_clean(&self, path: &str, stamps: &SidecarStamps) -> Result<()> {
+        // Canonical form at the boundary: callers pass whatever the OS or the
+        // UI handed them, and every stored path is canonical (see pathkey).
+        let path = &pathkey::canon(path);
         let conn = self.conn();
-        conn.execute("UPDATE develop_edits SET xmp_dirty=0 WHERE path=?1", [path])?;
-        conn.execute(
-            "UPDATE photos SET xmp_dirty=0 WHERE path=?1",
-            [path.to_lowercase()],
-        )?;
+        if let Some(ms) = stamps.develop_updated_at {
+            conn.execute(
+                "UPDATE develop_edits SET xmp_dirty=0 WHERE path=?1 AND updated_at=?2",
+                params![path, ms],
+            )?;
+        }
+        if let Some(secs) = stamps.photo_updated_at {
+            conn.execute(
+                "UPDATE photos SET xmp_dirty=0 WHERE path=?1 AND updated_at=?2",
+                params![pathkey::canon(path), secs],
+            )?;
+        }
         Ok(())
     }
 
@@ -815,18 +1198,7 @@ impl Catalog {
         let Ok(rd) = std::fs::read_dir(dir) else { return Ok((0, 0)) };
         for entry in rd.filter_map(|e| e.ok()) {
             let media = entry.path();
-            let is_media = media.is_file()
-                && media
-                    .extension()
-                    .and_then(|x| x.to_str())
-                    .map(|x| {
-                        let x = x.to_ascii_lowercase();
-                        x != "xmp"
-                            && (ing::RAW_EXTS.contains(&x.as_str())
-                                || ing::IMG_EXTS.contains(&x.as_str()))
-                    })
-                    .unwrap_or(false);
-            if !is_media {
+            if !media.is_file() || !ing::is_media_path(&media) {
                 continue;
             }
             let side = xmp::sidecar_path(&media);
@@ -838,10 +1210,10 @@ impl Catalog {
                 .map(|d| d.as_millis() as i64)
                 .unwrap_or(0);
             let Some(read) = xmp::read_sidecar(&media) else { continue };
-            let path = media.to_string_lossy().into_owned();
-            let key = path.to_lowercase();
+            let path = pathkey::from_path(&media);
+            let key = pathkey::canon(&path);
 
-            if let Some(flag) = read.flag {
+            if read.flag.is_some() || read.label.is_some() {
                 let conn = self.conn();
                 // photos.updated_at is whole seconds — compare at that
                 // granularity, ties going to the DB, so an in-app change made
@@ -859,12 +1231,21 @@ impl Catalog {
                         .map(|s| s.to_string_lossy().into_owned())
                         .unwrap_or_default();
                     let coll = Self::collection_for_photo(&conn, &key);
+                    let flag = read.flag.map(|f| f.clamp(-1, 1)).unwrap_or(0);
+                    let slot: Option<u8> = match &read.label {
+                        Some(name) => conn
+                            .query_row("SELECT slot FROM labels WHERE name=?1", [name], |r| r.get(0))
+                            .optional()?,
+                        None => None,
+                    };
                     conn.execute(
-                        "INSERT INTO photos(path, collection_id, filename, flag, updated_at, xmp_dirty)
-                         VALUES(?1, ?2, ?3, ?4, unixepoch(), 0)
-                         ON CONFLICT(path) DO UPDATE SET flag=excluded.flag,
+                        "INSERT INTO photos(path, collection_id, filename, flag, label_slot, updated_at, xmp_dirty)
+                         VALUES(?1, ?2, ?3, ?4, ?5, unixepoch(), 0)
+                         ON CONFLICT(path) DO UPDATE SET
+                           flag=CASE WHEN ?6 THEN excluded.flag ELSE photos.flag END,
+                           label_slot=CASE WHEN ?7 THEN excluded.label_slot ELSE photos.label_slot END,
                            updated_at=unixepoch(), xmp_dirty=0",
-                        params![key, coll, filename, flag.clamp(-1, 1)],
+                        params![key, coll, filename, flag, slot, read.flag.is_some(), read.label.is_some()],
                     )?;
                     flags += 1;
                 }
@@ -939,15 +1320,7 @@ impl Catalog {
             let p = e.path();
             if p.is_dir() {
                 subdirs.push(p);
-            } else if p
-                .extension()
-                .and_then(|x| x.to_str())
-                .map(|x| {
-                    let x = x.to_ascii_lowercase();
-                    ing::RAW_EXTS.contains(&x.as_str()) || ing::IMG_EXTS.contains(&x.as_str())
-                })
-                .unwrap_or(false)
-            {
+            } else if ing::is_media_path(&p) {
                 has_media = true;
             }
         }
@@ -956,7 +1329,7 @@ impl Catalog {
                 .file_name()
                 .map(|s| s.to_string_lossy().into_owned())
                 .unwrap_or_default();
-            let _ = self.collection_add(&dir.to_string_lossy(), &name, "registered");
+            let _ = self.collection_add(&pathkey::from_path(&dir), &name, "registered");
         }
         for s in subdirs {
             self.register_media_dirs(&s, depth + 1);

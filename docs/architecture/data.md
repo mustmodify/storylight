@@ -56,6 +56,26 @@ catalog ─┬─ collection (a folder on disk = one imported shoot)
   additive via `serde(default)`), `params_version`, `xmp_dirty`.
 - `meta` — `schema_version`, `migrated_from`.
 
+**Every table also carries `created_at` and `updated_at`** (schema v5), in
+unix seconds, maintained by the database rather than by whoever is writing:
+`created_at` from a column `DEFAULT` on a fresh catalog and an `AFTER INSERT`
+trigger on a migrated one, `updated_at` from an `AFTER UPDATE` trigger, since
+SQLite has no `ON UPDATE` clause. A writer that sets `updated_at` explicitly
+wins — the triggers are guarded with `WHEN NEW.updated_at IS OLD.updated_at`.
+Two details are worth knowing before touching them:
+
+- **`photos.updated_at` and `develop_edits.updated_at` are load-bearing
+  version tokens**, not decoration: the sidecar drain reads a stamp, writes
+  the XMP, and clears `xmp_dirty` only if the stamp is unchanged, and the
+  reconcile pass compares the stamp against the sidecar's mtime to decide
+  which side wins. Their triggers are therefore `AFTER UPDATE OF <content
+  columns>`, so clearing a dirty bit is not mistaken for an edit. **A column
+  added to either table must be added to that list** (`STAMPED` in
+  `schema.rs`) or edits to it won't stamp.
+- **`develop_edits.updated_at` is in milliseconds** — the one exception to
+  seconds. It predates the convention and the drain compares it exactly, so
+  it keeps its unit; `STAMPED` gives that table a millisecond `now`.
+
 `Connection` is `Send` but not `Sync`: the `Catalog` holds it in a `Mutex`,
 same pattern as the viewport. WAL means readers never block the writer — a
 pick/reject keystroke is one UPSERT (single-digit ms), and the scan ticker

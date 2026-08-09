@@ -65,6 +65,10 @@
     }
     button.primary:hover { filter: brightness(1.08); }
     button.primary:disabled { opacity: .45; cursor: default; filter: none; }
+    #histogram {
+      width: 100%; height: 90px; background: var(--bg); border: 1px solid var(--line);
+      border-radius: 5px; display: block;
+    }
     .control label { display: flex; justify-content: space-between; color: var(--dim); margin-bottom: 4px; }
     .control label output { color: var(--text); font-variant-numeric: tabular-nums; }
     input[type=range] { width: 100%; accent-color: var(--accent); }
@@ -175,8 +179,9 @@
     .dev-section:first-child { border-top: 0; }
     .dev-section-head {
       display: flex; align-items: center; gap: 8px; cursor: pointer;
-      padding: 9px 2px; color: var(--text); font-weight: 600; font-size: 12.5px;
+      padding: 9px 10px; margin: 0 -2px; color: var(--text); font-weight: 600; font-size: 12.5px;
       text-transform: uppercase; letter-spacing: .04em;
+      background: var(--raised); border-radius: 6px;
     }
     .dev-section-head span:first-child { flex: 1; }
     .dev-section-head .chev { color: var(--dim); transition: transform .15s; }
@@ -263,6 +268,7 @@
       background-size: 24px 20px; background-repeat: repeat-x; opacity: .8;
     }
     .home-photo .frame {
+      position: relative;
       flex: 1; min-height: 0; display: flex; align-items: center; justify-content: center;
       padding: 0 14px;
     }
@@ -296,6 +302,7 @@
       display: flex; justify-content: space-evenly; align-items: center; padding: 0 12px;
     }
     .home-coll .stack-strip .snip {
+      position: relative;
       width: 58px; height: 44px; flex: 0 0 auto; border-radius: 3px; overflow: hidden;
       background: #17171a;
       /* Dark hairline hugging the thumb, light hairline just outside it, then a
@@ -420,6 +427,11 @@
       background: var(--accent); color: #1a1408; font-weight: 700; font-size: 12px;
       padding: 4px 9px; border-radius: 14px; box-shadow: 0 4px 12px rgba(0,0,0,.5);
     }
+    /* click-drag lasso: the stacks grid and the drawer's frame grid */
+    .rubber-band {
+      position: fixed; z-index: 950; pointer-events: none;
+      border: 1px solid var(--accent); background: rgba(217,164,65,.12); border-radius: 2px;
+    }
     .ctx-menu {
       position: fixed; z-index: 1000; background: var(--panel);
       border: 1px solid var(--line); border-radius: 8px; padding: 5px;
@@ -447,12 +459,32 @@
     .scan-strip b { color: var(--text); font-variant-numeric: tabular-nums; }
     .scan-strip .scan-track { flex: 0 0 220px; }
 
-    /* a stack absorbed into another mid-scan flies a ghost to its new home */
+    /* A stack absorbed into another mid-scan flies a ghost to its new home —
+       an arc-and-tumble (Windows Solitaire style) rather than a straight
+       slide: rises and rotates through the midpoint, then rotates further and
+       shrinks away into the destination pile. --dx/--dy/--rot are set inline
+       per-ghost (see renderCollectionLive in library.js), so a burst of
+       several flying at once doesn't all move identically. */
     .fly-ghost {
       position: fixed; z-index: 900; pointer-events: none;
       border-radius: 6px; background-color: #202024; background-size: cover; background-position: center;
       border: 1px solid #3a3a40; box-shadow: 0 6px 18px rgba(0,0,0,.5); opacity: .95;
-      transition: transform .45s cubic-bezier(.3,.7,.3,1), opacity .45s ease;
+    }
+    @keyframes fly-ghost {
+      0% {
+        transform: translate(0, 0) scale(1) rotate(0deg);
+        opacity: .95;
+        animation-timing-function: cubic-bezier(.3,.7,.4,1);
+      }
+      60% {
+        transform: translate(calc(var(--dx) * .68), calc(var(--dy) * .68 - 26px)) scale(.5) rotate(var(--rot));
+        opacity: .95;
+        animation-timing-function: cubic-bezier(.34,1.4,.4,1);
+      }
+      100% {
+        transform: translate(var(--dx), var(--dy)) scale(.14) rotate(calc(var(--rot) * 1.3));
+        opacity: 0;
+      }
     }
 
     /* ---- background tasks button + panel ---- */
@@ -481,16 +513,28 @@
     .task-detail { color: var(--dim); font-size: 12px; margin-top: 3px; }
     .task-empty { color: var(--dim); padding: 16px; text-align: center; }
 
-    /* ---- collection: stack loupe (an opened pile) ---- */
-    .groupings { transition: opacity .22s ease, transform .22s ease; }
-    .groupings.receding { opacity: 0; transform: scale(.985); pointer-events: none; }
+    /* ---- collection: stack loupe (an opened pile) ----
+       EXPERIMENT (2026-08-09, JW): a bottom drawer instead of a full-screen
+       swap, so the collection grid stays visible (dimmed, but NOT blurred or
+       inert) above it — the grid must stay scrollable and a real drop target
+       the whole time, since dragging frames out of the drawer onto a stack
+       up there is the point (wireFrameDrag's document.elementFromPoint finds
+       any .stack on screen, drawer or not, as long as pointer-events aren't
+       disabled). Opening a stack should feel like pulling something up, not
+       changing screens or losing access to the rest of the collection. */
+    .groupings { transition: opacity .22s ease; }
+    .groupings.receding { opacity: .55; }
 
     .stack-loupe {
-      position: fixed; left: 0; right: 0; top: 44px; bottom: 0; z-index: 40;
-      display: flex; flex-direction: column; background: var(--bg);
-      opacity: 1; transition: opacity .22s ease;
+      position: fixed; left: 0; right: 0; bottom: 0; top: auto; z-index: 40;
+      height: min(40vh, 420px); min-height: 260px;
+      display: flex; flex-direction: column; background: var(--panel);
+      border-top: 1px solid var(--line); border-radius: 14px 14px 0 0;
+      box-shadow: 0 -16px 40px rgba(0,0,0,.45);
+      opacity: 1; transform: translateY(0);
+      transition: opacity .24s ease, transform .28s cubic-bezier(.22,.7,.3,1);
     }
-    .stack-loupe.entering, .stack-loupe.leaving { opacity: 0; }
+    .stack-loupe.entering, .stack-loupe.leaving { opacity: 0; transform: translateY(24px); }
     .loupe-head {
       display: flex; align-items: center; gap: 14px;
       padding: 11px 20px; border-bottom: 1px solid var(--line);
@@ -502,15 +546,16 @@
     .flag-legend b { font-weight: 700; }
     .flag-legend b.pick { color: var(--good); }
     .flag-legend b.rej { color: var(--bad); }
-    .loupe-scroll { flex: 1; overflow-y: auto; padding: 16px 20px 44px; }
+    .loupe-scroll { flex: 1; overflow-y: auto; padding: 14px 20px 32px; }
 
-    /* the grid fills the loupe: no inner scroll box, larger cells */
+    /* the grid fills the loupe: no inner scroll box, cells ~20% smaller than
+       the old full-screen loupe (168px/122px) to suit the shorter drawer */
     .stack-loupe .frame-panel { background: none; border: 0; border-radius: 0; padding: 0; margin: 0; }
     .stack-loupe .frame-grid {
-      grid-template-columns: repeat(auto-fill, minmax(168px, 1fr));
-      gap: 12px; max-height: none; overflow: visible;
+      grid-template-columns: repeat(auto-fill, minmax(134px, 1fr));
+      gap: 10px; max-height: none; overflow: visible;
     }
-    .stack-loupe .frame-grid img { height: 122px; }
+    .stack-loupe .frame-grid img { height: 98px; }
 
     /* focus cursor + pick/reject flags */
     .frame-grid figure.focus { box-shadow: 0 0 0 2px rgba(217,164,65,.4); border-radius: 6px; }
@@ -547,13 +592,31 @@
     .checkline { display: flex; gap: 8px; align-items: flex-start; margin-bottom: 14px; }
     .checkline small { display: block; color: var(--dim); }
     .dialog-actions { display: flex; gap: 8px; justify-content: flex-end; margin-top: 8px; }
+    .decode-warn { position: absolute; right: 4px; bottom: 4px; z-index: 30;
+      width: 20px; height: 20px; padding: 0; line-height: 18px; text-align: center;
+      border-radius: 4px; border: 1px solid #7a5c00; background: #3a2d00; color: #ffc83d;
+      font-size: 13px; cursor: pointer; }
+    .decode-warn:hover { background: #574200; }
+    /* The nominee snips are only 58x44 — a full-size badge would swamp them. */
+    .snip .decode-warn { right: 1px; bottom: 1px; width: 15px; height: 15px;
+      line-height: 13px; font-size: 10px; border-radius: 3px; }
+    .decode-menu { position: fixed; z-index: 400; min-width: 220px; padding: 6px;
+      background: var(--panel, #1c1c1c); border: 1px solid var(--line); border-radius: 8px;
+      box-shadow: 0 8px 24px rgba(0,0,0,.5); display: flex; flex-direction: column; gap: 4px; }
+    .decode-menu .decode-why { color: var(--dim); font-size: 12px; padding: 4px 6px 6px; }
+    .decode-menu button { text-align: left; background: none; border: 0; color: var(--text);
+      padding: 6px; border-radius: 5px; cursor: pointer; }
+    .decode-menu button:hover:not(:disabled) { background: var(--line); }
+    .decode-menu button:disabled { color: var(--dim); cursor: default; }
+    .adv-head { font-size: 13px; font-weight: 600; color: var(--dim); text-transform: uppercase;
+      letter-spacing: .06em; margin: 18px 0 10px; padding-top: 14px; border-top: 1px solid var(--line); }
   </style>
 </head>
 <body>
   <header>
     <div class="brand">story<span>light</span></div>
     <nav>
-      <button id="tab-home" class="active">Home</button>
+      <button id="tab-home" class="active">Welcome</button>
       <button id="tab-import">Import</button>
       <button id="tab-library">Library</button>
       <button id="tab-develop">Develop</button>
@@ -592,14 +655,14 @@
   <section id="view-develop" class="view">
     <div id="viewport"></div>
     <aside>
-      <button class="primary" id="open">Open photo&hellip;</button>
+      <canvas id="histogram" width="600" height="120"></canvas>
       <div id="develop-controls"></div>
       <div class="stats" id="stats">No image loaded.</div>
     </aside>
   </section>
 
   <dialog id="settings">
-    <h2>Import settings</h2>
+    <h2>Settings</h2>
     <p class="hint">Where imported events are filed, and how they are grouped.</p>
     <div class="field">
       <label for="lib-root">Library folder</label>
@@ -635,6 +698,17 @@
       <label for="verify" style="margin:0">Verify every file after copying
         <small>Re-reads each copy and compares content hashes. Required before Storylight will offer to delete originals.</small>
       </label>
+    </div>
+    <h3 class="adv-head">Advanced</h3>
+    <div class="field">
+      <label>Claude Code</label>
+      <div class="row">
+        <button class="btn" id="claude-setup">Set up Storylight for Claude Code</button>
+        <span id="claude-status" class="dest" style="align-self:center"></span>
+      </div>
+      <div class="dest" style="margin-top:6px">Registers Storylight's MCP server with Claude Code, so it can
+        ask the app what you are looking at instead of guessing. Writes only to your Claude config
+        (<code>~/.claude.json</code>), which is backed up first. Takes effect next time Claude Code starts.</div>
     </div>
     <div class="dialog-actions">
       <button class="btn" id="settings-cancel">Cancel</button>

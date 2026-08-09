@@ -1,0 +1,201 @@
+//! One portable spelling for every path the catalog stores or compares.
+//!
+//! **The canonical form is lowercased with forward slashes**:
+//! `e:/photography/2026/shoot/img.cr3`. Convert on the way *in* with [`canon`],
+//! and back to native separators only when showing a path to a human, with
+//! [`display`].
+//!
+//! ## Why forward slashes
+//!
+//! A backslash is a path separator on exactly one platform and an escape
+//! character nearly everywhere else, so a backslashed key has to be escaped
+//! again at every layer it crosses — SQL literals, JSON payloads, JS regexes,
+//! and any URL it appears in. Each of those is a separate chance to get the
+//! escaping wrong, and the format cannot survive a port or a web surface at
+//! all. Forward slashes cost nothing to adopt: **Windows file APIs accept them
+//! natively**, so nothing between here and the filesystem needs to convert.
+//!
+//! ## Why ASCII lowercasing
+//!
+//! Not an oversight: SQLite's `lower()` and `COLLATE NOCASE` are ASCII-only,
+//! and these keys are compared by SQL as often as by Rust. Full-Unicode
+//! folding in Rust would silently disagree with every query — which is exactly
+//! what CODE-REVIEW-FINDINGS.md #7 was: `to_lowercase()` in one place and
+//! `to_ascii_lowercase()`/`lower()` in another, so a path like `…/Übung/…`
+//! produced two diverging rows for one file.
+//!
+//! ## Never lowercase or join a path inline
+//!
+//! Call [`canon`]. Building a key by hand is how #7 happened, and building a
+//! match prefix by hand is how #8 happened: `…/Concert` matched `…/Concert2`,
+//! so flags bled between sibling collections and "Reset" on one wiped the
+//! other's piles. [`dir_prefix`] owns the separator rule now.
+//!
+//! Stored keys are migrated to this form by schema v3 (see `schema.rs`).
+
+/// The canonical key form: forward slashes, ASCII-lowercased, no trailing
+/// separator (so `x/y` and `x/y/` are one key).
+pub fn canon(path: &str) -> String {
+    let swapped = path.replace('\\', "/");
+    let trimmed = swapped.trim_end_matches('/');
+    // A bare drive root ("e:") must keep its separator to remain a valid path.
+    if trimmed.len() == 2 && trimmed.ends_with(':') {
+        return format!("{}/", trimmed.to_ascii_lowercase());
+    }
+    trimmed.to_ascii_lowercase()
+}
+
+/// Like [`canon`] but preserving case — for paths that are a *location* shown
+/// to the user (a collection's folder, an import destination) rather than a
+/// key matched against other keys.
+pub fn canon_keep_case(path: &str) -> String {
+    let swapped = path.replace('\\', "/");
+    let trimmed = swapped.trim_end_matches('/');
+    if trimmed.len() == 2 && trimmed.ends_with(':') {
+        return format!("{trimmed}/");
+    }
+    trimmed.to_string()
+}
+
+/// Join a canonical directory and a file name into a canonical path.
+///
+/// Deliberately not `Path::join`, which would reintroduce a native separator
+/// on Windows and put a backslash back into a key.
+pub fn join(dir: &str, name: &str) -> String {
+    format!("{}/{}", canon_keep_case(dir), name.trim_start_matches('/'))
+}
+
+/// Canonical, case-preserving form of a `Path` — the single conversion point
+/// from the filesystem's own type into the string form everything else uses.
+///
+/// Use this instead of `to_string_lossy()` for anything that will be stored,
+/// compared, sent to the UI, or put in a URL. `to_string_lossy()` yields the
+/// platform's native separators, which is precisely what this module exists to
+/// keep out of those places.
+pub fn from_path(p: &std::path::Path) -> String {
+    canon_keep_case(&p.to_string_lossy())
+}
+
+/// Canonical *key* form of a `Path`: [`from_path`] plus ASCII lowercasing.
+pub fn key_from_path(p: &std::path::Path) -> String {
+    canon(&p.to_string_lossy())
+}
+
+/// The canonical form of a directory used as a match prefix: [`canon`] plus
+/// exactly one trailing separator.
+///
+/// The separator is the entire point — it is what stops `…/Concert` from
+/// matching `…/Concert2`. Every "everything under this folder" query must
+/// build its prefix here rather than appending a separator itself.
+pub fn dir_prefix(dir: &str) -> String {
+    let c = canon(dir);
+    if c.ends_with('/') {
+        c
+    } else {
+        format!("{c}/")
+    }
+}
+
+/// Whether `path` sits under `dir`, on a separator boundary.
+pub fn is_under(path: &str, dir: &str) -> bool {
+    canon(path).starts_with(&dir_prefix(dir))
+}
+
+/// Native separators, for showing a path to a human. The only place the
+/// platform's own spelling is reintroduced.
+pub fn display(path: &str) -> String {
+    if cfg!(windows) {
+        path.replace('/', "\\")
+    } else {
+        path.to_string()
+    }
+}
+
+/// The name to show for a folder: its last component, falling back to the
+/// whole path when there isn't one (a drive root).
+///
+/// Four call sites open-coded this same `file_name().map(...).unwrap_or_else(...)`
+/// dance (CODE-REVIEW-FINDINGS.md #29), each converting through `to_string_lossy`
+/// and so each capable of drifting on separator handling.
+pub fn display_name(path: &str) -> String {
+    let canonical = canon_keep_case(path);
+    let f = file_name(&canonical);
+    if f.is_empty() {
+        path.to_string()
+    } else {
+        f.to_string()
+    }
+}
+
+/// The file name portion of a canonical path.
+pub fn file_name(path: &str) -> &str {
+    let p = path.trim_end_matches('/');
+    match p.rfind('/') {
+        Some(i) => &p[i + 1..],
+        None => p,
+    }
+}
+
+/// The parent directory of a canonical path, or `None` at a root.
+pub fn parent(path: &str) -> Option<&str> {
+    let p = path.trim_end_matches('/');
+    let i = p.rfind('/')?;
+    Some(&p[..i])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn canon_is_portable_ascii_folded_and_trimmed() {
+        assert_eq!(canon(r"E:\Photos\Shoot"), "e:/photos/shoot");
+        assert_eq!(canon(r"E:\Photos\Shoot\"), "e:/photos/shoot");
+        assert_eq!(canon("E:/Photos/Shoot"), "e:/photos/shoot");
+        assert_eq!(canon("E:"), "e:/");
+        // Non-ASCII is left alone, matching SQLite's lower().
+        assert_eq!(canon(r"E:\Übung"), "e:/Übung");
+    }
+
+    #[test]
+    fn a_mixed_separator_path_canonicalises_the_same_either_way() {
+        assert_eq!(canon(r"E:\Photos/Shoot\a.CR3"), canon("E:/Photos/Shoot/a.cr3"));
+    }
+
+    #[test]
+    fn prefix_matching_respects_the_separator_boundary() {
+        // The exact shape of finding #8.
+        assert!(is_under(r"E:\Photos\Concert\a.cr3", r"E:\Photos\Concert"));
+        assert!(!is_under(r"E:\Photos\Concert2\a.cr3", r"E:\Photos\Concert"));
+        assert!(is_under("E:/Photos/Concert/a.cr3", r"E:\Photos\Concert\"));
+    }
+
+    #[test]
+    fn a_directory_is_not_under_itself() {
+        assert!(!is_under(r"E:\Photos\Concert", r"E:\Photos\Concert"));
+    }
+
+    #[test]
+    fn join_never_reintroduces_a_backslash() {
+        assert_eq!(join("E:/Photos/Shoot", "a.CR3"), "E:/Photos/Shoot/a.CR3");
+        assert_eq!(join(r"E:\Photos\Shoot\", "a.CR3"), "E:/Photos/Shoot/a.CR3");
+        assert!(!join(r"E:\Photos", "a.CR3").contains('\\'));
+    }
+
+    #[test]
+    fn display_is_the_only_place_native_separators_come_back() {
+        let shown = display("e:/photos/shoot/a.cr3");
+        if cfg!(windows) {
+            assert_eq!(shown, r"e:\photos\shoot\a.cr3");
+        } else {
+            assert_eq!(shown, "e:/photos/shoot/a.cr3");
+        }
+    }
+
+    #[test]
+    fn file_name_and_parent_work_on_canonical_paths() {
+        assert_eq!(file_name("e:/photos/shoot/a.cr3"), "a.cr3");
+        assert_eq!(parent("e:/photos/shoot/a.cr3"), Some("e:/photos/shoot"));
+        assert_eq!(parent("e:/"), None);
+    }
+}

@@ -16,6 +16,21 @@ const esc = (s) =>
 const thumbSrc = (path, px = 320) =>
   `http://thumb.localhost/?path=${encodeURIComponent(path)}&px=${px}`;
 
+// Gate for anything that shouldn't kick off during the app's own initial
+// bootstrap (e.g. a fast collection streaming its first few partials before
+// the screen has visually settled) — the "flying" stack-merge animation
+// waits `flyAnimationDelayMs` past the screen-drawn mark before animating
+// (see renderCollectionLive / flyAnimationsReady in library.js). Tunable at
+// runtime (e.g. from devtools) since there's no settings UI for it yet.
+let flyAnimationDelayMs = 500;
+let screenDrawnAt = document.readyState === "complete" ? performance.now() : null;
+if (screenDrawnAt == null) {
+  window.addEventListener("load", () => (screenDrawnAt = performance.now()), { once: true });
+}
+function flyAnimationsReady() {
+  return screenDrawnAt != null && performance.now() - screenDrawnAt >= flyAnimationDelayMs;
+}
+
 // Placeholder shimmer removal. load/error don't bubble, so these are
 // capture-phase listeners registered once for every current and future thumb.
 document.addEventListener(
@@ -30,7 +45,11 @@ document.addEventListener(
   (e) => {
     // A failed thumb (missing file, unplugged card) keeps .ph — the shimmer
     // *is* the placeholder for it.
-    if (e.target.matches?.("img.thumb")) e.target.removeAttribute("src");
+    // Keep the src. A 404 is deliberately not cached (a card may be
+    // unplugged), so leaving the URL in place lets a later re-render retry;
+    // stripping it meant the tile stayed blank until a full reload. The .ph
+    // shimmer stays as the placeholder either way.
+    if (e.target.matches?.("img.thumb")) e.target.classList.add("ph");
   },
   true
 );
@@ -76,6 +95,46 @@ function showView(name) {
   if (name === "develop") syncViewportRect();
   else invoke("set_viewport_rect", { x: 0, y: 0, w: 0, h: 0 }).catch(() => {});
 }
+
+// ------------------------------------------------- screen reporting (for MCP)
+
+// Tell the backend which screen we're on, so `storylight.exe --mcp` can answer
+// "what is the user looking at?" over a named pipe without screenshotting.
+//
+// Derived on a ticker rather than pushed from each state change: the Library
+// view splits three ways on `openCollection`/`openGrouping`, which are set at
+// eleven sites across library.js. Reading them costs nothing, and we only
+// invoke when the answer actually changes — the backend holds the value in
+// memory, so there is nothing to keep warm.
+let lastScreen = null;
+
+function deriveScreen() {
+  const view = Object.entries(views).find(([, el]) => el.classList.contains("active"))?.[0];
+  if (!view) return null;
+  if (view !== "library") return { screen: view === "home" ? "welcome" : view, detail: null };
+  // library.js parses after this file, so these bindings can still be in the
+  // temporal dead zone during startup.
+  let coll, grouping;
+  try {
+    coll = openCollection;
+    grouping = openGrouping;
+  } catch {
+    return { screen: "collections", detail: null };
+  }
+  if (grouping) return { screen: "stack", detail: coll ? coll.name : null };
+  if (coll) return { screen: "collection", detail: coll.name };
+  return { screen: "collections", detail: null };
+}
+
+setInterval(() => {
+  const now = deriveScreen();
+  if (!now) return;
+  const key = JSON.stringify([now.screen, now.detail]);
+  if (key === lastScreen) return;
+  lastScreen = key;
+  invoke("ui_screen_report", { screen: now.screen, detail: now.detail }).catch(() => {});
+}, 500);
+
 tabs.import.onclick = () => showView("import");
 tabs.develop.onclick = () => showView("develop");
 tabs.home.onclick = () => showHome();
@@ -599,8 +658,57 @@ function openSettings() {
   syncGapPreset();
   $("verify").checked = settings.verify_after_copy;
   updateTmplPreview();
+  refreshClaudeStatus();
   $("settings").showModal();
 }
+
+// ------------------------------------------------- Advanced: Claude Code
+
+/// Label the Advanced button for whatever is actually true on this machine:
+/// Claude Code missing, Node missing, already registered, or ready to go.
+async function refreshClaudeStatus() {
+  const btn = $("claude-setup");
+  const out = $("claude-status");
+  btn.disabled = true;
+  out.textContent = "Checking…";
+  let st;
+  try {
+    st = await invoke("claude_code_status");
+  } catch (e) {
+    out.textContent = `Could not check: ${e}`;
+    return;
+  }
+  if (!st.installed) {
+    out.textContent = "Claude Code not detected on this machine.";
+  } else if (st.registered && st.current) {
+    out.textContent = "Already set up.";
+    btn.disabled = false; // re-running is harmless and refreshes the path
+    btn.textContent = "Re-register";
+  } else if (st.registered) {
+    out.textContent = "Registered, but pointing at a different copy of Storylight.";
+    btn.disabled = false;
+    btn.textContent = "Point it at this copy";
+  } else {
+    out.textContent = "";
+    btn.disabled = false;
+    btn.textContent = "Set up Storylight for Claude Code";
+  }
+}
+
+$("claude-setup").onclick = async () => {
+  const btn = $("claude-setup");
+  const out = $("claude-status");
+  btn.disabled = true;
+  out.textContent = "Setting up…";
+  try {
+    out.textContent = await invoke("claude_code_setup");
+    slog("registered MCP server with Claude Code");
+  } catch (e) {
+    out.textContent = String(e);
+    slog(`Claude Code setup failed: ${e}`, "warn");
+    btn.disabled = false;
+  }
+};
 function updateTmplPreview() {
   const root = $("lib-root").value || "<library>";
   const rel = $("tmpl")
@@ -660,39 +768,8 @@ function syncViewportRect() {
 }
 new ResizeObserver(syncViewportRect).observe(viewportEl);
 
-$("open").onclick = async () => {
-  const path = await open({
-    multiple: false,
-    filters: [
-      {
-        name: "Raw / image files",
-        extensions: ["cr2", "cr3", "nef", "arw", "raf", "orf", "rw2", "dng", "pef", "srw"],
-      },
-    ],
-  });
-  if (!path) return;
-  // A hand-picked file is not part of a grouping, so drop any back-link.
-  if (typeof developContext !== "undefined") {
-    developContext = null;
-    renderDevelopNav();
-  }
-  flushDevelopSave(); // bank pending edits of the photo we're leaving
-  currentDevelopPath = path;
-  resetDevelop();
-  statsEl.textContent = "Decoding…";
-  try {
-    const res = await invoke("open_image", { path });
-    if (res.edit) applyDevelop(res.edit);
-    $("filename").textContent = path.split(/[\\/]/).pop();
-    statsEl.textContent = `Image: ${res.width}×${res.height} (half-res preview)\nDecode: ${res.decode_ms.toFixed(
-      0
-    )} ms`;
-  } catch (e) {
-    statsEl.textContent = `Open failed: ${e}`;
-  }
-};
-
-// Develop sliders now live in develop.js (buildDevelopPanel / pushDevelop).
+// Develop is entered from the Library (openInDevelop/stepDevelop in
+// library.js) — sliders live in develop.js (buildDevelopPanel / pushDevelop).
 
 // ------------------------------------------------------------- background tasks
 // The tasks button mirrors the backend task registry: a spinner + count while

@@ -18,6 +18,9 @@ storylight-ingest = { path = "../../crates/ingest" }
 storylight-library = { path = "../../crates/library" }
 storylight-catalog = { path = "../../crates/catalog" }
 chrono = "0.4"
+# For the MCP surface only: image content in a JSON-RPC reply must be
+# base64. The UI itself still uses no data: URIs (thumbnails go over thumb://).
+base64 = "0.22"
 # Only the sync primitives (the thumb-generation semaphore); tokio itself is
 # already in the tree via tauri.
 tokio = { version = "1", features = ["sync"] }
@@ -29,4 +32,9 @@ features = [
     "Win32_UI_WindowsAndMessaging",
     "Win32_Graphics_Gdi",
     "Win32_System_LibraryLoader",
+    "Win32_System_Pipes",
+    "Win32_System_IO",
+    "Win32_Security",
+    "Win32_UI_Shell",
+    "Win32_Storage_FileSystem",
 ]

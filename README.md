@@ -53,8 +53,22 @@ shell.md, data.md). @docs/app.md is the running "what's actually built" ledger;
   thread pool, keep running when you navigate away, stream partial results
   (piles form on screen mid-scan), and are all visible in the header Tasks
   button. The design and the Lightroom research behind it: @docs/async.md.
-- **Culling basics**: click a pile to open it full-screen (the loupe), arrow
-  keys to move, P/X/U to pick/reject/clear — flags persist and reach XMP.
+- **Culling basics**: click a pile to open a **drawer** (a bottom sheet — the
+  collection grid stays visible and interactive above it, so dragging a photo
+  out onto another stack works), arrow keys to move, P/X/U to pick/reject/
+  clear, C to pin the collection's cover — flags persist and reach XMP.
+  Rubber-band select (drag over empty space; shift adds; ctrl toggles one)
+  works both on the collection grid (whole stacks) and inside the drawer
+  (individual frames). Key bindings are a lookup table, not hard-coded, and
+  persist overrides to the catalog.
+- **Texture/Clarity/Dehaze/Encrisp** are real now, not per-pixel-only
+  approximations pretending to be them: `load_image` builds a mip-chain blur
+  pyramid after demosaic, and the display shader samples it as a genuine
+  neighbour-pixel blur. Encrisp is a second, spatially-adaptive dehaze
+  (dark-channel-prior-style) alongside the original single-setting Dehaze. A
+  256-bucket histogram runs as a GPU compute shader sharing the exact same
+  grading math as the display shader. Develop edits are undoable (Ctrl+Z),
+  kept per photo for the session even if you leave and come back.
 
 ## What's known-unknown, or left undone
 
@@ -67,9 +81,13 @@ Be honest with yourself about these; they're where the dragons are.
 - **The demosaic is GPU but simple** — a WGSL compute pass collapses each Bayer
   quad to one pixel at half resolution in a few ms (was ~950 ms on the CPU).
   Quality-grade interpolation (AMaZE/RCD) and full-res-for-zoom are still ahead.
-- **Develop is per-pixel only.** Texture/Clarity/Dehaze, sharpening, denoise all
-  need neighbour-pixel passes that don't exist yet (they're shown greyed, not
-  faked). No crop, masks, or HDR merge yet — all specced, none built.
+- **Texture/Clarity/Dehaze/Encrisp are approximations, not the reference
+  algorithms.** They're real neighbour-pixel ops now (a GPU blur pyramid), but
+  Clarity/Texture use a local-contrast ratio rather than a true Local
+  Laplacian filter (can overshoot slightly at hard edges), and Encrisp's dehaze
+  uses a coarse/sharp mip blend rather than a proper guided filter. Sharpening
+  and denoise (Detail panel) still need their own pass and don't exist at all.
+  No crop, masks, or HDR merge yet — all specced, none built. See @TODO.md.
 - **Grouping uses a hand-rolled image descriptor**, not the CLIP embedding the
   spec envisions; its cross-time merge only reaches ~8 minutes.
 - **UI state is in memory**: reopening returns to Home.
@@ -78,6 +96,91 @@ Be honest with yourself about these; they're where the dragons are.
   frames.
 
 The authoritative, up-to-date gap list lives at the end of @docs/app.md.
+
+## Lessons learned (the hard way)
+
+Real gotchas hit while building this, worth knowing before you rediscover
+them yourself:
+
+- **Any Claude Code / agent shell on this machine sees a different
+  `%APPDATA%` than the user does.** The desktop app's MSIX packaging silently
+  redirects a spawned process's AppData I/O into a container the user's own
+  launches (Start menu, taskbar, Explorer) never see — same path strings, two
+  different universes. This produced a full "the catalog got wiped!!" scare
+  that turned out to be nothing: the agent's test runs and the user's real
+  launches were reading and writing entirely different files. Full landmine
+  note, and the escape hatch (`explorer.exe <bat>` to reach the real one):
+  @docs/app.md's opening warning block, @docs/incident-2026-08-08-appdata-and-review.md.
+- **A third-party decoder can panic, not just return `Err`.** `rawler`
+  crashes (`index out of bounds`) on an in-camera HDR-merged DNG's
+  thumbnail-extraction path — a real file from a real shoot, not a fuzzer
+  input. A panic unwinds straight past any `Result` handling, so it doesn't
+  matter how carefully the caller checks return values; only
+  `std::panic::catch_unwind` at the actual decode call sites (now in both
+  `crates/library`'s fingerprint scan and `crates/ingest`'s thumbnail
+  generation) stops one unusual file from taking down a whole background
+  task. Assume any raw/thumbnail decoder can do this and wrap accordingly.
+- **The Develop viewport is a native Win32 window, not a DOM element** — so
+  no JS event listener (mouse buttons, anything) ever fires for input that
+  lands on the photo itself, which is most of that screen. Anything that
+  needs to react to input there has to be handled in the native window
+  procedure (`viewport_wndproc` in `app/src-tauri/src/main.rs`) and forwarded
+  to the frontend as a Tauri event — see the mouse-back-button handling for
+  the pattern.
+- **WGSL has no `#include`.** To share grading math between the display
+  fragment shader and the histogram compute shader without hand-duplicating
+  it (and having the copies drift), Rust concatenates `pipeline_common.wgsl`
+  onto each stage-specific shader source at `create_shader_module` time (see
+  `Viewport::new`/`HistogramPass::new` in `crates/pipeline/src/lib.rs`). Also:
+  `textureSample` (automatic mip LOD via screen-space derivatives) is
+  fragment-stage only — a compute shader must use `textureSampleLevel` or
+  `textureLoad` with an explicit LOD, which matters the moment you try to
+  share a function between the two stages.
+
+## Working conventions
+
+**Commit often — an unfinished or unverified feature is not a reason to wait.**
+A commit is a restore point, not a certification; anything can be amended,
+reworded or rebased later, and this repo has no remote, so uncommitted work has
+exactly one copy. Say plainly in the message what is unverified. A day's work
+sitting in a dirty tree is a worse outcome than a commit you later revise.
+
+**Keep the docs true in the same commit as the change.** Before each commit,
+re-read whatever documents your change touched — @README.md, @ARCHITECTURE.md,
+@docs/app.md, @TODO.md, @docs/architecture/*.md — and fix anything it just made
+wrong. Docs here are load-bearing: they are how the next session knows what is
+real, and a stale one costs more than no doc at all.
+
+**Delete finished work from the lists.** @TODO.md and @CODE-REVIEW-FINDINGS.md
+should describe what is still true. A fixed bug left on a list gets re-read,
+re-investigated and re-explained by whoever comes next — the review findings
+were mistaken for an open list of ten data-loss bugs long after nine were
+closed. Remove it, or move it to the commit message where it belongs.
+
+## MCP surface conventions
+
+Storylight exposes an MCP server (`storylight.exe --mcp`, @app/src-tauri/src/mcp.rs)
+so an assistant can ask the app about itself. Tools are named and shaped like a
+REST API, not like a remote procedure call:
+
+- **`verb_noun`**, and prefer the small set of verbs a resource actually
+  supports: `list_collections`, `get_sheet`, `create_pile`, `update_pile`,
+  `delete_pile`. The noun is the resource; the verb is what you are doing to
+  it. Not `sheet_for_stack` or `do_grouping_scan`.
+- **Address resources by their public id — the `uuid`, never the rowid.**
+  Integers are a position in one catalog; they collide the moment two catalogs
+  meet and mean nothing in a URL.
+- **RPC-shaped tools are a last resort**, and image processing is where they
+  will legitimately show up ("apply this edit", "render at this size") because
+  the operation genuinely is a verb with no resource behind it. Reach for a
+  resource first; when you can't, say so in the tool description.
+- **Anything slow returns a task resource, not a blocked call.** Give it a
+  status (`in_progress`, `done`, `failed`), a percentage where one is
+  meaningful, and a result reference when it finishes. Pair it with
+  `list_tasks` and, where the operation can sensibly be stopped,
+  `cancel_task`. The app already has a task registry for exactly this
+  (@app/src-tauri/src/tasks.rs, feeding the header Tasks button) — an MCP task
+  should be the same object, not a parallel one.
 
 ## How to compile and run
 
