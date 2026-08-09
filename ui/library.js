@@ -455,6 +455,15 @@ listen("library://scan-partial", (ev) => {
     pendingRegroup = true;
     return;
   }
+  if (dragState) {
+    // Nor out from under a drag. Re-rendering replaces the .stack being
+    // dragged, so its pointerup listener dies with it and `finish` never
+    // runs — leaving the ghost stuck to the cursor with nothing to drop on.
+    // A big collection streams a partial about once a second for as long as
+    // the scan lasts, so this is the common case, not a rare race.
+    pendingRegroup = true;
+    return;
+  }
   renderCollectionLive();
 });
 
@@ -1363,6 +1372,23 @@ function wireFrameDrag(fig, g, panel) {
 /// also give us a ghost that actually follows the cursor.
 let dragState = null;
 
+/// Last resort: a drag's cleanup lives on the .stack element, so if that
+/// element is ever removed mid-drag (a re-render from a path that does not
+/// check `dragState`), its pointerup never fires and the ghost is orphaned —
+/// glued to the cursor, droppable on nothing. This catches the release at the
+/// window instead and clears up. It is a net, not the fix: the fix is not
+/// re-rendering during a drag.
+window.addEventListener("pointerup", () => {
+  if (!dragState) return;
+  if (dragState.stack.isConnected) return; // its own handler will run
+  if (dragState.ghost) dragState.ghost.remove();
+  dragState = null;
+  if (pendingRegroup) {
+    pendingRegroup = false;
+    renderCollectionLive();
+  }
+});
+
 function wireStackDrag(g, stack) {
   if (!stack) return;
 
@@ -1431,15 +1457,30 @@ function wireStackDrag(g, stack) {
     if (state.ghost) state.ghost.remove();
     if (state.target) state.target.classList.remove("drop-target");
 
+    // A scan partial that arrived mid-drag was held back; apply it now,
+    // unless this drag is about to re-render anyway by merging.
+    const applyDeferred = () => {
+      if (pendingRegroup) {
+        pendingRegroup = false;
+        renderCollectionLive();
+      }
+    };
+
     if (!state.moved) {
       // A click, not a drag: fly the pile open into the loupe.
       expandStack(g, stack);
       return;
     }
-    if (!state.target) return;
+    if (!state.target) {
+      applyDeferred();
+      return;
+    }
 
     const targetKey = state.target.closest(".grouping")?.dataset.key;
-    if (!targetKey || targetKey === g.key) return;
+    if (!targetKey || targetKey === g.key) {
+      applyDeferred();
+      return;
+    }
 
     const keys = new Set([g.key, targetKey]);
     // A dragged member of a selection brings the rest of the selection along.

@@ -24,7 +24,7 @@ fn err<E: std::fmt::Display>(e: E) -> String {
 /// own twelve children and 33 scratch directories, and was genuinely hard to
 /// find. Nesting only helps if the root stops repeating what the nesting
 /// already shows.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn library_collections(
     cat: tauri::State<'_, CatalogState>,
 ) -> Result<Vec<lib::Collection>, String> {
@@ -54,7 +54,7 @@ pub fn library_collections(
 ///
 /// Direct children only: `Safari/Butterflies` is Safari's child, but anything
 /// deeper belongs to whichever collection actually contains it.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn library_child_collections(
     cat: tauri::State<'_, CatalogState>,
     path: String,
@@ -183,7 +183,7 @@ fn seed_sidecars(cat: &storylight_catalog::Catalog, dir: &str) {
 
 /// Read one collection and cluster it into groupings, applying any stored
 /// names, merges and splits.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn library_scan(
     cat: tauri::State<'_, CatalogState>,
     path: String,
@@ -374,7 +374,7 @@ pub fn library_name_grouping(
     Ok(())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn library_merge_groupings(
     cat: tauri::State<'_, CatalogState>,
     path: String,
@@ -387,7 +387,7 @@ pub fn library_merge_groupings(
     library_scan(cat, path, params)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn library_split_grouping(
     cat: tauri::State<'_, CatalogState>,
     path: String,
@@ -602,7 +602,7 @@ fn sample_frames(dir: &str, k: usize) -> Vec<String> {
 /// Everything the home screen shows: recent collections, a few random manual
 /// piles, and recently-viewed photos. Read-only; missing files/folders are
 /// skipped so the home screen never shows dead tiles.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn home_data(cat: tauri::State<'_, CatalogState>) -> HomeData {
     let colls = cat.0.collections().unwrap_or_default();
     let known: std::collections::HashMap<String, String> = colls
@@ -743,7 +743,7 @@ pub async fn library_quality(path: String) -> Result<std::collections::BTreeMap<
 }
 
 /// Carve a set of frames into a new pile within the same collection.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn library_new_pile(
     cat: tauri::State<'_, CatalogState>,
     path: String,
@@ -769,7 +769,7 @@ pub fn library_new_pile(
 
 /// Dissolve a manual pile back into automatic clustering. `files` identifies it
 /// (any of its frames); the pile containing them for this collection is removed.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn library_dissolve_pile(
     cat: tauri::State<'_, CatalogState>,
     path: String,
@@ -923,7 +923,7 @@ fn cleanup(dest: &Path, files: &[String]) {
 
 /// Undo manual merges, splits and piles for one collection, returning to what
 /// similarity detection produced on its own.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn library_reset_groupings(
     cat: tauri::State<'_, CatalogState>,
     path: String,
