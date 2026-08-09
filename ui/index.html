@@ -23,11 +23,17 @@
       color: var(--text);
       font: 13px/1.5 "Segoe UI", system-ui, sans-serif;
       display: grid;
-      grid-template-rows: 44px 1fr;
+      /* Rows are pinned explicitly rather than auto-placed: the warning
+         banner is an optional middle row, and when it is display:none its
+         row collapses to 0 while the active view keeps the 1fr row. Without
+         the pinning, inserting the banner pushed the view into an implicit
+         third row and the banner ate the whole screen. */
+      grid-template-rows: 44px auto 1fr;
       user-select: none;
       overflow: hidden;
     }
     header {
+      grid-row: 1;
       display: flex; align-items: center; gap: 16px;
       padding: 0 14px; border-bottom: 1px solid var(--line);
     }
@@ -48,7 +54,7 @@
     .icon-btn:hover { color: var(--text); border-color: var(--dim); }
 
     /* ---------------- views ---------------- */
-    .view { display: none; overflow: hidden; }
+    .view { display: none; overflow: hidden; grid-row: 3; }
     .view.active { display: grid; }
 
     /* develop */
@@ -592,10 +598,14 @@
     /* Shown when Lightroom is running too — both apps writing the same XMP
        sidecars is a conflict nobody has designed for. Advisory, not a block. */
     .lr-warning {
+      grid-row: 2;
       display: flex; gap: 10px; align-items: baseline;
       padding: 8px 14px; line-height: 1.45;
       background: #3a2f1c; color: #e8d9b8; border-bottom: 1px solid #5c4a28;
     }
+    /* `display: flex` above outranks the UA stylesheet's [hidden] rule, so
+       without this the banner is visible until the first check answers. */
+    .lr-warning[hidden] { display: none; }
     .lr-warning b { color: #f2e2bd; }
     .lr-warning .icon-btn { margin-left: auto; align-self: center; color: #c9b888; }
     .checkline { display: flex; gap: 8px; align-items: flex-start; margin-bottom: 14px; }
@@ -639,9 +649,9 @@
     <button class="icon-btn" id="open-settings" title="Import settings">&#9881;</button>
   </header>
   <div id="lr-warning" class="lr-warning" hidden>
-    <b>Lightroom seems to also be running.</b> If that's true, PLEASE don't edit files in both Lightroom and
-    Storylight. It's not clear what would happen, and we don't feel like handling that in the code &mdash;
-    we'd rather write features.
+    <span><b>Lightroom seems to also be running.</b> If that's true, PLEASE don't edit files in both Lightroom
+      and Storylight. It's not clear what would happen, and we don't feel like handling that in the code
+      &mdash; we'd rather write features.</span>
     <button class="icon-btn" id="lr-warning-close" title="Dismiss until it next regains focus">&times;</button>
   </div>
 
