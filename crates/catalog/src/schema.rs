@@ -27,7 +27,7 @@ use anyhow::{bail, Context, Result};
 use rusqlite::{Connection, OptionalExtension, Transaction};
 
 /// The schema this build writes and understands.
-pub const CURRENT_VERSION: i64 = 4;
+pub const CURRENT_VERSION: i64 = 5;
 
 /// Bring `conn` up to [`CURRENT_VERSION`], or explain why it cannot.
 pub fn migrate(conn: &mut Connection, db_path: &std::path::Path) -> Result<()> {
@@ -99,6 +99,7 @@ fn apply(tx: &Transaction, version: i64) -> Result<()> {
         2 => v2_legacy_columns(tx),
         3 => v3_portable_paths(tx),
         4 => v4_stable_ids(tx),
+        5 => v5_timestamps(tx),
         other => bail!("no migration defined for schema v{other}"),
     }
 }
@@ -224,6 +225,161 @@ fn v4_stable_ids(tx: &Transaction) -> Result<()> {
 
         tx.execute(
             &format!("CREATE UNIQUE INDEX IF NOT EXISTS idx_{table}_uuid ON {table}(uuid)"),
+            [],
+        )?;
+    }
+    Ok(())
+}
+
+/// One table's timestamp treatment. Everything about v5 that is not uniform
+/// across the schema lives here rather than in the loop.
+struct Stamped {
+    table: &'static str,
+    /// SQL for `updated_at`'s "now". Seconds everywhere but `develop_edits`.
+    now: &'static str,
+    /// Where a backfilled `created_at` comes from for rows that predate the
+    /// column. `None` means "no better answer than now".
+    seed: Option<&'static str>,
+    /// When set, the update trigger is `AFTER UPDATE OF <these>` — it fires
+    /// only when one of these columns is named in the `SET` clause. Used to
+    /// keep pure bookkeeping writes from counting as modifications.
+    content: Option<&'static str>,
+}
+
+/// Unix seconds — the unit for every timestamp in the catalog except one.
+const NOW_SECS: &str = "unixepoch()";
+
+/// Unix milliseconds, for `develop_edits.updated_at` alone.
+const NOW_MILLIS: &str = "CAST(unixepoch('subsec') * 1000 AS INTEGER)";
+
+const STAMPED: &[Stamped] = &[
+    Stamped { table: "meta", now: NOW_SECS, seed: None, content: None },
+    Stamped { table: "settings", now: NOW_SECS, seed: None, content: None },
+    Stamped { table: "collections", now: NOW_SECS, seed: None, content: None },
+    Stamped { table: "labels", now: NOW_SECS, seed: None, content: None },
+    Stamped { table: "names", now: NOW_SECS, seed: None, content: None },
+    Stamped { table: "merges", now: NOW_SECS, seed: None, content: None },
+    Stamped { table: "splits", now: NOW_SECS, seed: None, content: None },
+    Stamped { table: "piles", now: NOW_SECS, seed: None, content: None },
+    Stamped { table: "pile_members", now: NOW_SECS, seed: None, content: None },
+    // Both of these already carry a timestamp of their own, and it is a
+    // better answer for a backfilled `created_at` than "now" is.
+    // `imported_at` is a datetime string; `unixepoch()` returns NULL rather
+    // than failing if one does not parse, hence the COALESCE.
+    Stamped {
+        table: "imports",
+        now: NOW_SECS,
+        seed: Some("COALESCE(unixepoch(imported_at), unixepoch())"),
+        content: None,
+    },
+    Stamped { table: "recents", now: NOW_SECS, seed: Some("viewed_at"), content: None },
+    // The two exceptions, and the reason `Stamped` has a `content` field.
+    //
+    // `photos.updated_at` and `develop_edits.updated_at` are not decoration:
+    // the XMP sidecar drain reads a stamp, writes the sidecar, then clears
+    // the dirty bit only if the stamp is still what it read
+    // (`clear_dirty_if_unchanged`), and the reconcile pass compares the stamp
+    // against the sidecar's mtime to decide which side wins. A blanket
+    // trigger would bump the stamp on the `xmp_dirty=0` write itself, making
+    // a bookkeeping write look like an edit and letting the catalog win a
+    // conflict it should lose. `AFTER UPDATE OF <content columns>` keeps the
+    // trigger off those writes. The cost is that a column added later must be
+    // added to this list too, or edits to it will not stamp.
+    Stamped {
+        table: "photos",
+        now: NOW_SECS,
+        seed: None,
+        content: Some("path, collection_id, filename, mtime, size, flag, label_slot, decode_error"),
+    },
+    Stamped {
+        table: "develop_edits",
+        // Milliseconds: this column predates the convention, and the drain
+        // compares it exactly, so it keeps its unit. Writers set it
+        // explicitly on every edit; the trigger is the backstop for a writer
+        // that forgets.
+        now: NOW_MILLIS,
+        seed: None,
+        content: Some("params, params_version"),
+    },
+];
+
+/// v5 — `created_at` and `updated_at` on every table, maintained by the
+/// database rather than by whoever happens to be writing.
+///
+/// Before this, timestamps were ad hoc: `collections` and `piles` had
+/// `created_at`, `photos` and `develop_edits` had `updated_at`, `imports` had
+/// `imported_at`, `recents` had `viewed_at`, and seven tables had nothing at
+/// all — so "when did this row appear?" was answerable for some rows and not
+/// others. That question turned out to matter: 115 of 120 collections were
+/// registered in one two-second burst by the corruption rebuild on
+/// 2026-08-09, and `created_at` is the only reason that is knowable.
+///
+/// Both columns are unix **seconds** (the exception is noted on [`STAMPED`]),
+/// and both are stamped by trigger rather than at the call sites, for the same
+/// reason v4's uuid is: `photos` alone is inserted from four different paths,
+/// and a new one must not be able to produce a row with no timestamps.
+///
+/// Two SQLite constraints shape the implementation:
+///
+/// - **`ALTER TABLE ADD COLUMN` cannot take a non-constant `DEFAULT`**, so
+///   `unixepoch()` is not available to it. The column arrives nullable,
+///   existing rows are backfilled once, and the insert trigger stamps
+///   everything from there on. A catalog that migrated therefore has nullable
+///   timestamp columns where a fresh one has `NOT NULL DEFAULT (unixepoch())`
+///   — the same shape difference v4's `uuid` already has. Both are always
+///   populated in practice; only a table rebuild could unify the declaration,
+///   which is not worth doing to two dozen columns.
+/// - **There is no `ON UPDATE` clause**, which is why `updated_at` needs an
+///   `AFTER UPDATE` trigger at all. Each one is guarded with
+///   `WHEN NEW.updated_at IS OLD.updated_at`, so a writer that sets the
+///   column explicitly wins, and the trigger's own write cannot re-fire it.
+fn v5_timestamps(tx: &Transaction) -> Result<()> {
+    for spec in STAMPED {
+        let t = spec.table;
+        for column in ["created_at", "updated_at"] {
+            if !has_column(tx, t, column)? {
+                tx.execute(&format!("ALTER TABLE {t} ADD COLUMN {column} INTEGER"), [])?;
+            }
+        }
+
+        // Backfill. A row that predates the column has no recoverable
+        // creation time beyond what the table already stored, so `seed` is
+        // the best available answer and "now" is the fallback: a lie about
+        // the past, but a consistent one, and better than a NULL every
+        // consumer has to special-case.
+        let seed = spec.seed.unwrap_or(NOW_SECS);
+        tx.execute(&format!("UPDATE {t} SET created_at = {seed} WHERE created_at IS NULL"), [])?;
+        // `updated_at` starts equal to `created_at` — an unmodified row, which
+        // is what these are. Guarded by the NULL check, so the two tables that
+        // already had a populated `updated_at` (including the one in
+        // milliseconds) keep every value they had.
+        tx.execute(
+            &format!("UPDATE {t} SET updated_at = created_at WHERE updated_at IS NULL"),
+            [],
+        )?;
+
+        let now = spec.now;
+        tx.execute(
+            &format!(
+                "CREATE TRIGGER IF NOT EXISTS {t}_stamp_insert AFTER INSERT ON {t}
+                 WHEN NEW.created_at IS NULL OR NEW.updated_at IS NULL
+                 BEGIN UPDATE {t}
+                         SET created_at = COALESCE(NEW.created_at, {NOW_SECS}),
+                             updated_at = COALESCE(NEW.updated_at, {now})
+                       WHERE rowid = NEW.rowid; END"
+            ),
+            [],
+        )?;
+
+        // `rowid` rather than a primary key: half these tables key on a text
+        // or composite primary key, and every one of them is a rowid table.
+        let of = spec.content.map(|c| format!(" OF {c}")).unwrap_or_default();
+        tx.execute(
+            &format!(
+                "CREATE TRIGGER IF NOT EXISTS {t}_stamp_update AFTER UPDATE{of} ON {t}
+                 WHEN NEW.updated_at IS OLD.updated_at
+                 BEGIN UPDATE {t} SET updated_at = {now} WHERE rowid = NEW.rowid; END"
+            ),
             [],
         )?;
     }

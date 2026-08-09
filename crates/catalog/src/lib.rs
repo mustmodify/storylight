@@ -50,20 +50,32 @@ pub fn catalog_path() -> PathBuf {
     appdata_dir().join("catalog.slcat")
 }
 
+/// Every table carries `created_at` and `updated_at` in unix **seconds**,
+/// stamped by the database itself (see [`schema::v5_timestamps`] for the
+/// triggers and the two exceptions). `develop_edits.updated_at` is the one
+/// column in milliseconds, because it predates the convention and is a
+/// version token the sidecar drain compares exactly.
 const SCHEMA: &str = r#"
-CREATE TABLE IF NOT EXISTS meta      (key TEXT PRIMARY KEY, value TEXT NOT NULL);
-CREATE TABLE IF NOT EXISTS settings  (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS meta      (key TEXT PRIMARY KEY, value TEXT NOT NULL,
+  created_at INTEGER NOT NULL DEFAULT (unixepoch()),
+  updated_at INTEGER NOT NULL DEFAULT (unixepoch()));
+CREATE TABLE IF NOT EXISTS settings  (key TEXT PRIMARY KEY, value TEXT NOT NULL,
+  created_at INTEGER NOT NULL DEFAULT (unixepoch()),
+  updated_at INTEGER NOT NULL DEFAULT (unixepoch()));
 CREATE TABLE IF NOT EXISTS collections (
   id INTEGER PRIMARY KEY,
   path TEXT NOT NULL UNIQUE COLLATE NOCASE,
   name TEXT NOT NULL,
   source TEXT NOT NULL DEFAULT 'registered' CHECK (source IN ('import','registered')),
   cover_path TEXT,
-  created_at INTEGER NOT NULL DEFAULT (unixepoch()));
+  created_at INTEGER NOT NULL DEFAULT (unixepoch()),
+  updated_at INTEGER NOT NULL DEFAULT (unixepoch()));
 CREATE TABLE IF NOT EXISTS labels (
   slot INTEGER PRIMARY KEY CHECK (slot BETWEEN 1 AND 8),
   color TEXT NOT NULL,
-  name TEXT NOT NULL);
+  name TEXT NOT NULL,
+  created_at INTEGER NOT NULL DEFAULT (unixepoch()),
+  updated_at INTEGER NOT NULL DEFAULT (unixepoch()));
 CREATE TABLE IF NOT EXISTS photos (
   id INTEGER PRIMARY KEY,
   path TEXT NOT NULL UNIQUE COLLATE NOCASE,
@@ -72,28 +84,47 @@ CREATE TABLE IF NOT EXISTS photos (
   mtime INTEGER, size INTEGER,
   flag INTEGER NOT NULL DEFAULT 0 CHECK (flag IN (-1,0,1)),
   label_slot INTEGER REFERENCES labels(slot) ON DELETE SET NULL,
+  created_at INTEGER NOT NULL DEFAULT (unixepoch()),
   updated_at INTEGER NOT NULL DEFAULT (unixepoch()),
   xmp_dirty INTEGER NOT NULL DEFAULT 0);
 CREATE INDEX IF NOT EXISTS idx_photos_collection ON photos(collection_id);
 CREATE TABLE IF NOT EXISTS imports (key TEXT PRIMARY KEY, destination TEXT NOT NULL,
   imported_at TEXT NOT NULL, file_count INTEGER NOT NULL, verified INTEGER NOT NULL,
-  content_hash TEXT NOT NULL, copies TEXT NOT NULL DEFAULT '[]');
+  content_hash TEXT NOT NULL, copies TEXT NOT NULL DEFAULT '[]',
+  created_at INTEGER NOT NULL DEFAULT (unixepoch()),
+  updated_at INTEGER NOT NULL DEFAULT (unixepoch()));
 CREATE TABLE IF NOT EXISTS names (scope TEXT NOT NULL CHECK (scope IN ('event','grouping')),
-  key TEXT NOT NULL, name TEXT NOT NULL, PRIMARY KEY (scope, key));
-CREATE TABLE IF NOT EXISTS merges (id INTEGER PRIMARY KEY, scope TEXT NOT NULL, keys TEXT NOT NULL);
+  key TEXT NOT NULL, name TEXT NOT NULL,
+  created_at INTEGER NOT NULL DEFAULT (unixepoch()),
+  updated_at INTEGER NOT NULL DEFAULT (unixepoch()),
+  PRIMARY KEY (scope, key));
+CREATE TABLE IF NOT EXISTS merges (id INTEGER PRIMARY KEY, scope TEXT NOT NULL, keys TEXT NOT NULL,
+  created_at INTEGER NOT NULL DEFAULT (unixepoch()),
+  updated_at INTEGER NOT NULL DEFAULT (unixepoch()));
 CREATE TABLE IF NOT EXISTS splits (scope TEXT NOT NULL, key TEXT NOT NULL, filename TEXT NOT NULL,
+  created_at INTEGER NOT NULL DEFAULT (unixepoch()),
+  updated_at INTEGER NOT NULL DEFAULT (unixepoch()),
   PRIMARY KEY (scope, key, filename));
 CREATE TABLE IF NOT EXISTS piles (id INTEGER PRIMARY KEY,
   collection_id INTEGER NOT NULL REFERENCES collections(id) ON DELETE CASCADE,
-  name TEXT, created_at INTEGER NOT NULL DEFAULT (unixepoch()));
+  name TEXT,
+  created_at INTEGER NOT NULL DEFAULT (unixepoch()),
+  updated_at INTEGER NOT NULL DEFAULT (unixepoch()));
 CREATE TABLE IF NOT EXISTS pile_members (pile_id INTEGER NOT NULL REFERENCES piles(id) ON DELETE CASCADE,
-  filename TEXT NOT NULL, PRIMARY KEY (pile_id, filename));
+  filename TEXT NOT NULL,
+  created_at INTEGER NOT NULL DEFAULT (unixepoch()),
+  updated_at INTEGER NOT NULL DEFAULT (unixepoch()),
+  PRIMARY KEY (pile_id, filename));
 CREATE TABLE IF NOT EXISTS recents (kind TEXT NOT NULL CHECK (kind IN ('collection','photo')),
-  path TEXT NOT NULL COLLATE NOCASE, viewed_at INTEGER NOT NULL, PRIMARY KEY (kind, path));
+  path TEXT NOT NULL COLLATE NOCASE, viewed_at INTEGER NOT NULL,
+  created_at INTEGER NOT NULL DEFAULT (unixepoch()),
+  updated_at INTEGER NOT NULL DEFAULT (unixepoch()),
+  PRIMARY KEY (kind, path));
 CREATE TABLE IF NOT EXISTS develop_edits (
   path TEXT PRIMARY KEY COLLATE NOCASE,
   params TEXT NOT NULL,
   params_version INTEGER NOT NULL DEFAULT 1,
+  created_at INTEGER NOT NULL DEFAULT (unixepoch()),
   updated_at INTEGER NOT NULL,
   xmp_dirty INTEGER NOT NULL DEFAULT 1);
 "#;

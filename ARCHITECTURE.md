@@ -62,6 +62,12 @@ worth knowing before touching either:
   `canon`, `dir_prefix` and `join` exist because doing it by hand produced two
   separate data-loss bugs. Windows accepts forward slashes, so nothing converts
   on the way to the filesystem; only display does.
+- **Every table has `created_at` and `updated_at`**, in unix seconds, stamped
+  by the database (column defaults and triggers — SQLite has no `ON UPDATE`),
+  not by callers. Two columns are exceptions with reasons attached; both are
+  documented on `STAMPED` in @crates/catalog/src/schema.rs and in
+  @docs/architecture/data.md. A new table gets both, and adding a column to
+  `photos` or `develop_edits` means updating that table's content-column list.
 - **Schema changes go through the numbered ladder** in
   @crates/catalog/src/schema.rs. The version is read at open, each step runs in
   its own transaction and is stamped only on success, and a catalog from a
