@@ -4558,9 +4558,7 @@ name = "storylight"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "base64 0.22.1",
  "chrono",
- "rayon",
  "serde",
  "serde_json",
  "storylight-ingest",
@@ -4569,6 +4567,7 @@ dependencies = [
  "tauri",
  "tauri-build",
  "tauri-plugin-dialog",
+ "tokio",
  "windows 0.61.3",
 ]
 

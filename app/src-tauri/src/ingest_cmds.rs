@@ -6,7 +6,6 @@
 
 use std::path::PathBuf;
 
-use base64::Engine;
 use storylight_ingest as ing;
 use tauri::Emitter;
 
@@ -123,37 +122,6 @@ pub fn ingest_relink(key: String, new_path: String) -> Result<(), String> {
         .ok_or("No import record for this event.")?;
     rec.destination = new_path;
     ing::save_ledger(&l).map_err(err)
-}
-
-/// Thumbnails as data URIs. Called in batches by the UI so a 500-frame group
-/// streams in rather than blocking on one huge payload.
-#[tauri::command]
-pub fn ingest_thumbs(paths: Vec<String>, max_px: u32) -> Vec<Option<String>> {
-    use rayon::prelude::*;
-    let t0 = std::time::Instant::now();
-    let n = paths.len();
-    let out: Vec<Option<String>> = paths
-        .par_iter()
-        .map(|p| {
-            ing::thumbnail_cached(p, max_px).ok().map(|bytes| {
-                format!(
-                    "data:image/jpeg;base64,{}",
-                    base64::engine::general_purpose::STANDARD.encode(bytes)
-                )
-            })
-        })
-        .collect();
-    // Thumbnails stream in small batches, so this fires constantly — only note a
-    // batch that runs pathologically slow (cold disk, oversized files), to keep
-    // the log quiet during normal scrolling.
-    let ms = t0.elapsed().as_secs_f64() * 1000.0;
-    if ms > 1500.0 {
-        crate::applog::warn(
-            "perf",
-            &format!("ingest_thumbs slow — {n} thumbs in {ms:.0} ms ({:.0} ms/thumb)", ms / n.max(1) as f64),
-        );
-    }
-    out
 }
 
 /// Where a group would land, given its name and the folder template.

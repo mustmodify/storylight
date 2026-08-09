@@ -350,22 +350,33 @@ fn thumb_cache_key(path: &str, max_px: u32) -> Option<String> {
     Some(h.finalize().to_hex().to_string())
 }
 
+/// Cache-read-only half of `thumbnail_cached`: the bytes if they are already
+/// on disk, no generation. Lets the thumb protocol serve warm tiles without
+/// queueing behind cold decodes.
+pub fn thumbnail_cache_try(path: &str, max_px: u32) -> Option<Vec<u8>> {
+    let k = thumb_cache_key(path, max_px)?;
+    let bytes = fs::read(thumb_cache_dir().join(format!("{k}.jpg"))).ok()?;
+    if bytes.is_empty() {
+        return None;
+    }
+    Some(bytes)
+}
+
 /// Thumbnail bytes, from cache when possible.
 pub fn thumbnail_cached(path: &str, max_px: u32) -> Result<Vec<u8>> {
-    let key = thumb_cache_key(path, max_px);
-    if let Some(k) = &key {
-        let f = thumb_cache_dir().join(format!("{k}.jpg"));
-        if let Ok(bytes) = fs::read(&f) {
-            if !bytes.is_empty() {
-                return Ok(bytes);
-            }
-        }
+    if let Some(bytes) = thumbnail_cache_try(path, max_px) {
+        return Ok(bytes);
     }
     let bytes = thumbnail_jpeg(path, max_px)?;
-    if let Some(k) = key {
+    if let Some(k) = thumb_cache_key(path, max_px) {
         let dir = thumb_cache_dir();
         let _ = fs::create_dir_all(&dir);
-        let _ = fs::write(dir.join(format!("{k}.jpg")), &bytes);
+        // Write-then-rename so a parallel reader can never see a half-written
+        // file (rename over an existing file is atomic on Windows).
+        let tmp = dir.join(format!("{k}.jpg.tmp.{}", std::process::id()));
+        if fs::write(&tmp, &bytes).is_ok() {
+            let _ = fs::rename(&tmp, dir.join(format!("{k}.jpg")));
+        }
     }
     Ok(bytes)
 }

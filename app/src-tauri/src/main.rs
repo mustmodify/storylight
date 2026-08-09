@@ -229,10 +229,95 @@ fn tasks_list() -> Vec<tasks::TaskInfo> {
     tasks::list()
 }
 
+// ------------------------------------------------------------ thumb protocol
+
+/// Cold thumbnail generations in flight at once. Cache hits bypass the permit
+/// entirely, so a warm scroll never queues; 4 keeps a first-scroll burst of
+/// ~40 tiles from saturating the disk and CPU.
+static THUMB_GEN_SEM: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
+
+fn thumb_ok(bytes: Vec<u8>) -> tauri::http::Response<Vec<u8>> {
+    // One line on the first serve proves the protocol wiring in the log
+    // without per-thumb noise.
+    static FIRST: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+    if FIRST.swap(false, std::sync::atomic::Ordering::Relaxed) {
+        applog::sys(&format!("thumb:// serving (first hit: {} KB)", bytes.len() / 1024));
+    }
+    tauri::http::Response::builder()
+        .status(200)
+        .header("Content-Type", "image/jpeg")
+        // WebView2 honors this inconsistently on custom schemes, but Chromium's
+        // per-document image cache dedups by URL regardless, and a miss is one
+        // ~45 KB read from our own disk cache.
+        .header("Cache-Control", "public, max-age=604800, immutable")
+        .body(bytes)
+        .expect("static response parts")
+}
+
+fn thumb_not_found() -> tauri::http::Response<Vec<u8>> {
+    // Deliberately no Cache-Control: a thumb on a removable card must recover
+    // after the card is re-inserted, not cache the failure.
+    tauri::http::Response::builder()
+        .status(404)
+        .body(Vec::new())
+        .expect("static response parts")
+}
+
+/// Serve `thumb://localhost/?path=<abs>&px=<n>` from the on-disk JPEG cache,
+/// generating on miss. Every code path must produce a response — an unanswered
+/// request leaves the WebView2 deferral pending forever.
+async fn thumb_response(uri: &str) -> tauri::http::Response<Vec<u8>> {
+    let Ok(url) = tauri::Url::parse(uri) else {
+        return thumb_not_found();
+    };
+    let mut path: Option<String> = None;
+    let mut px: u32 = 320;
+    for (k, v) in url.query_pairs() {
+        match k.as_ref() {
+            "path" => path = Some(v.into_owned()),
+            "px" => px = v.parse().unwrap_or(320),
+            _ => {}
+        }
+    }
+    let Some(path) = path else {
+        return thumb_not_found();
+    };
+    let px = px.clamp(16, 1024);
+
+    // Fast path: cache read only, no permit — hits never queue behind decodes.
+    let p = path.clone();
+    if let Ok(Some(bytes)) =
+        tauri::async_runtime::spawn_blocking(move || storylight_ingest::thumbnail_cache_try(&p, px)).await
+    {
+        return thumb_ok(bytes);
+    }
+
+    // Miss: generate under the semaphore. thumbnail_cached re-checks the cache
+    // first, so requests racing on the same tile mostly collapse to one decode.
+    let Ok(_permit) = THUMB_GEN_SEM.acquire().await else {
+        return thumb_not_found();
+    };
+    match tauri::async_runtime::spawn_blocking(move || storylight_ingest::thumbnail_cached(&path, px)).await
+    {
+        Ok(Ok(bytes)) => thumb_ok(bytes),
+        _ => thumb_not_found(),
+    }
+}
+
 fn main() {
     applog::init();
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
+        // Thumbnails are served over a custom scheme (the webview requests
+        // http://thumb.localhost/) instead of travelling as base64 data URIs.
+        // Even this async variant's *closure* runs on the Windows UI thread, so
+        // it must do nothing but capture and hop to the async runtime.
+        .register_asynchronous_uri_scheme_protocol("thumb", |_ctx, request, responder| {
+            let uri = request.uri().to_string();
+            tauri::async_runtime::spawn(async move {
+                responder.respond(thumb_response(&uri).await);
+            });
+        })
         .setup(|app| {
             tasks::init(app.handle().clone());
             let window = app.get_webview_window("main").expect("main window");
@@ -260,7 +345,6 @@ fn main() {
             ingest_cmds::ingest_split,
             ingest_cmds::ingest_forget_edits,
             ingest_cmds::ingest_relink,
-            ingest_cmds::ingest_thumbs,
             ingest_cmds::ingest_destination,
             ingest_cmds::ingest_import,
             ingest_cmds::ingest_delete_from_card,

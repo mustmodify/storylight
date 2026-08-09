@@ -58,8 +58,13 @@ runs on `spawn_blocking` and streams progress via events (`ingest://progress`).
 
 ## UI patterns worth knowing
 
-- **Thumbnails** load lazily through an `IntersectionObserver` (`loadThumbs`),
-  fetched in small batches as data-URIs, so a 678-image grid doesn't stall.
+- **Thumbnails** are plain `<img loading="lazy">` URLs on a custom `thumb://`
+  scheme (the webview addresses it `http://thumb.localhost/?path=…&px=…`),
+  served from the on-disk JPEG cache by an async URI-scheme handler in
+  @app/src-tauri/src/main.rs (`thumb_response`). Cold generations are capped at
+  4 concurrent; cache hits skip the permit. The handler closure runs on the
+  Windows UI thread — it must only capture and hop to the async runtime, and
+  every code path must call `responder.respond` exactly once.
 - **Drag** (stacks and frame selections) is **pointer-event driven, not HTML5
   drag-and-drop** — Tauri installs a native file-drop target that swallows
   `dragstart`/`drop`. Images must carry `draggable="false"` /

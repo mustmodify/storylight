@@ -85,11 +85,13 @@ Findings from a read-only audit, ranked; state of each:
   frame browsed forever (100–250MB/session). Now an 800-entry LRU (~35MB cap).
 - **[fixed] 90MB clone per photo open** — `demosaic_half` cloned the full
   sensor data to unify enum arms; it now borrows.
-- **[queued, structural] Thumbnails travel as base64 data URIs** (+33%, three
-  string copies each, the enabler of the cache problem). The right fix is a
-  custom `thumb://` protocol serving the existing on-disk JPEG cache, letting
-  the webview's image cache manage eviction. This deletes `thumbCache` and the
-  loupe's ~27MB of `src` attribute strings outright.
+- **[fixed] Thumbnails travelled as base64 data URIs** (+33%, three string
+  copies each, the enabler of the cache problem). Now a custom `thumb://`
+  protocol serves the on-disk JPEG cache directly (async URI scheme handler,
+  ≤4 concurrent cold generations, cache hits bypass the permit); the webview's
+  own image cache manages eviction. `thumbCache`, the pump machinery, and the
+  loupe's ~27MB of `src` strings are deleted; imgs are plain
+  `loading="lazy"` URLs.
 - **[queued] Ledger I/O amplification** — every pick/reject parses and
   pretty-rewrites the whole JSON ledger. Fix: hold it in Tauri state, write
   compact, debounce saves. (Real fix: the SQLite catalog milestone.)

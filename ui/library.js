@@ -89,7 +89,7 @@ function stackSheets(paths, seed) {
     .map(
       (path, i) =>
         `<div class="sheet" data-a="${angles[i]}" style="--a:${angles[i]}deg;transform:rotate(${angles[i]}deg);z-index:${i + 1}">
-           <img class="thumb ph" draggable="false" data-path="${esc(path)}" alt=""></div>`
+           <img class="thumb ph" loading="lazy" decoding="async" src="${esc(thumbSrc(path))}" draggable="false" data-path="${esc(path)}" alt=""></div>`
     )
     .join("");
 }
@@ -119,7 +119,7 @@ async function renderLibraryRoot() {
       .map(
         (c, i) =>
           `<div class="coll-card ${c.present ? "" : "missing"}" data-i="${i}">
-             <img class="thumb ph" ${c.cover ? `data-path="${esc(c.cover)}"` : ""} alt="">
+             <img class="thumb ph" loading="lazy" decoding="async" ${c.cover ? `src="${esc(thumbSrc(c.cover))}"` : ""} alt="">
              <h3>${esc(c.name)}</h3>
              <small>${c.present ? "" : "folder missing · "}${
             c.start ? esc(dateAndRange(c.start, c.end)) : ""
@@ -139,7 +139,6 @@ async function renderLibraryRoot() {
       enterCollection(c);
     };
   });
-  loadThumbs();
 }
 
 function wireAddCollection() {
@@ -411,7 +410,6 @@ function renderCollection() {
   }
   cs.onclick = () => ensureQuality(c.path);
   groupings.forEach(wireGrouping);
-  loadThumbs();
   updateGroupingMergeBar();
   // Re-apply badges to any expanded grid after a re-render.
   paintQualityBadges();
@@ -495,7 +493,7 @@ function framePanel(g) {
             (f) =>
               `<figure data-path="${esc(f.path)}" data-file="${esc(f.filename)}">
                  <span class="flag-badge" aria-hidden="true"></span>
-                 <img class="thumb ph" draggable="false" data-path="${esc(f.path)}" alt="">
+                 <img class="thumb ph" loading="lazy" decoding="async" src="${esc(thumbSrc(f.path))}" draggable="false" data-path="${esc(f.path)}" alt="">
                  <figcaption>${esc(f.filename)}</figcaption>
                </figure>`
           )
@@ -724,7 +722,6 @@ function expandStack(g, stackEl) {
         stagger += 10;
       });
     }
-    loadThumbs();
   });
 }
 
@@ -1305,19 +1302,6 @@ window.addEventListener("resize", () => {
   });
 });
 
-/// Fetch specific thumbnails into the shared cache (used by hover-scrub, which
-/// needs its three frames loaded before it can swap between them).
-async function ensureThumbs(paths) {
-  const missing = paths.filter((p) => p && !thumbCache.has(p));
-  if (!missing.length) return;
-  try {
-    const uris = await invoke("ingest_thumbs", { paths: missing, maxPx: 320 });
-    missing.forEach((p, i) => {
-      if (uris[i]) thumbCachePut(p, uris[i]);
-    });
-  } catch {}
-}
-
 /// Hovering a stack scrubs through it: the top sheet shows the first / middle /
 /// last frame as the cursor crosses the left / middle / right third, each at its
 /// own jaunty angle so it reads like flipping through loose prints.
@@ -1345,15 +1329,22 @@ function wireStackScrub(tile, samplePaths) {
 
   const show = (third) => {
     topSheet.style.transform = `rotate(${angleFor(third)})`;
-    const uri = thumbCache.get(chosen[third]);
-    if (uri) topImg.src = uri;
-    else ensureThumbs(chosen).then(() => {
-      const u = thumbCache.get(chosen[third]);
-      if (u && last === third) topImg.src = u;
-    });
+    // Preload-then-swap: never point the visible img at a URL that hasn't
+    // loaded yet, or the tile flashes empty on a cold cache.
+    const url = thumbSrc(chosen[third]);
+    const im = new Image();
+    im.onload = () => {
+      if (last === third) topImg.src = url;
+    };
+    im.src = url;
   };
 
-  tile.addEventListener("pointerenter", () => ensureThumbs(chosen));
+  // Warm the three scrub frames so the first swap is instant.
+  tile.addEventListener("pointerenter", () => {
+    chosen.forEach((p) => {
+      new Image().src = thumbSrc(p);
+    });
+  });
   tile.addEventListener("pointermove", (e) => {
     if (e.buttons !== 0) return; // don't scrub mid-drag
     const r = tile.getBoundingClientRect();
@@ -1365,8 +1356,7 @@ function wireStackScrub(tile, samplePaths) {
   tile.addEventListener("pointerleave", () => {
     last = -1;
     topSheet.style.transform = origTransform;
-    const uri = thumbCache.get(origSrcPath);
-    if (uri) topImg.src = uri;
+    topImg.src = thumbSrc(origSrcPath);
   });
 }
 
@@ -1384,14 +1374,14 @@ function collectionTile(c, i, style) {
   const a = s[0] || "";
   const b = s[1] || a;
   const layers =
-    `<img class="thumb ph a on" data-path="${esc(a)}" alt="">` +
-    `<img class="thumb ph b" data-path="${esc(b)}" alt="">`;
+    `<img class="thumb ph a on" ${a ? `src="${esc(thumbSrc(a))}"` : ""} data-path="${esc(a)}" alt="">` +
+    `<img class="thumb ph b" ${b ? `src="${esc(thumbSrc(b))}"` : ""} data-path="${esc(b)}" alt="">`;
   const nominees = (c.stacks || []).filter(Boolean).slice(0, 4);
   // A one- or two-image strip looks odd; only show it once there are a few.
   const strip =
     nominees.length >= 3
       ? `<div class="stack-strip">${nominees
-          .map((p) => `<div class="snip"><img class="thumb ph" data-path="${esc(p)}" alt=""></div>`)
+          .map((p) => `<div class="snip"><img class="thumb ph" loading="lazy" decoding="async" src="${esc(thumbSrc(p))}" alt=""></div>`)
           .join("")}</div>`
       : "";
   return `<div class="home-tile home-coll style-${style}" data-t="coll" data-i="${i}">
@@ -1413,25 +1403,32 @@ function wireSlideshow(tile, samplePaths) {
   const a = tile.querySelector(".slideshow img.a");
   const b = tile.querySelector(".slideshow img.b");
   if (!a || !b) return;
-  ensureThumbs(s);
   let idx = 0;
   let front = a; // the layer currently shown
   let back = b;
 
+  // Crossfade only once the back layer has actually loaded, so a cold cache
+  // never fades to an empty img.
   const swapTo = (path) => {
-    const uri = thumbCache.get(path);
-    if (!uri) return;
-    back.src = uri;
-    back.classList.add("on");
-    front.classList.remove("on");
-    [front, back] = [back, front];
+    const fade = () => {
+      if (!tile.isConnected) return;
+      back.classList.add("on");
+      front.classList.remove("on");
+      [front, back] = [back, front];
+    };
+    const url = thumbSrc(path);
+    back.onload = fade;
+    back.src = url;
+    if (back.complete && back.src === url) {
+      // Already in the image cache — onload may not refire.
+      back.onload = null;
+      fade();
+    }
   };
   const tick = () => {
     if (!tile.isConnected) return; // re-rendered away — stop
     idx = (idx + 1) % s.length;
-    const path = s[idx];
-    if (thumbCache.get(path)) swapTo(path);
-    else ensureThumbs([path]).then(() => tile.isConnected && swapTo(path));
+    swapTo(s[idx]);
     schedule();
   };
   const schedule = () => setTimeout(tick, (3 + Math.random() * 5) * 1000);
@@ -1501,7 +1498,7 @@ function renderHome() {
         return `<div class="home-tile home-photo" data-t="photo" data-i="${t.i}">
           <div class="art">
             <div class="holes"></div>
-            <div class="frame"><img class="thumb ph" data-path="${esc(ph.path)}" alt=""></div>
+            <div class="frame"><img class="thumb ph" loading="lazy" decoding="async" src="${esc(thumbSrc(ph.path))}" alt=""></div>
             <div class="holes"></div>
           </div>
           <div class="cap">${esc(ph.filename)}</div></div>`;
@@ -1527,7 +1524,6 @@ function renderHome() {
     }
   });
 
-  loadThumbs();
 }
 
 tabs.home.onclick = () => showHome(); // showHome always refetches

@@ -9,6 +9,32 @@ const esc = (s) =>
     ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c])
   );
 
+/// Thumbnail URL on the thumb:// protocol (the webview addresses it as
+/// http://thumb.localhost/). The on-disk JPEG cache serves it; the browser's
+/// image cache handles eviction. Interpolated into HTML, so pass through esc()
+/// there — the URL contains "&".
+const thumbSrc = (path, px = 320) =>
+  `http://thumb.localhost/?path=${encodeURIComponent(path)}&px=${px}`;
+
+// Placeholder shimmer removal. load/error don't bubble, so these are
+// capture-phase listeners registered once for every current and future thumb.
+document.addEventListener(
+  "load",
+  (e) => {
+    if (e.target.matches?.("img.thumb")) e.target.classList.remove("ph");
+  },
+  true
+);
+document.addEventListener(
+  "error",
+  (e) => {
+    // A failed thumb (missing file, unplugged card) keeps .ph — the shimmer
+    // *is* the placeholder for it.
+    if (e.target.matches?.("img.thumb")) e.target.removeAttribute("src");
+  },
+  true
+);
+
 // ---- diagnostics -------------------------------------------------------
 // Forward discrete UI actions (and any error) to the Rust logger, which files
 // them under the `ui` bucket. Fire-and-forget: logging must never block or throw
@@ -143,19 +169,6 @@ let groups = [];
 let settings = null;
 let expanded = new Set();
 let selected = new Set();
-// Thumbnail data-URIs, capped as an LRU so a long culling session can't grow
-// the webview heap without bound (~45KB per entry × cap ≈ 35MB worst case).
-// Map iteration order is insertion order, so eviction is just "delete oldest".
-const thumbCache = new Map();
-const THUMB_CACHE_MAX = 800;
-function thumbCachePut(path, uri) {
-  if (thumbCache.has(path)) thumbCache.delete(path);
-  thumbCache.set(path, uri);
-  while (thumbCache.size > THUMB_CACHE_MAX) {
-    thumbCache.delete(thumbCache.keys().next().value);
-  }
-}
-
 // ------------------------------------------------------------------ devices
 
 async function loadDevices() {
@@ -207,7 +220,6 @@ function render() {
   }
   $("groups").innerHTML = groups.map(groupHtml).join("");
   groups.forEach(wireGroup);
-  loadThumbs();
 }
 
 function groupHtml(g) {
@@ -245,7 +257,8 @@ function groupHtml(g) {
       ${shown
         .map(
           (s) =>
-            `<img class="thumb ph" data-path="${esc(s.path)}" data-file="${esc(s.filename)}"
+            `<img class="thumb ph" loading="lazy" decoding="async" src="${esc(thumbSrc(s.path))}"
+                  data-path="${esc(s.path)}" data-file="${esc(s.filename)}"
                   title="${esc(s.filename)}${isOpen ? " — shift-click to split the event here" : ""}" alt="">`
         )
         .join("")}
@@ -454,64 +467,6 @@ function updateMergeBar() {
     updateMergeBar();
     render();
   };
-}
-
-// ------------------------------------------------------------------ thumbs
-
-let thumbObserver = null;
-const thumbQueue = [];
-let thumbPumping = false;
-
-/// Fetch thumbnails only for images near the viewport. Eagerly decoding a
-/// 678-frame event meant ~600 raw header reads plus 10 MB of base64 in the DOM,
-/// which is what made scrolling stutter.
-function loadThumbs() {
-  if (thumbObserver) thumbObserver.disconnect();
-  thumbQueue.length = 0;
-  thumbObserver = new IntersectionObserver(
-    (entries) => {
-      for (const e of entries) {
-        if (!e.isIntersecting) continue;
-        const img = e.target;
-        thumbObserver.unobserve(img);
-        const cached = thumbCache.get(img.dataset.path);
-        if (cached) {
-          img.src = cached;
-          img.classList.remove("ph");
-        } else {
-          thumbQueue.push(img);
-        }
-      }
-      pumpThumbs();
-    },
-    { rootMargin: "600px 0px" }
-  );
-  document.querySelectorAll("img.thumb").forEach((img) => thumbObserver.observe(img));
-}
-
-async function pumpThumbs() {
-  if (thumbPumping) return;
-  thumbPumping = true;
-  try {
-    while (thumbQueue.length) {
-      // Small batches keep the UI thread responsive and let newly scrolled-to
-      // images jump the queue on the next pass.
-      const slice = thumbQueue.splice(0, 8).filter((img) => img.isConnected);
-      if (!slice.length) continue;
-      const uris = await invoke("ingest_thumbs", {
-        paths: slice.map((e) => e.dataset.path),
-        maxPx: 320,
-      });
-      slice.forEach((img, j) => {
-        if (!uris[j]) return;
-        thumbCachePut(img.dataset.path, uris[j]);
-        img.src = uris[j];
-        img.classList.remove("ph");
-      });
-    }
-  } finally {
-    thumbPumping = false;
-  }
 }
 
 // ------------------------------------------------------------------ import
