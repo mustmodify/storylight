@@ -54,16 +54,25 @@ Three rules follow, and none of them is satisfied today:
   (§ below), it just stops holding the floor. The existing generation-token
   design already suppresses stale *paint*; this is about suspending the
   *work*.
-- **Never show an empty image frame.** A tile is not rendered until its
-  thumbnail is in hand. A stack appears when it has a picture to show — so the
-  grid fills in as images arrive rather than laying out a wall of grey
-  rectangles and hoping. That is a stronger promise than "show something
-  immediately"; it means the something has to be real.
-- **The image window is bounded and moves with the user.** Keep roughly the
-  next three screens of thumbnails loaded ahead, and drop what is five screens
-  behind. Re-fetching a thumbnail the user scrolls back to is cheaper than an
-  unbounded set, and bounded-by-design is already the memory rule (goal 4
-  below).
+- **Never a completely blank tile.** The bar JW actually set: a frame with a
+  visible loading state is acceptable ("pretty unfortunate but I could live
+  with it"), a real picture is better, *nothing at all* is not. Two things
+  were wrong on 2026-08-09 and only one of them was hard. The placeholder
+  existed but was invisible — `linear-gradient(#131315, #1d1d20)` against a
+  `#1c1c1f` page, so a waiting tile read as a hole; that is now a lit frame
+  with a sweep. The hard half is that images never arrived at all, because
+  every partial rebuilt the grid and discarded each in-flight load.
+
+  Progressive resolution (rough thumbnails while scrolling fast, sharpening as
+  the user slows) was considered and parked: thumbnails come from the camera's
+  *embedded* JPEG via `extract_thumbnail_pixels`, cached by path+mtime+size, so
+  a frame costs tens of milliseconds and the expense is extraction and cache
+  I/O rather than resizing. A rougher tier would not arrive meaningfully
+  sooner. Worth revisiting only if decode ever becomes the bottleneck.
+- **A bounded image window is a strategy, not a requirement** — JW was explicit
+  about this. Keeping roughly three screens loaded ahead and dropping five
+  behind is one way to serve the memory rule (goal 4 below) if it ever needs
+  serving; it is not itself a promise.
 
 A consequence for the renderer: the grid can no longer be rebuilt wholesale.
 Replacing every `<img>` on a partial discards its in-flight load, which is why

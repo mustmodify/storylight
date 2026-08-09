@@ -37,9 +37,9 @@ Three rules follow, none of them satisfied today (2026-08-09):
 - **Never show an empty image frame.** A tile is not rendered until its
   thumbnail is in hand; a stack appears when it has a picture to show. So the
   grid fills in as images arrive instead of laying out grey rectangles.
-- **The image window is bounded and moves with the user** — roughly three
-  screens loaded ahead, dropped five screens behind. Re-fetching on scroll-back
-  is cheaper than an unbounded set.
+- **A bounded image window is one strategy, not a requirement** — roughly three
+  screens loaded ahead, dropped five behind. Worth reaching for if memory or
+  scroll performance demands it; not a promise being made.
 
 The reasoning, and what these cost today, is in @docs/async.md.
 
