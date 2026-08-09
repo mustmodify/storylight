@@ -72,10 +72,7 @@ pub fn ingest_set_name(
     // the collections row in step so a rename shows up in the library.
     if let Some(rec) = cat.0.import_get(&key).map_err(err)? {
         let display = if trimmed.is_empty() {
-            PathBuf::from(&rec.destination)
-                .file_name()
-                .map(|s| s.to_string_lossy().into_owned())
-                .unwrap_or_else(|| rec.destination.clone())
+            ing::pathkey::display_name(&rec.destination)
         } else {
             trimmed.to_string()
         };
@@ -254,10 +251,7 @@ pub async fn ingest_import(
         // (falling back to the current name if the row already exists — the
         // catalog dedupes by path).
         let display = if name.trim().is_empty() {
-            PathBuf::from(&record.destination)
-                .file_name()
-                .map(|s| s.to_string_lossy().into_owned())
-                .unwrap_or_else(|| record.destination.clone())
+            ing::pathkey::display_name(&record.destination)
         } else {
             name.trim().to_string()
         };

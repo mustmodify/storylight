@@ -3,6 +3,8 @@
 //! Design rule: **Storylight never writes to a source card.** All state (group
 //! names, import history) lives app-side, keyed by volume + group anchor.
 
+pub mod pathkey;
+
 use std::collections::BTreeMap;
 use std::fs;
 use std::io::{Read, Write};
@@ -22,6 +24,51 @@ pub const RAW_EXTS: &[&str] = &[
     "3fr", "iiq",
 ];
 pub const IMG_EXTS: &[&str] = &["jpg", "jpeg", "png", "tif", "tiff"];
+
+/// Write a file so a reader never sees a partial one: write a uniquely-named
+/// temp beside it, then rename over the target (atomic on Windows and POSIX).
+///
+/// The three call sites that needed this each rolled their own
+/// (CODE-REVIEW-FINDINGS.md #32), and two used a *pid-based* temp name — so
+/// two threads in the same process writing the same file raced on one temp,
+/// and one could rename a file the other was mid-write (#5). The counter here
+/// makes every temp name unique within the process as well as between
+/// processes.
+pub fn write_atomic(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static SEQ: AtomicU64 = AtomicU64::new(0);
+
+    let seq = SEQ.fetch_add(1, Ordering::Relaxed);
+    let mut name = path.file_name().unwrap_or_default().to_os_string();
+    name.push(format!(".tmp.{}.{seq}", std::process::id()));
+    let tmp = path.with_file_name(name);
+
+    if let Err(e) = std::fs::write(&tmp, bytes) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e);
+    }
+    if let Err(e) = std::fs::rename(&tmp, path) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e);
+    }
+    Ok(())
+}
+
+/// Is this a file Storylight treats as a photo?
+///
+/// The one definition. This predicate had five copies across the workspace
+/// (CODE-REVIEW-FINDINGS.md #33), which is how `.xmp` ended up excluded in
+/// some of them and not others. Lives here because this is where the extension
+/// lists live and it is the crate everything else depends on.
+pub fn is_media_path(p: &std::path::Path) -> bool {
+    p.extension()
+        .and_then(|e| e.to_str())
+        .map(|e| {
+            let e = e.to_ascii_lowercase();
+            RAW_EXTS.contains(&e.as_str()) || IMG_EXTS.contains(&e.as_str())
+        })
+        .unwrap_or(false)
+}
 pub const VIDEO_EXTS: &[&str] = &["mp4", "mov", "avi"];
 
 fn is_media(ext: &str) -> bool {
@@ -278,7 +325,68 @@ pub fn merge_groups(groups: Vec<Group>, keys: &[String], volume_id: &str) -> Vec
 
 /// Extract an embedded thumbnail as JPEG bytes. Uses the camera's own thumbnail
 /// (fast, and correctly rendered) rather than decoding the raw.
+///
+/// `rawler` has been seen to PANIC (not return `Err`) on a raw file with
+/// unusual embedded-thumbnail metadata (`index out of bounds` deep in its DNG
+/// decoder). A panic unwinds straight past ordinary `Result` handling, so
+/// every caller of this function — the thumb:// protocol, collection
+/// scanning, slcli — would otherwise need its own `catch_unwind` to avoid
+/// that one file taking down whatever background task touched it. Caught
+/// once, here, at the source instead.
 pub fn thumbnail_jpeg(path: &str, max_px: u32) -> Result<Vec<u8>> {
+    let path = path.to_string();
+    let _quiet = PanicQuiet::new();
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| thumbnail_jpeg_inner(&path, max_px))) {
+        Ok(result) => result,
+        Err(_) => anyhow::bail!("thumbnail decode panicked (corrupt or unusual raw metadata)"),
+    }
+}
+
+thread_local! {
+    /// Set while this thread is inside a `catch_unwind` that expects to catch
+    /// a third-party panic. The hook below stays quiet for those.
+    static EXPECTING_PANIC: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// RAII guard marking the current thread as "a panic here is expected and
+/// handled". Restores the previous value, so nesting is safe.
+pub struct PanicQuiet(bool);
+impl PanicQuiet {
+    pub fn new() -> Self {
+        Self(EXPECTING_PANIC.with(|f| f.replace(true)))
+    }
+}
+impl Drop for PanicQuiet {
+    fn drop(&mut self) {
+        EXPECTING_PANIC.with(|f| f.set(self.0));
+    }
+}
+
+/// Silence the default panic hook for panics we deliberately catch.
+///
+/// `catch_unwind` stops the unwind but does NOT stop the hook from printing
+/// first, so a library full of unreadable files (Lightroom HDR-merged DNGs,
+/// which `rawler` 0.6 cannot read at all) floods the log with identical
+/// `index out of bounds` traces for failures we already handle. Panics from
+/// anywhere else still print exactly as before — this only mutes the ones a
+/// `PanicQuiet` guard is actively expecting.
+///
+/// Call once at startup. Idempotent.
+pub fn install_panic_filter() {
+    use std::sync::Once;
+    static ONCE: Once = Once::new();
+    ONCE.call_once(|| {
+        let prev = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            if EXPECTING_PANIC.with(|f| f.get()) {
+                return;
+            }
+            prev(info);
+        }));
+    });
+}
+
+fn thumbnail_jpeg_inner(path: &str, max_px: u32) -> Result<Vec<u8>> {
     let p = Path::new(path);
     let ext = ext_of(p).unwrap_or_default();
 
@@ -373,10 +481,7 @@ pub fn thumbnail_cached(path: &str, max_px: u32) -> Result<Vec<u8>> {
         let _ = fs::create_dir_all(&dir);
         // Write-then-rename so a parallel reader can never see a half-written
         // file (rename over an existing file is atomic on Windows).
-        let tmp = dir.join(format!("{k}.jpg.tmp.{}", std::process::id()));
-        if fs::write(&tmp, &bytes).is_ok() {
-            let _ = fs::rename(&tmp, dir.join(format!("{k}.jpg")));
-        }
+        let _ = write_atomic(&dir.join(format!("{k}.jpg")), &bytes);
     }
     Ok(bytes)
 }
@@ -651,12 +756,6 @@ pub struct Ledger {
     pub settings: Settings,
 }
 
-/// Push `item` to the front of a recents list, de-duplicated, capped at `cap`.
-pub fn push_recent(list: &mut Vec<String>, item: &str, cap: usize) {
-    list.retain(|x| !x.eq_ignore_ascii_case(item));
-    list.insert(0, item.to_string());
-    list.truncate(cap);
-}
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct RegisteredCollection {

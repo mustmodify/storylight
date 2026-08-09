@@ -5,9 +5,11 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod applog;
+mod mcp;
 mod ingest_cmds;
 mod library_cmds;
 mod tasks;
+mod uistate;
 
 use std::path::PathBuf;
 use std::sync::Mutex;
@@ -32,7 +34,21 @@ struct AppState {
 /// The SQLite catalog, managed once at setup. Commands take
 /// `tauri::State<'_, CatalogState>` and go through `.0`'s typed accessors;
 /// the Arc is shared with the XMP sidecar writer thread.
+/// The catalog, reachable from the `thumb://` protocol handler.
+///
+/// That handler is registered on the builder *before* `setup` runs, so it can
+/// never borrow Tauri state; it needs a plain global. Set once in `setup`,
+/// read-only afterwards — anything racing a thumbnail request during startup
+/// simply sees `None` and skips the decode-failure bookkeeping.
+static CATALOG: std::sync::OnceLock<std::sync::Arc<storylight_catalog::Catalog>> =
+    std::sync::OnceLock::new();
+
 pub struct CatalogState(pub std::sync::Arc<storylight_catalog::Catalog>);
+
+/// Serializes sidecar drains: the periodic writer thread and the exit-flush
+/// both call `drain_sidecars`, and without this they can race on the same
+/// pid-based tmp filename and tear a sidecar mid-rename.
+struct DrainLock(std::sync::Arc<Mutex<()>>);
 
 // ------------------------------------------------------------- xmp sidecars
 
@@ -50,7 +66,7 @@ fn drain_sidecars(
         if !media.is_file() {
             continue; // removable-media path — recover when it comes back
         }
-        let Ok(state) = cat.sidecar_state(&path) else { continue };
+        let Ok((state, stamps)) = cat.sidecar_state(&path) else { continue };
         // Nothing worth a sidecar and none exists: just clear the mark
         // (an unflag on a photo that never had one).
         if state.flag == 0
@@ -58,12 +74,12 @@ fn drain_sidecars(
             && state.params_json.is_none()
             && !storylight_catalog::xmp::sidecar_path(&media).exists()
         {
-            let _ = cat.sidecar_mark_clean(&path);
+            let _ = cat.sidecar_mark_clean(&path, &stamps);
             continue;
         }
         match storylight_catalog::xmp::write_sidecar(&media, &state) {
             Ok(()) => {
-                let _ = cat.sidecar_mark_clean(&path);
+                let _ = cat.sidecar_mark_clean(&path, &stamps);
                 written += 1;
             }
             Err(e) => {
@@ -80,7 +96,28 @@ fn drain_sidecars(
 unsafe impl Send for AppState {}
 unsafe impl Sync for AppState {}
 
+/// The viewport is a native Win32 child window (see module doc), so its mouse
+/// input never reaches the WebView2 DOM — a JS `mouseup` listener for the
+/// mouse's side "Back" button never fires while the pointer is over the photo
+/// itself, which is most of the Develop screen. This forwards that one button
+/// to the frontend as a Tauri event instead. Set once in `setup()`, read here
+/// on every message since `viewport_wndproc` is a raw WNDPROC with no capturable
+/// state of its own.
+static VIEWPORT_APP: std::sync::OnceLock<tauri::AppHandle> = std::sync::OnceLock::new();
+
+const WM_XBUTTONUP: u32 = 0x020C;
+const XBUTTON1: u16 = 1;
+
 extern "system" fn viewport_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    if msg == WM_XBUTTONUP {
+        let xbutton = ((wp.0 >> 16) & 0xFFFF) as u16;
+        if xbutton == XBUTTON1 {
+            if let Some(app) = VIEWPORT_APP.get() {
+                use tauri::Emitter;
+                let _ = app.emit("viewport://mouse-back", ());
+            }
+        }
+    }
     unsafe { DefWindowProcW(hwnd, msg, wp, lp) }
 }
 
@@ -200,13 +237,18 @@ fn open_image(
     v.render().map_err(|e| e.to_string())?;
     let stats = v.load_image(&PathBuf::from(&path)).map_err(|e| e.to_string())?;
     // Stored edit, applied before the first visible paint so the photo opens
-    // looking the way it was left.
-    let edit: Option<DevelopEdit> = cat
-        .0
-        .develop_get(&path)
-        .ok()
-        .flatten()
-        .and_then(|(json, _version)| serde_json::from_str(&json).ok());
+    // looking the way it was left. A parse failure is corruption, not "no
+    // edit" — logged so it doesn't silently disappear when the next slider
+    // move overwrites the row (develop_set backs up the raw value first).
+    let edit: Option<DevelopEdit> = cat.0.develop_get(&path).ok().flatten().and_then(|(json, _version)| {
+        match serde_json::from_str(&json) {
+            Ok(e) => Some(e),
+            Err(e) => {
+                applog::warn("xmp", &format!("stored develop edit for {path} is corrupt ({e}); ignoring for this open"));
+                None
+            }
+        }
+    });
     if let Some(e) = &edit {
         apply_edit(v, e);
     }
@@ -216,6 +258,7 @@ fn open_image(
     applog::perf(&format!("raw decode {}", applog::base(&path)), stats.decode_ms as f64, 1200.0);
     applog::perf("bayer upload", stats.upload_ms as f64, 150.0);
     applog::perf("gpu demosaic (half)", stats.demosaic_ms as f64, 100.0);
+    applog::perf("blur pyramid (mipgen)", stats.mipgen_ms as f64, 60.0);
     applog::perf(&format!("open_image {} ({width}×{height})", applog::base(&path)), ms, 1300.0);
     Ok(OpenResult { width, height, decode_ms: ms as f32, edit })
 }
@@ -235,9 +278,10 @@ struct DevelopEdit {
     shadows: f32,
     whites: f32,
     blacks: f32,
-    texture: f32,   // accepted, not yet applied (needs a blur pass)
-    clarity: f32,   // accepted, not yet applied
-    dehaze: f32,    // accepted, not yet applied
+    texture: f32,
+    clarity: f32,
+    dehaze: f32,
+    encrisp: f32, // adaptive, per-patch dehaze (dark-channel-prior-style)
     vibrance: f32,
     saturation: f32,
     curve_highlights: f32,
@@ -264,6 +308,10 @@ fn apply_edit(v: &mut Viewport, edit: &DevelopEdit) {
     v.params.shadows = n(edit.shadows);
     v.params.whites = n(edit.whites);
     v.params.blacks = n(edit.blacks);
+    v.params.texture = n(edit.texture);
+    v.params.clarity = n(edit.clarity);
+    v.params.dehaze = n(edit.dehaze);
+    v.params.dehaze_adaptive = n(edit.encrisp);
     v.params.vibrance = n(edit.vibrance);
     v.params.saturation = n(edit.saturation);
     v.params.curve_highlights = n(edit.curve_highlights);
@@ -276,7 +324,6 @@ fn apply_edit(v: &mut Viewport, edit: &DevelopEdit) {
     v.params.vignette_roundness = n(edit.vignette_roundness);
     v.params.grain_amount = edit.grain_amount / 100.0;
     v.params.grain_size = edit.grain_size / 100.0;
-    let _ = (edit.texture, edit.clarity, edit.dehaze); // reserved
 }
 
 #[tauri::command]
@@ -287,6 +334,26 @@ fn set_params(state: tauri::State<'_, AppState>, edit: DevelopEdit) -> Result<Re
     apply_edit(v, &edit);
     v.render().map_err(|e| e.to_string())?;
     Ok(RenderResult { latency_ms: start.elapsed().as_secs_f32() * 1000.0 })
+}
+
+#[derive(Serialize)]
+struct HistogramResult {
+    r: Vec<u32>,
+    g: Vec<u32>,
+    b: Vec<u32>,
+    luma: Vec<u32>,
+}
+
+/// 256-bucket RGB+luma histogram of the image as currently graded (the same
+/// pipeline `set_params`/`open_image` render, minus vignette/grain). Callers
+/// should throttle this — it blocks on a GPU readback — rather than call it
+/// on every slider-drag tick the way `set_params` is.
+#[tauri::command]
+fn histogram(state: tauri::State<'_, AppState>) -> Result<HistogramResult, String> {
+    let mut vp = state.viewport.lock().unwrap();
+    let v = vp.as_mut().ok_or("viewport not ready")?;
+    let h = v.histogram().map_err(|e| e.to_string())?;
+    Ok(HistogramResult { r: h.r.to_vec(), g: h.g.to_vec(), b: h.b.to_vec(), luma: h.luma.to_vec() })
 }
 
 /// Persist a develop edit for one photo (fired by the UI on slider release,
@@ -307,6 +374,126 @@ fn develop_save(
 #[tauri::command]
 fn log_ui(level: String, msg: String) {
     applog::ui_line(&level, &msg);
+}
+
+/// Publish which screen the UI is on, for the `current_screen_type` MCP tool.
+/// Fire-and-forget from `reportScreen()` in ui/main.js on every view change.
+///
+/// This only updates memory; `uistate::serve` hands the value to whoever asks
+/// over the named pipe. Nothing is written to disk, so there is no stale
+/// last-known-screen to mislead a reader after the app closes.
+#[tauri::command]
+fn ui_screen_report(state: tauri::State<'_, UiScreen>, screen: String, detail: Option<String>) {
+    let body = serde_json::json!({ "screen": screen, "detail": detail }).to_string();
+    if let Ok(mut slot) = state.0.lock() {
+        *slot = Some(body);
+    }
+}
+
+/// The UI's last reported screen, shared with the pipe server thread.
+struct UiScreen(uistate::Shared);
+
+// ------------------------------------------------- Claude Code MCP setup
+
+/// Where Claude Code keeps its user-level config. Not under %APPDATA%, so it
+/// is not subject to the MSIX redirection described on `uistate`.
+fn claude_config_path() -> Option<PathBuf> {
+    std::env::var_os("USERPROFILE").map(|h| PathBuf::from(h).join(".claude.json"))
+}
+
+#[derive(Serialize)]
+struct ClaudeStatus {
+    /// Claude Code's config file exists — our proxy for "installed".
+    installed: bool,
+    /// Our server is already registered under mcpServers.storylight.
+    registered: bool,
+    /// The registered command still points at this executable.
+    current: bool,
+}
+
+/// What the Advanced panel needs to label its button.
+#[tauri::command]
+fn claude_code_status() -> ClaudeStatus {
+    let cfg = claude_config_path();
+    let installed = cfg.as_ref().map(|p| p.is_file()).unwrap_or(false);
+    let entry = cfg
+        .as_ref()
+        .and_then(|p| std::fs::read_to_string(p).ok())
+        .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+        .and_then(|v| v.get("mcpServers")?.get("storylight").cloned());
+    let exe = std::env::current_exe().ok();
+    let current = match (&entry, &exe) {
+        (Some(e), Some(exe)) => {
+            e.get("command").and_then(|c| c.as_str()) == Some(&exe.to_string_lossy())
+        }
+        _ => false,
+    };
+    ClaudeStatus { installed, registered: entry.is_some(), current }
+}
+
+/// Register this executable as an MCP server with Claude Code, by adding one
+/// entry under the top-level `mcpServers` key of ~/.claude.json (user scope,
+/// so it works from any directory — the tool reports on the running app, not
+/// on a repo).
+///
+/// That file is the user's, is large, and holds state we don't own: it is
+/// backed up, edited as parsed JSON so unknown keys survive verbatim, and
+/// written temp-then-rename so an interrupted write can't truncate it.
+#[tauri::command]
+fn claude_code_setup() -> Result<String, String> {
+    let cfg = claude_config_path().ok_or("Could not locate your user profile.")?;
+    if !cfg.is_file() {
+        return Err("Claude Code doesn't appear to be installed (no ~/.claude.json).".into());
+    }
+    let exe = std::env::current_exe().map_err(|e| format!("Could not locate Storylight: {e}"))?;
+
+    let text = std::fs::read_to_string(&cfg).map_err(|e| format!("Reading {}: {e}", cfg.display()))?;
+    let mut root: serde_json::Value = serde_json::from_str(&text)
+        .map_err(|e| format!("Your ~/.claude.json is not valid JSON ({e}); leaving it untouched."))?;
+    if !root.is_object() {
+        return Err("Your ~/.claude.json is not a JSON object; leaving it untouched.".into());
+    }
+
+    // Back up before the first modification, so there is always a way back.
+    let bak = cfg.with_extension("json.storylight-bak");
+    std::fs::write(&bak, &text).map_err(|e| format!("Writing backup {}: {e}", bak.display()))?;
+
+    let entry = serde_json::json!({
+        "command": exe.to_string_lossy(),
+        "args": ["--mcp"],
+    });
+    let already = root.get("mcpServers").and_then(|m| m.get("storylight")).is_some();
+    root.as_object_mut()
+        .expect("checked is_object above")
+        .entry("mcpServers")
+        .or_insert_with(|| serde_json::json!({}))
+        .as_object_mut()
+        .ok_or("The mcpServers key in ~/.claude.json is not an object; leaving it untouched.")?
+        .insert("storylight".into(), entry);
+
+    let body = serde_json::to_string_pretty(&root).map_err(|e| e.to_string())?;
+    storylight_ingest::write_atomic(&cfg, body.as_bytes())
+        .map_err(|e| format!("Writing {}: {e}", cfg.display()))?;
+
+    applog::sys(&format!("registered MCP server with Claude Code: {}", exe.display()));
+    Ok(if already {
+        "Updated — the recorded path now points at this copy of Storylight. Restart Claude Code.".into()
+    } else {
+        "Done — restart Claude Code and it can ask Storylight what screen you're on.".into()
+    })
+}
+
+/// Persisted key-binding overrides, as a JSON object of {action: [keys]} —
+/// only entries that differ from `KEYMAP`'s built-in defaults (ui/library.js
+/// merges this over them at startup). `None` when nothing has been rebound.
+#[tauri::command]
+fn keymap_get(cat: tauri::State<'_, CatalogState>) -> Result<Option<String>, String> {
+    cat.0.meta_get("keymap").map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn keymap_set(cat: tauri::State<'_, CatalogState>, json: String) -> Result<(), String> {
+    cat.0.meta_set("keymap", &json).map_err(|e| e.to_string())
 }
 
 /// Every registered background task, for the tasks button/panel.
@@ -378,20 +565,51 @@ async fn thumb_response(uri: &str) -> tauri::http::Response<Vec<u8>> {
         return thumb_ok(bytes);
     }
 
+    // Known-bad: answer immediately instead of re-running a decode that will
+    // panic again. This is what keeps a library of unreadable DNGs from
+    // re-decoding on every render.
+    if let Some(cat) = CATALOG.get() {
+        if matches!(cat.decode_error(&path), Ok(Some(_))) {
+            return thumb_not_found();
+        }
+    }
+
     // Miss: generate under the semaphore. thumbnail_cached re-checks the cache
     // first, so requests racing on the same tile mostly collapse to one decode.
     let Ok(_permit) = THUMB_GEN_SEM.acquire().await else {
         return thumb_not_found();
     };
+    let record = path.clone();
     match tauri::async_runtime::spawn_blocking(move || storylight_ingest::thumbnail_cached(&path, px)).await
     {
         Ok(Ok(bytes)) => thumb_ok(bytes),
-        _ => thumb_not_found(),
+        Ok(Err(e)) => {
+            // A decode failure is deterministic: the same file will fail the
+            // same way forever (rawler 0.6 cannot read Lightroom's HDR-merged
+            // DNGs at all). Record it so the UI can explain itself and so we
+            // stop paying for the decode on every re-render. A *missing* file
+            // is not recorded — an unplugged card must recover on its own.
+            if std::path::Path::new(&record).is_file() {
+                if let Some(cat) = CATALOG.get() {
+                    let _ = cat.set_decode_error(&record, &e.to_string());
+                }
+            }
+            thumb_not_found()
+        }
+        Err(_) => thumb_not_found(),
     }
 }
 
 fn main() {
+    // `--mcp` turns this same executable into an MCP server on stdin/stdout
+    // for Claude Code. Branch before applog and before Tauri: no log file, no
+    // window, nothing on stdout but JSON-RPC.
+    if std::env::args().any(|a| a == "--mcp") {
+        std::process::exit(mcp::serve());
+    }
     applog::init();
+    // Third-party decoder panics we already catch must not flood the log.
+    storylight_ingest::install_panic_filter();
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         // Thumbnails are served over a custom scheme (the webview requests
@@ -406,6 +624,7 @@ fn main() {
         })
         .setup(|app| {
             tasks::init(app.handle().clone());
+            let _ = VIEWPORT_APP.set(app.handle().clone());
             // The catalog opens (and, first run after the update, migrates the
             // JSON ledger) before any command can run.
             let t = std::time::Instant::now();
@@ -420,14 +639,18 @@ fn main() {
             }
             applog::perf("catalog open", t.elapsed().as_secs_f64() * 1000.0, 500.0);
             let catalog = std::sync::Arc::new(catalog);
+            let _ = CATALOG.set(catalog.clone());
+            let drain_lock = std::sync::Arc::new(Mutex::new(()));
             // XMP sidecar writer: a ~2 s debounce loop draining dirty flags
             // and develop edits; the Exit handler flushes one last time.
             {
                 let cat = catalog.clone();
+                let drain_lock = drain_lock.clone();
                 std::thread::spawn(move || {
                     let mut warned = std::collections::HashSet::new();
                     loop {
                         std::thread::sleep(std::time::Duration::from_secs(2));
+                        let _guard = drain_lock.lock().expect("drain lock poisoned");
                         let n = drain_sidecars(&cat, &mut warned);
                         if n > 0 {
                             applog::proc(&format!("xmp sidecars written: {n}"));
@@ -435,7 +658,17 @@ fn main() {
                     }
                 });
             }
+            // The screen the UI reports, served to `--mcp` processes over a
+            // named pipe. The thread blocks on connections forever, so it gets
+            // its own; it holds only this Arc, nothing Tauri-owned.
+            let screen: uistate::Shared = std::sync::Arc::new(Mutex::new(None));
+            {
+                let screen = screen.clone();
+                std::thread::spawn(move || uistate::serve(screen));
+            }
+            app.manage(UiScreen(screen));
             app.manage(CatalogState(catalog));
+            app.manage(DrainLock(drain_lock));
             let window = app.get_webview_window("main").expect("main window");
             let parent = HWND(window.hwnd()?.0);
             let child = create_viewport_child(parent)?;
@@ -449,8 +682,14 @@ fn main() {
             set_viewport_rect,
             open_image,
             set_params,
+            histogram,
             develop_save,
             log_ui,
+            ui_screen_report,
+            claude_code_status,
+            claude_code_setup,
+            keymap_get,
+            keymap_set,
             tasks_list,
             ingest_cmds::ingest_devices,
             ingest_cmds::ingest_settings,
@@ -467,6 +706,7 @@ fn main() {
             ingest_cmds::ingest_delete_from_card,
             ingest_cmds::ingest_reveal,
             library_cmds::library_collections,
+            library_cmds::library_set_cover,
             library_cmds::library_describe,
             library_cmds::library_scan,
             library_cmds::library_scan_progress,
@@ -479,6 +719,8 @@ fn main() {
             library_cmds::record_recent_collection,
             library_cmds::record_recent_photo,
             library_cmds::library_quality,
+            library_cmds::library_undecodable,
+            library_cmds::library_recycle_file,
             library_cmds::library_new_pile,
             library_cmds::library_dissolve_pile,
             library_cmds::library_add_collection,
@@ -492,7 +734,12 @@ fn main() {
             // clean exit (bak1 newest … bak3).
             if let tauri::RunEvent::Exit = event {
                 if let Some(cat) = app.try_state::<CatalogState>() {
-                    drain_sidecars(&cat.0, &mut std::collections::HashSet::new());
+                    if let Some(lock) = app.try_state::<DrainLock>() {
+                        let _guard = lock.0.lock().expect("drain lock poisoned");
+                        drain_sidecars(&cat.0, &mut std::collections::HashSet::new());
+                    } else {
+                        drain_sidecars(&cat.0, &mut std::collections::HashSet::new());
+                    }
                     match cat.0.backup_rotate() {
                         Ok(()) => applog::sys("catalog backup rotated on exit"),
                         Err(e) => applog::warn("sys", &format!("catalog backup failed: {e}")),
@@ -500,4 +747,32 @@ fn main() {
                 }
             }
         });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::DevelopEdit;
+
+    /// The XMP writer looks up develop values in the params blob by string key
+    /// (`storylight_catalog::xmp::CRS_MAPPED`, plus `exposure`). Renaming a
+    /// field on `DevelopEdit` would leave those lookups pointing at nothing,
+    /// and the only symptom would be that the value silently stopped reaching
+    /// Lightroom — no error, no test failure (CODE-REVIEW-FINDINGS.md #35).
+    /// This pins the two together.
+    #[test]
+    fn develop_edit_keys_exist() {
+        let json = serde_json::to_value(DevelopEdit::default()).expect("DevelopEdit serialises");
+        let obj = json.as_object().expect("serialises to an object");
+
+        let mut expected: Vec<&str> =
+            storylight_catalog::xmp::CRS_MAPPED.iter().map(|(k, _)| *k).collect();
+        expected.push("exposure"); // written separately, same hazard
+
+        for key in expected {
+            assert!(
+                obj.contains_key(key),
+                "the XMP writer looks for `{key}`, but DevelopEdit has no such field —                  renaming it silently stops that value reaching Lightroom"
+            );
+        }
+    }
 }

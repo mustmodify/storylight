@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use storylight_ingest as ing;
 use storylight_library as lib;
 
+use crate::applog;
 use crate::CatalogState;
 
 /// Scope tag for grouping-level names / merges / splits in the catalog.
@@ -19,14 +20,38 @@ fn err<E: std::fmt::Display>(e: E) -> String {
 pub fn library_collections(
     cat: tauri::State<'_, CatalogState>,
 ) -> Result<Vec<lib::Collection>, String> {
-    let entries: Vec<(String, String)> = cat
+    let entries: Vec<(String, String, Option<String>)> = cat
         .0
         .collections()
         .map_err(err)?
         .into_iter()
-        .map(|(path, name, _source)| (path, name))
+        .map(|(path, name, _source, cover)| (path, name, cover))
         .collect();
     Ok(lib::collections_from_registry(&entries))
+}
+
+/// Pin the frame a collection's tile shows, overriding the auto-picked
+/// (earliest-modified) one; `cover_path` empty clears the pin. Returns the
+/// freshly re-described collection so the caller can repaint immediately.
+#[tauri::command]
+pub fn library_set_cover(
+    cat: tauri::State<'_, CatalogState>,
+    collection_path: String,
+    cover_path: String,
+) -> Result<lib::Collection, String> {
+    let cover = if cover_path.is_empty() { None } else { Some(cover_path.as_str()) };
+    cat.0.collection_set_cover(&collection_path, cover).map_err(err)?;
+    // The display name can differ from the folder name (an import's is its
+    // event name), so look it up rather than re-derive it from the path.
+    let name = cat
+        .0
+        .collections()
+        .map_err(err)?
+        .into_iter()
+        .find(|(p, ..)| p.eq_ignore_ascii_case(&collection_path))
+        .map(|(_, name, ..)| name)
+        .unwrap_or_else(|| ing::pathkey::display_name(&collection_path));
+    Ok(lib::describe_collection(&collection_path, &name, cover))
 }
 
 #[tauri::command]
@@ -34,9 +59,11 @@ pub fn library_describe(path: String) -> Result<lib::Collection, String> {
     lib::describe_folder(&path).map_err(err)
 }
 
-/// Everything needed to decorate freshly clustered groupings, fetched from the
-/// catalog once per scan — the partial-delivery ticker must not hit the DB at
-/// 12 fps, and none of this can change mid-scan.
+/// Everything needed to decorate freshly clustered groupings. Names, merges,
+/// splits and piles ARE editable mid-scan, so this is re-fetched for every
+/// partial tick (~1/sec, not the 80ms progress-poll rate) and for the final
+/// result — never snapshotted once and reused.
+#[derive(Default, Clone)]
 struct Decoration {
     names: std::collections::BTreeMap<String, String>,
     merges: Vec<Vec<String>>,
@@ -56,9 +83,10 @@ fn fetch_decoration(cat: &storylight_catalog::Catalog, path: &str) -> Result<Dec
 /// Apply the stored names, merges, splits and manual piles to freshly clustered
 /// groupings. Shared by the sync and progress-reporting scan paths.
 fn apply_stored(mut groupings: Vec<lib::Grouping>, path: &str, d: &Decoration) -> Vec<lib::Grouping> {
+    let prefix = storylight_catalog::dir_prefix(&path);
     // Splits first: a split can create the anchor a later merge refers to.
     for (key, filename) in &d.splits {
-        if key.starts_with(&path.to_ascii_lowercase()) {
+        if key.starts_with(&prefix) {
             groupings = lib::split_grouping(groupings, key, filename, path);
         }
     }
@@ -133,9 +161,12 @@ pub async fn library_scan_progress(
     use tauri::Emitter;
 
     seed_sidecars(&cat.0, &path);
-    // Fetched once, shared with the ticker: names/merges/splits/piles cannot
-    // change mid-scan, and the ticker must not lock the catalog at 12 fps.
+    // Names/merges/splits/piles ARE editable mid-scan (the partial UI is
+    // deliberately fully interactive), so decoration is re-fetched for every
+    // partial tick and for the final result — not snapshotted once — or a
+    // mid-scan rename/merge/pile visibly reverts at the next repaint.
     let deco = Arc::new(fetch_decoration(&cat.0, &path)?);
+    let cat_for_ticker = cat.0.clone();
     let total = count_media(&path);
     let sid = scan_id.unwrap_or(0);
     let name = crate::applog::base(&path).to_string();
@@ -154,7 +185,7 @@ pub async fn library_scan_progress(
     {
         let (c, d, app) = (counter.clone(), done.clone(), app.clone());
         let (buf, tick_path, tick_params) = (buf.clone(), path.clone(), params.clone());
-        let tick_deco = deco.clone();
+        let tick_cat = cat_for_ticker;
         std::thread::spawn(move || {
             let started = std::time::Instant::now();
             let mut last_partial = std::time::Instant::now();
@@ -186,7 +217,12 @@ pub async fn library_scan_progress(
                         last_partial = std::time::Instant::now();
                         let partial = buf.cluster(&tick_path, &tick_params);
                         if !partial.is_empty() {
-                            let decorated = apply_stored(partial, &tick_path, &tick_deco);
+                            // Re-fetched fresh, not the pre-scan snapshot: a
+                            // rename/merge/pile made while partials are
+                            // streaming must show up at the next tick.
+                            let fresh_deco = fetch_decoration(&tick_cat, &tick_path)
+                                .unwrap_or_else(|_| Decoration::default());
+                            let decorated = apply_stored(partial, &tick_path, &fresh_deco);
                             let _ = app.emit(
                                 "library://scan-partial",
                                 serde_json::json!({ "scanId": sid, "groupings": decorated, "done": frames_now, "total": total }),
@@ -217,7 +253,11 @@ pub async fn library_scan_progress(
             return Err(e);
         }
     };
-    let decorated = apply_stored(groupings, &path, &deco);
+    // Re-fetch: the initial `deco` may be a scan's worth of edits stale by
+    // now (a rename/merge/pile made while this scan ran must show up here,
+    // not revert).
+    let final_deco = fetch_decoration(&cat.0, &path).unwrap_or_else(|_| (*deco).clone());
+    let decorated = apply_stored(groupings, &path, &final_deco);
 
     // Per-frame cost distinguishes a cold first pass (real raw decodes, tens of
     // ms/frame) from a warm re-open off the fingerprint cache (sub-ms). The perf
@@ -435,7 +475,7 @@ fn scene_samples(dir: &str, k: usize, gap_secs: i64) -> Vec<String> {
             .into_iter()
             .filter_map(|i| {
                 let scene = &scenes[i];
-                scene.get(scene.len() / 2).map(|p| p.to_string_lossy().into_owned())
+                scene.get(scene.len() / 2).map(|p| ing::pathkey::from_path(p))
             })
             .collect();
     }
@@ -455,7 +495,7 @@ fn scene_samples(dir: &str, k: usize, gap_secs: i64) -> Vec<String> {
     idxs.into_iter()
         .collect::<std::collections::BTreeSet<_>>()
         .into_iter()
-        .filter_map(|i| all.get(i).map(|p| p.to_string_lossy().into_owned()))
+        .filter_map(|i| all.get(i).map(|p| ing::pathkey::from_path(p)))
         .collect()
 }
 
@@ -496,7 +536,7 @@ fn sample_frames(dir: &str, k: usize) -> Vec<String> {
         .map(|i| i * (n - 1) / k.max(1))
         .collect::<std::collections::BTreeSet<_>>()
         .into_iter()
-        .map(|i| files[i].to_string_lossy().into_owned())
+        .map(|i| ing::pathkey::from_path(&files[i]))
         .collect()
 }
 
@@ -508,13 +548,16 @@ pub fn home_data(cat: tauri::State<'_, CatalogState>) -> HomeData {
     let colls = cat.0.collections().unwrap_or_default();
     let known: std::collections::HashMap<String, String> = colls
         .iter()
-        .map(|(path, _, _)| (path.to_ascii_lowercase(), path.clone()))
+        .map(|(path, ..)| (path.to_ascii_lowercase(), path.clone()))
         .collect();
+    let cover_of = |path: &str| -> Option<String> {
+        colls.iter().find(|(p, ..)| p.eq_ignore_ascii_case(path)).and_then(|(_, _, _, c)| c.clone())
+    };
     let name_of = |path: &str| -> String {
         colls
             .iter()
-            .find(|(p, _, _)| p.eq_ignore_ascii_case(path))
-            .map(|(_, n, _)| n.clone())
+            .find(|(p, ..)| p.eq_ignore_ascii_case(path))
+            .map(|(_, n, ..)| n.clone())
             .or_else(|| {
                 PathBuf::from(path)
                     .file_name()
@@ -532,7 +575,7 @@ pub fn home_data(cat: tauri::State<'_, CatalogState>) -> HomeData {
         .filter(|p| PathBuf::from(p).is_dir())
         .take(10)
         .map(|p| {
-            let c = lib::describe_collection(p, &name_of(p));
+            let c = lib::describe_collection(p, &name_of(p), cover_of(p).as_deref());
             CollCard {
                 path: c.path,
                 name: c.name,
@@ -566,7 +609,7 @@ pub fn home_data(cat: tauri::State<'_, CatalogState>) -> HomeData {
                 .map(|i| i * (n.saturating_sub(1)) / 3.max(1))
                 .collect::<std::collections::BTreeSet<_>>()
                 .into_iter()
-                .map(|i| base.join(&p.files[i]).to_string_lossy().into_owned())
+                .map(|i| ing::pathkey::join(&ing::pathkey::from_path(&base), &p.files[i]))
                 .filter(|pp| PathBuf::from(pp).is_file())
                 .collect();
             // The pile's own name, or the grouping name the user gave it in the
@@ -693,7 +736,7 @@ pub fn library_add_collection(
         .map(|s| s.to_string_lossy().into_owned())
         .ok_or("Folder has no name")?;
     cat.0.collection_add(&path, &name, "registered").map_err(err)?;
-    Ok(lib::describe_collection(&path, &name))
+    Ok(lib::describe_collection(&path, &name, None))
 }
 
 /// Move a set of frames out of `source_path` into a brand-new collection folder
@@ -802,7 +845,7 @@ pub fn library_new_collection(
         }
     }
 
-    let mut c = lib::describe_collection(&dest_str, name);
+    let mut c = lib::describe_collection(&dest_str, name, None);
     if !orphaned.is_empty() {
         c.name = format!(
             "{name} (copied; {} original(s) could not be removed from the source)",
@@ -827,13 +870,75 @@ pub fn library_reset_groupings(
     path: String,
     params: Option<lib::GroupingParams>,
 ) -> Result<Vec<lib::Grouping>, String> {
-    let prefix = path.to_ascii_lowercase();
-    let mut merges = cat.0.merges(SCOPE).map_err(err)?;
-    merges.retain(|set| !set.iter().any(|k| k.starts_with(&prefix)));
-    cat.0.set_merges(SCOPE, &merges).map_err(err)?;
-    let mut splits = cat.0.splits(SCOPE).map_err(err)?;
-    splits.retain(|(k, _)| !k.starts_with(&prefix));
-    cat.0.set_splits(SCOPE, &splits).map_err(err)?;
-    cat.0.piles_delete_for(&path).map_err(err)?;
+    // One transaction for one gesture: merges, splits and piles go together or
+    // not at all (finding #13).
+    cat.0.reset_collection_structure(&path, SCOPE).map_err(err)?;
     library_scan(cat, path, params)
+}
+
+/// Files the decoder has refused, as lowercased absolute paths -> reason.
+/// `path` scopes it to one collection; omitted (Home, which shows tiles from
+/// many collections) returns the whole catalog. Keyed by full path, not
+/// filename — the same filename recurs across shoots.
+#[tauri::command]
+pub fn library_undecodable(
+    cat: tauri::State<'_, CatalogState>,
+    path: Option<String>,
+) -> Result<std::collections::BTreeMap<String, String>, String> {
+    match path {
+        Some(p) => cat.0.decode_errors_under(&p).map_err(err),
+        None => cat.0.decode_errors_all().map_err(err),
+    }
+}
+
+/// Send one undecodable file to the Recycle Bin.
+///
+/// Deliberately NOT a hard delete: this app's whole posture is that it never
+/// destroys an original it cannot replace, and "the decoder can't read it"
+/// is not the same as "the file is worthless" — a future rawler may read it
+/// fine. The Recycle Bin keeps that decision reversible.
+#[tauri::command]
+pub fn library_recycle_file(
+    cat: tauri::State<'_, CatalogState>,
+    path: String,
+) -> Result<(), String> {
+    let p = std::path::Path::new(&path);
+    if !p.is_file() {
+        return Err(format!("Not a file: {path}"));
+    }
+    recycle(p).map_err(|e| format!("Could not recycle {path}: {e}"))?;
+    // Drop our note about it; if the file ever comes back it gets re-probed.
+    let _ = cat.0.set_decode_error(&path, "");
+    applog::ui_line("info", &format!("recycled undecodable file: {path}"));
+    Ok(())
+}
+
+/// Recycle Bin via the shell's file-operation API. `SHFileOperationW` wants a
+/// double-NUL-terminated list, and `FOF_ALLOWUNDO` is what makes it a recycle
+/// rather than a delete.
+fn recycle(path: &std::path::Path) -> Result<(), String> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows::Win32::UI::Shell::{
+        SHFileOperationW, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_SILENT, FO_DELETE,
+        SHFILEOPSTRUCTW,
+    };
+
+    let mut from: Vec<u16> = path.as_os_str().encode_wide().collect();
+    from.push(0);
+    from.push(0); // the list terminator, on top of the string's own NUL
+
+    let mut op = SHFILEOPSTRUCTW {
+        wFunc: FO_DELETE as u32,
+        pFrom: windows::core::PCWSTR(from.as_ptr()),
+        fFlags: (FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_SILENT).0 as u16,
+        ..Default::default()
+    };
+    let rc = unsafe { SHFileOperationW(&mut op) };
+    if rc != 0 {
+        return Err(format!("shell error {rc}"));
+    }
+    if op.fAnyOperationsAborted.as_bool() {
+        return Err("aborted".into());
+    }
+    Ok(())
 }

@@ -6,6 +6,8 @@
 //! inside it (a burst, a pose, a setup), which the UI draws as a stack of prints
 //! and the user may optionally name.
 
+pub mod sheet;
+
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -77,25 +79,18 @@ impl Default for GroupingParams {
     }
 }
 
-/// Public predicate for "is this a media file we group", for callers that want
-/// to count or filter a folder the same way `scan_collection` does.
-pub fn is_media_path(p: &Path) -> bool {
-    is_media(p)
-}
+/// Is this a media file we group? Re-exported from `storylight_ingest`, which
+/// owns the one definition — this predicate had five copies across the
+/// workspace (CODE-REVIEW-FINDINGS.md #33).
+pub use storylight_ingest::is_media_path;
 
 fn is_media(p: &Path) -> bool {
-    p.extension()
-        .and_then(|e| e.to_str())
-        .map(|e| {
-            let e = e.to_ascii_lowercase();
-            storylight_ingest::RAW_EXTS.contains(&e.as_str())
-                || storylight_ingest::IMG_EXTS.contains(&e.as_str())
-        })
-        .unwrap_or(false)
+    is_media_path(p)
 }
 
-/// Summarise a folder as a collection without hashing anything.
-pub fn describe_collection(dir: &str, name: &str) -> Collection {
+/// Summarise a folder as a collection without hashing anything. `cover_override`
+/// wins over the auto-picked (earliest-modified) frame when set.
+pub fn describe_collection(dir: &str, name: &str, cover_override: Option<&str>) -> Collection {
     let p = PathBuf::from(dir);
     let mut count = 0usize;
     let mut bytes = 0u64;
@@ -122,7 +117,7 @@ pub fn describe_collection(dir: &str, name: &str) -> Collection {
                     // Cover = the frame a third of the way in: past the throwaway
                     // first shots, before the shoot winds down.
                     if cover.as_ref().map_or(true, |(t, _)| s < *t) {
-                        cover = Some((s, e.path().to_string_lossy().into_owned()));
+                        cover = Some((s, storylight_ingest::pathkey::from_path(e.path())));
                     }
                 }
             }
@@ -146,7 +141,7 @@ pub fn describe_collection(dir: &str, name: &str) -> Collection {
         total_bytes: bytes,
         start: fmt(first),
         end: fmt(last),
-        cover: cover.map(|(_, p)| p),
+        cover: cover_override.map(String::from).or(cover.map(|(_, p)| p)),
     }
 }
 
@@ -392,7 +387,23 @@ pub fn scan_collection_into(
 
 /// Fingerprint a single frame: identity from fs metadata, signature from the
 /// on-disk cache (decoding the preview only on a cache miss).
+///
+/// The signature path decodes the file through `rawler`/`image` — third-party
+/// decoders that have been seen to panic (not just return `Err`) on a raw
+/// file with unusual embedded-thumbnail metadata. A panic unwinds straight
+/// through `Result`/`Option` handling, so without `catch_unwind` here one bad
+/// file in a collection kills the whole scan task for every other file in it.
+/// Caught here and treated the same as any other per-file decode failure:
+/// skip this frame, keep going.
 fn fingerprint_one(p: &PathBuf) -> Option<(Frame, Signature)> {
+    let _quiet = storylight_ingest::PanicQuiet::new();
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| fingerprint_one_inner(p))) {
+        Ok(result) => result,
+        Err(_) => None,
+    }
+}
+
+fn fingerprint_one_inner(p: &PathBuf) -> Option<(Frame, Signature)> {
     let md = fs::metadata(p).ok()?;
     let mtime: DateTime<Local> = md.modified().ok()?.into();
     let mtime_secs = md
@@ -401,7 +412,7 @@ fn fingerprint_one(p: &PathBuf) -> Option<(Frame, Signature)> {
         .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
         .map(|d| d.as_secs())
         .unwrap_or(0);
-    let path = p.to_string_lossy().into_owned();
+    let path = storylight_ingest::pathkey::from_path(p);
     let sig = cached_signature(&path, mtime_secs, md.len());
     Some((
         Frame {
@@ -630,14 +641,14 @@ pub fn decorate(groupings: &mut [Grouping], names: &std::collections::BTreeMap<S
 
 /// Read a whole catalog of collections from the import ledger, plus anything
 /// else the user has pinned.
-/// Describe registered collections given as (path, display name) pairs,
-/// deduped case-insensitively, newest shoot first.
-pub fn collections_from_registry(entries: &[(String, String)]) -> Vec<Collection> {
+/// Describe registered collections given as (path, display name, pinned
+/// cover) triples, deduped case-insensitively, newest shoot first.
+pub fn collections_from_registry(entries: &[(String, String, Option<String>)]) -> Vec<Collection> {
     let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
     let mut out: Vec<Collection> = Vec::new();
-    for (path, name) in entries {
+    for (path, name, cover) in entries {
         if seen.insert(path.to_ascii_lowercase()) {
-            out.push(describe_collection(path, name));
+            out.push(describe_collection(path, name, cover.as_deref()));
         }
     }
     out.sort_by(|a, b| b.start.cmp(&a.start));
@@ -650,7 +661,7 @@ pub fn describe_folder(dir: &str) -> Result<Collection> {
         .file_name()
         .map(|s| s.to_string_lossy().into_owned())
         .context("folder has no name")?;
-    Ok(describe_collection(dir, &name))
+    Ok(describe_collection(dir, &name, None))
 }
 
 // ----------------------------------------------------------------- sharpness

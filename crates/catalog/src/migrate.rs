@@ -5,6 +5,8 @@
 //! point leaves the JSON intact and the next open retries. Never re-runs once
 //! `meta.migrated_from` is recorded.
 
+use crate::pathkey;
+
 use std::path::Path;
 
 use anyhow::{Context, Result};
@@ -65,14 +67,14 @@ pub fn migrate_from_ledger(cat: &Catalog, ledger_path: &Path) -> Result<Option<M
             stats.collections += tx.execute(
                 "INSERT INTO collections(path,name,source) VALUES(?1,?2,'import')
                  ON CONFLICT(path) DO NOTHING",
-                params![rec.destination, name],
+                params![pathkey::canon_keep_case(&rec.destination), name],
             )?;
         }
         for rc in &ledger.collections {
             stats.collections += tx.execute(
                 "INSERT INTO collections(path,name,source) VALUES(?1,?2,'registered')
                  ON CONFLICT(path) DO NOTHING",
-                params![rc.path, rc.name],
+                params![pathkey::canon_keep_case(&rc.path), rc.name],
             )?;
         }
 
@@ -83,7 +85,7 @@ pub fn migrate_from_ledger(cat: &Catalog, ledger_path: &Path) -> Result<Option<M
                  VALUES(?1,?2,?3,?4,?5,?6,?7)",
                 params![
                     key,
-                    rec.destination,
+                    pathkey::canon_keep_case(&rec.destination),
                     rec.imported_at,
                     rec.file_count as i64,
                     rec.verified,
@@ -99,7 +101,7 @@ pub fn migrate_from_ledger(cat: &Catalog, ledger_path: &Path) -> Result<Option<M
             for (key, name) in map {
                 tx.execute(
                     "INSERT OR IGNORE INTO names(scope,key,name) VALUES(?1,?2,?3)",
-                    params![scope, key, name],
+                    params![scope, pathkey::canon_keep_case(key), name],
                 )?;
                 stats.names += 1;
             }
@@ -110,7 +112,12 @@ pub fn migrate_from_ledger(cat: &Catalog, ledger_path: &Path) -> Result<Option<M
             for set in sets.iter() {
                 tx.execute(
                     "INSERT INTO merges(scope,keys) VALUES(?1,?2)",
-                    params![scope, serde_json::to_string(set)?],
+                    params![
+                        scope,
+                        serde_json::to_string(
+                            &set.iter().map(|k| pathkey::canon_keep_case(k)).collect::<Vec<_>>()
+                        )?
+                    ],
                 )?;
                 stats.merges += 1;
             }
@@ -119,7 +126,7 @@ pub fn migrate_from_ledger(cat: &Catalog, ledger_path: &Path) -> Result<Option<M
             for (key, filename) in list.iter() {
                 tx.execute(
                     "INSERT OR IGNORE INTO splits(scope,key,filename) VALUES(?1,?2,?3)",
-                    params![scope, key, filename],
+                    params![scope, pathkey::canon_keep_case(key), filename],
                 )?;
                 stats.splits += 1;
             }
@@ -131,7 +138,7 @@ pub fn migrate_from_ledger(cat: &Catalog, ledger_path: &Path) -> Result<Option<M
             let coll: Option<i64> = tx
                 .query_row(
                     "SELECT id FROM collections WHERE lower(path)=lower(?1)",
-                    [&pile.collection],
+                    [pathkey::canon(&pile.collection)],
                     |r| r.get(0),
                 )
                 .optional()?;
@@ -159,11 +166,14 @@ pub fn migrate_from_ledger(cat: &Catalog, ledger_path: &Path) -> Result<Option<M
                 .file_name()
                 .map(|s| s.to_string_lossy().into_owned())
                 .unwrap_or_else(|| path.clone());
-            let coll = Catalog::collection_for_photo(&tx, path);
+            let coll = Catalog::collection_for_photo(&tx, &pathkey::canon(path));
+            // xmp_dirty=1: a migrated flag has no sidecar yet, and the
+            // sidecar is the safety net this culling data needs going
+            // forward (a corrupt-catalog rebuild re-seeds from sidecars).
             tx.execute(
-                "INSERT INTO photos(path,collection_id,filename,flag) VALUES(?1,?2,?3,?4)
-                 ON CONFLICT(path) DO UPDATE SET flag=excluded.flag",
-                params![path, coll, filename, (*flag).clamp(-1, 1) as i64],
+                "INSERT INTO photos(path,collection_id,filename,flag,xmp_dirty) VALUES(?1,?2,?3,?4,1)
+                 ON CONFLICT(path) DO UPDATE SET flag=excluded.flag, xmp_dirty=1",
+                params![pathkey::canon(path), coll, filename, (*flag).clamp(-1, 1) as i64],
             )?;
             stats.flags += 1;
         }
@@ -178,7 +188,7 @@ pub fn migrate_from_ledger(cat: &Catalog, ledger_path: &Path) -> Result<Option<M
             for (i, path) in list.iter().enumerate() {
                 tx.execute(
                     "INSERT OR IGNORE INTO recents(kind,path,viewed_at) VALUES(?1,?2,?3)",
-                    params![kind, path, now - i as i64],
+                    params![kind, pathkey::canon(path), now - i as i64],
                 )?;
                 stats.recents += 1;
             }

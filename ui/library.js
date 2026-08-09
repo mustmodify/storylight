@@ -9,6 +9,93 @@ const selectedGroupings = new Set();
 /// null means "use the backend default"; the slider fills this in.
 let groupingParams = { gap_secs: 120, max_distance: 22 };
 
+// Files in the open collection the decoder refused: lowercased FILENAME ->
+// reason. Populated per collection; empty for everything else. Lightroom's
+// HDR-merged DNGs are the common case — rawler 0.6 cannot read them at all,
+// so no thumbnail will ever appear and a bare placeholder just looks broken.
+let undecodable = {};
+
+/// Marker overlaid on a tile whose file cannot be decoded. Rendered next to
+/// the img so it survives the innerHTML rebuilds the grids do. Keyed by full
+/// path: the same filename recurs across shoots.
+function decodeBadge(path) {
+  if (!path || !undecodable[String(path).toLowerCase()]) return "";
+  return `<button class="decode-warn" data-path="${esc(path)}" tabindex="-1"
+            title="I can't decode this file. Click for options.">&#9888;</button>`;
+}
+
+// Options menu for an undecodable file. Capture phase and stopPropagation:
+// these badges sit inside stacks and drawer figures that have their own click
+// handlers (open pile, select frame), and neither should fire here.
+document.addEventListener(
+  "click",
+  (e) => {
+    const badge = e.target.closest?.(".decode-warn");
+    if (!badge) {
+      document.querySelectorAll(".decode-menu").forEach((m) => m.remove());
+      return;
+    }
+    e.preventDefault();
+    e.stopPropagation();
+    openDecodeMenu(badge);
+  },
+  true
+);
+
+function openDecodeMenu(badge) {
+  document.querySelectorAll(".decode-menu").forEach((m) => m.remove());
+  const full = badge.dataset.path;
+  const file = String(full || "").split(/[\\/]/).pop();
+  const reason = undecodable[String(full || "").toLowerCase()] || "";
+
+  const menu = document.createElement("div");
+  menu.className = "decode-menu";
+  menu.innerHTML = `
+    <div class="decode-why">${esc(reason || "This file could not be decoded.")}</div>
+    <button data-act="delete"${full ? "" : " disabled"}>Delete&hellip;</button>
+    <button data-act="forget" disabled title="Not built yet">Forget <small>(coming soon)</small></button>`;
+  const r = badge.getBoundingClientRect();
+  menu.style.left = `${Math.min(r.left, window.innerWidth - 240)}px`;
+  menu.style.top = `${r.bottom + 4}px`;
+  document.body.appendChild(menu);
+
+  menu.querySelector('[data-act="delete"]')?.addEventListener("click", async (ev) => {
+    ev.stopPropagation();
+    menu.remove();
+    // Destructive and outside the app's own library discipline, so it asks —
+    // and it recycles rather than hard-deletes, which is what makes a wrong
+    // answer here recoverable.
+    if (!confirm(`Send ${file} to the Recycle Bin?
+
+Storylight can't decode it, but a future version might. This can be undone from the Recycle Bin.`)) return;
+    try {
+      await invoke("library_recycle_file", { path: full });
+      delete undecodable[String(full).toLowerCase()];
+      slog(`recycled undecodable file: ${file}`);
+      if (openCollection) renderCollectionLive(true);
+      else showHome();
+    } catch (err) {
+      alert(`Could not recycle it: ${err}`);
+    }
+  });
+}
+
+/// Load the undecodable-file list for a collection. `rerender` redraws the
+/// grid, but only when the list actually changed — the delayed re-check runs
+/// on every collection open and must not cause a gratuitous repaint.
+async function refreshUndecodable(path, gen, rerender) {
+  let m;
+  try {
+    m = await invoke("library_undecodable", { path: path || null });
+  } catch {
+    return;
+  }
+  if (gen !== scanGen) return; // user moved on
+  const before = Object.keys(undecodable).length;
+  undecodable = m || {};
+  if (rerender && Object.keys(undecodable).length !== before) renderCollectionLive(true);
+}
+
 // Pick/reject flags for the open collection: lowercased path -> 1 (pick) or -1
 // (reject). Loaded when a collection opens; kept in sync as the user flags.
 let flagMap = {};
@@ -18,9 +105,13 @@ let flagMap = {};
 let focusFile = null;
 let loupeFrames = []; // frame objects of the open stack, in display order
 
-// Key bindings. Deliberately a lookup table, not hard-coded keys, so this can
-// later be surfaced in settings / driven from the ledger. Values are matched
-// case-insensitively against KeyboardEvent.key.
+// Key bindings. A lookup table, not hard-coded keys, so it's genuinely
+// configurable: persisted overrides (catalog meta key "keymap", a JSON
+// {action: [keys]} object of just what differs from these defaults) are
+// merged in at startup below, and setKeyBinding() rebinds + persists one
+// action at runtime — there's no settings panel wired to it yet, but the
+// mechanism is real (callable from devtools today, a future UI tomorrow).
+// Values are matched case-insensitively against KeyboardEvent.key.
 const KEYMAP = {
   pick: ["p"],
   reject: ["x"],
@@ -29,7 +120,33 @@ const KEYMAP = {
   prev: ["ArrowLeft", "ArrowUp"],
   edit: ["Enter", "e"],
   back: ["Escape"],
+  cover: ["c"],
 };
+invoke("keymap_get")
+  .then((json) => {
+    if (!json) return;
+    Object.assign(KEYMAP, JSON.parse(json));
+  })
+  .catch(() => {});
+
+async function setKeyBinding(action, keys) {
+  KEYMAP[action] = keys;
+  const overrides = {};
+  for (const [act, ks] of Object.entries(KEYMAP)) {
+    // Persist only what's actually been rebound — so a future default-map
+    // change (a new action, a changed default) isn't shadowed forever by a
+    // stale full snapshot.
+    if (act === action) overrides[act] = ks;
+  }
+  try {
+    const existing = await invoke("keymap_get");
+    const merged = { ...(existing ? JSON.parse(existing) : {}), ...overrides };
+    await invoke("keymap_set", { json: JSON.stringify(merged) });
+  } catch (e) {
+    slog(`keymap save failed: ${e}`, "error");
+  }
+}
+
 function keyAction(e) {
   const k = e.key.length === 1 ? e.key.toLowerCase() : e.key;
   for (const [act, keys] of Object.entries(KEYMAP)) {
@@ -89,7 +206,7 @@ function stackSheets(paths, seed) {
     .map(
       (path, i) =>
         `<div class="sheet" data-a="${angles[i]}" style="--a:${angles[i]}deg;transform:rotate(${angles[i]}deg);z-index:${i + 1}">
-           <img class="thumb ph" loading="lazy" decoding="async" src="${esc(thumbSrc(path))}" draggable="false" data-path="${esc(path)}" alt=""></div>`
+           <img class="thumb ph" loading="lazy" decoding="async" src="${esc(thumbSrc(path))}" draggable="false" data-path="${esc(path)}" alt="">${decodeBadge(path)}</div>`
     )
     .join("");
 }
@@ -102,6 +219,7 @@ async function showLibrary() {
 
 async function renderLibraryRoot() {
   openCollection = null;
+  undecodable = {};
   $("library-crumbs").innerHTML =
     `<span>Library</span><span style="flex:1"></span>` +
     `<button class="btn" id="add-collection">+ Add collection</button>`;
@@ -166,7 +284,10 @@ let scanActive = false;
 // re-render the grid underneath when the loupe closes.
 let pendingRegroup = false;
 
-async function enterCollection(c) {
+/// `focusFrame`, if given (a filename), opens that frame's stack drawer as
+/// soon as the scan resolves — the Home "pile" tile uses this so clicking a
+/// stack there jumps straight to it instead of landing on the collection root.
+async function enterCollection(c, focusFrame) {
   // Entry points include the Home tiles, which are on another view — make sure
   // the Library view is the one showing.
   showView("library");
@@ -186,6 +307,12 @@ async function enterCollection(c) {
   try {
     // Flags load in parallel with the (much slower) grouping scan.
     const flagsP = invoke("library_flags", { dir: c.path }).catch(() => ({}));
+    refreshUndecodable(c.path, gen);
+    // A file is only recorded as undecodable once a thumbnail request for it
+    // has actually failed, so a first visit records them while rendering.
+    // One delayed re-check catches that first pass; after that the list is
+    // already warm and this is a no-op.
+    setTimeout(() => refreshUndecodable(c.path, gen, true), 2500);
     const scanP = invoke("library_scan_progress", {
       path: c.path,
       params: groupingParams,
@@ -201,6 +328,13 @@ async function enterCollection(c) {
     slog(`collection ready: ${c.name} — ${groupings.length} groupings in ${Math.round(performance.now() - t)} ms (ui)`);
     if (document.querySelector(".stack-loupe")) pendingRegroup = true;
     else renderCollectionLive();
+    if (focusFrame) {
+      const g = groupings.find((x) => x.frames.some((f) => f.filename === focusFrame));
+      if (g) {
+        const stackEl = document.querySelector(`.grouping[data-key="${CSS.escape(g.key)}"] .stack`);
+        expandStack(g, stackEl);
+      }
+    }
   } catch (e) {
     if (gen !== scanGen) return;
     scanActive = false;
@@ -253,7 +387,16 @@ listen("library://scan-partial", (ev) => {
 /// spot, newly formed stacks materialize, and stacks that were absorbed into
 /// another fly into their new home — so live regrouping reads as "images flying
 /// together into piles" rather than a blink.
-function renderCollectionLive() {
+function renderCollectionLive(keepLoupe = false) {
+  if (!flyAnimationsReady()) {
+    // The app's own bootstrap can stream a fast collection's first few
+    // partials before the screen has visually settled (flyAnimationDelayMs
+    // past the load mark, default 500ms) — no flying-stacks this early, just
+    // render plainly. Every render after that gets the full animated
+    // treatment.
+    renderCollection(keepLoupe);
+    return;
+  }
   const prev = new Map();
   document.querySelectorAll("#library-body .grouping").forEach((el) => {
     const img = el.querySelector(".sheet:last-child img");
@@ -262,7 +405,7 @@ function renderCollectionLive() {
       src: img && img.src && !img.classList.contains("ph") ? img.src : "",
     });
   });
-  renderCollection();
+  renderCollection(keepLoupe);
   if (!prev.size) return; // first paint — nothing to animate from
 
   const now = new Map();
@@ -304,29 +447,111 @@ function renderCollectionLive() {
     const host = groupings.find((g) => g.frames.some((f) => f.filename === file));
     const target = host && now.get(host.key);
     if (!target) continue;
-    const t = target.getBoundingClientRect();
-    const ghost = document.createElement("div");
-    ghost.className = "fly-ghost";
-    ghost.style.left = `${old.rect.left}px`;
-    ghost.style.top = `${old.rect.top}px`;
-    ghost.style.width = `${old.rect.width}px`;
-    ghost.style.height = `${old.rect.height}px`;
-    if (old.src) ghost.style.backgroundImage = `url("${old.src}")`;
-    document.body.appendChild(ghost);
-    requestAnimationFrame(() => {
-      ghost.style.transform =
-        `translate(${t.left - old.rect.left + (t.width - old.rect.width) / 2}px, ` +
-        `${t.top - old.rect.top + (t.height - old.rect.height) / 2}px) scale(.15)`;
-      ghost.style.opacity = "0";
-    });
-    setTimeout(() => ghost.remove(), 500);
+    flyGhost(old.rect, target.getBoundingClientRect(), old.src);
   }
 }
 
-function renderCollection() {
+/// Solitaire-style flight: an arc (the .fly-ghost keyframes lift through a
+/// midpoint) plus a little tumble — sign/magnitude randomized per call so a
+/// burst of several flying at once doesn't look identical. `from`/`to` are
+/// DOMRects (or plain {left,top,width,height} objects); `src` is an optional
+/// thumbnail image URL for the ghost's face.
+function flyGhost(from, to, src) {
+  const ghost = document.createElement("div");
+  ghost.className = "fly-ghost";
+  ghost.style.left = `${from.left}px`;
+  ghost.style.top = `${from.top}px`;
+  ghost.style.width = `${from.width}px`;
+  ghost.style.height = `${from.height}px`;
+  if (src) ghost.style.backgroundImage = `url("${src}")`;
+  ghost.style.setProperty("--dx", `${to.left - from.left + (to.width - from.width) / 2}px`);
+  ghost.style.setProperty("--dy", `${to.top - from.top + (to.height - from.height) / 2}px`);
+  ghost.style.setProperty("--rot", `${(Math.random() < 0.5 ? -1 : 1) * (8 + Math.random() * 10)}deg`);
+  document.body.appendChild(ghost);
+  ghost.style.animation = "fly-ghost 650ms cubic-bezier(.3,.7,.4,1) forwards";
+  setTimeout(() => ghost.remove(), 700);
+}
+
+/// A DOMRect is "visible" if it overlaps the given viewport rect, with a
+/// little slack — used to skip FLIP animation on drawer figures that were
+/// (and remain) off-screen: with hundreds of frames in a pile, only what's
+/// actually on screen should visibly move.
+function rectIsVisible(r, viewport) {
+  return r.bottom > viewport.top - 40 && r.top < viewport.bottom + 40;
+}
+
+/// After dragging frame(s) out of the OPEN drawer onto a different stack:
+/// keep the drawer open showing what's left of its pile (full close+reopen
+/// would be jarring for a same-drawer edit), with the moved frame(s) flying
+/// out to their new stack and the remaining on-screen frames sliding to fill
+/// the gap. `remainingFilenames` are the source pile's OTHER frames (from
+/// before the move) — the post-move grouping is found by content (does any
+/// new grouping contain one of them), not by the source's old key, because a
+/// plain auto-drafted pile can get a brand new key on reclustering; a moved
+/// frame simply changing which key represents "the rest of this pile" isn't
+/// the same as the pile no longer existing. Falls back to a normal close
+/// only if no grouping now holds any of those frames, or none remain.
+function refreshLoupeAfterMove(remainingFilenames, movedRects, targetRect) {
+  const loupe = document.querySelector(".stack-loupe");
+  const g = remainingFilenames.length
+    ? groupings.find((x) => x.frames.some((f) => remainingFilenames.includes(f.filename)))
+    : null;
+  if (!loupe || !g) {
+    closeLoupe();
+    renderCollectionLive();
+  } else {
+    const scroll = loupe.querySelector(".loupe-scroll");
+    const viewport = scroll.getBoundingClientRect();
+    const before = new Map();
+    loupe.querySelectorAll(".frame-grid figure[data-file]").forEach((fig) => {
+      before.set(fig.dataset.file, fig.getBoundingClientRect());
+    });
+    const scrollTop = scroll.scrollTop;
+
+    openGrouping = g.key;
+    loupeFrames = g.frames;
+    frameSelection = new Set();
+    frameAnchor = null;
+    if (focusFile && !g.frames.some((f) => f.filename === focusFile)) focusFile = null;
+
+    const panel = loupe.querySelector(".frame-panel");
+    panel.outerHTML = framePanel(g);
+    const newPanel = loupe.querySelector(".frame-panel");
+    loupe.querySelector(".loupe-scroll").scrollTop = scrollTop;
+    loupe.querySelector(".loupe-sub").textContent = `${g.count} photo${g.count === 1 ? "" : "s"}`;
+    wireFrameFigures(g, newPanel);
+    paintQualityBadges();
+
+    newPanel.querySelectorAll("figure[data-file]").forEach((fig) => {
+      const old = before.get(fig.dataset.file);
+      if (!old) return; // scrolled in to fill the gap — no "from" position to FLIP from
+      const r = fig.getBoundingClientRect();
+      if (!rectIsVisible(old, viewport) && !rectIsVisible(r, viewport)) return; // never on screen
+      const dx = old.left - r.left;
+      const dy = old.top - r.top;
+      if (Math.abs(dx) < 1 && Math.abs(dy) < 1) return;
+      fig.style.transition = "none";
+      fig.style.transform = `translate(${dx}px, ${dy}px)`;
+      requestAnimationFrame(() => {
+        fig.style.transition = "transform .32s cubic-bezier(.2,.75,.25,1)";
+        fig.style.transform = "";
+        fig.addEventListener("transitionend", () => (fig.style.transition = ""), { once: true });
+      });
+    });
+
+    renderCollectionLive(true); // background grid updates too (target stack grew), drawer stays open
+  }
+
+  for (const rect of movedRects) flyGhost(rect, targetRect, rect.src);
+}
+
+function renderCollection(keepLoupe = false) {
   const c = openCollection;
-  // A re-render (merge, pile, regroup) tears down any open stack loupe.
-  removeLoupe();
+  // A re-render (merge, pile, regroup) tears down any open stack loupe —
+  // unless the caller is specifically preserving it (see refreshLoupeAfterMove:
+  // a frame dragged out of the open drawer onto another stack shouldn't close
+  // the drawer it was dragged out of).
+  if (!keepLoupe) removeLoupe();
   const head = `
     <div class="collection-head">
       <h2>${esc(c.name)}</h2>
@@ -494,6 +719,7 @@ function framePanel(g) {
               `<figure data-path="${esc(f.path)}" data-file="${esc(f.filename)}">
                  <span class="flag-badge" aria-hidden="true"></span>
                  <img class="thumb ph" loading="lazy" decoding="async" src="${esc(thumbSrc(f.path))}" draggable="false" data-path="${esc(f.path)}" alt="">
+                 ${decodeBadge(f.filename)}
                  <figcaption>${esc(f.filename)}</figcaption>
                </figure>`
           )
@@ -789,6 +1015,28 @@ function moveFocus(delta) {
   if (fig) fig.scrollIntoView({ block: "nearest" });
 }
 
+/// Pin the collection's tile to show this frame (KEYMAP action "cover",
+/// default `c`) — overrides the auto-picked earliest-in-folder frame until
+/// cleared. Not visible in the drawer itself; takes effect next time Home or
+/// the Library root repaints its tiles (both always refetch on entry).
+async function setCoverFromFrame(filename) {
+  if (!filename || !openCollection) return;
+  const frame = loupeFrames.find((f) => f.filename === filename);
+  if (!frame) return;
+  try {
+    const updated = await invoke("library_set_cover", {
+      collectionPath: openCollection.path,
+      coverPath: frame.path,
+    });
+    openCollection.cover = updated.cover;
+    const i = collections.findIndex((c) => c.path === openCollection.path);
+    if (i >= 0) collections[i] = updated;
+    slog(`cover set: ${filename}`);
+  } catch (e) {
+    slog(`set cover failed: ${e}`, "error");
+  }
+}
+
 function editFocused() {
   const g = groupings.find((x) => x.key === openGrouping);
   if (!g) return;
@@ -817,6 +1065,12 @@ window.addEventListener("keydown", (e) => {
   else if (act === "reject") { e.preventDefault(); applyFlag(-1); }
   else if (act === "unflag") { e.preventDefault(); applyFlag(0); }
   else if (act === "edit") { e.preventDefault(); editFocused(); }
+  else if (act === "cover") {
+    // A cover is one image — multiple selected is a no-op, not "pick one".
+    if (frameSelection.size > 1) return;
+    e.preventDefault();
+    setCoverFromFrame(frameSelection.size === 1 ? [...frameSelection][0] : focusFile);
+  }
   else if (act === "back") {
     // Escape closes an open context menu first, the loupe second.
     if (menuOpen) return;
@@ -966,10 +1220,29 @@ function wireFrameDrag(fig, g, panel) {
     if (!s.moved) return; // a plain click; handled by the click listener
 
     const files = [...frameSelection];
+    // Dropped on a different stack from inside the open drawer: capture what
+    // we need to keep the drawer open and fly the moved frame(s) into place,
+    // BEFORE the invoke — positions are only valid pre-move.
+    const destKey = s.target && s.target.closest(".grouping")?.dataset.key;
+    const movingWithinDrawer = s.target && destKey !== g.key;
+    let movedRects = null;
+    let targetRect = null;
+    if (movingWithinDrawer) {
+      targetRect = s.target.getBoundingClientRect();
+      movedRects = files
+        .map((file) => {
+          const f = panel.querySelector(`figure[data-file="${CSS.escape(file)}"]`);
+          if (!f) return null;
+          const r = f.getBoundingClientRect();
+          const img = f.querySelector("img");
+          return { left: r.left, top: r.top, width: r.width, height: r.height, src: img && img.src };
+        })
+        .filter(Boolean);
+    }
+
     try {
       if (s.target) {
         // Dropped on a stack: add these frames to that grouping's pile.
-        const destKey = s.target.closest(".grouping")?.dataset.key;
         const dest = groupings.find((x) => x.key === destKey);
         if (dest && destKey !== g.key) {
           const union = Array.from(new Set([...dest.frames.map((f) => f.filename), ...files]));
@@ -979,6 +1252,9 @@ function wireFrameDrag(fig, g, panel) {
             name: dest.name || null,
             params: groupingParams,
           });
+          const remainingFilenames = g.frames.map((f) => f.filename).filter((fn) => !files.includes(fn));
+          refreshLoupeAfterMove(remainingFilenames, movedRects, targetRect);
+          return;
         }
       } else {
         // Dropped on empty space: a new pile.
@@ -1203,12 +1479,14 @@ async function openInDevelop(path, grouping) {
   statsEl.textContent = "Decoding…";
   try {
     const res = await invoke("open_image", { path });
+    if (path !== currentDevelopPath) return; // user moved on while this was decoding
     if (res.edit) applyDevelop(res.edit);
-    $("filename").textContent = path.split(/[\/]/).pop();
+    $("filename").textContent = path.split(/[\\/]/).pop();
     statsEl.textContent =
       `Image: ${res.width}×${res.height} (half-res preview)\nDecode: ${res.decode_ms.toFixed(0)} ms`;
+    refreshHistogram();
   } catch (e) {
-    statsEl.textContent = `Open failed: ${e}`;
+    if (path === currentDevelopPath) statsEl.textContent = `Open failed: ${e}`;
   }
 }
 
@@ -1252,12 +1530,14 @@ async function stepDevelop(delta) {
   resetDevelop();
   try {
     const res = await invoke("open_image", { path: frame.path });
+    if (frame.path !== currentDevelopPath) return; // user moved on while this was decoding
     if (res.edit) applyDevelop(res.edit);
     $("filename").textContent = frame.filename;
     statsEl.textContent =
       `Image: ${res.width}×${res.height} (half-res preview)\nDecode: ${res.decode_ms.toFixed(0)} ms`;
+    refreshHistogram();
   } catch (e) {
-    statsEl.textContent = `Open failed: ${e}`;
+    if (frame.path === currentDevelopPath) statsEl.textContent = `Open failed: ${e}`;
   }
 }
 
@@ -1271,6 +1551,154 @@ window.addEventListener("keydown", (e) => {
 });
 
 tabs.library.onclick = () => showLibrary();
+
+// One level out, wherever "here" is — the same priority order Escape already
+// uses in each context (context menu, then loupe, then develop), extended
+// with the two levels those don't cover: a collection's grid back to the
+// collections list, and any non-Home view back to Home.
+function goBack() {
+  if (document.getElementById("frame-menu")) { hideFrameMenu(); return; }
+  if (document.querySelector(".stack-loupe")) { closeLoupe(); return; }
+  if (views.develop.classList.contains("active") && developContext) { backToGrouping(); return; }
+  if (views.library.classList.contains("active") && openCollection) { renderLibraryRoot(); return; }
+  if (!views.home.classList.contains("active")) { showHome(); return; }
+}
+
+// The mouse's side "Back" button (XButton1, event.button === 3). WebView2
+// otherwise treats it as browser back/forward navigation, which does nothing
+// useful in this single-page app — preventDefault on both mousedown and
+// mouseup suppresses that reliably, then goBack() does the actual work.
+window.addEventListener("mousedown", (e) => {
+  if (e.button === 3) e.preventDefault();
+});
+window.addEventListener("mouseup", (e) => {
+  if (e.button !== 3) return;
+  e.preventDefault();
+  if (document.activeElement && document.activeElement.matches("input, textarea")) return;
+  goBack();
+});
+// The Develop viewport is a native Win32 child window (the wgpu photo
+// surface), not part of the WebView2 DOM — a mouseup listener never fires
+// for clicks over it, which is most of that screen. The Rust side forwards
+// the back button from its own window procedure instead (viewport_wndproc in
+// main.rs); this is the JS half of that path.
+listen("viewport://mouse-back", () => goBack());
+
+// -------------------------------------------------- rubber-band multi-select
+// Click-drag over empty space (not on a tile — that gesture belongs to the
+// tile's own click/drag-to-pile handlers) selects everything the rectangle
+// overlaps: whole stacks on the collection grid, individual frames in the
+// open drawer. Shift+drag adds to the existing selection; a plain drag
+// replaces it. Ctrl+click toggling a single tile already existed for frames
+// (wireFrameFigures) and is inherent to the stacks' own checkboxes.
+//
+// Wired once via delegation on `document` rather than per-render: both the
+// stacks grid and the drawer's frame grid get fully replaced by innerHTML on
+// every render, so anything bound directly to them would need re-wiring
+// after each one.
+(function wireRubberBandSelect() {
+  function contextFor(target) {
+    // Matched against the whole drawer / library body, not just the grid
+    // element itself — the natural place to start a "select multiple" drag
+    // is the padding/gutter around the photos, which sits outside the grid's
+    // own box (.loupe-scroll has real padding around .frame-grid; the same
+    // is true of #library-body around .groupings).
+    const loupe = target.closest(".stack-loupe");
+    const frameGrid = loupe && loupe.querySelector(".frame-grid");
+    if (loupe && frameGrid && !target.closest(".loupe-head")) {
+      return {
+        getTiles: () => [...frameGrid.querySelectorAll("figure[data-file]")],
+        getKey: (el) => el.dataset.file,
+        isSelected: (k) => frameSelection.has(k),
+        select: (k) => frameSelection.add(k),
+        deselect: (k) => frameSelection.delete(k),
+        onChange: () => {
+          const panel = frameGrid.closest(".frame-panel");
+          if (panel) paintFrameSelection(panel);
+        },
+        tileSelector: "figure",
+      };
+    }
+    const body = target.closest("#library-body");
+    const grid = body && body.querySelector(".groupings");
+    if (grid && !target.closest(".collection-head")) {
+      return {
+        getTiles: () => [...grid.querySelectorAll(".grouping")],
+        getKey: (el) => el.dataset.key,
+        isSelected: (k) => selectedGroupings.has(k),
+        select: (k) => selectedGroupings.add(k),
+        deselect: (k) => selectedGroupings.delete(k),
+        onChange: () => {
+          grid.querySelectorAll(".grouping").forEach((el) => {
+            const cb = el.querySelector('[data-act="select"]');
+            if (cb) cb.checked = selectedGroupings.has(el.dataset.key);
+          });
+          updateGroupingMergeBar();
+        },
+        tileSelector: ".grouping",
+      };
+    }
+    return null;
+  }
+
+  let rb = null;
+  document.addEventListener("pointerdown", (e) => {
+    if (e.button !== 0) return;
+    if (e.target.closest("input, textarea, button, a, select")) return;
+    const ctx = contextFor(e.target);
+    if (!ctx || e.target.closest(ctx.tileSelector)) return;
+    rb = {
+      ctx,
+      x: e.clientX,
+      y: e.clientY,
+      moved: false,
+      box: null,
+      pid: e.pointerId,
+      base: e.shiftKey
+        ? new Set(ctx.getTiles().filter((t) => ctx.isSelected(ctx.getKey(t))).map(ctx.getKey))
+        : new Set(),
+    };
+  });
+  document.addEventListener("pointermove", (e) => {
+    if (!rb) return;
+    if (!rb.moved && Math.hypot(e.clientX - rb.x, e.clientY - rb.y) < 6) return;
+    if (!rb.moved) {
+      rb.moved = true;
+      rb.box = document.createElement("div");
+      rb.box.className = "rubber-band";
+      document.body.appendChild(rb.box);
+      try { document.body.setPointerCapture(rb.pid); } catch {}
+    }
+    const left = Math.min(rb.x, e.clientX);
+    const top = Math.min(rb.y, e.clientY);
+    const w = Math.abs(e.clientX - rb.x);
+    const h = Math.abs(e.clientY - rb.y);
+    Object.assign(rb.box.style, { left: `${left}px`, top: `${top}px`, width: `${w}px`, height: `${h}px` });
+    const box = { left, top, right: left + w, bottom: top + h };
+    const { ctx } = rb;
+    const hit = new Set(rb.base);
+    for (const tile of ctx.getTiles()) {
+      const r = tile.getBoundingClientRect();
+      if (r.left < box.right && r.right > box.left && r.top < box.bottom && r.bottom > box.top) {
+        hit.add(ctx.getKey(tile));
+      }
+    }
+    for (const tile of ctx.getTiles()) {
+      const k = ctx.getKey(tile);
+      if (hit.has(k) && !ctx.isSelected(k)) ctx.select(k);
+      else if (!hit.has(k) && ctx.isSelected(k)) ctx.deselect(k);
+    }
+    ctx.onChange();
+  });
+  const finish = () => {
+    if (!rb) return;
+    try { document.body.releasePointerCapture(rb.pid); } catch {}
+    if (rb.box) rb.box.remove();
+    rb = null;
+  };
+  document.addEventListener("pointerup", finish);
+  document.addEventListener("pointercancel", finish);
+})();
 
 // ====================================================================== home
 // Larger-tile landing: Import, recent collections, random piles, recent photos.
@@ -1288,6 +1716,14 @@ async function showHome() {
   // or collection just created in the library shows up without a manual refresh.
   if (homeData) renderHome();
   else host.innerHTML = '<div class="home-empty">Loading…</div>';
+  // Home shows tiles from every collection, so it needs the whole catalog's
+  // undecodable list — not the per-collection slice the library view uses.
+  invoke("library_undecodable", { path: null })
+    .then((m) => {
+      undecodable = m || {};
+      if (views.home.classList.contains("active")) renderHome();
+    })
+    .catch(() => {});
   try {
     homeData = await invoke("home_data");
   } catch (e) {
@@ -1387,7 +1823,7 @@ function collectionTile(c, i, style) {
   const strip =
     nominees.length >= 3
       ? `<div class="stack-strip">${nominees
-          .map((p) => `<div class="snip"><img class="thumb ph" loading="lazy" decoding="async" src="${esc(thumbSrc(p))}" alt=""></div>`)
+          .map((p) => `<div class="snip"><img class="thumb ph" loading="lazy" decoding="async" src="${esc(thumbSrc(p))}" alt="">${decodeBadge(p)}</div>`)
           .join("")}</div>`
       : "";
   return `<div class="home-tile home-coll style-${style}" data-t="coll" data-i="${i}">
@@ -1504,7 +1940,7 @@ function renderHome() {
         return `<div class="home-tile home-photo" data-t="photo" data-i="${t.i}">
           <div class="art">
             <div class="holes"></div>
-            <div class="frame"><img class="thumb ph" loading="lazy" decoding="async" src="${esc(thumbSrc(ph.path))}" alt=""></div>
+            <div class="frame"><img class="thumb ph" loading="lazy" decoding="async" src="${esc(thumbSrc(ph.path))}" alt="">${decodeBadge(ph.path)}</div>
             <div class="holes"></div>
           </div>
           <div class="cap">${esc(ph.filename)}</div></div>`;
@@ -1512,9 +1948,9 @@ function renderHome() {
       .join("") +
     `</div>`;
 
-  const openColl = async (path) => {
+  const openColl = async (path, focusFrame) => {
     const c = await invoke("library_describe", { path }).catch(() => null);
-    if (c) enterCollection(c);
+    if (c) enterCollection(c, focusFrame);
   };
   host.querySelectorAll(".home-tile").forEach((el) => {
     const t = el.dataset.t;
@@ -1525,8 +1961,10 @@ function renderHome() {
       wireSlideshow(el, d.recent_collections[i].sample);
     } else if (t === "photo") el.onclick = () => openInDevelop(d.recent_photos[i].path);
     else if (t === "pile") {
-      el.onclick = () => openColl(d.random_piles[i].collection);
-      wireStackScrub(el, d.random_piles[i].sample);
+      const p = d.random_piles[i];
+      const anchor = p.sample[0] && p.sample[0].split(/[\\/]/).pop();
+      el.onclick = () => openColl(p.collection, anchor);
+      wireStackScrub(el, p.sample);
     }
   });
 

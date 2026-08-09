@@ -61,7 +61,16 @@ fn our_props(s: &SidecarState) -> Vec<(&'static str, &'static str, Option<String
             _ => None,
         },
     ));
-    out.push(("xmp", "Label", s.label.clone()));
+    // Only claim xmp:Label when we actually have one to write. Unlike
+    // xmpDM:pick (which we always own), a `None` here must NOT translate to
+    // "remove" — we don't track whether an existing label was ours or a
+    // foreign (e.g. Lightroom-authored) one, so leaving the property out of
+    // `our_props` entirely means `merge_into_existing`'s `is_ours` check
+    // never targets it, and a foreign label survives every sidecar write we
+    // make for flags/edits instead of being destroyed on the first touch.
+    if let Some(label) = &s.label {
+        out.push(("xmp", "Label", Some(label.clone())));
+    }
 
     // crs interop, only when an edit exists.
     let v = s.params_json.as_deref().and_then(|j| serde_json::from_str::<serde_json::Value>(j).ok());
@@ -71,15 +80,7 @@ fn our_props(s: &SidecarState) -> Vec<(&'static str, &'static str, Option<String
         if let Some(x) = num(v, "exposure") {
             out.push(("crs", "Exposure2012", Some(format!("{}{:.2}", if x >= 0.0 { "+" } else { "" }, x))));
         }
-        for (json_key, crs_name) in [
-            ("contrast", "Contrast2012"),
-            ("highlights", "Highlights2012"),
-            ("shadows", "Shadows2012"),
-            ("whites", "Whites2012"),
-            ("blacks", "Blacks2012"),
-            ("vibrance", "Vibrance"),
-            ("saturation", "Saturation"),
-        ] {
+        for (json_key, crs_name) in CRS_MAPPED {
             if let Some(x) = num(v, json_key) {
                 out.push(("crs", crs_name, Some(format!("{}{}", if x > 0.0 { "+" } else { "" }, x.round() as i64))));
             }
@@ -290,11 +291,32 @@ pub fn write_sidecar(media: &Path, s: &SidecarState) -> Result<()> {
     } else {
         fresh_sidecar(s)
     };
-    let tmp = path.with_extension(format!("xmp.tmp.{}", std::process::id()));
-    std::fs::write(&tmp, content.as_bytes())?;
-    std::fs::rename(&tmp, &path).with_context(|| format!("rename into {}", path.display()))?;
+    storylight_ingest::write_atomic(&path, content.as_bytes())
+        .with_context(|| format!("writing sidecar {}", path.display()))?;
     Ok(())
 }
+
+/// Develop fields that map onto Lightroom's `crs:` namespace, as
+/// (our JSON key, the crs property name).
+///
+/// These are looked up in the stored params blob **by string**, so renaming a
+/// slider would silently stop exporting it — the value would just quietly stop
+/// reaching Lightroom (CODE-REVIEW-FINDINGS.md #35). `develop_edit_keys_exist`
+/// in the app crate pins these names against the real struct so a rename
+/// fails the build instead.
+///
+/// `exposure` is handled separately (stops, two decimals, explicit sign) and
+/// Temperature/Tint are deliberately absent: crs stores absolute Kelvin, ours
+/// are −100..100 relative, and writing one as the other corrupts LR's WB.
+pub const CRS_MAPPED: &[(&str, &str)] = &[
+    ("contrast", "Contrast2012"),
+    ("highlights", "Highlights2012"),
+    ("shadows", "Shadows2012"),
+    ("whites", "Whites2012"),
+    ("blacks", "Blacks2012"),
+    ("vibrance", "Vibrance"),
+    ("saturation", "Saturation"),
+];
 
 /// What we can read back from a sidecar: `storylight:*` preferred, falling
 /// back to the interop properties (`xmpDM:pick`, `xmp:Label`). Returns None
