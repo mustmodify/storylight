@@ -10,6 +10,22 @@ There is no `tauri dev` step; the UI is plain HTML/JS in `ui/`, embedded into
 the binary at compile time, so **a UI-only change still needs a rebuild**, and a
 rebuild fails with "Access is denied" while the app is running — kill it first.
 
+**⚠ Agent/CI landmine — MSIX AppData virtualization.** A Storylight process
+launched from inside the Claude desktop app's shell (any Claude Code session,
+including subagents) inherits Claude's MSIX package identity, and Windows
+silently redirects its `%APPDATA%`/`%LOCALAPPDATA%` file I/O into
+`%LOCALAPPDATA%\Packages\Claude_*\LocalCache\{Roaming,Local}`. The paths look
+identical in code and in the shell, but they are a **different universe** from
+the one the user's own launches (Start menu, taskbar pin, Explorer) see: a
+different catalog, different logs, different caches. Reads from the agent
+shell (python, `ls`, `tail`) are redirected the same way, so the agent cannot
+even *see* the user's real files at those paths. This cost us a confusing
+"data loss" hunt on 2026-08-08 (two apps open side by side, one full, one
+empty). To operate on the user's real AppData from an agent session, go
+through an unpackaged intermediary — e.g. write a `.bat` and launch it with
+`explorer.exe <path-to-bat>` — and use an unvirtualized directory (like the
+user's home root) as the exchange mailbox.
+
 ## Terminology
 
 **Library** is the place in the UI. **Catalog** is the technical term for the
