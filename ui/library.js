@@ -361,9 +361,23 @@ async function enterCollection(c, focusFrame) {
   $("crumb-catalog").onclick = () => renderLibraryRoot();
   $("library-body").innerHTML = scanProgressHtml(c.count);
   slog(`open collection: ${c.name} (${c.count} photos)`);
-  // Cheap next to the grouping scan, and needed before the first paint so the
-  // child tiles don't pop in after the piles.
-  childCollections = await invoke("library_child_collections", { path: c.path }).catch(() => []);
+  // Never block browsing on indexing (@docs/async.md): the collections inside
+  // this one are known in milliseconds, while the scan ahead of them can take
+  // a minute on a big shoot. Paint them as soon as they land rather than
+  // holding them behind the scan, and let the full render replace the strip
+  // when the piles arrive.
+  childCollections = [];
+  invoke("library_child_collections", { path: c.path })
+    .then((list) => {
+      if (openCollection !== c) return; // navigated away mid-flight
+      childCollections = list || [];
+      const strip = childCollectionsHtml();
+      if (strip && !$("library-body").querySelector(".child-colls")) {
+        $("library-body").insertAdjacentHTML("afterbegin", strip);
+        wireChildCollections();
+      }
+    })
+    .catch(() => {});
   const t = performance.now();
   try {
     // Flags load in parallel with the (much slower) grouping scan.
@@ -643,17 +657,7 @@ function renderCollection(keepLoupe = false) {
       </div>
     </div>`;
 
-  // Collections inside this one come first: they are the coarser division, and
-  // a folder full of folders should not make you scroll past 40 piles to find
-  // them. Same tiles as Welcome, so a collection looks like itself everywhere.
-  const childSection = childCollections.length
-    ? `<div class="child-colls-head">${childCollections.length} collection${
-        childCollections.length === 1 ? "" : "s"
-      } in here</div>
-       <div class="child-colls">${childCollections
-         .map((c, i) => collectionTile(c, i, homeStyle))
-         .join("")}</div>`
-    : "";
+  const childSection = childCollectionsHtml();
 
   const body = groupings
     .map((g) => {
@@ -688,13 +692,7 @@ function renderCollection(keepLoupe = false) {
   $("library-body").innerHTML =
     head + childSection + `<div class="groupings">${body}</div>`;
 
-  // Clicking a child tile enters it, exactly as it would from Welcome.
-  $("library-body").querySelectorAll(".child-colls .home-coll").forEach((el) => {
-    el.onclick = () => {
-      const child = childCollections[Number(el.dataset.i)];
-      if (child) enterCollection(child);
-    };
-  });
+  wireChildCollections();
   $("reset-groupings").onclick = async () => {
     groupings = await invoke("library_reset_groupings", { path: c.path, params: groupingParams });
     selectedGroupings.clear();
@@ -1893,7 +1891,28 @@ const homeStyle = "mosaic";
 /// crossfading slideshow, and below it a strip of up to four nominee frames —
 /// one per stack — so the tile previews what the collection contains. `framed`
 /// draws a thin border around the cover.
-function collectionTile(c, i, style) {
+/// The "collections inside this one" strip. Shared by the early paint (during
+/// the scan) and the full render, so they cannot drift.
+function childCollectionsHtml() {
+  if (!childCollections.length) return "";
+  return `<div class="child-colls-head">${childCollections.length} collection${
+    childCollections.length === 1 ? "" : "s"
+  } in here</div>
+   <div class="child-colls">${childCollections
+     .map((c, i) => collectionTile(c, i, homeStyle, 3))
+     .join("")}</div>`;
+}
+
+function wireChildCollections() {
+  $("library-body").querySelectorAll(".child-colls .home-coll").forEach((el) => {
+    el.onclick = () => {
+      const child = childCollections[Number(el.dataset.i)];
+      if (child) enterCollection(child);
+    };
+  });
+}
+
+function collectionTile(c, i, style, nomineeCount = 4) {
   const s = (c.sample || []).filter(Boolean);
   const a = s[0] || "";
   const b = s[1] || a;
@@ -1904,7 +1923,7 @@ function collectionTile(c, i, style) {
   // left out of the strip rather than shown as a warning the user can't act on
   // from here. The strip shrinks; if too few survive it hides entirely, which
   // is the behaviour it already had for sparse collections.
-  const nominees = (c.stacks || []).filter(Boolean).filter((p) => !isUndecodable(p)).slice(0, 4);
+  const nominees = (c.stacks || []).filter(Boolean).filter((p) => !isUndecodable(p)).slice(0, nomineeCount);
   // A one- or two-image strip looks odd; only show it once there are a few.
   const strip =
     nominees.length >= 3

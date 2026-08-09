@@ -331,7 +331,15 @@
     /* Collections that live inside the open collection, shown above its own
        piles. Fixed 176px tracks because the Welcome tiles are built for them
        (a collection tile spans two). */
-    .child-colls { display: grid; grid-template-columns: repeat(auto-fill, 176px); gap: 18px; margin-bottom: 30px; }
+    /* Aiming at ~1.5x a plain tile rather than the 2x Welcome uses: a 2:1
+       cover crops hard, and these are folders in a folder, not the shop
+       window. The track is a *minimum* so a row always fills the width, and
+       240 is chosen for where that lands: at the wrap's 1048px content width
+       it gives four tiles of 248px (1.41x); narrower windows fall to three.
+       An exact 264 (1.5x) minimum snaps to three 337px tiles at that width,
+       which is the 2x look again. */
+    .child-colls { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 18px; margin-bottom: 30px; }
+    .child-colls .home-coll { grid-column: auto; width: auto; }
     .child-colls-head { color: var(--dim); margin: 4px 0 12px; }
 
     .collections { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 18px; }
