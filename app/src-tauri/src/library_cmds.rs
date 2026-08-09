@@ -30,6 +30,52 @@ pub fn library_collections(
     Ok(lib::collections_from_registry(&entries))
 }
 
+/// The collections that sit directly inside `path`.
+///
+/// A collection is a folder, so a folder can hold both frames of its own and
+/// other collections — `2025/Safari` has 4022 frames *and* twelve child
+/// collections carved out of the same shoot (Butterflies, Zebra, …), with no
+/// overlap between them. Opening it therefore shows the collections inside it
+/// first and its own piles below, and the child tiles are the same tiles the
+/// Welcome screen uses, so a collection looks like itself wherever you meet it.
+///
+/// Direct children only: `Safari/Butterflies` is Safari's child, but anything
+/// deeper belongs to whichever collection actually contains it.
+#[tauri::command]
+pub fn library_child_collections(
+    cat: tauri::State<'_, CatalogState>,
+    path: String,
+) -> Result<Vec<CollCard>, String> {
+    let prefix = ing::pathkey::dir_prefix(&path);
+    let mut out: Vec<CollCard> = cat
+        .0
+        .collections()
+        .map_err(err)?
+        .into_iter()
+        .filter_map(|(p, name, _source, cover)| {
+            // One level down, and still on disk — a stale row for a folder
+            // that has been deleted should not become an unopenable tile.
+            let rest = ing::pathkey::canon(&p).strip_prefix(&prefix)?.to_string();
+            if rest.is_empty() || rest.contains('/') || !PathBuf::from(&p).is_dir() {
+                return None;
+            }
+            let c = lib::describe_collection(&p, &name, cover.as_deref());
+            Some(CollCard {
+                count: c.count,
+                start: c.start,
+                end: c.end,
+                sample: sample_frames(&p, 6),
+                stacks: scene_samples(&p, 4, 120),
+                path: c.path,
+                name: c.name,
+            })
+        })
+        .collect();
+    // Newest first, matching Welcome and the library root.
+    out.sort_by(|a, b| b.start.cmp(&a.start));
+    Ok(out)
+}
+
 /// Pin the frame a collection's tile shows, overriding the auto-picked
 /// (earliest-modified) one; `cover_path` empty clears the pin. Returns the
 /// freshly re-described collection so the caller can repaint immediately.

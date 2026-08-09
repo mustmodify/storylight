@@ -3,6 +3,10 @@
 
 let collections = [];
 let openCollection = null;
+// Collections that live inside the open one. A collection is a folder, so a
+// folder can hold frames of its own and other collections both (Safari has
+// 4022 frames and twelve children carved out of the same shoot).
+let childCollections = [];
 let groupings = [];
 let openGrouping = null;
 const selectedGroupings = new Set();
@@ -357,6 +361,9 @@ async function enterCollection(c, focusFrame) {
   $("crumb-catalog").onclick = () => renderLibraryRoot();
   $("library-body").innerHTML = scanProgressHtml(c.count);
   slog(`open collection: ${c.name} (${c.count} photos)`);
+  // Cheap next to the grouping scan, and needed before the first paint so the
+  // child tiles don't pop in after the piles.
+  childCollections = await invoke("library_child_collections", { path: c.path }).catch(() => []);
   const t = performance.now();
   try {
     // Flags load in parallel with the (much slower) grouping scan.
@@ -636,6 +643,18 @@ function renderCollection(keepLoupe = false) {
       </div>
     </div>`;
 
+  // Collections inside this one come first: they are the coarser division, and
+  // a folder full of folders should not make you scroll past 40 piles to find
+  // them. Same tiles as Welcome, so a collection looks like itself everywhere.
+  const childSection = childCollections.length
+    ? `<div class="child-colls-head">${childCollections.length} collection${
+        childCollections.length === 1 ? "" : "s"
+      } in here</div>
+       <div class="child-colls">${childCollections
+         .map((c, i) => collectionTile(c, i, homeStyle))
+         .join("")}</div>`
+    : "";
+
   const body = groupings
     .map((g) => {
       const sheets = sampleAcross(g.frames, Math.min(4, g.count));
@@ -666,7 +685,16 @@ function renderCollection(keepLoupe = false) {
     })
     .join("");
 
-  $("library-body").innerHTML = head + `<div class="groupings">${body}</div>`;
+  $("library-body").innerHTML =
+    head + childSection + `<div class="groupings">${body}</div>`;
+
+  // Clicking a child tile enters it, exactly as it would from Welcome.
+  $("library-body").querySelectorAll(".child-colls .home-coll").forEach((el) => {
+    el.onclick = () => {
+      const child = childCollections[Number(el.dataset.i)];
+      if (child) enterCollection(child);
+    };
+  });
   $("reset-groupings").onclick = async () => {
     groupings = await invoke("library_reset_groupings", { path: c.path, params: groupingParams });
     selectedGroupings.clear();

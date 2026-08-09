@@ -328,6 +328,12 @@
     .crumbs button { background: none; border: 0; color: var(--accent); font: inherit; cursor: pointer; padding: 0; }
     .crumbs button:hover { text-decoration: underline; }
 
+    /* Collections that live inside the open collection, shown above its own
+       piles. Fixed 176px tracks because the Welcome tiles are built for them
+       (a collection tile spans two). */
+    .child-colls { display: grid; grid-template-columns: repeat(auto-fill, 176px); gap: 18px; margin-bottom: 30px; }
+    .child-colls-head { color: var(--dim); margin: 4px 0 12px; }
+
     .collections { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 18px; }
     .coll-card { cursor: pointer; }
     .coll-card img {
