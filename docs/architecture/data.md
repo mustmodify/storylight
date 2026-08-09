@@ -85,6 +85,26 @@ used to serve that purpose. **A column added to either table must be added to
 that table's content list** (`EDITED_BY` in `schema.rs`) or edits to it will
 not stamp.
 
+**Why triggers and not the call sites** (decided 2026-08-09, don't re-litigate):
+Rails stamps timestamps in code because ActiveRecord is a single door every
+write passes through. There is no equivalent here — 44 hand-written write
+statements in this crate alone, four separate insert paths for `photos`
+(flagging, decode failures, sidecar seeding, ledger migration), reached from
+the app, `slcli`, the MCP server and migrations. A rule in one writer would not
+cover the others, which is the same reason v4 stamps `uuid` from a trigger.
+It is a hybrid rather than either/or: every trigger is guarded with
+`WHEN NEW.<col> IS OLD.<col>`, so a call site that sets the column explicitly
+wins and the trigger becomes a no-op — the sidecar drain relies on this, and a
+bulk migration can use it to skip the trigger entirely.
+
+Measured cost (20k rows, same schema with and without the triggers): **+0.005 ms
+per keystroke** (0.023 → 0.029 ms for one UPSERT), +19 ms for a 20k-row import,
+and +52 ms for a bulk `UPDATE` across 20k rows — the last is 2–3× the row
+writes, since each row's update fires another. Percentages look alarming on the
+bulk case only because its baseline is 5 ms. What would change the decision: a
+repository layer with one write path, or trigger action-at-a-distance costing
+someone a debugging session.
+
 ## Keys (the subtle bit)
 
 Identity has to survive re-scans, re-inserting a card, and shooting more into a
