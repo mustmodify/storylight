@@ -32,8 +32,9 @@ This is a hand-rolled descriptor, not the CLIP embedding the spec wants
 
 ## Piles: the authoritative override
 
-Automatic grouping is a starting point; the user reshapes it. **Manual piles**
-(`grouping_piles` in the ledger) are authoritative *sets of filenames*, applied
+Automatic grouping is a starting point; the user reshapes it. **Kept piles**
+(the catalog's `piles`/`pile_members` tables) are authoritative *sets of
+filenames*, applied
 after clustering by `extract_pile`, and — unlike merges/splits, which reference
 fragile auto keys — they survive re-clustering. This is the mechanism behind
 "New pile", drag-to-gather-frames, and dragging a selection onto another stack
@@ -66,16 +67,26 @@ harmless duplicate, never a loss:
 1. validate names (bare filenames in the source folder — no traversal),
 2. `copy_verified` every file *before* removing any source, cleaning up on
    mismatch,
-3. register the collection and save the ledger,
+3. register the collection in the catalog,
 4. only then remove sources; a failed removal is reported as an orphan.
 
 If you touch this function, keep that order and re-read the review findings
 first. The general lesson — verify before you delete — is the same discipline as
 @docs/architecture/ingest.md.
 
+## Background execution
+
+The two heavy passes here — the grouping fingerprint scan and the sharpness
+pass — run on this crate's dedicated `index_pool` (rayon, cores/2−1 threads)
+via `install()`, so they never contend with foreground raw decode on the global
+pool. `scan_collection_into` streams each fingerprinted frame into a
+`ScanBuffer`, and `cluster_items` is a pure function over any snapshot of it —
+which is what lets the app cluster-and-show partial piles live during a scan.
+The full model (and the Lightroom research behind it): @docs/async.md.
+
 ## Known gaps
 
-- No real catalog; collections are folders + ledger metadata
-  (@docs/architecture/data.md).
+- Collections are folders + catalog rows; there is no collection *split*, only
+  event and pile splits (@docs/architecture/data.md).
 - Grouping's pass-2 merge only reaches ~8 minutes in time.
 - Library view state is in memory; reopening returns to the library root.

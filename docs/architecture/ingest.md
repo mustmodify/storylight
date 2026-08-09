@@ -3,13 +3,13 @@
 Up: @ARCHITECTURE.md · Source: @crates/ingest/src/lib.rs, commands
 @app/src-tauri/src/ingest_cmds.rs, UI @ui/main.js · Intent: @docs/SPEC.md §5
 
-The `ingest` crate owns getting photos off a card and into the library, and it
-owns the app's persistent state (the ledger — shared with `library`).
+The `ingest` crate owns getting photos off a card and into the library.
+(Persistent state moved to the `catalog` crate — @docs/architecture/data.md.)
 
 ## The prime directive
 
 **Storylight never writes to a source card.** Every piece of state — names,
-merges, splits, import records — lives app-side. This is why the ledger exists.
+merges, splits, import records — lives app-side, in the catalog.
 
 ## Event grouping
 

@@ -83,7 +83,9 @@ contact-sheet tiles; its math and the shader's must stay in lockstep.
 
 ## What Develop cannot do yet
 
-- Persist edits (no catalog — see @docs/architecture/data.md).
+(Edits *do* persist now — per photo in the catalog, saved on slider release,
+restored before first paint, mirrored to XMP; see @docs/architecture/data.md.)
+
 - Any neighbour-pixel op (see above).
 - Crop/geometry, masks, HDR merge — all specced (@docs/SPEC.md §6–8), none built.
 - 1:1 / zoom; it renders at fit-view proxy resolution only.

@@ -13,9 +13,10 @@ rebuild fails with "Access is denied" while the app is running — kill it first
 ## Terminology
 
 **Library** is the place in the UI. **Catalog** is the technical term for the
-data store (SPEC L-5.1's `.slcat`, not yet built). Lightroom draws the same
-line, and JW uses both words interchangeably in conversation, so the UI commits
-to "Library" and only internals say "catalog".
+data store (SPEC L-5.1's `.slcat` — built; see
+[architecture/data.md](architecture/data.md)). Lightroom draws the same line,
+and JW uses both words interchangeably in conversation, so the UI commits to
+"Library" and only internals say "catalog".
 
 The hierarchy is **library → collection → pile → image**:
 
@@ -26,15 +27,31 @@ The hierarchy is **library → collection → pile → image**:
 | Image | one file | — |
 
 A **draft pile** is the algorithm's suggestion — recomputed every scan, free to
-reshuffle. A **kept pile** is a user decision — stored in the ledger by
+reshuffle. A **kept pile** is a user decision — stored in the catalog by
 filename, survives everything, always re-applied on top of fresh drafts. Naming
-a draft promotes it to a kept pile. (Code and ledger keys still say `grouping`
-for serialization compatibility.)
+a draft promotes it to a kept pile. (Code and catalog scopes still say
+`grouping` for compatibility.)
 
 ## Views
 
-`ui/index.html` holds all three views; `main.js` owns Import + Develop, and
-`library.js` owns Library and is loaded second so it can use main.js's helpers.
+`ui/index.html` holds all four views (Home, Import, Library, Develop);
+`main.js` owns Import + Develop plus shared helpers and the header (Tasks
+button, logging), and `library.js` owns Library + Home and is loaded second so
+it can use main.js's helpers.
+
+### Home (`library.js`, `home_data` in `library_cmds.rs`)
+
+The landing screen: one uniform-row grid of tiles sized to the window. In
+priority order — an Import tile, recent **collections** (double-wide, a
+crossfading slideshow cover with a strip of up to four per-scene nominee
+thumbnails, keylined so they read on any cover), kept **piles** (the same
+scattered-prints render as the catalog, via the shared `stackSheets`), and
+recent **photos** (drawn as single filmstrip frames, 80% scale, growing to
+100% on hover). Collections and piles are never dropped to fit — only recent
+photos fill leftover space, and the page scrolls if the essentials overrun.
+Hovering a stack scrubs between three of its frames, each shown at the angle
+it holds in the pile. `home_data` refetches on every visit (cached layout
+paints instantly first).
 
 ### Import (`crates/ingest`, `app/src-tauri/src/ingest_cmds.rs`)
 
@@ -60,7 +77,14 @@ On a real card, 90 s gave 77 events where an hour gave 11.)
 
 ### Library (`crates/library`, `app/src-tauri/src/library_cmds.rs`)
 
-Lists collections from the import ledger, then clusters one into **groupings**.
+Lists collections from the catalog, then clusters one into **draft piles**.
+
+Opening a collection never blocks: the scan runs on the isolated index pool and
+**streams partial results** — piles form, slide, and merge on screen while
+fingerprinting continues (adaptively: a warm re-open renders once with no
+intermediate flash), with a progress bar, a generation token so a departed
+collection's late events can't repaint the current view, and a registered entry
+in the Tasks button. Full design: [async.md](async.md).
 
 Clustering is two passes, and the shape matters — the first attempt chained each
 frame to its immediate predecessor and fragmented a 678-frame concert into 251
@@ -85,11 +109,20 @@ Groupings render as piles of prints. Scatter angles are seeded from the grouping
 key via xorshift so a pile looks **identical on every render** rather than
 reshuffling as you scroll; the top sheet sits at exactly 0°.
 
-Users can name a grouping, drag one stack onto another to gather them (a dragged
-member of a checkbox selection brings the selection with it), and shift-click a
-frame to split there. All three persist in the ledger and are re-applied on
-rescan — splits before merges, since a split can create the anchor a merge
-refers to.
+Users can name a pile (naming a draft **promotes it to a kept pile**), drag one
+stack onto another to gather them (a dragged member of a checkbox selection
+brings the selection with it), and shift-click a frame to split there. All of it
+persists in the catalog and is re-applied on rescan — splits before merges,
+since a split can create the anchor a merge refers to.
+
+**The loupe:** clicking a stack flies its frames out into a full-screen grid
+(only on-screen frames animate; the rest lazy-load on scroll). A focus cursor
+moves with the arrow keys (Up/Down by a grid row); **P picks, X rejects, U
+clears** — acting on the multi-selection when there is one, else the focused
+frame — with green ⚑ / red ✕ badges, dimmed rejects, and persistence to the
+catalog + XMP. Bindings live in a `KEYMAP` table in `library.js`, ready to be
+made user-configurable. Esc / Back / the crumb return to the collection;
+double-click or Enter opens Develop. Frames drag into piles from here too.
 
 ### Develop (`crates/pipeline`, `ui/develop.js`)
 
@@ -152,6 +185,9 @@ by `collection path | first filename`.
 - Develop has the full per-pixel Basic panel; Texture/Clarity/Dehaze, the tone-
   curve *graph* (only the region sliders exist), HSL, and Detail (sharpen/
   denoise) still need neighbour passes.
+- **Flags don't pay off yet**: picks/rejects exist and persist, but there is no
+  filter (show picks / hide rejects), no auto-advance culling mode, and no
+  export — the cull → deliver loop is open at the deliver end.
 - Grouping's pass-2 merge only reaches ~8 minutes, so a subject revisited much
   later stays in separate piles. The descriptor is hand-rolled, not the CLIP
   embedding SPEC L-5.9b calls for.

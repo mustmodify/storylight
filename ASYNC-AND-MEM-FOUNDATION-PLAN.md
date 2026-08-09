@@ -1,5 +1,12 @@
 # PLAN — GPU demosaic · thumbnail protocol · catalog + XMP
 
+> **STATUS: FULLY IMPLEMENTED** (2026-08-08, commits `93e16c1`…`1d01b8b` + docs
+> `15b786c`). All three workstreams landed: A (GPU demosaic), B (thumb://
+> protocol), C (SQLite catalog, develop persistence, XMP sidecars, all five
+> milestones). Kept for the reasoning and verified API facts — do not
+> re-execute. Remaining loose end: the real-Lightroom sidecar interop test
+> (C milestone 4's last step) has not been run against an actual LR install.
+
 **For the implementing session.** This plan is self-contained: you do not need the
 conversation that produced it. It was authored by Fable 5 with three deep-dive
 agents that verified every external API claim against the local crate sources in

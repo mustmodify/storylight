@@ -15,9 +15,9 @@ which so you don't mistake one for the other.
 
 - **A Rust core in a crate workspace** does all the real work: `pipeline` (raw
   decode + the GPU image pipeline that is the Develop engine), `ingest` (getting
-  photos off a card safely, and the app's state ledger), `library` (grouping a
-  shoot into stacks, culling, quality scoring), and `cli` (`slcli`, the same core
-  driven headlessly).
+  photos off a card safely), `catalog` (the SQLite state store + XMP sidecars),
+  `library` (grouping a shoot into piles, culling, quality scoring), and `cli`
+  (`slcli`, the same core driven headlessly).
 - **A Tauri 2 shell** wraps a plain HTML/JS UI (no framework, no bundler) around
   the core, and — the one clever bit — composites a **native GPU window** inside
   the webview for the photo itself. Web tech for the chrome and configurability;
@@ -46,7 +46,15 @@ shell.md, data.md). @docs/app.md is the running "what's actually built" ledger;
 - **Sharpness/quality scoring**: 1–5 per frame, validated against hand-labelled
   examples, structured as a composite of "issues" so more than sharpness can be
   added later.
-- The full **Basic develop panel** runs per-pixel in one WGSL shader.
+- The full **Basic develop panel** runs per-pixel in one WGSL shader, fed by a
+  **GPU compute demosaic** (a few ms; the old CPU loop was ~950 ms). Edits
+  persist per photo in the catalog and mirror to LR-compatible XMP sidecars.
+- **Background work never gets in the way**: index passes run on an isolated
+  thread pool, keep running when you navigate away, stream partial results
+  (piles form on screen mid-scan), and are all visible in the header Tasks
+  button. The design and the Lightroom research behind it: @docs/async.md.
+- **Culling basics**: click a pile to open it full-screen (the loupe), arrow
+  keys to move, P/X/U to pick/reject/clear — flags persist and reach XMP.
 
 ## What's known-unknown, or left undone
 
