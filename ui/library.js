@@ -15,13 +15,53 @@ let groupingParams = { gap_secs: 120, max_distance: 22 };
 // so no thumbnail will ever appear and a bare placeholder just looks broken.
 let undecodable = {};
 
+/// Plain-language explanation for a file we can't open, and an honest guess at
+/// whose fault it is. The stored reason is a decoder message ("thumbnail decode
+/// panicked...") — true, useless to a photographer, and alarming. The catalog
+/// and the log still have it for diagnosis.
+///
+/// The two cases differ in who can fix them, which is the only part a user
+/// actually needs: our raw decoder is the weak link for camera files (rawler
+/// cannot read Lightroom's HDR-merged DNGs at all), whereas JPEG and PNG
+/// decoding is well-trodden, so a failure there really is a damaged file.
+function decodeExcuse(path) {
+  const ext = String(path).split(".").pop().toLowerCase();
+  const lines = ["I'm having trouble opening this file."];
+  if (ext === "dng") {
+    lines.push(
+      "DNGs usually come from Lightroom, and there are kinds I can't read yet — " +
+        "so this is most likely a limitation on my end, not a problem with your photo."
+    );
+  } else if (RAW_EXTS.includes(ext)) {
+    lines.push(
+      "It's a camera raw file, so this is most likely a limitation on my end, " +
+        "not a problem with your photo."
+    );
+  } else {
+    lines.push(
+      "This is an everyday picture format that I read reliably, so the file itself " +
+        "has probably been damaged at some point. Other programs are likely to have " +
+        "the same trouble with it."
+    );
+  }
+  return lines;
+}
+
+// Kept in step with RAW_EXTS in crates/ingest/src/lib.rs.
+const RAW_EXTS = ["cr2","cr3","nef","nrw","arw","srf","sr2","raf","orf","rw2","dng","pef","srw","3fr","iiq"];
+
+/// Is this file one we know we can't open?
+function isUndecodable(path) {
+  return !!(path && undecodable[String(path).toLowerCase()]);
+}
+
 /// Marker overlaid on a tile whose file cannot be decoded. Rendered next to
 /// the img so it survives the innerHTML rebuilds the grids do. Keyed by full
 /// path: the same filename recurs across shoots.
 function decodeBadge(path) {
-  if (!path || !undecodable[String(path).toLowerCase()]) return "";
+  if (!isUndecodable(path)) return "";
   return `<button class="decode-warn" data-path="${esc(path)}" tabindex="-1"
-            title="I can't decode this file. Click for options.">&#9888;</button>`;
+            title="${esc(decodeExcuse(path).join(" "))}">&#9888;</button>`;
 }
 
 // Options menu for an undecodable file. Capture phase and stopPropagation:
@@ -45,19 +85,33 @@ document.addEventListener(
 function openDecodeMenu(badge) {
   document.querySelectorAll(".decode-menu").forEach((m) => m.remove());
   const full = badge.dataset.path;
-  const file = String(full || "").split(/[\\/]/).pop();
-  const reason = undecodable[String(full || "").toLowerCase()] || "";
+  const file = String(full || "").split(/[\/]/).pop();
+  const [headline, why] = decodeExcuse(full);
 
   const menu = document.createElement("div");
   menu.className = "decode-menu";
   menu.innerHTML = `
-    <div class="decode-why">${esc(reason || "This file could not be decoded.")}</div>
+    <div class="decode-why"><b>${esc(headline)}</b><br>${esc(why)}</div>
+    <button data-act="reject">Flag it as rejected</button>
     <button data-act="delete"${full ? "" : " disabled"}>Delete&hellip;</button>
     <button data-act="forget" disabled title="Not built yet">Forget <small>(coming soon)</small></button>`;
   const r = badge.getBoundingClientRect();
-  menu.style.left = `${Math.min(r.left, window.innerWidth - 240)}px`;
+  menu.style.left = `${Math.min(r.left, window.innerWidth - 340)}px`;
   menu.style.top = `${r.bottom + 4}px`;
   document.body.appendChild(menu);
+
+  menu.querySelector('[data-act="reject"]')?.addEventListener("click", async (ev) => {
+    ev.stopPropagation();
+    menu.remove();
+    try {
+      const res = await invoke("library_set_flag", { paths: [full], flag: -1 });
+      Object.assign(flags, res);
+      slog(`flagged undecodable file as rejected: ${file}`);
+      if (openCollection) renderCollectionLive(true);
+    } catch (err) {
+      alert(`Could not flag it: ${err}`);
+    }
+  });
 
   menu.querySelector('[data-act="delete"]')?.addEventListener("click", async (ev) => {
     ev.stopPropagation();
@@ -67,7 +121,7 @@ function openDecodeMenu(badge) {
     // answer here recoverable.
     if (!confirm(`Send ${file} to the Recycle Bin?
 
-Storylight can't decode it, but a future version might. This can be undone from the Recycle Bin.`)) return;
+This can be undone from the Recycle Bin.`)) return;
     try {
       await invoke("library_recycle_file", { path: full });
       delete undecodable[String(full).toLowerCase()];
@@ -1818,12 +1872,16 @@ function collectionTile(c, i, style) {
   const layers =
     `<img class="thumb ph a on" ${a ? `src="${esc(thumbSrc(a))}"` : ""} data-path="${esc(a)}" alt="">` +
     `<img class="thumb ph b" ${b ? `src="${esc(thumbSrc(b))}"` : ""} data-path="${esc(b)}" alt="">`;
-  const nominees = (c.stacks || []).filter(Boolean).slice(0, 4);
+  // Welcome is a shop window, not a workbench: a file we can't open is simply
+  // left out of the strip rather than shown as a warning the user can't act on
+  // from here. The strip shrinks; if too few survive it hides entirely, which
+  // is the behaviour it already had for sparse collections.
+  const nominees = (c.stacks || []).filter(Boolean).filter((p) => !isUndecodable(p)).slice(0, 4);
   // A one- or two-image strip looks odd; only show it once there are a few.
   const strip =
     nominees.length >= 3
       ? `<div class="stack-strip">${nominees
-          .map((p) => `<div class="snip"><img class="thumb ph" loading="lazy" decoding="async" src="${esc(thumbSrc(p))}" alt="">${decodeBadge(p)}</div>`)
+          .map((p) => `<div class="snip"><img class="thumb ph" loading="lazy" decoding="async" src="${esc(thumbSrc(p))}" alt=""></div>`)
           .join("")}</div>`
       : "";
   return `<div class="home-tile home-coll style-${style}" data-t="coll" data-i="${i}">
@@ -1911,6 +1969,9 @@ function renderHome() {
   let used = essential.reduce((n, t) => n + cost(t), 0);
   for (let i = 0; i < d.recent_photos.length; i++) {
     if (used + 1 > totalCells) break;
+    // Same rule as the nominee strip: skip a photo we can't open rather than
+    // show an empty frame here, where there is nothing useful to do about it.
+    if (isUndecodable(d.recent_photos[i].path)) continue;
     shown.push({ type: "photo", i, ph: d.recent_photos[i] });
     used += 1;
   }
@@ -1940,7 +2001,7 @@ function renderHome() {
         return `<div class="home-tile home-photo" data-t="photo" data-i="${t.i}">
           <div class="art">
             <div class="holes"></div>
-            <div class="frame"><img class="thumb ph" loading="lazy" decoding="async" src="${esc(thumbSrc(ph.path))}" alt="">${decodeBadge(ph.path)}</div>
+            <div class="frame"><img class="thumb ph" loading="lazy" decoding="async" src="${esc(thumbSrc(ph.path))}" alt=""></div>
             <div class="holes"></div>
           </div>
           <div class="cap">${esc(ph.filename)}</div></div>`;
