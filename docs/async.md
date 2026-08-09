@@ -16,19 +16,27 @@ It is a ranking, not a list of nice ideas — the point is what yields to what.
 2. **Then being a good neighbour.** Storylight does not use up the machine.
    Somebody else's build, browser and video call are still running; leaving
    headroom is part of the product, not a courtesy.
-3. **Then the user's actions.** Work the photographer explicitly asked for —
-   this import, this scan, this export — comes before anything the app decided
-   to do on its own.
-4. **Then the chores.** Indexing, fingerprinting, sidecar drains, thumbnail
-   warming. They always finish (see below), but they finish last.
+3. **Then the user's actions.** The thing the photographer is doing *right
+   now* and waiting to see the result of: merging two stacks, flagging a
+   frame, renaming a pile, opening a drawer. Direct manipulation, expecting an
+   immediate answer.
+4. **Then the chores.** Indexing, fingerprinting, the grouping scan, sidecar
+   drains, thumbnail warming — **including the ones a user action set off**.
+   Opening a collection starts a scan; the scan is still a chore. What
+   *triggered* a piece of work does not determine its rank. Whether someone is
+   sitting there waiting on it does.
 
-Note that 1 sits above 3: a scan the user started still may not be allowed to
-make the app unusable while it runs. That is the distinction the bugs of
-2026-08-09 all fell through — merging piles re-clustered 4097 frames on the
-window message loop, and the live regroup render rebuilt the whole grid every
-1.2 s, which starved hover, killed drags, and discarded every in-flight
-thumbnail load. Each was a chore or an action taking precedence over the
-experience.
+Two consequences worth stating, because both were violated on 2026-08-09:
+
+- **1 sits above everything**, so a chore may not make the app unusable while
+  it runs — not even a chore the user just set off. The live regroup render
+  rebuilt the whole grid every 1.2 s, which starved hover, killed drags, and
+  discarded every in-flight thumbnail load.
+- **3 sits above 4**, so an action must never be implemented by waiting on a
+  chore. Merging two stacks — an action, expecting an immediate answer — was
+  implemented as "record the merge, then re-cluster all 4097 frames", a chore,
+  run synchronously on the window message loop. The action was blocked behind
+  the chore *and* took the experience down with it.
 
 ## What Lightroom Classic gets wrong (field research, Aug 2026)
 

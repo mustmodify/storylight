@@ -20,8 +20,10 @@ When two pieces of work compete, this is the order they yield in — **user
 experience**, then **being a good neighbour to the machine**, then **the
 user's actions**, then **the chores**. Stated and reasoned in
 @docs/async.md; worth reading before adding anything that runs in the
-background, and before assuming a scan the user started is entitled to make
-the app unusable while it runs. It is not.
+background. The subtlety: what *triggered* a piece of work does not set its
+rank — opening a collection starts the grouping scan, and the scan is still a
+chore, while merging two stacks is an action. A chore never makes the app
+unusable, and an action is never implemented by waiting on one.
 
 ## The one big idea
 
