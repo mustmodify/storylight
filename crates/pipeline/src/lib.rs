@@ -440,9 +440,15 @@ fn exif_orientation(path: &Path) -> Option<u32> {
 pub fn demosaic_half(raw: &rawler::RawImage) -> Result<(Vec<f32>, u32, u32)> {
     use rawler::RawImageData;
 
-    let data: Vec<u16> = match &raw.data {
-        RawImageData::Integer(d) => d.clone(),
-        RawImageData::Float(d) => d.iter().map(|f| *f as u16).collect(),
+    // Borrow the integer data (the common case) instead of cloning ~90MB of
+    // sensor data per open; only float raws (rare) pay for a conversion.
+    let converted: Vec<u16>;
+    let data: &[u16] = match &raw.data {
+        RawImageData::Integer(d) => &d[..],
+        RawImageData::Float(d) => {
+            converted = d.iter().map(|f| *f as u16).collect();
+            &converted[..]
+        }
     };
 
     let full_w = raw.width;

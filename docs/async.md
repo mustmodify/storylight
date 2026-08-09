@@ -1,0 +1,106 @@
+# Async, background work, and memory
+
+How Storylight runs heavy work without getting in the photographer's way — and
+why it is shaped the way it is. The short version: **background work always
+finishes, the foreground never waits for it, partial results ship early, and
+everything running is visible.**
+
+## What Lightroom Classic gets wrong (field research, Aug 2026)
+
+We surveyed what photographers actually complain about (Adobe Community,
+Lightroom Queen forums, Reddit, feature requests). The recurring wounds:
+
+- **Grid browsing blocks on preview building.** Gray squares and ~1s-per-thumb
+  loads even when previews were prebuilt; scrolling back re-loads them.
+- **Import freezes the app.** "Not responding" during import; Adobe's own advice
+  is to choose *Minimal* previews — i.e. avoid the feature. No browsing during
+  import; smart-preview builds "gobble memory until the system is unresponsive."
+- **The activity monitor is opaque.** Tiny stacked bars over the identity plate,
+  a triangle to cycle through tasks one at a time, no queue view, no reorder,
+  awkward cancel. Even the Lua SDK has **no API to list or kill background
+  tasks** (Adobe forum 13228352). Feature requests for a real task queue
+  (1627240, 12249722) remain open.
+- **Modal dialogs pause all background work** — an overnight export sits behind
+  a notification until morning (request 666217).
+- **1:1 preview builds stall** on one file with no indication of which; the fix
+  is restarting the app.
+- **Invisible background services** (sync, face detection, address lookup) eat
+  CPU/RAM with controls scattered across three settings surfaces.
+- **Memory grows until restart.** Sessions that climb to tens of GB (one M3 Max
+  report: 127GB RAM+swap in 80 minutes); cloud sync is the worst trigger;
+  "restart Lightroom" is the accepted remedy. Camera Raw cache blows through its
+  configured cap (5GB setting, 100GB+ on disk).
+
+Every one of those is a design input here. The standing goals they imply:
+
+1. **Never block browsing on indexing.** Show something immediately; refine it.
+2. **Background work is a first-class, visible citizen** — every job has a name,
+   a progress number, a result, and a place in the UI (the Tasks button).
+3. **Nothing modal ever pauses background work.**
+4. **Memory is bounded by design**, not by the user restarting the app.
+5. **A stuck job must say what it is stuck on** (our per-task labels + the
+   on-disk log give this for free).
+
+## The concurrency model (as built)
+
+Verified root cause of our own early starvation: the raw decoder (`rawler`)
+itself uses rayon's **global** thread pool — so when a background scan saturated
+that pool, a foreground photo-open's decode queued *behind* hundreds of scan
+tasks. Capping threads would not have fixed that; isolation does.
+
+- **Dedicated index pool** (`crates/library::index_pool`): grouping fingerprint
+  and sharpness passes run inside `pool.install(..)` on their own rayon pool,
+  sized `max(1, cores/2 − 1)` (5 threads on a 12-core machine). The global pool
+  — used by foreground decode and visible-thumbnail batches — is never touched
+  by index work. Pure portable Rust; no OS-priority calls. If logs ever show
+  that isn't gentle enough, OS thread priority can be added behind a seam
+  without touching callers.
+- **Background work is never cancelled by navigation.** Leaving a collection
+  mid-scan lets the scan finish and bank its fingerprint cache (each frame's
+  signature is written to disk as it completes), so the next visit is instant.
+  A **generation token** (`scanId`) rides every progress/partial event and
+  result; the UI ignores anything from a generation it has left. Stale results
+  are suppressed at the paint, never at the work.
+- **Partial delivery** (`ScanBuffer` + `cluster_items`): fingerprinting streams
+  completed frames into a shared buffer; every ~1.2s the command's ticker
+  clusters the snapshot (pure distance math, cheap) and emits
+  `library://scan-partial`. The collection view renders stacks *as they form* —
+  new stacks materialize, moved stacks slide, absorbed stacks fly into their new
+  pile — and everything is interactive mid-scan: open a stack, flag picks and
+  rejects, while the rest streams in. An open loupe is never yanked by a
+  partial; the grid catches up when it closes.
+- **Task registry** (`app/src-tauri/src/tasks.rs`): every background operation
+  registers kind, label, progress (n of total), state, timings, and a result or
+  error line. Paced `tasks://changed` events feed the header **Tasks button**
+  (spinner + count while running; dropdown panel with per-task bars and
+  results). Everything is mirrored to the on-disk log
+  (`%LOCALAPPDATA%\Storylight\logs\`), so status is fully inspectable even for
+  what the UI doesn't show.
+
+## Memory (audit, Aug 2026)
+
+Findings from a read-only audit, ranked; state of each:
+
+- **[fixed] Unbounded webview thumb cache** — `thumbCache` grew ~35–65KB per
+  frame browsed forever (100–250MB/session). Now an 800-entry LRU (~35MB cap).
+- **[fixed] 90MB clone per photo open** — `demosaic_half` cloned the full
+  sensor data to unify enum arms; it now borrows.
+- **[queued, structural] Thumbnails travel as base64 data URIs** (+33%, three
+  string copies each, the enabler of the cache problem). The right fix is a
+  custom `thumb://` protocol serving the existing on-disk JPEG cache, letting
+  the webview's image cache manage eviction. This deletes `thumbCache` and the
+  loupe's ~27MB of `src` attribute strings outright.
+- **[queued] Ledger I/O amplification** — every pick/reject parses and
+  pretty-rewrites the whole JSON ledger. Fix: hold it in Tauri state, write
+  compact, debounce saves. (Real fix: the SQLite catalog milestone.)
+- **[queued] Transient decode peak** — the half-res f32 buffer chains into an
+  f16 buffer (~225MB avoidable); write f16 directly when the GPU demosaic work
+  happens.
+- **[accepted] Cold-thumb bursts** — first browse of a new collection decodes
+  embedded previews in parallel (~40–200MB transient); steady-state is a file
+  read.
+
+Verification lives in the log: grouping/sharpness `START`/`DONE` lines with
+ms/frame, `open_image` and `ingest_thumbs` over-budget WARNs. During a
+background scan, the foreground budgets should not fire; if they do, that's the
+signal to escalate the isolation (smaller pool or OS priority).

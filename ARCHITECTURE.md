@@ -7,6 +7,7 @@ at a file you can open; follow them down as far as you need.
 - What we intend to build (the north star): @docs/SPEC.md
 - What is actually built today, and every known gap: @docs/app.md
 - The headless CLI companion: @docs/slcli.md
+- Async / background work / memory model (and the Lightroom research behind it): @docs/async.md
 - Start here if you are new: @README.md
 
 ## The one big idea
