@@ -87,6 +87,26 @@ fn tools() -> Value {
             }
         },
         {
+            "name": "list_capture_times",
+            "description":
+                "For one collection, compare each frame's EXIF capture time against its filesystem mtime, and say whether any difference looks like a copy or like a camera set to another clock. Storylight currently dates a collection by mtime, which is correct for anything imported from a card (the camera stamps it) and wrong for anything that arrived by a plain copy, a Lightroom export or a restore. Read-only: this diagnoses a wrong date on a tile, it does not change any file.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "collection_id": {
+                        "type": "string",
+                        "description": "The collection's id from list_collections (a uuid)."
+                    },
+                    "limit": {
+                        "type": "integer",
+                        "description": "How many frames to list individually (default 20). The drift summary always covers the whole collection."
+                    }
+                },
+                "required": ["collection_id"],
+                "additionalProperties": false
+            }
+        },
+        {
             "name": "get_sheet",
             "description":
                 "Render a contact sheet for one stack and return it as an image plus a text key mapping each numbered tile to its filename. Tiles are numbered in reading order; refer to frames by that number or by filename. Existing pick/reject flags are drawn on each tile.",
@@ -162,6 +182,72 @@ fn list_catalog_sheets(collection_id: &str) -> Result<Value, String> {
             name.unwrap_or_else(|| String::from("(unnamed)")),
             files.len()
         ));
+    }
+    Ok(text_reply(out))
+}
+
+/// Resolve a collection uuid to the folder it lives in.
+fn collection_dir(cat: &storylight_catalog::Catalog, collection_id: &str) -> Result<String, String> {
+    let rows = cat.collections_with_ids().map_err(|e| e.to_string())?;
+    rows.into_iter()
+        .find(|(uuid, ..)| uuid == collection_id)
+        .map(|(_, path, _)| path)
+        .ok_or_else(|| format!("No collection with id {collection_id}. Use list_collections."))
+}
+
+fn fmt_stamp(secs: Option<i64>) -> String {
+    use chrono::TimeZone;
+    match secs.and_then(|s| chrono::Local.timestamp_opt(s, 0).single()) {
+        Some(t) => t.format("%Y-%m-%d %H:%M:%S").to_string(),
+        None => "-".into(),
+    }
+}
+
+fn list_capture_times(collection_id: &str, limit: usize) -> Result<Value, String> {
+    use storylight_ingest::capture;
+
+    let cat = catalog()?;
+    let dir = collection_dir(&cat, collection_id)?;
+    let mut files: Vec<_> = std::fs::read_dir(&dir)
+        .map_err(|e| format!("could not read {}: {e}", pathkey::display(&dir)))?
+        .filter_map(|e| e.ok())
+        .map(|e| e.path())
+        .filter(|p| p.is_file() && storylight_ingest::is_media_path(p))
+        .collect();
+    files.sort();
+    if files.is_empty() {
+        return Ok(text_reply(format!("{} holds no media files.", pathkey::display(&dir))));
+    }
+
+    let times: Vec<_> = files.iter().map(|p| capture::times_of(p)).collect();
+    let drifted = times.iter().filter(|t| t.drifted(2)).count();
+    let unreadable = times.iter().filter(|t| t.captured.is_none()).count();
+
+    let mut out = format!(
+        "{} - {} media files, {drifted} with an mtime that disagrees with EXIF, {unreadable} with no readable capture time.\n\nfilename | captured (EXIF) | mtime | drift\n",
+        pathkey::display(&dir),
+        files.len()
+    );
+    for t in times.iter().take(limit) {
+        let drift = match (t.captured, t.mtime) {
+            (Some(c), Some(m)) if (c - m).abs() > 2 => format!("{:+} s", m - c),
+            (Some(_), Some(_)) => "ok".into(),
+            _ => "-".into(),
+        };
+        out.push_str(&format!(
+            "{} | {} | {} | {drift}\n",
+            pathkey::display_name(&t.path),
+            fmt_stamp(t.captured),
+            fmt_stamp(t.mtime)
+        ));
+    }
+    if times.len() > limit {
+        out.push_str(&format!("... and {} more\n", times.len() - limit));
+    }
+    if drifted > 0 {
+        out.push_str(
+            "\nmtime is what dates this collection in the Library, so a drift here is what a wrong date on the tile looks like.\n",
+        );
     }
     Ok(text_reply(out))
 }
@@ -260,6 +346,12 @@ fn respond(msg: &Value) -> Option<Value> {
                 Some("list_collections") => list_collections(),
                 Some("list_catalog_sheets") => match text("collection_id") {
                     Some(id) => list_catalog_sheets(id),
+                    None => Err("collection_id is required (see list_collections).".into()),
+                },
+                Some("list_capture_times") => match text("collection_id") {
+                    Some(id) => {
+                        list_capture_times(id, int("limit").unwrap_or(20).clamp(1, 500) as usize)
+                    }
                     None => Err("collection_id is required (see list_collections).".into()),
                 },
                 Some("get_sheet") => match text("stack_id") {

@@ -3,6 +3,7 @@
 //! Design rule: **Storylight never writes to a source card.** All state (group
 //! names, import history) lives app-side, keyed by volume + group anchor.
 
+pub mod capture;
 pub mod pathkey;
 
 use std::collections::BTreeMap;
