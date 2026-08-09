@@ -38,6 +38,38 @@ Two consequences worth stating, because both were violated on 2026-08-09:
   run synchronously on the window message loop. The action was blocked behind
   the chore *and* took the experience down with it.
 
+### What the order implies, concretely (JW, 2026-08-09)
+
+The grouping scan is a **by-product** of opening a collection, not the thing
+the user asked for — so it is a chore even though an action started it. (This
+will get sticky: some day a user will explicitly ask for a scan and mean it.
+Revisit the taxonomy then rather than pretending it is already settled.)
+
+Three rules follow, and none of them is satisfied today:
+
+- **A chore must be pausable, not just cancellable.** The scan should yield to
+  keep the machine usable (rule 2) *and* yield so an action can be served
+  (rule 3) — merging two stacks should not wait behind fingerprinting. Pause
+  differs from cancel on purpose: background work still always finishes
+  (§ below), it just stops holding the floor. The existing generation-token
+  design already suppresses stale *paint*; this is about suspending the
+  *work*.
+- **Never show an empty image frame.** A tile is not rendered until its
+  thumbnail is in hand. A stack appears when it has a picture to show — so the
+  grid fills in as images arrive rather than laying out a wall of grey
+  rectangles and hoping. That is a stronger promise than "show something
+  immediately"; it means the something has to be real.
+- **The image window is bounded and moves with the user.** Keep roughly the
+  next three screens of thumbnails loaded ahead, and drop what is five screens
+  behind. Re-fetching a thumbnail the user scrolls back to is cheaper than an
+  unbounded set, and bounded-by-design is already the memory rule (goal 4
+  below).
+
+A consequence for the renderer: the grid can no longer be rebuilt wholesale.
+Replacing every `<img>` on a partial discards its in-flight load, which is why
+the 2026-08-09 screenshots were a wall of blank tiles. Updates have to touch
+only what changed and leave loaded images alone.
+
 ## What Lightroom Classic gets wrong (field research, Aug 2026)
 
 We surveyed what photographers actually complain about (Adobe Community,

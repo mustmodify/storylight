@@ -11,6 +11,38 @@ rather than in your face. It is early. Some of it is real and load-bearing; some
 of it is scaffolding with an honest sign on it. This letter tells you which is
 which so you don't mistake one for the other.
 
+## The priority order (read this first)
+
+When two pieces of work want the same resource, this is the order they lose in.
+It is a ranking, not a list of goals — the point is what yields to what.
+
+1. **The user experience takes precedence.** The app stays responsive and
+   legible at all times. A frame that does not paint, a hover that does not
+   light, a drag that does not start — those outrank finishing anything.
+2. **Then being a good neighbour.** Storylight does not use up the machine.
+   Someone else's build, browser and video call are still running.
+3. **Then the user's actions.** What the photographer is doing *right now* and
+   waiting on: merging two stacks, flagging a frame, opening a drawer.
+4. **Then the chores.** Indexing, fingerprinting, the grouping scan, sidecar
+   drains, thumbnail warming — **including the ones an action set off**.
+   Opening a collection starts a scan; the scan is a by-product, so it is a
+   chore. What *triggered* work does not set its rank; whether someone is
+   waiting on it does.
+
+Three rules follow, none of them satisfied today (2026-08-09):
+
+- **A chore is pausable, not merely cancellable.** The scan yields to keep the
+  machine usable, and yields again so an action can be served — merging two
+  stacks must not wait behind fingerprinting.
+- **Never show an empty image frame.** A tile is not rendered until its
+  thumbnail is in hand; a stack appears when it has a picture to show. So the
+  grid fills in as images arrive instead of laying out grey rectangles.
+- **The image window is bounded and moves with the user** — roughly three
+  screens loaded ahead, dropped five screens behind. Re-fetching on scroll-back
+  is cheaper than an unbounded set.
+
+The reasoning, and what these cost today, is in @docs/async.md.
+
 ## The big pieces
 
 - **A Rust core in a crate workspace** does all the real work: `pipeline` (raw
