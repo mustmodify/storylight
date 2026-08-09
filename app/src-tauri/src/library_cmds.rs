@@ -15,17 +15,30 @@ fn err<E: std::fmt::Display>(e: E) -> String {
     e.to_string()
 }
 
-/// Every collection Storylight knows about (imported or registered).
+/// The collections at the top of the library — the ones no other collection
+/// contains.
+///
+/// A collection inside another is reached by opening its parent
+/// (`library_child_collections`), so listing it here too would show it twice
+/// and bury everything else: with all 120 rows flat, `Safari` sat among its
+/// own twelve children and 33 scratch directories, and was genuinely hard to
+/// find. Nesting only helps if the root stops repeating what the nesting
+/// already shows.
 #[tauri::command]
 pub fn library_collections(
     cat: tauri::State<'_, CatalogState>,
 ) -> Result<Vec<lib::Collection>, String> {
-    let entries: Vec<(String, String, Option<String>)> = cat
-        .0
-        .collections()
-        .map_err(err)?
-        .into_iter()
-        .map(|(path, name, _source, cover)| (path, name, cover))
+    let rows = cat.0.collections().map_err(err)?;
+    let paths: Vec<String> = rows.iter().map(|(p, ..)| ing::pathkey::canon(p)).collect();
+    let entries: Vec<(String, String, Option<String>)> = rows
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| {
+            // Top level = no other collection is an ancestor of this one.
+            let me = &paths[*i];
+            !paths.iter().enumerate().any(|(j, other)| j != *i && ing::pathkey::is_under(me, other))
+        })
+        .map(|(_, (path, name, _source, cover))| (path.clone(), name.clone(), cover.clone()))
         .collect();
     Ok(lib::collections_from_registry(&entries))
 }

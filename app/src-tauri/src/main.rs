@@ -681,6 +681,21 @@ fn main() {
                 applog::sys("catalog open");
             }
             applog::perf("catalog open", t.elapsed().as_secs_f64() * 1000.0, 500.0);
+            // Retire collections today's scan rules would never have created —
+            // scratch directories and app output that were registered before
+            // those rules existed. Registered-source rows with no piles only;
+            // see prune_excluded_collections.
+            match catalog.prune_excluded_collections() {
+                Ok(removed) if !removed.is_empty() => {
+                    applog::sys(&format!(
+                        "unregistered {} excluded collection(s): {}",
+                        removed.len(),
+                        removed.join(", ")
+                    ));
+                }
+                Err(e) => applog::warn("catalog", &format!("pruning collections failed: {e}")),
+                _ => {}
+            }
             let catalog = std::sync::Arc::new(catalog);
             let _ = CATALOG.set(catalog.clone());
             let drain_lock = std::sync::Arc::new(Mutex::new(()));

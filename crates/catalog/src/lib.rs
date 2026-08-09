@@ -1297,6 +1297,51 @@ impl Catalog {
         Ok(())
     }
 
+    /// Remove collection rows that today's rules would never have created.
+    ///
+    /// The exclusions in [`Self::is_excluded_dir`] stop the scan making new
+    /// junk, but 33 scratch directories were registered before they existed
+    /// and nothing removes a collection once registered. Deliberately narrow:
+    ///
+    /// - **`source='registered'` only.** An `import` row records that
+    ///   Storylight copied files somewhere and verified them; that is history,
+    ///   not a guess, and is never deleted by a cleanup.
+    /// - **No kept piles.** A pile is a user decision. If one exists, someone
+    ///   worked in that folder and it is not junk whatever its name.
+    ///
+    /// Flags and develop edits are keyed by path, not by collection, so they
+    /// are untouched either way — and `photos.collection_id` is
+    /// `ON DELETE SET NULL`, so nothing cascades into a photo.
+    ///
+    /// Returns the names removed, for the log.
+    pub fn prune_excluded_collections(&self) -> Result<Vec<String>> {
+        let conn = self.conn();
+        let rows: Vec<(i64, String, String)> = conn
+            .prepare("SELECT id, path, name FROM collections WHERE source='registered'")?
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+
+        let mut removed = Vec::new();
+        for (id, path, name) in rows {
+            let excluded = Path::new(&path)
+                .components()
+                .any(|c| Self::is_excluded_dir(&c.as_os_str().to_string_lossy()));
+            if !excluded {
+                continue;
+            }
+            let piles: i64 =
+                conn.query_row("SELECT count(*) FROM piles WHERE collection_id=?1", [id], |r| {
+                    r.get(0)
+                })?;
+            if piles > 0 {
+                continue;
+            }
+            conn.execute("DELETE FROM collections WHERE id=?1", [id])?;
+            removed.push(name);
+        }
+        Ok(removed)
+    }
+
     /// Best-effort re-registration of collections by walking the library root
     /// (from the breadcrumb file) after a corruption rebuild.
     fn rebuild_collections_from_breadcrumb(&self) {
@@ -1315,6 +1360,26 @@ impl Catalog {
         self.register_media_dirs(Path::new(&root), 0);
     }
 
+    /// Directories the scan must not turn into collections.
+    ///
+    /// The rule is "a folder with media in it is a collection", which is right
+    /// for a shoot and wrong for everything that merely happens to contain a
+    /// file. On 2026-08-09 the library held 33 `Temporary Folder <GUID>`
+    /// directories under a `TempParent` — another tool's interrupted-import
+    /// leftovers, one truncated CR3 each — plus Storylight's own
+    /// `_contact-sheets` output, all registered as collections and all
+    /// unopenable. They crowded out the real shoots.
+    ///
+    /// Leading `_` and `.` cover app output and hidden directories generally,
+    /// which is why they are here rather than a `_contact-sheets` special case.
+    fn is_excluded_dir(name: &str) -> bool {
+        let lower = name.to_ascii_lowercase();
+        name.starts_with('_')
+            || name.starts_with('.')
+            || lower == "tempparent"
+            || lower.starts_with("temporary folder")
+    }
+
     fn register_media_dirs(&self, dir: &Path, depth: usize) {
         if depth > 4 {
             return;
@@ -1325,7 +1390,15 @@ impl Catalog {
         for e in rd.filter_map(|e| e.ok()) {
             let p = e.path();
             if p.is_dir() {
-                subdirs.push(p);
+                // Excluded at the parent, so the walk never descends into one
+                // — a scratch directory's children are scratch too.
+                let skip = p
+                    .file_name()
+                    .map(|n| Self::is_excluded_dir(&n.to_string_lossy()))
+                    .unwrap_or(false);
+                if !skip {
+                    subdirs.push(p);
+                }
             } else if ing::is_media_path(&p) {
                 has_media = true;
             }
