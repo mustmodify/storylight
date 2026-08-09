@@ -15,9 +15,10 @@ use raw_window_handle::{
 };
 
 /// The Basic-panel edit state. All fields are the UI's own units (mostly
-/// -100..100 or -1..1); the shader does the scaling. Only the per-pixel ops
-/// live here — Texture/Clarity/Dehaze and Detail need neighbour passes and are
-/// added when those passes exist.
+/// -100..100 or -1..1); the shader does the scaling. Texture/Clarity/Dehaze
+/// are the local-contrast ops: they read the working image's GPU mip chain
+/// (built once per `load_image`) as a real neighbour-pixel blur, not a
+/// per-pixel fake. Detail (sharpen/denoise) still needs its own pass.
 #[derive(Clone, Copy, Debug)]
 pub struct PipelineParams {
     pub exposure_ev: f32, // EV, roughly -5..5
@@ -28,6 +29,10 @@ pub struct PipelineParams {
     pub shadows: f32,     // -1..1
     pub whites: f32,      // -1..1
     pub blacks: f32,      // -1..1
+    pub texture: f32,     // -1..1, fine-radius local contrast
+    pub clarity: f32,     // -1..1, wide-radius, midtone-weighted local contrast
+    pub dehaze: f32,      // -1..1, veil removal (+) / addition (-) plus local contrast
+    pub dehaze_adaptive: f32, // -1..1, "Encrisp" — per-pixel dark-channel-prior-style dehaze
     pub vibrance: f32,    // -1..1
     pub saturation: f32,  // -1..1
     // Parametric tone curve regions, -1..1
@@ -56,6 +61,10 @@ impl Default for PipelineParams {
             shadows: 0.0,
             whites: 0.0,
             blacks: 0.0,
+            texture: 0.0,
+            clarity: 0.0,
+            dehaze: 0.0,
+            dehaze_adaptive: 0.0,
             vibrance: 0.0,
             saturation: 0.0,
             curve_highlights: 0.0,
@@ -83,6 +92,7 @@ pub struct LoadStats {
     pub decode_ms: f32,
     pub demosaic_ms: f32,
     pub upload_ms: f32,
+    pub mipgen_ms: f32,
 }
 
 /// Uniform for the demosaic compute pass — must match `DemosaicParams` in
@@ -170,6 +180,181 @@ impl DemosaicPass {
     }
 }
 
+/// Box-downsample compute pass: builds the working image's mip chain one
+/// level at a time (mip 0 comes from the demosaic pass). Read as a real blur
+/// via `textureSampleLevel` for Texture/Clarity/Dehaze.
+struct MipGenPass {
+    pipeline: wgpu::ComputePipeline,
+    bind_layout: wgpu::BindGroupLayout,
+}
+
+impl MipGenPass {
+    fn new(device: &wgpu::Device) -> Self {
+        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("mipgen"),
+            source: wgpu::ShaderSource::Wgsl(include_str!("shaders/mipgen.wgsl").into()),
+        });
+
+        let bind_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("mipgen-bind"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::COMPUTE,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::COMPUTE,
+                    ty: wgpu::BindingType::StorageTexture {
+                        access: wgpu::StorageTextureAccess::WriteOnly,
+                        format: wgpu::TextureFormat::Rgba16Float,
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                    },
+                    count: None,
+                },
+            ],
+        });
+
+        let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("mipgen-layout"),
+            bind_group_layouts: &[&bind_layout],
+            push_constant_ranges: &[],
+        });
+
+        let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: Some("mipgen-pipeline"),
+            layout: Some(&layout),
+            module: &shader,
+            entry_point: Some("mipgen_cs"),
+            compilation_options: Default::default(),
+            cache: None,
+        });
+
+        Self { pipeline, bind_layout }
+    }
+}
+
+/// 256 buckets x 4 channels (R, G, B, luma), matching histogram.wgsl's
+/// `buckets` storage buffer layout exactly.
+pub struct HistogramData {
+    pub r: [u32; 256],
+    pub g: [u32; 256],
+    pub b: [u32; 256],
+    pub luma: [u32; 256],
+}
+
+struct HistogramPass {
+    pipeline: wgpu::ComputePipeline,
+    bind_layout: wgpu::BindGroupLayout,
+    buckets_buf: wgpu::Buffer,
+    staging_buf: wgpu::Buffer,
+}
+
+impl HistogramPass {
+    fn new(device: &wgpu::Device) -> Self {
+        // pipeline_common.wgsl declares bindings 0-2 (img, sampler, params);
+        // this adds binding 3, the atomic bucket array it writes into.
+        let source = format!(
+            "{}\n{}",
+            include_str!("shaders/pipeline_common.wgsl"),
+            include_str!("shaders/histogram.wgsl"),
+        );
+        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("histogram"),
+            source: wgpu::ShaderSource::Wgsl(source.into()),
+        });
+
+        let bind_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("histogram-bind"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::COMPUTE,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::COMPUTE,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: wgpu::ShaderStages::COMPUTE,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 3,
+                    visibility: wgpu::ShaderStages::COMPUTE,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Storage { read_only: false },
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
+            ],
+        });
+
+        let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("histogram-layout"),
+            bind_group_layouts: &[&bind_layout],
+            push_constant_ranges: &[],
+        });
+
+        let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: Some("histogram-pipeline"),
+            layout: Some(&layout),
+            module: &shader,
+            entry_point: Some("histogram_cs"),
+            compilation_options: Default::default(),
+            cache: None,
+        });
+
+        let bytes = (1024 * std::mem::size_of::<u32>()) as u64;
+        let buckets_buf = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("histogram-buckets"),
+            size: bytes,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let staging_buf = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("histogram-staging"),
+            size: bytes,
+            usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+
+        Self { pipeline, bind_layout, buckets_buf, staging_buf }
+    }
+}
+
+/// How many mip levels to build for the working image: enough for Clarity's
+/// wide-radius blur (sampled around LOD 5) with headroom, capped so a huge
+/// image doesn't pay for levels nothing samples.
+const MIP_LEVELS: u32 = 7;
+
+fn mip_count_for(w: u32, h: u32) -> u32 {
+    let max_by_size = 32 - w.min(h).max(1).leading_zeros(); // 1 + floor(log2(min dim))
+    MIP_LEVELS.min(max_by_size.max(1))
+}
+
 struct ImagePlane {
     /// Never read directly — the display bind group holds the live reference —
     /// but kept as the explicit owner, and a full-res pass will want it.
@@ -192,7 +377,10 @@ pub struct Viewport {
     sampler: wgpu::Sampler,
     params_buf: wgpu::Buffer,
     demosaic: DemosaicPass,
+    mipgen: MipGenPass,
+    histogram: HistogramPass,
     bind_group: Option<wgpu::BindGroup>,
+    histogram_bind_group: Option<wgpu::BindGroup>,
     image: Option<ImagePlane>,
     pub params: PipelineParams,
     /// Human-readable GPU adapter description, e.g. "NVIDIA GeForce RTX 2060
@@ -269,9 +457,17 @@ impl Viewport {
         };
         surface.configure(&device, &config);
 
+        // pipeline_common.wgsl holds the shared colour-grading math; it's
+        // concatenated onto both this and histogram.wgsl's compute shader so
+        // the two can never drift apart (see HistogramPass::new).
+        let display_source = format!(
+            "{}\n{}",
+            include_str!("shaders/pipeline_common.wgsl"),
+            include_str!("shaders/display.wgsl"),
+        );
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("display"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("shaders/display.wgsl").into()),
+            source: wgpu::ShaderSource::Wgsl(display_source.into()),
         });
 
         let bind_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -342,17 +538,24 @@ impl Viewport {
             label: Some("display-sampler"),
             mag_filter: wgpu::FilterMode::Linear,
             min_filter: wgpu::FilterMode::Linear,
+            // Linear mip filtering: `textureSampleLevel(.., lod)` at a
+            // fractional LOD blends between mip levels, which is what makes
+            // the Texture/Clarity/Dehaze blur samples smooth rather than
+            // stepping visibly between pyramid levels.
+            mipmap_filter: wgpu::FilterMode::Linear,
             ..Default::default()
         });
 
         let params_buf = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("params"),
-            size: 96, // 6 * vec4<f32>
+            size: 112, // 7 * vec4<f32>
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
 
         let demosaic = DemosaicPass::new(&device);
+        let mipgen = MipGenPass::new(&device);
+        let histogram = HistogramPass::new(&device);
 
         Ok(Self {
             surface,
@@ -364,7 +567,10 @@ impl Viewport {
             sampler,
             params_buf,
             demosaic,
+            mipgen,
+            histogram,
             bind_group: None,
+            histogram_bind_group: None,
             image: None,
             params: PipelineParams::default(),
             adapter_info,
@@ -383,6 +589,7 @@ impl Viewport {
     pub fn clear(&mut self) {
         self.image = None;
         self.bind_group = None;
+        self.histogram_bind_group = None;
         self.params = PipelineParams::default();
     }
 
@@ -458,10 +665,11 @@ impl Viewport {
         );
         let upload_ms = t.elapsed().as_secs_f32() * 1000.0;
 
+        let mip_levels = mip_count_for(w, h);
         let texture = self.device.create_texture(&wgpu::TextureDescriptor {
             label: Some("working-image"),
             size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
-            mip_level_count: 1,
+            mip_level_count: mip_levels,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
             format: wgpu::TextureFormat::Rgba16Float,
@@ -471,13 +679,22 @@ impl Viewport {
 
         let t = Instant::now();
         let bayer_view = bayer_tex.create_view(&Default::default());
-        let out_view = texture.create_view(&Default::default());
+        // Storage-texture bindings need a single-mip view; mip 0 is the
+        // demosaic's write target, the rest come from the mipgen pass below.
+        let mip_store_view = |level: u32| {
+            texture.create_view(&wgpu::TextureViewDescriptor {
+                base_mip_level: level,
+                mip_level_count: Some(1),
+                ..Default::default()
+            })
+        };
+        let mip0_store_view = mip_store_view(0);
         let compute_bind = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("demosaic-bind"),
             layout: &self.demosaic.bind_layout,
             entries: &[
                 wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&bayer_view) },
-                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&out_view) },
+                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&mip0_store_view) },
                 wgpu::BindGroupEntry { binding: 2, resource: self.demosaic.params_buf.as_entire_binding() },
             ],
         });
@@ -500,7 +717,50 @@ impl Viewport {
             .map_err(|e| anyhow!("gpu poll failed: {e:?}"))?;
         let demosaic_ms = t.elapsed().as_secs_f32() * 1000.0;
 
-        let view = out_view;
+        // Build the blur pyramid: each level is a box-downsample of the one
+        // before it, real neighbour-pixel averaging (not a per-pixel fake).
+        // Cheap relative to the demosaic — each level is a quarter the pixels
+        // of the last — so it runs unconditionally rather than gating on
+        // whether Texture/Clarity/Dehaze are non-zero this frame.
+        let t = Instant::now();
+        let mut encoder = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("mipgen") });
+        {
+            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("mipgen"),
+                timestamp_writes: None,
+            });
+            pass.set_pipeline(&self.mipgen.pipeline);
+            for level in 1..mip_levels {
+                let src_view = texture.create_view(&wgpu::TextureViewDescriptor {
+                    base_mip_level: level - 1,
+                    mip_level_count: Some(1),
+                    ..Default::default()
+                });
+                let dst_view = mip_store_view(level);
+                let bind = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("mipgen-bind"),
+                    layout: &self.mipgen.bind_layout,
+                    entries: &[
+                        wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&src_view) },
+                        wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&dst_view) },
+                    ],
+                });
+                let (lw, lh) = (w >> level, h >> level);
+                pass.set_bind_group(0, &bind, &[]);
+                pass.dispatch_workgroups(lw.max(1).div_ceil(16), lh.max(1).div_ceil(16), 1);
+            }
+        }
+        self.queue.submit([encoder.finish()]);
+        self.device
+            .poll(wgpu::PollType::Wait)
+            .map_err(|e| anyhow!("gpu poll failed: {e:?}"))?;
+        let mipgen_ms = t.elapsed().as_secs_f32() * 1000.0;
+
+        // Full view spans every mip — the display shader samples any LOD
+        // from it via `textureSampleLevel`.
+        let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
         self.bind_group = Some(self.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("display-bind"),
             layout: &self.bind_layout,
@@ -510,8 +770,18 @@ impl Viewport {
                 wgpu::BindGroupEntry { binding: 2, resource: self.params_buf.as_entire_binding() },
             ],
         }));
+        self.histogram_bind_group = Some(self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("histogram-bind"),
+            layout: &self.histogram.bind_layout,
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&view) },
+                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&self.sampler) },
+                wgpu::BindGroupEntry { binding: 2, resource: self.params_buf.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 3, resource: self.histogram.buckets_buf.as_entire_binding() },
+            ],
+        }));
         self.image = Some(ImagePlane { texture, width: w, height: h, orientation });
-        Ok(LoadStats { width: w, height: h, decode_ms, demosaic_ms, upload_ms })
+        Ok(LoadStats { width: w, height: h, decode_ms, demosaic_ms, upload_ms, mipgen_ms })
     }
 
     /// Render with current params. Returns CPU-side encode+submit time in ms
@@ -541,23 +811,7 @@ impl Viewport {
             None => (1.0, 1.0),
         };
         let orient = self.image.as_ref().map(|i| i.orientation).unwrap_or(1) as f32;
-        let p = &self.params;
-        // Six vec4s, matching the shader's Params layout exactly.
-        let data: [f32; 24] = [
-            // ev_contrast
-            p.exposure_ev, p.contrast, sx, sy,
-            // orient_wb_sat
-            orient, p.temp, p.tint, p.saturation,
-            // vib_tone
-            p.vibrance, p.highlights, p.shadows, p.whites,
-            // blacks_curve
-            p.blacks, p.curve_highlights, p.curve_lights, p.curve_darks,
-            // curve_vig
-            p.curve_shadows, p.vignette_amount, p.vignette_midpoint, p.vignette_feather,
-            // vig_grain
-            p.vignette_roundness, p.grain_amount, p.grain_size, 0.0,
-        ];
-        self.queue.write_buffer(&self.params_buf, 0, bytemuck::cast_slice(&data));
+        self.write_params(orient, sx, sy);
 
         let frame = match self.surface.get_current_texture() {
             Ok(f) => f,
@@ -595,6 +849,85 @@ impl Viewport {
         frame.present();
 
         Ok(RenderStats { cpu_encode_ms: start.elapsed().as_secs_f32() * 1000.0 })
+    }
+
+    /// Write the seven-vec4 Params uniform both `render` and `histogram` read.
+    /// `sx`/`sy` (letterbox scale) only matter to the display shader, but
+    /// writing them here too costs nothing and keeps one shared uniform for
+    /// both passes.
+    fn write_params(&self, orient: f32, sx: f32, sy: f32) {
+        let p = &self.params;
+        let data: [f32; 28] = [
+            // ev_contrast
+            p.exposure_ev, p.contrast, sx, sy,
+            // orient_wb_sat
+            orient, p.temp, p.tint, p.saturation,
+            // vib_tone
+            p.vibrance, p.highlights, p.shadows, p.whites,
+            // blacks_curve
+            p.blacks, p.curve_highlights, p.curve_lights, p.curve_darks,
+            // curve_vig
+            p.curve_shadows, p.vignette_amount, p.vignette_midpoint, p.vignette_feather,
+            // vig_grain
+            p.vignette_roundness, p.grain_amount, p.grain_size, 0.0,
+            // tex_clarity_dehaze
+            p.texture, p.clarity, p.dehaze, p.dehaze_adaptive,
+        ];
+        self.queue.write_buffer(&self.params_buf, 0, bytemuck::cast_slice(&data));
+    }
+
+    /// Compute a 256-bucket RGB+luma histogram of the current image under the
+    /// current params — the same `graded_color` pipeline `render` paints,
+    /// minus vignette/grain/orientation (position-dependent, not part of the
+    /// tonal edit). Blocks on GPU readback, so callers should throttle this
+    /// (it's not meant to run every render-hot-path frame during a drag).
+    pub fn histogram(&mut self) -> Result<HistogramData> {
+        let Some(img) = &self.image else {
+            return Ok(HistogramData { r: [0; 256], g: [0; 256], b: [0; 256], luma: [0; 256] });
+        };
+        let (w, h) = (img.width, img.height);
+        let orient = img.orientation as f32;
+        self.write_params(orient, 1.0, 1.0);
+        self.queue.write_buffer(&self.histogram.buckets_buf, 0, &[0u8; 1024 * 4]);
+
+        let Some(bg) = &self.histogram_bind_group else {
+            return Ok(HistogramData { r: [0; 256], g: [0; 256], b: [0; 256], luma: [0; 256] });
+        };
+        let mut encoder = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("histogram") });
+        {
+            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("histogram"),
+                timestamp_writes: None,
+            });
+            pass.set_pipeline(&self.histogram.pipeline);
+            pass.set_bind_group(0, bg, &[]);
+            pass.dispatch_workgroups(w.div_ceil(16), h.div_ceil(16), 1);
+        }
+        encoder.copy_buffer_to_buffer(
+            &self.histogram.buckets_buf,
+            0,
+            &self.histogram.staging_buf,
+            0,
+            (1024 * std::mem::size_of::<u32>()) as u64,
+        );
+        self.queue.submit([encoder.finish()]);
+
+        let slice = self.histogram.staging_buf.slice(..);
+        slice.map_async(wgpu::MapMode::Read, |_| {});
+        self.device
+            .poll(wgpu::PollType::Wait)
+            .map_err(|e| anyhow!("gpu poll failed: {e:?}"))?;
+        let buckets: Vec<u32> = bytemuck::cast_slice(&slice.get_mapped_range()).to_vec();
+        self.histogram.staging_buf.unmap();
+
+        let mut out = HistogramData { r: [0; 256], g: [0; 256], b: [0; 256], luma: [0; 256] };
+        out.r.copy_from_slice(&buckets[0..256]);
+        out.g.copy_from_slice(&buckets[256..512]);
+        out.b.copy_from_slice(&buckets[512..768]);
+        out.luma.copy_from_slice(&buckets[768..1024]);
+        Ok(out)
     }
 }
 
@@ -681,14 +1014,17 @@ pub fn demosaic_half(raw: &rawler::RawImage) -> Result<(Vec<f32>, u32, u32)> {
         if wb[2].is_finite() && wb[2] > 0.0 { wb[2] / g } else { 1.5 },
     );
 
-    // CFA pattern offsets for R and B within the 2x2 quad (RGGB default).
-    let cfa = raw.camera.cfa.to_string();
-    let (r_off, b_off) = match cfa.as_str() {
-        "BGGR" => ((1usize, 1usize), (0usize, 0usize)),
-        "GRBG" => ((0, 1), (1, 0)),
-        "GBRG" => ((1, 0), (0, 1)),
-        _ => ((0, 0), (1, 1)), // RGGB
-    };
+    // CFA pattern offsets for R and B within the 2x2 quad, derived the same way
+    // as the GPU path. The string table this replaces had GRBG and GBRG
+    // inverted — it named the blue site as red and vice versa, so those sensors
+    // rendered with red and blue swapped on the CPU path (slcli). Invisible on
+    // an RGGB Canon, wrong for everyone else. Deriving from `CFA::color_at`
+    // also handles shifted pattern origins the four-case table could not.
+    let (r_off, b_off) = cfa_quad_offsets(&raw.camera.cfa);
+    let (r_off, b_off) = (
+        (r_off.0 as usize, r_off.1 as usize),
+        (b_off.0 as usize, b_off.1 as usize),
+    );
 
     let mut out = vec![0f32; (w * h * 3) as usize];
     let norm = |v: u16| ((v as f32 - black) / range).max(0.0);

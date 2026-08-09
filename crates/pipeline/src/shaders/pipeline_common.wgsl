@@ -1,0 +1,264 @@
+// Shared per-pixel colour pipeline: white balance, exposure, tone,
+// contrast, tone curve, Texture/Clarity/Dehaze/Encrisp, and colour boost.
+// Concatenated (by Rust, at shader-module build time -- see pipeline.rs)
+// onto both display.wgsl's fragment shader and histogram.wgsl's compute
+// shader, so the histogram always reflects exactly what's on screen instead
+// of drifting from a hand-duplicated copy of this math. Position-dependent
+// effects (vignette, grain, orientation swizzle, letterboxing) are NOT here
+// -- they belong to display.wgsl only, since a content histogram shouldn't
+// move because of corner shading or film grain noise.
+
+struct Params {
+    // x: exposure (EV), y: contrast, zw: letterbox scale
+    ev_contrast: vec4<f32>,
+    // x: orientation, y: temp, z: tint, w: saturation
+    orient_wb_sat: vec4<f32>,
+    // x: vibrance, y: highlights, z: shadows, w: whites
+    vib_tone: vec4<f32>,
+    // x: blacks, y: curve highlights, z: curve lights, w: curve darks
+    blacks_curve: vec4<f32>,
+    // x: curve shadows, y: vignette amount, z: vignette midpoint, w: vignette feather
+    curve_vig: vec4<f32>,
+    // x: vignette roundness, y: grain amount, z: grain size, w: unused
+    vig_grain: vec4<f32>,
+    // x: texture, y: clarity, z: dehaze, w: dehaze_adaptive ("Encrisp")
+    tex_clarity_dehaze: vec4<f32>,
+};
+
+@group(0) @binding(0) var img: texture_2d<f32>;
+@group(0) @binding(1) var samp: sampler;
+@group(0) @binding(2) var<uniform> params: Params;
+
+const REC709 = vec3<f32>(0.2126, 0.7152, 0.0722);
+
+fn luma(c: vec3<f32>) -> f32 {
+    return dot(c, REC709);
+}
+
+// White balance as channel gain. An approximation: real temperature works
+// through the camera matrix and an illuminant model, so this is warmer/cooler
+// rather than a true Kelvin value.
+fn white_balance(c: vec3<f32>, temp: f32, tint: f32) -> vec3<f32> {
+    let t = temp * 0.3;
+    let g = tint * 0.3;
+    let gain = vec3<f32>(1.0 + t + g * 0.15, 1.0 - g, 1.0 - t + g * 0.15);
+    return c * max(gain, vec3<f32>(0.02));
+}
+
+// Highlights / Shadows recover or open a weighted part of the range; Whites /
+// Blacks move the endpoints, which is why pulling Blacks down crushes.
+fn tone(c: vec3<f32>, highlights: f32, shadows: f32, whites: f32, blacks: f32) -> vec3<f32> {
+    var col = c;
+    let l = luma(col);
+
+    let hw = smoothstep(0.35, 1.0, l);
+    let sw = 1.0 - smoothstep(0.0, 0.55, l);
+    col = col * exp2(highlights * hw * 1.2);
+    col = col * exp2(shadows * sw * 1.2);
+
+    let ww = smoothstep(0.5, 1.0, luma(col));
+    col = col * (1.0 + whites * 0.6 * ww);
+    let bw = 1.0 - smoothstep(0.0, 0.35, luma(col));
+    col = col + vec3<f32>(blacks * 0.12 * bw);
+
+    return max(col, vec3<f32>(0.0));
+}
+
+// Parametric tone curve: four region sliders, each a smooth bump over its own
+// slice of the range, summed as a multiplier in log space.
+fn parametric_curve(c: vec3<f32>, hi: f32, lights: f32, darks: f32, shadows: f32) -> vec3<f32> {
+    let l = clamp(luma(c), 0.0, 1.0);
+    let w_sh = 1.0 - smoothstep(0.0, 0.35, l);
+    let w_dk = smoothstep(0.0, 0.3, l) * (1.0 - smoothstep(0.3, 0.6, l));
+    let w_lt = smoothstep(0.35, 0.65, l) * (1.0 - smoothstep(0.65, 0.9, l));
+    let w_hi = smoothstep(0.6, 1.0, l);
+    let ev = hi * w_hi + lights * w_lt + darks * w_dk + shadows * w_sh;
+    return c * exp2(ev * 0.8);
+}
+
+// Saturation scales flatly away from grey. Vibrance leans on pixels that are
+// not already saturated, so skin and sky lift without reds going neon.
+fn color_boost(c: vec3<f32>, sat: f32, vib: f32) -> vec3<f32> {
+    var col = c;
+
+    let mx = max(col.r, max(col.g, col.b));
+    let mn = min(col.r, min(col.g, col.b));
+    let chroma = select(0.0, (mx - mn) / max(mx, 1e-4), mx > 1e-4);
+    let vib_gain = 1.0 + vib * (1.0 - clamp(chroma, 0.0, 1.0));
+    let l1 = luma(col);
+    col = mix(vec3<f32>(l1), col, max(vib_gain, 0.0));
+
+    let l2 = luma(col);
+    col = mix(vec3<f32>(l2), col, max(1.0 + sat, 0.0));
+    return col;
+}
+
+// Mip levels the blur pyramid samples at for the two local-contrast radii.
+// MIP_LEVELS in pipeline.rs is 7 (levels 0..6), so both are in range with
+// headroom.
+const LOD_TEXTURE = 2.0;
+const LOD_CLARITY = 5.0;
+const LOD_DEHAZE_LOCAL = 3.0;
+const LOD_DEHAZE_SHARP = 1.0;
+const LOD_ATMOSPHERE = 6.0;
+
+// Edge-aware refinement of the local dark-channel estimate, standing in for
+// a full guided filter (He, Sun & Tang's own recommended follow-up to plain
+// DCP, and what production dehazers -- e.g. the DCP+guided-filter fusion in
+// image-dehazing accelerator research -- actually ship). A patch-averaged
+// (coarse-LOD) dark channel bleeds across strong edges: a dark subject
+// against a bright hazy sky gets a blended, wrong transmission value for a
+// few pixels near the boundary, which shows up as a halo. Where the coarse
+// and a sharper sample disagree a lot (a real edge crossing this patch),
+// trust the sharper one instead; in flat regions the two agree anyway, so
+// the coarse (smoother, less patch-noise) value wins. That's the same
+// trust-by-local-structure logic a guided filter encodes via local
+// variance, done here with one extra mip tap instead of a separate
+// box-filter pass.
+fn edge_aware_dark(suv: vec2<f32>) -> f32 {
+    let coarse = textureSampleLevel(img, samp, suv, LOD_DEHAZE_LOCAL).rgb;
+    let sharp = textureSampleLevel(img, samp, suv, LOD_DEHAZE_SHARP).rgb;
+    let dark_coarse = min(coarse.r, min(coarse.g, coarse.b));
+    let dark_sharp = min(sharp.r, min(sharp.g, sharp.b));
+    let edge = distance(coarse, sharp);
+    // Trusting the sharp sample fully AT an edge feeds real scene contrast
+    // into the transmission estimate -- not haze density -- which is what
+    // reads as "harsh"/over-corrected right at edges. Cap how far this can
+    // pull and widen the ramp so the handoff is gradual, not a hard flip.
+    let trust_sharp = smoothstep(0.04, 0.30, edge) * 0.5;
+    return mix(dark_coarse, dark_sharp, trust_sharp);
+}
+
+// Local-contrast ratio at a given blur radius (LOD): >1 on the bright side of
+// an edge, <1 on the dark side, ~1 in flat regions. Built from the RAW image
+// sample (`raw_luma`) rather than the already-toned `c`, so it is unaffected
+// by white balance/exposure -- both are uniform scalings that cancel out of
+// the ratio -- then applied multiplicatively to the toned pixel. That avoids
+// needing a second blur pyramid built in tone-mapped space.
+fn local_contrast_ratio(raw_luma: f32, suv: vec2<f32>, lod: f32) -> f32 {
+    let blurred = textureSampleLevel(img, samp, suv, lod).rgb;
+    let bl = luma(blurred);
+    return clamp((raw_luma + 0.003) / (bl + 0.003), 0.2, 5.0);
+}
+
+// Texture: fine-radius local contrast, full tonal range. Clarity: wide-radius,
+// weighted toward the midtones so it doesn't crush blacks or blow whites.
+fn texture_clarity(c: vec3<f32>, raw_luma: f32, suv: vec2<f32>, texture_amt: f32, clarity_amt: f32) -> vec3<f32> {
+    var col = c;
+    if (abs(texture_amt) > 0.001) {
+        let r = local_contrast_ratio(raw_luma, suv, LOD_TEXTURE);
+        col = col * mix(1.0, r, clamp(texture_amt, -1.0, 1.0) * 0.6);
+    }
+    if (abs(clarity_amt) > 0.001) {
+        let r = local_contrast_ratio(raw_luma, suv, LOD_CLARITY);
+        let midtone_w = clamp(1.0 - abs(luma(col) * 2.0 - 1.0), 0.0, 1.0);
+        col = col * mix(1.0, r, clamp(clarity_amt, -1.0, 1.0) * 0.5 * midtone_w);
+    }
+    return max(col, vec3<f32>(0.0));
+}
+
+// Approximate haze removal: pull down an assumed pale atmospheric veil and
+// stretch what's left back to full range (a single global airlight estimate,
+// applied uniformly across the frame), plus a share of Clarity's wide-radius
+// local contrast since real dehaze reads as a midtone punch too. Negative
+// amounts blend toward the veil colour, i.e. add haze back. Cheap and stable,
+// but a uniform veil can't tell a hazy patch of frame from a clear one right
+// next to it -- see `dehaze_adaptive` for that.
+fn dehaze(c: vec3<f32>, raw_luma: f32, suv: vec2<f32>, amt: f32) -> vec3<f32> {
+    if (abs(amt) < 0.001) {
+        return c;
+    }
+    var col = c;
+    let a = clamp(amt, -1.0, 1.0);
+    let airlight = vec3<f32>(0.9, 0.92, 0.97);
+    let veil = max(a, 0.0) * 0.4;
+    col = (col - airlight * veil) / max(1.0 - veil, 0.2);
+    let haze_add = max(-a, 0.0) * 0.35;
+    col = mix(col, airlight, haze_add);
+    let r = local_contrast_ratio(raw_luma, suv, LOD_CLARITY);
+    col = col * mix(1.0, r, a * 0.25);
+    return max(col, vec3<f32>(0.0));
+}
+
+// Dark-channel-prior-style haze removal (He, Sun & Tang), approximated from
+// the same blur pyramid Clarity uses -- no second texture. Real DCP takes
+// min(R,G,B) per pixel and then min-filters that over a patch; here the
+// min-filter is stood in for by min-of-CHANNELS on an already-blurred (mip)
+// sample, which is smoother than a true local minimum but stays spatially
+// adaptive -- the actual point of DCP versus `dehaze`'s single global veil.
+// A hazier patch of the frame blurs to something brighter and whiter, so its
+// "dark channel" reads higher, transmission reads lower, and it gets more
+// correction than a clear patch right next to it in the same frame.
+fn dehaze_adaptive(c: vec3<f32>, raw: vec3<f32>, suv: vec2<f32>, amt: f32) -> vec3<f32> {
+    if (abs(amt) < 0.001) {
+        return c;
+    }
+    var col = c;
+    let a = clamp(amt, -1.0, 1.0);
+
+    // Atmospheric light: a near-global (coarse-LOD), brightened blur sample.
+    // Not the true "top 0.1% of the dark channel" search, but adapts to this
+    // photo's actual sky/haze colour instead of a fixed constant.
+    let coarse = textureSampleLevel(img, samp, suv, LOD_ATMOSPHERE).rgb;
+    let atmosphere = clamp(coarse * 1.35, vec3<f32>(0.15), vec3<f32>(1.0));
+    let a_luma = max(luma(atmosphere), 0.05);
+
+    // Local dark channel (edge-aware refined) and per-pixel transmission. The
+    // 0.3 floor on t caps how hard `recovered` can swing at any one pixel --
+    // the dividing line for how "harsh" an edge can look, since low t is
+    // exactly where a strong edge pushes the dark-channel estimate.
+    let dark = edge_aware_dark(suv);
+    let omega = 0.85; // keep a little haze -- avoids halos and a flat "cutout" look
+    let t = clamp(1.0 - omega * dark / a_luma, 0.3, 1.0);
+
+    if (a > 0.0) {
+        let recovered = (raw - atmosphere * (1.0 - t)) / t;
+        let raw_l = max(luma(raw), 1e-4);
+        let ratio = clamp(luma(recovered) / raw_l, 0.5, 1.8);
+        col = col * mix(1.0, ratio, a);
+    } else {
+        // Negative: blend toward the estimated atmosphere -- adds haze back.
+        col = mix(col, atmosphere, -a * 0.5);
+    }
+
+    // A share of Clarity's wide-radius local contrast rides along, since
+    // real dehaze reads as a midtone punch too.
+    let r = local_contrast_ratio(luma(raw), suv, LOD_CLARITY);
+    col = col * mix(1.0, r, a * 0.2);
+    return max(col, vec3<f32>(0.0));
+}
+
+// The tone-mapped colour at `suv` on the working image, everything through
+// colour boost -- shared by the display fragment shader and the histogram
+// compute shader so the histogram can never drift from what's on screen.
+// `raw` is the un-graded sample at `suv`, fetched by the caller: the display
+// shader uses `textureSample` (screen-space-derivative auto-LOD, for free
+// antialiasing when the image is shown minified) which is fragment-stage
+// only, so it can't live in here where a compute shader also calls this.
+fn graded_color(raw: vec3<f32>, suv: vec2<f32>) -> vec3<f32> {
+    var c = raw;
+    let raw_luma = luma(raw);
+
+    c = white_balance(c, params.orient_wb_sat.y, params.orient_wb_sat.z);
+    c = c * exp2(params.ev_contrast.x);
+    c = tone(c, params.vib_tone.y, params.vib_tone.z, params.vib_tone.w, params.blacks_curve.x);
+
+    // Contrast pivots on middle grey so it does not shift overall brightness.
+    let k = 1.0 + params.ev_contrast.y;
+    let pivot = vec3<f32>(0.18);
+    c = max(c, vec3<f32>(1e-6));
+    c = pivot * pow(c / pivot, vec3<f32>(k));
+
+    c = parametric_curve(
+        c,
+        params.blacks_curve.y,
+        params.blacks_curve.z,
+        params.blacks_curve.w,
+        params.curve_vig.x,
+    );
+    c = texture_clarity(c, raw_luma, suv, params.tex_clarity_dehaze.x, params.tex_clarity_dehaze.y);
+    c = dehaze(c, raw_luma, suv, params.tex_clarity_dehaze.z);
+    c = dehaze_adaptive(c, raw, suv, params.tex_clarity_dehaze.w);
+    c = color_boost(c, params.orient_wb_sat.w, params.vib_tone.x);
+    return max(c, vec3<f32>(0.0));
+}
