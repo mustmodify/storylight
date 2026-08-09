@@ -14,6 +14,15 @@ at a file you can open; follow them down as far as you need.
 - Start here if you are new: @README.md
 - The MCP server Claude Code talks to (`storylight.exe --mcp`): @app/src-tauri/src/mcp.rs
 
+## The priority order
+
+When two pieces of work compete, this is the order they yield in — **user
+experience**, then **being a good neighbour to the machine**, then **the
+user's actions**, then **the chores**. Stated and reasoned in
+@docs/async.md; worth reading before adding anything that runs in the
+background, and before assuming a scan the user started is entitled to make
+the app unusable while it runs. It is not.
+
 ## The one big idea
 
 Storylight is a **hybrid desktop app**: a Rust core doing all the image and

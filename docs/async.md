@@ -5,6 +5,31 @@ why it is shaped the way it is. The short version: **background work always
 finishes, the foreground never waits for it, partial results ship early, and
 everything running is visible.**
 
+## The priority order (JW, 2026-08-09)
+
+When two pieces of work want the same resource, this is the order they lose in.
+It is a ranking, not a list of nice ideas — the point is what yields to what.
+
+1. **The user experience takes precedence.** The app stays responsive and
+   legible at all times. A frame that does not paint, a hover that does not
+   light, a drag that does not start — those outrank finishing anything.
+2. **Then being a good neighbour.** Storylight does not use up the machine.
+   Somebody else's build, browser and video call are still running; leaving
+   headroom is part of the product, not a courtesy.
+3. **Then the user's actions.** Work the photographer explicitly asked for —
+   this import, this scan, this export — comes before anything the app decided
+   to do on its own.
+4. **Then the chores.** Indexing, fingerprinting, sidecar drains, thumbnail
+   warming. They always finish (see below), but they finish last.
+
+Note that 1 sits above 3: a scan the user started still may not be allowed to
+make the app unusable while it runs. That is the distinction the bugs of
+2026-08-09 all fell through — merging piles re-clustered 4097 frames on the
+window message loop, and the live regroup render rebuilt the whole grid every
+1.2 s, which starved hover, killed drags, and discarded every in-flight
+thumbnail load. Each was a chore or an action taking precedence over the
+experience.
+
 ## What Lightroom Classic gets wrong (field research, Aug 2026)
 
 We surveyed what photographers actually complain about (Adobe Community,
