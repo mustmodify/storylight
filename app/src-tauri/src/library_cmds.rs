@@ -298,30 +298,53 @@ fn scene_samples(dir: &str, k: usize, gap_secs: i64) -> Vec<String> {
     if files.is_empty() {
         return Vec::new();
     }
+    let all: Vec<PathBuf> = files.iter().map(|(_, p)| p.clone()).collect();
 
     let mut scenes: Vec<Vec<PathBuf>> = Vec::new();
     let mut prev: Option<i64> = None;
-    for (e, p) in files {
+    for (e, p) in &files {
         if prev.map_or(true, |pe| e - pe > gap_secs) {
             scenes.push(Vec::new());
         }
-        scenes.last_mut().unwrap().push(p);
-        prev = Some(e);
+        scenes.last_mut().unwrap().push(p.clone());
+        prev = Some(*e);
     }
 
     let n = scenes.len();
-    let pick: Vec<usize> = if n <= k {
-        (0..n).collect()
+    // Enough distinct scenes: one nominee from the middle of k scenes spread out.
+    if n >= 3 {
+        let pick: Vec<usize> = if n <= k {
+            (0..n).collect()
+        } else {
+            (0..k).map(|i| i * (n - 1) / (k - 1)).collect()
+        };
+        return pick
+            .into_iter()
+            .collect::<std::collections::BTreeSet<_>>()
+            .into_iter()
+            .filter_map(|i| {
+                let scene = &scenes[i];
+                scene.get(scene.len() / 2).map(|p| p.to_string_lossy().into_owned())
+            })
+            .collect();
+    }
+
+    // Too few time-scenes — often a shoot whose file timestamps were flattened by
+    // a past copy, so the whole folder looks like one moment. Fall back to frames
+    // spread evenly across the collection by position, so the preview strip still
+    // appears rather than the card looking empty. (Real per-stack nominees are the
+    // grouping-aware upgrade, once grouping is cheap enough to run here.)
+    let m = all.len();
+    let count = k.min(m);
+    let idxs: Vec<usize> = if count <= 1 {
+        vec![m / 2]
     } else {
-        (0..k).map(|i| i * (n - 1) / (k - 1)).collect()
+        (0..count).map(|i| i * (m - 1) / (count - 1)).collect()
     };
-    pick.into_iter()
+    idxs.into_iter()
         .collect::<std::collections::BTreeSet<_>>()
         .into_iter()
-        .filter_map(|i| {
-            let scene = &scenes[i];
-            scene.get(scene.len() / 2).map(|p| p.to_string_lossy().into_owned())
-        })
+        .filter_map(|i| all.get(i).map(|p| p.to_string_lossy().into_owned()))
         .collect()
 }
 
