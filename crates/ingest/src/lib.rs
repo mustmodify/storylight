@@ -417,7 +417,7 @@ pub fn import_group<F: FnMut(ImportProgress)>(
 
     let total = shots.len();
     for (i, shot) in shots.iter().enumerate() {
-        let mut emit = |phase: &str, done: usize, bd: u64, bv: u64, cur: &str, f: &mut F| {
+        let emit = |phase: &str, done: usize, bd: u64, bv: u64, cur: &str, f: &mut F| {
             f(ImportProgress {
                 key: key.to_string(),
                 phase: phase.to_string(),

@@ -144,12 +144,14 @@ fn open_image(state: tauri::State<'_, AppState>, path: String) -> Result<OpenRes
     // photo does not sit on screen while the new one loads.
     v.clear();
     v.render().map_err(|e| e.to_string())?;
-    let (width, height) = v.load_image(&PathBuf::from(&path)).map_err(|e| e.to_string())?;
+    let stats = v.load_image(&PathBuf::from(&path)).map_err(|e| e.to_string())?;
     v.render().map_err(|e| e.to_string())?;
+    let (width, height) = (stats.width, stats.height);
     let ms = start.elapsed().as_secs_f64() * 1000.0;
-    // Budget: the placeholder half-res CPU demosaic runs ~950 ms on a 45 MP raw;
-    // anything past ~1.5 s is worth flagging (a huge file, or a cold disk).
-    applog::perf(&format!("open_image {} ({width}×{height})", applog::base(&path)), ms, 1500.0);
+    applog::perf(&format!("raw decode {}", applog::base(&path)), stats.decode_ms as f64, 1200.0);
+    applog::perf("bayer upload", stats.upload_ms as f64, 150.0);
+    applog::perf("gpu demosaic (half)", stats.demosaic_ms as f64, 100.0);
+    applog::perf(&format!("open_image {} ({width}×{height})", applog::base(&path)), ms, 1300.0);
     Ok(OpenResult { width, height, decode_ms: ms as f32 })
 }
 

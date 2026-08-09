@@ -55,9 +55,9 @@ Be honest with yourself about these; they're where the dragons are.
 - **There is no catalog.** Persistent state is a single JSON ledger; **Develop
   edits do not persist at all**. Building the real catalog (SQLite + XMP
   sidecars) is the next major milestone. See @docs/architecture/data.md.
-- **The demosaic is a placeholder** — a scalar half-res CPU loop, ~950 ms per
-  45 MP frame. Replacing it with a GPU (WGSL) demosaic is the biggest single
-  perf win available and the first Phase-1 task.
+- **The demosaic is GPU but simple** — a WGSL compute pass collapses each Bayer
+  quad to one pixel at half resolution in a few ms (was ~950 ms on the CPU).
+  Quality-grade interpolation (AMaZE/RCD) and full-res-for-zoom are still ahead.
 - **Develop is per-pixel only.** Texture/Clarity/Dehaze, sharpening, denoise all
   need neighbour-pixel passes that don't exist yet (they're shown greyed, not
   faked). No crop, masks, or HDR merge yet — all specced, none built.

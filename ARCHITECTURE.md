@@ -99,8 +99,9 @@ do not persist at all. Building the real catalog is the next major milestone.
 - **Proven:** the viewport seam and its latency; verified import with real
   data-safety discipline; two-pass similarity grouping (tuned against a real
   shoot); the sharpness metric (validated against hand-labelled frames).
-- **Scaffolding / placeholder:** the demosaic is a scalar half-resolution CPU
-  loop (~950 ms/frame) standing in for a WGSL demosaic; there is no catalog;
+- **Scaffolding / placeholder:** the demosaic is a WGSL compute pass but still
+  simple-quad and half-resolution (quality interpolation and 1:1 zoom are
+  ahead); there is no catalog;
   Develop has only per-pixel ops (no Texture/Clarity/Dehaze/Detail, which need
   neighbour passes); grouping uses a hand-rolled descriptor, not the CLIP
   embedding the spec envisions.

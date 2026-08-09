@@ -1,16 +1,15 @@
-//! Storylight image pipeline — Phase 0 walking skeleton.
+//! Storylight image pipeline.
 //!
-//! Scope: decode a raw file (rawler), quick half-size CPU demosaic into a
-//! linear-light f16 texture, then GPU exposure/contrast + display on a native
-//! window surface. GPU demosaic and the full op graph replace the CPU path in
-//! later phases; the seam being proven here is raw → texture → shader → HWND.
+//! Scope: decode a raw file (rawler), upload the Bayer plane, half-size WGSL
+//! compute demosaic into a linear-light f16 texture, then GPU exposure/contrast
+//! + display on a native window surface. The proven seam is
+//! raw → texture → compute → shader → HWND; the full op graph comes later.
 
 use std::num::NonZeroIsize;
 use std::path::Path;
 use std::time::Instant;
 
 use anyhow::{anyhow, Context, Result};
-use half::f16;
 use raw_window_handle::{
     RawDisplayHandle, RawWindowHandle, Win32WindowHandle, WindowsDisplayHandle,
 };
@@ -77,7 +76,104 @@ pub struct RenderStats {
     pub cpu_encode_ms: f32,
 }
 
+/// Timing splits from `load_image`, for the shell's perf log lines.
+pub struct LoadStats {
+    pub width: u32,
+    pub height: u32,
+    pub decode_ms: f32,
+    pub demosaic_ms: f32,
+    pub upload_ms: f32,
+}
+
+/// Uniform for the demosaic compute pass — must match `DemosaicParams` in
+/// demosaic.wgsl (three 16-byte rows, 48 bytes total).
+#[repr(C)]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+struct DemosaicUniform {
+    wb: [f32; 4],          // premultiplied gains (wr, 1.0, wb, 0)
+    black_range: [f32; 4], // x = black level, y = 1.0 / range
+    cfa_dims: [u32; 4],    // x = r_off packed (x | y<<1), y = b_off packed, z = half_w, w = half_h
+}
+
+struct DemosaicPass {
+    pipeline: wgpu::ComputePipeline,
+    bind_layout: wgpu::BindGroupLayout,
+    params_buf: wgpu::Buffer,
+}
+
+impl DemosaicPass {
+    fn new(device: &wgpu::Device) -> Self {
+        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("demosaic"),
+            source: wgpu::ShaderSource::Wgsl(include_str!("shaders/demosaic.wgsl").into()),
+        });
+
+        let bind_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("demosaic-bind"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::COMPUTE,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Uint,
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::COMPUTE,
+                    ty: wgpu::BindingType::StorageTexture {
+                        access: wgpu::StorageTextureAccess::WriteOnly,
+                        format: wgpu::TextureFormat::Rgba16Float,
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: wgpu::ShaderStages::COMPUTE,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
+            ],
+        });
+
+        let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("demosaic-layout"),
+            bind_group_layouts: &[&bind_layout],
+            push_constant_ranges: &[],
+        });
+
+        let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: Some("demosaic-pipeline"),
+            layout: Some(&layout),
+            module: &shader,
+            entry_point: Some("demosaic_half_cs"),
+            compilation_options: Default::default(),
+            cache: None,
+        });
+
+        let params_buf = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("demosaic-params"),
+            size: std::mem::size_of::<DemosaicUniform>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+
+        Self { pipeline, bind_layout, params_buf }
+    }
+}
+
 struct ImagePlane {
+    /// Never read directly — the display bind group holds the live reference —
+    /// but kept as the explicit owner, and a full-res pass will want it.
+    #[allow(dead_code)]
     texture: wgpu::Texture,
     width: u32,
     height: u32,
@@ -95,6 +191,7 @@ pub struct Viewport {
     bind_layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
     params_buf: wgpu::Buffer,
+    demosaic: DemosaicPass,
     bind_group: Option<wgpu::BindGroup>,
     image: Option<ImagePlane>,
     pub params: PipelineParams,
@@ -142,6 +239,14 @@ impl Viewport {
 
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
             label: Some("storylight-device"),
+            // Default limits cap 2D textures at 8192; a 45 MP Bayer plane is
+            // 8280 px wide. 16384 is guaranteed on every DX12 FL11.0 adapter;
+            // using_resolution keeps a software (WARP) adapter working.
+            required_limits: wgpu::Limits {
+                max_texture_dimension_2d: 16384,
+                ..Default::default()
+            }
+            .using_resolution(adapter.limits()),
             ..Default::default()
         }))?;
 
@@ -247,6 +352,8 @@ impl Viewport {
             mapped_at_creation: false,
         });
 
+        let demosaic = DemosaicPass::new(&device);
+
         Ok(Self {
             surface,
             device,
@@ -256,6 +363,7 @@ impl Viewport {
             bind_layout,
             sampler,
             params_buf,
+            demosaic,
             bind_group: None,
             image: None,
             params: PipelineParams::default(),
@@ -278,26 +386,77 @@ impl Viewport {
         self.params = PipelineParams::default();
     }
 
-    /// Decode a raw file and upload it as the working image.
-    /// Returns (width, height) of the working image.
-    pub fn load_image(&mut self, path: &Path) -> Result<(u32, u32)> {
+    /// Decode a raw file, upload the Bayer plane, and demosaic it on the GPU
+    /// into the working image texture. Returns per-stage timings.
+    pub fn load_image(&mut self, path: &Path) -> Result<LoadStats> {
+        use rawler::RawImageData;
+
+        let t = Instant::now();
         let raw = rawler::decode_file(path)
             .with_context(|| format!("failed to decode {}", path.display()))?;
         // The RawImage's own `orientation` is Normal for CR3 (and others); the
         // real EXIF orientation lives in the decoder's metadata, so read it the
         // same way the import grid does. Falls back to 1 (no rotation).
         let orientation = exif_orientation(path).unwrap_or(1);
+        let decode_ms = t.elapsed().as_secs_f32() * 1000.0;
 
-        let (rgb, w, h) = demosaic_half(&raw)?;
-
-        // f32 → f16 for a filterable linear texture.
-        let mut pixels: Vec<f16> = Vec::with_capacity(rgb.len() / 3 * 4);
-        for px in rgb.chunks_exact(3) {
-            pixels.push(f16::from_f32(px[0]));
-            pixels.push(f16::from_f32(px[1]));
-            pixels.push(f16::from_f32(px[2]));
-            pixels.push(f16::from_f32(1.0));
+        // The compute pass reads a single-component Bayer mosaic; a linear-DNG
+        // style RGB raw (cpp > 1) would demosaic to garbage.
+        if raw.cpp != 1 {
+            return Err(anyhow!(
+                "unsupported raw layout: {} components per pixel (expected a Bayer mosaic)",
+                raw.cpp
+            ));
         }
+
+        // Borrow the integer data (the common case); only float raws (rare)
+        // pay for a conversion.
+        let converted: Vec<u16>;
+        let data: &[u16] = match &raw.data {
+            RawImageData::Integer(d) => &d[..],
+            RawImageData::Float(d) => {
+                converted = d.iter().map(|f| *f as u16).collect();
+                &converted[..]
+            }
+        };
+
+        let full_w = raw.width as u32;
+        let full_h = raw.height as u32;
+        let w = full_w / 2;
+        let h = full_h / 2;
+
+        let uniform = demosaic_uniform(&raw, w, h);
+        self.queue.write_buffer(&self.demosaic.params_buf, 0, bytemuck::bytes_of(&uniform));
+
+        // Transient full-resolution Bayer texture; dropped after submit (wgpu
+        // defers the actual destruction until the GPU is done with it).
+        let t = Instant::now();
+        let bayer_tex = self.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("bayer-plane"),
+            size: wgpu::Extent3d { width: full_w, height: full_h, depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::R16Uint,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        self.queue.write_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture: &bayer_tex,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            bytemuck::cast_slice::<u16, u8>(data),
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(full_w * 2),
+                rows_per_image: Some(full_h),
+            },
+            wgpu::Extent3d { width: full_w, height: full_h, depth_or_array_layers: 1 },
+        );
+        let upload_ms = t.elapsed().as_secs_f32() * 1000.0;
 
         let texture = self.device.create_texture(&wgpu::TextureDescriptor {
             label: Some("working-image"),
@@ -306,26 +465,42 @@ impl Viewport {
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
             format: wgpu::TextureFormat::Rgba16Float,
-            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::STORAGE_BINDING,
             view_formats: &[],
         });
-        self.queue.write_texture(
-            wgpu::TexelCopyTextureInfo {
-                texture: &texture,
-                mip_level: 0,
-                origin: wgpu::Origin3d::ZERO,
-                aspect: wgpu::TextureAspect::All,
-            },
-            bytemuck::cast_slice(&pixels),
-            wgpu::TexelCopyBufferLayout {
-                offset: 0,
-                bytes_per_row: Some(w * 8),
-                rows_per_image: Some(h),
-            },
-            wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
-        );
 
-        let view = texture.create_view(&Default::default());
+        let t = Instant::now();
+        let bayer_view = bayer_tex.create_view(&Default::default());
+        let out_view = texture.create_view(&Default::default());
+        let compute_bind = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("demosaic-bind"),
+            layout: &self.demosaic.bind_layout,
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&bayer_view) },
+                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&out_view) },
+                wgpu::BindGroupEntry { binding: 2, resource: self.demosaic.params_buf.as_entire_binding() },
+            ],
+        });
+        let mut encoder = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("demosaic") });
+        {
+            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("demosaic"),
+                timestamp_writes: None,
+            });
+            pass.set_pipeline(&self.demosaic.pipeline);
+            pass.set_bind_group(0, &compute_bind, &[]);
+            pass.dispatch_workgroups(w.div_ceil(16), h.div_ceil(16), 1);
+        }
+        self.queue.submit([encoder.finish()]);
+        drop(bayer_tex);
+        self.device
+            .poll(wgpu::PollType::Wait)
+            .map_err(|e| anyhow!("gpu poll failed: {e:?}"))?;
+        let demosaic_ms = t.elapsed().as_secs_f32() * 1000.0;
+
+        let view = out_view;
         self.bind_group = Some(self.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("display-bind"),
             layout: &self.bind_layout,
@@ -336,7 +511,7 @@ impl Viewport {
             ],
         }));
         self.image = Some(ImagePlane { texture, width: w, height: h, orientation });
-        Ok((w, h))
+        Ok(LoadStats { width: w, height: h, decode_ms, demosaic_ms, upload_ms })
     }
 
     /// Render with current params. Returns CPU-side encode+submit time in ms
@@ -437,6 +612,43 @@ fn exif_orientation(path: &Path) -> Option<u32> {
     md.exif.orientation.map(|o| o as u32)
 }
 
+/// Black/white levels, WB gains, and CFA offsets for the compute pass —
+/// identical math to the CPU `demosaic_half` (normalization to green, NaN/zero
+/// guards, RGGB fallbacks).
+fn demosaic_uniform(raw: &rawler::RawImage, half_w: u32, half_h: u32) -> DemosaicUniform {
+    let black = raw.blacklevel.levels.first().map(|b| b.as_f32()).unwrap_or(0.0);
+    let white = raw.whitelevel.0.first().copied().unwrap_or(u16::MAX as u32) as f32;
+    let range = (white - black).max(1.0);
+    let wb = raw.wb_coeffs;
+    let g = if wb[1].is_finite() && wb[1] > 0.0 { wb[1] } else { 1.0 };
+    let wr = if wb[0].is_finite() && wb[0] > 0.0 { wb[0] / g } else { 2.0 };
+    let wb_ = if wb[2].is_finite() && wb[2] > 0.0 { wb[2] / g } else { 1.5 };
+    let (r_off, b_off) = cfa_quad_offsets(&raw.camera.cfa);
+    DemosaicUniform {
+        wb: [wr, 1.0, wb_, 0.0],
+        black_range: [black, 1.0 / range, 0.0, 0.0],
+        cfa_dims: [r_off.0 | (r_off.1 << 1), b_off.0 | (b_off.1 << 1), half_w, half_h],
+    }
+}
+
+/// (R, B) offsets within the top-left 2×2 Bayer quad, derived from the CFA
+/// pattern itself (handles shifted pattern origins the four-string match
+/// would miss). Falls back to RGGB positions if a color is absent.
+fn cfa_quad_offsets(cfa: &rawler::CFA) -> ((u32, u32), (u32, u32)) {
+    let mut r_off = (0u32, 0u32); // RGGB defaults
+    let mut b_off = (1u32, 1u32);
+    for dy in 0..2usize {
+        for dx in 0..2usize {
+            match cfa.color_at(dy, dx) {
+                0 => r_off = (dx as u32, dy as u32), // CFAColor::RED
+                2 => b_off = (dx as u32, dy as u32), // CFAColor::BLUE
+                _ => {}
+            }
+        }
+    }
+    (r_off, b_off)
+}
+
 pub fn demosaic_half(raw: &rawler::RawImage) -> Result<(Vec<f32>, u32, u32)> {
     use rawler::RawImageData;
 
@@ -506,4 +718,279 @@ pub fn demosaic_half(raw: &rawler::RawImage) -> Result<(Vec<f32>, u32, u32)> {
     }
 
     Ok((out, w, h))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn quad_offsets_match_cfa_patterns() {
+        // (pattern, expected r_off (x, y), expected b_off (x, y))
+        let cases = [
+            ("RGGB", (0, 0), (1, 1)),
+            ("BGGR", (1, 1), (0, 0)),
+            ("GRBG", (1, 0), (0, 1)),
+            ("GBRG", (0, 1), (1, 0)),
+        ];
+        for (pat, r, b) in cases {
+            let cfa = rawler::CFA::new(pat);
+            let (r_off, b_off) = cfa_quad_offsets(&cfa);
+            assert_eq!(r_off, r, "r_off for {pat}");
+            assert_eq!(b_off, b, "b_off for {pat}");
+            // The derivation must agree with the CFA's own color map.
+            assert_eq!(cfa.color_at(r_off.1 as usize, r_off.0 as usize), 0, "RED for {pat}");
+            assert_eq!(cfa.color_at(b_off.1 as usize, b_off.0 as usize), 2, "BLUE for {pat}");
+        }
+    }
+
+    /// Headless device with the same limits load_image relies on.
+    fn gpu_device() -> Option<(wgpu::Device, wgpu::Queue)> {
+        let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor {
+            backends: wgpu::Backends::DX12,
+            ..Default::default()
+        });
+        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+            power_preference: wgpu::PowerPreference::HighPerformance,
+            compatible_surface: None,
+            force_fallback_adapter: false,
+        }))
+        .ok()?;
+        pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+            label: Some("test-device"),
+            required_limits: wgpu::Limits {
+                max_texture_dimension_2d: 16384,
+                ..Default::default()
+            }
+            .using_resolution(adapter.limits()),
+            ..Default::default()
+        }))
+        .ok()
+    }
+
+    /// Run the demosaic compute pass on a raw Bayer plane and read the
+    /// Rgba16Float result back as f32s (r, g, b, a per half-res pixel).
+    fn run_gpu_demosaic(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        data: &[u16],
+        full_w: u32,
+        full_h: u32,
+        uniform: DemosaicUniform,
+    ) -> Vec<f32> {
+        let (w, h) = (uniform.cfa_dims[2], uniform.cfa_dims[3]);
+        let pass = DemosaicPass::new(device);
+        queue.write_buffer(&pass.params_buf, 0, bytemuck::bytes_of(&uniform));
+
+        let bayer_tex = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("test-bayer"),
+            size: wgpu::Extent3d { width: full_w, height: full_h, depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::R16Uint,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        queue.write_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture: &bayer_tex,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            bytemuck::cast_slice::<u16, u8>(data),
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(full_w * 2),
+                rows_per_image: Some(full_h),
+            },
+            wgpu::Extent3d { width: full_w, height: full_h, depth_or_array_layers: 1 },
+        );
+
+        let out_tex = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("test-out"),
+            size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba16Float,
+            usage: wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+        });
+
+        let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("test-bind"),
+            layout: &pass.bind_layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(&bayer_tex.create_view(&Default::default())),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::TextureView(&out_tex.create_view(&Default::default())),
+                },
+                wgpu::BindGroupEntry { binding: 2, resource: pass.params_buf.as_entire_binding() },
+            ],
+        });
+
+        // copy_texture_to_buffer needs 256-byte-aligned rows.
+        let row_bytes = w * 8;
+        let padded = (row_bytes + 255) & !255;
+        let readback = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("test-readback"),
+            size: (padded * h) as u64,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+
+        let mut encoder =
+            device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("test") });
+        {
+            let mut cp = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("test-demosaic"),
+                timestamp_writes: None,
+            });
+            cp.set_pipeline(&pass.pipeline);
+            cp.set_bind_group(0, &bind, &[]);
+            cp.dispatch_workgroups(w.div_ceil(16), h.div_ceil(16), 1);
+        }
+        encoder.copy_texture_to_buffer(
+            wgpu::TexelCopyTextureInfo {
+                texture: &out_tex,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            wgpu::TexelCopyBufferInfo {
+                buffer: &readback,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(padded),
+                    rows_per_image: Some(h),
+                },
+            },
+            wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+        );
+        queue.submit([encoder.finish()]);
+
+        let slice = readback.slice(..);
+        slice.map_async(wgpu::MapMode::Read, |r| r.expect("map readback"));
+        device.poll(wgpu::PollType::Wait).expect("poll");
+
+        let mapped = slice.get_mapped_range();
+        let mut out = Vec::with_capacity((w * h * 4) as usize);
+        for y in 0..h {
+            let row = &mapped[(y * padded) as usize..(y * padded + row_bytes) as usize];
+            for px in bytemuck::cast_slice::<u8, half::f16>(row) {
+                out.push(px.to_f32());
+            }
+        }
+        out
+    }
+
+    /// The GPU pass must match the CPU demosaic math for every CFA layout:
+    /// black subtraction, range normalization, clamping at both ends, green
+    /// averaging, and WB gains.
+    #[test]
+    fn gpu_demosaic_matches_cpu_math() {
+        let Some((device, queue)) = gpu_device() else {
+            eprintln!("skipping: no DX12 adapter");
+            return;
+        };
+
+        let (full_w, full_h) = (8u32, 6u32);
+        let (w, h) = (full_w / 2, full_h / 2);
+        // Values spanning below-black, mid-range, and above-white.
+        let data: Vec<u16> = (0..full_w * full_h)
+            .map(|i| (i * 137 % 5000) as u16)
+            .collect();
+        let black = 100.0f32;
+        let range = 3900.0f32; // white 4000
+        let (wr, wg, wb_) = (2.1f32, 1.0f32, 1.4f32);
+
+        for pat in ["RGGB", "BGGR", "GRBG", "GBRG"] {
+            let cfa = rawler::CFA::new(pat);
+            let (r_off, b_off) = cfa_quad_offsets(&cfa);
+            let uniform = DemosaicUniform {
+                wb: [wr, wg, wb_, 0.0],
+                black_range: [black, 1.0 / range, 0.0, 0.0],
+                cfa_dims: [r_off.0 | (r_off.1 << 1), b_off.0 | (b_off.1 << 1), w, h],
+            };
+            let gpu = run_gpu_demosaic(&device, &queue, &data, full_w, full_h, uniform);
+
+            // CPU reference: demosaic_half's exact math.
+            let norm = |v: u16| ((v as f32 - black) / range).max(0.0);
+            let px = |dx: u32, dy: u32, x: u32, y: u32| data[((y * 2 + dy) * full_w + x * 2 + dx) as usize];
+            for y in 0..h {
+                for x in 0..w {
+                    let r = norm(px(r_off.0, r_off.1, x, y));
+                    let b = norm(px(b_off.0, b_off.1, x, y));
+                    let mut gsum = 0.0;
+                    for (dx, dy) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+                        if (dx, dy) != (r_off.0, r_off.1) && (dx, dy) != (b_off.0, b_off.1) {
+                            gsum += norm(px(dx, dy, x, y));
+                        }
+                    }
+                    let expect = [
+                        (r * wr).min(1.0),
+                        (gsum * 0.5 * wg).min(1.0),
+                        (b * wb_).min(1.0),
+                    ];
+                    let i = ((y * w + x) * 4) as usize;
+                    for c in 0..3 {
+                        let got = gpu[i + c];
+                        assert!(
+                            (got - expect[c]).abs() <= 0.002,
+                            "{pat} pixel ({x},{y}) ch{c}: gpu {got} vs cpu {}",
+                            expect[c]
+                        );
+                    }
+                    assert_eq!(gpu[i + 3], 1.0, "{pat} alpha at ({x},{y})");
+                }
+            }
+        }
+    }
+
+    /// End-to-end parity on a real raw file: decode once, demosaic on both
+    /// paths, require f16-level agreement. Set STORYLIGHT_TEST_RAW to a raw
+    /// file path to enable; skipped otherwise.
+    #[test]
+    fn gpu_demosaic_matches_cpu_on_real_raw() {
+        let Ok(path) = std::env::var("STORYLIGHT_TEST_RAW") else {
+            eprintln!("skipping: STORYLIGHT_TEST_RAW not set");
+            return;
+        };
+        let Some((device, queue)) = gpu_device() else {
+            eprintln!("skipping: no DX12 adapter");
+            return;
+        };
+
+        let raw = rawler::decode_file(Path::new(&path)).expect("decode test raw");
+        assert_eq!(raw.cpp, 1, "test raw must be a Bayer mosaic");
+        let (cpu_rgb, w, h) = demosaic_half(&raw).expect("cpu demosaic");
+
+        let data: &[u16] = match &raw.data {
+            rawler::RawImageData::Integer(d) => &d[..],
+            rawler::RawImageData::Float(_) => panic!("float raw not expected in this test"),
+        };
+        let uniform = demosaic_uniform(&raw, w, h);
+        let gpu = run_gpu_demosaic(&device, &queue, data, raw.width as u32, raw.height as u32, uniform);
+
+        let mut worst = 0.0f32;
+        for i in 0..(w * h) as usize {
+            for c in 0..3 {
+                let diff = (gpu[i * 4 + c] - cpu_rgb[i * 3 + c]).abs();
+                worst = worst.max(diff);
+                assert!(
+                    diff <= 0.002,
+                    "pixel {i} ch{c}: gpu {} vs cpu {}",
+                    gpu[i * 4 + c],
+                    cpu_rgb[i * 3 + c]
+                );
+            }
+        }
+        eprintln!("real-raw parity: {w}×{h}, worst channel diff {worst}");
+    }
 }

@@ -93,9 +93,9 @@ Findings from a read-only audit, ranked; state of each:
 - **[queued] Ledger I/O amplification** — every pick/reject parses and
   pretty-rewrites the whole JSON ledger. Fix: hold it in Tauri state, write
   compact, debounce saves. (Real fix: the SQLite catalog milestone.)
-- **[queued] Transient decode peak** — the half-res f32 buffer chains into an
-  f16 buffer (~225MB avoidable); write f16 directly when the GPU demosaic work
-  happens.
+- **[fixed] Transient decode peak** — the half-res f32 buffer chained into an
+  f16 buffer (~225MB per open); the GPU demosaic uploads the Bayer plane
+  directly and writes f16 on the GPU, so neither CPU buffer exists anymore.
 - **[accepted] Cold-thumb bursts** — first browse of a new collection decodes
   embedded previews in parallel (~40–200MB transient); steady-state is a file
   read.

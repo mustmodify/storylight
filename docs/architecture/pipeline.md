@@ -1,7 +1,8 @@
 # Architecture: the image pipeline & Develop
 
-Up: @ARCHITECTURE.md · Source: @crates/pipeline/src/lib.rs, shader
-@crates/pipeline/src/shaders/display.wgsl · Intent: @docs/SPEC.md §4
+Up: @ARCHITECTURE.md · Source: @crates/pipeline/src/lib.rs, shaders
+@crates/pipeline/src/shaders/display.wgsl and demosaic.wgsl · Intent:
+@docs/SPEC.md §4
 
 The `pipeline` crate is the Develop engine and the proof of the whole
 architecture. It decodes a raw, gets its pixels onto the GPU, and renders them —
@@ -27,7 +28,7 @@ Two traps, both learned the hard way and worth not re-learning:
    load. `open_image` clears, presents, then decodes.
 
 Measured end-to-end: **0.5 ms core render, 2.4 ms round-trip** against a 50 ms
-budget. The seam is not the bottleneck; the CPU demosaic is.
+budget. The seam is not the bottleneck; the raw decode is.
 
 ## The op chain
 
@@ -57,14 +58,28 @@ orientation lives in the decoder's metadata. `load_image` reads it via
 source the import grid uses. The shader handles the full EXIF 1..8 set; the
 display-aspect swap covers every quarter-turn (5/6/7/8).
 
-## The demosaic is a placeholder
+## The demosaic (GPU, half-resolution)
 
-`demosaic_half` is a scalar, single-threaded, half-resolution CPU loop: each
-Bayer 2×2 quad → one linear RGB pixel, black-level subtracted, white-balanced.
-It is correct enough to see the photo and ~950 ms/frame slow. **Replacing it
-with a WGSL demosaic (AMaZE/RCD from RawTherapee/darktable, ported) is the first
-Phase-1 pipeline task** and the biggest single perf win available. It is
-`pub` because `slcli` reuses it for contact-sheet tiles.
+`load_image` demosaics on the GPU: the full Bayer plane is uploaded as an
+R16Uint texture and a WGSL compute pass (@crates/pipeline/src/shaders/demosaic.wgsl,
+built once as `DemosaicPass`) collapses each 2×2 quad into one linear RGB pixel
+— black-level subtracted, white-balanced, written straight into the Rgba16Float
+working texture. ~950 ms of serial CPU work became a few ms of GPU time, and
+the ~225 MB of transient CPU buffers per photo open are gone; `open_image` is
+now dominated by the raw decode. The device requests
+`max_texture_dimension_2d = 16384` (the default 8192 is narrower than a 45 MP
+Bayer plane; `using_resolution` keeps software adapters working). Linear-DNG
+RGB raws (`cpp > 1`) are rejected honestly rather than demosaiced to garbage.
+
+The quad-collapse is still simple (not AMaZE/RCD-grade interpolation) and
+half-resolution only — fine at fit-view, revisit for 1:1 zoom; a
+`demosaic_full_cs` entry point can share the module and bind layout. Parity
+with the CPU reference is enforced by tests (`cargo test -p
+storylight-pipeline`; set `STORYLIGHT_TEST_RAW` to also run the real-file
+parity test, which agrees within one f16 ulp).
+
+The CPU `demosaic_half` remains `pub` because `slcli` reuses it for
+contact-sheet tiles; its math and the shader's must stay in lockstep.
 
 ## What Develop cannot do yet
 

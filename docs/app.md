@@ -142,8 +142,9 @@ by `collection path | first filename`.
 - **No catalog.** Develop edits do not persist. This is the biggest hole and the
   next real milestone (SPEC P-4.2, L-5.1). The ingest ledger duplicates what the
   catalog should own and should fold into it.
-- **Demosaic is a placeholder**: a scalar half-resolution CPU loop, ~950 ms on a
-  45 MP CR3. The WGSL demosaic is the first Phase 1 pipeline task.
+- **Demosaic is simple-quad, half-res only**: the WGSL compute pass landed
+  (~950 ms CPU → a few ms GPU), but it is still a 2×2 quad collapse, not
+  AMaZE/RCD-grade interpolation, and there is no full-res path for 1:1 zoom.
 - Develop has the full per-pixel Basic panel; Texture/Clarity/Dehaze, the tone-
   curve *graph* (only the region sliders exist), HSL, and Detail (sharpen/
   denoise) still need neighbour passes.
