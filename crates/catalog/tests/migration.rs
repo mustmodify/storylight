@@ -1,0 +1,280 @@
+//! Migration + accessor tests against a fixture ledger shaped like the real
+//! one (same struct, synthetic data).
+
+use std::path::PathBuf;
+
+use storylight_catalog::Catalog;
+use storylight_ingest as ing;
+
+fn scratch_dir(tag: &str) -> PathBuf {
+    let d = std::env::temp_dir().join(format!(
+        "storylight-catalog-test-{tag}-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&d);
+    std::fs::create_dir_all(&d).unwrap();
+    d
+}
+
+fn fixture_ledger() -> ing::Ledger {
+    let mut l = ing::Ledger::default();
+    l.settings.library_root = r"E:\Photography".into();
+    l.names.insert("VOL1|IMG_0001.CR3|1700000000".into(), "Concert".into());
+    l.imports.insert(
+        "VOL1|IMG_0001.CR3|1700000000".into(),
+        ing::ImportRecord {
+            destination: r"E:\Photography\2026\Concert".into(),
+            imported_at: "2026-08-01 20:00:00".into(),
+            file_count: 678,
+            verified: true,
+            content_hash: "abc123".into(),
+            copies: vec![r"F:\Backup\Concert".into()],
+        },
+    );
+    l.collections.push(ing::RegisteredCollection {
+        path: r"E:\Photography\2026\Safari".into(),
+        name: "Safari".into(),
+    });
+    // A registered collection that duplicates an import destination (NOCASE).
+    l.collections.push(ing::RegisteredCollection {
+        path: r"e:\photography\2026\concert".into(),
+        name: "concert-dupe".into(),
+    });
+    l.grouping_names
+        .insert(r"e:\photography\2026\concert|IMG_0042.CR3".into(), "Finale".into());
+    l.merges.push(vec!["k1".into(), "k2".into()]);
+    l.grouping_merges.push(vec!["g1".into(), "g2".into(), "g3".into()]);
+    l.splits.push(("k3".into(), "IMG_0100.CR3".into()));
+    l.grouping_splits.push(("g4".into(), "IMG_0200.CR3".into()));
+    l.grouping_piles.push(ing::GroupingPile {
+        collection: r"e:\photography\2026\concert".into(),
+        files: vec!["IMG_0042.CR3".into(), "IMG_0043.CR3".into()],
+        name: Some("Finale".into()),
+    });
+    // Orphan pile: collection not in imports or registered.
+    l.grouping_piles.push(ing::GroupingPile {
+        collection: r"e:\photography\2026\gone".into(),
+        files: vec!["IMG_9999.CR3".into()],
+        name: None,
+    });
+    l.recent_collections = vec![
+        r"E:\Photography\2026\Concert".into(),
+        r"E:\Photography\2026\Safari".into(),
+    ];
+    l.recent_photos = vec![r"E:\Photography\2026\Concert\IMG_0042.CR3".into()];
+    l.flags
+        .insert(r"e:\photography\2026\concert\img_0042.cr3".into(), 1);
+    l.flags
+        .insert(r"e:\photography\2026\concert\img_0050.cr3".into(), -1);
+    l.flags.insert(r"c:\elsewhere\loose.cr3".into(), 1);
+    l
+}
+
+fn open_migrated(dir: &PathBuf) -> Catalog {
+    let ledger_path = dir.join("ingest-ledger.json");
+    std::fs::write(&ledger_path, serde_json::to_string_pretty(&fixture_ledger()).unwrap())
+        .unwrap();
+    let (cat, recovery) =
+        Catalog::open_at(&dir.join("catalog.slcat"), Some(&ledger_path), None).unwrap();
+    assert!(recovery.is_none());
+    assert!(!ledger_path.exists(), "ledger renamed after migration");
+    assert!(dir.join("ingest-ledger.json.migrated").exists());
+    cat
+}
+
+#[test]
+fn migrates_every_concern() {
+    let dir = scratch_dir("migrate");
+    let cat = open_migrated(&dir);
+
+    // Settings survive.
+    assert_eq!(cat.settings().library_root, r"E:\Photography");
+    // Breadcrumb written.
+    assert_eq!(
+        std::fs::read_to_string(dir.join("library-root.txt")).unwrap(),
+        r"E:\Photography"
+    );
+
+    // Collections: import + registered, deduped NOCASE (concert-dupe lost).
+    let colls = cat.collections().unwrap();
+    assert_eq!(colls.len(), 2);
+    assert!(colls.iter().any(|(p, _, s)| p.contains("Concert") && s == "import"));
+    assert!(colls.iter().any(|(p, _, s)| p.contains("Safari") && s == "registered"));
+
+    // Imports round-trip, copies included.
+    let imports = cat.imports().unwrap();
+    let rec = &imports["VOL1|IMG_0001.CR3|1700000000"];
+    assert_eq!(rec.file_count, 678);
+    assert!(rec.verified);
+    assert_eq!(rec.copies, vec![r"F:\Backup\Concert".to_string()]);
+
+    // Names in both scopes.
+    assert_eq!(cat.names("event").unwrap().len(), 1);
+    assert_eq!(
+        cat.names("grouping").unwrap()[r"e:\photography\2026\concert|IMG_0042.CR3"],
+        "Finale"
+    );
+
+    // Merges/splits verbatim per scope.
+    assert_eq!(cat.merges("event").unwrap(), vec![vec!["k1".to_string(), "k2".to_string()]]);
+    assert_eq!(cat.merges("grouping").unwrap().len(), 1);
+    assert_eq!(cat.splits("event").unwrap(), vec![("k3".into(), "IMG_0100.CR3".into())]);
+    assert_eq!(cat.splits("grouping").unwrap().len(), 1);
+
+    // Piles: the orphan was skipped, the real one kept files + name.
+    let piles = cat.piles_all().unwrap();
+    assert_eq!(piles.len(), 1);
+    assert_eq!(piles[0].name.as_deref(), Some("Finale"));
+    assert_eq!(piles[0].files.len(), 2);
+    assert_eq!(piles[0].collection, r"e:\photography\2026\concert");
+
+    // Flags: prefix query, lowercased keys; the loose flag is outside.
+    let flags = cat.flags_under(r"E:\Photography\2026\Concert").unwrap();
+    assert_eq!(flags.len(), 2);
+    assert_eq!(flags[r"e:\photography\2026\concert\img_0042.cr3"], 1);
+    assert_eq!(flags[r"e:\photography\2026\concert\img_0050.cr3"], -1);
+
+    // Recents keep their order.
+    assert_eq!(
+        cat.recents("collection", 10).unwrap(),
+        vec![
+            r"E:\Photography\2026\Concert".to_string(),
+            r"E:\Photography\2026\Safari".to_string()
+        ]
+    );
+    assert_eq!(cat.recents("photo", 10).unwrap().len(), 1);
+
+    // Labels seeded from built-ins (no defaults file passed).
+    assert!(cat.labels().unwrap().len() >= 5);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn migration_runs_once() {
+    let dir = scratch_dir("once");
+    let cat = open_migrated(&dir);
+    cat.set_flag(r"E:\Photography\2026\Concert\IMG_0042.CR3", 0).unwrap();
+    drop(cat);
+
+    // Put a NEW ledger where the old one was: it must be ignored (migrated_from
+    // is recorded), not slurped over the live catalog.
+    let ledger_path = dir.join("ingest-ledger.json");
+    std::fs::write(&ledger_path, serde_json::to_string(&fixture_ledger()).unwrap()).unwrap();
+    let (cat, _) = Catalog::open_at(&dir.join("catalog.slcat"), Some(&ledger_path), None).unwrap();
+    let flags = cat.flags_under(r"E:\Photography\2026\Concert").unwrap();
+    assert_eq!(flags.len(), 1, "cleared flag stays cleared; stray ledger not re-migrated");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn accessors_round_trip() {
+    let dir = scratch_dir("accessors");
+    let cat = open_migrated(&dir);
+
+    // set_flag UPSERT + clear.
+    cat.set_flag(r"E:\Photography\2026\Concert\IMG_0060.CR3", 1).unwrap();
+    let flags = cat.flags_under(r"e:\photography\2026\concert").unwrap();
+    assert_eq!(flags[r"e:\photography\2026\concert\img_0060.cr3"], 1);
+    cat.set_flag(r"E:\Photography\2026\Concert\IMG_0060.CR3", 0).unwrap();
+    assert!(!cat
+        .flags_under(r"e:\photography\2026\concert")
+        .unwrap()
+        .contains_key(r"e:\photography\2026\concert\img_0060.cr3"));
+
+    // Pile create detaches from existing piles; rename-by-member writes through.
+    cat.pile_create(
+        r"E:\Photography\2026\Concert",
+        &["IMG_0043.CR3".into(), "IMG_0070.CR3".into()],
+        None,
+    )
+    .unwrap();
+    let piles = cat.piles_for(r"e:\photography\2026\concert").unwrap();
+    assert_eq!(piles.len(), 2);
+    assert_eq!(piles[0].files, vec!["IMG_0042.CR3".to_string()], "0043 detached from Finale");
+    cat.pile_set_name_by_member(r"E:\Photography\2026\Concert", "IMG_0070.CR3", Some("Encore"))
+        .unwrap();
+    assert_eq!(
+        cat.piles_for(r"e:\photography\2026\concert").unwrap()[1].name.as_deref(),
+        Some("Encore")
+    );
+
+    // Dissolve by member.
+    cat.pile_dissolve_containing(r"E:\Photography\2026\Concert", &["IMG_0070.CR3".into()])
+        .unwrap();
+    assert_eq!(cat.piles_for(r"e:\photography\2026\concert").unwrap().len(), 1);
+
+    // Recents cap + ordering.
+    for i in 0..25 {
+        cat.record_recent("collection", &format!(r"E:\c{i}"), 20).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    let r = cat.recents("collection", 50).unwrap();
+    assert_eq!(r.len(), 20);
+    assert_eq!(r[0], r"E:\c24");
+
+    // Develop edits + dirty queue.
+    cat.develop_set(r"E:\Photography\2026\Concert\IMG_0042.CR3", r#"{"exposure":0.5}"#)
+        .unwrap();
+    let (json, ver) = cat
+        .develop_get(r"e:\photography\2026\concert\img_0042.cr3") // NOCASE lookup
+        .unwrap()
+        .unwrap();
+    assert_eq!(ver, 1);
+    assert!(json.contains("0.5"));
+    let dirty = cat.xmp_dirty().unwrap();
+    assert_eq!(dirty.len(), 1);
+    cat.xmp_mark_clean(&dirty[0].0).unwrap();
+    assert!(cat.xmp_dirty().unwrap().is_empty());
+
+    // Flag + label for the sidecar writer (label unset → None).
+    let (flag, label) = cat
+        .photo_flag_label(r"E:\Photography\2026\Concert\IMG_0042.CR3")
+        .unwrap();
+    assert_eq!(flag, 1);
+    assert_eq!(label, None);
+
+    // Backup rotation produces bak1.
+    cat.backup_rotate().unwrap();
+    assert!(dir.join("catalog.slcat.bak1").exists());
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn corrupt_catalog_set_aside_and_rebuilt() {
+    let dir = scratch_dir("corrupt");
+    let cat = open_migrated(&dir);
+    drop(cat);
+
+    // A fake library root the rebuild can walk: root/2026/Shoot with one raw.
+    let root = dir.join("library-root");
+    let shoot = root.join("2026").join("Shoot");
+    std::fs::create_dir_all(&shoot).unwrap();
+    std::fs::write(shoot.join("IMG_0001.CR3"), b"not a real raw").unwrap();
+    std::fs::write(dir.join("library-root.txt"), root.to_string_lossy().as_bytes()).unwrap();
+
+    // Truncate the DB mid-file: integrity_check must fail.
+    let db = dir.join("catalog.slcat");
+    let bytes = std::fs::read(&db).unwrap();
+    std::fs::write(&db, &bytes[..bytes.len() / 3]).unwrap();
+
+    let (cat, recovery) = Catalog::open_at(&db, None, None).unwrap();
+    assert!(recovery.is_some(), "recovery note expected");
+    assert!(
+        std::fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .any(|e| e.file_name().to_string_lossy().contains("corrupt-")),
+        "corrupt file set aside"
+    );
+    // The rebuild re-registered the shoot folder from the breadcrumb walk and
+    // restored the library root setting.
+    let colls = cat.collections().unwrap();
+    assert_eq!(colls.len(), 1, "rebuilt from breadcrumb: {colls:?}");
+    assert!(colls[0].0.ends_with("Shoot"));
+    assert_eq!(cat.settings().library_root, root.to_string_lossy());
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

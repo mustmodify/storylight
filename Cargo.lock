@@ -4572,6 +4572,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "storylight-catalog"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "chrono",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "storylight-ingest",
+]
+
+[[package]]
 name = "storylight-cli"
 version = "0.1.0"
 dependencies = [
