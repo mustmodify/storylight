@@ -38,13 +38,15 @@ Recycle Bin.
 `copy_verified` (public) is the reusable form of this discipline; the library's
 "new collection" move uses it too (@docs/architecture/library.md).
 
-## The ledger
+## State
 
-`struct Ledger` (@crates/ingest/src/lib.rs), serialized to
-`%APPDATA%\Storylight\ingest-ledger.json`. It holds: import records, event
-names/merges/splits, grouping names/merges/splits/piles, registered collections,
-recents, and settings. It is loaded and saved whole on each mutation — fine at
-this scale, and the thing the future catalog should absorb.
+Import records, event names/merges/splits, and settings live in the SQLite
+catalog (@docs/architecture/data.md); the commands in
+@app/src-tauri/src/ingest_cmds.rs read and write it through typed accessors.
+`struct Ledger` (@crates/ingest/src/lib.rs) is the retired JSON ledger's
+shape, kept only as the migration source type; the pure helpers here
+(`apply_splits`, `apply_merges`, `decorate`, `record_*`) take plain maps and
+vecs the command fetches.
 
 **Keys are the subtle part.** An event is keyed by
 `volume serial | first filename | start epoch`, deliberately excluding the file
@@ -55,6 +57,5 @@ hash detects frames added since an import. Groupings are keyed by
 ## Known gaps
 
 - No split for a *collection* (only events and groupings).
-- The ledger is a whole-file read/write; concurrent app instances would race.
 - Timestamp fidelity depends on the camera; files with no usable mtime fall back
   to "now" and would mis-group (the CLI warns about this; the app does not yet).

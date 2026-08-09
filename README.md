@@ -52,9 +52,10 @@ shell.md, data.md). @docs/app.md is the running "what's actually built" ledger;
 
 Be honest with yourself about these; they're where the dragons are.
 
-- **There is no catalog.** Persistent state is a single JSON ledger; **Develop
-  edits do not persist at all**. Building the real catalog (SQLite + XMP
-  sidecars) is the next major milestone. See @docs/architecture/data.md.
+- **The catalog is young.** State lives in a WAL-mode SQLite catalog
+  (`catalog.slcat`) with LR-compatible XMP sidecars; Develop edits persist per
+  photo. It landed recently — treat its edges (migration, corruption rebuild,
+  sidecar interop) as needing real-world mileage. See @docs/architecture/data.md.
 - **The demosaic is GPU but simple** — a WGSL compute pass collapses each Bayer
   quad to one pixel at half resolution in a few ms (was ~950 ms on the CPU).
   Quality-grade interpolation (AMaZE/RCD) and full-res-for-zoom are still ahead.

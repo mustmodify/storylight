@@ -92,9 +92,11 @@ Findings from a read-only audit, ranked; state of each:
   own image cache manages eviction. `thumbCache`, the pump machinery, and the
   loupe's ~27MB of `src` strings are deleted; imgs are plain
   `loading="lazy"` URLs.
-- **[queued] Ledger I/O amplification** — every pick/reject parses and
-  pretty-rewrites the whole JSON ledger. Fix: hold it in Tauri state, write
-  compact, debounce saves. (Real fix: the SQLite catalog milestone.)
+- **[fixed] Ledger I/O amplification** — every pick/reject parsed and
+  pretty-rewrote the whole JSON ledger. The SQLite catalog landed: a flag is
+  one UPSERT into WAL (readers never block the writer), the scan ticker's
+  decoration data is prefetched once per scan instead of re-parsed per tick,
+  and the XMP sidecar writer is a separate 2 s debounce thread.
 - **[fixed] Transient decode peak** — the half-res f32 buffer chained into an
   f16 buffer (~225MB per open); the GPU demosaic uploads the Bayer plane
   directly and writes f16 on the GPU, so neither CPU buffer exists anymore.
@@ -103,6 +105,6 @@ Findings from a read-only audit, ranked; state of each:
   read.
 
 Verification lives in the log: grouping/sharpness `START`/`DONE` lines with
-ms/frame, `open_image` and `ingest_thumbs` over-budget WARNs. During a
+ms/frame, `open_image` / `gpu demosaic` / `set_flag` over-budget WARNs. During a
 background scan, the foreground budgets should not fire; if they do, that's the
 signal to escalate the isolation (smaller pool or OS priority).

@@ -117,7 +117,9 @@ collapsible sections and per-section / double-click-per-slider reset, and uses
 plain language with the Lightroom term as a tooltip ("Effects" -> "Vignette &
 grain"). Texture/Clarity/Dehaze and the Detail panel are shown but inert: they
 need neighbour passes (blur/sharpen/denoise), so they are dimmed rather than
-faked. Edits reset on each image because nothing persists them yet.
+faked. Edits persist per photo: saved to the catalog on slider release
+(debounced), applied before the first paint on reopen, and mirrored to the
+photo's XMP sidecar ~2 s later.
 
 Opening an image from a grouping keeps a back-link: `← grouping`, `‹ n of m ›`,
 arrow keys to step, Esc to return.
@@ -126,11 +128,11 @@ arrow keys to step, Esc to return.
 
 | What | Where |
 |---|---|
-| Names, merges, splits, import records, settings | `%APPDATA%\Storylight\ingest-ledger.json` |
+| Everything persistent (names, merges, splits, imports, flags, piles, recents, settings, develop edits) | `%APPDATA%\Storylight\catalog.slcat` (WAL SQLite; see docs/architecture/data.md) |
+| Flags + develop edits, mirrored for interop/recovery | `IMG_1234.xmp` sidecars next to each raw |
 | Thumbnail cache | `%LOCALAPPDATA%\Storylight\thumbs\<blake3>.jpg` |
-| Edits (full Basic panel) | **nowhere -- in memory, lost on close** |
-| Sharpness scores | `%LOCALAPPDATA%Storylightsharpness<hash>.txt` |
-| Recents (home screen) | ingest-ledger.json (recent_collections, recent_photos) |
+| Sharpness scores | `%LOCALAPPDATA%\Storylight\sharpness\<hash>.txt` |
+| Catalog backups / breadcrumb / label defaults | `catalog.slcat.bak1..3`, `library-root.txt`, `label-defaults.json` in `%APPDATA%\Storylight` |
 
 Events are keyed by `volume serial | first filename | start epoch`, deliberately
 excluding the file count so a name survives shooting more into the same event; a
@@ -139,9 +141,11 @@ by `collection path | first filename`.
 
 ## Known gaps
 
-- **No catalog.** Develop edits do not persist. This is the biggest hole and the
-  next real milestone (SPEC P-4.2, L-5.1). The ingest ledger duplicates what the
-  catalog should own and should fold into it.
+- **The catalog is new and lightly travelled.** Migration from the JSON ledger,
+  the corruption rebuild, and LR sidecar interop all work in tests and on this
+  machine, but haven't seen real-world mileage. The LR-import interop test
+  (rating/flag/develop values appearing in Lightroom Classic) hasn't been run
+  against a real LR install yet. Color labels exist in schema only — no UI.
 - **Demosaic is simple-quad, half-res only**: the WGSL compute pass landed
   (~950 ms CPU → a few ms GPU), but it is still a 2×2 quad collapse, not
   AMaZE/RCD-grade interpolation, and there is no full-res path for 1:1 zoom.

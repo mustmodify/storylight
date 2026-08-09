@@ -44,7 +44,8 @@ Each crate is a subsystem with its own architecture note:
 | Crate | Does | Deep dive |
 |---|---|---|
 | `pipeline` | raw decode → GPU image pipeline → native viewport; the Develop engine | @docs/architecture/pipeline.md |
-| `ingest` | card detection, event grouping, verified import, the app-state ledger | @docs/architecture/ingest.md |
+| `ingest` | card detection, event grouping, verified import | @docs/architecture/ingest.md |
+| `catalog` | the SQLite catalog (all persistent state) + XMP sidecars | @docs/architecture/data.md |
 | `library` | collections, similarity grouping, manual piles, quality scoring | @docs/architecture/library.md |
 | `cli` | `slcli` — the same core, driven headlessly (contact sheets, culling) | @docs/slcli.md |
 | the shell | Tauri app: views, the viewport seam, the `#[tauri::command]` surface | @docs/architecture/shell.md |
@@ -74,11 +75,12 @@ Two nouns dominate and are worth internalising before reading code:
   split by minute-scale gaps plus visual similarity. Never share one threshold
   between them. Full reasoning: @docs/SPEC.md §L-5.9a.
 
-Where state lives is its own note: @docs/architecture/data.md. The short version
-is that there is **no catalog database yet** — persistent state is a single JSON
-ledger at `%APPDATA%\Storylight\ingest-ledger.json` (@crates/ingest/src/lib.rs,
-`struct Ledger`), plus on-disk caches for thumbnails and sharpness. Develop edits
-do not persist at all. Building the real catalog is the next major milestone.
+Where state lives is its own note: @docs/architecture/data.md. The short
+version: persistent state is a **WAL-mode SQLite catalog** at
+`%APPDATA%\Storylight\catalog.slcat` (@crates/catalog), mirrored to
+LR-compatible **XMP sidecars** next to each raw (flags + develop edits), plus
+on-disk caches for thumbnails and sharpness. Develop edits persist per photo.
+The old JSON ledger migrates automatically on first run.
 
 ## How a photo flows through the system
 
@@ -101,7 +103,7 @@ do not persist at all. Building the real catalog is the next major milestone.
   shoot); the sharpness metric (validated against hand-labelled frames).
 - **Scaffolding / placeholder:** the demosaic is a WGSL compute pass but still
   simple-quad and half-resolution (quality interpolation and 1:1 zoom are
-  ahead); there is no catalog;
+  ahead); the catalog is new and lightly travelled;
   Develop has only per-pixel ops (no Texture/Clarity/Dehaze/Detail, which need
   neighbour passes); grouping uses a hand-rolled descriptor, not the CLIP
   embedding the spec envisions.
