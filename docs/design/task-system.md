@@ -1,0 +1,721 @@
+# Design — the task system, health metrics, and the 0–4 grade
+
+Status: **design, mostly unbuilt.** This is the forward plan for how Storylight
+runs background work — a decision record, not a description of what exists.
+`docs/async.md` is the sibling: the principles and what is *actually built*
+today. Where this doc and the code disagree, the code is right and this doc is
+the plan it hasn't caught up to yet.
+
+**This doc leads with the principles and is derived from them.** They come
+first because every mechanism below exists to serve one of them; the attribution
+guide follows them, and §12 traces each decision back.
+
+## 1. The principles (JW) — the foundation
+
+These are JW's, and they are product decisions — they yield to JW, not to
+evidence. Everything mechanical in this doc exists to serve them. Restated by
+JW in this conversation, sharpened from the four-level order in
+`docs/async.md`:
+
+1. **A great user experience.** The app stays responsive and legible at all
+   times. A frame that doesn't paint, a hover that doesn't light, a drag that
+   doesn't start — those outrank finishing anything.
+2. **Don't make the machine red; avoid making it orange.** Handle background
+   work cognizant of system capacity. Storylight is a good neighbour — someone
+   else's build, browser, and video call are still running.
+3. **User actions take precedence over chores.** If the user merges a stack or
+   dehazes an image while resizing runs in the background, the action goes to
+   the front of the queue — and *no action should be big enough that it has to
+   wait long.* That last clause is a rule about how actions are **built**, not
+   just how they're scheduled (see §7 and the merge note in §3).
+
+The subtlety from `docs/async.md` still holds: what *triggered* work does not
+set its rank. Opening a collection starts a grouping scan; the scan is a
+by-product, so it is a chore even though an action started it.
+
+## How the principles drive the design
+
+Everything below is derived from §1. The map, so a reader can check each
+mechanism against the principle it serves — and so a mechanism that traces to
+*none* of them stands out as either plumbing or an unexamined assumption:
+
+- **Principle 1 (great UX) drives:** the UI thread is never blocked; a change
+  that shows on screen *now* (SetBrightness, dehaze) stays a ~0.5 ms shader
+  redraw and never becomes a queued message (§3); the grid updates only what
+  changed and streams partial results as they form (`ScanBuffer`, §3); and an
+  action is **never** implemented by awaiting a chore — the merge-then-rescan
+  weld is the violation this rule condemns (§3).
+- **Principle 2 (don't redden the machine) drives:** the 0–4 health grade,
+  gated **per resource** (with the whole-machine `min` as a status badge, not
+  the gate — §7, §15 O1); the adjustable/AIMD concurrency cap; per-resource caps
+  and the kept `index_pool` isolation; and sample-on-a-cadence so measuring
+  health is itself cheap (§7).
+- **Principle 3 (actions beat chores, and stay small) drives:** per-resource
+  queues with an action lane so an action jumps ahead of 4097 queued chores
+  (§7); the dispatch gate that checks *action-ness before* the health grade, so
+  principle 3 sits above principle 2 (§7); and the "no action big enough to
+  wait long" clause, which forces decomposition — the merge writes and returns,
+  a debounced re-cluster reacts (§3) — and one-transaction mutations (§4).
+
+Where a mechanism is plumbing in service of one of these (the sequence map, the
+writer connection) it is marked as such; where it is an assumption not yet tied
+to evidence, the Decisions table (§12) says so.
+
+## How to read this — attribution matters here
+
+Johnathon (JW) asked, correctly, that we not let an AI's proposal wear the
+authority of his decision. A choice made because "JW wants the product to work
+this way" can only be reopened by JW. A choice made for a stated technical
+reason can be reopened by *anyone* who brings evidence against the reason. The
+damage comes from the second kind wearing the costume of the first.
+
+So every load-bearing decision in this doc carries three things, and the
+**Decisions** table at the end (§12) states them for each:
+
+- **Who** — `JW`, `prior session` (the design-doc summary that predates this
+  conversation), or `this session` (worked out in the 2026-08-09 design
+  conversation).
+- **Why** — the reason, if there is one. "Assumed, no reason recorded" is an
+  honest and common answer, and it flags something to pressure-test.
+- **What would reverse it** — the evidence that should change our mind. A
+  decision with no reversal condition is either a JW product call (fine) or
+  under-examined (not fine).
+
+If you are a later session: trust the code over this doc, and when you find a
+decision here that was an assumption dressed as a commitment, say so out loud.
+
+---
+
+## 2. The vocabulary of work
+
+The unit of background work needs a small, honest taxonomy — enough to reason
+about safety and scheduling, not more. JW proposed **Actions** and
+**DataProducts**; this is that split, pressure-tested against the actual code
+and widened where it strained. JW's note stands: *the split is a good
+abstraction but not firm — expect cases that don't fit.*
+
+The reason the split earns its keep is that **each category has a different
+contract, and the contract tells you what's hard about it**:
+
+- **DataProduct** — a *pure function of content + parameters + algorithm
+  version*. Read-only, idempotent, cacheable, and — the payoff — **cancellable
+  with zero cleanup**, because it mutated nothing. Histogram (of edit state),
+  sharpness, exposure, noise, palette, colour cast, faces, metadata,
+  dimensions, scene class. Safe for an MCP caller to invoke freely and retry.
+- **Mutation** — a *change to user-visible state*. Therefore it needs cleanup
+  on failure, ordering against other mutations on the same resource, and a
+  transaction boundary. Flag, name/merge/split a pile, set develop params,
+  write a sidecar, render-to-file. This is the category that makes the hard
+  parts of the scheduler hard — and it's the only one that does.
+- **Reconciliation** — *idempotent but mutating*. Its input is "whatever the
+  filesystem/sidecar currently says"; running it twice is a no-op. Sidecar
+  seeding (`seed_dir_from_sidecars`), reading Lightroom's changes, folder
+  watching, delete detection. It has a DataProduct's *safety* and a Mutation's
+  *effect* — which is exactly why the two-way split couldn't hold it, and why
+  it gets a name.
+
+Two things that are **not tasks** and shouldn't be forced into the model, but
+should be acknowledged so nobody tries:
+
+- **Services** — the XMP drain loop, a folder watcher, the resource monitor.
+  Long-lived, no completion. They *schedule* tasks; they aren't tasks. They do
+  deserve a presence in the Tasks button ("sidecar writer: idle") so they're
+  visible.
+- **Barriers** — catalog migration, corruption rebuild. Run once at open,
+  can't be queued/cancelled/retried, precede everything. A precondition, not a
+  job.
+
+### The signature trap (correction to the prior design)
+
+The prior design-doc summary defined Action as `image + params → image`
+(rotate, dehaze, saturation…). **That describes a destructive editor
+Storylight deliberately isn't.** Verified in code: rotation is applied in the
+display shader (`display.wgsl:70`, "rotated images cost nothing to display");
+dehaze/exposure/contrast and the whole Basic panel are shader uniforms pushed
+into the `Viewport` (`main.rs` `apply_edit`/`set_params`). Changing dehaze is a
+number handed to the GPU and a ~0.5 ms redraw — **not a job at all.** It never
+enters a queue; it's ahead of everything by not being work.
+
+So the real Mutations are three kinds, none of them `image → image`:
+**catalog mutations** (flag, label, pile name/merge/split, develop params),
+**file operations** (import, export, sidecar write), and **render-to-file**
+(the *only* one that produces pixels, at export time).
+
+A useful consequence: this mostly **dissolves the DataProduct
+cache-invalidation worry**. Nine of the ten DataProducts are functions of file
+*content*, and a recolour doesn't touch the file — so a recolour can't
+invalidate a saliency map. Only the edit-state-dependent products (histogram,
+exposure analysis) need invalidation, and those are cheap enough to recompute
+that caching them may not be worth it at all.
+
+### Where the Action/DataProduct split still strains (pressure test)
+
+Kept here deliberately as the open edges of JW's abstraction:
+
+- **Set-valued DataProducts.** Clustering is `(signatures, params) → piles`:
+  every DataProduct property, but keyed on a whole collection, not a file
+  hash. Contact sheets are the same shape. The per-image framing in the
+  original list has no slot for the feature the app is *about*. → set-valued
+  products are first-class; the cache key is (collection, params, algo version).
+- **Model-versioned products.** Face/scene detection are functions of the file
+  *and a model file* — a hidden input. This isn't hypothetical even without
+  ML: the day the sharpness thresholds are retuned, every cached score on disk
+  is from the old metric and nothing invalidates it. → the algorithm/model
+  version is part of the cache key, always.
+- **Response shape.** Not everything collapses to a scalar. Three shapes:
+  scalar (sharpness), array (histogram — ~256×≤4), and blob-by-reference
+  (contact sheet — return a `{location}` handle + freshness key, never the
+  bytes; base64-over-MCP is the +33% string-copy problem `docs/async.md`
+  already records deleting once).
+
+---
+
+## 3. Everything is a message; the tree fans out
+
+JW's model, confirmed against the code. Work is expressed as messages, not as
+blocking calls that await return values. A message is received, runs its
+handler, and *broadcasts* a completion message; other handlers and the UI react
+to that. The canonical example (JW's):
+
+```
+message: incorporate files in /a/bc
+  → Mutation: ScanDirectory(/a/bc)          # lists files (quick), fans out, done
+      → incorporate_file(/a/bc/def.jpg)
+          → message: build_thumbnail(def.jpg)
+              → DataProduct: GenerateThumbnail  → message: collection ABC + thumb
+          → message: got file def.jpg          # if useful to another listener
+      → incorporate_file(/a/bc/ghi.jpg)
+      → ...
+```
+
+The key property, and why it dodges the deadlock: **`ScanDirectory` does not
+await its children.** It lists, emits, and is done — it doesn't hold a worker
+while 400 files process. A parent that blocked a worker awaiting its children
+would let five concurrent parents deadlock a five-slot pool (Rails never hits
+this because workers are OS processes; we don't get that for free). Fire-and-
+forget is the "state machine that yields the worker," expressed simply.
+
+**Flagging and merging are messages, not jobs.** Flagging isn't file work; at
+worst it's a message to the writer (see §5). Merging is a *data* operation —
+three cheap catalog lines — that today is welded to a chore: `library_merge_
+groupings` (`library_cmds.rs:378`) records the merge and then calls
+`library_scan(...)`, **a full synchronous re-scan of the collection.** The
+merge isn't expensive; the rescan bolted to it is. Principle 3's "no action
+big enough to wait long" condemns that shape directly. The fix is decomposition:
+the merge writes and returns; a *separate, debounced* re-cluster chore reacts —
+and can be skipped entirely in favour of patching only the affected piles.
+(`library_name_grouping` is the counter-example done right: two writes, no
+rescan.)
+
+**SetBrightness is not a message.** It's a shader uniform → redraw in ~0.5 ms.
+Routing it through a queue would add latency to the one path the native
+viewport exists to protect. What *is* async is persisting the value on slider
+release (a message to the writer) and mirroring to XMP (the debounced drain).
+General rule: **if it changes what's on screen right now, it isn't a message.**
+
+### Merge/accumulate without fork-join
+
+For a set-valued result assembled from many children (cluster 400 frames), JW
+asked the shape question: keep forking for a return value, or use a return
+queue? Neither. Both make a parent wait. The answer is the **accumulator you
+already built**: children push results into a shared structure keyed by the
+sequence id; a *separate* merge task runs when its inputs are present. Nobody
+waits, nobody holds a slot. This is `ScanBuffer` — fingerprint workers push,
+the ticker clusters the snapshot.
+
+Refinement over JW's "merge all 400": the existing code deliberately merges
+over *whatever has arrived* and re-merges periodically, which is what streams
+piles onto the screen mid-scan (principle 1). So the merge is **runnable on any
+subset, final when all N are terminal** — two triggers, periodic + completion.
+And because a later pass can move a frame *out* of a pile, the message is
+"pile X is currently these frames" (idempotent, last-writer-wins per pile),
+never "add these three" — the incremental form can't be dropped, replayed, or
+reordered, and we need all three.
+
+---
+
+## 4. Two wrappers, many kinds
+
+The kinds multiply; the machinery must not. Three contracts share **two** pieces
+of reusable machinery (JW: "near-one" each — likely one lifecycle, possibly two
+fan-out shapes):
+
+- **Mutations are plain functions** in a `mutations/` folder that know nothing
+  about scheduling.
+- **One lifecycle wrapper** wraps *any* unit regardless of kind: dedup,
+  health-gating, cancellation, pause, progress, cleanup-on-Drop.
+- **One fan-out wrapper** wraps only composites: spawn N, accumulate by
+  sequence id, completion accounting, trigger the merge. (Possibly two: a
+  *known-N* form — a directory listing knows it's 400 — and an *unknown-N*
+  form — a folder watcher that never completes. Decide when the second is
+  actually needed.)
+
+So three kinds with three *contracts* share two code paths. The taxonomy is
+documentation and MCP semantics; it is **not** three implementations.
+
+### Cleanup is Drop, not an explicit cancel path
+
+JW required mid-flight cleanup (not durability). The argument for putting
+cleanup on `Drop` of a task handle rather than in an explicit `cancel()` is
+specific to this codebase: **`rawler` panics rather than returning `Err`** on
+real files from real shoots. An explicit cleanup path doesn't run on a panic;
+`Drop` does. A panicking task still needs its temp file removed, its
+transaction rolled back, its registry entry moved out of "running" — which
+today has no state to move to (only `done`/`error`; see §7 remap of the
+registry). Note finding #25 (`library_set_flag` autocommits per photo) is a
+cleanup bug as much as a perf one: kill it halfway and 2000/4097 photos are
+flagged. One transaction per mutation fixes both.
+
+---
+
+## 5. Sequences and completion — in memory, not on disk
+
+"How many tasks are in sequence `2461a`, and how many are done?" is answered by
+an **in-memory map**: `sequence_id → {total, done, failed, cancelled}`. JW's
+"ephemeral / short-term memory" — a `HashMap` behind a mutex, not a table.
+
+Why no persistence: JW ruled out durability, and the work is cheap to redo. On
+a crash nothing is in flight, so there's no sequence to resume — and you
+*couldn't* trust a persisted one anyway, because files may have changed while
+you were down, so you'd re-verify, which is the scan you were avoiding. The
+durability that actually pays is the **fingerprint/signature cache on disk**,
+which already exists and makes a re-run cheap. (This is also the second reason
+taskmill is wrong: it would persist to SQLite exactly the sequences we've
+decided not to persist.)
+
+**Completion accounting** (JW's parent-GUID option, chosen over "the UI knows"
+because things *other than the UI* — grouping can't start until the scan ends;
+the drain; the Tasks button — need to act on completion):
+
+- `ScanDirectory` registers `total = N` *before* fanning out (it just listed
+  the files). So a task record **outlives its own execution**: created, fans
+  out, stops running, stays alive until the last child reports. A task record
+  and a running task are no longer the same thing.
+- The counter must count **terminal outcomes, not successes**:
+  done + failed + cancelled all decrement. A child that dies without reporting
+  (a `rawler` panic) would otherwise hang the parent forever.
+
+---
+
+## 6. Cancellation — one id, two mechanisms
+
+The sequence id from §5 and the cancellation scope are **the same primitive** —
+arriving at it from both completion and cancellation is a good sign it's right.
+It already exists as `scanId`/`scanGen`, today checked only at paint time; this
+promotes it from the paint onto the message.
+
+Two mechanisms, kept apart:
+
+- **Drop queued work** with that scope — a cheap filter over the queue. This is
+  most of what cancellation needs.
+- **Interrupt in-flight work** — needs a cooperative yield check inside the
+  loop, and is *often not worth it*: a thumbnail decode is ~10 ms and its
+  output is cached, so letting it finish beats abandoning it. Only long chores
+  (the fingerprint pass) need real interruption — which is also the only place
+  the "pausable, not merely cancellable" rule (`docs/async.md`) actually bites.
+
+Preserve the **continue-don't-cancel** contract (`storylight-async-design`
+memory): leaving a collection mid-scan lets the scan finish and bank its cache.
+Cancellation is for *superseded* work (a second scan of the same collection),
+not for navigation.
+
+---
+
+## 7. Concurrency, resources, and the health grade
+
+### Per-resource queues, not one global queue
+
+The submitter **declares what it needs** (resource: index-CPU / GPU /
+catalog-write; class: action or chore; a dedup key); the scheduler decides
+inline-vs-queue. This replaces today's five ad-hoc answers (`index_pool`, global
+rayon, `spawn_blocking`, bare `thread::spawn`, one semaphore — full census in
+the salvage map). Queues are **per-resource**:
+
+- **catalog-write** — a serialized queue of depth 1; the ordering guarantee
+  *is* the point (this is JW's "if we're operating on a catalog, queue it").
+- **index-CPU** — the existing `index_pool` (`cores/2−1`).
+- **GPU / decode** — its own cap (the `THUMB_GEN_SEM` model).
+
+Head-of-line blocking is the real hazard for principle 3: 4097 queued thumbnail
+chores must not sit in front of a user's flag. Hence a **priority field or an
+action-vs-chore lane** so an action jumps. (Memory is *not* the concern — a
+queue of 4097 paths is ~800 KB; the memory is in concurrent *work*, which the
+cap bounds.)
+
+### The catalog writer, and the Mutex problem
+
+Verified top risk (salvage map): `Catalog` holds **one `Connection` behind one
+`Mutex`**; the `conn()` accessor serves reads and writes alike, so **reads
+serialize against reads** — WAL's many-readers-one-writer is discarded above
+SQLite, in our own code. And **no `busy_timeout` is set**, which matters
+because `--mcp` is a genuine second process on the same file (see §9): a write
+collision returns `SQLITE_BUSY` immediately instead of waiting.
+
+The design: worker threads do compute with **no direct DB access**; each sends
+a completion message over an in-process channel to **one writer** that owns the
+connection and **batches** messages into one transaction (fsync per commit is
+~1–30 ms; the inserts are sub-ms — so batch size is bounded by fsync cost and
+how much you'd redo on a crash, a *different* number from worker concurrency).
+Independent, immediate, and correct regardless of the rest: **set a
+`busy_timeout`, and give reads their own connection(s)** so they stop
+serializing against each other. This is the first thing to build (§11).
+
+> **Attribution flag.** "One writer thread owning the connection" was the
+> *prior session's* proposal, not JW's. Its reason is sound (serialize writes,
+> batch fsync) and it composes with the per-resource catalog-write queue — but
+> it is a technical choice open to evidence, not a JW commitment. A reader/
+> writer connection split may make the single-writer thread unnecessary if
+> writes are already rare and short; decide when measured.
+
+### Adaptive concurrency (steal AIMD, not the signal)
+
+The concurrency cap is **one adjustable integer**, not a constant. Start it
+fixed (JW's "20 at a time", ship it), structured so it can later drift via
+**AIMD** — additive increase when healthy, multiplicative decrease fast when
+not (the idea from `congestion-limiter`; token/outcome API worth mirroring).
+The library itself is *not* a dependency. Take the control loop, write the
+signal ourselves — **but the review (§15, O2/O3) sharpened *which* signal.**
+A control loop needs a signal its actuator can *move*. The whole-machine health
+grade is the right signal for the **gate** (should chores run at all — an
+exogenous "the machine is busy" is exactly what principle 2 asks about), but it
+is the *wrong* signal for the **AIMD cap**: when another app dominates the
+machine, lowering Storylight's cap barely moves an exogenous grade, so the loop
+is open and cannot converge. If AIMD is adopted, run it on something Storylight
+*can* move — its own dispatch-to-completion latency or per-resource queue depth
+— not the exogenous grade. And because the grade is bucketed and sampled every
+1–2 s, additive-increase must probe cautiously (increase only after N
+consecutive green samples with margin; treat yellow as the buffer that keeps the
+probe out of orange) or it overshoots the setpoint into the orange band
+principle 2 forbids. All of this is scheduler-pass work; the cap ships as a
+fixed integer for now.
+
+### Health metrics — the 0–4 grade (JW)
+
+JW's aggregation pattern: one metric per subsystem — `MemoryMetric`,
+`StorageMetric`, `ProcessorMetric`, `GpuMetric` — each carrying **raw readings
+plus a 0–4 grade**: 0 = F = red, 1 = D = orange, 2 = C = yellow, 3 = B = green,
+4 = A = green (4 rarely reached; the discrimination that matters is all at the
+bottom). JW has found this a good way to aggregate heterogeneous status into
+one comparable grade. It matches the shape already in the app — the frame
+quality score is raw signal + a small-integer grade — and after the §11 remap
+both use **0–4 with high = good**, so a reader learns one idea.
+
+Implementation notes (this session):
+
+- **Aggregate by the weakest link, not the average** — but per resource, not
+  globally. Memory A + storage F averages to C, but you are in trouble — the F
+  must win. So the *whole-machine* grade is `min(known grades)`. **The
+  adversarial review (§15, O1) caught a real error in the first draft: that
+  global min must NOT be the dispatch-gate rule.** Reducing four per-resource
+  grades to one global min throws away the per-resource routing the queues have
+  and over-throttles — a GPU at F would shed a queued catalog write that touches
+  no GPU. So: the global min is a **status-badge readout** ("is the machine
+  red?"); the **gate** for a queued task reads `min(grade[its resource],
+  grade[memory])` (only memory is truly global). As built, `crates/metrics`
+  ships the per-subsystem grades and a `worst()`/`gate_min()` helper *labelled*
+  as the badge, never as the gate contract — the gate itself belongs to the
+  unbuilt scheduler. (This weakest-link `min` is the same rule the frame score
+  uses in §10 — one aggregation idea across both systems.)
+- **Unknown is excluded, not neutralised** (§15, O5). A subsystem that can't be
+  read (no GPU probe on this OS, a failed driver call) is `Grade::Unknown` and
+  is **dropped from the min**, never fed in as a middling value — a fake neutral
+  would either throttle forever on a machine that can't read its GPU, or mask a
+  real red. `worst()` returns `Unknown` only when *everything* is unknown.
+- **A minimum-forward-progress floor** (§15, C5+O4). A hard stop on a
+  whole-machine grade would let an unrelated app hold the machine at orange and
+  starve Storylight's own scans forever — breaking `docs/async.md`'s "background
+  work always finishes" and the continue-don't-cancel contract. So the hard stop
+  is reserved for grade 0; at grade 1 at least a slow trickle of chores runs so
+  scans converge. "Always finishes" means "finishes once capacity returns," and
+  per-frame signatures bank incrementally so a throttled scan loses no durable
+  work.
+- **The band is most of the hysteresis.** A raw GPU-util number flapping
+  78/82/79 is noise; bucketed to a grade it sits at 2. Only add explicit
+  "must persist N samples" at the boundaries, where a value straddles two
+  grades. Ramp the cap **down fast, up slow.**
+- **Sample on a cadence, read cheaply.** The monitor *service* samples every
+  1–2 s (driver/`sysinfo` reads have real cost) and stores the grades; the
+  dispatch gate reads the last-known grade and never triggers a fresh sample.
+  (Built: `Monitor` owns the `sysinfo::System` so CPU deltas work between
+  samples; `sample()` refreshes and grades.)
+
+The gate, in order (the taskmill dispatch-gate shape, ordered by our
+principles): **is this an action?** (jump the queue — principle 3) → **is a
+slot free?** → **grade ≥ threshold for this task's resource?** (principle 2).
+Grade 0 sheds load; grade 1 stops *new* chores but keeps the forward-progress
+trickle; 2 throttles (inject pauses / lower the cap); 3–4 full speed. Actions
+always jump ahead of the grade check — principle 3 sits above principle 2.
+
+Placement (map): a new **leaf crate `crates/metrics`** (built), depending on no
+internal crate, consumable by both the shell and `slcli`. `sysinfo` (0.33)
+covers CPU/memory/disk cross-platform; **GPU util/heat has no portable crate**,
+so it sits behind a `GpuProbe` trait (built, in `gpu.rs`) with a `#[cfg(windows)]`
+DXGI backend *to come* (the `windows` crate is already locked) and a `NullProbe`
+returning `None` today on every platform. A missing GPU reading is `Unknown`
+(excluded from the grade), **never an error** — a Linux/macOS port compiles and
+runs with GPU health "unknown", and filling in the DXGI backend is a
+contribution, not a rewrite.
+
+> **Built vs designed.** `crates/metrics` ships as a *sensor only*: the four
+> graded metrics, the `Unknown`-excluding `worst()`, the `GpuProbe` seam, and a
+> calibration harness (`examples/health_check`). It does **not** contain the
+> AIMD controller, the dispatch gate, or any actuation — those are the scheduler
+> pass. The grade thresholds in it are **placeholders, not yet calibrated**
+> against a real machine under load (unlike the sharpness thresholds, which are
+> fitted); the harness exists to fit them later.
+
+---
+
+## 8. MCP — host in the app, reach it over the pipe
+
+JW's constraint: **MCP must be able to change pictures**, so read-only is not
+the destination. A second *writer* process is wrong for reasons stronger than
+locking:
+
+- It breaks the single-writer/batching design (§7) — the writer thread is no
+  longer the only writer.
+- It can't see in-memory app state (`flagMap`, decoration snapshots, undo,
+  the scan buffer), so an external write is a silent lost-update generator.
+- Sidecar drain and session undo both live *in the app*; an external write
+  reaches neither.
+
+So: **the running app hosts the MCP server**; a **thin proxy binary** owns the
+client end and talks to the app over the existing named pipe (`uistate.rs`,
+`\\.\pipe\storylight-ui` — today one-way + one-shot; make it duplex + framed).
+The pipe (not a localhost port file) is deliberate: an agent-spawned process
+has its `%APPDATA%` MSIX-redirected, so a file rendezvous is invisible to it,
+while pipe names live in the un-redirected NT object namespace — a landmine
+this project has already hit once.
+
+Payoffs (answers all three tangled TODO questions at once):
+
+- The proxy compiles in **no catalog/library/ingest/rawler code** — a few
+  hundred KB, and it *cannot* migrate, rebuild, or lock the catalog, ever,
+  because it has no DB code. (Today's `--mcp` subprocess opens the catalog
+  read-write and `open_default` can migrate/rebuild it silently, with logging
+  disabled by design — a live hazard.)
+- Fixes the documented build failure where a live `--mcp` server holds
+  `storylight.exe` open and `cargo build` dies with "Access is denied".
+- Only the running app can add a **confirmation prompt, an undo entry, or a
+  toast** for an assistant write ("an assistant rejecting 40 frames on its own
+  reading" — the open TODO question), and push it onto the same undo stack
+  attributed as assistant-originated. An external process can do none of that.
+- Rule the tool descriptions can state plainly: **reads always work; writes
+  need the app running.** The proxy serves the static tool list with the app
+  closed and returns a clear "Storylight isn't running" for writes; it may keep
+  a read-only catalog open for the read tools if app-closed reads are wanted.
+
+**Sequencing:** open the `--mcp` catalog **read-only + `busy_timeout` + refuse
+to migrate** *now* — it's a small change, correct while the surface is
+read-only, and removes the live silent-rebuild hazard. It gets deleted when the
+pipe host lands. It is a stopgap, not the design.
+
+---
+
+## 9. Caching / DataProduct identity
+
+Three DataProduct-shaped caches exist already, hand-rolled, each keyed
+`path + mtime + size` with its own hasher: signature, sharpness, thumbnail.
+`path+mtime+size` is the wrong key — TODO records 7383 files whose copy-shifted
+mtimes silently invalidated exactly these caches. `blake3` is already a
+dependency in both crates. **Key on `blake3(content) + product kind + params
+hash + algorithm/model version`** (§2): survives copies/moves, dedupes the same
+file in two collections, makes the copy-date problem stop mattering for caches,
+and (the version field) stops a retuned metric or upgraded model serving stale
+answers. Unifying the three existing caches under this key is the concrete way
+to prove the DataProduct abstraction before saliency maps are built on it.
+
+---
+
+## 10. The 0–4 frame-score remap (first concrete build)
+
+JW: change the frame quality score from 1–5 to 0–4. Polarity (JW, this
+session): **0 = worst, 4 = best**, matching the health grade — a frame grades
+like a subsystem (4 = tack-sharp A, 0 = useless F). Not persisted anywhere
+(no schema column, no XMP, computed on demand), so **no migration** — code and
+docs only. The blake3-keyed on-disk `sharpness/*.txt` caches store the raw VoL
+floats, not the grade, and stay valid (re-bucketed live).
+
+The polarity flip does real conceptual good: the frame's overall grade becomes
+**`min(issue grades)` — the weakest issue sets the grade** — the same
+weakest-link aggregation as the health metrics (§7). One aggregation rule
+across both systems.
+
+Lockstep chain (all move together or the scale ends up half-remapped):
+
+1. `sharpness_severity` (`lib.rs:815`) returns 0..4 not 1..5 — the four float
+   thresholds 700/420/250/140 are **not** part of the scale and stay fixed;
+   only the bucket numbers shift, and invert (≥700 → 4, <140 → 0).
+2. `frame_issues` (`lib.rs:830`) — the emit gate and the detail-wording match
+   arms are old-scale; re-express against grade (low = severe).
+3. `collection_quality_progress` (`lib.rs:878`) — `…max().unwrap_or(1)` becomes
+   `…min().unwrap_or(4)`: no issues ⇒ grade 4 (A), and worst issue dominates.
+4. `Issue.severity` / `FrameQuality.score` (`lib.rs:798`, `:802`) docs, and the
+   `library_quality` command doc (`library_cmds.rs:722`).
+5. `ui/library.js` `paintQualityBadges` (~`:844`): the visibility gate, the
+   worst-value sentinel, and the hard-coded `/5` tooltip; the range comment
+   (`:798`); the `QUALITY_LABEL` keys (`:802`, verify dead-or-wire).
+6. `ui/index.html` `.q-badge[data-q=…]` CSS ramp (`~:457`) — shift the selectors
+   so the colour ramp lands on the same real severity.
+7. `crates/library/examples/quality_check.rs` (`:7`) — histogram range + labels.
+8. Docs stating "1–5": `README.md:78`, `ARCHITECTURE.md:138`,
+   `docs/architecture/library.md:46`.
+
+Do **not** touch the five false positives: `sheet.rs:54` `default_cols` (a
+frame *count* bucket), `sharpness_eval.rs` (raw floats), `xmp.rs:457`
+`crs:Sharpness` (Adobe's sharpening amount), the two JPEG `new_with_quality`
+encoder calls.
+
+---
+
+## 11. Build order
+
+Each step is independently valuable and independently verifiable
+(`cargo build -p storylight`), and each is committed on its own with the docs
+it touches updated in the same commit.
+
+1. **`busy_timeout` + a read connection split** on the catalog (§7). Smallest,
+   highest-value, unblocks nothing else but fixes the measured top risk.
+2. **The 0–4 frame-score remap** (§10). Self-contained; the score consistency
+   the metrics grade wants.
+3. **`crates/metrics`** (§7): the three `sysinfo` metrics + the `GpuProbe`
+   seam + the 0–4 grade + `min` aggregation, with a unit-tested grading fn and
+   an `examples/` calibration harness (mirroring `crates/library/examples/`).
+   Greenfield, no dependents yet — safe to land before the scheduler consumes
+   it.
+4. **The lifecycle + fan-out wrappers and the per-resource queues** (§4, §7),
+   with the **grouping scan as the first client** — refactoring
+   `library_scan_progress`'s hand-rolled ticker onto them without changing an
+   observable behaviour, then folding in sharpness, import, and the drain.
+5. **The MCP pipe host + proxy binary** (§8), with the read-only stopgap landed
+   at step 1's convenience.
+
+Steps 1–3 are bounded and buildable now. Step 4 is the real refactor and wants
+its own design pass against the salvage inventory. Step 5 is independent and can
+slot whenever.
+
+---
+
+## 12. Decisions — who / why / what would reverse it
+
+| # | Decision | Who | Why | What would reverse it |
+|---|---|---|---|---|
+| 1 | No durable job queue | JW | Single-user desktop; work is cheap to redo; the fingerprint cache is the durability that pays | Work appears that's expensive to redo *and* must survive a crash mid-flight |
+| 2 | Mid-flight cleanup required (via `Drop`) | JW (need) / this session (Drop) | `rawler` panics, not `Err`; an explicit cleanup path doesn't run on panic, Drop does | A cheaper cooperative-cleanup path that's panic-safe |
+| 3 | Actions / DataProducts split | JW (**not firm**) | Different safety contracts; tells you what's hard (mutation ordering) vs free (pure recompute) | Enough real cases don't fit that the split costs more than it clarifies |
+| 4 | + Reconciliation as a third contract | this session | Idempotent-but-mutating (sidecar seeding, LR interop) fits neither box | A cleaner two-box framing that absorbs it |
+| 5 | Mutations are not `image→params→image` | this session | Verified: rotate/dehaze/etc. are shader uniforms, not jobs (`display.wgsl:70`, `apply_edit`) | A destructive-edit feature that genuinely produces new pixel files at edit time |
+| 6 | Everything-is-a-message tree; no fork-join | JW | Parents that await children deadlock a bounded pool | — (JW's model; mechanism confirmed against code) |
+| 7 | Merge/accumulate via `ScanBuffer`, not a return queue | this session | Neither forking nor a return queue avoids a waiting parent; the accumulator does, and streams partials (principle 1) | — |
+| 8 | Two wrappers (lifecycle + fan-out) | this session | Kinds multiply, machinery shouldn't; 3 contracts → 2 code paths | A kind needs a third code path that can't be an option on the two |
+| 9 | Sequences in memory, not persisted | JW ("ephemeral") / this session (rationale) | Nothing is in flight after a crash; a persisted sequence can't be trusted (files changed) | — |
+| 10 | Completion counts terminal outcomes, parent outlives execution | this session | A child that panics without reporting would hang a success-only counter | — |
+| 11 | One cancellation id = the sequence id; drop-queued vs cooperative-yield | JW (key) / this session (split) | Cheap output is better finished than abandoned; only long chores need real interruption | — |
+| 12 | Continue-don't-cancel on navigation | prior (memory) | Banking the fingerprint cache makes the next visit instant | — (JW product contract) |
+| 13 | Health metrics as raw + 0–4 grade | JW | JW's proven aggregation pattern; matches the frame-score shape | — (JW preference) |
+| 14 | Score polarity 0=worst … 4=best | JW | Consistency with the health grade; unifies `min` aggregation | — (JW product call) |
+| 15 | Weakest-link `min`, but **per-resource gate** + global-min is only a status badge (revised after review, §15 O1/O5) | this session | Global min throws away per-resource routing and over-throttles (GPU-F blocks a catalog write); unknown excluded so it can't throttle-forever or mask a red | Evidence a weighted aggregate predicts trouble better than per-resource min |
+| 16 | Whole-machine grade for the **gate**; AIMD cap (if adopted) runs on an **endogenous** signal, not the grade (revised after review, §15 O2/O3) | this session | A controller needs a signal it can move; the exogenous grade suits the gate but leaves an AIMD loop open | — (gate); adopt-AIMD-at-all is the reversible part |
+| 17 | Build the scheduler; don't adopt taskmill/Fang/Apalis | this session | All require `Serialize`+persistence; tasks hold `Arc<Catalog>`/`wgpu::Device`; taskmill mandates SQLite we don't want | A candidate emerges that's in-process, non-serializing, streaming-native, with cooperative pause |
+| 18 | One writer thread owning the connection + batch | **prior session** | Serialize writes, batch fsync | A reader/writer split alone suffices because writes are already rare/short (measure) |
+| 19 | `busy_timeout` + reads get their own connection(s) | this session | Reads serialize against reads today; `--mcp` is a real 2nd process with no timeout | — (measured correctness fix) |
+| 20 | MCP hosted in the app, reached via the pipe proxy | prior (host) / this session (proxy+sequencing) | A 2nd writer breaks batching, misses in-memory state, can't confirm/undo/attribute | App-closed writes become a hard requirement (they can't be, by definition) |
+| 21 | Read-only `--mcp` as an interim stopgap | this session | Removes the live silent-migrate/rebuild hazard cheaply, now | Superseded by #20 when the pipe host lands |
+| 22 | Cache key = content-hash + kind + params + algo/model version | this session | mtime keys already silently mis-invalidated 7383 files; retuned metrics/models serve stale otherwise | — |
+
+---
+
+## 13. What we are NOT doing (and why)
+
+- **Fang / Apalis / taskmill as the engine** — see #17. taskmill is worth
+  *reading* (`PressureSource`, the dispatch-gate ordering, `DomainTaskContext`'s
+  cancel/progress/child-spawn validate the lifecycle wrapper); it is not worth
+  *depending on*.
+- **A durable/SQLite-backed queue** — #1, #9.
+- **congestion-limiter as a dependency** — #16, #17. Its AIMD *control loop* and
+  token/outcome API are worth mirroring; the library itself is not a dependency.
+  (Note the review's correction, §15 O3: an AIMD *controller*, if adopted, wants
+  an **endogenous** signal it can move — Storylight's own latency/queue depth —
+  while the whole-machine grade is for the *gate*. The two signals are for two
+  different mechanisms; don't use one for the other.)
+- **A destructive image-edit job type** — #5. The pipeline is non-destructive
+  by design.
+- **A whole-machine `min` as the dispatch gate, or a fake neutral for an
+  unreadable subsystem** — #15, §15 O1/O5. Gate per resource; exclude Unknown.
+
+---
+
+## 14. Open / unresolved
+
+- **The end goal this work serves is unproven** (JW, this session). The point of
+  the MCP write path (§8) and the DataProduct/sheet surface is to run *a whole
+  collection-processing cycle with Claude* — cull, group, grade, pick — and we
+  **have not done that once yet.** In particular, whether feeding Claude contact
+  **sheets** (`get_sheet`, `sheet.rs`) is actually a useful way for it to judge
+  a burst is an open question, not an established fact. The design should stay
+  cheap to change until that first real cycle tells us what the workflow wants;
+  treat "sheets are the right input" as a hypothesis to test, not a settled
+  requirement.
+- **The Action/DataProduct split is provisional** (#3). Known strain points in
+  §2: set-valued products, model-versioned products, response shapes. Keep
+  pressure-testing; expect a case that reshapes it.
+- **Batch trigger for the writer** (timer vs size vs both) — unspecified, an
+  implementation detail to measure.
+- **Whether the single-writer thread is needed at all** (#18) vs a plain
+  reader/writer connection split — decide when writes are measured.
+- **GitHub Pages catalog publishing** — a separate feature from the async work,
+  introduced in the prior design-doc summary (§7 there), *not covered here*.
+  Two hard constraints to design around when it's picked up: the 1 GB
+  site/repo limit (~2000 web-JPEGs — Safari alone is 4097 frames, so export
+  must resize + budget-check, likely a site per collection), and that "no index
+  page" is **not** a privacy control (free-account Pages requires a public
+  repo; the file listing enumerates every photo regardless). Open question
+  recorded there: index-page setting per-catalog (recommended) vs global.
+- **RAW+JPEG sidecar naming**, **the pass-2 transitive merge chain**, and the
+  other items already tracked in `TODO.md` and `docs/concerns.md` are
+  unaffected by this design and stay there.
+
+---
+
+## 15. Adversarial review outcomes (2026-08-09)
+
+Six independent critics attacked this doc (async-correctness, taxonomy,
+health-metrics, MCP, an attribution audit, and a YAGNI/sequencing lens), then
+each material objection was verified against the doc and the code. **All six
+agreed the immediate build — the 0–4 score remap (§10) and `crates/metrics`
+(§7) — was safe; nothing here blocks it.** Every objection landed on the unbuilt
+scheduler/MCP work the doc already defers. They are folded in above where they
+changed a decision; the full list is kept here so the scheduler pass inherits
+them rather than rediscovering them.
+
+Verdicts: every material objection came back **"partly"** — real, but resolved
+by a doc clarification now plus a note for the step-4/5 design, not by a change
+to what was built.
+
+| id | objection (abbrev.) | resolution | for |
+|---|---|---|---|
+| O1 | Global `min(all grades)` as the gate discards per-resource routing; GPU-F blocks a catalog write | Gate per resource (`min(grade[R], grade[memory])`); global min is a status badge only. Applied to §7 and the built crate. | scheduler |
+| O5 | GpuProbe "None → neutral grade" throttles forever (stub) or masks a red (transient) | `Unknown` is excluded from the min, never a number. Built that way (`Option`/`worst()`). | done in crate |
+| C5+O4 | A whole-machine gate lets an unrelated app starve Storylight's scans forever ("always finishes" broken) | Forward-progress floor: hard-stop only at grade 0; a trickle at grade 1. "Always finishes" = "once capacity returns". §7 amended. | scheduler |
+| O2 | AIMD probes upward but the grade is sampled every 1–2 s, so the cap overshoots into orange | Additive-increase only after N green samples with margin; yellow is the buffer. §7 amended. | scheduler |
+| O3 | AIMD on an exogenous whole-machine signal is an open loop that can't converge | Gate uses the whole-machine grade; an AIMD *controller* uses an endogenous signal (own latency/queue depth). §7 + #16 amended. | scheduler |
+| O6+TAX-7 | The global cap governs the pool boundary but can't preempt an in-flight `par_iter` | Pool-boundary contract: cap governs task admission per resource; rayon governs work-items; ProcessorMetric throttles the index pool width / injects yields — never by counting par_iter items. | scheduler §4/§7 |
+| C1 | Batching user flags/edits regresses durability (each flag is durable now); "cheap to redo" is false for culling | User-originated mutations commit **synchronously** (batch size 1 on the action lane); batch only chore/reconciliation bookkeeping. Correct #1's "cheap to redo" to exclude irreproducible culling. | scheduler §5/§7 |
+| C4 | A large chore batch mid-commit blocks a user's flag (transactions aren't preemptible) — breaks "no action waits long" | Bound batch size by the action-latency budget as a first-class input, or a short-transaction fast path between chore sub-batches. §7 wording softened. | scheduler §7 |
+| C2 | "Last-writer-wins per pile" can strand a stale pile (pile key = mutable earliest-epoch anchor; no per-pile version) | Partial delivery stays **whole-snapshot replacement** as built; an incremental per-pile protocol (if ever) must not key on the mutable anchor, must carry a per-scan sequence number, and must emit retractions. §3 reworded. | scheduler §3 |
+| C3 | Completion counting livelocks on a `rawler` panic unless the decrement lives in the same `Drop` as cleanup | The lifecycle wrapper's `Drop` is the single point that records the terminal outcome **and** cleans up — every exit path (return/error/panic/cancel) decrements once. §4/§5 joined. | scheduler §4/§5 |
+| TAX-1/2/3 | Several "pure content" DataProducts are functions of content **and** mutations (grouping = clusters + live decoration; sheets bake in flags; palette/exposure describe the graded frame) — content-only keys serve stale state | Name each set-valued product as its inner pure function + a freshly-applied mutation overlay (`apply_stored` already does this); composited-blob cache keys must include a decoration/flag/edit revision; soften "9 of 10 pure". §2/§9. | scheduler §2/§9 |
+| TAX-4 | Reconciliation's "DataProduct safety" is false — it writes the same rows as a Mutation | It shares only the *idempotent-retry* half; it declares `catalog-write` and takes a Mutation's serialization. §2/#4 wording corrected. | doc-only |
+| §8 | Proxy "compiles in no catalog code" contradicts "keeps a read-only catalog open"; pipe is one-shot/outbound (head-of-line blocking); the AFK confirm/undo contract is unspecified | Resolve the proxy's read story (MSIX redirection means an agent-spawned proxy can't see the real catalog anyway → reads go over the pipe, period); specify a pipe concurrency model; specify the confirm/undo/attribution contract before step 5. | MCP §8 |
+
+**The dissent worth keeping visible (YAGNI lens).** It was the one lens to vote
+"not build-ready", and its argument aligns with §14: the genuinely load-bearing
+work *now* is three local bug-fixes that need no new abstraction — the
+`busy_timeout` + read-connection split (#19), the merge-weld decomposition
+(`library_cmds.rs` merge → synchronous rescan, a principle-3 violation that hurt
+JW on 2026-08-09), and the per-photo `set_flag` autocommit (#25 / one
+transaction) — and that the scheduler/MCP machinery should wait until one real
+Claude collection cycle reveals what it actually needs. The score remap and the
+metrics *sensor* were still judged safe and cheap. This is recorded, not
+dismissed: **after the two built items, the recommended next work is those three
+local fixes and a first real collection cycle — not the scheduler.**
