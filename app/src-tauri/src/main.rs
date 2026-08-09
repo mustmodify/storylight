@@ -30,8 +30,51 @@ struct AppState {
 }
 
 /// The SQLite catalog, managed once at setup. Commands take
-/// `tauri::State<'_, CatalogState>` and go through `.0`'s typed accessors.
-pub struct CatalogState(pub storylight_catalog::Catalog);
+/// `tauri::State<'_, CatalogState>` and go through `.0`'s typed accessors;
+/// the Arc is shared with the XMP sidecar writer thread.
+pub struct CatalogState(pub std::sync::Arc<storylight_catalog::Catalog>);
+
+// ------------------------------------------------------------- xmp sidecars
+
+/// Write every stale sidecar (dirty flag or develop edit). Returns how many
+/// were written. Missing media files (unplugged drive) stay dirty and retry
+/// on a later drain; write failures are logged once per path.
+fn drain_sidecars(
+    cat: &storylight_catalog::Catalog,
+    warned: &mut std::collections::HashSet<String>,
+) -> usize {
+    let Ok(dirty) = cat.sidecar_dirty() else { return 0 };
+    let mut written = 0usize;
+    for path in dirty {
+        let media = PathBuf::from(&path);
+        if !media.is_file() {
+            continue; // removable-media path — recover when it comes back
+        }
+        let Ok(state) = cat.sidecar_state(&path) else { continue };
+        // Nothing worth a sidecar and none exists: just clear the mark
+        // (an unflag on a photo that never had one).
+        if state.flag == 0
+            && state.label.is_none()
+            && state.params_json.is_none()
+            && !storylight_catalog::xmp::sidecar_path(&media).exists()
+        {
+            let _ = cat.sidecar_mark_clean(&path);
+            continue;
+        }
+        match storylight_catalog::xmp::write_sidecar(&media, &state) {
+            Ok(()) => {
+                let _ = cat.sidecar_mark_clean(&path);
+                written += 1;
+            }
+            Err(e) => {
+                if warned.insert(path.clone()) {
+                    applog::warn("xmp", &format!("sidecar write failed for {path}: {e}"));
+                }
+            }
+        }
+    }
+    written
+}
 
 // The Viewport holds wgpu resources that are Send; the HWND is just an integer.
 unsafe impl Send for AppState {}
@@ -376,6 +419,22 @@ fn main() {
                 applog::sys("catalog open");
             }
             applog::perf("catalog open", t.elapsed().as_secs_f64() * 1000.0, 500.0);
+            let catalog = std::sync::Arc::new(catalog);
+            // XMP sidecar writer: a ~2 s debounce loop draining dirty flags
+            // and develop edits; the Exit handler flushes one last time.
+            {
+                let cat = catalog.clone();
+                std::thread::spawn(move || {
+                    let mut warned = std::collections::HashSet::new();
+                    loop {
+                        std::thread::sleep(std::time::Duration::from_secs(2));
+                        let n = drain_sidecars(&cat, &mut warned);
+                        if n > 0 {
+                            applog::proc(&format!("xmp sidecars written: {n}"));
+                        }
+                    }
+                });
+            }
             app.manage(CatalogState(catalog));
             let window = app.get_webview_window("main").expect("main window");
             let parent = HWND(window.hwnd()?.0);
@@ -429,9 +488,11 @@ fn main() {
         .build(tauri::generate_context!())
         .expect("error while building Storylight")
         .run(|app, event| {
-            // Rotating catalog backup on clean exit (bak1 newest … bak3).
+            // Flush pending sidecars, then rotate the catalog backup, on
+            // clean exit (bak1 newest … bak3).
             if let tauri::RunEvent::Exit = event {
                 if let Some(cat) = app.try_state::<CatalogState>() {
+                    drain_sidecars(&cat.0, &mut std::collections::HashSet::new());
                     match cat.0.backup_rotate() {
                         Ok(()) => applog::sys("catalog backup rotated on exit"),
                         Err(e) => applog::warn("sys", &format!("catalog backup failed: {e}")),

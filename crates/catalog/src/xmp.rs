@@ -1,0 +1,495 @@
+//! Lightroom-compatible XMP sidecars (`IMG_1234.CR3` → `IMG_1234.xmp`).
+//!
+//! Written properties, all in attribute form on one `rdf:Description`:
+//! - `xmpDM:pick` (1/0/-1) and `xmpDM:good` (True/False, absent when
+//!   unflagged) — LR Classic ≥ 13.2 reads/writes pick flags this way.
+//! - `xmp:Label` — the label NAME string; LR custom label sets match on it.
+//! - `crs:*` interop mappings for the sliders whose units translate directly
+//!   (Exposure2012 in stops; Contrast/Highlights/Shadows/Whites/Blacks2012,
+//!   Vibrance, Saturation in −100..100). **Never** `crs:Temperature`/`Tint`:
+//!   those are absolute Kelvin for raws and Storylight's temp/tint are
+//!   relative — writing them would corrupt LR's white balance.
+//! - `storylight:Params` — the full develop-edit JSON, the authoritative
+//!   round-trip payload (crs is interop-only); plus `storylight:Flag` and
+//!   `storylight:ParamsVersion`.
+//!
+//! A foreign (LR-authored) sidecar is merged into, preserving everything we
+//! don't own; an unparseable one is backed up as `.xmp.storylight-bak` and
+//! replaced. Writes are atomic (temp + rename).
+
+use std::borrow::Cow;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+
+use anyhow::{Context, Result};
+use quick_xml::events::attributes::Attribute;
+use quick_xml::events::{BytesStart, Event};
+use quick_xml::{Reader, Writer};
+
+const NS_RDF: &str = "http://www.w3.org/1999/02/22-rdf-syntax-ns#";
+const NS_XMP: &str = "http://ns.adobe.com/xap/1.0/";
+const NS_XMPDM: &str = "http://ns.adobe.com/xmp/1.0/DynamicMedia/";
+const NS_CRS: &str = "http://ns.adobe.com/camera-raw-settings/1.0/";
+const NS_STORYLIGHT: &str = "http://storylight.app/xmp/1.0/";
+
+/// What a sidecar carries for one photo.
+#[derive(Debug, Default, Clone, PartialEq)]
+pub struct SidecarState {
+    pub flag: i8,
+    /// The label's NAME (the meaning, not the swatch color).
+    pub label: Option<String>,
+    /// Full develop-edit JSON (UI units), verbatim.
+    pub params_json: Option<String>,
+    pub params_version: i64,
+}
+
+pub fn sidecar_path(media: &Path) -> PathBuf {
+    media.with_extension("xmp")
+}
+
+/// The (namespace, local, value) properties we own, for the given state.
+/// `None` values mean "remove the property" (e.g. xmpDM:good when unflagged).
+fn our_props(s: &SidecarState) -> Vec<(&'static str, &'static str, Option<String>)> {
+    let mut out: Vec<(&'static str, &'static str, Option<String>)> = Vec::new();
+    out.push(("xmpDM", "pick", Some(s.flag.to_string())));
+    out.push((
+        "xmpDM",
+        "good",
+        match s.flag {
+            1 => Some("True".into()),
+            -1 => Some("False".into()),
+            _ => None,
+        },
+    ));
+    out.push(("xmp", "Label", s.label.clone()));
+
+    // crs interop, only when an edit exists.
+    let v = s.params_json.as_deref().and_then(|j| serde_json::from_str::<serde_json::Value>(j).ok());
+    let num = |v: &serde_json::Value, k: &str| v.get(k).and_then(|x| x.as_f64());
+    if let Some(v) = &v {
+        out.push(("crs", "ProcessVersion", Some("11.0".into())));
+        if let Some(x) = num(v, "exposure") {
+            out.push(("crs", "Exposure2012", Some(format!("{}{:.2}", if x >= 0.0 { "+" } else { "" }, x))));
+        }
+        for (json_key, crs_name) in [
+            ("contrast", "Contrast2012"),
+            ("highlights", "Highlights2012"),
+            ("shadows", "Shadows2012"),
+            ("whites", "Whites2012"),
+            ("blacks", "Blacks2012"),
+            ("vibrance", "Vibrance"),
+            ("saturation", "Saturation"),
+        ] {
+            if let Some(x) = num(v, json_key) {
+                out.push(("crs", crs_name, Some(format!("{}{}", if x > 0.0 { "+" } else { "" }, x.round() as i64))));
+            }
+        }
+    }
+
+    out.push(("storylight", "Flag", Some(s.flag.to_string())));
+    if let Some(json) = &s.params_json {
+        out.push(("storylight", "ParamsVersion", Some(s.params_version.to_string())));
+        out.push(("storylight", "Params", Some(json.clone())));
+    }
+    out
+}
+
+fn ns_uri(default_prefix: &str) -> &'static str {
+    match default_prefix {
+        "xmp" => NS_XMP,
+        "xmpDM" => NS_XMPDM,
+        "crs" => NS_CRS,
+        "storylight" => NS_STORYLIGHT,
+        _ => unreachable!("unknown xmp prefix"),
+    }
+}
+
+/// A fresh Storylight sidecar from scratch.
+fn fresh_sidecar(s: &SidecarState) -> String {
+    let mut desc = BytesStart::new("rdf:Description");
+    desc.push_attribute(("rdf:about", ""));
+    for p in ["xmp", "xmpDM", "crs", "storylight"] {
+        desc.push_attribute((format!("xmlns:{p}").as_str(), ns_uri(p)));
+    }
+    for (prefix, local, value) in our_props(s) {
+        if let Some(v) = value {
+            desc.push_attribute((format!("{prefix}:{local}").as_str(), v.as_str()));
+        }
+    }
+    let mut w = Writer::new_with_indent(Vec::new(), b' ', 1);
+    let _ = w.write_event(Event::Start(BytesStart::from_content(
+        r#"x:xmpmeta xmlns:x="adobe:ns:meta/" x:xmptk="Storylight""#,
+        9,
+    )));
+    let _ = w.write_event(Event::Start(BytesStart::from_content(
+        format!(r#"rdf:RDF xmlns:rdf="{NS_RDF}""#),
+        7,
+    )));
+    let _ = w.write_event(Event::Empty(desc));
+    let _ = w.write_event(Event::End(quick_xml::events::BytesEnd::new("rdf:RDF")));
+    let _ = w.write_event(Event::End(quick_xml::events::BytesEnd::new("x:xmpmeta")));
+    String::from_utf8(w.into_inner()).expect("xmp is utf8")
+}
+
+/// Merge our properties into an existing sidecar, preserving everything else.
+/// Our properties are stripped from every `rdf:Description` (attribute and
+/// element form) and re-added, current, to the first.
+fn merge_into_existing(original: &str, s: &SidecarState) -> Result<String> {
+    let props = our_props(s);
+    let is_ours = |uri: &str, local: &str| {
+        matches!(uri, NS_XMP | NS_XMPDM | NS_CRS | NS_STORYLIGHT)
+            && props.iter().any(|(p, l, _)| *l == local && ns_uri(p) == uri)
+    };
+
+    let mut reader = Reader::from_str(original);
+    reader.config_mut().trim_text(false);
+    let mut writer = Writer::new(Vec::new());
+    // prefix -> namespace uri, accumulated from every xmlns we pass (XMP files
+    // declare them all on a handful of elements; last-wins is fine here).
+    let mut prefixes: HashMap<String, String> = HashMap::new();
+    let mut merged = false;
+    // When >0 we are inside an element-form property of ours: swallow events.
+    let mut skipping = 0usize;
+
+    loop {
+        let ev = reader.read_event().context("parse xmp")?;
+
+        // Learn xmlns declarations from any start/empty tag before deciding.
+        if let Event::Start(e) | Event::Empty(e) = &ev {
+            for a in e.attributes().flatten() {
+                let key = String::from_utf8_lossy(a.key.as_ref()).into_owned();
+                if let Some(p) = key.strip_prefix("xmlns:") {
+                    prefixes.insert(p.to_string(), a.normalized_value(quick_xml::XmlVersion::Implicit1_0)?.into_owned());
+                } else if key == "xmlns" {
+                    prefixes.insert(String::new(), a.normalized_value(quick_xml::XmlVersion::Implicit1_0)?.into_owned());
+                }
+            }
+        }
+        let resolve = |qname: &[u8], prefixes: &HashMap<String, String>| -> (String, String) {
+            let q = String::from_utf8_lossy(qname).into_owned();
+            match q.split_once(':') {
+                Some((p, l)) => (
+                    prefixes.get(p).cloned().unwrap_or_default(),
+                    l.to_string(),
+                ),
+                None => (prefixes.get("").cloned().unwrap_or_default(), q),
+            }
+        };
+
+        match ev {
+            Event::Eof => break,
+            _ if skipping > 0 => match ev {
+                Event::Start(_) => skipping += 1,
+                Event::End(_) => skipping -= 1,
+                _ => {}
+            },
+            Event::Start(ref e) | Event::Empty(ref e) => {
+                let (uri, local) = resolve(e.name().as_ref(), &prefixes);
+                let is_description = uri == NS_RDF && local == "Description";
+                let empty = matches!(ev, Event::Empty(_));
+
+                if is_description {
+                    // Keep foreign attributes, drop our own.
+                    let tag = String::from_utf8_lossy(e.name().as_ref()).into_owned();
+                    let mut out = BytesStart::new(tag);
+                    let mut declared: HashMap<String, String> = HashMap::new(); // uri -> prefix
+                    for (p, u) in &prefixes {
+                        declared.insert(u.clone(), p.clone());
+                    }
+                    for a in e.attributes().flatten() {
+                        let key = String::from_utf8_lossy(a.key.as_ref()).into_owned();
+                        if key.starts_with("xmlns") {
+                            out.push_attribute(Attribute {
+                                key: a.key,
+                                value: a.value.clone(),
+                            });
+                            continue;
+                        }
+                        let (auri, alocal) = resolve(a.key.as_ref(), &prefixes);
+                        if !is_ours(&auri, &alocal) {
+                            out.push_attribute(Attribute { key: a.key, value: a.value.clone() });
+                        }
+                    }
+                    if !merged {
+                        // Choose a prefix per needed namespace first (reusing
+                        // an existing declaration for the URI when there is
+                        // one, never stealing a prefix bound to another URI),
+                        // then emit declarations and properties.
+                        let mut chosen: HashMap<&str, String> = HashMap::new();
+                        let mut new_decls: Vec<(String, &'static str)> = Vec::new();
+                        for (want, _, value) in &props {
+                            if value.is_none() || chosen.contains_key(want) {
+                                continue;
+                            }
+                            let uri = ns_uri(want);
+                            let p = if let Some(p) = declared.get(uri) {
+                                p.clone()
+                            } else {
+                                let mut p = want.to_string();
+                                while prefixes.contains_key(&p) {
+                                    p.push('x');
+                                }
+                                new_decls.push((p.clone(), uri));
+                                declared.insert(uri.to_string(), p.clone());
+                                p
+                            };
+                            chosen.insert(want, p);
+                        }
+                        for (p, uri) in &new_decls {
+                            out.push_attribute((format!("xmlns:{p}").as_str(), *uri));
+                        }
+                        for (want, local, value) in &props {
+                            if let Some(v) = value {
+                                let p = &chosen[want];
+                                out.push_attribute((format!("{p}:{local}").as_str(), v.as_str()));
+                            }
+                        }
+                        merged = true;
+                    }
+                    if empty {
+                        writer.write_event(Event::Empty(out))?;
+                    } else {
+                        writer.write_event(Event::Start(out))?;
+                    }
+                } else if is_ours(&uri, &local) {
+                    // Element-form copy of one of our properties: drop it.
+                    if !empty {
+                        skipping = 1;
+                    }
+                } else {
+                    writer.write_event(ev.clone())?;
+                }
+            }
+            other => writer.write_event(other)?,
+        }
+    }
+
+    if !merged {
+        anyhow::bail!("no rdf:Description found");
+    }
+    Ok(String::from_utf8(writer.into_inner()).context("xmp not utf8")?)
+}
+
+/// Write (or merge into) the sidecar for `media`. Atomic: temp + rename.
+pub fn write_sidecar(media: &Path, s: &SidecarState) -> Result<()> {
+    let path = sidecar_path(media);
+    let content = if path.exists() {
+        let original = std::fs::read_to_string(&path)?;
+        match merge_into_existing(&original, s) {
+            Ok(c) => c,
+            Err(_) => {
+                // Unparseable foreign sidecar: keep the user's bytes, then
+                // start fresh.
+                let bak = path.with_extension("xmp.storylight-bak");
+                if !bak.exists() {
+                    let _ = std::fs::copy(&path, &bak);
+                }
+                fresh_sidecar(s)
+            }
+        }
+    } else {
+        fresh_sidecar(s)
+    };
+    let tmp = path.with_extension(format!("xmp.tmp.{}", std::process::id()));
+    std::fs::write(&tmp, content.as_bytes())?;
+    std::fs::rename(&tmp, &path).with_context(|| format!("rename into {}", path.display()))?;
+    Ok(())
+}
+
+/// What we can read back from a sidecar: `storylight:*` preferred, falling
+/// back to the interop properties (`xmpDM:pick`, `xmp:Label`). Returns None
+/// when there is no sidecar or it doesn't parse.
+#[derive(Debug, Default, Clone)]
+pub struct SidecarRead {
+    pub flag: Option<i8>,
+    pub label: Option<String>,
+    pub params_json: Option<String>,
+    pub params_version: Option<i64>,
+    /// True when the flag came from a foreign property, not storylight:Flag.
+    pub foreign: bool,
+}
+
+pub fn read_sidecar(media: &Path) -> Option<SidecarRead> {
+    let path = sidecar_path(media);
+    let text = std::fs::read_to_string(&path).ok()?;
+    let mut reader = Reader::from_str(&text);
+    let mut prefixes: HashMap<String, String> = HashMap::new();
+    let mut out = SidecarRead::default();
+    let mut pick_fallback: Option<i8> = None;
+
+    loop {
+        match reader.read_event().ok()? {
+            Event::Eof => break,
+            Event::Start(e) | Event::Empty(e) => {
+                for a in e.attributes().flatten() {
+                    let key = String::from_utf8_lossy(a.key.as_ref()).into_owned();
+                    if let Some(p) = key.strip_prefix("xmlns:") {
+                        prefixes.insert(p.to_string(), a.normalized_value(quick_xml::XmlVersion::Implicit1_0).ok()?.into_owned());
+                    }
+                }
+                for a in e.attributes().flatten() {
+                    let key = String::from_utf8_lossy(a.key.as_ref()).into_owned();
+                    let Some((p, local)) = key.split_once(':') else { continue };
+                    let uri = prefixes.get(p).map(|s| s.as_str()).unwrap_or("");
+                    let val = || a.normalized_value(quick_xml::XmlVersion::Implicit1_0).map(Cow::into_owned).ok();
+                    match (uri, local) {
+                        (NS_STORYLIGHT, "Flag") => out.flag = val().and_then(|v| v.parse().ok()),
+                        (NS_STORYLIGHT, "Params") => out.params_json = val(),
+                        (NS_STORYLIGHT, "ParamsVersion") => {
+                            out.params_version = val().and_then(|v| v.parse().ok())
+                        }
+                        (NS_XMPDM, "pick") => pick_fallback = val().and_then(|v| v.parse().ok()),
+                        (NS_XMP, "Label") => out.label = val(),
+                        _ => {}
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    if out.flag.is_none() {
+        if let Some(p) = pick_fallback {
+            out.flag = Some(p.clamp(-1, 1));
+            out.foreign = true;
+        }
+    }
+    if out.flag.is_none() && out.label.is_none() && out.params_json.is_none() {
+        return None;
+    }
+    Some(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn state() -> SidecarState {
+        SidecarState {
+            flag: 1,
+            label: Some("Good".into()),
+            params_json: Some(r#"{"exposure":0.5,"contrast":12.0,"vibrance":-3.0}"#.into()),
+            params_version: 1,
+        }
+    }
+
+    #[test]
+    fn fresh_writes_expected_properties() {
+        let x = fresh_sidecar(&state());
+        for needle in [
+            r#"xmpDM:pick="1""#,
+            r#"xmpDM:good="True""#,
+            r#"xmp:Label="Good""#,
+            r#"crs:Exposure2012="+0.50""#,
+            r#"crs:Contrast2012="+12""#,
+            r#"crs:Vibrance="-3""#,
+            r#"crs:ProcessVersion="11.0""#,
+            "storylight:Params=",
+        ] {
+            assert!(x.contains(needle), "missing {needle} in:\n{x}");
+        }
+        assert!(!x.contains("crs:Temperature"), "must never write crs Temperature");
+    }
+
+    #[test]
+    fn unflagged_removes_good() {
+        let mut s = state();
+        s.flag = 0;
+        let x = fresh_sidecar(&s);
+        assert!(x.contains(r#"xmpDM:pick="0""#));
+        assert!(!x.contains("xmpDM:good"));
+    }
+
+    #[test]
+    fn roundtrip_read() {
+        let dir = std::env::temp_dir().join(format!("sl-xmp-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let media = dir.join("IMG_0001.CR3");
+        write_sidecar(&media, &state()).unwrap();
+        let r = read_sidecar(&media).unwrap();
+        assert_eq!(r.flag, Some(1));
+        assert_eq!(r.label.as_deref(), Some("Good"));
+        assert!(r.params_json.unwrap().contains("0.5"));
+        assert_eq!(r.params_version, Some(1));
+        assert!(!r.foreign);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn merges_foreign_sidecar_preserving_unknowns() {
+        let dir = std::env::temp_dir().join(format!("sl-xmp-merge-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let media = dir.join("IMG_0002.CR3");
+        // An LR-ish sidecar: foreign crs props we don't own, an old pick, a
+        // rating, and an element-form child.
+        std::fs::write(
+            sidecar_path(&media),
+            r#"<x:xmpmeta xmlns:x="adobe:ns:meta/" x:xmptk="Adobe XMP Core 7.0">
+ <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+  <rdf:Description rdf:about=""
+    xmlns:xmp="http://ns.adobe.com/xap/1.0/"
+    xmlns:xmpDM="http://ns.adobe.com/xmp/1.0/DynamicMedia/"
+    xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/"
+    xmp:Rating="3"
+    xmpDM:pick="-1"
+    crs:Sharpness="40"
+    crs:Exposure2012="-1.00">
+   <crs:ToneCurvePV2012><rdf:Seq><rdf:li>0, 0</rdf:li></rdf:Seq></crs:ToneCurvePV2012>
+  </rdf:Description>
+ </rdf:RDF>
+</x:xmpmeta>"#,
+        )
+        .unwrap();
+
+        write_sidecar(&media, &state()).unwrap();
+        let merged = std::fs::read_to_string(sidecar_path(&media)).unwrap();
+        // Ours updated:
+        assert!(merged.contains(r#"xmpDM:pick="1""#), "{merged}");
+        assert!(merged.contains(r#"crs:Exposure2012="+0.50""#), "{merged}");
+        assert!(merged.contains("storylight:Params"), "{merged}");
+        // Foreign preserved:
+        assert!(merged.contains(r#"xmp:Rating="3""#), "{merged}");
+        assert!(merged.contains(r#"crs:Sharpness="40""#), "{merged}");
+        assert!(merged.contains("ToneCurvePV2012"), "{merged}");
+        // No duplicated pick:
+        assert_eq!(merged.matches("xmpDM:pick").count(), 1, "{merged}");
+        // No backup was needed:
+        assert!(!sidecar_path(&media).with_extension("xmp.storylight-bak").exists());
+
+        // Reading prefers storylight:*, still exposes the label-less state.
+        let r = read_sidecar(&media).unwrap();
+        assert_eq!(r.flag, Some(1));
+        assert!(!r.foreign);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn unparseable_sidecar_backed_up() {
+        let dir = std::env::temp_dir().join(format!("sl-xmp-bak-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let media = dir.join("IMG_0003.CR3");
+        std::fs::write(sidecar_path(&media), "this is not xml <<<").unwrap();
+        write_sidecar(&media, &state()).unwrap();
+        assert!(sidecar_path(&media).with_extension("xmp.storylight-bak").exists());
+        assert!(read_sidecar(&media).unwrap().flag == Some(1));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn foreign_pick_fallback() {
+        let dir = std::env::temp_dir().join(format!("sl-xmp-foreign-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let media = dir.join("IMG_0004.CR3");
+        std::fs::write(
+            sidecar_path(&media),
+            r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+<rdf:Description rdf:about="" xmlns:xmpDM="http://ns.adobe.com/xmp/1.0/DynamicMedia/" xmpDM:pick="1"/>
+</rdf:RDF></x:xmpmeta>"#,
+        )
+        .unwrap();
+        let r = read_sidecar(&media).unwrap();
+        assert_eq!(r.flag, Some(1));
+        assert!(r.foreign);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

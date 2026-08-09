@@ -216,7 +216,8 @@ fn accessors_round_trip() {
     assert_eq!(r.len(), 20);
     assert_eq!(r[0], r"E:\c24");
 
-    // Develop edits + dirty queue.
+    // Develop edits + the unified sidecar dirty queue (the set_flag calls
+    // above already dirtied img_0060).
     cat.develop_set(r"E:\Photography\2026\Concert\IMG_0042.CR3", r#"{"exposure":0.5}"#)
         .unwrap();
     let (json, ver) = cat
@@ -225,10 +226,17 @@ fn accessors_round_trip() {
         .unwrap();
     assert_eq!(ver, 1);
     assert!(json.contains("0.5"));
-    let dirty = cat.xmp_dirty().unwrap();
-    assert_eq!(dirty.len(), 1);
-    cat.xmp_mark_clean(&dirty[0].0).unwrap();
-    assert!(cat.xmp_dirty().unwrap().is_empty());
+    let dirty = cat.sidecar_dirty().unwrap();
+    assert!(dirty.iter().any(|p| p.to_lowercase().contains("img_0042")));
+    assert!(dirty.iter().any(|p| p.to_lowercase().contains("img_0060")));
+    for p in &dirty {
+        cat.sidecar_mark_clean(p).unwrap();
+    }
+    assert!(cat.sidecar_dirty().unwrap().is_empty());
+    // The gathered sidecar state joins flag and edit.
+    let s = cat.sidecar_state(r"E:\Photography\2026\Concert\IMG_0042.CR3").unwrap();
+    assert_eq!(s.flag, 1);
+    assert!(s.params_json.unwrap().contains("0.5"));
 
     // Flag + label for the sidecar writer (label unset → None).
     let (flag, label) = cat
@@ -240,6 +248,47 @@ fn accessors_round_trip() {
     // Backup rotation produces bak1.
     cat.backup_rotate().unwrap();
     assert!(dir.join("catalog.slcat.bak1").exists());
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn seeds_from_sidecars_unless_db_is_fresher() {
+    let dir = scratch_dir("seed");
+    let cat = open_migrated(&dir);
+
+    // A fake collection folder with one "raw" and a Storylight sidecar.
+    let shoot = dir.join("shoot");
+    std::fs::create_dir_all(&shoot).unwrap();
+    let media = shoot.join("IMG_0100.CR3");
+    std::fs::write(&media, b"raw bytes").unwrap();
+    storylight_catalog::xmp::write_sidecar(
+        &media,
+        &storylight_catalog::xmp::SidecarState {
+            flag: -1,
+            label: None,
+            params_json: Some(r#"{"exposure":1.25}"#.into()),
+            params_version: 1,
+        },
+    )
+    .unwrap();
+
+    let (flags, edits) = cat.seed_dir_from_sidecars(&shoot).unwrap();
+    assert_eq!((flags, edits), (1, 1));
+    let flags = cat.flags_under(&shoot.to_string_lossy()).unwrap();
+    assert_eq!(flags.values().next(), Some(&-1));
+    let (json, _) = cat.develop_get(&media.to_string_lossy()).unwrap().unwrap();
+    assert!(json.contains("1.25"));
+    // Seeded rows are clean — their content CAME from the sidecar.
+    assert!(cat.sidecar_dirty().unwrap().is_empty());
+
+    // The DB row is now fresher than the sidecar file: re-seeding must not
+    // clobber a newer in-app change.
+    cat.set_flag(&media.to_string_lossy(), 1).unwrap();
+    let (flags2, edits2) = cat.seed_dir_from_sidecars(&shoot).unwrap();
+    assert_eq!((flags2, edits2), (0, 0));
+    let flags = cat.flags_under(&shoot.to_string_lossy()).unwrap();
+    assert_eq!(flags.values().next(), Some(&1), "in-app flag survives re-seed");
 
     let _ = std::fs::remove_dir_all(&dir);
 }

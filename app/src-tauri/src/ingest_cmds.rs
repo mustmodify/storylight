@@ -264,6 +264,9 @@ pub async fn ingest_import(
         cat.0
             .collection_add(&record.destination, &display, "import")
             .map_err(err)?;
+        // Sidecars that rode along with the files (an LR-managed folder, or a
+        // re-import) seed flags/edits for photos we know nothing about yet.
+        let _ = cat.0.seed_dir_from_sidecars(&PathBuf::from(&record.destination));
     }
 
     Ok(ImportResult { outcome, record })

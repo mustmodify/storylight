@@ -18,6 +18,7 @@ use rusqlite::{params, Connection, OptionalExtension};
 use storylight_ingest as ing;
 
 mod migrate;
+pub mod xmp;
 
 /// A nameable color label (JW requirement): the color is the swatch, the name
 /// is the meaning ("Good", "Come back to this"). Per-catalog; seeded from
@@ -70,7 +71,8 @@ CREATE TABLE IF NOT EXISTS photos (
   mtime INTEGER, size INTEGER,
   flag INTEGER NOT NULL DEFAULT 0 CHECK (flag IN (-1,0,1)),
   label_slot INTEGER REFERENCES labels(slot) ON DELETE SET NULL,
-  updated_at INTEGER NOT NULL DEFAULT (unixepoch()));
+  updated_at INTEGER NOT NULL DEFAULT (unixepoch()),
+  xmp_dirty INTEGER NOT NULL DEFAULT 0);
 CREATE INDEX IF NOT EXISTS idx_photos_collection ON photos(collection_id);
 CREATE TABLE IF NOT EXISTS imports (key TEXT PRIMARY KEY, destination TEXT NOT NULL,
   imported_at TEXT NOT NULL, file_count INTEGER NOT NULL, verified INTEGER NOT NULL,
@@ -155,6 +157,18 @@ impl Catalog {
         conn.pragma_update(None, "synchronous", "NORMAL")?;
         conn.pragma_update(None, "foreign_keys", "ON")?;
         conn.execute_batch(SCHEMA)?;
+        // In-place upgrade for catalogs created before photos.xmp_dirty.
+        let has_dirty: bool = conn
+            .query_row(
+                "SELECT 1 FROM pragma_table_info('photos') WHERE name='xmp_dirty'",
+                [],
+                |_| Ok(true),
+            )
+            .optional()?
+            .unwrap_or(false);
+        if !has_dirty {
+            conn.execute("ALTER TABLE photos ADD COLUMN xmp_dirty INTEGER NOT NULL DEFAULT 0", [])?;
+        }
 
         let cat = Self { conn: Mutex::new(conn), db_path: db_path.to_path_buf() };
 
@@ -334,9 +348,10 @@ impl Catalog {
         let conn = self.conn();
         let coll = Self::collection_for_photo(&conn, &key);
         conn.execute(
-            "INSERT INTO photos(path, collection_id, filename, flag, updated_at)
-             VALUES(?1, ?2, ?3, ?4, unixepoch())
-             ON CONFLICT(path) DO UPDATE SET flag=excluded.flag, updated_at=unixepoch()",
+            "INSERT INTO photos(path, collection_id, filename, flag, updated_at, xmp_dirty)
+             VALUES(?1, ?2, ?3, ?4, unixepoch(), 1)
+             ON CONFLICT(path) DO UPDATE SET flag=excluded.flag, updated_at=unixepoch(),
+               xmp_dirty=1",
             params![key, coll, filename, flag.clamp(-1, 1)],
         )?;
         Ok(())
@@ -731,24 +746,6 @@ impl Catalog {
         Ok(())
     }
 
-    /// Photos whose sidecar is stale: (path, params JSON). The writer calls
-    /// `xmp_mark_clean` per path after a successful write.
-    pub fn xmp_dirty(&self) -> Result<Vec<(String, String)>> {
-        let conn = self.conn();
-        let mut st =
-            conn.prepare("SELECT path, params FROM develop_edits WHERE xmp_dirty != 0")?;
-        let rows = st
-            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
-        Ok(rows)
-    }
-
-    pub fn xmp_mark_clean(&self, path: &str) -> Result<()> {
-        self.conn()
-            .execute("UPDATE develop_edits SET xmp_dirty=0 WHERE path=?1", [path])?;
-        Ok(())
-    }
-
     /// Flag + label for one photo (for the sidecar writer).
     pub fn photo_flag_label(&self, path: &str) -> Result<(i8, Option<String>)> {
         Ok(self
@@ -762,6 +759,139 @@ impl Catalog {
             )
             .optional()?
             .unwrap_or((0, None)))
+    }
+
+    // ------------------------------------------------------------- sidecars
+
+    /// Every photo whose sidecar is stale (a flag change or a develop edit),
+    /// deduped case-insensitively.
+    pub fn sidecar_dirty(&self) -> Result<Vec<String>> {
+        let conn = self.conn();
+        let mut st = conn.prepare(
+            "SELECT path FROM develop_edits WHERE xmp_dirty != 0
+             UNION SELECT path FROM photos WHERE xmp_dirty != 0",
+        )?;
+        let rows = st
+            .query_map([], |r| r.get::<_, String>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        let mut seen = std::collections::HashSet::new();
+        Ok(rows
+            .into_iter()
+            .filter(|p| seen.insert(p.to_lowercase()))
+            .collect())
+    }
+
+    /// Everything the sidecar of one photo should carry right now.
+    pub fn sidecar_state(&self, path: &str) -> Result<xmp::SidecarState> {
+        let (flag, label) = self.photo_flag_label(path)?;
+        let dev = self.develop_get(path)?;
+        Ok(xmp::SidecarState {
+            flag,
+            label,
+            params_json: dev.as_ref().map(|(j, _)| j.clone()),
+            params_version: dev.map(|(_, v)| v).unwrap_or(1),
+        })
+    }
+
+    /// Clear the dirty marks after a successful sidecar write.
+    pub fn sidecar_mark_clean(&self, path: &str) -> Result<()> {
+        let conn = self.conn();
+        conn.execute("UPDATE develop_edits SET xmp_dirty=0 WHERE path=?1", [path])?;
+        conn.execute(
+            "UPDATE photos SET xmp_dirty=0 WHERE path=?1",
+            [path.to_lowercase()],
+        )?;
+        Ok(())
+    }
+
+    /// Seed flags and develop edits from XMP sidecars found next to the media
+    /// files in `dir` — only where the catalog has no fresher row (fresher =
+    /// the DB row changed after the sidecar file did). Seeded rows are marked
+    /// clean, since their content CAME from the sidecar. Returns
+    /// (flags seeded, edits seeded).
+    pub fn seed_dir_from_sidecars(&self, dir: &Path) -> Result<(usize, usize)> {
+        let mut flags = 0usize;
+        let mut edits = 0usize;
+        let Ok(rd) = std::fs::read_dir(dir) else { return Ok((0, 0)) };
+        for entry in rd.filter_map(|e| e.ok()) {
+            let media = entry.path();
+            let is_media = media.is_file()
+                && media
+                    .extension()
+                    .and_then(|x| x.to_str())
+                    .map(|x| {
+                        let x = x.to_ascii_lowercase();
+                        x != "xmp"
+                            && (ing::RAW_EXTS.contains(&x.as_str())
+                                || ing::IMG_EXTS.contains(&x.as_str()))
+                    })
+                    .unwrap_or(false);
+            if !is_media {
+                continue;
+            }
+            let side = xmp::sidecar_path(&media);
+            let Ok(md) = std::fs::metadata(&side) else { continue };
+            let side_ms = md
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|d| d.as_millis() as i64)
+                .unwrap_or(0);
+            let Some(read) = xmp::read_sidecar(&media) else { continue };
+            let path = media.to_string_lossy().into_owned();
+            let key = path.to_lowercase();
+
+            if let Some(flag) = read.flag {
+                let conn = self.conn();
+                // photos.updated_at is whole seconds — compare at that
+                // granularity, ties going to the DB, so an in-app change made
+                // in the same second as a sidecar write is never clobbered.
+                let row_secs: Option<i64> = conn
+                    .query_row(
+                        "SELECT updated_at FROM photos WHERE path=?1",
+                        [&key],
+                        |r| r.get(0),
+                    )
+                    .optional()?;
+                if row_secs.map_or(true, |secs| secs < side_ms / 1000) {
+                    let filename = media
+                        .file_name()
+                        .map(|s| s.to_string_lossy().into_owned())
+                        .unwrap_or_default();
+                    let coll = Self::collection_for_photo(&conn, &key);
+                    conn.execute(
+                        "INSERT INTO photos(path, collection_id, filename, flag, updated_at, xmp_dirty)
+                         VALUES(?1, ?2, ?3, ?4, unixepoch(), 0)
+                         ON CONFLICT(path) DO UPDATE SET flag=excluded.flag,
+                           updated_at=unixepoch(), xmp_dirty=0",
+                        params![key, coll, filename, flag.clamp(-1, 1)],
+                    )?;
+                    flags += 1;
+                }
+            }
+            if let Some(json) = read.params_json {
+                let conn = self.conn();
+                let row_ms: Option<i64> = conn
+                    .query_row(
+                        "SELECT updated_at FROM develop_edits WHERE path=?1",
+                        [&path],
+                        |r| r.get(0),
+                    )
+                    .optional()?;
+                if row_ms.map_or(true, |ms| ms < side_ms) {
+                    conn.execute(
+                        "INSERT INTO develop_edits(path, params, params_version, updated_at, xmp_dirty)
+                         VALUES(?1, ?2, ?3, ?4, 0)
+                         ON CONFLICT(path) DO UPDATE SET params=excluded.params,
+                           params_version=excluded.params_version,
+                           updated_at=excluded.updated_at, xmp_dirty=0",
+                        params![path, json, read.params_version.unwrap_or(1), now_ms()],
+                    )?;
+                    edits += 1;
+                }
+            }
+        }
+        Ok((flags, edits))
     }
 
     // ---------------------------------------------------------------- backup

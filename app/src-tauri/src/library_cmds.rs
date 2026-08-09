@@ -80,6 +80,20 @@ fn apply_stored(mut groupings: Vec<lib::Grouping>, path: &str, d: &Decoration) -
     groupings
 }
 
+/// Pick up state carried in XMP sidecars (LR-authored or our own, e.g. after
+/// a catalog rebuild) for files the catalog has no fresher row for. Quiet
+/// unless something was actually seeded.
+fn seed_sidecars(cat: &storylight_catalog::Catalog, dir: &str) {
+    if let Ok((flags, edits)) = cat.seed_dir_from_sidecars(Path::new(dir)) {
+        if flags + edits > 0 {
+            crate::applog::proc(&format!(
+                "seeded from sidecars: {flags} flag(s), {edits} edit(s) in {}",
+                crate::applog::base(dir)
+            ));
+        }
+    }
+}
+
 /// Read one collection and cluster it into groupings, applying any stored
 /// names, merges and splits.
 #[tauri::command]
@@ -88,6 +102,7 @@ pub fn library_scan(
     path: String,
     params: Option<lib::GroupingParams>,
 ) -> Result<Vec<lib::Grouping>, String> {
+    seed_sidecars(&cat.0, &path);
     let deco = fetch_decoration(&cat.0, &path)?;
     let groupings = lib::scan_collection(&path, params.unwrap_or_default()).map_err(err)?;
     Ok(apply_stored(groupings, &path, &deco))
@@ -117,6 +132,7 @@ pub async fn library_scan_progress(
     use std::sync::Arc;
     use tauri::Emitter;
 
+    seed_sidecars(&cat.0, &path);
     // Fetched once, shared with the ticker: names/merges/splits/piles cannot
     // change mid-scan, and the ticker must not lock the catalog at 12 fps.
     let deco = Arc::new(fetch_decoration(&cat.0, &path)?);
