@@ -75,9 +75,10 @@ shell.md, data.md). @docs/app.md is the running "what's actually built" ledger;
 - **Similarity grouping**: a two-pass clustering that turns a shoot into piles
   of like frames (draft piles; naming one keeps it), tuned against a real
   678-frame concert.
-- **Sharpness/quality scoring**: 1–5 per frame, validated against hand-labelled
-  examples, structured as a composite of "issues" so more than sharpness can be
-  added later.
+- **Sharpness/quality scoring**: 0–4 per frame (0 worst, 4 best — the same
+  report-card grade the system-health metrics use), validated against
+  hand-labelled examples, structured as a composite of "issues" (the frame's
+  grade is its weakest issue) so more than sharpness can be added later.
 - The full **Basic develop panel** runs per-pixel in one WGSL shader, fed by a
   **GPU compute demosaic** (a few ms; the old CPU loop was ~950 ms). Edits
   persist per photo in the catalog and mirror to LR-compatible XMP sidecars.

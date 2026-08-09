@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/pipeline", "crates/cli", "crates/ingest", "crates/library", "crates/catalog", "app/src-tauri"]
+members = ["crates/pipeline", "crates/cli", "crates/ingest", "crates/library", "crates/catalog", "crates/metrics", "app/src-tauri"]
 
 [workspace.dependencies]
 anyhow = "1"

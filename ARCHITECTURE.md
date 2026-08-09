@@ -62,6 +62,7 @@ Each crate is a subsystem with its own architecture note:
 | `ingest` | card detection, event grouping, verified import | @docs/architecture/ingest.md |
 | `catalog` | the SQLite catalog (all persistent state) + XMP sidecars | @docs/architecture/data.md |
 | `library` | collections, similarity grouping, manual piles, quality scoring | @docs/architecture/library.md |
+| `metrics` | system-health sensing (CPU/mem/disk/GPU → a 0–4 grade); a leaf, consumed by the shell + `slcli` | @docs/design/task-system.md §7 |
 | `cli` | `slcli` — the same core, driven headlessly (contact sheets, culling) | @docs/slcli.md |
 | the shell | Tauri app: views, the viewport seam, the `#[tauri::command]` surface | @docs/architecture/shell.md |
 
@@ -135,7 +136,7 @@ The old JSON ledger migrates automatically on first run.
    the drawer onto another stack is a core move) where you flag picks/rejects
    (P/X/U), rubber-band-select (drag over empty space; shift adds; ctrl
    toggles one), name (which keeps a draft), merge, split, and carve piles; a
-   "Check sharpness" pass scores each frame 1–5. Key bindings are a lookup
+   "Check sharpness" pass scores each frame 0–4 (0 worst, 4 best). Key bindings are a lookup
    table (`KEYMAP` in `ui/library.js`), overridable and persisted to the
    catalog, not hard-coded.
 3. **Develop** (@docs/architecture/pipeline.md): opening a frame decodes the

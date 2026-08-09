@@ -719,9 +719,9 @@ pub fn record_recent_photo(cat: tauri::State<'_, CatalogState>, path: String) {
     let _ = cat.0.record_recent("photo", &path, 60);
 }
 
-/// Per-frame sharpness quality for a collection: filename -> 1 (sharp) .. 5
-/// (probably useless). Decodes each frame's preview (cached), so the first call
-/// on a large collection is slow; the UI calls it in the background.
+/// Per-frame sharpness quality for a collection: filename -> 0 (probably
+/// useless) .. 4 (tack sharp). Decodes each frame's preview (cached), so the
+/// first call on a large collection is slow; the UI calls it in the background.
 #[tauri::command]
 pub async fn library_quality(path: String) -> Result<std::collections::BTreeMap<String, lib::FrameQuality>, String> {
     let label = crate::applog::base(&path).to_string();

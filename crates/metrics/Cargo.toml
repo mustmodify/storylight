@@ -1,0 +1,13 @@
+[package]
+name = "storylight-metrics"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-or-later"
+
+# A leaf crate: it depends on nothing else in the workspace, and both the Tauri
+# shell and slcli depend on IT. Keep it that way — the whole point is that the
+# heavy, platform-specific system-reading dependency (sysinfo, and later a DXGI
+# GPU probe) stays out of the compile graph of catalog/library/ingest/pipeline.
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+sysinfo = "0.33"

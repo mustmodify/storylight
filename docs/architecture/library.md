@@ -44,10 +44,12 @@ offer "dissolve pile".
 ## Quality (not just sharpness)
 
 Per-frame quality is **a composite of issues**, of which sharpness is the first.
-`frame_issues(path)` returns `Vec<Issue { kind, severity, detail }>`; the overall
-score is the worst severity. Adding exposure, closed-eyes, or composition later
-is a one-line push into that vec, and the score + UI badge fold it in
-automatically.
+`frame_issues(path)` returns `Vec<Issue { kind, grade, detail }>`; each grade and
+the overall score run **0 (worst) .. 4 (best)** — the same report-card scale as
+the `crates/metrics` health grades — and the frame's score is its **lowest**
+issue grade (the weakest link), or 4 when it has no issues. Adding exposure,
+closed-eyes, or composition later is a one-line push into that vec, and the
+score + UI badge fold it in automatically.
 
 Sharpness itself is **variance of Laplacian on the camera preview** (not the
 grid thumbnail — a frame can look crisp small yet be soft enlarged), scored by

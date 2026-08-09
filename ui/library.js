@@ -795,15 +795,9 @@ function renderCollection(keepLoupe = false) {
 let frameSelection = new Set(); // filenames
 let frameAnchor = null; // filename of the last plain click, for shift-range
 
-// Sharpness scores for the open collection: filename -> 1(sharp)..5(useless).
+// Sharpness scores for the open collection: filename -> 0(useless)..4(sharp).
 let qualityScores = {};
 let qualityRunning = false;
-
-const QUALITY_LABEL = {
-  3: "usable, needs work",
-  4: "hard to recover",
-  5: "probably unusable",
-};
 
 /// Kick off (or reuse) the sharpness pass for the open collection, then repaint
 /// badges. Runs in the background — the first pass on a big collection decodes
@@ -839,18 +833,21 @@ async function ensureQuality(path) {
 function paintQualityBadges() {
   document.querySelectorAll(".frame-grid figure").forEach((fig) => {
     const q = qualityScores[fig.dataset.file];
-    const s = q && q.score;
+    // 0 is a real (worst) grade, so guard on presence, not truthiness.
+    const hasScore = q && typeof q.score === "number";
+    const s = hasScore ? q.score : undefined;
     let badge = fig.querySelector(".q-badge");
-    if (s && s >= 3) {
+    // Badge only the three worst grades (0,1,2); 3–4 pass without a mark.
+    if (hasScore && s <= 2) {
       if (!badge) {
         badge = document.createElement("span");
         badge.className = "q-badge";
         fig.appendChild(badge);
       }
       badge.dataset.q = s;
-      badge.textContent = s === 5 ? "⚠" : s;
+      badge.textContent = s === 0 ? "⚠" : s;
       const reasons = (q.issues || []).map((i) => i.detail).join("; ");
-      badge.title = `Quality ${s}/5${reasons ? " — " + reasons : ""}`;
+      badge.title = `Quality ${s}/4${reasons ? " — " + reasons : ""}`;
     } else if (badge) {
       badge.remove();
     }
