@@ -355,6 +355,7 @@ async function enterCollection(c, focusFrame) {
   qualityScores = {};
   const gen = ++scanGen;
   scanActive = true;
+  userScrolled = false; // re-enable auto-follow of the growing edge for this scan
   invoke("record_recent_collection", { path: c.path }).catch(() => {});
   $("library-crumbs").innerHTML =
     `<button id="crumb-catalog">Library</button><span>›</span><span>${esc(c.name)}</span>`;
@@ -468,59 +469,19 @@ listen("library://scan-partial", (ev) => {
     pendingRegroup = true;
     return;
   }
-  scheduleLiveRender();
+  // Update the grid in place: no global reflow, arrivals at the edge, merges
+  // highlight-then-collapse. (renderCollectionLive still does the full-rebuild
+  // FLIP settle for the final render and one-off post-edit re-renders.)
+  applyPartialLive(groupings);
 });
-
-/// How often a streaming partial may rebuild the grid.
-///
-/// Every live render tears the whole grid down and builds it again, which on a
-/// large collection is the difference between "stacks appear as they form" and
-/// an unusable screen. Observed 2026-08-09 on Safari (4097 frames, hundreds of
-/// mostly-single-image stacks): thumbnails never appeared at all, because each
-/// rebuild replaced every <img> and discarded its in-flight load, and hover
-/// states and drags both died because the render thread never got a break.
-///
-/// So the pace is tied to the size of the thing being rebuilt. A small shoot
-/// keeps the original ~1.2 s liveliness; a big one settles for updating every
-/// few seconds, which is still "forming before your eyes" and leaves the
-/// browser time to actually paint an image.
-const LIVE_RENDER_GAP_MS = (n) => (n > 250 ? 6000 : n > 120 ? 3000 : n > 60 ? 1500 : 0);
 
 /// Above this many stacks the fly-together animation is skipped: it reads two
 /// getBoundingClientRect() per stack (forced layout, twice over) plus a ghost
 /// per merged stack, and at several hundred stacks the motion is illegible
-/// anyway — you cannot follow 300 things moving at once.
+/// anyway — you cannot follow 300 things moving at once. Still used by the
+/// one-off settle renders (renderCollectionLive); streaming partials go through
+/// applyPartialLive, which never rebuilds the whole grid.
 const LIVE_ANIM_MAX_STACKS = 60;
-
-let liveRenderAt = 0;
-let liveRenderTimer = null;
-
-function scheduleLiveRender() {
-  const gap = LIVE_RENDER_GAP_MS(groupings.length);
-  const since = performance.now() - liveRenderAt;
-  if (since >= gap) {
-    if (liveRenderTimer) {
-      clearTimeout(liveRenderTimer);
-      liveRenderTimer = null;
-    }
-    liveRenderAt = performance.now();
-    renderCollectionLive();
-    return;
-  }
-  // Too soon: land on the trailing edge so the newest partial still shows,
-  // rather than dropping it.
-  if (liveRenderTimer) return;
-  liveRenderTimer = setTimeout(() => {
-    liveRenderTimer = null;
-    if (!scanActive && !pendingRegroup) return;
-    if (dragState || document.querySelector(".stack-loupe")) {
-      pendingRegroup = true;
-      return;
-    }
-    liveRenderAt = performance.now();
-    renderCollectionLive();
-  }, gap - since);
-}
 
 /// Re-render the groupings grid with motion: surviving stacks slide to their new
 /// spot, newly formed stacks materialize, and stacks that were absorbed into
@@ -616,6 +577,226 @@ function flyGhost(from, to, src) {
   ghost.style.animation = "fly-ghost 650ms cubic-bezier(.3,.7,.4,1) forwards";
   setTimeout(() => ghost.remove(), 700);
 }
+
+// ---------------------------------------------------------------- pile cards
+
+/// The inside of a `.grouping` card — the pile visual and its caption. Factored
+/// out so the full render and the live streaming update build identical cards.
+function groupingInnerHtml(g) {
+  const sheets = sampleAcross(g.frames, Math.min(4, g.count));
+  const pile = stackSheets(sheets.map((f) => f.path), g.seed);
+  // Draft piles show their count as the label; naming one keeps it.
+  const label = g.name
+    ? `<span class="grouping-name named">${esc(g.name)}</span>`
+    : `<span class="grouping-name unnamed" title="Draft pile — naming it keeps it">${g.count} image${
+        g.count === 1 ? "" : "s"
+      }</span>`;
+  return `
+      <div class="stack" data-act="open">
+        ${g.count > 1 ? `<span class="count">${g.count}</span>` : ""}
+        ${pile}
+      </div>
+      <div class="grouping-cap">
+        <span data-act="rename">${label}</span>
+        <small>${esc(timeRange(g.start, g.end))} · ${g.count} photo${g.count === 1 ? "" : "s"}</small>
+        <label style="display:flex;gap:5px;align-items:center;color:var(--faint);margin-top:4px">
+          <input type="checkbox" data-act="select" ${selectedGroupings.has(g.key) ? "checked" : ""}> merge</label>
+      </div>`;
+}
+
+function groupingCardHtml(g) {
+  return `<div class="grouping" data-key="${esc(g.key)}">${groupingInnerHtml(g)}</div>`;
+}
+
+/// Stamp each rendered card with the set of filenames it holds, so the next
+/// streaming partial can match piles by membership overlap even though the
+/// pile's key (its earliest-frame anchor) shifts as frames join.
+function tagGroupingFrames() {
+  const byKey = new Map(groupings.map((g) => [g.key, new Set(g.frames.map((f) => f.filename))]));
+  document.querySelectorAll("#library-body .grouping").forEach((n) => {
+    n.__frames = byKey.get(n.dataset.key) || new Set();
+  });
+}
+
+// -------------------------------------------------- live streaming (no reflow)
+//
+// The scan streams a fresh clustering snapshot ~once a second. Re-rendering the
+// whole grid from it reshuffles every tile (a re-cluster near the front of the
+// timeline shoves everything down a cell), which reads as "the screen jumps
+// every couple of seconds" with no story. Instead we update the grid IN PLACE:
+//
+//   • piles already on screen keep their slot and update where they changed;
+//   • genuinely new piles ARRIVE at the growing edge, and the view follows them
+//     (until the user scrolls — then we leave the scroll alone);
+//   • a pile absorbed into another is HIGHLIGHTED, then collapses into it,
+//     so "these are being stacked" is a legible beat rather than a silent swap.
+//
+// Piles are matched across snapshots by frame-set overlap, not by key: the key
+// is the pile's earliest-frame anchor, which changes the moment an earlier
+// frame joins, so key equality is not pile identity.
+
+// Timings are tunable — the story should read, not stall. JW's "highlight for
+// 3–5s" is the feel we want, but it can't apply to every merge on a 4000-frame
+// import (the scan would finish first), so the beat plays for merges in view, a
+// few at a time; the rest collapse quietly.
+const STACK_HIGHLIGHT_MS = 2200; // how long a to-be-stacked pile glows first
+const MAX_LIVE_HIGHLIGHTS = 3;   // concurrent highlight-then-collapse beats
+let liveHighlights = 0;
+let userScrolled = false; // set once the user takes over scrolling mid-scan
+let autoScrolling = false; // guards our own smooth-scrolls from tripping the above
+
+function frameSetOf(g) {
+  return new Set(g.frames.map((f) => f.filename));
+}
+
+function isInViewport(el) {
+  const r = el.getBoundingClientRect();
+  const h = window.innerHeight || document.documentElement.clientHeight;
+  return r.bottom > 0 && r.top < h;
+}
+
+/// Follow the growing edge: bring the newest arrivals into view, unless the
+/// user has taken over scrolling.
+function autoScrollToEdge(container) {
+  const view = document.getElementById("view-library");
+  if (!view) return;
+  autoScrolling = true;
+  const last = container.lastElementChild;
+  const target = last
+    ? Math.min(view.scrollHeight, last.offsetTop + last.offsetHeight - view.clientHeight + 30)
+    : view.scrollHeight;
+  view.scrollTo({ top: Math.max(0, target), behavior: "smooth" });
+  // Release the guard after the smooth scroll settles.
+  clearTimeout(autoScrollToEdge._t);
+  autoScrollToEdge._t = setTimeout(() => (autoScrolling = false), 600);
+}
+
+/// Highlight `source` (the pile about to be stacked), then fly it into `target`
+/// and remove it. Over the concurrency cap, or off-screen, it collapses at once
+/// without the hold — nobody is watching those, and a flood of merges must not
+/// stall behind a queue of 2-second holds.
+function collapseInto(source, target) {
+  if (source.__collapsing) return;
+  source.__collapsing = true;
+  const stack = source.querySelector(".stack");
+  const finish = () => {
+    const from = source.getBoundingClientRect();
+    const img = source.querySelector(".sheet:last-child img");
+    const to = target.getBoundingClientRect();
+    if (to.width) flyGhost(from, to, img && !img.classList.contains("ph") ? img.src : "");
+    source.style.transition = "opacity .25s ease, transform .25s ease";
+    source.style.opacity = "0";
+    source.style.transform = "scale(.72)";
+    setTimeout(() => source.remove(), 260);
+  };
+  if (stack && isInViewport(source) && liveHighlights < MAX_LIVE_HIGHLIGHTS) {
+    liveHighlights++;
+    stack.classList.add("stacking");
+    setTimeout(() => {
+      liveHighlights--;
+      stack.classList.remove("stacking");
+      finish();
+    }, STACK_HIGHLIGHT_MS);
+  } else {
+    finish();
+  }
+}
+
+/// Apply one streaming snapshot to the live grid without reflowing it.
+function applyPartialLive(next) {
+  const container = document.querySelector("#library-body .groupings");
+  if (!container) {
+    // No grid yet (first partial): establish it with a normal render.
+    renderCollection();
+    return;
+  }
+  const nodes = [...container.children].filter(
+    (n) => n.classList && n.classList.contains("grouping") && !n.__collapsing
+  );
+  const frameToNode = new Map();
+  for (const n of nodes) if (n.__frames) for (const f of n.__frames) frameToNode.set(f, n);
+
+  const used = new Set();
+  const merges = []; // {source, target}
+  const arrivals = []; // grouping objects with no existing home
+  const touched = []; // grouping objects to (re)wire
+
+  for (const g of next) {
+    const fs = frameSetOf(g);
+    // Best existing node by how many of g's frames it already holds.
+    const overlap = new Map();
+    for (const f of fs) {
+      const n = frameToNode.get(f);
+      if (n) overlap.set(n, (overlap.get(n) || 0) + 1);
+    }
+    let best = null;
+    let bestC = 0;
+    for (const [n, c] of overlap) if (!used.has(n) && c > bestC) ((best = n), (bestC = c));
+
+    if (best) {
+      used.add(best);
+      const grew = fs.size > (best.__frames ? best.__frames.size : 0);
+      best.dataset.key = g.key;
+      best.__frames = fs;
+      best.innerHTML = groupingInnerHtml(g);
+      touched.push(g);
+      if (grew) {
+        best.classList.remove("grew");
+        void best.offsetWidth; // restart the pulse
+        best.classList.add("grew");
+      }
+      // Other on-screen piles that fed frames into g are being merged into it.
+      for (const [n] of overlap) if (n !== best && !used.has(n)) ((used.add(n), merges.push({ source: n, target: best })));
+    } else {
+      arrivals.push(g);
+    }
+  }
+
+  // A node that matched nothing was absorbed somewhere — find its new home.
+  for (const n of nodes) {
+    if (used.has(n) || n.__collapsing) continue;
+    const host = next.find((g) => g.frames.some((f) => n.__frames && n.__frames.has(f.filename)));
+    const target = host && container.querySelector(`.grouping[data-key="${CSS.escape(host.key)}"]`);
+    if (target && target !== n) merges.push({ source: n, target });
+    else n.remove(); // vanished with no home (rare) — drop it quietly
+  }
+
+  for (const m of merges) collapseInto(m.source, m.target);
+
+  for (const g of arrivals) {
+    const el = document.createElement("div");
+    el.className = "grouping arriving";
+    el.dataset.key = g.key;
+    el.__frames = frameSetOf(g);
+    el.innerHTML = groupingInnerHtml(g);
+    container.appendChild(el);
+    touched.push(g);
+    requestAnimationFrame(() => el.classList.remove("arriving"));
+  }
+
+  for (const g of touched) wireGrouping(g);
+  updateGroupingMergeBar();
+  paintQualityBadges();
+  const pilesEl = document.querySelector(".collection-head .event-meta span:nth-child(3)");
+  if (pilesEl) pilesEl.textContent = `${container.children.length} piles`;
+
+  if (arrivals.length && !userScrolled) autoScrollToEdge(container);
+}
+
+// The user taking over scrolling mid-scan stops the auto-follow; a fresh
+// collection re-enables it (reset in enterCollection).
+(function wireLibraryScroll() {
+  const view = document.getElementById("view-library");
+  if (view) {
+    view.addEventListener(
+      "scroll",
+      () => {
+        if (!autoScrolling && scanActive) userScrolled = true;
+      },
+      { passive: true }
+    );
+  }
+})();
 
 /// A DOMRect is "visible" if it overlaps the given viewport rect, with a
 /// little slack — used to skip FLIP animation on drawer figures that were
@@ -729,38 +910,11 @@ function renderCollection(keepLoupe = false) {
 
   const childSection = childCollectionsHtml();
 
-  const body = groupings
-    .map((g) => {
-      const sheets = sampleAcross(g.frames, Math.min(4, g.count));
-      const pile = stackSheets(sheets.map((f) => f.path), g.seed);
-      // Draft piles show their count as the label; naming one keeps it.
-      const label = g.name
-        ? `<span class="grouping-name named">${esc(g.name)}</span>`
-        : `<span class="grouping-name unnamed" title="Draft pile — naming it keeps it">${g.count} image${
-            g.count === 1 ? "" : "s"
-          }</span>`;
-      return `
-        <div class="grouping" data-key="${esc(g.key)}">
-          <div class="stack" data-act="open">
-            ${g.count > 1 ? `<span class="count">${g.count}</span>` : ""}
-            ${pile}
-          </div>
-          <div class="grouping-cap">
-            <span data-act="rename">${label}</span>
-            <small>${esc(timeRange(g.start, g.end))} · ${g.count} photo${
-        g.count === 1 ? "" : "s"
-      }</small>
-            <label style="display:flex;gap:5px;align-items:center;color:var(--faint);margin-top:4px">
-              <input type="checkbox" data-act="select" ${
-                selectedGroupings.has(g.key) ? "checked" : ""
-              }> merge</label>
-          </div>
-        </div>`;
-    })
-    .join("");
+  const body = groupings.map(groupingCardHtml).join("");
 
   $("library-body").innerHTML =
     head + childSection + `<div class="groupings">${body}</div>`;
+  tagGroupingFrames();
 
   wireChildCollections();
   $("reset-groupings").onclick = async () => {

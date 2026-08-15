@@ -590,6 +590,30 @@
     .groupings { transition: opacity .22s ease; }
     .groupings.receding { opacity: .55; }
 
+    /* Live streaming feel (see applyPartialLive in library.js). A pile updates
+       in place; new piles arrive at the edge; a pile being stacked glows, then
+       collapses into its neighbour. */
+    .grouping { transition: opacity .32s ease, transform .32s cubic-bezier(.2,.75,.25,1); }
+    /* Arrival: rise and fade in from just below the growing edge. */
+    .grouping.arriving { opacity: 0; transform: translateY(16px) scale(.96); }
+    /* A pile whose count just grew (a frame arrived into it): one soft pulse. */
+    .grouping.grew .stack { animation: pile-grew .5s ease; }
+    @keyframes pile-grew {
+      0% { transform: scale(1); }
+      35% { transform: scale(1.05); }
+      100% { transform: scale(1); }
+    }
+    /* "These are being stacked": a held gold glow before the collapse. */
+    .stack.stacking { animation: stack-glow 1s ease-in-out infinite; }
+    .stack.stacking::after {
+      content: ""; position: absolute; inset: -6px; border-radius: 8px;
+      border: 2px solid var(--accent); pointer-events: none; z-index: 30;
+    }
+    @keyframes stack-glow {
+      0%, 100% { filter: drop-shadow(0 0 0 rgba(217,164,65,0)); }
+      50% { filter: drop-shadow(0 0 9px rgba(217,164,65,.75)); }
+    }
+
     .stack-loupe {
       position: fixed; left: 0; right: 0; bottom: 0; top: auto; z-index: 40;
       height: min(40vh, 420px); min-height: 260px;
