@@ -109,6 +109,14 @@ pub fn camera_neutral(raw: &RawImage) -> ColorProfile {
 /// matrix, `HashMap` order is not deterministic, and picking A at random would
 /// give a wildly blue-shifted rendering on some runs and not others — the
 /// worst kind of bug to chase.
+///
+/// KNOWN LIMITATION: we always take D65 and ignore A. The correct treatment
+/// interpolates between the two by the scene's actual white balance, which is
+/// what the DNG spec describes and what Adobe does. Under heavy tungsten or
+/// stage lighting the D65 matrix is being used well outside where it was
+/// measured, so saturated colours drift. Visible but not wrong-looking — white
+/// balance still neutralises greys, which is what the eye checks first.
+/// Fixing it is TODO #123's dual-illuminant work.
 fn xyz_to_cam(raw: &RawImage) -> Option<[[f32; 3]; 4]> {
     let flat = raw
         .color_matrix

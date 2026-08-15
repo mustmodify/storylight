@@ -4932,6 +4932,7 @@ dependencies = [
  "anyhow",
  "bytemuck",
  "half",
+ "image 0.25.10",
  "pollster",
  "raw-window-handle",
  "rawler",
