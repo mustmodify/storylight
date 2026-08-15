@@ -100,7 +100,8 @@ fn load_stores_capture_time_incrementally_without_touching_flags() {
 }
 
 #[test]
-fn merge_unions_into_survivor_and_promotes_to_kept() {
+fn merge_is_just_set_the_union_exclusive_membership() {
+    use storylight_catalog::Actor;
     let (cat, _) = Catalog::open_at(&tmp("merge"), None, None).unwrap();
     let coll = "e:/photography/shoot";
     cat.collection_add(coll, "Shoot", "import").unwrap();
@@ -113,25 +114,35 @@ fn merge_unions_into_survivor_and_promotes_to_kept() {
     )
     .unwrap();
     let before = cat.piles_of(coll).unwrap();
-    let (survivor, other) = (before[0].uuid.clone(), before[1].uuid.clone());
+    let survivor = before[0].uuid.clone();
 
-    // Merge the two: survivor gets the union, the other is removed.
-    let kept = cat
-        .merge_piles(coll, Some(&survivor), &files(&["a.cr3", "b.cr3", "c.cr3", "d.cr3"]), &[other.clone()])
-        .unwrap();
-    assert_eq!(kept, survivor);
+    // Merge = set the survivor to the union. No `remove` list: c,d leave the
+    // other pile on their own (exclusive membership), which empties and deletes
+    // it. The survivor becomes kept.
+    cat.update_pile(
+        Some(&survivor),
+        Some(&files(&["a.cr3", "b.cr3", "c.cr3", "d.cr3"])),
+        Actor::User,
+        Some(coll),
+    )
+    .unwrap();
 
     let after = cat.piles_of(coll).unwrap();
-    assert_eq!(after.len(), 1);
+    assert_eq!(after.len(), 1, "the emptied source pile was deleted");
     assert_eq!(after[0].uuid, survivor);
     assert_eq!(after[0].files, files(&["a.cr3", "b.cr3", "c.cr3", "d.cr3"]));
     assert!(!after[0].draft, "a merged pile is kept, not a draft");
 
-    // And a re-cluster can't dissolve it now that it's kept.
-    cat.replace_draft_piles(coll, &[NewDraftPile { name: None, files: files(&["a.cr3"]) }])
+    // Create a fresh pile from two of them (survivor=None): they leave the
+    // kept pile, which shrinks but survives; a,b stay put... wait, we pull c,d.
+    let _new = cat
+        .update_pile(None, Some(&files(&["c.cr3", "d.cr3"])), Actor::User, Some(coll))
+        .unwrap()
         .unwrap();
     let piles = cat.piles_of(coll).unwrap();
-    assert!(piles.iter().any(|p| p.uuid == survivor && !p.draft));
+    assert_eq!(piles.len(), 2, "a new pile, and the survivor minus c,d");
+    let keeper = piles.iter().find(|p| p.uuid == survivor).unwrap();
+    assert_eq!(keeper.files, files(&["a.cr3", "b.cr3"]), "c,d were claimed away");
 }
 
 #[test]

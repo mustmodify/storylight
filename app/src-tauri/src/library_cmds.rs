@@ -345,21 +345,51 @@ fn groupings_for(
     Ok(out)
 }
 
-/// Merge piles into one — the #43 fix. `survivor` is the pile to keep (`None`
-/// creates a fresh one), `files` its new union of members, `remove` the piles to
-/// delete. Writes and returns a patch; **no clustering**. The survivor becomes a
-/// kept pile.
+/// Build the patch between two snapshots of a collection's piles: piles gone in
+/// `after` are `removed`; piles new or with changed membership are `changed`.
+fn diff_patch(
+    cat: &storylight_catalog::Catalog,
+    path: &str,
+    before: &[storylight_catalog::StoredPile],
+    after: &[storylight_catalog::StoredPile],
+) -> Result<PilePatch, String> {
+    let before_files: std::collections::HashMap<&str, &Vec<String>> =
+        before.iter().map(|p| (p.uuid.as_str(), &p.files)).collect();
+    let after_uuids: std::collections::HashSet<&str> =
+        after.iter().map(|p| p.uuid.as_str()).collect();
+    let removed: Vec<String> = before
+        .iter()
+        .filter(|p| !after_uuids.contains(p.uuid.as_str()))
+        .map(|p| p.uuid.clone())
+        .collect();
+    let changed_uuids: Vec<String> = after
+        .iter()
+        .filter(|p| before_files.get(p.uuid.as_str()).map(|b| *b != &p.files).unwrap_or(true))
+        .map(|p| p.uuid.clone())
+        .collect();
+    let changed = groupings_for(cat, path, &changed_uuids)?;
+    Ok(PilePatch { changed, removed })
+}
+
+/// The one pile mutation — merge, split, carve, drag-between, drag-to-unpile,
+/// and dissolve are all this call, thanks to exclusive membership (see
+/// `CatalogTx::update_pile`). Carries the mutation context: `actor` (who — the UI
+/// sends "user", an assistant would send its own), `path` (the collection), and
+/// `uuid`/`images` (the pile and its new members: `uuid` None creates, `images`
+/// None deletes). Returns a patch of only the piles that changed — **no
+/// clustering**. This is the #43 fix.
 #[tauri::command(async)]
-pub fn library_merge_piles(
+pub fn library_update_pile(
     cat: tauri::State<'_, CatalogState>,
     path: String,
-    survivor: Option<String>,
-    files: Vec<String>,
-    remove: Vec<String>,
+    actor: storylight_catalog::Actor,
+    uuid: Option<String>,
+    images: Option<Vec<String>>,
 ) -> Result<PilePatch, String> {
-    let uuid = cat.0.merge_piles(&path, survivor.as_deref(), &files, &remove).map_err(err)?;
-    let changed = groupings_for(&cat.0, &path, std::slice::from_ref(&uuid))?;
-    Ok(PilePatch { changed, removed: remove.into_iter().filter(|r| r != &uuid).collect() })
+    let before = cat.0.piles_of(&path).map_err(err)?;
+    cat.0.update_pile(uuid.as_deref(), images.as_deref(), actor, Some(&path)).map_err(err)?;
+    let after = cat.0.piles_of(&path).map_err(err)?;
+    diff_patch(&cat.0, &path, &before, &after)
 }
 
 /// Read one collection and cluster it into groupings, applying any stored
