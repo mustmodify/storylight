@@ -1,7 +1,7 @@
-//! Print a machine-health snapshot — raw readings beside grades — so the
+//! Print a machine-health snapshot — raw readings beside scores — so the
 //! placeholder thresholds in `crates/metrics` can be calibrated against a real
 //! machine under real load. Run it while a scan or import is going to see how
-//! the grades move.
+//! the scores move.
 //!
 //!   cargo run -p storylight-metrics --example health_check
 //!   cargo run -p storylight-metrics --example health_check -- "E:/Photography"
@@ -24,13 +24,20 @@ fn main() {
     for i in 0..5 {
         std::thread::sleep(std::time::Duration::from_millis(1000));
         let h = mon.sample();
-        println!("--- sample {i} — machine grade {:?} ({:?}) ---", h.gate_min(), h.gate_min().band());
+        let mm = h.gate_min();
+        println!(
+            "--- sample {i} — machine score {:?} (grade {:?}, {:?}) ---",
+            mm.points(),
+            mm.grade(),
+            mm.band()
+        );
         for m in h.metrics() {
             println!(
-                "  {:<10} {:?} ({:?})  {}",
+                "  {:<10} score {:?} (grade {:?}, {:?})  {}",
                 m.kind,
-                m.grade,
-                m.grade.band(),
+                m.score.points(),
+                m.score.grade(),
+                m.score.band(),
                 m.detail
             );
         }

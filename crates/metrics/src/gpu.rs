@@ -7,8 +7,8 @@
 //! later a vendor library such as NVML for temperature) and a stub returning
 //! `None` everywhere else.
 //!
-//! A missing reading degrades to [`crate::Grade::Unknown`], never an error and
-//! never a fabricated middling grade — so a Linux/macOS port compiles and runs
+//! A missing reading degrades to [`crate::Score::Unknown`], never an error and
+//! never a fabricated middling score — so a Linux/macOS port compiles and runs
 //! today with GPU health simply reported as unknown, and filling it in is a
 //! contribution (add a backend here) rather than a rewrite. This matches the
 //! project's "platform bits behind a seam" convention (DXGI swapchain, folder
@@ -19,7 +19,7 @@
 //! deliberately decoupled from `wgpu`/`pipeline`: if the backend needs the
 //! adapter's vendor, it should take it as a parameter, not depend on `pipeline`.
 
-use crate::Grade;
+use crate::Score;
 
 /// A single GPU reading. Every field is optional because a given backend may
 /// expose some and not others (VRAM but not temperature, say).
@@ -34,20 +34,20 @@ pub struct GpuReading {
 }
 
 impl GpuReading {
-    /// Grade this reading, worst-of whatever fields are present. Unknown if the
-    /// reading carries no gradeable field at all.
-    pub fn grade(&self) -> Grade {
-        let mut grades = Vec::new();
+    /// Score this reading, worst-of whatever fields are present. Unknown if the
+    /// reading carries no scorable field at all.
+    pub fn score(&self) -> Score {
+        let mut scores = Vec::new();
         if let Some(u) = self.util {
-            grades.push(grade_fraction_used(u));
+            scores.push(score_fraction_used(u));
         }
         if let Some(v) = self.vram_used_frac {
-            grades.push(grade_fraction_used(v));
+            scores.push(score_fraction_used(v));
         }
         if let Some(t) = self.temp_c {
-            grades.push(grade_temp(t));
+            scores.push(score_temp(t));
         }
-        crate::worst(grades)
+        crate::worst(scores)
     }
 
     pub fn describe(&self) -> String {
@@ -62,7 +62,7 @@ impl GpuReading {
             parts.push(format!("{t:.0}°C"));
         }
         if parts.is_empty() {
-            "no gradeable GPU fields".into()
+            "no scorable GPU fields".into()
         } else {
             parts.join(", ")
         }
@@ -71,7 +71,7 @@ impl GpuReading {
 
 /// A source of GPU readings. `read` returns `None` when no reading is available
 /// (no probe on this OS, or a driver call failed this tick) — the caller maps
-/// that to [`Grade::Unknown`].
+/// that to [`Score::Unknown`].
 pub trait GpuProbe: Send {
     fn read(&self) -> Option<GpuReading>;
 }
@@ -88,7 +88,7 @@ impl GpuProbe for NullProbe {
 
 /// The platform's default probe. Windows will get a DXGI backend here; until
 /// that lands, every platform returns [`NullProbe`] and GPU health reads as
-/// Unknown (excluded from the machine grade).
+/// Unknown (excluded from the machine score).
 pub fn default_probe() -> Box<dyn GpuProbe> {
     // #[cfg(windows)] will branch to a DxgiProbe once implemented.
     Box::new(NullProbe)
@@ -96,9 +96,9 @@ pub fn default_probe() -> Box<dyn GpuProbe> {
 
 // PLACEHOLDER thresholds, like the rest of the crate — not yet calibrated.
 
-/// Grade a "fraction in use" reading (utilisation or VRAM): more used = worse.
-fn grade_fraction_used(frac: f32) -> Grade {
-    Grade::from_score(if frac < 0.50 {
+/// Score a "fraction in use" reading (utilisation or VRAM): more used = worse.
+fn score_fraction_used(frac: f32) -> Score {
+    Score::from_points(if frac < 0.50 {
         4
     } else if frac < 0.70 {
         3
@@ -111,9 +111,9 @@ fn grade_fraction_used(frac: f32) -> Grade {
     })
 }
 
-/// Grade a die temperature: hotter = worse. Rough consumer-GPU bands.
-fn grade_temp(temp_c: f32) -> Grade {
-    Grade::from_score(if temp_c < 60.0 {
+/// Score a die temperature: hotter = worse. Rough consumer-GPU bands.
+fn score_temp(temp_c: f32) -> Score {
+    Score::from_points(if temp_c < 60.0 {
         4
     } else if temp_c < 75.0 {
         3

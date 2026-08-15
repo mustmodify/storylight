@@ -793,17 +793,17 @@ fn sharpness_cached(path: &str) -> Option<Sharpness> {
 pub struct Issue {
     /// Stable slug: "soft", "underexposed", "eyes-closed", …
     pub kind: String,
-    /// This issue's grade, 0 (severe) .. 3 (minor), on the same 0 (worst) ..
+    /// This issue's score, 0 (severe) .. 3 (minor), on the same 0 (worst) ..
     /// 4 (best) scale as the overall frame score and the system-health metrics
     /// (`crates/metrics`). An issue is only recorded when it drags a frame
-    /// below 4, so a grade of 4 never appears here.
-    pub grade: u8,
+    /// below 4, so a score of 4 never appears here.
+    pub score: u8,
     /// Short human phrase for a tooltip.
     pub detail: String,
 }
 
 /// A frame's overall quality, 0 (worst) .. 4 (best), with the issues behind it.
-/// The score is the **lowest** issue grade — the weakest link, the same
+/// The score is the **lowest** issue score — the weakest link, the same
 /// aggregation the health metrics use — or 4 when the frame has no issues.
 #[derive(Clone, Debug, Serialize)]
 pub struct FrameQuality {
@@ -812,14 +812,14 @@ pub struct FrameQuality {
 }
 
 /// Bucket a best-region sharpness (variance of Laplacian on the 1000px preview)
-/// into a 0 (probably useless) .. 4 (tack sharp) grade — the same 0-worst ..
+/// into a 0 (probably useless) .. 4 (tack sharp) score — the same 0-worst ..
 /// 4-best scale the frame score and the health metrics use. Absolute thresholds
 /// fitted to JW's hand-labelled frames — 7569/7570 = 0, 7670/7671 = 2,
 /// 7673/7674 = 4 — rather than to the collection's distribution, so "useless"
 /// means genuinely soft, not merely worst-in-batch. Caveat: absolute VoL rises
 /// with sensor noise, so high-ISO frames can read too sharp; recalibrate with
 /// more labels.
-pub fn sharpness_grade(best_region: f64) -> u8 {
+pub fn sharpness_score(best_region: f64) -> u8 {
     if best_region >= 700.0 {
         4
     } else if best_region >= 420.0 {
@@ -837,13 +837,13 @@ pub fn sharpness_grade(best_region: f64) -> u8 {
 pub fn frame_issues(path: &str) -> Vec<Issue> {
     let mut issues = Vec::new();
     if let Some(s) = sharpness_cached(path) {
-        let grade = sharpness_grade(s.best_region);
+        let score = sharpness_score(s.best_region);
         // An issue is recorded only when it pulls the frame below a clean 4.
-        if grade < 4 {
+        if score < 4 {
             issues.push(Issue {
                 kind: "soft".into(),
-                grade,
-                detail: match grade {
+                score,
+                detail: match score {
                     0 => "probably too soft to use".into(),
                     1 => "soft — a challenge to recover".into(),
                     2 => "a little soft — usable with work".into(),
@@ -883,7 +883,7 @@ pub fn collection_quality_progress(
             .filter_map(|p| {
                 let name = p.file_name()?.to_string_lossy().into_owned();
                 let issues = frame_issues(&p.to_string_lossy());
-                let score = issues.iter().map(|i| i.grade).min().unwrap_or(4);
+                let score = issues.iter().map(|i| i.score).min().unwrap_or(4);
                 progress.fetch_add(1, Relaxed);
                 Some((name, FrameQuality { score, issues }))
             })

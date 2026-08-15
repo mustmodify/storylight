@@ -1,4 +1,4 @@
-# Design — the task system, health metrics, and the 0–4 grade
+# Design — the task system, health metrics, and the 0–4 score
 
 Status: **design, mostly unbuilt.** This is the forward plan for how Storylight
 runs background work — a decision record, not a description of what exists.
@@ -45,14 +45,14 @@ mechanism against the principle it serves — and so a mechanism that traces to
   changed and streams partial results as they form (`ScanBuffer`, §3); and an
   action is **never** implemented by awaiting a chore — the merge-then-rescan
   weld is the violation this rule condemns (§3).
-- **Principle 2 (don't redden the machine) drives:** the 0–4 health grade,
+- **Principle 2 (don't redden the machine) drives:** the 0–4 health score,
   gated **per resource** (with the whole-machine `min` as a status badge, not
   the gate — §7, §15 O1); the adjustable/AIMD concurrency cap; per-resource caps
   and the kept `index_pool` isolation; and sample-on-a-cadence so measuring
   health is itself cheap (§7).
 - **Principle 3 (actions beat chores, and stay small) drives:** per-resource
   queues with an action lane so an action jumps ahead of 4097 queued chores
-  (§7); the dispatch gate that checks *action-ness before* the health grade, so
+  (§7); the dispatch gate that checks *action-ness before* the health score, so
   principle 3 sits above principle 2 (§7); and the "no action big enough to
   wait long" clause, which forces decomposition — the merge writes and returns,
   a debounced re-cluster reacts (§3) — and one-transaction mutations (§4).
@@ -321,7 +321,7 @@ not for navigation.
 
 ---
 
-## 7. Concurrency, resources, and the health grade
+## 7. Concurrency, resources, and the health score
 
 ### Per-resource queues, not one global queue
 
@@ -376,75 +376,75 @@ not (the idea from `congestion-limiter`; token/outcome API worth mirroring).
 The library itself is *not* a dependency. Take the control loop, write the
 signal ourselves — **but the review (§15, O2/O3) sharpened *which* signal.**
 A control loop needs a signal its actuator can *move*. The whole-machine health
-grade is the right signal for the **gate** (should chores run at all — an
+score is the right signal for the **gate** (should chores run at all — an
 exogenous "the machine is busy" is exactly what principle 2 asks about), but it
 is the *wrong* signal for the **AIMD cap**: when another app dominates the
-machine, lowering Storylight's cap barely moves an exogenous grade, so the loop
+machine, lowering Storylight's cap barely moves an exogenous score, so the loop
 is open and cannot converge. If AIMD is adopted, run it on something Storylight
 *can* move — its own dispatch-to-completion latency or per-resource queue depth
-— not the exogenous grade. And because the grade is bucketed and sampled every
+— not the exogenous score. And because the score is bucketed and sampled every
 1–2 s, additive-increase must probe cautiously (increase only after N
 consecutive green samples with margin; treat yellow as the buffer that keeps the
 probe out of orange) or it overshoots the setpoint into the orange band
 principle 2 forbids. All of this is scheduler-pass work; the cap ships as a
 fixed integer for now.
 
-### Health metrics — the 0–4 grade (JW)
+### Health metrics — the 0–4 score (JW)
 
 JW's aggregation pattern: one metric per subsystem — `MemoryMetric`,
 `StorageMetric`, `ProcessorMetric`, `GpuMetric` — each carrying **raw readings
-plus a 0–4 grade**: 0 = F = red, 1 = D = orange, 2 = C = yellow, 3 = B = green,
+plus a 0–4 score**: 0 = F = red, 1 = D = orange, 2 = C = yellow, 3 = B = green,
 4 = A = green (4 rarely reached; the discrimination that matters is all at the
 bottom). JW has found this a good way to aggregate heterogeneous status into
-one comparable grade. It matches the shape already in the app — the frame
-quality score is raw signal + a small-integer grade — and after the §11 remap
+one comparable score. It matches the shape already in the app — the frame
+quality score is raw signal + a small-integer score — and after the §11 remap
 both use **0–4 with high = good**, so a reader learns one idea.
 
 Implementation notes (this session):
 
 - **Aggregate by the weakest link, not the average** — but per resource, not
   globally. Memory A + storage F averages to C, but you are in trouble — the F
-  must win. So the *whole-machine* grade is `min(known grades)`. **The
+  must win. So the *whole-machine* score is `min(known scores)`. **The
   adversarial review (§15, O1) caught a real error in the first draft: that
   global min must NOT be the dispatch-gate rule.** Reducing four per-resource
-  grades to one global min throws away the per-resource routing the queues have
+  scores to one global min throws away the per-resource routing the queues have
   and over-throttles — a GPU at F would shed a queued catalog write that touches
   no GPU. So: the global min is a **status-badge readout** ("is the machine
-  red?"); the **gate** for a queued task reads `min(grade[its resource],
-  grade[memory])` (only memory is truly global). As built, `crates/metrics`
-  ships the per-subsystem grades and a `worst()`/`gate_min()` helper *labelled*
+  red?"); the **gate** for a queued task reads `min(score[its resource],
+  score[memory])` (only memory is truly global). As built, `crates/metrics`
+  ships the per-subsystem scores and a `worst()`/`gate_min()` helper *labelled*
   as the badge, never as the gate contract — the gate itself belongs to the
   unbuilt scheduler. (This weakest-link `min` is the same rule the frame score
   uses in §10 — one aggregation idea across both systems.)
 - **Unknown is excluded, not neutralised** (§15, O5). A subsystem that can't be
-  read (no GPU probe on this OS, a failed driver call) is `Grade::Unknown` and
+  read (no GPU probe on this OS, a failed driver call) is `Score::Unknown` and
   is **dropped from the min**, never fed in as a middling value — a fake neutral
   would either throttle forever on a machine that can't read its GPU, or mask a
   real red. `worst()` returns `Unknown` only when *everything* is unknown.
 - **A minimum-forward-progress floor** (§15, C5+O4). A hard stop on a
-  whole-machine grade would let an unrelated app hold the machine at orange and
+  whole-machine score would let an unrelated app hold the machine at orange and
   starve Storylight's own scans forever — breaking `docs/async.md`'s "background
   work always finishes" and the continue-don't-cancel contract. So the hard stop
-  is reserved for grade 0; at grade 1 at least a slow trickle of chores runs so
+  is reserved for score 0; at score 1 at least a slow trickle of chores runs so
   scans converge. "Always finishes" means "finishes once capacity returns," and
   per-frame signatures bank incrementally so a throttled scan loses no durable
   work.
 - **The band is most of the hysteresis.** A raw GPU-util number flapping
-  78/82/79 is noise; bucketed to a grade it sits at 2. Only add explicit
+  78/82/79 is noise; bucketed to a score it sits at 2. Only add explicit
   "must persist N samples" at the boundaries, where a value straddles two
-  grades. Ramp the cap **down fast, up slow.**
+  scores. Ramp the cap **down fast, up slow.**
 - **Sample on a cadence, read cheaply.** The monitor *service* samples every
-  1–2 s (driver/`sysinfo` reads have real cost) and stores the grades; the
-  dispatch gate reads the last-known grade and never triggers a fresh sample.
+  1–2 s (driver/`sysinfo` reads have real cost) and stores the scores; the
+  dispatch gate reads the last-known score and never triggers a fresh sample.
   (Built: `Monitor` owns the `sysinfo::System` so CPU deltas work between
-  samples; `sample()` refreshes and grades.)
+  samples; `sample()` refreshes and scores.)
 
 The gate, in order (the taskmill dispatch-gate shape, ordered by our
 principles): **is this an action?** (jump the queue — principle 3) → **is a
-slot free?** → **grade ≥ threshold for this task's resource?** (principle 2).
-Grade 0 sheds load; grade 1 stops *new* chores but keeps the forward-progress
+slot free?** → **score ≥ threshold for this task's resource?** (principle 2).
+Score 0 sheds load; score 1 stops *new* chores but keeps the forward-progress
 trickle; 2 throttles (inject pauses / lower the cap); 3–4 full speed. Actions
-always jump ahead of the grade check — principle 3 sits above principle 2.
+always jump ahead of the score check — principle 3 sits above principle 2.
 
 Placement (map): a new **leaf crate `crates/metrics`** (built), depending on no
 internal crate, consumable by both the shell and `slcli`. `sysinfo` (0.33)
@@ -452,15 +452,15 @@ covers CPU/memory/disk cross-platform; **GPU util/heat has no portable crate**,
 so it sits behind a `GpuProbe` trait (built, in `gpu.rs`) with a `#[cfg(windows)]`
 DXGI backend *to come* (the `windows` crate is already locked) and a `NullProbe`
 returning `None` today on every platform. A missing GPU reading is `Unknown`
-(excluded from the grade), **never an error** — a Linux/macOS port compiles and
+(excluded from the score), **never an error** — a Linux/macOS port compiles and
 runs with GPU health "unknown", and filling in the DXGI backend is a
 contribution, not a rewrite.
 
 > **Built vs designed.** `crates/metrics` ships as a *sensor only*: the four
-> graded metrics, the `Unknown`-excluding `worst()`, the `GpuProbe` seam, and a
+> scored metrics, the `Unknown`-excluding `worst()`, the `GpuProbe` seam, and a
 > calibration harness (`examples/health_check`). It does **not** contain the
 > AIMD controller, the dispatch gate, or any actuation — those are the scheduler
-> pass. The grade thresholds in it are **placeholders, not yet calibrated**
+> pass. The score thresholds in it are **placeholders, not yet calibrated**
 > against a real machine under load (unlike the sharpness thresholds, which are
 > fitted); the harness exists to fit them later.
 
@@ -530,14 +530,14 @@ to prove the DataProduct abstraction before saliency maps are built on it.
 ## 10. The 0–4 frame-score remap (first concrete build)
 
 JW: change the frame quality score from 1–5 to 0–4. Polarity (JW, this
-session): **0 = worst, 4 = best**, matching the health grade — a frame grades
+session): **0 = worst, 4 = best**, matching the health score — a frame scores
 like a subsystem (4 = tack-sharp A, 0 = useless F). Not persisted anywhere
 (no schema column, no XMP, computed on demand), so **no migration** — code and
 docs only. The blake3-keyed on-disk `sharpness/*.txt` caches store the raw VoL
-floats, not the grade, and stay valid (re-bucketed live).
+floats, not the score, and stay valid (re-bucketed live).
 
-The polarity flip does real conceptual good: the frame's overall grade becomes
-**`min(issue grades)` — the weakest issue sets the grade** — the same
+The polarity flip does real conceptual good: the frame's overall score becomes
+**`min(issue scores)` — the weakest issue sets the score** — the same
 weakest-link aggregation as the health metrics (§7). One aggregation rule
 across both systems.
 
@@ -547,9 +547,9 @@ Lockstep chain (all move together or the scale ends up half-remapped):
    thresholds 700/420/250/140 are **not** part of the scale and stay fixed;
    only the bucket numbers shift, and invert (≥700 → 4, <140 → 0).
 2. `frame_issues` (`lib.rs:830`) — the emit gate and the detail-wording match
-   arms are old-scale; re-express against grade (low = severe).
+   arms are old-scale; re-express against score (low = severe).
 3. `collection_quality_progress` (`lib.rs:878`) — `…max().unwrap_or(1)` becomes
-   `…min().unwrap_or(4)`: no issues ⇒ grade 4 (A), and worst issue dominates.
+   `…min().unwrap_or(4)`: no issues ⇒ score 4 (A), and worst issue dominates.
 4. `Issue.severity` / `FrameQuality.score` (`lib.rs:798`, `:802`) docs, and the
    `library_quality` command doc (`library_cmds.rs:722`).
 5. `ui/library.js` `paintQualityBadges` (~`:844`): the visibility gate, the
@@ -577,9 +577,9 @@ it touches updated in the same commit.
 1. **`busy_timeout` + a read connection split** on the catalog (§7). Smallest,
    highest-value, unblocks nothing else but fixes the measured top risk.
 2. **The 0–4 frame-score remap** (§10). Self-contained; the score consistency
-   the metrics grade wants.
+   the metrics score wants.
 3. **`crates/metrics`** (§7): the three `sysinfo` metrics + the `GpuProbe`
-   seam + the 0–4 grade + `min` aggregation, with a unit-tested grading fn and
+   seam + the 0–4 score + `min` aggregation, with a unit-tested scoring fn and
    an `examples/` calibration harness (mirroring `crates/library/examples/`).
    Greenfield, no dependents yet — safe to land before the scheduler consumes
    it.
@@ -612,10 +612,10 @@ slot whenever.
 | 10 | Completion counts terminal outcomes, parent outlives execution | this session | A child that panics without reporting would hang a success-only counter | — |
 | 11 | One cancellation id = the sequence id; drop-queued vs cooperative-yield | JW (key) / this session (split) | Cheap output is better finished than abandoned; only long chores need real interruption | — |
 | 12 | Continue-don't-cancel on navigation | prior (memory) | Banking the fingerprint cache makes the next visit instant | — (JW product contract) |
-| 13 | Health metrics as raw + 0–4 grade | JW | JW's proven aggregation pattern; matches the frame-score shape | — (JW preference) |
-| 14 | Score polarity 0=worst … 4=best | JW | Consistency with the health grade; unifies `min` aggregation | — (JW product call) |
+| 13 | Health metrics as raw + 0–4 score | JW | JW's proven aggregation pattern; matches the frame-score shape | — (JW preference) |
+| 14 | Score polarity 0=worst … 4=best | JW | Consistency with the health score; unifies `min` aggregation | — (JW product call) |
 | 15 | Weakest-link `min`, but **per-resource gate** + global-min is only a status badge (revised after review, §15 O1/O5) | this session | Global min throws away per-resource routing and over-throttles (GPU-F blocks a catalog write); unknown excluded so it can't throttle-forever or mask a red | Evidence a weighted aggregate predicts trouble better than per-resource min |
-| 16 | Whole-machine grade for the **gate**; AIMD cap (if adopted) runs on an **endogenous** signal, not the grade (revised after review, §15 O2/O3) | this session | A controller needs a signal it can move; the exogenous grade suits the gate but leaves an AIMD loop open | — (gate); adopt-AIMD-at-all is the reversible part |
+| 16 | Whole-machine score for the **gate**; AIMD cap (if adopted) runs on an **endogenous** signal, not the score (revised after review, §15 O2/O3) | this session | A controller needs a signal it can move; the exogenous score suits the gate but leaves an AIMD loop open | — (gate); adopt-AIMD-at-all is the reversible part |
 | 17 | Build the scheduler; don't adopt taskmill/Fang/Apalis | this session | All require `Serialize`+persistence; tasks hold `Arc<Catalog>`/`wgpu::Device`; taskmill mandates SQLite we don't want | A candidate emerges that's in-process, non-serializing, streaming-native, with cooperative pause |
 | 18 | One writer thread owning the connection + batch | **prior session** | Serialize writes, batch fsync | A reader/writer split alone suffices because writes are already rare/short (measure) |
 | 19 | `busy_timeout` + reads get their own connection(s) | this session | Reads serialize against reads today; `--mcp` is a real 2nd process with no timeout | — (measured correctness fix) |
@@ -636,7 +636,7 @@ slot whenever.
   token/outcome API are worth mirroring; the library itself is not a dependency.
   (Note the review's correction, §15 O3: an AIMD *controller*, if adopted, wants
   an **endogenous** signal it can move — Storylight's own latency/queue depth —
-  while the whole-machine grade is for the *gate*. The two signals are for two
+  while the whole-machine score is for the *gate*. The two signals are for two
   different mechanisms; don't use one for the other.)
 - **A destructive image-edit job type** — #5. The pipeline is non-destructive
   by design.
@@ -694,11 +694,11 @@ to what was built.
 
 | id | objection (abbrev.) | resolution | for |
 |---|---|---|---|
-| O1 | Global `min(all grades)` as the gate discards per-resource routing; GPU-F blocks a catalog write | Gate per resource (`min(grade[R], grade[memory])`); global min is a status badge only. Applied to §7 and the built crate. | scheduler |
-| O5 | GpuProbe "None → neutral grade" throttles forever (stub) or masks a red (transient) | `Unknown` is excluded from the min, never a number. Built that way (`Option`/`worst()`). | done in crate |
-| C5+O4 | A whole-machine gate lets an unrelated app starve Storylight's scans forever ("always finishes" broken) | Forward-progress floor: hard-stop only at grade 0; a trickle at grade 1. "Always finishes" = "once capacity returns". §7 amended. | scheduler |
-| O2 | AIMD probes upward but the grade is sampled every 1–2 s, so the cap overshoots into orange | Additive-increase only after N green samples with margin; yellow is the buffer. §7 amended. | scheduler |
-| O3 | AIMD on an exogenous whole-machine signal is an open loop that can't converge | Gate uses the whole-machine grade; an AIMD *controller* uses an endogenous signal (own latency/queue depth). §7 + #16 amended. | scheduler |
+| O1 | Global `min(all scores)` as the gate discards per-resource routing; GPU-F blocks a catalog write | Gate per resource (`min(score[R], score[memory])`); global min is a status badge only. Applied to §7 and the built crate. | scheduler |
+| O5 | GpuProbe "None → neutral score" throttles forever (stub) or masks a red (transient) | `Unknown` is excluded from the min, never a number. Built that way (`Option`/`worst()`). | done in crate |
+| C5+O4 | A whole-machine gate lets an unrelated app starve Storylight's scans forever ("always finishes" broken) | Forward-progress floor: hard-stop only at score 0; a trickle at score 1. "Always finishes" = "once capacity returns". §7 amended. | scheduler |
+| O2 | AIMD probes upward but the score is sampled every 1–2 s, so the cap overshoots into orange | Additive-increase only after N green samples with margin; yellow is the buffer. §7 amended. | scheduler |
+| O3 | AIMD on an exogenous whole-machine signal is an open loop that can't converge | Gate uses the whole-machine score; an AIMD *controller* uses an endogenous signal (own latency/queue depth). §7 + #16 amended. | scheduler |
 | O6+TAX-7 | The global cap governs the pool boundary but can't preempt an in-flight `par_iter` | Pool-boundary contract: cap governs task admission per resource; rayon governs work-items; ProcessorMetric throttles the index pool width / injects yields — never by counting par_iter items. | scheduler §4/§7 |
 | C1 | Batching user flags/edits regresses durability (each flag is durable now); "cheap to redo" is false for culling | User-originated mutations commit **synchronously** (batch size 1 on the action lane); batch only chore/reconciliation bookkeeping. Correct #1's "cheap to redo" to exclude irreproducible culling. | scheduler §5/§7 |
 | C4 | A large chore batch mid-commit blocks a user's flag (transactions aren't preemptible) — breaks "no action waits long" | Bound batch size by the action-latency budget as a first-class input, or a short-transaction fast path between chore sub-batches. §7 wording softened. | scheduler §7 |
