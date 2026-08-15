@@ -181,6 +181,134 @@ fn seed_sidecars(cat: &storylight_catalog::Catalog, dir: &str) {
     }
 }
 
+/// The Load pass: read EXIF capture times for images this collection hasn't
+/// loaded yet and store them (incremental — loaded images are skipped).
+/// Best-effort; a failure is logged, not fatal.
+fn run_load(cat: &storylight_catalog::Catalog, path: &str) {
+    let known: std::collections::HashSet<String> = cat
+        .images_of(path)
+        .map(|v| v.into_iter().filter(|i| i.captured_at.is_some()).map(|i| i.filename).collect())
+        .unwrap_or_default();
+    let loaded = lib::load_captures(path, &known);
+    if loaded.is_empty() {
+        return;
+    }
+    let batch: Vec<storylight_catalog::LoadedImage> = loaded
+        .into_iter()
+        .map(|c| storylight_catalog::LoadedImage { path: c.path, captured_at: c.captured_at })
+        .collect();
+    if let Err(e) = cat.load_images(&batch) {
+        applog::warn("proc", &format!("load capture times failed: {e}"));
+    }
+}
+
+/// Cache the just-clustered result so the next open reads it instead of
+/// re-clustering. Only draft groupings are written; kept piles already live in
+/// the catalog (they came from it). Best-effort.
+fn persist_draft_piles(cat: &storylight_catalog::Catalog, path: &str, decorated: &[lib::Grouping]) {
+    let drafts: Vec<storylight_catalog::NewDraftPile> = decorated
+        .iter()
+        .filter(|g| !g.is_pile)
+        .map(|g| storylight_catalog::NewDraftPile {
+            name: g.name.clone(),
+            files: g.frames.iter().map(|f| f.filename.clone()).collect(),
+        })
+        .collect();
+    if let Err(e) = cat.replace_draft_piles(path, &drafts) {
+        applog::warn("proc", &format!("persist draft piles failed: {e}"));
+    }
+}
+
+/// Off the caller's thread: run Load and cache the clustered result, so a scan
+/// returns to the UI at once and the next open is instant. A chore, not
+/// something the user waits on.
+fn cache_after_scan(
+    cat: std::sync::Arc<storylight_catalog::Catalog>,
+    path: String,
+    decorated: Vec<lib::Grouping>,
+) {
+    tauri::async_runtime::spawn_blocking(move || {
+        run_load(&cat, &path);
+        persist_draft_piles(&cat, &path, &decorated);
+    });
+}
+
+/// One stored image as a display `Frame`. `size`/`phash` are clustering inputs,
+/// not display data, so they're left empty on the read-from-storage path.
+fn frame_from_stored(img: &storylight_catalog::StoredImage) -> lib::Frame {
+    use chrono::TimeZone;
+    let captured = img
+        .captured_at
+        .and_then(|s| chrono::Local.timestamp_opt(s, 0).single())
+        .map(|t| t.format("%Y-%m-%d %H:%M:%S").to_string())
+        .unwrap_or_default();
+    lib::Frame {
+        path: img.path.clone(),
+        filename: img.filename.clone(),
+        captured,
+        epoch: img.captured_at.unwrap_or(0),
+        size: 0,
+        phash: String::new(),
+    }
+}
+
+/// Open a collection from persisted state — **no clustering**. Returns the
+/// stored piles (draft + kept) as groupings, plus any unpiled image as a
+/// singleton, or an empty vec if the collection has never been scanned (the
+/// caller then falls back to a scan). Current names are re-applied so a rename
+/// made since the last scan shows.
+#[tauri::command(async)]
+pub fn library_open(
+    cat: tauri::State<'_, CatalogState>,
+    path: String,
+) -> Result<Vec<lib::Grouping>, String> {
+    seed_sidecars(&cat.0, &path);
+    let piles = cat.0.piles_of(&path).map_err(err)?;
+    if piles.is_empty() {
+        return Ok(vec![]);
+    }
+    let imgs = cat.0.images_of(&path).map_err(err)?;
+    let by_name: std::collections::HashMap<String, storylight_catalog::StoredImage> =
+        imgs.iter().cloned().map(|i| (i.filename.clone(), i)).collect();
+
+    let mut out: Vec<lib::Grouping> = Vec::new();
+    let mut piled: std::collections::HashSet<String> = std::collections::HashSet::new();
+    for p in &piles {
+        let frames: Vec<lib::Frame> = p
+            .files
+            .iter()
+            .filter_map(|fname| {
+                by_name.get(fname).map(|img| {
+                    piled.insert(fname.clone());
+                    frame_from_stored(img)
+                })
+            })
+            .collect();
+        if let Some(g) =
+            lib::grouping_from_stored(&path, frames, p.name.clone(), !p.draft, Some(p.uuid.clone()))
+        {
+            out.push(g);
+        }
+    }
+    // An image in no pile is unpiled — still in the collection, shown as a
+    // singleton stack rather than dropped.
+    for img in &imgs {
+        if !piled.contains(&img.filename) {
+            if let Some(g) =
+                lib::grouping_from_stored(&path, vec![frame_from_stored(img)], None, false, None)
+            {
+                out.push(g);
+            }
+        }
+    }
+    out.sort_by(|a, b| a.start.cmp(&b.start));
+    // Splits/merges/piles are already baked into the stored piles; only names can
+    // have changed since (rename doesn't re-scan), so re-apply just those.
+    let names = cat.0.names(SCOPE).map_err(err)?;
+    lib::decorate(&mut out, &names);
+    Ok(out)
+}
+
 /// Read one collection and cluster it into groupings, applying any stored
 /// names, merges and splits.
 #[tauri::command(async)]
@@ -192,7 +320,9 @@ pub fn library_scan(
     seed_sidecars(&cat.0, &path);
     let deco = fetch_decoration(&cat.0, &path)?;
     let groupings = lib::scan_collection(&path, params.unwrap_or_default()).map_err(err)?;
-    Ok(apply_stored(groupings, &path, &deco))
+    let decorated = apply_stored(groupings, &path, &deco);
+    cache_after_scan(cat.0.clone(), path.clone(), decorated.clone());
+    Ok(decorated)
 }
 
 /// Like `library_scan`, but runs off the UI thread — on the dedicated index
@@ -349,6 +479,9 @@ pub async fn library_scan_progress(
         decorated.len(),
         fingerprint_ms / 1000.0
     ));
+    // Cache the result (capture times + draft piles) off-thread so the next open
+    // reads it instead of re-clustering.
+    cache_after_scan(cat.0.clone(), path.clone(), decorated.clone());
     Ok(decorated)
 }
 

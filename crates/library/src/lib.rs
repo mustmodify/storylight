@@ -46,6 +46,11 @@ pub struct Grouping {
     /// to dissolve it back into automatic clustering).
     #[serde(default)]
     pub is_pile: bool,
+    /// The persisted pile's stable id, when this grouping was read back from the
+    /// catalog (the handle `update_pile_images` addresses). `None` for a
+    /// grouping produced fresh by a clustering pass, before it is persisted.
+    #[serde(default)]
+    pub uuid: Option<String>,
     pub frames: Vec<Frame>,
 }
 
@@ -385,6 +390,46 @@ pub fn scan_collection_into(
     Ok(cluster_items(dir, items, &params))
 }
 
+/// One image's loaded capture time (the Load pass writes these to the catalog).
+#[derive(Debug, Clone)]
+pub struct LoadedCapture {
+    pub path: String,
+    /// EXIF capture time in unix seconds, falling back to mtime; `None` only if
+    /// neither can be read.
+    pub captured_at: Option<i64>,
+}
+
+/// The Load pass: read each media file's capture time (EXIF, mtime fallback) for
+/// every file under `dir` whose filename is **not** already in `skip`. Runs on
+/// the index pool; each read is panic-safe (rawler can panic on some files).
+/// Incremental by design — pass the filenames already loaded as `skip`.
+pub fn load_captures(dir: &str, skip: &std::collections::HashSet<String>) -> Vec<LoadedCapture> {
+    let root = PathBuf::from(dir);
+    let paths: Vec<PathBuf> = walkdir::WalkDir::new(&root)
+        .max_depth(1)
+        .into_iter()
+        .filter_map(|e| e.ok())
+        .filter(|e| e.file_type().is_file() && is_media(e.path()))
+        .filter(|e| {
+            e.path()
+                .file_name()
+                .map(|f| !skip.contains(f.to_string_lossy().as_ref()))
+                .unwrap_or(false)
+        })
+        .map(|e| e.into_path())
+        .collect();
+    index_pool().install(|| {
+        paths
+            .par_iter()
+            .map(|p| LoadedCapture {
+                path: storylight_ingest::pathkey::from_path(p),
+                captured_at: storylight_ingest::capture::capture_time(p)
+                    .or_else(|| storylight_ingest::capture::mtime_of(p)),
+            })
+            .collect()
+    })
+}
+
 /// Fingerprint a single frame: identity from fs metadata, signature from the
 /// on-disk cache (decoding the preview only on a cache miss).
 ///
@@ -509,6 +554,29 @@ pub fn cluster_items(dir: &str, mut items: Vec<(Frame, Signature)>, params: &Gro
     out
 }
 
+/// Rebuild a `Grouping` for display from frames read back out of the catalog
+/// (the Open path — no clustering). Uses the same key/seed/start/end derivation
+/// as a fresh clustering pass, so a pile's identity, name-matching, and scatter
+/// are identical whether it was just clustered or read from storage. `frames`
+/// are sorted by capture time here. Returns `None` for an empty set.
+pub fn grouping_from_stored(
+    dir: &str,
+    mut frames: Vec<Frame>,
+    name: Option<String>,
+    is_pile: bool,
+    uuid: Option<String>,
+) -> Option<Grouping> {
+    if frames.is_empty() {
+        return None;
+    }
+    frames.sort_by(|a, b| a.epoch.cmp(&b.epoch).then(a.filename.cmp(&b.filename)));
+    let mut g = build_grouping(dir, frames.into_iter().map(|f| (f, 0u64)).collect());
+    g.name = name;
+    g.is_pile = is_pile;
+    g.uuid = uuid;
+    Some(g)
+}
+
 fn build_grouping(dir: &str, items: Vec<(Frame, u64)>) -> Grouping {
     let frames: Vec<Frame> = items.into_iter().map(|(f, _)| f).collect();
     let first = frames.first().expect("non-empty grouping");
@@ -524,6 +592,7 @@ fn build_grouping(dir: &str, items: Vec<(Frame, u64)>) -> Grouping {
         name: None,
         seed,
         is_pile: false,
+        uuid: None,
         key,
         frames,
     }

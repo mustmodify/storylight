@@ -416,10 +416,40 @@ async function enterCollection(c, focusFrame) {
 
   const gen = ++scanGen;
   scanActive = true;
-  inflightScans.set(c.path, gen);
   invoke("record_recent_collection", { path: c.path }).catch(() => {});
   showKnownOrProgress();
   loadChildStrip(c);
+
+  // Fast path: read persisted piles, no clustering. A collection scanned before
+  // comes back instantly; only a never-scanned one falls through to a full pass.
+  try {
+    const opened = await invoke("library_open", { path: c.path });
+    if (gen !== scanGen || !openCollection || openCollection.path !== c.path) return; // moved on
+    if (opened && opened.length) {
+      scanActive = false;
+      groupings = opened;
+      groupingsCache.set(c.path, opened);
+      flagMap = await invoke("library_flags", { dir: c.path }).catch(() => ({}));
+      refreshUndecodable(c.path, gen);
+      setTimeout(() => refreshUndecodable(c.path, gen, true), 2500);
+      renderCollection();
+      if (focusFrame) {
+        const g = groupings.find((x) => x.frames.some((f) => f.filename === focusFrame));
+        if (g) {
+          const stackEl = document.querySelector(`.grouping[data-key="${CSS.escape(g.key)}"] .stack`);
+          expandStack(g, stackEl);
+        }
+      }
+      slog(`opened ${c.name} from storage — ${groupings.length} piles`);
+      return;
+    }
+  } catch (e) {
+    slog(`library_open failed for ${c.name}, scanning: ${e}`, "error");
+  }
+
+  // Slow path: never scanned (or storage empty) — cluster now, and the scan
+  // caches its result so the next open takes the fast path.
+  inflightScans.set(c.path, gen);
   slog(`open collection: ${c.name} (${c.count} photos)`);
   const t = performance.now();
   try {
