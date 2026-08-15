@@ -241,20 +241,21 @@ fn persist_and_read(
     }
 }
 
-/// One stored image as a display `Frame`. `size`/`phash` are clustering inputs,
-/// not display data, so they're left empty on the read-from-storage path.
-fn frame_from_stored(img: &storylight_catalog::StoredImage) -> lib::Frame {
+/// A display `Frame` for one image, resolved from its filename alone. The path
+/// is the collection folder + filename (always resolvable — a pile member need
+/// not have a `photos` row yet); `captured_at` is optional. `size`/`phash` are
+/// clustering inputs, not display data, so they're left empty here.
+fn frame_of(collection_path: &str, filename: &str, captured_at: Option<i64>) -> lib::Frame {
     use chrono::TimeZone;
-    let captured = img
-        .captured_at
+    let captured = captured_at
         .and_then(|s| chrono::Local.timestamp_opt(s, 0).single())
         .map(|t| t.format("%Y-%m-%d %H:%M:%S").to_string())
         .unwrap_or_default();
     lib::Frame {
-        path: img.path.clone(),
-        filename: img.filename.clone(),
+        path: storylight_catalog::canon(&format!("{collection_path}/{filename}")),
+        filename: filename.to_string(),
         captured,
-        epoch: img.captured_at.unwrap_or(0),
+        epoch: captured_at.unwrap_or(0),
         size: 0,
         phash: String::new(),
     }
@@ -271,20 +272,23 @@ fn read_piles(cat: &storylight_catalog::Catalog, path: &str) -> Result<Vec<lib::
         return Ok(vec![]);
     }
     let imgs = cat.images_of(path).map_err(err)?;
-    let by_name: std::collections::HashMap<String, storylight_catalog::StoredImage> =
-        imgs.iter().cloned().map(|i| (i.filename.clone(), i)).collect();
+    // Pile members are stored original-case; photos.filename is lowercased. Key
+    // capture times case-insensitively so a member always finds its time.
+    let cap_by: std::collections::HashMap<String, Option<i64>> =
+        imgs.iter().map(|i| (i.filename.to_ascii_lowercase(), i.captured_at)).collect();
 
     let mut out: Vec<lib::Grouping> = Vec::new();
     let mut piled: std::collections::HashSet<String> = std::collections::HashSet::new();
     for p in &piles {
+        // Resolve every member from its filename — never drop one for lacking a
+        // photos row (that was the "150 piles became 883 singletons" bug).
         let frames: Vec<lib::Frame> = p
             .files
             .iter()
-            .filter_map(|fname| {
-                by_name.get(fname).map(|img| {
-                    piled.insert(fname.clone());
-                    frame_from_stored(img)
-                })
+            .map(|fname| {
+                let lower = fname.to_ascii_lowercase();
+                piled.insert(lower.clone());
+                frame_of(path, fname, cap_by.get(&lower).copied().flatten())
             })
             .collect();
         if let Some(g) =
@@ -296,10 +300,14 @@ fn read_piles(cat: &storylight_catalog::Catalog, path: &str) -> Result<Vec<lib::
     // An image in no pile is unpiled — still in the collection, shown as a
     // singleton stack rather than dropped.
     for img in &imgs {
-        if !piled.contains(&img.filename) {
-            if let Some(g) =
-                lib::grouping_from_stored(path, vec![frame_from_stored(img)], None, false, None)
-            {
+        if !piled.contains(&img.filename.to_ascii_lowercase()) {
+            if let Some(g) = lib::grouping_from_stored(
+                path,
+                vec![frame_of(path, &img.filename, img.captured_at)],
+                None,
+                false,
+                None,
+            ) {
                 out.push(g);
             }
         }
