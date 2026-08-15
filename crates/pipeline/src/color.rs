@@ -50,12 +50,27 @@ use rawler::RawImage;
 const PASSTHROUGH: [[f32; 3]; 3] = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
 
 /// A named starting point for colour.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug)]
 pub struct ColorProfile {
     /// Shown in the UI. The user picks by this.
     pub name: String,
-    /// Camera RGB (white-balanced) to linear sRGB.
+    /// Camera RGB (white-balanced) to linear sRGB. The whole profile when
+    /// `look` is None; the first step of it when not.
     pub cam_to_srgb: [[f32; 3]; 3],
+    /// Adobe's taste, when this profile came from a `.dcp`.
+    ///
+    /// Not optional decoration: Adobe's forward matrix is deliberately
+    /// conservative and the tables supply the saturation, so a DCP profile
+    /// rendered without its look is flatter than no profile at all.
+    pub look: Option<crate::dcp::Look>,
+}
+
+impl PartialEq for ColorProfile {
+    /// By name — two profiles with the same name are the same profile, and the
+    /// tables are large enough that comparing them elementwise would be silly.
+    fn eq(&self, other: &Self) -> bool {
+        self.name == other.name
+    }
 }
 
 impl ColorProfile {
@@ -71,13 +86,25 @@ impl ColorProfile {
 
     /// The do-nothing profile: camera numbers straight through.
     pub fn passthrough() -> Self {
-        Self { name: "Camera (uncorrected)".into(), cam_to_srgb: PASSTHROUGH }
+        Self { name: "Camera (uncorrected)".into(), cam_to_srgb: PASSTHROUGH, look: None }
+    }
+
+    /// Build from a parsed Adobe profile.
+    pub fn from_dcp(d: &crate::dcp::Dcp, slot: usize) -> Option<Self> {
+        Some(Self {
+            name: d.name.clone(),
+            cam_to_srgb: d.cam_to_srgb(slot)?,
+            look: d.look(slot),
+        })
     }
 
     /// Apply to one white-balanced camera pixel. The CPU demosaic uses this;
     /// the GPU shader does the same arithmetic in `demosaic.wgsl`. Keeping one
     /// definition is what stops the two paths drifting apart.
     pub fn apply(&self, cam: [f32; 3]) -> [f32; 3] {
+        if let Some(look) = &self.look {
+            return look.apply(cam);
+        }
         let m = &self.cam_to_srgb;
         [
             m[0][0] * cam[0] + m[0][1] * cam[1] + m[0][2] * cam[2],
@@ -94,10 +121,15 @@ impl ColorProfile {
 /// so an unknown camera renders as it did before rather than turning black.
 pub fn camera_neutral(raw: &RawImage) -> ColorProfile {
     match solve_for_scene(raw) {
-        Some(xyz2cam) => ColorProfile { name: "Camera neutral".into(), cam_to_srgb: compose(xyz2cam) },
+        Some(xyz2cam) => ColorProfile {
+            name: "Camera neutral".into(),
+            cam_to_srgb: compose(xyz2cam),
+            look: None,
+        },
         None => ColorProfile {
             name: "Camera (no profile available)".into(),
             cam_to_srgb: PASSTHROUGH,
+            look: None,
         },
     }
 }
@@ -282,7 +314,7 @@ mod tests {
                 "row {i} sums to {sum}, not 1.0 — a profile whose rows don't sum to 1 tints greys"
             );
         }
-        let p = ColorProfile { name: "t".into(), cam_to_srgb: m };
+        let p = ColorProfile { name: "t".into(), cam_to_srgb: m, look: None };
         let out = p.apply([0.5, 0.5, 0.5]);
         for c in out {
             assert!((c - 0.5).abs() < 1e-4, "mid grey came out {out:?}, expected neutral");

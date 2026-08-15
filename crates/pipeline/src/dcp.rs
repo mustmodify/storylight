@@ -268,8 +268,59 @@ impl Dcp {
         Some(mul(&PROPHOTO_TO_SRGB, pp))
     }
 
+    /// Bundle this profile's taste for the render path, with the matrix steps
+    /// pre-multiplied.
+    pub fn look(&self, slot: usize) -> Option<Look> {
+        let fm = self.forward_matrix[slot.min(1)]?;
+        let mut cam_to_prophoto = [[0.0f32; 3]; 3];
+        for (i, row) in cam_to_prophoto.iter_mut().enumerate() {
+            for (j, cell) in row.iter_mut().enumerate() {
+                *cell = (0..3).map(|k| PCS_D50_TO_PROPHOTO[i][k] * fm[k][j]).sum();
+            }
+        }
+        Some(Look {
+            cam_to_prophoto,
+            prophoto_to_srgb: PROPHOTO_TO_SRGB,
+            hue_sat_map: self.hue_sat_map[slot.min(1)]
+                .clone()
+                .or_else(|| self.hue_sat_map[0].clone()),
+            tone_curve: self.tone_curve.clone(),
+            look_table: self.look_table.clone(),
+        })
+    }
+
     pub fn has_forward_matrix(&self) -> bool {
         self.forward_matrix.iter().any(Option::is_some)
+    }
+}
+
+/// Everything a DCP contributes beyond its matrix — the part that makes it
+/// look like Adobe rather than like a bare matrix.
+#[derive(Clone, Debug)]
+pub struct Look {
+    /// Camera RGB straight to the reference space, matrix and PCS step folded
+    /// into one so the shader does a single multiply.
+    pub cam_to_prophoto: [[f32; 3]; 3],
+    pub prophoto_to_srgb: [[f32; 3]; 3],
+    pub hue_sat_map: Option<Table>,
+    pub tone_curve: Option<Vec<[f32; 2]>>,
+    pub look_table: Option<Table>,
+}
+
+impl Look {
+    /// Camera RGB (white-balanced) to linear sRGB, in Adobe's order.
+    pub fn apply(&self, cam: [f32; 3]) -> [f32; 3] {
+        let mut pp = mul(&self.cam_to_prophoto, cam);
+        if let Some(t) = &self.hue_sat_map {
+            pp = t.apply(pp);
+        }
+        if let Some(c) = &self.tone_curve {
+            pp = [apply_curve(c, pp[0]), apply_curve(c, pp[1]), apply_curve(c, pp[2])];
+        }
+        if let Some(t) = &self.look_table {
+            pp = t.apply(pp);
+        }
+        mul(&self.prophoto_to_srgb, pp)
     }
 }
 
