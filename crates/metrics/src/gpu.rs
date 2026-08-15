@@ -99,29 +99,29 @@ pub fn default_probe() -> Box<dyn GpuProbe> {
 /// Score a "fraction in use" reading (utilisation or VRAM): more used = worse.
 fn score_fraction_used(frac: f32) -> Score {
     Score::from_points(if frac < 0.50 {
-        4
+        4.0
     } else if frac < 0.70 {
-        3
+        3.0
     } else if frac < 0.85 {
-        2
+        2.0
     } else if frac < 0.95 {
-        1
+        1.0
     } else {
-        0
+        0.0
     })
 }
 
 /// Score a die temperature: hotter = worse. Rough consumer-GPU bands.
 fn score_temp(temp_c: f32) -> Score {
     Score::from_points(if temp_c < 60.0 {
-        4
+        4.0
     } else if temp_c < 75.0 {
-        3
+        3.0
     } else if temp_c < 83.0 {
-        2
+        2.0
     } else if temp_c < 90.0 {
-        1
+        1.0
     } else {
-        0
+        0.0
     })
 }

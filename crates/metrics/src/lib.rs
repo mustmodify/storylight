@@ -43,46 +43,51 @@ use serde::Serialize;
 pub mod gpu;
 pub use gpu::{GpuProbe, GpuReading};
 
-/// A health **score**: points 0 (worst / F / red) .. 4 (best / A / green), or
-/// `Unknown` for a subsystem that could not be read. The number is the score;
-/// the A–F letter ([`Score::grade`]) and the colour ([`Score::band`]) are read
-/// off it. Never compare or `min` `Unknown` directly — use [`worst`], which
-/// excludes it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+/// A health **score**: a *decimal* on 0.0 (worst / F / red) .. 4.0 (best / A /
+/// green), or `Unknown` for a subsystem that could not be read. It is a float
+/// on purpose — scores are routinely computed continuously ("4.0 less 0.1 for
+/// every N…"), so an integer would throw the fractions away. The number is the
+/// score; the A–F letter ([`Score::grade`]) and the colour ([`Score::band`]) are
+/// read off it by rounding. Never compare or `min` `Unknown` directly — use
+/// [`worst`], which excludes it. (No `Eq`/`Hash`: it wraps an `f32`.)
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Score {
-    /// Points, 0..=4.
-    Points(u8),
+    /// Points, a decimal clamped to 0.0..=4.0.
+    Points(f32),
     Unknown,
 }
 
 impl Score {
-    /// The numeric score 0..=4, or `None` for [`Score::Unknown`].
-    pub fn points(self) -> Option<u8> {
+    /// The numeric score 0.0..=4.0, or `None` for [`Score::Unknown`].
+    pub fn points(self) -> Option<f32> {
         match self {
             Score::Points(p) => Some(p),
             Score::Unknown => None,
         }
     }
 
-    /// Build a score from a 0..=4 point value; anything above 4 clamps to 4.
-    pub fn from_points(p: u8) -> Score {
-        Score::Points(p.min(4))
+    /// Build a score from a point value, clamped to 0.0..=4.0.
+    pub fn from_points(p: f32) -> Score {
+        Score::Points(p.clamp(0.0, 4.0))
     }
 
-    /// The A–F letter grade this score reads as, or `None` if unknown.
+    /// The A–F letter grade this score reads as (rounded to the nearest whole
+    /// point), or `None` if unknown.
     pub fn grade(self) -> Option<char> {
-        self.points().map(|p| ['F', 'D', 'C', 'B', 'A'][p as usize])
+        self.points()
+            .map(|p| ['F', 'D', 'C', 'B', 'A'][p.round().clamp(0.0, 4.0) as usize])
     }
 
-    /// The traffic-light band, for a status badge.
+    /// The traffic-light band, for a status badge. Boundaries at the half-point
+    /// so they line up with the rounded letter grade.
     pub fn band(self) -> Band {
         match self.points() {
-            Some(0) => Band::Red,
-            Some(1) => Band::Orange,
-            Some(2) => Band::Yellow,
-            Some(_) => Band::Green,
             None => Band::Unknown,
+            Some(p) if p < 0.5 => Band::Red,
+            Some(p) if p < 1.5 => Band::Orange,
+            Some(p) if p < 2.5 => Band::Yellow,
+            Some(_) => Band::Green,
         }
     }
 }
@@ -107,7 +112,7 @@ pub fn worst(scores: impl IntoIterator<Item = Score>) -> Score {
     scores
         .into_iter()
         .filter_map(|s| s.points())
-        .min()
+        .reduce(f32::min)
         .map(Score::Points)
         .unwrap_or(Score::Unknown)
 }
@@ -161,30 +166,30 @@ impl Health {
 /// Score CPU load: `busy` is the average across cores, 0.0..=100.0.
 fn score_processor(busy: f32) -> Score {
     Score::from_points(if busy < 25.0 {
-        4
+        4.0
     } else if busy < 50.0 {
-        3
+        3.0
     } else if busy < 70.0 {
-        2
+        2.0
     } else if busy < 85.0 {
-        1
+        1.0
     } else {
-        0
+        0.0
     })
 }
 
 /// Score memory by the fraction still available, 0.0..=1.0.
 fn score_memory(avail_frac: f32) -> Score {
     Score::from_points(if avail_frac > 0.50 {
-        4
+        4.0
     } else if avail_frac > 0.30 {
-        3
+        3.0
     } else if avail_frac > 0.15 {
-        2
+        2.0
     } else if avail_frac > 0.08 {
-        1
+        1.0
     } else {
-        0
+        0.0
     })
 }
 
@@ -193,15 +198,15 @@ fn score_memory(avail_frac: f32) -> Score {
 /// cheaply. Enough to stop warming a thumbnail cache onto a near-full disk.
 fn score_storage(free_frac: f32) -> Score {
     Score::from_points(if free_frac > 0.20 {
-        4
+        4.0
     } else if free_frac > 0.10 {
-        3
+        3.0
     } else if free_frac > 0.05 {
-        2
+        2.0
     } else if free_frac > 0.02 {
-        1
+        1.0
     } else {
-        0
+        0.0
     })
 }
 
@@ -342,31 +347,36 @@ mod tests {
     use super::*;
 
     #[test]
-    fn points_round_trip() {
-        for p in 0u8..=4 {
+    fn points_round_trip_and_clamp() {
+        for p in [0.0, 1.0, 2.5, 3.7, 4.0] {
             assert_eq!(Score::from_points(p).points(), Some(p));
         }
-        assert_eq!(Score::from_points(9).points(), Some(4));
+        assert_eq!(Score::from_points(9.0).points(), Some(4.0));
+        assert_eq!(Score::from_points(-1.0).points(), Some(0.0));
         assert_eq!(Score::Unknown.points(), None);
     }
 
     #[test]
     fn grade_letters_read_off_the_score() {
-        assert_eq!(Score::from_points(0).grade(), Some('F'));
-        assert_eq!(Score::from_points(1).grade(), Some('D'));
-        assert_eq!(Score::from_points(2).grade(), Some('C'));
-        assert_eq!(Score::from_points(3).grade(), Some('B'));
-        assert_eq!(Score::from_points(4).grade(), Some('A'));
+        assert_eq!(Score::from_points(0.0).grade(), Some('F'));
+        assert_eq!(Score::from_points(1.0).grade(), Some('D'));
+        assert_eq!(Score::from_points(2.0).grade(), Some('C'));
+        assert_eq!(Score::from_points(3.0).grade(), Some('B'));
+        assert_eq!(Score::from_points(4.0).grade(), Some('A'));
+        // A decimal rounds to its nearest letter: 3.7 reads as an A, 3.4 a B.
+        assert_eq!(Score::from_points(3.7).grade(), Some('A'));
+        assert_eq!(Score::from_points(3.4).grade(), Some('B'));
         assert_eq!(Score::Unknown.grade(), None);
     }
 
     #[test]
-    fn worst_excludes_unknown() {
+    fn worst_is_a_decimal_min_excluding_unknown() {
         // Unknown never drags the result down while something real reported.
-        assert_eq!(worst([Score::from_points(4), Score::Unknown]), Score::Points(4));
+        assert_eq!(worst([Score::from_points(4.0), Score::Unknown]), Score::Points(4.0));
+        // A genuine fractional min survives — not rounded away.
         assert_eq!(
-            worst([Score::from_points(3), Score::from_points(0), Score::Unknown]),
-            Score::Points(0)
+            worst([Score::from_points(3.5), Score::from_points(2.3), Score::Unknown]),
+            Score::Points(2.3)
         );
         // All-unknown is the only way to get Unknown out.
         assert_eq!(worst([Score::Unknown, Score::Unknown]), Score::Unknown);
@@ -375,21 +385,21 @@ mod tests {
 
     #[test]
     fn bands_follow_principle_two() {
-        assert_eq!(Score::from_points(4).band(), Band::Green);
-        assert_eq!(Score::from_points(3).band(), Band::Green);
-        assert_eq!(Score::from_points(2).band(), Band::Yellow);
-        assert_eq!(Score::from_points(1).band(), Band::Orange);
-        assert_eq!(Score::from_points(0).band(), Band::Red);
+        assert_eq!(Score::from_points(4.0).band(), Band::Green);
+        assert_eq!(Score::from_points(2.5).band(), Band::Green);
+        assert_eq!(Score::from_points(2.0).band(), Band::Yellow);
+        assert_eq!(Score::from_points(1.0).band(), Band::Orange);
+        assert_eq!(Score::from_points(0.4).band(), Band::Red);
         assert_eq!(Score::Unknown.band(), Band::Unknown);
     }
 
     #[test]
     fn threshold_boundaries() {
-        assert_eq!(score_processor(0.0), Score::Points(4));
-        assert_eq!(score_processor(90.0), Score::Points(0));
-        assert_eq!(score_memory(0.9), Score::Points(4));
-        assert_eq!(score_memory(0.05), Score::Points(0));
-        assert_eq!(score_storage(0.5), Score::Points(4));
-        assert_eq!(score_storage(0.01), Score::Points(0));
+        assert_eq!(score_processor(0.0), Score::Points(4.0));
+        assert_eq!(score_processor(90.0), Score::Points(0.0));
+        assert_eq!(score_memory(0.9), Score::Points(4.0));
+        assert_eq!(score_memory(0.05), Score::Points(0.0));
+        assert_eq!(score_storage(0.5), Score::Points(4.0));
+        assert_eq!(score_storage(0.01), Score::Points(0.0));
     }
 }

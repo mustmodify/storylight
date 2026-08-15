@@ -793,43 +793,46 @@ fn sharpness_cached(path: &str) -> Option<Sharpness> {
 pub struct Issue {
     /// Stable slug: "soft", "underexposed", "eyes-closed", …
     pub kind: String,
-    /// This issue's score, 0 (severe) .. 3 (minor), on the same 0 (worst) ..
-    /// 4 (best) scale as the overall frame score and the system-health metrics
-    /// (`crates/metrics`). An issue is only recorded when it drags a frame
-    /// below 4, so a score of 4 never appears here.
-    pub score: u8,
+    /// This issue's score, a decimal 0.0 (severe) .. <4.0, on the same 0.0
+    /// (worst) .. 4.0 (best) scale as the overall frame score and the
+    /// system-health metrics (`crates/metrics`). It is a float because scores
+    /// are routinely computed continuously ("4.0 less 0.1 per…"). An issue is
+    /// only recorded when it drags a frame below a clean 4.0.
+    pub score: f32,
     /// Short human phrase for a tooltip.
     pub detail: String,
 }
 
-/// A frame's overall quality, 0 (worst) .. 4 (best), with the issues behind it.
-/// The score is the **lowest** issue score — the weakest link, the same
-/// aggregation the health metrics use — or 4 when the frame has no issues.
+/// A frame's overall quality, a decimal 0.0 (worst) .. 4.0 (best), with the
+/// issues behind it. The score is the **lowest** issue score — the weakest
+/// link, the same aggregation the health metrics use — or 4.0 when the frame
+/// has no issues.
 #[derive(Clone, Debug, Serialize)]
 pub struct FrameQuality {
-    pub score: u8,
+    pub score: f32,
     pub issues: Vec<Issue>,
 }
 
 /// Bucket a best-region sharpness (variance of Laplacian on the 1000px preview)
 /// into a 0 (probably useless) .. 4 (tack sharp) score — the same 0-worst ..
-/// 4-best scale the frame score and the health metrics use. Absolute thresholds
-/// fitted to JW's hand-labelled frames — 7569/7570 = 0, 7670/7671 = 2,
-/// 7673/7674 = 4 — rather than to the collection's distribution, so "useless"
-/// means genuinely soft, not merely worst-in-batch. Caveat: absolute VoL rises
-/// with sensor noise, so high-ISO frames can read too sharp; recalibrate with
-/// more labels.
-pub fn sharpness_score(best_region: f64) -> u8 {
+/// 4-best scale the frame score and the health metrics use. Returns a decimal
+/// (today at whole-point steps, but the type is a float so a finer curve can
+/// replace these buckets without touching callers). Absolute thresholds fitted
+/// to JW's hand-labelled frames — 7569/7570 = 0, 7670/7671 = 2, 7673/7674 = 4 —
+/// rather than to the collection's distribution, so "useless" means genuinely
+/// soft, not merely worst-in-batch. Caveat: absolute VoL rises with sensor
+/// noise, so high-ISO frames can read too sharp; recalibrate with more labels.
+pub fn sharpness_score(best_region: f64) -> f32 {
     if best_region >= 700.0 {
-        4
+        4.0
     } else if best_region >= 420.0 {
-        3
+        3.0
     } else if best_region >= 250.0 {
-        2
+        2.0
     } else if best_region >= 140.0 {
-        1
+        1.0
     } else {
-        0
+        0.0
     }
 }
 
@@ -838,16 +841,19 @@ pub fn frame_issues(path: &str) -> Vec<Issue> {
     let mut issues = Vec::new();
     if let Some(s) = sharpness_cached(path) {
         let score = sharpness_score(s.best_region);
-        // An issue is recorded only when it pulls the frame below a clean 4.
-        if score < 4 {
+        // An issue is recorded only when it pulls the frame below a clean 4.0.
+        if score < 4.0 {
             issues.push(Issue {
                 kind: "soft".into(),
                 score,
-                detail: match score {
-                    0 => "probably too soft to use".into(),
-                    1 => "soft — a challenge to recover".into(),
-                    2 => "a little soft — usable with work".into(),
-                    _ => "slightly soft".into(),
+                detail: if score < 0.5 {
+                    "probably too soft to use".into()
+                } else if score < 1.5 {
+                    "soft — a challenge to recover".into()
+                } else if score < 2.5 {
+                    "a little soft — usable with work".into()
+                } else {
+                    "slightly soft".into()
                 },
             });
         }
@@ -883,7 +889,8 @@ pub fn collection_quality_progress(
             .filter_map(|p| {
                 let name = p.file_name()?.to_string_lossy().into_owned();
                 let issues = frame_issues(&p.to_string_lossy());
-                let score = issues.iter().map(|i| i.score).min().unwrap_or(4);
+                // Weakest link: the lowest issue score, or a clean 4.0 if none.
+                let score = issues.iter().map(|i| i.score).fold(4.0_f32, f32::min);
                 progress.fetch_add(1, Relaxed);
                 Some((name, FrameQuality { score, issues }))
             })

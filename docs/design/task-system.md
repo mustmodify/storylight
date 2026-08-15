@@ -393,12 +393,17 @@ fixed integer for now.
 
 JW's aggregation pattern: one metric per subsystem — `MemoryMetric`,
 `StorageMetric`, `ProcessorMetric`, `GpuMetric` — each carrying **raw readings
-plus a 0–4 score**: 0 = F = red, 1 = D = orange, 2 = C = yellow, 3 = B = green,
-4 = A = green (4 rarely reached; the discrimination that matters is all at the
-bottom). JW has found this a good way to aggregate heterogeneous status into
-one comparable score. It matches the shape already in the app — the frame
-quality score is raw signal + a small-integer score — and after the §11 remap
-both use **0–4 with high = good**, so a reader learns one idea.
+plus a 0–4 score**. The score is a **decimal** (JW): it is routinely computed
+continuously ("4.0 less 0.1 for every…"), so an integer would throw the
+fractions away — the whole-point anchors are just where the letter grades land.
+The A–F letter is read off the score by rounding: ~4 = A / green, 3 = B / green,
+2 = C / yellow, 1 = D / orange, 0 = F / red (4.0 rarely reached; the
+discrimination that matters is all at the bottom). JW has found this a good way
+to aggregate heterogeneous status into one comparable score. It matches the
+shape already in the app — the frame quality score is raw signal + a small
+0.0–4.0 score — and after the §11 remap both use **0–4 with high = good**, so a
+reader learns one idea. (In code: `Score::Points(f32)`, with `.grade()` giving
+the letter and `.band()` the colour.)
 
 Implementation notes (this session):
 
@@ -531,10 +536,13 @@ to prove the DataProduct abstraction before saliency maps are built on it.
 
 JW: change the frame quality score from 1–5 to 0–4. Polarity (JW, this
 session): **0 = worst, 4 = best**, matching the health score — a frame scores
-like a subsystem (4 = tack-sharp A, 0 = useless F). Not persisted anywhere
-(no schema column, no XMP, computed on demand), so **no migration** — code and
-docs only. The blake3-keyed on-disk `sharpness/*.txt` caches store the raw VoL
-floats, not the score, and stay valid (re-bucketed live).
+like a subsystem (4 = tack-sharp A, 0 = useless F). The score is a **decimal**
+(`f32`, JW), not an integer — scores get computed continuously ("4.0 less 0.1
+per…"), and the type must not throw that away even though today's sharpness
+buckets land on whole points. Not persisted anywhere (no schema column, no XMP,
+computed on demand), so **no migration** — code and docs only. The blake3-keyed
+on-disk `sharpness/*.txt` caches store the raw VoL floats, not the score, and
+stay valid (re-bucketed live).
 
 The polarity flip does real conceptual good: the frame's overall score becomes
 **`min(issue scores)` — the weakest issue sets the score** — the same

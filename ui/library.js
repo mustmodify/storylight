@@ -833,21 +833,24 @@ async function ensureQuality(path) {
 function paintQualityBadges() {
   document.querySelectorAll(".frame-grid figure").forEach((fig) => {
     const q = qualityScores[fig.dataset.file];
-    // 0 is a real (worst) grade, so guard on presence, not truthiness.
+    // score is a decimal 0.0–4.0; 0 is a real (worst) value, so guard on
+    // presence, not truthiness. Round to a whole point for the discrete badge.
     const hasScore = q && typeof q.score === "number";
     const s = hasScore ? q.score : undefined;
+    const r = hasScore ? Math.round(s) : undefined;
     let badge = fig.querySelector(".q-badge");
-    // Badge only the three worst grades (0,1,2); 3–4 pass without a mark.
-    if (hasScore && s <= 2) {
+    // Badge only the three worst bands (rounds to 0,1,2); 3–4 pass unmarked.
+    if (hasScore && r <= 2) {
       if (!badge) {
         badge = document.createElement("span");
         badge.className = "q-badge";
         fig.appendChild(badge);
       }
-      badge.dataset.q = s;
-      badge.textContent = s === 0 ? "⚠" : s;
+      badge.dataset.q = r;
+      badge.textContent = r === 0 ? "⚠" : r;
       const reasons = (q.issues || []).map((i) => i.detail).join("; ");
-      badge.title = `Quality ${s}/4${reasons ? " — " + reasons : ""}`;
+      const shown = Number.isInteger(s) ? s : s.toFixed(1);
+      badge.title = `Quality ${shown}/4${reasons ? " — " + reasons : ""}`;
     } else if (badge) {
       badge.remove();
     }
