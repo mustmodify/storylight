@@ -461,18 +461,14 @@ async function enterCollection(c, focusFrame) {
   showKnownOrProgress();
   loadChildStrip(c);
 
-  // Fast path: read persisted piles, no clustering. A collection scanned before
-  // comes back instantly; only a never-scanned one falls through to a full pass.
+  // Show persisted piles immediately — a read, no clustering. A collection
+  // scanned before comes back instantly.
   try {
     const opened = await invoke("library_open", { path: c.path });
     if (gen !== scanGen || !openCollection || openCollection.path !== c.path) return; // moved on
     if (opened && opened.length) {
-      scanActive = false;
       groupings = opened;
       groupingsCache.set(c.path, opened);
-      flagMap = await invoke("library_flags", { dir: c.path }).catch(() => ({}));
-      refreshUndecodable(c.path, gen);
-      setTimeout(() => refreshUndecodable(c.path, gen, true), 2500);
       renderCollection();
       if (focusFrame) {
         const g = groupings.find((x) => x.frames.some((f) => f.filename === focusFrame));
@@ -482,25 +478,21 @@ async function enterCollection(c, focusFrame) {
         }
       }
       slog(`opened ${c.name} from storage — ${groupings.length} piles`);
-      return;
     }
   } catch (e) {
-    slog(`library_open failed for ${c.name}, scanning: ${e}`, "error");
+    slog(`library_open failed for ${c.name}: ${e}`, "error");
   }
 
-  // Slow path: never scanned (or storage empty) — cluster now, and the scan
-  // caches its result so the next open takes the fast path.
+  // Then always run the incremental pass. It fingerprints and clusters only
+  // images not already in a pile, so it groups a never-scanned collection in
+  // full, incorporates any newly-added files, and is a near-instant no-op when
+  // everything is already piled. Streams new piles in; returns the full state.
   inflightScans.set(c.path, gen);
   slog(`open collection: ${c.name} (${c.count} photos)`);
   const t = performance.now();
   try {
-    // Flags load in parallel with the (much slower) grouping scan.
     const flagsP = invoke("library_flags", { dir: c.path }).catch(() => ({}));
     refreshUndecodable(c.path, gen);
-    // A file is only recorded as undecodable once a thumbnail request for it
-    // has actually failed, so a first visit records them while rendering.
-    // One delayed re-check catches that first pass; after that the list is
-    // already warm and this is a no-op.
     setTimeout(() => refreshUndecodable(c.path, gen, true), 2500);
     const scanP = invoke("library_scan_progress", {
       path: c.path,
@@ -509,15 +501,11 @@ async function enterCollection(c, focusFrame) {
     });
     flagMap = await flagsP;
     const result = await scanP;
-    // The scan finished (and banked its cache) regardless of where the user is
-    // now — record it and free the in-flight slot before the repaint guard.
     inflightScans.delete(c.path);
     groupingsCache.set(c.path, result);
     if (gen !== scanGen || !openCollection || openCollection.path !== c.path) return; // user moved on
     scanActive = false;
     groupings = result;
-    // UI-observed wall-clock, to compare against the backend's own timing —
-    // the gap is queueing / IPC overhead.
     slog(`collection ready: ${c.name} — ${groupings.length} groupings in ${Math.round(performance.now() - t)} ms (ui)`);
     if (document.querySelector(".stack-loupe")) pendingRegroup = true;
     else renderCollectionLive();
@@ -533,7 +521,10 @@ async function enterCollection(c, focusFrame) {
     if (gen !== scanGen || !openCollection || openCollection.path !== c.path) return;
     scanActive = false;
     slog(`open collection failed: ${c.name} — ${e}`, "error");
-    $("library-body").innerHTML = `<div class="empty">${esc(e)}</div>`;
+    // Only fall back to an error screen if nothing was shown from storage.
+    if (!groupings || !groupings.length) {
+      $("library-body").innerHTML = `<div class="empty">${esc(e)}</div>`;
+    }
   }
 }
 

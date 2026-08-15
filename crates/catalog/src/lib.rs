@@ -252,14 +252,31 @@ impl CatalogTx<'_> {
     }
 
     /// Replace this collection's **draft** piles (kept piles untouched) with a
-    /// fresh clustering result. `collection_path` must already be canonical.
+    /// fresh clustering result — a full re-cluster. `collection_path` must
+    /// already be canonical.
     pub fn replace_draft_piles(&self, collection_path: &str, piles: &[NewDraftPile]) -> Result<()> {
-        let coll: i64 = self
-            .tx
-            .query_row("SELECT id FROM collections WHERE path=?1", [collection_path], |r| r.get(0))
-            .context("collection not registered")?;
+        let coll = self.collection_id(collection_path)?;
         self.tx
             .execute("DELETE FROM piles WHERE collection_id=?1 AND draft=1", [coll])?;
+        self.insert_draft_piles(coll, piles)
+    }
+
+    /// Add draft piles without disturbing existing ones — the **incremental**
+    /// cluster: only newly-ungrouped images are clustered, and their piles are
+    /// appended, leaving every existing pile (kept or draft) intact.
+    /// `collection_path` must be canonical.
+    pub fn add_draft_piles(&self, collection_path: &str, piles: &[NewDraftPile]) -> Result<()> {
+        let coll = self.collection_id(collection_path)?;
+        self.insert_draft_piles(coll, piles)
+    }
+
+    fn collection_id(&self, collection_path: &str) -> Result<i64> {
+        self.tx
+            .query_row("SELECT id FROM collections WHERE path=?1", [collection_path], |r| r.get(0))
+            .context("collection not registered")
+    }
+
+    fn insert_draft_piles(&self, coll: i64, piles: &[NewDraftPile]) -> Result<()> {
         for p in piles {
             self.tx.execute(
                 "INSERT INTO piles(collection_id, name, draft) VALUES(?1, ?2, 1)",
@@ -901,10 +918,17 @@ impl Catalog {
     }
 
     /// Persist a clustering result, replacing this collection's draft piles and
-    /// leaving kept piles alone. One transaction.
+    /// leaving kept piles alone (a full re-cluster). One transaction.
     pub fn replace_draft_piles(&self, collection_path: &str, piles: &[NewDraftPile]) -> Result<()> {
         let collection_path = pathkey::canon_keep_case(collection_path);
         self.transaction(|tx| tx.replace_draft_piles(&collection_path, piles))
+    }
+
+    /// Append draft piles for newly-ungrouped images without touching existing
+    /// piles (the incremental cluster). One transaction.
+    pub fn add_draft_piles(&self, collection_path: &str, piles: &[NewDraftPile]) -> Result<()> {
+        let collection_path = pathkey::canon_keep_case(collection_path);
+        self.transaction(|tx| tx.add_draft_piles(&collection_path, piles))
     }
 
     /// Apply a membership patch by pile uuid: `Some(files)` replaces a pile's

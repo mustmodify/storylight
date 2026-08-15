@@ -146,6 +146,27 @@ fn merge_is_just_set_the_union_exclusive_membership() {
 }
 
 #[test]
+fn add_draft_piles_appends_without_wiping_existing() {
+    let (cat, _) = Catalog::open_at(&tmp("incremental"), None, None).unwrap();
+    let coll = "e:/photography/shoot";
+    cat.collection_add(coll, "Shoot", "import").unwrap();
+
+    // First pass groups two images.
+    cat.add_draft_piles(coll, &[NewDraftPile { name: None, files: files(&["a.cr3", "b.cr3"]) }])
+        .unwrap();
+    assert_eq!(cat.piles_of(coll).unwrap().len(), 1);
+
+    // A later pass incorporates a newly-added image — appends, doesn't replace.
+    cat.add_draft_piles(coll, &[NewDraftPile { name: None, files: files(&["c.cr3"]) }])
+        .unwrap();
+    let piles = cat.piles_of(coll).unwrap();
+    assert_eq!(piles.len(), 2, "the first draft pile survived the incremental add");
+    let all: Vec<&String> = piles.iter().flat_map(|p| &p.files).collect();
+    assert!(all.contains(&&"a.cr3".to_string()) && all.contains(&&"c.cr3".to_string()));
+    assert!(piles.iter().all(|p| p.draft));
+}
+
+#[test]
 fn re_clustering_leaves_kept_piles_alone() {
     let (cat, _) = Catalog::open_at(&tmp("kept"), None, None).unwrap();
     let coll = "e:/photography/shoot";

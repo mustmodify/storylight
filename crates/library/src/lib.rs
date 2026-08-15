@@ -348,7 +348,7 @@ pub fn scan_collection_progress(
     params: GroupingParams,
     progress: &std::sync::atomic::AtomicUsize,
 ) -> Result<Vec<Grouping>> {
-    scan_collection_into(dir, params, progress, &ScanBuffer::default())
+    scan_collection_into(dir, params, progress, &ScanBuffer::default(), &std::collections::HashSet::new())
 }
 
 /// The full scan: fingerprint every frame (on the dedicated index pool, so the
@@ -359,6 +359,7 @@ pub fn scan_collection_into(
     params: GroupingParams,
     progress: &std::sync::atomic::AtomicUsize,
     buf: &ScanBuffer,
+    skip: &std::collections::HashSet<String>,
 ) -> Result<Vec<Grouping>> {
     use std::sync::atomic::Ordering::Relaxed;
     let root = PathBuf::from(dir);
@@ -366,11 +367,19 @@ pub fn scan_collection_into(
         anyhow::bail!("collection folder is missing: {dir}");
     }
 
+    // Incremental cluster: skip images already in a pile, so only the ungrouped
+    // ones are fingerprinted and clustered. An empty `skip` is a full scan.
     let paths: Vec<PathBuf> = walkdir::WalkDir::new(&root)
         .max_depth(1)
         .into_iter()
         .filter_map(|e| e.ok())
         .filter(|e| e.file_type().is_file() && is_media(e.path()))
+        .filter(|e| {
+            e.path()
+                .file_name()
+                .map(|f| !skip.contains(f.to_string_lossy().as_ref()))
+                .unwrap_or(false)
+        })
         .map(|e| e.into_path())
         .collect();
 

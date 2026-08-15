@@ -183,8 +183,15 @@ fn seed_sidecars(cat: &storylight_catalog::Catalog, dir: &str) {
 
 /// Persist a just-clustered result's draft piles so the next open reads them
 /// instead of re-clustering. Only draft groupings are written; kept piles
-/// already live in the catalog. Best-effort.
-fn persist_draft_piles(cat: &storylight_catalog::Catalog, path: &str, decorated: &[lib::Grouping]) {
+/// already live in the catalog. `incremental` appends the new piles (the scan
+/// only clustered ungrouped images); otherwise it replaces the whole draft set
+/// (a full re-cluster). Best-effort.
+fn persist_draft_piles(
+    cat: &storylight_catalog::Catalog,
+    path: &str,
+    decorated: &[lib::Grouping],
+    incremental: bool,
+) {
     let drafts: Vec<storylight_catalog::NewDraftPile> = decorated
         .iter()
         .filter(|g| !g.is_pile)
@@ -193,7 +200,12 @@ fn persist_draft_piles(cat: &storylight_catalog::Catalog, path: &str, decorated:
             files: g.frames.iter().map(|f| f.filename.clone()).collect(),
         })
         .collect();
-    if let Err(e) = cat.replace_draft_piles(path, &drafts) {
+    let res = if incremental {
+        cat.add_draft_piles(path, &drafts)
+    } else {
+        cat.replace_draft_piles(path, &drafts)
+    };
+    if let Err(e) = res {
         applog::warn("proc", &format!("persist draft piles failed: {e}"));
     }
 }
@@ -212,6 +224,7 @@ fn persist_and_read(
     cat: &storylight_catalog::Catalog,
     path: &str,
     decorated: Vec<lib::Grouping>,
+    incremental: bool,
 ) -> Vec<lib::Grouping> {
     let captures: Vec<storylight_catalog::LoadedImage> = decorated
         .iter()
@@ -221,7 +234,7 @@ fn persist_and_read(
     if let Err(e) = cat.load_images(&captures) {
         applog::warn("proc", &format!("persist capture times failed: {e}"));
     }
-    persist_draft_piles(cat, path, &decorated);
+    persist_draft_piles(cat, path, &decorated, incremental);
     match read_piles(cat, path) {
         Ok(g) if !g.is_empty() => g,
         _ => decorated,
@@ -346,7 +359,7 @@ pub fn library_scan(
     let deco = fetch_decoration(&cat.0, &path)?;
     let groupings = lib::scan_collection(&path, params.unwrap_or_default()).map_err(err)?;
     let decorated = apply_stored(groupings, &path, &deco);
-    Ok(persist_and_read(&cat.0, &path, decorated))
+    Ok(persist_and_read(&cat.0, &path, decorated, false))
 }
 
 /// Like `library_scan`, but runs off the UI thread — on the dedicated index
@@ -458,12 +471,22 @@ pub async fn library_scan_progress(
         });
     }
 
+    // Incremental cluster: images already in a pile are left alone; only the
+    // ungrouped are fingerprinted and clustered. On a first visit nothing is
+    // piled, so this clusters everything; on a re-open it usually finds nothing
+    // to do; when new files were added it groups just those.
+    let piled: std::collections::HashSet<String> = cat
+        .0
+        .piles_of(&path)
+        .map(|v| v.into_iter().flat_map(|p| p.files).collect())
+        .unwrap_or_default();
+
     let scan_path = path.clone();
     let counter2 = counter.clone();
     let buf2 = buf.clone();
     let scan_params = params.clone();
     let scanned = tauri::async_runtime::spawn_blocking(move || {
-        lib::scan_collection_into(&scan_path, scan_params, &counter2, &buf2)
+        lib::scan_collection_into(&scan_path, scan_params, &counter2, &buf2, &piled)
     })
     .await;
     done.store(true, Relaxed);
@@ -508,7 +531,7 @@ pub async fn library_scan_progress(
     let cat_p = cat.0.clone();
     let path_p = path.clone();
     let final_result = tauri::async_runtime::spawn_blocking(move || {
-        persist_and_read(&cat_p, &path_p, decorated)
+        persist_and_read(&cat_p, &path_p, decorated, true)
     })
     .await
     .map_err(err)?;
