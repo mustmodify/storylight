@@ -86,6 +86,9 @@ CREATE TABLE IF NOT EXISTS photos (
   collection_id INTEGER REFERENCES collections(id) ON DELETE SET NULL,
   filename TEXT NOT NULL,
   mtime INTEGER, size INTEGER,
+  -- EXIF capture time in unix seconds, read by the Load pass. NULL until an
+  -- image has been loaded (falls back to mtime for ordering/date display).
+  captured_at INTEGER,
   flag INTEGER NOT NULL DEFAULT 0 CHECK (flag IN (-1,0,1)),
   label_slot INTEGER REFERENCES labels(slot) ON DELETE SET NULL,
   created_at INTEGER NOT NULL DEFAULT (unixepoch()),
@@ -170,6 +173,23 @@ pub struct StoredPile {
 pub struct NewDraftPile {
     pub name: Option<String>,
     pub files: Vec<String>,
+}
+
+/// One image's stored metadata, for showing a collection without a fresh pass.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct StoredImage {
+    /// Canonical (lowercased, forward-slashed) path.
+    pub path: String,
+    pub filename: String,
+    /// EXIF capture time, unix seconds — `None` until the Load pass has run.
+    pub captured_at: Option<i64>,
+}
+
+/// What the Load pass writes for one image.
+#[derive(Debug, Clone)]
+pub struct LoadedImage {
+    pub path: String,
+    pub captured_at: Option<i64>,
 }
 
 pub mod schema;
@@ -260,6 +280,26 @@ impl CatalogTx<'_> {
     /// frame not in another pile becomes unpiled.
     pub fn delete_pile(&self, pile_uuid: &str) -> Result<()> {
         self.tx.execute("DELETE FROM piles WHERE uuid=?1", [pile_uuid])?;
+        Ok(())
+    }
+
+    /// Record one image's loaded metadata (the Load pass). Creates the photo row
+    /// if new; on an existing row updates only `captured_at`, so a prior flag,
+    /// label, or develop edit — and the `edited_at` version token — are
+    /// untouched (`captured_at` is deliberately not a `content` column, v6).
+    pub fn load_image(&self, path: &str, captured_at: Option<i64>) -> Result<()> {
+        let key = pathkey::canon(path);
+        let filename = Path::new(&key)
+            .file_name()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_else(|| key.clone());
+        let coll = Catalog::collection_for_photo(&self.tx, &key);
+        self.tx.execute(
+            "INSERT INTO photos(path, collection_id, filename, captured_at)
+             VALUES(?1, ?2, ?3, ?4)
+             ON CONFLICT(path) DO UPDATE SET captured_at=excluded.captured_at",
+            params![key, coll, filename, captured_at],
+        )?;
         Ok(())
     }
 }
@@ -787,6 +827,38 @@ impl Catalog {
                     Some(files) => tx.set_pile_members(uuid, files)?,
                     None => tx.delete_pile(uuid)?,
                 }
+            }
+            Ok(())
+        })
+    }
+
+    // ------------------------------------------------------ image metadata (v8)
+
+    /// Every image the catalog knows under a collection folder, with its stored
+    /// capture time. The Load pass fills `captured_at`; an image with `None` has
+    /// not been loaded yet. Keyed by path prefix, so it includes rows whose
+    /// `collection_id` was never linked (e.g. flagged before the first load).
+    pub fn images_of(&self, collection_path: &str) -> Result<Vec<StoredImage>> {
+        let prefix = pathkey::dir_prefix(collection_path);
+        let conn = self.reader();
+        let mut st = conn.prepare(
+            "SELECT path, filename, captured_at FROM photos
+             WHERE substr(lower(path), 1, length(?1)) = ?1",
+        )?;
+        let rows = st
+            .query_map([&prefix], |r| {
+                Ok(StoredImage { path: r.get(0)?, filename: r.get(1)?, captured_at: r.get(2)? })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows.into_iter().map(|mut s| { s.path = pathkey::canon(&s.path); s }).collect())
+    }
+
+    /// Store loaded metadata for a batch of images in one transaction (the Load
+    /// pass). Updates only `captured_at` on rows that already exist.
+    pub fn load_images(&self, images: &[LoadedImage]) -> Result<()> {
+        self.transaction(|tx| {
+            for img in images {
+                tx.load_image(&img.path, img.captured_at)?;
             }
             Ok(())
         })

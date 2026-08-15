@@ -2,7 +2,7 @@
 //! re-clustering, and edited by membership patch. Frames dropped from every
 //! pile become "unpiled" rather than lost.
 
-use storylight_catalog::{Catalog, NewDraftPile};
+use storylight_catalog::{Catalog, LoadedImage, NewDraftPile};
 
 fn tmp(name: &str) -> std::path::PathBuf {
     let d = std::env::temp_dir().join(format!("storylight-piles-test-{name}"));
@@ -70,6 +70,33 @@ fn update_pile_images_replaces_deletes_and_unpiles() {
     let piled: Vec<&String> = after.iter().flat_map(|p| &p.files).collect();
     assert!(!piled.contains(&&"a.cr3".to_string()));
     assert!(!piled.contains(&&"d.cr3".to_string()));
+}
+
+#[test]
+fn load_stores_capture_time_incrementally_without_touching_flags() {
+    let (cat, _) = Catalog::open_at(&tmp("load"), None, None).unwrap();
+    let coll = "e:/photography/shoot";
+    cat.collection_add(coll, "Shoot", "import").unwrap();
+
+    // A frame flagged before it was ever loaded.
+    cat.set_flag("e:/photography/shoot/a.cr3", 1).unwrap();
+
+    cat.load_images(&[
+        LoadedImage { path: "e:/photography/shoot/a.cr3".into(), captured_at: Some(1_700_000_000) },
+        LoadedImage { path: "e:/photography/shoot/b.cr3".into(), captured_at: Some(1_700_000_060) },
+    ])
+    .unwrap();
+
+    let mut imgs = cat.images_of(coll).unwrap();
+    imgs.sort_by(|x, y| x.filename.cmp(&y.filename));
+    assert_eq!(imgs.len(), 2);
+    assert_eq!(imgs[0].filename, "a.cr3");
+    assert_eq!(imgs[0].captured_at, Some(1_700_000_000));
+    assert_eq!(imgs[1].captured_at, Some(1_700_000_060));
+
+    // The pre-existing pick on a.cr3 survived the load (only captured_at moved).
+    let flags = cat.flags_under(coll).unwrap();
+    assert_eq!(flags.get("e:/photography/shoot/a.cr3").copied(), Some(1));
 }
 
 #[test]
