@@ -23,6 +23,7 @@ fn main() -> Result<()> {
     let profile = camera_neutral(&raw);
     println!("camera:  {} {}", raw.clean_make, raw.clean_model);
     println!("profile: {}", profile.name);
+    println!("illuminants available: {:?}", raw.color_matrix.keys().collect::<Vec<_>>());
     println!("matrix:  {:?}", profile.cam_to_srgb);
     for (i, row) in profile.cam_to_srgb.iter().enumerate() {
         println!("  row {i} sums to {:.4}", row.iter().sum::<f32>());

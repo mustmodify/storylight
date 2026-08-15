@@ -93,7 +93,7 @@ impl ColorProfile {
 /// Falls back to passthrough when rawler has no usable matrix for the model,
 /// so an unknown camera renders as it did before rather than turning black.
 pub fn camera_neutral(raw: &RawImage) -> ColorProfile {
-    match xyz_to_cam(raw) {
+    match solve_for_scene(raw) {
         Some(xyz2cam) => ColorProfile { name: "Camera neutral".into(), cam_to_srgb: compose(xyz2cam) },
         None => ColorProfile {
             name: "Camera (no profile available)".into(),
@@ -102,26 +102,20 @@ pub fn camera_neutral(raw: &RawImage) -> ColorProfile {
     }
 }
 
-/// Pull the D65 colour matrix out of rawler's camera database.
+/// Correlated colour temperature of the two reference illuminants cameras are
+/// characterised under: Standard-A is a tungsten lamp, D65 is average daylight.
+const CCT_A: f32 = 2856.0;
+const CCT_D65: f32 = 6504.0;
+
+/// Pull the camera's colour matrices out of rawler's camera database, keyed by
+/// illuminant.
 ///
-/// D65 is requested **by name**, never by taking whatever the map iterates
-/// first: many cameras ship both a Standard-A (tungsten) and a D65 (daylight)
-/// matrix, `HashMap` order is not deterministic, and picking A at random would
-/// give a wildly blue-shifted rendering on some runs and not others — the
-/// worst kind of bug to chase.
-///
-/// KNOWN LIMITATION: we always take D65 and ignore A. The correct treatment
-/// interpolates between the two by the scene's actual white balance, which is
-/// what the DNG spec describes and what Adobe does. Under heavy tungsten or
-/// stage lighting the D65 matrix is being used well outside where it was
-/// measured, so saturated colours drift. Visible but not wrong-looking — white
-/// balance still neutralises greys, which is what the eye checks first.
-/// Fixing it is TODO #123's dual-illuminant work.
-fn xyz_to_cam(raw: &RawImage) -> Option<[[f32; 3]; 4]> {
-    let flat = raw
-        .color_matrix
-        .get(&Illuminant::D65)
-        .or_else(|| raw.color_matrix.get(&Illuminant::A))?;
+/// Asked for **by name**, never by taking whatever the map iterates first:
+/// `HashMap` order is not deterministic, so picking the tungsten matrix at
+/// random would give a wildly blue-shifted rendering on some runs and not
+/// others — the worst kind of bug to chase.
+fn matrix_for(raw: &RawImage, illu: Illuminant) -> Option<[[f32; 3]; 4]> {
+    let flat = raw.color_matrix.get(&illu)?;
     if flat.len() < 9 || !flat.iter().all(|v| v.is_finite()) {
         return None;
     }
@@ -132,6 +126,100 @@ fn xyz_to_cam(raw: &RawImage) -> Option<[[f32; 3]; 4]> {
         }
     }
     Some(m)
+}
+
+/// Blend two matrices. `t` = 0 gives tungsten, 1 gives daylight.
+fn blend(a: [[f32; 3]; 4], d: [[f32; 3]; 4], t: f32) -> [[f32; 3]; 4] {
+    let t = t.clamp(0.0, 1.0);
+    let mut out = [[0.0f32; 3]; 4];
+    for i in 0..4 {
+        for j in 0..3 {
+            out[i][j] = a[i][j] * (1.0 - t) + d[i][j] * t;
+        }
+    }
+    out
+}
+
+/// Where a colour temperature sits between the two reference illuminants.
+///
+/// Interpolation is linear in **mireds** (a million over the temperature), not
+/// in kelvin, because that is what the DNG specification says and because
+/// mireds are roughly perceptually uniform — the difference between 2000 K and
+/// 3000 K is a far bigger visual step than between 6000 K and 7000 K.
+fn weight_for_cct(cct: f32) -> f32 {
+    let mired = |k: f32| 1.0e6 / k.max(1.0);
+    let (a, d) = (mired(CCT_A), mired(CCT_D65));
+    ((a - mired(cct)) / (a - d)).clamp(0.0, 1.0)
+}
+
+/// McCamy's approximation of correlated colour temperature from chromaticity.
+/// Good to a few kelvin across the range cameras care about, and a great deal
+/// simpler than the exact Planckian-locus search.
+fn cct_from_xy(x: f32, y: f32) -> f32 {
+    let denom = 0.1858 - y;
+    if denom.abs() < 1e-6 {
+        return CCT_D65;
+    }
+    let n = (x - 0.3320) / denom;
+    449.0 * n * n * n + 3525.0 * n * n + 6823.3 * n + 5520.33
+}
+
+/// The camera-space colour of the scene's neutral, from the as-shot white
+/// balance. The gains are what *make* a neutral neutral, so their reciprocal
+/// is what a neutral actually measured.
+fn as_shot_neutral(raw: &RawImage) -> [f32; 3] {
+    let wb = raw.wb_coeffs;
+    let g = |i: usize, fallback: f32| {
+        let v = wb[i];
+        if v.is_finite() && v > 0.0 { 1.0 / v } else { fallback }
+    };
+    [g(0, 0.5), g(1, 1.0), g(2, 0.7)]
+}
+
+/// Pick the matrix for the light the photo was actually taken under.
+///
+/// A camera is characterised twice — under tungsten and under daylight — and
+/// the right matrix for a given scene lies between them. Using D65 for
+/// everything means using a daylight characterisation under stage lighting,
+/// well outside where it was measured, which drifts saturated colours.
+///
+/// Chicken-and-egg, resolved the way the DNG spec resolves it: the matrix is
+/// needed to work out the illuminant, and the illuminant to choose the matrix.
+/// So guess daylight, solve, and iterate. It converges in two or three passes;
+/// four is plenty and bounds the cost.
+fn solve_for_scene(raw: &RawImage) -> Option<[[f32; 3]; 4]> {
+    let daylight = matrix_for(raw, Illuminant::D65)
+        .or_else(|| matrix_for(raw, Illuminant::Daylight));
+    let tungsten = matrix_for(raw, Illuminant::A)
+        .or_else(|| matrix_for(raw, Illuminant::Tungsten));
+
+    match (tungsten, daylight) {
+        // Both: interpolate to the scene.
+        (Some(a), Some(d)) => {
+            let neutral = as_shot_neutral(raw);
+            let mut t = 1.0f32;
+            for _ in 0..4 {
+                let cam_to_xyz = pseudo_inverse(blend(a, d, t));
+                let xyz: Vec<f32> = (0..3)
+                    .map(|i| (0..3).map(|j| cam_to_xyz[i][j] * neutral[j]).sum())
+                    .collect();
+                let sum = xyz[0] + xyz[1] + xyz[2];
+                if !sum.is_finite() || sum.abs() < 1e-6 {
+                    break;
+                }
+                let next = weight_for_cct(cct_from_xy(xyz[0] / sum, xyz[1] / sum));
+                if (next - t).abs() < 1e-3 {
+                    t = next;
+                    break;
+                }
+                t = next;
+            }
+            Some(blend(a, d, t))
+        }
+        // Only one characterisation: use it rather than nothing.
+        (None, Some(m)) | (Some(m), None) => Some(m),
+        (None, None) => None,
+    }
 }
 
 /// Camera RGB → linear sRGB, normalised so a white-balanced neutral stays
@@ -223,6 +311,66 @@ mod tests {
         let m = compose(bad);
         assert!(m.iter().flatten().all(|v| v.is_finite()), "NaN leaked through: {m:?}");
         assert_eq!(m, PASSTHROUGH, "a non-finite matrix must fall back to passthrough");
+    }
+
+    /// Canon EOS R5, Standard-A (tungsten), same source.
+    const R5_A: [f32; 9] =
+        [0.9407, -0.3215, -0.1140, -0.3438, 1.1055, 0.2896, -0.0343, 0.1600, 0.5808];
+
+    fn r5_a() -> [[f32; 3]; 4] {
+        let mut m = [[0.0f32; 3]; 4];
+        for i in 0..3 {
+            for j in 0..3 {
+                m[i][j] = R5_A[i * 3 + j];
+            }
+        }
+        m
+    }
+
+    /// Interpolation is in mireds, not kelvin. Both endpoints must land
+    /// exactly, or every photo is slightly mis-characterised.
+    #[test]
+    fn illuminant_weight_hits_both_endpoints() {
+        assert!((weight_for_cct(CCT_A) - 0.0).abs() < 1e-4, "tungsten must give 0");
+        assert!((weight_for_cct(CCT_D65) - 1.0).abs() < 1e-4, "daylight must give 1");
+        // Mired-linear, so the halfway *weight* is well below halfway in kelvin.
+        let mid_k = 1.0e6 / ((1.0e6 / CCT_A + 1.0e6 / CCT_D65) / 2.0);
+        assert!((weight_for_cct(mid_k) - 0.5).abs() < 1e-3, "midpoint should be mired-halfway");
+        assert!(mid_k < (CCT_A + CCT_D65) / 2.0, "mired midpoint sits below the kelvin midpoint");
+    }
+
+    /// Whatever illuminant we land on, a white-balanced neutral must still come
+    /// out neutral — the invariant is a property of the composition, not of one
+    /// particular matrix.
+    #[test]
+    fn blended_matrices_still_keep_neutral_neutral() {
+        for t in [0.0f32, 0.25, 0.5, 0.75, 1.0] {
+            let m = compose(blend(r5_a(), r5(), t));
+            for (i, row) in m.iter().enumerate() {
+                let sum: f32 = row.iter().sum();
+                assert!((sum - 1.0).abs() < 1e-4, "t={t}: row {i} sums to {sum}");
+            }
+        }
+    }
+
+    /// The two endpoints must actually differ, or the interpolation is
+    /// pointless and we have silently shipped single-illuminant behaviour.
+    #[test]
+    fn tungsten_and_daylight_are_meaningfully_different() {
+        let a = compose(r5_a());
+        let d = compose(r5());
+        let biggest = (0..3)
+            .flat_map(|i| (0..3).map(move |j| (i, j)))
+            .map(|(i, j)| (a[i][j] - d[i][j]).abs())
+            .fold(0.0f32, f32::max);
+        assert!(biggest > 0.02, "endpoints differ by only {biggest}; interpolation would be a no-op");
+    }
+
+    #[test]
+    fn cct_estimate_is_sane_for_daylight() {
+        // D65's own chromaticity should come back as roughly D65.
+        let cct = cct_from_xy(0.31272, 0.32903);
+        assert!((cct - 6504.0).abs() < 300.0, "D65 chromaticity gave {cct} K");
     }
 
     #[test]
