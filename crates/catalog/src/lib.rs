@@ -11,7 +11,8 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Condvar, Mutex};
+use std::time::Duration;
 
 use anyhow::{Context, Result};
 use rusqlite::{params, Connection, OptionalExtension};
@@ -152,10 +153,86 @@ pub use ing::pathkey;
 pub use ing::pathkey::{canon, dir_prefix};
 
 
+/// How long any connection waits on a lock before giving up (see `busy_timeout`).
+const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
+/// Read connections in the pool. WAL allows many concurrent readers; a handful
+/// covers the foreground plus the scan ticker plus in-flight `thumb://` decodes
+/// without opening one per query.
+const READ_POOL_SIZE: usize = 4;
+
 pub struct Catalog {
+    /// The single **write** connection. WAL allows exactly one writer, so
+    /// serializing writes on this mutex is correct (and is the depth-1 write
+    /// lane the task design calls for). Reads must NOT use this — they use
+    /// [`Catalog::read`], or they serialize against every other read (#42).
     conn: Mutex<Connection>,
+    /// A small pool of read-only connections. One shared connection would
+    /// discard WAL's many-readers property by serializing reads against reads —
+    /// the measured top risk. These are opened `READ_ONLY`, so a write that
+    /// wrongly reaches for a read connection fails loudly instead of silently
+    /// escaping the write lane.
+    readers: ReadPool,
     /// Path the DB lives at, for backups.
     db_path: PathBuf,
+}
+
+/// A fixed pool of read-only SQLite connections, handed out one at a time and
+/// returned on drop. Blocks only when every connection is checked out at once.
+struct ReadPool {
+    idle: Mutex<Vec<Connection>>,
+    available: Condvar,
+}
+
+impl ReadPool {
+    fn open(db_path: &Path, size: usize) -> Result<ReadPool> {
+        let mut conns = Vec::with_capacity(size);
+        for _ in 0..size {
+            let conn = Connection::open_with_flags(
+                db_path,
+                rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+            )
+            .with_context(|| format!("open read connection at {}", db_path.display()))?;
+            conn.busy_timeout(BUSY_TIMEOUT)?;
+            conns.push(conn);
+        }
+        Ok(ReadPool { idle: Mutex::new(conns), available: Condvar::new() })
+    }
+
+    fn get(&self) -> ReadHandle<'_> {
+        let mut idle = self.idle.lock().expect("read pool poisoned");
+        loop {
+            if let Some(conn) = idle.pop() {
+                return ReadHandle { pool: self, conn: Some(conn) };
+            }
+            idle = self.available.wait(idle).expect("read pool poisoned");
+        }
+    }
+}
+
+/// A checked-out read connection; derefs to `Connection` so call sites read
+/// exactly as they did against the old single connection. Returned to the pool
+/// when dropped.
+struct ReadHandle<'a> {
+    pool: &'a ReadPool,
+    conn: Option<Connection>,
+}
+
+impl std::ops::Deref for ReadHandle<'_> {
+    type Target = Connection;
+    fn deref(&self) -> &Connection {
+        self.conn.as_ref().expect("read handle used after return")
+    }
+}
+
+impl Drop for ReadHandle<'_> {
+    fn drop(&mut self) {
+        if let Some(conn) = self.conn.take() {
+            if let Ok(mut idle) = self.pool.idle.lock() {
+                idle.push(conn);
+                self.pool.available.notify_one();
+            }
+        }
+    }
 }
 
 /// `edited_at` stamps captured alongside a `sidecar_state()` read, so
@@ -221,6 +298,10 @@ impl Catalog {
         conn.pragma_update(None, "journal_mode", "WAL")?;
         conn.pragma_update(None, "synchronous", "NORMAL")?;
         conn.pragma_update(None, "foreign_keys", "ON")?;
+        // Wait, don't fail, on a lock. Matters most for the second process:
+        // `--mcp` opens the same file, and without a timeout a write collision
+        // returns SQLITE_BUSY immediately instead of waiting its short turn.
+        conn.busy_timeout(BUSY_TIMEOUT)?;
 
         // Numbered migration ladder: reads the recorded version, applies only
         // the steps this catalog has not seen, stamps each after it commits,
@@ -228,7 +309,10 @@ impl Catalog {
         let mut conn = conn;
         schema::migrate(&mut conn, db_path)?;
 
-        let cat = Self { conn: Mutex::new(conn), db_path: db_path.to_path_buf() };
+        // The read pool opens after the write connection has established WAL +
+        // the -shm file, so the read-only connections can attach to it.
+        let readers = ReadPool::open(db_path, READ_POOL_SIZE)?;
+        let cat = Self { conn: Mutex::new(conn), readers, db_path: db_path.to_path_buf() };
 
         // Seed labels (from the app-level defaults file) on a fresh catalog.
         cat.seed_labels(label_defaults)?;
@@ -276,8 +360,18 @@ impl Catalog {
         Ok(())
     }
 
+    /// The write connection. Every INSERT/UPDATE/DELETE and every transaction
+    /// goes through here; the mutex serializes writers (WAL permits only one).
     fn conn(&self) -> std::sync::MutexGuard<'_, Connection> {
         self.conn.lock().expect("catalog mutex poisoned")
+    }
+
+    /// A pooled read-only connection. Every pure-SELECT method uses this so
+    /// reads run concurrently (WAL) instead of serializing on the write mutex.
+    /// Read-modify-write methods stay on [`Catalog::conn`] — do NOT route a
+    /// write through here (the connection is read-only and will reject it).
+    fn read(&self) -> ReadHandle<'_> {
+        self.readers.get()
     }
 
     // ------------------------------------------------------------------ meta
@@ -301,7 +395,7 @@ impl Catalog {
     // -------------------------------------------------------------- settings
 
     pub fn settings(&self) -> ing::Settings {
-        self.conn()
+        self.read()
             .query_row("SELECT value FROM settings WHERE key='app'", [], |r| r.get::<_, String>(0))
             .optional()
             .ok()
@@ -331,7 +425,7 @@ impl Catalog {
 
     /// Every collection the catalog knows: (path, name, source), insertion order.
     pub fn collections(&self) -> Result<Vec<(String, String, String, Option<String>)>> {
-        let conn = self.conn();
+        let conn = self.read();
         let mut st = conn.prepare("SELECT path, name, source, cover_path FROM collections ORDER BY id")?;
         let rows = st
             .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
@@ -471,7 +565,7 @@ impl Catalog {
         // UI handed them, and every stored path is canonical (see pathkey).
         let path = &pathkey::canon(path);
         Ok(self
-            .conn()
+            .read()
             .query_row(
                 "SELECT decode_error FROM photos WHERE path=?1",
                 [pathkey::canon(path)],
@@ -484,7 +578,7 @@ impl Catalog {
     /// Every file in the catalog the decoder has refused. Home shows tiles
     /// from many collections at once, so it can't scope the query to one.
     pub fn decode_errors_all(&self) -> Result<BTreeMap<String, String>> {
-        let conn = self.conn();
+        let conn = self.read();
         let mut st = conn
             .prepare("SELECT path, decode_error FROM photos WHERE decode_error IS NOT NULL AND decode_error != ''")?;
         let rows = st
@@ -497,7 +591,7 @@ impl Catalog {
     /// The UI marks these tiles rather than showing an empty placeholder.
     pub fn decode_errors_under(&self, dir: &str) -> Result<BTreeMap<String, String>> {
         let prefix = pathkey::dir_prefix(dir);
-        let conn = self.conn();
+        let conn = self.read();
         let mut st = conn.prepare(
             "SELECT path, decode_error FROM photos
              WHERE decode_error IS NOT NULL AND decode_error != ''
@@ -511,7 +605,7 @@ impl Catalog {
 
     pub fn flags_under(&self, dir: &str) -> Result<BTreeMap<String, i8>> {
         let prefix = pathkey::dir_prefix(dir);
-        let conn = self.conn();
+        let conn = self.read();
         let mut st = conn.prepare(
             "SELECT path, flag FROM photos
              WHERE flag != 0 AND substr(lower(path), 1, length(?1)) = ?1",
@@ -547,7 +641,7 @@ impl Catalog {
     // ---------------------------------------------------------------- imports
 
     pub fn imports(&self) -> Result<BTreeMap<String, ing::ImportRecord>> {
-        let conn = self.conn();
+        let conn = self.read();
         let mut st = conn.prepare(
             "SELECT key, destination, imported_at, file_count, verified, content_hash, copies
              FROM imports",
@@ -599,7 +693,7 @@ impl Catalog {
     // ------------------------------------------------------------------ names
 
     pub fn names(&self, scope: &str) -> Result<BTreeMap<String, String>> {
-        let conn = self.conn();
+        let conn = self.read();
         let mut st = conn.prepare("SELECT key, name FROM names WHERE scope=?1")?;
         let rows = st
             .query_map([scope], |r| Ok((r.get(0)?, r.get(1)?)))?
@@ -626,7 +720,7 @@ impl Catalog {
 
     /// Merge sets for a scope, in recorded order. Keys are opaque strings.
     pub fn merges(&self, scope: &str) -> Result<Vec<Vec<String>>> {
-        let conn = self.conn();
+        let conn = self.read();
         let mut st = conn.prepare("SELECT keys FROM merges WHERE scope=?1 ORDER BY id")?;
         let rows = st
             .query_map([scope], |r| r.get::<_, String>(0))?
@@ -655,7 +749,7 @@ impl Catalog {
 
     /// Splits for a scope, in recorded order.
     pub fn splits(&self, scope: &str) -> Result<Vec<(String, String)>> {
-        let conn = self.conn();
+        let conn = self.read();
         let mut st =
             conn.prepare("SELECT key, filename FROM splits WHERE scope=?1 ORDER BY rowid")?;
         let rows = st
@@ -687,7 +781,7 @@ impl Catalog {
     /// id survives a rename and is far less awkward to pass around than a
     /// Windows path.
     pub fn collections_with_ids(&self) -> Result<Vec<(String, String, String)>> {
-        let conn = self.conn();
+        let conn = self.read();
         let mut st =
             conn.prepare("SELECT uuid, path, name FROM collections ORDER BY id")?;
         let rows = st
@@ -699,7 +793,7 @@ impl Catalog {
     /// Resolve a public collection id to the internal row id.
     pub fn collection_row_for_uuid(&self, uuid: &str) -> Result<Option<i64>> {
         Ok(self
-            .conn()
+            .read()
             .query_row("SELECT id FROM collections WHERE uuid=?1", [uuid], |r| r.get(0))
             .optional()?)
     }
@@ -714,7 +808,7 @@ impl Catalog {
         &self,
         collection_id: i64,
     ) -> Result<Vec<(String, Option<String>, Vec<String>)>> {
-        let conn = self.conn();
+        let conn = self.read();
         let mut st = conn
             .prepare("SELECT id, uuid, name FROM piles WHERE collection_id=?1 ORDER BY id")?;
         let heads = st
@@ -738,7 +832,7 @@ impl Catalog {
     /// against its collection's folder, since pile membership is stored by
     /// filename so it survives the collection moving.
     pub fn pile_by_uuid(&self, pile_uuid: &str) -> Result<Option<PileDetail>> {
-        let conn = self.conn();
+        let conn = self.read();
         let head = conn
             .query_row(
                 "SELECT p.name, c.path, c.name, p.id FROM piles p
@@ -780,7 +874,7 @@ impl Catalog {
     }
 
     fn piles_query(&self, collection: Option<&str>) -> Result<Vec<ing::GroupingPile>> {
-        let conn = self.conn();
+        let conn = self.read();
         let mut st = conn.prepare(
             "SELECT p.id, lower(c.path), p.name FROM piles p
              JOIN collections c ON c.id = p.collection_id
@@ -964,7 +1058,7 @@ impl Catalog {
 
     /// Most-recent paths of a kind, newest first.
     pub fn recents(&self, kind: &str, limit: usize) -> Result<Vec<String>> {
-        let conn = self.conn();
+        let conn = self.read();
         let mut st = conn.prepare(
             "SELECT path FROM recents WHERE kind=?1 ORDER BY viewed_at DESC LIMIT ?2",
         )?;
@@ -1027,7 +1121,7 @@ impl Catalog {
     }
 
     pub fn labels(&self) -> Result<Vec<Label>> {
-        let conn = self.conn();
+        let conn = self.read();
         let mut st = conn.prepare("SELECT slot, color, name FROM labels ORDER BY slot")?;
         let rows = st
             .query_map([], |r| {
@@ -1053,7 +1147,7 @@ impl Catalog {
         // UI handed them, and every stored path is canonical (see pathkey).
         let path = &pathkey::canon(path);
         Ok(self
-            .conn()
+            .read()
             .query_row(
                 "SELECT params, params_version FROM develop_edits WHERE path=?1",
                 [path],
@@ -1099,7 +1193,7 @@ impl Catalog {
         // UI handed them, and every stored path is canonical (see pathkey).
         let path = &pathkey::canon(path);
         Ok(self
-            .conn()
+            .read()
             .query_row(
                 "SELECT p.flag, l.name FROM photos p
                  LEFT JOIN labels l ON l.slot = p.label_slot
@@ -1116,7 +1210,7 @@ impl Catalog {
     /// Every photo whose sidecar is stale (a flag change or a develop edit),
     /// deduped case-insensitively.
     pub fn sidecar_dirty(&self) -> Result<Vec<String>> {
-        let conn = self.conn();
+        let conn = self.read();
         let mut st = conn.prepare(
             "SELECT path FROM develop_edits WHERE xmp_dirty != 0
              UNION SELECT path FROM photos WHERE xmp_dirty != 0",
@@ -1141,7 +1235,7 @@ impl Catalog {
         let path = &pathkey::canon(path);
         let (flag, label) = self.photo_flag_label(path)?;
         let dev = self.develop_get(path)?;
-        let conn = self.conn();
+        let conn = self.read();
         let photo_edited_at: Option<f64> = conn
             .query_row(
                 "SELECT edited_at FROM photos WHERE path=?1",

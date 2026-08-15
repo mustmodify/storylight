@@ -344,6 +344,11 @@ cap bounds.)
 
 ### The catalog writer, and the Mutex problem
 
+> **Largely fixed 2026-08-15 (§11 step 1).** Reads now use a read-only
+> connection pool and `busy_timeout` is set on every connection. The read/write
+> problem below is the *rationale*, kept for the record; the remaining open piece
+> is the batching single-writer *thread*, still unbuilt (see the attribution flag).
+
 Verified top risk (salvage map): `Catalog` holds **one `Connection` behind one
 `Mutex`**; the `conn()` accessor serves reads and writes alike, so **reads
 serialize against reads** — WAL's many-readers-one-writer is discarded above
@@ -582,8 +587,11 @@ Each step is independently valuable and independently verifiable
 (`cargo build -p storylight`), and each is committed on its own with the docs
 it touches updated in the same commit.
 
-1. **`busy_timeout` + a read connection split** on the catalog (§7). Smallest,
-   highest-value, unblocks nothing else but fixes the measured top risk.
+1. ~~`busy_timeout` + a read connection split on the catalog (§7).~~ **Built
+   2026-08-15.** Writes keep the single `Mutex<Connection>`; reads use a
+   read-only connection pool (`Catalog::read`); `busy_timeout` set on every
+   connection. The single-writer *thread* (#18) was not built — writes still
+   commit on the caller's thread under the mutex; revisit only if measured.
 2. **The 0–4 frame-score remap** (§10). Self-contained; the score consistency
    the metrics score wants.
 3. **`crates/metrics`** (§7): the three `sysinfo` metrics + the `GpuProbe`
