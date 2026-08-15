@@ -5,6 +5,8 @@
 //! + display on a native window surface. The proven seam is
 //! raw → texture → compute → shader → HWND; the full op graph comes later.
 
+pub mod color;
+
 use std::num::NonZeroIsize;
 use std::path::Path;
 use std::time::Instant;
@@ -96,13 +98,14 @@ pub struct LoadStats {
 }
 
 /// Uniform for the demosaic compute pass — must match `DemosaicParams` in
-/// demosaic.wgsl (three 16-byte rows, 48 bytes total).
+/// demosaic.wgsl (six 16-byte rows, 96 bytes total).
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
 struct DemosaicUniform {
     wb: [f32; 4],          // premultiplied gains (wr, 1.0, wb, 0)
     black_range: [f32; 4], // x = black level, y = 1.0 / range
     cfa_dims: [u32; 4],    // x = r_off packed (x | y<<1), y = b_off packed, z = half_w, w = half_h
+    cam_to_srgb: [[f32; 4]; 3], // camera RGB -> linear sRGB, row-per-slot
 }
 
 struct DemosaicPass {
@@ -632,7 +635,11 @@ impl Viewport {
         let w = full_w / 2;
         let h = full_h / 2;
 
-        let uniform = demosaic_uniform(&raw, w, h);
+        // The camera's own measured profile. Without this the pipeline showed
+        // camera RGB as though it were sRGB — the single biggest reason a photo
+        // looked different here than in another raw developer.
+        let profile = color::camera_neutral(&raw);
+        let uniform = demosaic_uniform(&raw, w, h, &profile);
         self.queue.write_buffer(&self.demosaic.params_buf, 0, bytemuck::bytes_of(&uniform));
 
         // Transient full-resolution Bayer texture; dropped after submit (wgpu
@@ -948,7 +955,12 @@ fn exif_orientation(path: &Path) -> Option<u32> {
 /// Black/white levels, WB gains, and CFA offsets for the compute pass —
 /// identical math to the CPU `demosaic_half` (normalization to green, NaN/zero
 /// guards, RGGB fallbacks).
-fn demosaic_uniform(raw: &rawler::RawImage, half_w: u32, half_h: u32) -> DemosaicUniform {
+fn demosaic_uniform(
+    raw: &rawler::RawImage,
+    half_w: u32,
+    half_h: u32,
+    profile: &color::ColorProfile,
+) -> DemosaicUniform {
     let black = raw.blacklevel.levels.first().map(|b| b.as_f32()).unwrap_or(0.0);
     let white = raw.whitelevel.0.first().copied().unwrap_or(u16::MAX as u32) as f32;
     let range = (white - black).max(1.0);
@@ -961,6 +973,7 @@ fn demosaic_uniform(raw: &rawler::RawImage, half_w: u32, half_h: u32) -> Demosai
         wb: [wr, 1.0, wb_, 0.0],
         black_range: [black, 1.0 / range, 0.0, 0.0],
         cfa_dims: [r_off.0 | (r_off.1 << 1), b_off.0 | (b_off.1 << 1), half_w, half_h],
+        cam_to_srgb: profile.to_uniform_rows(),
     }
 }
 
@@ -983,6 +996,17 @@ fn cfa_quad_offsets(cfa: &rawler::CFA) -> ((u32, u32), (u32, u32)) {
 }
 
 pub fn demosaic_half(raw: &rawler::RawImage) -> Result<(Vec<f32>, u32, u32)> {
+    demosaic_half_with(raw, &color::camera_neutral(raw))
+}
+
+/// As `demosaic_half`, with an explicit profile. The GPU path applies the same
+/// matrix in `demosaic.wgsl`; both call through `ColorProfile::apply` so the
+/// two cannot drift. `slcli` renders through here, so leaving it uncorrected
+/// would mean the CLI and the app graded differently.
+pub fn demosaic_half_with(
+    raw: &rawler::RawImage,
+    profile: &color::ColorProfile,
+) -> Result<(Vec<f32>, u32, u32)> {
     use rawler::RawImageData;
 
     // Borrow the integer data (the common case) instead of cloning ~90MB of
@@ -1046,10 +1070,15 @@ pub fn demosaic_half(raw: &rawler::RawImage) -> Result<(Vec<f32>, u32, u32)> {
             }
             let gval = gsum * 0.5;
 
+            // White balance, then the camera profile. No clamp: the working
+            // buffer is f32 and the display/histogram stages clamp for
+            // themselves, so clipping here would permanently discard
+            // out-of-gamut saturated colour (and skew the histogram).
             let i = (y * w as usize + x) * 3;
-            out[i] = (r * wr).min(1.0);
-            out[i + 1] = (gval * wg).min(1.0);
-            out[i + 2] = (b * wb_).min(1.0);
+            let srgb = profile.apply([r * wr, gval * wg, b * wb_]);
+            out[i] = srgb[0];
+            out[i + 1] = srgb[1];
+            out[i + 2] = srgb[2];
         }
     }
 
@@ -1253,6 +1282,9 @@ mod tests {
                 wb: [wr, wg, wb_, 0.0],
                 black_range: [black, 1.0 / range, 0.0, 0.0],
                 cfa_dims: [r_off.0 | (r_off.1 << 1), b_off.0 | (b_off.1 << 1), w, h],
+                // Passthrough: this test checks CFA offsets in isolation, so
+                // the colour profile must not perturb the comparison.
+                cam_to_srgb: color::ColorProfile::passthrough().to_uniform_rows(),
             };
             let gpu = run_gpu_demosaic(&device, &queue, &data, full_w, full_h, uniform);
 
@@ -1269,11 +1301,11 @@ mod tests {
                             gsum += norm(px(dx, dy, x, y));
                         }
                     }
-                    let expect = [
-                        (r * wr).min(1.0),
-                        (gsum * 0.5 * wg).min(1.0),
-                        (b * wb_).min(1.0),
-                    ];
+                    // No .min(1.0): the demosaic no longer clamps. Values
+                    // above 1.0 are real headroom that the display and
+                    // histogram stages clamp for themselves — clipping here
+                    // would discard out-of-gamut colour permanently.
+                    let expect = [r * wr, gsum * 0.5 * wg, b * wb_];
                     let i = ((y * w + x) * 4) as usize;
                     for c in 0..3 {
                         let got = gpu[i + c];
@@ -1311,7 +1343,11 @@ mod tests {
             rawler::RawImageData::Integer(d) => &d[..],
             rawler::RawImageData::Float(_) => panic!("float raw not expected in this test"),
         };
-        let uniform = demosaic_uniform(&raw, w, h);
+        // The camera's own measured profile. Without this the pipeline showed
+        // camera RGB as though it were sRGB — the single biggest reason a photo
+        // looked different here than in another raw developer.
+        let profile = color::camera_neutral(&raw);
+        let uniform = demosaic_uniform(&raw, w, h, &profile);
         let gpu = run_gpu_demosaic(&device, &queue, data, raw.width as u32, raw.height as u32, uniform);
 
         let mut worst = 0.0f32;

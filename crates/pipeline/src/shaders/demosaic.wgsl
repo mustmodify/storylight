@@ -1,12 +1,21 @@
-// Half-resolution Bayer demosaic: each 2×2 sensor quad becomes one linear RGB
-// pixel (R, mean of the two Gs, B), black-level subtracted, white-balanced,
-// clamped to [0,1]. Mirrors the CPU `demosaic_half` math exactly so the two
+// Half-resolution Bayer demosaic: each 2×2 sensor quad becomes one linear
+// sRGB pixel (R, mean of the two Gs, B) — black-level subtracted,
+// white-balanced, and put through the camera's colour profile.
+//
+// Mirrors `demosaic_half` in lib.rs, which shares the profile maths via
+// `ColorProfile::apply`; the parity test at the bottom of lib.rs enforces it. Mirrors the CPU `demosaic_half` math exactly so the two
 // paths are visually indistinguishable (modulo f16 storage rounding).
 
 struct DemosaicParams {
     wb: vec4<f32>,          // premultiplied gains (wr, 1.0, wb, 0); normalized on CPU
     black_range: vec4<f32>, // x = black level, y = 1.0 / range
     cfa_dims: vec4<u32>,    // x = r_off packed (x | y<<1), y = b_off packed, z = half_w, w = half_h
+    // Camera RGB -> linear sRGB, one row per 16-byte slot (w unused). Identity
+    // when the camera has no known profile. Applied AFTER white balance, which
+    // is why a neutral (1,1,1) must survive it unchanged — see color.rs.
+    cam_to_srgb0: vec4<f32>,
+    cam_to_srgb1: vec4<f32>,
+    cam_to_srgb2: vec4<f32>,
 };
 
 @group(0) @binding(0) var bayer: texture_2d<u32>;
@@ -42,6 +51,17 @@ fn demosaic_half_cs(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
     let g = gsum * 0.5;
 
-    let rgb = min(vec3<f32>(r, g, b) * dp.wb.xyz, vec3<f32>(1.0));
-    textureStore(out_img, vec2<i32>(gid.xy), vec4<f32>(rgb, 1.0));
+    // White balance, then the camera's colour profile. Deliberately NO clamp:
+    // the target is rgba16float and every consumer clamps for itself
+    // (display.wgsl, histogram.wgsl). Clamping here would permanently zero the
+    // green channel of out-of-gamut saturated colour, turn a blown neutral
+    // magenta (a per-channel clamp shifts hue), pin the dark-channel term in
+    // dehaze_adaptive to 0, and make the histogram under-report clipping.
+    let cam = vec3<f32>(r, g, b) * dp.wb.xyz;
+    let srgb = vec3<f32>(
+        dot(dp.cam_to_srgb0.xyz, cam),
+        dot(dp.cam_to_srgb1.xyz, cam),
+        dot(dp.cam_to_srgb2.xyz, cam),
+    );
+    textureStore(out_img, vec2<i32>(gid.xy), vec4<f32>(srgb, 1.0));
 }
