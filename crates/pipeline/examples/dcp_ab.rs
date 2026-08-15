@@ -25,6 +25,10 @@ fn main() -> Result<()> {
         return Ok(());
     };
     let d = dcp::read(p)?;
+    println!("hue/sat map: {:?}  look table: {:?}  tone curve pts: {:?}",
+        d.hue_sat_map[0].as_ref().map(|t| t.dims),
+        d.look_table.as_ref().map(|t| t.dims),
+        d.tone_curve.as_ref().map(|c| c.len()));
     let adobe = ColorProfile { name: d.name.clone(), cam_to_srgb: d.cam_to_srgb(0).expect("fm") };
 
     println!("ours  : {:?}", ours.cam_to_srgb);
@@ -36,12 +40,18 @@ fn main() -> Result<()> {
     for probe in [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], [0.0, 1.0, 1.0], [0.5, 0.5, 0.5]] {
         let a = ours.apply(probe);
         let b = adobe.apply(probe);
-        let d8 = (0..3).map(|i| ((a[i] - b[i]) * 255.0).abs()).fold(0.0f32, f32::max);
-        println!("  probe {probe:?} -> differs by {d8:.1}/255");
+        let full = d.render(probe, 0).unwrap_or(b);
+        let d8 = (0..3).map(|i| ((a[i] - full[i]) * 255.0).abs()).fold(0.0f32, f32::max);
+        println!("  probe {probe:?}: ours {a:?}  adobe-full {full:?}  differ {d8:.1}/255");
     }
 
     let (l, w, h) = demosaic_half_with(&raw, &ours)?;
-    let (r, _, _) = demosaic_half_with(&raw, &adobe)?;
+    let (mut r, _, _) = demosaic_half_with(&raw, &ColorProfile::passthrough())?;
+    for px in r.chunks_exact_mut(3) {
+        if let Some(o) = d.render([px[0], px[1], px[2]], 0) {
+            px.copy_from_slice(&o);
+        }
+    }
     let step = ((w / 700).max(1)) as usize;
     let (sw, sh) = ((w as usize).div_ceil(step), (h as usize).div_ceil(step));
     let gap = 8usize;
