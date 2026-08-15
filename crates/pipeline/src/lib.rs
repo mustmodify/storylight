@@ -6,6 +6,7 @@
 //! raw → texture → compute → shader → HWND; the full op graph comes later.
 
 pub mod color;
+pub mod dcp;
 
 use std::num::NonZeroIsize;
 use std::path::Path;
