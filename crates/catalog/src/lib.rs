@@ -192,6 +192,21 @@ pub struct LoadedImage {
     pub captured_at: Option<i64>,
 }
 
+/// Who is changing a pile — the polarity behind the `draft` flag. A `User` edit
+/// keeps the pile (survives re-cluster); the `Algorithm` "edits" only when a
+/// clustering pass proposes drafts. (Room for `Assistant` when MCP writes land.)
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Actor {
+    User,
+    Algorithm,
+}
+
+impl Actor {
+    fn draft(self) -> i64 {
+        matches!(self, Actor::Algorithm) as i64
+    }
+}
+
 pub mod schema;
 pub use ing::pathkey;
 pub use ing::pathkey::{canon, dir_prefix};
@@ -257,29 +272,64 @@ impl CatalogTx<'_> {
         Ok(())
     }
 
-    /// Replace one pile's members with exactly `files`. Frames dropped from the
-    /// pile that land in no other pile become "unpiled" (still in the
-    /// collection, just not stacked) — nothing deletes them.
-    pub fn set_pile_members(&self, pile_uuid: &str, files: &[String]) -> Result<()> {
-        let pile_id: i64 = self
-            .tx
-            .query_row("SELECT id FROM piles WHERE uuid=?1", [pile_uuid], |r| r.get(0))
-            .with_context(|| format!("pile {pile_uuid} not found"))?;
-        self.tx
-            .execute("DELETE FROM pile_members WHERE pile_id=?1", [pile_id])?;
+    /// The one pile-membership write. `uuid` names an existing pile (`None` to
+    /// create); `images` are its members (`None` deletes the pile); `actor` sets
+    /// whether it is kept (`User`) or a draft (`Algorithm`); `collection` is
+    /// required only to create (must be canonical). Returns the pile's uuid, or
+    /// `None` when it deleted one.
+    ///
+    /// Frames dropped from a pile that end up in no other pile become "unpiled"
+    /// — still in the collection, just not stacked; nothing deletes them.
+    pub fn update_pile(
+        &self,
+        uuid: Option<&str>,
+        images: Option<&[String]>,
+        actor: Actor,
+        collection: Option<&str>,
+    ) -> Result<Option<String>> {
+        match (uuid, images) {
+            // Delete.
+            (Some(u), None) => {
+                self.tx.execute("DELETE FROM piles WHERE uuid=?1", [u])?;
+                Ok(None)
+            }
+            // Replace an existing pile's members.
+            (Some(u), Some(files)) => {
+                let id: i64 = self
+                    .tx
+                    .query_row("SELECT id FROM piles WHERE uuid=?1", [u], |r| r.get(0))
+                    .with_context(|| format!("pile {u} not found"))?;
+                self.tx.execute("UPDATE piles SET draft=?2 WHERE id=?1", params![id, actor.draft()])?;
+                self.set_members(id, files)?;
+                Ok(Some(u.to_string()))
+            }
+            // Create a new pile.
+            (None, Some(files)) => {
+                let cp = collection.context("update_pile: creating a pile needs a collection")?;
+                let coll: i64 = self
+                    .tx
+                    .query_row("SELECT id FROM collections WHERE path=?1", [cp], |r| r.get(0))
+                    .context("collection not registered")?;
+                self.tx.execute(
+                    "INSERT INTO piles(collection_id, name, draft) VALUES(?1, NULL, ?2)",
+                    params![coll, actor.draft()],
+                )?;
+                let id = self.tx.last_insert_rowid();
+                self.set_members(id, files)?;
+                Ok(Some(self.tx.query_row("SELECT uuid FROM piles WHERE id=?1", [id], |r| r.get(0))?))
+            }
+            (None, None) => anyhow::bail!("update_pile: neither a pile to change nor images to set"),
+        }
+    }
+
+    fn set_members(&self, pile_id: i64, files: &[String]) -> Result<()> {
+        self.tx.execute("DELETE FROM pile_members WHERE pile_id=?1", [pile_id])?;
         for f in files {
             self.tx.execute(
                 "INSERT OR IGNORE INTO pile_members(pile_id, filename) VALUES(?1, ?2)",
                 params![pile_id, f],
             )?;
         }
-        Ok(())
-    }
-
-    /// Delete a pile. Its members (the rows, not the photos) cascade away; any
-    /// frame not in another pile becomes unpiled.
-    pub fn delete_pile(&self, pile_uuid: &str) -> Result<()> {
-        self.tx.execute("DELETE FROM piles WHERE uuid=?1", [pile_uuid])?;
         Ok(())
     }
 
@@ -823,12 +873,35 @@ impl Catalog {
     pub fn update_pile_images(&self, patch: &[(String, Option<Vec<String>>)]) -> Result<()> {
         self.transaction(|tx| {
             for (uuid, files) in patch {
-                match files {
-                    Some(files) => tx.set_pile_members(uuid, files)?,
-                    None => tx.delete_pile(uuid)?,
-                }
+                tx.update_pile(Some(uuid), files.as_deref(), Actor::User, None)?;
             }
             Ok(())
+        })
+    }
+
+    /// Merge in one transaction: set the survivor pile's members to `files` (the
+    /// union the caller computed), deleting `remove`. When `survivor` is `None` a
+    /// new kept pile is created for `files`. Returns the survivor's uuid. Any
+    /// frame that ends up in no pile becomes unpiled. No clustering — this is the
+    /// #43 fix: a merge writes and returns.
+    pub fn merge_piles(
+        &self,
+        collection_path: &str,
+        survivor: Option<&str>,
+        files: &[String],
+        remove: &[String],
+    ) -> Result<String> {
+        let cp = pathkey::canon_keep_case(collection_path);
+        self.transaction(|tx| {
+            let uuid = tx
+                .update_pile(survivor, Some(files), Actor::User, Some(&cp))?
+                .expect("update_pile with images returns a uuid");
+            for r in remove {
+                if r != &uuid {
+                    tx.update_pile(Some(r), None, Actor::User, None)?;
+                }
+            }
+            Ok(uuid)
         })
     }
 

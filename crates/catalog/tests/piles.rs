@@ -100,6 +100,41 @@ fn load_stores_capture_time_incrementally_without_touching_flags() {
 }
 
 #[test]
+fn merge_unions_into_survivor_and_promotes_to_kept() {
+    let (cat, _) = Catalog::open_at(&tmp("merge"), None, None).unwrap();
+    let coll = "e:/photography/shoot";
+    cat.collection_add(coll, "Shoot", "import").unwrap();
+    cat.replace_draft_piles(
+        coll,
+        &[
+            NewDraftPile { name: None, files: files(&["a.cr3", "b.cr3"]) },
+            NewDraftPile { name: None, files: files(&["c.cr3", "d.cr3"]) },
+        ],
+    )
+    .unwrap();
+    let before = cat.piles_of(coll).unwrap();
+    let (survivor, other) = (before[0].uuid.clone(), before[1].uuid.clone());
+
+    // Merge the two: survivor gets the union, the other is removed.
+    let kept = cat
+        .merge_piles(coll, Some(&survivor), &files(&["a.cr3", "b.cr3", "c.cr3", "d.cr3"]), &[other.clone()])
+        .unwrap();
+    assert_eq!(kept, survivor);
+
+    let after = cat.piles_of(coll).unwrap();
+    assert_eq!(after.len(), 1);
+    assert_eq!(after[0].uuid, survivor);
+    assert_eq!(after[0].files, files(&["a.cr3", "b.cr3", "c.cr3", "d.cr3"]));
+    assert!(!after[0].draft, "a merged pile is kept, not a draft");
+
+    // And a re-cluster can't dissolve it now that it's kept.
+    cat.replace_draft_piles(coll, &[NewDraftPile { name: None, files: files(&["a.cr3"]) }])
+        .unwrap();
+    let piles = cat.piles_of(coll).unwrap();
+    assert!(piles.iter().any(|p| p.uuid == survivor && !p.draft));
+}
+
+#[test]
 fn re_clustering_leaves_kept_piles_alone() {
     let (cat, _) = Catalog::open_at(&tmp("kept"), None, None).unwrap();
     let coll = "e:/photography/shoot";
