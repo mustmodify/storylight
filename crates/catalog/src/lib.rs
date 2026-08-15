@@ -113,6 +113,11 @@ CREATE TABLE IF NOT EXISTS splits (scope TEXT NOT NULL, key TEXT NOT NULL, filen
 CREATE TABLE IF NOT EXISTS piles (id INTEGER PRIMARY KEY,
   collection_id INTEGER NOT NULL REFERENCES collections(id) ON DELETE CASCADE,
   name TEXT,
+  -- 1 = a draft (the clustering algorithm's suggestion: persisted so a
+  -- collection isn't re-clustered on every open, but disposable — a re-cluster
+  -- may replace it). 0 = kept (user-curated: named, merged, split, or carved;
+  -- never overwritten by clustering).
+  draft INTEGER NOT NULL DEFAULT 0,
   created_at INTEGER NOT NULL DEFAULT (unixepoch()),
   updated_at INTEGER NOT NULL DEFAULT (unixepoch()));
 CREATE TABLE IF NOT EXISTS pile_members (pile_id INTEGER NOT NULL REFERENCES piles(id) ON DELETE CASCADE,
@@ -146,6 +151,25 @@ pub struct PileDetail {
     pub collection_name: String,
     pub files: Vec<String>,
     pub paths: Vec<String>,
+}
+
+/// A pile as stored, for reading a collection back without re-clustering.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct StoredPile {
+    /// The stable public id — the handle `update_pile_images` addresses.
+    pub uuid: String,
+    pub name: Option<String>,
+    /// True for a clustering suggestion (disposable), false for a kept pile.
+    pub draft: bool,
+    /// Member filenames (bare, relative to the collection folder).
+    pub files: Vec<String>,
+}
+
+/// A draft pile to persist (from a clustering pass).
+#[derive(Debug, Clone)]
+pub struct NewDraftPile {
+    pub name: Option<String>,
+    pub files: Vec<String>,
 }
 
 pub mod schema;
@@ -185,6 +209,57 @@ impl CatalogTx<'_> {
                edited_at=unixepoch('subsec'), xmp_dirty=1",
             params![key, coll, filename, flag.clamp(-1, 1)],
         )?;
+        Ok(())
+    }
+
+    /// Replace this collection's **draft** piles (kept piles untouched) with a
+    /// fresh clustering result. `collection_path` must already be canonical.
+    pub fn replace_draft_piles(&self, collection_path: &str, piles: &[NewDraftPile]) -> Result<()> {
+        let coll: i64 = self
+            .tx
+            .query_row("SELECT id FROM collections WHERE path=?1", [collection_path], |r| r.get(0))
+            .context("collection not registered")?;
+        self.tx
+            .execute("DELETE FROM piles WHERE collection_id=?1 AND draft=1", [coll])?;
+        for p in piles {
+            self.tx.execute(
+                "INSERT INTO piles(collection_id, name, draft) VALUES(?1, ?2, 1)",
+                params![coll, p.name],
+            )?;
+            let pile_id = self.tx.last_insert_rowid();
+            for f in &p.files {
+                self.tx.execute(
+                    "INSERT OR IGNORE INTO pile_members(pile_id, filename) VALUES(?1, ?2)",
+                    params![pile_id, f],
+                )?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Replace one pile's members with exactly `files`. Frames dropped from the
+    /// pile that land in no other pile become "unpiled" (still in the
+    /// collection, just not stacked) — nothing deletes them.
+    pub fn set_pile_members(&self, pile_uuid: &str, files: &[String]) -> Result<()> {
+        let pile_id: i64 = self
+            .tx
+            .query_row("SELECT id FROM piles WHERE uuid=?1", [pile_uuid], |r| r.get(0))
+            .with_context(|| format!("pile {pile_uuid} not found"))?;
+        self.tx
+            .execute("DELETE FROM pile_members WHERE pile_id=?1", [pile_id])?;
+        for f in files {
+            self.tx.execute(
+                "INSERT OR IGNORE INTO pile_members(pile_id, filename) VALUES(?1, ?2)",
+                params![pile_id, f],
+            )?;
+        }
+        Ok(())
+    }
+
+    /// Delete a pile. Its members (the rows, not the photos) cascade away; any
+    /// frame not in another pile becomes unpiled.
+    pub fn delete_pile(&self, pile_uuid: &str) -> Result<()> {
+        self.tx.execute("DELETE FROM piles WHERE uuid=?1", [pile_uuid])?;
         Ok(())
     }
 }
@@ -663,6 +738,58 @@ impl Catalog {
         let out = f(&ctx)?;
         ctx.tx.commit()?;
         Ok(out)
+    }
+
+    // -------------------------------------------------------------- piles (v7)
+
+    /// Every pile of a collection — draft and kept — with its members, so a
+    /// collection can be shown without re-clustering. Empty when the collection
+    /// has never been scanned (no piles persisted yet).
+    pub fn piles_of(&self, collection_path: &str) -> Result<Vec<StoredPile>> {
+        let collection_path = pathkey::canon_keep_case(collection_path);
+        let conn = self.reader();
+        let coll: Option<i64> = conn
+            .query_row("SELECT id FROM collections WHERE path=?1", [&collection_path], |r| r.get(0))
+            .optional()?;
+        let Some(coll) = coll else { return Ok(vec![]) };
+        let mut st = conn.prepare(
+            "SELECT id, uuid, name, draft FROM piles WHERE collection_id=?1 ORDER BY id",
+        )?;
+        let heads: Vec<(i64, String, Option<String>, i64)> = st
+            .query_map([coll], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        let mut mem =
+            conn.prepare("SELECT filename FROM pile_members WHERE pile_id=?1 ORDER BY rowid")?;
+        let mut out = Vec::with_capacity(heads.len());
+        for (id, uuid, name, draft) in heads {
+            let files = mem
+                .query_map([id], |r| r.get::<_, String>(0))?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            out.push(StoredPile { uuid, name, draft: draft != 0, files });
+        }
+        Ok(out)
+    }
+
+    /// Persist a clustering result, replacing this collection's draft piles and
+    /// leaving kept piles alone. One transaction.
+    pub fn replace_draft_piles(&self, collection_path: &str, piles: &[NewDraftPile]) -> Result<()> {
+        let collection_path = pathkey::canon_keep_case(collection_path);
+        self.transaction(|tx| tx.replace_draft_piles(&collection_path, piles))
+    }
+
+    /// Apply a membership patch by pile uuid: `Some(files)` replaces a pile's
+    /// members, `None` deletes the pile. Frames left in no pile become unpiled.
+    /// The whole patch is one transaction (all-or-nothing).
+    pub fn update_pile_images(&self, patch: &[(String, Option<Vec<String>>)]) -> Result<()> {
+        self.transaction(|tx| {
+            for (uuid, files) in patch {
+                match files {
+                    Some(files) => tx.set_pile_members(uuid, files)?,
+                    None => tx.delete_pile(uuid)?,
+                }
+            }
+            Ok(())
+        })
     }
 
     // ---------------------------------------------------------------- imports

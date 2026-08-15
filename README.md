@@ -51,6 +51,24 @@ reverse it); and when he does reverse one, implement the new direction without
 arguing the old one back. A recorded reason is what makes changing your mind
 cheap; a bare decision can only be overturned by authority.
 
+## Words we use (the human says several; the code says one)
+
+JW (and photographers generally) use these interchangeably. The code
+standardizes on the **bold** one — match it in code, tests, and MCP tools.
+
+- **pile** — also *stack*. A run of visually similar frames inside a collection.
+  (Legacy note: the code and some catalog scopes still carry the older word
+  *grouping* for compatibility — read it as "pile".)
+- **collection** — also *album*, *folder*, *shoot*. One imported shoot; a folder
+  on disk. Collections are a **tree** (folders nest), even though the Library
+  view currently flattens them (@TODO.md #61).
+- **catalog** — the whole library's SQLite store (`catalog.slcat`), one per
+  library; the UI calls it *Library*. This is the container *above* collections,
+  not a synonym for one — the hierarchy is **catalog → collection → pile →
+  image**.
+- **image** — also *picture*, *photo*. One file. (The catalog table is named
+  `photos` for historical reasons; the unit is an image.)
+
 ## The priority order (read this first)
 
 When two pieces of work want the same resource, this is the order they lose in.

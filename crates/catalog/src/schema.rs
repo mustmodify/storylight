@@ -27,7 +27,7 @@ use anyhow::{bail, Context, Result};
 use rusqlite::{Connection, OptionalExtension, Transaction};
 
 /// The schema this build writes and understands.
-pub const CURRENT_VERSION: i64 = 6;
+pub const CURRENT_VERSION: i64 = 7;
 
 /// Bring `conn` up to [`CURRENT_VERSION`], or explain why it cannot.
 pub fn migrate(conn: &mut Connection, db_path: &std::path::Path) -> Result<()> {
@@ -101,6 +101,7 @@ fn apply(tx: &Transaction, version: i64) -> Result<()> {
         4 => v4_stable_ids(tx),
         5 => v5_timestamps(tx),
         6 => v6_edited_at(tx),
+        7 => v7_draft_piles(tx),
         other => bail!("no migration defined for schema v{other}"),
     }
 }
@@ -486,6 +487,24 @@ fn v6_edited_at(tx: &Transaction) -> Result<()> {
          WHERE updated_at > 100000000000",
         [],
     )?;
+    Ok(())
+}
+
+/// v7 — draft piles become persisted rows.
+///
+/// Until now the `piles` table held only *kept* piles (user-curated: named,
+/// merged, split, carved). The clustering algorithm's suggestions — draft piles
+/// — were ephemeral, recomputed on every collection open. That made opening a
+/// collection re-cluster every frame, and gave a draft pile no id to address.
+///
+/// The `draft` flag lets both live in one table: `1` = a draft (disposable, a
+/// re-cluster may replace it), `0` = kept (never overwritten by clustering).
+/// Existing rows are all kept piles, so the `NOT NULL DEFAULT 0` is already
+/// correct for them and no backfill is needed.
+fn v7_draft_piles(tx: &Transaction) -> Result<()> {
+    if !has_column(tx, "piles", "draft")? {
+        tx.execute("ALTER TABLE piles ADD COLUMN draft INTEGER NOT NULL DEFAULT 0", [])?;
+    }
     Ok(())
 }
 
