@@ -309,6 +309,59 @@ pub fn library_open(
     Ok(out)
 }
 
+/// The affected-piles patch a mutation returns, so the UI updates only what
+/// changed instead of replacing the whole collection.
+#[derive(serde::Serialize)]
+pub struct PilePatch {
+    /// Piles to upsert in the UI (matched by uuid, then key).
+    pub changed: Vec<lib::Grouping>,
+    /// Pile uuids the UI should drop.
+    pub removed: Vec<String>,
+}
+
+/// Read specific piles back as display groupings, for a patch response.
+fn groupings_for(
+    cat: &storylight_catalog::Catalog,
+    path: &str,
+    uuids: &[String],
+) -> Result<Vec<lib::Grouping>, String> {
+    let want: std::collections::HashSet<&str> = uuids.iter().map(|s| s.as_str()).collect();
+    let piles = cat.piles_of(path).map_err(err)?;
+    let imgs = cat.images_of(path).map_err(err)?;
+    let by_name: std::collections::HashMap<String, storylight_catalog::StoredImage> =
+        imgs.into_iter().map(|i| (i.filename.clone(), i)).collect();
+    let mut out = Vec::new();
+    for p in piles.into_iter().filter(|p| want.contains(p.uuid.as_str())) {
+        let frames: Vec<lib::Frame> =
+            p.files.iter().filter_map(|f| by_name.get(f).map(frame_from_stored)).collect();
+        if let Some(g) =
+            lib::grouping_from_stored(path, frames, p.name.clone(), !p.draft, Some(p.uuid.clone()))
+        {
+            out.push(g);
+        }
+    }
+    let names = cat.names(SCOPE).map_err(err)?;
+    lib::decorate(&mut out, &names);
+    Ok(out)
+}
+
+/// Merge piles into one — the #43 fix. `survivor` is the pile to keep (`None`
+/// creates a fresh one), `files` its new union of members, `remove` the piles to
+/// delete. Writes and returns a patch; **no clustering**. The survivor becomes a
+/// kept pile.
+#[tauri::command(async)]
+pub fn library_merge_piles(
+    cat: tauri::State<'_, CatalogState>,
+    path: String,
+    survivor: Option<String>,
+    files: Vec<String>,
+    remove: Vec<String>,
+) -> Result<PilePatch, String> {
+    let uuid = cat.0.merge_piles(&path, survivor.as_deref(), &files, &remove).map_err(err)?;
+    let changed = groupings_for(&cat.0, &path, std::slice::from_ref(&uuid))?;
+    Ok(PilePatch { changed, removed: remove.into_iter().filter(|r| r != &uuid).collect() })
+}
+
 /// Read one collection and cluster it into groupings, applying any stored
 /// names, merges and splits.
 #[tauri::command(async)]

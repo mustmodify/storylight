@@ -192,13 +192,16 @@ pub struct LoadedImage {
     pub captured_at: Option<i64>,
 }
 
-/// Who is changing a pile — the polarity behind the `draft` flag. A `User` edit
-/// keeps the pile (survives re-cluster); the `Algorithm` "edits" only when a
-/// clustering pass proposes drafts. (Room for `Assistant` when MCP writes land.)
+/// Who is behind a change — part of the context most mutations will carry
+/// (alongside the collection, and a sequence id once messaging lands). Here its
+/// job is the polarity behind the `draft` flag: only the `Algorithm` makes
+/// drafts (disposable on re-cluster); everything else is a real, kept pile.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Actor {
     User,
     Algorithm,
+    Import,
+    // Assistant (MCP writes) to come.
 }
 
 impl Actor {
