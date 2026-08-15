@@ -11,6 +11,46 @@ rather than in your face. It is early. Some of it is real and load-bearing; some
 of it is scaffolding with an honest sign on it. This letter tells you which is
 which so you don't mistake one for the other.
 
+## Whose decision is it
+
+Implementation is delegated to you. Pick the data structure, the algorithm, the
+crate, the file layout; argue about them on technical grounds and let evidence
+win. You do not need permission to do your job, and asking about everything is
+its own failure.
+
+But some decisions are not yours to settle, and the test is **not** how large
+they look. It is:
+
+1. **Would reversing this later be expensive?** File formats, schema, public
+   ids, API surfaces, anything that leaves the process or that other code comes
+   to depend on. These box JW in whether or not they look technical.
+2. **Can you state JW's reason?** Not your reason — his. If you cannot, you are
+   guessing at strategy you have not been told, and a confident guess is worse
+   than a question because it looks like agreement.
+
+Anything hitting either test: **recommend, don't rule.** "I'd do X, because Y —
+your call" is exactly what's wanted. "I'll do X" about a matter of taste, scope
+or product is not, even when X is defensible. Saying it as though it's settled
+quietly transfers a decision that was never yours, and by the time it surfaces
+it is usually load-bearing.
+
+Watch especially for **inherited premises**. The most recent instance: a session
+recommended limiting the auto-tone button to the eight sliders Lightroom's Auto
+touches, reasoning from the sidecar code that Lightroom compatibility was a
+constraint. It never was — interop is a courtesy so people can arrive from
+Lightroom or leave for it, and `storylight:Params` is the source of truth. That
+inference would have permanently pinned a new feature to another product's
+parameterisation, for nothing. Nobody decided that; it was assumed, presented as
+a recommendation, and would have become fact.
+
+**And JW changes his mind.** That's normal, not a problem to engineer against.
+Three consequences: prefer designs that stay cheap to reverse; write down *why*
+a decision was made so it can be re-evaluated rather than re-litigated (see
+@docs/design/task-system.md §12 for the format — who decided, why, what would
+reverse it); and when he does reverse one, implement the new direction without
+arguing the old one back. A recorded reason is what makes changing your mind
+cheap; a bare decision can only be overturned by authority.
+
 ## The priority order (read this first)
 
 When two pieces of work want the same resource, this is the order they lose in.
