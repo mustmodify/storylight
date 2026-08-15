@@ -2286,29 +2286,40 @@ let homeCounts = []; // [[canonPath, count], ...] for every collection in the ca
 let homeCountByPath = new Map();
 let homeHist = null; // { bin(count)->0..9, lo, hi, width, tally, n } or null until fetched
 
-/// Build the trimmed 10-bin histogram of per-folder image counts. `lo`/`hi` are
-/// the 5th/95th percentiles of the (non-empty) counts; a count is placed in
-/// `floor((n-lo)/binWidth)`, clamped into 0..9 so an outlier past the trim still
-/// maps to the smallest / largest bin rather than falling off the scale.
+/// Build the 10-bin histogram of per-folder image counts as **equal-frequency
+/// (quantile) bins** — each bin holds a similar *number* of collections. This
+/// generalizes across libraries: equal-*width* bins made a right-skewed library
+/// (many small folders, a few giant shoots) put ~73% of collections in the
+/// smallest tile, and the shape swung with whoever's catalog it was. Quantile
+/// bins give the same size *mix* for everyone — a few big, some medium, most
+/// small. The middle 90% is split into 10 (the top/bottom 5% clamp into the end
+/// bins), honouring "10-bin histogram, throw out the highest and lowest 5%".
 function buildCountHistogram(counts) {
   const vals = counts.filter((n) => n > 0).sort((a, b) => a - b);
   if (vals.length < 2) {
-    return { bin: () => Math.floor(HOME_BINS / 2), lo: 0, hi: 0, width: 0, tally: [], n: vals.length };
+    return { bin: () => Math.floor(HOME_BINS / 2), edges: [], lo: 0, hi: 0, tally: [], n: vals.length };
   }
-  const at = (q) => vals[Math.min(vals.length - 1, Math.max(0, Math.round(q * (vals.length - 1))))];
-  const lo = at(0.05);
-  let hi = at(0.95);
-  if (hi <= lo) hi = lo + 1; // tiny or uniform library — keep a usable range
-  const width = (hi - lo) / HOME_BINS;
-  const bin = (n) => Math.max(0, Math.min(HOME_BINS - 1, Math.floor((n - lo) / width)));
+  const q = (p) => vals[Math.min(vals.length - 1, Math.max(0, Math.round(p * (vals.length - 1))))];
+  // Nine internal boundaries at the deciles of the middle 90%.
+  const edges = [];
+  for (let k = 1; k < HOME_BINS; k++) edges.push(q(0.05 + (0.9 * k) / HOME_BINS));
+  const bin = (n) => {
+    let b = 0;
+    while (b < edges.length && n >= edges[b]) b++;
+    return Math.max(0, Math.min(HOME_BINS - 1, b));
+  };
   const tally = new Array(HOME_BINS).fill(0);
   vals.forEach((n) => tally[bin(n)]++);
-  return { bin, lo, hi, width, tally, n: vals.length };
+  return { bin, edges, lo: q(0.05), hi: q(0.95), tally, n: vals.length };
 }
 
-/// Bin 0..9 -> number of thumbnails to show (2..6), rising with image count.
+/// Bin 0..9 (low -> high image count) -> number of thumbnails (2..6). Shaped as
+/// a pyramid so most collections stay small and only the top tiers grow: with
+/// quantile bins this lands ~half the library at 1.5x, ~30% at 2x, ~20% at 2.5x.
+/// Tune this table to shift the mix.
+const BIN_THUMBS = [2, 2, 3, 3, 3, 4, 4, 4, 5, 6];
 function thumbsForBin(b) {
-  return 2 + Math.round((b / (HOME_BINS - 1)) * 4); // -> 2,2,3,3,4,4,5,5,6,6
+  return BIN_THUMBS[Math.max(0, Math.min(HOME_BINS - 1, b))];
 }
 
 /// Thumbnail count -> tile width in half-unit tracks (1.5x/2x/2.5x = 3/4/5).
@@ -2341,32 +2352,38 @@ function collectionTileSize(c) {
   return { thumbs, w, hLand: rowsForTile(w, false), hPort: rowsForTile(w, true) };
 }
 
-/// After a render, decide each collection tile's orientation from the natural
-/// dimensions of its own thumbnails: if most are portrait, make the tile taller
-/// (its portrait row-span was stashed in data-hport). The grid re-packs itself
-/// when a span changes, so there's no layout code to run — just set the span.
-function detectHomeOrientations(host) {
-  host.querySelectorAll(".home-coll.sized").forEach((tile) => {
-    const hPort = Number(tile.dataset.hport || 0);
-    if (!hPort || tile.classList.contains("portrait")) return;
-    const imgs = [...tile.querySelectorAll("img")];
-    const tally = () => {
-      let port = 0, land = 0, seen = 0;
-      for (const im of imgs) {
-        if (!im.naturalWidth || !im.naturalHeight) continue;
-        seen++;
-        if (im.naturalHeight > im.naturalWidth * 1.05) port++;
-        else land++;
-      }
-      if (seen >= 2 && port > land) {
-        tile.classList.add("portrait");
-        tile.style.gridRow = `span ${hPort}`;
-      }
+/// Decide a collection tile's orientation from a spread of the collection's own
+/// frames, not just its cover. Probe up to six sample thumbnails off-DOM — they
+/// are already generated and cached, and physically rotated to their EXIF
+/// orientation (see thumbnail_jpeg_inner), so natural width/height reflect how
+/// each photo is actually displayed. If most are portrait, make the tile taller
+/// (its portrait row-span is stashed in data-hport); the dense grid re-packs
+/// itself around the new span. Sampling across the shoot — rather than the two
+/// cover frames, which an earlier version used and which are often landscape even
+/// in a portrait shoot — is what "if most files in a collection are portrait"
+/// actually needs.
+function probeOrientation(tile, samplePaths, hPort) {
+  if (!hPort) return;
+  const paths = (samplePaths || []).filter(Boolean).slice(0, 6);
+  if (paths.length < 2) return;
+  let port = 0, land = 0, done = 0;
+  const decide = () => {
+    const enough = done >= Math.min(3, paths.length) || done === paths.length;
+    if (enough && port > land && !tile.classList.contains("portrait")) {
+      tile.classList.add("portrait");
+      tile.style.gridRow = `span ${hPort}`;
+    }
+  };
+  paths.forEach((p) => {
+    const im = new Image();
+    im.onload = () => {
+      done++;
+      if (im.naturalHeight > im.naturalWidth * 1.05) port++;
+      else if (im.naturalWidth > im.naturalHeight * 1.05) land++;
+      decide();
     };
-    imgs.forEach((im) => {
-      if (!im.complete) im.addEventListener("load", tally, { once: true });
-    });
-    tally();
+    im.onerror = () => { done++; decide(); };
+    im.src = thumbSrc(p);
   });
 }
 
@@ -2569,8 +2586,10 @@ function renderHome() {
     const i = Number(el.dataset.i);
     if (t === "import") el.onclick = () => showView("import");
     else if (t === "coll") {
-      el.onclick = () => openColl(d.recent_collections[i].path);
-      wireSlideshow(el, d.recent_collections[i].sample);
+      const coll = d.recent_collections[i];
+      el.onclick = () => openColl(coll.path);
+      wireSlideshow(el, coll.sample);
+      probeOrientation(el, coll.sample, Number(el.dataset.hport || 0));
     } else if (t === "photo") el.onclick = () => openInDevelop(d.recent_photos[i].path);
     else if (t === "pile") {
       const p = d.random_piles[i];
@@ -2580,9 +2599,9 @@ function renderHome() {
     }
   });
 
-  // Tiles render landscape; grow the mostly-portrait collections once their
-  // thumbnails report real dimensions (the dense grid re-packs itself).
-  detectHomeOrientations(host);
+  // Orientation is decided per collection in the wiring loop above
+  // (probeOrientation), which grows mostly-portrait tiles taller once their
+  // sample thumbnails report real dimensions; the dense grid re-packs itself.
 }
 
 tabs.home.onclick = () => showHome(); // showHome always refetches
