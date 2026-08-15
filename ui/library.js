@@ -338,6 +338,37 @@ function wireAddCollection() {
 // completion in the background and banks the fingerprint cache.
 let scanGen = 0;
 let scanActive = false;
+// Last piles seen per collection path, so re-entering a collection shows them
+// immediately instead of a blank "Grouping 0/N" while it re-scans. Updated on
+// every partial and on completion.
+const groupingsCache = new Map();
+// Scans currently running, path -> generation. Re-entering a collection whose
+// scan is still going re-adopts that generation instead of starting a second,
+// competing scan (which starved the first and left the grid stuck at 0).
+const inflightScans = new Map();
+
+function libraryCrumbs(c) {
+  $("library-crumbs").innerHTML =
+    `<button id="crumb-catalog">Library</button><span>›</span><span>${esc(c.name)}</span>`;
+  $("crumb-catalog").onclick = () => renderLibraryRoot();
+}
+
+/// Sub-collections are known in milliseconds while the scan takes seconds, so
+/// paint them as soon as they land rather than holding them behind the scan.
+function loadChildStrip(c) {
+  childCollections = [];
+  invoke("library_child_collections", { path: c.path })
+    .then((list) => {
+      if (openCollection !== c) return; // navigated away mid-flight
+      childCollections = list || [];
+      const strip = childCollectionsHtml();
+      if (strip && !$("library-body").querySelector(".child-colls")) {
+        $("library-body").insertAdjacentHTML("afterbegin", strip);
+        wireChildCollections();
+      }
+    })
+    .catch(() => {});
+}
 // A structural change (or the final result) arrived while a loupe was open —
 // re-render the grid underneath when the loupe closes.
 let pendingRegroup = false;
@@ -353,32 +384,43 @@ async function enterCollection(c, focusFrame) {
   openGrouping = null;
   selectedGroupings.clear();
   qualityScores = {};
+  userScrolled = false; // re-enable auto-follow of the growing edge for this scan
+  libraryCrumbs(c);
+
+  // Never a blank "Grouping 0/N" on a collection we already know: show the last
+  // piles we have for it (from a prior visit or a partial), and fall back to the
+  // progress screen only for one never grouped this session.
+  const showKnownOrProgress = () => {
+    const cached = groupingsCache.get(c.path);
+    if (cached && cached.length) {
+      groupings = cached;
+      renderCollection();
+    } else {
+      $("library-body").innerHTML = scanProgressHtml(c.count);
+    }
+  };
+
+  // If a scan for this collection is already running (we left it to continue in
+  // the background, @docs/async.md), re-adopt its generation instead of starting
+  // a second scan that would compete with it and leave both crawling — the cause
+  // of the stuck "Grouping 0/678" on re-entry. Its partials render here.
+  const running = inflightScans.get(c.path);
+  if (running != null) {
+    scanGen = running;
+    scanActive = true;
+    showKnownOrProgress();
+    loadChildStrip(c);
+    invoke("library_flags", { dir: c.path }).then((m) => (flagMap = m || {})).catch(() => {});
+    return;
+  }
+
   const gen = ++scanGen;
   scanActive = true;
-  userScrolled = false; // re-enable auto-follow of the growing edge for this scan
+  inflightScans.set(c.path, gen);
   invoke("record_recent_collection", { path: c.path }).catch(() => {});
-  $("library-crumbs").innerHTML =
-    `<button id="crumb-catalog">Library</button><span>›</span><span>${esc(c.name)}</span>`;
-  $("crumb-catalog").onclick = () => renderLibraryRoot();
-  $("library-body").innerHTML = scanProgressHtml(c.count);
+  showKnownOrProgress();
+  loadChildStrip(c);
   slog(`open collection: ${c.name} (${c.count} photos)`);
-  // Never block browsing on indexing (@docs/async.md): the collections inside
-  // this one are known in milliseconds, while the scan ahead of them can take
-  // a minute on a big shoot. Paint them as soon as they land rather than
-  // holding them behind the scan, and let the full render replace the strip
-  // when the piles arrive.
-  childCollections = [];
-  invoke("library_child_collections", { path: c.path })
-    .then((list) => {
-      if (openCollection !== c) return; // navigated away mid-flight
-      childCollections = list || [];
-      const strip = childCollectionsHtml();
-      if (strip && !$("library-body").querySelector(".child-colls")) {
-        $("library-body").insertAdjacentHTML("afterbegin", strip);
-        wireChildCollections();
-      }
-    })
-    .catch(() => {});
   const t = performance.now();
   try {
     // Flags load in parallel with the (much slower) grouping scan.
@@ -396,7 +438,11 @@ async function enterCollection(c, focusFrame) {
     });
     flagMap = await flagsP;
     const result = await scanP;
-    if (gen !== scanGen) return; // user moved on; the scan still banked its cache
+    // The scan finished (and banked its cache) regardless of where the user is
+    // now — record it and free the in-flight slot before the repaint guard.
+    inflightScans.delete(c.path);
+    groupingsCache.set(c.path, result);
+    if (gen !== scanGen || !openCollection || openCollection.path !== c.path) return; // user moved on
     scanActive = false;
     groupings = result;
     // UI-observed wall-clock, to compare against the backend's own timing —
@@ -412,7 +458,8 @@ async function enterCollection(c, focusFrame) {
       }
     }
   } catch (e) {
-    if (gen !== scanGen) return;
+    inflightScans.delete(c.path);
+    if (gen !== scanGen || !openCollection || openCollection.path !== c.path) return;
     scanActive = false;
     slog(`open collection failed: ${c.name} — ${e}`, "error");
     $("library-body").innerHTML = `<div class="empty">${esc(e)}</div>`;
@@ -455,6 +502,7 @@ listen("library://scan-partial", (ev) => {
   if (p.scanId !== scanGen || !scanActive) return;
   if (!Array.isArray(p.groupings) || !p.groupings.length) return;
   groupings = p.groupings;
+  if (openCollection) groupingsCache.set(openCollection.path, groupings); // for instant re-entry
   if (document.querySelector(".stack-loupe")) {
     // Don't yank a loupe out from under the user mid-cull; catch up on close.
     pendingRegroup = true;
@@ -758,7 +806,10 @@ function applyPartialLive(next) {
     const host = next.find((g) => g.frames.some((f) => n.__frames && n.__frames.has(f.filename)));
     const target = host && container.querySelector(`.grouping[data-key="${CSS.escape(host.key)}"]`);
     if (target && target !== n) merges.push({ source: n, target });
-    else n.remove(); // vanished with no home (rare) — drop it quietly
+    // else: this pile's frames aren't in the partial at all — during an
+    // incomplete scan that means "not re-scanned yet" (e.g. the grid was
+    // pre-filled from cache on re-entry), so keep the node; the final render
+    // reconciles anything genuinely gone.
   }
 
   for (const m of merges) collapseInto(m.source, m.target);
