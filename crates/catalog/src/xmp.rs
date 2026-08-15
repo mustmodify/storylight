@@ -76,12 +76,33 @@ fn our_props(s: &SidecarState) -> Vec<(&'static str, &'static str, Option<String
     let v = s.params_json.as_deref().and_then(|j| serde_json::from_str::<serde_json::Value>(j).ok());
     let num = |v: &serde_json::Value, k: &str| v.get(k).and_then(|x| x.as_f64());
     if let Some(v) = &v {
+        // STOP-GAP: only claim a crs property whose value is non-zero.
+        //
+        // `DevelopEdit` serializes every field (no skip_serializing_if), so an
+        // untouched slider reaches us as 0 rather than as absent. Claiming it
+        // meant `merge_into_existing` treated all eight crs properties as ours
+        // and overwrote them — so one slider nudge on a Lightroom-edited photo
+        // blanked its Exposure, Contrast, Highlights, Shadows, Whites, Blacks,
+        // Vibrance and Saturation, while leaving its ToneCurve, Sharpness and
+        // HSL untouched because we never claim those. Incoherent, silent, and
+        // the sidecar is the only copy of that work.
+        //
+        // Not claiming a property leaves any foreign value in place, which is
+        // what we want. The cost is that a slider deliberately returned to 0
+        // no longer clears a previously-written crs value — acceptable, since
+        // `storylight:Params` is the authoritative payload and is always
+        // written in full; crs is interop only.
+        //
+        // The real fix is to import crs on read so our params ARE Lightroom's
+        // values before we ever write, and to make untouched-vs-zero
+        // distinguishable. Tracked with the read gap; they are one job.
+        let claim = |x: f64| x != 0.0;
         out.push(("crs", "ProcessVersion", Some("11.0".into())));
-        if let Some(x) = num(v, "exposure") {
+        if let Some(x) = num(v, "exposure").filter(|x| claim(*x)) {
             out.push(("crs", "Exposure2012", Some(format!("{}{:.2}", if x >= 0.0 { "+" } else { "" }, x))));
         }
         for (json_key, crs_name) in CRS_MAPPED {
-            if let Some(x) = num(v, json_key) {
+            if let Some(x) = num(v, json_key).filter(|x| claim(*x)) {
                 out.push(("crs", crs_name, Some(format!("{}{}", if x > 0.0 { "+" } else { "" }, x.round() as i64))));
             }
         }
@@ -438,6 +459,74 @@ mod tests {
     }
 
     #[test]
+    /// A Lightroom-edited photo whose owner then nudges ONE slider here must
+    /// keep the other seven Lightroom values.
+    ///
+    /// Before the stop-gap in `our_props`, it did not: `DevelopEdit`
+    /// serializes every field, so untouched sliders arrived as 0, we claimed
+    /// all eight crs properties, and the merge overwrote Lightroom's Contrast,
+    /// Highlights, Shadows, Whites, Blacks, Vibrance and Saturation with zero
+    /// — while leaving its Sharpness and ToneCurve alone, because those we
+    /// never claim. Silent, and the sidecar is the only copy of that work.
+    #[test]
+    fn a_single_slider_does_not_blank_lightrooms_other_values() {
+        let dir = std::env::temp_dir().join(format!("sl-xmp-blank-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let media = dir.join("IMG_0003.CR3");
+        std::fs::write(
+            sidecar_path(&media),
+            r#"<x:xmpmeta xmlns:x="adobe:ns:meta/">
+ <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+  <rdf:Description rdf:about=""
+    xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/"
+    crs:Exposure2012="-1.00"
+    crs:Contrast2012="+25"
+    crs:Highlights2012="-40"
+    crs:Shadows2012="+30"
+    crs:Whites2012="+10"
+    crs:Blacks2012="-15"
+    crs:Vibrance="+20"
+    crs:Saturation="-5"
+    crs:Sharpness="40"/>
+ </rdf:RDF>
+</x:xmpmeta>"#,
+        )
+        .unwrap();
+
+        // The user touches exposure only. Every other slider is still at its
+        // default, which serializes as 0 — exactly the case that used to blank
+        // Lightroom's work.
+        let st = SidecarState {
+            flag: 0,
+            label: None,
+            params_json: Some(
+                r#"{"exposure":0.5,"contrast":0.0,"highlights":0.0,"shadows":0.0,"whites":0.0,"blacks":0.0,"vibrance":0.0,"saturation":0.0}"#
+                    .into(),
+            ),
+            params_version: 1,
+        };
+        write_sidecar(&media, &st).unwrap();
+        let merged = std::fs::read_to_string(sidecar_path(&media)).unwrap();
+
+        // Ours took effect.
+        assert!(merged.contains(r#"crs:Exposure2012="+0.50""#), "{merged}");
+        // Lightroom's untouched values survived.
+        for kept in [
+            r#"crs:Contrast2012="+25""#,
+            r#"crs:Highlights2012="-40""#,
+            r#"crs:Shadows2012="+30""#,
+            r#"crs:Whites2012="+10""#,
+            r#"crs:Blacks2012="-15""#,
+            r#"crs:Vibrance="+20""#,
+            r#"crs:Saturation="-5""#,
+            r#"crs:Sharpness="40""#,
+        ] {
+            assert!(merged.contains(kept), "blanked {kept} in:
+{merged}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     fn merges_foreign_sidecar_preserving_unknowns() {
         let dir = std::env::temp_dir().join(format!("sl-xmp-merge-{}", std::process::id()));
         let _ = std::fs::create_dir_all(&dir);
