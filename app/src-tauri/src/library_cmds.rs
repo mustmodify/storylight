@@ -437,10 +437,20 @@ pub fn library_set_flag(
     flag: i8,
 ) -> Result<std::collections::BTreeMap<String, i8>, String> {
     let t0 = std::time::Instant::now();
+    // One transaction for the whole selection: a rubber-band flag of 40 frames
+    // is one commit/fsync, not 40 — and it's all-or-nothing, so an interrupted
+    // batch never leaves half the selection flagged (finding #25).
+    cat.0
+        .transaction(|tx| {
+            for p in &paths {
+                tx.set_flag(p, flag)?;
+            }
+            Ok(())
+        })
+        .map_err(err)?;
     let mut out = std::collections::BTreeMap::new();
-    for p in &paths {
-        cat.0.set_flag(p, flag).map_err(err)?;
-        if flag != 0 {
+    if flag != 0 {
+        for p in &paths {
             out.insert(p.to_ascii_lowercase(), flag.clamp(-1, 1));
         }
     }

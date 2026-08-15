@@ -160,6 +160,35 @@ const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 /// without opening one per query.
 const READ_POOL_SIZE: usize = 4;
 
+/// A write transaction with invariant-preserving methods. Handed to a closure
+/// by [`Catalog::transaction`]; one operation composes several of these and owns
+/// the commit boundary, while the SQL and the stamping stay here in the catalog.
+pub struct CatalogTx<'c> {
+    tx: rusqlite::Transaction<'c>,
+}
+
+impl CatalogTx<'_> {
+    /// Set (or clear, with 0) the flag on one photo path, within this
+    /// transaction. Canonicalises the path, stamps `edited_at`, and marks the
+    /// sidecar dirty — the same invariants as any flag write.
+    pub fn set_flag(&self, path: &str, flag: i8) -> Result<()> {
+        let key = pathkey::canon(path);
+        let filename = Path::new(&key)
+            .file_name()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_else(|| key.clone());
+        let coll = Catalog::collection_for_photo(&self.tx, &key);
+        self.tx.execute(
+            "INSERT INTO photos(path, collection_id, filename, flag, edited_at, xmp_dirty)
+             VALUES(?1, ?2, ?3, ?4, unixepoch('subsec'), 1)
+             ON CONFLICT(path) DO UPDATE SET flag=excluded.flag,
+               edited_at=unixepoch('subsec'), xmp_dirty=1",
+            params![key, coll, filename, flag.clamp(-1, 1)],
+        )?;
+        Ok(())
+    }
+}
+
 pub struct Catalog {
     /// The single **write** connection. WAL allows exactly one writer, so
     /// serializing writes on this mutex is correct (and is the depth-1 write
@@ -618,24 +647,22 @@ impl Catalog {
 
     /// Set (or clear, with 0) the flag on one photo path. One UPSERT.
     pub fn set_flag(&self, path: &str, flag: i8) -> Result<()> {
-        // Canonical form at the boundary: callers pass whatever the OS or the
-        // UI handed them, and every stored path is canonical (see pathkey).
-        let path = &pathkey::canon(path);
-        let key = pathkey::canon(path);
-        let filename = Path::new(&key)
-            .file_name()
-            .map(|s| s.to_string_lossy().into_owned())
-            .unwrap_or_else(|| key.clone());
-        let conn = self.writer();
-        let coll = Self::collection_for_photo(&conn, &key);
-        conn.execute(
-            "INSERT INTO photos(path, collection_id, filename, flag, edited_at, xmp_dirty)
-             VALUES(?1, ?2, ?3, ?4, unixepoch('subsec'), 1)
-             ON CONFLICT(path) DO UPDATE SET flag=excluded.flag,
-               edited_at=unixepoch('subsec'), xmp_dirty=1",
-            params![key, coll, filename, flag.clamp(-1, 1)],
-        )?;
-        Ok(())
+        self.transaction(|tx| tx.set_flag(path, flag))
+    }
+
+    /// Run several writes in one transaction. The closure gets a [`CatalogTx`]
+    /// exposing invariant-preserving write methods; it commits on `Ok`, rolls
+    /// back on `Err` (or panic). The write mutex is held for the whole closure —
+    /// which *is* the depth-1 catalog-write serialization the task design wants —
+    /// so the closure only ever sees `&CatalogTx`, never `&Catalog`, making a
+    /// re-entrant-lock deadlock unrepresentable.
+    pub fn transaction<T>(&self, f: impl FnOnce(&CatalogTx) -> Result<T>) -> Result<T> {
+        let mut conn = self.writer();
+        let tx = conn.transaction()?;
+        let ctx = CatalogTx { tx };
+        let out = f(&ctx)?;
+        ctx.tx.commit()?;
+        Ok(out)
     }
 
     // ---------------------------------------------------------------- imports
