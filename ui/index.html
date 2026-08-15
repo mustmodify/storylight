@@ -220,18 +220,19 @@
     .control.soon { opacity: .5; }
     .control.soon input { accent-color: var(--faint); }
 
-    /* home — a packed, gap-filling grid (packery-style, done natively with CSS
-       grid dense-flow). The base track is HALF a logical tile, so a collection
-       tile can be 1.5x / 2x / 2.5x wide (3 / 4 / 5 tracks) and a portrait
-       collection can be taller than wide. Per-tile spans are set inline; see
+    /* home — a packed, gap-filling grid (packery-style, native CSS grid
+       dense-flow, no library). Whole-unit cells that stretch to fill the width
+       exactly; a filler photo is 1x1, a base tile 2x2, a collection 2..4 cells
+       by image count and orientation. Every footprint is a small integer so 1x1
+       photos plug any gap and it packs tight. Per-tile spans are set inline; see
        renderHome / collectionTileSize in library.js. */
     #view-home { grid-template-rows: 1fr; overflow: hidden; }
     .home-wrap { padding: 22px 26px; width: 100%; height: 100%; overflow: hidden auto; }
     .home-grid {
       display: grid;
-      grid-template-columns: repeat(var(--home-cols, 12), var(--home-track, 80px));
-      grid-auto-rows: var(--home-track, 80px);
-      gap: var(--home-gap, 16px); justify-content: start; align-content: start;
+      grid-template-columns: repeat(var(--home-cols, 8), var(--home-unit, 112px));
+      grid-auto-rows: var(--home-unit, 112px);
+      gap: var(--home-gap, 12px); justify-content: start; align-content: start;
       grid-auto-flow: dense;
     }
     .home-tile { cursor: pointer; width: 176px; }
@@ -349,24 +350,33 @@
        grows, the caption sits under it. (Child-collection tiles in the library
        view keep the fixed-size rules above — they are not inside .home-grid.) */
     .home-grid .home-tile {
-      width: auto; grid-column: span 2; grid-row: span 2;
+      width: auto; grid-column: span 1; grid-row: span 1; /* default: 1x1 filler */
       display: flex; flex-direction: column; min-width: 0;
     }
+    .home-grid .home-import, .home-grid .home-pile { grid-column: span 2; grid-row: span 2; }
     .home-grid .home-tile .art { width: auto; height: auto; flex: 1 1 auto; min-height: 0; }
     .home-grid .home-tile .cap { flex: 0 0 auto; }
-    /* The nominee strip grows with the tile: up to six thumbnails share one row
-       on a landscape tile; a portrait tile wraps them two across. */
+    /* A filler photo is a single 1x1 cell — a plain rounded thumbnail: no
+       filmstrip sprockets or caption (no room) and no shrink-on-idle. */
+    .home-grid .home-photo .art { transform: none; background: #15151a; border-color: #26262b; }
+    .home-grid .home-photo:hover .art { transform: none; }
+    .home-grid .home-photo .holes { display: none; }
+    .home-grid .home-photo .frame { position: absolute; inset: 0; padding: 0; }
+    .home-grid .home-photo .frame img { border-radius: 0; }
+    .home-grid .home-photo .cap { display: none; }
+    /* The nominee strip (medium/large tiles) grows with the tile: thumbnails
+       share one row on a landscape tile; a portrait tile wraps them two across. */
     .home-grid .home-coll .stack-strip {
       gap: 6px; padding: 0 10px; flex-wrap: wrap; justify-content: center;
     }
     .home-grid .home-coll .stack-strip .snip {
-      width: auto; height: 42px; flex: 1 1 0; max-width: 72px; min-width: 40px;
+      width: auto; height: 42px; flex: 1 1 0; max-width: 72px; min-width: 36px;
     }
     .home-grid .home-coll.portrait .stack-strip {
       justify-content: space-between; padding: 0 12px 2px; gap: 7px;
     }
     .home-grid .home-coll.portrait .stack-strip .snip {
-      flex: 0 0 calc(50% - 4px); max-width: none; height: 48px;
+      flex: 0 0 calc(50% - 4px); max-width: none; height: 46px;
     }
 
     /* library */

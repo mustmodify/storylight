@@ -62,27 +62,30 @@ with CSS grid dense-flow — no library). In priority order — an Import tile,
 recent **collections** (a crossfading slideshow cover with a strip of per-scene
 nominee thumbnails, keylined so they read on any cover), kept **piles** (the same
 scattered-prints render as the catalog, via the shared `stackSheets`), and
-recent **photos** (single filmstrip frames, 80% scale, growing to 100% on hover).
-A collection tile's **size is driven by how many images its folder holds,
-relative to the rest of the library**: every folder's on-disk media count
-(`collection_image_counts`, a sync command so its directory reads stay off the
-async runtime) goes into a 10-bin histogram — top and bottom 5% trimmed so a few
-giant shoots don't squash the scale — and a collection's bin picks how many
-nominee thumbnails it shows (2–6), which picks its width tier (≤3 thumbs → 1.5×,
-4 → 2×, 5–6 → 2.5×, as integer 3/4/5 half-unit tracks; a base tile is 2). The
-`photos` table is deliberately *not* the count source — a registered-but-unimported
-folder has few/no rows and would collapse every tile to the smallest size.
-Orientation sets the height: a mostly-portrait collection becomes a taller tile,
-detected live from its own thumbnails' natural dimensions (the catalog stores
-none), and the dense grid re-packs itself around the new span. Collections and
-piles are never dropped to fit — only recent photos fill leftover space by
-footprint, and the page scrolls if the essentials overrun. Hovering a stack
-scrubs between three of its frames, each at the angle it holds in the pile.
-`home_data` refetches on every visit (cached layout paints instantly first); the
-count histogram is fetched alongside and the tiles re-size to their real bins
-when it lands. Sizing/aspect constants live at the top of the "home sizing"
-block in `library.js`, easy to retune (e.g. quantile/log bins if the linear
-histogram lands too many tiles in the smallest tier).
+recent **photos** (plain 1×1 thumbnails that fill gaps and carry the layout to
+the bottom edge). The grid is **whole-unit cells that stretch to fill the width
+exactly**, so there is no dead strip on the right. A collection tile's **size is
+driven by how many images its folder holds, relative to the rest of the
+library**: every folder's on-disk media count (`collection_image_counts`, a sync
+command so its directory reads stay off the async runtime) goes into a 10-bin
+**quantile** histogram (equal-frequency, top/bottom 5% trimmed — so the size mix
+is the same shape for any library, not squashed by a right-skewed one), and a
+collection's bin picks a **size tier**: small `2×2`, medium `3×2`, large `4×3`
+cells (~50 / 30 / 20% of collections). The `photos` table is deliberately *not*
+the count source — a registered-but-unimported folder has few/no rows and would
+collapse every tile to the smallest size. Orientation swaps the medium/large
+tiers to a portrait footprint (`2×3`, `3×4`), decided by probing several of the
+collection's own thumbnails (physically EXIF-rotated, so natural w/h is reliable;
+the catalog stores no dimensions); small tiles stay square, and the dense grid
+re-packs itself. Because every footprint is a small integer and 1×1 photos plug
+the gaps, `grid-auto-flow: dense` composes tightly. Collections and piles are
+never dropped to fit; recent photos fill the rest up to the viewport, and the
+page scrolls if the essentials overrun. Hovering a stack scrubs between three of
+its frames, each at the angle it holds in the pile. `home_data` refetches on
+every visit (cached layout paints instantly first); the count histogram is
+fetched alongside and the tiles re-size to their real bins when it lands. The
+`TILE_TIERS` table and `HOME_UNIT_TARGET` at the top of the "home sizing" block
+in `library.js` are the tuning knobs.
 
 ### Import (`crates/ingest`, `app/src-tauri/src/ingest_cmds.rs`)
 
