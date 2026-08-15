@@ -164,7 +164,7 @@ pub struct Catalog {
     /// The single **write** connection. WAL allows exactly one writer, so
     /// serializing writes on this mutex is correct (and is the depth-1 write
     /// lane the task design calls for). Reads must NOT use this — they use
-    /// [`Catalog::read`], or they serialize against every other read (#42).
+    /// [`Catalog::reader`], or they serialize against every other read (#42).
     conn: Mutex<Connection>,
     /// A small pool of read-only connections. One shared connection would
     /// discard WAL's many-readers property by serializing reads against reads —
@@ -338,7 +338,7 @@ impl Catalog {
         if cat.meta_get("migrated_from")?.is_some()
             && cat.meta_get("migrated_xmp_backfill")?.is_none()
         {
-            cat.conn()
+            cat.writer()
                 .execute("UPDATE photos SET xmp_dirty=1 WHERE flag != 0", [])?;
             cat.meta_set("migrated_xmp_backfill", "1")?;
         }
@@ -362,15 +362,15 @@ impl Catalog {
 
     /// The write connection. Every INSERT/UPDATE/DELETE and every transaction
     /// goes through here; the mutex serializes writers (WAL permits only one).
-    fn conn(&self) -> std::sync::MutexGuard<'_, Connection> {
+    fn writer(&self) -> std::sync::MutexGuard<'_, Connection> {
         self.conn.lock().expect("catalog mutex poisoned")
     }
 
     /// A pooled read-only connection. Every pure-SELECT method uses this so
     /// reads run concurrently (WAL) instead of serializing on the write mutex.
-    /// Read-modify-write methods stay on [`Catalog::conn`] — do NOT route a
+    /// Read-modify-write methods stay on [`Catalog::writer`] — do NOT route a
     /// write through here (the connection is read-only and will reject it).
-    fn read(&self) -> ReadHandle<'_> {
+    fn reader(&self) -> ReadHandle<'_> {
         self.readers.get()
     }
 
@@ -378,13 +378,13 @@ impl Catalog {
 
     pub fn meta_get(&self, key: &str) -> Result<Option<String>> {
         Ok(self
-            .conn()
+            .writer()
             .query_row("SELECT value FROM meta WHERE key=?1", [key], |r| r.get(0))
             .optional()?)
     }
 
     pub fn meta_set(&self, key: &str, value: &str) -> Result<()> {
-        self.conn().execute(
+        self.writer().execute(
             "INSERT INTO meta(key,value) VALUES(?1,?2)
              ON CONFLICT(key) DO UPDATE SET value=excluded.value",
             [key, value],
@@ -395,7 +395,7 @@ impl Catalog {
     // -------------------------------------------------------------- settings
 
     pub fn settings(&self) -> ing::Settings {
-        self.read()
+        self.reader()
             .query_row("SELECT value FROM settings WHERE key='app'", [], |r| r.get::<_, String>(0))
             .optional()
             .ok()
@@ -406,7 +406,7 @@ impl Catalog {
 
     pub fn save_settings(&self, s: &ing::Settings) -> Result<()> {
         let json = serde_json::to_string(s)?;
-        self.conn().execute(
+        self.writer().execute(
             "INSERT INTO settings(key,value) VALUES('app',?1)
              ON CONFLICT(key) DO UPDATE SET value=excluded.value",
             [json],
@@ -425,7 +425,7 @@ impl Catalog {
 
     /// Every collection the catalog knows: (path, name, source), insertion order.
     pub fn collections(&self) -> Result<Vec<(String, String, String, Option<String>)>> {
-        let conn = self.read();
+        let conn = self.reader();
         let mut st = conn.prepare("SELECT path, name, source, cover_path FROM collections ORDER BY id")?;
         let rows = st
             .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
@@ -441,7 +441,7 @@ impl Catalog {
         // Canonical form at the boundary: callers pass whatever the OS or the
         // UI handed them, and every stored path is canonical (see pathkey).
         let path = &pathkey::canon_keep_case(path);
-        self.conn().execute(
+        self.writer().execute(
             "UPDATE collections SET cover_path=?2 WHERE path=?1 COLLATE NOCASE",
             params![path, cover_path],
         )?;
@@ -453,7 +453,7 @@ impl Catalog {
         // Canonical form at the boundary: callers pass whatever the OS or the
         // UI handed them, and every stored path is canonical (see pathkey).
         let path = &pathkey::canon_keep_case(path);
-        let conn = self.conn();
+        let conn = self.writer();
         conn.execute(
             "INSERT INTO collections(path,name,source) VALUES(?1,?2,?3)
              ON CONFLICT(path) DO NOTHING",
@@ -470,7 +470,7 @@ impl Catalog {
         // Canonical form at the boundary: callers pass whatever the OS or the
         // UI handed them, and every stored path is canonical (see pathkey).
         let path = &pathkey::canon_keep_case(path);
-        self.conn()
+        self.writer()
             .execute("UPDATE collections SET name=?2 WHERE path=?1", params![path, name])?;
         Ok(())
     }
@@ -490,7 +490,7 @@ impl Catalog {
         let old_prefix = pathkey::dir_prefix(old_path);
         let new_prefix = pathkey::dir_prefix(new_path);
 
-        let mut conn = self.conn();
+        let mut conn = self.writer();
         let tx = conn.transaction()?;
         tx.execute(
             "UPDATE collections SET path=?2 WHERE path=?1",
@@ -551,7 +551,7 @@ impl Catalog {
             .file_name()
             .map(|f| f.to_string_lossy().into_owned())
             .unwrap_or_else(|| path.to_string());
-        self.conn().execute(
+        self.writer().execute(
             "INSERT INTO photos(path, filename, decode_error) VALUES(?1, ?2, ?3)
              ON CONFLICT(path) DO UPDATE SET decode_error=excluded.decode_error",
             params![key, filename, reason],
@@ -565,7 +565,7 @@ impl Catalog {
         // UI handed them, and every stored path is canonical (see pathkey).
         let path = &pathkey::canon(path);
         Ok(self
-            .read()
+            .reader()
             .query_row(
                 "SELECT decode_error FROM photos WHERE path=?1",
                 [pathkey::canon(path)],
@@ -578,7 +578,7 @@ impl Catalog {
     /// Every file in the catalog the decoder has refused. Home shows tiles
     /// from many collections at once, so it can't scope the query to one.
     pub fn decode_errors_all(&self) -> Result<BTreeMap<String, String>> {
-        let conn = self.read();
+        let conn = self.reader();
         let mut st = conn
             .prepare("SELECT path, decode_error FROM photos WHERE decode_error IS NOT NULL AND decode_error != ''")?;
         let rows = st
@@ -591,7 +591,7 @@ impl Catalog {
     /// The UI marks these tiles rather than showing an empty placeholder.
     pub fn decode_errors_under(&self, dir: &str) -> Result<BTreeMap<String, String>> {
         let prefix = pathkey::dir_prefix(dir);
-        let conn = self.read();
+        let conn = self.reader();
         let mut st = conn.prepare(
             "SELECT path, decode_error FROM photos
              WHERE decode_error IS NOT NULL AND decode_error != ''
@@ -605,7 +605,7 @@ impl Catalog {
 
     pub fn flags_under(&self, dir: &str) -> Result<BTreeMap<String, i8>> {
         let prefix = pathkey::dir_prefix(dir);
-        let conn = self.read();
+        let conn = self.reader();
         let mut st = conn.prepare(
             "SELECT path, flag FROM photos
              WHERE flag != 0 AND substr(lower(path), 1, length(?1)) = ?1",
@@ -626,7 +626,7 @@ impl Catalog {
             .file_name()
             .map(|s| s.to_string_lossy().into_owned())
             .unwrap_or_else(|| key.clone());
-        let conn = self.conn();
+        let conn = self.writer();
         let coll = Self::collection_for_photo(&conn, &key);
         conn.execute(
             "INSERT INTO photos(path, collection_id, filename, flag, edited_at, xmp_dirty)
@@ -641,7 +641,7 @@ impl Catalog {
     // ---------------------------------------------------------------- imports
 
     pub fn imports(&self) -> Result<BTreeMap<String, ing::ImportRecord>> {
-        let conn = self.read();
+        let conn = self.reader();
         let mut st = conn.prepare(
             "SELECT key, destination, imported_at, file_count, verified, content_hash, copies
              FROM imports",
@@ -670,7 +670,7 @@ impl Catalog {
     }
 
     pub fn import_put(&self, key: &str, rec: &ing::ImportRecord) -> Result<()> {
-        self.conn().execute(
+        self.writer().execute(
             "INSERT INTO imports(key, destination, imported_at, file_count, verified, content_hash, copies)
              VALUES(?1,?2,?3,?4,?5,?6,?7)
              ON CONFLICT(key) DO UPDATE SET destination=excluded.destination,
@@ -693,7 +693,7 @@ impl Catalog {
     // ------------------------------------------------------------------ names
 
     pub fn names(&self, scope: &str) -> Result<BTreeMap<String, String>> {
-        let conn = self.read();
+        let conn = self.reader();
         let mut st = conn.prepare("SELECT key, name FROM names WHERE scope=?1")?;
         let rows = st
             .query_map([scope], |r| Ok((r.get(0)?, r.get(1)?)))?
@@ -704,13 +704,13 @@ impl Catalog {
     /// Set (Some) or remove (None) a name in a scope.
     pub fn set_name(&self, scope: &str, key: &str, name: Option<&str>) -> Result<()> {
         match name {
-            Some(n) => self.conn().execute(
+            Some(n) => self.writer().execute(
                 "INSERT INTO names(scope,key,name) VALUES(?1,?2,?3)
                  ON CONFLICT(scope,key) DO UPDATE SET name=excluded.name",
                 params![scope, key, n],
             )?,
             None => self
-                .conn()
+                .writer()
                 .execute("DELETE FROM names WHERE scope=?1 AND key=?2", params![scope, key])?,
         };
         Ok(())
@@ -720,7 +720,7 @@ impl Catalog {
 
     /// Merge sets for a scope, in recorded order. Keys are opaque strings.
     pub fn merges(&self, scope: &str) -> Result<Vec<Vec<String>>> {
-        let conn = self.read();
+        let conn = self.reader();
         let mut st = conn.prepare("SELECT keys FROM merges WHERE scope=?1 ORDER BY id")?;
         let rows = st
             .query_map([scope], |r| r.get::<_, String>(0))?
@@ -734,7 +734,7 @@ impl Catalog {
     /// Replace a scope's merge sets wholesale (the record/forget helpers work
     /// on the fetched Vec, then store it back).
     pub fn set_merges(&self, scope: &str, sets: &[Vec<String>]) -> Result<()> {
-        let mut conn = self.conn();
+        let mut conn = self.writer();
         let tx = conn.transaction()?;
         tx.execute("DELETE FROM merges WHERE scope=?1", [scope])?;
         for set in sets {
@@ -749,7 +749,7 @@ impl Catalog {
 
     /// Splits for a scope, in recorded order.
     pub fn splits(&self, scope: &str) -> Result<Vec<(String, String)>> {
-        let conn = self.read();
+        let conn = self.reader();
         let mut st =
             conn.prepare("SELECT key, filename FROM splits WHERE scope=?1 ORDER BY rowid")?;
         let rows = st
@@ -759,7 +759,7 @@ impl Catalog {
     }
 
     pub fn set_splits(&self, scope: &str, list: &[(String, String)]) -> Result<()> {
-        let mut conn = self.conn();
+        let mut conn = self.writer();
         let tx = conn.transaction()?;
         tx.execute("DELETE FROM splits WHERE scope=?1", [scope])?;
         for (key, filename) in list {
@@ -781,7 +781,7 @@ impl Catalog {
     /// id survives a rename and is far less awkward to pass around than a
     /// Windows path.
     pub fn collections_with_ids(&self) -> Result<Vec<(String, String, String)>> {
-        let conn = self.read();
+        let conn = self.reader();
         let mut st =
             conn.prepare("SELECT uuid, path, name FROM collections ORDER BY id")?;
         let rows = st
@@ -793,7 +793,7 @@ impl Catalog {
     /// Resolve a public collection id to the internal row id.
     pub fn collection_row_for_uuid(&self, uuid: &str) -> Result<Option<i64>> {
         Ok(self
-            .read()
+            .reader()
             .query_row("SELECT id FROM collections WHERE uuid=?1", [uuid], |r| r.get(0))
             .optional()?)
     }
@@ -808,7 +808,7 @@ impl Catalog {
         &self,
         collection_id: i64,
     ) -> Result<Vec<(String, Option<String>, Vec<String>)>> {
-        let conn = self.read();
+        let conn = self.reader();
         let mut st = conn
             .prepare("SELECT id, uuid, name FROM piles WHERE collection_id=?1 ORDER BY id")?;
         let heads = st
@@ -832,7 +832,7 @@ impl Catalog {
     /// against its collection's folder, since pile membership is stored by
     /// filename so it survives the collection moving.
     pub fn pile_by_uuid(&self, pile_uuid: &str) -> Result<Option<PileDetail>> {
-        let conn = self.read();
+        let conn = self.reader();
         let head = conn
             .query_row(
                 "SELECT p.name, c.path, c.name, p.id FROM piles p
@@ -874,7 +874,7 @@ impl Catalog {
     }
 
     fn piles_query(&self, collection: Option<&str>) -> Result<Vec<ing::GroupingPile>> {
-        let conn = self.read();
+        let conn = self.reader();
         let mut st = conn.prepare(
             "SELECT p.id, lower(c.path), p.name FROM piles p
              JOIN collections c ON c.id = p.collection_id
@@ -911,7 +911,7 @@ impl Catalog {
         // Canonical form at the boundary: callers pass whatever the OS or the
         // UI handed them, and every stored path is canonical (see pathkey).
         let collection_path = &pathkey::canon_keep_case(collection_path);
-        let mut conn = self.conn();
+        let mut conn = self.writer();
         let tx = conn.transaction()?;
         let coll: i64 = tx
             .query_row(
@@ -943,7 +943,7 @@ impl Catalog {
         // Canonical form at the boundary: callers pass whatever the OS or the
         // UI handed them, and every stored path is canonical (see pathkey).
         let collection_path = &pathkey::canon_keep_case(collection_path);
-        let mut conn = self.conn();
+        let mut conn = self.writer();
         let tx = conn.transaction()?;
         if let Some(coll) = tx
             .query_row("SELECT id FROM collections WHERE path=?1", [collection_path], |r| r.get(0))
@@ -976,7 +976,7 @@ impl Catalog {
         // Canonical form at the boundary: callers pass whatever the OS or the
         // UI handed them, and every stored path is canonical (see pathkey).
         let collection_path = &pathkey::canon_keep_case(collection_path);
-        let conn = self.conn();
+        let conn = self.writer();
         for f in files {
             conn.execute(
                 "DELETE FROM piles WHERE collection_id IN
@@ -998,7 +998,7 @@ impl Catalog {
     /// reverse. One user gesture, one transaction.
     pub fn reset_collection_structure(&self, collection_path: &str, scope: &str) -> Result<()> {
         let prefix = pathkey::dir_prefix(collection_path);
-        let mut conn = self.conn();
+        let mut conn = self.writer();
         let tx = conn.transaction()?;
 
         // Merge sets are opaque JSON arrays of keys, so they are filtered in
@@ -1045,7 +1045,7 @@ impl Catalog {
         // Canonical form at the boundary: callers pass whatever the OS or the
         // UI handed them, and every stored path is canonical (see pathkey).
         let collection_path = &pathkey::canon_keep_case(collection_path);
-        self.conn().execute(
+        self.writer().execute(
             "UPDATE piles SET name=?3 WHERE collection_id IN
                (SELECT id FROM collections WHERE path=?1)
              AND id IN (SELECT pile_id FROM pile_members WHERE filename=?2)",
@@ -1058,7 +1058,7 @@ impl Catalog {
 
     /// Most-recent paths of a kind, newest first.
     pub fn recents(&self, kind: &str, limit: usize) -> Result<Vec<String>> {
-        let conn = self.read();
+        let conn = self.reader();
         let mut st = conn.prepare(
             "SELECT path FROM recents WHERE kind=?1 ORDER BY viewed_at DESC LIMIT ?2",
         )?;
@@ -1073,7 +1073,7 @@ impl Catalog {
         // Canonical form at the boundary: callers pass whatever the OS or the
         // UI handed them, and every stored path is canonical (see pathkey).
         let path = &pathkey::canon(path);
-        let conn = self.conn();
+        let conn = self.writer();
         conn.execute(
             "INSERT INTO recents(kind, path, viewed_at) VALUES(?1, ?2, ?3)
              ON CONFLICT(kind, path) DO UPDATE SET viewed_at=excluded.viewed_at",
@@ -1090,7 +1090,7 @@ impl Catalog {
     // ---------------------------------------------------------------- labels
 
     fn seed_labels(&self, defaults_file: Option<&Path>) -> Result<()> {
-        let conn = self.conn();
+        let conn = self.writer();
         let have: i64 = conn.query_row("SELECT count(*) FROM labels", [], |r| r.get(0))?;
         if have > 0 {
             return Ok(());
@@ -1121,7 +1121,7 @@ impl Catalog {
     }
 
     pub fn labels(&self) -> Result<Vec<Label>> {
-        let conn = self.read();
+        let conn = self.reader();
         let mut st = conn.prepare("SELECT slot, color, name FROM labels ORDER BY slot")?;
         let rows = st
             .query_map([], |r| {
@@ -1134,7 +1134,7 @@ impl Catalog {
     /// Rename a label slot in THIS catalog (never touches the app defaults,
     /// never touches photos — they reference the slot).
     pub fn label_rename(&self, slot: u8, name: &str) -> Result<()> {
-        self.conn()
+        self.writer()
             .execute("UPDATE labels SET name=?2 WHERE slot=?1", params![slot, name])?;
         Ok(())
     }
@@ -1147,7 +1147,7 @@ impl Catalog {
         // UI handed them, and every stored path is canonical (see pathkey).
         let path = &pathkey::canon(path);
         Ok(self
-            .read()
+            .reader()
             .query_row(
                 "SELECT params, params_version FROM develop_edits WHERE path=?1",
                 [path],
@@ -1164,7 +1164,7 @@ impl Catalog {
         // Canonical form at the boundary: callers pass whatever the OS or the
         // UI handed them, and every stored path is canonical (see pathkey).
         let path = &pathkey::canon(path);
-        let conn = self.conn();
+        let conn = self.writer();
         let existing: Option<String> = conn
             .query_row("SELECT params FROM develop_edits WHERE path=?1", [path], |r| r.get(0))
             .optional()?;
@@ -1193,7 +1193,7 @@ impl Catalog {
         // UI handed them, and every stored path is canonical (see pathkey).
         let path = &pathkey::canon(path);
         Ok(self
-            .read()
+            .reader()
             .query_row(
                 "SELECT p.flag, l.name FROM photos p
                  LEFT JOIN labels l ON l.slot = p.label_slot
@@ -1210,7 +1210,7 @@ impl Catalog {
     /// Every photo whose sidecar is stale (a flag change or a develop edit),
     /// deduped case-insensitively.
     pub fn sidecar_dirty(&self) -> Result<Vec<String>> {
-        let conn = self.read();
+        let conn = self.reader();
         let mut st = conn.prepare(
             "SELECT path FROM develop_edits WHERE xmp_dirty != 0
              UNION SELECT path FROM photos WHERE xmp_dirty != 0",
@@ -1235,7 +1235,7 @@ impl Catalog {
         let path = &pathkey::canon(path);
         let (flag, label) = self.photo_flag_label(path)?;
         let dev = self.develop_get(path)?;
-        let conn = self.read();
+        let conn = self.reader();
         let photo_edited_at: Option<f64> = conn
             .query_row(
                 "SELECT edited_at FROM photos WHERE path=?1",
@@ -1270,7 +1270,7 @@ impl Catalog {
         // Canonical form at the boundary: callers pass whatever the OS or the
         // UI handed them, and every stored path is canonical (see pathkey).
         let path = &pathkey::canon(path);
-        let conn = self.conn();
+        let conn = self.writer();
         if let Some(edited) = stamps.develop_edited_at {
             conn.execute(
                 "UPDATE develop_edits SET xmp_dirty=0 WHERE path=?1 AND edited_at=?2",
@@ -1313,7 +1313,7 @@ impl Catalog {
             let key = pathkey::canon(&path);
 
             if read.flag.is_some() || read.label.is_some() {
-                let conn = self.conn();
+                let conn = self.writer();
                 // edited_at is REAL seconds, so this compares at the sidecar's
                 // own millisecond resolution rather than rounding both to the
                 // second (which used to discard a sidecar written in the same
@@ -1351,7 +1351,7 @@ impl Catalog {
                 }
             }
             if let Some(json) = read.params_json {
-                let conn = self.conn();
+                let conn = self.writer();
                 let row_edited: Option<f64> = conn
                     .query_row(
                         "SELECT edited_at FROM develop_edits WHERE path=?1",
@@ -1384,7 +1384,7 @@ impl Catalog {
         let _ = std::fs::remove_file(bak(3));
         let _ = std::fs::rename(bak(2), bak(3));
         let _ = std::fs::rename(bak(1), bak(2));
-        self.conn().execute(
+        self.writer().execute(
             "VACUUM INTO ?1",
             [bak(1).to_string_lossy().into_owned()],
         )?;
@@ -1409,7 +1409,7 @@ impl Catalog {
     ///
     /// Returns the names removed, for the log.
     pub fn prune_excluded_collections(&self) -> Result<Vec<String>> {
-        let conn = self.conn();
+        let conn = self.writer();
         let rows: Vec<(i64, String, String)> = conn
             .prepare("SELECT id, path, name FROM collections WHERE source='registered'")?
             .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
