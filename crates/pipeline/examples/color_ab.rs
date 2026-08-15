@@ -62,7 +62,7 @@ fn main() -> Result<()> {
     // A neutral probe: average the middle of the frame both ways. If the
     // profile is sane the right-hand numbers should be closer together than
     // the left-hand ones on a roughly neutral subject.
-    let mut probe = |v: &Vec<f32>, label: &str| {
+    let probe = |v: &Vec<f32>, label: &str| {
         let (mut r, mut g, mut b, mut n) = (0.0f64, 0.0f64, 0.0f64, 0usize);
         for y in (sh / 3)..(2 * sh / 3) {
             for x in (sw / 3)..(2 * sw / 3) {

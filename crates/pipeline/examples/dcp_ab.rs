@@ -39,7 +39,6 @@ fn main() -> Result<()> {
     println!("worst cell difference: {worst:.4}");
     for probe in [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], [0.0, 1.0, 1.0], [0.5, 0.5, 0.5]] {
         let a = ours.apply(probe);
-        let b = adobe.apply(probe);
         let full = adobe.apply(probe);
         let d8 = (0..3).map(|i| ((a[i] - full[i]) * 255.0).abs()).fold(0.0f32, f32::max);
         println!("  probe {probe:?}: ours {a:?}  adobe-full {full:?}  differ {d8:.1}/255");
