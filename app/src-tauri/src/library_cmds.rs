@@ -310,75 +310,18 @@ pub fn library_open(
     read_piles(&cat.0, &path)
 }
 
-/// The affected-piles patch a mutation returns, so the UI updates only what
-/// changed instead of replacing the whole collection.
-#[derive(serde::Serialize)]
-pub struct PilePatch {
-    /// Piles to upsert in the UI (matched by uuid, then key).
-    pub changed: Vec<lib::Grouping>,
-    /// Pile uuids the UI should drop.
-    pub removed: Vec<String>,
-}
-
-/// Read specific piles back as display groupings, for a patch response.
-fn groupings_for(
-    cat: &storylight_catalog::Catalog,
-    path: &str,
-    uuids: &[String],
-) -> Result<Vec<lib::Grouping>, String> {
-    let want: std::collections::HashSet<&str> = uuids.iter().map(|s| s.as_str()).collect();
-    let piles = cat.piles_of(path).map_err(err)?;
-    let imgs = cat.images_of(path).map_err(err)?;
-    let by_name: std::collections::HashMap<String, storylight_catalog::StoredImage> =
-        imgs.into_iter().map(|i| (i.filename.clone(), i)).collect();
-    let mut out = Vec::new();
-    for p in piles.into_iter().filter(|p| want.contains(p.uuid.as_str())) {
-        let frames: Vec<lib::Frame> =
-            p.files.iter().filter_map(|f| by_name.get(f).map(frame_from_stored)).collect();
-        if let Some(g) =
-            lib::grouping_from_stored(path, frames, p.name.clone(), !p.draft, Some(p.uuid.clone()))
-        {
-            out.push(g);
-        }
-    }
-    let names = cat.names(SCOPE).map_err(err)?;
-    lib::decorate(&mut out, &names);
-    Ok(out)
-}
-
-/// Build the patch between two snapshots of a collection's piles: piles gone in
-/// `after` are `removed`; piles new or with changed membership are `changed`.
-fn diff_patch(
-    cat: &storylight_catalog::Catalog,
-    path: &str,
-    before: &[storylight_catalog::StoredPile],
-    after: &[storylight_catalog::StoredPile],
-) -> Result<PilePatch, String> {
-    let before_files: std::collections::HashMap<&str, &Vec<String>> =
-        before.iter().map(|p| (p.uuid.as_str(), &p.files)).collect();
-    let after_uuids: std::collections::HashSet<&str> =
-        after.iter().map(|p| p.uuid.as_str()).collect();
-    let removed: Vec<String> = before
-        .iter()
-        .filter(|p| !after_uuids.contains(p.uuid.as_str()))
-        .map(|p| p.uuid.clone())
-        .collect();
-    let changed_uuids: Vec<String> = after
-        .iter()
-        .filter(|p| before_files.get(p.uuid.as_str()).map(|b| *b != &p.files).unwrap_or(true))
-        .map(|p| p.uuid.clone())
-        .collect();
-    let changed = groupings_for(cat, path, &changed_uuids)?;
-    Ok(PilePatch { changed, removed })
-}
-
 /// The one pile mutation — merge, split, carve, drag-between, drag-to-unpile,
 /// and dissolve are all this call, thanks to exclusive membership (see
 /// `CatalogTx::update_pile`). Carries the mutation context: `actor` (who — the UI
 /// sends "user", an assistant would send its own), `path` (the collection), and
 /// `uuid`/`images` (the pile and its new members: `uuid` None creates, `images`
-/// None deletes). Returns a patch of only the piles that changed — **no
-/// clustering**. This is the #43 fix.
+/// None deletes).
+///
+/// Returns the collection's new pile-state (`read_piles` — a cheap read, **no
+/// clustering**; this is the #43 fix). Returning the whole state rather than a
+/// minimal patch is deliberate: a pile-patch cannot express *unpiled* frames,
+/// and dissolve / drag-out create them. The read is O(piles), and the UI
+/// reconciles by uuid/key — the redux "new state" shape.
 #[tauri::command(async)]
 pub fn library_update_pile(
     cat: tauri::State<'_, CatalogState>,
@@ -386,11 +329,9 @@ pub fn library_update_pile(
     actor: storylight_catalog::Actor,
     uuid: Option<String>,
     images: Option<Vec<String>>,
-) -> Result<PilePatch, String> {
-    let before = cat.0.piles_of(&path).map_err(err)?;
+) -> Result<Vec<lib::Grouping>, String> {
     cat.0.update_pile(uuid.as_deref(), images.as_deref(), actor, Some(&path)).map_err(err)?;
-    let after = cat.0.piles_of(&path).map_err(err)?;
-    diff_patch(&cat.0, &path, &before, &after)
+    read_piles(&cat.0, &path)
 }
 
 /// Read one collection and cluster it into groupings, applying any stored

@@ -373,6 +373,47 @@ function loadChildStrip(c) {
 // re-render the grid underneath when the loupe closes.
 let pendingRegroup = false;
 
+/// One pile mutation — merge, carve, drag, dissolve are all this. `uuid` names
+/// the pile to change (null creates one); `images` its new members (null
+/// deletes it). Exclusive membership on the backend means the sources take care
+/// of themselves. Adopts the returned pile-state (no clustering) and re-renders.
+async function pileUpdate({ uuid = null, images = null }) {
+  if (!openCollection) return;
+  groupings = await invoke("library_update_pile", {
+    path: openCollection.path,
+    actor: "user",
+    uuid,
+    images,
+  });
+  groupingsCache.set(openCollection.path, groupings);
+  renderCollection();
+}
+
+/// Merge the groupings named by `keys` into one. The survivor keeps its pile
+/// identity (prefer `preferKey`, else the first that is already a pile); loose
+/// singletons in the set just fold their frames in. Nothing needs the sources'
+/// ids — the survivor is set to the union and exclusive membership empties the
+/// rest.
+async function mergePiles(keys, preferKey) {
+  const involved = keys.map((k) => groupings.find((g) => g.key === k)).filter(Boolean);
+  if (involved.length < 2) return;
+  const survivor =
+    (preferKey && involved.find((g) => g.key === preferKey && g.uuid)) ||
+    involved.find((g) => g.uuid) ||
+    null;
+  const seen = new Set();
+  const files = [];
+  for (const g of involved) {
+    for (const f of g.frames) {
+      if (!seen.has(f.filename)) {
+        seen.add(f.filename);
+        files.push(f.filename);
+      }
+    }
+  }
+  await pileUpdate({ uuid: survivor ? survivor.uuid : null, images: files });
+}
+
 /// `focusFrame`, if given (a filename), opens that frame's stack drawer as
 /// soon as the scan resolves — the Home "pile" tile uses this so clicking a
 /// stack there jumps straight to it instead of landing on the collection root.
@@ -1294,12 +1335,9 @@ function expandStack(g, stackEl) {
   if (g.is_pile) {
     dissolve.style.display = "";
     dissolve.onclick = async () => {
-      groupings = await invoke("library_dissolve_pile", {
-        path: openCollection.path,
-        files: g.frames.map((f) => f.filename),
-        params: groupingParams,
-      });
-      renderCollection(); // tears the loupe down
+      // Delete the pile; its frames become unpiled (a later re-cluster can
+      // re-group them). pileUpdate re-renders, which tears the loupe down.
+      await pileUpdate({ uuid: g.uuid, images: null });
     };
   }
   wireFrameFigures(g, panel);
@@ -1502,18 +1540,15 @@ function showFrameMenu(x, y, g) {
   menu.querySelector('[data-mact="pile"]').onclick = async () => {
     hideFrameMenu();
     try {
-      groupings = await invoke("library_new_pile", {
-        path: openCollection.path,
-        files,
-        name: null,
-        params: groupingParams,
-      });
+      // Create a pile from the selection; exclusive membership pulls these
+      // frames out of whatever piles they were in.
+      await pileUpdate({ uuid: null, images: files });
       clearFrameSelection();
       openGrouping = null;
     } catch (e) {
       alert(`Could not create pile: ${e}`);
+      renderCollection();
     }
-    renderCollection();
   };
   menu.querySelector('[data-mact="collection"]').onclick = async () => {
     hideFrameMenu();
@@ -1628,28 +1663,31 @@ function wireFrameDrag(fig, g, panel) {
 
     try {
       if (s.target) {
-        // Dropped on a stack: add these frames to that grouping's pile.
+        // Dropped on a stack: add these frames to that pile. Exclusive
+        // membership pulls them out of the pile they came from.
         const dest = groupings.find((x) => x.key === destKey);
         if (dest && destKey !== g.key) {
           const union = Array.from(new Set([...dest.frames.map((f) => f.filename), ...files]));
-          groupings = await invoke("library_new_pile", {
+          groupings = await invoke("library_update_pile", {
             path: openCollection.path,
-            files: union,
-            name: dest.name || null,
-            params: groupingParams,
+            actor: "user",
+            uuid: dest.uuid || null,
+            images: union,
           });
+          groupingsCache.set(openCollection.path, groupings);
           const remainingFilenames = g.frames.map((f) => f.filename).filter((fn) => !files.includes(fn));
           refreshLoupeAfterMove(remainingFilenames, movedRects, targetRect);
           return;
         }
       } else {
-        // Dropped on empty space: a new pile.
-        groupings = await invoke("library_new_pile", {
+        // Dropped on empty space: a new pile of just these frames.
+        groupings = await invoke("library_update_pile", {
           path: openCollection.path,
-          files,
-          name: null,
-          params: groupingParams,
+          actor: "user",
+          uuid: null,
+          images: files,
         });
+        groupingsCache.set(openCollection.path, groupings);
       }
       clearFrameSelection();
       openGrouping = null;
@@ -1783,14 +1821,10 @@ function wireStackDrag(g, stack) {
     // A dragged member of a selection brings the rest of the selection along.
     if (selectedGroupings.has(g.key)) selectedGroupings.forEach((k) => keys.add(k));
 
-    groupings = await invoke("library_merge_groupings", {
-      path: openCollection.path,
-      keys: [...keys],
-      params: groupingParams,
-    });
+    // Dropped onto the target, so the target is the survivor.
+    await mergePiles([...keys], targetKey);
     selectedGroupings.clear();
     openGrouping = null;
-    renderCollection();
   };
 
   stack.addEventListener("pointerup", finish);
@@ -1862,16 +1896,20 @@ function beginGroupingRename(g, root) {
   const commit = async (save) => {
     if (save) {
       const name = input.value.trim();
-      if (name && !g.is_pile) {
-        // Naming a draft is the act of keeping it: promote it to a real pile,
-        // so the name (and the pile itself) survives re-clustering.
+      if (name && !g.is_pile && g.uuid) {
+        // Naming a draft is the act of keeping it: record the name, and mark the
+        // pile kept by re-setting its own members (an actor:user edit promotes
+        // draft -> kept, so re-clustering won't dissolve it). update_pile returns
+        // the new state with the name re-applied.
         try {
-          groupings = await invoke("library_new_pile", {
+          await invoke("library_name_grouping", { key: g.key, name });
+          groupings = await invoke("library_update_pile", {
             path: openCollection.path,
-            files: g.frames.map((f) => f.filename),
-            name,
-            params: groupingParams,
+            actor: "user",
+            uuid: g.uuid,
+            images: g.frames.map((f) => f.filename),
           });
+          groupingsCache.set(openCollection.path, groupings);
           slog(`draft promoted to pile: ${name} (${g.frames.length} frames)`);
         } catch (e) {
           slog(`promote to pile failed: ${e}`, "error");
@@ -1910,11 +1948,7 @@ function updateGroupingMergeBar() {
     '<button class="btn" id="do-gmerge">Merge</button>' +
     '<button class="link" id="clear-gmerge">Cancel</button>';
   $("do-gmerge").onclick = async () => {
-    groupings = await invoke("library_merge_groupings", {
-      path: openCollection.path,
-      keys: [...selectedGroupings],
-      params: groupingParams,
-    });
+    await mergePiles([...selectedGroupings]);
     selectedGroupings.clear();
     renderCollection();
   };
