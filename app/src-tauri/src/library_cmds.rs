@@ -181,30 +181,9 @@ fn seed_sidecars(cat: &storylight_catalog::Catalog, dir: &str) {
     }
 }
 
-/// The Load pass: read EXIF capture times for images this collection hasn't
-/// loaded yet and store them (incremental — loaded images are skipped).
-/// Best-effort; a failure is logged, not fatal.
-fn run_load(cat: &storylight_catalog::Catalog, path: &str) {
-    let known: std::collections::HashSet<String> = cat
-        .images_of(path)
-        .map(|v| v.into_iter().filter(|i| i.captured_at.is_some()).map(|i| i.filename).collect())
-        .unwrap_or_default();
-    let loaded = lib::load_captures(path, &known);
-    if loaded.is_empty() {
-        return;
-    }
-    let batch: Vec<storylight_catalog::LoadedImage> = loaded
-        .into_iter()
-        .map(|c| storylight_catalog::LoadedImage { path: c.path, captured_at: c.captured_at })
-        .collect();
-    if let Err(e) = cat.load_images(&batch) {
-        applog::warn("proc", &format!("load capture times failed: {e}"));
-    }
-}
-
-/// Cache the just-clustered result so the next open reads it instead of
-/// re-clustering. Only draft groupings are written; kept piles already live in
-/// the catalog (they came from it). Best-effort.
+/// Persist a just-clustered result's draft piles so the next open reads them
+/// instead of re-clustering. Only draft groupings are written; kept piles
+/// already live in the catalog. Best-effort.
 fn persist_draft_piles(cat: &storylight_catalog::Catalog, path: &str, decorated: &[lib::Grouping]) {
     let drafts: Vec<storylight_catalog::NewDraftPile> = decorated
         .iter()
@@ -219,18 +198,34 @@ fn persist_draft_piles(cat: &storylight_catalog::Catalog, path: &str, decorated:
     }
 }
 
-/// Off the caller's thread: run Load and cache the clustered result, so a scan
-/// returns to the UI at once and the next open is instant. A chore, not
-/// something the user waits on.
-fn cache_after_scan(
-    cat: std::sync::Arc<storylight_catalog::Catalog>,
-    path: String,
+/// Populate the store from a clustering result and return it read back, so the
+/// scan's result carries pile uuids (mutations address piles by uuid). Writes
+/// capture times (from the scan's own frames — no extra I/O) and the draft
+/// piles, then reads via `read_piles`. Falls back to the raw `decorated` if the
+/// read-back is empty (persist failed). Blocking; call off the UI thread.
+///
+/// Note: capture time here is the scan's mtime-based epoch, the same value the
+/// app already used. A future explicit "refresh dates from EXIF" action can
+/// upgrade it via `lib::load_captures` (fixes #60); it is not folded into the
+/// scan to avoid a second decode pass per file.
+fn persist_and_read(
+    cat: &storylight_catalog::Catalog,
+    path: &str,
     decorated: Vec<lib::Grouping>,
-) {
-    tauri::async_runtime::spawn_blocking(move || {
-        run_load(&cat, &path);
-        persist_draft_piles(&cat, &path, &decorated);
-    });
+) -> Vec<lib::Grouping> {
+    let captures: Vec<storylight_catalog::LoadedImage> = decorated
+        .iter()
+        .flat_map(|g| g.frames.iter())
+        .map(|f| storylight_catalog::LoadedImage { path: f.path.clone(), captured_at: Some(f.epoch) })
+        .collect();
+    if let Err(e) = cat.load_images(&captures) {
+        applog::warn("proc", &format!("persist capture times failed: {e}"));
+    }
+    persist_draft_piles(cat, path, &decorated);
+    match read_piles(cat, path) {
+        Ok(g) if !g.is_empty() => g,
+        _ => decorated,
+    }
 }
 
 /// One stored image as a display `Frame`. `size`/`phash` are clustering inputs,
@@ -252,22 +247,17 @@ fn frame_from_stored(img: &storylight_catalog::StoredImage) -> lib::Frame {
     }
 }
 
-/// Open a collection from persisted state — **no clustering**. Returns the
-/// stored piles (draft + kept) as groupings, plus any unpiled image as a
-/// singleton, or an empty vec if the collection has never been scanned (the
-/// caller then falls back to a scan). Current names are re-applied so a rename
-/// made since the last scan shows.
-#[tauri::command(async)]
-pub fn library_open(
-    cat: tauri::State<'_, CatalogState>,
-    path: String,
-) -> Result<Vec<lib::Grouping>, String> {
-    seed_sidecars(&cat.0, &path);
-    let piles = cat.0.piles_of(&path).map_err(err)?;
+/// Rebuild a collection's groupings from persisted state — **no clustering**.
+/// Stored piles (draft + kept) plus any unpiled image as a singleton. Empty when
+/// the collection has never been scanned. Current names are re-applied so a
+/// rename made since the last scan shows. Shared by `library_open` (the fast
+/// open path) and the scan (which returns this so its result carries uuids).
+fn read_piles(cat: &storylight_catalog::Catalog, path: &str) -> Result<Vec<lib::Grouping>, String> {
+    let piles = cat.piles_of(path).map_err(err)?;
     if piles.is_empty() {
         return Ok(vec![]);
     }
-    let imgs = cat.0.images_of(&path).map_err(err)?;
+    let imgs = cat.images_of(path).map_err(err)?;
     let by_name: std::collections::HashMap<String, storylight_catalog::StoredImage> =
         imgs.iter().cloned().map(|i| (i.filename.clone(), i)).collect();
 
@@ -285,7 +275,7 @@ pub fn library_open(
             })
             .collect();
         if let Some(g) =
-            lib::grouping_from_stored(&path, frames, p.name.clone(), !p.draft, Some(p.uuid.clone()))
+            lib::grouping_from_stored(path, frames, p.name.clone(), !p.draft, Some(p.uuid.clone()))
         {
             out.push(g);
         }
@@ -295,7 +285,7 @@ pub fn library_open(
     for img in &imgs {
         if !piled.contains(&img.filename) {
             if let Some(g) =
-                lib::grouping_from_stored(&path, vec![frame_from_stored(img)], None, false, None)
+                lib::grouping_from_stored(path, vec![frame_from_stored(img)], None, false, None)
             {
                 out.push(g);
             }
@@ -304,9 +294,20 @@ pub fn library_open(
     out.sort_by(|a, b| a.start.cmp(&b.start));
     // Splits/merges/piles are already baked into the stored piles; only names can
     // have changed since (rename doesn't re-scan), so re-apply just those.
-    let names = cat.0.names(SCOPE).map_err(err)?;
+    let names = cat.names(SCOPE).map_err(err)?;
     lib::decorate(&mut out, &names);
     Ok(out)
+}
+
+/// Open a collection from persisted state (the fast path). Empty vec when it has
+/// never been scanned — the caller then falls back to a scan.
+#[tauri::command(async)]
+pub fn library_open(
+    cat: tauri::State<'_, CatalogState>,
+    path: String,
+) -> Result<Vec<lib::Grouping>, String> {
+    seed_sidecars(&cat.0, &path);
+    read_piles(&cat.0, &path)
 }
 
 /// The affected-piles patch a mutation returns, so the UI updates only what
@@ -404,8 +405,7 @@ pub fn library_scan(
     let deco = fetch_decoration(&cat.0, &path)?;
     let groupings = lib::scan_collection(&path, params.unwrap_or_default()).map_err(err)?;
     let decorated = apply_stored(groupings, &path, &deco);
-    cache_after_scan(cat.0.clone(), path.clone(), decorated.clone());
-    Ok(decorated)
+    Ok(persist_and_read(&cat.0, &path, decorated))
 }
 
 /// Like `library_scan`, but runs off the UI thread — on the dedicated index
@@ -562,10 +562,16 @@ pub async fn library_scan_progress(
         decorated.len(),
         fingerprint_ms / 1000.0
     ));
-    // Cache the result (capture times + draft piles) off-thread so the next open
-    // reads it instead of re-clustering.
-    cache_after_scan(cat.0.clone(), path.clone(), decorated.clone());
-    Ok(decorated)
+    // Populate the store and return it read back, so the result carries pile
+    // uuids for later mutations. On a blocking thread (it writes the catalog).
+    let cat_p = cat.0.clone();
+    let path_p = path.clone();
+    let final_result = tauri::async_runtime::spawn_blocking(move || {
+        persist_and_read(&cat_p, &path_p, decorated)
+    })
+    .await
+    .map_err(err)?;
+    Ok(final_result)
 }
 
 /// Cheap count of media files directly under a folder, for the progress total.
