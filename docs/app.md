@@ -57,17 +57,32 @@ it can use main.js's helpers.
 
 ### Home (`library.js`, `home_data` in `library_cmds.rs`)
 
-The landing screen: one uniform-row grid of tiles sized to the window. In
-priority order — an Import tile, recent **collections** (double-wide, a
-crossfading slideshow cover with a strip of up to four per-scene nominee
-thumbnails, keylined so they read on any cover), kept **piles** (the same
+The landing screen: a **packed, gap-filling grid** (packery-style, done natively
+with CSS grid dense-flow — no library). In priority order — an Import tile,
+recent **collections** (a crossfading slideshow cover with a strip of per-scene
+nominee thumbnails, keylined so they read on any cover), kept **piles** (the same
 scattered-prints render as the catalog, via the shared `stackSheets`), and
-recent **photos** (drawn as single filmstrip frames, 80% scale, growing to
-100% on hover). Collections and piles are never dropped to fit — only recent
-photos fill leftover space, and the page scrolls if the essentials overrun.
-Hovering a stack scrubs between three of its frames, each shown at the angle
-it holds in the pile. `home_data` refetches on every visit (cached layout
-paints instantly first).
+recent **photos** (single filmstrip frames, 80% scale, growing to 100% on hover).
+A collection tile's **size is driven by how many images its folder holds,
+relative to the rest of the library**: every folder's on-disk media count
+(`collection_image_counts`, a sync command so its directory reads stay off the
+async runtime) goes into a 10-bin histogram — top and bottom 5% trimmed so a few
+giant shoots don't squash the scale — and a collection's bin picks how many
+nominee thumbnails it shows (2–6), which picks its width tier (≤3 thumbs → 1.5×,
+4 → 2×, 5–6 → 2.5×, as integer 3/4/5 half-unit tracks; a base tile is 2). The
+`photos` table is deliberately *not* the count source — a registered-but-unimported
+folder has few/no rows and would collapse every tile to the smallest size.
+Orientation sets the height: a mostly-portrait collection becomes a taller tile,
+detected live from its own thumbnails' natural dimensions (the catalog stores
+none), and the dense grid re-packs itself around the new span. Collections and
+piles are never dropped to fit — only recent photos fill leftover space by
+footprint, and the page scrolls if the essentials overrun. Hovering a stack
+scrubs between three of its frames, each at the angle it holds in the pile.
+`home_data` refetches on every visit (cached layout paints instantly first); the
+count histogram is fetched alongside and the tiles re-size to their real bins
+when it lands. Sizing/aspect constants live at the top of the "home sizing"
+block in `library.js`, easy to retune (e.g. quantile/log bins if the linear
+histogram lands too many tiles in the smallest tier).
 
 ### Import (`crates/ingest`, `app/src-tauri/src/ingest_cmds.rs`)
 
