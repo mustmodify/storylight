@@ -11,6 +11,46 @@ use crate::CatalogState;
 /// Scope tag for grouping-level names / merges / splits in the catalog.
 const SCOPE: &str = "grouping";
 
+/// A control message sent to a running grouping scan. Delivered on the scan's
+/// own channel and handled by its loop (the ticker) — an addressed message, not
+/// a global flag. Room to grow (Cancel, Reprioritize) as the task system does.
+enum ScanControl {
+    Pause,
+    Resume,
+}
+
+/// The mailbox of each running scan, keyed by collection path — how an action
+/// reaches the scan it needs to pause. A scan registers its sender on start and
+/// removes it on finish.
+fn scan_mailboxes() -> &'static std::sync::Mutex<
+    std::collections::HashMap<String, std::sync::mpsc::Sender<ScanControl>>,
+> {
+    static M: std::sync::OnceLock<
+        std::sync::Mutex<std::collections::HashMap<String, std::sync::mpsc::Sender<ScanControl>>>,
+    > = std::sync::OnceLock::new();
+    M.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
+}
+
+/// "Stop doing things" / "carry on": the moment the user starts stacking, the UI
+/// sends this to the scan of the collection they're in; it parks its workers and
+/// stops repainting until the resume message. Principle 3 — an action preempts
+/// the chore — and continue-don't-cancel: the scan resumes where it left off.
+#[tauri::command]
+pub fn library_pause_background(path: String, paused: bool) {
+    let key = pathkey_of(&path);
+    if let Ok(map) = scan_mailboxes().lock() {
+        if let Some(tx) = map.get(&key) {
+            let _ = tx.send(if paused { ScanControl::Pause } else { ScanControl::Resume });
+        }
+    }
+}
+
+/// The mailbox key for a collection — lowercased so the UI's path matches the
+/// scan's regardless of case.
+fn pathkey_of(path: &str) -> String {
+    path.to_ascii_lowercase()
+}
+
 fn err<E: std::fmt::Display>(e: E) -> String {
     e.to_string()
 }
@@ -192,12 +232,36 @@ fn persist_draft_piles(
     decorated: &[lib::Grouping],
     incremental: bool,
 ) {
+    // Incremental persist re-reads the piled set NOW (not at scan start) and
+    // drops any image that has since landed in a pile — so a stack the user
+    // made *during* the scan is never overwritten by the chore (principle 3).
+    let now_piled: std::collections::HashSet<String> = if incremental {
+        cat.piles_of(path)
+            .map(|v| {
+                v.into_iter()
+                    .flat_map(|p| p.files)
+                    .map(|f| f.to_ascii_lowercase())
+                    .collect()
+            })
+            .unwrap_or_default()
+    } else {
+        std::collections::HashSet::new()
+    };
     let drafts: Vec<storylight_catalog::NewDraftPile> = decorated
         .iter()
         .filter(|g| !g.is_pile)
-        .map(|g| storylight_catalog::NewDraftPile {
-            name: g.name.clone(),
-            files: g.frames.iter().map(|f| f.filename.clone()).collect(),
+        .filter_map(|g| {
+            let files: Vec<String> = g
+                .frames
+                .iter()
+                .map(|f| f.filename.clone())
+                .filter(|f| !now_piled.contains(&f.to_ascii_lowercase()))
+                .collect();
+            if files.is_empty() {
+                None
+            } else {
+                Some(storylight_catalog::NewDraftPile { name: g.name.clone(), files })
+            }
         })
         .collect();
     let res = if incremental {
@@ -423,6 +487,16 @@ pub async fn library_scan_progress(
     let buf = Arc::new(lib::ScanBuffer::default());
     let params = params.unwrap_or_default();
 
+    // This scan's control mailbox: an action in this collection sends Pause here
+    // and the ticker (the scan's message loop) flips `paused`, which the
+    // fingerprint workers read and park on. Registered by collection path so
+    // `library_pause_background` can find it; removed when the scan ends.
+    let paused = Arc::new(AtomicBool::new(false));
+    let (ctl_tx, ctl_rx) = std::sync::mpsc::channel::<ScanControl>();
+    if let Ok(mut m) = scan_mailboxes().lock() {
+        m.insert(pathkey_of(&path), ctl_tx);
+    }
+
     // The ticker: paced progress events, plus periodic partial clustering so
     // stacks appear on screen while the scan is still running. Clustering a
     // snapshot is pure distance math — cheap enough to redo every tick.
@@ -430,6 +504,7 @@ pub async fn library_scan_progress(
         let (c, d, app) = (counter.clone(), done.clone(), app.clone());
         let (buf, tick_path, tick_params) = (buf.clone(), path.clone(), params.clone());
         let tick_cat = cat_for_ticker;
+        let tick_paused = paused.clone();
         std::thread::spawn(move || {
             let started = std::time::Instant::now();
             let mut last_partial = std::time::Instant::now();
@@ -437,6 +512,21 @@ pub async fn library_scan_progress(
             let _ = app.emit("library://scan-progress", (sid, 0usize, total));
             while !d.load(Relaxed) {
                 std::thread::sleep(std::time::Duration::from_millis(80));
+                // The scan's message loop: handle any control messages that
+                // arrived, then act. Pause flips the shared signal the workers
+                // read; Resume clears it.
+                while let Ok(msg) = ctl_rx.try_recv() {
+                    match msg {
+                        ScanControl::Pause => tick_paused.store(true, Relaxed),
+                        ScanControl::Resume => tick_paused.store(false, Relaxed),
+                    }
+                }
+                // Paused for a user action: emit nothing — no progress, no
+                // partial — so the scan never repaints over what the user is
+                // doing. The fingerprint workers are parked too.
+                if tick_paused.load(Relaxed) {
+                    continue;
+                }
                 let n = c.load(Relaxed);
                 let _ = app.emit("library://scan-progress", (sid, n, total));
                 crate::tasks::progress(task, n);
@@ -493,11 +583,17 @@ pub async fn library_scan_progress(
     let counter2 = counter.clone();
     let buf2 = buf.clone();
     let scan_params = params.clone();
+    let paused_scan = paused.clone();
     let scanned = tauri::async_runtime::spawn_blocking(move || {
-        lib::scan_collection_into(&scan_path, scan_params, &counter2, &buf2, &piled)
+        lib::scan_collection_into(&scan_path, scan_params, &counter2, &buf2, &piled, &paused_scan)
     })
     .await;
     done.store(true, Relaxed);
+    // The scan is over — retire its mailbox (unless a newer scan for this
+    // collection already replaced the sender).
+    if let Ok(mut m) = scan_mailboxes().lock() {
+        m.remove(&pathkey_of(&path));
+    }
     let fingerprint_ms = t0.elapsed().as_secs_f64() * 1000.0;
 
     let groupings = match scanned.map_err(err).and_then(|r| r.map_err(err)) {

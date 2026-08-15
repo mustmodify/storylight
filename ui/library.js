@@ -373,20 +373,29 @@ function loadChildStrip(c) {
 // re-render the grid underneath when the loupe closes.
 let pendingRegroup = false;
 
+/// Tell the background scan of the open collection to pause (the user is acting)
+/// or resume. Fire-and-forget; a stale collection just has no live scan to hear.
+function pauseBackground(paused) {
+  if (!openCollection) return Promise.resolve();
+  return invoke("library_pause_background", { path: openCollection.path, paused }).catch(() => {});
+}
+
 /// One pile mutation — merge, carve, drag, dissolve are all this. `uuid` names
 /// the pile to change (null creates one); `images` its new members (null
 /// deletes it). Exclusive membership on the backend means the sources take care
-/// of themselves. Adopts the returned pile-state (no clustering) and re-renders.
+/// of themselves. Pauses the scan first (the action preempts the chore), adopts
+/// the returned pile-state (no clustering), re-renders, then resumes.
 async function pileUpdate({ uuid = null, images = null }) {
   if (!openCollection) return;
-  groupings = await invoke("library_update_pile", {
-    path: openCollection.path,
-    actor: "user",
-    uuid,
-    images,
-  });
-  groupingsCache.set(openCollection.path, groupings);
-  renderCollection();
+  const path = openCollection.path;
+  await pauseBackground(true);
+  try {
+    groupings = await invoke("library_update_pile", { path, actor: "user", uuid, images });
+    groupingsCache.set(path, groupings);
+    renderCollection();
+  } finally {
+    pauseBackground(false);
+  }
 }
 
 /// Merge the groupings named by `keys` into one. The survivor keeps its pile
@@ -461,14 +470,21 @@ async function enterCollection(c, focusFrame) {
   showKnownOrProgress();
   loadChildStrip(c);
 
-  // Show persisted piles immediately — a read, no clustering. A collection
-  // scanned before comes back instantly.
+  // Fast path: show persisted piles and STOP — no scan. A scan is a chore, and
+  // running it over an already-grouped collection re-rendered unchanged stacks
+  // and fought the user's own stacking mid-scan (a principle-3 violation). New
+  // images added since the last scan are incorporated by an explicit re-cluster,
+  // not by disrupting every open.
   try {
     const opened = await invoke("library_open", { path: c.path });
     if (gen !== scanGen || !openCollection || openCollection.path !== c.path) return; // moved on
     if (opened && opened.length) {
+      scanActive = false;
       groupings = opened;
       groupingsCache.set(c.path, opened);
+      flagMap = await invoke("library_flags", { dir: c.path }).catch(() => ({}));
+      refreshUndecodable(c.path, gen);
+      setTimeout(() => refreshUndecodable(c.path, gen, true), 2500);
       renderCollection();
       if (focusFrame) {
         const g = groupings.find((x) => x.frames.some((f) => f.filename === focusFrame));
@@ -478,15 +494,14 @@ async function enterCollection(c, focusFrame) {
         }
       }
       slog(`opened ${c.name} from storage — ${groupings.length} piles`);
+      return;
     }
   } catch (e) {
-    slog(`library_open failed for ${c.name}: ${e}`, "error");
+    slog(`library_open failed for ${c.name}, scanning: ${e}`, "error");
   }
 
-  // Then always run the incremental pass. It fingerprints and clusters only
-  // images not already in a pile, so it groups a never-scanned collection in
-  // full, incorporates any newly-added files, and is a near-instant no-op when
-  // everything is already piled. Streams new piles in; returns the full state.
+  // Slow path: a never-scanned collection — the streaming first pass groups it
+  // and caches the result, so every later open takes the fast path above.
   inflightScans.set(c.path, gen);
   slog(`open collection: ${c.name} (${c.count} photos)`);
   const t = performance.now();
@@ -1652,6 +1667,7 @@ function wireFrameDrag(fig, g, panel) {
         .filter(Boolean);
     }
 
+    await pauseBackground(true); // the user's move preempts the scan
     try {
       if (s.target) {
         // Dropped on a stack: add these frames to that pile. Exclusive
@@ -1684,6 +1700,8 @@ function wireFrameDrag(fig, g, panel) {
       openGrouping = null;
     } catch (e) {
       alert(`Could not update piles: ${e}`);
+    } finally {
+      pauseBackground(false);
     }
     renderCollection();
   };

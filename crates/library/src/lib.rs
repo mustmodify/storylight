@@ -348,7 +348,14 @@ pub fn scan_collection_progress(
     params: GroupingParams,
     progress: &std::sync::atomic::AtomicUsize,
 ) -> Result<Vec<Grouping>> {
-    scan_collection_into(dir, params, progress, &ScanBuffer::default(), &std::collections::HashSet::new())
+    scan_collection_into(
+        dir,
+        params,
+        progress,
+        &ScanBuffer::default(),
+        &std::collections::HashSet::new(),
+        &std::sync::atomic::AtomicBool::new(false),
+    )
 }
 
 /// The full scan: fingerprint every frame (on the dedicated index pool, so the
@@ -360,6 +367,7 @@ pub fn scan_collection_into(
     progress: &std::sync::atomic::AtomicUsize,
     buf: &ScanBuffer,
     skip: &std::collections::HashSet<String>,
+    pause: &std::sync::atomic::AtomicBool,
 ) -> Result<Vec<Grouping>> {
     use std::sync::atomic::Ordering::Relaxed;
     let root = PathBuf::from(dir);
@@ -389,6 +397,13 @@ pub fn scan_collection_into(
     // any nested decode work) to that pool instead of the global one.
     index_pool().install(|| {
         paths.par_iter().for_each(|p| {
+            // Cooperative pause: a user action (stacking mid-scan) sets this, and
+            // each worker parks here before its next decode — freeing the machine
+            // so the action is served at once. Continue-don't-cancel: the scan
+            // resumes exactly where it left off, so no decided stack is undone.
+            while pause.load(Relaxed) {
+                std::thread::sleep(std::time::Duration::from_millis(15));
+            }
             let Some(item) = fingerprint_one(p) else { return };
             progress.fetch_add(1, Relaxed);
             buf.push(item);
