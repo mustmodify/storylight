@@ -45,6 +45,11 @@ use rawler::imgop::matrix::{multiply, normalize, pseudo_inverse};
 use rawler::imgop::xyz::{Illuminant, SRGB_TO_XYZ_D65};
 use rawler::RawImage;
 
+/// The name of the default profile: the camera's own measured characterisation
+/// with no taste on top. A constant because the UI, the loader and the stored
+/// develop edit all have to agree on the spelling.
+pub const CAMERA_NEUTRAL: &str = "Camera neutral";
+
 /// Identity — camera numbers passed through untouched. What the pipeline did
 /// before this module existed; the fallback when a camera has no known matrix.
 const PASSTHROUGH: [[f32; 3]; 3] = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
@@ -122,7 +127,7 @@ impl ColorProfile {
 pub fn camera_neutral(raw: &RawImage) -> ColorProfile {
     match solve_for_scene(raw) {
         Some(xyz2cam) => ColorProfile {
-            name: "Camera neutral".into(),
+            name: CAMERA_NEUTRAL.into(),
             cam_to_srgb: compose(xyz2cam),
             look: None,
         },

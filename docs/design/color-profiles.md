@@ -1,8 +1,16 @@
 # Colour profiles — design and decisions
 
-Status: correction layer **built** (`crates/pipeline/src/color.rs`); everything
-else below is agreed but not written. Attribution follows
-@docs/design/task-system.md §12 — who decided, why, what would reverse it.
+Status: **built and verified on GPU and CPU**, not yet selectable in the UI.
+Attribution follows @docs/design/task-system.md §12 — who decided, why, what
+would reverse it.
+
+Done: the camera's own measured profile (`color.rs`), dual-illuminant
+selection, Adobe `.dcp` reading including the taste layer (`dcp.rs`), and the
+whole chain in the demosaic shader. `open_image` takes a profile name and
+returns the one used plus the ones available.
+
+Left: the picker itself — `ui/develop.js`, `ui/index.html` — and remembering
+the choice.
 
 ## What a profile is
 
@@ -72,18 +80,16 @@ and our sliders are not Adobe's internals; the profile removes the biggest
 difference, not all of it. And this only matters for photos edited in
 Lightroom — for new work here, Adobe's profiles are just another look.
 
-## Known limitation: one illuminant
+## Dual illuminant — done
 
-We take the D65 (daylight) matrix and ignore the Standard-A (tungsten) one that
-rawler also ships. The DNG spec interpolates between the two by the scene's
-white balance. Under stage or tungsten light we are using D65 well outside where
-it was measured, so saturated colours drift — visible in the Oak Chorus frames.
-Greys still neutralise, so it looks plausible rather than broken, which is
-exactly why it needs writing down.
+A camera is characterised twice, under tungsten and under daylight, and the
+right matrix lies between them. We now solve for the scene the way the DNG spec
+does: guess daylight, work out the neutral, re-pick, iterate (converges in two
+or three passes, capped at four). Interpolation is linear in **mireds**, not
+kelvin — 2000K to 3000K is a far larger visual step than 6000K to 7000K.
 
-Worth doing before the Adobe work: Adobe's profiles ship the same two-illuminant
-structure, so the interpolation serves both, and this one improves photos JW has
-already taken rather than photos he might import.
+Measured: JW's Craggy sunrise lands near daylight, the Oak Chorus frames pull
+hard toward tungsten.
 
 ## File format notes (measured, not assumed)
 
@@ -101,6 +107,65 @@ Prefer ForwardMatrix over ColorMatrix where present (absent in only 14 of 4,373
 files): it already carries the neutral-stays-neutral invariant without a
 normalisation fudge.
 
+## What the build actually taught us
+
+**Adobe's matrices alone render worse than no Adobe at all.** Not marginally —
+flat and desaturated, close to uncorrected. Their forward matrix is deliberately
+conservative and the hue/sat table carries the saturation: on the R5's Adobe
+Standard the saturation scales run 1.000 to 1.634 and never below 1.
+
+So "ship the matrices, add taste later" — the obvious staging, and the one this
+document originally implied — would have made every photo worse en route. In
+this area a partial implementation is not a smaller version of the finished one.
+`ColorProfile` now carries its `Look` inline so that a matrix-only render of a
+DCP profile is not expressible.
+
+**Three things were confidently wrong before adversarial review**, all of which
+would have shipped looking plausible:
+
+1. `RawImage::xyz_to_cam` is vestigial in rawler 0.6.0 — never populated, so
+   `cam_to_xyz_normalized()` returns all-NaN for every camera, and a `!= 0.0`
+   guard cannot catch NaN. Every pixel of every photo would have rendered as
+   garbage.
+2. That helper also normalises to illuminant E rather than D65, leaving a warm
+   cast on every neutral.
+3. `cargo check --tests` was failing, which is precisely why 1 and 2 went
+   unnoticed. `cargo check` alone is not enough before believing a pipeline
+   change.
+
+And two in the DCP work: a chromatic adaptation Adobe does not perform on the
+forward-matrix route, and a proposed invariant (`satScale == 1` at zero
+saturation) that is false in 28% of real profiles. The true invariant is
+`valScale == 1`; neutrality survives because `s * satScale` is zero when `s` is,
+not because `satScale` is one.
+
+## Verification
+
+`gpu_matches_cpu_through_an_adobe_profile` runs a real raw through an installed
+Adobe profile on both paths and compares every pixel: worst channel difference
+0.0019, which is f16 storage rounding on the working texture, not disagreement.
+That test earns its keep — the shader reimplements an HSV round trip, trilinear
+interpolation over a 3D grid and a binary search along a tone curve, and each is
+somewhere the two paths could quietly diverge.
+
+The tables reach the GPU as a **read-only storage buffer indexed by hand**, not
+as 3D textures sampled by hardware. Hardware linear filtering carries only a few
+fractional bits and the weights vary by vendor, so a sampler would approximate
+what the CPU computes exactly — and the parity test would have had to be
+loosened until it stopped catching real bugs. Nothing used here is an optional
+GPU feature.
+
+Two `--example` binaries exist for looking rather than asserting: `color_ab`
+(uncorrected vs the camera profile) and `dcp_ab` (ours vs Adobe's), both writing
+a side-by-side JPEG.
+
+## Portability
+
+Designed for it, tested on one GPU — an RTX 2060 via DX12. wgpu covers Vulkan
+and Metal too and the parity test would catch a vendor difference immediately,
+but nobody has run it on AMD, Intel or a Mac. The CPU path does identical maths,
+so `slcli` renders correctly with no usable GPU at all.
+
 ## Still undecided
 
 - **What our own taste layers should be**, and what to call them. JW wants it
@@ -110,7 +175,6 @@ normalisation fudge.
 - **Where the choice is stored.** Investigation recommends the `develop_edits`
   params JSON blob (additive, no migration, reaches the XMP sidecar for free)
   over a column, which would require rebuilding the v6 `_edited` trigger.
-- **What happens to edits made before this landed** — they were tuned against
-  uncorrected colour and will shift. `params_version` exists, is written, is
-  transported through XMP, and is currently read by nothing; bumping it lets old
-  rows resolve to the passthrough profile and look unchanged.
+- ~~What happens to edits made before this landed~~ — **settled 2026-08-15
+  (JW): "I do not care about storylight edits."** There were five. No migration,
+  no `params_version` work; they shift and that is fine.

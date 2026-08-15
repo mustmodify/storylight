@@ -166,6 +166,11 @@ struct OpenResult {
     /// The stored develop edit this image was just rendered with, if any —
     /// the UI sets its sliders from this instead of resetting.
     edit: Option<DevelopEdit>,
+    /// The colour profile this render used, and the ones available for this
+    /// camera. Returned with the open so the picker can populate without
+    /// decoding the file a second time.
+    profile: String,
+    profiles: Vec<String>,
 }
 
 #[derive(Serialize)]
@@ -233,6 +238,7 @@ fn open_image(
     state: tauri::State<'_, AppState>,
     cat: tauri::State<'_, CatalogState>,
     path: String,
+    profile: Option<String>,
 ) -> Result<OpenResult, String> {
     let start = std::time::Instant::now();
     let mut vp = state.viewport.lock().unwrap();
@@ -241,7 +247,9 @@ fn open_image(
     // photo does not sit on screen while the new one loads.
     v.clear();
     v.render().map_err(|e| e.to_string())?;
-    let stats = v.load_image(&PathBuf::from(&path)).map_err(|e| e.to_string())?;
+    let stats = v
+        .load_image_with(&PathBuf::from(&path), profile.as_deref())
+        .map_err(|e| e.to_string())?;
     // Stored edit, applied before the first visible paint so the photo opens
     // looking the way it was left. A parse failure is corruption, not "no
     // edit" — logged so it doesn't silently disappear when the next slider
@@ -266,7 +274,14 @@ fn open_image(
     applog::perf("gpu demosaic (half)", stats.demosaic_ms as f64, 100.0);
     applog::perf("blur pyramid (mipgen)", stats.mipgen_ms as f64, 60.0);
     applog::perf(&format!("open_image {} ({width}×{height})", applog::base(&path)), ms, 1300.0);
-    Ok(OpenResult { width, height, decode_ms: ms as f32, edit })
+    Ok(OpenResult {
+        width,
+        height,
+        decode_ms: ms as f32,
+        edit,
+        profile: stats.profile.clone(),
+        profiles: stats.profiles_available.clone(),
+    })
 }
 
 /// The Basic panel's edit state, in UI units (mostly -100..100). Serde default

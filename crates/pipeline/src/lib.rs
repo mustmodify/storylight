@@ -90,6 +90,10 @@ pub struct RenderStats {
 
 /// Timing splits from `load_image`, for the shell's perf log lines.
 pub struct LoadStats {
+    /// The profile this render used, and every profile available for the
+    /// camera — so the UI can populate a picker without decoding twice.
+    pub profile: String,
+    pub profiles_available: Vec<String>,
     pub width: u32,
     pub height: u32,
     pub decode_ms: f32,
@@ -686,7 +690,18 @@ impl Viewport {
 
     /// Decode a raw file, upload the Bayer plane, and demosaic it on the GPU
     /// into the working image texture. Returns per-stage timings.
+    /// Load with the camera's own measured profile — the default.
     pub fn load_image(&mut self, path: &Path) -> Result<LoadStats> {
+        self.load_image_with(path, None)
+    }
+
+    /// Load with a named profile. `None` means the camera's own; a name that
+    /// isn't installed falls back to it rather than failing the open, since a
+    /// missing profile should not stop someone looking at their photo.
+    ///
+    /// Also reports which profiles this camera has, so the UI can offer them
+    /// without a second decode.
+    pub fn load_image_with(&mut self, path: &Path, profile: Option<&str>) -> Result<LoadStats> {
         use rawler::RawImageData;
 
         let t = Instant::now();
@@ -723,10 +738,20 @@ impl Viewport {
         let w = full_w / 2;
         let h = full_h / 2;
 
-        // The camera's own measured profile. Without this the pipeline showed
-        // camera RGB as though it were sRGB — the single biggest reason a photo
-        // looked different here than in another raw developer.
-        let profile = color::camera_neutral(&raw);
+        // The camera's own measured profile is the default. Without any
+        // profile the pipeline showed camera RGB as though it were sRGB — the
+        // single biggest reason a photo looked different here than in another
+        // raw developer.
+        let model = format!("{} {}", raw.clean_make, raw.clean_model);
+        let available = dcp::for_camera(&model);
+        let chosen = profile.filter(|n| *n != color::CAMERA_NEUTRAL).and_then(|n| {
+            let d = dcp::read(available.get(n)?).ok()?;
+            color::ColorProfile::from_dcp(&d, 0)
+        });
+        let profile = chosen.unwrap_or_else(|| color::camera_neutral(&raw));
+        let mut profile_names: Vec<String> =
+            std::iter::once(color::CAMERA_NEUTRAL.to_string()).chain(available.into_keys()).collect();
+        profile_names[1..].sort();
         let (look_data, _) = pack_look(&profile);
         self.demosaic.upload_look(&self.device, &self.queue, &look_data);
         let uniform = demosaic_uniform(&raw, w, h, &profile);
@@ -879,7 +904,16 @@ impl Viewport {
             ],
         }));
         self.image = Some(ImagePlane { texture, width: w, height: h, orientation });
-        Ok(LoadStats { width: w, height: h, decode_ms, demosaic_ms, upload_ms, mipgen_ms })
+        Ok(LoadStats {
+            profile: profile.name.clone(),
+            profiles_available: profile_names,
+            width: w,
+            height: h,
+            decode_ms,
+            demosaic_ms,
+            upload_ms,
+            mipgen_ms,
+        })
     }
 
     /// Render with current params. Returns CPU-side encode+submit time in ms
@@ -1437,9 +1471,8 @@ mod tests {
             rawler::RawImageData::Integer(d) => &d[..],
             rawler::RawImageData::Float(_) => panic!("float raw not expected in this test"),
         };
-        // The camera's own measured profile. Without this the pipeline showed
-        // camera RGB as though it were sRGB — the single biggest reason a photo
-        // looked different here than in another raw developer.
+        // The camera's own measured profile — this test is about GPU/CPU
+        // parity on the default path, so no Adobe profile is involved.
         let profile = color::camera_neutral(&raw);
         let (look, _) = pack_look(&profile);
         let uniform = demosaic_uniform(&raw, w, h, &profile);
