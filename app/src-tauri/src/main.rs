@@ -547,11 +547,6 @@ fn tasks_list() -> Vec<tasks::TaskInfo> {
 
 // ------------------------------------------------------------ thumb protocol
 
-/// Cold thumbnail generations in flight at once. Cache hits bypass the permit
-/// entirely, so a warm scroll never queues; 4 keeps a first-scroll burst of
-/// ~40 tiles from saturating the disk and CPU.
-static THUMB_GEN_SEM: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
-
 fn thumb_ok(bytes: Vec<u8>) -> tauri::http::Response<Vec<u8>> {
     // One line on the first serve proves the protocol wiring in the log
     // without per-thumb noise.
@@ -617,11 +612,10 @@ async fn thumb_response(uri: &str) -> tauri::http::Response<Vec<u8>> {
         }
     }
 
-    // Miss: generate under the semaphore. thumbnail_cached re-checks the cache
-    // first, so requests racing on the same tile mostly collapse to one decode.
-    let Ok(_permit) = THUMB_GEN_SEM.acquire().await else {
-        return thumb_not_found();
-    };
+    // Miss: generate under the GpuDecode admission cap. thumbnail_cached
+    // re-checks the cache first, so requests racing on the same tile mostly
+    // collapse to one decode.
+    let _permit = tasks::acquire(tasks::Resource::GpuDecode).await;
     let record = path.clone();
     match tauri::async_runtime::spawn_blocking(move || storylight_ingest::thumbnail_cached(&path, px)).await
     {
@@ -654,6 +648,17 @@ fn main() {
     // Third-party decoder panics we already catch must not flood the log.
     storylight_ingest::install_panic_filter();
     tauri::Builder::default()
+        // Single-instance guard, registered first so it runs before anything
+        // else. A second launch triggers this callback in the *running* instance
+        // (focus its window) and the newcomer exits — no more orphaned copies.
+        .plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {
+            applog::sys("second-instance launch deflected; focusing existing window");
+            if let Some(w) = app.get_webview_window("main") {
+                let _ = w.unminimize();
+                let _ = w.show();
+                let _ = w.set_focus();
+            }
+        }))
         .plugin(tauri_plugin_dialog::init())
         // Thumbnails are served over a custom scheme (the webview requests
         // http://thumb.localhost/) instead of travelling as base64 data URIs.

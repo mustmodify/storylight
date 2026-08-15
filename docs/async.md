@@ -151,6 +151,38 @@ tasks. Capping threads would not have fixed that; isolation does.
   (`%LOCALAPPDATA%\Storylight\logs\`), so status is fully inspectable even for
   what the UI doesn't show.
 
+### One standard interface for background work (2026-08-15)
+
+The primitives above were reached five different ways as the app grew —
+`index_pool`, rayon's global pool, `spawn_blocking`, bare `thread::spawn`, and a
+lone semaphore — with each background job hand-rolling its own task registration
+and error handling (sharpness and import registered *nothing*). That is now one
+interface, in `app/src-tauri/src/tasks.rs`:
+
+- A caller declares a **`Spec`** — `kind`, `label`, a **`Resource`**
+  (`IndexCpu` / `GpuDecode` / `CatalogWrite` / `Io`), a **`Class`**
+  (`Action` / `Chore`), and a progress total — and hands over a closure.
+- **`tasks::run_blocking(spec, f)`** registers the task, runs the closure on the
+  blocking pool, and records its terminal outcome **exactly once**. Grouping,
+  sharpness, and import all go through it (or its handle), so all three now show
+  in the Tasks button with uniform logging.
+- **`tasks::Active`** is the handle for a job that reports progress from a
+  concurrent ticker (the grouping scan): `start` → `progress` → `finish`/`fail`.
+  Its **`Drop` is the single terminal-outcome point** — an early return, a
+  cancel, or a `rawler` panic unwinding through it all land one "error" instead
+  of a task stuck "running" forever.
+- **`tasks::acquire(Resource)`** is the admission cap for high-frequency work
+  that must not spam the registry — thumbnail decodes hold a `GpuDecode` permit
+  (the old `THUMB_GEN_SEM`, now named by its resource).
+
+What is deliberately **not** here yet (the scheduler pass — design §7,
+`TODO.md` #45–#46, held until a real collection cycle): health-gating, the AIMD
+cap, and per-resource queues. `Resource`/`Class` are recorded on every task now
+so the gate can read them later with no call-site changes; today they only
+annotate and are shown in the panel. Long-lived **services** (the sidecar drain
+loop, the UI-state pipe server) are intentionally outside this interface — they
+schedule work, they aren't jobs (design §2).
+
 ## Memory (audit, Aug 2026)
 
 Findings from a read-only audit, ranked; state of each:

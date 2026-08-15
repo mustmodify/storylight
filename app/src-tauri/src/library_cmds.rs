@@ -231,7 +231,17 @@ pub async fn library_scan_progress(
     let name = crate::applog::base(&path).to_string();
     let t0 = std::time::Instant::now();
     crate::applog::proc(&format!("grouping scan START: {name} ({total} frames)"));
-    let task = crate::tasks::start("grouping", &format!("Grouping {name}"), total);
+    let active = crate::tasks::Active::start(&crate::tasks::Spec {
+        kind: "grouping",
+        label: format!("Grouping {name}"),
+        resource: crate::tasks::Resource::IndexCpu,
+        class: crate::tasks::Class::Chore,
+        total,
+    });
+    // The concurrent ticker thread (below) only needs the id to report progress;
+    // the handle stays here so its finish/fail — or its Drop, if this scan panics
+    // — records the one terminal outcome.
+    let task = active.id();
 
     let counter = Arc::new(AtomicUsize::new(0));
     let done = Arc::new(AtomicBool::new(false));
@@ -308,7 +318,7 @@ pub async fn library_scan_progress(
     let groupings = match scanned.map_err(err).and_then(|r| r.map_err(err)) {
         Ok(g) => g,
         Err(e) => {
-            crate::tasks::fail(task, &e);
+            active.fail(&e);
             return Err(e);
         }
     };
@@ -334,10 +344,11 @@ pub async fn library_scan_progress(
         per_frame,
         40.0,
     );
-    crate::tasks::finish(
-        task,
-        &format!("{} groupings from {total} frames in {:.1} s", decorated.len(), fingerprint_ms / 1000.0),
-    );
+    active.finish(&format!(
+        "{} groupings from {total} frames in {:.1} s",
+        decorated.len(),
+        fingerprint_ms / 1000.0
+    ));
     Ok(decorated)
 }
 
@@ -727,9 +738,17 @@ pub async fn library_quality(path: String) -> Result<std::collections::BTreeMap<
     let label = crate::applog::base(&path).to_string();
     crate::applog::proc(&format!("sharpness pass START: {label}"));
     let t0 = std::time::Instant::now();
-    let scored = tauri::async_runtime::spawn_blocking(move || lib::collection_quality(&path))
-        .await
-        .map_err(err)?;
+    let scored = crate::tasks::run_blocking(
+        crate::tasks::Spec {
+            kind: "sharpness",
+            label: format!("Sharpness {label}"),
+            resource: crate::tasks::Resource::IndexCpu,
+            class: crate::tasks::Class::Chore,
+            total: 0,
+        },
+        move || Ok(lib::collection_quality(&path)),
+    )
+    .await?;
     let ms = t0.elapsed().as_secs_f64() * 1000.0;
     let per_frame = if !scored.is_empty() { ms / scored.len() as f64 } else { 0.0 };
     crate::applog::proc(&format!(

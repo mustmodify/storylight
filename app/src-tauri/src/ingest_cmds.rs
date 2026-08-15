@@ -214,14 +214,28 @@ pub async fn ingest_import(
     let app2 = app.clone();
     let key2 = key.clone();
     let dest2 = dest.clone();
-    let outcome = tauri::async_runtime::spawn_blocking(move || {
-        ing::import_group(&key2, &shots, &dest2, verify, |p| {
-            let _ = app2.emit("ingest://progress", p);
-        })
-    })
-    .await
-    .map_err(err)?
-    .map_err(err)?;
+    let total_shots = shots.len();
+    let import_label = if name.trim().is_empty() {
+        "Import".to_string()
+    } else {
+        format!("Import {}", name.trim())
+    };
+    let outcome = crate::tasks::run_blocking(
+        crate::tasks::Spec {
+            kind: "import",
+            label: import_label,
+            resource: crate::tasks::Resource::Io,
+            class: crate::tasks::Class::Chore,
+            total: total_shots,
+        },
+        move || {
+            ing::import_group(&key2, &shots, &dest2, verify, |p| {
+                let _ = app2.emit("ingest://progress", p);
+            })
+            .map_err(|e| anyhow::anyhow!(e.to_string()))
+        },
+    )
+    .await?;
 
     let record = if extra_copy {
         // Keep the original record; note the additional copy.
