@@ -98,6 +98,45 @@ standardizes on the **bold** one — match it in code, tests, and MCP tools.
 - **image** — also *picture*, *photo*. One file. (The catalog table is named
   `photos` for historical reasons; the unit is an image.)
 
+## Scores — one 4.0 report-card scale
+
+Anything the code calls a **score** is on a single **college-4.0 scale** — frame
+quality, `rank_score`, system health, all of it. The number is the score; the
+letter is its **grade**; the colour is its **band** (the health-monitor palette).
+Read them off this table:
+
+| Score | Grade | What it means (health language) | Band |
+|------:|:-----:|---|---|
+| 4.3 | A+ | Obnoxiously, unrealistically good — the ceiling; rarely reached | Teal |
+| 4.0 | A | Serious athlete / perfection | Teal |
+| 3.7 | A− | Extraordinarily healthy | Teal |
+| 3.3 | B+ | Healthy, with a little polish left | Green |
+| 3.0 | B | Healthy / totally acceptable — an imperfect but *desirable* score | Green |
+| 2.7 | B− | Some room for growth, but still good | Green |
+| 2.3 | C+ | Passable, watch it | Yellow |
+| 2.0 | C | Borderline | Yellow |
+| 1.7 | C− | Concerned | Yellow |
+| 1.3 | D+ | Very unhealthy / diseased | Orange |
+| 1.0 | D | Significant disease | Orange |
+| 0.7 | D− | Go to hospital | Orange |
+| below 0.7 | F | **Critical — a complete failure** | Red |
+
+Notes that are load-bearing, not decoration:
+
+- **3.0 / B is the target, not 4.0.** A B is healthy and totally acceptable —
+  a good, desirable score. 4.0 is perfection and 4.3 is unrealistic; don't treat
+  anything under an A as a problem.
+- **There is no F+.** Anything below **0.7** is a complete failure — one grade,
+  `F`, all the way down to 0.
+- **Five colour bands**, at these boundaries (the health monitor's traffic
+  light, `Score::band` in @crates/metrics/src/lib.rs): **Red** < 0.7 ≤
+  **Orange** < 1.5 ≤ **Yellow** < 2.5 ≤ **Green** < 3.5 ≤ **Teal**. So each
+  letter family gets one colour: F→red, D→orange, C→yellow, B→green, A→teal.
+- **One implementation each, no drift.** The discrete 5-band form is
+  `Score::band` (Rust, @crates/metrics/src/lib.rs); the continuous colour ramp of
+  the same five colours is `SLScore.color` (@ui/score.js). Everything that paints
+  a score reads one of those two — nothing re-derives a ramp.
+
 ## The four principles — the priority order (read this first)
 
 These four are **the principles**. Together with the North Star at the top of

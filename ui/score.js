@@ -4,12 +4,13 @@
 // than re-deriving a ramp — the same anti-drift discipline the rest of the code
 // follows.
 //
-// The mapping is a continuous hue ramp at constant saturation/brightness:
-//   0.0 = red (worst) … 3.0 ≈ green … 4.3 = cyan/teal (best).
-// The real maximum is 4.3, though values over 4 are rare. This implements the
-// ramp JW outlined (HSV, hue 0–175°, s 0.95, v 0.85); tune the constants here if
-// the palette wants adjusting. Rounding is `round` (the outline's inline example
-// hex used `floor`, ~1/255 different per channel — imperceptible).
+// The mapping is a continuous hue ramp at constant saturation/brightness,
+// anchored to the README score table so each grade lands on its band's colour:
+//   F red (<0.7) · D orange · C yellow · B green · A teal (4.0–4.3).
+// The real maximum is 4.3, though values over 4 are rare. HSV at s 0.95 / v 0.85,
+// with hue piecewise-linear through the table's anchors (see below). The discrete
+// 5-band form of the same colours is `Score::band` in crates/metrics. Rounding is
+// `round` (an earlier `floor` differed ~1/255 per channel — imperceptible).
 (() => {
   /**
    * Convert a 0.0–4.3 score into an uppercase hex colour ("#0AD812").
@@ -20,7 +21,19 @@
     // Clamp to the score domain, then map linearly onto a 0–175° hue window
     // (0 = red, 175 = cyan) at fixed saturation 0.95 / value 0.85.
     const clamped = Math.max(0.0, Math.min(4.3, Number(score)));
-    const h = (clamped / 4.3) * 175;
+    // Hue anchored to the README score table (F red, D orange, C yellow, B green,
+    // A teal), piecewise-linear so each grade lands on its band's colour — the
+    // continuous form of `Score::band`. Anchors: score -> hue degrees.
+    const anchors = [[0.0, 0], [1.0, 33], [2.0, 60], [3.0, 128], [4.3, 172]];
+    let h = 172;
+    for (let i = 0; i < anchors.length - 1; i++) {
+      const [s0, h0] = anchors[i];
+      const [s1, h1] = anchors[i + 1];
+      if (clamped <= s1) {
+        h = h0 + ((h1 - h0) * (clamped - s0)) / (s1 - s0);
+        break;
+      }
+    }
     const s = 0.95;
     const v = 0.85;
 

@@ -79,24 +79,29 @@ impl Score {
             .map(|p| ['F', 'D', 'C', 'B', 'A'][p.round().clamp(0.0, 4.0) as usize])
     }
 
-    /// The traffic-light band, for a status badge. Boundaries at the half-point
-    /// so they line up with the rounded letter grade.
+    /// The colour band, for a status badge — the five states of the README score
+    /// table (F→red, D→orange, C→yellow, B→green, A→teal). Boundaries at the
+    /// half-points, except the failure line at 0.7 (below is a complete failure /
+    /// F), so each letter family gets one colour.
     pub fn band(self) -> Band {
         match self.points() {
             None => Band::Unknown,
-            Some(p) if p < 0.5 => Band::Red,
+            Some(p) if p < 0.7 => Band::Red,
             Some(p) if p < 1.5 => Band::Orange,
             Some(p) if p < 2.5 => Band::Yellow,
-            Some(_) => Band::Green,
+            Some(p) if p < 3.5 => Band::Green,
+            Some(_) => Band::Teal,
         }
     }
 }
 
-/// The four traffic-light states a score maps onto (principle 2's vocabulary:
-/// *don't make the machine red; avoid making it orange*).
+/// The five colour states a score maps onto — the README score table's bands
+/// (principle 2's vocabulary: *don't make the machine red; avoid making it
+/// orange*). Teal is the A range (≥ 3.5); red is a failure (< 0.7).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Band {
+    Teal,
     Green,
     Yellow,
     Orange,
@@ -378,12 +383,16 @@ mod tests {
     }
 
     #[test]
-    fn bands_follow_principle_two() {
-        assert_eq!(Score::from_points(4.0).band(), Band::Green);
-        assert_eq!(Score::from_points(2.5).band(), Band::Green);
-        assert_eq!(Score::from_points(2.0).band(), Band::Yellow);
-        assert_eq!(Score::from_points(1.0).band(), Band::Orange);
-        assert_eq!(Score::from_points(0.4).band(), Band::Red);
+    fn bands_follow_the_score_table() {
+        // A→teal, B→green, C→yellow, D→orange, F→red (README score table).
+        assert_eq!(Score::from_points(4.0).band(), Band::Teal); // A
+        assert_eq!(Score::from_points(3.5).band(), Band::Teal); // A− boundary
+        assert_eq!(Score::from_points(3.0).band(), Band::Green); // B
+        assert_eq!(Score::from_points(2.5).band(), Band::Green); // B− boundary
+        assert_eq!(Score::from_points(2.0).band(), Band::Yellow); // C
+        assert_eq!(Score::from_points(1.0).band(), Band::Orange); // D
+        assert_eq!(Score::from_points(0.7).band(), Band::Orange); // D−
+        assert_eq!(Score::from_points(0.6).band(), Band::Red); // below 0.7 = F
         assert_eq!(Score::Unknown.band(), Band::Unknown);
     }
 
