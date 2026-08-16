@@ -952,8 +952,13 @@ pub fn home_data(cat: tauri::State<'_, CatalogState>) -> HomeData {
                 count: c.count,
                 start: c.start,
                 end: c.end,
-                sample: sample_frames(p, 6),
-                stacks: scene_samples(p, 4, 120),
+                // The slideshow uses the first six; the rest feed the Welcome
+                // screen's 1x1 filler pool (so a fresh catalog with no develop
+                // history still fills the grid). Same directory read either way.
+                sample: sample_frames(p, 20),
+                // Up to six per-scene nominees for the tile's strip; smaller
+                // tiles show fewer.
+                stacks: scene_samples(p, 6, 120),
             }
         })
         .collect();
@@ -1018,6 +1023,32 @@ pub fn home_data(cat: tauri::State<'_, CatalogState>) -> HomeData {
 
     let has_any = !known.is_empty();
     HomeData { recent_collections, random_piles, recent_photos, has_any }
+}
+
+/// Image count per collection for the whole catalog, counted **on disk** — the
+/// same notion of "how many frames are in this folder" a collection card shows,
+/// so the histogram population matches the tiles. The `photos` table is not a
+/// reliable proxy: a folder registered (or rebuilt) but not fully imported has
+/// few or no rows, which would collapse nearly every tile to the smallest size.
+/// Non-recursive: a folder's own direct media only, not its child collections'.
+/// Read-only, and a *sync* command so the directory reads run on Tauri's
+/// blocking pool rather than the async runtime. The Welcome screen builds a
+/// 10-bin histogram of these counts (top and bottom 5% trimmed) and sizes each
+/// tile by its bin. Paths are canonical, matching `CollCard.path`, so the
+/// frontend can look up a shown collection in the same population.
+#[tauri::command]
+pub fn collection_image_counts(cat: tauri::State<'_, CatalogState>) -> Vec<(String, u32)> {
+    cat.0
+        .collections()
+        .unwrap_or_default()
+        .into_iter()
+        .map(|(path, ..)| {
+            let n = std::fs::read_dir(&path)
+                .map(|rd| rd.filter_map(|e| e.ok()).filter(|e| is_media_path(&e.path())).count() as u32)
+                .unwrap_or(0);
+            (ing::pathkey::canon(&path), n)
+        })
+        .collect()
 }
 
 #[tauri::command]

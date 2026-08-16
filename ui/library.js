@@ -2291,6 +2291,21 @@ async function showHome() {
       if (views.home.classList.contains("active")) renderHome();
     })
     .catch(() => {});
+  // The whole-catalog image-count population for the tile-size histogram.
+  // Fetched, not awaited, so the screen paints immediately; the tiles re-size to
+  // their real bins when it lands. Cached across visits (only recomputed here).
+  invoke("collection_image_counts")
+    .then((rows) => {
+      homeCounts = rows || [];
+      homeCountByPath = new Map();
+      for (const [p, n] of homeCounts) {
+        homeCountByPath.set(p, n);
+        homeCountByPath.set((p || "").toLowerCase(), n);
+      }
+      homeHist = buildCountHistogram(homeCounts.map((r) => r[1]));
+      if (views.home.classList.contains("active")) renderHome();
+    })
+    .catch(() => {});
   try {
     homeData = await invoke("home_data");
   } catch (e) {
@@ -2300,15 +2315,18 @@ async function showHome() {
   renderHome();
 }
 
-// Rebuild on resize so the tile count always matches the window.
-let homeResizeQueued = false;
+// Rebuild on resize so the column count and fillers match the window — but
+// DEBOUNCED, not per-frame. The `1fr` columns already stretch fluidly during a
+// drag, so re-running renderHome (which rebuilds the grid and the pack sim) on
+// every resize event just makes it jitter. Wait until the drag pauses, then do
+// one clean re-render.
+let homeResizeTimer = null;
 window.addEventListener("resize", () => {
-  if (!views.home.classList.contains("active") || homeResizeQueued) return;
-  homeResizeQueued = true;
-  requestAnimationFrame(() => {
-    homeResizeQueued = false;
+  if (!views.home.classList.contains("active")) return;
+  clearTimeout(homeResizeTimer);
+  homeResizeTimer = setTimeout(() => {
     if (views.home.classList.contains("active")) renderHome();
-  });
+  }, 160);
 });
 
 /// Hovering a stack scrubs through it: the top sheet shows the first / middle /
@@ -2374,6 +2392,168 @@ function wireStackScrub(tile, samplePaths) {
 // was retired.
 const homeStyle = "mosaic";
 
+// ---------------------------------------------------------------- home sizing
+// A collection tile's size is driven by how many images the collection holds,
+// relative to the rest of THIS library: every folder's image count goes into a
+// 10-bin quantile histogram (top/bottom 5% trimmed), and a collection's bin
+// picks a size tier — small / medium / large. Tiles are laid on a WHOLE-UNIT
+// packed grid: every footprint is small integers (see TILE_TIERS) and 1x1 filler
+// photos plug any gap, so `grid-auto-flow: dense` composes tightly with no
+// unfillable slivers. Orientation swaps medium/large tiles to a portrait
+// footprint (detected from the collection's own thumbnails; the catalog stores
+// no dimensions). The histogram is sizing-only — nothing histogram-shaped is
+// shown in the UI.
+const HOME_BINS = 10;
+const HOME_UNIT_TARGET = 112; // preferred px per cell; the real cell stretches to fill width
+const HOME_GAP = 12; // px gap between cells
+
+let homeCounts = []; // [[canonPath, count], ...] for every collection in the catalog
+let homeCountByPath = new Map();
+let homeHist = null; // { bin(count)->0..9, lo, hi, width, tally, n } or null until fetched
+
+// Filler thumbnails are verified to load BEFORE they're drawn, so a broken or
+// missing thumbnail never lands in the grid (and there's no flash-then-remove).
+// Results are cached across renders so each candidate is checked at most once.
+const fillerStatus = new Map(); // path -> "ok" | "bad"
+function validateFiller(path) {
+  return new Promise((resolve) => {
+    const im = new Image();
+    im.onload = () => { fillerStatus.set(path, im.naturalWidth > 0 ? "ok" : "bad"); resolve(); };
+    im.onerror = () => { fillerStatus.set(path, "bad"); resolve(); };
+    im.src = thumbSrc(path);
+  });
+}
+
+/// Build the 10-bin histogram of per-folder image counts as **equal-frequency
+/// (quantile) bins** — each bin holds a similar *number* of collections. This
+/// generalizes across libraries: equal-*width* bins made a right-skewed library
+/// (many small folders, a few giant shoots) put ~73% of collections in the
+/// smallest tile, and the shape swung with whoever's catalog it was. Quantile
+/// bins give the same size *mix* for everyone — a few big, some medium, most
+/// small. The middle 90% is split into 10 (the top/bottom 5% clamp into the end
+/// bins), honouring "10-bin histogram, throw out the highest and lowest 5%".
+function buildCountHistogram(counts) {
+  const vals = counts.filter((n) => n > 0).sort((a, b) => a - b);
+  if (vals.length < 2) {
+    return { bin: () => Math.floor(HOME_BINS / 2), edges: [], lo: 0, hi: 0, tally: [], n: vals.length };
+  }
+  const q = (p) => vals[Math.min(vals.length - 1, Math.max(0, Math.round(p * (vals.length - 1))))];
+  // Nine internal boundaries at the deciles of the middle 90%.
+  const edges = [];
+  for (let k = 1; k < HOME_BINS; k++) edges.push(q(0.05 + (0.9 * k) / HOME_BINS));
+  const bin = (n) => {
+    let b = 0;
+    while (b < edges.length && n >= edges[b]) b++;
+    return Math.max(0, Math.min(HOME_BINS - 1, b));
+  };
+  const tally = new Array(HOME_BINS).fill(0);
+  vals.forEach((n) => tally[bin(n)]++);
+  return { bin, edges, lo: q(0.05), hi: q(0.95), tally, n: vals.length };
+}
+
+// Collection tile footprints in grid cells (w x h): a landscape default and a
+// portrait variant, plus how many nominee thumbnails the tile shows. Every
+// dimension is a small integer so the tiles pack tightly and 1x1 filler photos
+// plug the gaps. Size rises with the histogram bin (tierForBin); orientation
+// swaps landscape<->portrait for the medium and large tiers (small stays square,
+// which packs cleanest — its cover crop still reads as portrait). Tune this
+// table to reshape the layout.
+const TILE_TIERS = {
+  small:  { wL: 2, hL: 2, wP: 2, hP: 2, thumbs: 0 }, // square; cover only
+  medium: { wL: 3, hL: 2, wP: 2, hP: 3, thumbs: 3 },
+  large:  { wL: 4, hL: 3, wP: 3, hP: 4, thumbs: 5 },
+};
+
+/// Bin 0..9 (low -> high image count) -> size tier. With quantile bins this is
+/// ~50% small, ~30% medium, ~20% large, for any library.
+function tierForBin(b) {
+  if (b <= 4) return "small";
+  if (b <= 7) return "medium";
+  return "large";
+}
+
+/// The image count we size a collection by: its own row in the whole-catalog
+/// histogram population (so the metric matches the bins), falling back to the
+/// on-disk count the card already carries if the catalog has no row yet.
+function countForCollection(c) {
+  const key = (c.path || "").toLowerCase();
+  const n = homeCountByPath.get(c.path);
+  return n != null ? n : homeCountByPath.get(key) != null ? homeCountByPath.get(key) : c.count || 0;
+}
+
+/// The size descriptor for one collection tile, from its image count: the tier
+/// name plus its landscape/portrait cell spans and nominee count. Falls back to
+/// the medium tier until the histogram has been fetched.
+function collectionTileSize(c) {
+  const tier = homeHist ? tierForBin(homeHist.bin(countForCollection(c))) : "medium";
+  return { tier, ...TILE_TIERS[tier] };
+}
+
+/// Decide a collection tile's orientation from a spread of the collection's own
+/// frames, not just its cover. Probe up to six sample thumbnails off-DOM — they
+/// are already generated and cached, and physically rotated to their EXIF
+/// orientation (see thumbnail_jpeg_inner), so natural width/height reflect how
+/// each photo is actually displayed. If most are portrait, swap the tile to its
+/// portrait footprint (stashed in data-wport/hport); the dense grid re-packs
+/// itself around the new spans. Sampling across the shoot — rather than the two
+/// cover frames, which an earlier version used and which are often landscape even
+/// in a portrait shoot — is what "if most files in a collection are portrait"
+/// actually needs.
+function probeOrientation(tile, samplePaths, wPort, hPort) {
+  if (!wPort || !hPort) return;
+  const paths = (samplePaths || []).filter(Boolean).slice(0, 6);
+  if (paths.length < 2) return;
+  let port = 0, land = 0, done = 0;
+  const decide = () => {
+    const enough = done >= Math.min(3, paths.length) || done === paths.length;
+    if (enough && port > land && !tile.classList.contains("portrait")) {
+      tile.classList.add("portrait");
+      tile.style.gridColumn = `span ${wPort}`;
+      tile.style.gridRow = `span ${hPort}`;
+    }
+  };
+  paths.forEach((p) => {
+    const im = new Image();
+    im.onload = () => {
+      done++;
+      if (im.naturalHeight > im.naturalWidth * 1.05) port++;
+      else if (im.naturalWidth > im.naturalHeight * 1.05) land++;
+      decide();
+    };
+    im.onerror = () => { done++; decide(); };
+    im.src = thumbSrc(p);
+  });
+}
+
+/// Simulate `grid-auto-flow: dense` for a list of [w,h] footprints in a grid of
+/// `cols` columns, returning how many rows the pack occupies. Used to size the
+/// 1x1 filler count so the layout completes a flush rectangle (no ragged bottom)
+/// — the browser does the real packing, this just tells us how many gaps + tail
+/// cells there are to fill.
+function packHeight(tiles, cols) {
+  const grid = [];
+  const ensure = (r) => { while (grid.length <= r) grid.push(new Uint8Array(cols)); };
+  const fits = (r, c, w, h) => {
+    for (let rr = r; rr < r + h; rr++) {
+      ensure(rr);
+      for (let cc = c; cc < c + w; cc++) if (grid[rr][cc]) return false;
+    }
+    return true;
+  };
+  for (const [w, h] of tiles) {
+    for (let r = 0; ; r++) {
+      ensure(r + h - 1);
+      let c = 0;
+      while (c + w <= cols && !fits(r, c, w, h)) c++;
+      if (c + w <= cols) {
+        for (let rr = r; rr < r + h; rr++) for (let cc = c; cc < c + w; cc++) grid[rr][cc] = 1;
+        break;
+      }
+    }
+  }
+  return grid.length;
+}
+
 /// A collection tile: double-wide, label below (like stacks). The cover is a
 /// crossfading slideshow, and below it a strip of up to four nominee frames —
 /// one per stack — so the tile previews what the collection contains. `framed`
@@ -2399,18 +2579,22 @@ function wireChildCollections() {
   });
 }
 
-function collectionTile(c, i, style, nomineeCount = 4) {
+function collectionTile(c, i, style, nomineeCount = 4, size = null) {
   const s = (c.sample || []).filter(Boolean);
   const a = s[0] || "";
   const b = s[1] || a;
   const layers =
     `<img class="thumb ph a on" ${a ? `src="${esc(thumbSrc(a))}"` : ""} data-path="${esc(a)}" alt="">` +
     `<img class="thumb ph b" ${b ? `src="${esc(thumbSrc(b))}"` : ""} data-path="${esc(b)}" alt="">`;
+  // On Welcome a collection's size — and how many nominee thumbnails it shows —
+  // is driven by its image count via the histogram (see collectionTileSize). In
+  // the library's child-collections strip there is no `size`, so it keeps the
+  // old fixed count and the fixed-size tile rules.
+  const want = size ? size.thumbs : nomineeCount;
   // Welcome is a shop window, not a workbench: a file we can't open is simply
   // left out of the strip rather than shown as a warning the user can't act on
-  // from here. The strip shrinks; if too few survive it hides entirely, which
-  // is the behaviour it already had for sparse collections.
-  const nominees = (c.stacks || []).filter(Boolean).filter((p) => !isUndecodable(p)).slice(0, nomineeCount);
+  // from here. The strip shrinks; if too few survive it hides entirely.
+  const nominees = (c.stacks || []).filter(Boolean).filter((p) => !isUndecodable(p)).slice(0, want);
   // A one- or two-image strip looks odd; only show it once there are a few.
   const strip =
     nominees.length >= 3
@@ -2418,7 +2602,10 @@ function collectionTile(c, i, style, nomineeCount = 4) {
           .map((p) => `<div class="snip"><img class="thumb ph" loading="lazy" decoding="async" src="${esc(thumbSrc(p))}" alt=""></div>`)
           .join("")}</div>`
       : "";
-  return `<div class="home-tile home-coll style-${style}" data-t="coll" data-i="${i}">
+  const sizeStyle = size ? ` style="grid-column:span ${size.w};grid-row:span ${size.h}"` : "";
+  const sizeCls = size ? ` sized tier-${size.tier}` : "";
+  const portData = size ? ` data-wport="${size.wport}" data-hport="${size.hport}"` : "";
+  return `<div class="home-tile home-coll style-${style}${sizeCls}" data-t="coll" data-i="${i}"${sizeStyle}${portData}>
     <div class="art">
       <div class="cover">
         <div class="slideshow">${layers}</div>
@@ -2485,32 +2672,88 @@ function renderHome() {
   // the only filler, trimmed to what's left after the essentials.
   const essential = [{ type: "import" }];
   d.recent_collections.forEach((c, i) => essential.push({ type: "coll", i, c }));
-  d.random_piles.forEach((p, i) => essential.push({ type: "pile", i, p }));
+  // Skip single-image "piles" — a pile of one isn't a stack, and it reads as a
+  // stray photo. Keep the original index so the click wiring still resolves.
+  d.random_piles.forEach((p, i) => { if (p.count > 1) essential.push({ type: "pile", i, p }); });
 
-  // How many cells fit without scrolling? Collections cost two (they span two
-  // columns); everything else costs one. Essentials may overrun this on a small
-  // window — the home area scrolls rather than hiding them.
-  const CELL = 176;
-  const CELLH = 176 + 30;
-  const GAP = 18;
-  const rect = host.getBoundingClientRect();
-  const cols = Math.max(1, Math.floor((rect.width + GAP) / (CELL + GAP)));
-  const rows = Math.max(1, Math.floor((rect.height - 44 + GAP) / (CELLH + GAP)));
-  const totalCells = cols * rows;
-  const cost = (t) => (t.type === "coll" ? 2 : 1);
+  // Geometry. The COLUMNS are `1fr` in CSS, so the browser divides the real
+  // content width among them — the grid can never overflow the right edge, at any
+  // window size. Here we only choose how many columns, and a row height
+  // (--home-unit) matching the resulting column width so cells stay ~square.
+  // Measure the CONTENT box (clientWidth excludes the scrollbar; subtract
+  // padding) — getBoundingClientRect includes padding + scrollbar and was what
+  // pushed the grid off the right.
+  const gap = HOME_GAP;
+  const cs = getComputedStyle(host);
+  const padX = parseFloat(cs.paddingLeft) + parseFloat(cs.paddingRight);
+  const padY = parseFloat(cs.paddingTop) + parseFloat(cs.paddingBottom);
+  const availW = Math.max(240, host.clientWidth - padX);
+  const availH = Math.max(240, host.clientHeight - padY);
+  const cols = Math.max(4, Math.round((availW + gap) / (HOME_UNIT_TARGET + gap)));
+  const unit = (availW - (cols - 1) * gap) / cols; // column width -> row height
+  const rowUnits = Math.max(4, Math.floor((availH + gap) / (unit + gap)));
 
+  const collSize = new Map(); // memoize per collection index
+  const sizeOf = (i, c) => {
+    let s = collSize.get(i);
+    if (!s) { s = collectionTileSize(c); collSize.set(i, s); }
+    return s;
+  };
+  // Footprints of the always-shown tiles (import, collections, piles) in render
+  // order. A dense-pack simulation tells us how tall they pack, so we can add
+  // exactly enough 1x1 fillers to complete a flush rectangle — and at least fill
+  // the viewport (targetRows).
+  const bigFoot = essential.map((t) =>
+    t.type === "coll" ? [sizeOf(t.i, t.c).wL, sizeOf(t.i, t.c).hL] : [2, 2]
+  );
+  const bigArea = bigFoot.reduce((n, [w, h]) => n + w * h, 0);
+  const targetRows = Math.max(rowUnits, packHeight(bigFoot, cols));
+  const fillersNeeded = Math.max(0, cols * targetRows - bigArea);
+
+  // Fillers are 1x1 photos drawn from the collections' and piles' OWN frames, so
+  // a fresh catalog with no develop history still fills (recently-viewed photos
+  // alone are often empty). Prefer recent photos, then per-scene stack nominees,
+  // then evenly-spread samples; skip frames already on screen as a cover or strip
+  // thumbnail so the wall doesn't repeat itself.
+  const onScreen = new Set();
+  for (const t of essential) {
+    if (t.type === "coll") {
+      (t.c.sample || []).slice(0, 2).forEach((p) => p && onScreen.add(p));
+      (t.c.stacks || []).slice(0, sizeOf(t.i, t.c).thumbs).forEach((p) => p && onScreen.add(p));
+    } else if (t.type === "pile") {
+      (t.p.sample || []).forEach((p) => p && onScreen.add(p));
+    }
+  }
+  const pool = [];
+  const seen = new Set();
+  const addFiller = (p) => {
+    if (p && !seen.has(p) && !onScreen.has(p) && !isUndecodable(p)) { seen.add(p); pool.push(p); }
+  };
+  d.recent_photos.forEach((ph) => addFiller(ph.path));
+  d.recent_collections.forEach((c) => (c.stacks || []).forEach(addFiller));
+  d.recent_collections.forEach((c) => (c.sample || []).forEach(addFiller));
+  d.random_piles.forEach((p) => (p.sample || []).forEach(addFiller));
+
+  // Only draw fillers whose thumbnail is known to load; validate the rest in the
+  // background and re-render when they resolve, so a broken/missing thumbnail is
+  // never drawn (and the grid still fills, since only good ones are counted).
   const shown = [...essential];
-  let used = essential.reduce((n, t) => n + cost(t), 0);
-  for (let i = 0; i < d.recent_photos.length; i++) {
-    if (used + 1 > totalCells) break;
-    // Same rule as the nominee strip: skip a photo we can't open rather than
-    // show an empty frame here, where there is nothing useful to do about it.
-    if (isUndecodable(d.recent_photos[i].path)) continue;
-    shown.push({ type: "photo", i, ph: d.recent_photos[i] });
-    used += 1;
+  const good = pool.filter((p) => fillerStatus.get(p) === "ok");
+  for (let i = 0; i < fillersNeeded && i < good.length; i++) {
+    shown.push({ type: "filler", path: good[i] });
+  }
+  if (good.length < fillersNeeded) {
+    const unknown = pool.filter((p) => !fillerStatus.has(p)).slice(0, fillersNeeded - good.length + 12);
+    if (unknown.length) {
+      Promise.all(unknown.map(validateFiller)).then(() => {
+        if (views.home.classList.contains("active")) renderHome();
+      });
+    }
   }
 
   host.style.setProperty("--home-cols", cols);
+  host.style.setProperty("--home-unit", unit + "px");
+  host.style.setProperty("--home-gap", gap + "px");
   host.innerHTML =
     `<div class="home-grid">` +
     shown
@@ -2520,7 +2763,12 @@ function renderHome() {
             <div class="art"><span class="big">+</span></div>
             <div class="cap">Import photos</div></div>`;
         }
-        if (t.type === "coll") return collectionTile(t.c, t.i, homeStyle);
+        if (t.type === "coll") {
+          const z = sizeOf(t.i, t.c);
+          return collectionTile(t.c, t.i, homeStyle, 4, {
+            tier: z.tier, thumbs: z.thumbs, w: z.wL, h: z.hL, wport: z.wP, hport: z.hP,
+          });
+        }
         if (t.type === "pile") {
           const p = t.p;
           // Same scattered treatment as the catalog stacks (shared stackSheets),
@@ -2529,16 +2777,11 @@ function renderHome() {
           const sheets = stackSheets(p.sample, seed);
           return `<div class="home-tile home-pile" data-t="pile" data-i="${t.i}">
             <div class="art">${sheets}</div>
-            <div class="cap">${esc(p.name || p.count + " images")}</div></div>`;
+            <div class="cap">${esc(p.name || (p.count === 1 ? "1 image" : p.count + " images"))}</div></div>`;
         }
-        const ph = t.ph;
-        return `<div class="home-tile home-photo" data-t="photo" data-i="${t.i}">
-          <div class="art">
-            <div class="holes"></div>
-            <div class="frame"><img class="thumb ph" loading="lazy" decoding="async" src="${esc(thumbSrc(ph.path))}" alt=""></div>
-            <div class="holes"></div>
-          </div>
-          <div class="cap">${esc(ph.filename)}</div></div>`;
+        // 1x1 filler: a plain thumbnail, no filmstrip or caption (no room).
+        return `<div class="home-tile home-photo" data-t="filler" data-path="${esc(t.path)}">
+          <div class="art"><div class="frame"><img class="thumb ph" loading="lazy" decoding="async" src="${esc(thumbSrc(t.path))}" alt=""></div></div></div>`;
       })
       .join("") +
     `</div>`;
@@ -2552,9 +2795,22 @@ function renderHome() {
     const i = Number(el.dataset.i);
     if (t === "import") el.onclick = () => showView("import");
     else if (t === "coll") {
-      el.onclick = () => openColl(d.recent_collections[i].path);
-      wireSlideshow(el, d.recent_collections[i].sample);
-    } else if (t === "photo") el.onclick = () => openInDevelop(d.recent_photos[i].path);
+      const coll = d.recent_collections[i];
+      el.onclick = () => openColl(coll.path);
+      wireSlideshow(el, coll.sample);
+      if (!el.classList.contains("tier-small"))
+        probeOrientation(el, coll.sample, Number(el.dataset.wport || 0), Number(el.dataset.hport || 0));
+    } else if (t === "filler") {
+      el.onclick = () => openInDevelop(el.dataset.path);
+      // A filler is disposable: if its thumbnail can't load, drop the whole tile
+      // rather than leave a broken-image glyph in the grid. The dense layout
+      // re-packs to close the hole.
+      const im = el.querySelector("img");
+      if (im) {
+        if (im.complete && im.naturalWidth === 0) el.remove();
+        else im.addEventListener("error", () => el.remove(), { once: true });
+      }
+    }
     else if (t === "pile") {
       const p = d.random_piles[i];
       const anchor = p.sample[0] && p.sample[0].split(/[\\/]/).pop();
@@ -2563,6 +2819,9 @@ function renderHome() {
     }
   });
 
+  // Orientation is decided per collection in the wiring loop above
+  // (probeOrientation), which grows mostly-portrait tiles taller once their
+  // sample thumbnails report real dimensions; the dense grid re-packs itself.
 }
 
 tabs.home.onclick = () => showHome(); // showHome always refetches

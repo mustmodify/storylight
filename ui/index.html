@@ -220,13 +220,22 @@
     .control.soon { opacity: .5; }
     .control.soon input { accent-color: var(--faint); }
 
-    /* home — one screen-filling grid of square tiles, no scroll */
+    /* home — a packed, gap-filling grid (packery-style, native CSS grid
+       dense-flow, no library). Whole-unit cells that stretch to fill the width
+       exactly; a filler photo is 1x1, a base tile 2x2, a collection 2..4 cells
+       by image count and orientation. Every footprint is a small integer so 1x1
+       photos plug any gap and it packs tight. Per-tile spans are set inline; see
+       renderHome / collectionTileSize in library.js. */
     #view-home { grid-template-rows: 1fr; overflow: hidden; }
-    .home-wrap { padding: 22px 26px; width: 100%; height: 100%; overflow: hidden auto; }
+    .home-wrap { padding: 22px 26px; width: 100%; height: 100%; overflow: hidden auto; scrollbar-gutter: stable; }
     .home-grid {
       display: grid;
-      grid-template-columns: repeat(var(--home-cols, 6), 176px);
-      gap: 18px; justify-content: start; align-content: start;
+      /* 1fr columns: the browser divides the real content width, so the grid can
+         never overflow the right edge at any window size. --home-unit only sets
+         the (square-ish) row height. */
+      grid-template-columns: repeat(var(--home-cols, 8), 1fr);
+      grid-auto-rows: var(--home-unit, 112px);
+      gap: var(--home-gap, 12px); align-content: start;
       grid-auto-flow: dense;
     }
     .home-tile { cursor: pointer; width: 176px; }
@@ -336,6 +345,40 @@
     .home-coll.style-framed .cover {
       inset: 7px; border: 2px solid #55555e; border-radius: 4px;
     }
+
+    /* --- Welcome packed layout (welcome-packery) ------------------------- */
+    /* Within the packed grid, a tile fills the block of cells it spans instead
+       of a fixed 176px square. Collections carry an inline span — width by
+       image-count tier, height by orientation; base tiles are 2x2. The art
+       grows, the caption sits under it. (Child-collection tiles in the library
+       view keep the fixed-size rules above — they are not inside .home-grid.) */
+    .home-grid .home-tile {
+      width: auto; grid-column: span 1; grid-row: span 1; /* default: 1x1 filler */
+      display: flex; flex-direction: column; min-width: 0;
+    }
+    .home-grid .home-import, .home-grid .home-pile { grid-column: span 2; grid-row: span 2; }
+    .home-grid .home-tile .art { width: auto; height: auto; flex: 1 1 auto; min-height: 0; }
+    .home-grid .home-tile .cap { flex: 0 0 auto; }
+    /* A filler photo is a single 1x1 cell — a plain rounded thumbnail: no
+       filmstrip sprockets or caption (no room) and no shrink-on-idle. */
+    .home-grid .home-photo .art { transform: none; background: #15151a; border-color: #26262b; }
+    .home-grid .home-photo:hover .art { transform: none; }
+    .home-grid .home-photo .holes { display: none; }
+    .home-grid .home-photo .frame { position: absolute; inset: 0; padding: 0; }
+    .home-grid .home-photo .frame img { border-radius: 0; }
+    .home-grid .home-photo .cap { display: none; }
+    /* The nominee strip (medium/large tiles) grows with the tile: thumbnails
+       share one row on a landscape tile; a portrait tile wraps them two across. */
+    .home-grid .home-coll .stack-strip {
+      gap: 6px; padding: 0 10px; flex-wrap: wrap; justify-content: center;
+    }
+    /* Square nominee chips — neutral for any collection orientation, wrapping to
+       fit the tile. Softer keyline than the catalog strip (no bright outer ring). */
+    .home-grid .home-coll .stack-strip .snip {
+      flex: 0 0 auto; width: 44px; height: 44px; border-radius: 4px;
+      box-shadow: 0 0 0 1px rgba(0,0,0,.55), 0 2px 6px rgba(0,0,0,.45);
+    }
+    .home-grid .home-coll.portrait .stack-strip { padding: 0 10px 2px; }
 
     /* library */
     #view-library { grid-template-rows: 1fr; overflow-y: auto; }
