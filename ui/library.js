@@ -2287,6 +2287,19 @@ let homeCounts = []; // [[canonPath, count], ...] for every collection in the ca
 let homeCountByPath = new Map();
 let homeHist = null; // { bin(count)->0..9, lo, hi, width, tally, n } or null until fetched
 
+// Filler thumbnails are verified to load BEFORE they're drawn, so a broken or
+// missing thumbnail never lands in the grid (and there's no flash-then-remove).
+// Results are cached across renders so each candidate is checked at most once.
+const fillerStatus = new Map(); // path -> "ok" | "bad"
+function validateFiller(path) {
+  return new Promise((resolve) => {
+    const im = new Image();
+    im.onload = () => { fillerStatus.set(path, im.naturalWidth > 0 ? "ok" : "bad"); resolve(); };
+    im.onerror = () => { fillerStatus.set(path, "bad"); resolve(); };
+    im.src = thumbSrc(path);
+  });
+}
+
 /// Build the 10-bin histogram of per-folder image counts as **equal-frequency
 /// (quantile) bins** — each bin holds a similar *number* of collections. This
 /// generalizes across libraries: equal-*width* bins made a right-skewed library
@@ -2597,9 +2610,21 @@ function renderHome() {
   d.recent_collections.forEach((c) => (c.sample || []).forEach(addFiller));
   d.random_piles.forEach((p) => (p.sample || []).forEach(addFiller));
 
+  // Only draw fillers whose thumbnail is known to load; validate the rest in the
+  // background and re-render when they resolve, so a broken/missing thumbnail is
+  // never drawn (and the grid still fills, since only good ones are counted).
   const shown = [...essential];
-  for (let i = 0; i < fillersNeeded && i < pool.length; i++) {
-    shown.push({ type: "filler", path: pool[i] });
+  const good = pool.filter((p) => fillerStatus.get(p) === "ok");
+  for (let i = 0; i < fillersNeeded && i < good.length; i++) {
+    shown.push({ type: "filler", path: good[i] });
+  }
+  if (good.length < fillersNeeded) {
+    const unknown = pool.filter((p) => !fillerStatus.has(p)).slice(0, fillersNeeded - good.length + 12);
+    if (unknown.length) {
+      Promise.all(unknown.map(validateFiller)).then(() => {
+        if (views.home.classList.contains("active")) renderHome();
+      });
+    }
   }
 
   host.style.setProperty("--home-cols", cols);
@@ -2651,7 +2676,17 @@ function renderHome() {
       wireSlideshow(el, coll.sample);
       if (!el.classList.contains("tier-small"))
         probeOrientation(el, coll.sample, Number(el.dataset.wport || 0), Number(el.dataset.hport || 0));
-    } else if (t === "filler") el.onclick = () => openInDevelop(el.dataset.path);
+    } else if (t === "filler") {
+      el.onclick = () => openInDevelop(el.dataset.path);
+      // A filler is disposable: if its thumbnail can't load, drop the whole tile
+      // rather than leave a broken-image glyph in the grid. The dense layout
+      // re-packs to close the hole.
+      const im = el.querySelector("img");
+      if (im) {
+        if (im.complete && im.naturalWidth === 0) el.remove();
+        else im.addEventListener("error", () => el.remove(), { once: true });
+      }
+    }
     else if (t === "pile") {
       const p = d.random_piles[i];
       const anchor = p.sample[0] && p.sample[0].split(/[\\/]/).pop();
