@@ -210,18 +210,30 @@ pause pipe was a stopgap for.
   not a poll loop), delivers off the publisher's thread, so a slow subscriber
   never stalls an action and a callback may itself publish with no re-entrant
   deadlock.
-- **First producers.** The grouping scan publishes its lifecycle —
-  `scan/start`, `scan/paused`, `scan/resumed`, `scan/done`, `scan/failed` — and
-  the task registry publishes `task/started` / `task/{done,error}`. These are
-  milestone transitions; the ~12 fps progress firehose stays on its own
-  dedicated `library://scan-progress` event, so the bus is never per-frame spam.
-  Topics are `/`-delimited and hierarchical; a subscriber takes a family by
-  prefix (`scan/`) or one topic exactly.
+- **Producers.** The grouping scan publishes its lifecycle (`scan/start`,
+  `scan/paused`, `scan/resumed`, `scan/done`, `scan/failed`), the task registry
+  publishes `task/started` / `task/{done,error}`, and the library actions
+  publish their completion: `flag/set`, `pile/updated`, `pile/named`,
+  `pile/merged`, `pile/split`, `pile/created`, `pile/dissolved`, `pile/reset`,
+  `collection/cover`, `file/recycled`, and `develop/saved`. All milestone
+  transitions — one message per user gesture (a whole rubber-band flag is one
+  `flag/set`), never per-frame; the ~12 fps progress firehose stays on its own
+  dedicated `library://scan-progress` event. Topics are `/`-delimited and
+  hierarchical; a subscriber takes a family by prefix (`scan/`) or one topic
+  exactly.
+- **Reviewing traffic.** `Ctrl+Shift+M` toggles a message-review panel (built in
+  `ui/bus.js`): a UI-side ring buffer of recent messages, newest first, with a
+  topic/origin/payload filter. The bus keeps no history — the panel just
+  remembers what it saw while subscribed, which from the UI's seat is every
+  backend message (all are bridged) plus every frontend message (dispatched
+  locally). The app log also carries a terse line per message (the backend
+  firehose subscriber).
 
 What is **not** on the bus yet: the completion/sequence accounting (design §5)
-and the scheduler gate (§7) that will sit on top of it. This is the transport;
-converting the remaining actions to publish over it, then the health gate, are
-the next steps.
+and the scheduler gate (§7) that will sit on top of it. The `ScanControl` pause
+pipe is also still point-to-point (its effect surfaces on the bus as
+`scan/paused` / `scan/resumed`, but the control message itself is not yet a
+broadcast). Converting that, then the health gate, are the next steps.
 
 ## Memory (audit, Aug 2026)
 

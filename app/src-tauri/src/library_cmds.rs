@@ -140,6 +140,10 @@ pub fn library_set_cover(
 ) -> Result<lib::Collection, String> {
     let cover = if cover_path.is_empty() { None } else { Some(cover_path.as_str()) };
     cat.0.collection_set_cover(&collection_path, cover).map_err(err)?;
+    crate::bus_bridge::publish(
+        "collection/cover",
+        serde_json::json!({ "collection": collection_path, "cover": cover }),
+    );
     // The display name can differ from the folder name (an import's is its
     // event name), so look it up rather than re-derive it from the path.
     let name = cat
@@ -416,6 +420,14 @@ pub fn library_update_pile(
     images: Option<Vec<String>>,
 ) -> Result<Vec<lib::Grouping>, String> {
     cat.0.update_pile(uuid.as_deref(), images.as_deref(), actor, Some(&path)).map_err(err)?;
+    crate::bus_bridge::publish(
+        "pile/updated",
+        serde_json::json!({
+            "path": path.clone(),
+            "uuid": uuid,
+            "count": images.as_ref().map(|v| v.len()),
+        }),
+    );
     read_piles(&cat.0, &path)
 }
 
@@ -727,6 +739,10 @@ pub fn library_name_grouping(
             .pile_set_name_by_member(dir, anchor, (!trimmed.is_empty()).then_some(trimmed))
             .map_err(err)?;
     }
+    crate::bus_bridge::publish(
+        "pile/named",
+        serde_json::json!({ "key": key, "name": (!trimmed.is_empty()).then_some(trimmed) }),
+    );
     Ok(())
 }
 
@@ -740,6 +756,7 @@ pub fn library_merge_groupings(
     let mut merges = cat.0.merges(SCOPE).map_err(err)?;
     ing::record_merge(&mut merges, &keys);
     cat.0.set_merges(SCOPE, &merges).map_err(err)?;
+    crate::bus_bridge::publish("pile/merged", serde_json::json!({ "path": path.clone(), "keys": keys }));
     library_scan(cat, path, params)
 }
 
@@ -757,6 +774,10 @@ pub fn library_split_grouping(
     ing::record_split(&mut merges, &mut splits, &key, &filename);
     cat.0.set_merges(SCOPE, &merges).map_err(err)?;
     cat.0.set_splits(SCOPE, &splits).map_err(err)?;
+    crate::bus_bridge::publish(
+        "pile/split",
+        serde_json::json!({ "path": path.clone(), "key": key, "filename": filename }),
+    );
     library_scan(cat, path, params)
 }
 
@@ -799,6 +820,12 @@ pub fn library_set_flag(
             out.insert(p.to_ascii_lowercase(), flag.clamp(-1, 1));
         }
     }
+    // One message per flag action (a whole rubber-band selection is one call),
+    // not one per photo — milestone-shaped, not per-keystroke-per-frame spam.
+    crate::bus_bridge::publish(
+        "flag/set",
+        serde_json::json!({ "count": paths.len(), "flag": flag.clamp(-1, 1) }),
+    );
     // Culling fires this per keystroke — it must stay single-digit ms, and the
     // log stays quiet unless it doesn't.
     let ms = t0.elapsed().as_secs_f64() * 1000.0;
@@ -1169,6 +1196,10 @@ pub fn library_new_pile(
     cat.0
         .pile_create(&path, &files, name.as_deref())
         .map_err(err)?;
+    crate::bus_bridge::publish(
+        "pile/created",
+        serde_json::json!({ "path": path.clone(), "count": files.len(), "name": name }),
+    );
     library_scan(cat, path, params)
 }
 
@@ -1182,6 +1213,10 @@ pub fn library_dissolve_pile(
     params: Option<lib::GroupingParams>,
 ) -> Result<Vec<lib::Grouping>, String> {
     cat.0.pile_dissolve_containing(&path, &files).map_err(err)?;
+    crate::bus_bridge::publish(
+        "pile/dissolved",
+        serde_json::json!({ "path": path.clone(), "count": files.len() }),
+    );
     library_scan(cat, path, params)
 }
 
@@ -1337,6 +1372,7 @@ pub fn library_reset_groupings(
     // One transaction for one gesture: merges, splits and piles go together or
     // not at all (finding #13).
     cat.0.reset_collection_structure(&path, SCOPE).map_err(err)?;
+    crate::bus_bridge::publish("pile/reset", serde_json::json!({ "path": path.clone() }));
     library_scan(cat, path, params)
 }
 
@@ -1374,6 +1410,7 @@ pub fn library_recycle_file(
     // Drop our note about it; if the file ever comes back it gets re-probed.
     let _ = cat.0.set_decode_error(&path, "");
     applog::ui_line("info", &format!("recycled undecodable file: {path}"));
+    crate::bus_bridge::publish("file/recycled", serde_json::json!({ "path": path }));
     Ok(())
 }
 

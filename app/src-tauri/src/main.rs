@@ -388,7 +388,9 @@ fn develop_save(
     edit: DevelopEdit,
 ) -> Result<(), String> {
     let json = serde_json::to_string(&edit).map_err(|e| e.to_string())?;
-    cat.0.develop_set(&path, &json).map_err(|e| e.to_string())
+    cat.0.develop_set(&path, &json).map_err(|e| e.to_string())?;
+    bus_bridge::publish("develop/saved", serde_json::json!({ "path": path }));
+    Ok(())
 }
 
 /// A UI action or error forwarded from the WebView, written under the `ui`

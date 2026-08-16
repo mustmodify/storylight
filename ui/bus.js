@@ -73,4 +73,195 @@
       }
     },
   };
+
+  // -- the message-review panel (Ctrl+Shift+M) -----------------------------
+  //
+  // A reviewer for bus traffic. The bus keeps no history (alive only), so this
+  // panel keeps its own bounded ring buffer of what it sees while subscribed —
+  // which is the whole picture from the UI's seat: every backend message is
+  // bridged here, and every frontend message is dispatched here locally. It
+  // subscribes at load (so nothing published after startup is missed) but only
+  // builds its DOM the first time you open it.
+  const CAP = 500;
+  const buffer = [];
+  let panel = null;
+  let listEl = null;
+  let countEl = null;
+  let filterEl = null;
+  let isOpen = false;
+
+  function fmtTime(ms) {
+    const d = new Date(ms);
+    const p = (n, w = 2) => String(n).padStart(w, "0");
+    return `${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}.${p(d.getMilliseconds(), 3)}`;
+  }
+
+  function matches(rec, q) {
+    if (!q) return true;
+    q = q.toLowerCase();
+    return (
+      rec.topic.toLowerCase().includes(q) ||
+      rec.origin.includes(q) ||
+      (rec.payloadStr && rec.payloadStr.toLowerCase().includes(q))
+    );
+  }
+
+  // One row element for a record. Built with textContent throughout — a payload
+  // can contain arbitrary strings and must never be interpreted as HTML.
+  function rowEl(rec) {
+    const row = document.createElement("div");
+    row.className = "bus-row";
+    const time = document.createElement("span");
+    time.className = "bus-time";
+    time.textContent = fmtTime(rec.t);
+    const origin = document.createElement("span");
+    origin.className = `bus-origin bus-origin-${rec.origin}`;
+    origin.textContent = rec.origin === "backend" ? "◀ be" : "fe ▶";
+    const topic = document.createElement("span");
+    topic.className = "bus-topic";
+    topic.textContent = rec.topic;
+    const head = document.createElement("div");
+    head.className = "bus-head";
+    head.append(time, origin, topic);
+    row.append(head);
+    if (rec.payloadStr && rec.payloadStr !== "null") {
+      const body = document.createElement("div");
+      body.className = "bus-payload";
+      body.textContent = rec.payloadStr;
+      row.append(body);
+    }
+    return row;
+  }
+
+  function renderAll() {
+    if (!listEl) return;
+    const q = filterEl ? filterEl.value.trim() : "";
+    listEl.textContent = "";
+    // Newest first — the latest message is always visible without scrolling.
+    for (let i = buffer.length - 1; i >= 0; i--) {
+      if (matches(buffer[i], q)) listEl.append(rowEl(buffer[i]));
+    }
+    if (countEl) countEl.textContent = `${buffer.length}`;
+  }
+
+  function addRecord(rec) {
+    buffer.push(rec);
+    if (buffer.length > CAP) buffer.shift();
+    if (!isOpen || !listEl) return;
+    if (countEl) countEl.textContent = `${buffer.length}`;
+    const q = filterEl ? filterEl.value.trim() : "";
+    if (matches(rec, q)) {
+      listEl.prepend(rowEl(rec));
+      while (listEl.childElementCount > CAP) listEl.lastElementChild.remove();
+    }
+  }
+
+  function build() {
+    const style = document.createElement("style");
+    style.textContent = `
+      #bus-log { position: fixed; top: 0; right: 0; width: 440px; max-width: 100vw;
+        height: 100vh; z-index: 2147483000; display: flex; flex-direction: column;
+        background: #141417; color: #d7d7db; border-left: 1px solid #2a2a2e;
+        box-shadow: -8px 0 24px rgba(0,0,0,.45);
+        font: 12px/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+      #bus-log header { display: flex; align-items: center; gap: 8px; padding: 8px 10px;
+        border-bottom: 1px solid #2a2a2e; background: #1b1b1f; flex: 0 0 auto; }
+      #bus-log header .bus-title { font-weight: 600; color: #eee; }
+      #bus-log header .bus-count { color: #888; }
+      #bus-log header input { flex: 1 1 auto; min-width: 0; background: #0f0f11;
+        border: 1px solid #2f2f34; color: #ddd; border-radius: 4px; padding: 3px 6px;
+        font: inherit; }
+      #bus-log header button { background: #2a2a30; border: 1px solid #3a3a42;
+        color: #ccc; border-radius: 4px; padding: 3px 8px; cursor: pointer; font: inherit; }
+      #bus-log header button:hover { background: #34343c; }
+      #bus-log .bus-list { flex: 1 1 auto; overflow-y: auto; padding: 4px 0; }
+      #bus-log .bus-row { padding: 3px 10px; border-bottom: 1px solid #202024; }
+      #bus-log .bus-head { display: flex; align-items: baseline; gap: 8px; }
+      #bus-log .bus-time { color: #6a6a70; flex: 0 0 auto; }
+      #bus-log .bus-origin { flex: 0 0 auto; font-size: 10px; letter-spacing: .3px;
+        border-radius: 3px; padding: 0 4px; }
+      #bus-log .bus-origin-backend { color: #7fd08a; background: #16241a; }
+      #bus-log .bus-origin-frontend { color: #e0b45a; background: #241f14; }
+      #bus-log .bus-topic { color: #8fbcff; font-weight: 600; word-break: break-all; }
+      #bus-log .bus-payload { color: #9a9aa2; white-space: pre-wrap; word-break: break-word;
+        margin: 2px 0 0 0; }
+      #bus-log .bus-empty { color: #666; padding: 16px 10px; }
+    `;
+    document.head.append(style);
+
+    panel = document.createElement("div");
+    panel.id = "bus-log";
+    panel.hidden = true;
+
+    const header = document.createElement("header");
+    const title = document.createElement("span");
+    title.className = "bus-title";
+    title.textContent = "Messages";
+    countEl = document.createElement("span");
+    countEl.className = "bus-count";
+    countEl.textContent = "0";
+    filterEl = document.createElement("input");
+    filterEl.type = "text";
+    filterEl.placeholder = "filter (topic / origin / payload)";
+    filterEl.addEventListener("input", renderAll);
+    const clearBtn = document.createElement("button");
+    clearBtn.textContent = "Clear";
+    clearBtn.title = "Clear the buffer";
+    clearBtn.addEventListener("click", () => {
+      buffer.length = 0;
+      renderAll();
+    });
+    const closeBtn = document.createElement("button");
+    closeBtn.textContent = "✕";
+    closeBtn.title = "Close (Ctrl+Shift+M)";
+    closeBtn.addEventListener("click", closePanel);
+    header.append(title, countEl, filterEl, clearBtn, closeBtn);
+
+    listEl = document.createElement("div");
+    listEl.className = "bus-list";
+
+    panel.append(header, listEl);
+    document.body.append(panel);
+  }
+
+  function openPanel() {
+    if (!panel) build();
+    panel.hidden = false;
+    isOpen = true;
+    renderAll();
+    if (filterEl) filterEl.focus();
+  }
+
+  function closePanel() {
+    if (panel) panel.hidden = true;
+    isOpen = false;
+  }
+
+  function toggle() {
+    if (isOpen) closePanel();
+    else openPanel();
+  }
+
+  // Buffer everything from load; matching the Rust `Filter::All`.
+  window.Bus.on("", (payload, msg) => {
+    let payloadStr;
+    try {
+      payloadStr = payload == null ? "null" : JSON.stringify(payload);
+    } catch (_) {
+      payloadStr = String(payload);
+    }
+    addRecord({ t: Date.now(), topic: msg.topic, origin: msg.origin, payloadStr });
+  });
+
+  document.addEventListener("keydown", (e) => {
+    if (e.ctrlKey && e.shiftKey && e.code === "KeyM") {
+      e.preventDefault();
+      toggle();
+    } else if (e.key === "Escape" && isOpen) {
+      closePanel();
+    }
+  });
+
+  // Expose for console use / a future menu item.
+  window.Bus.showMessages = openPanel;
 })();
