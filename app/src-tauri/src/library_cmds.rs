@@ -1129,6 +1129,7 @@ pub fn record_recent_photo(cat: tauri::State<'_, CatalogState>, path: String) {
 #[tauri::command]
 pub async fn library_quality(path: String) -> Result<std::collections::BTreeMap<String, lib::FrameQuality>, String> {
     let label = crate::applog::base(&path).to_string();
+    let path_pub = path.clone();
     crate::applog::proc(&format!("sharpness pass START: {label}"));
     let t0 = std::time::Instant::now();
     let scored = crate::tasks::run_blocking(
@@ -1151,6 +1152,11 @@ pub async fn library_quality(path: String) -> Result<std::collections::BTreeMap<
         per_frame
     ));
     crate::applog::perf(&format!("sharpness {label}"), per_frame, 40.0);
+    // Ranks ready: tell the bus so any view showing this collection (the stack
+    // grid, an open pile drawer) can repaint the trophy / best-first order /
+    // covers without polling. (docs/design/best-of-stack.md — bus-triggered
+    // ranking.)
+    crate::bus_bridge::publish("quality/ranked", serde_json::json!({ "collection": path_pub }));
     Ok(scored)
 }
 

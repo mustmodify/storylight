@@ -464,6 +464,10 @@ async function enterCollection(c, focusFrame) {
   qualityScores = {};
   userScrolled = false; // re-enable auto-follow of the growing edge for this scan
   libraryCrumbs(c);
+  // Start ranking on entry so the winner covers + trophies populate "by default"
+  // (chore, cached). When it finishes, the backend's quality/ranked bus message
+  // repaints whatever is on screen (see the Bus.on subscription).
+  ensureQuality(c.path);
 
   // Never a blank "Grouping 0/N" on a collection we already know: show the last
   // piles we have for it (from a prior visit or a partial), and fall back to the
@@ -731,12 +735,30 @@ function flyGhost(from, to, src) {
 
 // ---------------------------------------------------------------- pile cards
 
+/// The stack's visible sheets (bottom → top). Once the pile is ranked, the TOP
+/// card (highest z) is the best-of-stack **winner**; the cards behind it are a
+/// time-spread sample of the rest — variety, not near-duplicates of the winner
+/// (JW: the 2nd/3rd cards should show the pile's diversity, or mid/final). Before
+/// ranking, all sheets are the time-spread sample (the original behaviour).
+function pileSheets(g) {
+  const n = g.count;
+  const base = sampleAcross(g.frames, Math.min(5, n)).map((f) => f.path);
+  if (n <= 1) return base;
+  const { winner } = rankFrames(g.frames);
+  const winFrame = winner && g.frames.find((f) => f.filename === winner);
+  if (!winFrame) return base;
+  const others = sampleAcross(
+    g.frames.filter((f) => f.filename !== winner),
+    Math.min(4, n - 1)
+  ).map((f) => f.path);
+  return [...others, winFrame.path]; // winner last = on top (the cover)
+}
+
 /// The inside of a `.grouping` card — the pile visual and its caption. Factored
 /// out so the full render and the live streaming update build identical cards.
 function groupingInnerHtml(g) {
-  // Show up to 5 sheets so a big pile reads as a stack, not a pair.
-  const sheets = sampleAcross(g.frames, Math.min(5, g.count));
-  const pile = stackSheets(sheets.map((f) => f.path), g.seed);
+  // Up to 5 sheets so a big pile reads as a stack; cover = the ranked winner.
+  const pile = stackSheets(pileSheets(g), g.seed);
   // A pile shows its count as the label (naming one keeps it); a single image
   // needs no "1 image" label.
   const label = g.name
@@ -1154,8 +1176,7 @@ async function ensureQuality(path) {
     // these scores onto it. The pass still ran and cached its results.
     if (openCollection && openCollection.path !== path) return;
     qualityScores = scored;
-    paintQualityBadges();
-    paintTrophy();
+    refreshRanking(path);
   } catch (e) {
     if (btn) btn.textContent = "Sharpness check failed";
     console.error(e);
@@ -1364,6 +1385,7 @@ function removeLoupe() {
   if (gg) gg.classList.remove("receding");
   document.body.classList.remove("loupe-open");
   openGrouping = null;
+  openLoupeG = null;
   focusFile = null;
   loupeFrames = [];
 }
@@ -1521,6 +1543,56 @@ window.addEventListener("resize", () => {
   if (document.querySelector(".stack-loupe")) scheduleDrawerLayout();
 });
 
+// Best-of-stack winner of the open drawer's pile, so ranks arriving mid-view can
+// reorder it. Set on open, cleared on close.
+let openLoupeG = null;
+
+// React to "ranks ready" — our own scoring pass, or any other trigger on the bus.
+// If it's the collection we're showing, repaint winner covers on the grid and
+// re-order + re-trophy the open drawer. Uses the scores already in hand.
+function refreshRanking(path) {
+  if (!openCollection || openCollection.path !== path) return;
+  updateCovers();
+  reorderOpenDrawer();
+  paintQualityBadges();
+  paintTrophy();
+}
+
+// Repaint each stack card's cover in place (winner on top) without reflowing the
+// grid or losing scroll; re-wire the card since its sheets changed.
+function updateCovers() {
+  if (!Object.keys(qualityScores).length) return;
+  groupings.forEach((g) => {
+    const card = document.querySelector(`#library-body .grouping[data-key="${CSS.escape(g.key)}"]`);
+    if (!card) return;
+    card.innerHTML = groupingInnerHtml(g);
+    wireGrouping(g);
+  });
+}
+
+// If a drawer is open, rebuild its frame panel best-first — ranks may have
+// arrived after it opened (the "no trophy / not sorted" case). Preserves scroll.
+function reorderOpenDrawer() {
+  const loupe = document.querySelector(".stack-loupe");
+  if (!loupe || !openLoupeG) return;
+  const panel = loupe.querySelector(".frame-panel");
+  if (!panel) return;
+  const gd = Object.assign({}, openLoupeG, { frames: rankFrames(openLoupeG.frames).frames });
+  const scrollEl = loupe.querySelector(".loupe-scroll");
+  const st = scrollEl ? scrollEl.scrollTop : 0;
+  panel.outerHTML = framePanel(gd);
+  const newPanel = loupe.querySelector(".frame-panel");
+  loupeFrames = gd.frames;
+  wireFrameFigures(gd, newPanel);
+  probeDrawerAspects(newPanel);
+  layoutDrawer();
+  if (scrollEl) scrollEl.scrollTop = st;
+}
+
+// Subscribe once: the backend publishes quality/ranked when a collection's scores
+// are ready (app/src-tauri/src/library_cmds.rs). Bus-triggered ranking.
+if (window.Bus) window.Bus.on("quality/ranked", (p) => refreshRanking(p && p.collection));
+
 function expandStack(g, stackEl) {
   // Clicking the pile that is already open closes it.
   if (openGrouping === g.key && document.querySelector(".stack-loupe")) {
@@ -1529,6 +1601,7 @@ function expandStack(g, stackEl) {
   }
   removeLoupe();
   openGrouping = g.key;
+  openLoupeG = g;
   // Best-of-stack: render the pile best-first when scores exist (trophy + order
   // appear on the open after scoring completes). g stays in canonical capture
   // order; gd is the re-ordered view used for rendering + selection.

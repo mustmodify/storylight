@@ -158,7 +158,9 @@ productionization step.
   should show the pile's **diversity** (most-different frames — e.g. by the
   existing signature / colour-grid distance), or, if that's hard, the **middle and
   final** frame. JW: the stack should preview what's *in* the pile, not three
-  near-duplicates of the winner. *Designed; not built tonight.*
+  near-duplicates of the winner. **Built:** `pileSheets` puts the winner on top
+  and fills the cards behind it with a time-spread sample (variety); true
+  embedding-based diversity is a later refinement.
 - **Auto-reject trash (new):** a frame that is just trash — e.g. `_T1A8206`,
   sharpness sub-score 0.0, acceptability `score` = F(0) — is **auto-rejected** (the
   X state), reversibly. Trash = the existing acceptability `score` rounding to
@@ -182,9 +184,17 @@ Ranking rides the **message bus** (`crates/bus`), not a UI `invoke` on drawer-op
    polling, no invoke-on-open.
 
 This is the "everything is a message" model (@docs/design/task-system.md §3) and
-folds the auto-reject + cover=winner refresh into the same "ranks ready" message,
-replacing v1's `if (!qualityScores) ensureQuality()` trigger. *Designed tonight;
-wiring it is the next build step and ties to the messaging conversion.*
+folds the cover=winner refresh into the same "ranks ready" message.
+
+**Built (v1):** `library_quality` publishes `quality/ranked {collection}` when a
+collection's scores are ready; `ui/library.js` subscribes and, if it's the open
+collection, repaints the winner covers (in place, no reflow), re-orders + re-
+trophies the open drawer, so the trophy/order appear even when the drawer opened
+mid-scan (the "no trophy on a big collection" bug). The trigger is `ensureQuality`
+on collection-open plus that completion message. **Remaining:** a *backend*
+subscriber that re-ranks on pile-update events (today the UI re-renders covers
+from cached scores after an edit, which is enough since frame scores don't change
+on merge/split), and **auto-reject trash** folded into the same message.
 
 ## Remaining open question
 
