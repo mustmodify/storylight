@@ -221,6 +221,14 @@ pause pipe was a stopgap for.
   dedicated `library://scan-progress` event. Topics are `/`-delimited and
   hierarchical; a subscriber takes a family by prefix (`scan/`) or one topic
   exactly.
+- **Health on the bus.** A monitor **service** (`app/src-tauri/src/health.rs`)
+  samples `crates/metrics` every ~1.5 s and publishes `health/sample` on the bus
+  whenever the whole-machine band changes (green/yellow/orange/red), plus once at
+  startup — a transition, not a per-tick firehose, so the machine's state is part
+  of "what's happening" without flooding. It also parks the latest sample behind
+  `health::latest()`, the cheap read the dispatch gate will use later (§7); the
+  gate that *consumes* health to throttle chores is not built — this is only the
+  observable half.
 - **Reviewing traffic.** `Ctrl+Shift+M` toggles a message-review panel (built in
   `ui/bus.js`): a UI-side ring buffer of recent messages, newest first, with a
   topic/origin/payload filter. The bus keeps no history — the panel just

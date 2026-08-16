@@ -482,6 +482,15 @@ contribution, not a rewrite.
 > pass. The score thresholds in it are **placeholders, not yet calibrated**
 > against a real machine under load (unlike the sharpness thresholds, which are
 > fitted); the harness exists to fit them later.
+>
+> **Sampled + observable 2026-08-16.** The shell now runs a health monitor
+> *service* (`app/src-tauri/src/health.rs`) that samples the sensor every ~1.5 s,
+> parks the latest `Health` behind `health::latest()` (the cheap read the gate
+> will use), and publishes `health/sample` on the message bus on each band
+> transition — so machine health is visible in the Ctrl+Shift+M panel and the
+> log. This is the *observable* half only; the gate that consumes health to
+> throttle chores is still the scheduler pass. Thresholds are still the
+> placeholders above (#47).
 
 ---
 

@@ -6,6 +6,7 @@
 
 mod applog;
 mod bus_bridge;
+mod health;
 mod mcp;
 mod ingest_cmds;
 mod library_cmds;
@@ -693,6 +694,13 @@ fn main() {
             // The message bus: install the backend→frontend bridge and the
             // diagnostic subscriber before any command can publish.
             bus_bridge::init(app.handle().clone());
+            // The health monitor service: sample the machine and publish health
+            // transitions on the bus. Scores the disk the catalog/caches live on.
+            let health_disk = app
+                .path()
+                .app_local_data_dir()
+                .unwrap_or_else(|_| std::path::PathBuf::from("."));
+            health::init(health_disk);
             let _ = VIEWPORT_APP.set(app.handle().clone());
             // The catalog opens (and, first run after the update, migrates the
             // JSON ledger) before any command can run.

@@ -1,0 +1,91 @@
+//! The health monitor service.
+//!
+//! Samples `crates/metrics` on a cadence and publishes whole-machine health
+//! **transitions** on the message bus, so "is the machine busy right now?" is
+//! part of "what's happening in the system" — visible in the Ctrl+Shift+M panel
+//! and the log — the same way scans and actions are.
+//!
+//! This is a **service, not a task** (design §2): long-lived, no completion, it
+//! *schedules/informs* work rather than being work. And it is deliberately only
+//! the *observable* half of the health story. It does **not** throttle anything:
+//! the dispatch gate that consumes health to gate chores (design §7, the
+//! scheduler pass, `TODO.md` #46) is a separate, design-heavy step. What this
+//! adds for that later gate is the seam it will read — [`latest`] holds the most
+//! recent sample cheaply — so the gate lands without touching this service, just
+//! as `tasks.rs` already records `Resource`/`Class` for it.
+//!
+//! Publishing policy: sample every ~1.5 s (driver/`sysinfo` reads have real
+//! cost, so not faster — principle 2), but publish only when the whole-machine
+//! **band** changes (green/yellow/orange/red), plus one sample at startup. A
+//! message per tick would flood the bus and the log; a message per *transition*
+//! is the milestone-shaped signal that belongs here. The scheduler's gate will
+//! read [`latest`] on every dispatch — it does not need a message per sample.
+
+use std::sync::{Mutex, OnceLock};
+use std::time::Duration;
+
+use storylight_metrics::{Band, Health, Monitor};
+
+/// How often to refresh the OS handles. 1.5 s sits inside the design's 1–2 s
+/// cadence; CPU usage is a delta since the previous refresh.
+const SAMPLE_EVERY: Duration = Duration::from_millis(1500);
+
+/// The most recent health sample, for a cheap synchronous read. The (future)
+/// dispatch gate reads this per dispatch; the monitor thread is the only writer.
+static LATEST: OnceLock<Mutex<Option<Health>>> = OnceLock::new();
+
+fn latest_cell() -> &'static Mutex<Option<Health>> {
+    LATEST.get_or_init(|| Mutex::new(None))
+}
+
+/// The most recent whole-machine health sample, or `None` before the first one.
+/// Cheap and non-blocking — never triggers a fresh sample (design §7).
+///
+/// No caller yet: this is the seam the dispatch gate reads once it lands (the
+/// scheduler pass, TODO #46). Declared now so that gate arrives without touching
+/// this service — the same forward-looking shape as `tasks::Resource`/`Class`.
+#[allow(dead_code)]
+pub fn latest() -> Option<Health> {
+    latest_cell().lock().ok().and_then(|g| g.clone())
+}
+
+/// Start the monitor service on its own thread. `working_path` is the disk to
+/// score for storage (pass the catalog / cache root). Call once, from `setup`.
+pub fn init(working_path: std::path::PathBuf) {
+    std::thread::Builder::new()
+        .name("storylight-health".into())
+        .spawn(move || run(working_path))
+        .expect("spawn storylight-health monitor");
+}
+
+fn run(working_path: std::path::PathBuf) {
+    let mut mon = Monitor::new(working_path);
+    // Prime: the first CPU reading needs a baseline to delta against, so the
+    // sample right after construction reads ~0% busy. Take it, wait, discard.
+    let _ = mon.sample();
+    std::thread::sleep(SAMPLE_EVERY);
+
+    let mut last_band: Option<Band> = None;
+    loop {
+        let health = mon.sample();
+        let band = health.gate_min().band();
+        if let Ok(mut cell) = latest_cell().lock() {
+            *cell = Some(health.clone());
+        }
+        // Publish on the first sample and on every band transition; stay silent
+        // while the band holds, so the bus isn't a per-tick firehose.
+        if last_band != Some(band) {
+            crate::bus_bridge::publish(
+                "health/sample",
+                serde_json::json!({
+                    "band": band,
+                    "score": health.gate_min().points(),
+                    "from": last_band,
+                    "health": serde_json::to_value(&health).unwrap_or(serde_json::Value::Null),
+                }),
+            );
+            last_band = Some(band);
+        }
+        std::thread::sleep(SAMPLE_EVERY);
+    }
+}
