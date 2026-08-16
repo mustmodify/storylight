@@ -859,13 +859,31 @@ impl Catalog {
     pub fn flags_under(&self, dir: &str) -> Result<BTreeMap<String, i8>> {
         let prefix = pathkey::dir_prefix(dir);
         let conn = self.reader();
-        let mut st = conn.prepare(
-            "SELECT path, flag FROM photos
-             WHERE flag != 0 AND substr(lower(path), 1, length(?1)) = ?1",
-        )?;
-        let rows = st
-            .query_map([&prefix], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i8>(1)?)))?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
+        // A sargable prefix range on the UNIQUE(path) index, not a
+        // `substr(lower(path))` scan of every row (finding #23). Paths are stored
+        // canonical (lowercased, forward-slashed), so `[prefix, prefix_upper)`
+        // on `path` selects exactly this directory subtree — a sibling dir like
+        // `…/y2/` sorts at or past the upper bound and is excluded.
+        let row = |r: &rusqlite::Row| -> rusqlite::Result<(String, i8)> {
+            Ok((r.get(0)?, r.get(1)?))
+        };
+        let rows: Vec<(String, i8)> = match prefix_upper(&prefix) {
+            Some(upper) => {
+                let mut st = conn.prepare(
+                    "SELECT path, flag FROM photos WHERE flag != 0 AND path >= ?1 AND path < ?2",
+                )?;
+                let v = st
+                    .query_map([&prefix, &upper], row)?
+                    .collect::<rusqlite::Result<Vec<_>>>()?;
+                v
+            }
+            // Empty prefix (no directory to scope to): every flagged photo.
+            None => {
+                let mut st = conn.prepare("SELECT path, flag FROM photos WHERE flag != 0")?;
+                let v = st.query_map([], row)?.collect::<rusqlite::Result<Vec<_>>>()?;
+                v
+            }
+        };
         Ok(rows.into_iter().map(|(p, f)| (pathkey::canon(&p), f)).collect())
     }
 
@@ -1020,7 +1038,28 @@ impl Catalog {
     }
 
     pub fn import_get(&self, key: &str) -> Result<Option<ing::ImportRecord>> {
-        Ok(self.imports()?.remove(key))
+        // Keyed lookup on the `imports` primary key, not a full-table read then
+        // `.remove()` (finding #22).
+        let conn = self.reader();
+        let rec = conn
+            .query_row(
+                "SELECT destination, imported_at, file_count, verified, content_hash, copies
+                 FROM imports WHERE key=?1",
+                [key],
+                |r| {
+                    let copies: String = r.get(5)?;
+                    Ok(ing::ImportRecord {
+                        destination: r.get(0)?,
+                        imported_at: r.get(1)?,
+                        file_count: r.get::<_, i64>(2)? as usize,
+                        verified: r.get(3)?,
+                        content_hash: r.get(4)?,
+                        copies: serde_json::from_str(&copies).unwrap_or_default(),
+                    })
+                },
+            )
+            .optional()?;
+        Ok(rec)
     }
 
     pub fn import_put(&self, key: &str, rec: &ing::ImportRecord) -> Result<()> {
@@ -1861,5 +1900,46 @@ impl Catalog {
         for s in subdirs {
             self.register_media_dirs(&s, depth + 1);
         }
+    }
+}
+
+/// The exclusive upper bound of a prefix range: the prefix with its final char
+/// bumped by one, so `col >= prefix AND col < prefix_upper` matches exactly the
+/// rows whose value starts with `prefix`. `None` for an empty prefix (or the
+/// vanishingly rare char with no successor code point), where the caller falls
+/// back to an unscoped query.
+fn prefix_upper(prefix: &str) -> Option<String> {
+    let last = prefix.chars().next_back()?;
+    let next = char::from_u32(last as u32 + 1)?;
+    let mut s = prefix[..prefix.len() - last.len_utf8()].to_string();
+    s.push(next);
+    Some(s)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::prefix_upper;
+
+    #[test]
+    fn prefix_range_bounds_a_directory_subtree() {
+        let prefix = "e:/photography/2026/bridal veil falls/";
+        let upper = prefix_upper(prefix).unwrap();
+        // The trailing '/' (0x2F) bumps to '0' (0x30).
+        assert_eq!(upper, "e:/photography/2026/bridal veil falls0");
+        // A frame in the directory is inside [prefix, upper).
+        let inside = "e:/photography/2026/bridal veil falls/_t1a7902.cr3";
+        assert!(inside >= prefix && inside < upper.as_str());
+        // A sibling whose name extends past the '/' ("…fallsz/") sorts at or past
+        // the upper bound — the case the +1 increment exists to exclude.
+        let after = "e:/photography/2026/bridal veil fallsz/_t1a0001.cr3";
+        assert!(after >= prefix && !(after < upper.as_str()));
+        // A sibling that sorts before ("…falls 2/", space < '/') is below prefix.
+        let before = "e:/photography/2026/bridal veil falls 2/_t1a0001.cr3";
+        assert!(before < prefix);
+    }
+
+    #[test]
+    fn prefix_upper_none_on_empty() {
+        assert_eq!(prefix_upper(""), None);
     }
 }
