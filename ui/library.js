@@ -380,17 +380,45 @@ function pauseBackground(paused) {
   return invoke("library_pause_background", { path: openCollection.path, paused }).catch(() => {});
 }
 
+/// Fold the backend's authoritative piles into the on-screen ones DURING a scan.
+/// Mid-scan the backend only knows the *persisted* piles (the streamed clusters
+/// aren't saved yet), so adopting it wholesale would wipe everything still
+/// streaming. Instead: persisted piles win for the frames they own (they're
+/// user-decided), and each on-screen pile keeps whatever frames weren't claimed;
+/// a pile emptied by the claim drops out. The scan's final render reconciles the
+/// rest.
+function reconcileMidScan(local, persisted) {
+  const claimed = new Set();
+  const out = [];
+  for (const g of persisted) {
+    out.push(g);
+    for (const f of g.frames) claimed.add(f.filename);
+  }
+  for (const g of local) {
+    if (persisted.some((p) => p.key === g.key)) continue; // already represented
+    const remaining = g.frames.filter((f) => !claimed.has(f.filename));
+    if (remaining.length === g.frames.length) {
+      out.push(g); // untouched
+    } else if (remaining.length) {
+      out.push({ ...g, frames: remaining, count: remaining.length }); // shrunk
+    } // else fully claimed → drop
+  }
+  return out;
+}
+
 /// One pile mutation — merge, carve, drag, dissolve are all this. `uuid` names
 /// the pile to change (null creates one); `images` its new members (null
 /// deletes it). Exclusive membership on the backend means the sources take care
-/// of themselves. Pauses the scan first (the action preempts the chore), adopts
-/// the returned pile-state (no clustering), re-renders, then resumes.
+/// of themselves. Pauses the scan first (the action preempts the chore), then
+/// adopts the new pile-state — reconciled into the streamed view if a scan is
+/// mid-flight — re-renders, and resumes.
 async function pileUpdate({ uuid = null, images = null }) {
   if (!openCollection) return;
   const path = openCollection.path;
   await pauseBackground(true);
   try {
-    groupings = await invoke("library_update_pile", { path, actor: "user", uuid, images });
+    const persisted = await invoke("library_update_pile", { path, actor: "user", uuid, images });
+    groupings = scanActive ? reconcileMidScan(groupings, persisted) : persisted;
     groupingsCache.set(path, groupings);
     renderCollection();
   } finally {
@@ -863,17 +891,26 @@ function applyPartialLive(next) {
 
     if (best) {
       used.add(best);
-      const grew = fs.size > (best.__frames ? best.__frames.size : 0);
-      best.dataset.key = g.key;
-      best.__frames = fs;
-      best.innerHTML = groupingInnerHtml(g);
-      touched.push(g);
-      if (grew) {
-        best.classList.remove("grew");
-        void best.offsetWidth; // restart the pulse
-        best.classList.add("grew");
+      // Only touch the DOM if this pile actually changed since last tick.
+      // Re-rendering an unchanged pile every partial reloads its thumbnails and
+      // reads as a pulse — a stable pile flashed dozens of times over a long
+      // scan. "Touch only what changed" (docs/async.md).
+      const prevFs = best.__frames || new Set();
+      const changed = fs.size !== prevFs.size || [...fs].some((f) => !prevFs.has(f));
+      if (changed) {
+        const grew = fs.size > prevFs.size;
+        best.dataset.key = g.key;
+        best.__frames = fs;
+        best.innerHTML = groupingInnerHtml(g);
+        touched.push(g);
+        if (grew) {
+          best.classList.remove("grew");
+          void best.offsetWidth; // restart the pulse
+          best.classList.add("grew");
+        }
       }
-      // Other on-screen piles that fed frames into g are being merged into it.
+      // Other on-screen piles that fed frames into g are being merged into it —
+      // process these whether or not g's own node changed.
       for (const [n] of overlap) if (n !== best && !used.has(n)) ((used.add(n), merges.push({ source: n, target: best })));
     } else {
       arrivals.push(g);
@@ -1678,12 +1715,13 @@ function wireFrameDrag(fig, g, panel) {
         const dest = groupings.find((x) => x.key === destKey);
         if (dest && destKey !== g.key) {
           const union = Array.from(new Set([...dest.frames.map((f) => f.filename), ...files]));
-          groupings = await invoke("library_update_pile", {
+          const r = await invoke("library_update_pile", {
             path: openCollection.path,
             actor: "user",
             uuid: dest.uuid || null,
             images: union,
           });
+          groupings = scanActive ? reconcileMidScan(groupings, r) : r;
           groupingsCache.set(openCollection.path, groupings);
           const remainingFilenames = g.frames.map((f) => f.filename).filter((fn) => !files.includes(fn));
           refreshLoupeAfterMove(remainingFilenames, movedRects, targetRect);
@@ -1691,12 +1729,13 @@ function wireFrameDrag(fig, g, panel) {
         }
       } else {
         // Dropped on empty space: a new pile of just these frames.
-        groupings = await invoke("library_update_pile", {
+        const r = await invoke("library_update_pile", {
           path: openCollection.path,
           actor: "user",
           uuid: null,
           images: files,
         });
+        groupings = scanActive ? reconcileMidScan(groupings, r) : r;
         groupingsCache.set(openCollection.path, groupings);
       }
       clearFrameSelection();
