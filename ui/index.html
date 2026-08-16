@@ -158,6 +158,25 @@
     /* Someone scrolling a wall of these does not need them all pulsing. */
     @media (prefers-reduced-motion: reduce) { .thumb.ph { animation: none; } }
 
+    /* A thumbnail that failed to load — a 404 from thumb://, most often because
+       rawler can't extract a preview from an in-camera HDR-merged DNG (a known
+       landmine; see docs). Instead of the browser's broken-image glyph, show a
+       steady "?" card. A broken <img> lays out as a non-replaced element, so its
+       ::before/::after DO render: ::before paints over the glyph, ::after draws
+       the mark — no element swap and no src removal (a re-render still retries
+       with a fresh <img>). `.bad` replaces `.ph` on error, so a permanent failure
+       reads as "no picture", not the "a picture is coming" shimmer. */
+    .thumb.bad { position: relative; animation: none; background: #202024; }
+    .thumb.bad::before {
+      content: ""; position: absolute; inset: 0; border-radius: 4px;
+      background: #202024; box-shadow: inset 0 0 0 1px #34343a;
+    }
+    .thumb.bad::after {
+      content: "?"; position: absolute; inset: 0;
+      display: flex; align-items: center; justify-content: center;
+      color: #55555c; font: 600 26px/1 system-ui, sans-serif;
+    }
+
     .actions { display: flex; gap: 8px; align-items: center; margin-top: 14px; flex-wrap: wrap; }
     .btn {
       background: var(--raised); color: var(--text); border: 1px solid var(--line);

@@ -36,20 +36,26 @@ function flyAnimationsReady() {
 document.addEventListener(
   "load",
   (e) => {
-    if (e.target.matches?.("img.thumb")) e.target.classList.remove("ph");
+    // A real picture arrived — drop both the waiting shimmer and any earlier
+    // failed-state so the image shows clean.
+    if (e.target.matches?.("img.thumb")) e.target.classList.remove("ph", "bad");
   },
   true
 );
 document.addEventListener(
   "error",
   (e) => {
-    // A failed thumb (missing file, unplugged card) keeps .ph — the shimmer
-    // *is* the placeholder for it.
-    // Keep the src. A 404 is deliberately not cached (a card may be
-    // unplugged), so leaving the URL in place lets a later re-render retry;
-    // stripping it meant the tile stayed blank until a full reload. The .ph
-    // shimmer stays as the placeholder either way.
-    if (e.target.matches?.("img.thumb")) e.target.classList.add("ph");
+    // A failed thumb (a 404 from thumb:// — an unplugged card, or rawler
+    // refusing an in-camera HDR-merged DNG) becomes a steady "?" card, not the
+    // browser's broken-image glyph: swap the "coming" shimmer (.ph) for the
+    // "no picture" state (.bad), which the CSS paints over the glyph.
+    // Keep the src. A 404 is deliberately not cached (a card may be unplugged),
+    // so leaving the URL in place lets a later re-render retry; stripping it
+    // meant the tile stayed blank until a full reload.
+    if (e.target.matches?.("img.thumb")) {
+      e.target.classList.remove("ph");
+      e.target.classList.add("bad");
+    }
   },
   true
 );
