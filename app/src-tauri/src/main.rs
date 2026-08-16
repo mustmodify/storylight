@@ -5,6 +5,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod applog;
+mod bus_bridge;
 mod mcp;
 mod ingest_cmds;
 mod library_cmds;
@@ -687,6 +688,9 @@ fn main() {
         })
         .setup(|app| {
             tasks::init(app.handle().clone());
+            // The message bus: install the backend→frontend bridge and the
+            // diagnostic subscriber before any command can publish.
+            bus_bridge::init(app.handle().clone());
             let _ = VIEWPORT_APP.set(app.handle().clone());
             // The catalog opens (and, first run after the update, migrates the
             // JSON ledger) before any command can run.
@@ -770,6 +774,7 @@ fn main() {
             keymap_get,
             keymap_set,
             tasks_list,
+            bus_bridge::bus_publish,
             ingest_cmds::ingest_devices,
             ingest_cmds::ingest_settings,
             ingest_cmds::ingest_save_settings,

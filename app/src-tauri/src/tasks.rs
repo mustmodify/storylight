@@ -105,6 +105,13 @@ fn start(spec: &Spec) -> u64 {
             }
         }
     }
+    // Announce it on the bus too (design §3). Milestone-shaped, so this is a
+    // lifecycle event, not the paced progress the `tasks://changed` event carries
+    // for the panel.
+    crate::bus_bridge::publish(
+        "task/started",
+        serde_json::json!({ "id": id, "kind": spec.kind, "label": spec.label, "total": spec.total }),
+    );
     emit(true);
     id
 }
@@ -128,6 +135,7 @@ pub fn fail(id: u64, err: &str) {
 
 fn end(id: u64, state: &str, detail: &str) {
     let mut line = None;
+    let mut label = None;
     if let Ok(mut v) = TASKS.lock() {
         if let Some(t) = v.iter_mut().find(|t| t.id == id) {
             // A task reaches a terminal state exactly once. `Active`'s Drop is a
@@ -142,6 +150,7 @@ fn end(id: u64, state: &str, detail: &str) {
             if t.total > 0 && state == "done" {
                 t.done = t.total;
             }
+            label = Some(t.label.clone());
             line = Some(format!("task {state}: {} — {detail}", t.label));
         }
     }
@@ -151,6 +160,16 @@ fn end(id: u64, state: &str, detail: &str) {
         } else {
             applog::proc(&l);
         }
+    }
+    // A terminal outcome on the bus — this is the message other backend
+    // subscribers (a future re-cluster reactor; the Tasks presence row) will act
+    // on. Only published when this call actually settled the task (an already-
+    // settled task returned above), so it fires exactly once per task.
+    if let Some(label) = label {
+        crate::bus_bridge::publish(
+            &format!("task/{state}"),
+            serde_json::json!({ "id": id, "label": label, "detail": detail }),
+        );
     }
     emit(true);
 }

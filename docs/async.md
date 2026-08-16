@@ -183,6 +183,46 @@ annotate and are shown in the panel. Long-lived **services** (the sidecar drain
 loop, the UI-state pipe server) are intentionally outside this interface — they
 schedule work, they aren't jobs (design §2).
 
+### The message bus (2026-08-16)
+
+"Everything is a message" (design §3) now has its transport: a broadcast/
+subscribe bus, `crates/bus` (a leaf crate, std + serde only, like
+`crates/metrics`). A publisher emits a message; every subscriber whose topic
+filter matches reacts to it. Nobody awaits anybody — a reply, if any, is just
+another message. It is the general mechanism the point-to-point `ScanControl`
+pause pipe was a stopgap for.
+
+- **Both sides subscribe.** Rust code subscribes in-process (a callback);
+  the JS UI subscribes through `ui/bus.js`. The shell bridge
+  (`app/src-tauri/src/bus_bridge.rs`) is itself a backend subscriber that
+  re-emits every backend message to the webview as one Tauri event
+  (`bus://message`); the `bus_publish` command carries the UI's own messages
+  back in. So a single stream reaches Rust reactors and the UI alike.
+- **Alive messages only.** No history, no replay, no persistence — a subscriber
+  hears what is published after it subscribes, nothing before. This is the same
+  "no durable queue" stance as the rest of the async design (design §1/§5/§9):
+  nothing is in flight after a crash, and the fingerprint cache is the
+  durability that pays.
+- **It serves the priority order.** `publish` never blocks the caller
+  (principle 1) — it hands off to a bounded channel and returns; under a flood
+  it drops the newest message and counts it rather than growing memory
+  (principle 2). One dispatcher thread, blocked on `recv` when idle (zero CPU,
+  not a poll loop), delivers off the publisher's thread, so a slow subscriber
+  never stalls an action and a callback may itself publish with no re-entrant
+  deadlock.
+- **First producers.** The grouping scan publishes its lifecycle —
+  `scan/start`, `scan/paused`, `scan/resumed`, `scan/done`, `scan/failed` — and
+  the task registry publishes `task/started` / `task/{done,error}`. These are
+  milestone transitions; the ~12 fps progress firehose stays on its own
+  dedicated `library://scan-progress` event, so the bus is never per-frame spam.
+  Topics are `/`-delimited and hierarchical; a subscriber takes a family by
+  prefix (`scan/`) or one topic exactly.
+
+What is **not** on the bus yet: the completion/sequence accounting (design §5)
+and the scheduler gate (§7) that will sit on top of it. This is the transport;
+converting the remaining actions to publish over it, then the health gate, are
+the next steps.
+
 ## Memory (audit, Aug 2026)
 
 Findings from a read-only audit, ranked; state of each:

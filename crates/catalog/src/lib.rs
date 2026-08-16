@@ -193,8 +193,10 @@ pub struct LoadedImage {
 }
 
 /// Who is behind a change — part of the context most mutations will carry
-/// (alongside the collection, and a sequence id once messaging lands). Here its
-/// job is the polarity behind the `draft` flag: only the `Algorithm` makes
+/// (alongside the collection, and a sequence id once the fan-out/completion
+/// layer lands — the message-bus transport is built, `crates/bus`, but the
+/// per-sequence accounting of design §5 is not). Here its job is the polarity
+/// behind the `draft` flag: only the `Algorithm` makes
 /// drafts (disposable on re-cluster); everything else is a real, kept pile.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "lowercase")]

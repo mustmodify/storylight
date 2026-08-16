@@ -470,6 +470,14 @@ pub async fn library_scan_progress(
     let name = crate::applog::base(&path).to_string();
     let t0 = std::time::Instant::now();
     crate::applog::proc(&format!("grouping scan START: {name} ({total} frames)"));
+    // Announce the scan on the bus (design §3, "everything is a message"). These
+    // are lifecycle transitions — start / paused / resumed / done / failed — not
+    // the ~12 fps progress firehose, which stays on its own dedicated
+    // `library://scan-progress` event so the bus is never per-frame spam.
+    crate::bus_bridge::publish(
+        "scan/start",
+        serde_json::json!({ "path": path, "name": name, "total": total, "scanId": sid }),
+    );
     let active = crate::tasks::Active::start(&crate::tasks::Spec {
         kind: "grouping",
         label: format!("Grouping {name}"),
@@ -517,8 +525,20 @@ pub async fn library_scan_progress(
                 // read; Resume clears it.
                 while let Ok(msg) = ctl_rx.try_recv() {
                     match msg {
-                        ScanControl::Pause => tick_paused.store(true, Relaxed),
-                        ScanControl::Resume => tick_paused.store(false, Relaxed),
+                        ScanControl::Pause => {
+                            tick_paused.store(true, Relaxed);
+                            crate::bus_bridge::publish(
+                                "scan/paused",
+                                serde_json::json!({ "path": tick_path, "scanId": sid }),
+                            );
+                        }
+                        ScanControl::Resume => {
+                            tick_paused.store(false, Relaxed);
+                            crate::bus_bridge::publish(
+                                "scan/resumed",
+                                serde_json::json!({ "path": tick_path, "scanId": sid }),
+                            );
+                        }
                     }
                 }
                 // Paused for a user action: emit nothing — no progress, no
@@ -600,6 +620,10 @@ pub async fn library_scan_progress(
         Ok(g) => g,
         Err(e) => {
             active.fail(&e);
+            crate::bus_bridge::publish(
+                "scan/failed",
+                serde_json::json!({ "path": path, "name": name, "error": e, "scanId": sid }),
+            );
             return Err(e);
         }
     };
@@ -630,6 +654,17 @@ pub async fn library_scan_progress(
         decorated.len(),
         fingerprint_ms / 1000.0
     ));
+    crate::bus_bridge::publish(
+        "scan/done",
+        serde_json::json!({
+            "path": path,
+            "name": name,
+            "piles": decorated.len(),
+            "total": total,
+            "elapsedMs": fingerprint_ms,
+            "scanId": sid,
+        }),
+    );
     // Populate the store and return it read back, so the result carries pile
     // uuids for later mutations. On a blocking thread (it writes the catalog).
     let cat_p = cat.0.clone();

@@ -21,6 +21,7 @@ storylight-pipeline = { path = "../../crates/pipeline" }
 storylight-ingest = { path = "../../crates/ingest" }
 storylight-library = { path = "../../crates/library" }
 storylight-catalog = { path = "../../crates/catalog" }
+storylight-bus = { path = "../../crates/bus" }
 chrono = "0.4"
 # For the MCP surface only: image content in a JSON-RPC reply must be
 # base64. The UI itself still uses no data: URIs (thumbnails go over thumb://).

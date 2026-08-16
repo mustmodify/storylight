@@ -106,8 +106,10 @@ The reasoning, and what these cost today, is in @docs/async.md.
 - **A Rust core in a crate workspace** does all the real work: `pipeline` (raw
   decode + the GPU image pipeline that is the Develop engine), `ingest` (getting
   photos off a card safely), `catalog` (the SQLite state store + XMP sidecars),
-  `library` (grouping a shoot into piles, culling, quality scoring), and `cli`
-  (`slcli`, the same core driven headlessly).
+  `library` (grouping a shoot into piles, culling, quality scoring), `metrics`
+  (system-health sensing), `bus` (the message bus — a broadcast/subscribe
+  transport both the core and the UI ride), and `cli` (`slcli`, the same core
+  driven headlessly).
 - **A Tauri 2 shell** wraps a plain HTML/JS UI (no framework, no bundler) around
   the core, and — the one clever bit — composites a **native GPU window** inside
   the webview for the photo itself. Web tech for the chrome and configurability;
@@ -145,6 +147,12 @@ shell.md, data.md). @docs/app.md is the running "what's actually built" ledger;
   thread pool, keep running when you navigate away, stream partial results
   (piles form on screen mid-scan), and are all visible in the header Tasks
   button. The design and the Lightroom research behind it: @docs/async.md.
+- **A message bus** (`crates/bus`) carries "what's happening in the system" as
+  broadcast/subscribe messages — alive only, no replay — that both Rust code and
+  the JS UI subscribe to. It's the transport behind JW's "everything is a
+  message" model (@docs/design/task-system.md §3); the grouping scan and task
+  registry are the first producers, and converting the rest of the actions to it
+  (then the health gate) is what's next. @docs/async.md "The message bus".
 - **Culling basics**: click a pile to open a **drawer** (a bottom sheet — the
   collection grid stays visible and interactive above it, so dragging a photo
   out onto another stack works), arrow keys to move, P/X/U to pick/reject/

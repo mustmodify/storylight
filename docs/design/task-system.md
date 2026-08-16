@@ -172,6 +172,15 @@ Kept here deliberately as the open edges of JW's abstraction:
 
 ## 3. Everything is a message; the tree fans out
 
+> **Transport built 2026-08-16.** The broadcast/subscribe bus this section
+> describes now exists as `crates/bus`, with the shell bridge
+> (`app/src-tauri/src/bus_bridge.rs`) and the JS half (`ui/bus.js`); the
+> grouping scan and task registry are the first producers. See `docs/async.md`,
+> "The message bus". What is built is the *transport* — publish, subscribe,
+> alive-only delivery. The fan-out/accumulator machinery below (`ScanBuffer`,
+> completion accounting) is the layer that will sit *on* it and is not yet
+> expressed in bus terms.
+
 JW's model, confirmed against the code. Work is expressed as messages, not as
 blocking calls that await return values. A message is received, runs its
 handler, and *broadcasts* a completion message; other handlers and the UI react
@@ -610,6 +619,13 @@ Steps 1–3 are bounded and buildable now. Step 4 is the real refactor and wants
 its own design pass against the salvage inventory. Step 5 is independent and can
 slot whenever.
 
+> **The message bus landed 2026-08-16** as the transport substrate step 4 builds
+> on (`crates/bus`; see §3's note and `docs/async.md`). JW's sequencing for what
+> follows: convert the remaining actions to publish/subscribe over it, *then* the
+> health metrics + dispatch gate (§7), then reassess. The lifecycle/fan-out
+> wrappers and per-resource queues (step 4 proper) are that conversion's later
+> half.
+
 ---
 
 ## 12. Decisions — who / why / what would reverse it
@@ -638,6 +654,7 @@ slot whenever.
 | 20 | MCP hosted in the app, reached via the pipe proxy | prior (host) / this session (proxy+sequencing) | A 2nd writer breaks batching, misses in-memory state, can't confirm/undo/attribute | App-closed writes become a hard requirement (they can't be, by definition) |
 | 21 | Read-only `--mcp` as an interim stopgap | this session | Removes the live silent-migrate/rebuild hazard cheaply, now | Superseded by #20 when the pipe host lands |
 | 22 | Cache key = content-hash + kind + params + algo/model version | this session | mtime keys already silently mis-invalidated 7383 files; retuned metrics/models serve stale otherwise | — |
+| 23 | Message bus is a leaf crate (`crates/bus`), alive-only, RAII subscriptions, drop-on-flood, one dispatcher thread | this session (JW asked for "broadcast/subscribe, alive messages only, JS + backend subscribers") | A leaf crate keeps it below all subsystems (finding #36 can't bite); alive-only matches #1/#9 (no durable queue); non-blocking publish serves principle 1, bounded drop-on-flood serves principle 2 | A measured need for at-least-once delivery or replay (would force a durable log — reopens #1); or the wire shape (`{topic, payload, origin}`) proving too thin once real reactors exist |
 
 ---
 

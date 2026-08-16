@@ -63,6 +63,7 @@ Each crate is a subsystem with its own architecture note:
 | `catalog` | the SQLite catalog (all persistent state) + XMP sidecars | @docs/architecture/data.md |
 | `library` | collections, similarity grouping, manual piles, quality scoring | @docs/architecture/library.md |
 | `metrics` | system-health sensing (CPU/mem/disk/GPU → a 0–4 score); a leaf, consumed by the shell + `slcli` | @docs/design/task-system.md §7 |
+| `bus` | the message bus — a broadcast/subscribe transport (alive messages only) that any subsystem and the JS UI subscribe to; a leaf, like `metrics` | @docs/async.md "The message bus" |
 | `cli` | `slcli` — the same core, driven headlessly (contact sheets, culling) | @docs/slcli.md |
 | the shell | Tauri app: views, the viewport seam, the `#[tauri::command]` surface | @docs/architecture/shell.md |
 
