@@ -4,6 +4,11 @@ const { open } = window.__TAURI__.dialog;
 const { listen } = window.__TAURI__.event;
 
 const $ = (id) => document.getElementById(id);
+// "1 photo" / "2 photos". Shared with library.js (classic scripts, one global
+// scope). Keeps counts from reading "1 photos".
+function plural(n, word) {
+  return `${n} ${word}${n === 1 ? "" : "s"}`;
+}
 const esc = (s) =>
   String(s).replace(/[&<>"']/g, (c) =>
     ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c])
@@ -475,7 +480,7 @@ function groupHtml(g) {
   const more =
     g.count > 6
       ? `<button class="link" data-act="expand">${
-          isOpen ? "Show fewer" : `See all ${g.count} images`
+          isOpen ? "Show fewer" : `See all ${plural(g.count, "image")}`
         }</button>`
       : "";
 
@@ -492,7 +497,7 @@ function groupHtml(g) {
       <span class="dest">${esc(imported.destination)}</span>`;
   } else {
     actions = `
-      <button class="btn primary" data-act="import">Import ${g.count} photos</button>
+      <button class="btn primary" data-act="import">Import ${plural(g.count, "photo")}</button>
       ${more} ${mergeBox}
       <button class="link" data-act="forget" title="Undo merges and splits for this event">reset</button>
       <span class="dest" data-role="dest"></span>`;

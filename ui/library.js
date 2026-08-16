@@ -742,7 +742,7 @@ function groupingInnerHtml(g) {
   const label = g.name
     ? `<span class="grouping-name named">${esc(g.name)}</span>`
     : g.count > 1
-      ? `<span class="grouping-name unnamed" title="Draft pile — naming it keeps it">${g.count} images</span>`
+      ? `<span class="grouping-name unnamed" title="Draft pile — naming it keeps it">${plural(g.count, "image")}</span>`
       : "";
   const tr = timeRange(g.start, g.end);
   const meta = g.count > 1 ? `${tr ? tr + " · " : ""}${g.count} photos` : tr;
@@ -1064,7 +1064,7 @@ function renderCollection(keepLoupe = false) {
       <h2>${esc(c.name)}</h2>
       <div class="event-meta">
         <span>${c.start ? esc(dateAndRange(c.start, c.end)) : ""}</span>
-        <span>${c.count} photos</span>
+        <span>${plural(c.count, "photo")}</span>
         <span>${groupings.length} piles</span>
         <span>${fmtBytes(c.total_bytes)}</span>
       </div>

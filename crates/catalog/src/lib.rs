@@ -608,8 +608,13 @@ impl Catalog {
 
     fn integrity_ok(db_path: &Path) -> Result<()> {
         let conn = Connection::open(db_path)?;
-        let verdict: String = conn.query_row("PRAGMA integrity_check", [], |r| r.get(0))?;
-        anyhow::ensure!(verdict == "ok", "integrity_check: {verdict}");
+        // `quick_check`, not `integrity_check`, on every open (finding #24):
+        // it runs on launch, and the full check is O(DB) — it re-walks index vs.
+        // content for the whole file. `quick_check` skips that cross-verification
+        // (the expensive part) while still catching structural corruption, which
+        // is what the rebuild-fresh recovery path below actually acts on.
+        let verdict: String = conn.query_row("PRAGMA quick_check", [], |r| r.get(0))?;
+        anyhow::ensure!(verdict == "ok", "quick_check: {verdict}");
         Ok(())
     }
 
