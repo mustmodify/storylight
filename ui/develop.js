@@ -114,9 +114,67 @@ function valueToPos(row, v) {
   return (Math.sign(s) * Math.pow(Math.abs(s), 1 / gamma) + 1) / 2;
 }
 
+// The colour profile the open photo is rendered with, and what's available for
+// its camera. Filled in by every open_image reply.
+let currentProfile = null;
+let availableProfiles = [];
+
+/// Show which profile rendered this photo, and let the user pick another.
+///
+/// Sits above the sliders because it is not one: it changes the picture the
+/// sliders act on, so a slider position means something different under a
+/// different profile. Changing it re-decodes — the profile is applied in the
+/// demosaic, and the Bayer data is dropped after load — which is why this is a
+/// dropdown you commit to rather than something you scrub through.
+function renderProfilePicker() {
+  const host = $("profile-picker");
+  if (!host) return;
+  if (!availableProfiles.length) {
+    host.innerHTML = "";
+    return;
+  }
+  const opts = availableProfiles
+    .map((n) => `<option value="${esc(n)}"${n === currentProfile ? " selected" : ""}>${esc(n)}</option>`)
+    .join("");
+  host.innerHTML = `
+    <label for="profile-select">Colour profile</label>
+    <select id="profile-select">${opts}</select>`;
+  $("profile-select").onchange = (e) => setProfile(e.target.value);
+}
+
+async function setProfile(name) {
+  if (!currentDevelopPath || name === currentProfile) return;
+  const path = currentDevelopPath;
+  const sel = $("profile-select");
+  if (sel) sel.disabled = true;
+  try {
+    // Re-open with the chosen profile. The stored edit comes back with it and
+    // is re-applied, so the sliders keep their positions across the change —
+    // only the picture underneath them moves.
+    const res = await invoke("open_image", { path, profile: name });
+    if (path !== currentDevelopPath) return; // user moved on mid-decode
+    noteProfile(res);
+    if (res.edit) applyDevelop(res.edit);
+    slog(`colour profile: ${name}`);
+  } catch (e) {
+    slog(`could not switch profile: ${e}`, "warn");
+  } finally {
+    const s2 = $("profile-select");
+    if (s2) s2.disabled = false;
+  }
+}
+
+/// Record what an open_image reply says about profiles, and redraw the picker.
+function noteProfile(res) {
+  currentProfile = res?.profile ?? null;
+  availableProfiles = res?.profiles ?? [];
+  renderProfilePicker();
+}
+
 function buildDevelopPanel() {
   const host = $("develop-controls");
   if (!host) return;
+  renderProfilePicker();
   host.innerHTML = DEVELOP_SECTIONS.map((s, si) => {
     const rows = s.rows
       .map((r) => {

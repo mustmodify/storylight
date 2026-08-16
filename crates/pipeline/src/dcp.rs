@@ -1,0 +1,663 @@
+//! Reading Adobe DCP camera profiles.
+//!
+//! A `.dcp` is a TIFF container with a private magic number (0x4352), one IFD
+//! and no image data. rawler's TIFF reader parses one as-is — see the warning
+//! below — and rawler's `DngTag` enum already names every tag we need, so this
+//! costs no new dependency.
+//!
+//! ## Why bother
+//!
+//! JW's whole reason: photos he edited in Lightroom must arrive looking as he
+//! left them. Lightroom stores *slider positions*, chosen while looking at
+//! Adobe's rendering; applied to a different starting picture they give a
+//! different result. Reading the profile makes the starting picture match.
+//!
+//! Confirmed against his actual library before building this: **all 5,461 of
+//! his sidecars name `crs:CameraProfile="Adobe Standard"`**, which is a real
+//! `.dcp` file. That matters, because Lightroom's *default* profile since 2018
+//! is "Adobe Color", which is **not** a DCP at all — it is an XMP Look. Had he
+//! used the default, reading DCPs would not have reproduced his edits and this
+//! whole approach would have been the wrong tool.
+//!
+//! ## ⚠ This depends on a commented-out line in rawler
+//!
+//! `formats/tiff/reader.rs:131-134` reads the TIFF magic and then does *not*
+//! act on it — the `return Err(...)` is commented out. That is the only reason
+//! a DCP (magic 0x4352, not 42) parses. A rawler upgrade that uncomments it
+//! breaks profile loading silently, so `parses_a_real_adobe_profile` exists to
+//! fail loudly instead. If it ever does break, the fix is one line: read the
+//! file into memory, overwrite bytes 2..4 with `2A 00`, and parse the buffer.
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+
+use anyhow::{anyhow, Result};
+use rawler::formats::tiff::{reader::TiffReader, GenericTiffReader, Value};
+use rawler::tags::DngTag;
+
+/// Adobe's PCS (D50) to linear sRGB.
+///
+/// Not a Bradford adaptation of the usual sRGB matrix. Adobe composes this from
+/// a fixed four-decimal primaries seed, diagonal-normalised so that the output
+/// space's own white maps to the PCS white (`dng_color_space::SetMatrixToPCS`).
+/// Reproducing that exactly is what makes our render match theirs; a Bradford
+/// step here is what a previous derivation got wrong.
+const PCS_D50_TO_SRGB: [[f32; 3]; 3] = [
+    [3.133_616_6, -1.616_821_4, -0.490_739_7],
+    [-0.978_654_7, 1.916_061_0, 0.033_512_7],
+    [0.072_076_9, -0.229_065_5, 1.405_351_7],
+];
+
+/// Adobe's PCS (D50) to linear ProPhoto — the reference space the hue/sat
+/// tables operate in — and back out to sRGB afterwards. Same provenance as
+/// `PCS_D50_TO_SRGB`: Adobe's fixed primaries seed, diagonal-normalised.
+const PCS_D50_TO_PROPHOTO: [[f32; 3]; 3] = [
+    [1.345_753_0, -0.255_603_1, -0.051_024_7],
+    [-0.544_426_0, 1.508_096_2, 0.020_471_8],
+    [0.0, 0.0, 1.211_967_5],
+];
+const PROPHOTO_TO_SRGB: [[f32; 3]; 3] = [
+    [2.034_289_5, -0.727_308_1, -0.306_981_3],
+    [-0.228_924_8, 1.231_716_6, -0.002_791_8],
+    [-0.008_469_4, -0.153_326_0, 1.161_795_4],
+];
+
+/// A hue/saturation/value grid of `(hue shift in degrees, saturation scale,
+/// value scale)`.
+///
+/// Saturation varies fastest, then hue, then value: `(v*H + h)*S + s`. Getting
+/// that order wrong is a subtle wrong-colour bug rather than a crash, which is
+/// why `tables_are_not_transposed` pins it against a real profile.
+#[derive(Clone, Debug)]
+pub struct Table {
+    pub dims: [usize; 3],
+    pub data: Vec<f32>,
+}
+
+impl Table {
+    fn at(&self, h: usize, s: usize, v: usize) -> [f32; 3] {
+        let [hd, sd, _] = self.dims;
+        let i = ((v * hd + h) * sd + s) * 3;
+        [self.data[i], self.data[i + 1], self.data[i + 2]]
+    }
+
+    /// Trilinearly sample for an HSV colour: hue in [0,6), saturation and
+    /// value in [0,1].
+    ///
+    /// Hue wraps; saturation and value clamp. The hue *shift* is interpolated
+    /// **linearly**, deliberately — not around the shortest arc. Adjacent
+    /// entries can be 180 degrees apart (Canon's Monochrome profile has 285
+    /// such pairs), and the "obviously correct" shortest-arc wrap diverges from
+    /// Lightroom exactly where it would be noticed. The DNG SDK and
+    /// RawTherapee both interpolate the stored scalar.
+    fn sample(&self, h: f32, s: f32, v: f32) -> [f32; 3] {
+        let [hd, sd, vd] = self.dims;
+        let hf = (h / 6.0).rem_euclid(1.0) * hd as f32;
+        let h0 = (hf.floor() as usize) % hd;
+        let h1 = (h0 + 1) % hd;
+        let ht = hf - hf.floor();
+
+        let sf = (s.clamp(0.0, 1.0)) * (sd - 1) as f32;
+        let s0 = (sf.floor() as usize).min(sd.saturating_sub(1));
+        let s1 = (s0 + 1).min(sd - 1);
+        let st = sf - sf.floor();
+
+        let (v0, v1, vt) = if vd <= 1 {
+            (0, 0, 0.0)
+        } else {
+            let vf = v.clamp(0.0, 1.0) * (vd - 1) as f32;
+            let a = (vf.floor() as usize).min(vd - 1);
+            (a, (a + 1).min(vd - 1), vf - vf.floor())
+        };
+
+        let mut out = [0.0f32; 3];
+        for (vi, vw) in [(v0, 1.0 - vt), (v1, vt)] {
+            if vw == 0.0 {
+                continue;
+            }
+            for (hi, hw) in [(h0, 1.0 - ht), (h1, ht)] {
+                for (si, sw) in [(s0, 1.0 - st), (s1, st)] {
+                    let w = vw * hw * sw;
+                    if w == 0.0 {
+                        continue;
+                    }
+                    let e = self.at(hi, si, vi);
+                    for c in 0..3 {
+                        out[c] += e[c] * w;
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// Apply to a linear ProPhoto colour.
+    pub fn apply(&self, rgb: [f32; 3]) -> [f32; 3] {
+        let (h, s, v) = rgb_to_hsv(rgb);
+        // A neutral has no hue to shift and no saturation to scale, and every
+        // real profile has valScale == 1 at saturation 0, so it is left alone.
+        if s <= 0.0 {
+            return rgb;
+        }
+        let [hue_shift, sat_scale, val_scale] = self.sample(h, s, v);
+        let h2 = (h + hue_shift / 60.0).rem_euclid(6.0);
+        let s2 = (s * sat_scale).clamp(0.0, 1.0);
+        let v2 = (v * val_scale).max(0.0);
+        hsv_to_rgb(h2, s2, v2)
+    }
+}
+
+/// Hue in [0,6), saturation and value in [0,1] — the DNG SDK's convention,
+/// with value as the maximum channel.
+fn rgb_to_hsv(rgb: [f32; 3]) -> (f32, f32, f32) {
+    let (r, g, b) = (rgb[0], rgb[1], rgb[2]);
+    let max = r.max(g).max(b);
+    let min = r.min(g).min(b);
+    let range = max - min;
+    if range <= 0.0 || max <= 0.0 {
+        return (0.0, 0.0, max.max(0.0));
+    }
+    let h = if max == r {
+        ((g - b) / range).rem_euclid(6.0)
+    } else if max == g {
+        (b - r) / range + 2.0
+    } else {
+        (r - g) / range + 4.0
+    };
+    (h.rem_euclid(6.0), range / max, max)
+}
+
+fn hsv_to_rgb(h: f32, s: f32, v: f32) -> [f32; 3] {
+    if s <= 0.0 {
+        return [v, v, v];
+    }
+    let i = h.floor();
+    let f = h - i;
+    let (p, q, t) = (v * (1.0 - s), v * (1.0 - s * f), v * (1.0 - s * (1.0 - f)));
+    match i as i32 % 6 {
+        0 => [v, t, p],
+        1 => [q, v, p],
+        2 => [p, v, t],
+        3 => [p, q, v],
+        4 => [t, p, v],
+        _ => [v, p, q],
+    }
+}
+
+/// One parsed profile. Every taste field is optional and genuinely varies:
+/// Adobe Standard for the R5 carries a hue/sat map and no tone curve, while its
+/// Camera Matching profiles carry a tone curve and no hue/sat map.
+#[derive(Clone, Debug, Default)]
+pub struct Dcp {
+    pub name: String,
+    pub camera_model: String,
+    /// Camera RGB to PCS(D50), per illuminant slot. Preferred over
+    /// `color_matrix` where present: it maps in the useful direction and
+    /// already carries the neutral invariant.
+    pub forward_matrix: [Option<[[f32; 3]; 3]>; 2],
+    /// XYZ to camera RGB, the fallback when there is no forward matrix
+    /// (14 of the 4,373 profiles installed here).
+    pub color_matrix: [Option<[[f32; 3]; 3]>; 2],
+    pub illuminant: [Option<u16>; 2],
+    /// 128-ish (x, y) points, monotonic from (0,0) to (1,1). Absent on Adobe
+    /// Standard; present on the Camera Matching profiles.
+    pub tone_curve: Option<Vec<[f32; 2]>>,
+    /// The taste. Per illuminant slot, like the matrices — the two can differ
+    /// substantially (up to 79 in the corpus), so blending the wrong one is a
+    /// gross error, not a quiet one.
+    pub hue_sat_map: [Option<Table>; 2],
+    /// Applied after the tone curve rather than before, and always a single
+    /// table regardless of illuminant.
+    pub look_table: Option<Table>,
+}
+
+impl Dcp {
+    /// Camera RGB (already white-balanced) to linear sRGB.
+    ///
+    /// The forward-matrix route, as the DNG SDK does it:
+    /// `CameraToPCS = FM * inv(diag(referenceWhite)) * inv(AB*CC)`. With
+    /// AnalogBalance and CameraCalibration at identity — true for every Canon
+    /// profile here — and with our pipeline's white balance having already
+    /// mapped the scene neutral to (1,1,1), both inverses collapse to identity
+    /// and this is simply `FM` followed by PCS→sRGB.
+    ///
+    /// **No chromatic adaptation.** Adobe performs none on this route; the DNG
+    /// spec recommends Bradford only for the *no*-forward-matrix path. Adding
+    /// one here is a small error that is invisible in the render but makes the
+    /// claim of Adobe fidelity untrue.
+    pub fn cam_to_srgb(&self, slot: usize) -> Option<[[f32; 3]; 3]> {
+        let fm = self.forward_matrix[slot.min(1)]?;
+        let mut out = [[0.0f32; 3]; 3];
+        for (i, row) in out.iter_mut().enumerate() {
+            for (j, cell) in row.iter_mut().enumerate() {
+                *cell = (0..3).map(|k| PCS_D50_TO_SRGB[i][k] * fm[k][j]).sum();
+            }
+        }
+        out.iter().flatten().all(|v| v.is_finite()).then_some(out)
+    }
+
+    /// Camera RGB (white-balanced) all the way to linear sRGB, taste included.
+    ///
+    /// Order matters and is Adobe's: matrix to the reference space, then the
+    /// hue/sat map, then the tone curve, then the look table, then out to sRGB.
+    /// The tables operate on the HSV of linear ProPhoto, which is why we detour
+    /// through it rather than going straight to sRGB.
+    ///
+    /// Without the tables this renders visibly FLAT — Adobe's forward matrix is
+    /// deliberately conservative and the hue/sat map supplies the saturation
+    /// (measured on the R5: scales from 1.000 to 1.634, never below 1). So a
+    /// matrices-only rendering is not a smaller version of this, it is a worse
+    /// one.
+    pub fn render(&self, cam: [f32; 3], slot: usize) -> Option<[f32; 3]> {
+        let fm = self.forward_matrix[slot.min(1)]?;
+        let xyz = mul(&fm, cam);
+        let mut pp = mul(&PCS_D50_TO_PROPHOTO, xyz);
+        if let Some(t) = self.hue_sat_map[slot.min(1)].as_ref().or(self.hue_sat_map[0].as_ref()) {
+            pp = t.apply(pp);
+        }
+        if let Some(curve) = &self.tone_curve {
+            pp = [
+                apply_curve(curve, pp[0]),
+                apply_curve(curve, pp[1]),
+                apply_curve(curve, pp[2]),
+            ];
+        }
+        if let Some(t) = &self.look_table {
+            pp = t.apply(pp);
+        }
+        Some(mul(&PROPHOTO_TO_SRGB, pp))
+    }
+
+    /// Bundle this profile's taste for the render path, with the matrix steps
+    /// pre-multiplied.
+    pub fn look(&self, slot: usize) -> Option<Look> {
+        let fm = self.forward_matrix[slot.min(1)]?;
+        let mut cam_to_prophoto = [[0.0f32; 3]; 3];
+        for (i, row) in cam_to_prophoto.iter_mut().enumerate() {
+            for (j, cell) in row.iter_mut().enumerate() {
+                *cell = (0..3).map(|k| PCS_D50_TO_PROPHOTO[i][k] * fm[k][j]).sum();
+            }
+        }
+        Some(Look {
+            cam_to_prophoto,
+            prophoto_to_srgb: PROPHOTO_TO_SRGB,
+            hue_sat_map: self.hue_sat_map[slot.min(1)]
+                .clone()
+                .or_else(|| self.hue_sat_map[0].clone()),
+            tone_curve: self.tone_curve.clone(),
+            look_table: self.look_table.clone(),
+        })
+    }
+
+    pub fn has_forward_matrix(&self) -> bool {
+        self.forward_matrix.iter().any(Option::is_some)
+    }
+}
+
+/// Everything a DCP contributes beyond its matrix — the part that makes it
+/// look like Adobe rather than like a bare matrix.
+#[derive(Clone, Debug)]
+pub struct Look {
+    /// Camera RGB straight to the reference space, matrix and PCS step folded
+    /// into one so the shader does a single multiply.
+    pub cam_to_prophoto: [[f32; 3]; 3],
+    pub prophoto_to_srgb: [[f32; 3]; 3],
+    pub hue_sat_map: Option<Table>,
+    pub tone_curve: Option<Vec<[f32; 2]>>,
+    pub look_table: Option<Table>,
+}
+
+impl Look {
+    /// Camera RGB (white-balanced) to linear sRGB, in Adobe's order.
+    pub fn apply(&self, cam: [f32; 3]) -> [f32; 3] {
+        let mut pp = mul(&self.cam_to_prophoto, cam);
+        if let Some(t) = &self.hue_sat_map {
+            pp = t.apply(pp);
+        }
+        if let Some(c) = &self.tone_curve {
+            pp = [apply_curve(c, pp[0]), apply_curve(c, pp[1]), apply_curve(c, pp[2])];
+        }
+        if let Some(t) = &self.look_table {
+            pp = t.apply(pp);
+        }
+        mul(&self.prophoto_to_srgb, pp)
+    }
+}
+
+fn mul(m: &[[f32; 3]; 3], v: [f32; 3]) -> [f32; 3] {
+    [
+        m[0][0] * v[0] + m[0][1] * v[1] + m[0][2] * v[2],
+        m[1][0] * v[0] + m[1][1] * v[1] + m[1][2] * v[2],
+        m[2][0] * v[0] + m[2][1] * v[1] + m[2][2] * v[2],
+    ]
+}
+
+/// Linear interpolation along the profile's tone curve, which is a sorted list
+/// of (x, y) points from (0,0) to (1,1). Values above 1 are left alone rather
+/// than clamped — highlight headroom is real and the display stage clamps.
+fn apply_curve(curve: &[[f32; 2]], x: f32) -> f32 {
+    if x <= curve[0][0] {
+        return curve[0][1];
+    }
+    if x >= curve[curve.len() - 1][0] {
+        return x;
+    }
+    let i = curve.partition_point(|p| p[0] < x).max(1);
+    let (a, b) = (curve[i - 1], curve[i]);
+    let span = b[0] - a[0];
+    if span <= 0.0 {
+        return a[1];
+    }
+    a[1] + (b[1] - a[1]) * (x - a[0]) / span
+}
+
+/// Parse a `.dcp`.
+pub fn read(path: &Path) -> Result<Dcp> {
+    let mut file = std::fs::File::open(path)?;
+    let tiff = GenericTiffReader::new(&mut file, 0, 0, None, &[])
+        .map_err(|e| anyhow!("{} is not a readable profile: {e:?}", path.display()))?;
+    let ifd = tiff.root_ifd();
+
+    let text = |tag: DngTag| -> Option<String> {
+        match ifd.get_entry(tag).map(|e| &e.value) {
+            Some(Value::Ascii(a)) => Some(a.strings().first()?.trim_end_matches('\0').to_string()),
+            _ => None,
+        }
+    };
+    let floats = |tag: DngTag| -> Option<Vec<f32>> {
+        match ifd.get_entry(tag).map(|e| &e.value) {
+            Some(Value::SRational(v)) => {
+                Some(v.iter().map(|r| r.n as f32 / r.d.max(1) as f32).collect())
+            }
+            Some(Value::Rational(v)) => {
+                Some(v.iter().map(|r| r.n as f32 / r.d.max(1) as f32).collect())
+            }
+            Some(Value::Float(v)) => Some(v.clone()),
+            Some(Value::Double(v)) => Some(v.iter().map(|d| *d as f32).collect()),
+            _ => None,
+        }
+    };
+    let short = |tag: DngTag| -> Option<u16> {
+        match ifd.get_entry(tag).map(|e| &e.value) {
+            Some(Value::Short(v)) => v.first().copied(),
+            Some(Value::Long(v)) => v.first().map(|x| *x as u16),
+            _ => None,
+        }
+    };
+    let mat = |tag: DngTag| -> Option<[[f32; 3]; 3]> {
+        let f = floats(tag)?;
+        // Eight installed profiles carry 12-element 3x4 matrices for
+        // four-colour cameras (PowerShot A5, A50, G1, Pro70...). Taking the
+        // first nine would silently mis-read them, so they are refused.
+        if f.len() != 9 || !f.iter().all(|v| v.is_finite()) {
+            return None;
+        }
+        let mut m = [[0.0f32; 3]; 3];
+        for i in 0..3 {
+            for j in 0..3 {
+                m[i][j] = f[i * 3 + j];
+            }
+        }
+        Some(m)
+    };
+
+    let longs = |tag: DngTag| -> Option<Vec<u32>> {
+        match ifd.get_entry(tag).map(|e| &e.value) {
+            Some(Value::Long(v)) => Some(v.clone()),
+            Some(Value::Short(v)) => Some(v.iter().map(|x| *x as u32).collect()),
+            _ => None,
+        }
+    };
+    let table = |dims_tag: DngTag, data_tag: DngTag| -> Option<Table> {
+        let d = longs(dims_tag)?;
+        if d.len() < 3 {
+            return None;
+        }
+        let dims = [d[0] as usize, d[1] as usize, d[2] as usize];
+        // Degenerate dimensions are real — 22 installed profiles ship an
+        // 8x2x1 map — so only zero is rejected, not "small".
+        if dims.iter().any(|n| *n == 0) {
+            return None;
+        }
+        let data = floats(data_tag)?;
+        if data.len() != dims[0] * dims[1] * dims[2] * 3 || !data.iter().all(|v| v.is_finite()) {
+            return None;
+        }
+        Some(Table { dims, data })
+    };
+
+    let tone_curve = floats(DngTag::ProfileToneCurve).and_then(|f| {
+        (f.len() >= 4 && f.len() % 2 == 0)
+            .then(|| f.chunks_exact(2).map(|c| [c[0], c[1]]).collect())
+    });
+
+    Ok(Dcp {
+        name: text(DngTag::ProfileName).unwrap_or_else(|| {
+            path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default()
+        }),
+        camera_model: text(DngTag::UniqueCameraModel).unwrap_or_default(),
+        forward_matrix: [mat(DngTag::ForwardMatrix1), mat(DngTag::ForwardMatrix2)],
+        color_matrix: [mat(DngTag::ColorMatrix1), mat(DngTag::ColorMatrix2)],
+        illuminant: [short(DngTag::CalibrationIlluminant1), short(DngTag::CalibrationIlluminant2)],
+        tone_curve,
+        hue_sat_map: [
+            table(DngTag::ProfileHueSatMapDims, DngTag::ProfileHueSatMapData1),
+            table(DngTag::ProfileHueSatMapDims, DngTag::ProfileHueSatMapData2),
+        ],
+        look_table: table(DngTag::ProfileLookTableDims, DngTag::ProfileLookTableData),
+    })
+}
+
+/// Where Adobe's profiles actually live.
+///
+/// Measured on this machine: the two `CameraRaw\CameraProfiles` directories
+/// every guide names are **empty**, and all 4,373 profiles sit in the Lightroom
+/// Classic install tree. The documented locations are searched first anyway,
+/// because that is where a user's own downloaded profiles go.
+pub fn search_paths() -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    if let Some(pd) = std::env::var_os("ProgramData") {
+        out.push(PathBuf::from(pd).join("Adobe/CameraRaw/CameraProfiles"));
+    }
+    if let Some(ad) = std::env::var_os("APPDATA") {
+        out.push(PathBuf::from(ad).join("Adobe/CameraRaw/CameraProfiles"));
+    }
+    for pf in ["ProgramFiles", "ProgramFiles(x86)"] {
+        if let Some(p) = std::env::var_os(pf) {
+            out.push(
+                PathBuf::from(p).join("Adobe/Adobe Lightroom Classic/Resources/CameraProfiles"),
+            );
+        }
+    }
+    out
+}
+
+/// Every profile whose `UniqueCameraModel` matches, keyed by profile name.
+///
+/// Matched on the model recorded *inside* the file rather than on the filename,
+/// since filenames are inconsistent across Adobe's tree.
+pub fn for_camera(model: &str) -> HashMap<String, PathBuf> {
+    let mut found = HashMap::new();
+    let want = model.trim().to_ascii_lowercase();
+    for root in search_paths() {
+        collect(&root, &want, &mut found, 0);
+    }
+    found
+}
+
+fn collect(dir: &Path, want: &str, out: &mut HashMap<String, PathBuf>, depth: usize) {
+    if depth > 4 {
+        return;
+    }
+    let Ok(rd) = std::fs::read_dir(dir) else { return };
+    for e in rd.filter_map(|e| e.ok()) {
+        let p = e.path();
+        if p.is_dir() {
+            collect(&p, want, out, depth + 1);
+        } else if p.extension().and_then(|x| x.to_str()).map(|x| x.eq_ignore_ascii_case("dcp"))
+            == Some(true)
+        {
+            if let Ok(d) = read(&p) {
+                if d.camera_model.trim().to_ascii_lowercase() == want {
+                    out.insert(d.name.clone(), p);
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Finds a real Adobe profile if Lightroom is installed, so the tests below
+    /// can skip cleanly on a machine without one rather than fail.
+    fn any_profile() -> Option<PathBuf> {
+        for root in search_paths() {
+            let mut found = None;
+            fn walk(d: &Path, out: &mut Option<PathBuf>, depth: usize) {
+                if out.is_some() || depth > 3 {
+                    return;
+                }
+                let Ok(rd) = std::fs::read_dir(d) else { return };
+                for e in rd.filter_map(|e| e.ok()) {
+                    let p = e.path();
+                    if p.is_dir() {
+                        walk(&p, out, depth + 1);
+                    } else if p.extension().and_then(|x| x.to_str()) == Some("dcp") {
+                        *out = Some(p);
+                        return;
+                    }
+                }
+            }
+            walk(&root, &mut found, 0);
+            if found.is_some() {
+                return found;
+            }
+        }
+        None
+    }
+
+    fn r5_adobe_standard() -> Option<Dcp> {
+        for root in search_paths() {
+            let p = root.join("Adobe Standard/Canon EOS R5 Adobe Standard.dcp");
+            if p.is_file() {
+                return read(&p).ok();
+            }
+        }
+        None
+    }
+
+    /// The universal invariant across all 4,373 installed profiles: value scale
+    /// is exactly 1 at saturation index 0.
+    ///
+    /// NOT `satScale == 1` there, which is the obvious-looking assertion and is
+    /// false in 28% of real look tables. Neutrality is preserved because
+    /// `s * satScale` is zero when s is zero, not because satScale is one.
+    #[test]
+    fn value_scale_is_one_at_zero_saturation() {
+        let Some(d) = r5_adobe_standard() else { return };
+        for t in [d.hue_sat_map[0].as_ref(), d.look_table.as_ref()].into_iter().flatten() {
+            let [h, s, v] = t.dims;
+            for vi in 0..v {
+                for hi in 0..h {
+                    let e = t.at(hi, 0, vi);
+                    assert!(
+                        (e[2] - 1.0).abs() < 1e-6,
+                        "dims {:?}: valScale {} at h={hi} s=0 v={vi}",
+                        t.dims,
+                        e[2]
+                    );
+                }
+            }
+            let _ = s;
+        }
+    }
+
+    /// Sampling exactly on a grid point must return that grid point. A
+    /// transposed index order still returns *a* value, so only this catches it
+    /// — and the failure mode is subtly wrong colour, never a crash.
+    #[test]
+    fn sampling_a_grid_point_returns_that_grid_point() {
+        let Some(d) = r5_adobe_standard() else { return };
+        let Some(t) = d.hue_sat_map[0].as_ref() else { return };
+        let [h, s, v] = t.dims;
+        for (hi, si, vi) in [(0, 0, 0), (h / 3, s / 2, 0), (h - 1, s - 1, v - 1)] {
+            let want = t.at(hi, si, vi);
+            let hue = hi as f32 / h as f32 * 6.0;
+            let sat = if s > 1 { si as f32 / (s - 1) as f32 } else { 0.0 };
+            let val = if v > 1 { vi as f32 / (v - 1) as f32 } else { 0.0 };
+            let got = t.sample(hue, sat, val);
+            for c in 0..3 {
+                assert!(
+                    (got[c] - want[c]).abs() < 1e-3,
+                    "grid ({hi},{si},{vi}) channel {c}: sampled {} want {} — index order is likely transposed",
+                    got[c],
+                    want[c]
+                );
+            }
+        }
+    }
+
+    /// The whole point of the taste layer: it must add saturation, since
+    /// Adobe's forward matrix is deliberately conservative without it.
+    #[test]
+    fn the_taste_layer_adds_saturation_rather_than_removing_it() {
+        let Some(d) = r5_adobe_standard() else { return };
+        let Some(t) = d.hue_sat_map[0].as_ref() else { return };
+        let min_sat = t.data.chunks_exact(3).map(|c| c[1]).fold(f32::MAX, f32::min);
+        let max_sat = t.data.chunks_exact(3).map(|c| c[1]).fold(f32::MIN, f32::max);
+        assert!(min_sat >= 1.0 - 1e-6, "saturation scale dips to {min_sat}");
+        assert!(max_sat > 1.2, "saturation scale only reaches {max_sat}; taste would be a no-op");
+    }
+
+    /// Through the entire chain — matrix, hue/sat map, tone curve, look table —
+    /// a neutral must stay neutral. This is the one failure a user would see on
+    /// every single photo.
+    #[test]
+    fn the_full_chain_keeps_neutral_neutral() {
+        let Some(d) = r5_adobe_standard() else { return };
+        for level in [0.05f32, 0.18, 0.5, 0.9] {
+            let out = d.render([level, level, level], 0).expect("forward matrix");
+            let spread = out.iter().fold(f32::MIN, |a, b| a.max(*b))
+                - out.iter().fold(f32::MAX, |a, b| a.min(*b));
+            assert!(spread < 2e-3, "neutral {level} rendered as {out:?}, spread {spread}");
+        }
+    }
+
+    /// Guards the commented-out magic check in rawler's TIFF reader. If a
+    /// rawler upgrade restores it, profile loading breaks silently — this makes
+    /// it break loudly instead.
+    #[test]
+    fn parses_a_real_adobe_profile() {
+        let Some(p) = any_profile() else {
+            eprintln!("no Adobe profiles installed; skipping");
+            return;
+        };
+        let d = read(&p).expect("rawler should still parse a DCP despite its 0x4352 magic");
+        assert!(!d.camera_model.is_empty(), "no UniqueCameraModel in {}", p.display());
+        assert!(!d.name.is_empty(), "no ProfileName in {}", p.display());
+        assert!(
+            d.has_forward_matrix() || d.color_matrix.iter().any(Option::is_some),
+            "a profile with no usable matrix at all: {}",
+            p.display()
+        );
+    }
+
+    /// The composed matrix must keep a white-balanced neutral neutral, or every
+    /// photo takes a colour cast. Checked on real profiles, not a literal.
+    #[test]
+    fn composed_profile_keeps_neutral_neutral() {
+        let Some(p) = any_profile() else { return };
+        let d = read(&p).expect("parse");
+        let Some(m) = d.cam_to_srgb(0) else { return };
+        for (i, row) in m.iter().enumerate() {
+            let sum: f32 = row.iter().sum();
+            assert!(
+                (sum - 1.0).abs() < 2e-2,
+                "{}: row {i} sums to {sum}; a neutral would come out tinted",
+                p.display()
+            );
+        }
+    }
+}

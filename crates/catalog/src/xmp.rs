@@ -350,6 +350,35 @@ pub struct SidecarRead {
     pub params_version: Option<i64>,
     /// True when the flag came from a foreign property, not storylight:Flag.
     pub foreign: bool,
+    /// Develop settings recovered from Lightroom's `crs:*` properties, as our
+    /// own params JSON. Only populated when there is no `storylight:Params` —
+    /// ours always wins, because it is the authoritative payload and crs is a
+    /// lossy projection of it.
+    ///
+    /// **Approximate by construction.** Lightroom's slider values were chosen
+    /// against Adobe's rendering of the raw, not ours, so the same numbers do
+    /// not produce the same picture. Kept separate from `params_json` so a
+    /// caller can decide what to do about that rather than having imported
+    /// values silently masquerade as ours.
+    pub crs_params: Option<String>,
+}
+
+/// Lightroom's `crs:` property name to our develop-params key. The inverse of
+/// `CRS_MAPPED` plus exposure, which is written separately because its
+/// formatting differs.
+fn crs_to_json_key(local: &str) -> Option<&'static str> {
+    if local == "Exposure2012" {
+        return Some("exposure");
+    }
+    CRS_MAPPED.iter().find(|(_, crs)| *crs == local).map(|(json, _)| *json)
+}
+
+/// Parse a crs value. They are written with an explicit sign ("+25", "-1.00"),
+/// which `f64::from_str` handles for "-" but not for a leading "+".
+fn parse_crs_number(raw: &str) -> Option<f64> {
+    let t = raw.trim();
+    let t = t.strip_prefix('+').unwrap_or(t);
+    t.parse().ok().filter(|v: &f64| v.is_finite())
 }
 
 pub fn read_sidecar(media: &Path) -> Option<SidecarRead> {
@@ -358,6 +387,7 @@ pub fn read_sidecar(media: &Path) -> Option<SidecarRead> {
     let mut reader = Reader::from_str(&text);
     let mut prefixes: HashMap<String, String> = HashMap::new();
     let mut out = SidecarRead::default();
+    let mut crs: std::collections::BTreeMap<&'static str, f64> = Default::default();
     let mut pick_fallback: Option<i8> = None;
 
     loop {
@@ -383,6 +413,16 @@ pub fn read_sidecar(media: &Path) -> Option<SidecarRead> {
                         }
                         (NS_XMPDM, "pick") => pick_fallback = val().and_then(|v| v.parse().ok()),
                         (NS_XMP, "Label") => out.label = val(),
+                        // Lightroom's develop settings. Collected here and
+                        // resolved after the parse, since we only use them when
+                        // storylight:Params turns out to be absent.
+                        (NS_CRS, name) => {
+                            if let Some(key) = crs_to_json_key(name) {
+                                if let Some(v) = val().and_then(|v| parse_crs_number(&v)) {
+                                    crs.insert(key, v);
+                                }
+                            }
+                        }
                         _ => {}
                     }
                 }
@@ -397,7 +437,22 @@ pub fn read_sidecar(media: &Path) -> Option<SidecarRead> {
             out.foreign = true;
         }
     }
-    if out.flag.is_none() && out.label.is_none() && out.params_json.is_none() {
+    // Lightroom's settings only matter when we have none of our own: ours are
+    // authoritative and lossless, theirs are a lossy projection.
+    if out.params_json.is_none() && !crs.is_empty() {
+        let body = crs
+            .iter()
+            .map(|(k, v)| format!("\"{k}\":{v}"))
+            .collect::<Vec<_>>()
+            .join(",");
+        out.crs_params = Some(format!("{{{body}}}"));
+    }
+
+    if out.flag.is_none()
+        && out.label.is_none()
+        && out.params_json.is_none()
+        && out.crs_params.is_none()
+    {
         return None;
     }
     Some(out)
@@ -459,6 +514,74 @@ mod tests {
     }
 
     #[test]
+    /// A photo edited in Lightroom and never touched here must arrive with its
+    /// develop settings, not just its flag and label. We used to read none of
+    /// the `crs:` namespace at all, so all of that work was silently dropped on
+    /// import.
+    #[test]
+    fn lightrooms_settings_are_recovered_on_read() {
+        let dir = std::env::temp_dir().join(format!("sl-xmp-crsread-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let media = dir.join("IMG_0004.CR3");
+        std::fs::write(
+            sidecar_path(&media),
+            r#"<x:xmpmeta xmlns:x="adobe:ns:meta/">
+ <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+  <rdf:Description rdf:about=""
+    xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/"
+    crs:Exposure2012="-1.35"
+    crs:Contrast2012="+25"
+    crs:Shadows2012="+30"
+    crs:Vibrance="+20"
+    crs:Sharpness="40"/>
+ </rdf:RDF>
+</x:xmpmeta>"#,
+        )
+        .unwrap();
+
+        let r = read_sidecar(&media).expect("a crs-only sidecar is worth reading");
+        let got = r.crs_params.expect("crs settings should be recovered");
+        // A leading "+" is not parseable by f64::from_str, so this also pins
+        // that we strip it rather than dropping the value.
+        assert!(got.contains(r#""exposure":-1.35"#), "{got}");
+        assert!(got.contains(r#""contrast":25"#), "{got}");
+        assert!(got.contains(r#""shadows":30"#), "{got}");
+        assert!(got.contains(r#""vibrance":20"#), "{got}");
+        // Sharpness has no equivalent slider here; it must not be invented.
+        assert!(!got.contains("sharpness"), "{got}");
+        // Kept apart from our own payload, because these values were chosen
+        // against Adobe's rendering and are only approximate here.
+        assert!(r.params_json.is_none(), "crs must not masquerade as ours");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Ours is authoritative and lossless; Lightroom's is a lossy projection of
+    /// it. When both are present, crs must be ignored entirely.
+    #[test]
+    fn our_own_params_win_over_lightrooms() {
+        let dir = std::env::temp_dir().join(format!("sl-xmp-crswin-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let media = dir.join("IMG_0005.CR3");
+        std::fs::write(
+            sidecar_path(&media),
+            r#"<x:xmpmeta xmlns:x="adobe:ns:meta/">
+ <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+  <rdf:Description rdf:about=""
+    xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/"
+    xmlns:storylight="http://storylight.app/xmp/1.0/"
+    crs:Exposure2012="-1.35"
+    storylight:Params="{&quot;exposure&quot;:0.25}"/>
+ </rdf:RDF>
+</x:xmpmeta>"#,
+        )
+        .unwrap();
+
+        let r = read_sidecar(&media).expect("sidecar should read");
+        assert!(r.params_json.unwrap().contains("0.25"), "ours should be recovered");
+        assert!(r.crs_params.is_none(), "crs must be ignored when ours is present");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// A Lightroom-edited photo whose owner then nudges ONE slider here must
     /// keep the other seven Lightroom values.
     ///

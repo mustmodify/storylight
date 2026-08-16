@@ -710,6 +710,11 @@
       padding: 6px; border-radius: 5px; cursor: pointer; }
     .decode-menu button:hover:not(:disabled) { background: var(--line); }
     .decode-menu button:disabled { color: var(--dim); cursor: default; }
+    #profile-picker { display: flex; align-items: center; gap: 8px; padding: 8px 0 2px; }
+    #profile-picker label { color: var(--dim); flex: 0 0 auto; }
+    #profile-picker select { flex: 1; min-width: 0; background: var(--bg); color: var(--text);
+      border: 1px solid var(--line); border-radius: 5px; padding: 4px 6px; }
+    #profile-picker select:disabled { opacity: .5; }
     .adv-head { font-size: 13px; font-weight: 600; color: var(--dim); text-transform: uppercase;
       letter-spacing: .06em; margin: 18px 0 10px; padding-top: 14px; border-top: 1px solid var(--line); }
   </style>
@@ -764,6 +769,7 @@
     <div id="viewport"></div>
     <aside>
       <canvas id="histogram" width="600" height="120"></canvas>
+      <div id="profile-picker"></div>
       <div id="develop-controls"></div>
       <div class="stats" id="stats">No image loaded.</div>
     </aside>

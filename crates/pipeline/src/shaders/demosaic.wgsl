@@ -1,21 +1,195 @@
-// Half-resolution Bayer demosaic: each 2×2 sensor quad becomes one linear RGB
-// pixel (R, mean of the two Gs, B), black-level subtracted, white-balanced,
-// clamped to [0,1]. Mirrors the CPU `demosaic_half` math exactly so the two
-// paths are visually indistinguishable (modulo f16 storage rounding).
+// Half-resolution Bayer demosaic: each 2×2 sensor quad becomes one linear
+// sRGB pixel (R, mean of the two Gs, B) — black-level subtracted,
+// white-balanced, and put through the camera's colour profile.
+//
+// Mirrors `demosaic_half` in lib.rs, which shares the same maths through
+// `ColorProfile::apply`; the parity tests at the bottom of lib.rs enforce it.
+//
+// Two profile paths. Without a look (rawler's own camera matrix) it is one
+// matrix multiply. With one (an Adobe .dcp) it is Adobe's full chain: matrix to
+// the reference space, hue/sat map, tone curve, look table, out to sRGB. The
+// second is not optional polish — Adobe's forward matrix is deliberately
+// conservative and the tables carry the saturation, so a DCP rendered without
+// them is flatter than no profile at all.
 
 struct DemosaicParams {
     wb: vec4<f32>,          // premultiplied gains (wr, 1.0, wb, 0); normalized on CPU
     black_range: vec4<f32>, // x = black level, y = 1.0 / range
     cfa_dims: vec4<u32>,    // x = r_off packed (x | y<<1), y = b_off packed, z = half_w, w = half_h
+    // Camera RGB -> linear sRGB, one row per 16-byte slot (w unused). Identity
+    // when the camera has no known profile. Applied AFTER white balance, which
+    // is why a neutral (1,1,1) must survive it unchanged — see color.rs.
+    cam_to_srgb0: vec4<f32>,
+    cam_to_srgb1: vec4<f32>,
+    cam_to_srgb2: vec4<f32>,
+    // The look path. Camera RGB straight to the reference space, and back out.
+    cam_to_pp0: vec4<f32>,
+    cam_to_pp1: vec4<f32>,
+    cam_to_pp2: vec4<f32>,
+    pp_to_srgb0: vec4<f32>,
+    pp_to_srgb1: vec4<f32>,
+    pp_to_srgb2: vec4<f32>,
+    // xyz = grid dimensions (hue, saturation, value), w = offset into `look`
+    // in f32 units. A zero dimension means "table absent".
+    hsm_dims: vec4<u32>,
+    look_dims: vec4<u32>,
+    // x = tone-curve point count, y = its offset, z = 1 when a look is present.
+    curve: vec4<u32>,
 };
 
 @group(0) @binding(0) var bayer: texture_2d<u32>;
 @group(0) @binding(1) var out_img: texture_storage_2d<rgba16float, write>;
 @group(0) @binding(2) var<uniform> dp: DemosaicParams;
+// Hue/sat map, look table and tone curve, packed end to end. Read with manual
+// trilinear rather than a sampler: hardware filter weights carry only a few
+// fractional bits, so a sampler would approximate what the CPU path computes
+// exactly, and the parity test would have to be loosened to hide it.
+@group(0) @binding(3) var<storage, read> look: array<f32>;
 
 fn norm_at(base: vec2<u32>, off: vec2<u32>) -> f32 {
     let v = textureLoad(bayer, vec2<i32>(base + off), 0).x;
     return max((f32(v) - dp.black_range.x) * dp.black_range.y, 0.0);
+}
+
+fn mul3(r0: vec4<f32>, r1: vec4<f32>, r2: vec4<f32>, v: vec3<f32>) -> vec3<f32> {
+    return vec3<f32>(dot(r0.xyz, v), dot(r1.xyz, v), dot(r2.xyz, v));
+}
+
+// Hue in [0,6), saturation and value in [0,1] — the DNG SDK's convention, with
+// value as the largest channel.
+fn rgb_to_hsv(rgb: vec3<f32>) -> vec3<f32> {
+    let mx = max(rgb.r, max(rgb.g, rgb.b));
+    let mn = min(rgb.r, min(rgb.g, rgb.b));
+    let range = mx - mn;
+    if (range <= 0.0 || mx <= 0.0) {
+        return vec3<f32>(0.0, 0.0, max(mx, 0.0));
+    }
+    var h: f32;
+    if (mx == rgb.r) {
+        h = (rgb.g - rgb.b) / range;
+    } else if (mx == rgb.g) {
+        h = (rgb.b - rgb.r) / range + 2.0;
+    } else {
+        h = (rgb.r - rgb.g) / range + 4.0;
+    }
+    return vec3<f32>(h - 6.0 * floor(h / 6.0), range / mx, mx);
+}
+
+fn hsv_to_rgb(hsv: vec3<f32>) -> vec3<f32> {
+    let s = hsv.y;
+    let v = hsv.z;
+    if (s <= 0.0) {
+        return vec3<f32>(v, v, v);
+    }
+    let i = floor(hsv.x);
+    let f = hsv.x - i;
+    let p = v * (1.0 - s);
+    let q = v * (1.0 - s * f);
+    let t = v * (1.0 - s * (1.0 - f));
+    let k = i32(i) % 6;
+    if (k == 0) { return vec3<f32>(v, t, p); }
+    if (k == 1) { return vec3<f32>(q, v, p); }
+    if (k == 2) { return vec3<f32>(p, v, t); }
+    if (k == 3) { return vec3<f32>(p, q, v); }
+    if (k == 4) { return vec3<f32>(t, p, v); }
+    return vec3<f32>(v, p, q);
+}
+
+fn entry(base: u32, dims: vec4<u32>, h: u32, s: u32, v: u32) -> vec3<f32> {
+    let i = base + ((v * dims.x + h) * dims.y + s) * 3u;
+    return vec3<f32>(look[i], look[i + 1u], look[i + 2u]);
+}
+
+// Trilinear over the grid: hue wraps, saturation and value clamp. The hue
+// SHIFT is interpolated linearly, deliberately — adjacent entries can sit 180
+// degrees apart, and taking the shortest arc (the obvious-looking choice)
+// diverges from Lightroom exactly where it would be seen.
+fn sample_table(dims: vec4<u32>, hsv: vec3<f32>) -> vec3<f32> {
+    let hd = dims.x;
+    let sd = dims.y;
+    let vd = dims.z;
+    let base = dims.w;
+
+    let hf = (hsv.x / 6.0 - floor(hsv.x / 6.0)) * f32(hd);
+    let h0 = u32(floor(hf)) % hd;
+    let h1 = (h0 + 1u) % hd;
+    let ht = hf - floor(hf);
+
+    let sf = clamp(hsv.y, 0.0, 1.0) * f32(sd - 1u);
+    let s0 = min(u32(floor(sf)), sd - 1u);
+    let s1 = min(s0 + 1u, sd - 1u);
+    let st = sf - floor(sf);
+
+    var v0 = 0u;
+    var v1 = 0u;
+    var vt = 0.0;
+    if (vd > 1u) {
+        let vf = clamp(hsv.z, 0.0, 1.0) * f32(vd - 1u);
+        v0 = min(u32(floor(vf)), vd - 1u);
+        v1 = min(v0 + 1u, vd - 1u);
+        vt = vf - floor(vf);
+    }
+
+    let a = mix(
+        mix(entry(base, dims, h0, s0, v0), entry(base, dims, h1, s0, v0), ht),
+        mix(entry(base, dims, h0, s1, v0), entry(base, dims, h1, s1, v0), ht),
+        st);
+    if (vd <= 1u) {
+        return a;
+    }
+    let b = mix(
+        mix(entry(base, dims, h0, s0, v1), entry(base, dims, h1, s0, v1), ht),
+        mix(entry(base, dims, h0, s1, v1), entry(base, dims, h1, s1, v1), ht),
+        st);
+    return mix(a, b, vt);
+}
+
+fn apply_table(dims: vec4<u32>, rgb: vec3<f32>) -> vec3<f32> {
+    if (dims.x == 0u || dims.y == 0u || dims.z == 0u) {
+        return rgb;
+    }
+    let hsv = rgb_to_hsv(rgb);
+    // A neutral has no hue to shift and no saturation to scale, and every real
+    // profile has a value scale of exactly 1 at zero saturation.
+    if (hsv.y <= 0.0) {
+        return rgb;
+    }
+    let e = sample_table(dims, hsv);
+    var h = hsv.x + e.x / 60.0;
+    h = h - 6.0 * floor(h / 6.0);
+    return hsv_to_rgb(vec3<f32>(h, clamp(hsv.y * e.y, 0.0, 1.0), max(hsv.z * e.z, 0.0)));
+}
+
+// Piecewise-linear along the profile's tone curve. Values past the last point
+// pass through rather than clamping — highlight headroom is real, and the
+// display stage clamps for itself.
+fn curve_at(x: f32) -> f32 {
+    let n = dp.curve.x;
+    let base = dp.curve.y;
+    if (n < 2u) {
+        return x;
+    }
+    if (x <= look[base]) {
+        return look[base + 1u];
+    }
+    if (x >= look[base + (n - 1u) * 2u]) {
+        return x;
+    }
+    var lo = 0u;
+    var hi = n - 1u;
+    while (hi - lo > 1u) {
+        let mid = (lo + hi) / 2u;
+        if (look[base + mid * 2u] <= x) { lo = mid; } else { hi = mid; }
+    }
+    let ax = look[base + lo * 2u];
+    let ay = look[base + lo * 2u + 1u];
+    let bx = look[base + hi * 2u];
+    let by = look[base + hi * 2u + 1u];
+    let span = bx - ax;
+    if (span <= 0.0) {
+        return ay;
+    }
+    return ay + (by - ay) * (x - ax) / span;
 }
 
 @compute @workgroup_size(16, 16, 1)
@@ -42,6 +216,25 @@ fn demosaic_half_cs(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
     let g = gsum * 0.5;
 
-    let rgb = min(vec3<f32>(r, g, b) * dp.wb.xyz, vec3<f32>(1.0));
-    textureStore(out_img, vec2<i32>(gid.xy), vec4<f32>(rgb, 1.0));
+    // White balance, then the profile. Deliberately NO clamp: the target is
+    // rgba16float and every consumer clamps for itself (display.wgsl,
+    // histogram.wgsl). Clamping here would permanently zero the green channel
+    // of out-of-gamut saturated colour, turn a blown neutral magenta (a
+    // per-channel clamp shifts hue), pin the dark-channel term in
+    // dehaze_adaptive to 0, and make the histogram under-report clipping.
+    let cam = vec3<f32>(r, g, b) * dp.wb.xyz;
+
+    var srgb: vec3<f32>;
+    if (dp.curve.z == 0u) {
+        srgb = mul3(dp.cam_to_srgb0, dp.cam_to_srgb1, dp.cam_to_srgb2, cam);
+    } else {
+        var pp = mul3(dp.cam_to_pp0, dp.cam_to_pp1, dp.cam_to_pp2, cam);
+        pp = apply_table(dp.hsm_dims, pp);
+        if (dp.curve.x >= 2u) {
+            pp = vec3<f32>(curve_at(pp.r), curve_at(pp.g), curve_at(pp.b));
+        }
+        pp = apply_table(dp.look_dims, pp);
+        srgb = mul3(dp.pp_to_srgb0, dp.pp_to_srgb1, dp.pp_to_srgb2, pp);
+    }
+    textureStore(out_img, vec2<i32>(gid.xy), vec4<f32>(srgb, 1.0));
 }

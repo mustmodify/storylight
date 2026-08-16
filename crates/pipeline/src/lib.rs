@@ -5,6 +5,9 @@
 //! + display on a native window surface. The proven seam is
 //! raw → texture → compute → shader → HWND; the full op graph comes later.
 
+pub mod color;
+pub mod dcp;
+
 use std::num::NonZeroIsize;
 use std::path::Path;
 use std::time::Instant;
@@ -87,6 +90,10 @@ pub struct RenderStats {
 
 /// Timing splits from `load_image`, for the shell's perf log lines.
 pub struct LoadStats {
+    /// The profile this render used, and every profile available for the
+    /// camera — so the UI can populate a picker without decoding twice.
+    pub profile: String,
+    pub profiles_available: Vec<String>,
     pub width: u32,
     pub height: u32,
     pub decode_ms: f32,
@@ -96,22 +103,88 @@ pub struct LoadStats {
 }
 
 /// Uniform for the demosaic compute pass — must match `DemosaicParams` in
-/// demosaic.wgsl (three 16-byte rows, 48 bytes total).
+/// demosaic.wgsl (fifteen 16-byte rows, 240 bytes total).
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
 struct DemosaicUniform {
     wb: [f32; 4],          // premultiplied gains (wr, 1.0, wb, 0)
     black_range: [f32; 4], // x = black level, y = 1.0 / range
     cfa_dims: [u32; 4],    // x = r_off packed (x | y<<1), y = b_off packed, z = half_w, w = half_h
+    cam_to_srgb: [[f32; 4]; 3], // camera RGB -> linear sRGB, row-per-slot
+    cam_to_pp: [[f32; 4]; 3],   // the look path: camera RGB -> reference space
+    pp_to_srgb: [[f32; 4]; 3],
+    hsm_dims: [u32; 4],  // hue, sat, value, offset into the look buffer
+    look_dims: [u32; 4],
+    curve: [u32; 4],     // point count, offset, has_look, unused
 }
 
 struct DemosaicPass {
     pipeline: wgpu::ComputePipeline,
     bind_layout: wgpu::BindGroupLayout,
     params_buf: wgpu::Buffer,
+    /// Hue/sat map, look table and tone curve, packed end to end. Grown on
+    /// demand; a one-float placeholder when no profile has a look, because a
+    /// zero-sized storage binding is invalid.
+    look_buf: wgpu::Buffer,
+    look_len: usize,
+}
+
+/// Flatten a profile's look into the buffer layout the shader indexes, and the
+/// dims/offsets that tell it where each piece is.
+///
+/// Offsets are in f32 units, not bytes — the shader reads `array<f32>`.
+fn pack_look(profile: &color::ColorProfile) -> (Vec<f32>, DemosaicUniform) {
+    let mut u = <DemosaicUniform as bytemuck::Zeroable>::zeroed();
+    u.cam_to_srgb = profile.to_uniform_rows();
+    let Some(look) = &profile.look else { return (Vec::new(), u) };
+
+    let rows = |m: &[[f32; 3]; 3]| {
+        [
+            [m[0][0], m[0][1], m[0][2], 0.0],
+            [m[1][0], m[1][1], m[1][2], 0.0],
+            [m[2][0], m[2][1], m[2][2], 0.0],
+        ]
+    };
+    u.cam_to_pp = rows(&look.cam_to_prophoto);
+    u.pp_to_srgb = rows(&look.prophoto_to_srgb);
+    u.curve[2] = 1; // has_look
+
+    let mut data: Vec<f32> = Vec::new();
+    if let Some(t) = &look.hue_sat_map {
+        u.hsm_dims = [t.dims[0] as u32, t.dims[1] as u32, t.dims[2] as u32, data.len() as u32];
+        data.extend_from_slice(&t.data);
+    }
+    if let Some(t) = &look.look_table {
+        u.look_dims = [t.dims[0] as u32, t.dims[1] as u32, t.dims[2] as u32, data.len() as u32];
+        data.extend_from_slice(&t.data);
+    }
+    if let Some(c) = &look.tone_curve {
+        u.curve[0] = c.len() as u32;
+        u.curve[1] = data.len() as u32;
+        data.extend(c.iter().flat_map(|p| [p[0], p[1]]));
+    }
+    (data, u)
 }
 
 impl DemosaicPass {
+    /// Make sure the look buffer can hold `data`, reallocating when a profile
+    /// with bigger tables arrives, and upload it.
+    fn upload_look(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, data: &[f32]) {
+        let want = data.len().max(1);
+        if want > self.look_len {
+            self.look_buf = device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("demosaic-look"),
+                size: (want * 4) as u64,
+                usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            });
+            self.look_len = want;
+        }
+        if !data.is_empty() {
+            queue.write_buffer(&self.look_buf, 0, bytemuck::cast_slice(data));
+        }
+    }
+
     fn new(device: &wgpu::Device) -> Self {
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("demosaic"),
@@ -151,6 +224,20 @@ impl DemosaicPass {
                     },
                     count: None,
                 },
+                // The profile's tables. Read-only storage rather than 3D
+                // textures on purpose: we index it manually, so there is no
+                // dependence on a sampler's filtering precision, which varies
+                // between vendors and would make GPU/CPU parity untestable.
+                wgpu::BindGroupLayoutEntry {
+                    binding: 3,
+                    visibility: wgpu::ShaderStages::COMPUTE,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Storage { read_only: true },
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
             ],
         });
 
@@ -176,7 +263,15 @@ impl DemosaicPass {
             mapped_at_creation: false,
         });
 
-        Self { pipeline, bind_layout, params_buf }
+        // A storage binding may not be zero-sized, so start with a single
+        // float; `ensure_look` grows it when a profile with tables arrives.
+        let look_buf = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("demosaic-look"),
+            size: 4,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        Self { pipeline, bind_layout, params_buf, look_buf, look_len: 1 }
     }
 }
 
@@ -595,7 +690,18 @@ impl Viewport {
 
     /// Decode a raw file, upload the Bayer plane, and demosaic it on the GPU
     /// into the working image texture. Returns per-stage timings.
+    /// Load with the camera's own measured profile — the default.
     pub fn load_image(&mut self, path: &Path) -> Result<LoadStats> {
+        self.load_image_with(path, None)
+    }
+
+    /// Load with a named profile. `None` means the camera's own; a name that
+    /// isn't installed falls back to it rather than failing the open, since a
+    /// missing profile should not stop someone looking at their photo.
+    ///
+    /// Also reports which profiles this camera has, so the UI can offer them
+    /// without a second decode.
+    pub fn load_image_with(&mut self, path: &Path, profile: Option<&str>) -> Result<LoadStats> {
         use rawler::RawImageData;
 
         let t = Instant::now();
@@ -632,7 +738,23 @@ impl Viewport {
         let w = full_w / 2;
         let h = full_h / 2;
 
-        let uniform = demosaic_uniform(&raw, w, h);
+        // The camera's own measured profile is the default. Without any
+        // profile the pipeline showed camera RGB as though it were sRGB — the
+        // single biggest reason a photo looked different here than in another
+        // raw developer.
+        let model = format!("{} {}", raw.clean_make, raw.clean_model);
+        let available = dcp::for_camera(&model);
+        let chosen = profile.filter(|n| *n != color::CAMERA_NEUTRAL).and_then(|n| {
+            let d = dcp::read(available.get(n)?).ok()?;
+            color::ColorProfile::from_dcp(&d, 0)
+        });
+        let profile = chosen.unwrap_or_else(|| color::camera_neutral(&raw));
+        let mut profile_names: Vec<String> =
+            std::iter::once(color::CAMERA_NEUTRAL.to_string()).chain(available.into_keys()).collect();
+        profile_names[1..].sort();
+        let (look_data, _) = pack_look(&profile);
+        self.demosaic.upload_look(&self.device, &self.queue, &look_data);
+        let uniform = demosaic_uniform(&raw, w, h, &profile);
         self.queue.write_buffer(&self.demosaic.params_buf, 0, bytemuck::bytes_of(&uniform));
 
         // Transient full-resolution Bayer texture; dropped after submit (wgpu
@@ -696,6 +818,7 @@ impl Viewport {
                 wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&bayer_view) },
                 wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&mip0_store_view) },
                 wgpu::BindGroupEntry { binding: 2, resource: self.demosaic.params_buf.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 3, resource: self.demosaic.look_buf.as_entire_binding() },
             ],
         });
         let mut encoder = self
@@ -781,7 +904,16 @@ impl Viewport {
             ],
         }));
         self.image = Some(ImagePlane { texture, width: w, height: h, orientation });
-        Ok(LoadStats { width: w, height: h, decode_ms, demosaic_ms, upload_ms, mipgen_ms })
+        Ok(LoadStats {
+            profile: profile.name.clone(),
+            profiles_available: profile_names,
+            width: w,
+            height: h,
+            decode_ms,
+            demosaic_ms,
+            upload_ms,
+            mipgen_ms,
+        })
     }
 
     /// Render with current params. Returns CPU-side encode+submit time in ms
@@ -948,7 +1080,12 @@ fn exif_orientation(path: &Path) -> Option<u32> {
 /// Black/white levels, WB gains, and CFA offsets for the compute pass —
 /// identical math to the CPU `demosaic_half` (normalization to green, NaN/zero
 /// guards, RGGB fallbacks).
-fn demosaic_uniform(raw: &rawler::RawImage, half_w: u32, half_h: u32) -> DemosaicUniform {
+fn demosaic_uniform(
+    raw: &rawler::RawImage,
+    half_w: u32,
+    half_h: u32,
+    profile: &color::ColorProfile,
+) -> DemosaicUniform {
     let black = raw.blacklevel.levels.first().map(|b| b.as_f32()).unwrap_or(0.0);
     let white = raw.whitelevel.0.first().copied().unwrap_or(u16::MAX as u32) as f32;
     let range = (white - black).max(1.0);
@@ -957,11 +1094,11 @@ fn demosaic_uniform(raw: &rawler::RawImage, half_w: u32, half_h: u32) -> Demosai
     let wr = if wb[0].is_finite() && wb[0] > 0.0 { wb[0] / g } else { 2.0 };
     let wb_ = if wb[2].is_finite() && wb[2] > 0.0 { wb[2] / g } else { 1.5 };
     let (r_off, b_off) = cfa_quad_offsets(&raw.camera.cfa);
-    DemosaicUniform {
-        wb: [wr, 1.0, wb_, 0.0],
-        black_range: [black, 1.0 / range, 0.0, 0.0],
-        cfa_dims: [r_off.0 | (r_off.1 << 1), b_off.0 | (b_off.1 << 1), half_w, half_h],
-    }
+    let (_, mut u) = pack_look(profile);
+    u.wb = [wr, 1.0, wb_, 0.0];
+    u.black_range = [black, 1.0 / range, 0.0, 0.0];
+    u.cfa_dims = [r_off.0 | (r_off.1 << 1), b_off.0 | (b_off.1 << 1), half_w, half_h];
+    u
 }
 
 /// (R, B) offsets within the top-left 2×2 Bayer quad, derived from the CFA
@@ -983,6 +1120,17 @@ fn cfa_quad_offsets(cfa: &rawler::CFA) -> ((u32, u32), (u32, u32)) {
 }
 
 pub fn demosaic_half(raw: &rawler::RawImage) -> Result<(Vec<f32>, u32, u32)> {
+    demosaic_half_with(raw, &color::camera_neutral(raw))
+}
+
+/// As `demosaic_half`, with an explicit profile. The GPU path applies the same
+/// matrix in `demosaic.wgsl`; both call through `ColorProfile::apply` so the
+/// two cannot drift. `slcli` renders through here, so leaving it uncorrected
+/// would mean the CLI and the app graded differently.
+pub fn demosaic_half_with(
+    raw: &rawler::RawImage,
+    profile: &color::ColorProfile,
+) -> Result<(Vec<f32>, u32, u32)> {
     use rawler::RawImageData;
 
     // Borrow the integer data (the common case) instead of cloning ~90MB of
@@ -1046,10 +1194,15 @@ pub fn demosaic_half(raw: &rawler::RawImage) -> Result<(Vec<f32>, u32, u32)> {
             }
             let gval = gsum * 0.5;
 
+            // White balance, then the camera profile. No clamp: the working
+            // buffer is f32 and the display/histogram stages clamp for
+            // themselves, so clipping here would permanently discard
+            // out-of-gamut saturated colour (and skew the histogram).
             let i = (y * w as usize + x) * 3;
-            out[i] = (r * wr).min(1.0);
-            out[i + 1] = (gval * wg).min(1.0);
-            out[i + 2] = (b * wb_).min(1.0);
+            let srgb = profile.apply([r * wr, gval * wg, b * wb_]);
+            out[i] = srgb[0];
+            out[i + 1] = srgb[1];
+            out[i + 2] = srgb[2];
         }
     }
 
@@ -1113,9 +1266,11 @@ mod tests {
         full_w: u32,
         full_h: u32,
         uniform: DemosaicUniform,
+        look: &[f32],
     ) -> Vec<f32> {
         let (w, h) = (uniform.cfa_dims[2], uniform.cfa_dims[3]);
-        let pass = DemosaicPass::new(device);
+        let mut pass = DemosaicPass::new(device);
+        pass.upload_look(device, queue, look);
         queue.write_buffer(&pass.params_buf, 0, bytemuck::bytes_of(&uniform));
 
         let bayer_tex = device.create_texture(&wgpu::TextureDescriptor {
@@ -1168,6 +1323,7 @@ mod tests {
                     resource: wgpu::BindingResource::TextureView(&out_tex.create_view(&Default::default())),
                 },
                 wgpu::BindGroupEntry { binding: 2, resource: pass.params_buf.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 3, resource: pass.look_buf.as_entire_binding() },
             ],
         });
 
@@ -1253,8 +1409,12 @@ mod tests {
                 wb: [wr, wg, wb_, 0.0],
                 black_range: [black, 1.0 / range, 0.0, 0.0],
                 cfa_dims: [r_off.0 | (r_off.1 << 1), b_off.0 | (b_off.1 << 1), w, h],
+                // Passthrough: this test checks CFA offsets in isolation, so
+                // the colour profile must not perturb the comparison.
+                cam_to_srgb: color::ColorProfile::passthrough().to_uniform_rows(),
+                ..<DemosaicUniform as bytemuck::Zeroable>::zeroed()
             };
-            let gpu = run_gpu_demosaic(&device, &queue, &data, full_w, full_h, uniform);
+            let gpu = run_gpu_demosaic(&device, &queue, &data, full_w, full_h, uniform, &[]);
 
             // CPU reference: demosaic_half's exact math.
             let norm = |v: u16| ((v as f32 - black) / range).max(0.0);
@@ -1269,11 +1429,11 @@ mod tests {
                             gsum += norm(px(dx, dy, x, y));
                         }
                     }
-                    let expect = [
-                        (r * wr).min(1.0),
-                        (gsum * 0.5 * wg).min(1.0),
-                        (b * wb_).min(1.0),
-                    ];
+                    // No .min(1.0): the demosaic no longer clamps. Values
+                    // above 1.0 are real headroom that the display and
+                    // histogram stages clamp for themselves — clipping here
+                    // would discard out-of-gamut colour permanently.
+                    let expect = [r * wr, gsum * 0.5 * wg, b * wb_];
                     let i = ((y * w + x) * 4) as usize;
                     for c in 0..3 {
                         let got = gpu[i + c];
@@ -1311,8 +1471,13 @@ mod tests {
             rawler::RawImageData::Integer(d) => &d[..],
             rawler::RawImageData::Float(_) => panic!("float raw not expected in this test"),
         };
-        let uniform = demosaic_uniform(&raw, w, h);
-        let gpu = run_gpu_demosaic(&device, &queue, data, raw.width as u32, raw.height as u32, uniform);
+        // The camera's own measured profile — this test is about GPU/CPU
+        // parity on the default path, so no Adobe profile is involved.
+        let profile = color::camera_neutral(&raw);
+        let (look, _) = pack_look(&profile);
+        let uniform = demosaic_uniform(&raw, w, h, &profile);
+        let gpu =
+            run_gpu_demosaic(&device, &queue, data, raw.width as u32, raw.height as u32, uniform, &look);
 
         let mut worst = 0.0f32;
         for i in 0..(w * h) as usize {
@@ -1328,5 +1493,64 @@ mod tests {
             }
         }
         eprintln!("real-raw parity: {w}×{h}, worst channel diff {worst}");
+    }
+
+    /// The same parity check, but through an Adobe profile — matrix, hue/sat
+    /// map, tone curve and look table, all reimplemented in WGSL.
+    ///
+    /// This is the one that matters. The shader duplicates several hundred
+    /// lines of colour maths (HSV round trip, trilinear over a 3D grid, a
+    /// binary search along the tone curve), and every one of those is a place
+    /// the two paths can quietly disagree. A mismatch here means slcli and the
+    /// viewport render the same photo differently.
+    #[test]
+    fn gpu_matches_cpu_through_an_adobe_profile() {
+        let Ok(path) = std::env::var("STORYLIGHT_TEST_RAW") else {
+            eprintln!("skipping: STORYLIGHT_TEST_RAW not set");
+            return;
+        };
+        let Some((device, queue)) = gpu_device() else {
+            eprintln!("skipping: no DX12 adapter");
+            return;
+        };
+        let raw = rawler::decode_file(Path::new(&path)).expect("decode test raw");
+        let model = format!("{} {}", raw.clean_make, raw.clean_model);
+        let profiles = dcp::for_camera(&model);
+        let Some(p) = profiles.get("Adobe Standard").or_else(|| profiles.values().next()) else {
+            eprintln!("skipping: no Adobe profile installed for {model}");
+            return;
+        };
+        let d = dcp::read(p).expect("parse profile");
+        let Some(profile) = color::ColorProfile::from_dcp(&d, 0) else {
+            eprintln!("skipping: profile has no forward matrix");
+            return;
+        };
+        assert!(profile.look.is_some(), "an Adobe profile must carry its look");
+
+        let (cpu_rgb, w, h) = demosaic_half_with(&raw, &profile).expect("cpu demosaic");
+        let data: &[u16] = match &raw.data {
+            rawler::RawImageData::Integer(d) => &d[..],
+            rawler::RawImageData::Float(_) => panic!("float raw not expected in this test"),
+        };
+        let (look, _) = pack_look(&profile);
+        let uniform = demosaic_uniform(&raw, w, h, &profile);
+        let gpu =
+            run_gpu_demosaic(&device, &queue, data, raw.width as u32, raw.height as u32, uniform, &look);
+
+        let mut worst = 0.0f32;
+        for i in 0..(w * h) as usize {
+            for c in 0..3 {
+                let diff = (gpu[i * 4 + c] - cpu_rgb[i * 3 + c]).abs();
+                worst = worst.max(diff);
+                assert!(
+                    diff <= 0.004,
+                    "pixel {i} ch{c}: gpu {} vs cpu {} (profile {})",
+                    gpu[i * 4 + c],
+                    cpu_rgb[i * 3 + c],
+                    profile.name
+                );
+            }
+        }
+        eprintln!("adobe-profile parity ({}): worst channel diff {worst}", profile.name);
     }
 }
