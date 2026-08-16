@@ -853,6 +853,24 @@ function collapseInto(source, target) {
   }
 }
 
+/// Update just an existing stack's counts in place — no thumbnail reload, no
+/// pulse. Used when a pile grows during a scan: the frames joining came from
+/// off-screen (the scan buffer), so there is nothing to animate flying in and a
+/// full rebuild would only flash. Returns false when the DOM shape must change
+/// (a singleton gaining its first count badge), so the caller rebuilds instead.
+function updateStackCountInPlace(el, g) {
+  const small = el.querySelector(".grouping-cap small");
+  if (!small) return false;
+  if (g.count > 1 && !el.querySelector(".stack .count")) return false; // needs a badge
+  const badge = el.querySelector(".stack .count");
+  if (badge) badge.textContent = g.count;
+  const nameEl = el.querySelector(".grouping-cap .grouping-name.unnamed");
+  if (nameEl && !g.name) nameEl.textContent = `${g.count} image${g.count === 1 ? "" : "s"}`;
+  const tr = timeRange(g.start, g.end);
+  small.textContent = `${tr ? tr + " · " : ""}${g.count} photo${g.count === 1 ? "" : "s"}`;
+  return true;
+}
+
 /// Apply one streaming snapshot to the live grid without reflowing it.
 function applyPartialLive(next) {
   const container = document.querySelector("#library-body .groupings");
@@ -893,15 +911,13 @@ function applyPartialLive(next) {
       const prevFs = best.__frames || new Set();
       const changed = fs.size !== prevFs.size || [...fs].some((f) => !prevFs.has(f));
       if (changed) {
-        const grew = fs.size > prevFs.size;
         best.dataset.key = g.key;
         best.__frames = fs;
-        best.innerHTML = groupingInnerHtml(g);
-        touched.push(g);
-        if (grew) {
-          best.classList.remove("grew");
-          void best.offsetWidth; // restart the pulse
-          best.classList.add("grew");
+        // Frames joined from the scan (off-screen) — bump the count in place, no
+        // pulse, no thumbnail reload. Only rebuild if the DOM shape must change.
+        if (!updateStackCountInPlace(best, g)) {
+          best.innerHTML = groupingInnerHtml(g);
+          touched.push(g);
         }
       }
       // Other on-screen piles that fed frames into g are being merged into it —
