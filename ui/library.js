@@ -734,14 +734,18 @@ function flyGhost(from, to, src) {
 /// The inside of a `.grouping` card — the pile visual and its caption. Factored
 /// out so the full render and the live streaming update build identical cards.
 function groupingInnerHtml(g) {
-  const sheets = sampleAcross(g.frames, Math.min(4, g.count));
+  // Show up to 5 sheets so a big pile reads as a stack, not a pair.
+  const sheets = sampleAcross(g.frames, Math.min(5, g.count));
   const pile = stackSheets(sheets.map((f) => f.path), g.seed);
-  // Draft piles show their count as the label; naming one keeps it.
+  // A pile shows its count as the label (naming one keeps it); a single image
+  // needs no "1 image" label.
   const label = g.name
     ? `<span class="grouping-name named">${esc(g.name)}</span>`
-    : `<span class="grouping-name unnamed" title="Draft pile — naming it keeps it">${g.count} image${
-        g.count === 1 ? "" : "s"
-      }</span>`;
+    : g.count > 1
+      ? `<span class="grouping-name unnamed" title="Draft pile — naming it keeps it">${g.count} images</span>`
+      : "";
+  const tr = timeRange(g.start, g.end);
+  const meta = g.count > 1 ? `${tr ? tr + " · " : ""}${g.count} photos` : tr;
   return `
       <div class="stack" data-act="open">
         ${g.count > 1 ? `<span class="count">${g.count}</span>` : ""}
@@ -749,9 +753,7 @@ function groupingInnerHtml(g) {
       </div>
       <div class="grouping-cap">
         <span data-act="rename">${label}</span>
-        <small>${esc(timeRange(g.start, g.end))} · ${g.count} photo${g.count === 1 ? "" : "s"}</small>
-        <label style="display:flex;gap:5px;align-items:center;color:var(--faint);margin-top:4px">
-          <input type="checkbox" data-act="select" ${selectedGroupings.has(g.key) ? "checked" : ""}> merge</label>
+        <small>${esc(meta)}</small>
       </div>`;
 }
 
@@ -1220,13 +1222,10 @@ function wireGrouping(g) {
   root.querySelector('[data-act="rename"]').onclick = () => beginGroupingRename(g, root);
   const stack = root.querySelector(".stack");
   wireStackDrag(g, stack);
-  wireStackScrub(stack, sampleAcross(g.frames, Math.min(4, g.count)).map((f) => f.path));
-  const sel = root.querySelector('[data-act="select"]');
-  sel.onchange = () => {
-    if (sel.checked) selectedGroupings.add(g.key);
-    else selectedGroupings.delete(g.key);
-    updateGroupingMergeBar();
-  };
+  wireStackScrub(stack, sampleAcross(g.frames, Math.min(5, g.count)).map((f) => f.path));
+  // Selection is by rubber-band drag over the grid (see the marquee handler),
+  // not a per-card checkbox — the checkbox was removed.
+  root.classList.toggle("selected", selectedGroupings.has(g.key));
 }
 
 /// Wire the figures inside an open stack loupe: click/shift/ctrl selection (which
@@ -2199,8 +2198,7 @@ listen("viewport://mouse-back", () => goBack());
         deselect: (k) => selectedGroupings.delete(k),
         onChange: () => {
           grid.querySelectorAll(".grouping").forEach((el) => {
-            const cb = el.querySelector('[data-act="select"]');
-            if (cb) cb.checked = selectedGroupings.has(el.dataset.key);
+            el.classList.toggle("selected", selectedGroupings.has(el.dataset.key));
           });
           updateGroupingMergeBar();
         },
