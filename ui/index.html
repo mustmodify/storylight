@@ -227,12 +227,15 @@
        photos plug any gap and it packs tight. Per-tile spans are set inline; see
        renderHome / collectionTileSize in library.js. */
     #view-home { grid-template-rows: 1fr; overflow: hidden; }
-    .home-wrap { padding: 22px 26px; width: 100%; height: 100%; overflow: hidden auto; }
+    .home-wrap { padding: 22px 26px; width: 100%; height: 100%; overflow: hidden auto; scrollbar-gutter: stable; }
     .home-grid {
       display: grid;
-      grid-template-columns: repeat(var(--home-cols, 8), var(--home-unit, 112px));
+      /* 1fr columns: the browser divides the real content width, so the grid can
+         never overflow the right edge at any window size. --home-unit only sets
+         the (square-ish) row height. */
+      grid-template-columns: repeat(var(--home-cols, 8), 1fr);
       grid-auto-rows: var(--home-unit, 112px);
-      gap: var(--home-gap, 12px); justify-content: start; align-content: start;
+      gap: var(--home-gap, 12px); align-content: start;
       grid-auto-flow: dense;
     }
     .home-tile { cursor: pointer; width: 176px; }

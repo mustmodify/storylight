@@ -2191,15 +2191,18 @@ async function showHome() {
   renderHome();
 }
 
-// Rebuild on resize so the tile count always matches the window.
-let homeResizeQueued = false;
+// Rebuild on resize so the column count and fillers match the window — but
+// DEBOUNCED, not per-frame. The `1fr` columns already stretch fluidly during a
+// drag, so re-running renderHome (which rebuilds the grid and the pack sim) on
+// every resize event just makes it jitter. Wait until the drag pauses, then do
+// one clean re-render.
+let homeResizeTimer = null;
 window.addEventListener("resize", () => {
-  if (!views.home.classList.contains("active") || homeResizeQueued) return;
-  homeResizeQueued = true;
-  requestAnimationFrame(() => {
-    homeResizeQueued = false;
+  if (!views.home.classList.contains("active")) return;
+  clearTimeout(homeResizeTimer);
+  homeResizeTimer = setTimeout(() => {
     if (views.home.classList.contains("active")) renderHome();
-  });
+  }, 160);
 });
 
 /// Hovering a stack scrubs through it: the top sheet shows the first / middle /
@@ -2532,20 +2535,26 @@ function renderHome() {
   // the only filler, trimmed to what's left after the essentials.
   const essential = [{ type: "import" }];
   d.recent_collections.forEach((c, i) => essential.push({ type: "coll", i, c }));
-  d.random_piles.forEach((p, i) => essential.push({ type: "pile", i, p }));
+  // Skip single-image "piles" — a pile of one isn't a stack, and it reads as a
+  // stray photo. Keep the original index so the click wiring still resolves.
+  d.random_piles.forEach((p, i) => { if (p.count > 1) essential.push({ type: "pile", i, p }); });
 
-  // Geometry in whole cells. Columns stretch to fill the width exactly (no dead
-  // strip on the right): pick a count near the target size, then divide the width
-  // among them. A base tile (import / pile) is 2x2, a filler photo 1x1, a
-  // collection 2..4 wide by image count and 2..4 tall by orientation. Collections
-  // are sized up front so their real footprint can be charged against the visible
-  // area before filling the rest with 1x1 photos.
+  // Geometry. The COLUMNS are `1fr` in CSS, so the browser divides the real
+  // content width among them — the grid can never overflow the right edge, at any
+  // window size. Here we only choose how many columns, and a row height
+  // (--home-unit) matching the resulting column width so cells stay ~square.
+  // Measure the CONTENT box (clientWidth excludes the scrollbar; subtract
+  // padding) — getBoundingClientRect includes padding + scrollbar and was what
+  // pushed the grid off the right.
   const gap = HOME_GAP;
-  const rect = host.getBoundingClientRect();
-  const cols = Math.max(4, Math.round((rect.width + gap) / (HOME_UNIT_TARGET + gap)));
-  const unit = (rect.width - (cols - 1) * gap) / cols;
-  const rowUnits = Math.max(4, Math.floor((rect.height - 44 + gap) / (unit + gap)));
-  const budget = cols * rowUnits; // cells visible without scrolling
+  const cs = getComputedStyle(host);
+  const padX = parseFloat(cs.paddingLeft) + parseFloat(cs.paddingRight);
+  const padY = parseFloat(cs.paddingTop) + parseFloat(cs.paddingBottom);
+  const availW = Math.max(240, host.clientWidth - padX);
+  const availH = Math.max(240, host.clientHeight - padY);
+  const cols = Math.max(4, Math.round((availW + gap) / (HOME_UNIT_TARGET + gap)));
+  const unit = (availW - (cols - 1) * gap) / cols; // column width -> row height
+  const rowUnits = Math.max(4, Math.floor((availH + gap) / (unit + gap)));
 
   const collSize = new Map(); // memoize per collection index
   const sizeOf = (i, c) => {
