@@ -42,10 +42,13 @@ The hierarchy is **library → collection → pile → image**:
 | Pile | a run of visually similar frames | drafts from clustering; kept piles from naming / carving by hand |
 | Image | one file | — |
 
-A **draft pile** is the algorithm's suggestion — recomputed every scan, free to
-reshuffle. A **kept pile** is a user decision — stored in the catalog by
-filename, survives everything, always re-applied on top of fresh drafts. Naming
-a draft promotes it to a kept pile. (Code and catalog scopes still say
+As of #62 **all piles are persisted rows** with a `draft` flag. A **draft pile**
+(`draft=1`) is the algorithm's suggestion — disposable, a re-cluster may replace
+it. A **kept pile** (`draft=0`) is a user decision — merge/carve/split/name — and
+re-clustering never touches it. Any edit promotes a draft to kept. Opening a
+collection *reads* its piles (no re-cluster); clustering is incremental (groups
+only ungrouped images) and membership is exclusive (an image is in one pile, or
+unpiled). Every edit is `update_pile`. (Code and catalog scopes still say
 `grouping` for compatibility.)
 
 ## Views
