@@ -237,11 +237,16 @@ pause pipe was a stopgap for.
   locally). The app log also carries a terse line per message (the backend
   firehose subscriber).
 
+Pause/resume is a bus message now too: `library_pause_background` publishes
+`control/pause` `{ path, paused }`, and each running scan **subscribes** and
+reacts to the one addressed to its own collection (flipping the `paused` signal
+its workers and ticker read), then announces the edge as `scan/paused` /
+`scan/resumed`. The old point-to-point `ScanControl` mailbox is gone — the
+broadcast bus does the addressing, and the subscription unsubscribes itself
+(RAII) when the scan ends, so there is no map to register in or clean up.
+
 What is **not** on the bus yet: the completion/sequence accounting (design §5)
-and the scheduler gate (§7) that will sit on top of it. The `ScanControl` pause
-pipe is also still point-to-point (its effect surfaces on the bus as
-`scan/paused` / `scan/resumed`, but the control message itself is not yet a
-broadcast). Converting that, then the health gate, are the next steps.
+and the scheduler gate (§7) that will sit on top of it.
 
 ## Memory (audit, Aug 2026)
 

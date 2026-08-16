@@ -11,38 +11,24 @@ use crate::CatalogState;
 /// Scope tag for grouping-level names / merges / splits in the catalog.
 const SCOPE: &str = "grouping";
 
-/// A control message sent to a running grouping scan. Delivered on the scan's
-/// own channel and handled by its loop (the ticker) — an addressed message, not
-/// a global flag. Room to grow (Cancel, Reprioritize) as the task system does.
-enum ScanControl {
-    Pause,
-    Resume,
-}
-
-/// The mailbox of each running scan, keyed by collection path — how an action
-/// reaches the scan it needs to pause. A scan registers its sender on start and
-/// removes it on finish.
-fn scan_mailboxes() -> &'static std::sync::Mutex<
-    std::collections::HashMap<String, std::sync::mpsc::Sender<ScanControl>>,
-> {
-    static M: std::sync::OnceLock<
-        std::sync::Mutex<std::collections::HashMap<String, std::sync::mpsc::Sender<ScanControl>>>,
-    > = std::sync::OnceLock::new();
-    M.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
-}
+/// The bus topic that pauses/resumes a collection's background scan. Carries
+/// `{ path, paused }`. A running scan subscribes to it (see
+/// `library_scan_progress`) and reacts to the one addressed to its own
+/// collection — the broadcast bus replacing the old per-scan mailbox: no map to
+/// keep, and any subscriber (a future re-prioritiser, the panel) can watch it.
+const TOPIC_PAUSE: &str = "control/pause";
 
 /// "Stop doing things" / "carry on": the moment the user starts stacking, the UI
-/// sends this to the scan of the collection they're in; it parks its workers and
-/// stops repainting until the resume message. Principle 3 — an action preempts
-/// the chore — and continue-don't-cancel: the scan resumes where it left off.
+/// calls this for the collection they're in; the scan parks its workers and
+/// stops repainting until the resume. Principle 3 — an action preempts the chore
+/// — and continue-don't-cancel: the scan resumes where it left off.
+///
+/// Now a published message, not a point-to-point send. The scan itself filters
+/// for its own collection; a pause for a collection with no running scan simply
+/// reaches nobody, which is the same no-op as before.
 #[tauri::command]
 pub fn library_pause_background(path: String, paused: bool) {
-    let key = pathkey_of(&path);
-    if let Ok(map) = scan_mailboxes().lock() {
-        if let Some(tx) = map.get(&key) {
-            let _ = tx.send(if paused { ScanControl::Pause } else { ScanControl::Resume });
-        }
-    }
+    crate::bus_bridge::publish(TOPIC_PAUSE, serde_json::json!({ "path": path, "paused": paused }));
 }
 
 /// The mailbox key for a collection — lowercased so the UI's path matches the
@@ -527,15 +513,32 @@ pub async fn library_scan_progress(
     let buf = Arc::new(lib::ScanBuffer::default());
     let params = params.unwrap_or_default();
 
-    // This scan's control mailbox: an action in this collection sends Pause here
-    // and the ticker (the scan's message loop) flips `paused`, which the
-    // fingerprint workers read and park on. Registered by collection path so
-    // `library_pause_background` can find it; removed when the scan ends.
+    // Pause/resume arrives on the bus: an action in this collection publishes
+    // `control/pause`, and this subscription flips `paused`, which the
+    // fingerprint workers read and park on and the ticker reads to stop
+    // repainting. It filters for its own collection; holding the `Subscription`
+    // in this fn's scope means it unsubscribes automatically when the scan
+    // returns — no mailbox map to register in or clean up.
     let paused = Arc::new(AtomicBool::new(false));
-    let (ctl_tx, ctl_rx) = std::sync::mpsc::channel::<ScanControl>();
-    if let Ok(mut m) = scan_mailboxes().lock() {
-        m.insert(pathkey_of(&path), ctl_tx);
-    }
+    let _pause_sub = {
+        let paused = paused.clone();
+        let my_key = pathkey_of(&path);
+        storylight_bus::bus().subscribe(storylight_bus::Filter::exact(TOPIC_PAUSE), move |m| {
+            let mpath = m.payload.get("path").and_then(|v| v.as_str()).unwrap_or("");
+            if pathkey_of(mpath) != my_key {
+                return;
+            }
+            let want = m.payload.get("paused").and_then(|v| v.as_bool()).unwrap_or(false);
+            // Edge-triggered: announce the transition only when it actually
+            // changes, so a repeated pause doesn't spam scan/paused.
+            if paused.swap(want, Relaxed) != want {
+                crate::bus_bridge::publish(
+                    if want { "scan/paused" } else { "scan/resumed" },
+                    serde_json::json!({ "path": mpath, "scanId": sid }),
+                );
+            }
+        })
+    };
 
     // The ticker: paced progress events, plus periodic partial clustering so
     // stacks appear on screen while the scan is still running. Clustering a
@@ -552,30 +555,10 @@ pub async fn library_scan_progress(
             let _ = app.emit("library://scan-progress", (sid, 0usize, total));
             while !d.load(Relaxed) {
                 std::thread::sleep(std::time::Duration::from_millis(80));
-                // The scan's message loop: handle any control messages that
-                // arrived, then act. Pause flips the shared signal the workers
-                // read; Resume clears it.
-                while let Ok(msg) = ctl_rx.try_recv() {
-                    match msg {
-                        ScanControl::Pause => {
-                            tick_paused.store(true, Relaxed);
-                            crate::bus_bridge::publish(
-                                "scan/paused",
-                                serde_json::json!({ "path": tick_path, "scanId": sid }),
-                            );
-                        }
-                        ScanControl::Resume => {
-                            tick_paused.store(false, Relaxed);
-                            crate::bus_bridge::publish(
-                                "scan/resumed",
-                                serde_json::json!({ "path": tick_path, "scanId": sid }),
-                            );
-                        }
-                    }
-                }
-                // Paused for a user action: emit nothing — no progress, no
-                // partial — so the scan never repaints over what the user is
-                // doing. The fingerprint workers are parked too.
+                // Paused for a user action (the `control/pause` subscription flips
+                // this): emit nothing — no progress, no partial — so the scan
+                // never repaints over what the user is doing. The fingerprint
+                // workers are parked on the same signal.
                 if tick_paused.load(Relaxed) {
                     continue;
                 }
@@ -641,11 +624,8 @@ pub async fn library_scan_progress(
     })
     .await;
     done.store(true, Relaxed);
-    // The scan is over — retire its mailbox (unless a newer scan for this
-    // collection already replaced the sender).
-    if let Ok(mut m) = scan_mailboxes().lock() {
-        m.remove(&pathkey_of(&path));
-    }
+    // The scan is over; `_pause_sub` unsubscribes when this fn returns (RAII) —
+    // no mailbox to retire.
     let fingerprint_ms = t0.elapsed().as_secs_f64() * 1000.0;
 
     let groupings = match scanned.map_err(err).and_then(|r| r.map_err(err)) {
