@@ -388,12 +388,18 @@ mod tests {
     }
 
     #[test]
-    fn threshold_boundaries() {
+    fn continuous_score_curves() {
+        // CPU: optimal at idle, worst at saturation, linear between.
         assert_eq!(score_processor(0.0), Score::Points(4.0));
         assert_eq!(score_processor(90.0), Score::Points(0.0));
+        assert_eq!(score_processor(50.0), Score::Points(2.0));
+        // Memory: optimal with headroom, worst when nearly gone.
         assert_eq!(score_memory(0.9), Score::Points(4.0));
         assert_eq!(score_memory(0.05), Score::Points(0.0));
-        assert_eq!(score_storage(0.5), Score::Points(4.0));
-        assert_eq!(score_storage(0.01), Score::Points(0.0));
+        // Storage takes the better of a fraction ramp and an absolute-GiB ramp:
+        // a small drive is judged by %, a big drive by its absolute free space.
+        assert_eq!(score_storage(0.5, 0.0), Score::Points(4.0)); // small drive, plenty %
+        assert_eq!(score_storage(0.01, 0.0), Score::Points(0.0)); // tiny, nearly full
+        assert_eq!(score_storage(0.01, 500.0), Score::Points(4.0)); // huge, 500 GiB free
     }
 }
