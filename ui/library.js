@@ -2385,6 +2385,35 @@ function probeOrientation(tile, samplePaths, wPort, hPort) {
   });
 }
 
+/// Simulate `grid-auto-flow: dense` for a list of [w,h] footprints in a grid of
+/// `cols` columns, returning how many rows the pack occupies. Used to size the
+/// 1x1 filler count so the layout completes a flush rectangle (no ragged bottom)
+/// — the browser does the real packing, this just tells us how many gaps + tail
+/// cells there are to fill.
+function packHeight(tiles, cols) {
+  const grid = [];
+  const ensure = (r) => { while (grid.length <= r) grid.push(new Uint8Array(cols)); };
+  const fits = (r, c, w, h) => {
+    for (let rr = r; rr < r + h; rr++) {
+      ensure(rr);
+      for (let cc = c; cc < c + w; cc++) if (grid[rr][cc]) return false;
+    }
+    return true;
+  };
+  for (const [w, h] of tiles) {
+    for (let r = 0; ; r++) {
+      ensure(r + h - 1);
+      let c = 0;
+      while (c + w <= cols && !fits(r, c, w, h)) c++;
+      if (c + w <= cols) {
+        for (let rr = r; rr < r + h; rr++) for (let cc = c; cc < c + w; cc++) grid[rr][cc] = 1;
+        break;
+      }
+    }
+  }
+  return grid.length;
+}
+
 /// A collection tile: double-wide, label below (like stacks). The cover is a
 /// crossfading slideshow, and below it a strip of up to four nominee frames —
 /// one per stack — so the tile previews what the collection contains. `framed`
@@ -2524,20 +2553,44 @@ function renderHome() {
     if (!s) { s = collectionTileSize(c); collSize.set(i, s); }
     return s;
   };
-  const areaOf = (t) =>
-    t.type === "coll" ? sizeOf(t.i, t.c).wL * sizeOf(t.i, t.c).hL : t.type === "photo" ? 1 : 4;
+  // Footprints of the always-shown tiles (import, collections, piles) in render
+  // order. A dense-pack simulation tells us how tall they pack, so we can add
+  // exactly enough 1x1 fillers to complete a flush rectangle — and at least fill
+  // the viewport (targetRows).
+  const bigFoot = essential.map((t) =>
+    t.type === "coll" ? [sizeOf(t.i, t.c).wL, sizeOf(t.i, t.c).hL] : [2, 2]
+  );
+  const bigArea = bigFoot.reduce((n, [w, h]) => n + w * h, 0);
+  const targetRows = Math.max(rowUnits, packHeight(bigFoot, cols));
+  const fillersNeeded = Math.max(0, cols * targetRows - bigArea);
 
-  // Fill the viewport with 1x1 recent photos — they plug the gaps a dense pack
-  // leaves and carry the layout down to the bottom edge.
+  // Fillers are 1x1 photos drawn from the collections' and piles' OWN frames, so
+  // a fresh catalog with no develop history still fills (recently-viewed photos
+  // alone are often empty). Prefer recent photos, then per-scene stack nominees,
+  // then evenly-spread samples; skip frames already on screen as a cover or strip
+  // thumbnail so the wall doesn't repeat itself.
+  const onScreen = new Set();
+  for (const t of essential) {
+    if (t.type === "coll") {
+      (t.c.sample || []).slice(0, 2).forEach((p) => p && onScreen.add(p));
+      (t.c.stacks || []).slice(0, sizeOf(t.i, t.c).thumbs).forEach((p) => p && onScreen.add(p));
+    } else if (t.type === "pile") {
+      (t.p.sample || []).forEach((p) => p && onScreen.add(p));
+    }
+  }
+  const pool = [];
+  const seen = new Set();
+  const addFiller = (p) => {
+    if (p && !seen.has(p) && !onScreen.has(p) && !isUndecodable(p)) { seen.add(p); pool.push(p); }
+  };
+  d.recent_photos.forEach((ph) => addFiller(ph.path));
+  d.recent_collections.forEach((c) => (c.stacks || []).forEach(addFiller));
+  d.recent_collections.forEach((c) => (c.sample || []).forEach(addFiller));
+  d.random_piles.forEach((p) => (p.sample || []).forEach(addFiller));
+
   const shown = [...essential];
-  let used = essential.reduce((n, t) => n + areaOf(t), 0);
-  for (let i = 0; i < d.recent_photos.length; i++) {
-    if (used + 1 > budget) break;
-    // Same rule as the nominee strip: skip a photo we can't open rather than
-    // show an empty frame here, where there is nothing useful to do about it.
-    if (isUndecodable(d.recent_photos[i].path)) continue;
-    shown.push({ type: "photo", i, ph: d.recent_photos[i] });
-    used += 1;
+  for (let i = 0; i < fillersNeeded && i < pool.length; i++) {
+    shown.push({ type: "filler", path: pool[i] });
   }
 
   host.style.setProperty("--home-cols", cols);
@@ -2566,16 +2619,11 @@ function renderHome() {
           const sheets = stackSheets(p.sample, seed);
           return `<div class="home-tile home-pile" data-t="pile" data-i="${t.i}">
             <div class="art">${sheets}</div>
-            <div class="cap">${esc(p.name || p.count + " images")}</div></div>`;
+            <div class="cap">${esc(p.name || (p.count === 1 ? "1 image" : p.count + " images"))}</div></div>`;
         }
-        const ph = t.ph;
-        return `<div class="home-tile home-photo" data-t="photo" data-i="${t.i}">
-          <div class="art">
-            <div class="holes"></div>
-            <div class="frame"><img class="thumb ph" loading="lazy" decoding="async" src="${esc(thumbSrc(ph.path))}" alt=""></div>
-            <div class="holes"></div>
-          </div>
-          <div class="cap">${esc(ph.filename)}</div></div>`;
+        // 1x1 filler: a plain thumbnail, no filmstrip or caption (no room).
+        return `<div class="home-tile home-photo" data-t="filler" data-path="${esc(t.path)}">
+          <div class="art"><div class="frame"><img class="thumb ph" loading="lazy" decoding="async" src="${esc(thumbSrc(t.path))}" alt=""></div></div></div>`;
       })
       .join("") +
     `</div>`;
@@ -2594,7 +2642,7 @@ function renderHome() {
       wireSlideshow(el, coll.sample);
       if (!el.classList.contains("tier-small"))
         probeOrientation(el, coll.sample, Number(el.dataset.wport || 0), Number(el.dataset.hport || 0));
-    } else if (t === "photo") el.onclick = () => openInDevelop(d.recent_photos[i].path);
+    } else if (t === "filler") el.onclick = () => openInDevelop(el.dataset.path);
     else if (t === "pile") {
       const p = d.random_piles[i];
       const anchor = p.sample[0] && p.sample[0].split(/[\\/]/).pop();

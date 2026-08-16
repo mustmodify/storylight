@@ -662,9 +662,12 @@ pub fn home_data(cat: tauri::State<'_, CatalogState>) -> HomeData {
                 count: c.count,
                 start: c.start,
                 end: c.end,
-                // Up to six nominees so the largest Welcome tiles (2.5x, ~5-6
-                // thumbnails) can fill their strip; smaller tiles show fewer.
-                sample: sample_frames(p, 6),
+                // The slideshow uses the first six; the rest feed the Welcome
+                // screen's 1x1 filler pool (so a fresh catalog with no develop
+                // history still fills the grid). Same directory read either way.
+                sample: sample_frames(p, 20),
+                // Up to six per-scene nominees for the tile's strip; smaller
+                // tiles show fewer.
                 stacks: scene_samples(p, 6, 120),
             }
         })

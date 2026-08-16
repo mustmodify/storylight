@@ -369,15 +369,13 @@
     .home-grid .home-coll .stack-strip {
       gap: 6px; padding: 0 10px; flex-wrap: wrap; justify-content: center;
     }
+    /* Square nominee chips — neutral for any collection orientation, wrapping to
+       fit the tile. Softer keyline than the catalog strip (no bright outer ring). */
     .home-grid .home-coll .stack-strip .snip {
-      width: auto; height: 42px; flex: 1 1 0; max-width: 72px; min-width: 36px;
+      flex: 0 0 auto; width: 44px; height: 44px; border-radius: 4px;
+      box-shadow: 0 0 0 1px rgba(0,0,0,.55), 0 2px 6px rgba(0,0,0,.45);
     }
-    .home-grid .home-coll.portrait .stack-strip {
-      justify-content: space-between; padding: 0 12px 2px; gap: 7px;
-    }
-    .home-grid .home-coll.portrait .stack-strip .snip {
-      flex: 0 0 calc(50% - 4px); max-width: none; height: 46px;
-    }
+    .home-grid .home-coll.portrait .stack-strip { padding: 0 10px 2px; }
 
     /* library */
     #view-library { grid-template-rows: 1fr; overflow-y: auto; }
