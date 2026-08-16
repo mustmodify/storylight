@@ -59,33 +59,46 @@ it can use main.js's helpers.
 
 The landing screen: a **packed, gap-filling grid** (packery-style, done natively
 with CSS grid dense-flow — no library). In priority order — an Import tile,
-recent **collections** (a crossfading slideshow cover with a strip of per-scene
-nominee thumbnails, keylined so they read on any cover), kept **piles** (the same
-scattered-prints render as the catalog, via the shared `stackSheets`), and
-recent **photos** (plain 1×1 thumbnails that fill gaps and carry the layout to
-the bottom edge). The grid is **whole-unit cells that stretch to fill the width
-exactly**, so there is no dead strip on the right. A collection tile's **size is
-driven by how many images its folder holds, relative to the rest of the
-library**: every folder's on-disk media count (`collection_image_counts`, a sync
-command so its directory reads stay off the async runtime) goes into a 10-bin
-**quantile** histogram (equal-frequency, top/bottom 5% trimmed — so the size mix
-is the same shape for any library, not squashed by a right-skewed one), and a
-collection's bin picks a **size tier**: small `2×2`, medium `3×2`, large `4×3`
-cells (~50 / 30 / 20% of collections). The `photos` table is deliberately *not*
-the count source — a registered-but-unimported folder has few/no rows and would
-collapse every tile to the smallest size. Orientation swaps the medium/large
-tiers to a portrait footprint (`2×3`, `3×4`), decided by probing several of the
-collection's own thumbnails (physically EXIF-rotated, so natural w/h is reliable;
-the catalog stores no dimensions); small tiles stay square, and the dense grid
-re-packs itself. Because every footprint is a small integer and 1×1 photos plug
-the gaps, `grid-auto-flow: dense` composes tightly. Collections and piles are
-never dropped to fit; recent photos fill the rest up to the viewport, and the
-page scrolls if the essentials overrun. Hovering a stack scrubs between three of
-its frames, each at the angle it holds in the pile. `home_data` refetches on
+recent **collections** (a crossfading slideshow cover with a strip of **square**
+per-scene nominee chips over its lower edge), kept **piles** (the same
+scattered-prints render as the catalog, via the shared `stackSheets`;
+single-image piles are skipped — a pile of one reads as a stray photo), and
+**filler** photos (plain 1×1 tiles that plug gaps and carry the layout to the
+bottom edge).
+
+Columns are **`1fr`**, so the browser divides the real content width — the grid
+fills the window exactly and never overflows the right edge at any size; only the
+column count and a matching (square-ish) row height are computed in JS, from the
+content box. A collection tile's **size is driven by how many images its folder
+holds, relative to the rest of the library**: every folder's on-disk media count
+(`collection_image_counts`, a sync command so its directory reads stay off the
+async runtime) goes into a 10-bin **quantile** histogram (equal-frequency,
+top/bottom 5% trimmed — so the size mix is the same shape for any library, not
+squashed by a right-skewed one), and a collection's bin picks a **size tier**:
+small `2×2`, medium `3×2`, large `4×3` cells (~50 / 30 / 20% of collections). The
+`photos` table is deliberately *not* the count source — a registered-but-
+unimported folder has few/no rows and would collapse every tile to the smallest
+size. Orientation swaps the medium/large tiers to a portrait footprint (`2×3`,
+`3×4`), decided by probing several of the collection's own thumbnails (physically
+EXIF-rotated, so natural w/h is reliable; the catalog stores no dimensions);
+small tiles stay square, and the dense grid re-packs itself.
+
+Because every footprint is a small integer and 1×1 fillers plug the gaps,
+`grid-auto-flow: dense` composes tightly. Fillers are drawn from the collections'
+and piles' **own frames** (recent photos first, then per-scene nominees, then
+samples — so a fresh catalog with no develop history still fills), skipping
+frames already on screen as a cover/chip, and each is **verified to load before
+it is drawn** (a broken/missing thumbnail never lands in the grid). A dense-pack
+simulation (`packHeight`) sizes the filler count to complete a flush rectangle
+and at least fill the viewport. Collections and piles are never dropped to fit;
+the page scrolls if the essentials overrun. Hovering a stack scrubs between three
+of its frames, each at the angle it holds in the pile. `home_data` refetches on
 every visit (cached layout paints instantly first); the count histogram is
-fetched alongside and the tiles re-size to their real bins when it lands. The
-`TILE_TIERS` table and `HOME_UNIT_TARGET` at the top of the "home sizing" block
-in `library.js` are the tuning knobs.
+fetched alongside and the tiles re-size to their real bins when it lands. Resize
+is **debounced** — the `1fr` columns stretch fluidly during a drag, so the grid
+is only rebuilt once the drag pauses. The `TILE_TIERS` table and
+`HOME_UNIT_TARGET` at the top of the "home sizing" block in `library.js` are the
+tuning knobs.
 
 ### Import (`crates/ingest`, `app/src-tauri/src/ingest_cmds.rs`)
 
