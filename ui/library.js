@@ -1030,6 +1030,7 @@ function refreshLoupeAfterMove(remainingFilenames, movedRects, targetRect) {
     probeDrawerAspects(newPanel);
     layoutDrawer();
     paintQualityBadges();
+    paintTrophy(newPanel);
 
     newPanel.querySelectorAll("figure[data-file]").forEach((fig) => {
       const old = before.get(fig.dataset.file);
@@ -1154,6 +1155,7 @@ async function ensureQuality(path) {
     if (openCollection && openCollection.path !== path) return;
     qualityScores = scored;
     paintQualityBadges();
+    paintTrophy();
   } catch (e) {
     if (btn) btn.textContent = "Sharpness check failed";
     console.error(e);
@@ -1190,6 +1192,56 @@ function paintQualityBadges() {
       badge.title = `Quality ${shown}/4${reasons ? " — " + reasons : ""}`;
     } else if (badge) {
       badge.remove();
+    }
+  });
+}
+
+// Best-of-stack ranking (docs/design/best-of-stack.md). Order a pile's frames
+// best-first by rank_score, keeping capture order as the stable tiebreak and for
+// any unscored frames; returns { frames, winner }. No scores yet -> unchanged.
+function rankFrames(frames) {
+  const rankOf = (f) => {
+    const q = qualityScores[f.filename];
+    return q && typeof q.rank_score === "number" ? q.rank_score : null;
+  };
+  if (!frames.some((f) => rankOf(f) != null)) return { frames, winner: null };
+  const ordered = frames
+    .map((f, i) => ({ f, i, r: rankOf(f) }))
+    .sort((a, b) => {
+      const ar = a.r == null ? -1 : a.r;
+      const br = b.r == null ? -1 : b.r;
+      return br - ar || a.i - b.i; // stable: capture order breaks ties / trails unscored
+    })
+    .map((x) => x.f);
+  const w = rankOf(ordered[0]);
+  return { frames: ordered, winner: w != null ? ordered[0].filename : null };
+}
+
+// Crown the best-of-stack frame: the highest rank_score among the frames shown
+// gets a trophy. Painted next to the quality badges (same trigger points). Scope
+// to a panel when given, else the whole document.
+function paintTrophy(panel) {
+  const scope = panel || document;
+  let bestFile = null, best = -1;
+  scope.querySelectorAll(".frame-grid figure").forEach((fig) => {
+    const q = qualityScores[fig.dataset.file];
+    const r = q && typeof q.rank_score === "number" ? q.rank_score : null;
+    if (r != null && r > best) { best = r; bestFile = fig.dataset.file; }
+  });
+  scope.querySelectorAll(".frame-grid figure").forEach((fig) => {
+    const win = bestFile != null && fig.dataset.file === bestFile;
+    fig.classList.toggle("trophy", win);
+    let t = fig.querySelector(".trophy-badge");
+    if (win) {
+      if (!t) {
+        t = document.createElement("span");
+        t.className = "trophy-badge";
+        t.textContent = "🏆";
+        fig.appendChild(t);
+      }
+      t.title = `Best of this stack (rank ${best.toFixed(2)}/4)`;
+    } else if (t) {
+      t.remove();
     }
   });
 }
@@ -1477,10 +1529,15 @@ function expandStack(g, stackEl) {
   }
   removeLoupe();
   openGrouping = g.key;
-  loupeFrames = g.frames;
+  // Best-of-stack: render the pile best-first when scores exist (trophy + order
+  // appear on the open after scoring completes). g stays in canonical capture
+  // order; gd is the re-ordered view used for rendering + selection.
+  const ranked = rankFrames(g.frames);
+  const gd = Object.assign({}, g, { frames: ranked.frames });
+  loupeFrames = gd.frames;
   frameSelection = new Set();
   frameAnchor = null;
-  focusFile = g.frames[0] ? g.frames[0].filename : null;
+  focusFile = gd.frames[0] ? gd.frames[0].filename : null;
 
   const rect = stackEl ? stackEl.getBoundingClientRect() : null;
   const gg = document.querySelector(".groupings");
@@ -1510,7 +1567,7 @@ function expandStack(g, stackEl) {
       <span class="flag-legend"><b class="pick">⚑</b>&nbsp;P&nbsp;pick&nbsp;&nbsp;<b class="rej">✕</b>&nbsp;X&nbsp;reject&nbsp;&nbsp;U&nbsp;clear</span>
       <button class="btn" data-act="back" title="Close the stack (Esc)">Close</button>
     </header>
-    <div class="loupe-scroll">${framePanel(g)}</div>`;
+    <div class="loupe-scroll">${framePanel(gd)}</div>`;
   document.getElementById("view-library").appendChild(loupe);
   wireLoupeResize(loupe, g.uuid || g.key);
 
@@ -1527,10 +1584,15 @@ function expandStack(g, stackEl) {
       await pileUpdate({ uuid: g.uuid, images: null });
     };
   }
-  wireFrameFigures(g, panel);
+  wireFrameFigures(gd, panel);
   probeDrawerAspects(panel); // learn each frame's true aspect from its thumbnail
   layoutDrawer(); // initial justified layout (defaults until aspects load)
   paintQualityBadges(); // show sharpness marks if the pass has already run
+  paintTrophy(panel); // crown the best-of-stack frame if scores exist
+  // Score in the background if this collection isn't scored yet, so the trophy +
+  // best-first order appear "by default" without the Check-sharpness click
+  // (idempotent + cached; paints when the pass finishes).
+  if (!Object.keys(qualityScores).length) ensureQuality(openCollection.path);
 
   // Fly-out: FLIP the on-screen figures from the pile's rect into their cells.
   requestAnimationFrame(() => {

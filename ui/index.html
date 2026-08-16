@@ -813,6 +813,15 @@
     }
     .frame-grid figure.pick .flag-badge { color: var(--good); }
     .frame-grid figure.reject .flag-badge { color: var(--bad); }
+    /* best-of-stack winner: a trophy in the top-left corner (+ a gold ring in the
+       drawer). Shifts the pick/reject flag right so both read. */
+    .trophy-badge {
+      position: absolute; top: 5px; left: 7px; z-index: 7;
+      font-size: 16px; line-height: 1; pointer-events: none;
+      filter: drop-shadow(0 1px 3px rgba(0,0,0,.95));
+    }
+    .frame-grid figure.trophy .flag-badge { left: 32px; }
+    .stack-loupe .frame-grid figure.trophy { box-shadow: inset 0 0 0 3px rgba(217,164,65,.9); }
 
     /* settings */
     dialog {

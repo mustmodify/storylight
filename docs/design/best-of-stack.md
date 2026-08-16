@@ -1,0 +1,153 @@
+# Best-of-stack — automatic ranking + a picked winner
+
+**Status:** Draft v0.1 (2026-08-16, autonomous overnight session) · **Owner:** JW
+(challenge) · decisions here are this session's, flagged for JW's review.
+
+## The ask (JW, verbatim intent)
+
+> The app should pick a **first place** in each stack (show a **trophy icon** in
+> the corner) and **shuffle the others by default in order of "best"** — until a
+> user reorders it. "Best" is incredibly relative. Look at sharpness, whether the
+> subject(s) are well framed, blur, color, eyes open if there are people. Balance
+> all that.
+
+## Why this is North-Star work
+
+The North Star is *elevating the photographer's images and experience, centered
+on their vision.* Surfacing the frame most likely to be the keeper — and ordering
+a burst best-first — is elevation done invisibly: it saves the cull. Two
+constraints fall straight out of the principles:
+
+- **Progressive disclosure / not a black box.** The pick is a *suggestion*, always
+  overridable. A user reorder wins and sticks; the trophy never locks a choice.
+- **Tailored, not preset.** The ranking reads *this* burst (its own sharpness,
+  exposure, faces), not a fixed filter.
+
+## The core modeling decision — two different scores
+
+The existing frame score is **min-of-issues** ("weakest link" — a frame is only
+as good as its worst problem). That is the right shape for *acceptability* ("is
+this frame usable?") but the **wrong** shape for *ranking* ("which of these five
+usable frames is best?") — five frames that are all sharp and well-exposed would
+tie at the ceiling and rank arbitrarily.
+
+**Decision:** keep the min-issue score for the badge/acceptability, and add a
+separate **`rank_score`** — a weighted *combination* of signals — used only for
+ordering and picking the winner. They answer different questions and must not be
+collapsed. (Open for JW: whether the badge should stay min-issue or also show the
+composite.)
+
+## Signals
+
+### v1 — computable now, no ML model (this session targets these)
+
+Each signal returns a 0..1 sub-score; `rank_score` is their weighted sum, then
+scaled to 0–4 to match the existing scale.
+
+| Signal | How (CPU, from a downsampled decode / thumbnail) | Weight (initial guess) |
+|---|---|---|
+| **Sharpness** | existing variance-of-Laplacian metric (already validated) | **0.45** |
+| **Exposure** | luma histogram: penalize blown-highlight and crushed-shadow mass; penalize mean far from mid | **0.25** |
+| **Contrast / tonal spread** | histogram spread (5th–95th percentile range); reward a healthy range, don't over-reward | **0.15** |
+| **Colorfulness** | Hasler–Süsstrunk colorfulness; mild reward (punch), low weight so it can't dominate a technically better but muted frame | **0.15** |
+
+Weights are **guesses to be tuned** against a real burst — flagged for JW. They
+live in one `const` table so they're one edit to retune (and later, per the
+expert-spread idea #119, could be learned).
+
+### Deferred — need a model (documented, not built this session)
+
+The Issue model is already a **composite**, so these slot in as new issues/terms
+without reshaping anything:
+
+- **Faces + eyes-open + subject sharpness.** The single highest-value signal for
+  people shots ("eyes open if there are people"), and the one that most changes a
+  ranking. Needs a face/landmark detector — ties to **#80** (ONNX Runtime +
+  DirectML) and the embeddings stack (SPEC §L-5.9b). Until then, people-heavy
+  bursts rank on global sharpness/exposure only, which is a real limitation to
+  call out in the UI ("ranked on image quality; faces not yet considered").
+  **JW greenlit this as the next step, two-tier (see "Face model plan" below).**
+- **Subject framing / composition.** Rule-of-thirds / headroom / subject
+  centering needs subject or saliency detection. A weak proxy (where the
+  high-detail region sits) is possible but noisy; deferring rather than shipping a
+  misleading heuristic.
+
+## Face model plan (two-tier) — JW's direction, 2026-08-16
+
+JW: "yes face model. I want a **lightweight version** and then an **add-200MB-or-
+2GB-or-whatever version** which we'll add to GitHub and can be downloaded by the
+app separately (if that's reasonable / feasible)." It is feasible, and it's
+already the shape SPEC anticipates:
+
+- **SPEC N-7** plans for ONNX models "downloaded on first use (~200 MB)", and
+  **SPEC §3 / §13** commit to ONNX Runtime + DirectML (any DX12 GPU, CPU
+  fallback, no CUDA) with SAM 2 / MobileSAM as reuse. So a downloaded model tier
+  is the intended design, not a new direction.
+- **Distribution is feasible via GitHub Release assets:** up to **2 GB per file**,
+  no Git-LFS needed, served over CDN. Repo files are capped at 100 MB, so the
+  heavy model must be a *Release asset*, never a committed repo file. The light
+  model (single-digit MB) can ship inside the app.
+
+**Tier 1 — light, bundled, always available.** A tiny face detector + a cheap
+eyes-open read, shipped in the installer so ranking works offline on first run:
+- Detector candidates: **YuNet** (~0.3 MB ONNX, OpenCV's, fast on CPU) or
+  **BlazeFace** (~1.5 MB). 
+- Eyes-open: 5-point landmarks → **eye-aspect-ratio (EAR)**, or a small
+  open/closed-eye classifier. Cheap, good enough to catch blinks.
+- Runs on ONNX Runtime (CPU or DirectML). This is the first concrete use of #80.
+
+**Tier 2 — heavy, downloaded on demand from GitHub Releases.** Better detection
+in hard light, dense groups, profiles; proper landmark/attribute model (eyes-open
+confidence, gaze, maybe expression). 100 MB – 2 GB.
+- Downloaded on first use to `%LOCALAPPDATA%\Storylight\models\<name>-<ver>/`,
+  **verified by blake3** against a manifest, cached; **falls back to Tier 1** when
+  absent or offline. A models manifest (name, url, sha, bytes) ships with the app.
+- Surfaced as a one-time "Download the better face model (NNN MB)?" — progressive
+  disclosure; never silent, never required.
+
+**How faces enter the rank score.** A conditional term, not a fixed weight: when a
+face is detected, an `eyes` / `subject` sub-score joins the composite and takes a
+**high** weight (blinks/soft-eyes should sink an otherwise-clean frame), with the
+global terms renormalized; when no face is present, the current weights stand
+unchanged. Also feeds the Issue model (an `"eyes-closed"` / `"subject-soft"`
+Issue), so the acceptability badge benefits too. **Current v1 weights are
+unchanged** (no face term yet) — the slot is designed, not yet wired.
+
+**Not built tonight** (scope honesty): the ONNX runtime seam, the model download/
+verify/cache path, and the detectors are the #80 body of work — a real multi-step
+effort. Tonight leaves the ranking composite ready to receive the face term and
+this plan recorded.
+
+## Winner + ordering behavior
+
+- **Trophy** on `rank_score` #1 within a pile (corner badge, like the quality
+  badge). Ties broken by sharpness, then filename (stable).
+- **Default order** = `rank_score` desc, applied at display time in the drawer
+  (and, if cheap, the stack's cover becomes the winner — a nice "the pile shows
+  its best frame" touch).
+- **User override wins.** Once the user reorders a pile (drag — ties to **#131**
+  position/`piles.position`), the auto-sort is suppressed for that pile (a
+  `user_ordered` flag). v1 without #131 persistence: auto-sort only, and a manual
+  reorder is a follow-up — documented, not silently missing.
+
+## Automatic vs. on-demand
+
+JW said "by default," i.e. automatic. Ideal end state: the ranking runs as a
+**background chore** (tasks.rs `Spec`, health-gated) when a collection is scanned,
+cached like sharpness, so opening a pile is instant. v1 this session: compute in
+the existing quality pass and cache; wire the drawer to use cached scores and
+fall back to computing on open. Making it a first-class background pass is the
+productionization step.
+
+## Open questions for JW (answer in the morning)
+
+1. **Weights.** Do the v1 weights feel right, or should sharpness dominate even
+   more? Should colorfulness count at all (some keepers are deliberately muted)?
+2. **Faces.** Is standing up the face/eyes model (#80 / ONNX-DirectML) the next
+   priority here? Without it, people bursts rank on global signals only.
+3. **Badge.** Keep the min-issue "acceptability" badge, show the composite
+   rank_score, or both?
+4. **Cover.** Should the stack's cover on the collection grid become the winner
+   frame, or stay the first-shot frame?
+5. **Scope of auto-order.** Best-first in the drawer only, or also renumber/re-lay
+   the collection grid stacks by their winner's score?
