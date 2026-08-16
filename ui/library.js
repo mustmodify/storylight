@@ -1373,20 +1373,22 @@ function expandStack(g, stackEl) {
   loupe.className = "stack-loupe entering";
   loupe.innerHTML = `
     <header class="loupe-head">
-      <button class="btn" data-act="back">‹ Back</button>
-      <h2>${esc(title)}</h2>
+      <h2 class="loupe-title" title="Click to name this stack">${esc(title)}</h2>
       <span class="loupe-sub">${g.count} photo${g.count === 1 ? "" : "s"}</span>
       <button class="link" data-act="dissolve" style="display:none"
               title="Un-keep this pile: return its frames to draft piles">Dissolve pile</button>
       <span style="flex:1"></span>
       <span class="sel-count" data-sel-count></span>
       <span class="flag-legend"><b class="pick">⚑</b>&nbsp;P&nbsp;pick&nbsp;&nbsp;<b class="rej">✕</b>&nbsp;X&nbsp;reject&nbsp;&nbsp;U&nbsp;clear</span>
+      <button class="btn" data-act="back" title="Close the stack (Esc)">Close</button>
     </header>
     <div class="loupe-scroll">${framePanel(g)}</div>`;
   document.getElementById("view-library").appendChild(loupe);
 
   const panel = loupe.querySelector(".frame-panel");
   loupe.querySelector('[data-act="back"]').onclick = () => closeLoupe();
+  // Click the title to name/rename the stack — the same act as on the grid.
+  loupe.querySelector(".loupe-title").onclick = () => beginLoupeRename(g, loupe);
   const dissolve = loupe.querySelector('[data-act="dissolve"]');
   if (g.is_pile) {
     dissolve.style.display = "";
@@ -1989,6 +1991,75 @@ function beginGroupingRename(g, root) {
   input.onblur = () => commit(true);
 }
 
+/// Rename the open stack from its drawer title — the same act as clicking a
+/// stack's name on the grid (beginGroupingRename), but it keeps the drawer open
+/// and updates the title + crumb in place instead of re-rendering the grid.
+function beginLoupeRename(g, loupe) {
+  const h2 = loupe.querySelector(".loupe-title");
+  if (!h2) return;
+  const input = document.createElement("input");
+  input.className = "grouping-name-input loupe-title-input";
+  input.value = g.name || "";
+  input.placeholder = timeRange(g.start, g.end);
+  h2.replaceWith(input);
+  input.focus();
+  input.select();
+
+  const restoreTitle = (shown) => {
+    const nh = document.createElement("h2");
+    nh.className = "loupe-title";
+    nh.title = "Click to name this stack";
+    nh.textContent = shown;
+    nh.onclick = () => beginLoupeRename(g, loupe);
+    input.replaceWith(nh);
+    // Keep the breadcrumb's last segment in step with the title.
+    if (openCollection) {
+      $("library-crumbs").innerHTML =
+        `<button id="crumb-catalog">Library</button><span>›</span>` +
+        `<button id="crumb-coll">${esc(openCollection.name)}</button><span>›</span>` +
+        `<span>${esc(shown)}</span>`;
+      $("crumb-catalog").onclick = () => { closeLoupe(); renderLibraryRoot(); };
+      $("crumb-coll").onclick = () => closeLoupe();
+    }
+  };
+
+  let settled = false;
+  const commit = async (save) => {
+    if (settled) return;
+    settled = true;
+    if (save) {
+      const name = input.value.trim();
+      try {
+        if (name && !g.is_pile && g.uuid) {
+          // Naming a draft keeps it: record the name and re-set its own members
+          // as a user edit (promotes draft → kept), same as beginGroupingRename.
+          await invoke("library_name_grouping", { key: g.key, name });
+          groupings = await invoke("library_update_pile", {
+            path: openCollection.path,
+            actor: "user",
+            uuid: g.uuid,
+            images: g.frames.map((f) => f.filename),
+          });
+          groupingsCache.set(openCollection.path, groupings);
+        } else {
+          await invoke("library_name_grouping", { key: g.key, name: input.value });
+        }
+        g.name = name || null;
+        slog(`stack renamed: ${name || "(cleared)"}`);
+      } catch (e) {
+        slog(`stack rename failed: ${e}`, "error");
+      }
+    }
+    restoreTitle(g.name || timeRange(g.start, g.end));
+  };
+
+  input.onkeydown = (e) => {
+    if (e.key === "Enter") commit(true);
+    if (e.key === "Escape") commit(false);
+  };
+  input.onblur = () => commit(true);
+}
+
 function updateGroupingMergeBar() {
   let bar = $("gmerge-bar");
   if (selectedGroupings.size < 2) {
@@ -2151,6 +2222,24 @@ window.addEventListener("mouseup", (e) => {
 // the back button from its own window procedure instead (viewport_wndproc in
 // main.rs); this is the JS half of that path.
 listen("viewport://mouse-back", () => goBack());
+
+// Click on the collection (outside the open stack drawer) closes the drawer.
+// Uses pointerdown, capture-phase, scoped to the collection body: a drag OUT of
+// the drawer starts inside it, so it's naturally excluded (and stays open, per
+// spec), and header chrome / the cog / tabs / dialogs are untouched. Stopping
+// propagation keeps the underlying stack from also opening on this same press.
+document.addEventListener(
+  "pointerdown",
+  (e) => {
+    if (!document.body.classList.contains("loupe-open")) return;
+    const loupe = document.querySelector(".stack-loupe");
+    if (!loupe || loupe.contains(e.target)) return;
+    if (!e.target.closest("#library-body")) return; // only the collection area
+    e.stopPropagation();
+    closeLoupe();
+  },
+  true
+);
 
 // -------------------------------------------------- rubber-band multi-select
 // Click-drag over empty space (not on a tile — that gesture belongs to the
