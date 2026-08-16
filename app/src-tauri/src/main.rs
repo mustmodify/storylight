@@ -462,8 +462,8 @@ fn lightroom_running() -> bool {
 /// Publish which screen the UI is on, for the `current_screen_type` MCP tool.
 /// Fire-and-forget from `reportScreen()` in ui/main.js on every view change.
 ///
-/// This only updates memory; `uistate::serve` hands the value to whoever asks
-/// over the named pipe. Nothing is written to disk, so there is no stale
+/// This only updates memory; the in-process MCP server reads the cell directly
+/// (app/src-tauri/src/mcp.rs). Nothing is written to disk, so there is no stale
 /// last-known-screen to mislead a reader after the app closes.
 #[tauri::command]
 fn ui_screen_report(state: tauri::State<'_, UiScreen>, screen: String, detail: Option<String>) {
@@ -473,13 +473,13 @@ fn ui_screen_report(state: tauri::State<'_, UiScreen>, screen: String, detail: O
     }
 }
 
-/// The UI's last reported screen, shared with the pipe server thread.
+/// The UI's last reported screen, shared with the MCP server thread.
 struct UiScreen(uistate::Shared);
 
 // ------------------------------------------------- Claude Code MCP setup
 
 /// Where Claude Code keeps its user-level config. Not under %APPDATA%, so it
-/// is not subject to the MSIX redirection described on `uistate`.
+/// is not subject to the MSIX redirection described in docs/app.md.
 fn claude_config_path() -> Option<PathBuf> {
     std::env::var_os("USERPROFILE").map(|h| PathBuf::from(h).join(".claude.json"))
 }
@@ -504,10 +504,13 @@ fn claude_code_status() -> ClaudeStatus {
         .and_then(|p| std::fs::read_to_string(p).ok())
         .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
         .and_then(|v| v.get("mcpServers")?.get("storylight").cloned());
-    let exe = std::env::current_exe().ok();
-    let current = match (&entry, &exe) {
-        (Some(e), Some(exe)) => {
-            e.get("command").and_then(|c| c.as_str()) == Some(&exe.to_string_lossy())
+    // The registered command should point at the thin relay next to the app.
+    let relay = std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(|d| d.join("storylight-mcp.exe")));
+    let current = match (&entry, &relay) {
+        (Some(e), Some(relay)) => {
+            e.get("command").and_then(|c| c.as_str()) == Some(&*relay.to_string_lossy())
         }
         _ => false,
     };
@@ -541,9 +544,15 @@ fn claude_code_setup() -> Result<String, String> {
     let bak = cfg.with_extension("json.storylight-bak");
     std::fs::write(&bak, &text).map_err(|e| format!("Writing backup {}: {e}", bak.display()))?;
 
+    // Register the thin relay next to the app, not the app itself: the MCP server
+    // lives in the running app; the relay only pumps bytes to it over a pipe.
+    let relay = exe
+        .parent()
+        .map(|d| d.join("storylight-mcp.exe"))
+        .ok_or("Could not locate storylight-mcp next to Storylight.")?;
     let entry = serde_json::json!({
-        "command": exe.to_string_lossy(),
-        "args": ["--mcp"],
+        "command": relay.to_string_lossy(),
+        "args": [],
     });
     let already = root.get("mcpServers").and_then(|m| m.get("storylight")).is_some();
     root.as_object_mut()
@@ -558,7 +567,7 @@ fn claude_code_setup() -> Result<String, String> {
     storylight_ingest::write_atomic(&cfg, body.as_bytes())
         .map_err(|e| format!("Writing {}: {e}", cfg.display()))?;
 
-    applog::sys(&format!("registered MCP server with Claude Code: {}", exe.display()));
+    applog::sys(&format!("registered MCP relay with Claude Code: {}", relay.display()));
     Ok(if already {
         "Updated — the recorded path now points at this copy of Storylight. Restart Claude Code.".into()
     } else {
@@ -678,11 +687,18 @@ async fn thumb_response(uri: &str) -> tauri::http::Response<Vec<u8>> {
 }
 
 fn main() {
-    // `--mcp` turns this same executable into an MCP server on stdin/stdout
-    // for Claude Code. Branch before applog and before Tauri: no log file, no
-    // window, nothing on stdout but JSON-RPC.
+    // `--mcp` used to turn this exe into a second MCP process (its own catalog,
+    // its own copy of the app). That is retired: the MCP server now lives in the
+    // running app and is reached by the tiny `storylight-mcp` relay. An old
+    // registration still passing --mcp lands here — say so and exit, rather than
+    // launching a second app window.
     if std::env::args().any(|a| a == "--mcp") {
-        std::process::exit(mcp::serve());
+        eprintln!(
+            "`storylight.exe --mcp` is retired: the MCP server now lives in the running app. \
+             Re-run Setup in Storylight's Advanced settings so Claude Code launches \
+             `storylight-mcp` (the thin relay) instead."
+        );
+        std::process::exit(1);
     }
     applog::init();
     // Third-party decoder panics we already catch must not flood the log.
@@ -775,9 +791,13 @@ fn main() {
             // named pipe. The thread blocks on connections forever, so it gets
             // its own; it holds only this Arc, nothing Tauri-owned.
             let screen: uistate::Shared = std::sync::Arc::new(Mutex::new(None));
+            // The MCP server, hosted in THIS process (never a second app), reached
+            // over a named pipe by the thin `storylight-mcp` relay. Its own thread
+            // (it blocks on connections forever); holds only clones of the catalog
+            // Arc and the live screen state.
             {
-                let screen = screen.clone();
-                std::thread::spawn(move || uistate::serve(screen));
+                let ctx = mcp::McpCtx { catalog: catalog.clone(), screen: screen.clone() };
+                std::thread::spawn(move || mcp::serve_pipe(ctx));
             }
             app.manage(UiScreen(screen));
             app.manage(CatalogState(catalog));

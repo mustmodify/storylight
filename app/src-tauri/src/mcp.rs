@@ -1,30 +1,36 @@
-//! MCP server (stdio transport) — `storylight.exe --mcp`.
+//! MCP server — hosted **inside the running Storylight app**, reached over a
+//! named pipe by the thin `storylight-mcp` relay (crates/mcp-proxy).
 //!
-//! Claude Code launches the app with this flag as a subprocess and speaks
-//! JSON-RPC 2.0 over stdin/stdout, one JSON object per line. `main` branches
-//! here before Tauri is touched, so no window is created.
+//! The server logic lives here; [`serve_pipe`] runs it on a background thread of
+//! the GUI process, using the app's own catalog handle and live UI-screen state.
+//! Nothing spawns a second copy of the app (JW's requirement) — the relay is a
+//! dependency-free byte pump, so it starts instantly, never opens the catalog,
+//! and never locks `storylight.exe`. Because the reads happen in the user's own
+//! app process, the MSIX %APPDATA% redirection that bites a spawned process does
+//! not apply (docs/incident-2026-08-08-appdata-and-review.md).
 //!
-//! It lives in the app binary rather than a script or a side binary because
-//! that is the one executable a Storylight install is guaranteed to have.
-//! A `windows_subsystem = "windows"` build still does piped stdio — the
-//! subsystem flag only decides whether Windows allocates a console — so the
-//! release build serves this identically to the debug build.
-//!
-//! Deliberately silent: no applog init, no file writes, no window. This
-//! process is spawned by Claude Code and therefore inherits its MSIX package
-//! identity, so anything it wrote under %APPDATA% would land in a redirected
-//! container the user's own app never reads
-//! (docs/incident-2026-08-08-appdata-and-review.md).
-//!
-//! It reaches the running window over a named pipe — see `uistate`.
+//! Transport: JSON-RPC 2.0, one JSON object per line, over
+//! `\\.\pipe\storylight-mcp`. Server→client notifications ride the same pipe, so
+//! the app can later forward bus events (e.g. "ranks ready") as MCP notifications
+//! without the relay needing any logic.
 
 use std::io::{BufRead, Write};
+use std::sync::Arc;
 
 use serde_json::{json, Value};
 
+use storylight_catalog::Catalog;
 use storylight_ingest::pathkey;
 
 use crate::uistate;
+
+/// What the pipe server needs to answer a request: the app's shared catalog
+/// handle (reads only — WAL lets these run alongside the app's own writes) and
+/// the live UI-screen state the webview keeps updated.
+pub struct McpCtx {
+    pub catalog: Arc<Catalog>,
+    pub screen: uistate::Shared,
+}
 
 const SCREENS: [&str; 6] =
     ["welcome", "import", "collections", "collection", "stack", "develop"];
@@ -33,9 +39,12 @@ const SCREENS: [&str; 6] =
 /// isn't running" is a normal answer, not an error. Because the answer comes
 /// off a live pipe rather than a file, there is no staleness to reason about
 /// — either the running app replies, or nothing is listening.
-fn current_screen() -> String {
-    let Some(raw) = uistate::query() else {
-        return "unknown — Storylight is not running (nothing is listening on its UI pipe). Launch the app and navigate once."
+fn current_screen(screen: &uistate::Shared) -> String {
+    // We run inside the app now, so "is it running" is always yes — just read the
+    // live screen state directly instead of over a pipe.
+    let raw = screen.lock().ok().and_then(|s| s.clone());
+    let Some(raw) = raw else {
+        return "unknown — the app is running but has not reported a screen yet. Navigate once."
             .into();
     };
     let v: Value = match serde_json::from_str(&raw) {
@@ -130,24 +139,11 @@ fn tools() -> Value {
     ])
 }
 
-/// Open the catalog from this short-lived process.
-///
-/// The `--mcp` process is not the GUI, and does not need to be: SQLite in WAL
-/// mode lets a reader work while the app writes, which is exactly why the
-/// catalog is in WAL. Only `current_screen_type` needs the running window,
-/// because "what is on screen" exists nowhere else.
-fn catalog() -> Result<storylight_catalog::Catalog, String> {
-    storylight_catalog::Catalog::open_default()
-        .map(|(c, _)| c)
-        .map_err(|e| format!("could not open the catalog: {e}"))
-}
-
 fn text_reply(body: String) -> Value {
     json!({ "content": [{ "type": "text", "text": body }] })
 }
 
-fn list_collections() -> Result<Value, String> {
-    let cat = catalog()?;
+fn list_collections(cat: &Catalog) -> Result<Value, String> {
     let rows = cat.collections_with_ids().map_err(|e| e.to_string())?;
     if rows.is_empty() {
         return Ok(text_reply("The catalog has no collections yet.".into()));
@@ -161,8 +157,7 @@ fn list_collections() -> Result<Value, String> {
     Ok(text_reply(out))
 }
 
-fn list_catalog_sheets(collection_id: &str) -> Result<Value, String> {
-    let cat = catalog()?;
+fn list_catalog_sheets(cat: &Catalog, collection_id: &str) -> Result<Value, String> {
     let Some(row) = cat.collection_row_for_uuid(collection_id).map_err(|e| e.to_string())? else {
         return Err(format!("No collection with id {collection_id}. Use list_collections."));
     };
@@ -203,11 +198,10 @@ fn fmt_stamp(secs: Option<i64>) -> String {
     }
 }
 
-fn list_capture_times(collection_id: &str, limit: usize) -> Result<Value, String> {
+fn list_capture_times(cat: &Catalog, collection_id: &str, limit: usize) -> Result<Value, String> {
     use storylight_ingest::capture;
 
-    let cat = catalog()?;
-    let dir = collection_dir(&cat, collection_id)?;
+    let dir = collection_dir(cat, collection_id)?;
     let mut files: Vec<_> = std::fs::read_dir(&dir)
         .map_err(|e| format!("could not read {}: {e}", pathkey::display(&dir)))?
         .filter_map(|e| e.ok())
@@ -252,9 +246,8 @@ fn list_capture_times(collection_id: &str, limit: usize) -> Result<Value, String
     Ok(text_reply(out))
 }
 
-fn get_sheet(stack_id: &str, tile: u32) -> Result<Value, String> {
+fn get_sheet(cat: &Catalog, stack_id: &str, tile: u32) -> Result<Value, String> {
     use base64::Engine;
-    let cat = catalog()?;
     let Some(pile) = cat.pile_by_uuid(stack_id).map_err(|e| e.to_string())? else {
         return Err(format!("No stack with id {stack_id}. Use list_catalog_sheets."));
     };
@@ -309,7 +302,7 @@ Shown as placeholders, not decodable: {}
 
 /// Build the reply to one request, or `None` for a notification (which must
 /// never be answered — an id-less message gets no response at all).
-fn respond(msg: &Value) -> Option<Value> {
+fn respond(msg: &Value, ctx: &McpCtx) -> Option<Value> {
     let id = msg.get("id").cloned();
     let method = msg.get("method").and_then(|m| m.as_str()).unwrap_or("");
     let is_notification = matches!(id, None | Some(Value::Null));
@@ -342,20 +335,24 @@ fn respond(msg: &Value) -> Option<Value> {
             let text = |k: &str| args.and_then(|a| a.get(k)).and_then(|v| v.as_str());
 
             let result = match name {
-                Some("current_screen_type") => Ok(text_reply(current_screen())),
-                Some("list_collections") => list_collections(),
+                Some("current_screen_type") => Ok(text_reply(current_screen(&ctx.screen))),
+                Some("list_collections") => list_collections(&ctx.catalog),
                 Some("list_catalog_sheets") => match text("collection_id") {
-                    Some(id) => list_catalog_sheets(id),
+                    Some(id) => list_catalog_sheets(&ctx.catalog, id),
                     None => Err("collection_id is required (see list_collections).".into()),
                 },
                 Some("list_capture_times") => match text("collection_id") {
-                    Some(id) => {
-                        list_capture_times(id, int("limit").unwrap_or(20).clamp(1, 500) as usize)
-                    }
+                    Some(id) => list_capture_times(
+                        &ctx.catalog,
+                        id,
+                        int("limit").unwrap_or(20).clamp(1, 500) as usize,
+                    ),
                     None => Err("collection_id is required (see list_collections).".into()),
                 },
                 Some("get_sheet") => match text("stack_id") {
-                    Some(id) => get_sheet(id, int("tile").unwrap_or(420).clamp(120, 1024) as u32),
+                    Some(id) => {
+                        get_sheet(&ctx.catalog, id, int("tile").unwrap_or(420).clamp(120, 1024) as u32)
+                    }
                     None => Err("stack_id is required (see list_catalog_sheets).".into()),
                 },
                 other => {
@@ -375,28 +372,88 @@ fn respond(msg: &Value) -> Option<Value> {
     }
 }
 
-/// Serve until stdin closes. Returns the process exit code.
-pub fn serve() -> i32 {
-    let stdin = std::io::stdin();
-    let mut stdout = std::io::stdout();
-    for line in stdin.lock().lines() {
+/// Host the MCP server on a duplex named pipe, forever, on a background thread of
+/// the running app. One client (the `storylight-mcp` relay) at a time — accept a
+/// connection, serve JSON-RPC lines until it disconnects, then accept the next.
+/// A pipe-creation failure is not fatal: the feature goes dark and we back off.
+#[cfg(windows)]
+pub fn serve_pipe(ctx: McpCtx) {
+    use std::os::windows::io::FromRawHandle;
+    use windows::core::{w, PCWSTR};
+    use windows::Win32::Foundation::INVALID_HANDLE_VALUE;
+    // PIPE_ACCESS_* live under Storage::FileSystem (as in uistate.rs); the pipe
+    // TYPE/MODE flags live under System::Pipes.
+    use windows::Win32::Storage::FileSystem::PIPE_ACCESS_DUPLEX;
+    use windows::Win32::System::Pipes::{
+        ConnectNamedPipe, CreateNamedPipeW, PIPE_READMODE_BYTE, PIPE_TYPE_BYTE,
+        PIPE_UNLIMITED_INSTANCES, PIPE_WAIT,
+    };
+    // Must match crates/mcp-proxy. NT object namespace — not %APPDATA%-redirected.
+    const PIPE_NAME: PCWSTR = w!(r"\\.\pipe\storylight-mcp");
+
+    crate::applog::sys("MCP pipe server starting");
+    loop {
+        let handle = unsafe {
+            CreateNamedPipeW(
+                PIPE_NAME,
+                PIPE_ACCESS_DUPLEX,
+                PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT,
+                PIPE_UNLIMITED_INSTANCES,
+                65536,
+                65536,
+                0,
+                None,
+            )
+        };
+        if handle == INVALID_HANDLE_VALUE {
+            crate::applog::warn(
+                "sys",
+                &format!("MCP pipe unavailable: {}", std::io::Error::last_os_error()),
+            );
+            std::thread::sleep(std::time::Duration::from_secs(5));
+            continue;
+        }
+        // Block until the relay connects. ERROR_PIPE_CONNECTED (a client that
+        // raced in) is success, so we ignore the result like the UI pipe does.
+        let _ = unsafe { ConnectNamedPipe(handle, None) };
+        // Own the handle as a std File for line-framed JSON-RPC I/O; dropping it
+        // at the end of the connection closes this instance, and the loop makes a
+        // fresh one for the next client.
+        let file = unsafe { std::fs::File::from_raw_handle(handle.0 as _) };
+        serve_conn(file, &ctx);
+    }
+}
+
+/// Serve one connected client: JSON-RPC, one object per line, until EOF.
+#[cfg(windows)]
+fn serve_conn(file: std::fs::File, ctx: &McpCtx) {
+    let mut writer = match file.try_clone() {
+        Ok(w) => w,
+        Err(_) => return,
+    };
+    let reader = std::io::BufReader::new(file);
+    for line in reader.lines() {
         let Ok(line) = line else { break };
         if line.trim().is_empty() {
             continue;
         }
         let reply = match serde_json::from_str::<Value>(&line) {
-            Ok(msg) => respond(&msg),
+            Ok(msg) => respond(&msg, ctx),
             Err(_) => Some(json!({
                 "jsonrpc":"2.0","id":Value::Null,
                 "error":{"code":-32700,"message":"Parse error"}
             })),
         };
         if let Some(reply) = reply {
-            // A broken pipe means the client is gone; stop rather than spin.
-            if writeln!(stdout, "{reply}").is_err() || stdout.flush().is_err() {
-                return 0;
+            // A broken pipe means the relay (or app) is gone; drop the client and
+            // go back to accepting.
+            if writeln!(writer, "{reply}").is_err() || writer.flush().is_err() {
+                break;
             }
         }
     }
-    0
 }
+
+/// Non-Windows stub: a Unix port swaps the named pipe for a socket here.
+#[cfg(not(windows))]
+pub fn serve_pipe(_ctx: McpCtx) {}

@@ -1,0 +1,17 @@
+[package]
+name = "storylight-mcp"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-or-later"
+
+# The MCP relay: a deliberately tiny, dependency-free binary. Claude Code spawns
+# THIS as its MCP server; it does nothing but pump JSON-RPC bytes between its own
+# stdio and the running Storylight app's MCP named pipe. No app logic, no catalog,
+# no GUI deps — so it starts instantly and never locks storylight.exe. The real
+# server lives in the running app (JW's requirement: MCP must not be a second copy
+# of the app).
+[[bin]]
+name = "storylight-mcp"
+path = "src/main.rs"
+
+[dependencies]

@@ -4928,6 +4928,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "storylight-mcp"
+version = "0.1.0"
+
+[[package]]
 name = "storylight-metrics"
 version = "0.1.0"
 dependencies = [
