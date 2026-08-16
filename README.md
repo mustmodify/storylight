@@ -152,6 +152,13 @@ Be honest with yourself about these; they're where the dragons are.
   (`catalog.slcat`) with LR-compatible XMP sidecars; Develop edits persist per
   photo. It landed recently — treat its edges (migration, corruption rebuild,
   sidecar interop) as needing real-world mileage. See @docs/architecture/data.md.
+- **Colour is managed now, and it wasn't before.** Until 2026-08-15 the
+  pipeline showed raw camera RGB as though it were already sRGB — no camera
+  matrix at all, which was the single biggest reason a photo looked different
+  here than in another raw developer. It now applies the camera's own measured
+  profile, picks the matrix for the light the photo was shot under, and can
+  read Adobe's `.dcp` profiles complete with their tone curve and
+  hue/saturation tables. Selectable in Develop. @docs/design/color-profiles.md
 - **The demosaic is GPU but simple** — a WGSL compute pass collapses each Bayer
   quad to one pixel at half resolution in a few ms (was ~950 ms on the CPU).
   Quality-grade interpolation (AMaZE/RCD) and full-res-for-zoom are still ahead.

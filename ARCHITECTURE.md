@@ -90,6 +90,15 @@ worth knowing before touching either:
   newer build is refused rather than downgraded. Never edit a migration that
   has shipped — add the next one.
 
+Colour lives in two modules of the pipeline crate, and the order they run in
+matters: @crates/pipeline/src/color.rs turns the camera's own numbers into real
+colour (a measured matrix, chosen for the light the photo was shot under), and
+@crates/pipeline/src/dcp.rs reads Adobe's profiles including their *taste* —
+the tone curve and hue/saturation tables. The taste is not optional garnish:
+Adobe's matrix is deliberately conservative and the tables carry the
+saturation, so a DCP rendered without them is flatter than no profile at all.
+Both run inside the demosaic, so everything downstream sees corrected colour.
+
 Source anchors: pipeline @crates/pipeline/src/lib.rs · ingest
 @crates/ingest/src/lib.rs · library @crates/library/src/lib.rs · shell
 @app/src-tauri/src/main.rs.
