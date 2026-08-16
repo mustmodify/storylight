@@ -203,34 +203,17 @@ mod dxgi {
     }
 }
 
-// PLACEHOLDER thresholds, like the rest of the crate — not yet calibrated.
+// Continuous scores like the rest of the crate: 4.0 optimal, decaying to 0 under
+// pressure. Knee points are a first calibration, not fitted (#47).
 
 /// Score a "fraction in use" reading (utilisation or VRAM): more used = worse.
+/// 4.0 until half-used, decaying to 0 as it approaches full.
 fn score_fraction_used(frac: f32) -> Score {
-    Score::from_points(if frac < 0.50 {
-        4.0
-    } else if frac < 0.70 {
-        3.0
-    } else if frac < 0.85 {
-        2.0
-    } else if frac < 0.95 {
-        1.0
-    } else {
-        0.0
-    })
+    Score::from_points(4.0 * (1.0 - crate::ramp(frac, 0.5, 0.95)))
 }
 
-/// Score a die temperature: hotter = worse. Rough consumer-GPU bands.
+/// Score a die temperature: hotter = worse. 4.0 up to ~60°C, decaying to 0 by
+/// ~90°C. Rough consumer-GPU range.
 fn score_temp(temp_c: f32) -> Score {
-    Score::from_points(if temp_c < 60.0 {
-        4.0
-    } else if temp_c < 75.0 {
-        3.0
-    } else if temp_c < 83.0 {
-        2.0
-    } else if temp_c < 90.0 {
-        1.0
-    } else {
-        0.0
-    })
+    Score::from_points(4.0 * (1.0 - crate::ramp(temp_c, 60.0, 90.0)))
 }

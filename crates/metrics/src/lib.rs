@@ -156,70 +156,51 @@ impl Health {
 
 // ------------------------------------------------------------ scoring
 
-// NOTE: these thresholds are a SANITY-CHECKED BASELINE, not yet a fitted metric.
-// Unlike the sharpness thresholds (fitted to hand-labelled frames), these were
-// only eyeballed against one real machine (2026-08-16, 12-core / 15 GiB): at
-// idle it reads green (CPU A, memory/storage B), and under synthetic CPU
-// saturation (~88% busy) the processor score steps cleanly to 0/F/red — so the
-// bands transition sanely and the dispatch gate (`tasks::gate`) reads red when
-// the CPU is pegged, which is what it should do. What is STILL not done:
-//   - calibration under real Storylight load (a live scan/import), not a
-//     synthetic CPU burn — the numbers below have never seen the actual
-//     fingerprint/thumbnail workload the gate exists to police;
-//   - memory and storage bands were reasoned about, not driven to their edges
-//     (pushing a machine to low RAM / full disk to observe them is unsafe here);
-//   - GPU now reads on Windows (the DXGI VRAM-budget probe, #48 — verified on an
-//     RTX 2060), but its VRAM bands are placeholders like the rest, and util/
-//     temperature are still absent. Non-Windows still reads Unknown.
-// The `examples/health_check` harness prints raw readings beside scores (run it
-// during a real scan). Treat the bands below as a validated-shape starting
-// point; refit the numbers before leaning hard on them.
+// The scores are CONTINUOUS, not stepped: 4.0 is *optimal* — the score a healthy
+// machine at light load should actually read — and it decays smoothly toward 0
+// as a resource comes under real pressure (design §7: "a decimal … 4.0 less 0.1
+// for every …"). An earlier stepped version topped out low (a normal 45%-free
+// machine capped at 3.0, and `min` pinned the whole machine there), which read as
+// "why isn't it 4?"; these curves fix that and give the in-between values (3.6,
+// 2.8, …) the decimal score was always meant to carry.
+//
+// The knee points are still a first calibration against one machine (12-core /
+// 15 GiB / RTX 2060), not fitted to real Storylight load — but the *shape* now
+// matches the intent, and the gate still reads red under genuine saturation
+// (~88% CPU → ~0.1). `examples/health_check` prints raw readings beside scores;
+// refit the knees before leaning hard on them (#47).
 
-/// Score CPU load: `busy` is the average across cores, 0.0..=100.0.
+/// Map `x` from `lo`..`hi` onto 0.0..1.0, clamped (lo→0, hi→1). The building
+/// block for the continuous scores.
+pub(crate) fn ramp(x: f32, lo: f32, hi: f32) -> f32 {
+    ((x - lo) / (hi - lo)).clamp(0.0, 1.0)
+}
+
+/// Score CPU load: 4.0 up to light load (~10% busy), decaying to 0 as the cores
+/// saturate (~90%). `busy` is the average across cores, 0.0..=100.0.
 fn score_processor(busy: f32) -> Score {
-    Score::from_points(if busy < 25.0 {
-        4.0
-    } else if busy < 50.0 {
-        3.0
-    } else if busy < 70.0 {
-        2.0
-    } else if busy < 85.0 {
-        1.0
-    } else {
-        0.0
-    })
+    Score::from_points(4.0 * (1.0 - ramp(busy, 10.0, 90.0)))
 }
 
-/// Score memory by the fraction still available, 0.0..=1.0.
+/// Score memory by the fraction available: 4.0 with ample headroom (≥40% free),
+/// decaying to 0 as it runs out (~5%). Idle needn't be 4.0 — a genuinely tight
+/// machine reads below it, which is honest. `avail_frac` is 0.0..=1.0. (A future
+/// refinement, #47: fold in *absolute* free RAM, so a small machine reads low
+/// even at a high percentage.)
 fn score_memory(avail_frac: f32) -> Score {
-    Score::from_points(if avail_frac > 0.50 {
-        4.0
-    } else if avail_frac > 0.30 {
-        3.0
-    } else if avail_frac > 0.15 {
-        2.0
-    } else if avail_frac > 0.08 {
-        1.0
-    } else {
-        0.0
-    })
+    Score::from_points(4.0 * ramp(avail_frac, 0.05, 0.40))
 }
 
-/// Score storage by free-space fraction of the working disk, 0.0..=1.0. A
-/// coarse proxy: free space, not I/O saturation, which sysinfo can't give us
-/// cheaply. Enough to stop warming a thumbnail cache onto a near-full disk.
-fn score_storage(free_frac: f32) -> Score {
-    Score::from_points(if free_frac > 0.20 {
-        4.0
-    } else if free_frac > 0.10 {
-        3.0
-    } else if free_frac > 0.05 {
-        2.0
-    } else if free_frac > 0.02 {
-        1.0
-    } else {
-        0.0
-    })
+/// Score the working disk: 4.0 with ample room, decaying only under real
+/// pressure. Takes the **better** of a free-fraction ramp and an absolute-GiB
+/// ramp, so a large drive with hundreds of GiB free reads healthy even at a low
+/// percentage (a 4 TB disk at 12% is 480 GiB — not a problem), while a small
+/// drive is still judged by its fraction. A coarse proxy: free space, not I/O
+/// saturation, which sysinfo can't give us cheaply.
+fn score_storage(free_frac: f32, free_gib: f32) -> Score {
+    let by_frac = 4.0 * ramp(free_frac, 0.03, 0.15);
+    let by_abs = 4.0 * ramp(free_gib, 10.0, 100.0);
+    Score::from_points(by_frac.max(by_abs))
 }
 
 // ------------------------------------------------------------ sampling
@@ -333,9 +314,10 @@ impl Monitor {
         match best {
             Some(d) if d.total_space() > 0 => {
                 let free_frac = d.available_space() as f32 / d.total_space() as f32;
+                let free_gib = d.available_space() as f32 / (1u64 << 30) as f32;
                 Metric {
                     kind: "storage",
-                    score: score_storage(free_frac),
+                    score: score_storage(free_frac, free_gib),
                     detail: format!(
                         "{} / {} GiB free on {} ({:.0}%)",
                         d.available_space() / (1 << 30),

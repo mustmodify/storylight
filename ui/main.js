@@ -102,13 +102,14 @@ if (window.Bus) {
 // The header System Health pill: the latest whole-machine score, coloured by
 // the shared SLScore mapping (ui/score.js). Fed by the health monitor's live
 // `health://tick` (every ~1.5s, its own event so the bus stays milestone-only).
-// Up to 2 decimals, trailing zeros trimmed, but a whole number keeps one
-// decimal so it still reads as a score: 3 → "3.0", 2.76 → "2.76", 3.4 → "3.4".
+// Three significant figures: 3.0182 → "3.02", 4 → "4.00", 0.3428 → "0.343".
 function formatScore(s) {
-  return Number.isInteger(s) ? s.toFixed(1) : String(Math.round(s * 100) / 100);
+  return Number(s).toPrecision(3);
 }
 
+let lastHealthTick = null;
 function updateHealthPill(h) {
+  lastHealthTick = h;
   const pill = $("health-pill");
   const dot = $("health-dot");
   const num = $("health-num");
@@ -125,6 +126,7 @@ function updateHealthPill(h) {
   const c = window.SLScore.color(score);
   dot.style.background = c;
   pill.style.borderColor = c;
+  if (!$("health-dropdown").hidden) renderHealthDropdown();
   // Tooltip: which subsystem is dragging the score down (the score is the worst).
   const m = h.health;
   if (m) {
@@ -138,6 +140,70 @@ function updateHealthPill(h) {
   }
 }
 listen("health://tick", (ev) => updateHealthPill(ev.payload));
+
+// The component-score dropdown: click the pill to open a small panel listing
+// each subsystem's score (coloured by the same SLScore mapping) and its raw
+// reading. No nav — just the numbers behind the whole-machine score.
+const HEALTH_ROWS = [
+  ["processor", "CPU"],
+  ["memory", "Memory"],
+  ["storage", "Storage"],
+  ["gpu", "GPU"],
+];
+function renderHealthDropdown() {
+  const dd = $("health-dropdown");
+  if (!dd) return;
+  const m = lastHealthTick && lastHealthTick.health;
+  dd.innerHTML = `<div class="hd-title">Component scores — the machine's is the worst of these</div>`;
+  for (const [key, name] of HEALTH_ROWS) {
+    const sub = m && m[key];
+    const pts = sub && sub.score && typeof sub.score.points === "number" ? sub.score.points : null;
+    const color = pts == null ? "var(--dim)" : window.SLScore.color(pts);
+    const val = pts == null ? "—" : formatScore(pts);
+    const detail = sub && sub.detail ? sub.detail : "unavailable";
+    const row = document.createElement("div");
+    row.className = "hd-row";
+    row.innerHTML =
+      `<span class="hd-dot"></span><span class="hd-name"></span>` +
+      `<span class="hd-score"></span><span class="hd-detail"></span>`;
+    row.querySelector(".hd-dot").style.background = color;
+    row.querySelector(".hd-name").textContent = name;
+    row.querySelector(".hd-score").textContent = val;
+    row.querySelector(".hd-detail").textContent = detail;
+    dd.append(row);
+  }
+}
+function openHealthDropdown() {
+  const dd = $("health-dropdown");
+  const pill = $("health-pill");
+  if (!dd || !pill) return;
+  renderHealthDropdown();
+  dd.hidden = false;
+  // Anchor under the pill, right-aligned so it never runs off-screen.
+  const r = pill.getBoundingClientRect();
+  dd.style.top = `${Math.round(r.bottom + 6)}px`;
+  dd.style.right = `${Math.round(window.innerWidth - r.right)}px`;
+  dd.style.left = "auto";
+}
+function closeHealthDropdown() {
+  const dd = $("health-dropdown");
+  if (dd) dd.hidden = true;
+}
+$("health-pill")?.addEventListener("click", (e) => {
+  e.stopPropagation();
+  if ($("health-dropdown").hidden) openHealthDropdown();
+  else closeHealthDropdown();
+});
+// Close on an outside click or Esc.
+document.addEventListener("click", (e) => {
+  const dd = $("health-dropdown");
+  if (!dd || dd.hidden) return;
+  if (dd.contains(e.target) || $("health-pill").contains(e.target)) return;
+  closeHealthDropdown();
+});
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape") closeHealthDropdown();
+});
 
 // ------------------------------------------------------------------ views
 
