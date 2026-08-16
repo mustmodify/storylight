@@ -2665,9 +2665,12 @@ async function showHome() {
     homeData = await invoke("home_data");
   } catch (e) {
     if (!homeData) host.innerHTML = `<div class="home-empty">${esc(e)}</div>`;
+    try { window.SLLoading && window.SLLoading.finish(); } catch (_) {} // don't strand the splash on error
     return;
   }
   renderHome();
+  // First real screen is up — dismiss the startup light-field (idempotent).
+  try { window.SLLoading && window.SLLoading.finish(); } catch (_) {}
 }
 
 // Rebuild on resize so the column count and fillers match the window — but
