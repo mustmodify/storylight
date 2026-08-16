@@ -513,7 +513,6 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    #[test]
     /// A photo edited in Lightroom and never touched here must arrive with its
     /// develop settings, not just its flag and label. We used to read none of
     /// the `crs:` namespace at all, so all of that work was silently dropped on
@@ -650,6 +649,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    #[test]
     fn merges_foreign_sidecar_preserving_unknowns() {
         let dir = std::env::temp_dir().join(format!("sl-xmp-merge-{}", std::process::id()));
         let _ = std::fs::create_dir_all(&dir);
