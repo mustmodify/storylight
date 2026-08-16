@@ -1921,6 +1921,7 @@ async function openInDevelop(path, grouping) {
   try {
     const res = await invoke("open_image", { path });
     if (path !== currentDevelopPath) return; // user moved on while this was decoding
+    noteProfile(res);
     if (res.edit) applyDevelop(res.edit);
     $("filename").textContent = path.split(/[\\/]/).pop();
     statsEl.textContent =
@@ -1972,6 +1973,7 @@ async function stepDevelop(delta) {
   try {
     const res = await invoke("open_image", { path: frame.path });
     if (frame.path !== currentDevelopPath) return; // user moved on while this was decoding
+    noteProfile(res);
     if (res.edit) applyDevelop(res.edit);
     $("filename").textContent = frame.filename;
     statsEl.textContent =
