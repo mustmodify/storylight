@@ -943,11 +943,15 @@ pub fn sharpness_score(best_region: f64) -> f32 {
 // eyes-open (the big people-shot signal) wait on the model runtime (#80). Full
 // rationale, weights, and open questions: docs/design/best-of-stack.md.
 
-// First-pass weights — one place to retune. (JW: confirm/adjust in the morning.)
-const RANK_W_SHARP: f32 = 0.45;
-const RANK_W_EXPOSURE: f32 = 0.25;
-const RANK_W_CONTRAST: f32 = 0.15;
-const RANK_W_COLOR: f32 = 0.15;
+// Weights — one place to retune. Sharpness dominates on purpose (JW: "if three
+// sharp and one soft, the soft has to be REALLY great to top — not just nicer
+// colour"): a rank_dump on real frames showed 0.45 let a soft-but-colourful frame
+// (sharp 0.18, colour 1.0) nearly tie genuinely sharp ones, so sharpness went to
+// 0.60 and colour dropped to 0.08. Sum stays 1.0 (unit-tested).
+const RANK_W_SHARP: f32 = 0.60;
+const RANK_W_EXPOSURE: f32 = 0.20;
+const RANK_W_CONTRAST: f32 = 0.12;
+const RANK_W_COLOR: f32 = 0.08;
 
 /// Continuous sharpness sub-score (0..1) for ranking: a smooth log ramp over the
 /// same best-region VoL that `sharpness_score` buckets, so two "sharp enough"
@@ -1037,6 +1041,23 @@ pub fn rank_score_for(path: &str, best_region: Option<f64>) -> f32 {
         + RANK_W_CONTRAST * contrast
         + RANK_W_COLOR * color;
     (s01 * 4.0).clamp(0.0, 4.0)
+}
+
+/// Debug/tuning: the ranking sub-scores (sharp, exposure, contrast, colour — each
+/// 0..1) plus the combined `rank_score` (0..4) for one frame. Powers the
+/// `rank_dump` example so the composite can be eyeballed and the weights tuned on
+/// a real shoot.
+pub fn rank_breakdown(path: &str) -> (f32, f32, f32, f32, f32) {
+    let best_region = sharpness_cached(path).map(|s| s.best_region);
+    let sharp = best_region.map(sharp_subscore).unwrap_or(0.5);
+    let (exposure, contrast, color) = tone_color_subscores(path).unwrap_or((0.6, 0.5, 0.4));
+    let rank = ((RANK_W_SHARP * sharp
+        + RANK_W_EXPOSURE * exposure
+        + RANK_W_CONTRAST * contrast
+        + RANK_W_COLOR * color)
+        * 4.0)
+        .clamp(0.0, 4.0);
+    (sharp, exposure, contrast, color, rank)
 }
 
 #[cfg(test)]

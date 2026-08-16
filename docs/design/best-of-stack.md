@@ -46,14 +46,19 @@ scaled to 0–4 to match the existing scale.
 
 | Signal | How (CPU, from a downsampled decode / thumbnail) | Weight (initial guess) |
 |---|---|---|
-| **Sharpness** | existing variance-of-Laplacian metric (already validated) | **0.45** |
-| **Exposure** | luma histogram: penalize blown-highlight and crushed-shadow mass; penalize mean far from mid | **0.25** |
-| **Contrast / tonal spread** | histogram spread (5th–95th percentile range); reward a healthy range, don't over-reward | **0.15** |
-| **Colorfulness** | Hasler–Süsstrunk colorfulness; mild reward (punch), low weight so it can't dominate a technically better but muted frame | **0.15** |
+| **Sharpness** | existing variance-of-Laplacian metric (already validated) | **0.60** |
+| **Exposure** | luma histogram: penalize blown-highlight and crushed-shadow mass; penalize mean far from mid | **0.20** |
+| **Contrast / tonal spread** | histogram spread (5th–95th percentile range); reward a healthy range, don't over-reward | **0.12** |
+| **Colorfulness** | Hasler–Süsstrunk colorfulness; mild reward (punch), low weight so it can't dominate a technically better but muted frame | **0.08** |
 
-Weights are **guesses to be tuned** against a real burst — flagged for JW. They
-live in one `const` table so they're one edit to retune (and later, per the
-expert-spread idea #119, could be learned).
+**Tuned 2026-08-16 against a real burst** (206-frame *Roadside Flowers*, via the
+`rank_dump` example). The first-pass 0.45/0.25/0.15/0.15 let a soft-but-colourful
+frame (`_T1A8212`: sharpness 0.18, colour 1.0) rank ~2.39 — nearly tying genuinely
+sharp frames (~2.6). JW's rule: *"if three sharp and one soft, the soft has to be
+REALLY great to top — not just nicer colour."* So sharpness went to 0.60 and
+colour to 0.08; the same soft frame now drops to ~1.9, well clear of the ~2.5
+winner. Weights still sum to 1.0 (unit-tested), and live in one `const` block to
+retune (later, per expert-spread #119, could be learned).
 
 ### Deferred — need a model (documented, not built this session)
 
@@ -139,15 +144,49 @@ the existing quality pass and cache; wire the drawer to use cached scores and
 fall back to computing on open. Making it a first-class background pass is the
 productionization step.
 
-## Open questions for JW (answer in the morning)
+## Decisions & directions (2026-08-16 night — JW answered mid-build)
 
-1. **Weights.** Do the v1 weights feel right, or should sharpness dominate even
-   more? Should colorfulness count at all (some keepers are deliberately muted)?
-2. **Faces.** Is standing up the face/eyes model (#80 / ONNX-DirectML) the next
-   priority here? Without it, people bursts rank on global signals only.
-3. **Badge.** Keep the min-issue "acceptability" badge, show the composite
-   rank_score, or both?
-4. **Cover.** Should the stack's cover on the collection grid become the winner
-   frame, or stay the first-shot frame?
-5. **Scope of auto-order.** Best-first in the drawer only, or also renumber/re-lay
-   the collection grid stacks by their winner's score?
+- **Score scale + colours (done, on master):** the 0–4 score table is canonical in
+  the README; `Score::band` gained a **teal** band and `score.js` is re-anchored to
+  match (A→teal, B→green, C→yellow, D→orange, F→red).
+- **Weights (done):** sharpness dominates — 0.60/0.20/0.12/0.08 (see above).
+- **Faces (greenlit):** two-tier — light bundled + heavy from GitHub Releases (see
+  "Face model plan"); the #80 body of work.
+- **Auto-order (done):** drawer only; the collection grid keeps capture order.
+- **Cover = winner — yes; but the rest of the preview is NOT by rank.** A pile's
+  top card becomes its trophy/winner frame. The **2nd and 3rd** preview cards
+  should show the pile's **diversity** (most-different frames — e.g. by the
+  existing signature / colour-grid distance), or, if that's hard, the **middle and
+  final** frame. JW: the stack should preview what's *in* the pile, not three
+  near-duplicates of the winner. *Designed; not built tonight.*
+- **Auto-reject trash (new):** a frame that is just trash — e.g. `_T1A8206`,
+  sharpness sub-score 0.0, acceptability `score` = F(0) — is **auto-rejected** (the
+  X state), reversibly. Trash = the existing acceptability `score` rounding to
+  **0 / F** (the "probably too soft to use" band); only frames the user hasn't
+  already flagged; U/clear undoes it; surfaced, never silent. *Designed, not built
+  tonight* — it mutates flags + XMP, so it shouldn't run blind/untested; it hooks
+  into the ranking-apply path via the bus (below), once per pile.
+
+## Architecture: bus-triggered ranking (JW's direction)
+
+Ranking rides the **message bus** (`crates/bus`), not a UI `invoke` on drawer-open
+(the v1 stand-in). Intended flow:
+
+1. **Any pile update publishes** an event (merge / split / name / flag / new
+   cluster).
+2. A **ranking subscriber** runs the pile's scoring (a health-gated chore,
+   `tasks.rs` `Spec`, `IndexCpu`), debounced/coalesced per pile.
+3. When ranks are ready it **publishes "ranks ready for pile &lt;id&gt;"**.
+4. The **UI subscribes**: if it's showing that pile (drawer open) or a collection
+   containing it, it repaints trophy / order / auto-reject; otherwise nothing. No
+   polling, no invoke-on-open.
+
+This is the "everything is a message" model (@docs/design/task-system.md §3) and
+folds the auto-reject + cover=winner refresh into the same "ranks ready" message,
+replacing v1's `if (!qualityScores) ensureQuality()` trigger. *Designed tonight;
+wiring it is the next build step and ties to the messaging conversion.*
+
+## Remaining open question
+
+- **Badge.** Keep the min-issue "acceptability" badge as-is, also show the
+  composite `rank_score`, or fold them into one number? (Left as-is for v1.)
