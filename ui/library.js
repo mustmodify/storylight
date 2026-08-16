@@ -1027,6 +1027,8 @@ function refreshLoupeAfterMove(remainingFilenames, movedRects, targetRect) {
     loupe.querySelector(".loupe-scroll").scrollTop = scrollTop;
     loupe.querySelector(".loupe-sub").textContent = `${g.count} photo${g.count === 1 ? "" : "s"}`;
     wireFrameFigures(g, newPanel);
+    probeDrawerAspects(newPanel);
+    layoutDrawer();
     paintQualityBadges();
 
     newPanel.querySelectorAll("figure[data-file]").forEach((fig) => {
@@ -1202,7 +1204,7 @@ function framePanel(g) {
         ${g.frames
           .map(
             (f) =>
-              `<figure data-path="${esc(f.path)}" data-file="${esc(f.filename)}">
+              `<figure data-path="${esc(f.path)}" data-file="${esc(f.filename)}" data-ar="1.5">
                  <span class="flag-badge" aria-hidden="true"></span>
                  <img class="thumb ph" loading="lazy" decoding="async" src="${esc(thumbSrc(f.path))}" draggable="false" data-path="${esc(f.path)}" alt="">
                  ${decodeBadge(f.filename)}
@@ -1342,6 +1344,131 @@ function closeLoupe() {
   }
 }
 
+// ---- drawer (stack loupe) sizing: aspect-aware justified layout + resize -----
+
+// Persisted drawer height. Per pile (JW: "the pile should remember its drawer
+// size"), falling back to the last size the user set for any pile, then the CSS
+// default. localStorage is a per-viewer convenience — nothing catalog-side.
+const LOUPE_H_KEY = "storylight.loupeH";
+function storedLoupeH(pileId) {
+  try {
+    const per = pileId && localStorage.getItem(`${LOUPE_H_KEY}:${pileId}`);
+    if (per) return +per;
+    const last = localStorage.getItem(`${LOUPE_H_KEY}:last`);
+    if (last) return +last;
+  } catch (e) {}
+  return null;
+}
+function saveLoupeH(pileId, h) {
+  try {
+    if (pileId) localStorage.setItem(`${LOUPE_H_KEY}:${pileId}`, String(h));
+    localStorage.setItem(`${LOUPE_H_KEY}:last`, String(h));
+  } catch (e) {}
+}
+function clampLoupeH(h) {
+  return Math.max(260, Math.min(Math.round(h), Math.round(window.innerHeight * 0.9)));
+}
+
+// Grab-bar drag on the drawer's top edge: sets an inline height (overriding the
+// CSS default), relayouts the frames live, and remembers the size on release.
+function wireLoupeResize(loupe, pileId) {
+  const handle = loupe.querySelector(".loupe-resize");
+  if (!handle) return;
+  const stored = storedLoupeH(pileId);
+  if (stored) loupe.style.height = clampLoupeH(stored) + "px";
+  let dragging = false;
+  handle.addEventListener("pointerdown", (e) => {
+    dragging = true;
+    try { handle.setPointerCapture(e.pointerId); } catch (er) {}
+    loupe.style.transition = "none";
+    e.preventDefault();
+  });
+  handle.addEventListener("pointermove", (e) => {
+    if (!dragging) return;
+    loupe.style.height = clampLoupeH(window.innerHeight - e.clientY) + "px";
+    layoutDrawer();
+  });
+  const end = (e) => {
+    if (!dragging) return;
+    dragging = false;
+    try { handle.releasePointerCapture(e.pointerId); } catch (er) {}
+    loupe.style.transition = "";
+    saveLoupeH(pileId, parseInt(loupe.style.height, 10) || clampLoupeH(320));
+    layoutDrawer();
+  };
+  handle.addEventListener("pointerup", end);
+  handle.addEventListener("pointercancel", end);
+}
+
+// Read each frame's true aspect from its (EXIF-rotated) thumbnail and stash it on
+// the figure, relaying out as thumbs arrive. Default 1.5 (3:2) until a thumb loads.
+function probeDrawerAspects(panel) {
+  panel.querySelectorAll("figure").forEach((fig) => {
+    const img = fig.querySelector("img");
+    if (!img) return;
+    const set = () => {
+      if (img.naturalWidth && img.naturalHeight) {
+        fig.dataset.ar = (img.naturalWidth / img.naturalHeight).toFixed(4);
+        scheduleDrawerLayout();
+      }
+    };
+    if (img.complete) set();
+    else img.addEventListener("load", set, { once: true });
+  });
+}
+
+let _drawerLayoutRaf = 0;
+function scheduleDrawerLayout() {
+  if (_drawerLayoutRaf) return;
+  _drawerLayoutRaf = requestAnimationFrame(() => { _drawerLayoutRaf = 0; layoutDrawer(); });
+}
+
+// Justified-rows layout: each full row is scaled so its true-aspect tiles exactly
+// fill the width; the target row height scales with the drawer's area / frame
+// count, so a small pile shows large frames and a big pile packs into a
+// scrollable grid. DOM order is preserved (no reflow reorder) -> selection stays
+// intuitive. A trailing partial row is left-aligned at the target height, not
+// stretched. Runs only against the single open drawer.
+function layoutDrawer() {
+  const grid = document.querySelector(".stack-loupe .frame-grid");
+  if (!grid) return;
+  const figs = Array.prototype.filter.call(grid.children, (el) => el.tagName === "FIGURE");
+  if (!figs.length) return;
+  const GAP = 8;
+  const W = grid.clientWidth;
+  if (W <= 0) return;
+  const scroll = grid.closest(".loupe-scroll");
+  const availH = scroll ? Math.max(160, scroll.clientHeight - 40) : 400;
+  const ars = figs.map((f) => Math.max(0.3, Math.min(3, +f.dataset.ar || 1.5)));
+  const N = figs.length;
+  const avgAr = ars.reduce((a, b) => a + b, 0) / N || 1.5;
+  // Target tile height so the frames roughly fill the visible drawer area.
+  let target = Math.sqrt((W * availH) / (N * avgAr));
+  target = Math.max(110, Math.min(target, availH, 560));
+  let i = 0;
+  while (i < N) {
+    // Grow the row until its fill-width height drops to the target (row is full).
+    let j = i, sumAr = ars[i];
+    let rowH = W / sumAr;
+    while (rowH > target && j + 1 < N) {
+      j++;
+      sumAr += ars[j];
+      rowH = (W - GAP * (j - i)) / sumAr;
+    }
+    const partial = rowH > target; // ran out of frames before filling the row
+    const h = partial ? target : rowH;
+    for (let k = i; k <= j; k++) {
+      figs[k].style.height = Math.round(h) + "px";
+      figs[k].style.width = Math.round(h * ars[k]) + "px";
+    }
+    i = j + 1;
+  }
+}
+
+window.addEventListener("resize", () => {
+  if (document.querySelector(".stack-loupe")) scheduleDrawerLayout();
+});
+
 function expandStack(g, stackEl) {
   // Clicking the pile that is already open closes it.
   if (openGrouping === g.key && document.querySelector(".stack-loupe")) {
@@ -1372,6 +1499,7 @@ function expandStack(g, stackEl) {
   const loupe = document.createElement("div");
   loupe.className = "stack-loupe entering";
   loupe.innerHTML = `
+    <div class="loupe-resize" title="Drag to resize the drawer"></div>
     <header class="loupe-head">
       <h2 class="loupe-title" title="Click to name this stack">${esc(title)}</h2>
       <span class="loupe-sub">${g.count} photo${g.count === 1 ? "" : "s"}</span>
@@ -1384,6 +1512,7 @@ function expandStack(g, stackEl) {
     </header>
     <div class="loupe-scroll">${framePanel(g)}</div>`;
   document.getElementById("view-library").appendChild(loupe);
+  wireLoupeResize(loupe, g.uuid || g.key);
 
   const panel = loupe.querySelector(".frame-panel");
   loupe.querySelector('[data-act="back"]').onclick = () => closeLoupe();
@@ -1399,6 +1528,8 @@ function expandStack(g, stackEl) {
     };
   }
   wireFrameFigures(g, panel);
+  probeDrawerAspects(panel); // learn each frame's true aspect from its thumbnail
+  layoutDrawer(); // initial justified layout (defaults until aspects load)
   paintQualityBadges(); // show sharpness marks if the pass has already run
 
   // Fly-out: FLIP the on-screen figures from the pile's rect into their cells.
