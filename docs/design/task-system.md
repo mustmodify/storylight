@@ -468,12 +468,14 @@ always jump ahead of the score check — principle 3 sits above principle 2.
 Placement (map): a new **leaf crate `crates/metrics`** (built), depending on no
 internal crate, consumable by both the shell and `slcli`. `sysinfo` (0.33)
 covers CPU/memory/disk cross-platform; **GPU util/heat has no portable crate**,
-so it sits behind a `GpuProbe` trait (built, in `gpu.rs`) with a `#[cfg(windows)]`
-DXGI backend *to come* (the `windows` crate is already locked) and a `NullProbe`
-returning `None` today on every platform. A missing GPU reading is `Unknown`
-(excluded from the score), **never an error** — a Linux/macOS port compiles and
-runs with GPU health "unknown", and filling in the DXGI backend is a
-contribution, not a rewrite.
+so it sits behind a `GpuProbe` trait (built, in `gpu.rs`). The `#[cfg(windows)]`
+DXGI backend is now built (#48): it reads VRAM **budget pressure**
+(`IDXGIAdapter3::QueryVideoMemoryInfo`, `CurrentUsage / Budget`) on the
+biggest-VRAM adapter, verified on an RTX 2060; utilisation and temperature are
+still `None` (no DXGI source — D3DKMT/NVML later). Non-Windows still gets a
+`NullProbe` returning `None`. A missing GPU reading is `Unknown` (excluded from
+the score), **never an error** — a Linux/macOS port compiles and runs with GPU
+health "unknown", and filling in *its* backend is a contribution, not a rewrite.
 
 > **Built vs designed.** `crates/metrics` ships as a *sensor only*: the four
 > scored metrics, the `Unknown`-excluding `worst()`, the `GpuProbe` seam, and a

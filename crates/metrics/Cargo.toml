@@ -11,3 +11,10 @@ license = "GPL-3.0-or-later"
 [dependencies]
 serde = { version = "1", features = ["derive"] }
 sysinfo = "0.33"
+
+# GPU health on Windows: DXGI VRAM budget via IDXGIAdapter3. Windows-only so the
+# leaf crate still builds cleanly on Linux/macOS (where the GPU reads Unknown).
+# Pinned to the same 0.61 the shell uses, so the workspace shares one `windows`.
+[target.'cfg(windows)'.dependencies.windows]
+version = "0.61"
+features = ["Win32_Foundation", "Win32_Graphics_Dxgi"]

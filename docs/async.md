@@ -240,7 +240,12 @@ pause pipe was a stopgap for.
   AIMD cap on an endogenous signal (O2/O3), per-resource *queues* with an action
   lane, and mid-flight cooperative throttling of the interactive grouping scan
   (§6 — the scan runs ungated for now, since it's what the user is watching
-  stream in). The metric thresholds it reads are still placeholders (#47).
+  stream in). The metric thresholds it reads are still placeholders (#47). GPU
+  health now reads on Windows too — a DXGI VRAM-budget probe (#48, verified on an
+  RTX 2060) — so a `GpuDecode` chore gates on `min(gpu VRAM, memory)`; the VRAM
+  is this process's usage against its OS budget (rises as Storylight's own GPU
+  use climbs, or as other apps shrink our budget), and its bands are placeholders
+  like the rest.
 - **Reviewing traffic.** `Ctrl+Shift+M` toggles a message-review panel (built in
   `ui/bus.js`): a UI-side ring buffer of recent messages, newest first, with a
   topic/origin/payload filter. The bus keeps no history — the panel just

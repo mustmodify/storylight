@@ -168,8 +168,9 @@ impl Health {
 //     fingerprint/thumbnail workload the gate exists to police;
 //   - memory and storage bands were reasoned about, not driven to their edges
 //     (pushing a machine to low RAM / full disk to observe them is unsafe here);
-//   - GPU is always `Unknown` until the DXGI probe (#48), so nothing GPU-bound
-//     is gated on the GPU yet — it falls back to memory.
+//   - GPU now reads on Windows (the DXGI VRAM-budget probe, #48 — verified on an
+//     RTX 2060), but its VRAM bands are placeholders like the rest, and util/
+//     temperature are still absent. Non-Windows still reads Unknown.
 // The `examples/health_check` harness prints raw readings beside scores (run it
 // during a real scan). Treat the bands below as a validated-shape starting
 // point; refit the numbers before leaning hard on them.
