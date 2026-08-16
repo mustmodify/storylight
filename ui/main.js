@@ -36,25 +36,35 @@ function flyAnimationsReady() {
 document.addEventListener(
   "load",
   (e) => {
-    // A real picture arrived — drop both the waiting shimmer and any earlier
+    // A real picture arrived — drop the waiting shimmer and any earlier
     // failed-state so the image shows clean.
-    if (e.target.matches?.("img.thumb")) e.target.classList.remove("ph", "bad");
+    if (e.target.matches?.("img.thumb")) e.target.classList.remove("ph", "bad", "unsupported");
   },
   true
 );
 document.addEventListener(
   "error",
   (e) => {
-    // A failed thumb (a 404 from thumb:// — an unplugged card, or rawler
-    // refusing an in-camera HDR-merged DNG) becomes a steady "?" card, not the
-    // browser's broken-image glyph: swap the "coming" shimmer (.ph) for the
-    // "no picture" state (.bad), which the CSS paints over the glyph.
-    // Keep the src. A 404 is deliberately not cached (a card may be unplugged),
-    // so leaving the URL in place lets a later re-render retry; stripping it
-    // meant the tile stayed blank until a full reload.
-    if (e.target.matches?.("img.thumb")) {
-      e.target.classList.remove("ph");
-      e.target.classList.add("bad");
+    // A thumb:// load failed. Two cases, told apart by the file's extension:
+    //   - a format we don't support (DNG — rawler can't preview in-camera HDR
+    //     merges, and we don't claim DNG support): a labelled placeholder with a
+    //     tooltip that says so. Permanent, so it doesn't shimmer.
+    //   - anything else (an unplugged card, a transient 404): the neutral "?"
+    //     card, which can still come good on a later re-render.
+    // Either way keep the src — a 404 isn't cached, so a re-render retries.
+    const img = e.target;
+    if (!img.matches?.("img.thumb")) return;
+    img.classList.remove("ph");
+    let path = img.dataset.path || "";
+    if (!path) {
+      try { path = new URL(img.src).searchParams.get("path") || ""; } catch (_) {}
+    }
+    if (path.split(".").pop().toLowerCase() === "dng") {
+      img.dataset.ext = "DNG";
+      img.title = "Storylight doesn't support this file format";
+      img.classList.add("unsupported");
+    } else {
+      img.classList.add("bad");
     }
   },
   true

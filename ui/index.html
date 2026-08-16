@@ -176,6 +176,19 @@
       display: flex; align-items: center; justify-content: center;
       color: #55555c; font: 600 26px/1 system-ui, sans-serif;
     }
+    /* An unsupported format (DNG). Same card, but it names the format instead of
+       a "?", and `title` carries the explanation on hover. `cursor: help` hints
+       there's something to read. Set by the thumb error handler in main.js. */
+    .thumb.unsupported { position: relative; animation: none; background: #202024; cursor: help; }
+    .thumb.unsupported::before {
+      content: ""; position: absolute; inset: 0; border-radius: 4px;
+      background: #202024; box-shadow: inset 0 0 0 1px #34343a;
+    }
+    .thumb.unsupported::after {
+      content: attr(data-ext); position: absolute; inset: 0;
+      display: flex; align-items: center; justify-content: center;
+      color: #6a6a72; font: 600 13px/1 system-ui, sans-serif; letter-spacing: 1.5px;
+    }
 
     .actions { display: flex; gap: 8px; align-items: center; margin-top: 14px; flex-wrap: wrap; }
     .btn {
