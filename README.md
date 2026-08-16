@@ -1,5 +1,9 @@
 # Storylight
 
+> **Our North Star: Shockingly intuitive photography, end to end.** The image
+> looks its best (this needs work), the busywork gone, the experience is
+> intuitive. Visual and technical excellence are what everything else stands on.
+
 Dear future developer,
 
 Here's what you need to know to work on this code.
