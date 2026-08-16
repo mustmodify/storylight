@@ -9,6 +9,12 @@ that's manual edits, fine, you tell us where the seams go; otherwise we handle i
 without a word. And you stay in control — tweak any slider, let out the waist,
 whenever you like.
 
+There is one north star, and everything else serves it: **elevate your
+photography — your vision, your images, your experience — by pursuing
+excellence.** The principles, conventions and priorities in this repo are not a
+second goal competing with that one; they are how we stay technically excellent
+enough to deliver it.
+
 Dear future developer,
 
 Here's what you need to know to work on this code.
@@ -93,7 +99,13 @@ standardizes on the **bold** one — match it in code, tests, and MCP tools.
 - **image** — also *picture*, *photo*. One file. (The catalog table is named
   `photos` for historical reasons; the unit is an image.)
 
-## The priority order (read this first)
+## The four principles — the priority order (read this first)
+
+These four are **the principles**. Together with the North Star at the top of
+this file (elevate your photography), they are JW's **primary directives** — they
+outrank everything else in these docs, and if other guidance seems to conflict
+with them, they win. (Don't confuse them with SPEC §1's "four deliberate upgrades
+over Adobe" — those are product features, not these.)
 
 When two pieces of work want the same resource, this is the order they lose in.
 It is a ranking, not a list of goals — the point is what yields to what.
@@ -146,7 +158,10 @@ The reasoning, and what these cost today, is in @docs/async.md.
 Read @ARCHITECTURE.md next — it's the one-screen map, and it `@`-links down into
 a document per subsystem (@docs/architecture/pipeline.md, ingest.md, library.md,
 shell.md, data.md). @docs/app.md is the running "what's actually built" ledger;
-@docs/SPEC.md is the north star we're aiming at.
+@docs/SPEC.md is the detailed spec — the feature destination we're building
+toward. It is not the north star (that's the one at the top of this file); it's
+the concrete shape of the product that pursuing that north star is meant to
+produce.
 
 ## What's done, and what works well
 

@@ -8,6 +8,14 @@
 >
 > Original numbering is kept so the commit messages still resolve. Gaps are
 > fixed items, not lost ones.
+>
+> **UPDATE, 2026-08-16.** Second removal batch — the catalog-performance work
+> of 2026-08-16 closed **#22** (import_get → keyed SELECT), **#23**
+> (flags_under → sargable index range), **#24** (quick_check instead of full
+> integrity_check), **#25** (library_set_flag batched in one transaction —
+> this was the same work as the now-done TODO #44), and **#28** (thumbnail
+> cache key computed once). Removed here for the same reason as the first
+> batch. Still-open perf items are #21, #26, #27.
 
 Adversarial multi-agent review of the GPU-demosaic / thumb:// / catalog+XMP
 commits, 2026-08-08. Ten reviewers (line-by-line, removed-behavior audit,
@@ -54,19 +62,9 @@ reviewers. Line numbers were verified against the working tree at review time.
     async runtime (blocking thumb:// responses). Fix: batch-fetch updated_at,
     compare sidecar mtime BEFORE parsing, run in spawn_blocking, and/or a
     per-dir high-water mtime.
-22. **`import_get` loads the whole imports table for one key** (×2 finders)
-    — `crates/catalog/src/lib.rs:387`; make it a keyed SELECT like meta_get.
-23. **`flags_under` is a non-sargable full-table scan** — index-range scan on
-    the existing UNIQUE index instead (`lib.rs:328`).
-24. **`PRAGMA integrity_check` on every launch** is O(DB); use quick_check or
-    gate on unclean-shutdown (`lib.rs:205`).
-25. **`library_set_flag` loops autocommit UPSERTs per photo** — wrap the batch
-    in one transaction (`library_cmds.rs:332`).
 26. **Sidecar thread polls the DB every 2 s forever** — arm with an AtomicBool
     set by writers (`main.rs:430`).
 27. **piles_query is N+1** — single JOIN (`lib.rs:507`).
-28. **thumbnail_cached computes the cache key (stat+hash) twice per miss**
-    (`crates/ingest/src/lib.rs:371`).
 
 ## Tier 4 — structure / duplication (fix opportunistically)
 

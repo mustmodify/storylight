@@ -4,7 +4,9 @@ This is the map. It explains the shape of the whole system in one screen, then
 hands off to a deeper document per subsystem. Every `@`-reference below points
 at a file you can open; follow them down as far as you need.
 
-- What we intend to build (the north star): @docs/SPEC.md
+- The detailed spec — the feature destination we're building toward: @docs/SPEC.md
+  (this is *what* we intend to build; the one north star — *why* — is the
+  manifesto at the top of @README.md)
 - What is actually built today, and every known gap: @docs/app.md
 - The headless CLI companion: @docs/slcli.md
 - Async / background work / memory model (and the Lightroom research behind it): @docs/async.md

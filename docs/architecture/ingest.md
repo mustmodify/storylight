@@ -6,10 +6,14 @@ Up: @ARCHITECTURE.md · Source: @crates/ingest/src/lib.rs, commands
 The `ingest` crate owns getting photos off a card and into the library.
 (Persistent state moved to the `catalog` crate — @docs/architecture/data.md.)
 
-## The prime directive
+## Card safety
 
-**Storylight never writes to a source card.** Every piece of state — names,
-merges, splits, import records — lives app-side, in the catalog.
+Storylight treats a source card as **read-only during import** — every piece of
+state (names, merges, splits, import records) lives app-side in the catalog, not
+on the card. The one exception is `delete_from_card` (see below): a user-invoked
+action that runs only after a verified import of exactly that content. That
+deliberate, confirmed delete aside, Storylight never modifies a card — and never
+as a side effect of anything else.
 
 ## Event grouping
 
