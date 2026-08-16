@@ -838,11 +838,11 @@ async function refreshClaudeStatus() {
   } else if (st.registered) {
     out.textContent = "Registered, but pointing at a different copy of Storylight.";
     btn.disabled = false;
-    btn.textContent = "Set up MCP for Claude Desktop";
+    btn.textContent = "Set up MCP for Claude Code";
   } else {
     out.textContent = "";
     btn.disabled = false;
-    btn.textContent = "Set up MCP for Claude Desktop";
+    btn.textContent = "Set up MCP for Claude Code";
   }
 }
 
