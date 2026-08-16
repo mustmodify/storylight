@@ -159,29 +159,40 @@ function prettyDate(s) {
 /// "August 29, 2026 · 4:02pm – 5:30pm", or with both dates when a shoot runs
 /// past midnight. The date belongs here even when it is also the title, because
 /// once an event is named the title no longer says when it happened.
+// A capture-time string is "YYYY-MM-DD HH:MM:SS", but a frame read back from
+// storage without a stored capture time is "" — these helpers must degrade to
+// "" rather than crash on it (an image with no known time still has to render).
+function dayPart(s) {
+  const d = String(s || "").split(" ")[0];
+  if (!d) return "";
+  const [y, m, day] = d.split("-").map(Number);
+  if (!m || !day) return "";
+  return `${MONTHS[m - 1]} ${day}, ${y}`;
+}
+function timePart(s) {
+  const clock = String(s || "").split(" ")[1];
+  if (!clock) return "";
+  let [hh, mm] = clock.split(":").map(Number);
+  const ap = hh >= 12 ? "pm" : "am";
+  hh = hh % 12 || 12;
+  return `${hh}:${String(mm).padStart(2, "0")}${ap}`;
+}
+
 function dateAndRange(a, b) {
-  const day = (s) => {
-    const [y, m, d] = s.split(" ")[0].split("-").map(Number);
-    return `${MONTHS[m - 1]} ${d}, ${y}`;
-  };
-  const t = (s) => {
-    let [hh, mm] = s.split(" ")[1].split(":").map(Number);
-    const ap = hh >= 12 ? "pm" : "am";
-    hh = hh % 12 || 12;
-    return `${hh}:${String(mm).padStart(2, "0")}${ap}`;
-  };
-  if (day(a) !== day(b)) return `${day(a)} · ${t(a)} – ${day(b)} · ${t(b)}`;
-  return t(a) === t(b) ? `${day(a)} · ${t(a)}` : `${day(a)} · ${t(a)} – ${t(b)}`;
+  const da = dayPart(a);
+  const db = dayPart(b);
+  if (!da && !db) return "";
+  if (da !== db) return `${da} · ${timePart(a)} – ${db} · ${timePart(b)}`;
+  return timePart(a) === timePart(b)
+    ? `${da} · ${timePart(a)}`
+    : `${da} · ${timePart(a)} – ${timePart(b)}`;
 }
 
 function timeRange(a, b) {
-  const t = (s) => {
-    let [hh, mm] = s.split(" ")[1].split(":").map(Number);
-    const ap = hh >= 12 ? "pm" : "am";
-    hh = hh % 12 || 12;
-    return `${hh}:${String(mm).padStart(2, "0")}${ap}`;
-  };
-  return t(a) === t(b) ? t(a) : `${t(a)} – ${t(b)}`;
+  const ta = timePart(a);
+  const tb = timePart(b);
+  if (!ta && !tb) return "";
+  return ta === tb ? ta : `${ta} – ${tb}`;
 }
 
 /// Pick `k` frames spread across the event's *duration*, not its first few

@@ -630,6 +630,7 @@ function renderCollectionLive(keepLoupe = false) {
   }
   const prev = new Map();
   document.querySelectorAll("#library-body .grouping").forEach((el) => {
+    if (!el.dataset.key) return; // a keyless node can't be matched or animated
     const img = el.querySelector(".sheet:last-child img");
     prev.set(el.dataset.key, {
       rect: el.getBoundingClientRect(),
@@ -640,7 +641,9 @@ function renderCollectionLive(keepLoupe = false) {
   if (!prev.size) return; // first paint — nothing to animate from
 
   const now = new Map();
-  document.querySelectorAll("#library-body .grouping").forEach((el) => now.set(el.dataset.key, el));
+  document.querySelectorAll("#library-body .grouping").forEach((el) => {
+    if (el.dataset.key) now.set(el.dataset.key, el);
+  });
 
   for (const [key, el] of now) {
     const old = prev.get(key);
