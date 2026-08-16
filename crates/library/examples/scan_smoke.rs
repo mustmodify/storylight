@@ -19,8 +19,12 @@ fn main() {
     let params = storylight_library::GroupingParams::default();
     let counter = std::sync::atomic::AtomicUsize::new(0);
     let buf = storylight_library::ScanBuffer::default();
+    // A smoke run clusters everything from scratch and never pauses.
+    let skip = std::collections::HashSet::new();
+    let pause = std::sync::atomic::AtomicBool::new(false);
     let t = std::time::Instant::now();
-    let groupings = match storylight_library::scan_collection_into(&dir, params, &counter, &buf) {
+    let groupings =
+        match storylight_library::scan_collection_into(&dir, params, &counter, &buf, &skip, &pause) {
         Ok(g) => g,
         Err(e) => {
             println!("SCAN FAILED: {e}");
