@@ -1,8 +1,13 @@
 # Storylight
 
-> **Our North Star: Shockingly intuitive photography, end to end.** The image
-> looks its best (this needs work), the busywork gone, the experience is
-> intuitive. Visual and technical excellence are what everything else stands on.
+Elevating your photography, end to end — your vision, your images, your experience.
+
+You look fine in jeans. Then you try a tailored suit from Savile Row, and clothes
+feel different. That's Storylight. Hand us your photo and we tailor it — fitted to
+*this* image, the craft invisible, at its best. We ask only about your vision: if
+that's manual edits, fine, you tell us where the seams go; otherwise we handle it
+without a word. And you stay in control — tweak any slider, let out the waist,
+whenever you like.
 
 Dear future developer,
 
@@ -14,6 +19,21 @@ faster and easier than Lightroom, with fine-grained control one drill-down away
 rather than in your face. It is early. Some of it is real and load-bearing; some
 of it is scaffolding with an honest sign on it. This letter tells you which is
 which so you don't mistake one for the other.
+
+## What "tailored" means
+
+Two things fall out of the metaphor, and they're constraints, not flavour:
+
+- **Bespoke, not off-the-rack.** We read *this* image and fit the treatment to
+  it — never the same filter on everything. That's the line between "tailored"
+  and "a preset."
+- **Restraint is part of *best*.** Knowing when to go big and when to hold back;
+  a suit that tries too hard is as wrong as no suit.
+
+And the craft runs all the way down to the tools. A good tailor is meticulous
+with theirs — the shears, the chalk, the measuring (see *The Outfit*, 2022) — and
+so are we with ours: the colour pipeline, the shaders, the decode. The image can
+only be its best if the instruments that make it are exact.
 
 ## Whose decision is it
 
