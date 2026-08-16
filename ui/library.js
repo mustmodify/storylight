@@ -498,21 +498,14 @@ async function enterCollection(c, focusFrame) {
   showKnownOrProgress();
   loadChildStrip(c);
 
-  // Fast path: show persisted piles and STOP — no scan. A scan is a chore, and
-  // running it over an already-grouped collection re-rendered unchanged stacks
-  // and fought the user's own stacking mid-scan (a principle-3 violation). New
-  // images added since the last scan are incorporated by an explicit re-cluster,
-  // not by disrupting every open.
+  // Show persisted piles immediately (a read, no clustering) for instant
+  // feedback — then always run the incremental pass below.
   try {
     const opened = await invoke("library_open", { path: c.path });
     if (gen !== scanGen || !openCollection || openCollection.path !== c.path) return; // moved on
     if (opened && opened.length) {
-      scanActive = false;
       groupings = opened;
       groupingsCache.set(c.path, opened);
-      flagMap = await invoke("library_flags", { dir: c.path }).catch(() => ({}));
-      refreshUndecodable(c.path, gen);
-      setTimeout(() => refreshUndecodable(c.path, gen, true), 2500);
       renderCollection();
       if (focusFrame) {
         const g = groupings.find((x) => x.frames.some((f) => f.filename === focusFrame));
@@ -522,14 +515,16 @@ async function enterCollection(c, focusFrame) {
         }
       }
       slog(`opened ${c.name} from storage — ${groupings.length} piles`);
-      return;
     }
   } catch (e) {
     slog(`library_open failed for ${c.name}, scanning: ${e}`, "error");
   }
 
-  // Slow path: a never-scanned collection — the streaming first pass groups it
-  // and caches the result, so every later open takes the fast path above.
+  // Always run the incremental pass. It clusters ONLY images not already in a
+  // pile, so it's a fast no-op on a fully-grouped collection and it incorporates
+  // any ungrouped images — new files, or a collection whose first scan was
+  // interrupted (as here: 2 merged piles saved, ~1200 images never grouped). The
+  // pulse and merge-during-scan fixes keep it from disrupting the shown piles.
   inflightScans.set(c.path, gen);
   slog(`open collection: ${c.name} (${c.count} photos)`);
   const t = performance.now();
