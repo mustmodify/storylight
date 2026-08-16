@@ -109,15 +109,18 @@ Two nouns dominate and are worth internalising before reading code:
 
 - **The hierarchy is catalog → collection → pile → image.** A *collection* is
   one imported shoot (a folder on disk). A *pile* is a run of visually similar
-  frames inside it, drawn as a pile of prints. Piles come in two states: a
-  **draft pile** is the clustering algorithm's suggestion (ephemeral, recomputed
-  every scan), and a **pile** proper is one the user has kept — by naming it or
-  carving it out by hand — stored authoritatively in the catalog by filename, so
-  it survives re-clustering. Naming a draft promotes it. An *image* is one file.
-  "Library" is the UI name for the catalog; the two are used interchangeably in
-  conversation but the UI commits to "Library". (In code and in catalog scopes
-  the older word `grouping` survives for compatibility — read
-  `Grouping`/`grouping` as "pile".)
+  frames inside it, drawn as a pile of prints. As of #62 **all piles are
+  persisted rows** (`piles`/`pile_members`), carrying a `draft` flag: a **draft
+  pile** (`draft=1`) is the clustering algorithm's suggestion — disposable, a
+  re-cluster may replace it — and a **kept pile** (`draft=0`) is one the user has
+  curated (named, merged, split, carved), which re-clustering never touches. Any
+  user edit promotes a draft to kept. **Membership is exclusive** — an image is
+  in at most one pile — so a merge is just "this pile = the union" and the
+  sources give up those frames; an image in no pile is *unpiled*. Opening a
+  collection **reads** its piles (no re-cluster); clustering is **incremental**
+  (it groups only ungrouped images). An *image* is one file. "Library" is the UI
+  name for the catalog. (In code and in catalog scopes the older word `grouping`
+  survives for compatibility — read `Grouping`/`grouping` as "pile".)
 - **Events vs scenes are different things at different scales.** An *event*
   (import screen) is a whole shoot, split by hour-scale time gaps — the unit you
   name and import once. A *scene/pile* (library) is a subdivision within it,

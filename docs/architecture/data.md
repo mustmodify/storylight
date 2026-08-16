@@ -49,8 +49,14 @@ catalog ─┬─ collection (a folder on disk = one imported shoot)
   extra copies as JSON).
 - `names`, `merges`, `splits` — scoped `event` (import screen) or `grouping`
   (library); merge sets and split lists migrate verbatim as opaque keys.
-- `piles`, `pile_members` — the authoritative user-made piles, by filename,
-  creation-ordered (Home shows newest first).
+- `piles`, `pile_members` — **all** piles now, by filename, creation-ordered
+  (Home shows newest first). Each pile carries a `draft` flag (schema v7):
+  `draft=1` is a clustering suggestion (a re-cluster may replace it), `draft=0` a
+  user-kept pile (never overwritten). Membership is **exclusive** — a filename is
+  in at most one pile — so `update_pile` (the one write behind merge/carve/drag/
+  dissolve) sets a pile's members and pulls them from any other pile, deleting an
+  emptied one; an image in no pile is *unpiled*. Opening a collection reads these
+  (no re-cluster); a scan clusters only ungrouped images and appends drafts.
 - `recents` — kind (`collection`/`photo`) + path + viewed_at, capped on write.
 - `develop_edits` — per-photo `DevelopEdit` JSON (UI units; new sliders are
   additive via `serde(default)`), `params_version`, `xmp_dirty`.
@@ -85,6 +91,13 @@ used to serve that purpose. **A column added to either table must be added to
 that table's content list** (`EDITED_BY` in `schema.rs`) or edits to it will
 not stamp.
 
+**Schema v7 and v8** (2026-08-15, #62): v7 adds `piles.draft` (draft vs kept —
+see the `piles` note above). v8 adds `photos.captured_at` (EXIF capture time in
+unix seconds, nullable until loaded), so a collection can be shown from storage
+without re-deriving times; it is deliberately **not** an `EDITED_BY` content
+column — writing it must not bump `edited_at` or dirty the sidecar. Current
+schema version is **8**.
+
 **Why triggers and not the call sites** (decided 2026-08-09, don't re-litigate):
 Rails stamps timestamps in code because ActiveRecord is a single door every
 write passes through. There is no equivalent here — 44 hand-written write
@@ -113,10 +126,12 @@ shoot. So:
 - **Event key** = `volume serial | first filename | start epoch`. Excludes the
   file count on purpose, so a name survives adding frames; a separate content
   hash flags "frames added since import".
-- **Grouping key** = `collection path | first filename`.
-- **Pile** is identified by the *set of filenames* it contains, not a key —
-  which is exactly why it is robust to re-clustering while merges/splits (keyed
-  by fragile auto keys) are not.
+- **Grouping key** = `collection path | first filename` — a display/reconcile
+  handle, recomputed from a pile's earliest frame.
+- **A persisted pile has a `uuid`** (schema v4), the stable id `update_pile`
+  addresses. Its membership is the *set of filenames* in `pile_members`
+  (exclusive across the collection), so it is robust to re-clustering; the key
+  above is derived for display, not identity.
 - **Flags and develop edits are keyed by absolute path** (case-insensitive;
   flags store lowercase), so they survive re-clustering and follow the photo
   between piles.

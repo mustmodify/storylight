@@ -30,16 +30,33 @@ this as a "Grouping: tight … very loose" slider.
 This is a hand-rolled descriptor, not the CLIP embedding the spec wants
 (@docs/SPEC.md §L-5.9b); that is the eventual upgrade.
 
-## Piles: the authoritative override
+## Piles: persisted rows, read on open (#62)
 
-Automatic grouping is a starting point; the user reshapes it. **Kept piles**
-(the catalog's `piles`/`pile_members` tables) are authoritative *sets of
-filenames*, applied
-after clustering by `extract_pile`, and — unlike merges/splits, which reference
-fragile auto keys — they survive re-clustering. This is the mechanism behind
-"New pile", drag-to-gather-frames, and dragging a selection onto another stack
-(which moves those frames into that pile). `Grouping.is_pile` tells the UI to
-offer "dissolve pile".
+Automatic grouping is a starting point; the user reshapes it. As of #62 **all
+piles are persisted rows** (`piles`/`pile_members`) with a `draft` flag — draft
+(algorithm) vs kept (user); any user edit promotes draft→kept. Opening a
+collection **reads** these back (`Catalog::piles_of` → `read_piles` in the
+shell) and shows them with no clustering; the shell's `library_scan_progress`
+then runs an **incremental** pass — `scan_collection_into` skips already-piled
+filenames, so it fingerprints and clusters only *ungrouped* images and
+**appends** their drafts (`add_draft_piles`), never disturbing existing piles.
+
+Every pile edit — merge, carve, drag-between, drag-to-unpile, dissolve, and
+promoting a named draft — is the one call `Catalog::update_pile(uuid, images,
+actor, collection)` (via the `library_update_pile` command), enforcing
+**exclusive membership**: setting a pile's members pulls those filenames out of
+every other pile in the collection and deletes an emptied one, so a merge is
+just "survivor = the union". A frame in no pile is *unpiled* (shown as a
+singleton). `actor` (User/Algorithm/Import) sets the draft flag. The legacy
+`names`/`merges`/`splits` + `extract_pile` path still exists for the initial
+decorate but is being superseded by the pile rows; `Grouping.uuid` is the handle
+the UI passes back, `Grouping.is_pile` (= not draft) offers "dissolve".
+
+While a scan runs, a user edit **preempts** it: the UI sends a Pause message to
+the scan's per-collection mailbox (`library_pause_background` → `ScanControl`),
+the scan parks its fingerprint workers and stops repainting, the edit applies,
+then it resumes where it left off. (This pause pipe is a stopgap for the real
+message bus — @docs/design/task-system.md §3, TODO #45.)
 
 ## Quality (not just sharpness)
 
