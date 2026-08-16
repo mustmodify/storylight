@@ -483,14 +483,20 @@ contribution, not a rewrite.
 > against a real machine under load (unlike the sharpness thresholds, which are
 > fitted); the harness exists to fit them later.
 >
-> **Sampled + observable 2026-08-16.** The shell now runs a health monitor
+> **Sampled + observable + gated 2026-08-16.** The shell runs a health monitor
 > *service* (`app/src-tauri/src/health.rs`) that samples the sensor every ~1.5 s,
-> parks the latest `Health` behind `health::latest()` (the cheap read the gate
-> will use), and publishes `health/sample` on the message bus on each band
-> transition — so machine health is visible in the Ctrl+Shift+M panel and the
-> log. This is the *observable* half only; the gate that consumes health to
-> throttle chores is still the scheduler pass. Thresholds are still the
-> placeholders above (#47).
+> parks the latest `Health` behind `health::latest()`, and publishes
+> `health/sample` on the message bus on each band transition — so machine health
+> is visible in the Ctrl+Shift+M panel and the log. And the **dispatch gate**
+> exists: `tasks::run_blocking` passes every chore through `tasks::gate` before
+> it runs — actions skip it, chores read the per-resource score
+> (`min(resource, memory)`, unknowns excluded — O1/O5), run at green/yellow,
+> trickle at orange, and wait at red with a forward-progress floor (C5/O4),
+> publishing `gate/wait` / `gate/admit`. It gates the two `run_blocking` chores
+> (sharpness, import) today. Still the scheduler pass: the **AIMD cap** on an
+> endogenous signal (O2/O3), per-resource **queues** with an action lane, and
+> mid-flight cooperative throttling of the interactive grouping scan (§6). Metric
+> thresholds are still the placeholders above (#47).
 
 ---
 

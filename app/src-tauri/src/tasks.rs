@@ -12,8 +12,10 @@
 
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 use serde::Serialize;
+use storylight_metrics::{Band, Health, Score};
 use tauri::Emitter;
 
 use crate::applog;
@@ -303,21 +305,113 @@ pub async fn acquire(resource: Resource) -> Option<tokio::sync::SemaphorePermit<
     }
 }
 
+// ---------------------------------------------------------- the health gate
+//
+// The dispatch gate (design §7): decide whether a unit of work may run *now*,
+// given machine health. This is the first actuation on top of the `metrics`
+// sensor + the `health` monitor service — the AIMD cap and per-resource *queues*
+// are still the deferred scheduler pass (#46); this is the admission decision,
+// which is the load-bearing half.
+//
+// Ordered by the priority order, exactly as the design states it: an **action**
+// never waits (principle 3 sits above principle 2), so it returns immediately;
+// a **chore** consults the health score for the resource it needs and yields
+// when the machine is under pressure (principle 2 — be a good neighbour).
+
+/// The score that gates a chore on `resource`: the worse of that resource's own
+/// subsystem and memory, which is always global (design §7, review O1). Strictly
+/// **per resource** — a GPU at F must not throttle a catalog write that touches
+/// no GPU. `Unknown` is excluded by `worst`, so a subsystem we cannot read never
+/// throttles (review O5).
+fn gate_score(health: &Health, resource: Resource) -> Score {
+    let own = match resource {
+        Resource::IndexCpu => health.processor.score,
+        Resource::GpuDecode => health.gpu.score,
+        // A catalog write and plain I/O are bounded by the disk, not the CPU/GPU.
+        Resource::CatalogWrite | Resource::Io => health.storage.score,
+    };
+    storylight_metrics::worst([own, health.memory.score])
+}
+
+/// Block until a unit of `class`/`resource` may run. Actions return at once.
+/// Chores run at green/yellow, **trickle** at orange (a brief spacing so they
+/// don't flood but still make progress), and **wait** at red — with a
+/// forward-progress floor (review C5/O4): after a bounded wait a chore is
+/// admitted anyway, so background work "always finishes once capacity returns"
+/// and an unrelated app pinning the machine can never starve it forever. Runs on
+/// the caller's blocking thread (it sleeps); never call it on the async runtime.
+fn gate(resource: Resource, class: Class) {
+    if matches!(class, Class::Action) {
+        return; // actions jump ahead of the health check — principle 3 over 2
+    }
+    /// How long to sleep between health re-checks while red.
+    const STEP: Duration = Duration::from_millis(250);
+    /// Forward-progress floor: admit a waiting chore after this even if still
+    /// red, so it converges rather than starving.
+    const MAX_RED_WAIT: Duration = Duration::from_secs(20);
+    /// Orange spacing — the "slow trickle" that keeps scans converging (design §7).
+    const TRICKLE: Duration = Duration::from_millis(200);
+
+    let start = Instant::now();
+    let mut waited = false;
+    loop {
+        let band = match crate::health::latest() {
+            Some(h) => gate_score(&h, resource).band(),
+            // No sample yet (startup) — don't gate on missing data (review O5).
+            None => Band::Unknown,
+        };
+        match band {
+            Band::Red if start.elapsed() < MAX_RED_WAIT => {
+                if !waited {
+                    waited = true;
+                    crate::bus_bridge::publish(
+                        "gate/wait",
+                        serde_json::json!({ "resource": resource, "band": "red" }),
+                    );
+                }
+                std::thread::sleep(STEP);
+                // Re-check: capacity may have returned, or the floor may expire.
+            }
+            Band::Orange => {
+                std::thread::sleep(TRICKLE);
+                break;
+            }
+            // Green / yellow / unknown, or red past the floor: admit.
+            _ => break,
+        }
+    }
+    if waited {
+        crate::bus_bridge::publish(
+            "gate/admit",
+            serde_json::json!({ "resource": resource, "waitedMs": start.elapsed().as_millis() as u64 }),
+        );
+    }
+}
+
 /// Run a blocking unit of work on the standard executor and register it.
 ///
 /// The closure returns `anyhow::Result<T>` — every task is fallible, and its
 /// terminal outcome is Ok → done, Err → error, panic → error (via `Active`'s
 /// Drop inside the worker thread). Returns the value, or a display string on
 /// failure/panic for a `#[tauri::command]` to surface.
+///
+/// A chore passes through the health [`gate`] before its closure runs (an action
+/// does not) — so a background pass yields when the machine is red and trickles
+/// when it's orange, without the call site knowing anything about health.
 pub async fn run_blocking<T, F>(spec: Spec, f: F) -> Result<T, String>
 where
     F: FnOnce() -> anyhow::Result<T> + Send + 'static,
     T: Send + 'static,
 {
+    let (resource, class) = (spec.resource, spec.class);
     let active = Active::start(&spec);
     // Move `active` into the worker so that a panic there drops it mid-unwind and
     // records the terminal outcome; on the normal paths it rides back out.
     let joined = tauri::async_runtime::spawn_blocking(move || {
+        // Admission gate runs on the blocking thread (it may sleep), not the
+        // async runtime. The task is already registered "running" above, so a
+        // gated chore shows honestly in the Tasks panel as running-but-waiting.
+        gate(resource, class);
         let r = f();
         (active, r)
     })

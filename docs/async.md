@@ -226,9 +226,21 @@ pause pipe was a stopgap for.
   whenever the whole-machine band changes (green/yellow/orange/red), plus once at
   startup — a transition, not a per-tick firehose, so the machine's state is part
   of "what's happening" without flooding. It also parks the latest sample behind
-  `health::latest()`, the cheap read the dispatch gate will use later (§7); the
-  gate that *consumes* health to throttle chores is not built — this is only the
-  observable half.
+  `health::latest()`, the cheap read the dispatch gate uses.
+- **The dispatch gate.** `tasks::run_blocking` now passes every **chore** through
+  a per-resource health gate (`tasks::gate`) before its work runs; **actions**
+  skip it (principle 3 over principle 2). The gate reads the score for the
+  resource the chore needs — `min(that resource, memory)`, unknowns excluded
+  (review O1/O5) — and runs at green/yellow, **trickles** at orange (brief
+  spacing), and **waits** at red, with a forward-progress floor (admit after a
+  bounded wait, so a chore never starves — review C5/O4). A gated chore publishes
+  `gate/wait` / `gate/admit` so the throttling is visible in the panel. The two
+  background chores that route through `run_blocking` — the sharpness pass and
+  import — are gated today. Still deferred (the scheduler pass, #45/#46): the
+  AIMD cap on an endogenous signal (O2/O3), per-resource *queues* with an action
+  lane, and mid-flight cooperative throttling of the interactive grouping scan
+  (§6 — the scan runs ungated for now, since it's what the user is watching
+  stream in). The metric thresholds it reads are still placeholders (#47).
 - **Reviewing traffic.** `Ctrl+Shift+M` toggles a message-review panel (built in
   `ui/bus.js`): a UI-side ring buffer of recent messages, newest first, with a
   topic/origin/payload filter. The bus keeps no history — the panel just
