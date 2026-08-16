@@ -700,7 +700,7 @@ fn main() {
                 .path()
                 .app_local_data_dir()
                 .unwrap_or_else(|_| std::path::PathBuf::from("."));
-            health::init(health_disk);
+            health::init(app.handle().clone(), health_disk);
             let _ = VIEWPORT_APP.set(app.handle().clone());
             // The catalog opens (and, first run after the update, migrates the
             // JSON ledger) before any command can run.

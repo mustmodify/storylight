@@ -53,6 +53,19 @@
     }
     .icon-btn:hover { color: var(--text); border-color: var(--dim); }
 
+    /* System-health readout, right of the cog. The pill's background + text
+       colour are set from the score by SLScore (ui/score.js) — the one place a
+       0–4 score becomes a colour. Neutral until the first health sample. */
+    #health-label {
+      display: flex; align-items: center; gap: 7px; white-space: nowrap;
+      color: var(--dim); font-size: 13px;
+    }
+    #health-pill {
+      padding: 2px 9px; border-radius: 999px; font-weight: 600;
+      font-variant-numeric: tabular-nums; min-width: 48px; text-align: center;
+      background: var(--raised); color: var(--dim);
+    }
+
     /* ---------------- views ---------------- */
     .view { display: none; overflow: hidden; grid-row: 3; }
     .view.active { display: grid; }
@@ -811,6 +824,9 @@
     <button class="icon-btn" id="tasks-btn" title="Background tasks">Tasks</button>
     <button class="icon-btn" id="rescan" title="Rescan devices">Rescan</button>
     <button class="icon-btn" id="open-settings" title="Import settings">&#9881;</button>
+    <div id="health-label" title="Whole-machine health = the worst subsystem (0 worst … 4 best)">
+      System Health: <span id="health-pill">&mdash;</span>
+    </div>
   </header>
   <div id="lr-warning" class="lr-warning" hidden>
     <span><b>Lightroom seems to also be running.</b> If that's true, PLEASE don't edit files in both Lightroom
@@ -915,6 +931,7 @@
     </div>
   </dialog>
 
+  <script src="./score.js"></script>
   <script src="./bus.js"></script>
   <script src="./main.js"></script>
   <script src="./library.js"></script>

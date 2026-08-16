@@ -99,6 +99,38 @@ if (window.Bus) {
   Bus.on("task/", logActivity);
 }
 
+// The header System Health pill: the latest whole-machine score, coloured by
+// the shared SLScore mapping (ui/score.js). Fed by the health monitor's live
+// `health://tick` (every ~1.5s, its own event so the bus stays milestone-only).
+function updateHealthPill(h) {
+  const pill = $("health-pill");
+  if (!pill) return;
+  const score = h && typeof h.score === "number" ? h.score : null;
+  if (score == null) {
+    // Nothing readable (e.g. every subsystem Unknown) — neutral placeholder.
+    pill.textContent = "—";
+    pill.style.background = "";
+    pill.style.color = "";
+    return;
+  }
+  pill.textContent = `${score.toFixed(1)} / 4`;
+  const c = window.SLScore.color(score);
+  pill.style.background = c;
+  pill.style.color = window.SLScore.textColor(c);
+  // Tooltip: which subsystem is dragging the score down (the score is the worst).
+  const m = h.health;
+  if (m) {
+    const grade = (sub) => (sub && sub.score && typeof sub.score.points === "number" ? sub.score.points.toFixed(1) : "—");
+    const label = $("health-label");
+    if (label) {
+      label.title =
+        "Whole-machine health = the worst subsystem (0 worst … 4 best)\n" +
+        `CPU ${grade(m.processor)} · Memory ${grade(m.memory)} · Storage ${grade(m.storage)} · GPU ${grade(m.gpu)}`;
+    }
+  }
+}
+listen("health://tick", (ev) => updateHealthPill(ev.payload));
+
 // ------------------------------------------------------------------ views
 
 const views = {

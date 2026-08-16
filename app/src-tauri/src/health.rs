@@ -25,6 +25,7 @@ use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
 use storylight_metrics::{Band, Health, Monitor};
+use tauri::Emitter;
 
 /// How often to refresh the OS handles. 1.5 s sits inside the design's 1–2 s
 /// cadence; CPU usage is a delta since the previous refresh.
@@ -50,15 +51,16 @@ pub fn latest() -> Option<Health> {
 }
 
 /// Start the monitor service on its own thread. `working_path` is the disk to
-/// score for storage (pass the catalog / cache root). Call once, from `setup`.
-pub fn init(working_path: std::path::PathBuf) {
+/// score for storage (pass the catalog / cache root); `app` is for the live UI
+/// tick. Call once, from `setup`.
+pub fn init(app: tauri::AppHandle, working_path: std::path::PathBuf) {
     std::thread::Builder::new()
         .name("storylight-health".into())
-        .spawn(move || run(working_path))
+        .spawn(move || run(app, working_path))
         .expect("spawn storylight-health monitor");
 }
 
-fn run(working_path: std::path::PathBuf) {
+fn run(app: tauri::AppHandle, working_path: std::path::PathBuf) {
     let mut mon = Monitor::new(working_path);
     // Prime: the first CPU reading needs a baseline to delta against, so the
     // sample right after construction reads ~0% busy. Take it, wait, discard.
@@ -72,8 +74,22 @@ fn run(working_path: std::path::PathBuf) {
         if let Ok(mut cell) = latest_cell().lock() {
             *cell = Some(health.clone());
         }
-        // Publish on the first sample and on every band transition; stay silent
-        // while the band holds, so the bus isn't a per-tick firehose.
+
+        // The live UI readout (the header health pill) wants the *number* every
+        // sample, so it rides its own direct Tauri event — like the scan
+        // progress bar, and deliberately NOT the bus, which stays milestone-only
+        // (a per-tick health message would flood the panel and the log).
+        let _ = app.emit(
+            "health://tick",
+            serde_json::json!({
+                "score": health.gate_min().points(),
+                "band": band,
+                "health": serde_json::to_value(&health).unwrap_or(serde_json::Value::Null),
+            }),
+        );
+
+        // The bus, by contrast, gets a message only on the first sample and on
+        // each band transition — the "the machine's state changed" signal.
         if last_band != Some(band) {
             crate::bus_bridge::publish(
                 "health/sample",
