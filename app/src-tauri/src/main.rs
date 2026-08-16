@@ -243,15 +243,26 @@ fn open_image(
     profile: Option<String>,
 ) -> Result<OpenResult, String> {
     let start = std::time::Instant::now();
+    // Phase timers (breadcrumbs): the sub-timings inside load_image_with only
+    // account for ~1 s, so when open_image itself blows way past budget (a 32 s
+    // first-open freeze was seen 2026-08-16) we need to know *which* phase ate the
+    // time — the viewport mutex, the first present, or the load (which includes
+    // one-time shader/pipeline compilation). Logged only when over budget.
+    let t = std::time::Instant::now();
     let mut vp = state.viewport.lock().unwrap();
+    let lock_ms = t.elapsed().as_millis();
     let v = vp.as_mut().ok_or("viewport not ready")?;
     // Clear to background and present *before* the ~1 s decode, so the previous
     // photo does not sit on screen while the new one loads.
+    let t = std::time::Instant::now();
     v.clear();
     v.render().map_err(|e| e.to_string())?;
+    let present_ms = t.elapsed().as_millis();
+    let t = std::time::Instant::now();
     let stats = v
         .load_image_with(&PathBuf::from(&path), profile.as_deref())
         .map_err(|e| e.to_string())?;
+    let load_ms = t.elapsed().as_millis();
     // Stored edit, applied before the first visible paint so the photo opens
     // looking the way it was left. A parse failure is corruption, not "no
     // edit" — logged so it doesn't silently disappear when the next slider
@@ -276,6 +287,16 @@ fn open_image(
     applog::perf("gpu demosaic (half)", stats.demosaic_ms as f64, 100.0);
     applog::perf("blur pyramid (mipgen)", stats.mipgen_ms as f64, 60.0);
     applog::perf(&format!("open_image {} ({width}×{height})", applog::base(&path)), ms, 1300.0);
+    if ms > 1300.0 {
+        let rest_ms = (ms as u128).saturating_sub(lock_ms + present_ms + load_ms);
+        applog::warn(
+            "perf",
+            &format!(
+                "open_image {} SLOW breakdown: viewport-lock {lock_ms}ms · first-present {present_ms}ms · load(+one-time shader compile) {load_ms}ms · rest {rest_ms}ms",
+                applog::base(&path)
+            ),
+        );
+    }
     Ok(OpenResult {
         width,
         height,
