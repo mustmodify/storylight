@@ -102,21 +102,29 @@ if (window.Bus) {
 // The header System Health pill: the latest whole-machine score, coloured by
 // the shared SLScore mapping (ui/score.js). Fed by the health monitor's live
 // `health://tick` (every ~1.5s, its own event so the bus stays milestone-only).
+// Up to 2 decimals, trailing zeros trimmed, but a whole number keeps one
+// decimal so it still reads as a score: 3 → "3.0", 2.76 → "2.76", 3.4 → "3.4".
+function formatScore(s) {
+  return Number.isInteger(s) ? s.toFixed(1) : String(Math.round(s * 100) / 100);
+}
+
 function updateHealthPill(h) {
   const pill = $("health-pill");
-  if (!pill) return;
+  const dot = $("health-dot");
+  const num = $("health-num");
+  if (!pill || !dot || !num) return;
   const score = h && typeof h.score === "number" ? h.score : null;
   if (score == null) {
     // Nothing readable (e.g. every subsystem Unknown) — neutral placeholder.
-    pill.textContent = "—";
-    pill.style.background = "";
-    pill.style.color = "";
+    num.textContent = "—";
+    dot.style.background = "";
+    pill.style.borderColor = "";
     return;
   }
-  pill.textContent = `${score.toFixed(1)} / 4`;
+  num.textContent = `${formatScore(score)} / 4`;
   const c = window.SLScore.color(score);
-  pill.style.background = c;
-  pill.style.color = window.SLScore.textColor(c);
+  dot.style.background = c;
+  pill.style.borderColor = c;
   // Tooltip: which subsystem is dragging the score down (the score is the worst).
   const m = h.health;
   if (m) {

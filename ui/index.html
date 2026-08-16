@@ -60,10 +60,18 @@
       display: flex; align-items: center; gap: 7px; white-space: nowrap;
       color: var(--dim); font-size: 13px;
     }
+    /* A quiet bordered chip: the colour rides a small dot, not the whole fill,
+       so it reads at a glance without shouting. The dot and border colour are
+       set from the score by SLScore (ui/score.js); the number stays plain text. */
     #health-pill {
-      padding: 2px 9px; border-radius: 999px; font-weight: 600;
-      font-variant-numeric: tabular-nums; min-width: 48px; text-align: center;
-      background: var(--raised); color: var(--dim);
+      display: inline-flex; align-items: center; gap: 6px;
+      padding: 2px 9px 2px 8px; border-radius: 999px;
+      border: 1px solid var(--line); color: var(--text);
+      font-variant-numeric: tabular-nums;
+    }
+    #health-dot {
+      width: 8px; height: 8px; border-radius: 50%;
+      background: var(--dim); flex: 0 0 auto;
     }
 
     /* ---------------- views ---------------- */
@@ -718,6 +726,12 @@
       padding: 11px 20px; border-bottom: 1px solid var(--line);
     }
     .loupe-head h2 { font-size: 17px; font-weight: 600; }
+    .loupe-title { cursor: pointer; border-radius: 4px; padding: 1px 5px; margin: -1px -5px; }
+    .loupe-title:hover { background: var(--raised); }
+    .loupe-title-input {
+      font-size: 17px; font-weight: 600; background: var(--bg); color: var(--text);
+      border: 1px solid var(--accent); border-radius: 4px; padding: 1px 6px; min-width: 200px;
+    }
     .loupe-sub { color: var(--dim); }
     .loupe-head .sel-count { color: var(--accent); font-variant-numeric: tabular-nums; }
     .flag-legend { color: var(--faint); font-size: 12px; white-space: nowrap; }
@@ -825,7 +839,8 @@
     <button class="icon-btn" id="rescan" title="Rescan devices">Rescan</button>
     <button class="icon-btn" id="open-settings" title="Import settings">&#9881;</button>
     <div id="health-label" title="Whole-machine health = the worst subsystem (0 worst … 4 best)">
-      System Health: <span id="health-pill">&mdash;</span>
+      System Health:
+      <span id="health-pill"><span id="health-dot"></span><span id="health-num">&mdash;</span></span>
     </div>
   </header>
   <div id="lr-warning" class="lr-warning" hidden>
