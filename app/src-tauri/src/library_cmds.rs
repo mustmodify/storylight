@@ -428,10 +428,30 @@ pub fn library_scan(
     params: Option<lib::GroupingParams>,
 ) -> Result<Vec<lib::Grouping>, String> {
     seed_sidecars(&cat.0, &path);
+    let name = crate::applog::base(&path).to_string();
+    // The synchronous scan path (new-collection / reset) announces itself on the
+    // bus like the streaming one, so both are visible; no scanId here (this path
+    // has no generation token — it doesn't stream partials to suppress).
+    crate::bus_bridge::publish("scan/start", serde_json::json!({ "path": path, "name": name }));
     let deco = fetch_decoration(&cat.0, &path)?;
-    let groupings = lib::scan_collection(&path, params.unwrap_or_default()).map_err(err)?;
+    let groupings = match lib::scan_collection(&path, params.unwrap_or_default()) {
+        Ok(g) => g,
+        Err(e) => {
+            let e = err(e);
+            crate::bus_bridge::publish(
+                "scan/failed",
+                serde_json::json!({ "path": path, "name": name, "error": e }),
+            );
+            return Err(e);
+        }
+    };
     let decorated = apply_stored(groupings, &path, &deco);
-    Ok(persist_and_read(&cat.0, &path, decorated, false))
+    let result = persist_and_read(&cat.0, &path, decorated, false);
+    crate::bus_bridge::publish(
+        "scan/done",
+        serde_json::json!({ "path": path, "name": name, "piles": result.len() }),
+    );
+    Ok(result)
 }
 
 /// Like `library_scan`, but runs off the UI thread — on the dedicated index
