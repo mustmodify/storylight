@@ -156,12 +156,23 @@ impl Health {
 
 // ------------------------------------------------------------ scoring
 
-// NOTE: these thresholds are PLACEHOLDERS. Unlike the sharpness thresholds
-// (fitted to hand-labelled frames), nothing has been calibrated against a real
-// machine under real Storylight load yet. The `examples/health_check` harness
-// prints raw readings beside scores so they can be tuned; treat the bands below
-// as a starting point, not a validated metric. Recalibrate before the scheduler
-// relies on them.
+// NOTE: these thresholds are a SANITY-CHECKED BASELINE, not yet a fitted metric.
+// Unlike the sharpness thresholds (fitted to hand-labelled frames), these were
+// only eyeballed against one real machine (2026-08-16, 12-core / 15 GiB): at
+// idle it reads green (CPU A, memory/storage B), and under synthetic CPU
+// saturation (~88% busy) the processor score steps cleanly to 0/F/red — so the
+// bands transition sanely and the dispatch gate (`tasks::gate`) reads red when
+// the CPU is pegged, which is what it should do. What is STILL not done:
+//   - calibration under real Storylight load (a live scan/import), not a
+//     synthetic CPU burn — the numbers below have never seen the actual
+//     fingerprint/thumbnail workload the gate exists to police;
+//   - memory and storage bands were reasoned about, not driven to their edges
+//     (pushing a machine to low RAM / full disk to observe them is unsafe here);
+//   - GPU is always `Unknown` until the DXGI probe (#48), so nothing GPU-bound
+//     is gated on the GPU yet — it falls back to memory.
+// The `examples/health_check` harness prints raw readings beside scores (run it
+// during a real scan). Treat the bands below as a validated-shape starting
+// point; refit the numbers before leaning hard on them.
 
 /// Score CPU load: `busy` is the average across cores, 0.0..=100.0.
 fn score_processor(busy: f32) -> Score {
