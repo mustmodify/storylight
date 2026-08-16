@@ -1,0 +1,451 @@
+//! The message bus — Storylight's one broadcast/subscribe transport.
+//!
+//! JW's model (design `task-system.md` §3, "everything is a message"): work and
+//! status are expressed as **messages that are published and reacted to**, not
+//! as blocking calls that await a return value. A publisher emits a message; any
+//! number of subscribers — Rust code *and* the JS UI — react to it. Nobody
+//! awaits anybody. This is the substrate that the fan-out/completion accounting
+//! (§5) and the scheduler gate (§7) will later plug into; on its own it is just
+//! the transport.
+//!
+//! ## What it is, precisely
+//!
+//! - **Broadcast, one-to-many.** One `publish` reaches every live subscriber
+//!   whose topic filter matches. There is no addressing and no reply — a reply
+//!   is just another message. (The old `ScanControl` mailbox in the shell was
+//!   *point-to-point* addressing; this supersedes it as the general mechanism.)
+//! - **Alive messages only.** There is no history, no replay, no durability. A
+//!   subscriber hears what is published *after* it subscribes and nothing from
+//!   before. This is deliberate (design §1/§5/§9: no durable queue — on a crash
+//!   nothing is in flight, and the fingerprint cache is the durability that
+//!   pays). A message is a live signal, not a stored record.
+//! - **Publishing never blocks.** `publish` hands the message to a bounded
+//!   channel and returns immediately; a slow subscriber can never stall the
+//!   thread that published — principle 1 (the UI/an action must never wait on a
+//!   chore). Under a genuine flood the bounded channel drops the newest message
+//!   and counts it (`dropped()`), rather than growing without bound — principle
+//!   2 (be a good neighbour to the machine). Milestone-shaped traffic (a scan
+//!   started, a task finished) never comes close; the bound is a safety valve.
+//! - **One dispatcher thread**, blocked on `recv` when idle (zero CPU — not the
+//!   every-2s poll that finding #26 condemns). It owns delivery, so subscriber
+//!   callbacks run *off* the publisher's thread: a callback may itself publish
+//!   (a reaction is a message) with no risk of re-entrant deadlock, and a slow
+//!   callback slows only the bus, never a publisher.
+//!
+//! ## Using it
+//!
+//! ```no_run
+//! use storylight_bus::{bus, Filter, Message};
+//! // Subscribe (hold the returned guard alive; dropping it unsubscribes):
+//! let sub = bus().subscribe(Filter::prefix("scan/"), |m| {
+//!     eprintln!("{} {}", m.topic, m.payload);
+//! });
+//! // Publish from anywhere:
+//! bus().publish(Message::backend("scan/done", serde_json::json!({ "n": 12 })));
+//! # drop(sub);
+//! ```
+//!
+//! The process-wide [`bus()`] is the handle nearly everything uses (mirroring
+//! the `tasks`/`metrics` globals in the shell); [`Bus::new`] builds an isolated
+//! instance for tests.
+
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+use std::sync::mpsc::{sync_channel, SyncSender, TrySendError};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+/// How far the bounded dispatch channel can back up before `publish` starts
+/// dropping (and counting) the newest messages. Sized for a large safety margin
+/// over milestone traffic — a message is a scan/task lifecycle event, never
+/// per-frame spam (see `tasks.rs`) — so in practice nothing is ever dropped. The
+/// bound exists only so a pathological publish storm cannot grow memory without
+/// limit (principle 2).
+const CHANNEL_BOUND: usize = 4096;
+
+/// Who published a message. The bus itself only carries it; the shell bridge
+/// uses it to avoid an echo loop (a `Frontend` message already exists in the JS
+/// world, so the bridge must not emit it back to JS).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Origin {
+    /// Published by Rust code in the app/CLI process.
+    Backend,
+    /// Published by the JS UI (arrived over the `bus_publish` command).
+    Frontend,
+}
+
+/// One message on the bus: a hierarchical `topic`, a free-form JSON `payload`,
+/// and where it came from.
+///
+/// Topics are `/`-delimited and hierarchical — `scan/start`, `scan/done`,
+/// `task/started` — so a subscriber can take a whole family with a
+/// [`Filter::prefix`] (`"scan/"`) or one exact topic with [`Filter::exact`].
+/// Keep a topic stable once anything depends on it: a subscriber that leaves the
+/// process (the JS UI) treats the topic string as an API.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Message {
+    pub topic: String,
+    #[serde(default)]
+    pub payload: Value,
+    pub origin: Origin,
+}
+
+impl Message {
+    /// A message published by Rust code. These are the ones the shell bridge
+    /// forwards to the JS UI.
+    pub fn backend(topic: impl Into<String>, payload: Value) -> Message {
+        Message { topic: topic.into(), payload, origin: Origin::Backend }
+    }
+
+    /// A message that originated in the JS UI (constructed by the `bus_publish`
+    /// command from the shell). The bridge does not echo these back to JS.
+    pub fn frontend(topic: impl Into<String>, payload: Value) -> Message {
+        Message { topic: topic.into(), payload, origin: Origin::Frontend }
+    }
+}
+
+/// Which topics a subscriber wants. Kept a small enum (not an arbitrary closure)
+/// so it is cheap to clone, trivial to reason about, and mirrors one-for-one the
+/// matching the JS side does on the same topic strings.
+#[derive(Debug, Clone)]
+pub enum Filter {
+    /// Every message.
+    All,
+    /// Every message whose topic starts with this string (`"scan/"` takes the
+    /// whole `scan/*` family).
+    Prefix(String),
+    /// Exactly this topic.
+    Exact(String),
+}
+
+impl Filter {
+    pub fn prefix(p: impl Into<String>) -> Filter {
+        Filter::Prefix(p.into())
+    }
+    pub fn exact(t: impl Into<String>) -> Filter {
+        Filter::Exact(t.into())
+    }
+    fn matches(&self, topic: &str) -> bool {
+        match self {
+            Filter::All => true,
+            Filter::Prefix(p) => topic.starts_with(p.as_str()),
+            Filter::Exact(t) => topic == t.as_str(),
+        }
+    }
+}
+
+/// A registered subscriber: an id (for removal), its topic filter, and its
+/// callback. Callbacks run on the dispatcher thread, one at a time.
+///
+/// The callback is wrapped in its own `Mutex` so that `Sub` is `Sync` — which is
+/// what lets an `Arc<Sub>` be shared with the dispatcher thread — *without*
+/// forcing the caller's closure to be `Sync`. That distinction matters: a
+/// perfectly ordinary subscriber captures an `mpsc::Sender` (which is `Send` but
+/// not `Sync`), and it must stay allowed. The per-callback mutex is uncontended
+/// in practice (only the dispatcher ever calls it) and never held across
+/// anything but the call itself.
+struct Sub {
+    id: u64,
+    filter: Filter,
+    cb: Mutex<Box<dyn Fn(&Message) + Send>>,
+}
+
+/// A live subscription. Drop it to unsubscribe — nothing is delivered to its
+/// callback afterward (a message already in flight to it when it drops may still
+/// arrive; alive-only delivery is best-effort by design). Matches the codebase's
+/// Drop-as-cleanup idiom (`tasks::Active`).
+///
+/// Must be kept alive for as long as you want to receive: a dropped (or
+/// never-bound) `Subscription` stops delivery. Long-lived subscribers in the
+/// shell store it for the life of the process.
+#[must_use = "dropping the Subscription immediately unsubscribes; keep it alive to keep receiving"]
+pub struct Subscription {
+    id: u64,
+    subs: Weak<Mutex<Vec<Arc<Sub>>>>,
+}
+
+impl Drop for Subscription {
+    fn drop(&mut self) {
+        if let Some(subs) = self.subs.upgrade() {
+            if let Ok(mut v) = subs.lock() {
+                v.retain(|s| s.id != self.id);
+            }
+        }
+    }
+}
+
+/// The bus. Cheap to hold; all real state is shared with the dispatcher thread.
+pub struct Bus {
+    tx: SyncSender<Message>,
+    subs: Arc<Mutex<Vec<Arc<Sub>>>>,
+    next_id: AtomicU64,
+    dropped: AtomicU64,
+}
+
+impl Bus {
+    /// Build an isolated bus with its own dispatcher thread. The process uses
+    /// the shared [`bus()`]; this is for tests that want a clean instance.
+    pub fn new() -> Bus {
+        let (tx, rx) = sync_channel::<Message>(CHANNEL_BOUND);
+        let subs: Arc<Mutex<Vec<Arc<Sub>>>> = Arc::new(Mutex::new(Vec::new()));
+        // The dispatcher: block on the channel (idle = zero CPU), and for each
+        // message snapshot the subscriber list, release the lock, then invoke
+        // the matching callbacks. Snapshotting-then-releasing is what makes a
+        // callback free to subscribe/unsubscribe/publish without deadlocking:
+        // it never runs while we hold the subscriber lock, and `publish` touches
+        // only the channel. When the last `Bus` drops, `tx` drops, `recv`
+        // returns `Err`, and the thread exits.
+        let disp_subs = subs.clone();
+        std::thread::Builder::new()
+            .name("storylight-bus".into())
+            .spawn(move || {
+                while let Ok(msg) = rx.recv() {
+                    // Snapshot the list, then release the lock *before* calling
+                    // anyone. This is the whole trick: a callback is free to
+                    // subscribe, unsubscribe, or publish, because none of those
+                    // touch a lock we are still holding while it runs.
+                    let snapshot: Vec<Arc<Sub>> = match disp_subs.lock() {
+                        Ok(v) => v.clone(),
+                        // The list mutex was poisoned by a panic elsewhere while
+                        // holding it (subscribe/unsubscribe only push/retain and
+                        // don't call user code, so this is nearly impossible) —
+                        // recover the guard and carry on rather than killing the
+                        // bus for everyone.
+                        Err(p) => p.into_inner().clone(),
+                    };
+                    for sub in snapshot {
+                        if !sub.filter.matches(&msg.topic) {
+                            continue;
+                        }
+                        // A subscriber callback is our own code, but the bus is
+                        // shared infrastructure: one buggy subscriber that panics
+                        // must not take down delivery for every other subscriber
+                        // (the same reasoning that wraps `rawler` decodes). Catch
+                        // it here. A callback that panics poisons its own private
+                        // mutex, so it is skipped from then on — a panicking
+                        // subscriber effectively removes itself, which is the
+                        // right failure mode.
+                        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                            if let Ok(cb) = sub.cb.lock() {
+                                cb(&msg);
+                            }
+                        }));
+                    }
+                }
+            })
+            .expect("spawn storylight-bus dispatcher");
+        Bus { tx, subs, next_id: AtomicU64::new(1), dropped: AtomicU64::new(0) }
+    }
+
+    /// Publish a message. Returns immediately — never blocks the caller. If the
+    /// dispatch channel is momentarily full (a flood far past milestone
+    /// traffic), the message is dropped and counted; see [`Bus::dropped`].
+    pub fn publish(&self, msg: Message) {
+        match self.tx.try_send(msg) {
+            Ok(()) => {}
+            Err(TrySendError::Full(_)) | Err(TrySendError::Disconnected(_)) => {
+                self.dropped.fetch_add(1, Relaxed);
+            }
+        }
+    }
+
+    /// Subscribe. `cb` runs on the bus dispatcher thread, once per matching
+    /// message, in publish order. Keep it quick and non-blocking — a subscriber
+    /// that reacts with real work should *publish* or enqueue, not do the work
+    /// inline (design §3). Hold the returned [`Subscription`] alive to keep
+    /// receiving.
+    pub fn subscribe(
+        &self,
+        filter: Filter,
+        cb: impl Fn(&Message) + Send + 'static,
+    ) -> Subscription {
+        let id = self.next_id.fetch_add(1, Relaxed);
+        let sub = Arc::new(Sub { id, filter, cb: Mutex::new(Box::new(cb)) });
+        if let Ok(mut v) = self.subs.lock() {
+            v.push(sub);
+        }
+        Subscription { id, subs: Arc::downgrade(&self.subs) }
+    }
+
+    /// How many messages `publish` has dropped because the dispatch channel was
+    /// full. Nonzero means a real publish storm outran delivery — worth a look,
+    /// but never a correctness problem for alive-only signals. Expected to stay
+    /// zero in normal use.
+    pub fn dropped(&self) -> u64 {
+        self.dropped.load(Relaxed)
+    }
+}
+
+impl Default for Bus {
+    fn default() -> Bus {
+        Bus::new()
+    }
+}
+
+/// The process-wide bus. Lazily built on first use, then shared for the life of
+/// the process — its dispatcher thread and subscriptions live forever, which is
+/// why long-lived subscribers can leak their `Subscription` (or store it in a
+/// static) without concern. Publishers everywhere reach the bus through this,
+/// exactly as they reach the task registry and metrics through their globals.
+pub fn bus() -> &'static Bus {
+    static BUS: OnceLock<Bus> = OnceLock::new();
+    BUS.get_or_init(Bus::new)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::mpsc::{channel, RecvTimeoutError};
+    use std::time::Duration;
+
+    /// Delivery is asynchronous (a dispatcher thread), so tests hand each
+    /// received message back over a channel and wait a bounded time. A real
+    /// delivery arrives in well under this; a timeout means it never came.
+    const WAIT: Duration = Duration::from_secs(2);
+
+    fn collector() -> (std::sync::mpsc::Sender<String>, impl Fn(&Message) + Send + 'static) {
+        let (tx, _rx) = channel::<String>();
+        let tx2 = tx.clone();
+        (tx, move |m: &Message| {
+            let _ = tx2.send(m.topic.clone());
+        })
+    }
+
+    #[test]
+    fn delivers_to_a_subscriber() {
+        let bus = Bus::new();
+        let (tx, rx) = channel::<String>();
+        let _sub = bus.subscribe(Filter::All, move |m| {
+            let _ = tx.send(m.topic.clone());
+        });
+        bus.publish(Message::backend("scan/done", Value::Null));
+        assert_eq!(rx.recv_timeout(WAIT).as_deref(), Ok("scan/done"));
+    }
+
+    #[test]
+    fn prefix_and_exact_filters() {
+        let bus = Bus::new();
+        let (tx, rx) = channel::<String>();
+        let _p = bus.subscribe(Filter::prefix("scan/"), {
+            let tx = tx.clone();
+            move |m| { let _ = tx.send(format!("prefix:{}", m.topic)); }
+        });
+        let (etx, erx) = channel::<String>();
+        let _e = bus.subscribe(Filter::exact("task/done"), move |m| {
+            let _ = etx.send(format!("exact:{}", m.topic));
+        });
+
+        bus.publish(Message::backend("scan/start", Value::Null));
+        bus.publish(Message::backend("task/done", Value::Null));
+
+        // The prefix subscriber hears scan/start but not task/done.
+        assert_eq!(rx.recv_timeout(WAIT).as_deref(), Ok("prefix:scan/start"));
+        assert_eq!(rx.recv_timeout(WAIT), Err(RecvTimeoutError::Timeout));
+        // The exact subscriber hears task/done only.
+        assert_eq!(erx.recv_timeout(WAIT).as_deref(), Ok("exact:task/done"));
+    }
+
+    #[test]
+    fn dropping_the_subscription_unsubscribes() {
+        let bus = Bus::new();
+        let (tx, rx) = channel::<String>();
+        // Keep a spare sender alive so the channel stays connected after the
+        // subscription (which owns its own clone) is dropped — otherwise `recv`
+        // reports `Disconnected` and we can't distinguish it from a real
+        // delivery miss. With this alive, "nothing delivered" shows up as a
+        // clean `Timeout`.
+        let _keep = tx.clone();
+        let sub = bus.subscribe(Filter::All, move |m| {
+            let _ = tx.send(m.topic.clone());
+        });
+        drop(sub);
+        bus.publish(Message::backend("scan/done", Value::Null));
+        // Nothing should arrive — the only subscriber is gone.
+        assert_eq!(rx.recv_timeout(Duration::from_millis(300)), Err(RecvTimeoutError::Timeout));
+    }
+
+    #[test]
+    fn many_subscribers_all_receive() {
+        let bus = Bus::new();
+        let (tx, rx) = channel::<u32>();
+        let mut subs = Vec::new();
+        for i in 0..5u32 {
+            let tx = tx.clone();
+            subs.push(bus.subscribe(Filter::All, move |_m| {
+                let _ = tx.send(i);
+            }));
+        }
+        drop(tx); // so the count below terminates
+        bus.publish(Message::backend("x", Value::Null));
+        let mut got = std::collections::HashSet::new();
+        while let Ok(i) = rx.recv_timeout(WAIT) {
+            got.insert(i);
+            if got.len() == 5 {
+                break;
+            }
+        }
+        assert_eq!(got.len(), 5, "every subscriber should have received the message");
+    }
+
+    #[test]
+    fn a_callback_may_publish_without_deadlock() {
+        // A reaction is just another message. The subscriber for `ping` reacts by
+        // publishing `pong`; a second subscriber must receive `pong`. If publish
+        // from inside a callback could deadlock, this test would hang.
+        let bus = Arc::new(Bus::new());
+        let bus2 = bus.clone();
+        let _reactor = bus.subscribe(Filter::exact("ping"), move |_m| {
+            bus2.publish(Message::backend("pong", Value::Null));
+        });
+        let (tx, rx) = channel::<String>();
+        let _listener = bus.subscribe(Filter::exact("pong"), move |m| {
+            let _ = tx.send(m.topic.clone());
+        });
+        bus.publish(Message::backend("ping", Value::Null));
+        assert_eq!(rx.recv_timeout(WAIT).as_deref(), Ok("pong"));
+    }
+
+    #[test]
+    fn a_callback_may_resubscribe_without_deadlock() {
+        // Subscribing from within a callback takes the subscriber lock — which the
+        // dispatcher must not be holding while it calls us, or this deadlocks.
+        let bus = Arc::new(Bus::new());
+        let bus2 = bus.clone();
+        let (tx, rx) = channel::<String>();
+        let held = Arc::new(Mutex::new(Vec::<Subscription>::new()));
+        let held2 = held.clone();
+        let _s = bus.subscribe(Filter::exact("go"), move |_m| {
+            let tx = tx.clone();
+            let s = bus2.subscribe(Filter::exact("later"), move |m| {
+                let _ = tx.send(m.topic.clone());
+            });
+            held2.lock().unwrap().push(s);
+        });
+        bus.publish(Message::backend("go", Value::Null));
+        // Give the late subscription time to register, then exercise it.
+        std::thread::sleep(Duration::from_millis(100));
+        bus.publish(Message::backend("later", Value::Null));
+        assert_eq!(rx.recv_timeout(WAIT).as_deref(), Ok("later"));
+    }
+
+    #[test]
+    fn message_round_trips_through_json() {
+        let m = Message::backend("scan/done", serde_json::json!({ "n": 12, "name": "Safari" }));
+        let s = serde_json::to_string(&m).unwrap();
+        let back: Message = serde_json::from_str(&s).unwrap();
+        assert_eq!(back.topic, "scan/done");
+        assert_eq!(back.origin, Origin::Backend);
+        assert_eq!(back.payload["n"], 12);
+        // Origin serializes lowercase for the JS side.
+        assert!(s.contains("\"origin\":\"backend\""));
+    }
+
+    // Referenced so the shared helper doesn't warn when only some tests use it.
+    #[test]
+    fn collector_helper_is_wired() {
+        let (_tx, cb) = collector();
+        cb(&Message::backend("noop", Value::Null));
+    }
+}

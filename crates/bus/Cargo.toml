@@ -1,0 +1,14 @@
+[package]
+name = "storylight-bus"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-or-later"
+
+# A leaf crate: it depends on nothing else in the workspace, and the Tauri shell
+# (and later slcli / the MCP host) depend on IT. Keep it that way — the message
+# bus is the one transport every subsystem is allowed to reach, so it must sit
+# below all of them in the graph. std-only plus serde; no channels crate, no
+# async runtime — the dispatcher is one plain thread.
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"

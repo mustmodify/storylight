@@ -4852,6 +4852,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "storylight-bus"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "storylight-catalog"
 version = "0.1.0"
 dependencies = [
