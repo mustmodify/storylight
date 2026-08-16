@@ -86,6 +86,9 @@ CREATE TABLE IF NOT EXISTS photos (
   collection_id INTEGER REFERENCES collections(id) ON DELETE SET NULL,
   filename TEXT NOT NULL,
   mtime INTEGER, size INTEGER,
+  -- EXIF capture time in unix seconds, read by the Load pass. NULL until an
+  -- image has been loaded (falls back to mtime for ordering/date display).
+  captured_at INTEGER,
   flag INTEGER NOT NULL DEFAULT 0 CHECK (flag IN (-1,0,1)),
   label_slot INTEGER REFERENCES labels(slot) ON DELETE SET NULL,
   created_at INTEGER NOT NULL DEFAULT (unixepoch()),
@@ -113,6 +116,11 @@ CREATE TABLE IF NOT EXISTS splits (scope TEXT NOT NULL, key TEXT NOT NULL, filen
 CREATE TABLE IF NOT EXISTS piles (id INTEGER PRIMARY KEY,
   collection_id INTEGER NOT NULL REFERENCES collections(id) ON DELETE CASCADE,
   name TEXT,
+  -- 1 = a draft (the clustering algorithm's suggestion: persisted so a
+  -- collection isn't re-clustered on every open, but disposable — a re-cluster
+  -- may replace it). 0 = kept (user-curated: named, merged, split, or carved;
+  -- never overwritten by clustering).
+  draft INTEGER NOT NULL DEFAULT 0,
   created_at INTEGER NOT NULL DEFAULT (unixepoch()),
   updated_at INTEGER NOT NULL DEFAULT (unixepoch()));
 CREATE TABLE IF NOT EXISTS pile_members (pile_id INTEGER NOT NULL REFERENCES piles(id) ON DELETE CASCADE,
@@ -146,6 +154,61 @@ pub struct PileDetail {
     pub collection_name: String,
     pub files: Vec<String>,
     pub paths: Vec<String>,
+}
+
+/// A pile as stored, for reading a collection back without re-clustering.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct StoredPile {
+    /// The stable public id — the handle `update_pile_images` addresses.
+    pub uuid: String,
+    pub name: Option<String>,
+    /// True for a clustering suggestion (disposable), false for a kept pile.
+    pub draft: bool,
+    /// Member filenames (bare, relative to the collection folder).
+    pub files: Vec<String>,
+}
+
+/// A draft pile to persist (from a clustering pass).
+#[derive(Debug, Clone)]
+pub struct NewDraftPile {
+    pub name: Option<String>,
+    pub files: Vec<String>,
+}
+
+/// One image's stored metadata, for showing a collection without a fresh pass.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct StoredImage {
+    /// Canonical (lowercased, forward-slashed) path.
+    pub path: String,
+    pub filename: String,
+    /// EXIF capture time, unix seconds — `None` until the Load pass has run.
+    pub captured_at: Option<i64>,
+}
+
+/// What the Load pass writes for one image.
+#[derive(Debug, Clone)]
+pub struct LoadedImage {
+    pub path: String,
+    pub captured_at: Option<i64>,
+}
+
+/// Who is behind a change — part of the context most mutations will carry
+/// (alongside the collection, and a sequence id once messaging lands). Here its
+/// job is the polarity behind the `draft` flag: only the `Algorithm` makes
+/// drafts (disposable on re-cluster); everything else is a real, kept pile.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Actor {
+    User,
+    Algorithm,
+    Import,
+    // Assistant (MCP writes) to come.
+}
+
+impl Actor {
+    fn draft(self) -> i64 {
+        matches!(self, Actor::Algorithm) as i64
+    }
 }
 
 pub mod schema;
@@ -184,6 +247,165 @@ impl CatalogTx<'_> {
              ON CONFLICT(path) DO UPDATE SET flag=excluded.flag,
                edited_at=unixepoch('subsec'), xmp_dirty=1",
             params![key, coll, filename, flag.clamp(-1, 1)],
+        )?;
+        Ok(())
+    }
+
+    /// Replace this collection's **draft** piles (kept piles untouched) with a
+    /// fresh clustering result — a full re-cluster. `collection_path` must
+    /// already be canonical.
+    pub fn replace_draft_piles(&self, collection_path: &str, piles: &[NewDraftPile]) -> Result<()> {
+        let coll = self.collection_id(collection_path)?;
+        self.tx
+            .execute("DELETE FROM piles WHERE collection_id=?1 AND draft=1", [coll])?;
+        self.insert_draft_piles(coll, piles)
+    }
+
+    /// Add draft piles without disturbing existing ones — the **incremental**
+    /// cluster: only newly-ungrouped images are clustered, and their piles are
+    /// appended, leaving every existing pile (kept or draft) intact.
+    /// `collection_path` must be canonical.
+    pub fn add_draft_piles(&self, collection_path: &str, piles: &[NewDraftPile]) -> Result<()> {
+        let coll = self.collection_id(collection_path)?;
+        self.insert_draft_piles(coll, piles)
+    }
+
+    fn collection_id(&self, collection_path: &str) -> Result<i64> {
+        self.tx
+            .query_row("SELECT id FROM collections WHERE path=?1", [collection_path], |r| r.get(0))
+            .context("collection not registered")
+    }
+
+    fn insert_draft_piles(&self, coll: i64, piles: &[NewDraftPile]) -> Result<()> {
+        for p in piles {
+            self.tx.execute(
+                "INSERT INTO piles(collection_id, name, draft) VALUES(?1, ?2, 1)",
+                params![coll, p.name],
+            )?;
+            let pile_id = self.tx.last_insert_rowid();
+            for f in &p.files {
+                self.tx.execute(
+                    "INSERT OR IGNORE INTO pile_members(pile_id, filename) VALUES(?1, ?2)",
+                    params![pile_id, f],
+                )?;
+            }
+        }
+        Ok(())
+    }
+
+    /// The one pile-membership write, enforcing **exclusive membership**: an
+    /// image is in at most one pile. Setting a pile's `images` pulls those
+    /// filenames out of every other pile in the same collection, so a merge is
+    /// just "this pile = the union" and a drag-in is "this pile = its files +
+    /// the dragged one" — the source loses them automatically. Any other pile
+    /// left empty is deleted; any image left in no pile is unpiled (not deleted).
+    ///
+    /// `uuid` names an existing pile (`None` to create); `images` are its members
+    /// (`None` deletes the pile); `actor` sets kept (`User`) vs draft
+    /// (`Algorithm`); `collection` is required only to create (must be canonical).
+    /// Returns the pile's uuid, or `None` when it deleted one.
+    pub fn update_pile(
+        &self,
+        uuid: Option<&str>,
+        images: Option<&[String]>,
+        actor: Actor,
+        collection: Option<&str>,
+    ) -> Result<Option<String>> {
+        match (uuid, images) {
+            // Delete: its members become unpiled.
+            (Some(u), None) => {
+                self.tx.execute("DELETE FROM piles WHERE uuid=?1", [u])?;
+                Ok(None)
+            }
+            // Replace an existing pile's members.
+            (Some(u), Some(files)) => {
+                let (id, coll): (i64, i64) = self
+                    .tx
+                    .query_row("SELECT id, collection_id FROM piles WHERE uuid=?1", [u], |r| {
+                        Ok((r.get(0)?, r.get(1)?))
+                    })
+                    .with_context(|| format!("pile {u} not found"))?;
+                self.tx.execute("UPDATE piles SET draft=?2 WHERE id=?1", params![id, actor.draft()])?;
+                self.set_members(id, files)?;
+                self.claim_from_others(coll, id, files)?;
+                self.delete_emptied(coll, id)?;
+                Ok(Some(u.to_string()))
+            }
+            // Create a new pile.
+            (None, Some(files)) => {
+                let cp = collection.context("update_pile: creating a pile needs a collection")?;
+                let coll: i64 = self
+                    .tx
+                    .query_row("SELECT id FROM collections WHERE path=?1", [cp], |r| r.get(0))
+                    .context("collection not registered")?;
+                self.tx.execute(
+                    "INSERT INTO piles(collection_id, name, draft) VALUES(?1, NULL, ?2)",
+                    params![coll, actor.draft()],
+                )?;
+                let id = self.tx.last_insert_rowid();
+                self.set_members(id, files)?;
+                self.claim_from_others(coll, id, files)?;
+                self.delete_emptied(coll, id)?;
+                Ok(Some(self.tx.query_row("SELECT uuid FROM piles WHERE id=?1", [id], |r| r.get(0))?))
+            }
+            (None, None) => anyhow::bail!("update_pile: neither a pile to change nor images to set"),
+        }
+    }
+
+    fn set_members(&self, pile_id: i64, files: &[String]) -> Result<()> {
+        self.tx.execute("DELETE FROM pile_members WHERE pile_id=?1", [pile_id])?;
+        for f in files {
+            self.tx.execute(
+                "INSERT OR IGNORE INTO pile_members(pile_id, filename) VALUES(?1, ?2)",
+                params![pile_id, f],
+            )?;
+        }
+        Ok(())
+    }
+
+    /// Remove `files` from every pile of collection `coll` except `keep` — the
+    /// exclusive-membership half: an image just placed in one pile leaves the
+    /// others.
+    fn claim_from_others(&self, coll: i64, keep: i64, files: &[String]) -> Result<()> {
+        for f in files {
+            self.tx.execute(
+                "DELETE FROM pile_members
+                 WHERE filename=?1 AND pile_id != ?2
+                   AND pile_id IN (SELECT id FROM piles WHERE collection_id=?3)",
+                params![f, keep, coll],
+            )?;
+        }
+        Ok(())
+    }
+
+    /// Delete piles of `coll` (except `keep`) that have no members left — a
+    /// source fully absorbed by a merge or drag-out.
+    fn delete_emptied(&self, coll: i64, keep: i64) -> Result<()> {
+        self.tx.execute(
+            "DELETE FROM piles
+             WHERE collection_id=?1 AND id != ?2
+               AND id NOT IN (SELECT DISTINCT pile_id FROM pile_members)",
+            params![coll, keep],
+        )?;
+        Ok(())
+    }
+
+    /// Record one image's loaded metadata (the Load pass). Creates the photo row
+    /// if new; on an existing row updates only `captured_at`, so a prior flag,
+    /// label, or develop edit — and the `edited_at` version token — are
+    /// untouched (`captured_at` is deliberately not a `content` column, v6).
+    pub fn load_image(&self, path: &str, captured_at: Option<i64>) -> Result<()> {
+        let key = pathkey::canon(path);
+        let filename = Path::new(&key)
+            .file_name()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_else(|| key.clone());
+        let coll = Catalog::collection_for_photo(&self.tx, &key);
+        self.tx.execute(
+            "INSERT INTO photos(path, collection_id, filename, captured_at)
+             VALUES(?1, ?2, ?3, ?4)
+             ON CONFLICT(path) DO UPDATE SET captured_at=excluded.captured_at",
+            params![key, coll, filename, captured_at],
         )?;
         Ok(())
     }
@@ -663,6 +885,109 @@ impl Catalog {
         let out = f(&ctx)?;
         ctx.tx.commit()?;
         Ok(out)
+    }
+
+    // -------------------------------------------------------------- piles (v7)
+
+    /// Every pile of a collection — draft and kept — with its members, so a
+    /// collection can be shown without re-clustering. Empty when the collection
+    /// has never been scanned (no piles persisted yet).
+    pub fn piles_of(&self, collection_path: &str) -> Result<Vec<StoredPile>> {
+        let collection_path = pathkey::canon_keep_case(collection_path);
+        let conn = self.reader();
+        let coll: Option<i64> = conn
+            .query_row("SELECT id FROM collections WHERE path=?1", [&collection_path], |r| r.get(0))
+            .optional()?;
+        let Some(coll) = coll else { return Ok(vec![]) };
+        let mut st = conn.prepare(
+            "SELECT id, uuid, name, draft FROM piles WHERE collection_id=?1 ORDER BY id",
+        )?;
+        let heads: Vec<(i64, String, Option<String>, i64)> = st
+            .query_map([coll], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        let mut mem =
+            conn.prepare("SELECT filename FROM pile_members WHERE pile_id=?1 ORDER BY rowid")?;
+        let mut out = Vec::with_capacity(heads.len());
+        for (id, uuid, name, draft) in heads {
+            let files = mem
+                .query_map([id], |r| r.get::<_, String>(0))?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            out.push(StoredPile { uuid, name, draft: draft != 0, files });
+        }
+        Ok(out)
+    }
+
+    /// Persist a clustering result, replacing this collection's draft piles and
+    /// leaving kept piles alone (a full re-cluster). One transaction.
+    pub fn replace_draft_piles(&self, collection_path: &str, piles: &[NewDraftPile]) -> Result<()> {
+        let collection_path = pathkey::canon_keep_case(collection_path);
+        self.transaction(|tx| tx.replace_draft_piles(&collection_path, piles))
+    }
+
+    /// Append draft piles for newly-ungrouped images without touching existing
+    /// piles (the incremental cluster). One transaction.
+    pub fn add_draft_piles(&self, collection_path: &str, piles: &[NewDraftPile]) -> Result<()> {
+        let collection_path = pathkey::canon_keep_case(collection_path);
+        self.transaction(|tx| tx.add_draft_piles(&collection_path, piles))
+    }
+
+    /// Apply a membership patch by pile uuid: `Some(files)` replaces a pile's
+    /// members, `None` deletes the pile. Frames left in no pile become unpiled.
+    /// The whole patch is one transaction (all-or-nothing).
+    pub fn update_pile_images(&self, patch: &[(String, Option<Vec<String>>)]) -> Result<()> {
+        self.transaction(|tx| {
+            for (uuid, files) in patch {
+                tx.update_pile(Some(uuid), files.as_deref(), Actor::User, None)?;
+            }
+            Ok(())
+        })
+    }
+
+    /// One pile-membership write in its own transaction (create / replace /
+    /// delete). Exclusive membership means a merge, a drag between piles, a
+    /// carve, and a drag-to-unpile are all this one call — see
+    /// [`CatalogTx::update_pile`]. `collection` is canonicalised here.
+    pub fn update_pile(
+        &self,
+        uuid: Option<&str>,
+        images: Option<&[String]>,
+        actor: Actor,
+        collection: Option<&str>,
+    ) -> Result<Option<String>> {
+        let cp = collection.map(pathkey::canon_keep_case);
+        self.transaction(|tx| tx.update_pile(uuid, images, actor, cp.as_deref()))
+    }
+
+    // ------------------------------------------------------ image metadata (v8)
+
+    /// Every image the catalog knows under a collection folder, with its stored
+    /// capture time. The Load pass fills `captured_at`; an image with `None` has
+    /// not been loaded yet. Keyed by path prefix, so it includes rows whose
+    /// `collection_id` was never linked (e.g. flagged before the first load).
+    pub fn images_of(&self, collection_path: &str) -> Result<Vec<StoredImage>> {
+        let prefix = pathkey::dir_prefix(collection_path);
+        let conn = self.reader();
+        let mut st = conn.prepare(
+            "SELECT path, filename, captured_at FROM photos
+             WHERE substr(lower(path), 1, length(?1)) = ?1",
+        )?;
+        let rows = st
+            .query_map([&prefix], |r| {
+                Ok(StoredImage { path: r.get(0)?, filename: r.get(1)?, captured_at: r.get(2)? })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows.into_iter().map(|mut s| { s.path = pathkey::canon(&s.path); s }).collect())
+    }
+
+    /// Store loaded metadata for a batch of images in one transaction (the Load
+    /// pass). Updates only `captured_at` on rows that already exist.
+    pub fn load_images(&self, images: &[LoadedImage]) -> Result<()> {
+        self.transaction(|tx| {
+            for img in images {
+                tx.load_image(&img.path, img.captured_at)?;
+            }
+            Ok(())
+        })
     }
 
     // ---------------------------------------------------------------- imports

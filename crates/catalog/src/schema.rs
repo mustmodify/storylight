@@ -27,7 +27,7 @@ use anyhow::{bail, Context, Result};
 use rusqlite::{Connection, OptionalExtension, Transaction};
 
 /// The schema this build writes and understands.
-pub const CURRENT_VERSION: i64 = 6;
+pub const CURRENT_VERSION: i64 = 8;
 
 /// Bring `conn` up to [`CURRENT_VERSION`], or explain why it cannot.
 pub fn migrate(conn: &mut Connection, db_path: &std::path::Path) -> Result<()> {
@@ -101,6 +101,8 @@ fn apply(tx: &Transaction, version: i64) -> Result<()> {
         4 => v4_stable_ids(tx),
         5 => v5_timestamps(tx),
         6 => v6_edited_at(tx),
+        7 => v7_draft_piles(tx),
+        8 => v8_captured_at(tx),
         other => bail!("no migration defined for schema v{other}"),
     }
 }
@@ -486,6 +488,42 @@ fn v6_edited_at(tx: &Transaction) -> Result<()> {
          WHERE updated_at > 100000000000",
         [],
     )?;
+    Ok(())
+}
+
+/// v7 — draft piles become persisted rows.
+///
+/// Until now the `piles` table held only *kept* piles (user-curated: named,
+/// merged, split, carved). The clustering algorithm's suggestions — draft piles
+/// — were ephemeral, recomputed on every collection open. That made opening a
+/// collection re-cluster every frame, and gave a draft pile no id to address.
+///
+/// The `draft` flag lets both live in one table: `1` = a draft (disposable, a
+/// re-cluster may replace it), `0` = kept (never overwritten by clustering).
+/// Existing rows are all kept piles, so the `NOT NULL DEFAULT 0` is already
+/// correct for them and no backfill is needed.
+fn v7_draft_piles(tx: &Transaction) -> Result<()> {
+    if !has_column(tx, "piles", "draft")? {
+        tx.execute("ALTER TABLE piles ADD COLUMN draft INTEGER NOT NULL DEFAULT 0", [])?;
+    }
+    Ok(())
+}
+
+/// v8 — store each image's EXIF capture time.
+///
+/// Capture time was computed during the scan (from EXIF, or mtime as a
+/// fallback) and never stored, so showing a collection meant re-deriving it —
+/// which is part of why opening one re-did a full pass. The Load action now
+/// writes it here once, and open reads it. Nullable: an image that hasn't been
+/// loaded yet has no capture time, and callers fall back to mtime.
+///
+/// Not a *content* column (it's intrinsic metadata, not a user edit), so it is
+/// deliberately absent from v6's `EDITED_BY` list — writing it must not bump
+/// `edited_at` or dirty the sidecar.
+fn v8_captured_at(tx: &Transaction) -> Result<()> {
+    if !has_column(tx, "photos", "captured_at")? {
+        tx.execute("ALTER TABLE photos ADD COLUMN captured_at INTEGER", [])?;
+    }
     Ok(())
 }
 

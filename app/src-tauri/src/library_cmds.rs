@@ -11,6 +11,46 @@ use crate::CatalogState;
 /// Scope tag for grouping-level names / merges / splits in the catalog.
 const SCOPE: &str = "grouping";
 
+/// A control message sent to a running grouping scan. Delivered on the scan's
+/// own channel and handled by its loop (the ticker) — an addressed message, not
+/// a global flag. Room to grow (Cancel, Reprioritize) as the task system does.
+enum ScanControl {
+    Pause,
+    Resume,
+}
+
+/// The mailbox of each running scan, keyed by collection path — how an action
+/// reaches the scan it needs to pause. A scan registers its sender on start and
+/// removes it on finish.
+fn scan_mailboxes() -> &'static std::sync::Mutex<
+    std::collections::HashMap<String, std::sync::mpsc::Sender<ScanControl>>,
+> {
+    static M: std::sync::OnceLock<
+        std::sync::Mutex<std::collections::HashMap<String, std::sync::mpsc::Sender<ScanControl>>>,
+    > = std::sync::OnceLock::new();
+    M.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
+}
+
+/// "Stop doing things" / "carry on": the moment the user starts stacking, the UI
+/// sends this to the scan of the collection they're in; it parks its workers and
+/// stops repainting until the resume message. Principle 3 — an action preempts
+/// the chore — and continue-don't-cancel: the scan resumes where it left off.
+#[tauri::command]
+pub fn library_pause_background(path: String, paused: bool) {
+    let key = pathkey_of(&path);
+    if let Ok(map) = scan_mailboxes().lock() {
+        if let Some(tx) = map.get(&key) {
+            let _ = tx.send(if paused { ScanControl::Pause } else { ScanControl::Resume });
+        }
+    }
+}
+
+/// The mailbox key for a collection — lowercased so the UI's path matches the
+/// scan's regardless of case.
+fn pathkey_of(path: &str) -> String {
+    path.to_ascii_lowercase()
+}
+
 fn err<E: std::fmt::Display>(e: E) -> String {
     e.to_string()
 }
@@ -181,6 +221,204 @@ fn seed_sidecars(cat: &storylight_catalog::Catalog, dir: &str) {
     }
 }
 
+/// Persist a just-clustered result's draft piles so the next open reads them
+/// instead of re-clustering. Only draft groupings are written; kept piles
+/// already live in the catalog. `incremental` appends the new piles (the scan
+/// only clustered ungrouped images); otherwise it replaces the whole draft set
+/// (a full re-cluster). Best-effort.
+fn persist_draft_piles(
+    cat: &storylight_catalog::Catalog,
+    path: &str,
+    decorated: &[lib::Grouping],
+    incremental: bool,
+) {
+    // Incremental persist re-reads the piled set NOW (not at scan start) and
+    // drops any image that has since landed in a pile — so a stack the user
+    // made *during* the scan is never overwritten by the chore (principle 3).
+    let now_piled: std::collections::HashSet<String> = if incremental {
+        cat.piles_of(path)
+            .map(|v| {
+                v.into_iter()
+                    .flat_map(|p| p.files)
+                    .map(|f| f.to_ascii_lowercase())
+                    .collect()
+            })
+            .unwrap_or_default()
+    } else {
+        std::collections::HashSet::new()
+    };
+    let drafts: Vec<storylight_catalog::NewDraftPile> = decorated
+        .iter()
+        .filter(|g| !g.is_pile)
+        .filter_map(|g| {
+            let files: Vec<String> = g
+                .frames
+                .iter()
+                .map(|f| f.filename.clone())
+                .filter(|f| !now_piled.contains(&f.to_ascii_lowercase()))
+                .collect();
+            if files.is_empty() {
+                None
+            } else {
+                Some(storylight_catalog::NewDraftPile { name: g.name.clone(), files })
+            }
+        })
+        .collect();
+    let res = if incremental {
+        cat.add_draft_piles(path, &drafts)
+    } else {
+        cat.replace_draft_piles(path, &drafts)
+    };
+    if let Err(e) = res {
+        applog::warn("proc", &format!("persist draft piles failed: {e}"));
+    }
+}
+
+/// Populate the store from a clustering result and return it read back, so the
+/// scan's result carries pile uuids (mutations address piles by uuid). Writes
+/// capture times (from the scan's own frames — no extra I/O) and the draft
+/// piles, then reads via `read_piles`. Falls back to the raw `decorated` if the
+/// read-back is empty (persist failed). Blocking; call off the UI thread.
+///
+/// Note: capture time here is the scan's mtime-based epoch, the same value the
+/// app already used. A future explicit "refresh dates from EXIF" action can
+/// upgrade it via `lib::load_captures` (fixes #60); it is not folded into the
+/// scan to avoid a second decode pass per file.
+fn persist_and_read(
+    cat: &storylight_catalog::Catalog,
+    path: &str,
+    decorated: Vec<lib::Grouping>,
+    incremental: bool,
+) -> Vec<lib::Grouping> {
+    let captures: Vec<storylight_catalog::LoadedImage> = decorated
+        .iter()
+        .flat_map(|g| g.frames.iter())
+        .map(|f| storylight_catalog::LoadedImage { path: f.path.clone(), captured_at: Some(f.epoch) })
+        .collect();
+    if let Err(e) = cat.load_images(&captures) {
+        applog::warn("proc", &format!("persist capture times failed: {e}"));
+    }
+    persist_draft_piles(cat, path, &decorated, incremental);
+    match read_piles(cat, path) {
+        Ok(g) if !g.is_empty() => g,
+        _ => decorated,
+    }
+}
+
+/// A display `Frame` for one image, resolved from its filename alone. The path
+/// is the collection folder + filename (always resolvable — a pile member need
+/// not have a `photos` row yet); `captured_at` is optional. `size`/`phash` are
+/// clustering inputs, not display data, so they're left empty here.
+fn frame_of(collection_path: &str, filename: &str, captured_at: Option<i64>) -> lib::Frame {
+    use chrono::TimeZone;
+    let captured = captured_at
+        .and_then(|s| chrono::Local.timestamp_opt(s, 0).single())
+        .map(|t| t.format("%Y-%m-%d %H:%M:%S").to_string())
+        .unwrap_or_default();
+    lib::Frame {
+        path: storylight_catalog::canon(&format!("{collection_path}/{filename}")),
+        filename: filename.to_string(),
+        captured,
+        epoch: captured_at.unwrap_or(0),
+        size: 0,
+        phash: String::new(),
+    }
+}
+
+/// Rebuild a collection's groupings from persisted state — **no clustering**.
+/// Stored piles (draft + kept) plus any unpiled image as a singleton. Empty when
+/// the collection has never been scanned. Current names are re-applied so a
+/// rename made since the last scan shows. Shared by `library_open` (the fast
+/// open path) and the scan (which returns this so its result carries uuids).
+fn read_piles(cat: &storylight_catalog::Catalog, path: &str) -> Result<Vec<lib::Grouping>, String> {
+    let piles = cat.piles_of(path).map_err(err)?;
+    if piles.is_empty() {
+        return Ok(vec![]);
+    }
+    let imgs = cat.images_of(path).map_err(err)?;
+    // Pile members are stored original-case; photos.filename is lowercased. Key
+    // capture times case-insensitively so a member always finds its time.
+    let cap_by: std::collections::HashMap<String, Option<i64>> =
+        imgs.iter().map(|i| (i.filename.to_ascii_lowercase(), i.captured_at)).collect();
+
+    let mut out: Vec<lib::Grouping> = Vec::new();
+    let mut piled: std::collections::HashSet<String> = std::collections::HashSet::new();
+    for p in &piles {
+        // Resolve every member from its filename — never drop one for lacking a
+        // photos row (that was the "150 piles became 883 singletons" bug).
+        let frames: Vec<lib::Frame> = p
+            .files
+            .iter()
+            .map(|fname| {
+                let lower = fname.to_ascii_lowercase();
+                piled.insert(lower.clone());
+                frame_of(path, fname, cap_by.get(&lower).copied().flatten())
+            })
+            .collect();
+        if let Some(g) =
+            lib::grouping_from_stored(path, frames, p.name.clone(), !p.draft, Some(p.uuid.clone()))
+        {
+            out.push(g);
+        }
+    }
+    // An image in no pile is unpiled — still in the collection, shown as a
+    // singleton stack rather than dropped.
+    for img in &imgs {
+        if !piled.contains(&img.filename.to_ascii_lowercase()) {
+            if let Some(g) = lib::grouping_from_stored(
+                path,
+                vec![frame_of(path, &img.filename, img.captured_at)],
+                None,
+                false,
+                None,
+            ) {
+                out.push(g);
+            }
+        }
+    }
+    out.sort_by(|a, b| a.start.cmp(&b.start));
+    // Splits/merges/piles are already baked into the stored piles; only names can
+    // have changed since (rename doesn't re-scan), so re-apply just those.
+    let names = cat.names(SCOPE).map_err(err)?;
+    lib::decorate(&mut out, &names);
+    Ok(out)
+}
+
+/// Open a collection from persisted state (the fast path). Empty vec when it has
+/// never been scanned — the caller then falls back to a scan.
+#[tauri::command(async)]
+pub fn library_open(
+    cat: tauri::State<'_, CatalogState>,
+    path: String,
+) -> Result<Vec<lib::Grouping>, String> {
+    seed_sidecars(&cat.0, &path);
+    read_piles(&cat.0, &path)
+}
+
+/// The one pile mutation — merge, split, carve, drag-between, drag-to-unpile,
+/// and dissolve are all this call, thanks to exclusive membership (see
+/// `CatalogTx::update_pile`). Carries the mutation context: `actor` (who — the UI
+/// sends "user", an assistant would send its own), `path` (the collection), and
+/// `uuid`/`images` (the pile and its new members: `uuid` None creates, `images`
+/// None deletes).
+///
+/// Returns the collection's new pile-state (`read_piles` — a cheap read, **no
+/// clustering**; this is the #43 fix). Returning the whole state rather than a
+/// minimal patch is deliberate: a pile-patch cannot express *unpiled* frames,
+/// and dissolve / drag-out create them. The read is O(piles), and the UI
+/// reconciles by uuid/key — the redux "new state" shape.
+#[tauri::command(async)]
+pub fn library_update_pile(
+    cat: tauri::State<'_, CatalogState>,
+    path: String,
+    actor: storylight_catalog::Actor,
+    uuid: Option<String>,
+    images: Option<Vec<String>>,
+) -> Result<Vec<lib::Grouping>, String> {
+    cat.0.update_pile(uuid.as_deref(), images.as_deref(), actor, Some(&path)).map_err(err)?;
+    read_piles(&cat.0, &path)
+}
+
 /// Read one collection and cluster it into groupings, applying any stored
 /// names, merges and splits.
 #[tauri::command(async)]
@@ -192,7 +430,8 @@ pub fn library_scan(
     seed_sidecars(&cat.0, &path);
     let deco = fetch_decoration(&cat.0, &path)?;
     let groupings = lib::scan_collection(&path, params.unwrap_or_default()).map_err(err)?;
-    Ok(apply_stored(groupings, &path, &deco))
+    let decorated = apply_stored(groupings, &path, &deco);
+    Ok(persist_and_read(&cat.0, &path, decorated, false))
 }
 
 /// Like `library_scan`, but runs off the UI thread — on the dedicated index
@@ -248,6 +487,16 @@ pub async fn library_scan_progress(
     let buf = Arc::new(lib::ScanBuffer::default());
     let params = params.unwrap_or_default();
 
+    // This scan's control mailbox: an action in this collection sends Pause here
+    // and the ticker (the scan's message loop) flips `paused`, which the
+    // fingerprint workers read and park on. Registered by collection path so
+    // `library_pause_background` can find it; removed when the scan ends.
+    let paused = Arc::new(AtomicBool::new(false));
+    let (ctl_tx, ctl_rx) = std::sync::mpsc::channel::<ScanControl>();
+    if let Ok(mut m) = scan_mailboxes().lock() {
+        m.insert(pathkey_of(&path), ctl_tx);
+    }
+
     // The ticker: paced progress events, plus periodic partial clustering so
     // stacks appear on screen while the scan is still running. Clustering a
     // snapshot is pure distance math — cheap enough to redo every tick.
@@ -255,6 +504,7 @@ pub async fn library_scan_progress(
         let (c, d, app) = (counter.clone(), done.clone(), app.clone());
         let (buf, tick_path, tick_params) = (buf.clone(), path.clone(), params.clone());
         let tick_cat = cat_for_ticker;
+        let tick_paused = paused.clone();
         std::thread::spawn(move || {
             let started = std::time::Instant::now();
             let mut last_partial = std::time::Instant::now();
@@ -262,6 +512,21 @@ pub async fn library_scan_progress(
             let _ = app.emit("library://scan-progress", (sid, 0usize, total));
             while !d.load(Relaxed) {
                 std::thread::sleep(std::time::Duration::from_millis(80));
+                // The scan's message loop: handle any control messages that
+                // arrived, then act. Pause flips the shared signal the workers
+                // read; Resume clears it.
+                while let Ok(msg) = ctl_rx.try_recv() {
+                    match msg {
+                        ScanControl::Pause => tick_paused.store(true, Relaxed),
+                        ScanControl::Resume => tick_paused.store(false, Relaxed),
+                    }
+                }
+                // Paused for a user action: emit nothing — no progress, no
+                // partial — so the scan never repaints over what the user is
+                // doing. The fingerprint workers are parked too.
+                if tick_paused.load(Relaxed) {
+                    continue;
+                }
                 let n = c.load(Relaxed);
                 let _ = app.emit("library://scan-progress", (sid, n, total));
                 crate::tasks::progress(task, n);
@@ -304,15 +569,31 @@ pub async fn library_scan_progress(
         });
     }
 
+    // Incremental cluster: images already in a pile are left alone; only the
+    // ungrouped are fingerprinted and clustered. On a first visit nothing is
+    // piled, so this clusters everything; on a re-open it usually finds nothing
+    // to do; when new files were added it groups just those.
+    let piled: std::collections::HashSet<String> = cat
+        .0
+        .piles_of(&path)
+        .map(|v| v.into_iter().flat_map(|p| p.files).collect())
+        .unwrap_or_default();
+
     let scan_path = path.clone();
     let counter2 = counter.clone();
     let buf2 = buf.clone();
     let scan_params = params.clone();
+    let paused_scan = paused.clone();
     let scanned = tauri::async_runtime::spawn_blocking(move || {
-        lib::scan_collection_into(&scan_path, scan_params, &counter2, &buf2)
+        lib::scan_collection_into(&scan_path, scan_params, &counter2, &buf2, &piled, &paused_scan)
     })
     .await;
     done.store(true, Relaxed);
+    // The scan is over — retire its mailbox (unless a newer scan for this
+    // collection already replaced the sender).
+    if let Ok(mut m) = scan_mailboxes().lock() {
+        m.remove(&pathkey_of(&path));
+    }
     let fingerprint_ms = t0.elapsed().as_secs_f64() * 1000.0;
 
     let groupings = match scanned.map_err(err).and_then(|r| r.map_err(err)) {
@@ -349,7 +630,16 @@ pub async fn library_scan_progress(
         decorated.len(),
         fingerprint_ms / 1000.0
     ));
-    Ok(decorated)
+    // Populate the store and return it read back, so the result carries pile
+    // uuids for later mutations. On a blocking thread (it writes the catalog).
+    let cat_p = cat.0.clone();
+    let path_p = path.clone();
+    let final_result = tauri::async_runtime::spawn_blocking(move || {
+        persist_and_read(&cat_p, &path_p, decorated, true)
+    })
+    .await
+    .map_err(err)?;
+    Ok(final_result)
 }
 
 /// Cheap count of media files directly under a folder, for the progress total.

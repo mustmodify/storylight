@@ -424,6 +424,7 @@
     /* a grouping drawn as a pile of prints */
     .groupings { display: grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); gap: 30px 22px; }
     .grouping { }
+    .grouping.selected .stack { outline: 2px solid var(--accent); outline-offset: 4px; border-radius: 4px; }
     .stack {
       position: relative; width: 100%; aspect-ratio: 3/2; cursor: pointer;
       perspective: 700px;

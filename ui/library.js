@@ -373,6 +373,84 @@ function loadChildStrip(c) {
 // re-render the grid underneath when the loupe closes.
 let pendingRegroup = false;
 
+/// Tell the background scan of the open collection to pause (the user is acting)
+/// or resume. Fire-and-forget; a stale collection just has no live scan to hear.
+function pauseBackground(paused) {
+  if (!openCollection) return Promise.resolve();
+  return invoke("library_pause_background", { path: openCollection.path, paused }).catch(() => {});
+}
+
+/// Fold the backend's authoritative piles into the on-screen ones DURING a scan.
+/// Mid-scan the backend only knows the *persisted* piles (the streamed clusters
+/// aren't saved yet), so adopting it wholesale would wipe everything still
+/// streaming. Instead: persisted piles win for the frames they own (they're
+/// user-decided), and each on-screen pile keeps whatever frames weren't claimed;
+/// a pile emptied by the claim drops out. The scan's final render reconciles the
+/// rest.
+function reconcileMidScan(local, persisted) {
+  const claimed = new Set();
+  const out = [];
+  for (const g of persisted) {
+    out.push(g);
+    for (const f of g.frames) claimed.add(f.filename);
+  }
+  for (const g of local) {
+    if (persisted.some((p) => p.key === g.key)) continue; // already represented
+    const remaining = g.frames.filter((f) => !claimed.has(f.filename));
+    if (remaining.length === g.frames.length) {
+      out.push(g); // untouched
+    } else if (remaining.length) {
+      out.push({ ...g, frames: remaining, count: remaining.length }); // shrunk
+    } // else fully claimed → drop
+  }
+  return out;
+}
+
+/// One pile mutation — merge, carve, drag, dissolve are all this. `uuid` names
+/// the pile to change (null creates one); `images` its new members (null
+/// deletes it). Exclusive membership on the backend means the sources take care
+/// of themselves. Pauses the scan first (the action preempts the chore), then
+/// adopts the new pile-state — reconciled into the streamed view if a scan is
+/// mid-flight — re-renders, and resumes.
+async function pileUpdate({ uuid = null, images = null }) {
+  if (!openCollection) return;
+  const path = openCollection.path;
+  await pauseBackground(true);
+  try {
+    const persisted = await invoke("library_update_pile", { path, actor: "user", uuid, images });
+    groupings = scanActive ? reconcileMidScan(groupings, persisted) : persisted;
+    groupingsCache.set(path, groupings);
+    renderCollection();
+  } finally {
+    pauseBackground(false);
+  }
+}
+
+/// Merge the groupings named by `keys` into one. The survivor keeps its pile
+/// identity (prefer `preferKey`, else the first that is already a pile); loose
+/// singletons in the set just fold their frames in. Nothing needs the sources'
+/// ids — the survivor is set to the union and exclusive membership empties the
+/// rest.
+async function mergePiles(keys, preferKey) {
+  const involved = keys.map((k) => groupings.find((g) => g.key === k)).filter(Boolean);
+  if (involved.length < 2) return;
+  const survivor =
+    (preferKey && involved.find((g) => g.key === preferKey && g.uuid)) ||
+    involved.find((g) => g.uuid) ||
+    null;
+  const seen = new Set();
+  const files = [];
+  for (const g of involved) {
+    for (const f of g.frames) {
+      if (!seen.has(f.filename)) {
+        seen.add(f.filename);
+        files.push(f.filename);
+      }
+    }
+  }
+  await pileUpdate({ uuid: survivor ? survivor.uuid : null, images: files });
+}
+
 /// `focusFrame`, if given (a filename), opens that frame's stack drawer as
 /// soon as the scan resolves — the Home "pile" tile uses this so clicking a
 /// stack there jumps straight to it instead of landing on the collection root.
@@ -416,20 +494,43 @@ async function enterCollection(c, focusFrame) {
 
   const gen = ++scanGen;
   scanActive = true;
-  inflightScans.set(c.path, gen);
   invoke("record_recent_collection", { path: c.path }).catch(() => {});
   showKnownOrProgress();
   loadChildStrip(c);
+
+  // Show persisted piles immediately (a read, no clustering) for instant
+  // feedback — then always run the incremental pass below.
+  try {
+    const opened = await invoke("library_open", { path: c.path });
+    if (gen !== scanGen || !openCollection || openCollection.path !== c.path) return; // moved on
+    if (opened && opened.length) {
+      groupings = opened;
+      groupingsCache.set(c.path, opened);
+      renderCollection();
+      if (focusFrame) {
+        const g = groupings.find((x) => x.frames.some((f) => f.filename === focusFrame));
+        if (g) {
+          const stackEl = document.querySelector(`.grouping[data-key="${CSS.escape(g.key)}"] .stack`);
+          expandStack(g, stackEl);
+        }
+      }
+      slog(`opened ${c.name} from storage — ${groupings.length} piles`);
+    }
+  } catch (e) {
+    slog(`library_open failed for ${c.name}, scanning: ${e}`, "error");
+  }
+
+  // Always run the incremental pass. It clusters ONLY images not already in a
+  // pile, so it's a fast no-op on a fully-grouped collection and it incorporates
+  // any ungrouped images — new files, or a collection whose first scan was
+  // interrupted (as here: 2 merged piles saved, ~1200 images never grouped). The
+  // pulse and merge-during-scan fixes keep it from disrupting the shown piles.
+  inflightScans.set(c.path, gen);
   slog(`open collection: ${c.name} (${c.count} photos)`);
   const t = performance.now();
   try {
-    // Flags load in parallel with the (much slower) grouping scan.
     const flagsP = invoke("library_flags", { dir: c.path }).catch(() => ({}));
     refreshUndecodable(c.path, gen);
-    // A file is only recorded as undecodable once a thumbnail request for it
-    // has actually failed, so a first visit records them while rendering.
-    // One delayed re-check catches that first pass; after that the list is
-    // already warm and this is a no-op.
     setTimeout(() => refreshUndecodable(c.path, gen, true), 2500);
     const scanP = invoke("library_scan_progress", {
       path: c.path,
@@ -438,15 +539,11 @@ async function enterCollection(c, focusFrame) {
     });
     flagMap = await flagsP;
     const result = await scanP;
-    // The scan finished (and banked its cache) regardless of where the user is
-    // now — record it and free the in-flight slot before the repaint guard.
     inflightScans.delete(c.path);
     groupingsCache.set(c.path, result);
     if (gen !== scanGen || !openCollection || openCollection.path !== c.path) return; // user moved on
     scanActive = false;
     groupings = result;
-    // UI-observed wall-clock, to compare against the backend's own timing —
-    // the gap is queueing / IPC overhead.
     slog(`collection ready: ${c.name} — ${groupings.length} groupings in ${Math.round(performance.now() - t)} ms (ui)`);
     if (document.querySelector(".stack-loupe")) pendingRegroup = true;
     else renderCollectionLive();
@@ -462,7 +559,10 @@ async function enterCollection(c, focusFrame) {
     if (gen !== scanGen || !openCollection || openCollection.path !== c.path) return;
     scanActive = false;
     slog(`open collection failed: ${c.name} — ${e}`, "error");
-    $("library-body").innerHTML = `<div class="empty">${esc(e)}</div>`;
+    // Only fall back to an error screen if nothing was shown from storage.
+    if (!groupings || !groupings.length) {
+      $("library-body").innerHTML = `<div class="empty">${esc(e)}</div>`;
+    }
   }
 }
 
@@ -553,6 +653,7 @@ function renderCollectionLive(keepLoupe = false) {
   }
   const prev = new Map();
   document.querySelectorAll("#library-body .grouping").forEach((el) => {
+    if (!el.dataset.key) return; // a keyless node can't be matched or animated
     const img = el.querySelector(".sheet:last-child img");
     prev.set(el.dataset.key, {
       rect: el.getBoundingClientRect(),
@@ -563,7 +664,9 @@ function renderCollectionLive(keepLoupe = false) {
   if (!prev.size) return; // first paint — nothing to animate from
 
   const now = new Map();
-  document.querySelectorAll("#library-body .grouping").forEach((el) => now.set(el.dataset.key, el));
+  document.querySelectorAll("#library-body .grouping").forEach((el) => {
+    if (el.dataset.key) now.set(el.dataset.key, el);
+  });
 
   for (const [key, el] of now) {
     const old = prev.get(key);
@@ -631,14 +734,18 @@ function flyGhost(from, to, src) {
 /// The inside of a `.grouping` card — the pile visual and its caption. Factored
 /// out so the full render and the live streaming update build identical cards.
 function groupingInnerHtml(g) {
-  const sheets = sampleAcross(g.frames, Math.min(4, g.count));
+  // Show up to 5 sheets so a big pile reads as a stack, not a pair.
+  const sheets = sampleAcross(g.frames, Math.min(5, g.count));
   const pile = stackSheets(sheets.map((f) => f.path), g.seed);
-  // Draft piles show their count as the label; naming one keeps it.
+  // A pile shows its count as the label (naming one keeps it); a single image
+  // needs no "1 image" label.
   const label = g.name
     ? `<span class="grouping-name named">${esc(g.name)}</span>`
-    : `<span class="grouping-name unnamed" title="Draft pile — naming it keeps it">${g.count} image${
-        g.count === 1 ? "" : "s"
-      }</span>`;
+    : g.count > 1
+      ? `<span class="grouping-name unnamed" title="Draft pile — naming it keeps it">${g.count} images</span>`
+      : "";
+  const tr = timeRange(g.start, g.end);
+  const meta = g.count > 1 ? `${tr ? tr + " · " : ""}${g.count} photos` : tr;
   return `
       <div class="stack" data-act="open">
         ${g.count > 1 ? `<span class="count">${g.count}</span>` : ""}
@@ -646,9 +753,7 @@ function groupingInnerHtml(g) {
       </div>
       <div class="grouping-cap">
         <span data-act="rename">${label}</span>
-        <small>${esc(timeRange(g.start, g.end))} · ${g.count} photo${g.count === 1 ? "" : "s"}</small>
-        <label style="display:flex;gap:5px;align-items:center;color:var(--faint);margin-top:4px">
-          <input type="checkbox" data-act="select" ${selectedGroupings.has(g.key) ? "checked" : ""}> merge</label>
+        <small>${esc(meta)}</small>
       </div>`;
 }
 
@@ -750,6 +855,24 @@ function collapseInto(source, target) {
   }
 }
 
+/// Update just an existing stack's counts in place — no thumbnail reload, no
+/// pulse. Used when a pile grows during a scan: the frames joining came from
+/// off-screen (the scan buffer), so there is nothing to animate flying in and a
+/// full rebuild would only flash. Returns false when the DOM shape must change
+/// (a singleton gaining its first count badge), so the caller rebuilds instead.
+function updateStackCountInPlace(el, g) {
+  const small = el.querySelector(".grouping-cap small");
+  if (!small) return false;
+  if (g.count > 1 && !el.querySelector(".stack .count")) return false; // needs a badge
+  const badge = el.querySelector(".stack .count");
+  if (badge) badge.textContent = g.count;
+  const nameEl = el.querySelector(".grouping-cap .grouping-name.unnamed");
+  if (nameEl && !g.name) nameEl.textContent = `${g.count} image${g.count === 1 ? "" : "s"}`;
+  const tr = timeRange(g.start, g.end);
+  small.textContent = `${tr ? tr + " · " : ""}${g.count} photo${g.count === 1 ? "" : "s"}`;
+  return true;
+}
+
 /// Apply one streaming snapshot to the live grid without reflowing it.
 function applyPartialLive(next) {
   const container = document.querySelector("#library-body .groupings");
@@ -783,17 +906,24 @@ function applyPartialLive(next) {
 
     if (best) {
       used.add(best);
-      const grew = fs.size > (best.__frames ? best.__frames.size : 0);
-      best.dataset.key = g.key;
-      best.__frames = fs;
-      best.innerHTML = groupingInnerHtml(g);
-      touched.push(g);
-      if (grew) {
-        best.classList.remove("grew");
-        void best.offsetWidth; // restart the pulse
-        best.classList.add("grew");
+      // Only touch the DOM if this pile actually changed since last tick.
+      // Re-rendering an unchanged pile every partial reloads its thumbnails and
+      // reads as a pulse — a stable pile flashed dozens of times over a long
+      // scan. "Touch only what changed" (docs/async.md).
+      const prevFs = best.__frames || new Set();
+      const changed = fs.size !== prevFs.size || [...fs].some((f) => !prevFs.has(f));
+      if (changed) {
+        best.dataset.key = g.key;
+        best.__frames = fs;
+        // Frames joined from the scan (off-screen) — bump the count in place, no
+        // pulse, no thumbnail reload. Only rebuild if the DOM shape must change.
+        if (!updateStackCountInPlace(best, g)) {
+          best.innerHTML = groupingInnerHtml(g);
+          touched.push(g);
+        }
       }
-      // Other on-screen piles that fed frames into g are being merged into it.
+      // Other on-screen piles that fed frames into g are being merged into it —
+      // process these whether or not g's own node changed.
       for (const [n] of overlap) if (n !== best && !used.has(n)) ((used.add(n), merges.push({ source: n, target: best })));
     } else {
       arrivals.push(g);
@@ -1092,13 +1222,10 @@ function wireGrouping(g) {
   root.querySelector('[data-act="rename"]').onclick = () => beginGroupingRename(g, root);
   const stack = root.querySelector(".stack");
   wireStackDrag(g, stack);
-  wireStackScrub(stack, sampleAcross(g.frames, Math.min(4, g.count)).map((f) => f.path));
-  const sel = root.querySelector('[data-act="select"]');
-  sel.onchange = () => {
-    if (sel.checked) selectedGroupings.add(g.key);
-    else selectedGroupings.delete(g.key);
-    updateGroupingMergeBar();
-  };
+  wireStackScrub(stack, sampleAcross(g.frames, Math.min(5, g.count)).map((f) => f.path));
+  // Selection is by rubber-band drag over the grid (see the marquee handler),
+  // not a per-card checkbox — the checkbox was removed.
+  root.classList.toggle("selected", selectedGroupings.has(g.key));
 }
 
 /// Wire the figures inside an open stack loupe: click/shift/ctrl selection (which
@@ -1264,12 +1391,9 @@ function expandStack(g, stackEl) {
   if (g.is_pile) {
     dissolve.style.display = "";
     dissolve.onclick = async () => {
-      groupings = await invoke("library_dissolve_pile", {
-        path: openCollection.path,
-        files: g.frames.map((f) => f.filename),
-        params: groupingParams,
-      });
-      renderCollection(); // tears the loupe down
+      // Delete the pile; its frames become unpiled (a later re-cluster can
+      // re-group them). pileUpdate re-renders, which tears the loupe down.
+      await pileUpdate({ uuid: g.uuid, images: null });
     };
   }
   wireFrameFigures(g, panel);
@@ -1472,18 +1596,15 @@ function showFrameMenu(x, y, g) {
   menu.querySelector('[data-mact="pile"]').onclick = async () => {
     hideFrameMenu();
     try {
-      groupings = await invoke("library_new_pile", {
-        path: openCollection.path,
-        files,
-        name: null,
-        params: groupingParams,
-      });
+      // Create a pile from the selection; exclusive membership pulls these
+      // frames out of whatever piles they were in.
+      await pileUpdate({ uuid: null, images: files });
       clearFrameSelection();
       openGrouping = null;
     } catch (e) {
       alert(`Could not create pile: ${e}`);
+      renderCollection();
     }
-    renderCollection();
   };
   menu.querySelector('[data-mact="collection"]').onclick = async () => {
     hideFrameMenu();
@@ -1596,35 +1717,43 @@ function wireFrameDrag(fig, g, panel) {
         .filter(Boolean);
     }
 
+    await pauseBackground(true); // the user's move preempts the scan
     try {
       if (s.target) {
-        // Dropped on a stack: add these frames to that grouping's pile.
+        // Dropped on a stack: add these frames to that pile. Exclusive
+        // membership pulls them out of the pile they came from.
         const dest = groupings.find((x) => x.key === destKey);
         if (dest && destKey !== g.key) {
           const union = Array.from(new Set([...dest.frames.map((f) => f.filename), ...files]));
-          groupings = await invoke("library_new_pile", {
+          const r = await invoke("library_update_pile", {
             path: openCollection.path,
-            files: union,
-            name: dest.name || null,
-            params: groupingParams,
+            actor: "user",
+            uuid: dest.uuid || null,
+            images: union,
           });
+          groupings = scanActive ? reconcileMidScan(groupings, r) : r;
+          groupingsCache.set(openCollection.path, groupings);
           const remainingFilenames = g.frames.map((f) => f.filename).filter((fn) => !files.includes(fn));
           refreshLoupeAfterMove(remainingFilenames, movedRects, targetRect);
           return;
         }
       } else {
-        // Dropped on empty space: a new pile.
-        groupings = await invoke("library_new_pile", {
+        // Dropped on empty space: a new pile of just these frames.
+        const r = await invoke("library_update_pile", {
           path: openCollection.path,
-          files,
-          name: null,
-          params: groupingParams,
+          actor: "user",
+          uuid: null,
+          images: files,
         });
+        groupings = scanActive ? reconcileMidScan(groupings, r) : r;
+        groupingsCache.set(openCollection.path, groupings);
       }
       clearFrameSelection();
       openGrouping = null;
     } catch (e) {
       alert(`Could not update piles: ${e}`);
+    } finally {
+      pauseBackground(false);
     }
     renderCollection();
   };
@@ -1753,14 +1882,10 @@ function wireStackDrag(g, stack) {
     // A dragged member of a selection brings the rest of the selection along.
     if (selectedGroupings.has(g.key)) selectedGroupings.forEach((k) => keys.add(k));
 
-    groupings = await invoke("library_merge_groupings", {
-      path: openCollection.path,
-      keys: [...keys],
-      params: groupingParams,
-    });
+    // Dropped onto the target, so the target is the survivor.
+    await mergePiles([...keys], targetKey);
     selectedGroupings.clear();
     openGrouping = null;
-    renderCollection();
   };
 
   stack.addEventListener("pointerup", finish);
@@ -1832,16 +1957,20 @@ function beginGroupingRename(g, root) {
   const commit = async (save) => {
     if (save) {
       const name = input.value.trim();
-      if (name && !g.is_pile) {
-        // Naming a draft is the act of keeping it: promote it to a real pile,
-        // so the name (and the pile itself) survives re-clustering.
+      if (name && !g.is_pile && g.uuid) {
+        // Naming a draft is the act of keeping it: record the name, and mark the
+        // pile kept by re-setting its own members (an actor:user edit promotes
+        // draft -> kept, so re-clustering won't dissolve it). update_pile returns
+        // the new state with the name re-applied.
         try {
-          groupings = await invoke("library_new_pile", {
+          await invoke("library_name_grouping", { key: g.key, name });
+          groupings = await invoke("library_update_pile", {
             path: openCollection.path,
-            files: g.frames.map((f) => f.filename),
-            name,
-            params: groupingParams,
+            actor: "user",
+            uuid: g.uuid,
+            images: g.frames.map((f) => f.filename),
           });
+          groupingsCache.set(openCollection.path, groupings);
           slog(`draft promoted to pile: ${name} (${g.frames.length} frames)`);
         } catch (e) {
           slog(`promote to pile failed: ${e}`, "error");
@@ -1880,11 +2009,7 @@ function updateGroupingMergeBar() {
     '<button class="btn" id="do-gmerge">Merge</button>' +
     '<button class="link" id="clear-gmerge">Cancel</button>';
   $("do-gmerge").onclick = async () => {
-    groupings = await invoke("library_merge_groupings", {
-      path: openCollection.path,
-      keys: [...selectedGroupings],
-      params: groupingParams,
-    });
+    await mergePiles([...selectedGroupings]);
     selectedGroupings.clear();
     renderCollection();
   };
@@ -2073,8 +2198,7 @@ listen("viewport://mouse-back", () => goBack());
         deselect: (k) => selectedGroupings.delete(k),
         onChange: () => {
           grid.querySelectorAll(".grouping").forEach((el) => {
-            const cb = el.querySelector('[data-act="select"]');
-            if (cb) cb.checked = selectedGroupings.has(el.dataset.key);
+            el.classList.toggle("selected", selectedGroupings.has(el.dataset.key));
           });
           updateGroupingMergeBar();
         },
