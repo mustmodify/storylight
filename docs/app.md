@@ -204,6 +204,17 @@ Two traps worth knowing:
   free. The import grid can't do that (it makes real thumbnails) and rotates
   pixels instead.
 
+**Colour management** (2026-08-15). The pipeline applies the camera's own
+measured colour profile, choosing between its tungsten and daylight
+characterisations by the light each photo was shot under; before this, raw
+camera RGB was displayed as though it were already sRGB. Adobe `.dcp` profiles
+are readable too, taste included (tone curve, hue/saturation map, look table),
+and a dropdown above the Develop sliders picks between the camera's own profile
+and whichever Adobe profiles are installed for that body. Applied in the
+demosaic, so the blur pyramid and histogram see corrected colour; GPU and CPU
+agree to within f16 rounding. Verified on a Canon R5 (CR3) and a 5D Mark III
+(CR2), on one GPU. Design and decisions: @docs/design/color-profiles.md.
+
 The Basic panel runs white balance, exposure, highlights/shadows/whites/blacks,
 contrast, a four-region parametric tone curve, vibrance/saturation, vignette,
 grain — all per-pixel — plus Texture/Clarity/Dehaze/Encrisp, which sample a

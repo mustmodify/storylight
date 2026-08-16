@@ -62,14 +62,44 @@ display-aspect swap covers every quarter-turn (5/6/7/8).
 
 `load_image` demosaics on the GPU: the full Bayer plane is uploaded as an
 R16Uint texture and a WGSL compute pass (@crates/pipeline/src/shaders/demosaic.wgsl,
-built once as `DemosaicPass`) collapses each 2×2 quad into one linear RGB pixel
-— black-level subtracted, white-balanced, written straight into the Rgba16Float
-working texture. ~950 ms of serial CPU work became a few ms of GPU time, and
+built once as `DemosaicPass`) collapses each 2×2 quad into one linear **sRGB**
+pixel — black-level subtracted, white-balanced, put through the camera's colour
+profile, written straight into the Rgba16Float working texture. ~950 ms of serial CPU work became a few ms of GPU time, and
 the ~225 MB of transient CPU buffers per photo open are gone; `open_image` is
 now dominated by the raw decode. The device requests
 `max_texture_dimension_2d = 16384` (the default 8192 is narrower than a 45 MP
 Bayer plane; `using_resolution` keeps software adapters working). Linear-DNG
 RGB raws (`cpp > 1`) are rejected honestly rather than demosaiced to garbage.
+
+## Colour (in the demosaic)
+
+Until 2026-08-15 there was **no colour conversion at all** — camera RGB went to
+the screen as though it were already sRGB, which was the single biggest reason a
+photo looked different here than in another raw developer.
+
+@crates/pipeline/src/color.rs now builds a camera→sRGB matrix from rawler's
+measured database, interpolating between the tungsten and daylight
+characterisations for the light the photo was actually shot under (DNG-style, in
+mireds). @crates/pipeline/src/dcp.rs reads Adobe `.dcp` profiles, including the
+*taste* — tone curve, hue/saturation map, look table — which is not optional:
+Adobe's forward matrix is deliberately conservative and the tables carry the
+saturation, so a DCP rendered matrix-only is flatter than no profile at all.
+
+It runs **in the demosaic**, not the display shader, so the blur pyramid and the
+histogram both see corrected colour. That is also why changing profile re-decodes
+the file: the Bayer texture is dropped after load.
+
+The tables reach the GPU as a read-only storage buffer, indexed by hand rather
+than sampled — hardware filter weights carry few fractional bits and vary by
+vendor, so a sampler would only approximate the CPU path and the parity test
+would have to be loosened past usefulness. Both paths share
+`ColorProfile::apply`, and `gpu_matches_cpu_through_an_adobe_profile` compares
+every pixel of a real raw (worst channel difference 0.0019 on an R5, 0.0005 on a
+5D Mark III — f16 storage rounding, not disagreement).
+
+Read @docs/design/color-profiles.md before touching any of this: it records
+three traps that shipped-looking-plausible in the first attempt, including that
+`RawImage::xyz_to_cam` is vestigial in rawler 0.6.0 and returns all-NaN.
 
 The quad-collapse is still simple (not AMaZE/RCD-grade interpolation) and
 half-resolution only — fine at fit-view, revisit for 1:1 zoom; a
