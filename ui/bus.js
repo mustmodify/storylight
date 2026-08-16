@@ -164,6 +164,11 @@
         background: #141417; color: #d7d7db; border-left: 1px solid #2a2a2e;
         box-shadow: -8px 0 24px rgba(0,0,0,.45);
         font: 12px/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+      /* The id selector's display:flex above outranks the browser's default
+         [hidden]{display:none}, so the panel would never hide — the X, Esc and
+         the toggle all set .hidden but nothing happened. Restore it at matching
+         specificity. */
+      #bus-log[hidden] { display: none; }
       #bus-log header { display: flex; align-items: center; gap: 8px; padding: 8px 10px;
         border-bottom: 1px solid #2a2a2e; background: #1b1b1f; flex: 0 0 auto; }
       #bus-log header .bus-title { font-weight: 600; color: #eee; }
