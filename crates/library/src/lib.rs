@@ -903,6 +903,12 @@ pub struct Issue {
 #[derive(Clone, Debug, Serialize)]
 pub struct FrameQuality {
     pub score: f32,
+    /// Best-of-stack ranking score, a decimal 0.0..4.0 — a *weighted composite*
+    /// of signals (sharpness, exposure, contrast, colourfulness) used to order a
+    /// burst and pick its winner. Distinct from `score`: `score` is the weakest
+    /// link ("is this frame acceptable?"); `rank_score` separates two acceptable
+    /// frames ("which is best?"). See docs/design/best-of-stack.md.
+    pub rank_score: f32,
     pub issues: Vec<Issue>,
 }
 
@@ -926,6 +932,153 @@ pub fn sharpness_score(best_region: f64) -> f32 {
         1.0
     } else {
         0.0
+    }
+}
+
+// ------------------------------------------------------------ best-of-stack rank
+//
+// A separate *ranking* score (0..4) that orders a burst best-first and picks its
+// winner. It is a weighted composite — unlike `FrameQuality.score`, which is the
+// weakest link (acceptability). v1 uses only signals that need no model; faces /
+// eyes-open (the big people-shot signal) wait on the model runtime (#80). Full
+// rationale, weights, and open questions: docs/design/best-of-stack.md.
+
+// Weights — one place to retune. Sharpness dominates on purpose (JW: "if three
+// sharp and one soft, the soft has to be REALLY great to top — not just nicer
+// colour"): a rank_dump on real frames showed 0.45 let a soft-but-colourful frame
+// (sharp 0.18, colour 1.0) nearly tie genuinely sharp ones, so sharpness went to
+// 0.60 and colour dropped to 0.08. Sum stays 1.0 (unit-tested).
+const RANK_W_SHARP: f32 = 0.60;
+const RANK_W_EXPOSURE: f32 = 0.20;
+const RANK_W_CONTRAST: f32 = 0.12;
+const RANK_W_COLOR: f32 = 0.08;
+
+/// Continuous sharpness sub-score (0..1) for ranking: a smooth log ramp over the
+/// same best-region VoL that `sharpness_score` buckets, so two "sharp enough"
+/// frames still separate. (The badge keeps the calibrated buckets.)
+fn sharp_subscore(best_region: f64) -> f32 {
+    let lo = 90.0_f64.ln();
+    let hi = 800.0_f64.ln();
+    (((best_region.max(1.0).ln() - lo) / (hi - lo)).clamp(0.0, 1.0)) as f32
+}
+
+/// Exposure, contrast and colourfulness sub-scores (each 0..1) from a cheap 320px
+/// thumbnail (usually already cached). Global statistics only — no model.
+fn tone_color_subscores(path: &str) -> Option<(f32, f32, f32)> {
+    let bytes = storylight_ingest::thumbnail_cached(path, 320).ok()?;
+    let rgb = image::load_from_memory(&bytes).ok()?.to_rgb8();
+    let n = (rgb.width() * rgb.height()) as f64;
+    if n < 16.0 {
+        return None;
+    }
+
+    let mut hist = [0u32; 256];
+    // Colourfulness (Hasler–Süsstrunk): rg = R-G, yb = 0.5(R+G)-B.
+    let (mut s_rg, mut s_rg2, mut s_yb, mut s_yb2) = (0f64, 0f64, 0f64, 0f64);
+    for px in rgb.pixels() {
+        let (r, g, b) = (px.0[0] as f64, px.0[1] as f64, px.0[2] as f64);
+        let lum = (0.2126 * r + 0.7152 * g + 0.0722 * b).round().clamp(0.0, 255.0) as usize;
+        hist[lum] += 1;
+        let rg = r - g;
+        let yb = 0.5 * (r + g) - b;
+        s_rg += rg;
+        s_rg2 += rg * rg;
+        s_yb += yb;
+        s_yb2 += yb * yb;
+    }
+
+    // Exposure: penalise heavy clipping (highlights weigh more) and a mean far
+    // from a broad midtone band — low-/high-key are legitimate, so a soft penalty.
+    let frac = |lo: usize, hi: usize| {
+        (lo..=hi).map(|i| hist[i]).sum::<u32>() as f64 / n
+    };
+    let hi_clip = frac(250, 255);
+    let lo_clip = frac(0, 4);
+    let mean = (0..256).map(|i| i as f64 * hist[i] as f64).sum::<f64>() / n;
+    let pen_hi = ((hi_clip - 0.01) * 5.0).clamp(0.0, 1.0);
+    let pen_lo = ((lo_clip - 0.02) * 4.0).clamp(0.0, 1.0);
+    let bri_pen = if mean < 70.0 {
+        (70.0 - mean) / 140.0
+    } else if mean > 190.0 {
+        (mean - 190.0) / 130.0
+    } else {
+        0.0
+    };
+    let exposure = (1.0 - 0.7 * pen_hi - 0.5 * pen_lo - 0.4 * bri_pen).clamp(0.0, 1.0) as f32;
+
+    // Contrast: 5th–95th percentile luma spread; reward a healthy range, capped.
+    let pct = |q: f64| -> f64 {
+        let target = (q * n) as u32;
+        let mut acc = 0u32;
+        for i in 0..256 {
+            acc += hist[i];
+            if acc >= target {
+                return i as f64;
+            }
+        }
+        255.0
+    };
+    let spread = (pct(0.95) - pct(0.05)).max(0.0);
+    let contrast = (((spread - 30.0) / 130.0).clamp(0.0, 1.0)) as f32;
+
+    // Colourfulness; mild reward, low weight so it can't out-vote a technically
+    // better but muted frame.
+    let std = |s: f64, s2: f64| ((s2 / n - (s / n).powi(2)).max(0.0)).sqrt();
+    let mean_c = ((s_rg / n).powi(2) + (s_yb / n).powi(2)).sqrt();
+    let std_c = (std(s_rg, s_rg2).powi(2) + std(s_yb, s_yb2).powi(2)).sqrt();
+    let color = (((std_c + 0.3 * mean_c) / 80.0).clamp(0.0, 1.0)) as f32;
+
+    Some((exposure, contrast, color))
+}
+
+/// The best-of-stack ranking score (0.0..4.0). Missing signals fall back to a
+/// neutral value so a frame is never unfairly zeroed by a decode miss.
+pub fn rank_score_for(path: &str, best_region: Option<f64>) -> f32 {
+    let sharp = best_region.map(sharp_subscore).unwrap_or(0.5);
+    let (exposure, contrast, color) = tone_color_subscores(path).unwrap_or((0.6, 0.5, 0.4));
+    let s01 = RANK_W_SHARP * sharp
+        + RANK_W_EXPOSURE * exposure
+        + RANK_W_CONTRAST * contrast
+        + RANK_W_COLOR * color;
+    (s01 * 4.0).clamp(0.0, 4.0)
+}
+
+/// Debug/tuning: the ranking sub-scores (sharp, exposure, contrast, colour — each
+/// 0..1) plus the combined `rank_score` (0..4) for one frame. Powers the
+/// `rank_dump` example so the composite can be eyeballed and the weights tuned on
+/// a real shoot.
+pub fn rank_breakdown(path: &str) -> (f32, f32, f32, f32, f32) {
+    let best_region = sharpness_cached(path).map(|s| s.best_region);
+    let sharp = best_region.map(sharp_subscore).unwrap_or(0.5);
+    let (exposure, contrast, color) = tone_color_subscores(path).unwrap_or((0.6, 0.5, 0.4));
+    let rank = ((RANK_W_SHARP * sharp
+        + RANK_W_EXPOSURE * exposure
+        + RANK_W_CONTRAST * contrast
+        + RANK_W_COLOR * color)
+        * 4.0)
+        .clamp(0.0, 4.0);
+    (sharp, exposure, contrast, color, rank)
+}
+
+#[cfg(test)]
+mod rank_tests {
+    use super::*;
+
+    #[test]
+    fn rank_weights_sum_to_one() {
+        // rank_score is (weighted sum of 0..1 sub-scores) * 4, so the weights must
+        // sum to 1 for the score to span exactly 0.0..4.0.
+        let sum = RANK_W_SHARP + RANK_W_EXPOSURE + RANK_W_CONTRAST + RANK_W_COLOR;
+        assert!((sum - 1.0).abs() < 1e-6, "weights must sum to 1; got {sum}");
+    }
+
+    #[test]
+    fn sharp_subscore_monotone_and_bounded() {
+        let (a, b, c) = (sharp_subscore(50.0), sharp_subscore(300.0), sharp_subscore(900.0));
+        assert!(a >= 0.0 && c <= 1.0, "bounded to 0..1: {a}..{c}");
+        assert!(a < b && b < c, "monotone in sharpness: {a} {b} {c}");
+        assert_eq!(sharp_subscore(1.0), 0.0, "clamps to the floor");
+        assert_eq!(sharp_subscore(5000.0), 1.0, "clamps to the ceiling");
     }
 }
 
@@ -981,11 +1134,17 @@ pub fn collection_quality_progress(
             .par_iter()
             .filter_map(|p| {
                 let name = p.file_name()?.to_string_lossy().into_owned();
-                let issues = frame_issues(&p.to_string_lossy());
+                let path_str = p.to_string_lossy();
+                let issues = frame_issues(&path_str);
                 // Weakest link: the lowest issue score, or a clean 4.0 if none.
                 let score = issues.iter().map(|i| i.score).fold(4.0_f32, f32::min);
+                // Ranking score: a weighted composite, separate from the min-issue
+                // acceptability score (docs/design/best-of-stack.md). The sharpness
+                // read is a cache hit — frame_issues just populated it.
+                let best_region = sharpness_cached(&path_str).map(|s| s.best_region);
+                let rank_score = rank_score_for(&path_str, best_region);
                 progress.fetch_add(1, Relaxed);
-                Some((name, FrameQuality { score, issues }))
+                Some((name, FrameQuality { score, rank_score, issues }))
             })
             .collect()
     })
