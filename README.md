@@ -1,6 +1,6 @@
 # Storylight
 
-Elevating your photography, end to end — your vision, your images, your experience.
+Elevating your images and experience, centered on your vision.
 
 You look fine in jeans. Then you try a tailored suit from Savile Row, and clothes
 feel different. That's Storylight. Hand us your photo and we tailor it — fitted to
@@ -9,11 +9,10 @@ that's manual edits, fine, you tell us where the seams go; otherwise we handle i
 without a word. And you stay in control — tweak any slider, let out the waist,
 whenever you like.
 
-There is one north star, and everything else serves it: **elevate your
-photography — your vision, your images, your experience — by pursuing
-excellence.** The principles, conventions and priorities in this repo are not a
-second goal competing with that one; they are how we stay technically excellent
-enough to deliver it.
+There is one north star, and everything else serves it: **elevating the
+photographer's images and experience, centered on their vision.** The principles,
+conventions and priorities in this repo are not a second goal competing with that
+one; they are how we stay technically excellent enough to deliver it.
 
 Dear future developer,
 
