@@ -1693,6 +1693,14 @@ impl Catalog {
         let mut flags = 0usize;
         let mut edits = 0usize;
         let Ok(rd) = std::fs::read_dir(dir) else { return Ok((0, 0)) };
+        // One transaction for the whole directory (findings #21/#86). The first
+        // open of a sidecar'd collection used to autocommit up to two writes per
+        // photo — a separate fsync each, plus a fresh writer-mutex lock — which
+        // made a fully-culled 4000-frame folder take tens of seconds to open.
+        // Now it's one lock and one commit; the per-photo freshness checks are
+        // unchanged, so nothing is seeded that wasn't before.
+        let mut conn = self.writer();
+        let tx = conn.transaction()?;
         for entry in rd.filter_map(|e| e.ok()) {
             let media = entry.path();
             if !media.is_file() || !ing::is_media_path(&media) {
@@ -1711,12 +1719,11 @@ impl Catalog {
             let key = pathkey::canon(&path);
 
             if read.flag.is_some() || read.label.is_some() {
-                let conn = self.writer();
                 // edited_at is REAL seconds, so this compares at the sidecar's
                 // own millisecond resolution rather than rounding both to the
                 // second (which used to discard a sidecar written in the same
                 // second as a drain). Ties still go to the DB.
-                let row_edited: Option<f64> = conn
+                let row_edited: Option<f64> = tx
                     .query_row(
                         "SELECT edited_at FROM photos WHERE path=?1",
                         [&key],
@@ -1728,15 +1735,15 @@ impl Catalog {
                         .file_name()
                         .map(|s| s.to_string_lossy().into_owned())
                         .unwrap_or_default();
-                    let coll = Self::collection_for_photo(&conn, &key);
+                    let coll = Self::collection_for_photo(&tx, &key);
                     let flag = read.flag.map(|f| f.clamp(-1, 1)).unwrap_or(0);
                     let slot: Option<u8> = match &read.label {
-                        Some(name) => conn
+                        Some(name) => tx
                             .query_row("SELECT slot FROM labels WHERE name=?1", [name], |r| r.get(0))
                             .optional()?,
                         None => None,
                     };
-                    conn.execute(
+                    tx.execute(
                         "INSERT INTO photos(path, collection_id, filename, flag, label_slot, edited_at, xmp_dirty)
                          VALUES(?1, ?2, ?3, ?4, ?5, unixepoch('subsec'), 0)
                          ON CONFLICT(path) DO UPDATE SET
@@ -1749,8 +1756,7 @@ impl Catalog {
                 }
             }
             if let Some(json) = read.params_json {
-                let conn = self.writer();
-                let row_edited: Option<f64> = conn
+                let row_edited: Option<f64> = tx
                     .query_row(
                         "SELECT edited_at FROM develop_edits WHERE path=?1",
                         [&path],
@@ -1758,7 +1764,7 @@ impl Catalog {
                     )
                     .optional()?;
                 if row_edited.map_or(true, |secs| secs < side_ms as f64 / 1000.0) {
-                    conn.execute(
+                    tx.execute(
                         "INSERT INTO develop_edits(path, params, params_version, edited_at, xmp_dirty)
                          VALUES(?1, ?2, ?3, unixepoch('subsec'), 0)
                          ON CONFLICT(path) DO UPDATE SET params=excluded.params,
@@ -1770,6 +1776,7 @@ impl Catalog {
                 }
             }
         }
+        tx.commit()?;
         Ok((flags, edits))
     }
 
