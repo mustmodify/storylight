@@ -1119,6 +1119,39 @@ fn cfa_quad_offsets(cfa: &rawler::CFA) -> ((u32, u32), (u32, u32)) {
     (r_off, b_off)
 }
 
+fn smoothstep01(e0: f32, e1: f32, x: f32) -> f32 {
+    let t = ((x - e0) / (e1 - e0)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// Highlight reconstruction (the magenta-sky fix). On a Bayer sensor the green
+/// channel clips first; white balance then boosts the still-valid red/blue
+/// *above* green's clipped level, and a later per-channel clamp shows that
+/// imbalance as magenta (verified against darktable / RawTherapee's docs, which
+/// do this same reconstruction and run it here — before the colour profile,
+/// while the clipping is still known).
+///
+/// The rule: lift each **clipped** channel toward the pixel's **brightest**
+/// channel. `raw` is the pre-white-balance normalized quad (white level = 1.0),
+/// so `smoothstep(0.95, 1.0, raw[c])` is how clipped channel `c` is; `cam` is the
+/// same values after white balance. A blown *neutral* (all channels saturated)
+/// has every channel lifted to the peak → grey, so it reads white instead of
+/// magenta. A genuinely *coloured* clipped highlight has its clipped channel
+/// already at the peak, so lifting it toward itself is a no-op and the hue
+/// survives. Not a clamp: it never lowers a channel or pins the dark-channel
+/// term, so dehaze and the clipping histogram are unaffected.
+///
+/// Mirrored exactly in `demosaic.wgsl`; the GPU/CPU parity tests enforce it.
+pub(crate) fn reconstruct_highlights(cam: [f32; 3], raw: [f32; 3]) -> [f32; 3] {
+    let peak = cam[0].max(cam[1]).max(cam[2]);
+    let mut out = cam;
+    for c in 0..3 {
+        let w = smoothstep01(0.95, 1.0, raw[c]);
+        out[c] = cam[c] * (1.0 - w) + peak * w;
+    }
+    out
+}
+
 pub fn demosaic_half(raw: &rawler::RawImage) -> Result<(Vec<f32>, u32, u32)> {
     demosaic_half_with(raw, &color::camera_neutral(raw))
 }
@@ -1194,12 +1227,13 @@ pub fn demosaic_half_with(
             }
             let gval = gsum * 0.5;
 
-            // White balance, then the camera profile. No clamp: the working
-            // buffer is f32 and the display/histogram stages clamp for
-            // themselves, so clipping here would permanently discard
-            // out-of-gamut saturated colour (and skew the histogram).
+            // White balance, highlight reconstruction, then the camera profile.
+            // No clamp: the working buffer is f32 and the display/histogram
+            // stages clamp for themselves, so clipping here would permanently
+            // discard out-of-gamut saturated colour (and skew the histogram).
             let i = (y * w as usize + x) * 3;
-            let srgb = profile.apply([r * wr, gval * wg, b * wb_]);
+            let cam = reconstruct_highlights([r * wr, gval * wg, b * wb_], [r, gval, b]);
+            let srgb = profile.apply(cam);
             out[i] = srgb[0];
             out[i + 1] = srgb[1];
             out[i + 2] = srgb[2];
@@ -1212,6 +1246,57 @@ pub fn demosaic_half_with(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // --- highlight reconstruction (the magenta-sky fix) ---------------------
+    // Synthetic: exercise `reconstruct_highlights` directly, no raw file needed.
+    // The `live-tests/` suite runs the same logic on real blown CR3/CR2 frames.
+
+    #[test]
+    fn highlight_reconstruction_neutralises_a_blown_neutral() {
+        // A blown neutral sky: every raw channel saturates at the white level,
+        // so after white balance they're unequal — the magenta case. It must
+        // come back neutral (all channels equal).
+        let wb = [1.9f32, 1.0, 1.5];
+        let raw = [1.0f32, 1.0, 1.0]; // all clipped
+        let cam = [raw[0] * wb[0], raw[1] * wb[1], raw[2] * wb[2]]; // (1.9, 1.0, 1.5)
+        let out = reconstruct_highlights(cam, raw);
+        let spread = out[0].max(out[1]).max(out[2]) - out[0].min(out[1]).min(out[2]);
+        assert!(spread < 1e-4, "blown neutral not neutralised: {out:?} (spread {spread})");
+    }
+
+    #[test]
+    fn highlight_reconstruction_corrects_a_green_first_clip() {
+        // The realistic case: green clips first, red/blue are just under. After
+        // WB that's a magenta cast; reconstruction pulls it back to near-neutral.
+        let wb = [1.9f32, 1.0, 1.5];
+        let raw = [0.62f32, 1.0, 0.78]; // green clipped, r/b still valid
+        let cam = [raw[0] * wb[0], raw[1] * wb[1], raw[2] * wb[2]];
+        assert!(cam[1] < cam[0] && cam[1] < cam[2], "setup: expected magenta pre-fix");
+        let out = reconstruct_highlights(cam, raw);
+        let spread = out[0].max(out[1]).max(out[2]) - out[0].min(out[1]).min(out[2]);
+        assert!(spread < 0.05, "green-clip cast not corrected: {out:?} (spread {spread})");
+    }
+
+    #[test]
+    fn highlight_reconstruction_keeps_a_coloured_highlight() {
+        // A bright red specular: only red clips, and red is the brightest
+        // channel — it must stay red. Reconstruction only lifts clipped channels
+        // toward the peak, which for the peak itself is a no-op.
+        let wb = [1.9f32, 1.0, 1.5];
+        let raw = [1.0f32, 0.30, 0.20]; // only red clipped
+        let cam = [raw[0] * wb[0], raw[1] * wb[1], raw[2] * wb[2]];
+        let out = reconstruct_highlights(cam, raw);
+        assert!(out[0] > out[1] && out[0] > out[2], "lost the red hue: {out:?}");
+        assert!((out[0] - cam[0]).abs() < 1e-4, "peak channel should be untouched: {out:?}");
+    }
+
+    #[test]
+    fn highlight_reconstruction_leaves_midtones_alone() {
+        // Nothing near clipping: reconstruction is the identity.
+        let cam = [0.4f32, 0.5, 0.45];
+        let raw = [0.4f32, 0.5, 0.45];
+        assert_eq!(reconstruct_highlights(cam, raw), cam);
+    }
 
     #[test]
     fn quad_offsets_match_cfa_patterns() {
