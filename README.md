@@ -343,9 +343,14 @@ closed. Remove it, or move it to the commit message where it belongs.
 
 ## MCP surface conventions
 
-Storylight exposes an MCP server (`storylight.exe --mcp`, @app/src-tauri/src/mcp.rs)
-so an assistant can ask the app about itself. Tools are named and shaped like a
-REST API, not like a remote procedure call:
+Storylight exposes an MCP server **hosted inside the running app**
+(@app/src-tauri/src/mcp.rs), reached over a named pipe by a tiny, dependency-free
+relay — `storylight-mcp` (@crates/mcp-proxy) — that Claude Code spawns and that
+just pumps JSON-RPC bytes. It is **never a second copy of the app** (JW's
+requirement): the relay opens no catalog and never locks `storylight.exe`, and
+the reads happen in the user's own app process (so no MSIX %APPDATA%
+redirection). So an assistant can ask the app about itself. Tools are named and
+shaped like a REST API, not like a remote procedure call:
 
 - **`verb_noun`**, and prefer the small set of verbs a resource actually
   supports: `list_collections`, `get_sheet`, `create_pile`, `update_pile`,

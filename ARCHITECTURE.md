@@ -14,7 +14,7 @@ at a file you can open; follow them down as far as you need.
 - What's not done yet, prioritized: @TODO.md
 - Landed plans, kept only for their reasoning — **not needed on init, skip them**: @docs/old/README.md
 - Start here if you are new: @README.md
-- The MCP server Claude Code talks to (`storylight.exe --mcp`): @app/src-tauri/src/mcp.rs
+- The MCP server Claude Code talks to — hosted in the running app, reached via the thin `storylight-mcp` relay (@crates/mcp-proxy): @app/src-tauri/src/mcp.rs
 
 ## The priority order
 
