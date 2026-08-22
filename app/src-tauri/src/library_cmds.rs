@@ -144,8 +144,33 @@ pub fn library_set_cover(
 }
 
 #[tauri::command]
-pub fn library_describe(path: String) -> Result<lib::Collection, String> {
-    lib::describe_folder(&path).map_err(err)
+pub fn library_describe(
+    cat: tauri::State<'_, CatalogState>,
+    path: String,
+) -> Result<lib::Collection, String> {
+    let mut c = lib::describe_folder(&path).map_err(err)?;
+    apply_exif_dates(&cat.0, &mut c);
+    Ok(c)
+}
+
+/// Format a unix timestamp as local `%Y-%m-%d %H:%M:%S` — the same shape
+/// `describe_collection` uses, so an EXIF-overridden range reads identically.
+fn fmt_local(ts: i64) -> String {
+    use chrono::{DateTime, Local};
+    DateTime::from_timestamp(ts, 0)
+        .map(|t| t.with_timezone(&Local).naive_local().format("%Y-%m-%d %H:%M:%S").to_string())
+        .unwrap_or_default()
+}
+
+/// #60: replace a collection's mtime-based date range with the real EXIF capture
+/// range once the EXIF pass has stored capture times for it — so a folder that
+/// arrived by copy/export (mtime = copy day) shows when it was actually shot.
+/// No-op until then; the mtime range stands.
+fn apply_exif_dates(cat: &storylight_catalog::Catalog, c: &mut lib::Collection) {
+    if let Ok(Some((lo, hi))) = cat.captured_range_under(&c.path) {
+        c.start = fmt_local(lo);
+        c.end = fmt_local(hi);
+    }
 }
 
 /// Everything needed to decorate freshly clustered groupings. Names, merges,
@@ -1007,7 +1032,8 @@ pub fn home_data(cat: tauri::State<'_, CatalogState>) -> HomeData {
         .filter(|p| PathBuf::from(p).is_dir())
         .take(10)
         .map(|p| {
-            let c = lib::describe_collection(p, &name_of(p), cover_of(p).as_deref());
+            let mut c = lib::describe_collection(p, &name_of(p), cover_of(p).as_deref());
+            apply_exif_dates(&cat.0, &mut c); // #60: real EXIF dates on the tile
             CollCard {
                 path: c.path,
                 name: c.name,
@@ -1158,6 +1184,55 @@ pub async fn library_quality(path: String) -> Result<std::collections::BTreeMap<
     // ranking.)
     crate::bus_bridge::publish("quality/ranked", serde_json::json!({ "collection": path_pub }));
     Ok(scored)
+}
+
+/// EXIF pass (#EXIF-in-DB): read each frame's camera facts (make/model/serial/
+/// lens/ISO/shutter/aperture/focal/orientation/capture time) once and store them
+/// in the catalog — the hot `camera_model` + real `captured_at` as columns, the
+/// full bag as a JSON blob. Incremental (skips frames already done) and runs on
+/// the below-normal index pool, so it's a background chore. Returns how many new
+/// frames it read. Metadata only — no pixel decode.
+#[tauri::command(async)]
+pub async fn library_exif(cat: tauri::State<'_, CatalogState>, path: String) -> Result<usize, String> {
+    let catalog = cat.0.clone();
+    let label = crate::applog::base(&path).to_string();
+    crate::applog::proc(&format!("exif pass START: {label}"));
+    let t0 = std::time::Instant::now();
+    let dir = path.clone();
+    let n = crate::tasks::run_blocking(
+        crate::tasks::Spec {
+            kind: "exif",
+            label: format!("Reading camera info {label}"),
+            resource: crate::tasks::Resource::IndexCpu,
+            class: crate::tasks::Class::Chore,
+            total: 0,
+        },
+        move || {
+            let skip = catalog.paths_with_exif(&dir).unwrap_or_default();
+            let rows: Vec<storylight_catalog::ExifRow> = lib::read_exif_under(&dir, &skip)
+                .into_iter()
+                .map(|(p, f)| storylight_catalog::ExifRow {
+                    model: f.model.clone(),
+                    captured_at: f.captured_at,
+                    exif_json: serde_json::to_string(&f).ok(),
+                    path: p,
+                })
+                .collect();
+            let n = rows.len();
+            if !rows.is_empty() {
+                if let Err(e) = catalog.set_exif_rows(&rows) {
+                    crate::applog::warn("proc", &format!("persist exif failed: {e}"));
+                }
+            }
+            Ok(n)
+        },
+    )
+    .await?;
+    crate::applog::proc(&format!(
+        "exif pass DONE: {label} — {n} new in {:.0} ms",
+        t0.elapsed().as_secs_f64() * 1000.0
+    ));
+    Ok(n)
 }
 
 /// Carve a set of frames into a new pile within the same collection.

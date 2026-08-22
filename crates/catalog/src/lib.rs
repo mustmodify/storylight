@@ -192,6 +192,17 @@ pub struct LoadedImage {
     pub captured_at: Option<i64>,
 }
 
+/// What the EXIF pass writes for one image (v10). `model` and `captured_at` are
+/// the hot columns; `exif_json` is the full serialized `ExifFacts` blob. All
+/// non-content — writing them never touches `edited_at` or the sidecar.
+#[derive(Debug, Clone)]
+pub struct ExifRow {
+    pub path: String,
+    pub model: Option<String>,
+    pub exif_json: Option<String>,
+    pub captured_at: Option<i64>,
+}
+
 /// Who is behind a change — part of the context most mutations will carry
 /// (alongside the collection, and a sequence id once the fan-out/completion
 /// layer lands — the message-bus transport is built, `crates/bus`, but the
@@ -408,6 +419,36 @@ impl CatalogTx<'_> {
              VALUES(?1, ?2, ?3, ?4)
              ON CONFLICT(path) DO UPDATE SET captured_at=excluded.captured_at",
             params![key, coll, filename, captured_at],
+        )?;
+        Ok(())
+    }
+
+    /// Record one image's EXIF facts (the EXIF pass, v10). Creates the photo row
+    /// if new; on an existing row updates only `camera_model`, `exif`, and
+    /// `captured_at` — all non-content, so a prior flag, label, or develop edit
+    /// (and `edited_at`) are untouched. `captured_at` here is the real EXIF time,
+    /// upgrading the mtime-based value the scan wrote.
+    pub fn set_exif(
+        &self,
+        path: &str,
+        model: Option<&str>,
+        exif_json: Option<&str>,
+        captured_at: Option<i64>,
+    ) -> Result<()> {
+        let key = pathkey::canon(path);
+        let filename = Path::new(&key)
+            .file_name()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_else(|| key.clone());
+        let coll = Catalog::collection_for_photo(&self.tx, &key);
+        self.tx.execute(
+            "INSERT INTO photos(path, collection_id, filename, camera_model, exif, captured_at)
+             VALUES(?1, ?2, ?3, ?4, ?5, ?6)
+             ON CONFLICT(path) DO UPDATE SET
+               camera_model=excluded.camera_model,
+               exif=excluded.exif,
+               captured_at=COALESCE(excluded.captured_at, photos.captured_at)",
+            params![key, coll, filename, model, exif_json, captured_at],
         )?;
         Ok(())
     }
@@ -1013,6 +1054,92 @@ impl Catalog {
             }
             Ok(())
         })
+    }
+
+    /// Store EXIF facts for a batch of images in one transaction (the EXIF pass,
+    /// v10). One lock, one commit — same discipline as `load_images`.
+    pub fn set_exif_rows(&self, rows: &[ExifRow]) -> Result<()> {
+        self.transaction(|tx| {
+            for r in rows {
+                tx.set_exif(&r.path, r.model.as_deref(), r.exif_json.as_deref(), r.captured_at)?;
+            }
+            Ok(())
+        })
+    }
+
+    /// Of the images under `dir` (a collection folder), the canonical paths that
+    /// have no stored EXIF yet — the work list for an incremental EXIF pass, so a
+    /// re-open re-reads only files added since. A row with a NULL `exif` counts as
+    /// missing; a row not in `photos` at all is discovered by the caller from the
+    /// scan's frame list (this only prunes already-done ones).
+    pub fn paths_with_exif(&self, dir: &str) -> Result<std::collections::HashSet<String>> {
+        let prefix = pathkey::dir_prefix(dir);
+        let conn = self.reader();
+        // Sargable prefix range on UNIQUE(path), like `flags_under` (finding #23).
+        let rows: Vec<String> = match prefix_upper(&prefix) {
+            Some(upper) => {
+                let mut st = conn.prepare(
+                    "SELECT path FROM photos WHERE exif IS NOT NULL AND path >= ?1 AND path < ?2",
+                )?;
+                let v = st
+                    .query_map([&prefix, &upper], |r| r.get(0))?
+                    .collect::<rusqlite::Result<Vec<_>>>()?;
+                v
+            }
+            None => {
+                let mut st = conn.prepare("SELECT path FROM photos WHERE exif IS NOT NULL")?;
+                let v = st.query_map([], |r| r.get(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
+                v
+            }
+        };
+        Ok(rows.into_iter().map(|p| pathkey::canon(&p)).collect())
+    }
+
+    /// The stored EXIF JSON blob for each photo under `dir` that has one, as
+    /// `(canonical path, exif_json)`. Feeds tag search / per-photo info — the
+    /// caller derives tags from the blob (one derivation, in Rust).
+    pub fn exif_under(&self, dir: &str) -> Result<Vec<(String, String)>> {
+        let prefix = pathkey::dir_prefix(dir);
+        let conn = self.reader();
+        let row = |r: &rusqlite::Row| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?));
+        let rows: Vec<(String, String)> = match prefix_upper(&prefix) {
+            Some(upper) => {
+                let mut st = conn.prepare(
+                    "SELECT path, exif FROM photos WHERE exif IS NOT NULL AND path >= ?1 AND path < ?2 ORDER BY path",
+                )?;
+                let v = st.query_map([&prefix, &upper], row)?.collect::<rusqlite::Result<Vec<_>>>()?;
+                v
+            }
+            None => {
+                let mut st = conn.prepare("SELECT path, exif FROM photos WHERE exif IS NOT NULL ORDER BY path")?;
+                let v = st.query_map([], row)?.collect::<rusqlite::Result<Vec<_>>>()?;
+                v
+            }
+        };
+        Ok(rows.into_iter().map(|(p, j)| (pathkey::canon(&p), j)).collect())
+    }
+
+    /// Earliest and latest EXIF capture time (unix seconds) among photos under
+    /// `dir` — the real date range for a collection (#60), when the EXIF pass has
+    /// run. `None` if no photo there has a stored `captured_at` yet (caller falls
+    /// back to the mtime-based range).
+    pub fn captured_range_under(&self, dir: &str) -> Result<Option<(i64, i64)>> {
+        let prefix = pathkey::dir_prefix(dir);
+        let conn = self.reader();
+        let (lo, hi): (Option<i64>, Option<i64>) = match prefix_upper(&prefix) {
+            Some(upper) => conn.query_row(
+                "SELECT MIN(captured_at), MAX(captured_at) FROM photos \
+                 WHERE captured_at IS NOT NULL AND path >= ?1 AND path < ?2",
+                [&prefix, &upper],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )?,
+            None => conn.query_row(
+                "SELECT MIN(captured_at), MAX(captured_at) FROM photos WHERE captured_at IS NOT NULL",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )?,
+        };
+        Ok(lo.zip(hi))
     }
 
     // ---------------------------------------------------------------- imports

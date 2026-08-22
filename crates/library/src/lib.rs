@@ -478,6 +478,39 @@ pub fn load_captures(dir: &str, skip: &std::collections::HashSet<String>) -> Vec
     })
 }
 
+/// Read camera facts (EXIF) for the media files directly under `dir`, skipping
+/// canonical paths in `skip` (already done — the incremental gate). Runs on the
+/// isolated index pool (below-normal priority — a chore), metadata only (no pixel
+/// decode), so it's cheap enough to run in the background when a collection
+/// opens. Returns `(canonical key path, facts)`. Backs #60 (real capture time)
+/// and #120 (camera-fact tags), and lets `open_image` skip its 2nd-pass
+/// orientation read once callers consume it.
+pub fn read_exif_under(
+    dir: &str,
+    skip: &std::collections::HashSet<String>,
+) -> Vec<(String, storylight_ingest::capture::ExifFacts)> {
+    let root = PathBuf::from(dir);
+    let todo: Vec<PathBuf> = walkdir::WalkDir::new(&root)
+        .max_depth(1)
+        .into_iter()
+        .filter_map(|e| e.ok())
+        .filter(|e| e.file_type().is_file() && is_media(e.path()))
+        .map(|e| e.into_path())
+        .filter(|p| !skip.contains(&storylight_ingest::pathkey::key_from_path(p)))
+        .collect();
+    if todo.is_empty() {
+        return Vec::new();
+    }
+    index_pool().install(|| {
+        todo.par_iter()
+            .filter_map(|p| {
+                let facts = storylight_ingest::capture::read_exif(p)?;
+                Some((storylight_ingest::pathkey::key_from_path(p), facts))
+            })
+            .collect()
+    })
+}
+
 /// Fingerprint a single frame: identity from fs metadata, signature from the
 /// on-disk cache (decoding the preview only on a cache miss).
 ///

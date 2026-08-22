@@ -545,6 +545,9 @@ async function enterCollection(c, focusFrame) {
   // (chore, cached). When it finishes, the backend's quality/ranked bus message
   // repaints whatever is on screen (see the Bus.on subscription).
   ensureQuality(c.path);
+  // Read camera facts (EXIF) into the catalog in the background — incremental, a
+  // below-normal chore. Fire-and-forget; nothing on screen waits on it.
+  invoke("library_exif", { path: c.path }).catch(() => {});
 
   // Never a blank "Grouping 0/N" on a collection we already know: show the last
   // piles we have for it (from a prior visit or a partial), and fall back to the
