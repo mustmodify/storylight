@@ -146,6 +146,87 @@ fn capture_time_rawler(p: &Path) -> Option<i64> {
     .flatten()
 }
 
+/// The camera facts we lift out of a file's metadata once, during indexing, and
+/// store in the catalog so nothing downstream has to re-decode to know them
+/// (the DCP model, #60 capture time, #120 camera-fact tags, the info readout).
+/// All optional — a file may carry any subset. Serialized to the `photos.exif`
+/// JSON blob; `model` and `captured_at` are also promoted to columns.
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+pub struct ExifFacts {
+    pub make: Option<String>,
+    /// Camera body, e.g. "Canon EOS R5". Promoted to the `camera_model` column.
+    pub model: Option<String>,
+    pub serial: Option<String>,
+    pub lens: Option<String>,
+    pub iso: Option<u32>,
+    /// Shutter as it's spoken: "1/200", "0.5s".
+    pub shutter: Option<String>,
+    /// F-number, e.g. 2.8.
+    pub aperture: Option<f32>,
+    /// Focal length in mm.
+    pub focal_mm: Option<f32>,
+    pub orientation: Option<u16>,
+    /// EXIF DateTimeOriginal as unix seconds — the real capture time (#60).
+    pub captured_at: Option<i64>,
+}
+
+/// Read a raw's camera facts from its metadata alone — no pixel decode, so it's
+/// cheap enough for a background index pass. Raws only for now (the library is
+/// raws); a non-raw returns `None`. `catch_unwind`-guarded for the same reason
+/// as the other rawler calls here: rawler 0.6 can *panic* on an unusual file.
+pub fn read_exif(p: &Path) -> Option<ExifFacts> {
+    let ext = ext_of(p).unwrap_or_default();
+    if !RAW_EXTS.contains(&ext.as_str()) {
+        return None;
+    }
+    let _quiet = PanicQuiet::new();
+    let owned = p.to_path_buf();
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+        let file = fs::File::open(&owned).ok()?;
+        let mut rawfile = rawler::RawFile::new(&owned, std::io::BufReader::new(file));
+        let decoder = rawler::get_decoder(&mut rawfile).ok()?;
+        let meta = decoder.raw_metadata(&mut rawfile, Default::default()).ok()?;
+        let ex = &meta.exif;
+        Some(ExifFacts {
+            make: clean_str(&meta.make),
+            model: clean_str(&meta.model),
+            serial: ex.serial_number.as_deref().and_then(clean_str),
+            lens: ex.lens_model.as_deref().and_then(clean_str),
+            iso: ex.iso_speed_ratings.map(|v| v as u32).or(ex.iso_speed),
+            shutter: ex.exposure_time.as_ref().map(rational_shutter),
+            aperture: ex.fnumber.as_ref().and_then(rational_f32),
+            focal_mm: ex.focal_length.as_ref().and_then(rational_f32),
+            orientation: ex.orientation,
+            captured_at: ex.date_time_original.as_deref().and_then(parse_exif_datetime),
+        })
+    }))
+    .ok()
+    .flatten()
+}
+
+fn clean_str(s: &str) -> Option<String> {
+    let t = s.trim().trim_matches('"').trim();
+    (!t.is_empty()).then(|| t.to_string())
+}
+
+fn rational_f32(r: &rawler::formats::tiff::Rational) -> Option<f32> {
+    (r.d != 0).then(|| r.n as f32 / r.d as f32)
+}
+
+/// A shutter speed the way a photographer reads it: "1/200" when under a second,
+/// otherwise "0.5s".
+fn rational_shutter(r: &rawler::formats::tiff::Rational) -> String {
+    if r.d == 0 {
+        return "—".into();
+    }
+    let secs = r.n as f32 / r.d as f32;
+    if secs < 1.0 && r.n != 0 {
+        format!("1/{}", (r.d as f32 / r.n as f32).round() as u32)
+    } else {
+        format!("{}s", (secs * 10.0).round() / 10.0)
+    }
+}
+
 /// EXIF's own format, `YYYY:MM:DD HH:MM:SS`, read as local time.
 fn parse_exif_datetime(s: &str) -> Option<i64> {
     let s = s.trim().trim_matches('"');

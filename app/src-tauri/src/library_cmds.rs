@@ -1160,6 +1160,55 @@ pub async fn library_quality(path: String) -> Result<std::collections::BTreeMap<
     Ok(scored)
 }
 
+/// EXIF pass (#EXIF-in-DB): read each frame's camera facts (make/model/serial/
+/// lens/ISO/shutter/aperture/focal/orientation/capture time) once and store them
+/// in the catalog — the hot `camera_model` + real `captured_at` as columns, the
+/// full bag as a JSON blob. Incremental (skips frames already done) and runs on
+/// the below-normal index pool, so it's a background chore. Returns how many new
+/// frames it read. Metadata only — no pixel decode.
+#[tauri::command(async)]
+pub async fn library_exif(cat: tauri::State<'_, CatalogState>, path: String) -> Result<usize, String> {
+    let catalog = cat.0.clone();
+    let label = crate::applog::base(&path).to_string();
+    crate::applog::proc(&format!("exif pass START: {label}"));
+    let t0 = std::time::Instant::now();
+    let dir = path.clone();
+    let n = crate::tasks::run_blocking(
+        crate::tasks::Spec {
+            kind: "exif",
+            label: format!("Reading camera info {label}"),
+            resource: crate::tasks::Resource::IndexCpu,
+            class: crate::tasks::Class::Chore,
+            total: 0,
+        },
+        move || {
+            let skip = catalog.paths_with_exif(&dir).unwrap_or_default();
+            let rows: Vec<storylight_catalog::ExifRow> = lib::read_exif_under(&dir, &skip)
+                .into_iter()
+                .map(|(p, f)| storylight_catalog::ExifRow {
+                    model: f.model.clone(),
+                    captured_at: f.captured_at,
+                    exif_json: serde_json::to_string(&f).ok(),
+                    path: p,
+                })
+                .collect();
+            let n = rows.len();
+            if !rows.is_empty() {
+                if let Err(e) = catalog.set_exif_rows(&rows) {
+                    crate::applog::warn("proc", &format!("persist exif failed: {e}"));
+                }
+            }
+            Ok(n)
+        },
+    )
+    .await?;
+    crate::applog::proc(&format!(
+        "exif pass DONE: {label} — {n} new in {:.0} ms",
+        t0.elapsed().as_secs_f64() * 1000.0
+    ));
+    Ok(n)
+}
+
 /// Carve a set of frames into a new pile within the same collection.
 #[tauri::command(async)]
 pub fn library_new_pile(

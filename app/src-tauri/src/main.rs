@@ -995,6 +995,7 @@ fn main() {
             library_cmds::record_recent_collection,
             library_cmds::record_recent_photo,
             library_cmds::library_quality,
+            library_cmds::library_exif,
             library_cmds::library_undecodable,
             library_cmds::library_recycle_file,
             library_cmds::library_new_pile,

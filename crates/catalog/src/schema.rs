@@ -27,7 +27,7 @@ use anyhow::{bail, Context, Result};
 use rusqlite::{Connection, OptionalExtension, Transaction};
 
 /// The schema this build writes and understands.
-pub const CURRENT_VERSION: i64 = 9;
+pub const CURRENT_VERSION: i64 = 10;
 
 /// Bring `conn` up to [`CURRENT_VERSION`], or explain why it cannot.
 pub fn migrate(conn: &mut Connection, db_path: &std::path::Path) -> Result<()> {
@@ -104,6 +104,7 @@ fn apply(tx: &Transaction, version: i64) -> Result<()> {
         7 => v7_draft_piles(tx),
         8 => v8_captured_at(tx),
         9 => v9_develop_edits_default(tx),
+        10 => v10_exif(tx),
         other => bail!("no migration defined for schema v{other}"),
     }
 }
@@ -546,6 +547,27 @@ fn v8_captured_at(tx: &Transaction) -> Result<()> {
 /// Idempotent — a catalog already on the good shape rebuilds to the same thing;
 /// the table is small (one row per edited photo). The ladder backs the catalog
 /// up to `.pre-v9` before this runs.
+/// v10 — store each image's camera facts (EXIF), read once during indexing.
+///
+/// `camera_model` is the hot field (DCP profile match, camera-fact tags, the
+/// info readout), promoted to its own column; the full bag — make, serial, lens,
+/// ISO, shutter, aperture, focal length, orientation, capture time — lives in the
+/// `exif` JSON blob, so adding a field later needs no migration. Both nullable
+/// and both **non-content** (intrinsic metadata, not a user edit) — like
+/// `captured_at` (v8) they must not be in v6's `EDITED_BY` list, so writing them
+/// never bumps `edited_at` or dirties the sidecar. A background EXIF pass fills
+/// them in; `captured_at` (already a column) is upgraded from mtime to the real
+/// EXIF time at the same time.
+fn v10_exif(tx: &Transaction) -> Result<()> {
+    if !has_column(tx, "photos", "camera_model")? {
+        tx.execute("ALTER TABLE photos ADD COLUMN camera_model TEXT", [])?;
+    }
+    if !has_column(tx, "photos", "exif")? {
+        tx.execute("ALTER TABLE photos ADD COLUMN exif TEXT", [])?;
+    }
+    Ok(())
+}
+
 fn v9_develop_edits_default(tx: &Transaction) -> Result<()> {
     tx.execute_batch(
         r#"
