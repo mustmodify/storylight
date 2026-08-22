@@ -2535,14 +2535,8 @@ async function openInDevelop(path, grouping) {
   flushDevelopSave(); // bank pending edits of the photo we're leaving
   currentDevelopPath = path;
   resetDevelop();
-  statsEl.textContent = "Loading preview…";
+  statsEl.textContent = "Decoding…";
   try {
-    // Progressive open (#128): paint the camera's embedded preview first (~250 ms),
-    // then swap in the full render when the raw decode finishes. Best-effort — a
-    // preview failure just falls back to the plain blank-then-decode open.
-    await invoke("open_preview", { path }).catch(() => {});
-    if (path !== currentDevelopPath) return; // user moved on during the preview
-    statsEl.textContent = "Refining…";
     const res = await invoke("open_image", { path });
     if (path !== currentDevelopPath) return; // user moved on while this was decoding
     noteProfile(res);
@@ -2551,6 +2545,7 @@ async function openInDevelop(path, grouping) {
     statsEl.textContent =
       `Image: ${res.width}×${res.height} (half-res preview)\nDecode: ${res.decode_ms.toFixed(0)} ms`;
     refreshHistogram();
+    prefetchNeighbors(); // decode-ahead prev/next so stepping is instant (#128)
   } catch (e) {
     if (path === currentDevelopPath) statsEl.textContent = `Open failed: ${e}`;
   }
@@ -2578,6 +2573,7 @@ function renderDevelopNav() {
 
 function backToGrouping() {
   if (!developContext) return;
+  clearDecodeCache(); // free the decode-ahead Bayer planes on leaving Develop
   openCollection = developContext.collection;
   openGrouping = developContext.key;
   showLibrary();
@@ -2595,9 +2591,6 @@ async function stepDevelop(delta) {
   currentDevelopPath = frame.path;
   resetDevelop();
   try {
-    // Progressive open (#128): embedded preview first, then the full render.
-    await invoke("open_preview", { path: frame.path }).catch(() => {});
-    if (frame.path !== currentDevelopPath) return; // user stepped again during the preview
     const res = await invoke("open_image", { path: frame.path });
     if (frame.path !== currentDevelopPath) return; // user moved on while this was decoding
     noteProfile(res);
@@ -2606,9 +2599,28 @@ async function stepDevelop(delta) {
     statsEl.textContent =
       `Image: ${res.width}×${res.height} (half-res preview)\nDecode: ${res.decode_ms.toFixed(0)} ms`;
     refreshHistogram();
+    prefetchNeighbors(); // keep decoding ahead in the step direction (#128)
   } catch (e) {
     if (frame.path === currentDevelopPath) statsEl.textContent = `Open failed: ${e}`;
   }
+}
+
+/// Decode-ahead (#128): ask the backend to background-decode the frames on
+/// either side of the one now open, so arrow-stepping through a pile lands on an
+/// already-decoded frame (instant, full-fidelity — our own render, no preview
+/// swap). Bounded + below-normal priority in the backend; cleared on leaving
+/// Develop (clearDecodeCache).
+function prefetchNeighbors() {
+  if (!developContext) return;
+  const { frames, index } = developContext;
+  const paths = [];
+  if (frames[index + 1]) paths.push(frames[index + 1].path);
+  if (frames[index - 1]) paths.push(frames[index - 1].path);
+  if (paths.length) invoke("prefetch_decode", { paths }).catch(() => {});
+}
+
+function clearDecodeCache() {
+  invoke("clear_decode_cache").catch(() => {});
 }
 
 // Keyboard: flip through the pile, Esc goes back to it.

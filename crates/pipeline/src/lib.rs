@@ -14,7 +14,7 @@ pub mod dcp;
 /// neighbour to the machine). Non-fatal if it fails; the thread just keeps
 /// normal priority.
 #[cfg(windows)]
-pub(crate) fn lower_current_thread_priority() {
+pub fn lower_current_thread_priority() {
     use windows::Win32::System::Threading::{
         GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_BELOW_NORMAL,
     };
@@ -26,7 +26,7 @@ pub(crate) fn lower_current_thread_priority() {
 }
 
 #[cfg(not(windows))]
-pub(crate) fn lower_current_thread_priority() {}
+pub fn lower_current_thread_priority() {}
 
 use std::num::NonZeroIsize;
 use std::path::Path;
@@ -124,6 +124,29 @@ pub struct LoadStats {
     /// profile parse). Was an untimed gap that hid the bulk of a 70 s freeze;
     /// timed now so a future slow open names it instead of "shader compile".
     pub profile_ms: f32,
+}
+
+/// The CPU-decoded half of a raw load — everything `Viewport::decode_raw`
+/// produces before any GPU work (the Bayer plane, dimensions, the demosaic
+/// uniform + look table, orientation, and profile metadata). Owned and `Send`,
+/// so it can be produced on a background thread and cached, then uploaded by
+/// `Viewport::load_decoded` when the user actually opens the frame. This is the
+/// unit of decode-ahead (#128). Fields are private — callers treat it as an
+/// opaque, cacheable token. Note: holds the full-res Bayer plane (~93 MB for a
+/// 45 MP sensor), so cache it in tight bounds.
+pub struct DecodedRaw {
+    bayer: Vec<u16>,
+    full_w: u32,
+    full_h: u32,
+    w: u32,
+    h: u32,
+    uniform: DemosaicUniform,
+    look_data: Vec<f32>,
+    orientation: u32,
+    profile_name: String,
+    profiles_available: Vec<String>,
+    decode_ms: f32,
+    profile_ms: f32,
 }
 
 /// Uniform for the demosaic compute pass — must match `DemosaicParams` in
@@ -791,7 +814,11 @@ impl Viewport {
     ///
     /// Also reports which profiles this camera has, so the UI can offer them
     /// without a second decode.
-    pub fn load_image_with(&mut self, path: &Path, profile: Option<&str>) -> Result<LoadStats> {
+    /// Decode a raw to a `DecodedRaw` — the CPU half of a load (rawler decode +
+    /// orientation + colour-profile resolution), ~800 ms and no GPU. Takes no
+    /// `&self`, so a background thread can decode a frame *ahead* of the user
+    /// opening it (decode-ahead, #128) and hand the result to `load_decoded`.
+    pub fn decode_raw(path: &Path, profile: Option<&str>) -> Result<DecodedRaw> {
         use rawler::RawImageData;
 
         let t = Instant::now();
@@ -812,17 +839,6 @@ impl Viewport {
             ));
         }
 
-        // Borrow the integer data (the common case); only float raws (rare)
-        // pay for a conversion.
-        let converted: Vec<u16>;
-        let data: &[u16] = match &raw.data {
-            RawImageData::Integer(d) => &d[..],
-            RawImageData::Float(d) => {
-                converted = d.iter().map(|f| *f as u16).collect();
-                &converted[..]
-            }
-        };
-
         let full_w = raw.width as u32;
         let full_h = raw.height as u32;
         let w = full_w / 2;
@@ -839,15 +855,50 @@ impl Viewport {
             let d = dcp::read(available.get(n)?).ok()?;
             color::ColorProfile::from_dcp(&d, 0)
         });
-        let profile = chosen.unwrap_or_else(|| color::camera_neutral(&raw));
+        let prof = chosen.unwrap_or_else(|| color::camera_neutral(&raw));
         let mut profile_names: Vec<String> =
             std::iter::once(color::CAMERA_NEUTRAL.to_string()).chain(available.into_keys()).collect();
         profile_names[1..].sort();
         let profile_ms = t_profile.elapsed().as_secs_f32() * 1000.0;
-        let (look_data, _) = pack_look(&profile);
-        self.demosaic.upload_look(&self.device, &self.queue, &look_data);
-        let uniform = demosaic_uniform(&raw, w, h, &profile);
-        self.queue.write_buffer(&self.demosaic.params_buf, 0, bytemuck::bytes_of(&uniform));
+        let (look_data, _) = pack_look(&prof);
+        let uniform = demosaic_uniform(&raw, w, h, &prof);
+        // Own the Bayer plane by moving it out of `raw` (done last, after the
+        // borrows above) so it costs a move, not a 93 MB clone.
+        let bayer: Vec<u16> = match raw.data {
+            RawImageData::Integer(d) => d,
+            RawImageData::Float(d) => d.iter().map(|f| *f as u16).collect(),
+        };
+        Ok(DecodedRaw {
+            bayer,
+            full_w,
+            full_h,
+            w,
+            h,
+            uniform,
+            look_data,
+            orientation,
+            profile_name: prof.name.clone(),
+            profiles_available: profile_names,
+            decode_ms,
+            profile_ms,
+        })
+    }
+
+    /// Decode a raw and load it — the ~800 ms decode then the fast GPU upload.
+    pub fn load_image_with(&mut self, path: &Path, profile: Option<&str>) -> Result<LoadStats> {
+        let d = Self::decode_raw(path, profile)?;
+        self.load_decoded(&d)
+    }
+
+    /// GPU half of a load: upload the already-decoded Bayer plane and demosaic
+    /// it into the working image. Fast (~60 ms) — with decode-ahead the frame
+    /// the user opens has usually already been through `decode_raw`.
+    pub fn load_decoded(&mut self, d: &DecodedRaw) -> Result<LoadStats> {
+        let (full_w, full_h, w, h, orientation) = (d.full_w, d.full_h, d.w, d.h, d.orientation);
+        let decode_ms = d.decode_ms;
+        let profile_ms = d.profile_ms;
+        self.demosaic.upload_look(&self.device, &self.queue, &d.look_data);
+        self.queue.write_buffer(&self.demosaic.params_buf, 0, bytemuck::bytes_of(&d.uniform));
 
         // Transient full-resolution Bayer texture; dropped after submit (wgpu
         // defers the actual destruction until the GPU is done with it).
@@ -869,7 +920,7 @@ impl Viewport {
                 origin: wgpu::Origin3d::ZERO,
                 aspect: wgpu::TextureAspect::All,
             },
-            bytemuck::cast_slice::<u16, u8>(data),
+            bytemuck::cast_slice::<u16, u8>(&d.bayer),
             wgpu::TexelCopyBufferLayout {
                 offset: 0,
                 bytes_per_row: Some(full_w * 2),
@@ -1002,8 +1053,8 @@ impl Viewport {
         self.preview_bind_group = None;
         self.preview_dims = None;
         Ok(LoadStats {
-            profile: profile.name.clone(),
-            profiles_available: profile_names,
+            profile: d.profile_name.clone(),
+            profiles_available: d.profiles_available.clone(),
             width: w,
             height: h,
             decode_ms,

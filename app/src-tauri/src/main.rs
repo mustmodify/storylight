@@ -33,6 +33,46 @@ struct AppState {
     viewport: Mutex<Option<Viewport>>,
 }
 
+/// Decode-ahead cache (#128): the CPU-decoded raws for frames near the one on
+/// screen, so opening a prefetched frame (arrow-stepping through a pile, mainly)
+/// skips the ~800 ms decode and only pays the fast GPU upload. Each entry holds
+/// a full Bayer plane (~93 MB at 45 MP), so it is tightly bounded and cleared on
+/// leaving Develop. LRU: the back of `entries` is most-recently used.
+struct DecodeCache {
+    entries: Vec<(String, std::sync::Arc<storylight_pipeline::DecodedRaw>)>,
+    inflight: std::collections::HashSet<String>,
+}
+
+/// current ± 1 (prev / current / next) — enough for stepping, small enough to
+/// stay a good neighbour to a RAM-limited machine.
+const DECODE_CACHE_MAX: usize = 3;
+
+impl DecodeCache {
+    fn new() -> Self {
+        Self { entries: Vec::new(), inflight: std::collections::HashSet::new() }
+    }
+    /// Take the cached decode for `path` (marking it most-recent), if present.
+    fn get(&mut self, path: &str) -> Option<std::sync::Arc<storylight_pipeline::DecodedRaw>> {
+        let i = self.entries.iter().position(|(p, _)| p == path)?;
+        let entry = self.entries.remove(i);
+        let decoded = entry.1.clone();
+        self.entries.push(entry);
+        Some(decoded)
+    }
+    fn insert(&mut self, path: String, decoded: std::sync::Arc<storylight_pipeline::DecodedRaw>) {
+        self.entries.retain(|(p, _)| p != &path);
+        self.entries.push((path, decoded));
+        while self.entries.len() > DECODE_CACHE_MAX {
+            self.entries.remove(0);
+        }
+    }
+    fn clear(&mut self) {
+        self.entries.clear();
+    }
+}
+
+struct DecodeCacheState(std::sync::Arc<Mutex<DecodeCache>>);
+
 /// The SQLite catalog, managed once at setup. Commands take
 /// `tauri::State<'_, CatalogState>` and go through `.0`'s typed accessors;
 /// the Arc is shared with the XMP sidecar writer thread.
@@ -263,6 +303,7 @@ fn open_preview(state: tauri::State<'_, AppState>, path: String) -> Result<(), S
 fn open_image(
     state: tauri::State<'_, AppState>,
     cat: tauri::State<'_, CatalogState>,
+    decode_cache: tauri::State<'_, DecodeCacheState>,
     path: String,
     profile: Option<String>,
 ) -> Result<OpenResult, String> {
@@ -287,10 +328,25 @@ fn open_image(
     }
     let present_ms = t.elapsed().as_millis();
     let t = std::time::Instant::now();
-    let stats = v
-        .load_image_with(&PathBuf::from(&path), profile.as_deref())
-        .map_err(|e| e.to_string())?;
+    // Decode-ahead (#128): if this frame was prefetched, skip the ~800 ms decode
+    // and only pay the fast GPU upload. Only the default profile is prefetched,
+    // so a chosen profile always decodes fresh.
+    let cached = if profile.is_none() {
+        decode_cache.0.lock().unwrap().get(&path)
+    } else {
+        None
+    };
+    let from_cache = cached.is_some();
+    let stats = match &cached {
+        Some(d) => v.load_decoded(d).map_err(|e| e.to_string())?,
+        None => v
+            .load_image_with(&PathBuf::from(&path), profile.as_deref())
+            .map_err(|e| e.to_string())?,
+    };
     let load_ms = t.elapsed().as_millis();
+    if from_cache {
+        applog::proc(&format!("open_image {} — decode-ahead hit", applog::base(&path)));
+    }
     // Stored edit, applied before the first visible paint so the photo opens
     // looking the way it was left. A parse failure is corruption, not "no
     // edit" — logged so it doesn't silently disappear when the next slider
@@ -337,6 +393,44 @@ fn open_image(
         profile: stats.profile.clone(),
         profiles: stats.profiles_available.clone(),
     })
+}
+
+/// Decode-ahead (#128): decode the given frames in the background (below-normal
+/// priority, so a chore that yields to the machine and to a real open) and stash
+/// them in the cache, so a subsequent `open_image` skips the ~800 ms decode. The
+/// UI calls this with a frame's neighbours right after opening it, so stepping
+/// through a pile is instant. No-op for a frame already cached or in flight.
+#[tauri::command]
+fn prefetch_decode(decode_cache: tauri::State<'_, DecodeCacheState>, paths: Vec<String>) {
+    for path in paths {
+        {
+            let mut c = decode_cache.0.lock().unwrap();
+            if c.get(&path).is_some() || c.inflight.contains(&path) {
+                continue;
+            }
+            c.inflight.insert(path.clone());
+        }
+        let cache = decode_cache.0.clone();
+        let _ = std::thread::Builder::new()
+            .name("sl-decode-ahead".into())
+            .spawn(move || {
+                storylight_pipeline::lower_current_thread_priority();
+                let decoded = Viewport::decode_raw(&PathBuf::from(&path), None);
+                let mut c = cache.lock().unwrap();
+                c.inflight.remove(&path);
+                match decoded {
+                    Ok(d) => c.insert(path, std::sync::Arc::new(d)),
+                    Err(e) => applog::warn("perf", &format!("decode-ahead failed for {}: {e}", applog::base(&path))),
+                }
+            });
+    }
+}
+
+/// Free the decode-ahead cache (~up to 280 MB of Bayer planes) — called when the
+/// UI leaves Develop, so the memory doesn't linger while browsing.
+#[tauri::command]
+fn clear_decode_cache(decode_cache: tauri::State<'_, DecodeCacheState>) {
+    decode_cache.0.lock().unwrap().clear();
 }
 
 /// The Basic panel's edit state, in UI units (mostly -100..100). Serde default
@@ -847,12 +941,15 @@ fn main() {
                 viewport_hwnd: child.0 as isize,
                 viewport: Mutex::new(None),
             });
+            app.manage(DecodeCacheState(std::sync::Arc::new(Mutex::new(DecodeCache::new()))));
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
             set_viewport_rect,
             open_preview,
             open_image,
+            prefetch_decode,
+            clear_decode_cache,
             set_params,
             histogram,
             develop_save,
