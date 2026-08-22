@@ -235,7 +235,7 @@ fn tools() -> Value {
                             "flag": { "type": ["string", "null"], "description": "'pick', 'reject', or null (also 'clear'/'unflagged') to remove the flag." }
                         }
                     },
-                    "sequence_id": { "type": "integer", "description": "Optional: reuse a sequence id (from a prior update_frame reply) to chain related changes onto one sequence; if omitted, a fresh one is minted." }
+                    "sequence_id": { "type": "string", "description": "Optional: a GUID sequence id (from a prior update_frame reply) to chain related changes onto one sequence; if omitted, a fresh one is minted." }
                 },
                 "required": ["collection_id", "filenames", "updates"],
                 "additionalProperties": false
@@ -995,8 +995,8 @@ fn respond(msg: &Value, ctx: &McpCtx) -> Option<Value> {
                         let names = strings("filenames");
                         // The updates hash keeps the tool extensible: today `flag`,
                         // more fields later without a new signature. Reuse a caller
-                        // sequence_id or mint one (the "create if not set" rule).
-                        let seq = SeqId::or_new(int("sequence_id").map(|n| SeqId(n as u64)));
+                        // sequence_id (a GUID) or mint one (the "create if not set" rule).
+                        let seq = SeqId::or_new(text("sequence_id").and_then(SeqId::parse));
                         match args.and_then(|a| a.get("updates")).and_then(|v| v.as_object()) {
                             None => Err(
                                 "updates is required: an object of fields to set, e.g. {\"flag\":\"pick\"}."

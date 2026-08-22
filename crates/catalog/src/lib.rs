@@ -222,21 +222,28 @@ impl Actor {
     }
 }
 
-/// A correlation id for a chain of related mutations/tasks. **In-memory only**
-/// (design §5 — a sequence can't be trusted across a restart, so it is never
-/// persisted); the fan-out/completion and cancellation layers (§5/§6) key on it.
-/// Minted fresh whenever a mutation is not already part of a sequence, so every
-/// change is attributable to one (see [`SeqId::or_new`]). A process-global
-/// counter, unique within a run; rendered in hex to read like the design's
-/// "sequence `2461a`".
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize)]
-pub struct SeqId(pub u64);
+/// A correlation id for a chain of related mutations/tasks — a **v4 GUID**, the
+/// same id shape the catalog already uses for collections and piles. **In-memory
+/// only** (design §5 — a sequence can't be trusted across a restart, so it is
+/// never persisted); the fan-out/completion and cancellation layers (§5/§6) key
+/// on it. A GUID rather than a counter because minting is **async and
+/// unco-ordinated** — many sources, no shared atomic — and an id that recurs
+/// across runs (a counter restarting at 1) would be ambiguous the moment one is
+/// logged. Minted fresh whenever a mutation is not already part of a sequence, so
+/// every change is attributable to one (see [`SeqId::or_new`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct SeqId(uuid::Uuid);
 
 impl SeqId {
-    /// A fresh, process-unique sequence id.
+    /// A fresh, globally-unique sequence id.
     pub fn next() -> Self {
-        static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
-        SeqId(COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
+        SeqId(uuid::Uuid::new_v4())
+    }
+
+    /// Parse a sequence id a caller handed back (e.g. an MCP `sequence_id`) so
+    /// related changes chain onto the same sequence. `None` if it isn't a GUID.
+    pub fn parse(s: &str) -> Option<SeqId> {
+        uuid::Uuid::parse_str(s).ok().map(SeqId)
     }
 
     /// Reuse a chain's id, or mint one when a call arrives without a sequence —
@@ -250,7 +257,7 @@ impl SeqId {
 
 impl std::fmt::Display for SeqId {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{:x}", self.0)
+        write!(f, "{}", self.0)
     }
 }
 

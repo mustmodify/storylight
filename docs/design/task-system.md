@@ -305,8 +305,10 @@ the drain; the Tasks button — need to act on completion):
   (a `rawler` panic) would otherwise hang the parent forever.
 
 **Minting the id — the "create one if it isn't set" rule.** A `SeqId`
-(`crates/catalog`: a process-global counter, hex-rendered so it reads like the
-`2461a` above) now exists as the seam, ahead of the in-memory map. The rule:
+(`crates/catalog`: a **v4 GUID**, the id shape the catalog already uses for
+collections and piles — chosen over a counter because minting is async and
+unco-ordinated, and a per-run counter would be ambiguous once logged) now exists
+as the seam, ahead of the in-memory map. The rule:
 **any method that might chain, and is not handed a sequence id, mints one** — via
 `SeqId::or_new(None)` — so every mutation is attributable to a sequence even when
 it started standalone. A chain **root** mints; each **link** threads the id it
