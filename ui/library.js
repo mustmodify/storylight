@@ -1842,9 +1842,10 @@ function showGridMenu(x, y, g) {
     { label: `Pick ${n} ${noun}`, act: "pick" },
     { label: `Reject ${n} ${noun}`, act: "reject" },
     { label: "Clear flag", act: "unflag" },
-    { sep: true },
-    { label: g.name ? "Rename…" : g.count === 1 ? "Name photo…" : "Name pile…", act: "rename" },
   ];
+  // Piles can be named from here (singles don't need a name — JW). Piles also
+  // still name via clicking their grid label; this is the parallel entry point.
+  if (g.count > 1) items.push({ sep: true }, { label: g.name ? "Rename…" : "Name pile…", act: "rename" });
   if (n >= 2) items.push({ label: `Merge ${n} piles`, act: "merge" });
   const menu = document.createElement("div");
   menu.id = "frame-menu";
@@ -1862,7 +1863,8 @@ function showGridMenu(x, y, g) {
   menu.querySelector('[data-mact="pick"]').onclick = () => { hideFrameMenu(); applyGridFlag(1); };
   menu.querySelector('[data-mact="reject"]').onclick = () => { hideFrameMenu(); applyGridFlag(-1); };
   menu.querySelector('[data-mact="unflag"]').onclick = () => { hideFrameMenu(); applyGridFlag(0); };
-  menu.querySelector('[data-mact="rename"]').onclick = () => {
+  const renameBtn = menu.querySelector('[data-mact="rename"]');
+  if (renameBtn) renameBtn.onclick = () => {
     hideFrameMenu();
     const root = document.querySelector(`.grouping[data-key="${CSS.escape(g.key)}"]`);
     if (root) beginGroupingRename(g, root);
