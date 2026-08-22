@@ -304,6 +304,24 @@ the drain; the Tasks button — need to act on completion):
   done + failed + cancelled all decrement. A child that dies without reporting
   (a `rawler` panic) would otherwise hang the parent forever.
 
+**Minting the id — the "create one if it isn't set" rule.** A `SeqId`
+(`crates/catalog`: a **v4 GUID**, the id shape the catalog already uses for
+collections and piles — chosen over a counter because minting is async and
+unco-ordinated, and a per-run counter would be ambiguous once logged) now exists
+as the seam, ahead of the in-memory map. The rule:
+**any method that might chain, and is not handed a sequence id, mints one** — via
+`SeqId::or_new(None)` — so every mutation is attributable to a sequence even when
+it started standalone. A chain **root** mints; each **link** threads the id it
+was given. First carriers (2026-08-22): the flag write (`Catalog::set_flag` /
+`CatalogTx::set_flag` take an `Actor` + `SeqId`, and the `flag/set` bus event
+names both) and the MCP `update_frame` tool (mints per call, or reuses a
+`sequence_id` the caller passes to chain writes onto one sequence). The id is
+**not persisted** — same reason as the map: it correlates a live fan-out, it does
+not survive a restart. Attribution is still partial: `set_flag` carries the
+`Actor`/`SeqId` but does not yet store them (no per-flag audit column), so today
+they reach the bus event, not the row — recorded here so a later session wires
+the audit rather than re-discovering the gap.
+
 ---
 
 ## 6. Cancellation — one id, two mechanisms
@@ -672,6 +690,7 @@ slot whenever.
 | 21 | Read-only `--mcp` as an interim stopgap | this session | Removes the live silent-migrate/rebuild hazard cheaply, now | Superseded by #20 when the pipe host lands |
 | 22 | Cache key = content-hash + kind + params + algo/model version | this session | mtime keys already silently mis-invalidated 7383 files; retuned metrics/models serve stale otherwise | — |
 | 23 | Message bus is a leaf crate (`crates/bus`), alive-only, RAII subscriptions, drop-on-flood, one dispatcher thread | this session (JW asked for "broadcast/subscribe, alive messages only, JS + backend subscribers") | A leaf crate keeps it below all subsystems (finding #36 can't bite); alive-only matches #1/#9 (no durable queue); non-blocking publish serves principle 1, bounded drop-on-flood serves principle 2 | A measured need for at-least-once delivery or replay (would force a durable log — reopens #1); or the wire shape (`{topic, payload, origin}`) proving too thin once real reactors exist |
+| 24 | `Actor::Assistant` + a `SeqId` seam threaded through the flag write; MCP `update_frame` mints/threads a sequence, "create one if it isn't set" | JW (add actor + "get a sequence id if it isn't set") / this session (shape) | Attribution + a chaining/cancellation id (§5/§6) belong on a mutation from the start, so the completion layer is threaded not retrofitted; a reversible flag is the safe first write to carry them | The audit contract — where actor/seq are actually *stored*, and whether MCP writes need confirm/undo — lands differently; the type or its home (`crates/catalog`) could move |
 
 ---
 

@@ -211,24 +211,61 @@ pub struct StatsRow {
     pub stats_json: String,
 }
 
-/// Who is behind a change — part of the context most mutations will carry
-/// (alongside the collection, and a sequence id once the fan-out/completion
-/// layer lands — the message-bus transport is built, `crates/bus`, but the
-/// per-sequence accounting of design §5 is not). Here its job is the polarity
-/// behind the `draft` flag: only the `Algorithm` makes
-/// drafts (disposable on re-cluster); everything else is a real, kept pile.
+/// Who is behind a change — part of the context most mutations carry (alongside
+/// the collection and a [`SeqId`]). Its oldest job is the polarity behind the
+/// `draft` flag: only the `Algorithm` makes drafts (disposable on re-cluster);
+/// everything else is a real, kept pile. `Assistant` is an MCP write.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Actor {
     User,
     Algorithm,
     Import,
-    // Assistant (MCP writes) to come.
+    Assistant,
 }
 
 impl Actor {
     fn draft(self) -> i64 {
         matches!(self, Actor::Algorithm) as i64
+    }
+}
+
+/// A correlation id for a chain of related mutations/tasks — a **v4 GUID**, the
+/// same id shape the catalog already uses for collections and piles. **In-memory
+/// only** (design §5 — a sequence can't be trusted across a restart, so it is
+/// never persisted); the fan-out/completion and cancellation layers (§5/§6) key
+/// on it. A GUID rather than a counter because minting is **async and
+/// unco-ordinated** — many sources, no shared atomic — and an id that recurs
+/// across runs (a counter restarting at 1) would be ambiguous the moment one is
+/// logged. Minted fresh whenever a mutation is not already part of a sequence, so
+/// every change is attributable to one (see [`SeqId::or_new`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct SeqId(uuid::Uuid);
+
+impl SeqId {
+    /// A fresh, globally-unique sequence id.
+    pub fn next() -> Self {
+        SeqId(uuid::Uuid::new_v4())
+    }
+
+    /// Parse a sequence id a caller handed back (e.g. an MCP `sequence_id`) so
+    /// related changes chain onto the same sequence. `None` if it isn't a GUID.
+    pub fn parse(s: &str) -> Option<SeqId> {
+        uuid::Uuid::parse_str(s).ok().map(SeqId)
+    }
+
+    /// Reuse a chain's id, or mint one when a call arrives without a sequence —
+    /// the rule that "any method that might chain and isn't handed a sequence id
+    /// creates one" (README / task-system §5). Chain **roots** call
+    /// `or_new(None)`; links pass the sequence they were given.
+    pub fn or_new(seq: Option<SeqId>) -> Self {
+        seq.unwrap_or_else(SeqId::next)
+    }
+}
+
+impl std::fmt::Display for SeqId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}", self.0)
     }
 }
 
@@ -255,7 +292,14 @@ impl CatalogTx<'_> {
     /// Set (or clear, with 0) the flag on one photo path, within this
     /// transaction. Canonicalises the path, stamps `edited_at`, and marks the
     /// sidecar dirty — the same invariants as any flag write.
-    pub fn set_flag(&self, path: &str, flag: i8) -> Result<()> {
+    ///
+    /// `actor`/`seq` are the mutation's origin (who, and which chain). They are
+    /// **carried, not yet persisted**: there is no per-flag audit column and
+    /// sequences are in-memory (§5). The seam exists so the completion/attribution
+    /// layer and the `flag/set` bus event can name them without another signature
+    /// change; today the caller is what forwards them onto the bus.
+    pub fn set_flag(&self, path: &str, flag: i8, actor: Actor, seq: SeqId) -> Result<()> {
+        let _ = (actor, seq); // origin carried for the event/completion layer; see doc
         let key = pathkey::canon(path);
         let filename = Path::new(&key)
             .file_name()
@@ -960,8 +1004,9 @@ impl Catalog {
     }
 
     /// Set (or clear, with 0) the flag on one photo path. One UPSERT.
-    pub fn set_flag(&self, path: &str, flag: i8) -> Result<()> {
-        self.transaction(|tx| tx.set_flag(path, flag))
+    /// `actor`/`seq` are the mutation origin (see [`CatalogTx::set_flag`]).
+    pub fn set_flag(&self, path: &str, flag: i8, actor: Actor, seq: SeqId) -> Result<()> {
+        self.transaction(|tx| tx.set_flag(path, flag, actor, seq))
     }
 
     /// Run several writes in one transaction. The closure gets a [`CatalogTx`]

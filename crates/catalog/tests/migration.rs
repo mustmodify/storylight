@@ -156,7 +156,7 @@ fn migrates_every_concern() {
 fn migration_runs_once() {
     let dir = scratch_dir("once");
     let cat = open_migrated(&dir);
-    cat.set_flag(r"E:\Photography\2026\Concert\IMG_0042.CR3", 0).unwrap();
+    cat.set_flag(r"E:\Photography\2026\Concert\IMG_0042.CR3", 0, storylight_catalog::Actor::User, storylight_catalog::SeqId::next()).unwrap();
     drop(cat);
 
     // Put a NEW ledger where the old one was: it must be ignored (migrated_from
@@ -176,10 +176,10 @@ fn accessors_round_trip() {
     let cat = open_migrated(&dir);
 
     // set_flag UPSERT + clear.
-    cat.set_flag(r"E:\Photography\2026\Concert\IMG_0060.CR3", 1).unwrap();
+    cat.set_flag(r"E:\Photography\2026\Concert\IMG_0060.CR3", 1, storylight_catalog::Actor::User, storylight_catalog::SeqId::next()).unwrap();
     let flags = cat.flags_under(r"e:/photography/2026/concert").unwrap();
     assert_eq!(flags[r"e:/photography/2026/concert/img_0060.cr3"], 1);
-    cat.set_flag(r"E:\Photography\2026\Concert\IMG_0060.CR3", 0).unwrap();
+    cat.set_flag(r"E:\Photography\2026\Concert\IMG_0060.CR3", 0, storylight_catalog::Actor::User, storylight_catalog::SeqId::next()).unwrap();
     assert!(!cat
         .flags_under(r"e:/photography/2026/concert")
         .unwrap()
@@ -291,7 +291,7 @@ fn seeds_from_sidecars_unless_db_is_fresher() {
 
     // The DB row is now fresher than the sidecar file: re-seeding must not
     // clobber a newer in-app change.
-    cat.set_flag(&media.to_string_lossy(), 1).unwrap();
+    cat.set_flag(&media.to_string_lossy(), 1, storylight_catalog::Actor::User, storylight_catalog::SeqId::next()).unwrap();
     let (flags2, edits2) = cat.seed_dir_from_sidecars(&shoot).unwrap();
     assert_eq!((flags2, edits2), (0, 0));
     let flags = cat.flags_under(&shoot.to_string_lossy()).unwrap();

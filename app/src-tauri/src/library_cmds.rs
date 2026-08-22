@@ -808,13 +808,15 @@ pub fn library_set_flag(
     flag: i8,
 ) -> Result<std::collections::BTreeMap<String, i8>, String> {
     let t0 = std::time::Instant::now();
+    // This user action is the root of its own sequence (nothing handed us one).
+    let seq = storylight_catalog::SeqId::next();
     // One transaction for the whole selection: a rubber-band flag of 40 frames
     // is one commit/fsync, not 40 — and it's all-or-nothing, so an interrupted
     // batch never leaves half the selection flagged (finding #25).
     cat.0
         .transaction(|tx| {
             for p in &paths {
-                tx.set_flag(p, flag)?;
+                tx.set_flag(p, flag, storylight_catalog::Actor::User, seq)?;
             }
             Ok(())
         })
@@ -827,9 +829,10 @@ pub fn library_set_flag(
     }
     // One message per flag action (a whole rubber-band selection is one call),
     // not one per photo — milestone-shaped, not per-keystroke-per-frame spam.
+    // Carries the origin (actor + sequence) for the completion/attribution layer.
     crate::bus_bridge::publish(
         "flag/set",
-        serde_json::json!({ "count": paths.len(), "flag": flag.clamp(-1, 1) }),
+        serde_json::json!({ "count": paths.len(), "flag": flag.clamp(-1, 1), "actor": "user", "seq": seq.to_string() }),
     );
     // Culling fires this per keystroke — it must stay single-digit ms, and the
     // log stays quiet unless it doesn't.
