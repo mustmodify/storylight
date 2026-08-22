@@ -7,6 +7,57 @@ work. Newest first.
 
 ---
 
+## 2026-08-22 — "Preview-first" Develop open: tried, reverted, worth revisiting differently
+
+**The idea:** a cold Develop open is ~800 ms, almost all of it the rawler raw
+decode. To make the frame appear immediately, show the camera's **embedded JPEG
+preview** first (every CR3 carries a full-res one, extractable in ~200 ms with no
+demosaic), then swap to our real render when the decode finishes. Shipped briefly
+as commit `8187b4a`, then superseded by decode-ahead (`eacb700`).
+
+**How it went (with data):**
+- **Memory.** The embedded preview is full-resolution — 8192×5464. Uploaded as an
+  RGBA texture that's **~179 MB per open**, plus the RGB→RGBA conversion and
+  orientation-rotate each allocate another ~130–180 MB transiently. On a
+  RAM-limited machine (JW's ~3 GB free) that thrashed to swap and **locked the app
+  up** for ~70 s. Capping the preview to 2048 px fixed the lockup, but —
+- **It didn't actually look right.** The embedded JPEG is *Canon's* rendering; our
+  render is `camera_neutral` (or a chosen DCP). Two visible artifacts on swap:
+  1. **Colour "pop"** — the camera JPEG is more contrasty/saturated than our
+     render, so the picture visibly shifted colour when the real render replaced
+     it (~1 s later). JW: "a really different version."
+  2. **Geometry shift** — the embedded JPEG's crop/aspect (~1.4993) differs
+     slightly from our demosaiced raw (4176×2793 ≈ 1.4952), so the image **nudged
+     down-and-right** on swap.
+- A cross-fade would soften (1) but does nothing for (2).
+
+**Why it wasn't better:** both artifacts are *inherent to previewing the camera's
+picture* rather than ours — it's a different image (different colour science,
+different crop). That fights the app's fidelity premise, and no amount of
+polishing the swap removes the geometry shift. Measured felt latency was ~300 ms
+(capped) but with a pop+shift; decode-ahead gives ~30–60 ms for the common case
+(stepping a pile) with **zero** pop/shift because the "preview" is our own render,
+pre-decoded.
+
+**What a revisit should do differently:** preview **our own render**, not the
+camera's. Generate a small low-res version of *our* pipeline output once (during
+the index pass, alongside the EXIF/stats passes), cache it, and show it instantly
+on any open — sharpening to full-res with no colour pop and no geometry shift
+(same rendering, same crop). That covers the one case decode-ahead misses: a
+**cold jump to an un-neighboured frame**. The viewport plumbing for "show a
+preview image, then swap" is deliberately left **dormant** in the tree —
+`Viewport::load_preview` / `showing_preview`, the `params.vig_grain.w` bypass in
+`display.wgsl`, and the `open_preview` command — so a revisit reuses the
+mechanism and only changes the *source* (our render, not the embedded JPEG). This
+is JW's "accumulate preview images" idea.
+
+**Why deferred:** decode-ahead already makes the dominant workflow (open a pile,
+step through it) instant, so the remaining gap (cold arbitrary opens) isn't
+pressing. Revisit when it is — or when the local model / export work is touching
+that pipeline anyway.
+
+---
+
 ## 2026-08-09 — Pass-2 grouping can transitively chain a whole session into one pile
 
 **What was seen:** In "Craggy Sunset June 23, 2026", `_T1A5247.CR3` (19:48:59)
