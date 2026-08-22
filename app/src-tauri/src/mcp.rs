@@ -159,12 +159,98 @@ fn tools() -> Value {
                 "required": ["tag"],
                 "additionalProperties": false
             }
+        },
+        {
+            "name": "rank_stack",
+            "description":
+                "Rank one stack's (pile's) frames best-first by their composite rank_score and flag the suggested winner. rank_score (0-4) weights sharpness .60 / exposure .20 / contrast .12 / colourfulness .08 (docs/design/best-of-stack.md); it separates two acceptable frames ('which is best?'), unlike the acceptability score ('is it usable?'), which is shown alongside. Use it to pick the keeper out of a burst. Reads the frame files (with a cached sharpness read), so a cold cache on a large pile can take a few seconds.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "stack_id": { "type": "string", "description": "The stack's id from list_catalog_sheets (a uuid)." },
+                    "limit": { "type": "integer", "description": "How many frames to list (default 100)." }
+                },
+                "required": ["stack_id"],
+                "additionalProperties": false
+            }
+        },
+        {
+            "name": "get_frame_metrics",
+            "description":
+                "Report the quality metrics for one or more named frames in a collection: the acceptability score (0-4, the weakest-issue 'is it usable?' number) with its issue breakdown (e.g. 'soft'), plus the ranking sub-scores (sharpness, exposure, contrast, colourfulness) and the composite rank_score. Use it to check whether a specific frame is sharp/usable before adding it to a selection. Decodes each frame (cached).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "collection_id": { "type": "string", "description": "The collection's id from list_collections (a uuid)." },
+                    "filenames": { "type": "array", "items": { "type": "string" }, "description": "Frame filenames within the collection (e.g. '_T1A7392.CR3')." }
+                },
+                "required": ["collection_id", "filenames"],
+                "additionalProperties": false
+            }
+        },
+        {
+            "name": "list_frames",
+            "description":
+                "List a collection's frames with their pick/reject flag and camera-fact tags (wide/tall/low-light/night), optionally filtered by flag. Fast - catalog only, no image decode - so use it to enumerate or filter a shoot programmatically, then get per-frame quality from get_frame_metrics or rank_stack. Flags and tags exist only after the collection has been opened in the app at least once.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "collection_id": { "type": "string", "description": "The collection's id from list_collections (a uuid)." },
+                    "flag": { "type": "string", "description": "Filter: 'pick', 'reject', 'unflagged', or 'any' (default)." },
+                    "limit": { "type": "integer", "description": "How many frames to list (default 200). The total is always reported." }
+                },
+                "required": ["collection_id"],
+                "additionalProperties": false
+            }
+        },
+        {
+            "name": "render_frames",
+            "description":
+                "Export named frames as orientation-corrected JPEGs at a chosen size, written to a directory, returning the written file paths. This is an image-processing verb (there is no resource behind 'render at this size'). Uses the camera's embedded preview where present, else a raw decode; never upscales past the source. Handy for pulling web-ready copies of your picks straight out of the raws.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "collection_id": { "type": "string", "description": "The collection's id from list_collections (a uuid)." },
+                    "filenames": { "type": "array", "items": { "type": "string" }, "description": "Frame filenames within the collection to render." },
+                    "long_edge": { "type": "integer", "description": "Longest-edge pixels of each output (default 2048; never upscales past the source preview)." },
+                    "out_dir": { "type": "string", "description": "Directory to write the JPEGs into (created if needed). Defaults to a temp folder; the reply lists the absolute paths." }
+                },
+                "required": ["collection_id", "filenames"],
+                "additionalProperties": false
+            }
         }
     ])
 }
 
 fn text_reply(body: String) -> Value {
     json!({ "content": [{ "type": "text", "text": body }] })
+}
+
+/// One-letter grade for a 0..4 score, on the health-monitor band boundaries
+/// (Red <0.7 <= Orange <1.5 <= Yellow <2.5 <= Green <3.5 <= Teal): F/D/C/B/A.
+/// Matches `Score::band` families (README "Scores"); shown next to the number so
+/// a reader gets the grade without re-deriving the table.
+fn grade(score: f32) -> char {
+    if score >= 3.5 {
+        'A'
+    } else if score >= 2.5 {
+        'B'
+    } else if score >= 1.5 {
+        'C'
+    } else if score >= 0.7 {
+        'D'
+    } else {
+        'F'
+    }
+}
+
+/// The catalog flag as the word the culling UI uses (P/X/U -> pick/reject/-).
+fn flag_word(f: i8) -> &'static str {
+    match f {
+        1 => "pick",
+        -1 => "reject",
+        _ => "-",
+    }
 }
 
 fn list_collections(cat: &Catalog) -> Result<Value, String> {
@@ -413,6 +499,275 @@ Shown as placeholders, not decodable: {}
     ]}))
 }
 
+/// Rank a stack's frames best-first by the composite `rank_score`, flag the
+/// suggested winner, and show each frame's ranking sub-scores and its weakest-
+/// issue acceptability score. Reuses `storylight_library`'s scoring (the same the
+/// drawer's trophy/auto-order use); the sharpness read is disk-cached, so a warm
+/// collection is fast and a cold one costs one preview decode per frame.
+fn rank_stack(cat: &Catalog, stack_id: &str, limit: usize) -> Result<Value, String> {
+    let Some(pile) = cat.pile_by_uuid(stack_id).map_err(|e| e.to_string())? else {
+        return Err(format!("No stack with id {stack_id}. Use list_catalog_sheets."));
+    };
+    if pile.paths.is_empty() {
+        return Err(format!("Stack {stack_id} has no frames."));
+    }
+    let flags = pathkey::parent(&pile.paths[0])
+        .map(|dir| cat.flags_under(dir).unwrap_or_default())
+        .unwrap_or_default();
+
+    struct Row {
+        name: String,
+        rank: f32,
+        sharp: f32,
+        exp: f32,
+        con: f32,
+        col: f32,
+        accept: f32,
+        flag: i8,
+    }
+    let mut rows: Vec<Row> = pile
+        .paths
+        .iter()
+        .zip(pile.files.iter())
+        .map(|(path, name)| {
+            let (sharp, exp, con, col, rank) = storylight_library::rank_breakdown(path);
+            let accept = storylight_library::frame_issues(path)
+                .iter()
+                .map(|i| i.score)
+                .fold(4.0_f32, f32::min);
+            let flag = flags.get(&path.to_ascii_lowercase()).copied().unwrap_or(0);
+            Row { name: name.clone(), rank, sharp, exp, con, col, accept, flag }
+        })
+        .collect();
+    // Best first; ties broken by sharpness then filename (stable), per best-of-stack.
+    rows.sort_by(|a, b| {
+        b.rank
+            .partial_cmp(&a.rank)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then(b.sharp.partial_cmp(&a.sharp).unwrap_or(std::cmp::Ordering::Equal))
+            .then(a.name.cmp(&b.name))
+    });
+
+    let total = rows.len();
+    let mut out = format!(
+        "{} - {} ({total} frames), ranked best-first\n\n# | frame | rank (grade) | sharp exp con col | accept | flag\n",
+        pile.collection_name,
+        pile.name.clone().unwrap_or_else(|| String::from("unnamed stack")),
+    );
+    for (i, r) in rows.iter().take(limit).enumerate() {
+        out.push_str(&format!(
+            "{}{} | {} | {:.2} ({}) | {:.2} {:.2} {:.2} {:.2} | {:.1} ({}) | {}\n",
+            i + 1,
+            if i == 0 { " [winner]" } else { "" },
+            r.name,
+            r.rank,
+            grade(r.rank),
+            r.sharp,
+            r.exp,
+            r.con,
+            r.col,
+            r.accept,
+            grade(r.accept),
+            flag_word(r.flag),
+        ));
+    }
+    if total > limit {
+        out.push_str(&format!("... and {} more\n", total - limit));
+    }
+    out.push_str(
+        "\nrank = weighted composite (sharpness .60 / exposure .20 / contrast .12 / colour .08), 0-4; the four sub-scores are 0-1. accept = weakest-issue acceptability, 0-4. [winner] marks the suggested #1. See docs/design/best-of-stack.md.\n",
+    );
+    Ok(text_reply(out))
+}
+
+/// Per-frame quality for named frames: acceptability score + its issue breakdown,
+/// plus the ranking sub-scores and composite. Answers "is this specific frame
+/// sharp/usable?" before a frame is added to a selection.
+fn get_frame_metrics(cat: &Catalog, collection_id: &str, filenames: &[String]) -> Result<Value, String> {
+    let dir = collection_dir(cat, collection_id)?;
+    if filenames.is_empty() {
+        return Err("filenames is required (one or more frame filenames in the collection).".into());
+    }
+    let flags = cat.flags_under(&dir).unwrap_or_default();
+    let mut out = format!("Frame metrics - {}\n\n", pathkey::display(&dir));
+    for name in filenames {
+        let path = std::path::Path::new(&dir).join(name);
+        if !path.is_file() {
+            out.push_str(&format!("{name}: not found in this collection.\n\n"));
+            continue;
+        }
+        let path_str = path.to_string_lossy().into_owned();
+        let (sharp, exp, con, col, rank) = storylight_library::rank_breakdown(&path_str);
+        let issues = storylight_library::frame_issues(&path_str);
+        let accept = issues.iter().map(|i| i.score).fold(4.0_f32, f32::min);
+        let flag = flags.get(&path_str.to_ascii_lowercase()).copied().unwrap_or(0);
+        out.push_str(&format!("{name}\n"));
+        out.push_str(&format!(
+            "  acceptability {:.1} ({})   rank {:.2} ({})   flag: {}\n",
+            accept,
+            grade(accept),
+            rank,
+            grade(rank),
+            flag_word(flag)
+        ));
+        out.push_str(&format!(
+            "  rank sub-scores (0-1): sharp {:.2}, exposure {:.2}, contrast {:.2}, colour {:.2}\n",
+            sharp, exp, con, col
+        ));
+        if issues.is_empty() {
+            out.push_str("  issues: none (clean 4.0)\n");
+        } else {
+            for i in &issues {
+                out.push_str(&format!("  issue: {} ({:.1}) - {}\n", i.kind, i.score, i.detail));
+            }
+        }
+        out.push('\n');
+    }
+    Ok(text_reply(out))
+}
+
+/// Enumerate a collection's frames with flag + camera-fact tags, optionally
+/// filtered by flag. Catalog-only (no decode), so it stays fast on a big shoot;
+/// per-frame quality is `get_frame_metrics` / `rank_stack`.
+fn list_frames(
+    cat: &Catalog,
+    collection_id: &str,
+    flag_filter: Option<i8>,
+    limit: usize,
+) -> Result<Value, String> {
+    let dir = collection_dir(cat, collection_id)?;
+    let mut files: Vec<std::path::PathBuf> = std::fs::read_dir(&dir)
+        .map_err(|e| format!("could not read {}: {e}", pathkey::display(&dir)))?
+        .filter_map(|e| e.ok())
+        .map(|e| e.path())
+        .filter(|p| p.is_file() && storylight_ingest::is_media_path(p))
+        .collect();
+    files.sort();
+    if files.is_empty() {
+        return Ok(text_reply(format!("{} holds no media files.", pathkey::display(&dir))));
+    }
+    let flags = cat.flags_under(&dir).unwrap_or_default();
+    let tag_map: std::collections::HashMap<String, Vec<String>> = cat
+        .exif_under(&dir)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|(p, j)| (p, tags_of_json(&j)))
+        .collect();
+
+    let mut rows: Vec<(String, i8, String)> = Vec::new();
+    for p in &files {
+        let ps = p.to_string_lossy();
+        let flag = flags.get(&ps.to_ascii_lowercase()).copied().unwrap_or(0);
+        if let Some(w) = flag_filter {
+            if flag != w {
+                continue;
+            }
+        }
+        let tags = tag_map
+            .get(&pathkey::canon(ps.as_ref()))
+            .map(|t| t.join(", "))
+            .unwrap_or_default();
+        let name = p
+            .file_name()
+            .map(|f| f.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        rows.push((name, flag, tags));
+    }
+
+    let scope = match flag_filter {
+        Some(1) => " flagged pick",
+        Some(-1) => " flagged reject",
+        Some(0) => " unflagged",
+        _ => "",
+    };
+    let total = rows.len();
+    let mut out = format!(
+        "{} - {total}{scope} frame(s) (of {} media files)\n\nframe | flag | tags\n",
+        pathkey::display(&dir),
+        files.len()
+    );
+    for (name, flag, tags) in rows.iter().take(limit) {
+        out.push_str(&format!("{name} | {} | {tags}\n", flag_word(*flag)));
+    }
+    if total > limit {
+        out.push_str(&format!("... and {} more\n", total - limit));
+    }
+    out.push_str(
+        "\nPer-frame quality is in get_frame_metrics / rank_stack. Flags and tags come from the app's index pass - open the collection once if they are blank.\n",
+    );
+    Ok(text_reply(out))
+}
+
+/// Export named frames as oriented JPEGs at a chosen long edge into a directory,
+/// returning the written paths. The one RPC-shaped tool here: "render at this
+/// size" has no resource behind it. Writes files (never the catalog), so it keeps
+/// the server's catalog-read-only stance; the decode is `storylight_ingest`'s
+/// embedded-preview-first path (raw fallback), orientation applied.
+fn render_frames(
+    cat: &Catalog,
+    collection_id: &str,
+    filenames: &[String],
+    long_edge: u32,
+    out_dir: Option<&str>,
+) -> Result<Value, String> {
+    let dir = collection_dir(cat, collection_id)?;
+    if filenames.is_empty() {
+        return Err("filenames is required (one or more frame filenames to render).".into());
+    }
+    let out = match out_dir {
+        Some(d) if !d.trim().is_empty() => std::path::PathBuf::from(d),
+        _ => std::env::temp_dir().join("storylight-mcp-exports").join(
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs())
+                .unwrap_or(0)
+                .to_string(),
+        ),
+    };
+    let out_str = out.to_string_lossy().into_owned();
+    std::fs::create_dir_all(&out).map_err(|e| format!("could not create {}: {e}", pathkey::display(&out_str)))?;
+
+    let mut written: Vec<(String, usize)> = Vec::new();
+    let mut failed: Vec<(String, String)> = Vec::new();
+    for name in filenames {
+        let src = std::path::Path::new(&dir).join(name);
+        if !src.is_file() {
+            failed.push((name.clone(), "not found in this collection".into()));
+            continue;
+        }
+        match storylight_ingest::thumbnail_jpeg(&src.to_string_lossy(), long_edge) {
+            Ok(bytes) => {
+                let stem = src
+                    .file_stem()
+                    .map(|s| s.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| name.clone());
+                let dest = out.join(format!("{stem}.jpg"));
+                match std::fs::write(&dest, &bytes) {
+                    Ok(()) => written.push((dest.to_string_lossy().into_owned(), bytes.len())),
+                    Err(e) => failed.push((name.clone(), format!("write failed: {e}"))),
+                }
+            }
+            Err(e) => failed.push((name.clone(), e.to_string())),
+        }
+    }
+
+    let mut out_txt = format!(
+        "Rendered {} frame(s) at long edge {long_edge}px into {}\n\n",
+        written.len(),
+        pathkey::display(&out_str)
+    );
+    for (p, bytes) in &written {
+        out_txt.push_str(&format!("{} | {} KB\n", pathkey::display(p), bytes / 1024));
+    }
+    if !failed.is_empty() {
+        out_txt.push_str("\nFailed:\n");
+        for (n, e) in &failed {
+            out_txt.push_str(&format!("{n} | {e}\n"));
+        }
+    }
+    Ok(text_reply(out_txt))
+}
+
 /// Build the reply to one request, or `None` for a notification (which must
 /// never be answered — an id-less message gets no response at all).
 fn respond(msg: &Value, ctx: &McpCtx) -> Option<Value> {
@@ -446,6 +801,12 @@ fn respond(msg: &Value, ctx: &McpCtx) -> Option<Value> {
             let args = params.and_then(|p| p.get("arguments"));
             let int = |k: &str| args.and_then(|a| a.get(k)).and_then(|v| v.as_i64());
             let text = |k: &str| args.and_then(|a| a.get(k)).and_then(|v| v.as_str());
+            let strings = |k: &str| -> Vec<String> {
+                args.and_then(|a| a.get(k))
+                    .and_then(|v| v.as_array())
+                    .map(|arr| arr.iter().filter_map(|x| x.as_str().map(String::from)).collect())
+                    .unwrap_or_default()
+            };
 
             let result = match name {
                 Some("current_screen_type") => Ok(text_reply(current_screen(&ctx.screen))),
@@ -476,6 +837,59 @@ fn respond(msg: &Value, ctx: &McpCtx) -> Option<Value> {
                         int("limit").unwrap_or(50).clamp(1, 500) as usize,
                     ),
                     None => Err("tag is required (one of: wide, tall, low-light, night).".into()),
+                },
+                Some("rank_stack") => match text("stack_id") {
+                    Some(id) => {
+                        rank_stack(&ctx.catalog, id, int("limit").unwrap_or(100).clamp(1, 1000) as usize)
+                    }
+                    None => Err("stack_id is required (see list_catalog_sheets).".into()),
+                },
+                Some("get_frame_metrics") => match text("collection_id") {
+                    Some(id) => {
+                        let names = strings("filenames");
+                        if names.is_empty() {
+                            Err("filenames is required (one or more frame filenames).".into())
+                        } else {
+                            get_frame_metrics(&ctx.catalog, id, &names)
+                        }
+                    }
+                    None => Err("collection_id is required (see list_collections).".into()),
+                },
+                Some("list_frames") => match text("collection_id") {
+                    Some(id) => {
+                        let flag_filter = match text("flag").map(|s| s.trim().to_ascii_lowercase()) {
+                            Some(s) if s == "pick" || s == "picked" || s == "p" => Some(1i8),
+                            Some(s) if s == "reject" || s == "rejected" || s == "x" => Some(-1i8),
+                            Some(s) if s == "unflagged" || s == "none" || s == "clear" || s == "u" => {
+                                Some(0i8)
+                            }
+                            _ => None, // "any" / unset
+                        };
+                        list_frames(
+                            &ctx.catalog,
+                            id,
+                            flag_filter,
+                            int("limit").unwrap_or(200).clamp(1, 5000) as usize,
+                        )
+                    }
+                    None => Err("collection_id is required (see list_collections).".into()),
+                },
+                Some("render_frames") => match text("collection_id") {
+                    Some(id) => {
+                        let names = strings("filenames");
+                        if names.is_empty() {
+                            Err("filenames is required (one or more frame filenames).".into())
+                        } else {
+                            render_frames(
+                                &ctx.catalog,
+                                id,
+                                &names,
+                                int("long_edge").unwrap_or(2048).clamp(256, 8192) as u32,
+                                text("out_dir"),
+                            )
+                        }
+                    }
+                    None => Err("collection_id is required (see list_collections).".into()),
                 },
                 other => {
                     return err(-32602, format!("Unknown tool: {}", other.unwrap_or("<none>")))
