@@ -4925,6 +4925,7 @@ dependencies = [
  "serde",
  "storylight-ingest",
  "walkdir",
+ "windows 0.61.3",
 ]
 
 [[package]]

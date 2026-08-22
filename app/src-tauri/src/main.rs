@@ -283,17 +283,21 @@ fn open_image(
     let (width, height) = (stats.width, stats.height);
     let ms = start.elapsed().as_secs_f64() * 1000.0;
     applog::perf(&format!("raw decode {}", applog::base(&path)), stats.decode_ms as f64, 1200.0);
+    applog::perf("profile resolve (dcp)", stats.profile_ms as f64, 200.0);
     applog::perf("bayer upload", stats.upload_ms as f64, 150.0);
     applog::perf("gpu demosaic (half)", stats.demosaic_ms as f64, 100.0);
     applog::perf("blur pyramid (mipgen)", stats.mipgen_ms as f64, 60.0);
     applog::perf(&format!("open_image {} ({width}×{height})", applog::base(&path)), ms, 1300.0);
     if ms > 1300.0 {
+        // load = decode + profile-resolve + GPU setup, all inside load_image_with.
+        // The sub-timings above localise it; historically the untimed gap here was
+        // the per-open DCP scan (now indexed once), NOT shader compile.
         let rest_ms = (ms as u128).saturating_sub(lock_ms + present_ms + load_ms);
         applog::warn(
             "perf",
             &format!(
-                "open_image {} SLOW breakdown: viewport-lock {lock_ms}ms · first-present {present_ms}ms · load(+one-time shader compile) {load_ms}ms · rest {rest_ms}ms",
-                applog::base(&path)
+                "open_image {} SLOW breakdown: viewport-lock {lock_ms}ms · first-present {present_ms}ms · load {load_ms}ms (decode {:.0} · profile {:.0} · demosaic {:.0} · mipgen {:.0}) · rest {rest_ms}ms",
+                applog::base(&path), stats.decode_ms, stats.profile_ms, stats.demosaic_ms, stats.mipgen_ms
             ),
         );
     }
@@ -703,6 +707,12 @@ fn main() {
     applog::init();
     // Third-party decoder panics we already catch must not flood the log.
     storylight_ingest::install_panic_filter();
+    // Build the DCP profile index now, in the background, so the first photo
+    // open finds it ready. Scanning + parsing every .dcp on the machine (~4,000+
+    // with Lightroom) was the bulk of a ~70 s first-open freeze when it ran on
+    // the interactive path (2026-08-16); it is a startup chore, so it warms at
+    // below-normal priority off the open path.
+    storylight_pipeline::dcp::warm_index();
     tauri::Builder::default()
         // Single-instance guard, registered first so it runs before anything
         // else. A second launch triggers this callback in the *running* instance

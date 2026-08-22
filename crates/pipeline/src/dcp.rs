@@ -30,6 +30,7 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
 use anyhow::{anyhow, Result};
 use rawler::formats::tiff::{reader::TiffReader, GenericTiffReader, Value};
@@ -476,16 +477,51 @@ pub fn search_paths() -> Vec<PathBuf> {
 ///
 /// Matched on the model recorded *inside* the file rather than on the filename,
 /// since filenames are inconsistent across Adobe's tree.
+/// Profiles available for a camera model, keyed by profile name.
+///
+/// This is a **cheap lookup** into a process-lifetime index. Discovering the
+/// profiles is not cheap — it walks the DCP search paths and fully parses every
+/// `.dcp` on the machine (JW's box has ~4,000+ with Lightroom installed) to read
+/// each one's camera model. Doing that on *every* `open_image` was the bulk of a
+/// ~70 s first-open freeze on 2026-08-16: the walk-and-parse-everything collided
+/// with a background sharpness pass on a loaded disk and starved the open on I/O.
+/// The install doesn't change during a session, so the scan runs **once** (see
+/// [`index`]); [`warm_index`] runs it off the interactive path at startup so no
+/// photo open ever waits on it.
 pub fn for_camera(model: &str) -> HashMap<String, PathBuf> {
-    let mut found = HashMap::new();
     let want = model.trim().to_ascii_lowercase();
-    for root in search_paths() {
-        collect(&root, &want, &mut found, 0);
-    }
-    found
+    index().get(&want).cloned().unwrap_or_default()
 }
 
-fn collect(dir: &Path, want: &str, out: &mut HashMap<String, PathBuf>, depth: usize) {
+/// The one-time index: lowercased camera model → (profile name → path). Built by
+/// parsing every `.dcp` under the search paths exactly once per process.
+fn index() -> &'static HashMap<String, HashMap<String, PathBuf>> {
+    static INDEX: OnceLock<HashMap<String, HashMap<String, PathBuf>>> = OnceLock::new();
+    INDEX.get_or_init(|| {
+        let mut by_model: HashMap<String, HashMap<String, PathBuf>> = HashMap::new();
+        for root in search_paths() {
+            collect(&root, &mut by_model, 0);
+        }
+        by_model
+    })
+}
+
+/// Build the DCP index on a background thread so the first photo open finds it
+/// ready instead of paying the ~4,000-file scan on the interactive path. The
+/// thread runs below-normal priority — it's a startup chore, a good neighbour to
+/// boot (principle 2). Idempotent: [`index`]'s `OnceLock` collapses a racing
+/// open into the same single build.
+pub fn warm_index() {
+    std::thread::Builder::new()
+        .name("sl-dcp-warm".into())
+        .spawn(|| {
+            crate::lower_current_thread_priority();
+            let _ = index();
+        })
+        .ok();
+}
+
+fn collect(dir: &Path, out: &mut HashMap<String, HashMap<String, PathBuf>>, depth: usize) {
     if depth > 4 {
         return;
     }
@@ -493,14 +529,13 @@ fn collect(dir: &Path, want: &str, out: &mut HashMap<String, PathBuf>, depth: us
     for e in rd.filter_map(|e| e.ok()) {
         let p = e.path();
         if p.is_dir() {
-            collect(&p, want, out, depth + 1);
+            collect(&p, out, depth + 1);
         } else if p.extension().and_then(|x| x.to_str()).map(|x| x.eq_ignore_ascii_case("dcp"))
             == Some(true)
         {
             if let Ok(d) = read(&p) {
-                if d.camera_model.trim().to_ascii_lowercase() == want {
-                    out.insert(d.name.clone(), p);
-                }
+                let model = d.camera_model.trim().to_ascii_lowercase();
+                out.entry(model).or_default().insert(d.name.clone(), p);
             }
         }
     }

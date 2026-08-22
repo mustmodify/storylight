@@ -8,6 +8,26 @@
 pub mod color;
 pub mod dcp;
 
+/// Drop the calling thread to below-normal OS priority. Used for startup/index
+/// chores (the DCP scan warm-up) so they yield their core to any interactive
+/// open — principle 4 (chores yield to actions) and principle 2 (a good
+/// neighbour to the machine). Non-fatal if it fails; the thread just keeps
+/// normal priority.
+#[cfg(windows)]
+pub(crate) fn lower_current_thread_priority() {
+    use windows::Win32::System::Threading::{
+        GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_BELOW_NORMAL,
+    };
+    // SAFETY: GetCurrentThread is a pseudo-handle to the calling thread; calling
+    // SetThreadPriority on it is always valid.
+    unsafe {
+        let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+    }
+}
+
+#[cfg(not(windows))]
+pub(crate) fn lower_current_thread_priority() {}
+
 use std::num::NonZeroIsize;
 use std::path::Path;
 use std::time::Instant;
@@ -100,6 +120,10 @@ pub struct LoadStats {
     pub demosaic_ms: f32,
     pub upload_ms: f32,
     pub mipgen_ms: f32,
+    /// Time spent resolving the colour profile (DCP index lookup + any chosen
+    /// profile parse). Was an untimed gap that hid the bulk of a 70 s freeze;
+    /// timed now so a future slow open names it instead of "shader compile".
+    pub profile_ms: f32,
 }
 
 /// Uniform for the demosaic compute pass — must match `DemosaicParams` in
@@ -742,6 +766,7 @@ impl Viewport {
         // profile the pipeline showed camera RGB as though it were sRGB — the
         // single biggest reason a photo looked different here than in another
         // raw developer.
+        let t_profile = Instant::now();
         let model = format!("{} {}", raw.clean_make, raw.clean_model);
         let available = dcp::for_camera(&model);
         let chosen = profile.filter(|n| *n != color::CAMERA_NEUTRAL).and_then(|n| {
@@ -752,6 +777,7 @@ impl Viewport {
         let mut profile_names: Vec<String> =
             std::iter::once(color::CAMERA_NEUTRAL.to_string()).chain(available.into_keys()).collect();
         profile_names[1..].sort();
+        let profile_ms = t_profile.elapsed().as_secs_f32() * 1000.0;
         let (look_data, _) = pack_look(&profile);
         self.demosaic.upload_look(&self.device, &self.queue, &look_data);
         let uniform = demosaic_uniform(&raw, w, h, &profile);
@@ -913,6 +939,7 @@ impl Viewport {
             demosaic_ms,
             upload_ms,
             mipgen_ms,
+            profile_ms,
         })
     }
 
