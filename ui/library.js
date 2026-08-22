@@ -989,6 +989,7 @@ function applyPartialLive(next) {
   for (const g of touched) wireGrouping(g);
   updateGroupingMergeBar();
   paintQualityBadges();
+  paintGridFlags();
   const pilesEl = document.querySelector(".collection-head .event-meta span:nth-child(3)");
   if (pilesEl) pilesEl.textContent = `${container.children.length} piles`;
 
@@ -1158,6 +1159,7 @@ function renderCollection(keepLoupe = false) {
   updateGroupingMergeBar();
   // Re-apply badges to any expanded grid after a re-render.
   paintQualityBadges();
+  paintGridFlags();
 }
 
 // Selection lives within the currently open grouping's frame grid.
@@ -1307,6 +1309,11 @@ function wireGrouping(g) {
   const stack = root.querySelector(".stack");
   wireStackDrag(g, stack);
   wireStackScrub(stack, sampleAcross(g.frames, Math.min(5, g.count)).map((f) => f.path));
+  // Right-click for grid actions: flag the selection, rename, merge (#130).
+  stack.addEventListener("contextmenu", (ev) => {
+    ev.preventDefault();
+    showGridMenu(ev.clientX, ev.clientY, g);
+  });
   // Selection is by rubber-band drag over the grid (see the marquee handler),
   // not a per-card checkbox — the checkbox was removed.
   root.classList.toggle("selected", selectedGroupings.has(g.key));
@@ -1749,6 +1756,126 @@ async function applyFlag(flag) {
   }
 }
 
+// --- flags on the collection grid (#130) --------------------------------
+// Flagging without opening a pile: P/X/U (or the right-click menu) flag every
+// frame in the selected piles/singles. A pile shows an aggregate of its
+// members' flags; a single shows its own flag, mirroring the drawer glyphs.
+
+/// Paint each grid card's flag state from flagMap: a single gets ⚑/✕; a pile
+/// gets counts of picks/rejects (only the nonzero ones). Cheap — flagMap is
+/// already loaded for the whole collection (enterCollection).
+function paintGridFlags() {
+  const byKey = new Map(groupings.map((g) => [g.key, g]));
+  document.querySelectorAll("#library-body .grouping").forEach((n) => {
+    const g = byKey.get(n.dataset.key);
+    const stack = n.querySelector(".stack");
+    if (!g || !stack) return;
+    let pick = 0, rej = 0;
+    for (const f of g.frames) {
+      const v = flagOf(f.path);
+      if (v === 1) pick++;
+      else if (v === -1) rej++;
+    }
+    let holder = stack.querySelector(".stack-flags");
+    if (!pick && !rej) {
+      if (holder) holder.remove();
+      return;
+    }
+    if (!holder) {
+      holder = document.createElement("span");
+      holder.className = "stack-flags";
+      stack.appendChild(holder);
+    }
+    if (g.count === 1) {
+      holder.innerHTML = pick ? `<b class="pick">⚑</b>` : `<b class="rej">✕</b>`;
+    } else {
+      holder.innerHTML =
+        (pick ? `<b class="pick">⚑${pick}</b>` : "") +
+        (rej ? `<b class="rej">✕${rej}</b>` : "");
+    }
+  });
+}
+
+/// Flag every frame in the given grouping keys (default: the grid selection) as
+/// pick (1), reject (-1) or clear (0), and persist. Optimistic like applyFlag.
+async function applyGridFlag(flag, keys) {
+  const sel = keys && keys.length ? keys : [...selectedGroupings];
+  if (!sel.length) return;
+  const byKey = new Map(groupings.map((g) => [g.key, g]));
+  const paths = [];
+  for (const k of sel) {
+    const g = byKey.get(k);
+    if (g) for (const f of g.frames) paths.push(f.path);
+  }
+  if (!paths.length) return;
+  for (const p of paths) {
+    if (flag === 0) delete flagMap[p.toLowerCase()];
+    else flagMap[p.toLowerCase()] = flag;
+  }
+  paintGridFlags();
+  slog(`flag ${flag === 1 ? "pick" : flag === -1 ? "reject" : "clear"}: ${paths.length} frame${paths.length === 1 ? "" : "s"} (grid)`);
+  try {
+    await invoke("library_set_flag", { paths, flag });
+  } catch (e) {
+    slog(`grid flag set failed: ${e}`, "error");
+    /* best-effort: the optimistic paint stands */
+  }
+}
+
+/// Right-click a grid card: flag the selection (pick/reject/clear), rename this
+/// pile or single (the single's only naming UI — #129), and merge when 2+ are
+/// selected. Reuses the #frame-menu node + its outside-click/Escape dismiss.
+function showGridMenu(x, y, g) {
+  hideFrameMenu();
+  // Right-clicking a card outside the current selection selects just it.
+  if (!selectedGroupings.has(g.key)) {
+    selectedGroupings.clear();
+    selectedGroupings.add(g.key);
+    document.querySelectorAll("#library-body .grouping").forEach((el) => {
+      el.classList.toggle("selected", selectedGroupings.has(el.dataset.key));
+    });
+    updateGroupingMergeBar();
+  }
+  const n = selectedGroupings.size;
+  const noun = n === 1 ? (g.count === 1 ? "photo" : "pile") : "piles";
+  const items = [
+    { label: `Pick ${n} ${noun}`, act: "pick" },
+    { label: `Reject ${n} ${noun}`, act: "reject" },
+    { label: "Clear flag", act: "unflag" },
+    { sep: true },
+    { label: g.name ? "Rename…" : g.count === 1 ? "Name photo…" : "Name pile…", act: "rename" },
+  ];
+  if (n >= 2) items.push({ label: `Merge ${n} piles`, act: "merge" });
+  const menu = document.createElement("div");
+  menu.id = "frame-menu";
+  menu.className = "ctx-menu";
+  menu.innerHTML = items
+    .map((it) =>
+      it.sep ? `<div class="ctx-sep"></div>` : `<button data-mact="${it.act}">${esc(it.label)}</button>`
+    )
+    .join("");
+  document.body.appendChild(menu);
+  const r = menu.getBoundingClientRect();
+  menu.style.left = `${Math.min(x, window.innerWidth - r.width - 8)}px`;
+  menu.style.top = `${Math.min(y, window.innerHeight - r.height - 8)}px`;
+
+  menu.querySelector('[data-mact="pick"]').onclick = () => { hideFrameMenu(); applyGridFlag(1); };
+  menu.querySelector('[data-mact="reject"]').onclick = () => { hideFrameMenu(); applyGridFlag(-1); };
+  menu.querySelector('[data-mact="unflag"]').onclick = () => { hideFrameMenu(); applyGridFlag(0); };
+  menu.querySelector('[data-mact="rename"]').onclick = () => {
+    hideFrameMenu();
+    const root = document.querySelector(`.grouping[data-key="${CSS.escape(g.key)}"]`);
+    if (root) beginGroupingRename(g, root);
+  };
+  const mergeBtn = menu.querySelector('[data-mact="merge"]');
+  if (mergeBtn) mergeBtn.onclick = async () => {
+    hideFrameMenu();
+    await mergePiles([...selectedGroupings]);
+    selectedGroupings.clear();
+    renderCollection();
+  };
+}
+
 /// Grid columns, so Up/Down move the focus cursor a full row at a time.
 function gridCols(panel) {
   const grid = panel && panel.querySelector(".frame-grid");
@@ -1834,6 +1961,21 @@ window.addEventListener("keydown", (e) => {
     e.preventDefault();
     closeLoupe();
   }
+});
+
+// Keyboard on the collection grid (no drawer open): pick/reject/clear flags
+// every frame in the selected piles/singles (#130). The loupe owns keys while
+// a drawer is open, and Develop is a different view, so gate on both.
+window.addEventListener("keydown", (e) => {
+  if (document.querySelector(".stack-loupe")) return; // drawer handler owns keys
+  const lib = document.getElementById("view-library");
+  if (!lib || !lib.classList.contains("active")) return;
+  if (e.target.matches("input, textarea")) return;
+  if (!selectedGroupings.size) return;
+  const act = keyAction(e);
+  if (act === "pick") { e.preventDefault(); applyGridFlag(1); }
+  else if (act === "reject") { e.preventDefault(); applyGridFlag(-1); }
+  else if (act === "unflag") { e.preventDefault(); applyGridFlag(0); }
 });
 
 // --- right-click actions on a frame selection --------------------------
@@ -2140,8 +2282,11 @@ function wireStackDrag(g, stack) {
     };
 
     if (!state.moved) {
-      // A click, not a drag: fly the pile open into the loupe.
-      expandStack(g, stack);
+      // A click, not a drag. A single-image "pile" has nothing to cull inside
+      // a drawer, so open the frame straight into Develop; a real pile flies
+      // open into the loupe. (#129)
+      if (g.count === 1 && g.frames[0]) openInDevelop(g.frames[0].path, g);
+      else expandStack(g, stack);
       return;
     }
     if (!state.target) {
