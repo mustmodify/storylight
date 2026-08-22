@@ -184,7 +184,7 @@
   const started = performance.now();
   const MIN_MS = 5000;       // guaranteed reading beat — the splash holds >= 5s even if the app is ready sooner
   const MAX_MS = 14000;      // safety: never hang the app behind the splash (room for a slow first open)
-  let finishing = false, done = false;
+  let finishing = false, done = false, safetyTimer = 0;
 
   function cleanup() { if (done) return; done = true; cancelAnimationFrame(raf); clearInterval(statusTimer); if (host && host.parentNode) host.parentNode.removeChild(host); }
 
@@ -202,7 +202,29 @@
     setTimeout(playOut, wait);
   }
 
-  window.SLLoading = { finish: finish, fail: finish };
+  // Fatal startup: hold the intro up (no outro), replace the status line with the
+  // error message, and offer an OK button that quits. main.js calls this when the
+  // backend reports a startup_error, so the app explains itself in place instead
+  // of flashing through the outro to a broken screen.
+  function showError(msg, onAck) {
+    finishing = true;              // block finish() AND the safety-net outro below
+    clearTimeout(safetyTimer);
+    clearInterval(statusTimer);    // stop the "Preparing… / Ready" cycling
+    if (statusEl) {
+      statusEl.textContent = msg || "Storylight couldn't start.";
+      statusEl.classList.add("sl-error");
+    }
+    if (onAck) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "sl-ok";
+      btn.textContent = "OK";
+      btn.addEventListener("click", onAck);
+      (host.querySelector(".sl-splash") || host).appendChild(btn);
+    }
+  }
+
+  window.SLLoading = { finish: finish, fail: finish, error: showError };
 
   // ---- boot ------------------------------------------------------------
   resize();
@@ -215,5 +237,5 @@
     last = performance.now(); raf = requestAnimationFrame(frame);
   }
   statusTimer = setInterval(cycleStatus, 900);
-  setTimeout(() => { if (!finishing) finish(); }, MAX_MS);  // safety net
+  safetyTimer = setTimeout(() => { if (!finishing) finish(); }, MAX_MS);  // safety net
 })();

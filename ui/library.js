@@ -337,13 +337,15 @@ function collStackSheets(paths, seed) {
     .join("");
 }
 
-// Per-render histogram of pile counts (for the size tier) — set by renderCollection.
-let collTierHist = null;
-/// The footprint tier (TILE_TIERS entry) for a pile, by its photo count — the
-/// welcome screen's own count→size mapping, applied to piles.
-function collTierFor(g) {
-  const name = collTierHist ? tierForBin(collTierHist.bin(g.count || 1)) : "medium";
-  return TILE_TIERS[name];
+// Every pile gets ONE uniform footprint — tile size no longer tracks photo count
+// (that lives on the count badge). Landscape and portrait share the same cell
+// AREA so neither dominates, and probeOrientation swaps between them. Matches the
+// large-tier proportions JW liked (a 3x4 portrait, 4x3 landscape); portraits are
+// 3 cells wide (not 2) so they don't read small next to landscapes. Enlarge or
+// reshape here.
+const COLL_TILE = { wL: 4, hL: 3, wP: 3, hP: 4, thumbs: 0 };
+function collTierFor(_g) {
+  return COLL_TILE;
 }
 
 async function showLibrary() {
@@ -1215,7 +1217,6 @@ function renderCollection(keepLoupe = false) {
   // footprint tier by count (collTierFor). Geometry mirrors renderHome; cells
   // are a fixed unit (centred), and per-orientation tilt rides on --tscale.
   const cfg = collSettings();
-  collTierHist = buildCountHistogram(groupings.map((g) => g.count || 1));
   const lb = $("library-body");
   const csz = getComputedStyle(lb);
   const padX = parseFloat(csz.paddingLeft) + parseFloat(csz.paddingRight) || 52;
@@ -2670,24 +2671,49 @@ function renderDevelopNav() {
     el.innerHTML = "";
     return;
   }
-  const { title, frames, index } = developContext;
+  const { collection, title, frames, index } = developContext;
+  const collName = (collection && collection.name) || "Library";
+  const stackName = title || "Stack";
+  const fname = (frames[index] && frames[index].path.split(/[\\/]/).pop()) || "";
+  const sep = `<span class="crumb-sep">›</span>`;
   el.innerHTML =
-    `<button id="dev-back" title="Back to the grouping (Esc)">&larr; ${esc(title)}</button>` +
+    `<button id="dev-back" title="Back to the Library (mouse Back button, or Esc)">&larr;</button>` +
+    `<span class="crumbs">` +
+      `<button class="crumb" id="crumb-coll" title="Back to ${esc(collName)}">${esc(collName)}</button>` +
+      sep +
+      `<button class="crumb" id="crumb-stack" title="Back to this stack">${esc(stackName)}</button>` +
+      sep +
+      `<span class="crumb crumb-current" title="${esc(fname)}">${esc(fname)}</span>` +
+    `</span>` +
     `<button id="dev-prev" title="Previous (Left arrow)" ${index <= 0 ? "disabled" : ""}>&lsaquo;</button>` +
     `<span class="pos">${index + 1} of ${frames.length}</span>` +
     `<button id="dev-next" title="Next (Right arrow)" ${
       index >= frames.length - 1 ? "disabled" : ""
     }>&rsaquo;</button>`;
   $("dev-back").onclick = () => backToGrouping();
+  $("crumb-coll").onclick = () => backToCollection();
+  $("crumb-stack").onclick = () => backToGrouping();
   $("dev-prev").onclick = () => stepDevelop(-1);
   $("dev-next").onclick = () => stepDevelop(1);
 }
 
+/// Leave Develop for the stack you came from (the ← button, the Stack crumb, and
+/// the mouse Back button all land here).
 function backToGrouping() {
   if (!developContext) return;
   clearDecodeCache(); // free the decode-ahead Bayer planes on leaving Develop
   openCollection = developContext.collection;
   openGrouping = developContext.key;
+  showLibrary();
+}
+
+/// Leave Develop for the whole collection (the Collection crumb) — no stack
+/// context, so the collection grid is what shows.
+function backToCollection() {
+  if (!developContext) return;
+  clearDecodeCache();
+  openCollection = developContext.collection;
+  openGrouping = null;
   showLibrary();
 }
 

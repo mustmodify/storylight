@@ -259,6 +259,19 @@
     .dev-nav button:hover { border-color: var(--dim); }
     .dev-nav button:disabled { opacity: .35; cursor: default; }
     .dev-nav .pos { font-variant-numeric: tabular-nums; min-width: 62px; text-align: center; }
+    /* Breadcrumbs: Collection › Stack › filename. Collection/Stack are text
+       buttons (navigate); the filename is the current, non-clickable leaf. */
+    .dev-nav .crumbs { display: flex; align-items: center; gap: 5px; min-width: 0; }
+    .dev-nav .crumb {
+      background: none; border: 0; color: var(--dim); padding: 3px 5px; font: inherit;
+      cursor: pointer; border-radius: 4px; max-width: 240px; overflow: hidden;
+      text-overflow: ellipsis; white-space: nowrap;
+    }
+    .dev-nav .crumb:hover { color: var(--text); background: var(--raised); }
+    .dev-nav .crumb.crumb-current { color: var(--text); cursor: default; background: none; }
+    .dev-nav .crumb-sep { color: var(--faint); flex: 0 0 auto; }
+    /* Filename now lives in the breadcrumb; hide the standalone header slot. */
+    #filename { display: none; }
 
     /* develop panel */
     #develop-controls { display: flex; flex-direction: column; gap: 2px; }
@@ -946,6 +959,21 @@
       animation: sl-pulse 1.6s ease-in-out infinite; }
     @keyframes sl-pulse { 0%, 100% { opacity: .35; } 50% { opacity: 1; } }
     @media (prefers-reduced-motion: reduce) { .sl-status::before { animation: none; } #sl-loading { transition: opacity .2s ease; } }
+    /* Fatal-startup state: the status line becomes the error message (normal
+       casing, wraps), the pulse dot is dropped, and an OK button is shown. */
+    .sl-status.sl-error {
+      display: block; text-transform: none; letter-spacing: normal;
+      font-size: 13.5px; line-height: 1.55; color: rgba(255,224,220,.92);
+      max-width: 460px; margin-top: 28px;
+    }
+    .sl-status.sl-error::before { display: none; }
+    .sl-ok {
+      pointer-events: auto; cursor: pointer; margin-top: 18px;
+      font: 600 13px "DM Sans", system-ui, sans-serif; color: #fff;
+      background: rgba(255,255,255,.14); border: 1px solid rgba(255,255,255,.30);
+      border-radius: 6px; padding: 7px 24px;
+    }
+    .sl-ok:hover { background: rgba(255,255,255,.24); }
   </style>
 </head>
 <body>
