@@ -854,36 +854,9 @@ function openSettings() {
   syncGapPreset();
   $("verify").checked = settings.verify_after_copy;
   $("xmp-sidecars").checked = settings.store_lightroom_sidecars !== false;
-  // Collection-view prefs live in localStorage (see collPref in library.js) and
-  // apply live, independent of the backend Save below.
-  $("coll-shape").value = collPref("shape");
-  $("coll-style").value = collPref("style");
-  $("coll-tilt").value = collPref("tilt");
-  $("coll-tilt-v").textContent = collPref("tilt") + "°";
-  $("coll-offset").value = collPref("offset");
-  $("coll-offset-v").textContent = collPref("offset") + "px";
   updateTmplPreview();
   refreshClaudeStatus();
   $("settings").showModal();
-}
-
-// Collection-view prefs: persist to localStorage and re-render the open
-// collection immediately so tuning is live (no Save, no rebuild).
-for (const [id, key, suffix] of [
-  ["coll-shape", "shape", ""],
-  ["coll-style", "style", ""],
-  ["coll-tilt", "tilt", "°"],
-  ["coll-offset", "offset", "px"],
-]) {
-  const el = document.getElementById(id);
-  if (!el) continue;
-  el.addEventListener("input", () => {
-    try { localStorage.setItem("sl.coll." + key, el.value); } catch {}
-    const lab = document.getElementById(id + "-v");
-    if (lab) lab.textContent = el.value + suffix;
-    if (typeof openCollection !== "undefined" && openCollection &&
-        typeof renderCollection === "function") renderCollection();
-  });
 }
 
 // ------------------------------------------------- Advanced: Claude Code

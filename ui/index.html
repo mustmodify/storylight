@@ -557,33 +557,6 @@
     }
     .stack .stack-flags b.pick { color: var(--good); }
     .stack .stack-flags b.rej { color: var(--bad); }
-    /* ---- Packed collection grid (welcome engine): fixed square cells, dense
-       flow, tiles span a footprint tier by pile count. Per-orientation tilt is
-       a CSS var (--tscale) the tile flips via .portrait; shape is an object-fit
-       switch. See collStackSheets / renderCollection. --------------------- */
-    .groupings.packed {
-      grid-template-columns: repeat(var(--coll-cols, 8), var(--coll-unit, 58px));
-      grid-auto-rows: var(--coll-unit, 58px);
-      grid-auto-flow: dense; gap: var(--coll-gap, 8px);
-      justify-content: center; align-content: start;
-    }
-    .groupings.packed > .grouping { --tscale: var(--tscale-l, .86); position: relative; }
-    .groupings.packed > .grouping.portrait { --tscale: var(--tscale-p, .46); }
-    /* The stack fills its cell footprint, inset by the spacing pad. */
-    .groupings.packed .stack {
-      position: absolute; inset: var(--coll-pad, 9px);
-      width: auto; height: auto; aspect-ratio: auto;
-    }
-    .groupings.packed .stack .sheet { inset: 0; }
-    /* Disheveled sheets rotate by raw --a * --tscale; keep that on hover-lift. */
-    .groupings.packed .stack:hover .sheet {
-      transform: rotate(calc(var(--a) * var(--tscale))) translateY(-2px) scale(1.01);
-    }
-    /* Actual shape: show the whole cover (letterboxed in the tier footprint)
-       instead of cropping it to fill. */
-    .groupings.packed[data-shape="actual"] .stack .sheet img { object-fit: contain; }
-    /* Count rides the badge; the caption line is hidden in the packed grid. */
-    .groupings.packed .grouping-cap { display: none; }
     .grouping-cap { margin-top: 12px; }
     .grouping-name {
       font-size: 14px; cursor: text; padding: 1px 5px; margin-left: -5px;
@@ -1101,32 +1074,6 @@
           Storylight's catalog only &mdash; nothing is deleted, and switching it back on writes every pending
           sidecar. Sidecars other apps leave behind are still read either way.</small>
       </label>
-    </div>
-    <h3 class="adv-head">Collection view</h3>
-    <p class="hint">How draft piles look on a collection page. Changes apply live.</p>
-    <div class="field">
-      <label for="coll-shape">Thumbnail shape</label>
-      <select id="coll-shape">
-        <option value="conform">Conform — fill the tile (crop)</option>
-        <option value="actual">Actual — whole photo, its own proportions</option>
-      </select>
-    </div>
-    <div class="field">
-      <label for="coll-style">Stack style</label>
-      <select id="coll-style">
-        <option value="dishevel">Disheveled — scattered</option>
-        <option value="neat">Neat — square, evenly offset</option>
-      </select>
-    </div>
-    <div class="field">
-      <label for="coll-tilt">Tilt <span id="coll-tilt-v" style="color:var(--text)"></span>
-        <small>Portrait lean; landscape leans more (a wide frame reads stronger at the same angle).</small></label>
-      <input type="range" id="coll-tilt" min="0" max="20" step="0.5" />
-    </div>
-    <div class="field">
-      <label for="coll-offset">Offset <span id="coll-offset-v" style="color:var(--text)"></span>
-        <small>How far the sheets stagger in the Neat style.</small></label>
-      <input type="range" id="coll-offset" min="2" max="16" step="1" />
     </div>
     <h3 class="adv-head">Advanced</h3>
     <div class="field">
