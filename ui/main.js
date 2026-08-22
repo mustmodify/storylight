@@ -920,6 +920,18 @@ function syncViewportRect() {
 }
 new ResizeObserver(syncViewportRect).observe(viewportEl);
 
+// The Develop photo is a native Win32 window composited ABOVE the webview, so no
+// DOM overlay's z-index can sit on top of it (docs/app.md "traps"). A top-bar
+// dropdown (the Tasks panel) that extends over the viewport rectangle is clipped
+// by it. Fix the same way we hide the viewport when leaving Develop: give it a
+// zero rect while the overlay is open, and restore it (to the real element rect)
+// when it closes. A no-op outside Develop, where there's no viewport to cover.
+function suspendViewportForOverlay(suspend) {
+  if (!views.develop.classList.contains("active")) return;
+  if (suspend) invoke("set_viewport_rect", { x: 0, y: 0, w: 0, h: 0 }).catch(() => {});
+  else syncViewportRect();
+}
+
 // Develop is entered from the Library (openInDevelop/stepDevelop in
 // library.js) — sliders live in develop.js (buildDevelopPanel / pushDevelop).
 
@@ -975,8 +987,10 @@ $("tasks-btn").onclick = async () => {
     } catch {}
     renderTasksPanel();
     panel.hidden = false;
+    suspendViewportForOverlay(true); // let the panel show over the Develop photo
   } else {
     panel.hidden = true;
+    suspendViewportForOverlay(false);
   }
 };
 
@@ -986,6 +1000,7 @@ window.addEventListener("pointerdown", (e) => {
   const btn = $("tasks-btn");
   if (panel && !panel.hidden && !panel.contains(e.target) && !(btn && btn.contains(e.target))) {
     panel.hidden = true;
+    suspendViewportForOverlay(false);
   }
 });
 
