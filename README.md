@@ -201,6 +201,13 @@ toward. It is not the north star (that's the one at the top of this file); it's
 the concrete shape of the product that pursuing that north star is meant to
 produce.
 
+One **peripheral how-to** sits off to the side of that subsystem map, for when the
+task is *delivering* a set of photos rather than editing them:
+@docs/creating-html-photo-albums-hosted-on-github.md — building a shareable
+single-page photo-album website and publishing it free on GitHub Pages (pairs with
+the `render_frames` MCP tool, which exports the web-sized JPEGs it needs). Most work
+in this repo never touches it; skip it unless you're building an album.
+
 ## What's done, and what works well
 
 - The **native-viewport seam** — the highest-risk architectural bet — is proven:
