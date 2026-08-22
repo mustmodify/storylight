@@ -1211,12 +1211,16 @@ pub async fn library_exif(cat: tauri::State<'_, CatalogState>, path: String) -> 
             total: 0,
         },
         move || {
-            let skip = catalog.paths_with_exif(&dir).unwrap_or_default();
+            // Gate on stored dimensions (v12), not exif: images indexed before
+            // v12 have exif but no width, so this re-reads them once to backfill.
+            let skip = catalog.paths_with_dims(&dir).unwrap_or_default();
             let rows: Vec<storylight_catalog::ExifRow> = lib::read_exif_under(&dir, &skip)
                 .into_iter()
                 .map(|(p, f)| storylight_catalog::ExifRow {
                     model: f.model.clone(),
                     captured_at: f.captured_at,
+                    width: f.width,
+                    height: f.height,
                     exif_json: serde_json::to_string(&f).ok(),
                     path: p,
                 })

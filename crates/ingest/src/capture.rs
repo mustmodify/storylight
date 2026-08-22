@@ -168,6 +168,14 @@ pub struct ExifFacts {
     pub orientation: Option<u16>,
     /// EXIF DateTimeOriginal as unix seconds — the real capture time (#60).
     pub captured_at: Option<i64>,
+    /// Display-oriented pixel dimensions: the EXIF orientation is already applied
+    /// (a quarter-turn portrait reports height > width), so `height > width`
+    /// means portrait and the aspect is ready to use without re-consulting
+    /// `orientation`. rawler's EXIF struct doesn't carry dimensions, so these come
+    /// from a `dummy` header decode (no pixel decode). Promoted to the
+    /// `photos.width`/`height` columns (v12).
+    pub width: Option<u32>,
+    pub height: Option<u32>,
 }
 
 /// Read a raw's camera facts from its metadata alone — no pixel decode, so it's
@@ -187,6 +195,21 @@ pub fn read_exif(p: &Path) -> Option<ExifFacts> {
         let decoder = rawler::get_decoder(&mut rawfile).ok()?;
         let meta = decoder.raw_metadata(&mut rawfile, Default::default()).ok()?;
         let ex = &meta.exif;
+        // rawler's EXIF struct carries no dimensions, so read them from a `dummy`
+        // header decode — it builds the image geometry (width/height from the IFD)
+        // without decoding pixels, so it's cheap enough for this metadata pass.
+        // These are the raw sensor dimensions (always landscape); apply the EXIF
+        // orientation below so a portrait frame reports height > width.
+        let sensor = decoder
+            .raw_image(&mut rawfile, Default::default(), true)
+            .ok()
+            .map(|r| (r.width as u32, r.height as u32))
+            .filter(|&(w, h)| w > 0 && h > 0);
+        let (width, height) = match sensor {
+            Some((w, h)) if matches!(ex.orientation, Some(5 | 6 | 7 | 8)) => (Some(h), Some(w)),
+            Some((w, h)) => (Some(w), Some(h)),
+            None => (None, None),
+        };
         Some(ExifFacts {
             make: clean_str(&meta.make),
             model: clean_str(&meta.model),
@@ -198,6 +221,8 @@ pub fn read_exif(p: &Path) -> Option<ExifFacts> {
             focal_mm: ex.focal_length.as_ref().and_then(rational_f32),
             orientation: ex.orientation,
             captured_at: ex.date_time_original.as_deref().and_then(parse_exif_datetime),
+            width,
+            height,
         })
     }))
     .ok()

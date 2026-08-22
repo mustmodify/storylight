@@ -27,7 +27,7 @@ use anyhow::{bail, Context, Result};
 use rusqlite::{Connection, OptionalExtension, Transaction};
 
 /// The schema this build writes and understands.
-pub const CURRENT_VERSION: i64 = 11;
+pub const CURRENT_VERSION: i64 = 12;
 
 /// Bring `conn` up to [`CURRENT_VERSION`], or explain why it cannot.
 pub fn migrate(conn: &mut Connection, db_path: &std::path::Path) -> Result<()> {
@@ -106,6 +106,7 @@ fn apply(tx: &Transaction, version: i64) -> Result<()> {
         9 => v9_develop_edits_default(tx),
         10 => v10_exif(tx),
         11 => v11_image_stats(tx),
+        12 => v12_dimensions(tx),
         other => bail!("no migration defined for schema v{other}"),
     }
 }
@@ -576,6 +577,24 @@ fn v10_exif(tx: &Transaction) -> Result<()> {
 fn v11_image_stats(tx: &Transaction) -> Result<()> {
     if !has_column(tx, "photos", "stats")? {
         tx.execute("ALTER TABLE photos ADD COLUMN stats TEXT", [])?;
+    }
+    Ok(())
+}
+
+/// v12 — store each image's display-oriented pixel dimensions (width, height),
+/// so orientation (`height > width` = portrait) and aspect are a column read
+/// instead of a per-image load-time probe (the drawer's `data-ar`, the welcome
+/// grid's off-DOM orientation probe). Nullable, non-content (intrinsic metadata,
+/// not a user edit — like `captured_at`/`exif`, kept out of v6's `EDITED_BY`).
+/// The EXIF pass fills them via a `dummy` header decode (rawler's EXIF struct
+/// carries no dimensions); existing images backfill because the pass now gates
+/// on `width IS NULL`, not `exif IS NULL`.
+fn v12_dimensions(tx: &Transaction) -> Result<()> {
+    if !has_column(tx, "photos", "width")? {
+        tx.execute("ALTER TABLE photos ADD COLUMN width INTEGER", [])?;
+    }
+    if !has_column(tx, "photos", "height")? {
+        tx.execute("ALTER TABLE photos ADD COLUMN height INTEGER", [])?;
     }
     Ok(())
 }

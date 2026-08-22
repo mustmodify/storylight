@@ -201,6 +201,9 @@ pub struct ExifRow {
     pub model: Option<String>,
     pub exif_json: Option<String>,
     pub captured_at: Option<i64>,
+    /// Display-oriented dimensions (v12); `height > width` = portrait.
+    pub width: Option<u32>,
+    pub height: Option<u32>,
 }
 
 /// What the image-stats pass writes for one image (v11): the develop-state
@@ -486,6 +489,8 @@ impl CatalogTx<'_> {
         model: Option<&str>,
         exif_json: Option<&str>,
         captured_at: Option<i64>,
+        width: Option<u32>,
+        height: Option<u32>,
     ) -> Result<()> {
         let key = pathkey::canon(path);
         let filename = Path::new(&key)
@@ -494,13 +499,15 @@ impl CatalogTx<'_> {
             .unwrap_or_else(|| key.clone());
         let coll = Catalog::collection_for_photo(&self.tx, &key);
         self.tx.execute(
-            "INSERT INTO photos(path, collection_id, filename, camera_model, exif, captured_at)
-             VALUES(?1, ?2, ?3, ?4, ?5, ?6)
+            "INSERT INTO photos(path, collection_id, filename, camera_model, exif, captured_at, width, height)
+             VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
              ON CONFLICT(path) DO UPDATE SET
                camera_model=excluded.camera_model,
                exif=excluded.exif,
-               captured_at=COALESCE(excluded.captured_at, photos.captured_at)",
-            params![key, coll, filename, model, exif_json, captured_at],
+               captured_at=COALESCE(excluded.captured_at, photos.captured_at),
+               width=COALESCE(excluded.width, photos.width),
+               height=COALESCE(excluded.height, photos.height)",
+            params![key, coll, filename, model, exif_json, captured_at, width, height],
         )?;
         Ok(())
     }
@@ -1132,7 +1139,7 @@ impl Catalog {
     pub fn set_exif_rows(&self, rows: &[ExifRow]) -> Result<()> {
         self.transaction(|tx| {
             for r in rows {
-                tx.set_exif(&r.path, r.model.as_deref(), r.exif_json.as_deref(), r.captured_at)?;
+                tx.set_exif(&r.path, r.model.as_deref(), r.exif_json.as_deref(), r.captured_at, r.width, r.height)?;
             }
             Ok(())
         })
@@ -1156,6 +1163,14 @@ impl Catalog {
     /// scan's frame list (this only prunes already-done ones).
     pub fn paths_with_exif(&self, dir: &str) -> Result<std::collections::HashSet<String>> {
         self.paths_with_nonnull(dir, "exif")
+    }
+
+    /// The work-list gate for the EXIF pass (v12+): canonical paths that already
+    /// have stored dimensions (skip these). Gating on `width` rather than `exif`
+    /// is what backfills dimensions for images indexed before v12 — their `exif`
+    /// is present but `width` is null, so they get re-read once.
+    pub fn paths_with_dims(&self, dir: &str) -> Result<std::collections::HashSet<String>> {
+        self.paths_with_nonnull(dir, "width")
     }
 
     /// The work-list gate for the image-stats pass — canonical paths that already

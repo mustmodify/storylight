@@ -44,10 +44,14 @@ catalog ─┬─ collection (a folder on disk = one imported shoot)
   `label_slot`, `xmp_dirty`, collection back-reference, plus per-photo analysis
   written by the background passes: `captured_at` (EXIF capture time, v8),
   `camera_model` + `exif` (a JSON blob of camera/lens/ISO/shutter/focal/…, v10),
-  and `stats` (a JSON blob of develop-state analysis — exposure/contrast/clipping/
-  chroma/colour, v11). All four are **non-content** (intrinsic metadata, not user
-  edits) — writing them never moves `edited_at` or dirties the sidecar. Tags
-  (#120) derive from `exif`/`stats` on read; nothing stores the tags themselves.
+  `stats` (a JSON blob of develop-state analysis — exposure/contrast/clipping/
+  chroma/colour, v11), and `width`/`height` (display-oriented pixel dimensions —
+  the EXIF orientation is already applied, so `height > width` = portrait — v12).
+  All are **non-content** (intrinsic metadata, not user edits) — writing them
+  never moves `edited_at` or dirties the sidecar. Tags (#120) derive from
+  `exif`/`stats` on read; nothing stores the tags themselves. Dimensions come from
+  a `dummy` header decode in the EXIF pass (rawler's EXIF struct carries none);
+  that pass gates on `width IS NULL`, so pre-v12 rows backfill on the next open.
 - `labels` — slots 1..8: a swatch `color` and a user-nameable `name`
   ("Good", "Come back to this"); renaming is per-catalog and never touches
   photos. Schema + seeding only so far — the labeling UI is a later feature.
