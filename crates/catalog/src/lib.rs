@@ -203,6 +203,14 @@ pub struct ExifRow {
     pub captured_at: Option<i64>,
 }
 
+/// What the image-stats pass writes for one image (v11): the develop-state
+/// analysis JSON blob. Non-content, like ExifRow.
+#[derive(Debug, Clone)]
+pub struct StatsRow {
+    pub path: String,
+    pub stats_json: String,
+}
+
 /// Who is behind a change — part of the context most mutations will carry
 /// (alongside the collection, and a sequence id once the fan-out/completion
 /// layer lands — the message-bus transport is built, `crates/bus`, but the
@@ -449,6 +457,24 @@ impl CatalogTx<'_> {
                exif=excluded.exif,
                captured_at=COALESCE(excluded.captured_at, photos.captured_at)",
             params![key, coll, filename, model, exif_json, captured_at],
+        )?;
+        Ok(())
+    }
+
+    /// Record one image's develop-state stats (the image-stats pass, v11).
+    /// Creates the photo row if new; updates only `stats` (non-content).
+    pub fn set_stats(&self, path: &str, stats_json: &str) -> Result<()> {
+        let key = pathkey::canon(path);
+        let filename = Path::new(&key)
+            .file_name()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_else(|| key.clone());
+        let coll = Catalog::collection_for_photo(&self.tx, &key);
+        self.tx.execute(
+            "INSERT INTO photos(path, collection_id, filename, stats)
+             VALUES(?1, ?2, ?3, ?4)
+             ON CONFLICT(path) DO UPDATE SET stats=excluded.stats",
+            params![key, coll, filename, stats_json],
         )?;
         Ok(())
     }
@@ -1067,27 +1093,50 @@ impl Catalog {
         })
     }
 
+    /// Store develop-state stats for a batch of images in one transaction (the
+    /// image-stats pass, v11).
+    pub fn set_stats_rows(&self, rows: &[StatsRow]) -> Result<()> {
+        self.transaction(|tx| {
+            for r in rows {
+                tx.set_stats(&r.path, &r.stats_json)?;
+            }
+            Ok(())
+        })
+    }
+
     /// Of the images under `dir` (a collection folder), the canonical paths that
     /// have no stored EXIF yet — the work list for an incremental EXIF pass, so a
     /// re-open re-reads only files added since. A row with a NULL `exif` counts as
     /// missing; a row not in `photos` at all is discovered by the caller from the
     /// scan's frame list (this only prunes already-done ones).
     pub fn paths_with_exif(&self, dir: &str) -> Result<std::collections::HashSet<String>> {
+        self.paths_with_nonnull(dir, "exif")
+    }
+
+    /// The work-list gate for the image-stats pass — canonical paths that already
+    /// have stored stats (skip these).
+    pub fn paths_with_stats(&self, dir: &str) -> Result<std::collections::HashSet<String>> {
+        self.paths_with_nonnull(dir, "stats")
+    }
+
+    /// Canonical paths under `dir` whose `<col>` is non-null. `col` is a fixed
+    /// internal column name (never user input), interpolated into the SQL.
+    fn paths_with_nonnull(&self, dir: &str, col: &str) -> Result<std::collections::HashSet<String>> {
         let prefix = pathkey::dir_prefix(dir);
         let conn = self.reader();
         // Sargable prefix range on UNIQUE(path), like `flags_under` (finding #23).
         let rows: Vec<String> = match prefix_upper(&prefix) {
             Some(upper) => {
-                let mut st = conn.prepare(
-                    "SELECT path FROM photos WHERE exif IS NOT NULL AND path >= ?1 AND path < ?2",
-                )?;
+                let mut st = conn.prepare(&format!(
+                    "SELECT path FROM photos WHERE {col} IS NOT NULL AND path >= ?1 AND path < ?2"
+                ))?;
                 let v = st
                     .query_map([&prefix, &upper], |r| r.get(0))?
                     .collect::<rusqlite::Result<Vec<_>>>()?;
                 v
             }
             None => {
-                let mut st = conn.prepare("SELECT path FROM photos WHERE exif IS NOT NULL")?;
+                let mut st = conn.prepare(&format!("SELECT path FROM photos WHERE {col} IS NOT NULL"))?;
                 let v = st.query_map([], |r| r.get(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
                 v
             }
@@ -1095,32 +1144,41 @@ impl Catalog {
         Ok(rows.into_iter().map(|p| pathkey::canon(&p)).collect())
     }
 
-    /// The stored EXIF JSON blob for each photo under `dir` that has one, as
-    /// `(canonical path, exif_json)`. Feeds tag search / per-photo info — the
-    /// caller derives tags from the blob (one derivation, in Rust).
-    pub fn exif_under(&self, dir: &str) -> Result<Vec<(String, String)>> {
+    /// The stored analysis blobs for each photo under `dir` that has either — as
+    /// `(canonical path, exif_json, stats_json)`. Feeds tag search / per-photo
+    /// info; the caller derives tags from the blobs (one derivation, in Rust). An
+    /// empty `dir` means the whole catalog (dir_prefix("") is "/", whose range
+    /// excludes every real path, so it's skipped).
+    #[allow(clippy::type_complexity)]
+    pub fn analysis_under(
+        &self,
+        dir: &str,
+    ) -> Result<Vec<(String, Option<String>, Option<String>)>> {
         let conn = self.reader();
-        let row = |r: &rusqlite::Row| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?));
-        // An empty dir means "the whole catalog" — skip the prefix entirely
-        // (dir_prefix("") is "/", whose range excludes every real path).
+        let row = |r: &rusqlite::Row| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?, r.get::<_, Option<String>>(2)?))
+        };
         let bounds = (!dir.trim().is_empty())
             .then(|| pathkey::dir_prefix(dir))
             .and_then(|p| prefix_upper(&p).map(|u| (p, u)));
-        let rows: Vec<(String, String)> = match bounds {
+        let rows: Vec<(String, Option<String>, Option<String>)> = match bounds {
             Some((prefix, upper)) => {
                 let mut st = conn.prepare(
-                    "SELECT path, exif FROM photos WHERE exif IS NOT NULL AND path >= ?1 AND path < ?2 ORDER BY path",
+                    "SELECT path, exif, stats FROM photos \
+                     WHERE (exif IS NOT NULL OR stats IS NOT NULL) AND path >= ?1 AND path < ?2 ORDER BY path",
                 )?;
                 let v = st.query_map([&prefix, &upper], row)?.collect::<rusqlite::Result<Vec<_>>>()?;
                 v
             }
             None => {
-                let mut st = conn.prepare("SELECT path, exif FROM photos WHERE exif IS NOT NULL ORDER BY path")?;
+                let mut st = conn.prepare(
+                    "SELECT path, exif, stats FROM photos WHERE (exif IS NOT NULL OR stats IS NOT NULL) ORDER BY path",
+                )?;
                 let v = st.query_map([], row)?.collect::<rusqlite::Result<Vec<_>>>()?;
                 v
             }
         };
-        Ok(rows.into_iter().map(|(p, j)| (pathkey::canon(&p), j)).collect())
+        Ok(rows.into_iter().map(|(p, e, s)| (pathkey::canon(&p), e, s)).collect())
     }
 
     /// Earliest and latest EXIF capture time (unix seconds) among photos under

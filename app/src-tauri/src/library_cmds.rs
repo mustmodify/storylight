@@ -1235,6 +1235,57 @@ pub async fn library_exif(cat: tauri::State<'_, CatalogState>, path: String) -> 
     Ok(n)
 }
 
+/// Image-stats pass (#120 develop-state tags): measure each frame's coarse
+/// develop state (exposure/contrast/clipping/chroma/colour balance) once from its
+/// preview and store it. Incremental, below-normal index pool — a background
+/// chore, heavier than the EXIF pass (it decodes each preview). Returns how many
+/// new frames it analysed.
+#[tauri::command(async)]
+pub async fn library_image_stats(
+    cat: tauri::State<'_, CatalogState>,
+    path: String,
+) -> Result<usize, String> {
+    let catalog = cat.0.clone();
+    let label = crate::applog::base(&path).to_string();
+    crate::applog::proc(&format!("image-stats pass START: {label}"));
+    let t0 = std::time::Instant::now();
+    let dir = path.clone();
+    let n = crate::tasks::run_blocking(
+        crate::tasks::Spec {
+            kind: "stats",
+            label: format!("Analyzing photos {label}"),
+            resource: crate::tasks::Resource::IndexCpu,
+            class: crate::tasks::Class::Chore,
+            total: 0,
+        },
+        move || {
+            let skip = catalog.paths_with_stats(&dir).unwrap_or_default();
+            let rows: Vec<storylight_catalog::StatsRow> = lib::image_stats_under(&dir, &skip)
+                .into_iter()
+                .filter_map(|(p, s)| {
+                    serde_json::to_string(&s).ok().map(|stats_json| storylight_catalog::StatsRow {
+                        path: p,
+                        stats_json,
+                    })
+                })
+                .collect();
+            let n = rows.len();
+            if !rows.is_empty() {
+                if let Err(e) = catalog.set_stats_rows(&rows) {
+                    crate::applog::warn("proc", &format!("persist image stats failed: {e}"));
+                }
+            }
+            Ok(n)
+        },
+    )
+    .await?;
+    crate::applog::proc(&format!(
+        "image-stats pass DONE: {label} — {n} new in {:.0} ms",
+        t0.elapsed().as_secs_f64() * 1000.0
+    ));
+    Ok(n)
+}
+
 /// Carve a set of frames into a new pile within the same collection.
 #[tauri::command(async)]
 pub fn library_new_pile(

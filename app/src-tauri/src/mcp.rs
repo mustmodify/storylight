@@ -139,13 +139,13 @@ fn tools() -> Value {
         {
             "name": "search_by_tag",
             "description":
-                "Find photos carrying a camera-fact tag, derived from the EXIF Storylight's index pass reads (no model needed). Known tags: 'wide'/'tall' (orientation), 'wide-angle'/'telephoto' (focal length), 'low-light' (high ISO), 'long-exposure'/'action' (shutter), 'daylight'/'night' (capture hour). Pass a collection_id to scope to one shoot, or omit it to search the whole catalog. Read-only. Tags exist only for collections that have been opened in the app at least once (the pass runs in the background on open).",
+                "Find photos carrying a tag, derived from what Storylight's index passes read — no model needed. CAMERA-FACT tags (from EXIF): 'wide'/'tall' (orientation), 'wide-angle'/'telephoto' (focal length), 'low-light' (high ISO), 'long-exposure'/'action' (shutter), 'daylight'/'night' (capture hour). DEVELOP-STATE tags (measured from the preview, i.e. how the frame looks as shot): 'underexposed'/'overexposed', 'blown-highlights'/'crushed-blacks', 'flat'/'high-contrast', 'low-key'/'high-key', 'muted'/'vivid', 'warm-cast'/'cool-cast'. Pass a collection_id to scope to one shoot, or omit it for the whole catalog. Read-only. Tags exist only for collections opened in the app at least once (the passes run in the background on open).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "tag": {
                         "type": "string",
-                        "description": "One of: wide, tall, wide-angle, telephoto, low-light, long-exposure, action, daylight, night."
+                        "description": "Camera-fact: wide, tall, wide-angle, telephoto, low-light, long-exposure, action, daylight, night. Develop-state: underexposed, overexposed, blown-highlights, crushed-blacks, flat, high-contrast, low-key, high-key, muted, vivid, warm-cast, cool-cast."
                     },
                     "collection_id": {
                         "type": "string",
@@ -244,10 +244,10 @@ fn list_capture_times(cat: &Catalog, collection_id: &str, limit: usize) -> Resul
     // Camera-fact tags come from the EXIF the index pass stored (no re-decode
     // here). Empty until that pass has run for this collection.
     let tag_map: std::collections::HashMap<String, Vec<String>> = cat
-        .exif_under(&dir)
+        .analysis_under(&dir)
         .unwrap_or_default()
         .into_iter()
-        .map(|(p, j)| (p, tags_of_json(&j)))
+        .map(|(p, exif, stats)| (p, tags_for(exif.as_deref(), stats.as_deref())))
         .collect();
 
     let mut out = format!(
@@ -283,11 +283,22 @@ fn list_capture_times(cat: &Catalog, collection_id: &str, limit: usize) -> Resul
     Ok(text_reply(out))
 }
 
-/// Camera-fact tags for one stored EXIF blob — deserialize + derive, one place.
-fn tags_of_json(json: &str) -> Vec<String> {
-    serde_json::from_str::<storylight_ingest::capture::ExifFacts>(json)
-        .map(|f| storylight_ingest::capture::tags_from_exif(&f))
-        .unwrap_or_default()
+/// All tags for one photo, from its stored analysis blobs — camera-fact tags
+/// from the EXIF blob and develop-state tags from the stats blob. One place, so
+/// search and the info listing agree.
+fn tags_for(exif: Option<&str>, stats: Option<&str>) -> Vec<String> {
+    let mut tags = Vec::new();
+    if let Some(j) = exif {
+        if let Ok(f) = serde_json::from_str::<storylight_ingest::capture::ExifFacts>(j) {
+            tags.extend(storylight_ingest::capture::tags_from_exif(&f));
+        }
+    }
+    if let Some(j) = stats {
+        if let Ok(s) = serde_json::from_str::<storylight_library::ImageStats>(j) {
+            tags.extend(storylight_library::tags_from_stats(&s));
+        }
+    }
+    tags
 }
 
 /// Find photos carrying a camera-fact tag (wide / tall / low-light / night),
@@ -304,18 +315,18 @@ fn search_by_tag(
         Some(id) => collection_dir(cat, id)?,
         None => String::new(), // whole catalog
     };
-    let rows = cat.exif_under(&scope).map_err(|e| e.to_string())?;
+    let rows = cat.analysis_under(&scope).map_err(|e| e.to_string())?;
     if rows.is_empty() {
         return Ok(text_reply(
-            "No stored EXIF to search yet — open the collection in Storylight once so the \
-             background camera-info pass can read it, then try again."
+            "Nothing analysed to search yet — open the collection in Storylight once so the \
+             background camera-info and image-analysis passes can read it, then try again."
                 .into(),
         ));
     }
     let mut matches: Vec<(String, Vec<String>)> = rows
         .into_iter()
-        .filter_map(|(p, j)| {
-            let tags = tags_of_json(&j);
+        .filter_map(|(p, exif, stats)| {
+            let tags = tags_for(exif.as_deref(), stats.as_deref());
             tags.iter().any(|t| *t == want).then_some((p, tags))
         })
         .collect();
@@ -475,7 +486,7 @@ fn respond(msg: &Value, ctx: &McpCtx) -> Option<Value> {
                         tag,
                         int("limit").unwrap_or(50).clamp(1, 500) as usize,
                     ),
-                    None => Err("tag is required (wide, tall, wide-angle, telephoto, low-light, long-exposure, action, daylight, night).".into()),
+                    None => Err("tag is required (camera-fact: wide/tall/wide-angle/telephoto/low-light/long-exposure/action/daylight/night; develop-state: underexposed/overexposed/blown-highlights/crushed-blacks/flat/high-contrast/low-key/high-key/muted/vivid/warm-cast/cool-cast).".into()),
                 },
                 other => {
                     return err(-32602, format!("Unknown tool: {}", other.unwrap_or("<none>")))

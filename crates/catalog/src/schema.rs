@@ -27,7 +27,7 @@ use anyhow::{bail, Context, Result};
 use rusqlite::{Connection, OptionalExtension, Transaction};
 
 /// The schema this build writes and understands.
-pub const CURRENT_VERSION: i64 = 10;
+pub const CURRENT_VERSION: i64 = 11;
 
 /// Bring `conn` up to [`CURRENT_VERSION`], or explain why it cannot.
 pub fn migrate(conn: &mut Connection, db_path: &std::path::Path) -> Result<()> {
@@ -105,6 +105,7 @@ fn apply(tx: &Transaction, version: i64) -> Result<()> {
         8 => v8_captured_at(tx),
         9 => v9_develop_edits_default(tx),
         10 => v10_exif(tx),
+        11 => v11_image_stats(tx),
         other => bail!("no migration defined for schema v{other}"),
     }
 }
@@ -564,6 +565,17 @@ fn v10_exif(tx: &Transaction) -> Result<()> {
     }
     if !has_column(tx, "photos", "exif")? {
         tx.execute("ALTER TABLE photos ADD COLUMN exif TEXT", [])?;
+    }
+    Ok(())
+}
+
+/// v11 — store each image's coarse develop-state statistics (exposure, contrast,
+/// clipping, chroma, colour balance), measured once from the preview. Non-content
+/// (intrinsic analysis, not a user edit), nullable, one JSON blob — same shape as
+/// `exif` (v10). A background pass fills it; tags derive from it on read (#120).
+fn v11_image_stats(tx: &Transaction) -> Result<()> {
+    if !has_column(tx, "photos", "stats")? {
+        tx.execute("ALTER TABLE photos ADD COLUMN stats TEXT", [])?;
     }
     Ok(())
 }

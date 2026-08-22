@@ -900,6 +900,164 @@ pub fn sharpness(path: &str) -> Option<f64> {
     assess_sharpness(path).map(|s| s.best_region)
 }
 
+// ------------------------------------------------------- image-state analysis
+
+/// Coarse image statistics, measured once from the camera's embedded preview,
+/// that answer "how should this be developed?" — the inputs the auto-tone button
+/// (#71) wants, surfaced as searchable tags via [`tags_from_stats`]. Measured on
+/// the preview (already tone-mapped + white-balanced by the camera), so they
+/// describe how the frame *looks as shot*, not the raw's full latitude — right
+/// for "does this read dark / flat / muted", coarse for absolute exposure.
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize)]
+pub struct ImageStats {
+    pub luma_mean: f32,   // 0..255
+    pub luma_std: f32,    // contrast
+    pub clip_low: f32,    // fraction of pixels crushed to black
+    pub clip_high: f32,   // fraction blown to white
+    pub dark_frac: f32,   // fraction below quarter-tone (low-key sense)
+    pub bright_frac: f32, // fraction above three-quarter-tone (high-key sense)
+    pub chroma_mean: f32, // 0..1 mean saturation
+    pub r_mean: f32,
+    pub g_mean: f32,
+    pub b_mean: f32,
+}
+
+/// Measure [`ImageStats`] from a frame's embedded preview (RGB, downscaled — the
+/// stats are global averages, so 512 px is plenty and fast). `None` if the
+/// preview can't be read.
+pub fn analyze_image(path: &str) -> Option<ImageStats> {
+    let rgb = preview_rgb(path)?;
+    let n = (rgb.width() as u64 * rgb.height() as u64) as f64;
+    if n < 1.0 {
+        return None;
+    }
+    let (mut sum_l, mut sum_l2) = (0f64, 0f64);
+    let (mut clo, mut chi, mut dk, mut br) = (0u64, 0u64, 0u64, 0u64);
+    let (mut sr, mut sg, mut sb, mut sc) = (0f64, 0f64, 0f64, 0f64);
+    for p in rgb.pixels() {
+        let [r, g, b] = p.0;
+        let (rf, gf, bf) = (r as f64, g as f64, b as f64);
+        let l = 0.2126 * rf + 0.7152 * gf + 0.0722 * bf;
+        sum_l += l;
+        sum_l2 += l * l;
+        if l <= 4.0 {
+            clo += 1;
+        }
+        if l >= 251.0 {
+            chi += 1;
+        }
+        if l < 64.0 {
+            dk += 1;
+        }
+        if l > 192.0 {
+            br += 1;
+        }
+        sr += rf;
+        sg += gf;
+        sb += bf;
+        sc += (rf.max(gf).max(bf) - rf.min(gf).min(bf)) / 255.0;
+    }
+    let mean = sum_l / n;
+    let var = (sum_l2 / n - mean * mean).max(0.0);
+    Some(ImageStats {
+        luma_mean: mean as f32,
+        luma_std: var.sqrt() as f32,
+        clip_low: (clo as f64 / n) as f32,
+        clip_high: (chi as f64 / n) as f32,
+        dark_frac: (dk as f64 / n) as f32,
+        bright_frac: (br as f64 / n) as f32,
+        chroma_mean: (sc / n) as f32,
+        r_mean: (sr / n) as f32,
+        g_mean: (sg / n) as f32,
+        b_mean: (sb / n) as f32,
+    })
+}
+
+/// Develop-relevant tags from [`ImageStats`], each a coarse read of a slider's
+/// starting point (#120). Thresholds are first-pass and meant to be tuned. Every
+/// one names the *current look* so the answer to "which way, how much?" is a
+/// search, not a guess. Derived on read (no storage of the tags themselves).
+pub fn tags_from_stats(s: &ImageStats) -> Vec<String> {
+    let mut t: Vec<&'static str> = Vec::new();
+    if s.luma_mean < 60.0 {
+        t.push("underexposed");
+    } else if s.luma_mean > 195.0 {
+        t.push("overexposed");
+    }
+    if s.clip_high > 0.05 {
+        t.push("blown-highlights");
+    }
+    if s.clip_low > 0.05 {
+        t.push("crushed-blacks");
+    }
+    if s.luma_std < 40.0 {
+        t.push("flat");
+    } else if s.luma_std > 75.0 {
+        t.push("high-contrast");
+    }
+    if s.dark_frac > 0.60 {
+        t.push("low-key");
+    } else if s.bright_frac > 0.60 {
+        t.push("high-key");
+    }
+    if s.chroma_mean < 0.10 {
+        t.push("muted");
+    } else if s.chroma_mean > 0.35 {
+        t.push("vivid");
+    }
+    if s.r_mean - s.b_mean > 25.0 {
+        t.push("warm-cast");
+    } else if s.b_mean - s.r_mean > 25.0 {
+        t.push("cool-cast");
+    }
+    t.into_iter().map(str::to_string).collect()
+}
+
+/// The embedded preview as a downscaled RGB image (bridged across rawler's older
+/// `image` version, same as `preview_luma`). ~512 px — global stats don't need
+/// more, and smaller is faster over a whole collection.
+fn preview_rgb(path: &str) -> Option<image::RgbImage> {
+    let p = Path::new(path);
+    let ext = p.extension().and_then(|e| e.to_str()).map(|e| e.to_ascii_lowercase()).unwrap_or_default();
+    let rgb: image::RgbImage = if storylight_ingest::RAW_EXTS.contains(&ext.as_str()) {
+        let t = rawler::analyze::extract_preview_pixels(p, Default::default()).ok()?.to_rgb8();
+        let (w, h) = (t.width(), t.height());
+        image::RgbImage::from_raw(w, h, t.into_raw())?
+    } else {
+        image::open(p).ok()?.to_rgb8()
+    };
+    Some(image::imageops::resize(&rgb, 512, 512, image::imageops::FilterType::Triangle))
+}
+
+/// Read image stats for the media files directly under `dir` not in `skip`
+/// (canonical paths already done), on the below-normal index pool. Mirrors
+/// [`read_exif_under`]; decodes each preview once. Returns `(canonical, stats)`.
+pub fn image_stats_under(
+    dir: &str,
+    skip: &std::collections::HashSet<String>,
+) -> Vec<(String, ImageStats)> {
+    let root = PathBuf::from(dir);
+    let todo: Vec<PathBuf> = walkdir::WalkDir::new(&root)
+        .max_depth(1)
+        .into_iter()
+        .filter_map(|e| e.ok())
+        .filter(|e| e.file_type().is_file() && is_media(e.path()))
+        .map(|e| e.into_path())
+        .filter(|p| !skip.contains(&storylight_ingest::pathkey::key_from_path(p)))
+        .collect();
+    if todo.is_empty() {
+        return Vec::new();
+    }
+    index_pool().install(|| {
+        todo.par_iter()
+            .filter_map(|p| {
+                let key = storylight_ingest::pathkey::key_from_path(p);
+                analyze_image(&p.to_string_lossy()).map(|s| (key, s))
+            })
+            .collect()
+    })
+}
+
 // ------------------------------------------------------- sharpness cache/score
 
 fn sharpness_cache_dir() -> PathBuf {
