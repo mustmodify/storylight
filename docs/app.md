@@ -189,6 +189,22 @@ Develop's viewport — see `viewport_wndproc` — since that view's photo area
 isn't part of the DOM at all); double-click or Enter opens Develop. Frames
 drag into piles from here too.
 
+**On the collection grid itself** (drawer closed): P/X/U and a right-click menu
+flag every frame in the selected cards, and rubber-band select spans piles and
+single photos together (`applyGridFlag`/`showGridMenu`/`paintGridFlags` — a card
+shows ⚑/✕ for a single, pick/reject counts for a pile). Clicking a **single-image
+card opens Develop directly** rather than an empty drawer; single photos are
+deliberately not nameable. Collection/tile **dates come from EXIF capture time**
+(`captured_range_under`), not mtime, so a copied folder no longer redates itself
+(#60) — falling back to mtime until the metadata pass has run.
+
+On collection open, two background passes (below-normal, incremental) read each
+frame once and store it in the catalog: a **metadata pass** (`library_exif` →
+camera/lens/ISO/shutter/focal/orientation/capture time) and an
+**image-analysis pass** (`library_image_stats` → exposure/contrast/clipping/
+chroma/colour balance from the preview). Both feed the auto-tags (#120) and the
+MCP `search_by_tag`; neither blocks anything on screen.
+
 ### Develop (`crates/pipeline`, `ui/develop.js`)
 
 The Phase 0 walking skeleton, now proven: a native Win32 child window inside the
@@ -248,6 +264,17 @@ Opening an image from a grouping keeps a back-link: `← grouping`, `‹ n of m 
 arrow keys to step, Esc to return. Develop is only ever entered this way (or
 via `stepDevelop`) — there is no standalone file picker into Develop.
 
+Opening a photo splits into `Viewport::decode_raw` (the ~800 ms CPU raw decode,
+`Send`, so it can run off-thread) and `load_decoded` (the ~60 ms GPU upload).
+**Decode-ahead**: opening a pile frame kicks off a background decode of its
+neighbours (a small bounded `DecodeCache`, below-normal priority), so
+arrow-stepping through a pile is near-instant (~30–60 ms) instead of paying the
+full decode each time; a cold jump to an un-neighboured frame still pays ~800 ms.
+(An earlier "show the embedded preview first" open was tried and reverted — the
+camera JPEG differs in colour and crop from our render, so it popped and shifted
+on swap; the viewport preview mechanism it added is left dormant for a future
+our-render preview.)
+
 A 256-bucket RGB+luma histogram sits above the sliders, computed by a GPU
 compute pass (`histogram.wgsl`) sharing the exact colour-grading math the
 display shader paints — both are built by concatenating
@@ -263,7 +290,7 @@ GPU readback is too costly to do on every frame of a drag.
 
 | What | Where |
 |---|---|
-| Everything persistent (names, merges, splits, imports, flags, piles, recents, settings, develop edits) | `%APPDATA%\Storylight\catalog.slcat` (WAL SQLite; see docs/architecture/data.md) |
+| Everything persistent (names, merges, splits, imports, flags, piles, recents, settings, develop edits, **per-photo camera info (EXIF) + develop-state analysis**) | `%APPDATA%\Storylight\catalog.slcat` (WAL SQLite; see docs/architecture/data.md) |
 | Flags + develop edits, mirrored for interop/recovery | `IMG_1234.xmp` sidecars next to each raw |
 | Thumbnail cache | `%LOCALAPPDATA%\Storylight\thumbs\<blake3>.jpg` |
 | Sharpness scores | `%LOCALAPPDATA%\Storylight\sharpness\<hash>.txt` |
@@ -304,3 +331,14 @@ of here — this list is what's built but incomplete or approximate.
 - New-collection MOVES originals (copy-verify-then-delete); tested for safety by the review workflow but not yet exercised on a real cross-volume move.
 - Frame drag-to-stack "moves" via a union pile; built without live testing.
 - Library state is in memory: reopening the app returns to the library root.
+- **Auto-tags are camera-fact + develop-state only.** On opening a collection,
+  two background passes read each frame once and store the results: a metadata
+  pass (camera/lens/ISO/shutter/focal/orientation/capture time) and an
+  image-analysis pass (exposure, contrast, clipping, chroma, colour balance,
+  measured from the preview). Tags are *derived on read* from those — camera-fact
+  (`wide`/`tall`, `telephoto`, `low-light`, `night`, …) and develop-state
+  (`underexposed`, `flat`, `muted`, `warm-cast`, …), searchable via the MCP
+  `search_by_tag`. Two limits: the develop-state tags read the camera JPEG
+  preview, so they describe how a frame looks *as shot* (coarse for absolute raw
+  latitude), their thresholds are first-pass, and the **scene tags** (`face`,
+  `landscape`, `silhouette`, …) aren't built — they need the local model (#80/#81).

@@ -41,7 +41,13 @@ catalog ─┬─ collection (a folder on disk = one imported shoot)
 - `collections` — path (UNIQUE NOCASE), display name, source (`import` or
   `registered`).
 - `photos` — path (UNIQUE NOCASE, stored lowercased), flag (−1/0/1),
-  `label_slot`, `xmp_dirty`, collection back-reference.
+  `label_slot`, `xmp_dirty`, collection back-reference, plus per-photo analysis
+  written by the background passes: `captured_at` (EXIF capture time, v8),
+  `camera_model` + `exif` (a JSON blob of camera/lens/ISO/shutter/focal/…, v10),
+  and `stats` (a JSON blob of develop-state analysis — exposure/contrast/clipping/
+  chroma/colour, v11). All four are **non-content** (intrinsic metadata, not user
+  edits) — writing them never moves `edited_at` or dirties the sidecar. Tags
+  (#120) derive from `exif`/`stats` on read; nothing stores the tags themselves.
 - `labels` — slots 1..8: a swatch `color` and a user-nameable `name`
   ("Good", "Come back to this"); renaming is per-catalog and never touches
   photos. Schema + seeding only so far — the labeling UI is a later feature.
@@ -95,8 +101,16 @@ not stamp.
 see the `piles` note above). v8 adds `photos.captured_at` (EXIF capture time in
 unix seconds, nullable until loaded), so a collection can be shown from storage
 without re-deriving times; it is deliberately **not** an `EDITED_BY` content
-column — writing it must not bump `edited_at` or dirty the sidecar. Current
-schema version is **8**.
+column — writing it must not bump `edited_at` or dirty the sidecar.
+
+**Schema v9–v11** (2026-08-22): **v9** rebuilds `develop_edits` to restore the
+`DEFAULT (unixepoch())` on `updated_at` — a catalog created before the base
+schema gained that default had a `NOT NULL` column with no default, so the first
+develop edit to each photo failed (`NOT NULL constraint failed`) and was silently
+dropped; SQLite can't ALTER a column default, hence a table rebuild. **v10** adds
+`photos.camera_model` + `photos.exif`; **v11** adds `photos.stats` — the analysis
+blobs above, both non-content. Current schema version is **11**; a new migration
+is **v12+**.
 
 **Why triggers and not the call sites** (decided 2026-08-09, don't re-litigate):
 Rails stamps timestamps in code because ActiveRecord is a single door every
