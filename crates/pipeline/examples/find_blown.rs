@@ -131,43 +131,50 @@ fn main() {
     let n = files.len();
     eprintln!("scanning {n} raw files under {root} …");
 
-    let done = AtomicUsize::new(0);
-    let mut reports: Vec<Report> = files
-        .par_iter()
-        .filter_map(|p| {
-            let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| analyze(p)))
-                .ok()
-                .flatten();
-            let d = done.fetch_add(1, Ordering::Relaxed) + 1;
-            if d % 200 == 0 {
-                eprintln!("  {d}/{n} …");
-            }
-            r
-        })
-        .collect();
-
-    reports.retain(|r| r.clip >= min_clip);
-    reports.sort_by(|a, b| b.clip.partial_cmp(&a.clip).unwrap_or(std::cmp::Ordering::Equal));
-
-    println!(
-        "\n{:>6}  {:>5} {:>5} {:>5}  {:>5}  {:<8} {:<24} PATH",
-        "clip%", "R%", "G%", "B%", "MP", "type", "camera"
-    );
-    for r in reports.iter().take(top) {
-        println!(
-            "{:6.2}  {:5.1} {:5.1} {:5.1}  {:5.1}  {:<8} {:<24} {}",
-            r.clip,
-            r.rclip,
-            r.gclip,
-            r.bclip,
-            r.mp,
-            if r.neutral { "neutral" } else { "colour" },
-            r.camera,
-            r.path.display()
+    let _ = top; // streaming prints every candidate; sort/head the output afterwards
+    use std::io::Write;
+    let out = std::sync::Mutex::new(std::io::stdout());
+    {
+        let mut w = out.lock().unwrap();
+        // A leading marker column so candidate rows are greppable ("^HIT") apart
+        // from any stray output, and the file survives a mid-scan OOM abort (one
+        // corrupt raw with a bogus dimension header makes rawler try a huge
+        // allocation, which aborts — uncatchable — so results are streamed+flushed).
+        let _ = writeln!(
+            w,
+            "{:<4} {:>6}  {:>5} {:>5} {:>5}  {:>6}  {:<8} {:<24} PATH",
+            "", "clip%", "R%", "G%", "B%", "MP", "type", "camera"
         );
+        let _ = w.flush();
     }
-    eprintln!(
-        "\n{} of {n} files had clip% >= {min_clip}  (neutral = a blown sky, the magenta case)",
-        reports.len()
-    );
+
+    let done = AtomicUsize::new(0);
+    files.par_iter().for_each(|p| {
+        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| analyze(p)))
+            .ok()
+            .flatten();
+        let d = done.fetch_add(1, Ordering::Relaxed) + 1;
+        if d % 500 == 0 {
+            eprintln!("  {d}/{n} …");
+        }
+        if let Some(rep) = r {
+            if rep.clip >= min_clip {
+                let mut w = out.lock().unwrap();
+                let _ = writeln!(
+                    w,
+                    "HIT  {:6.2}  {:5.1} {:5.1} {:5.1}  {:6.1}  {:<8} {:<24} {}",
+                    rep.clip,
+                    rep.rclip,
+                    rep.gclip,
+                    rep.bclip,
+                    rep.mp,
+                    if rep.neutral { "neutral" } else { "colour" },
+                    rep.camera,
+                    rep.path.display()
+                );
+                let _ = w.flush();
+            }
+        }
+    });
+    eprintln!("\ndone: scanned {n} files (candidates streamed above, min-clip {min_clip})");
 }
