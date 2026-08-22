@@ -350,14 +350,16 @@
     .home-photo .art {
       background: #15151a; overflow: hidden; border-color: #26262b;
       display: flex; flex-direction: column;
-      /* A single frame of film reads better clearly smaller than the collection
-         and pile tiles — scaled 20% down, centred in its cell, and springing
-         back to full size on hover. */
-      transform: scale(.8);
+      /* A single frame of film reads a touch smaller than the collection and
+         pile tiles, but sits HIGH in its cell rather than dead-centre (JW) —
+         grown to ~90% and nudged up so its top comes ~half way to the cell edge,
+         springing to full size in place on hover. */
+      transform: translateY(-4%) scale(.9);
       transition: transform .16s ease;
     }
-    /* Grow on hover, but don't let the generic tile-hover brighten the film edge. */
-    .home-photo:hover .art { transform: scale(1); border-color: #26262b; }
+    /* Grow on hover, but don't let the generic tile-hover brighten the film edge;
+       keep the upward lean so it grows in place instead of dropping to centre. */
+    .home-photo:hover .art { transform: translateY(-4%) scale(1); border-color: #26262b; }
     .home-photo .holes {
       flex: 0 0 20px;
       background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='24' height='20'%3E%3Crect x='7' y='6' width='10' height='8' rx='2' fill='%23d8d6d2'/%3E%3C/svg%3E");

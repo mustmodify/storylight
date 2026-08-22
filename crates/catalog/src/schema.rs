@@ -27,7 +27,7 @@ use anyhow::{bail, Context, Result};
 use rusqlite::{Connection, OptionalExtension, Transaction};
 
 /// The schema this build writes and understands.
-pub const CURRENT_VERSION: i64 = 8;
+pub const CURRENT_VERSION: i64 = 9;
 
 /// Bring `conn` up to [`CURRENT_VERSION`], or explain why it cannot.
 pub fn migrate(conn: &mut Connection, db_path: &std::path::Path) -> Result<()> {
@@ -103,6 +103,7 @@ fn apply(tx: &Transaction, version: i64) -> Result<()> {
         6 => v6_edited_at(tx),
         7 => v7_draft_piles(tx),
         8 => v8_captured_at(tx),
+        9 => v9_develop_edits_default(tx),
         other => bail!("no migration defined for schema v{other}"),
     }
 }
@@ -524,6 +525,70 @@ fn v8_captured_at(tx: &Transaction) -> Result<()> {
     if !has_column(tx, "photos", "captured_at")? {
         tx.execute("ALTER TABLE photos ADD COLUMN captured_at INTEGER", [])?;
     }
+    Ok(())
+}
+
+/// v9 — restore the `DEFAULT (unixepoch())` on `develop_edits.updated_at`.
+///
+/// Catalogs created before the base schema gained that default kept an
+/// `updated_at INTEGER NOT NULL` column with **no default** — `CREATE TABLE IF
+/// NOT EXISTS` never retrofits an existing table. `develop_set`'s insert doesn't
+/// supply `updated_at` (it's meant to be DB-stamped), and the `AFTER INSERT`
+/// stamp trigger can't help because SQLite checks NOT NULL *during* the insert,
+/// before the trigger runs — so every first edit to a photo died with
+/// "NOT NULL constraint failed: develop_edits.updated_at", silently dropped.
+///
+/// SQLite can't ALTER a column default, so rebuild the table to the current base
+/// shape and re-create its four triggers (standardised to **seconds** — an older
+/// catalog's `stamp_insert` still emitted the pre-migration millisecond form).
+/// The *update* path was never broken: `stamp_update` bumps `updated_at` on any
+/// update that didn't set it, which covers `develop_set`'s ON CONFLICT branch.
+/// Idempotent — a catalog already on the good shape rebuilds to the same thing;
+/// the table is small (one row per edited photo). The ladder backs the catalog
+/// up to `.pre-v9` before this runs.
+fn v9_develop_edits_default(tx: &Transaction) -> Result<()> {
+    tx.execute_batch(
+        r#"
+        CREATE TABLE develop_edits_new (
+          path TEXT PRIMARY KEY COLLATE NOCASE,
+          params TEXT NOT NULL,
+          params_version INTEGER NOT NULL DEFAULT 1,
+          created_at INTEGER NOT NULL DEFAULT (unixepoch()),
+          updated_at INTEGER NOT NULL DEFAULT (unixepoch()),
+          edited_at REAL NOT NULL DEFAULT (unixepoch('subsec')),
+          xmp_dirty INTEGER NOT NULL DEFAULT 1);
+
+        INSERT INTO develop_edits_new(path, params, params_version, created_at, updated_at, edited_at, xmp_dirty)
+        SELECT path, params, params_version,
+               COALESCE(created_at, unixepoch()),
+               COALESCE(updated_at, unixepoch()),
+               COALESCE(edited_at, unixepoch('subsec')),
+               xmp_dirty
+          FROM develop_edits;
+
+        DROP TABLE develop_edits;
+        ALTER TABLE develop_edits_new RENAME TO develop_edits;
+
+        CREATE TRIGGER develop_edits_stamp_insert AFTER INSERT ON develop_edits
+          WHEN NEW.created_at IS NULL OR NEW.updated_at IS NULL
+          BEGIN UPDATE develop_edits
+                  SET created_at = COALESCE(NEW.created_at, unixepoch()),
+                      updated_at = COALESCE(NEW.updated_at, unixepoch())
+                WHERE rowid = NEW.rowid; END;
+
+        CREATE TRIGGER develop_edits_stamp_update AFTER UPDATE ON develop_edits
+          WHEN NEW.updated_at IS OLD.updated_at
+          BEGIN UPDATE develop_edits SET updated_at = unixepoch() WHERE rowid = NEW.rowid; END;
+
+        CREATE TRIGGER develop_edits_edited_insert AFTER INSERT ON develop_edits
+          WHEN NEW.edited_at IS NULL
+          BEGIN UPDATE develop_edits SET edited_at = unixepoch('subsec') WHERE rowid = NEW.rowid; END;
+
+        CREATE TRIGGER develop_edits_edited AFTER UPDATE OF params, params_version ON develop_edits
+          WHEN NEW.edited_at IS OLD.edited_at
+          BEGIN UPDATE develop_edits SET edited_at = unixepoch('subsec') WHERE rowid = NEW.rowid; END;
+        "#,
+    )?;
     Ok(())
 }
 
