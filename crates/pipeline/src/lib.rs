@@ -1604,20 +1604,107 @@ mod tests {
         let gpu =
             run_gpu_demosaic(&device, &queue, data, raw.width as u32, raw.height as u32, uniform, &look);
 
+        // Value-scaled tolerance: the Rgba16Float target's resolution is relative,
+        // and highlight reconstruction lifts clipped channels into the range where
+        // one f16 step exceeds a flat 0.002. See gpu_demosaic_parity_live_tests.
         let mut worst = 0.0f32;
         for i in 0..(w * h) as usize {
             for c in 0..3 {
-                let diff = (gpu[i * 4 + c] - cpu_rgb[i * 3 + c]).abs();
+                let cpu_v = cpu_rgb[i * 3 + c];
+                let tol = 0.002 + cpu_v.abs() * 0.0015;
+                let diff = (gpu[i * 4 + c] - cpu_v).abs();
                 worst = worst.max(diff);
                 assert!(
-                    diff <= 0.002,
-                    "pixel {i} ch{c}: gpu {} vs cpu {}",
-                    gpu[i * 4 + c],
-                    cpu_rgb[i * 3 + c]
+                    diff <= tol,
+                    "pixel {i} ch{c}: gpu {} vs cpu {cpu_v} (tol {tol})",
+                    gpu[i * 4 + c]
                 );
             }
         }
         eprintln!("real-raw parity: {w}×{h}, worst channel diff {worst}");
+    }
+
+    /// Real-raw GPU/CPU parity over the gitignored `live-tests/` corpus (#127):
+    /// a spread of actually-blown Canon frames (R5 CR3, 5D3/40D CR2 — neutral
+    /// skies plus a coloured highlight). This enforces the highlight-
+    /// reconstruction mirror on *real* clipped data, not just synthetic pixels.
+    /// Skips cleanly when the dir is empty (fresh clones, CI), so nothing here
+    /// depends on the files being present. See live-tests/README.md.
+    #[test]
+    fn gpu_demosaic_parity_live_tests() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("live-tests");
+        let exts = ["cr3", "cr2", "crw", "nef", "arw", "raf", "rw2", "orf", "pef"];
+        let mut raws: Vec<std::path::PathBuf> = std::fs::read_dir(&dir)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| {
+                p.extension()
+                    .and_then(|x| x.to_str())
+                    .map(|x| exts.contains(&x.to_ascii_lowercase().as_str()))
+                    .unwrap_or(false)
+            })
+            .collect();
+        raws.sort();
+        if raws.is_empty() {
+            eprintln!("skipping: no raws in {}", dir.display());
+            return;
+        }
+        let Some((device, queue)) = gpu_device() else {
+            eprintln!("skipping: no DX12 adapter");
+            return;
+        };
+
+        for path in &raws {
+            let name = path.file_name().unwrap().to_string_lossy().into_owned();
+            let raw = rawler::decode_file(path).expect("decode live-test raw");
+            if raw.cpp != 1 {
+                eprintln!("skip (not Bayer): {name}");
+                continue;
+            }
+            let data: &[u16] = match &raw.data {
+                rawler::RawImageData::Integer(d) => &d[..],
+                rawler::RawImageData::Float(_) => {
+                    eprintln!("skip (float): {name}");
+                    continue;
+                }
+            };
+            let (cpu_rgb, w, h) = demosaic_half(&raw).expect("cpu demosaic");
+            let profile = color::camera_neutral(&raw);
+            let (look, _) = pack_look(&profile);
+            let uniform = demosaic_uniform(&raw, w, h, &profile);
+            let gpu = run_gpu_demosaic(
+                &device,
+                &queue,
+                data,
+                raw.width as u32,
+                raw.height as u32,
+                uniform,
+                &look,
+            );
+
+            // The GPU target is Rgba16Float, whose resolution is RELATIVE — one
+            // f16 step at value 4 is ~0.004. Highlight reconstruction lifts clipped
+            // channels to exactly those high values, so parity uses a value-scaled
+            // tolerance (a small absolute floor + ~0.15% of the value) rather than a
+            // flat 0.002 that only ever fit the low synthetic range.
+            let mut worst = 0.0f32;
+            for i in 0..(w * h) as usize {
+                for c in 0..3 {
+                    let cpu_v = cpu_rgb[i * 3 + c];
+                    let tol = 0.002 + cpu_v.abs() * 0.0015;
+                    let diff = (gpu[i * 4 + c] - cpu_v).abs();
+                    worst = worst.max(diff);
+                    assert!(
+                        diff <= tol,
+                        "{name}: pixel {i} ch{c}: gpu {} vs cpu {cpu_v} (tol {tol})",
+                        gpu[i * 4 + c]
+                    );
+                }
+            }
+            eprintln!("live parity OK: {name:<16} {w}×{h}  worst {worst:.5}");
+        }
     }
 
     /// The same parity check, but through an Adobe profile — matrix, hue/sat
