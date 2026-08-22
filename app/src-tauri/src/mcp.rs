@@ -218,6 +218,21 @@ fn tools() -> Value {
                 "required": ["collection_id", "filenames"],
                 "additionalProperties": false
             }
+        },
+        {
+            "name": "update_frame",
+            "description":
+                "Set or clear a frame's pick/reject flag - the P/X/U cull, from an assistant. Pass flag: 'pick', 'reject', or null (clear/unflag). Writes the catalog flag (queued for the XMP sidecar) and fires the same event the culling UI does, so a running app repaints; reversible. This is the one MCP tool that changes your library - use it only when you mean to flag.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "collection_id": { "type": "string", "description": "The collection's id from list_collections (a uuid)." },
+                    "filenames": { "type": "array", "items": { "type": "string" }, "description": "Frame filenames within the collection to flag." },
+                    "flag": { "type": ["string", "null"], "description": "'pick', 'reject', or null (also 'clear'/'unflagged') to remove the flag." }
+                },
+                "required": ["collection_id", "filenames", "flag"],
+                "additionalProperties": false
+            }
         }
     ])
 }
@@ -768,6 +783,64 @@ fn render_frames(
     Ok(text_reply(out_txt))
 }
 
+/// Set or clear the pick/reject flag on frames (the P/X/U cull) from an
+/// assistant. The one MCP tool that WRITES: it updates catalog flags in one
+/// transaction (marking them dirty for the XMP drain, exactly as the UI's own
+/// `library_set_flag` does) and publishes the same `flag/set` bus event, so a
+/// running app repaints live. Reversible: flag 0 (null/clear) returns a frame to
+/// unflagged. Attribution: `set_flag` takes no actor yet, so this records the
+/// same flag a person would - not "set by assistant" (TODO #55's attrib contract).
+fn update_frame(cat: &Catalog, collection_id: &str, filenames: &[String], flag: i8) -> Result<Value, String> {
+    let dir = collection_dir(cat, collection_id)?;
+    if filenames.is_empty() {
+        return Err("filenames is required (one or more frame filenames to flag).".into());
+    }
+    // Resolve to absolute paths, skipping any not actually in the collection so a
+    // typo never writes an orphan flag row for a path with no file.
+    let mut paths: Vec<String> = Vec::new();
+    let mut missing: Vec<String> = Vec::new();
+    for name in filenames {
+        let p = std::path::Path::new(&dir).join(name);
+        if p.is_file() {
+            paths.push(p.to_string_lossy().into_owned());
+        } else {
+            missing.push(name.clone());
+        }
+    }
+    if paths.is_empty() {
+        return Err(format!("None of those frames are in this collection: {}", missing.join(", ")));
+    }
+    // One transaction for the whole set (all-or-nothing), like the UI's flag path.
+    cat.transaction(|tx| {
+        for p in &paths {
+            tx.set_flag(p, flag)?;
+        }
+        Ok(())
+    })
+    .map_err(|e| e.to_string())?;
+    // The same milestone-shaped event the culling UI fires, so a live app repaints.
+    crate::bus_bridge::publish("flag/set", json!({ "count": paths.len(), "flag": flag }));
+
+    let word = match flag {
+        1 => "pick",
+        -1 => "reject",
+        _ => "unflagged",
+    };
+    let mut out = format!(
+        "Set {} frame(s) to '{word}' in {}:\n",
+        paths.len(),
+        pathkey::display(&dir)
+    );
+    for name in filenames.iter().filter(|n| !missing.contains(n)) {
+        out.push_str(&format!("  {name} -> {word}\n"));
+    }
+    if !missing.is_empty() {
+        out.push_str(&format!("\nNot found (skipped): {}\n", missing.join(", ")));
+    }
+    out.push_str("\nWrote the catalog flag and queued it for the XMP sidecar; reversible with flag null/clear.\n");
+    Ok(text_reply(out))
+}
+
 /// Build the reply to one request, or `None` for a notification (which must
 /// never be answered — an id-less message gets no response at all).
 fn respond(msg: &Value, ctx: &McpCtx) -> Option<Value> {
@@ -887,6 +960,39 @@ fn respond(msg: &Value, ctx: &McpCtx) -> Option<Value> {
                                 int("long_edge").unwrap_or(2048).clamp(256, 8192) as u32,
                                 text("out_dir"),
                             )
+                        }
+                    }
+                    None => Err("collection_id is required (see list_collections).".into()),
+                },
+                Some("update_frame") => match text("collection_id") {
+                    Some(id) => {
+                        let names = strings("filenames");
+                        // `flag` accepts a string or JSON null; absent is an error.
+                        let flag = match args.and_then(|a| a.get("flag")) {
+                            None => None,
+                            Some(f) if f.is_null() => Some(0i8),
+                            Some(f) => match f.as_str().map(|s| s.trim().to_ascii_lowercase()) {
+                                Some(s) if s == "pick" || s == "picked" || s == "p" => Some(1),
+                                Some(s) if s == "reject" || s == "rejected" || s == "x" => Some(-1),
+                                Some(s)
+                                    if s == "clear" || s == "none" || s == "unflagged"
+                                        || s == "u" || s.is_empty() =>
+                                {
+                                    Some(0)
+                                }
+                                _ => Some(i8::MIN), // sentinel: present but unrecognized
+                            },
+                        };
+                        if names.is_empty() {
+                            Err("filenames is required (one or more frame filenames).".into())
+                        } else {
+                            match flag {
+                                None => Err("flag is required: 'pick', 'reject', or null (clear).".into()),
+                                Some(v) if v == i8::MIN => {
+                                    Err("flag must be 'pick', 'reject', or null (clear).".into())
+                                }
+                                Some(v) => update_frame(&ctx.catalog, id, &names, v),
+                            }
                         }
                     }
                     None => Err("collection_id is required (see list_collections).".into()),
