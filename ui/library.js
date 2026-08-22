@@ -278,6 +278,74 @@ function stackSheets(paths, seed) {
     .join("");
 }
 
+// -------------------------------------------------- collection stack view prefs
+//
+// Pure per-client display settings for the packed collection grid (Settings ›
+// Collection view). Kept in localStorage — no catalog/Rust round-trip — so they
+// apply live and never block on a save. See STYLE.md and the welcome packer
+// (TILE_TIERS / packHeight / collectionTileSize) this grid reuses.
+const COLL_UNIT = 58;   // px per grid cell (JW-tuned)
+const COLL_GAP = 8;     // px between cells
+const COLL_PAD = 9;     // breathing room inside each cell (the "spacing" JW liked)
+// A wide landscape reads as tilted at a bigger angle than a tall portrait, so it
+// leans MORE: JW settled on portrait 6.5° / landscape 12°. The "tilt" pref is the
+// portrait lean; landscape derives from this ratio.
+const COLL_LAND_RATIO = 12 / 6.5;
+const COLL_TILT_BASE = 14; // scatterAngles' own max magnitude, what --tscale scales against
+const COLL_DEFAULTS = { shape: "conform", style: "dishevel", tilt: 6.5, offset: 7 };
+
+function collPref(k) {
+  try { const v = localStorage.getItem("sl.coll." + k); if (v != null) return v; } catch {}
+  return COLL_DEFAULTS[k];
+}
+function collSettings() {
+  return {
+    shape: collPref("shape"),                 // conform | actual
+    style: collPref("style"),                 // dishevel | neat
+    tilt: Number(collPref("tilt")),           // portrait tilt (deg); landscape derives
+    offset: Number(collPref("offset")),       // neat stagger (px)
+  };
+}
+
+/// The sheets of a collection stack, honouring the Collection-view prefs. Like
+/// stackSheets, but: disheveled sheets carry the RAW scatter angle in `--a` and
+/// rotate by `calc(var(--a) * var(--tscale))`, so per-orientation tilt is a CSS
+/// variable the tile flips (`.grouping.portrait`) without a re-render; neat
+/// sheets are a uniform translate stagger. Shape (conform/actual) is a CSS
+/// object-fit switch on `.groupings.packed`.
+function collStackSheets(paths, seed) {
+  const cfg = collSettings();
+  const p = (paths || []).filter(Boolean);
+  const n = p.length;
+  const angles = scatterAngles(seed, n); // signed magnitudes ~4..14, cover (last) = 0
+  return p
+    .map((path, i) => {
+      let sty, da;
+      if (cfg.style === "neat") {
+        const step = (n - 1 - i) * cfg.offset; // cover (top) at 0, sheets stagger behind
+        sty = `transform:translate(${step}px, ${step}px)`;
+        da = 0; // no rotation, so hover-scrub shouldn't rotate either
+      } else {
+        // Raw scatter angle in --a; the tile's --tscale scales it per orientation.
+        // data-a stays RAW — wireStackScrub multiplies it by the live --tscale.
+        sty = `--a:${angles[i]}deg;transform:rotate(calc(var(--a) * var(--tscale, 0.7)))`;
+        da = angles[i];
+      }
+      return `<div class="sheet" data-a="${da}" style="${sty};z-index:${i + 1}">
+           <img class="thumb ph" loading="lazy" decoding="async" src="${esc(thumbSrc(path))}" draggable="false" data-path="${esc(path)}" alt="">${decodeBadge(path)}</div>`;
+    })
+    .join("");
+}
+
+// Per-render histogram of pile counts (for the size tier) — set by renderCollection.
+let collTierHist = null;
+/// The footprint tier (TILE_TIERS entry) for a pile, by its photo count — the
+/// welcome screen's own count→size mapping, applied to piles.
+function collTierFor(g) {
+  const name = collTierHist ? tierForBin(collTierHist.bin(g.count || 1)) : "medium";
+  return TILE_TIERS[name];
+}
+
 async function showLibrary() {
   showView("library");
   if (openCollection) renderCollection();
@@ -767,7 +835,7 @@ function pileSheets(g) {
 /// out so the full render and the live streaming update build identical cards.
 function groupingInnerHtml(g) {
   // Up to 5 sheets so a big pile reads as a stack; cover = the ranked winner.
-  const pile = stackSheets(pileSheets(g), g.seed);
+  const pile = collStackSheets(pileSheets(g), g.seed);
   // A pile shows its count as the label (naming one keeps it); a single image
   // needs no "1 image" label.
   const label = g.name
@@ -789,7 +857,12 @@ function groupingInnerHtml(g) {
 }
 
 function groupingCardHtml(g) {
-  return `<div class="grouping" data-key="${esc(g.key)}">${groupingInnerHtml(g)}</div>`;
+  // Footprint tier by pile count; the tile spans its landscape cells by default
+  // and probeOrientation swaps it to the portrait span once the frames report
+  // their real dimensions (the dense grid re-packs around it).
+  const t = collTierFor(g);
+  const span = `grid-column:span ${t.wL};grid-row:span ${t.hL}`;
+  return `<div class="grouping" data-key="${esc(g.key)}" style="${span}">${groupingInnerHtml(g)}</div>`;
 }
 
 /// Stamp each rendered card with the set of filenames it holds, so the next
@@ -980,8 +1053,17 @@ function applyPartialLive(next) {
     el.className = "grouping arriving";
     el.dataset.key = g.key;
     el.__frames = frameSetOf(g);
+    // Packed grid: give the new tile its footprint span (and probe orientation)
+    // so it arrives at full size, not a stray 1x1 cell.
+    const t = collTierFor(g);
+    el.style.gridColumn = `span ${t.wL}`;
+    el.style.gridRow = `span ${t.hL}`;
     el.innerHTML = groupingInnerHtml(g);
     container.appendChild(el);
+    if ((g.count || 1) > 1) {
+      const sample = sampleAcross(g.frames || [], 6).map((f) => f.path).filter(Boolean);
+      probeOrientation(el, sample, t.wP, t.hP);
+    }
     touched.push(g);
     requestAnimationFrame(() => el.classList.remove("arriving"));
   }
@@ -1126,11 +1208,38 @@ function renderCollection(keepLoupe = false) {
 
   const childSection = childCollectionsHtml();
 
+  // Welcome-engine packed layout: fixed square cells, dense flow, each pile a
+  // footprint tier by count (collTierFor). Geometry mirrors renderHome; cells
+  // are a fixed unit (centred), and per-orientation tilt rides on --tscale.
+  const cfg = collSettings();
+  collTierHist = buildCountHistogram(groupings.map((g) => g.count || 1));
+  const lb = $("library-body");
+  const csz = getComputedStyle(lb);
+  const padX = parseFloat(csz.paddingLeft) + parseFloat(csz.paddingRight) || 52;
+  const availW = Math.max(240, lb.clientWidth - padX);
+  const cols = Math.max(4, Math.floor((availW + COLL_GAP) / (COLL_UNIT + COLL_GAP)));
+  const landTilt = cfg.tilt * COLL_LAND_RATIO;
+  const gridVars =
+    `--coll-cols:${cols};--coll-unit:${COLL_UNIT}px;--coll-gap:${COLL_GAP}px;` +
+    `--coll-pad:${COLL_PAD}px;--tscale-l:${(landTilt / COLL_TILT_BASE).toFixed(3)};` +
+    `--tscale-p:${(cfg.tilt / COLL_TILT_BASE).toFixed(3)}`;
+
   const body = groupings.map(groupingCardHtml).join("");
 
-  $("library-body").innerHTML =
-    head + childSection + `<div class="groupings">${body}</div>`;
+  lb.innerHTML =
+    head + childSection +
+    `<div class="groupings packed" data-shape="${cfg.shape}" style="${gridVars}">${body}</div>`;
   tagGroupingFrames();
+  // Decide each pile's orientation from a spread of its frames, off-DOM (same as
+  // welcome's collection tiles) — a mostly-portrait pile swaps to the portrait
+  // footprint and the dense grid re-packs around it.
+  document.querySelectorAll("#library-body .groupings.packed > .grouping").forEach((el) => {
+    const g = groupings.find((x) => x.key === el.dataset.key);
+    if (!g || (g.count || 1) <= 1) return;
+    const t = collTierFor(g);
+    const sample = sampleAcross(g.frames || [], 6).map((f) => f.path).filter(Boolean);
+    probeOrientation(el, sample, t.wP, t.hP);
+  });
 
   wireChildCollections();
   $("reset-groupings").onclick = async () => {
@@ -2879,8 +2988,12 @@ function wireStackScrub(tile, samplePaths) {
   // it to the front shows it at exactly the angle it sits at in the pile.
   const angleFor = (third) => {
     const sh = sheets[idxs[third]];
-    const a = sh && sh.dataset.a;
-    return a != null ? `${a}deg` : "0deg";
+    if (!sh || sh.dataset.a == null) return "0deg";
+    // data-a is the RAW angle; the packed collection grid scales it per
+    // orientation via --tscale (unset elsewhere, so welcome stays 1:1).
+    const raw = parseFloat(sh.dataset.a) || 0;
+    const ts = parseFloat(getComputedStyle(sh).getPropertyValue("--tscale")) || 1;
+    return `${(raw * ts).toFixed(2)}deg`;
   };
   const topSheet = tile.querySelector(".sheet:last-child");
   const topImg = topSheet && topSheet.querySelector("img");
