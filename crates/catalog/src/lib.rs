@@ -1099,11 +1099,15 @@ impl Catalog {
     /// `(canonical path, exif_json)`. Feeds tag search / per-photo info — the
     /// caller derives tags from the blob (one derivation, in Rust).
     pub fn exif_under(&self, dir: &str) -> Result<Vec<(String, String)>> {
-        let prefix = pathkey::dir_prefix(dir);
         let conn = self.reader();
         let row = |r: &rusqlite::Row| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?));
-        let rows: Vec<(String, String)> = match prefix_upper(&prefix) {
-            Some(upper) => {
+        // An empty dir means "the whole catalog" — skip the prefix entirely
+        // (dir_prefix("") is "/", whose range excludes every real path).
+        let bounds = (!dir.trim().is_empty())
+            .then(|| pathkey::dir_prefix(dir))
+            .and_then(|p| prefix_upper(&p).map(|u| (p, u)));
+        let rows: Vec<(String, String)> = match bounds {
+            Some((prefix, upper)) => {
                 let mut st = conn.prepare(
                     "SELECT path, exif FROM photos WHERE exif IS NOT NULL AND path >= ?1 AND path < ?2 ORDER BY path",
                 )?;

@@ -139,13 +139,13 @@ fn tools() -> Value {
         {
             "name": "search_by_tag",
             "description":
-                "Find photos carrying a camera-fact tag, derived from the EXIF Storylight's index pass reads (no model needed). Known tags: 'wide' / 'tall' (orientation), 'low-light' (high ISO), 'night' (shot 21:00-05:00 local). Pass a collection_id to scope to one shoot, or omit it to search the whole catalog. Read-only. Tags exist only for collections that have been opened in the app at least once (the pass runs in the background on open).",
+                "Find photos carrying a camera-fact tag, derived from the EXIF Storylight's index pass reads (no model needed). Known tags: 'wide'/'tall' (orientation), 'wide-angle'/'telephoto' (focal length), 'low-light' (high ISO), 'long-exposure'/'action' (shutter), 'daylight'/'night' (capture hour). Pass a collection_id to scope to one shoot, or omit it to search the whole catalog. Read-only. Tags exist only for collections that have been opened in the app at least once (the pass runs in the background on open).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "tag": {
                         "type": "string",
-                        "description": "One of: wide, tall, low-light, night."
+                        "description": "One of: wide, tall, wide-angle, telephoto, low-light, long-exposure, action, daylight, night."
                     },
                     "collection_id": {
                         "type": "string",
@@ -354,7 +354,7 @@ fn search_by_tag(
             out.push_str(&format!("... and {} more\n", total - limit));
         }
     } else {
-        out.push_str("\n(The known camera-fact tags are: wide, tall, low-light, night.)\n");
+        out.push_str("\n(The known camera-fact tags are: wide, tall, wide-angle, telephoto, low-light, long-exposure, action, daylight, night.)\n");
     }
     Ok(text_reply(out))
 }
@@ -475,7 +475,7 @@ fn respond(msg: &Value, ctx: &McpCtx) -> Option<Value> {
                         tag,
                         int("limit").unwrap_or(50).clamp(1, 500) as usize,
                     ),
-                    None => Err("tag is required (one of: wide, tall, low-light, night).".into()),
+                    None => Err("tag is required (wide, tall, wide-angle, telephoto, low-light, long-exposure, action, daylight, night).".into()),
                 },
                 other => {
                     return err(-32602, format!("Unknown tool: {}", other.unwrap_or("<none>")))

@@ -204,33 +204,82 @@ pub fn read_exif(p: &Path) -> Option<ExifFacts> {
     .flatten()
 }
 
-/// The camera-fact tags derivable from EXIF alone — no model, no pixels (#120):
-/// `wide`/`tall` from orientation, `low-light` from ISO, `night` from the local
-/// capture hour. The scene tags (face, landscape, silhouette, …) need the model
-/// (#81) and are not here. Lowercase, stable order.
+/// The camera-fact tags derivable from EXIF alone — no model, no pixels (#120).
+/// All from fields already in the stored blob, so adding one here re-tags every
+/// already-indexed photo on the next read (no re-index). The scene tags (face,
+/// landscape, silhouette, …) need the model (#81) and are not here.
+///
+/// - `wide`/`tall`     — orientation (aspect).
+/// - `wide-angle`/`telephoto` — focal length (≤24 mm / ≥135 mm).
+/// - `low-light`       — ISO ≥ 3200.
+/// - `long-exposure`/`action` — shutter (≥1 s / ≤1/1000 s).
+/// - `daylight`/`night` — local capture hour (06–18 / 21–05).
+///
+/// Lowercase, stable order.
 pub fn tags_from_exif(f: &ExifFacts) -> Vec<String> {
     let mut tags: Vec<&'static str> = Vec::new();
+
     // A portrait EXIF orientation (a quarter turn) reads as "tall"; anything else
-    // (including unknown, which is usually the landscape case) as "wide".
+    // (including unknown, usually the landscape case) as "wide".
     match f.orientation {
         Some(5) | Some(6) | Some(7) | Some(8) => tags.push("tall"),
         _ => tags.push("wide"),
     }
+
+    // Angle of view from focal length (full-frame). Normal-ish lengths get no tag.
+    if let Some(mm) = f.focal_mm {
+        if mm <= 24.0 {
+            tags.push("wide-angle");
+        } else if mm >= 135.0 {
+            tags.push("telephoto");
+        }
+    }
+
     if f.iso.is_some_and(|iso| iso >= 3200) {
         tags.push("low-light");
     }
+
+    // Motion from shutter. `shutter` is formatted "1/N" under a second and "Ns"
+    // at or over one second, so its shape is the test.
+    if let Some(s) = f.shutter.as_deref() {
+        if is_long_exposure(s) {
+            tags.push("long-exposure");
+        } else if is_fast_shutter(s) {
+            tags.push("action");
+        }
+    }
+
     // The EXIF capture time is parsed as local (see parse_exif_datetime), so its
-    // hour is the wall-clock hour the shutter fired.
+    // hour is the wall-clock hour the shutter fired. Dawn/dusk (05–06, 18–21)
+    // are deliberately left untagged — neither daylight nor night.
     if let Some(ts) = f.captured_at {
         use chrono::Timelike;
         if let chrono::LocalResult::Single(dt) = Local.timestamp_opt(ts, 0) {
             let h = dt.hour();
             if h >= 21 || h < 5 {
                 tags.push("night");
+            } else if (6..=18).contains(&h) {
+                tags.push("daylight");
             }
         }
     }
+
     tags.into_iter().map(str::to_string).collect()
+}
+
+/// A shutter at or over a second — waterfalls, light trails, night. The `>=1 s`
+/// branch of `rational_shutter` formats as "Ns" (no slash); the sub-second one
+/// as "1/N", so the absence of a slash is the test.
+fn is_long_exposure(shutter: &str) -> bool {
+    shutter.ends_with('s') && !shutter.contains('/')
+}
+
+/// A shutter at or under 1/1000 s — frozen motion (derby, wildlife, a band).
+fn is_fast_shutter(shutter: &str) -> bool {
+    shutter
+        .strip_prefix("1/")
+        .and_then(|d| d.parse::<u32>().ok())
+        .is_some_and(|d| d >= 1000)
 }
 
 fn clean_str(s: &str) -> Option<String> {
