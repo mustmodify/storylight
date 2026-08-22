@@ -680,11 +680,13 @@ fn list_frames(
         return Ok(text_reply(format!("{} holds no media files.", pathkey::display(&dir))));
     }
     let flags = cat.flags_under(&dir).unwrap_or_default();
+    // Tags come from the stored EXIF + develop-state analysis, same as
+    // list_capture_times / search_by_tag (post-#120 refactor).
     let tag_map: std::collections::HashMap<String, Vec<String>> = cat
-        .exif_under(&dir)
+        .analysis_under(&dir)
         .unwrap_or_default()
         .into_iter()
-        .map(|(p, j)| (p, tags_of_json(&j)))
+        .map(|(p, exif, stats)| (p, tags_for(exif.as_deref(), stats.as_deref())))
         .collect();
 
     let mut rows: Vec<(String, i8, String)> = Vec::new();
