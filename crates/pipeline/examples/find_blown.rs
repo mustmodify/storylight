@@ -33,7 +33,27 @@ struct Report {
     neutral: bool, // all three channels clip appreciably -> a blown neutral (sky)
 }
 
+/// Cheap pre-decode guard: a real raw starts with a recognizable container
+/// magic — a TIFF byte-order mark ("II"/"MM": CR2, NEF, ARW, CRW…) or an
+/// ISO-BMFF "ftyp" box (CR3). A corrupt/truncated file (e.g. a zeroed header
+/// from a failed copy, like M:\...\_GP_9399.CR2) has neither, and letting rawler
+/// parse it makes it read bogus dimensions and attempt a multi-GB allocation
+/// that ABORTS the process — uncatchable, so it must be refused up front. This
+/// is the guard the app's decode sites need too (#127 poison-file follow-up).
+fn looks_like_raw(path: &Path) -> bool {
+    let mut hdr = [0u8; 16];
+    match std::fs::File::open(path).and_then(|mut f| std::io::Read::read(&mut f, &mut hdr)) {
+        Ok(n) if n >= 12 => {
+            &hdr[0..2] == b"II" || &hdr[0..2] == b"MM" || &hdr[4..8] == b"ftyp"
+        }
+        _ => false,
+    }
+}
+
 fn analyze(path: &Path) -> Option<Report> {
+    if !looks_like_raw(path) {
+        return None; // corrupt/unrecognizable header — would OOM rawler
+    }
     let raw = rawler::decode_file(path).ok()?;
     if raw.cpp != 1 {
         return None; // Bayer mosaics only
@@ -107,11 +127,15 @@ fn main() {
             std::process::exit(2);
         }
     };
-    let (mut top, mut min_clip) = (60usize, 0.2f32);
+    let (mut top, mut min_clip, mut trace) = (60usize, 0.2f32, false);
     while let Some(a) = args.next() {
         match a.as_str() {
             "--top" => top = args.next().and_then(|s| s.parse().ok()).unwrap_or(top),
             "--min-clip" => min_clip = args.next().and_then(|s| s.parse().ok()).unwrap_or(min_clip),
+            // Print each path to stderr (flushed) just before decoding it. Run with
+            // RAYON_NUM_THREADS=1 and the LAST "TRY" line before an OOM abort names
+            // the poison file (rawler tries a huge alloc on a bogus dimension header).
+            "--trace" => trace = true,
             other => eprintln!("ignoring unknown arg: {other}"),
         }
     }
@@ -150,6 +174,14 @@ fn main() {
 
     let done = AtomicUsize::new(0);
     files.par_iter().for_each(|p| {
+        if trace {
+            eprintln!("TRY {}", p.display());
+        }
+        if !looks_like_raw(p) {
+            eprintln!("CORRUPT {}", p.display());
+            done.fetch_add(1, Ordering::Relaxed);
+            return;
+        }
         let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| analyze(p)))
             .ok()
             .flatten();
