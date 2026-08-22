@@ -15,6 +15,8 @@ raw-window-handle = "0.6"
 [dev-dependencies]
 image = "0.25"
 half = { version = "2", features = ["bytemuck"] }
+rayon = "1"
+walkdir = "2"
 
 [dev-dependencies.windows]
 version = "0.61"
