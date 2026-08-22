@@ -259,6 +259,19 @@
     .dev-nav button:hover { border-color: var(--dim); }
     .dev-nav button:disabled { opacity: .35; cursor: default; }
     .dev-nav .pos { font-variant-numeric: tabular-nums; min-width: 62px; text-align: center; }
+    /* Breadcrumbs: Collection › Stack › filename. Collection/Stack are text
+       buttons (navigate); the filename is the current, non-clickable leaf. */
+    .dev-nav .crumbs { display: flex; align-items: center; gap: 5px; min-width: 0; }
+    .dev-nav .crumb {
+      background: none; border: 0; color: var(--dim); padding: 3px 5px; font: inherit;
+      cursor: pointer; border-radius: 4px; max-width: 240px; overflow: hidden;
+      text-overflow: ellipsis; white-space: nowrap;
+    }
+    .dev-nav .crumb:hover { color: var(--text); background: var(--raised); }
+    .dev-nav .crumb.crumb-current { color: var(--text); cursor: default; background: none; }
+    .dev-nav .crumb-sep { color: var(--faint); flex: 0 0 auto; }
+    /* Filename now lives in the breadcrumb; hide the standalone header slot. */
+    #filename { display: none; }
 
     /* develop panel */
     #develop-controls { display: flex; flex-direction: column; gap: 2px; }
@@ -535,6 +548,33 @@
     }
     .stack .stack-flags b.pick { color: var(--good); }
     .stack .stack-flags b.rej { color: var(--bad); }
+    /* ---- Packed collection grid (welcome engine): fixed square cells, dense
+       flow, tiles span a footprint tier by pile count. Per-orientation tilt is
+       a CSS var (--tscale) the tile flips via .portrait; shape is an object-fit
+       switch. See collStackSheets / renderCollection. --------------------- */
+    .groupings.packed {
+      grid-template-columns: repeat(var(--coll-cols, 8), var(--coll-unit, 58px));
+      grid-auto-rows: var(--coll-unit, 58px);
+      grid-auto-flow: dense; gap: var(--coll-gap, 8px);
+      justify-content: center; align-content: start;
+    }
+    .groupings.packed > .grouping { --tscale: var(--tscale-l, .86); position: relative; }
+    .groupings.packed > .grouping.portrait { --tscale: var(--tscale-p, .46); }
+    /* The stack fills its cell footprint, inset by the spacing pad. */
+    .groupings.packed .stack {
+      position: absolute; inset: var(--coll-pad, 9px);
+      width: auto; height: auto; aspect-ratio: auto;
+    }
+    .groupings.packed .stack .sheet { inset: 0; }
+    /* Disheveled sheets rotate by raw --a * --tscale; keep that on hover-lift. */
+    .groupings.packed .stack:hover .sheet {
+      transform: rotate(calc(var(--a) * var(--tscale))) translateY(-2px) scale(1.01);
+    }
+    /* Actual shape: show the whole cover (letterboxed in the tier footprint)
+       instead of cropping it to fill. */
+    .groupings.packed[data-shape="actual"] .stack .sheet img { object-fit: contain; }
+    /* Count rides the badge; the caption line is hidden in the packed grid. */
+    .groupings.packed .grouping-cap { display: none; }
     .grouping-cap { margin-top: 12px; }
     .grouping-name {
       font-size: 14px; cursor: text; padding: 1px 5px; margin-left: -5px;
@@ -919,6 +959,21 @@
       animation: sl-pulse 1.6s ease-in-out infinite; }
     @keyframes sl-pulse { 0%, 100% { opacity: .35; } 50% { opacity: 1; } }
     @media (prefers-reduced-motion: reduce) { .sl-status::before { animation: none; } #sl-loading { transition: opacity .2s ease; } }
+    /* Fatal-startup state: the status line becomes the error message (normal
+       casing, wraps), the pulse dot is dropped, and an OK button is shown. */
+    .sl-status.sl-error {
+      display: block; text-transform: none; letter-spacing: normal;
+      font-size: 13.5px; line-height: 1.55; color: rgba(255,224,220,.92);
+      max-width: 460px; margin-top: 28px;
+    }
+    .sl-status.sl-error::before { display: none; }
+    .sl-ok {
+      pointer-events: auto; cursor: pointer; margin-top: 18px;
+      font: 600 13px "DM Sans", system-ui, sans-serif; color: #fff;
+      background: rgba(255,255,255,.14); border: 1px solid rgba(255,255,255,.30);
+      border-radius: 6px; padding: 7px 24px;
+    }
+    .sl-ok:hover { background: rgba(255,255,255,.24); }
   </style>
 </head>
 <body>
@@ -1037,6 +1092,32 @@
           Storylight's catalog only &mdash; nothing is deleted, and switching it back on writes every pending
           sidecar. Sidecars other apps leave behind are still read either way.</small>
       </label>
+    </div>
+    <h3 class="adv-head">Collection view</h3>
+    <p class="hint">How draft piles look on a collection page. Changes apply live.</p>
+    <div class="field">
+      <label for="coll-shape">Thumbnail shape</label>
+      <select id="coll-shape">
+        <option value="conform">Conform — fill the tile (crop)</option>
+        <option value="actual">Actual — whole photo, its own proportions</option>
+      </select>
+    </div>
+    <div class="field">
+      <label for="coll-style">Stack style</label>
+      <select id="coll-style">
+        <option value="dishevel">Disheveled — scattered</option>
+        <option value="neat">Neat — square, evenly offset</option>
+      </select>
+    </div>
+    <div class="field">
+      <label for="coll-tilt">Tilt <span id="coll-tilt-v" style="color:var(--text)"></span>
+        <small>Portrait lean; landscape leans more (a wide frame reads stronger at the same angle).</small></label>
+      <input type="range" id="coll-tilt" min="0" max="20" step="0.5" />
+    </div>
+    <div class="field">
+      <label for="coll-offset">Offset <span id="coll-offset-v" style="color:var(--text)"></span>
+        <small>How far the sheets stagger in the Neat style.</small></label>
+      <input type="range" id="coll-offset" min="2" max="16" step="1" />
     </div>
     <h3 class="adv-head">Advanced</h3>
     <div class="field">

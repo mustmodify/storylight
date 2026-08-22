@@ -85,6 +85,13 @@ struct DecodeCacheState(std::sync::Arc<Mutex<DecodeCache>>);
 static CATALOG: std::sync::OnceLock<std::sync::Arc<storylight_catalog::Catalog>> =
     std::sync::OnceLock::new();
 
+/// A fatal startup error (most likely: the catalog was written by a NEWER
+/// Storylight than this build understands — schema too new). When set, `setup`
+/// still returns Ok so the window opens on the intro screen; the UI reads this
+/// via the `startup_error` command and shows a dialog with an OK button, instead
+/// of the process panicking out of the setup hook and vanishing.
+static STARTUP_ERROR: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
 pub struct CatalogState(pub std::sync::Arc<storylight_catalog::Catalog>);
 
 /// Serializes sidecar drains: the periodic writer thread and the exit-flush
@@ -720,6 +727,21 @@ fn tasks_list() -> Vec<tasks::TaskInfo> {
     tasks::list()
 }
 
+/// The fatal startup error, if any — the UI polls this on load and, when set,
+/// shows a dialog over the intro screen instead of running its normal init
+/// (which would fail, since the catalog never came up). `None` on a clean start.
+#[tauri::command]
+fn startup_error() -> Option<String> {
+    STARTUP_ERROR.get().cloned()
+}
+
+/// Quit the app — the OK button on the startup-error dialog. There is nothing to
+/// recover to when the catalog could not open, so acknowledging the error exits.
+#[tauri::command]
+fn quit_app(app: tauri::AppHandle) {
+    app.exit(0);
+}
+
 // ------------------------------------------------------------ thumb protocol
 
 fn thumb_ok(bytes: Vec<u8>) -> tauri::http::Response<Vec<u8>> {
@@ -871,77 +893,99 @@ fn main() {
                 .unwrap_or_else(|_| std::path::PathBuf::from("."));
             health::init(app.handle().clone(), health_disk);
             let _ = VIEWPORT_APP.set(app.handle().clone());
-            // The catalog opens (and, first run after the update, migrates the
-            // JSON ledger) before any command can run.
-            let t = std::time::Instant::now();
-            let (catalog, recovery) = storylight_catalog::Catalog::open_default()?;
-            if let Some(note) = recovery {
-                applog::warn("sys", &note);
-            }
-            if let Some(from) = catalog.meta_get("migrated_from").ok().flatten() {
-                applog::sys(&format!("catalog open (migrated from {from})"));
-            } else {
-                applog::sys("catalog open");
-            }
-            applog::perf("catalog open", t.elapsed().as_secs_f64() * 1000.0, 500.0);
-            // Retire collections today's scan rules would never have created —
-            // scratch directories and app output that were registered before
-            // those rules existed. Registered-source rows with no piles only;
-            // see prune_excluded_collections.
-            match catalog.prune_excluded_collections() {
-                Ok(removed) if !removed.is_empty() => {
-                    applog::sys(&format!(
-                        "unregistered {} excluded collection(s): {}",
-                        removed.len(),
-                        removed.join(", ")
-                    ));
+            // Catalog open + every catalog-dependent service. A failure here —
+            // most likely the catalog is a NEWER schema than this build — used to
+            // propagate out of `setup`, so Tauri panicked and the window flashed
+            // open then vanished. Instead we record it and still return Ok: the
+            // window opens on the intro screen and the UI shows a dialog (it polls
+            // `startup_error`), with an OK button that quits.
+            let startup: Result<(), Box<dyn std::error::Error>> = (|| {
+                // Dev hook: force the fatal-startup path so the error dialog can be
+                // exercised without an actual bad catalog. Set SL_SIMULATE_STARTUP_ERROR.
+                if std::env::var("SL_SIMULATE_STARTUP_ERROR").is_ok() {
+                    return Err("Simulated startup error: this catalog was written by a \
+                                newer version of Storylight (schema v99); this build \
+                                understands v10. Update Storylight rather than letting an \
+                                older build write to it."
+                        .into());
                 }
-                Err(e) => applog::warn("catalog", &format!("pruning collections failed: {e}")),
-                _ => {}
-            }
-            let catalog = std::sync::Arc::new(catalog);
-            let _ = CATALOG.set(catalog.clone());
-            let drain_lock = std::sync::Arc::new(Mutex::new(()));
-            // XMP sidecar writer: a ~2 s debounce loop draining dirty flags
-            // and develop edits; the Exit handler flushes one last time.
-            {
-                let cat = catalog.clone();
-                let drain_lock = drain_lock.clone();
-                std::thread::spawn(move || {
-                    let mut warned = std::collections::HashSet::new();
-                    loop {
-                        std::thread::sleep(std::time::Duration::from_secs(2));
-                        let _guard = drain_lock.lock().expect("drain lock poisoned");
-                        let n = drain_sidecars(&cat, &mut warned);
-                        if n > 0 {
-                            applog::proc(&format!("xmp sidecars written: {n}"));
-                        }
+                // The catalog opens (and, first run after the update, migrates the
+                // JSON ledger) before any command can run.
+                let t = std::time::Instant::now();
+                let (catalog, recovery) = storylight_catalog::Catalog::open_default()?;
+                if let Some(note) = recovery {
+                    applog::warn("sys", &note);
+                }
+                if let Some(from) = catalog.meta_get("migrated_from").ok().flatten() {
+                    applog::sys(&format!("catalog open (migrated from {from})"));
+                } else {
+                    applog::sys("catalog open");
+                }
+                applog::perf("catalog open", t.elapsed().as_secs_f64() * 1000.0, 500.0);
+                // Retire collections today's scan rules would never have created —
+                // scratch directories and app output that were registered before
+                // those rules existed. Registered-source rows with no piles only;
+                // see prune_excluded_collections.
+                match catalog.prune_excluded_collections() {
+                    Ok(removed) if !removed.is_empty() => {
+                        applog::sys(&format!(
+                            "unregistered {} excluded collection(s): {}",
+                            removed.len(),
+                            removed.join(", ")
+                        ));
                     }
+                    Err(e) => applog::warn("catalog", &format!("pruning collections failed: {e}")),
+                    _ => {}
+                }
+                let catalog = std::sync::Arc::new(catalog);
+                let _ = CATALOG.set(catalog.clone());
+                let drain_lock = std::sync::Arc::new(Mutex::new(()));
+                // XMP sidecar writer: a ~2 s debounce loop draining dirty flags
+                // and develop edits; the Exit handler flushes one last time.
+                {
+                    let cat = catalog.clone();
+                    let drain_lock = drain_lock.clone();
+                    std::thread::spawn(move || {
+                        let mut warned = std::collections::HashSet::new();
+                        loop {
+                            std::thread::sleep(std::time::Duration::from_secs(2));
+                            let _guard = drain_lock.lock().expect("drain lock poisoned");
+                            let n = drain_sidecars(&cat, &mut warned);
+                            if n > 0 {
+                                applog::proc(&format!("xmp sidecars written: {n}"));
+                            }
+                        }
+                    });
+                }
+                // The screen the UI reports, served to `--mcp` processes over a
+                // named pipe. The thread blocks on connections forever, so it gets
+                // its own; it holds only this Arc, nothing Tauri-owned.
+                let screen: uistate::Shared = std::sync::Arc::new(Mutex::new(None));
+                // The MCP server, hosted in THIS process (never a second app),
+                // reached over a named pipe by the thin `storylight-mcp` relay. Its
+                // own thread (it blocks on connections forever); holds only clones
+                // of the catalog Arc and the live screen state.
+                {
+                    let ctx = mcp::McpCtx { catalog: catalog.clone(), screen: screen.clone() };
+                    std::thread::spawn(move || mcp::serve_pipe(ctx));
+                }
+                app.manage(UiScreen(screen));
+                app.manage(CatalogState(catalog));
+                app.manage(DrainLock(drain_lock));
+                let window = app.get_webview_window("main").expect("main window");
+                let parent = HWND(window.hwnd()?.0);
+                let child = create_viewport_child(parent)?;
+                app.manage(AppState {
+                    viewport_hwnd: child.0 as isize,
+                    viewport: Mutex::new(None),
                 });
+                app.manage(DecodeCacheState(std::sync::Arc::new(Mutex::new(DecodeCache::new()))));
+                Ok(())
+            })();
+            if let Err(e) = startup {
+                applog::sys(&format!("FATAL startup: {e}"));
+                let _ = STARTUP_ERROR.set(e.to_string());
             }
-            // The screen the UI reports, served to `--mcp` processes over a
-            // named pipe. The thread blocks on connections forever, so it gets
-            // its own; it holds only this Arc, nothing Tauri-owned.
-            let screen: uistate::Shared = std::sync::Arc::new(Mutex::new(None));
-            // The MCP server, hosted in THIS process (never a second app), reached
-            // over a named pipe by the thin `storylight-mcp` relay. Its own thread
-            // (it blocks on connections forever); holds only clones of the catalog
-            // Arc and the live screen state.
-            {
-                let ctx = mcp::McpCtx { catalog: catalog.clone(), screen: screen.clone() };
-                std::thread::spawn(move || mcp::serve_pipe(ctx));
-            }
-            app.manage(UiScreen(screen));
-            app.manage(CatalogState(catalog));
-            app.manage(DrainLock(drain_lock));
-            let window = app.get_webview_window("main").expect("main window");
-            let parent = HWND(window.hwnd()?.0);
-            let child = create_viewport_child(parent)?;
-            app.manage(AppState {
-                viewport_hwnd: child.0 as isize,
-                viewport: Mutex::new(None),
-            });
-            app.manage(DecodeCacheState(std::sync::Arc::new(Mutex::new(DecodeCache::new()))));
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -954,6 +998,8 @@ fn main() {
             histogram,
             develop_save,
             log_ui,
+            startup_error,
+            quit_app,
             lightroom_running,
             ui_screen_report,
             claude_code_status,
