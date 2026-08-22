@@ -1,0 +1,139 @@
+# STYLE.md — UI conventions
+
+Notes on how the front-end (`ui/`, no framework, no bundler) is put together, so
+the next person layers a modal or a grid the way the existing ones work instead
+of guessing. Companion to @ARCHITECTURE.md (the system map) and
+@docs/architecture/shell.md (the native-viewport seam). Load-bearing: keep it
+true in the same commit as the change.
+
+---
+
+## Z-index — the layering stack
+
+There are **two** kinds of z-index in this app and they must not be confused.
+
+### 1. Local (inside a tile / card / drawer)
+
+Badges and overlays that sit *within* one component's own box use small numbers
+(`z-index: 5`–`42`) and only compete with their siblings, because a
+`transform`, `opacity`, or `position` on the card creates a **stacking context**
+that traps them. These are fine as-is and independent of the global stack:
+
+| z | on |
+|--:|---|
+| 5 | tile count badge (`.home-tile .tag`), nominee strip (`.stack-strip`), quality badge (`.q-badge`) |
+| 6 / 7 | pick/reject flag (`.flag-badge`) / best-of-stack trophy (`.trophy-badge`) |
+| 20 | stack count bubble (`.stack .count`), decode warning (`.decode-warn`) |
+| 30 | drag/drop overlay + "stacking" glow (`.stack.drop-target::after`, `.stack.stacking::after`) |
+| 42 | drawer resize grab-bar (`.loupe-resize`) |
+
+### 2. Global overlays (fixed, escape their parent)
+
+Anything `position: fixed` that floats over the whole app. **Current values are
+ad-hoc and out of order** (e.g. the tasks panel at 600 sits above the decode
+menu at 400 and the health dropdown at 50 for no reason). Target scale — leave
+gaps, pick the tier by *role*, not by "bigger than the thing it covers":
+
+| tier | z | members |
+|---|--:|---|
+| sticky chrome | 100 | condensed collection header (`.coll-compact`, now 30) |
+| drawers / bottom sheets | 200 | pile drawer (`.stack-loupe`, now 40) |
+| popovers / dropdowns | 300 | header dropdowns — tasks panel (now 600), health breakdown (now 50) |
+| context menus | 400 | right-click menus (`.ctx-menu` now 1000, `.decode-menu` 400) |
+| transient drag / marquee | 500 | drag ghosts (now 999), marquee (`.rubber-band` 950), fly-ghosts (900) |
+| modal dialogs | 600 | `<dialog>` (settings) — the browser's top layer already wins; a value is belt-and-suspenders |
+| startup splash | 9000 | `#sl-loading` — covers everything until first render |
+
+When you add an overlay, pick the tier and use its number; don't invent a bigger
+one to win a fight. If two things in the same tier overlap, that's a design
+question (should they coexist?), not a z-index bump.
+
+### The gotcha that actually breaks things: the native viewport
+
+**The Develop `#viewport` is a native Win32 child window composited on top of the
+WebView — it ignores DOM z-index entirely and always paints above every HTML
+element**, no matter how large the z-index. (Same reason DOM mouse events never
+fire over the photo — see @README.md "Lessons learned" and `viewport_wndproc`.)
+
+So a DOM dropdown or modal opened *over* the Develop view (the tasks panel, a
+context menu, a dialog) is **clipped by the photo** — this is the "tasks list is
+above the sliders but below the photos" bug. **No z-index fixes it.** The fix is
+to get the native window out of the way while the overlay is up:
+
+- `showView()` already hides the viewport off-Develop via
+  `invoke("set_viewport_rect", { x:0, y:0, w:0, h:0 })`.
+- An overlay that must sit over Develop should do the same — hide the viewport on
+  open, restore its rect (`syncViewportRect()`) on close — rather than rely on
+  stacking. The header dropdowns (tasks, health) need this; today they don't.
+
+---
+
+## Modals, dropdowns & the drawer
+
+- **`hidden` needs help.** An author `display` (e.g. `display:flex` on a banner)
+  outranks the UA stylesheet's `[hidden]{display:none}`, so any element toggled
+  with `.hidden` that *also* sets `display` must add its own
+  `.thing[hidden]{ display:none }` rule (see `.coll-compact`, `.lr-warning`).
+  Prefer toggling `el.hidden` over `style.display` so this stays consistent.
+- **Header dropdowns** (tasks panel, health breakdown) are `position:fixed`,
+  toggled by `.hidden`, and closed by a document-level `pointerdown` "click-away"
+  listener that ignores clicks inside the panel or on its button. Copy that
+  pattern; don't add bespoke close logic.
+- **Context menus** (`.ctx-menu`, `.decode-menu`) are fixed, positioned at the
+  cursor, and dismissed on the next click; capture-phase + `stopPropagation` so
+  the menu's own clicks don't self-dismiss.
+- **Settings** is a real `<dialog>` — use `.showModal()`/`.close()` and the
+  browser's top layer + `::backdrop`; don't hand-roll a modal for form dialogs.
+- **The pile drawer** (`.stack-loupe`) is a *bottom sheet*, deliberately **not** a
+  full-screen swap: the collection grid stays visible, scrollable, and a live
+  drop target above it (dragging a frame out onto a stack is the point). It
+  animates in/out via an `.entering`/`.leaving` opacity+translate class, and its
+  height is drag-resizable + remembered per pile in `localStorage`.
+
+---
+
+## The hand-rolled "packery" (no library — native CSS grid + a pack sim)
+
+Two places lay tiles out by hand. Both keep **DOM order === visual order** so
+shift-range and marquee selection stay intuitive — never reorder the DOM to
+position things; size/pack them in place.
+
+### Welcome — dense-flow packed grid (`renderHome`, library.js)
+
+The grid is a plain CSS grid with `grid-auto-flow: dense` and `1fr` columns (so
+it can never overflow the right edge at any width — only the row height,
+`--home-unit`, is set to match the column width for square-ish cells). The
+browser does the actual packing; the JS only decides **footprints** and **how
+many fillers** to add so the block ends in a flush rectangle:
+
+- **`collectionTileSize(c)`** → a footprint tier by the collection's image count.
+  `buildCountHistogram` makes **equal-frequency (quantile) bins** across the whole
+  library (so it generalizes: a right-skewed library of many small folders + a
+  few giant shoots doesn't dump everything in bin 0), `tierForBin` maps a bin to
+  a `TILE_TIERS` entry (landscape `w`×`h` span + a portrait `wP`×`hP` span +
+  nominee-thumb count). Import and piles are fixed 2×2; a filler photo is 1×1.
+- **`probeOrientation(tile, samplePaths, …)`** loads up to six of the
+  collection's *own* cached thumbnails off-DOM (already rotated to EXIF
+  orientation) and, if most are portrait, swaps the tile to its portrait span —
+  the dense grid re-packs around it. Sampling the shoot, not the (often
+  landscape) cover, is the point.
+- **`packHeight(tiles, cols)`** simulates `grid-auto-flow: dense` — a grid of
+  `Uint8Array` rows, first-fit each `[w,h]`, return the row count — so
+  `renderHome` knows how many gaps + tail cells to fill with 1×1 photos to reach
+  a flush rectangle (and at least fill the viewport). Fillers are only drawn once
+  their thumbnail is validated (`fillerStatus`/`homeFrames`), so a broken
+  thumbnail is never a hole.
+
+### The pile drawer — justified rows (`layoutDrawer`, library.js)
+
+Flickr-style justified rows so each frame keeps its **true aspect** (a portrait
+frame reads portrait, not a cropped box) while every row fills the width:
+
+- Target tile height `≈ sqrt((W·availH)/(N·avgAr))`, clamped, so the frames
+  roughly fill the visible drawer area (a small pile shows big frames).
+- Grow each row (`figs[i..=j]`) adding aspect ratios until the fill-width height
+  (`(W − gaps)/Σar`) drops to the target, then set every tile in the row to that
+  height and `height·ar` width. Last partial row is left at target height.
+- `data-ar` per figure carries the true aspect; re-run on resize
+  (`scheduleDrawerLayout`). DOM order is never touched — that's the whole reason
+  it's flex-wrap justified rows and not transform-positioned.

@@ -387,11 +387,31 @@ pub fn install_panic_filter() {
     });
 }
 
+/// Cheap corrupt-file guard, run BEFORE handing a path to rawler. A real raw
+/// starts with a recognizable container magic — a TIFF byte-order mark
+/// ("II"/"MM": CR2, NEF, ARW, CRW…) or an ISO-BMFF "ftyp" box (CR3). A
+/// corrupt/truncated file (e.g. a zeroed header from a failed card copy) has
+/// neither, and letting rawler parse it makes it read bogus dimensions and
+/// attempt a multi-GB allocation — which ABORTS the process, and `catch_unwind`
+/// cannot stop an abort. So refuse it up front. (Found in the wild: a
+/// zeroed-header .CR2 on M:\ made rawler attempt a 48 GiB allocation and hang a
+/// RAM-tight machine; #127 poison-file follow-up.)
+pub fn looks_like_raw(p: &Path) -> bool {
+    let mut hdr = [0u8; 16];
+    match std::fs::File::open(p).and_then(|mut f| std::io::Read::read(&mut f, &mut hdr)) {
+        Ok(n) if n >= 12 => &hdr[0..2] == b"II" || &hdr[0..2] == b"MM" || &hdr[4..8] == b"ftyp",
+        _ => false,
+    }
+}
+
 fn thumbnail_jpeg_inner(path: &str, max_px: u32) -> Result<Vec<u8>> {
     let p = Path::new(path);
     let ext = ext_of(p).unwrap_or_default();
 
     let rgb = if RAW_EXTS.contains(&ext.as_str()) {
+        if !looks_like_raw(p) {
+            anyhow::bail!("unrecognizable or corrupt raw header (refusing to decode {path})");
+        }
         let dynimg = rawler::analyze::extract_thumbnail_pixels(p, Default::default())
             .map_err(|e| anyhow::anyhow!("thumbnail failed: {e:?}"))?;
         let t = dynimg.to_rgb8();
@@ -438,6 +458,9 @@ fn preview_rgba8_inner(path: &str) -> Result<(Vec<u8>, u32, u32)> {
     // rebuild it as our `image::RgbImage` via raw bytes — the same bridge
     // `thumbnail_jpeg_inner` uses to reconcile the two crate versions.
     let rgb: image::RgbImage = if RAW_EXTS.contains(&ext.as_str()) {
+        if !looks_like_raw(p) {
+            anyhow::bail!("unrecognizable or corrupt raw header (refusing to decode {path})");
+        }
         let t = rawler::analyze::extract_thumbnail_pixels(p, Default::default())
             .map_err(|e| anyhow::anyhow!("preview failed: {e:?}"))?
             .to_rgb8();
@@ -647,17 +670,38 @@ pub fn import_group<F: FnMut(ImportProgress)>(
             }
         }
 
-        match copy_file(src, &dest) {
-            Ok(src_hash) => {
-                copied += 1;
+        match copy_to_temp(src, &dest) {
+            Ok((tmp, src_hash)) => {
                 bytes_done += shot.size;
-                if verify {
+                // When verifying, read the temp back and confirm it matches the
+                // bytes we streamed *before* publishing it at its real name — so
+                // a file that ever appears at `dest` is, by construction, a
+                // complete and verified copy. A mismatch drops the temp and the
+                // frame never becomes "real". Unverified imports skip the
+                // read-back but still publish only a fully-written temp.
+                let publish = if verify {
                     emit("verify", i, bytes_done, bytes_verified, &shot.filename, &mut on_progress);
-                    match hash_file(&dest) {
-                        Ok(h) if h == src_hash => bytes_verified += shot.size,
+                    match hash_file(&tmp) {
+                        Ok(h) if h == src_hash => true,
                         Ok(_) => {
                             all_verified = false;
                             failures.push(format!("{}: verification mismatch", shot.filename));
+                            false
+                        }
+                        Err(e) => {
+                            all_verified = false;
+                            failures.push(format!("{}: {e}", shot.filename));
+                            false
+                        }
+                    }
+                } else {
+                    true
+                };
+                if publish {
+                    match commit_temp(&tmp, &dest) {
+                        Ok(()) => {
+                            copied += 1;
+                            bytes_verified += shot.size;
                         }
                         Err(e) => {
                             all_verified = false;
@@ -665,7 +709,7 @@ pub fn import_group<F: FnMut(ImportProgress)>(
                         }
                     }
                 } else {
-                    bytes_verified += shot.size;
+                    let _ = fs::remove_file(&tmp);
                 }
             }
             Err(e) => {
@@ -696,44 +740,94 @@ pub fn import_group<F: FnMut(ImportProgress)>(
     })
 }
 
-/// Copy preserving mtime, returning the blake3 of the bytes written.
-fn copy_file(src: &Path, dest: &Path) -> Result<blake3::Hash> {
+/// Stream `src` to a uniquely-named `.tmp` sibling of `dest`, preserving mtime,
+/// returning the temp path and the blake3 of the bytes written. The temp is
+/// fully written, flushed, and fsync'd on return, but is **not** yet at `dest`'s
+/// real name — the caller verifies it (see [`commit_temp`]) and publishes it
+/// only on success. Nothing ever exists at the destination's real name until it
+/// is both complete and (when verifying) read-back-checked, so an interrupted or
+/// corrupt import leaves a stray `.tmp` — never a 0-byte, half-written, or
+/// unverified file wearing a real photo's name that a later scan mistakes for
+/// the genuine frame. That exact failure produced the 110 empty `_T1A83xx.CR3`
+/// stubs in a partial import. `.tmp.*` is not a media extension, so a leftover
+/// is ignored by the scanner, catalog, and thumbnailer.
+///
+/// The temp sibling lives in the same directory so the eventual rename is a
+/// same-volume atomic metadata op. A per-process counter + pid keeps two threads
+/// (or two processes) copying the same dest from racing on one temp name — the
+/// discipline [`write_atomic`] documents (CODE-REVIEW-FINDINGS.md #5).
+fn copy_to_temp(src: &Path, dest: &Path) -> Result<(PathBuf, blake3::Hash)> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static SEQ: AtomicU64 = AtomicU64::new(0);
+
     let mut reader = fs::File::open(src)?;
     let mtime = reader.metadata()?.modified().unwrap_or(SystemTime::now());
-    let mut writer = fs::File::create(dest)?;
-    let mut hasher = blake3::Hasher::new();
-    let mut buf = vec![0u8; 1 << 20];
-    loop {
-        let n = reader.read(&mut buf)?;
-        if n == 0 {
-            break;
+
+    let seq = SEQ.fetch_add(1, Ordering::Relaxed);
+    let mut tmp_name = dest.file_name().unwrap_or_default().to_os_string();
+    tmp_name.push(format!(".tmp.{}.{seq}", std::process::id()));
+    let tmp = dest.with_file_name(tmp_name);
+
+    let mut write = || -> Result<blake3::Hash> {
+        let mut writer = fs::File::create(&tmp)?;
+        let mut hasher = blake3::Hasher::new();
+        let mut buf = vec![0u8; 1 << 20];
+        loop {
+            let n = reader.read(&mut buf)?;
+            if n == 0 {
+                break;
+            }
+            hasher.update(&buf[..n]);
+            writer.write_all(&buf[..n])?;
         }
-        hasher.update(&buf[..n]);
-        writer.write_all(&buf[..n])?;
+        writer.flush()?;
+        // Durability before the rename would make the bytes visible at the real name.
+        writer.sync_all().ok();
+        // Preserve capture time — a plain copy stamps today's date on every file.
+        writer.set_modified(mtime).ok();
+        Ok(hasher.finalize())
+    };
+
+    match write() {
+        Ok(hash) => Ok((tmp, hash)),
+        Err(e) => {
+            let _ = fs::remove_file(&tmp);
+            Err(e)
+        }
     }
-    writer.flush()?;
-    // Durability before we ever tell a caller it is safe to delete the source.
-    writer.sync_all().ok();
-    // Preserve capture time — a plain copy stamps today's date on every file.
-    writer.set_modified(mtime).ok();
-    Ok(hasher.finalize())
 }
 
-/// Copy `src` to `dest`, preserving mtime, and confirm the written bytes by
-/// re-reading `dest` and comparing blake3. Errors (and removes the partial
-/// destination) on any mismatch, so a caller may safely delete the source only
-/// after this returns Ok. This is the discipline the import path uses; anything
+/// Atomically publish a temp produced by [`copy_to_temp`] onto `dest`. On any
+/// failure the temp is removed rather than left behind. `std::fs::rename`
+/// replaces an existing `dest` on both Windows and POSIX, so re-copying over a
+/// bad earlier file just works.
+fn commit_temp(tmp: &Path, dest: &Path) -> Result<()> {
+    if let Err(e) = fs::rename(tmp, dest) {
+        let _ = fs::remove_file(tmp);
+        return Err(e.into());
+    }
+    Ok(())
+}
+
+/// Copy `src` to `dest`, preserving mtime, confirming the written bytes by
+/// re-reading the staged copy and comparing blake3 *before* it is published at
+/// `dest`. On any mismatch it errors and leaves `dest` untouched (the unverified
+/// bytes never reach the real name), so a caller may safely delete the source
+/// only after this returns Ok. This is the discipline the import path uses; anything
 /// that moves a user's originals must use it too.
 pub fn copy_verified(src: &Path, dest: &Path) -> Result<()> {
-    let src_hash = copy_file(src, dest)?;
-    match hash_file(dest) {
-        Ok(h) if h == src_hash => Ok(()),
+    let (tmp, src_hash) = copy_to_temp(src, dest)?;
+    // Read the temp back and confirm it before renaming it into place, so `dest`
+    // is never briefly occupied by an unverified copy — a failed check drops the
+    // temp and leaves `dest` untouched.
+    match hash_file(&tmp) {
+        Ok(h) if h == src_hash => commit_temp(&tmp, dest),
         Ok(_) => {
-            let _ = fs::remove_file(dest);
+            let _ = fs::remove_file(&tmp);
             anyhow::bail!("verification mismatch after copy")
         }
         Err(e) => {
-            let _ = fs::remove_file(dest);
+            let _ = fs::remove_file(&tmp);
             Err(e)
         }
     }
@@ -1011,5 +1105,93 @@ pub fn decorate(
             g.changed_since_import = rec.content_hash != g.content_hash;
             g.imported = Some(rec.clone());
         }
+    }
+}
+
+#[cfg(test)]
+mod copy_atomicity_tests {
+    use super::*;
+
+    fn scratch(tag: &str) -> std::path::PathBuf {
+        let mut d = std::env::temp_dir();
+        let nanos = SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        d.push(format!("sl-ingest-{tag}-{}-{nanos}", std::process::id()));
+        fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    fn tmp_litter(dir: &Path) -> Vec<String> {
+        fs::read_dir(dir)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|n| n.contains(".tmp."))
+            .collect()
+    }
+
+    // The core invariant behind the 110 zero-byte stubs: a copy never occupies
+    // the destination's real name until it is fully written. copy_to_temp stages
+    // into a sibling; only commit_temp publishes it.
+    #[test]
+    fn nothing_exists_at_the_real_name_until_commit() {
+        let dir = scratch("invariant");
+        let src = dir.join("src.bin");
+        let dest = dir.join("_T1A0001.CR3");
+        // Larger than one 1 MiB read buffer, with an odd tail.
+        let bytes = vec![7u8; 3 * (1 << 20) + 123];
+        fs::write(&src, &bytes).unwrap();
+
+        let (tmp, hash) = copy_to_temp(&src, &dest).unwrap();
+        assert!(!dest.exists(), "dest must not exist before commit");
+        assert!(tmp.exists(), "the staged temp must exist");
+        assert_eq!(hash, blake3::hash(&bytes), "streamed hash matches source");
+
+        commit_temp(&tmp, &dest).unwrap();
+        assert!(dest.exists(), "dest exists after commit");
+        assert!(!tmp.exists(), "temp is gone after commit");
+        assert_eq!(fs::read(&dest).unwrap(), bytes, "published bytes match source");
+
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    // A verified import lands complete, verified files and leaves no .tmp litter.
+    #[test]
+    fn verified_import_lands_complete_with_no_litter() {
+        let src_dir = scratch("src");
+        let dest_dir = scratch("dest");
+        let mut shots = Vec::new();
+        for i in 0u8..3 {
+            let name = format!("_T1A000{i}.CR3");
+            let p = src_dir.join(&name);
+            let bytes = vec![i.wrapping_add(1); 1024 * (i as usize + 1)];
+            fs::write(&p, &bytes).unwrap();
+            shots.push(Shot {
+                path: p.to_string_lossy().into_owned(),
+                filename: name,
+                captured: String::new(),
+                epoch: 0,
+                size: bytes.len() as u64,
+                is_raw: true,
+            });
+        }
+
+        let outcome = import_group("k", &shots, &dest_dir, true, |_| {}).unwrap();
+        assert!(outcome.verified, "verified import reports verified");
+        assert_eq!(outcome.copied, 3);
+        assert!(outcome.failures.is_empty(), "no failures: {:?}", outcome.failures);
+
+        for s in &shots {
+            let d = dest_dir.join(&s.filename);
+            assert!(d.exists(), "{} published", s.filename);
+            assert_eq!(fs::metadata(&d).unwrap().len(), s.size, "full size");
+            assert_eq!(fs::read(&d).unwrap(), fs::read(&s.path).unwrap(), "bytes match");
+        }
+        assert!(tmp_litter(&dest_dir).is_empty(), "no temp files remain");
+
+        fs::remove_dir_all(&src_dir).ok();
+        fs::remove_dir_all(&dest_dir).ok();
     }
 }
