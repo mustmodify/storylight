@@ -1518,7 +1518,11 @@ mod tests {
                     // above 1.0 are real headroom that the display and
                     // histogram stages clamp for themselves — clipping here
                     // would discard out-of-gamut colour permanently.
-                    let expect = [r * wr, gsum * 0.5 * wg, b * wb_];
+                    // Highlight reconstruction runs after WB on both paths, and
+                    // this test's data spans past the white level, so the CPU
+                    // reference must reconstruct too or the mirror would drift.
+                    let g = gsum * 0.5;
+                    let expect = reconstruct_highlights([r * wr, g * wg, b * wb_], [r, g, b]);
                     let i = ((y * w + x) * 4) as usize;
                     for c in 0..3 {
                         let got = gpu[i + c];
@@ -1531,6 +1535,42 @@ mod tests {
                     assert_eq!(gpu[i + 3], 1.0, "{pat} alpha at ({x},{y})");
                 }
             }
+        }
+    }
+
+    /// The GPU shader must reconstruct blown highlights exactly like the CPU: a
+    /// fully-clipped quad (a blown neutral) comes back grey — never the magenta a
+    /// per-channel WB would leave — and matches `reconstruct_highlights` to f16.
+    #[test]
+    fn gpu_reconstructs_a_blown_neutral() {
+        let Some((device, queue)) = gpu_device() else {
+            eprintln!("skipping: no DX12 adapter");
+            return;
+        };
+        // One output pixel from a 2×2 quad, every site at the white level so the
+        // normalized raw is 1.0 on all channels — fully clipped.
+        let (full_w, full_h) = (2u32, 2u32);
+        let (black, white) = (0.0f32, 1000.0f32);
+        let data: Vec<u16> = vec![1000, 1000, 1000, 1000];
+        let (wr, wg, wb_) = (1.9f32, 1.0f32, 1.5f32); // non-neutral -> magenta without the fix
+        let cfa = rawler::CFA::new("RGGB");
+        let (r_off, b_off) = cfa_quad_offsets(&cfa);
+        let uniform = DemosaicUniform {
+            wb: [wr, wg, wb_, 0.0],
+            black_range: [black, 1.0 / (white - black), 0.0, 0.0],
+            cfa_dims: [r_off.0 | (r_off.1 << 1), b_off.0 | (b_off.1 << 1), 1, 1],
+            cam_to_srgb: color::ColorProfile::passthrough().to_uniform_rows(),
+            ..<DemosaicUniform as bytemuck::Zeroable>::zeroed()
+        };
+        let gpu = run_gpu_demosaic(&device, &queue, &data, full_w, full_h, uniform, &[]);
+
+        let (r, g, b) = (gpu[0], gpu[1], gpu[2]);
+        let spread = r.max(g).max(b) - r.min(g).min(b);
+        assert!(spread < 0.002, "GPU blown neutral not neutralised: [{r}, {g}, {b}] (spread {spread})");
+        // Exact agreement with the CPU reference.
+        let cpu = reconstruct_highlights([wr, wg, wb_], [1.0, 1.0, 1.0]);
+        for c in 0..3 {
+            assert!((gpu[c] - cpu[c]).abs() <= 0.002, "GPU vs CPU ch{c}: {} vs {}", gpu[c], cpu[c]);
         }
     }
 

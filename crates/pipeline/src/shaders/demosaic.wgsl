@@ -216,13 +216,23 @@ fn demosaic_half_cs(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
     let g = gsum * 0.5;
 
-    // White balance, then the profile. Deliberately NO clamp: the target is
-    // rgba16float and every consumer clamps for itself (display.wgsl,
-    // histogram.wgsl). Clamping here would permanently zero the green channel
-    // of out-of-gamut saturated colour, turn a blown neutral magenta (a
-    // per-channel clamp shifts hue), pin the dark-channel term in
-    // dehaze_adaptive to 0, and make the histogram under-report clipping.
-    let cam = vec3<f32>(r, g, b) * dp.wb.xyz;
+    // White balance, highlight reconstruction, then the profile. Deliberately NO
+    // clamp: the target is rgba16float and every consumer clamps for itself
+    // (display.wgsl, histogram.wgsl). Clamping here would permanently zero the
+    // green channel of out-of-gamut saturated colour, pin the dark-channel term
+    // in dehaze_adaptive to 0, and make the histogram under-report clipping.
+    let wb_cam = vec3<f32>(r, g, b) * dp.wb.xyz;
+    // Highlight reconstruction — mirrors `reconstruct_highlights` in lib.rs
+    // exactly (the GPU/CPU parity tests enforce it). Lift each *clipped* channel
+    // toward the pixel's brightest channel, keyed on the pre-WB raw value: a
+    // blown neutral (all channels saturated) has every channel pulled to the peak
+    // → grey, so it reads white instead of magenta; a genuinely coloured
+    // highlight has its clipped channel already at the peak, so lifting it toward
+    // itself is a no-op and the hue survives. Not a clamp — it never lowers a
+    // channel, so dehaze and the clipping histogram are unaffected.
+    let peak = max(wb_cam.r, max(wb_cam.g, wb_cam.b));
+    let cw = smoothstep(vec3<f32>(0.95), vec3<f32>(1.0), vec3<f32>(r, g, b));
+    let cam = mix(wb_cam, vec3<f32>(peak), cw);
 
     var srgb: vec3<f32>;
     if (dp.curve.z == 0u) {
