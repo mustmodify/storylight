@@ -387,11 +387,31 @@ pub fn install_panic_filter() {
     });
 }
 
+/// Cheap corrupt-file guard, run BEFORE handing a path to rawler. A real raw
+/// starts with a recognizable container magic — a TIFF byte-order mark
+/// ("II"/"MM": CR2, NEF, ARW, CRW…) or an ISO-BMFF "ftyp" box (CR3). A
+/// corrupt/truncated file (e.g. a zeroed header from a failed card copy) has
+/// neither, and letting rawler parse it makes it read bogus dimensions and
+/// attempt a multi-GB allocation — which ABORTS the process, and `catch_unwind`
+/// cannot stop an abort. So refuse it up front. (Found in the wild: a
+/// zeroed-header .CR2 on M:\ made rawler attempt a 48 GiB allocation and hang a
+/// RAM-tight machine; #127 poison-file follow-up.)
+pub fn looks_like_raw(p: &Path) -> bool {
+    let mut hdr = [0u8; 16];
+    match std::fs::File::open(p).and_then(|mut f| std::io::Read::read(&mut f, &mut hdr)) {
+        Ok(n) if n >= 12 => &hdr[0..2] == b"II" || &hdr[0..2] == b"MM" || &hdr[4..8] == b"ftyp",
+        _ => false,
+    }
+}
+
 fn thumbnail_jpeg_inner(path: &str, max_px: u32) -> Result<Vec<u8>> {
     let p = Path::new(path);
     let ext = ext_of(p).unwrap_or_default();
 
     let rgb = if RAW_EXTS.contains(&ext.as_str()) {
+        if !looks_like_raw(p) {
+            anyhow::bail!("unrecognizable or corrupt raw header (refusing to decode {path})");
+        }
         let dynimg = rawler::analyze::extract_thumbnail_pixels(p, Default::default())
             .map_err(|e| anyhow::anyhow!("thumbnail failed: {e:?}"))?;
         let t = dynimg.to_rgb8();
@@ -438,6 +458,9 @@ fn preview_rgba8_inner(path: &str) -> Result<(Vec<u8>, u32, u32)> {
     // rebuild it as our `image::RgbImage` via raw bytes — the same bridge
     // `thumbnail_jpeg_inner` uses to reconcile the two crate versions.
     let rgb: image::RgbImage = if RAW_EXTS.contains(&ext.as_str()) {
+        if !looks_like_raw(p) {
+            anyhow::bail!("unrecognizable or corrupt raw header (refusing to decode {path})");
+        }
         let t = rawler::analyze::extract_thumbnail_pixels(p, Default::default())
             .map_err(|e| anyhow::anyhow!("preview failed: {e:?}"))?
             .to_rgb8();

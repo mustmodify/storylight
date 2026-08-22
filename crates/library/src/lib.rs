@@ -852,6 +852,9 @@ fn preview_luma(path: &str) -> Option<image::GrayImage> {
         .map(|e| e.to_ascii_lowercase())
         .unwrap_or_default();
     let gray: image::GrayImage = if storylight_ingest::RAW_EXTS.contains(&ext.as_str()) {
+        if !storylight_ingest::looks_like_raw(p) {
+            return None; // corrupt/unrecognizable header — would OOM rawler (#127 poison file)
+        }
         let dynimg = rawler::analyze::extract_preview_pixels(p, Default::default()).ok()?;
         let luma = dynimg.to_luma8();
         let (w, h) = (luma.width(), luma.height());
