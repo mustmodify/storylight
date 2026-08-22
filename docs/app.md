@@ -205,6 +205,19 @@ camera/lens/ISO/shutter/focal/orientation/capture time) and an
 chroma/colour balance from the preview). Both feed the auto-tags (#120) and the
 MCP `search_by_tag`; neither blocks anything on screen.
 
+The **assistant (MCP) surface** over the library now spans the cull cycle,
+alongside `search_by_tag`/`list_collections`/`list_catalog_sheets`/`get_sheet`:
+`list_frames` (enumerate a collection's frames with flag + camera-fact tags),
+`get_frame_metrics` and `rank_stack` (per-frame quality, and a pile ordered
+best-first — both reuse the library's existing `rank_score`/acceptability scoring,
+@docs/design/best-of-stack.md), and `render_frames` (export orientation-corrected,
+web-sized JPEGs from the raws). `update_frame` is the first **write** — set/clear a
+frame's pick/reject flag, mirroring `library_set_flag` and republishing `flag/set`
+on the bus — and it carries an `Actor`/`SeqId` origin (attribution + a chaining id;
+@docs/design/task-system.md §5). All hosted in the running app
+(`app/src-tauri/src/mcp.rs`); flag attribution is carried but not yet stored
+(TODO #55).
+
 ### Develop (`crates/pipeline`, `ui/develop.js`)
 
 The Phase 0 walking skeleton, now proven: a native Win32 child window inside the
