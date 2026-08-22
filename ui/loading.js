@@ -182,8 +182,8 @@
   function cycleStatus() { if (statusEl && statusI < STATUS.length - 1) { statusEl.textContent = STATUS[++statusI]; } }
 
   const started = performance.now();
-  const MIN_MS = 1300;       // a satisfying minimum so an instant load isn't a flash (and the field has time to breathe)
-  const MAX_MS = 9000;       // safety: never hang the app behind the splash
+  const MIN_MS = 5000;       // guaranteed reading beat — the splash holds >= 5s even if the app is ready sooner
+  const MAX_MS = 14000;      // safety: never hang the app behind the splash (room for a slow first open)
   let finishing = false, done = false;
 
   function cleanup() { if (done) return; done = true; cancelAnimationFrame(raf); clearInterval(statusTimer); if (host && host.parentNode) host.parentNode.removeChild(host); }
@@ -208,10 +208,10 @@
   resize();
   if (reduce) { setPhase("sustain"); env.motion = 1; env.presence = 1; reveal = 1; drawMode(); }
   else {
-    // Start at full MOTION so the field is alive from frame one — the catalog
-    // often opens in tens of ms, so a slow motion ramp would just look static
-    // before the warp. Only PRESENCE fades in, for a quick materialise.
-    setPhase("intro"); env.motion = 1; env.presence = 0.25; reveal = 1;
+    // Alive and fully visible from frame one — no motion ramp, no fade-in. The
+    // field just drifts (its own slow motion) while the words sit there to be
+    // read; MIN_MS guarantees that reading beat before the warp.
+    setPhase("intro"); env.motion = 1; env.presence = 1; reveal = 1;
     last = performance.now(); raf = requestAnimationFrame(frame);
   }
   statusTimer = setInterval(cycleStatus, 900);
