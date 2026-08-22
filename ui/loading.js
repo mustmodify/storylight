@@ -112,7 +112,7 @@
       let v = Math.sin(nx * S + tt * 0.7) + Math.sin(ny * S * 1.12 - tt * 0.55) + Math.sin((nx + ny) * S * 0.8 + tt * 0.9) + Math.sin((nx - ny) * S * 1.3 - tt * 0.6);
       let c = 0.5 + 0.5 * Math.sin(v * 1.5); c = c * c * c;
       let glow = 0.5 + 0.5 * Math.sin(v * 0.55 + 1.2); glow = glow * glow;
-      const fk = pres * 1.3, gk = pres * 0.28;
+      const fk = pres * 1.0, gk = pres * 0.2;
       d[i] = Math.min(255, br + c * rr * fk + glow * rr * gk); d[i + 1] = Math.min(255, bg + c * rg * fk + glow * rg * gk); d[i + 2] = Math.min(255, bb + c * rb * fk + glow * rb * gk + glow * xb * gk * 0.5); d[i + 3] = 255; i += 4;
     } }
     loctx.putImageData(loData, 0, 0);

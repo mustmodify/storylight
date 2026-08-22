@@ -59,6 +59,15 @@ function isUndecodable(path) {
   return !!(path && undecodable[String(path).toLowerCase()]);
 }
 
+// Welcome is a shop window: it shows ONLY images that actually display. That
+// rules out files we've recorded as undecodable AND formats we don't support
+// (DNG — the one unsupported extension, mirroring the thumb error handler in
+// main.js). Used for collection covers, stack strips, and filler photos.
+function homeShowable(path) {
+  if (!path || isUndecodable(path)) return false;
+  return String(path).split(".").pop().toLowerCase() !== "dng";
+}
+
 /// Marker overlaid on a tile whose file cannot be decoded. Rendered next to
 /// the img so it survives the innerHTML rebuilds the grids do. Keyed by full
 /// path: the same filename recurs across shoots.
@@ -2782,6 +2791,17 @@ function validateFiller(path) {
   });
 }
 
+// The frames fit to paint as an actual image on Welcome (covers, nominees, pile
+// sheets), best-first: showable, then thumbnails known to load, otherwise
+// not-yet-validated ones (optimistic, so a good cover never flashes empty) — but
+// NEVER a thumbnail we've test-loaded and found broken. renderHome validates the
+// unknowns and re-renders, so a broken thumbnail is dropped, not drawn.
+function homeFrames(list) {
+  const s = (list || []).filter(homeShowable);
+  const ok = s.filter((p) => fillerStatus.get(p) === "ok");
+  return ok.length ? ok : s.filter((p) => fillerStatus.get(p) !== "bad");
+}
+
 /// Build the 10-bin histogram of per-folder image counts as **equal-frequency
 /// (quantile) bins** — each bin holds a similar *number* of collections. This
 /// generalizes across libraries: equal-*width* bins made a right-skewed library
@@ -2938,7 +2958,7 @@ function wireChildCollections() {
 }
 
 function collectionTile(c, i, style, nomineeCount = 4, size = null) {
-  const s = (c.sample || []).filter(Boolean);
+  const s = homeFrames(c.sample);
   const a = s[0] || "";
   const b = s[1] || a;
   const layers =
@@ -2952,7 +2972,7 @@ function collectionTile(c, i, style, nomineeCount = 4, size = null) {
   // Welcome is a shop window, not a workbench: a file we can't open is simply
   // left out of the strip rather than shown as a warning the user can't act on
   // from here. The strip shrinks; if too few survive it hides entirely.
-  const nominees = (c.stacks || []).filter(Boolean).filter((p) => !isUndecodable(p)).slice(0, want);
+  const nominees = homeFrames(c.stacks).slice(0, want);
   // A one- or two-image strip looks odd; only show it once there are a few.
   const strip =
     nominees.length >= 3
@@ -3025,14 +3045,18 @@ function renderHome() {
     return;
   }
 
-  // Import, collections and piles always show — they're the library itself, and
-  // dropping a pile the user just made is the bug we're fixing. Recent photos are
-  // the only filler, trimmed to what's left after the essentials.
+  // Import, collections and piles are the library itself, so they show ahead of
+  // filler — but Welcome is a shop window: a tile with NO displayable image is a
+  // blank slot, so one whose whole preview set is unsupported/undecodable
+  // (e.g. an all-DNG pile) is left off rather than shown empty. `hasFrame`
+  // gates on showability, not test-loaded status, so a good-but-not-yet-
+  // validated tile is never wrongly dropped on first paint.
+  const hasFrame = (...lists) => lists.some((l) => (l || []).some(homeShowable));
   const essential = [{ type: "import" }];
-  d.recent_collections.forEach((c, i) => essential.push({ type: "coll", i, c }));
+  d.recent_collections.forEach((c, i) => { if (hasFrame(c.sample, c.stacks)) essential.push({ type: "coll", i, c }); });
   // Skip single-image "piles" — a pile of one isn't a stack, and it reads as a
   // stray photo. Keep the original index so the click wiring still resolves.
-  d.random_piles.forEach((p, i) => { if (p.count > 1) essential.push({ type: "pile", i, p }); });
+  d.random_piles.forEach((p, i) => { if (p.count > 1 && hasFrame(p.sample)) essential.push({ type: "pile", i, p }); });
 
   // Geometry. The COLUMNS are `1fr` in CSS, so the browser divides the real
   // content width among them — the grid can never overflow the right edge, at any
@@ -3085,7 +3109,7 @@ function renderHome() {
   const pool = [];
   const seen = new Set();
   const addFiller = (p) => {
-    if (p && !seen.has(p) && !onScreen.has(p) && !isUndecodable(p)) { seen.add(p); pool.push(p); }
+    if (p && !seen.has(p) && !onScreen.has(p) && homeShowable(p)) { seen.add(p); pool.push(p); }
   };
   d.recent_photos.forEach((ph) => addFiller(ph.path));
   d.recent_collections.forEach((c) => (c.stacks || []).forEach(addFiller));
@@ -3100,13 +3124,24 @@ function renderHome() {
   for (let i = 0; i < fillersNeeded && i < good.length; i++) {
     shown.push({ type: "filler", path: good[i] });
   }
+
+  // Validate every image Welcome will actually paint — fillers AND the covers,
+  // nominees and pile sheets — then re-render once when they resolve. This is
+  // what lets homeFrames drop a broken cover rather than draw it: an unvalidated
+  // frame shows optimistically, and if its thumbnail turns out broken this pass
+  // marks it `bad` and the re-render swaps it for a good one (or hides it).
+  const toValidate = new Set();
   if (good.length < fillersNeeded) {
-    const unknown = pool.filter((p) => !fillerStatus.has(p)).slice(0, fillersNeeded - good.length + 12);
-    if (unknown.length) {
-      Promise.all(unknown.map(validateFiller)).then(() => {
-        if (views.home.classList.contains("active")) renderHome();
-      });
-    }
+    pool.filter((p) => !fillerStatus.has(p)).slice(0, fillersNeeded - good.length + 12).forEach((p) => toValidate.add(p));
+  }
+  for (const t of essential) {
+    const lists = t.type === "coll" ? [t.c.sample, t.c.stacks] : t.type === "pile" ? [t.p.sample] : [];
+    for (const l of lists) (l || []).filter(homeShowable).slice(0, 8).forEach((p) => { if (!fillerStatus.has(p)) toValidate.add(p); });
+  }
+  if (toValidate.size) {
+    Promise.all([...toValidate].map(validateFiller)).then(() => {
+      if (views.home.classList.contains("active")) renderHome();
+    });
   }
 
   host.style.setProperty("--home-cols", cols);
@@ -3132,7 +3167,7 @@ function renderHome() {
           // Same scattered treatment as the catalog stacks (shared stackSheets),
           // seeded from the pile's identity so it's stable across visits.
           const seed = strHash(`${p.collection}|${p.name || ""}|${p.count}`);
-          const sheets = stackSheets(p.sample, seed);
+          const sheets = stackSheets(homeFrames(p.sample), seed);
           return `<div class="home-tile home-pile" data-t="pile" data-i="${t.i}">
             <div class="art">${sheets}</div>
             <div class="cap">${esc(p.name || (p.count === 1 ? "1 image" : p.count + " images"))}</div></div>`;
@@ -3155,9 +3190,9 @@ function renderHome() {
     else if (t === "coll") {
       const coll = d.recent_collections[i];
       el.onclick = () => openColl(coll.path);
-      wireSlideshow(el, coll.sample);
+      wireSlideshow(el, homeFrames(coll.sample));
       if (!el.classList.contains("tier-small"))
-        probeOrientation(el, coll.sample, Number(el.dataset.wport || 0), Number(el.dataset.hport || 0));
+        probeOrientation(el, (coll.sample || []).filter(homeShowable), Number(el.dataset.wport || 0), Number(el.dataset.hport || 0));
     } else if (t === "filler") {
       el.onclick = () => openInDevelop(el.dataset.path);
       // A filler is disposable: if its thumbnail can't load, drop the whole tile
@@ -3171,9 +3206,10 @@ function renderHome() {
     }
     else if (t === "pile") {
       const p = d.random_piles[i];
-      const anchor = p.sample[0] && p.sample[0].split(/[\\/]/).pop();
+      const ps = homeFrames(p.sample);
+      const anchor = ps[0] && ps[0].split(/[\\/]/).pop();
       el.onclick = () => openColl(p.collection, anchor);
-      wireStackScrub(el, p.sample);
+      wireStackScrub(el, ps);
     }
   });
 
