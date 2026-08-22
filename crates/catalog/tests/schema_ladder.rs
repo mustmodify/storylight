@@ -204,14 +204,14 @@ fn relink_moves_photos_and_edits_with_the_collection() {
     let (cat, _) = Catalog::open_at(&db, None, None).unwrap();
 
     cat.collection_add(r"E:\Photos\Shoot", "Shoot", "registered").unwrap();
-    cat.set_flag(r"E:\Photos\Shoot\a.cr3", 1).unwrap();
-    cat.set_flag(r"E:\Photos\Shoot\sub\b.cr3", -1).unwrap();
+    cat.set_flag(r"E:\Photos\Shoot\a.cr3", 1, storylight_catalog::Actor::User, storylight_catalog::SeqId::next()).unwrap();
+    cat.set_flag(r"E:\Photos\Shoot\sub\b.cr3", -1, storylight_catalog::Actor::User, storylight_catalog::SeqId::next()).unwrap();
     cat.develop_set(r"E:\Photos\Shoot\a.cr3", "{\"exposure\":1.0}").unwrap();
     cat.record_recent("photo", r"E:\Photos\Shoot\a.cr3", 20).unwrap();
 
     // A neighbouring collection must not be dragged along (the #8 boundary).
     cat.collection_add(r"E:\Photos\Shoot2", "Shoot2", "registered").unwrap();
-    cat.set_flag(r"E:\Photos\Shoot2\z.cr3", 1).unwrap();
+    cat.set_flag(r"E:\Photos\Shoot2\z.cr3", 1, storylight_catalog::Actor::User, storylight_catalog::SeqId::next()).unwrap();
 
     cat.collection_relink(r"E:\Photos\Shoot", r"F:\Archive\Shoot").unwrap();
 

@@ -19,7 +19,7 @@ use std::sync::Arc;
 
 use serde_json::{json, Value};
 
-use storylight_catalog::Catalog;
+use storylight_catalog::{Actor, Catalog, SeqId};
 use storylight_ingest::pathkey;
 
 use crate::uistate;
@@ -222,15 +222,22 @@ fn tools() -> Value {
         {
             "name": "update_frame",
             "description":
-                "Set or clear a frame's pick/reject flag - the P/X/U cull, from an assistant. Pass flag: 'pick', 'reject', or null (clear/unflag). Writes the catalog flag (queued for the XMP sidecar) and fires the same event the culling UI does, so a running app repaints; reversible. This is the one MCP tool that changes your library - use it only when you mean to flag.",
+                "Update fields on one or more frames, given as an `updates` patch object so the tool stays extensible (more fields later without a new signature). Today `updates` supports flag: 'pick', 'reject', or null to clear - the P/X/U cull, from an assistant; any other key is reported, not applied. Writes the catalog flag (queued for the XMP sidecar) and fires the same event the culling UI does, so a running app repaints; reversible. This is the one MCP tool that changes your library - use it only when you mean to.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "collection_id": { "type": "string", "description": "The collection's id from list_collections (a uuid)." },
-                    "filenames": { "type": "array", "items": { "type": "string" }, "description": "Frame filenames within the collection to flag." },
-                    "flag": { "type": ["string", "null"], "description": "'pick', 'reject', or null (also 'clear'/'unflagged') to remove the flag." }
+                    "filenames": { "type": "array", "items": { "type": "string" }, "description": "Frame filenames within the collection to update." },
+                    "updates": {
+                        "type": "object",
+                        "description": "Fields to set on each frame. Supported now: flag. Unknown fields are reported, not applied.",
+                        "properties": {
+                            "flag": { "type": ["string", "null"], "description": "'pick', 'reject', or null (also 'clear'/'unflagged') to remove the flag." }
+                        }
+                    },
+                    "sequence_id": { "type": "integer", "description": "Optional: reuse a sequence id (from a prior update_frame reply) to chain related changes onto one sequence; if omitted, a fresh one is minted." }
                 },
-                "required": ["collection_id", "filenames", "flag"],
+                "required": ["collection_id", "filenames", "updates"],
                 "additionalProperties": false
             }
         }
@@ -790,7 +797,14 @@ fn render_frames(
 /// running app repaints live. Reversible: flag 0 (null/clear) returns a frame to
 /// unflagged. Attribution: `set_flag` takes no actor yet, so this records the
 /// same flag a person would - not "set by assistant" (TODO #55's attrib contract).
-fn update_frame(cat: &Catalog, collection_id: &str, filenames: &[String], flag: i8) -> Result<Value, String> {
+fn update_frame(
+    cat: &Catalog,
+    collection_id: &str,
+    filenames: &[String],
+    flag: i8,
+    seq: SeqId,
+    ignored: &[String],
+) -> Result<Value, String> {
     let dir = collection_dir(cat, collection_id)?;
     if filenames.is_empty() {
         return Err("filenames is required (one or more frame filenames to flag).".into());
@@ -811,15 +825,21 @@ fn update_frame(cat: &Catalog, collection_id: &str, filenames: &[String], flag: 
         return Err(format!("None of those frames are in this collection: {}", missing.join(", ")));
     }
     // One transaction for the whole set (all-or-nothing), like the UI's flag path.
+    // Origin: an assistant write, on the sequence the caller handed us (or a fresh
+    // one minted in the dispatcher when the call didn't carry a sequence_id).
     cat.transaction(|tx| {
         for p in &paths {
-            tx.set_flag(p, flag)?;
+            tx.set_flag(p, flag, Actor::Assistant, seq)?;
         }
         Ok(())
     })
     .map_err(|e| e.to_string())?;
-    // The same milestone-shaped event the culling UI fires, so a live app repaints.
-    crate::bus_bridge::publish("flag/set", json!({ "count": paths.len(), "flag": flag }));
+    // The same milestone-shaped event the culling UI fires (so a live app
+    // repaints), carrying the origin actor + sequence for the completion layer.
+    crate::bus_bridge::publish(
+        "flag/set",
+        json!({ "count": paths.len(), "flag": flag, "actor": "assistant", "seq": seq.to_string() }),
+    );
 
     let word = match flag {
         1 => "pick",
@@ -827,7 +847,7 @@ fn update_frame(cat: &Catalog, collection_id: &str, filenames: &[String], flag: 
         _ => "unflagged",
     };
     let mut out = format!(
-        "Set {} frame(s) to '{word}' in {}:\n",
+        "Set {} frame(s) to '{word}' in {} (sequence {seq}):\n",
         paths.len(),
         pathkey::display(&dir)
     );
@@ -837,7 +857,13 @@ fn update_frame(cat: &Catalog, collection_id: &str, filenames: &[String], flag: 
     if !missing.is_empty() {
         out.push_str(&format!("\nNot found (skipped): {}\n", missing.join(", ")));
     }
-    out.push_str("\nWrote the catalog flag and queued it for the XMP sidecar; reversible with flag null/clear.\n");
+    if !ignored.is_empty() {
+        out.push_str(&format!(
+            "\nIgnored unsupported field(s) in updates: {}. Supported today: flag.\n",
+            ignored.join(", ")
+        ));
+    }
+    out.push_str("\nWrote the catalog flag and queued it for the XMP sidecar; reversible with flag null/clear. Pass sequence_id to chain more updates onto this sequence.\n");
     Ok(text_reply(out))
 }
 
@@ -967,31 +993,59 @@ fn respond(msg: &Value, ctx: &McpCtx) -> Option<Value> {
                 Some("update_frame") => match text("collection_id") {
                     Some(id) => {
                         let names = strings("filenames");
-                        // `flag` accepts a string or JSON null; absent is an error.
-                        let flag = match args.and_then(|a| a.get("flag")) {
-                            None => None,
-                            Some(f) if f.is_null() => Some(0i8),
-                            Some(f) => match f.as_str().map(|s| s.trim().to_ascii_lowercase()) {
-                                Some(s) if s == "pick" || s == "picked" || s == "p" => Some(1),
-                                Some(s) if s == "reject" || s == "rejected" || s == "x" => Some(-1),
-                                Some(s)
-                                    if s == "clear" || s == "none" || s == "unflagged"
-                                        || s == "u" || s.is_empty() =>
-                                {
-                                    Some(0)
+                        // The updates hash keeps the tool extensible: today `flag`,
+                        // more fields later without a new signature. Reuse a caller
+                        // sequence_id or mint one (the "create if not set" rule).
+                        let seq = SeqId::or_new(int("sequence_id").map(|n| SeqId(n as u64)));
+                        match args.and_then(|a| a.get("updates")).and_then(|v| v.as_object()) {
+                            None => Err(
+                                "updates is required: an object of fields to set, e.g. {\"flag\":\"pick\"}."
+                                    .into(),
+                            ),
+                            Some(obj) => {
+                                // Parse known fields; collect the rest to report.
+                                let mut flag: Option<i8> = None;
+                                let mut ignored: Vec<String> = Vec::new();
+                                for (k, v) in obj {
+                                    match k.as_str() {
+                                        "flag" => {
+                                            flag = if v.is_null() {
+                                                Some(0)
+                                            } else {
+                                                match v.as_str().map(|s| s.trim().to_ascii_lowercase()) {
+                                                    Some(s) if s == "pick" || s == "picked" || s == "p" => Some(1),
+                                                    Some(s) if s == "reject" || s == "rejected" || s == "x" => Some(-1),
+                                                    Some(s)
+                                                        if s == "clear" || s == "none"
+                                                            || s == "unflagged" || s == "u" || s.is_empty() =>
+                                                    {
+                                                        Some(0)
+                                                    }
+                                                    _ => Some(i8::MIN), // present but unrecognized
+                                                }
+                                            };
+                                        }
+                                        other => ignored.push(other.to_string()),
+                                    }
                                 }
-                                _ => Some(i8::MIN), // sentinel: present but unrecognized
-                            },
-                        };
-                        if names.is_empty() {
-                            Err("filenames is required (one or more frame filenames).".into())
-                        } else {
-                            match flag {
-                                None => Err("flag is required: 'pick', 'reject', or null (clear).".into()),
-                                Some(v) if v == i8::MIN => {
-                                    Err("flag must be 'pick', 'reject', or null (clear).".into())
+                                if names.is_empty() {
+                                    Err("filenames is required (one or more frame filenames).".into())
+                                } else {
+                                    match flag {
+                                        Some(v) if v == i8::MIN => {
+                                            Err("updates.flag must be 'pick', 'reject', or null (clear).".into())
+                                        }
+                                        Some(v) => update_frame(&ctx.catalog, id, &names, v, seq, &ignored),
+                                        None => Err(format!(
+                                            "updates has no supported field to apply. Supported today: flag.{}",
+                                            if ignored.is_empty() {
+                                                String::new()
+                                            } else {
+                                                format!(" Ignored: {}.", ignored.join(", "))
+                                            }
+                                        )),
+                                    }
                                 }
-                                Some(v) => update_frame(&ctx.catalog, id, &names, v),
                             }
                         }
                     }

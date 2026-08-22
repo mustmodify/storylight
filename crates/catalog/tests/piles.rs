@@ -79,7 +79,7 @@ fn load_stores_capture_time_incrementally_without_touching_flags() {
     cat.collection_add(coll, "Shoot", "import").unwrap();
 
     // A frame flagged before it was ever loaded.
-    cat.set_flag("e:/photography/shoot/a.cr3", 1).unwrap();
+    cat.set_flag("e:/photography/shoot/a.cr3", 1, storylight_catalog::Actor::User, storylight_catalog::SeqId::next()).unwrap();
 
     cat.load_images(&[
         LoadedImage { path: "e:/photography/shoot/a.cr3".into(), captured_at: Some(1_700_000_000) },

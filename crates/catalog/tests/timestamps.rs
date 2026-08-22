@@ -150,7 +150,7 @@ fn a_writer_can_still_set_updated_at_itself() {
 fn clearing_the_dirty_bit_touches_updated_at_but_never_edited_at() {
     let db = tmpdir("bookkeeping").join("catalog.slcat");
     let (cat, _) = Catalog::open_at(&db, None, None).unwrap();
-    cat.set_flag("e:/photos/shoot/a.cr3", 1).unwrap();
+    cat.set_flag("e:/photos/shoot/a.cr3", 1, storylight_catalog::Actor::User, storylight_catalog::SeqId::next()).unwrap();
     cat.develop_set("e:/photos/shoot/a.cr3", "{}").unwrap();
     drop(cat);
 

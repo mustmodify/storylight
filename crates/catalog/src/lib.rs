@@ -203,24 +203,54 @@ pub struct ExifRow {
     pub captured_at: Option<i64>,
 }
 
-/// Who is behind a change — part of the context most mutations will carry
-/// (alongside the collection, and a sequence id once the fan-out/completion
-/// layer lands — the message-bus transport is built, `crates/bus`, but the
-/// per-sequence accounting of design §5 is not). Here its job is the polarity
-/// behind the `draft` flag: only the `Algorithm` makes
-/// drafts (disposable on re-cluster); everything else is a real, kept pile.
+/// Who is behind a change — part of the context most mutations carry (alongside
+/// the collection and a [`SeqId`]). Its oldest job is the polarity behind the
+/// `draft` flag: only the `Algorithm` makes drafts (disposable on re-cluster);
+/// everything else is a real, kept pile. `Assistant` is an MCP write.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Actor {
     User,
     Algorithm,
     Import,
-    // Assistant (MCP writes) to come.
+    Assistant,
 }
 
 impl Actor {
     fn draft(self) -> i64 {
         matches!(self, Actor::Algorithm) as i64
+    }
+}
+
+/// A correlation id for a chain of related mutations/tasks. **In-memory only**
+/// (design §5 — a sequence can't be trusted across a restart, so it is never
+/// persisted); the fan-out/completion and cancellation layers (§5/§6) key on it.
+/// Minted fresh whenever a mutation is not already part of a sequence, so every
+/// change is attributable to one (see [`SeqId::or_new`]). A process-global
+/// counter, unique within a run; rendered in hex to read like the design's
+/// "sequence `2461a`".
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize)]
+pub struct SeqId(pub u64);
+
+impl SeqId {
+    /// A fresh, process-unique sequence id.
+    pub fn next() -> Self {
+        static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        SeqId(COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
+    }
+
+    /// Reuse a chain's id, or mint one when a call arrives without a sequence —
+    /// the rule that "any method that might chain and isn't handed a sequence id
+    /// creates one" (README / task-system §5). Chain **roots** call
+    /// `or_new(None)`; links pass the sequence they were given.
+    pub fn or_new(seq: Option<SeqId>) -> Self {
+        seq.unwrap_or_else(SeqId::next)
+    }
+}
+
+impl std::fmt::Display for SeqId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{:x}", self.0)
     }
 }
 
@@ -247,7 +277,14 @@ impl CatalogTx<'_> {
     /// Set (or clear, with 0) the flag on one photo path, within this
     /// transaction. Canonicalises the path, stamps `edited_at`, and marks the
     /// sidecar dirty — the same invariants as any flag write.
-    pub fn set_flag(&self, path: &str, flag: i8) -> Result<()> {
+    ///
+    /// `actor`/`seq` are the mutation's origin (who, and which chain). They are
+    /// **carried, not yet persisted**: there is no per-flag audit column and
+    /// sequences are in-memory (§5). The seam exists so the completion/attribution
+    /// layer and the `flag/set` bus event can name them without another signature
+    /// change; today the caller is what forwards them onto the bus.
+    pub fn set_flag(&self, path: &str, flag: i8, actor: Actor, seq: SeqId) -> Result<()> {
+        let _ = (actor, seq); // origin carried for the event/completion layer; see doc
         let key = pathkey::canon(path);
         let filename = Path::new(&key)
             .file_name()
@@ -934,8 +971,9 @@ impl Catalog {
     }
 
     /// Set (or clear, with 0) the flag on one photo path. One UPSERT.
-    pub fn set_flag(&self, path: &str, flag: i8) -> Result<()> {
-        self.transaction(|tx| tx.set_flag(path, flag))
+    /// `actor`/`seq` are the mutation origin (see [`CatalogTx::set_flag`]).
+    pub fn set_flag(&self, path: &str, flag: i8, actor: Actor, seq: SeqId) -> Result<()> {
+        self.transaction(|tx| tx.set_flag(path, flag, actor, seq))
     }
 
     /// Run several writes in one transaction. The closure gets a [`CatalogTx`]
