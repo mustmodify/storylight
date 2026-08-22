@@ -86,6 +86,15 @@
     #health-dropdown .hd-name { width: 58px; flex: 0 0 auto; }
     #health-dropdown .hd-score { width: 40px; text-align: right; font-variant-numeric: tabular-nums; flex: 0 0 auto; }
     #health-dropdown .hd-detail { color: var(--dim); font-size: 12px; flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    /* Build identity footer: which git branch + when this exe was built, so a
+       worktree build and the main-checkout build are never confused. */
+    #health-dropdown .hd-build {
+      margin-top: 6px; padding: 6px 6px 2px; border-top: 1px solid var(--line);
+      color: var(--faint); font-size: 11px; font-variant-numeric: tabular-nums;
+      /* Wrap rather than widen the dropdown — the width is fixed on purpose. */
+      white-space: normal; overflow-wrap: anywhere; line-height: 1.4;
+    }
+    #health-dropdown .hd-build.working { color: var(--accent); }
 
     /* ---------------- views ---------------- */
     .view { display: none; overflow: hidden; grid-row: 3; }

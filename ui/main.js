@@ -155,6 +155,15 @@ const HEALTH_ROWS = [
   ["storage", "Storage"],
   ["gpu", "GPU"],
 ];
+// Build identity for the dropdown footer — which git branch + when this exe was
+// built, so a worktree build and the main-checkout build (same name, different
+// binaries) are obvious. Fetched once; an older build without the command just
+// leaves it null and the footer is skipped.
+let buildInfo = null;
+(async () => {
+  try { buildInfo = await invoke("build_info"); } catch { return; }
+  if (!$("health-dropdown").hidden) renderHealthDropdown();
+})();
 function renderHealthDropdown() {
   const dd = $("health-dropdown");
   if (!dd) return;
@@ -176,6 +185,26 @@ function renderHealthDropdown() {
     row.querySelector(".hd-score").textContent = val;
     row.querySelector(".hd-detail").textContent = detail;
     dd.append(row);
+  }
+  if (buildInfo) {
+    const when = buildInfo.epoch ? new Date(buildInfo.epoch * 1000) : null;
+    const time = when
+      ? when.toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" })
+      : "";
+    // Branch + hash on one line, build time on the next — laid out as lines so
+    // it wraps within the fixed dropdown width instead of widening it.
+    const foot = document.createElement("div");
+    foot.className = "hd-build";
+    // A worktree/feature build (wt/…) is the "am I testing the right thing?"
+    // build; highlight it so it's clearly not the plain main-checkout app.
+    foot.classList.toggle("working", /^wt\//.test(buildInfo.branch || ""));
+    const line1 = [buildInfo.branch, buildInfo.hash].filter(Boolean).join(" · ");
+    foot.append(document.createTextNode(`Build: ${line1}`));
+    if (time) {
+      foot.append(document.createElement("br"));
+      foot.append(document.createTextNode(`built ${time}`));
+    }
+    dd.append(foot);
   }
 }
 function openHealthDropdown() {
