@@ -150,6 +150,10 @@ fn tools() -> Value {
                     "collection_id": {
                         "type": "string",
                         "description": "Optional collection uuid (from list_collections) to scope the search; omit to search every collection."
+                    },
+                    "limit": {
+                        "type": "integer",
+                        "description": "How many matching photos to list (default 50). The total count is always reported."
                     }
                 },
                 "required": ["tag"],
@@ -289,7 +293,12 @@ fn tags_of_json(json: &str) -> Vec<String> {
 /// Find photos carrying a camera-fact tag (wide / tall / low-light / night),
 /// derived from the EXIF the index pass stored. Scoped to one collection if
 /// given, else the whole catalog. Read-only.
-fn search_by_tag(cat: &Catalog, collection_id: Option<&str>, tag: &str) -> Result<Value, String> {
+fn search_by_tag(
+    cat: &Catalog,
+    collection_id: Option<&str>,
+    tag: &str,
+    limit: usize,
+) -> Result<Value, String> {
     let want = tag.trim().to_ascii_lowercase();
     let scope = match collection_id {
         Some(id) => collection_dir(cat, id)?,
@@ -314,14 +323,37 @@ fn search_by_tag(cat: &Catalog, collection_id: Option<&str>, tag: &str) -> Resul
     let where_ = collection_id
         .map(|_| pathkey::display(&scope))
         .unwrap_or_else(|| "the catalog".into());
-    let mut out = format!(
-        "{} photo(s) in {where_} tagged '{want}'.\n\nphoto | tags\n",
-        matches.len()
-    );
-    for (p, tags) in &matches {
-        out.push_str(&format!("{} | {}\n", pathkey::display(p), tags.join(", ")));
+    let total = matches.len();
+    let mut out = format!("{total} photo(s) in {where_} tagged '{want}'.\n");
+
+    // Co-occurrence: of the matches, how many ALSO carry each other tag — a quick
+    // sense of the set ("low-light: 52 also tall, 14 also night") before the list.
+    let mut cooc: std::collections::BTreeMap<String, usize> = std::collections::BTreeMap::new();
+    for (_, tags) in &matches {
+        for t in tags {
+            if *t != want {
+                *cooc.entry(t.clone()).or_default() += 1;
+            }
+        }
     }
-    if matches.is_empty() {
+    if !cooc.is_empty() {
+        let mut ranked: Vec<(String, usize)> = cooc.into_iter().collect();
+        ranked.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+        out.push_str("Of those, also tagged:\n");
+        for (t, n) in &ranked {
+            out.push_str(&format!("  {t}: {n}\n"));
+        }
+    }
+
+    if total > 0 {
+        out.push_str("\nphoto | tags\n");
+        for (p, tags) in matches.iter().take(limit) {
+            out.push_str(&format!("{} | {}\n", pathkey::display(p), tags.join(", ")));
+        }
+        if total > limit {
+            out.push_str(&format!("... and {} more\n", total - limit));
+        }
+    } else {
         out.push_str("\n(The known camera-fact tags are: wide, tall, low-light, night.)\n");
     }
     Ok(text_reply(out))
@@ -437,7 +469,12 @@ fn respond(msg: &Value, ctx: &McpCtx) -> Option<Value> {
                     None => Err("stack_id is required (see list_catalog_sheets).".into()),
                 },
                 Some("search_by_tag") => match text("tag") {
-                    Some(tag) => search_by_tag(&ctx.catalog, text("collection_id"), tag),
+                    Some(tag) => search_by_tag(
+                        &ctx.catalog,
+                        text("collection_id"),
+                        tag,
+                        int("limit").unwrap_or(50).clamp(1, 500) as usize,
+                    ),
                     None => Err("tag is required (one of: wide, tall, low-light, night).".into()),
                 },
                 other => {
