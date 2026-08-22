@@ -33,6 +33,46 @@ struct AppState {
     viewport: Mutex<Option<Viewport>>,
 }
 
+/// Decode-ahead cache (#128): the CPU-decoded raws for frames near the one on
+/// screen, so opening a prefetched frame (arrow-stepping through a pile, mainly)
+/// skips the ~800 ms decode and only pays the fast GPU upload. Each entry holds
+/// a full Bayer plane (~93 MB at 45 MP), so it is tightly bounded and cleared on
+/// leaving Develop. LRU: the back of `entries` is most-recently used.
+struct DecodeCache {
+    entries: Vec<(String, std::sync::Arc<storylight_pipeline::DecodedRaw>)>,
+    inflight: std::collections::HashSet<String>,
+}
+
+/// current ± 1 (prev / current / next) — enough for stepping, small enough to
+/// stay a good neighbour to a RAM-limited machine.
+const DECODE_CACHE_MAX: usize = 3;
+
+impl DecodeCache {
+    fn new() -> Self {
+        Self { entries: Vec::new(), inflight: std::collections::HashSet::new() }
+    }
+    /// Take the cached decode for `path` (marking it most-recent), if present.
+    fn get(&mut self, path: &str) -> Option<std::sync::Arc<storylight_pipeline::DecodedRaw>> {
+        let i = self.entries.iter().position(|(p, _)| p == path)?;
+        let entry = self.entries.remove(i);
+        let decoded = entry.1.clone();
+        self.entries.push(entry);
+        Some(decoded)
+    }
+    fn insert(&mut self, path: String, decoded: std::sync::Arc<storylight_pipeline::DecodedRaw>) {
+        self.entries.retain(|(p, _)| p != &path);
+        self.entries.push((path, decoded));
+        while self.entries.len() > DECODE_CACHE_MAX {
+            self.entries.remove(0);
+        }
+    }
+    fn clear(&mut self) {
+        self.entries.clear();
+    }
+}
+
+struct DecodeCacheState(std::sync::Arc<Mutex<DecodeCache>>);
+
 /// The SQLite catalog, managed once at setup. Commands take
 /// `tauri::State<'_, CatalogState>` and go through `.0`'s typed accessors;
 /// the Arc is shared with the XMP sidecar writer thread.
@@ -235,10 +275,35 @@ fn set_viewport_rect(
     Ok(())
 }
 
+/// Progressive open, phase 1 (#128): paint the camera's embedded preview into
+/// the viewport immediately, so the frame appears in ~250 ms while `open_image`
+/// runs the ~800 ms raw decode behind it. Resets the previous image's edits
+/// (via `clear`) so the preview shows with default params; `open_image` sees the
+/// preview is up and skips its own blanking clear, keeping it visible until the
+/// full render replaces it. Best-effort — the caller ignores failure and just
+/// gets the normal (blank-then-decode) open.
+#[tauri::command]
+fn open_preview(state: tauri::State<'_, AppState>, path: String) -> Result<(), String> {
+    let t = std::time::Instant::now();
+    let mut vp = state.viewport.lock().unwrap();
+    let v = vp.as_mut().ok_or("viewport not ready")?;
+    let (rgba, w, h) = storylight_ingest::preview_rgba8(&path).map_err(|e| e.to_string())?;
+    v.clear(); // drop the previous photo + its edits before showing the new preview
+    v.load_preview(&rgba, w, h);
+    v.render().map_err(|e| e.to_string())?;
+    applog::perf(
+        &format!("open_preview {} ({w}×{h})", applog::base(&path)),
+        t.elapsed().as_secs_f64() * 1000.0,
+        400.0,
+    );
+    Ok(())
+}
+
 #[tauri::command]
 fn open_image(
     state: tauri::State<'_, AppState>,
     cat: tauri::State<'_, CatalogState>,
+    decode_cache: tauri::State<'_, DecodeCacheState>,
     path: String,
     profile: Option<String>,
 ) -> Result<OpenResult, String> {
@@ -253,16 +318,35 @@ fn open_image(
     let lock_ms = t.elapsed().as_millis();
     let v = vp.as_mut().ok_or("viewport not ready")?;
     // Clear to background and present *before* the ~1 s decode, so the previous
-    // photo does not sit on screen while the new one loads.
+    // photo does not sit on screen while the new one loads — UNLESS the embedded
+    // preview is already showing this photo (open_preview ran first), in which
+    // case keep it up as the "loading" visual until the full render is ready.
     let t = std::time::Instant::now();
-    v.clear();
-    v.render().map_err(|e| e.to_string())?;
+    if !v.showing_preview() {
+        v.clear();
+        v.render().map_err(|e| e.to_string())?;
+    }
     let present_ms = t.elapsed().as_millis();
     let t = std::time::Instant::now();
-    let stats = v
-        .load_image_with(&PathBuf::from(&path), profile.as_deref())
-        .map_err(|e| e.to_string())?;
+    // Decode-ahead (#128): if this frame was prefetched, skip the ~800 ms decode
+    // and only pay the fast GPU upload. Only the default profile is prefetched,
+    // so a chosen profile always decodes fresh.
+    let cached = if profile.is_none() {
+        decode_cache.0.lock().unwrap().get(&path)
+    } else {
+        None
+    };
+    let from_cache = cached.is_some();
+    let stats = match &cached {
+        Some(d) => v.load_decoded(d).map_err(|e| e.to_string())?,
+        None => v
+            .load_image_with(&PathBuf::from(&path), profile.as_deref())
+            .map_err(|e| e.to_string())?,
+    };
     let load_ms = t.elapsed().as_millis();
+    if from_cache {
+        applog::proc(&format!("open_image {} — decode-ahead hit", applog::base(&path)));
+    }
     // Stored edit, applied before the first visible paint so the photo opens
     // looking the way it was left. A parse failure is corruption, not "no
     // edit" — logged so it doesn't silently disappear when the next slider
@@ -283,17 +367,21 @@ fn open_image(
     let (width, height) = (stats.width, stats.height);
     let ms = start.elapsed().as_secs_f64() * 1000.0;
     applog::perf(&format!("raw decode {}", applog::base(&path)), stats.decode_ms as f64, 1200.0);
+    applog::perf("profile resolve (dcp)", stats.profile_ms as f64, 200.0);
     applog::perf("bayer upload", stats.upload_ms as f64, 150.0);
     applog::perf("gpu demosaic (half)", stats.demosaic_ms as f64, 100.0);
     applog::perf("blur pyramid (mipgen)", stats.mipgen_ms as f64, 60.0);
     applog::perf(&format!("open_image {} ({width}×{height})", applog::base(&path)), ms, 1300.0);
     if ms > 1300.0 {
+        // load = decode + profile-resolve + GPU setup, all inside load_image_with.
+        // The sub-timings above localise it; historically the untimed gap here was
+        // the per-open DCP scan (now indexed once), NOT shader compile.
         let rest_ms = (ms as u128).saturating_sub(lock_ms + present_ms + load_ms);
         applog::warn(
             "perf",
             &format!(
-                "open_image {} SLOW breakdown: viewport-lock {lock_ms}ms · first-present {present_ms}ms · load(+one-time shader compile) {load_ms}ms · rest {rest_ms}ms",
-                applog::base(&path)
+                "open_image {} SLOW breakdown: viewport-lock {lock_ms}ms · first-present {present_ms}ms · load {load_ms}ms (decode {:.0} · profile {:.0} · demosaic {:.0} · mipgen {:.0}) · rest {rest_ms}ms",
+                applog::base(&path), stats.decode_ms, stats.profile_ms, stats.demosaic_ms, stats.mipgen_ms
             ),
         );
     }
@@ -305,6 +393,44 @@ fn open_image(
         profile: stats.profile.clone(),
         profiles: stats.profiles_available.clone(),
     })
+}
+
+/// Decode-ahead (#128): decode the given frames in the background (below-normal
+/// priority, so a chore that yields to the machine and to a real open) and stash
+/// them in the cache, so a subsequent `open_image` skips the ~800 ms decode. The
+/// UI calls this with a frame's neighbours right after opening it, so stepping
+/// through a pile is instant. No-op for a frame already cached or in flight.
+#[tauri::command]
+fn prefetch_decode(decode_cache: tauri::State<'_, DecodeCacheState>, paths: Vec<String>) {
+    for path in paths {
+        {
+            let mut c = decode_cache.0.lock().unwrap();
+            if c.get(&path).is_some() || c.inflight.contains(&path) {
+                continue;
+            }
+            c.inflight.insert(path.clone());
+        }
+        let cache = decode_cache.0.clone();
+        let _ = std::thread::Builder::new()
+            .name("sl-decode-ahead".into())
+            .spawn(move || {
+                storylight_pipeline::lower_current_thread_priority();
+                let decoded = Viewport::decode_raw(&PathBuf::from(&path), None);
+                let mut c = cache.lock().unwrap();
+                c.inflight.remove(&path);
+                match decoded {
+                    Ok(d) => c.insert(path, std::sync::Arc::new(d)),
+                    Err(e) => applog::warn("perf", &format!("decode-ahead failed for {}: {e}", applog::base(&path))),
+                }
+            });
+    }
+}
+
+/// Free the decode-ahead cache (~up to 280 MB of Bayer planes) — called when the
+/// UI leaves Develop, so the memory doesn't linger while browsing.
+#[tauri::command]
+fn clear_decode_cache(decode_cache: tauri::State<'_, DecodeCacheState>) {
+    decode_cache.0.lock().unwrap().clear();
 }
 
 /// The Basic panel's edit state, in UI units (mostly -100..100). Serde default
@@ -703,6 +829,12 @@ fn main() {
     applog::init();
     // Third-party decoder panics we already catch must not flood the log.
     storylight_ingest::install_panic_filter();
+    // Build the DCP profile index now, in the background, so the first photo
+    // open finds it ready. Scanning + parsing every .dcp on the machine (~4,000+
+    // with Lightroom) was the bulk of a ~70 s first-open freeze when it ran on
+    // the interactive path (2026-08-16); it is a startup chore, so it warms at
+    // below-normal priority off the open path.
+    storylight_pipeline::dcp::warm_index();
     tauri::Builder::default()
         // Single-instance guard, registered first so it runs before anything
         // else. A second launch triggers this callback in the *running* instance
@@ -809,11 +941,15 @@ fn main() {
                 viewport_hwnd: child.0 as isize,
                 viewport: Mutex::new(None),
             });
+            app.manage(DecodeCacheState(std::sync::Arc::new(Mutex::new(DecodeCache::new()))));
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
             set_viewport_rect,
+            open_preview,
             open_image,
+            prefetch_decode,
+            clear_decode_cache,
             set_params,
             histogram,
             develop_save,

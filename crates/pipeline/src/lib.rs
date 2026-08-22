@@ -8,6 +8,26 @@
 pub mod color;
 pub mod dcp;
 
+/// Drop the calling thread to below-normal OS priority. Used for startup/index
+/// chores (the DCP scan warm-up) so they yield their core to any interactive
+/// open — principle 4 (chores yield to actions) and principle 2 (a good
+/// neighbour to the machine). Non-fatal if it fails; the thread just keeps
+/// normal priority.
+#[cfg(windows)]
+pub fn lower_current_thread_priority() {
+    use windows::Win32::System::Threading::{
+        GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_BELOW_NORMAL,
+    };
+    // SAFETY: GetCurrentThread is a pseudo-handle to the calling thread; calling
+    // SetThreadPriority on it is always valid.
+    unsafe {
+        let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+    }
+}
+
+#[cfg(not(windows))]
+pub fn lower_current_thread_priority() {}
+
 use std::num::NonZeroIsize;
 use std::path::Path;
 use std::time::Instant;
@@ -100,6 +120,33 @@ pub struct LoadStats {
     pub demosaic_ms: f32,
     pub upload_ms: f32,
     pub mipgen_ms: f32,
+    /// Time spent resolving the colour profile (DCP index lookup + any chosen
+    /// profile parse). Was an untimed gap that hid the bulk of a 70 s freeze;
+    /// timed now so a future slow open names it instead of "shader compile".
+    pub profile_ms: f32,
+}
+
+/// The CPU-decoded half of a raw load — everything `Viewport::decode_raw`
+/// produces before any GPU work (the Bayer plane, dimensions, the demosaic
+/// uniform + look table, orientation, and profile metadata). Owned and `Send`,
+/// so it can be produced on a background thread and cached, then uploaded by
+/// `Viewport::load_decoded` when the user actually opens the frame. This is the
+/// unit of decode-ahead (#128). Fields are private — callers treat it as an
+/// opaque, cacheable token. Note: holds the full-res Bayer plane (~93 MB for a
+/// 45 MP sensor), so cache it in tight bounds.
+pub struct DecodedRaw {
+    bayer: Vec<u16>,
+    full_w: u32,
+    full_h: u32,
+    w: u32,
+    h: u32,
+    uniform: DemosaicUniform,
+    look_data: Vec<f32>,
+    orientation: u32,
+    profile_name: String,
+    profiles_available: Vec<String>,
+    decode_ms: f32,
+    profile_ms: f32,
 }
 
 /// Uniform for the demosaic compute pass — must match `DemosaicParams` in
@@ -477,6 +524,12 @@ pub struct Viewport {
     bind_group: Option<wgpu::BindGroup>,
     histogram_bind_group: Option<wgpu::BindGroup>,
     image: Option<ImagePlane>,
+    /// Progressive open (#128): the camera's embedded preview, shown instantly
+    /// while the full raw decode runs behind it, then dropped once the real
+    /// render replaces it. Already oriented, so it displays with no transform.
+    preview_bind_group: Option<wgpu::BindGroup>,
+    preview_dims: Option<(u32, u32)>,
+    show_preview: bool,
     pub params: PipelineParams,
     /// Human-readable GPU adapter description, e.g. "NVIDIA GeForce RTX 2060
     /// (Dx12, DiscreteGpu)". Surfaced so the shell can log the hardware once.
@@ -667,10 +720,20 @@ impl Viewport {
             bind_group: None,
             histogram_bind_group: None,
             image: None,
+            preview_bind_group: None,
+            preview_dims: None,
+            show_preview: false,
             params: PipelineParams::default(),
             adapter_info,
             is_software,
         })
+    }
+
+    /// True while the embedded preview is on screen (open_preview ran and the
+    /// full render hasn't replaced it yet). Lets `open_image` skip its blanking
+    /// clear so the preview stays up during the decode.
+    pub fn showing_preview(&self) -> bool {
+        self.show_preview
     }
 
     pub fn resize(&mut self, width: u32, height: u32) {
@@ -685,7 +748,57 @@ impl Viewport {
         self.image = None;
         self.bind_group = None;
         self.histogram_bind_group = None;
+        self.preview_bind_group = None;
+        self.preview_dims = None;
+        self.show_preview = false;
         self.params = PipelineParams::default();
+    }
+
+    /// Show the camera's embedded preview (oriented RGBA8, `w`×`h`) instantly,
+    /// while a full raw decode runs behind it — the fast half of a progressive
+    /// open (#128). Uploaded as a plain (non-sRGB) texture so the display shader
+    /// blits its already-encoded bytes straight through, bypassing the grading
+    /// math (the preview is the camera's own render, not a linear working
+    /// image). `load_image_with` clears `show_preview` when the real render is
+    /// ready, so the preview is only ever visible until then.
+    pub fn load_preview(&mut self, rgba: &[u8], w: u32, h: u32) {
+        let texture = self.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("preview-image"),
+            size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        self.queue.write_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture: &texture,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            rgba,
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(w * 4),
+                rows_per_image: Some(h),
+            },
+            wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+        );
+        let view = texture.create_view(&Default::default());
+        self.preview_bind_group = Some(self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("preview-bind"),
+            layout: &self.bind_layout,
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&view) },
+                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&self.sampler) },
+                wgpu::BindGroupEntry { binding: 2, resource: self.params_buf.as_entire_binding() },
+            ],
+        }));
+        self.preview_dims = Some((w, h));
+        self.show_preview = true;
     }
 
     /// Decode a raw file, upload the Bayer plane, and demosaic it on the GPU
@@ -701,10 +814,29 @@ impl Viewport {
     ///
     /// Also reports which profiles this camera has, so the UI can offer them
     /// without a second decode.
-    pub fn load_image_with(&mut self, path: &Path, profile: Option<&str>) -> Result<LoadStats> {
+    /// Decode a raw to a `DecodedRaw` — the CPU half of a load (rawler decode +
+    /// orientation + colour-profile resolution), ~800 ms and no GPU. Takes no
+    /// `&self`, so a background thread can decode a frame *ahead* of the user
+    /// opening it (decode-ahead, #128) and hand the result to `load_decoded`.
+    pub fn decode_raw(path: &Path, profile: Option<&str>) -> Result<DecodedRaw> {
         use rawler::RawImageData;
 
         let t = Instant::now();
+        // Corrupt/zeroed-header files make rawler read bogus dimensions and attempt
+        // a multi-GB allocation that ABORTS the process (uncatchable) — refuse any
+        // file that isn't a recognizable raw container up front. A real raw starts
+        // with a TIFF byte-order mark ("II"/"MM": CR2 etc.) or an ISO-BMFF "ftyp"
+        // box (CR3). (#127 poison file: a zeroed-header .CR2 tried a 48 GiB alloc.)
+        {
+            let mut hdr = [0u8; 16];
+            let ok = std::fs::File::open(path)
+                .and_then(|mut f| std::io::Read::read(&mut f, &mut hdr))
+                .map(|n| n >= 12 && (&hdr[0..2] == b"II" || &hdr[0..2] == b"MM" || &hdr[4..8] == b"ftyp"))
+                .unwrap_or(false);
+            if !ok {
+                anyhow::bail!("unrecognizable or corrupt raw header: {}", path.display());
+            }
+        }
         let raw = rawler::decode_file(path)
             .with_context(|| format!("failed to decode {}", path.display()))?;
         // The RawImage's own `orientation` is Normal for CR3 (and others); the
@@ -722,17 +854,6 @@ impl Viewport {
             ));
         }
 
-        // Borrow the integer data (the common case); only float raws (rare)
-        // pay for a conversion.
-        let converted: Vec<u16>;
-        let data: &[u16] = match &raw.data {
-            RawImageData::Integer(d) => &d[..],
-            RawImageData::Float(d) => {
-                converted = d.iter().map(|f| *f as u16).collect();
-                &converted[..]
-            }
-        };
-
         let full_w = raw.width as u32;
         let full_h = raw.height as u32;
         let w = full_w / 2;
@@ -742,20 +863,57 @@ impl Viewport {
         // profile the pipeline showed camera RGB as though it were sRGB — the
         // single biggest reason a photo looked different here than in another
         // raw developer.
+        let t_profile = Instant::now();
         let model = format!("{} {}", raw.clean_make, raw.clean_model);
         let available = dcp::for_camera(&model);
         let chosen = profile.filter(|n| *n != color::CAMERA_NEUTRAL).and_then(|n| {
             let d = dcp::read(available.get(n)?).ok()?;
             color::ColorProfile::from_dcp(&d, 0)
         });
-        let profile = chosen.unwrap_or_else(|| color::camera_neutral(&raw));
+        let prof = chosen.unwrap_or_else(|| color::camera_neutral(&raw));
         let mut profile_names: Vec<String> =
             std::iter::once(color::CAMERA_NEUTRAL.to_string()).chain(available.into_keys()).collect();
         profile_names[1..].sort();
-        let (look_data, _) = pack_look(&profile);
-        self.demosaic.upload_look(&self.device, &self.queue, &look_data);
-        let uniform = demosaic_uniform(&raw, w, h, &profile);
-        self.queue.write_buffer(&self.demosaic.params_buf, 0, bytemuck::bytes_of(&uniform));
+        let profile_ms = t_profile.elapsed().as_secs_f32() * 1000.0;
+        let (look_data, _) = pack_look(&prof);
+        let uniform = demosaic_uniform(&raw, w, h, &prof);
+        // Own the Bayer plane by moving it out of `raw` (done last, after the
+        // borrows above) so it costs a move, not a 93 MB clone.
+        let bayer: Vec<u16> = match raw.data {
+            RawImageData::Integer(d) => d,
+            RawImageData::Float(d) => d.iter().map(|f| *f as u16).collect(),
+        };
+        Ok(DecodedRaw {
+            bayer,
+            full_w,
+            full_h,
+            w,
+            h,
+            uniform,
+            look_data,
+            orientation,
+            profile_name: prof.name.clone(),
+            profiles_available: profile_names,
+            decode_ms,
+            profile_ms,
+        })
+    }
+
+    /// Decode a raw and load it — the ~800 ms decode then the fast GPU upload.
+    pub fn load_image_with(&mut self, path: &Path, profile: Option<&str>) -> Result<LoadStats> {
+        let d = Self::decode_raw(path, profile)?;
+        self.load_decoded(&d)
+    }
+
+    /// GPU half of a load: upload the already-decoded Bayer plane and demosaic
+    /// it into the working image. Fast (~60 ms) — with decode-ahead the frame
+    /// the user opens has usually already been through `decode_raw`.
+    pub fn load_decoded(&mut self, d: &DecodedRaw) -> Result<LoadStats> {
+        let (full_w, full_h, w, h, orientation) = (d.full_w, d.full_h, d.w, d.h, d.orientation);
+        let decode_ms = d.decode_ms;
+        let profile_ms = d.profile_ms;
+        self.demosaic.upload_look(&self.device, &self.queue, &d.look_data);
+        self.queue.write_buffer(&self.demosaic.params_buf, 0, bytemuck::bytes_of(&d.uniform));
 
         // Transient full-resolution Bayer texture; dropped after submit (wgpu
         // defers the actual destruction until the GPU is done with it).
@@ -777,7 +935,7 @@ impl Viewport {
                 origin: wgpu::Origin3d::ZERO,
                 aspect: wgpu::TextureAspect::All,
             },
-            bytemuck::cast_slice::<u16, u8>(data),
+            bytemuck::cast_slice::<u16, u8>(&d.bayer),
             wgpu::TexelCopyBufferLayout {
                 offset: 0,
                 bytes_per_row: Some(full_w * 2),
@@ -904,15 +1062,21 @@ impl Viewport {
             ],
         }));
         self.image = Some(ImagePlane { texture, width: w, height: h, orientation });
+        // The full render is ready — retire the embedded preview and free its
+        // (up to ~45 MP) texture. The next render paints the real image.
+        self.show_preview = false;
+        self.preview_bind_group = None;
+        self.preview_dims = None;
         Ok(LoadStats {
-            profile: profile.name.clone(),
-            profiles_available: profile_names,
+            profile: d.profile_name.clone(),
+            profiles_available: d.profiles_available.clone(),
             width: w,
             height: h,
             decode_ms,
             demosaic_ms,
             upload_ms,
             mipgen_ms,
+            profile_ms,
         })
     }
 
@@ -922,28 +1086,36 @@ impl Viewport {
     pub fn render(&mut self) -> Result<RenderStats> {
         let start = Instant::now();
 
-        // Letterbox: uv span the image occupies inside the viewport.
-        let (sx, sy) = match &self.image {
-            Some(img) => {
-                // A quarter turn swaps the displayed dimensions.
-                let rotated = matches!(img.orientation, 5 | 6 | 7 | 8);
-                let (dw, dh) = if rotated {
-                    (img.height as f32, img.width as f32)
-                } else {
-                    (img.width as f32, img.height as f32)
-                };
-                let img_aspect = dw / dh;
-                let vp_aspect = self.config.width as f32 / self.config.height as f32;
-                if img_aspect > vp_aspect {
-                    (1.0, vp_aspect / img_aspect)
-                } else {
-                    (img_aspect / vp_aspect, 1.0)
+        // While the embedded preview is up, blit it (already oriented, so
+        // orientation 1); otherwise the full working image, rotated in-shader.
+        let previewing = self.show_preview && self.preview_bind_group.is_some();
+        let (dw, dh, orient) = if previewing {
+            let (w, h) = self.preview_dims.unwrap_or((1, 1));
+            (w as f32, h as f32, 1.0_f32)
+        } else {
+            match &self.image {
+                Some(img) => {
+                    // A quarter turn swaps the displayed dimensions.
+                    let rotated = matches!(img.orientation, 5 | 6 | 7 | 8);
+                    let (dw, dh) = if rotated {
+                        (img.height as f32, img.width as f32)
+                    } else {
+                        (img.width as f32, img.height as f32)
+                    };
+                    (dw, dh, img.orientation as f32)
                 }
+                None => (1.0, 1.0, 1.0),
             }
-            None => (1.0, 1.0),
         };
-        let orient = self.image.as_ref().map(|i| i.orientation).unwrap_or(1) as f32;
-        self.write_params(orient, sx, sy);
+        // Letterbox: uv span the image occupies inside the viewport.
+        let img_aspect = dw / dh;
+        let vp_aspect = self.config.width as f32 / self.config.height as f32;
+        let (sx, sy) = if img_aspect > vp_aspect {
+            (1.0, vp_aspect / img_aspect)
+        } else {
+            (img_aspect / vp_aspect, 1.0)
+        };
+        self.write_params(orient, sx, sy, previewing);
 
         let frame = match self.surface.get_current_texture() {
             Ok(f) => f,
@@ -971,7 +1143,8 @@ impl Viewport {
                 timestamp_writes: None,
                 occlusion_query_set: None,
             });
-            if let Some(bg) = &self.bind_group {
+            let bind = if previewing { self.preview_bind_group.as_ref() } else { self.bind_group.as_ref() };
+            if let Some(bg) = bind {
                 pass.set_pipeline(&self.pipeline);
                 pass.set_bind_group(0, bg, &[]);
                 pass.draw(0..3, 0..1);
@@ -987,8 +1160,11 @@ impl Viewport {
     /// `sx`/`sy` (letterbox scale) only matter to the display shader, but
     /// writing them here too costs nothing and keeps one shared uniform for
     /// both passes.
-    fn write_params(&self, orient: f32, sx: f32, sy: f32) {
+    fn write_params(&self, orient: f32, sx: f32, sy: f32, preview: bool) {
         let p = &self.params;
+        // vig_grain.w is the preview flag: 1.0 makes the display shader blit the
+        // (already-encoded) preview texture straight through, skipping grading.
+        let preview_flag = if preview { 1.0 } else { 0.0 };
         let data: [f32; 28] = [
             // ev_contrast
             p.exposure_ev, p.contrast, sx, sy,
@@ -1001,7 +1177,7 @@ impl Viewport {
             // curve_vig
             p.curve_shadows, p.vignette_amount, p.vignette_midpoint, p.vignette_feather,
             // vig_grain
-            p.vignette_roundness, p.grain_amount, p.grain_size, 0.0,
+            p.vignette_roundness, p.grain_amount, p.grain_size, preview_flag,
             // tex_clarity_dehaze
             p.texture, p.clarity, p.dehaze, p.dehaze_adaptive,
         ];
@@ -1019,7 +1195,7 @@ impl Viewport {
         };
         let (w, h) = (img.width, img.height);
         let orient = img.orientation as f32;
-        self.write_params(orient, 1.0, 1.0);
+        self.write_params(orient, 1.0, 1.0, false);
         self.queue.write_buffer(&self.histogram.buckets_buf, 0, &[0u8; 1024 * 4]);
 
         let Some(bg) = &self.histogram_bind_group else {
@@ -1604,20 +1780,107 @@ mod tests {
         let gpu =
             run_gpu_demosaic(&device, &queue, data, raw.width as u32, raw.height as u32, uniform, &look);
 
+        // Value-scaled tolerance: the Rgba16Float target's resolution is relative,
+        // and highlight reconstruction lifts clipped channels into the range where
+        // one f16 step exceeds a flat 0.002. See gpu_demosaic_parity_live_tests.
         let mut worst = 0.0f32;
         for i in 0..(w * h) as usize {
             for c in 0..3 {
-                let diff = (gpu[i * 4 + c] - cpu_rgb[i * 3 + c]).abs();
+                let cpu_v = cpu_rgb[i * 3 + c];
+                let tol = 0.002 + cpu_v.abs() * 0.0015;
+                let diff = (gpu[i * 4 + c] - cpu_v).abs();
                 worst = worst.max(diff);
                 assert!(
-                    diff <= 0.002,
-                    "pixel {i} ch{c}: gpu {} vs cpu {}",
-                    gpu[i * 4 + c],
-                    cpu_rgb[i * 3 + c]
+                    diff <= tol,
+                    "pixel {i} ch{c}: gpu {} vs cpu {cpu_v} (tol {tol})",
+                    gpu[i * 4 + c]
                 );
             }
         }
         eprintln!("real-raw parity: {w}×{h}, worst channel diff {worst}");
+    }
+
+    /// Real-raw GPU/CPU parity over the gitignored `live-tests/` corpus (#127):
+    /// a spread of actually-blown Canon frames (R5 CR3, 5D3/40D CR2 — neutral
+    /// skies plus a coloured highlight). This enforces the highlight-
+    /// reconstruction mirror on *real* clipped data, not just synthetic pixels.
+    /// Skips cleanly when the dir is empty (fresh clones, CI), so nothing here
+    /// depends on the files being present. See live-tests/README.md.
+    #[test]
+    fn gpu_demosaic_parity_live_tests() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("live-tests");
+        let exts = ["cr3", "cr2", "crw", "nef", "arw", "raf", "rw2", "orf", "pef"];
+        let mut raws: Vec<std::path::PathBuf> = std::fs::read_dir(&dir)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| {
+                p.extension()
+                    .and_then(|x| x.to_str())
+                    .map(|x| exts.contains(&x.to_ascii_lowercase().as_str()))
+                    .unwrap_or(false)
+            })
+            .collect();
+        raws.sort();
+        if raws.is_empty() {
+            eprintln!("skipping: no raws in {}", dir.display());
+            return;
+        }
+        let Some((device, queue)) = gpu_device() else {
+            eprintln!("skipping: no DX12 adapter");
+            return;
+        };
+
+        for path in &raws {
+            let name = path.file_name().unwrap().to_string_lossy().into_owned();
+            let raw = rawler::decode_file(path).expect("decode live-test raw");
+            if raw.cpp != 1 {
+                eprintln!("skip (not Bayer): {name}");
+                continue;
+            }
+            let data: &[u16] = match &raw.data {
+                rawler::RawImageData::Integer(d) => &d[..],
+                rawler::RawImageData::Float(_) => {
+                    eprintln!("skip (float): {name}");
+                    continue;
+                }
+            };
+            let (cpu_rgb, w, h) = demosaic_half(&raw).expect("cpu demosaic");
+            let profile = color::camera_neutral(&raw);
+            let (look, _) = pack_look(&profile);
+            let uniform = demosaic_uniform(&raw, w, h, &profile);
+            let gpu = run_gpu_demosaic(
+                &device,
+                &queue,
+                data,
+                raw.width as u32,
+                raw.height as u32,
+                uniform,
+                &look,
+            );
+
+            // The GPU target is Rgba16Float, whose resolution is RELATIVE — one
+            // f16 step at value 4 is ~0.004. Highlight reconstruction lifts clipped
+            // channels to exactly those high values, so parity uses a value-scaled
+            // tolerance (a small absolute floor + ~0.15% of the value) rather than a
+            // flat 0.002 that only ever fit the low synthetic range.
+            let mut worst = 0.0f32;
+            for i in 0..(w * h) as usize {
+                for c in 0..3 {
+                    let cpu_v = cpu_rgb[i * 3 + c];
+                    let tol = 0.002 + cpu_v.abs() * 0.0015;
+                    let diff = (gpu[i * 4 + c] - cpu_v).abs();
+                    worst = worst.max(diff);
+                    assert!(
+                        diff <= tol,
+                        "{name}: pixel {i} ch{c}: gpu {} vs cpu {cpu_v} (tol {tol})",
+                        gpu[i * 4 + c]
+                    );
+                }
+            }
+            eprintln!("live parity OK: {name:<16} {w}×{h}  worst {worst:.5}");
+        }
     }
 
     /// The same parity check, but through an Adobe profile — matrix, hue/sat

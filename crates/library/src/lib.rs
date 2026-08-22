@@ -291,10 +291,15 @@ pub fn scan_collection(dir: &str, params: GroupingParams) -> Result<Vec<Grouping
 /// sharpness). Isolating them here — instead of rayon's global pool — means the
 /// foreground raw decode and visible-thumbnail batches never queue behind
 /// hundreds of index tasks: they keep the global pool entirely to themselves.
-/// Sized to roughly half the machine so the OS always has plenty of cores for
-/// interactive work even while an index pass runs flat out. Pure portable Rust;
-/// if this ever proves too gentle or too greedy, OS thread priority can be
-/// added behind a seam later without touching the callers.
+/// Sized to roughly half the machine AND run at **below-normal OS priority**.
+///
+/// The core cap alone proved insufficient: on 2026-08-16 a sharpness pass (5 of
+/// 12 cores, but at equal priority) still starved an interactive photo-open for
+/// ~70 s on a loaded machine — a principle-4 violation (a chore must yield to an
+/// action) and principle-2 (a chore must not use up the machine). Lowering the
+/// pool's OS priority is exactly the seam the previous author foresaw here: an
+/// action thread (normal priority) now always preempts these, and the chore
+/// still runs to completion whenever cores are free.
 fn index_pool() -> &'static rayon::ThreadPool {
     use std::sync::OnceLock;
     static POOL: OnceLock<rayon::ThreadPool> = OnceLock::new();
@@ -304,10 +309,29 @@ fn index_pool() -> &'static rayon::ThreadPool {
         rayon::ThreadPoolBuilder::new()
             .num_threads(n)
             .thread_name(|i| format!("sl-index-{i}"))
+            .start_handler(|_| lower_current_thread_priority())
             .build()
             .expect("index pool")
     })
 }
+
+/// Drop the calling thread to below-normal OS priority (principle 4/2 — a chore
+/// yields to actions and stays a good neighbour). Applied to every index-pool
+/// worker via rayon's `start_handler`. Non-fatal if it fails.
+#[cfg(windows)]
+fn lower_current_thread_priority() {
+    use windows::Win32::System::Threading::{
+        GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_BELOW_NORMAL,
+    };
+    // SAFETY: GetCurrentThread is a pseudo-handle to the calling thread; calling
+    // SetThreadPriority on it is always valid.
+    unsafe {
+        let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+    }
+}
+
+#[cfg(not(windows))]
+fn lower_current_thread_priority() {}
 
 /// A live, thread-safe accumulation of fingerprinted frames. The scan pushes
 /// each frame in as it completes; a caller on another thread can snapshot and
@@ -828,6 +852,9 @@ fn preview_luma(path: &str) -> Option<image::GrayImage> {
         .map(|e| e.to_ascii_lowercase())
         .unwrap_or_default();
     let gray: image::GrayImage = if storylight_ingest::RAW_EXTS.contains(&ext.as_str()) {
+        if !storylight_ingest::looks_like_raw(p) {
+            return None; // corrupt/unrecognizable header — would OOM rawler (#127 poison file)
+        }
         let dynimg = rawler::analyze::extract_preview_pixels(p, Default::default()).ok()?;
         let luma = dynimg.to_luma8();
         let (w, h) = (luma.width(), luma.height());

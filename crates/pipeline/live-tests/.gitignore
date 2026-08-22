@@ -1,0 +1,6 @@
+# Real raw files for the highlight-reconstruction parity tests (#127) live here.
+# They are large and personal, so they are NOT committed — this dir is tracked
+# only for its README + .gitignore, and the parity test skips when it's empty.
+*
+!.gitignore
+!README.md

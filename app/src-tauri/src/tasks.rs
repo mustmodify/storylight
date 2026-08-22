@@ -333,6 +333,28 @@ fn gate_score(health: &Health, resource: Resource) -> Score {
     storylight_metrics::worst([own, health.memory.score])
 }
 
+/// What a chore should do for a given health band — factored out of [`gate`] so
+/// the stop/resume decision is unit-testable without the health service or the
+/// sleeps. `Admit` at green/yellow/teal (and on `Unknown` — never gate on missing
+/// data); `Trickle` at orange; `WaitRed` at red until `elapsed` reaches
+/// `max_red_wait`, after which it `Admit`s anyway (the forward-progress floor, so
+/// a pinned machine can't starve a chore forever). The **resume** is exactly
+/// this: the first call after the band clears red/orange returns `Admit`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum GateAction {
+    Admit,
+    Trickle,
+    WaitRed,
+}
+
+fn gate_action(band: Band, elapsed: Duration, max_red_wait: Duration) -> GateAction {
+    match band {
+        Band::Red if elapsed < max_red_wait => GateAction::WaitRed,
+        Band::Orange => GateAction::Trickle,
+        _ => GateAction::Admit, // green / yellow / teal / unknown / red past the floor
+    }
+}
+
 /// Block until a unit of `class`/`resource` may run. Actions return at once.
 /// Chores run at green/yellow, **trickle** at orange (a brief spacing so they
 /// don't flood but still make progress), and **wait** at red — with a
@@ -360,8 +382,8 @@ fn gate(resource: Resource, class: Class) {
             // No sample yet (startup) — don't gate on missing data (review O5).
             None => Band::Unknown,
         };
-        match band {
-            Band::Red if start.elapsed() < MAX_RED_WAIT => {
+        match gate_action(band, start.elapsed(), MAX_RED_WAIT) {
+            GateAction::WaitRed => {
                 if !waited {
                     waited = true;
                     crate::bus_bridge::publish(
@@ -372,12 +394,11 @@ fn gate(resource: Resource, class: Class) {
                 std::thread::sleep(STEP);
                 // Re-check: capacity may have returned, or the floor may expire.
             }
-            Band::Orange => {
+            GateAction::Trickle => {
                 std::thread::sleep(TRICKLE);
                 break;
             }
-            // Green / yellow / unknown, or red past the floor: admit.
-            _ => break,
+            GateAction::Admit => break,
         }
     }
     if waited {
@@ -429,5 +450,80 @@ where
         // The worker panicked: `active` was already dropped there and recorded
         // the error. Surface a message for the caller.
         Err(join) => Err(join.to_string()),
+    }
+}
+
+#[cfg(test)]
+mod gate_tests {
+    use super::*;
+    use storylight_metrics::{Band, Health, Metric, Score};
+
+    fn metric(kind: &'static str, p: f32) -> Metric {
+        Metric { kind, score: Score::from_points(p), detail: String::new() }
+    }
+    fn health(cpu: f32, mem: f32) -> Health {
+        Health {
+            processor: metric("processor", cpu),
+            memory: metric("memory", mem),
+            storage: metric("storage", 4.0),
+            gpu: metric("gpu", 4.0),
+        }
+    }
+    const FLOOR: Duration = Duration::from_secs(20);
+    const UNDER: Duration = Duration::from_secs(1);
+    const OVER: Duration = Duration::from_secs(21);
+
+    #[test]
+    fn admits_when_healthy() {
+        for b in [Band::Teal, Band::Green, Band::Yellow, Band::Unknown] {
+            assert_eq!(gate_action(b, UNDER, FLOOR), GateAction::Admit, "band {b:?} should admit at once");
+        }
+    }
+
+    #[test]
+    fn trickles_at_orange() {
+        assert_eq!(gate_action(Band::Orange, UNDER, FLOOR), GateAction::Trickle);
+    }
+
+    #[test]
+    fn waits_at_red_but_the_floor_admits() {
+        assert_eq!(gate_action(Band::Red, UNDER, FLOOR), GateAction::WaitRed);
+        // Forward-progress floor: admitted after MAX_RED_WAIT so a pinned machine
+        // can never starve a chore forever.
+        assert_eq!(gate_action(Band::Red, OVER, FLOOR), GateAction::Admit);
+    }
+
+    #[test]
+    fn stops_then_resumes_when_health_recovers() {
+        // The exact scenario: pinned (red), still pinned, then recovers. The chore
+        // must WAIT, WAIT, then ADMIT — it RESUMES the instant the band clears.
+        let acts: Vec<_> = [Band::Red, Band::Red, Band::Yellow]
+            .iter()
+            .map(|&b| gate_action(b, UNDER, FLOOR))
+            .collect();
+        assert_eq!(acts, vec![GateAction::WaitRed, GateAction::WaitRed, GateAction::Admit]);
+    }
+
+    #[test]
+    fn cpu_pinned_gates_and_a_yellow_score_resumes() {
+        // CPU 0 (a runaway build) with memory fine -> the CPU-resource gate score
+        // is red -> WAIT.
+        let pinned = gate_score(&health(0.0, 3.65), Resource::IndexCpu);
+        assert_eq!(pinned.band(), Band::Red);
+        assert_eq!(gate_action(pinned.band(), UNDER, FLOOR), GateAction::WaitRed);
+
+        // CPU recovered to 1.94 -> yellow -> ADMIT. So by this logic, work resumes
+        // at 1.94; if the app did NOT resume there, the health SAMPLE was stale (the
+        // monitor hadn't re-read the freed CPU yet), not this gate.
+        let recovered = gate_score(&health(1.94, 3.65), Resource::IndexCpu);
+        assert_eq!(recovered.band(), Band::Yellow, "1.94 is the yellow band");
+        assert_eq!(gate_action(recovered.band(), UNDER, FLOOR), GateAction::Admit);
+    }
+
+    #[test]
+    fn gate_score_is_the_worse_of_resource_and_memory() {
+        // Memory can gate even when the CPU is idle (a RAM-tight machine).
+        let s = gate_score(&health(4.0, 0.5), Resource::IndexCpu);
+        assert_eq!(s.band(), Band::Red, "low memory drags the CPU gate to red");
     }
 }

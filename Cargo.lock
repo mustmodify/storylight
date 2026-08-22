@@ -4925,11 +4925,15 @@ dependencies = [
  "serde",
  "storylight-ingest",
  "walkdir",
+ "windows 0.61.3",
 ]
 
 [[package]]
 name = "storylight-mcp"
 version = "0.1.0"
+dependencies = [
+ "serde_json",
+]
 
 [[package]]
 name = "storylight-metrics"
@@ -4951,6 +4955,8 @@ dependencies = [
  "pollster",
  "raw-window-handle",
  "rawler",
+ "rayon",
+ "walkdir",
  "wgpu",
  "windows 0.61.3",
 ]
