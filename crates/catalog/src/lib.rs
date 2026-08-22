@@ -1095,6 +1095,53 @@ impl Catalog {
         Ok(rows.into_iter().map(|p| pathkey::canon(&p)).collect())
     }
 
+    /// The stored EXIF JSON blob for each photo under `dir` that has one, as
+    /// `(canonical path, exif_json)`. Feeds tag search / per-photo info — the
+    /// caller derives tags from the blob (one derivation, in Rust).
+    pub fn exif_under(&self, dir: &str) -> Result<Vec<(String, String)>> {
+        let prefix = pathkey::dir_prefix(dir);
+        let conn = self.reader();
+        let row = |r: &rusqlite::Row| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?));
+        let rows: Vec<(String, String)> = match prefix_upper(&prefix) {
+            Some(upper) => {
+                let mut st = conn.prepare(
+                    "SELECT path, exif FROM photos WHERE exif IS NOT NULL AND path >= ?1 AND path < ?2 ORDER BY path",
+                )?;
+                let v = st.query_map([&prefix, &upper], row)?.collect::<rusqlite::Result<Vec<_>>>()?;
+                v
+            }
+            None => {
+                let mut st = conn.prepare("SELECT path, exif FROM photos WHERE exif IS NOT NULL ORDER BY path")?;
+                let v = st.query_map([], row)?.collect::<rusqlite::Result<Vec<_>>>()?;
+                v
+            }
+        };
+        Ok(rows.into_iter().map(|(p, j)| (pathkey::canon(&p), j)).collect())
+    }
+
+    /// Earliest and latest EXIF capture time (unix seconds) among photos under
+    /// `dir` — the real date range for a collection (#60), when the EXIF pass has
+    /// run. `None` if no photo there has a stored `captured_at` yet (caller falls
+    /// back to the mtime-based range).
+    pub fn captured_range_under(&self, dir: &str) -> Result<Option<(i64, i64)>> {
+        let prefix = pathkey::dir_prefix(dir);
+        let conn = self.reader();
+        let (lo, hi): (Option<i64>, Option<i64>) = match prefix_upper(&prefix) {
+            Some(upper) => conn.query_row(
+                "SELECT MIN(captured_at), MAX(captured_at) FROM photos \
+                 WHERE captured_at IS NOT NULL AND path >= ?1 AND path < ?2",
+                [&prefix, &upper],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )?,
+            None => conn.query_row(
+                "SELECT MIN(captured_at), MAX(captured_at) FROM photos WHERE captured_at IS NOT NULL",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )?,
+        };
+        Ok(lo.zip(hi))
+    }
+
     // ---------------------------------------------------------------- imports
 
     pub fn imports(&self) -> Result<BTreeMap<String, ing::ImportRecord>> {

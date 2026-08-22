@@ -144,8 +144,33 @@ pub fn library_set_cover(
 }
 
 #[tauri::command]
-pub fn library_describe(path: String) -> Result<lib::Collection, String> {
-    lib::describe_folder(&path).map_err(err)
+pub fn library_describe(
+    cat: tauri::State<'_, CatalogState>,
+    path: String,
+) -> Result<lib::Collection, String> {
+    let mut c = lib::describe_folder(&path).map_err(err)?;
+    apply_exif_dates(&cat.0, &mut c);
+    Ok(c)
+}
+
+/// Format a unix timestamp as local `%Y-%m-%d %H:%M:%S` — the same shape
+/// `describe_collection` uses, so an EXIF-overridden range reads identically.
+fn fmt_local(ts: i64) -> String {
+    use chrono::{DateTime, Local};
+    DateTime::from_timestamp(ts, 0)
+        .map(|t| t.with_timezone(&Local).naive_local().format("%Y-%m-%d %H:%M:%S").to_string())
+        .unwrap_or_default()
+}
+
+/// #60: replace a collection's mtime-based date range with the real EXIF capture
+/// range once the EXIF pass has stored capture times for it — so a folder that
+/// arrived by copy/export (mtime = copy day) shows when it was actually shot.
+/// No-op until then; the mtime range stands.
+fn apply_exif_dates(cat: &storylight_catalog::Catalog, c: &mut lib::Collection) {
+    if let Ok(Some((lo, hi))) = cat.captured_range_under(&c.path) {
+        c.start = fmt_local(lo);
+        c.end = fmt_local(hi);
+    }
 }
 
 /// Everything needed to decorate freshly clustered groupings. Names, merges,
@@ -1007,7 +1032,8 @@ pub fn home_data(cat: tauri::State<'_, CatalogState>) -> HomeData {
         .filter(|p| PathBuf::from(p).is_dir())
         .take(10)
         .map(|p| {
-            let c = lib::describe_collection(p, &name_of(p), cover_of(p).as_deref());
+            let mut c = lib::describe_collection(p, &name_of(p), cover_of(p).as_deref());
+            apply_exif_dates(&cat.0, &mut c); // #60: real EXIF dates on the tile
             CollCard {
                 path: c.path,
                 name: c.name,

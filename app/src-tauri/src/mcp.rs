@@ -135,6 +135,26 @@ fn tools() -> Value {
                 "required": ["stack_id"],
                 "additionalProperties": false
             }
+        },
+        {
+            "name": "search_by_tag",
+            "description":
+                "Find photos carrying a camera-fact tag, derived from the EXIF Storylight's index pass reads (no model needed). Known tags: 'wide' / 'tall' (orientation), 'low-light' (high ISO), 'night' (shot 21:00-05:00 local). Pass a collection_id to scope to one shoot, or omit it to search the whole catalog. Read-only. Tags exist only for collections that have been opened in the app at least once (the pass runs in the background on open).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "tag": {
+                        "type": "string",
+                        "description": "One of: wide, tall, low-light, night."
+                    },
+                    "collection_id": {
+                        "type": "string",
+                        "description": "Optional collection uuid (from list_collections) to scope the search; omit to search every collection."
+                    }
+                },
+                "required": ["tag"],
+                "additionalProperties": false
+            }
         }
     ])
 }
@@ -217,8 +237,17 @@ fn list_capture_times(cat: &Catalog, collection_id: &str, limit: usize) -> Resul
     let drifted = times.iter().filter(|t| t.drifted(2)).count();
     let unreadable = times.iter().filter(|t| t.captured.is_none()).count();
 
+    // Camera-fact tags come from the EXIF the index pass stored (no re-decode
+    // here). Empty until that pass has run for this collection.
+    let tag_map: std::collections::HashMap<String, Vec<String>> = cat
+        .exif_under(&dir)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|(p, j)| (p, tags_of_json(&j)))
+        .collect();
+
     let mut out = format!(
-        "{} - {} media files, {drifted} with an mtime that disagrees with EXIF, {unreadable} with no readable capture time.\n\nfilename | captured (EXIF) | mtime | drift\n",
+        "{} - {} media files, {drifted} with an mtime that disagrees with EXIF, {unreadable} with no readable capture time.\n\nfilename | captured (EXIF) | mtime | drift | tags\n",
         pathkey::display(&dir),
         files.len()
     );
@@ -228,8 +257,12 @@ fn list_capture_times(cat: &Catalog, collection_id: &str, limit: usize) -> Resul
             (Some(_), Some(_)) => "ok".into(),
             _ => "-".into(),
         };
+        let tags = tag_map
+            .get(&pathkey::canon(&t.path))
+            .map(|ts| ts.join(", "))
+            .unwrap_or_default();
         out.push_str(&format!(
-            "{} | {} | {} | {drift}\n",
+            "{} | {} | {} | {drift} | {tags}\n",
             pathkey::display_name(&t.path),
             fmt_stamp(t.captured),
             fmt_stamp(t.mtime)
@@ -242,6 +275,54 @@ fn list_capture_times(cat: &Catalog, collection_id: &str, limit: usize) -> Resul
         out.push_str(
             "\nmtime is what dates this collection in the Library, so a drift here is what a wrong date on the tile looks like.\n",
         );
+    }
+    Ok(text_reply(out))
+}
+
+/// Camera-fact tags for one stored EXIF blob — deserialize + derive, one place.
+fn tags_of_json(json: &str) -> Vec<String> {
+    serde_json::from_str::<storylight_ingest::capture::ExifFacts>(json)
+        .map(|f| storylight_ingest::capture::tags_from_exif(&f))
+        .unwrap_or_default()
+}
+
+/// Find photos carrying a camera-fact tag (wide / tall / low-light / night),
+/// derived from the EXIF the index pass stored. Scoped to one collection if
+/// given, else the whole catalog. Read-only.
+fn search_by_tag(cat: &Catalog, collection_id: Option<&str>, tag: &str) -> Result<Value, String> {
+    let want = tag.trim().to_ascii_lowercase();
+    let scope = match collection_id {
+        Some(id) => collection_dir(cat, id)?,
+        None => String::new(), // whole catalog
+    };
+    let rows = cat.exif_under(&scope).map_err(|e| e.to_string())?;
+    if rows.is_empty() {
+        return Ok(text_reply(
+            "No stored EXIF to search yet — open the collection in Storylight once so the \
+             background camera-info pass can read it, then try again."
+                .into(),
+        ));
+    }
+    let mut matches: Vec<(String, Vec<String>)> = rows
+        .into_iter()
+        .filter_map(|(p, j)| {
+            let tags = tags_of_json(&j);
+            tags.iter().any(|t| *t == want).then_some((p, tags))
+        })
+        .collect();
+    matches.sort();
+    let where_ = collection_id
+        .map(|_| pathkey::display(&scope))
+        .unwrap_or_else(|| "the catalog".into());
+    let mut out = format!(
+        "{} photo(s) in {where_} tagged '{want}'.\n\nphoto | tags\n",
+        matches.len()
+    );
+    for (p, tags) in &matches {
+        out.push_str(&format!("{} | {}\n", pathkey::display(p), tags.join(", ")));
+    }
+    if matches.is_empty() {
+        out.push_str("\n(The known camera-fact tags are: wide, tall, low-light, night.)\n");
     }
     Ok(text_reply(out))
 }
@@ -354,6 +435,10 @@ fn respond(msg: &Value, ctx: &McpCtx) -> Option<Value> {
                         get_sheet(&ctx.catalog, id, int("tile").unwrap_or(420).clamp(120, 1024) as u32)
                     }
                     None => Err("stack_id is required (see list_catalog_sheets).".into()),
+                },
+                Some("search_by_tag") => match text("tag") {
+                    Some(tag) => search_by_tag(&ctx.catalog, text("collection_id"), tag),
+                    None => Err("tag is required (one of: wide, tall, low-light, night).".into()),
                 },
                 other => {
                     return err(-32602, format!("Unknown tool: {}", other.unwrap_or("<none>")))

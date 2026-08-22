@@ -204,6 +204,35 @@ pub fn read_exif(p: &Path) -> Option<ExifFacts> {
     .flatten()
 }
 
+/// The camera-fact tags derivable from EXIF alone — no model, no pixels (#120):
+/// `wide`/`tall` from orientation, `low-light` from ISO, `night` from the local
+/// capture hour. The scene tags (face, landscape, silhouette, …) need the model
+/// (#81) and are not here. Lowercase, stable order.
+pub fn tags_from_exif(f: &ExifFacts) -> Vec<String> {
+    let mut tags: Vec<&'static str> = Vec::new();
+    // A portrait EXIF orientation (a quarter turn) reads as "tall"; anything else
+    // (including unknown, which is usually the landscape case) as "wide".
+    match f.orientation {
+        Some(5) | Some(6) | Some(7) | Some(8) => tags.push("tall"),
+        _ => tags.push("wide"),
+    }
+    if f.iso.is_some_and(|iso| iso >= 3200) {
+        tags.push("low-light");
+    }
+    // The EXIF capture time is parsed as local (see parse_exif_datetime), so its
+    // hour is the wall-clock hour the shutter fired.
+    if let Some(ts) = f.captured_at {
+        use chrono::Timelike;
+        if let chrono::LocalResult::Single(dt) = Local.timestamp_opt(ts, 0) {
+            let h = dt.hour();
+            if h >= 21 || h < 5 {
+                tags.push("night");
+            }
+        }
+    }
+    tags.into_iter().map(str::to_string).collect()
+}
+
 fn clean_str(s: &str) -> Option<String> {
     let t = s.trim().trim_matches('"').trim();
     (!t.is_empty()).then(|| t.to_string())
