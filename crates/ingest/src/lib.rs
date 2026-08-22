@@ -415,6 +415,64 @@ fn thumbnail_jpeg_inner(path: &str, max_px: u32) -> Result<Vec<u8>> {
     Ok(out)
 }
 
+/// Extract the raw's embedded full-quality preview as oriented **RGBA8** pixels
+/// for the GPU viewport — the instant half of a progressive Develop open (#128).
+/// Canon CR3 embeds a ~45 MP camera JPEG, extracted in ~200 ms vs ~800 ms for a
+/// full raw decode, so the frame paints ~3× sooner while the real render loads
+/// behind it. Same panic guard as `thumbnail_jpeg` (rawler can panic, not Err).
+/// Returns `(rgba, width, height)`, already rotated so the viewport shows it
+/// with no orientation transform.
+pub fn preview_rgba8(path: &str) -> Result<(Vec<u8>, u32, u32)> {
+    let path = path.to_string();
+    let _quiet = PanicQuiet::new();
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| preview_rgba8_inner(&path))) {
+        Ok(result) => result,
+        Err(_) => anyhow::bail!("preview extract panicked (corrupt or unusual raw metadata)"),
+    }
+}
+
+fn preview_rgba8_inner(path: &str) -> Result<(Vec<u8>, u32, u32)> {
+    let p = Path::new(path);
+    let ext = ext_of(p).unwrap_or_default();
+    // rawler hands back a DynamicImage from its own (older) `image` version, so
+    // rebuild it as our `image::RgbImage` via raw bytes — the same bridge
+    // `thumbnail_jpeg_inner` uses to reconcile the two crate versions.
+    let rgb: image::RgbImage = if RAW_EXTS.contains(&ext.as_str()) {
+        let t = rawler::analyze::extract_thumbnail_pixels(p, Default::default())
+            .map_err(|e| anyhow::anyhow!("preview failed: {e:?}"))?
+            .to_rgb8();
+        let (w, h) = (t.width(), t.height());
+        image::RgbImage::from_raw(w, h, t.into_raw()).context("preview buffer size mismatch")?
+    } else if IMG_EXTS.contains(&ext.as_str()) {
+        image::open(p)?.to_rgb8()
+    } else {
+        anyhow::bail!("no preview available for .{ext}");
+    };
+    // Embedded previews are stored unrotated; bake in EXIF orientation so the
+    // viewport shows it with no transform (the 5/7 transposes are rare and left
+    // upright, matching the thumbnail path).
+    let rgb = match orientation_of(p) {
+        3 => image::imageops::rotate180(&rgb),
+        6 => image::imageops::rotate90(&rgb),
+        8 => image::imageops::rotate270(&rgb),
+        _ => rgb,
+    };
+    // Cap the preview to a screen-sensible size. The embedded JPEG is full-res
+    // (a CR3 is ~45 MP = a 179 MB RGBA texture); uploading that per open thrashed
+    // a RAM-limited machine into a lockup. ~2048 px is sharper than any viewport
+    // and ~11 MB — the full render (still sharper) swaps in a moment later.
+    const MAX_PREVIEW_PX: u32 = 2048;
+    let dyn_rgb = image::DynamicImage::ImageRgb8(rgb);
+    let dyn_rgb = if dyn_rgb.width().max(dyn_rgb.height()) > MAX_PREVIEW_PX {
+        dyn_rgb.thumbnail(MAX_PREVIEW_PX, MAX_PREVIEW_PX)
+    } else {
+        dyn_rgb
+    };
+    let rgba = dyn_rgb.into_rgba8();
+    let (w, h) = (rgba.width(), rgba.height());
+    Ok((rgba.into_raw(), w, h))
+}
+
 /// EXIF orientation, read from headers only. Embedded thumbnails are stored
 /// unrotated, so the import grid has to apply this itself.
 fn orientation_of(p: &Path) -> u32 {

@@ -79,6 +79,13 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     else if (o == 7) { suv = vec2<f32>(1.0 - uv.y, 1.0 - uv.x); } // transverse
     else if (o == 8) { suv = vec2<f32>(1.0 - uv.y, uv.x); }     // 270 CW
 
+    // Progressive-open preview (vig_grain.w == 1): the bound texture is the
+    // camera's embedded JPEG, already sRGB-encoded and oriented, so blit it
+    // straight through — no grading, no re-encode.
+    if (params.vig_grain.w > 0.5) {
+        return vec4<f32>(textureSample(img, samp, suv).rgb, 1.0);
+    }
+
     let raw = textureSample(img, samp, suv).rgb;
     var c = graded_color(raw, suv);
     c = vignette(c, uv, params.curve_vig.y, params.curve_vig.z, params.curve_vig.w, params.vig_grain.x);

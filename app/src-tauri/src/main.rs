@@ -235,6 +235,30 @@ fn set_viewport_rect(
     Ok(())
 }
 
+/// Progressive open, phase 1 (#128): paint the camera's embedded preview into
+/// the viewport immediately, so the frame appears in ~250 ms while `open_image`
+/// runs the ~800 ms raw decode behind it. Resets the previous image's edits
+/// (via `clear`) so the preview shows with default params; `open_image` sees the
+/// preview is up and skips its own blanking clear, keeping it visible until the
+/// full render replaces it. Best-effort — the caller ignores failure and just
+/// gets the normal (blank-then-decode) open.
+#[tauri::command]
+fn open_preview(state: tauri::State<'_, AppState>, path: String) -> Result<(), String> {
+    let t = std::time::Instant::now();
+    let mut vp = state.viewport.lock().unwrap();
+    let v = vp.as_mut().ok_or("viewport not ready")?;
+    let (rgba, w, h) = storylight_ingest::preview_rgba8(&path).map_err(|e| e.to_string())?;
+    v.clear(); // drop the previous photo + its edits before showing the new preview
+    v.load_preview(&rgba, w, h);
+    v.render().map_err(|e| e.to_string())?;
+    applog::perf(
+        &format!("open_preview {} ({w}×{h})", applog::base(&path)),
+        t.elapsed().as_secs_f64() * 1000.0,
+        400.0,
+    );
+    Ok(())
+}
+
 #[tauri::command]
 fn open_image(
     state: tauri::State<'_, AppState>,
@@ -253,10 +277,14 @@ fn open_image(
     let lock_ms = t.elapsed().as_millis();
     let v = vp.as_mut().ok_or("viewport not ready")?;
     // Clear to background and present *before* the ~1 s decode, so the previous
-    // photo does not sit on screen while the new one loads.
+    // photo does not sit on screen while the new one loads — UNLESS the embedded
+    // preview is already showing this photo (open_preview ran first), in which
+    // case keep it up as the "loading" visual until the full render is ready.
     let t = std::time::Instant::now();
-    v.clear();
-    v.render().map_err(|e| e.to_string())?;
+    if !v.showing_preview() {
+        v.clear();
+        v.render().map_err(|e| e.to_string())?;
+    }
     let present_ms = t.elapsed().as_millis();
     let t = std::time::Instant::now();
     let stats = v
@@ -823,6 +851,7 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             set_viewport_rect,
+            open_preview,
             open_image,
             set_params,
             histogram,

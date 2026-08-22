@@ -2535,8 +2535,14 @@ async function openInDevelop(path, grouping) {
   flushDevelopSave(); // bank pending edits of the photo we're leaving
   currentDevelopPath = path;
   resetDevelop();
-  statsEl.textContent = "Decoding…";
+  statsEl.textContent = "Loading preview…";
   try {
+    // Progressive open (#128): paint the camera's embedded preview first (~250 ms),
+    // then swap in the full render when the raw decode finishes. Best-effort — a
+    // preview failure just falls back to the plain blank-then-decode open.
+    await invoke("open_preview", { path }).catch(() => {});
+    if (path !== currentDevelopPath) return; // user moved on during the preview
+    statsEl.textContent = "Refining…";
     const res = await invoke("open_image", { path });
     if (path !== currentDevelopPath) return; // user moved on while this was decoding
     noteProfile(res);
@@ -2589,6 +2595,9 @@ async function stepDevelop(delta) {
   currentDevelopPath = frame.path;
   resetDevelop();
   try {
+    // Progressive open (#128): embedded preview first, then the full render.
+    await invoke("open_preview", { path: frame.path }).catch(() => {});
+    if (frame.path !== currentDevelopPath) return; // user stepped again during the preview
     const res = await invoke("open_image", { path: frame.path });
     if (frame.path !== currentDevelopPath) return; // user moved on while this was decoding
     noteProfile(res);

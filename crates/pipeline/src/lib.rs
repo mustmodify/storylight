@@ -501,6 +501,12 @@ pub struct Viewport {
     bind_group: Option<wgpu::BindGroup>,
     histogram_bind_group: Option<wgpu::BindGroup>,
     image: Option<ImagePlane>,
+    /// Progressive open (#128): the camera's embedded preview, shown instantly
+    /// while the full raw decode runs behind it, then dropped once the real
+    /// render replaces it. Already oriented, so it displays with no transform.
+    preview_bind_group: Option<wgpu::BindGroup>,
+    preview_dims: Option<(u32, u32)>,
+    show_preview: bool,
     pub params: PipelineParams,
     /// Human-readable GPU adapter description, e.g. "NVIDIA GeForce RTX 2060
     /// (Dx12, DiscreteGpu)". Surfaced so the shell can log the hardware once.
@@ -691,10 +697,20 @@ impl Viewport {
             bind_group: None,
             histogram_bind_group: None,
             image: None,
+            preview_bind_group: None,
+            preview_dims: None,
+            show_preview: false,
             params: PipelineParams::default(),
             adapter_info,
             is_software,
         })
+    }
+
+    /// True while the embedded preview is on screen (open_preview ran and the
+    /// full render hasn't replaced it yet). Lets `open_image` skip its blanking
+    /// clear so the preview stays up during the decode.
+    pub fn showing_preview(&self) -> bool {
+        self.show_preview
     }
 
     pub fn resize(&mut self, width: u32, height: u32) {
@@ -709,7 +725,57 @@ impl Viewport {
         self.image = None;
         self.bind_group = None;
         self.histogram_bind_group = None;
+        self.preview_bind_group = None;
+        self.preview_dims = None;
+        self.show_preview = false;
         self.params = PipelineParams::default();
+    }
+
+    /// Show the camera's embedded preview (oriented RGBA8, `w`×`h`) instantly,
+    /// while a full raw decode runs behind it — the fast half of a progressive
+    /// open (#128). Uploaded as a plain (non-sRGB) texture so the display shader
+    /// blits its already-encoded bytes straight through, bypassing the grading
+    /// math (the preview is the camera's own render, not a linear working
+    /// image). `load_image_with` clears `show_preview` when the real render is
+    /// ready, so the preview is only ever visible until then.
+    pub fn load_preview(&mut self, rgba: &[u8], w: u32, h: u32) {
+        let texture = self.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("preview-image"),
+            size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        self.queue.write_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture: &texture,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            rgba,
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(w * 4),
+                rows_per_image: Some(h),
+            },
+            wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+        );
+        let view = texture.create_view(&Default::default());
+        self.preview_bind_group = Some(self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("preview-bind"),
+            layout: &self.bind_layout,
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&view) },
+                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&self.sampler) },
+                wgpu::BindGroupEntry { binding: 2, resource: self.params_buf.as_entire_binding() },
+            ],
+        }));
+        self.preview_dims = Some((w, h));
+        self.show_preview = true;
     }
 
     /// Decode a raw file, upload the Bayer plane, and demosaic it on the GPU
@@ -930,6 +996,11 @@ impl Viewport {
             ],
         }));
         self.image = Some(ImagePlane { texture, width: w, height: h, orientation });
+        // The full render is ready — retire the embedded preview and free its
+        // (up to ~45 MP) texture. The next render paints the real image.
+        self.show_preview = false;
+        self.preview_bind_group = None;
+        self.preview_dims = None;
         Ok(LoadStats {
             profile: profile.name.clone(),
             profiles_available: profile_names,
@@ -949,28 +1020,36 @@ impl Viewport {
     pub fn render(&mut self) -> Result<RenderStats> {
         let start = Instant::now();
 
-        // Letterbox: uv span the image occupies inside the viewport.
-        let (sx, sy) = match &self.image {
-            Some(img) => {
-                // A quarter turn swaps the displayed dimensions.
-                let rotated = matches!(img.orientation, 5 | 6 | 7 | 8);
-                let (dw, dh) = if rotated {
-                    (img.height as f32, img.width as f32)
-                } else {
-                    (img.width as f32, img.height as f32)
-                };
-                let img_aspect = dw / dh;
-                let vp_aspect = self.config.width as f32 / self.config.height as f32;
-                if img_aspect > vp_aspect {
-                    (1.0, vp_aspect / img_aspect)
-                } else {
-                    (img_aspect / vp_aspect, 1.0)
+        // While the embedded preview is up, blit it (already oriented, so
+        // orientation 1); otherwise the full working image, rotated in-shader.
+        let previewing = self.show_preview && self.preview_bind_group.is_some();
+        let (dw, dh, orient) = if previewing {
+            let (w, h) = self.preview_dims.unwrap_or((1, 1));
+            (w as f32, h as f32, 1.0_f32)
+        } else {
+            match &self.image {
+                Some(img) => {
+                    // A quarter turn swaps the displayed dimensions.
+                    let rotated = matches!(img.orientation, 5 | 6 | 7 | 8);
+                    let (dw, dh) = if rotated {
+                        (img.height as f32, img.width as f32)
+                    } else {
+                        (img.width as f32, img.height as f32)
+                    };
+                    (dw, dh, img.orientation as f32)
                 }
+                None => (1.0, 1.0, 1.0),
             }
-            None => (1.0, 1.0),
         };
-        let orient = self.image.as_ref().map(|i| i.orientation).unwrap_or(1) as f32;
-        self.write_params(orient, sx, sy);
+        // Letterbox: uv span the image occupies inside the viewport.
+        let img_aspect = dw / dh;
+        let vp_aspect = self.config.width as f32 / self.config.height as f32;
+        let (sx, sy) = if img_aspect > vp_aspect {
+            (1.0, vp_aspect / img_aspect)
+        } else {
+            (img_aspect / vp_aspect, 1.0)
+        };
+        self.write_params(orient, sx, sy, previewing);
 
         let frame = match self.surface.get_current_texture() {
             Ok(f) => f,
@@ -998,7 +1077,8 @@ impl Viewport {
                 timestamp_writes: None,
                 occlusion_query_set: None,
             });
-            if let Some(bg) = &self.bind_group {
+            let bind = if previewing { self.preview_bind_group.as_ref() } else { self.bind_group.as_ref() };
+            if let Some(bg) = bind {
                 pass.set_pipeline(&self.pipeline);
                 pass.set_bind_group(0, bg, &[]);
                 pass.draw(0..3, 0..1);
@@ -1014,8 +1094,11 @@ impl Viewport {
     /// `sx`/`sy` (letterbox scale) only matter to the display shader, but
     /// writing them here too costs nothing and keeps one shared uniform for
     /// both passes.
-    fn write_params(&self, orient: f32, sx: f32, sy: f32) {
+    fn write_params(&self, orient: f32, sx: f32, sy: f32, preview: bool) {
         let p = &self.params;
+        // vig_grain.w is the preview flag: 1.0 makes the display shader blit the
+        // (already-encoded) preview texture straight through, skipping grading.
+        let preview_flag = if preview { 1.0 } else { 0.0 };
         let data: [f32; 28] = [
             // ev_contrast
             p.exposure_ev, p.contrast, sx, sy,
@@ -1028,7 +1111,7 @@ impl Viewport {
             // curve_vig
             p.curve_shadows, p.vignette_amount, p.vignette_midpoint, p.vignette_feather,
             // vig_grain
-            p.vignette_roundness, p.grain_amount, p.grain_size, 0.0,
+            p.vignette_roundness, p.grain_amount, p.grain_size, preview_flag,
             // tex_clarity_dehaze
             p.texture, p.clarity, p.dehaze, p.dehaze_adaptive,
         ];
@@ -1046,7 +1129,7 @@ impl Viewport {
         };
         let (w, h) = (img.width, img.height);
         let orient = img.orientation as f32;
-        self.write_params(orient, 1.0, 1.0);
+        self.write_params(orient, 1.0, 1.0, false);
         self.queue.write_buffer(&self.histogram.buckets_buf, 0, &[0u8; 1024 * 4]);
 
         let Some(bg) = &self.histogram_bind_group else {
