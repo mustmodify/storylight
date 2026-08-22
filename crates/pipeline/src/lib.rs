@@ -1080,6 +1080,151 @@ impl Viewport {
         })
     }
 
+    /// Decode a non-raw image (JPEG/PNG/TIFF — phone photos, exports) and upload
+    /// it into the working image so it edits through the same GPU pipeline as a
+    /// raw. The raw path demosaics a Bayer plane into a linear-light f16 texture;
+    /// here we decode 8-bit sRGB, convert to linear light, and write mip 0
+    /// directly, then run the same mip-chain + bind-group tail. Raw-only steps
+    /// (white balance from the CFA, the camera colour profile) don't apply — the
+    /// file is already a finished RGB image — so exposure/contrast/tone/clarity/
+    /// crop act on it; WB does not.
+    pub fn load_rgb_image(&mut self, path: &Path) -> Result<LoadStats> {
+        let t = Instant::now();
+        let img = image::open(path)
+            .with_context(|| format!("failed to decode image {}", path.display()))?
+            .into_rgba8();
+        let (w, h) = img.dimensions();
+        if w == 0 || h == 0 {
+            anyhow::bail!("image has zero dimensions: {}", path.display());
+        }
+        let orientation = exif_orientation(path).unwrap_or(1);
+        // sRGB 8-bit -> linear-light f16 RGBA, matching the demosaic output so the
+        // adjustment shaders see the same kind of data either way.
+        let to_linear =
+            |c: f32| if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) };
+        let mut lin: Vec<u16> = Vec::with_capacity(img.as_raw().len());
+        for px in img.as_raw().chunks_exact(4) {
+            lin.push(half::f16::from_f32(to_linear(px[0] as f32 / 255.0)).to_bits());
+            lin.push(half::f16::from_f32(to_linear(px[1] as f32 / 255.0)).to_bits());
+            lin.push(half::f16::from_f32(to_linear(px[2] as f32 / 255.0)).to_bits());
+            lin.push(half::f16::from_f32(px[3] as f32 / 255.0).to_bits());
+        }
+        let decode_ms = t.elapsed().as_secs_f32() * 1000.0;
+
+        let mip_levels = mip_count_for(w, h);
+        let texture = self.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("working-image"),
+            size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+            mip_level_count: mip_levels,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba16Float,
+            // COPY_DST (vs. the raw path) so we can write mip 0 directly; STORAGE
+            // for the mipgen pass; TEXTURE for display sampling.
+            usage: wgpu::TextureUsages::TEXTURE_BINDING
+                | wgpu::TextureUsages::STORAGE_BINDING
+                | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        let t = Instant::now();
+        self.queue.write_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture: &texture,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            bytemuck::cast_slice::<u16, u8>(&lin),
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(w * 8), // 4 channels * f16
+                rows_per_image: Some(h),
+            },
+            wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+        );
+        let upload_ms = t.elapsed().as_secs_f32() * 1000.0;
+
+        let mip_store_view = |level: u32| {
+            texture.create_view(&wgpu::TextureViewDescriptor {
+                base_mip_level: level,
+                mip_level_count: Some(1),
+                ..Default::default()
+            })
+        };
+        // Mip chain — identical to the raw path; mip 0 is the uploaded RGB.
+        let t = Instant::now();
+        let mut encoder = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("mipgen") });
+        {
+            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("mipgen"),
+                timestamp_writes: None,
+            });
+            pass.set_pipeline(&self.mipgen.pipeline);
+            for level in 1..mip_levels {
+                let src_view = texture.create_view(&wgpu::TextureViewDescriptor {
+                    base_mip_level: level - 1,
+                    mip_level_count: Some(1),
+                    ..Default::default()
+                });
+                let dst_view = mip_store_view(level);
+                let bind = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("mipgen-bind"),
+                    layout: &self.mipgen.bind_layout,
+                    entries: &[
+                        wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&src_view) },
+                        wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&dst_view) },
+                    ],
+                });
+                let (lw, lh) = (w >> level, h >> level);
+                pass.set_bind_group(0, &bind, &[]);
+                pass.dispatch_workgroups(lw.max(1).div_ceil(16), lh.max(1).div_ceil(16), 1);
+            }
+        }
+        self.queue.submit([encoder.finish()]);
+        self.device
+            .poll(wgpu::PollType::Wait)
+            .map_err(|e| anyhow!("gpu poll failed: {e:?}"))?;
+        let mipgen_ms = t.elapsed().as_secs_f32() * 1000.0;
+
+        let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+        self.bind_group = Some(self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("display-bind"),
+            layout: &self.bind_layout,
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&view) },
+                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&self.sampler) },
+                wgpu::BindGroupEntry { binding: 2, resource: self.params_buf.as_entire_binding() },
+            ],
+        }));
+        self.histogram_bind_group = Some(self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("histogram-bind"),
+            layout: &self.histogram.bind_layout,
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&view) },
+                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&self.sampler) },
+                wgpu::BindGroupEntry { binding: 2, resource: self.params_buf.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 3, resource: self.histogram.buckets_buf.as_entire_binding() },
+            ],
+        }));
+        self.image = Some(ImagePlane { texture, width: w, height: h, orientation });
+        self.show_preview = false;
+        self.preview_bind_group = None;
+        self.preview_dims = None;
+        Ok(LoadStats {
+            profile: "sRGB".to_string(),
+            profiles_available: Vec::new(),
+            width: w,
+            height: h,
+            decode_ms,
+            demosaic_ms: 0.0,
+            upload_ms,
+            mipgen_ms,
+            profile_ms: 0.0,
+        })
+    }
+
     /// Render with current params. Returns CPU-side encode+submit time in ms
     /// (the latency the user feels between slider and screen, minus GPU time,
     /// which at this resolution is negligible).

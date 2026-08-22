@@ -11,6 +11,10 @@ bytemuck = { version = "1", features = ["derive"] }
 pollster = "0.4"
 rawler = "0.6"
 raw-window-handle = "0.6"
+# JPEG/PNG/etc. decode for the non-raw develop path, and f16 encoding to match
+# the raw pipeline's linear-light working texture.
+image = "0.25"
+half = { version = "2", features = ["bytemuck"] }
 
 # Windows-only: lower a background chore thread's OS priority (the DCP index
 # warm-up) so it never out-competes an interactive open. Same 0.61 the rest of
@@ -20,8 +24,6 @@ version = "0.61"
 features = ["Win32_Foundation", "Win32_System_Threading"]
 
 [dev-dependencies]
-image = "0.25"
-half = { version = "2", features = ["bytemuck"] }
 rayon = "1"
 walkdir = "2"
 

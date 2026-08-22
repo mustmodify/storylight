@@ -344,12 +344,21 @@ fn open_image(
         None
     };
     let from_cache = cached.is_some();
-    let stats = match &cached {
-        Some(d) => v.load_decoded(d).map_err(|e| e.to_string())?,
-        None => v
-            .load_image_with(&PathBuf::from(&path), profile.as_deref())
-            .map_err(|e| e.to_string())?,
+    // A raw goes through the Bayer decode + demosaic; anything else (a phone
+    // JPEG, an exported TIFF/PNG) is already a finished RGB image and takes the
+    // load_rgb_image path — same working texture, same edit pipeline.
+    let is_raw = storylight_ingest::looks_like_raw(&PathBuf::from(&path));
+    let load_result = match &cached {
+        Some(d) => v.load_decoded(d),
+        None if is_raw => v.load_image_with(&PathBuf::from(&path), profile.as_deref()),
+        None => v.load_rgb_image(&PathBuf::from(&path)),
     };
+    // Log the full error chain here — the command only returns a string to JS
+    // (shown as "Open failed"), so without this the reason never reaches the log.
+    let stats = load_result.map_err(|e| {
+        applog::warn("open", &format!("open_image {} failed: {e:#}", applog::base(&path)));
+        e.to_string()
+    })?;
     let load_ms = t.elapsed().as_millis();
     if from_cache {
         applog::proc(&format!("open_image {} — decode-ahead hit", applog::base(&path)));
