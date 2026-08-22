@@ -3317,9 +3317,11 @@ function renderHome() {
             <div class="art">${sheets}</div>
             <div class="cap">${esc(p.name || (p.count === 1 ? "1 image" : p.count + " images"))}</div></div>`;
         }
-        // 1x1 filler: a plain thumbnail, no filmstrip or caption (no room).
+        // 1x1 filler: a single frame of film — sprocket bands top & bottom, the
+        // image inset and the whole frame scaled to ~80% of the cell (JW asked
+        // for this look back). The `.holes` bands are painted by CSS.
         return `<div class="home-tile home-photo" data-t="filler" data-path="${esc(t.path)}">
-          <div class="art"><div class="frame"><img class="thumb ph" loading="lazy" decoding="async" src="${esc(thumbSrc(t.path))}" alt=""></div></div></div>`;
+          <div class="art"><div class="holes"></div><div class="frame"><img class="thumb ph" loading="lazy" decoding="async" src="${esc(thumbSrc(t.path))}" alt=""></div><div class="holes"></div></div></div>`;
       })
       .join("") +
     `</div>`;

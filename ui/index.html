@@ -425,18 +425,16 @@
     .home-grid .home-import, .home-grid .home-pile { grid-column: span 2; grid-row: span 2; }
     .home-grid .home-tile .art { width: auto; height: auto; flex: 1 1 auto; min-height: 0; }
     .home-grid .home-tile .cap { flex: 0 0 auto; }
-    /* A filler photo is a single 1x1 cell — a plain rounded thumbnail: no
-       filmstrip sprockets or caption (no room) and no shrink-on-idle. */
-    .home-grid .home-photo .art { transform: none; background: #15151a; border-color: #26262b; }
-    .home-grid .home-photo:hover .art { transform: none; }
-    .home-grid .home-photo .holes { display: none; }
-    .home-grid .home-photo .frame { position: absolute; inset: 0; padding: 0; }
-    .home-grid .home-photo .frame img { border-radius: 0; }
+    /* A filler photo keeps the filmstrip look on Welcome (JW asked for it back):
+       the base .home-photo treatment applies — scaled to ~80% of the cell with
+       sprocket bands top & bottom, springing to full size on hover. The 1x1 cell
+       is snug, so tighten the film's side inset a touch; no caption (no room). */
+    .home-grid .home-photo .frame { padding: 0 7px; }
     .home-grid .home-photo .cap { display: none; }
     /* The nominee strip (medium/large tiles) grows with the tile: thumbnails
        share one row on a landscape tile; a portrait tile wraps them two across. */
     .home-grid .home-coll .stack-strip {
-      gap: 6px; padding: 0 10px; flex-wrap: wrap; justify-content: center;
+      gap: 13px; padding: 0 12px; flex-wrap: wrap; justify-content: center;
     }
     /* Square nominee chips — neutral for any collection orientation, wrapping to
        fit the tile. Softer keyline than the catalog strip (no bright outer ring). */
