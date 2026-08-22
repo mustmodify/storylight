@@ -514,7 +514,7 @@
     .grouping { }
     .grouping.selected .stack { outline: 2px solid var(--accent); outline-offset: 4px; border-radius: 4px; }
     .stack {
-      position: relative; width: 100%; aspect-ratio: 3/2; cursor: pointer;
+      position: relative; width: 100%; aspect-ratio: 1; cursor: pointer;
       perspective: 700px;
     }
     .stack .sheet {
@@ -525,6 +525,12 @@
     }
     .stack .sheet img {
       width: 100%; height: 100%; object-fit: cover; display: block;
+      /* Square tile: a landscape frame is cropped left/right (full height shown,
+         so this vertical bias is a no-op for it), while a portrait frame is
+         cropped top/bottom — bias the visible window UP so a standing subject's
+         face isn't sliced off at the top. One value does the right thing for
+         both orientations without knowing which is which. Tunable. */
+      object-position: center 22%;
       -webkit-user-drag: none; user-select: none;
     }
     .stack:hover .sheet { transform: rotate(var(--a)) translateY(-2px) scale(1.01); }
