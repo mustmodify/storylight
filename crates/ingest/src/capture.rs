@@ -182,7 +182,11 @@ pub struct ExifFacts {
 /// cheap enough for a background index pass. Raws only for now (the library is
 /// raws); a non-raw returns `None`. `catch_unwind`-guarded for the same reason
 /// as the other rawler calls here: rawler 0.6 can *panic* on an unusual file.
-pub fn read_exif(p: &Path) -> Option<ExifFacts> {
+/// A raw's metadata plus its display-oriented pixel dimensions, read from the
+/// header alone — the shared front half of [`read_exif`] and [`read_shot_info`].
+/// Raws only; `catch_unwind`-guarded because rawler 0.6 can *panic* on an
+/// unusual file.
+fn raw_metadata(p: &Path) -> Option<(rawler::decoders::RawMetadata, Option<(u32, u32)>)> {
     let ext = ext_of(p).unwrap_or_default();
     if !RAW_EXTS.contains(&ext.as_str()) {
         return None;
@@ -194,39 +198,228 @@ pub fn read_exif(p: &Path) -> Option<ExifFacts> {
         let mut rawfile = rawler::RawFile::new(&owned, std::io::BufReader::new(file));
         let decoder = rawler::get_decoder(&mut rawfile).ok()?;
         let meta = decoder.raw_metadata(&mut rawfile, Default::default()).ok()?;
-        let ex = &meta.exif;
         // rawler's EXIF struct carries no dimensions, so read them from a `dummy`
         // header decode — it builds the image geometry (width/height from the IFD)
         // without decoding pixels, so it's cheap enough for this metadata pass.
         // These are the raw sensor dimensions (always landscape); apply the EXIF
-        // orientation below so a portrait frame reports height > width.
-        let sensor = decoder
+        // orientation so a portrait frame reports height > width.
+        let dims = decoder
             .raw_image(&mut rawfile, Default::default(), true)
             .ok()
             .map(|r| (r.width as u32, r.height as u32))
-            .filter(|&(w, h)| w > 0 && h > 0);
-        let (width, height) = match sensor {
-            Some((w, h)) if matches!(ex.orientation, Some(5 | 6 | 7 | 8)) => (Some(h), Some(w)),
-            Some((w, h)) => (Some(w), Some(h)),
-            None => (None, None),
-        };
-        Some(ExifFacts {
-            make: clean_str(&meta.make),
-            model: clean_str(&meta.model),
-            serial: ex.serial_number.as_deref().and_then(clean_str),
-            lens: ex.lens_model.as_deref().and_then(clean_str),
-            iso: ex.iso_speed_ratings.map(|v| v as u32).or(ex.iso_speed),
-            shutter: ex.exposure_time.as_ref().map(rational_shutter),
-            aperture: ex.fnumber.as_ref().and_then(rational_f32),
-            focal_mm: ex.focal_length.as_ref().and_then(rational_f32),
-            orientation: ex.orientation,
-            captured_at: ex.date_time_original.as_deref().and_then(parse_exif_datetime),
-            width,
-            height,
-        })
+            .filter(|&(w, h)| w > 0 && h > 0)
+            .map(|(w, h)| if matches!(meta.exif.orientation, Some(5 | 6 | 7 | 8)) { (h, w) } else { (w, h) });
+        Some((meta, dims))
     }))
     .ok()
     .flatten()
+}
+
+pub fn read_exif(p: &Path) -> Option<ExifFacts> {
+    let (meta, dims) = raw_metadata(p)?;
+    let ex = &meta.exif;
+    Some(ExifFacts {
+        make: clean_str(&meta.make),
+        model: clean_str(&meta.model),
+        serial: ex.serial_number.as_deref().and_then(clean_str),
+        lens: ex.lens_model.as_deref().and_then(clean_str),
+        iso: ex.iso_speed_ratings.map(|v| v as u32).or(ex.iso_speed),
+        shutter: ex.exposure_time.as_ref().map(rational_shutter),
+        aperture: ex.fnumber.as_ref().and_then(rational_f32),
+        focal_mm: ex.focal_length.as_ref().and_then(rational_f32),
+        orientation: ex.orientation,
+        captured_at: ex.date_time_original.as_deref().and_then(parse_exif_datetime),
+        width: dims.map(|d| d.0),
+        height: dims.map(|d| d.1),
+    })
+}
+
+/// The Develop Info tab's "Technical" card: everything the camera recorded about
+/// how the shot was taken, as ready-to-show (label, value) rows in a
+/// photographer's reading order. Only rows the file actually carries are
+/// returned — no "—" padding. Read live from the file's header (milliseconds;
+/// no pixel decode) rather than from the catalog's stored `ExifFacts`, because
+/// it shows more than the index needs to store. Raws only, like [`read_exif`].
+pub fn read_shot_info(p: &Path) -> Option<Vec<(String, String)>> {
+    let (meta, dims) = raw_metadata(p)?;
+    let ex = &meta.exif;
+    let mut rows: Vec<(String, String)> = Vec::new();
+    let mut add = |k: &str, v: Option<String>| {
+        if let Some(v) = v.filter(|v| !v.is_empty()) {
+            rows.push((k.to_string(), v));
+        }
+    };
+
+    // The body. Canon's model already starts with the make ("Canon EOS R5");
+    // others don't ("ILCE-7M4"), so the make is added only when missing.
+    let make = clean_str(&meta.make);
+    let model = clean_str(&meta.model);
+    add("Camera", match (make, model) {
+        (Some(mk), Some(md)) if !md.to_lowercase().starts_with(&mk.to_lowercase()) => Some(format!("{mk} {md}")),
+        (_, Some(md)) => Some(md),
+        (mk, None) => mk,
+    });
+    add("Lens", ex.lens_model.as_deref().and_then(clean_str));
+    add("Focal length", ex.focal_length.as_ref().and_then(rational_f32).map(|mm| format!("{} mm", trim_num(mm, 1))));
+
+    // The exposure triangle, then what shaped it.
+    add("Aperture", ex.fnumber.as_ref().and_then(rational_f32).map(|f| format!("f/{}", trim_num(f, 1))));
+    add("Shutter", ex.exposure_time.as_ref().map(rational_shutter).map(|s| {
+        if s.ends_with('s') { s } else { format!("{s} s") }
+    }));
+    add("ISO", ex.iso_speed_ratings.map(|v| v as u32).or(ex.iso_speed).map(|v| v.to_string()));
+    add("Exp. comp.", ex.exposure_bias.as_ref().and_then(|b| {
+        (b.d != 0).then(|| ev_text(b.n as f32 / b.d as f32))
+    }));
+    add("Mode", ex.exposure_program.and_then(exposure_program_name).map(str::to_string));
+    add("Metering", ex.metering_mode.and_then(metering_name).map(str::to_string));
+    add("Flash", ex.flash.map(flash_text));
+    add("White bal.", ex.white_balance.map(|w| if w == 1 { "Manual" } else { "Auto" }.to_string()));
+    add("Distance", ex.subject_distance.as_ref().and_then(rational_f32).filter(|m| *m > 0.0 && m.is_finite() && *m < 1e6)
+        .map(|m| format!("{} m", trim_num(m, 2))));
+
+    // The file itself.
+    add("Size", dims.map(|(w, h)| format!("{w} × {h} · {} MP", trim_num(w as f32 * h as f32 / 1e6, 1))));
+    add("File", {
+        let ext = ext_of(p).map(|e| e.to_uppercase());
+        let bytes = fs::metadata(p).ok().map(|m| m.len());
+        match (ext, bytes) {
+            (Some(e), Some(b)) => Some(format!("{e} · {} MB", trim_num(b as f32 / 1_048_576.0, 1))),
+            (e, _) => e,
+        }
+    });
+    add("Serial", ex.serial_number.as_deref().and_then(clean_str));
+    add("Location", gps_text(ex));
+    add("Artist", ex.artist.as_deref().and_then(clean_str));
+    add("Copyright", ex.copyright.as_deref().and_then(clean_str));
+    Some(rows)
+}
+
+/// A number without trailing zeros: 2.8 → "2.8", 35.0 → "35".
+fn trim_num(v: f32, decimals: usize) -> String {
+    let s = format!("{v:.decimals$}");
+    if s.contains('.') { s.trim_end_matches('0').trim_end_matches('.').to_string() } else { s }
+}
+
+/// Exposure compensation the way a camera shows it: "0 EV", "+⅓ EV" is
+/// usually stored as 0.33, so one decimal ("+0.3 EV").
+fn ev_text(ev: f32) -> String {
+    if ev.abs() < 0.05 {
+        return "0 EV".into();
+    }
+    format!("{}{} EV", if ev > 0.0 { "+" } else { "−" }, trim_num(ev.abs(), 1))
+}
+
+/// EXIF ExposureProgram (0x8822).
+fn exposure_program_name(v: u16) -> Option<&'static str> {
+    Some(match v {
+        1 => "Manual",
+        2 => "Program",
+        3 => "Aperture priority",
+        4 => "Shutter priority",
+        5 => "Creative",
+        6 => "Action",
+        7 => "Portrait",
+        8 => "Landscape",
+        _ => return None,
+    })
+}
+
+/// EXIF MeteringMode (0x9207). 5 is "multi-segment"; Canon calls it
+/// Evaluative, Nikon Matrix — "Evaluative" for this Canon shooter's library.
+fn metering_name(v: u16) -> Option<&'static str> {
+    Some(match v {
+        1 => "Average",
+        2 => "Center-weighted",
+        3 => "Spot",
+        4 => "Multi-spot",
+        5 => "Evaluative",
+        6 => "Partial",
+        _ => return None,
+    })
+}
+
+/// EXIF Flash (0x9209) is a bit field: bit 0 fired, bits 3–4 the mode, bit 5
+/// "no flash function".
+fn flash_text(v: u16) -> String {
+    if v & 0x20 != 0 {
+        return "None".into();
+    }
+    let fired = v & 1 != 0;
+    let mode = (v >> 3) & 3;
+    match (fired, mode) {
+        (true, 3) => "Fired (auto)".into(),
+        (true, _) => "Fired".into(),
+        (false, 2) => "Off".into(),
+        (false, _) => "Did not fire".into(),
+    }
+}
+
+#[cfg(test)]
+mod shot_info_tests {
+    use super::*;
+
+    #[test]
+    fn numbers_read_the_way_a_photographer_writes_them() {
+        assert_eq!(trim_num(2.8, 1), "2.8");
+        assert_eq!(trim_num(35.0, 1), "35");
+        assert_eq!(trim_num(1.25, 2), "1.25");
+        assert_eq!(ev_text(0.0), "0 EV");
+        assert_eq!(ev_text(1.0 / 3.0), "+0.3 EV");
+        assert_eq!(ev_text(-2.0 / 3.0), "−0.7 EV");
+    }
+
+    #[test]
+    fn flash_bits_decode() {
+        assert_eq!(flash_text(0x0000), "Did not fire");
+        assert_eq!(flash_text(0x0010), "Off"); // compulsory off
+        assert_eq!(flash_text(0x0001), "Fired");
+        assert_eq!(flash_text(0x0019), "Fired (auto)");
+        assert_eq!(flash_text(0x0020), "None"); // no flash function
+    }
+
+    #[test]
+    fn codes_name_what_the_camera_did() {
+        assert_eq!(exposure_program_name(3), Some("Aperture priority"));
+        assert_eq!(exposure_program_name(0), None);
+        assert_eq!(metering_name(5), Some("Evaluative"));
+        assert_eq!(metering_name(255), None);
+    }
+
+    #[test]
+    fn a_non_raw_has_no_shot_info() {
+        assert!(read_shot_info(Path::new("photo.jpg")).is_none());
+    }
+
+    /// Against a real raw: `SL_TEST_RAW=<path> cargo test -p storylight-ingest
+    /// shot_info_from_a_real_raw -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn shot_info_from_a_real_raw() {
+        let p = std::env::var("SL_TEST_RAW").expect("set SL_TEST_RAW to a raw file");
+        let rows = read_shot_info(Path::new(&p)).expect("a raw has shot info");
+        for (k, v) in &rows {
+            eprintln!("{k:>12}  {v}");
+        }
+        let keys: Vec<&str> = rows.iter().map(|(k, _)| k.as_str()).collect();
+        for want in ["Camera", "Aperture", "Shutter", "ISO", "Size", "File"] {
+            assert!(keys.contains(&want), "missing {want}: {keys:?}");
+        }
+    }
+}
+
+/// Decimal degrees from EXIF's degrees/minutes/seconds, signed by the ref.
+fn gps_text(ex: &rawler::exif::Exif) -> Option<String> {
+    let dms = |v: &[rawler::formats::tiff::Rational; 3]| -> Option<f64> {
+        let p = |r: &rawler::formats::tiff::Rational| (r.d != 0).then(|| r.n as f64 / r.d as f64);
+        Some(p(&v[0])? + p(&v[1])? / 60.0 + p(&v[2])? / 3600.0)
+    };
+    let ex = ex.gps.as_ref()?;
+    let lat = dms(ex.gps_latitude.as_ref()?)?;
+    let lon = dms(ex.gps_longitude.as_ref()?)?;
+    let lat = if ex.gps_latitude_ref.as_deref().is_some_and(|r| r.trim().starts_with('S')) { -lat } else { lat };
+    let lon = if ex.gps_longitude_ref.as_deref().is_some_and(|r| r.trim().starts_with('W')) { -lon } else { lon };
+    (lat != 0.0 || lon != 0.0).then(|| format!("{lat:.5}, {lon:.5}"))
 }
 
 /// The camera-fact tags derivable from EXIF alone — no model, no pixels (#120).

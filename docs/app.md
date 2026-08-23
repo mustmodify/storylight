@@ -280,8 +280,12 @@ the histogram — Info · Color · Shape · Light · Detail · Other** (JW's ord
 one group at a time, with the choice remembered in `localStorage`. A group holds
 one or more of the old collapsible sections, which keep their per-section and
 double-click-per-slider reset; `DEVELOP_TABS` and each section's `tab` decide
-what lives where. Info is the card (filename, the path back, the crop diagram)
-rather than sliders, and the colour-profile picker sits in Color because it
+what lives where. Info is cards rather than sliders: the Info card (filename,
+the path back, the crop diagram) and, since 2026-08-23, a **Technical** card —
+camera, lens, focal length, aperture, shutter, ISO, exposure compensation, mode,
+metering, flash, white balance, distance, pixel size, file, serial, GPS,
+artist/copyright, only the rows the file has (`capture::read_shot_info`, read
+live from the raw's header via `photo_shot_info`; raws only). The colour-profile picker sits in Color because it
 changes the picture the sliders act on. Labels use plain language with the
 Lightroom term as a tooltip ("Effects" -> "Vignette & grain"). Sharpening and
 noise reduction are **not** built — Detail currently holds Texture / Clarity /

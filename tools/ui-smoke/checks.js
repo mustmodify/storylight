@@ -482,6 +482,37 @@
     } catch (e) {
       results.push({ name: "splash gate (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
+
+    // --- the Technical card (async: it waits on photo_shot_info) ---------
+    try {
+      const card = document.getElementById("tech-card");
+      const prevTab = developTab;
+      developTab = "info";
+      await renderTechCard("E:/Photography/a.cr3");
+      const rows = [...card.querySelectorAll(".info-row")].map((r) => [
+        r.querySelector(".info-k").textContent,
+        r.querySelector(".info-v").textContent,
+      ]);
+      ok("the Technical card lists the shot's rows", rows.length === 3 && rows[0][0] === "Aperture" && rows[0][1] === "f/4.5", JSON.stringify(rows));
+      ok("...and shows on the Info tab", !card.hidden);
+      // Checked by what is drawn, not by the attribute: the attribute was
+      // already right while an author `display:flex` kept the picker visible.
+      setDevelopTab("info");
+      const picker = document.getElementById("profile-picker");
+      ok("the colour-profile picker is not drawn on the Info tab", getComputedStyle(picker).display === "none", getComputedStyle(picker).display);
+      setDevelopTab("color");
+      ok("...but is on the Color tab", getComputedStyle(picker).display !== "none");
+      setDevelopTab("info");
+      // Two photos in quick succession: only the second one's answer may land.
+      const first = renderTechCard("E:/Photography/a.cr3");
+      const second = renderTechCard(null);
+      await first;
+      await second;
+      ok("a late answer for the previous photo does not overwrite the card", card.hidden && card.innerHTML === "");
+      developTab = prevTab;
+    } catch (e) {
+      results.push({ name: "technical card (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
     window.__SL_DONE = true;
     render();
   })();

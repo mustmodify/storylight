@@ -376,6 +376,19 @@ struct OpenResult {
     camera_model: String,
 }
 
+/// The Info tab's Technical card: how the shot was taken (aperture, shutter,
+/// ISO, lens, metering…), as (label, value) rows — only the ones the file has.
+/// Read live from the raw's header on a blocking-pool thread (milliseconds, no
+/// pixel decode); empty for a non-raw or an unreadable file.
+#[tauri::command]
+async fn photo_shot_info(path: String) -> Result<Vec<(String, String)>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        storylight_ingest::capture::read_shot_info(&PathBuf::from(&path)).unwrap_or_default()
+    })
+    .await
+    .map_err(|e| e.to_string())
+}
+
 /// Every colour profile for a camera, for the picker. Waits for the DCP index
 /// if the startup scan has not finished — on a blocking-pool thread, so the
 /// wait holds up nothing but the dropdown's contents.
@@ -1520,6 +1533,7 @@ fn main() {
             set_crop_tool,
             set_zoom_panes,
             list_profiles,
+            photo_shot_info,
             set_window_title,
             set_viewport_cursor,
             histogram,

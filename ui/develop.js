@@ -1020,6 +1020,7 @@ function renderInfoCard(ctx) {
   if (!ctx) {
     el.hidden = true;
     el.innerHTML = "";
+    renderTechCard(null);
     return;
   }
   const { collection, title, frames, index } = ctx;
@@ -1060,7 +1061,9 @@ function renderInfoCard(ctx) {
       </div>
     </div>`;
 
-  if (localStorage.getItem(INFO_CARD_KEY) === "1") el.classList.add("collapsed");
+  let infoCollapsed = false;
+  try { infoCollapsed = localStorage.getItem(INFO_CARD_KEY) === "1"; } catch (_) {}
+  if (infoCollapsed) el.classList.add("collapsed");
   el.querySelector("[data-info-toggle]").onclick = () => {
     const now = el.classList.toggle("collapsed");
     try { localStorage.setItem(INFO_CARD_KEY, now ? "1" : "0"); } catch (_) {}
@@ -1076,6 +1079,57 @@ function renderInfoCard(ctx) {
   const next = el.querySelector("#info-next");
   if (prev) prev.onclick = () => stepDevelop(-1);
   if (next) next.onclick = () => stepDevelop(1);
+  renderTechCard(frame.path || null);
+}
+
+// ---- technical card ------------------------------------------------------
+// How the shot was taken — aperture, shutter, ISO, lens, metering, flash… — on
+// the Info tab under the Info card (JW 2026-08-23). The rows come from Rust
+// (`read_shot_info`, read live from the raw's header) already formatted and
+// only for what the file carries, so this just lays them out. Same collapse
+// memory as the Info card.
+const TECH_CARD_KEY = "sl.techCard.collapsed";
+let techAsk = 0; // which photo a late answer belongs to
+
+/// Returns the fetch's promise (resolved either way) so a caller can wait on it.
+function renderTechCard(path) {
+  const el = $("tech-card");
+  if (!el) return Promise.resolve();
+  const ask = ++techAsk;
+  if (!path) {
+    el.hidden = true;
+    el.innerHTML = "";
+    return Promise.resolve();
+  }
+  return invoke("photo_shot_info", { path })
+    .then((rows) => {
+      if (ask !== techAsk) return; // the photo changed while this was reading
+      if (!Array.isArray(rows) || !rows.length) {
+        el.hidden = true; // a JPEG, or nothing readable: no empty card
+        el.innerHTML = "";
+        return;
+      }
+      el.innerHTML = `
+        <div class="dev-section-head" data-tech-toggle>
+          <span>Technical</span><span class="chev">▾</span>
+        </div>
+        <div class="dev-section-body">
+          ${rows
+            .map(([k, v]) => `<div class="info-row"><span class="info-k">${esc(k)}</span><span class="info-v">${esc(v)}</span></div>`)
+            .join("")}
+        </div>`;
+      el.hidden = developTab !== "info";
+      let collapsed = false;
+      try { collapsed = localStorage.getItem(TECH_CARD_KEY) === "1"; } catch (_) {}
+      el.classList.toggle("collapsed", collapsed);
+      el.querySelector("[data-tech-toggle]").onclick = () => {
+        const now = el.classList.toggle("collapsed");
+        try { localStorage.setItem(TECH_CARD_KEY, now ? "1" : "0"); } catch (_) {}
+      };
+    })
+    .catch(() => {
+      if (ask === techAsk) el.hidden = true;
+    });
 }
 
 /// Paint the nav and switch groups. Keeps the choice in localStorage, because
@@ -1236,6 +1290,8 @@ function buildDevelopPanel() {
   // Info is the card, not sliders — show one or the other, never both.
   const card = $("info-card");
   if (card) card.hidden = developTab !== "info" || !card.innerHTML;
+  const tech = $("tech-card");
+  if (tech) tech.hidden = developTab !== "info" || !tech.innerHTML;
   if (developTab === "info") {
     host.innerHTML = "";
     return;

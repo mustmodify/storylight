@@ -375,6 +375,11 @@
     .info-card { border: 1px solid var(--line); border-radius: 6px; background: var(--raised); }
     .info-card .dev-section-head { padding: 7px 10px; }
     .info-card .dev-section-body { padding: 0 10px 10px; }
+    /* Two cards stacked on the Info tab: space them like panels, not glued. */
+    .info-card + .info-card { margin-top: 8px; }
+    /* "Focal length", "Exp. comp." need a wider label column than Info's. */
+    .tech-card .info-k { flex-basis: 84px; }
+    .tech-card .info-v { color: var(--text); }
     .info-file {
       color: var(--text); font-size: 12.5px; margin-bottom: 8px; word-break: break-all;
     }
@@ -1074,6 +1079,9 @@
     .decode-menu button:hover:not(:disabled) { background: var(--line); }
     .decode-menu button:disabled { color: var(--dim); cursor: default; }
     #profile-picker { display: flex; align-items: center; gap: 8px; padding: 8px 0 2px; }
+    /* The author `display:flex` above outranks `[hidden]` (STYLE.md "hidden needs
+       help"), which left the picker showing on every tab, not just Color. */
+    #profile-picker[hidden] { display: none; }
     #profile-picker label { color: var(--dim); flex: 0 0 auto; }
     #profile-picker select { flex: 1; min-width: 0; background: var(--bg); color: var(--text);
       border: 1px solid var(--line); border-radius: 5px; padding: 4px 6px; }
@@ -1207,6 +1215,9 @@
       <!-- Reset / Before, acting on whichever group the nav is showing. -->
       <div id="group-actions" class="group-actions" hidden></div>
       <section id="info-card" class="dev-section info-card" hidden></section>
+      <!-- Technical card: how the shot was taken (aperture, shutter, ISO, lens…),
+           on the Info tab under the Info card. See renderTechCard. -->
+      <section id="tech-card" class="dev-section info-card tech-card" hidden></section>
       <div id="profile-picker"></div>
       <div id="develop-controls"></div>
       <div class="stats" id="stats">No image loaded.</div>
