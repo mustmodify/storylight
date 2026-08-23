@@ -143,6 +143,14 @@ const DEVELOP_EXTRA_DEFAULTS = {
 const developState = {};
 DEVELOP_SECTIONS.forEach((s) => s.rows.forEach((r) => (developState[r.k] = r.def)));
 Object.assign(developState, DEVELOP_EXTRA_DEFAULTS);
+// The remembered colour profile (#124). Deliberately NOT in
+// DEVELOP_EXTRA_DEFAULTS: everything in there is reset by `applyDevelop` and
+// the group Reset, and a profile should survive both — it says which picture
+// the sliders are acting on, not what they are set to. For the same reason
+// undo leaves it alone (applyDevelop never touches this key), which is right:
+// changing a profile re-decodes the file, so an undo that silently reverted it
+// would leave the dropdown disagreeing with what is on screen.
+developState.profile = null;
 
 // Aspect presets for the crop. `null` = free (drag whatever shape you like);
 // "orig" = whatever the photo's own aspect is.
@@ -264,6 +272,12 @@ async function setProfile(name) {
     if (path !== currentDevelopPath) return; // user moved on mid-decode
     noteProfile(res);
     if (res.edit) applyDevelop(res.edit);
+    // Remember the choice (#124). noteProfile has just set this from the
+    // STORED edit, which does not know about the pick yet, so it is set after
+    // — and saved, or the choice would be lost again on reopen, which is the
+    // whole bug. The next open reads it back before decoding.
+    developState.profile = name;
+    saveDevelop();
     slog(`colour profile: ${name}`);
   } catch (e) {
     slog(`could not switch profile: ${e}`, "warn");
@@ -277,6 +291,14 @@ async function setProfile(name) {
 function noteProfile(res) {
   currentProfile = res?.profile ?? null;
   availableProfiles = res?.profiles ?? [];
+  // The profile REMEMBERED for this photo (#124), which is not the same as the
+  // one it just rendered with: `currentProfile` is always set, while this is
+  // null until the user has picked one deliberately. Keeping null meaningful
+  // is the point — it means "whatever the camera's own measured profile is",
+  // so a photo nobody chose a profile for still benefits if that default ever
+  // improves. Read from the stored edit on every open so it can never carry
+  // the previous photo's choice onto this one.
+  developState.profile = res?.edit?.profile ?? null;
   if (res?.display_aspect > 0) baseDisplayAspect = res.display_aspect;
   fullDims = res?.full_width > 0 ? { w: res.full_width, h: res.full_height } : null;
   // open_image closes the crop tool on the Rust side (it is view state, not an
