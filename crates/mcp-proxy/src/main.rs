@@ -18,15 +18,29 @@
 //!     comes up. When the app is up we forward the real list; and on the first
 //!     forward after a down spell we send `notifications/tools/list_changed`, which
 //!     Claude Code honors mid-session, so the fallback is replaced by the app's own
-//!     list and any schema drift self-heals. The fallback is the sole duplication
-//!     of app knowledge here; its source of truth is `tools()` in
-//!     `app/src-tauri/src/mcp.rs` — keep them in step (drift only shows while the
-//!     app is down, and the notification corrects it).
+//!     list. The schemas are not duplicated: this binary and the app both compile
+//!     in the same `crates/mcp-proxy/tools.json` (the app's `tools()` parses it),
+//!     so the fallback can only differ from the live list when the two binaries
+//!     were built from different commits — and the notification corrects that.
 //!
 //! The relay never exits on a missing or broken pipe — only when its own stdin
 //! closes (Claude Code gone). The app hosts one client at a time and re-accepts
 //! after each disconnect, and its request handling is stateless per message, so
 //! reconnecting across an app restart needs no session state on either side.
+//!
+//! It also has a one-shot command-line mode, for a Claude session (or a person)
+//! that wants to call a tool without being an MCP client — typically an authoring
+//! session smoke-testing a tool it just added, which its own frozen tool list
+//! cannot see (TODO #155):
+//!
+//! ```text
+//! storylight-mcp list                        # tool names + first sentence
+//! storylight-mcp call <tool> ['<json args>']
+//! ```
+//!
+//! `call` prints each text block of the reply and saves each image block to a
+//! temp file, printing its path; it exits 1 when the tool reports an error or the
+//! app is not running.
 //!
 //! Windows for now; a Unix port swaps the pipe path for a socket at this one seam.
 
@@ -43,14 +57,12 @@ const APP_DOWN: &str = "Storylight is not running. Open the Storylight app and t
     again — the tools live in the running app; this relay stays connected and reaches \
     them the moment it is up.";
 
-/// Fallback answer to `tools/list` while the app is down: the array the app's
-/// `tools()` returns, as a JSON file. A test in app/src-tauri/src/mcp.rs fails when
-/// the two drift; regenerate with `SL_BLESS_TOOLS=1 cargo test -p storylight
-/// tools_fallback`. Used
+/// Fallback answer to `tools/list` while the app is down. The app's `tools()`
+/// parses this same file, so there is one definition of every tool, not two. Used
 /// only when the pipe cannot be reached — a live app always serves its own list,
 /// and a `tools/list_changed` notification refreshes the client off this the first
 /// time the app answers.
-const TOOLS_FALLBACK: &str = include_str!("../tools_fallback.json");
+const TOOLS_FALLBACK: &str = include_str!("../tools.json");
 
 /// A duplex connection to the app's pipe: a buffered reader for line-framed replies
 /// and a second handle to write requests.
@@ -114,6 +126,140 @@ fn error(out: &mut impl Write, id: &Value, code: i32, message: &str) {
 }
 
 fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if !args.is_empty() {
+        std::process::exit(cli(&args));
+    }
+    relay();
+}
+
+/// The one-shot command-line mode (see the module docs). Returns the exit code.
+fn cli(args: &[String]) -> i32 {
+    const USAGE: &str = "usage:\n  storylight-mcp list\n  storylight-mcp call <tool> ['<json args>']\n\n\
+        With no arguments it runs as the MCP relay Claude Code spawns.";
+    match args[0].as_str() {
+        "list" => {
+            let tools: Value = serde_json::from_str(TOOLS_FALLBACK).expect("tools.json is valid JSON");
+            for t in tools.as_array().into_iter().flatten() {
+                let name = t["name"].as_str().unwrap_or("?");
+                let desc = t["description"].as_str().unwrap_or("");
+                let first = desc.split(". ").next().unwrap_or(desc);
+                println!("{name:22} {first}");
+            }
+            println!("\n(from this binary's tools.json; an app built from another commit may differ)");
+            0
+        }
+        "call" if args.len() >= 2 => {
+            let arguments: Value = match args.get(2) {
+                None => json!({}),
+                Some(raw) => match serde_json::from_str(raw) {
+                    Ok(v @ Value::Object(_)) => v,
+                    Ok(_) => {
+                        eprintln!("arguments must be a JSON object, e.g. {{\"collection_id\":\"...\"}}");
+                        return 2;
+                    }
+                    Err(e) => {
+                        eprintln!("arguments are not valid JSON ({e})");
+                        return 2;
+                    }
+                },
+            };
+            let req = json!({
+                "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                "params": { "name": args[1], "arguments": arguments }
+            });
+            let mut pipe = None;
+            let raw = match forward(&mut pipe, &req.to_string()) {
+                Ok(r) => r,
+                Err(_) => {
+                    eprintln!("{APP_DOWN}");
+                    return 1;
+                }
+            };
+            let reply: Value = match serde_json::from_str(&raw) {
+                Ok(v) => v,
+                Err(e) => {
+                    eprintln!("the app sent an unreadable reply ({e}): {raw}");
+                    return 1;
+                }
+            };
+            if let Some(err) = reply.get("error") {
+                eprintln!("error: {}", err["message"].as_str().unwrap_or("(no message)"));
+                return 1;
+            }
+            let result = &reply["result"];
+            print_content(result);
+            if result["isError"].as_bool() == Some(true) {
+                1
+            } else {
+                0
+            }
+        }
+        _ => {
+            eprintln!("{USAGE}");
+            2
+        }
+    }
+}
+
+/// Print a tool result's content blocks: text as-is, and each image written to a
+/// temp file whose path is printed, so the caller can open it (Claude Code's Read
+/// tool displays images).
+fn print_content(result: &Value) {
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0);
+    for (i, block) in result["content"].as_array().into_iter().flatten().enumerate() {
+        match block["type"].as_str() {
+            Some("text") => println!("{}", block["text"].as_str().unwrap_or("")),
+            Some("image") => {
+                let ext = if block["mimeType"].as_str() == Some("image/png") { "png" } else { "jpg" };
+                let path = std::env::temp_dir().join(format!("storylight-mcp-{stamp}-{i}.{ext}"));
+                let saved = decode_base64(block["data"].as_str().unwrap_or(""))
+                    .ok_or_else(|| "not valid base64".to_string())
+                    .and_then(|bytes| std::fs::write(&path, bytes).map_err(|e| e.to_string()));
+                match saved {
+                    Ok(()) => println!("[image: {}]", path.display()),
+                    Err(e) => println!("[image could not be saved: {e}]"),
+                }
+            }
+            other => println!("[{} block]", other.unwrap_or("unknown")),
+        }
+    }
+}
+
+/// Standard padded base64, decoded by hand so the relay keeps its single
+/// dependency. `None` on any character outside the alphabet.
+fn decode_base64(s: &str) -> Option<Vec<u8>> {
+    fn val(c: u8) -> Option<u32> {
+        Some(match c {
+            b'A'..=b'Z' => c - b'A',
+            b'a'..=b'z' => c - b'a' + 26,
+            b'0'..=b'9' => c - b'0' + 52,
+            b'+' => 62,
+            b'/' => 63,
+            _ => return None,
+        } as u32)
+    }
+    let bytes: Vec<u8> = s.bytes().filter(|c| !c.is_ascii_whitespace()).collect();
+    let mut out = Vec::with_capacity(bytes.len() / 4 * 3);
+    for chunk in bytes.chunks(4) {
+        let pad = chunk.iter().rev().take_while(|&&c| c == b'=').count();
+        let mut n = 0u32;
+        for (i, &c) in chunk.iter().enumerate() {
+            let v = if c == b'=' { 0 } else { val(c)? };
+            n |= v << (18 - 6 * i as u32);
+        }
+        // A full chunk carries 3 bytes; each '=' (or a short final chunk) drops one.
+        let keep = (chunk.len() * 6 / 8).saturating_sub(pad);
+        out.extend_from_slice(&n.to_be_bytes()[1..1 + keep]);
+    }
+    Some(out)
+}
+
+/// The MCP relay proper: pump JSON-RPC between Claude Code's stdio and the app.
+fn relay() {
     let stdin = io::stdin();
     let mut out = io::stdout();
 
@@ -183,7 +329,7 @@ fn main() {
                     "tools/list" => {
                         owes_refresh = true;
                         let tools: Value = serde_json::from_str(TOOLS_FALLBACK)
-                            .expect("TOOLS_FALLBACK is valid JSON");
+                            .expect("tools.json is valid JSON");
                         reply(&mut out, &id, json!({ "tools": tools }));
                     }
                     // A tool call while down is tool output, not a protocol error,
@@ -195,6 +341,30 @@ fn main() {
                     _ => error(&mut out, &id, -32603, APP_DOWN),
                 },
             },
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn base64_decodes_every_padding_case() {
+        assert_eq!(decode_base64("").unwrap(), b"");
+        assert_eq!(decode_base64("Zg==").unwrap(), b"f");
+        assert_eq!(decode_base64("Zm8=").unwrap(), b"fo");
+        assert_eq!(decode_base64("Zm9v").unwrap(), b"foo");
+        assert_eq!(decode_base64("Zm9vYmFy").unwrap(), b"foobar");
+        assert_eq!(decode_base64("Zg").unwrap(), b"f"); // unpadded tail
+        assert!(decode_base64("Zm9v!").is_none());
+    }
+
+    #[test]
+    fn tools_json_is_a_list_of_named_tools() {
+        let tools: Value = serde_json::from_str(TOOLS_FALLBACK).unwrap();
+        for t in tools.as_array().unwrap() {
+            assert!(t["name"].is_string() && t["description"].is_string() && t["inputSchema"].is_object());
         }
     }
 }
