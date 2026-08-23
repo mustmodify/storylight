@@ -1059,17 +1059,22 @@
       border-radius: 5px; padding: 8px 10px; font: inherit; }
     /* Shown when Lightroom is running too — both apps writing the same XMP
        sidecars is a conflict nobody has designed for. Advisory, not a block. */
-    .lr-warning {
-      grid-row: 2;
+    /* The banner row (body grid row 2): every in-flow, non-modal advisory
+       banner lives in #banners, so two can show at once without fighting over
+       the one grid cell. In flow, not position:fixed, so no z-index tier. */
+    #banners { grid-row: 2; min-width: 0; }
+    /* .red-notice: a waiting chore's resource has been red for 15 minutes, so
+       background work is on hold (tasks::red_notice, via health://tick). */
+    .lr-warning, .red-notice {
       display: flex; gap: 10px; align-items: baseline;
       padding: 8px 14px; line-height: 1.45;
       background: #3a2f1c; color: #e8d9b8; border-bottom: 1px solid #5c4a28;
     }
     /* `display: flex` above outranks the UA stylesheet's [hidden] rule, so
        without this the banner is visible until the first check answers. */
-    .lr-warning[hidden] { display: none; }
+    .lr-warning[hidden], .red-notice[hidden] { display: none; }
     .lr-warning b { color: #f2e2bd; }
-    .lr-warning .icon-btn { margin-left: auto; align-self: center; color: #c9b888; }
+    .lr-warning .icon-btn, .red-notice .icon-btn { margin-left: auto; align-self: center; color: #c9b888; }
     .checkline { display: flex; gap: 8px; align-items: flex-start; margin-bottom: 14px; }
     .checkline small { display: block; color: var(--dim); }
     .dialog-actions { display: flex; gap: 8px; justify-content: flex-end; margin-top: 8px; }
@@ -1184,11 +1189,17 @@
     </div>
   </header>
   <div id="health-dropdown" hidden></div>
+  <div id="banners">
   <div id="lr-warning" class="lr-warning" hidden>
     <span><b>Lightroom seems to also be running.</b> If that's true, PLEASE don't edit files in both Lightroom
       and Storylight. It's not clear what would happen, and we don't feel like handling that in the code
       &mdash; we'd rather write features.</span>
     <button class="icon-btn" id="lr-warning-close" title="Dismiss until it next regains focus">&times;</button>
+  </div>
+  <div id="red-notice" class="red-notice" role="status" hidden>
+    <span>FYI: machine has been low on resources for 15 minutes. I won't do needed background work until it's better.</span>
+    <button class="icon-btn" id="red-notice-close" title="Dismiss (it comes back if the machine goes low on resources again)">&times;</button>
+  </div>
   </div>
 
   <!-- ---------------- home ---------------- -->

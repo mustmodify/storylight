@@ -63,9 +63,12 @@ to get the native window out of the way while the overlay is up:
 
 - `showView()` already hides the viewport off-Develop via
   `invoke("set_viewport_rect", { x:0, y:0, w:0, h:0 })`.
-- An overlay that must sit over Develop should do the same — hide the viewport on
-  open, restore its rect (`syncViewportRect()`) on close — rather than rely on
-  stacking. The header dropdowns (tasks, health) need this; today they don't.
+- An overlay that must sit over Develop calls
+  `suspendViewportForOverlay(true, "<name>")` on open and `(false, "<name>")` on
+  close, rather than relying on stacking. It is counted by name, so with two
+  overlays open only the last to close brings the photo back, and
+  `syncViewportRect()` keeps the photo hidden while any is open. The Tasks
+  panel and the health dropdown both do this (ui-smoke "overlays over Develop").
 
 ---
 
@@ -76,6 +79,12 @@ to get the native window out of the way while the overlay is up:
   with `.hidden` that *also* sets `display` must add its own
   `.thing[hidden]{ display:none }` rule (see `.coll-compact`, `.lr-warning`).
   Prefer toggling `el.hidden` over `style.display` so this stays consistent.
+  ui-smoke's "hidden really hides" section checks it by what is *drawn*: every
+  `[hidden]` element, and every id the UI toggles (add yours to its list). The
+  colour-profile picker leaked this way onto every Develop tab until 2026-08-23.
+- **Advisory banners** (`.lr-warning`, `.red-notice`) are in-flow, non-modal,
+  and live inside `#banners` (body grid row 2), so several can show at once;
+  being in flow they need no z-index tier. Add a new one there.
 - **Header dropdowns** (tasks panel, health breakdown) are `position:fixed`,
   toggled by `.hidden`, and closed by a document-level `pointerdown` "click-away"
   listener that ignores clicks inside the panel or on its button. Copy that

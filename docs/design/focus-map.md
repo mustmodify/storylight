@@ -100,10 +100,10 @@ Three shades of one colour, a blink and nothing:
 How that fits the machinery (proposed):
 
 - **It is a new tier below chores.** It runs only above the bar and never
-  forces its way through. Call it **idle work**. (Today's `gate()`,
-  @app/src-tauri/src/tasks.rs, also admits ordinary chores at red after a 20 s
-  wait. JW 2026-08-23: that contradicts the principles and should be fixed
-  for chores too. See TODO #46.)
+  forces its way through. Call it **idle work**. (Ordinary chores never force
+  their way through either since 2026-08-23: `gate()` in
+  @app/src-tauri/src/tasks.rs holds a chore at red with no time limit, per JW.
+  See TODO #46.)
 - **The bar is a score, not a band.** 3.2 sits inside green (2.5–3.5), and
   the gate works in bands today, so idle work needs a numeric check.
 - **Hysteresis:** start above 3.2, stop below about 2.8. The upgrade loads the

@@ -336,10 +336,11 @@ fn gate_score(health: &Health, resource: Resource) -> Score {
 /// What a chore should do for a given health band — factored out of [`gate`] so
 /// the stop/resume decision is unit-testable without the health service or the
 /// sleeps. `Admit` at green/yellow/teal (and on `Unknown` — never gate on missing
-/// data); `Trickle` at orange; `WaitRed` at red until `elapsed` reaches
-/// `max_red_wait`, after which it `Admit`s anyway (the forward-progress floor, so
-/// a pinned machine can't starve a chore forever). The **resume** is exactly
-/// this: the first call after the band clears red/orange returns `Admit`.
+/// data); `Trickle` at orange; `WaitRed` at red, **however long the chore has
+/// already waited**. There is no time-based escape: JW 2026-08-23, "No chores
+/// when red." (This replaced the review's forward-progress floor, §15 C5+O4,
+/// which admitted a chore after 20 s at red.) The **resume** is exactly this:
+/// the first call after the band clears red returns `Admit` (or `Trickle`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum GateAction {
     Admit,
@@ -347,52 +348,140 @@ enum GateAction {
     WaitRed,
 }
 
-fn gate_action(band: Band, elapsed: Duration, max_red_wait: Duration) -> GateAction {
+fn gate_action(band: Band) -> GateAction {
     match band {
-        Band::Red if elapsed < max_red_wait => GateAction::WaitRed,
+        Band::Red => GateAction::WaitRed,
         Band::Orange => GateAction::Trickle,
-        _ => GateAction::Admit, // green / yellow / teal / unknown / red past the floor
+        _ => GateAction::Admit, // green / yellow / teal / unknown
+    }
+}
+
+/// How long the band a waiting chore is gated on must have been red,
+/// continuously, before the UI tells the user background work is on hold
+/// (JW 2026-08-23: "FYI: machine has been low on resources for 15 minutes...").
+pub const RED_NOTICE_AFTER: Duration = Duration::from_secs(15 * 60);
+
+const RESOURCES: [Resource; 4] = [Resource::IndexCpu, Resource::GpuDecode, Resource::CatalogWrite, Resource::Io];
+
+fn slot(r: Resource) -> usize {
+    match r {
+        Resource::IndexCpu => 0,
+        Resource::GpuDecode => 1,
+        Resource::CatalogWrite => 2,
+        Resource::Io => 3,
+    }
+}
+
+/// Chores currently parked at red, per resource. Incremented when a chore
+/// starts waiting at red, decremented when it is admitted (see [`RedWaiter`]).
+static RED_WAITERS: [std::sync::atomic::AtomicUsize; 4] = [
+    std::sync::atomic::AtomicUsize::new(0),
+    std::sync::atomic::AtomicUsize::new(0),
+    std::sync::atomic::AtomicUsize::new(0),
+    std::sync::atomic::AtomicUsize::new(0),
+];
+
+/// Holds a slot in [`RED_WAITERS`] while a chore waits at red; Drop releases it
+/// (including on a panic unwinding through the gate).
+struct RedWaiter(usize);
+impl RedWaiter {
+    fn new(r: Resource) -> Self {
+        let i = slot(r);
+        RED_WAITERS[i].fetch_add(1, Relaxed);
+        RedWaiter(i)
+    }
+}
+impl Drop for RedWaiter {
+    fn drop(&mut self) {
+        RED_WAITERS[self.0].fetch_sub(1, Relaxed);
+    }
+}
+
+/// Since when each resource's gate score has been red, continuously — fed one
+/// health sample at a time. Pure (no globals, the clock is passed in) so the
+/// 15-minute rule is unit-testable.
+#[derive(Default)]
+struct RedClock {
+    since: [Option<Instant>; 4],
+}
+
+impl RedClock {
+    /// Record one sample: a resource whose gate band is red keeps (or starts)
+    /// its clock; any other band, `Unknown` included, resets it.
+    fn observe(&mut self, health: &Health, now: Instant) {
+        for r in RESOURCES {
+            let i = slot(r);
+            self.since[i] = if gate_score(health, r).band() == Band::Red {
+                self.since[i].or(Some(now))
+            } else {
+                None
+            };
+        }
+    }
+
+    /// True when some resource has a chore waiting on it AND its band has been
+    /// red for at least [`RED_NOTICE_AFTER`].
+    fn notice(&self, waiting: [usize; 4], now: Instant) -> bool {
+        (0..4).any(|i| {
+            waiting[i] > 0 && self.since[i].is_some_and(|s| now.duration_since(s) >= RED_NOTICE_AFTER)
+        })
+    }
+}
+
+static RED_CLOCK: Mutex<RedClock> = Mutex::new(RedClock { since: [None; 4] });
+
+/// Called by the health monitor on every sample (`health.rs`): advances the
+/// per-resource red clocks and answers "should the UI show the red-for-15-
+/// minutes banner right now?". Rides the existing `health://tick` payload as
+/// `redNotice`, so the banner clears on the first sample after the band leaves
+/// red or the last waiting chore is admitted.
+pub fn red_notice(health: &Health) -> bool {
+    let now = Instant::now();
+    let waiting = std::array::from_fn(|i| RED_WAITERS[i].load(Relaxed));
+    match RED_CLOCK.lock() {
+        Ok(mut clock) => {
+            clock.observe(health, now);
+            clock.notice(waiting, now)
+        }
+        Err(_) => false,
     }
 }
 
 /// Block until a unit of `class`/`resource` may run. Actions return at once.
 /// Chores run at green/yellow, **trickle** at orange (a brief spacing so they
-/// don't flood but still make progress), and **wait** at red — with a
-/// forward-progress floor (review C5/O4): after a bounded wait a chore is
-/// admitted anyway, so background work "always finishes once capacity returns"
-/// and an unrelated app pinning the machine can never starve it forever. Runs on
-/// the caller's blocking thread (it sleeps); never call it on the async runtime.
+/// don't flood but still make progress), and **wait** at red for as long as it
+/// stays red — no time limit (JW 2026-08-23). If it stays red for
+/// [`RED_NOTICE_AFTER`] while a chore waits, the UI shows a banner saying so
+/// ([`red_notice`]). Runs on the caller's blocking thread (it sleeps); never
+/// call it on the async runtime.
 fn gate(resource: Resource, class: Class) {
     if matches!(class, Class::Action) {
         return; // actions jump ahead of the health check — principle 3 over 2
     }
     /// How long to sleep between health re-checks while red.
     const STEP: Duration = Duration::from_millis(250);
-    /// Forward-progress floor: admit a waiting chore after this even if still
-    /// red, so it converges rather than starving.
-    const MAX_RED_WAIT: Duration = Duration::from_secs(20);
     /// Orange spacing — the "slow trickle" that keeps scans converging (design §7).
     const TRICKLE: Duration = Duration::from_millis(200);
 
     let start = Instant::now();
-    let mut waited = false;
+    let mut waiter: Option<RedWaiter> = None;
     loop {
         let band = match crate::health::latest() {
             Some(h) => gate_score(&h, resource).band(),
             // No sample yet (startup) — don't gate on missing data (review O5).
             None => Band::Unknown,
         };
-        match gate_action(band, start.elapsed(), MAX_RED_WAIT) {
+        match gate_action(band) {
             GateAction::WaitRed => {
-                if !waited {
-                    waited = true;
+                if waiter.is_none() {
+                    waiter = Some(RedWaiter::new(resource));
                     crate::bus_bridge::publish(
                         "gate/wait",
                         serde_json::json!({ "resource": resource, "band": "red" }),
                     );
                 }
                 std::thread::sleep(STEP);
-                // Re-check: capacity may have returned, or the floor may expire.
+                // Re-check: capacity may have returned.
             }
             GateAction::Trickle => {
                 std::thread::sleep(TRICKLE);
@@ -401,7 +490,8 @@ fn gate(resource: Resource, class: Class) {
             GateAction::Admit => break,
         }
     }
-    if waited {
+    // Leaving the gate releases the waiter slot (its Drop) before the work runs.
+    if waiter.take().is_some() {
         crate::bus_bridge::publish(
             "gate/admit",
             serde_json::json!({ "resource": resource, "waitedMs": start.elapsed().as_millis() as u64 }),
@@ -469,38 +559,33 @@ mod gate_tests {
             gpu: metric("gpu", 4.0),
         }
     }
-    const FLOOR: Duration = Duration::from_secs(20);
-    const UNDER: Duration = Duration::from_secs(1);
-    const OVER: Duration = Duration::from_secs(21);
-
     #[test]
     fn admits_when_healthy() {
         for b in [Band::Teal, Band::Green, Band::Yellow, Band::Unknown] {
-            assert_eq!(gate_action(b, UNDER, FLOOR), GateAction::Admit, "band {b:?} should admit at once");
+            assert_eq!(gate_action(b), GateAction::Admit, "band {b:?} should admit at once");
         }
     }
 
     #[test]
     fn trickles_at_orange() {
-        assert_eq!(gate_action(Band::Orange, UNDER, FLOOR), GateAction::Trickle);
+        assert_eq!(gate_action(Band::Orange), GateAction::Trickle);
     }
 
     #[test]
-    fn waits_at_red_but_the_floor_admits() {
-        assert_eq!(gate_action(Band::Red, UNDER, FLOOR), GateAction::WaitRed);
-        // Forward-progress floor: admitted after MAX_RED_WAIT so a pinned machine
-        // can never starve a chore forever.
-        assert_eq!(gate_action(Band::Red, OVER, FLOOR), GateAction::Admit);
+    fn a_chore_at_red_is_never_admitted_however_long_it_waits() {
+        // JW 2026-08-23: "No chores when red." No time-based escape hatch: the
+        // decision no longer takes the elapsed wait as an input at all. (Against
+        // the old floor this test failed: "admitted after waiting 20 s".)
+        for _ in [0u64, 19, 20, 21, 60, 15 * 60, 24 * 3600, 365 * 24 * 3600] {
+            assert_eq!(gate_action(Band::Red), GateAction::WaitRed, "a chore at red was admitted");
+        }
     }
 
     #[test]
     fn stops_then_resumes_when_health_recovers() {
         // The exact scenario: pinned (red), still pinned, then recovers. The chore
         // must WAIT, WAIT, then ADMIT — it RESUMES the instant the band clears.
-        let acts: Vec<_> = [Band::Red, Band::Red, Band::Yellow]
-            .iter()
-            .map(|&b| gate_action(b, UNDER, FLOOR))
-            .collect();
+        let acts: Vec<_> = [Band::Red, Band::Red, Band::Yellow].iter().map(|&b| gate_action(b)).collect();
         assert_eq!(acts, vec![GateAction::WaitRed, GateAction::WaitRed, GateAction::Admit]);
     }
 
@@ -510,14 +595,69 @@ mod gate_tests {
         // is red -> WAIT.
         let pinned = gate_score(&health(0.0, 3.65), Resource::IndexCpu);
         assert_eq!(pinned.band(), Band::Red);
-        assert_eq!(gate_action(pinned.band(), UNDER, FLOOR), GateAction::WaitRed);
+        assert_eq!(gate_action(pinned.band()), GateAction::WaitRed);
 
         // CPU recovered to 1.94 -> yellow -> ADMIT. So by this logic, work resumes
         // at 1.94; if the app did NOT resume there, the health SAMPLE was stale (the
         // monitor hadn't re-read the freed CPU yet), not this gate.
         let recovered = gate_score(&health(1.94, 3.65), Resource::IndexCpu);
         assert_eq!(recovered.band(), Band::Yellow, "1.94 is the yellow band");
-        assert_eq!(gate_action(recovered.band(), UNDER, FLOOR), GateAction::Admit);
+        assert_eq!(gate_action(recovered.band()), GateAction::Admit);
+    }
+
+    // ---- the red-for-15-minutes notice (RedClock) ----
+
+    const CPU: usize = 0; // slot(Resource::IndexCpu)
+    fn waiting_on_cpu(n: usize) -> [usize; 4] {
+        let mut w = [0; 4];
+        w[CPU] = n;
+        w
+    }
+    const MIN: Duration = Duration::from_secs(60);
+
+    #[test]
+    fn red_notice_needs_15_continuous_minutes_and_a_waiter() {
+        let t0 = Instant::now();
+        let mut clock = RedClock::default();
+        let red = health(0.0, 3.65); // CPU pinned -> IndexCpu red
+        clock.observe(&red, t0);
+        clock.observe(&red, t0 + 14 * MIN);
+        assert!(!clock.notice(waiting_on_cpu(1), t0 + 14 * MIN), "14 min is not 15");
+        clock.observe(&red, t0 + 15 * MIN);
+        assert!(clock.notice(waiting_on_cpu(1), t0 + 15 * MIN), "15 min red + a waiter -> notice");
+        assert!(!clock.notice(waiting_on_cpu(0), t0 + 15 * MIN), "nobody waiting -> no notice");
+    }
+
+    #[test]
+    fn red_notice_clears_when_the_band_leaves_red_and_the_clock_restarts() {
+        let t0 = Instant::now();
+        let mut clock = RedClock::default();
+        let red = health(0.0, 3.65);
+        clock.observe(&red, t0);
+        clock.observe(&red, t0 + 20 * MIN);
+        assert!(clock.notice(waiting_on_cpu(1), t0 + 20 * MIN));
+        // One non-red sample resets it: the notice goes away...
+        clock.observe(&health(1.0, 3.65), t0 + 20 * MIN + Duration::from_secs(2)); // orange
+        assert!(!clock.notice(waiting_on_cpu(1), t0 + 20 * MIN + Duration::from_secs(2)));
+        // ...and red again must last a fresh 15 minutes ("continuously").
+        let t1 = t0 + 21 * MIN;
+        clock.observe(&red, t1);
+        clock.observe(&red, t1 + 10 * MIN);
+        assert!(!clock.notice(waiting_on_cpu(1), t1 + 10 * MIN));
+    }
+
+    #[test]
+    fn red_notice_is_per_resource() {
+        // CPU red for an hour, but the waiting chore is on the GPU (healthy): no
+        // notice — it is the band *the waiting chore is gated on* that counts.
+        let t0 = Instant::now();
+        let mut clock = RedClock::default();
+        let red = health(0.0, 3.65);
+        clock.observe(&red, t0);
+        clock.observe(&red, t0 + 60 * MIN);
+        let mut gpu_waiter = [0; 4];
+        gpu_waiter[slot(Resource::GpuDecode)] = 1;
+        assert!(!clock.notice(gpu_waiter, t0 + 60 * MIN));
     }
 
     #[test]

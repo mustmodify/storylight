@@ -288,6 +288,59 @@
     ok("applying a stored edit leaves the profile alone", developState.profile === "Adobe Standard");
   });
 
+  // --- overlays over the Develop photo (STYLE.md "the native viewport") -----
+  // The photo is a native window above every DOM element; an overlay must move
+  // it out of the way (a zero rect) while open, and only the LAST one to close
+  // may bring it back.
+  section("overlays over Develop", () => {
+    const wasDevelop = views.develop.classList.contains("active");
+    const prev = activeViewName();
+    showView("develop");
+    const rects = () => window.__SL_CALLS.filter((c) => c.cmd === "set_viewport_rect").map((c) => c.args);
+    const last = () => rects()[rects().length - 1];
+    const hidden = () => last() && last().w === 0 && last().h === 0;
+    openHealthDropdown();
+    ok("opening the health dropdown in Develop moves the photo out of its way", hidden(), JSON.stringify(last()));
+    suspendViewportForOverlay(true, "tasks"); // what the Tasks button does on open
+    closeHealthDropdown();
+    ok("closing one overlay while another is open keeps the photo away", hidden(), JSON.stringify(last()));
+    suspendViewportForOverlay(false, "tasks");
+    ok("closing the last overlay brings the photo back", !hidden(), JSON.stringify(last()));
+    const n = rects().length;
+    closeHealthDropdown(); // already closed: Esc fires this every time
+    ok("Esc with nothing open does not touch the photo", rects().length === n);
+    if (prev && prev !== "develop") showView(prev);
+    if (!wasDevelop) views.develop.classList.remove("active");
+  });
+
+  // --- `hidden` really hides (STYLE.md "hidden needs help") ---------------
+  // An author `display:` rule outranks the UA's `[hidden]{display:none}`, so an
+  // element can be "hidden" and still drawn. The colour-profile picker shipped
+  // that way, visible on every Develop tab. Checked by what is drawn, not by
+  // the attribute — the attribute is exactly what was right while it leaked.
+  section("hidden really hides", () => {
+    // Everything marked hidden right now.
+    const leaking = [...document.querySelectorAll("[hidden]")]
+      .filter((el) => getComputedStyle(el).display !== "none")
+      .map((el) => (el.id ? `#${el.id}` : `${el.tagName.toLowerCase()}.${[...el.classList].join(".")}`));
+    ok("every element marked hidden is not drawn", leaking.length === 0, leaking.join(", "));
+    // And every element the UI toggles with `.hidden`, whatever state it is in
+    // now — including ones that only exist after a render.
+    const toggled = ["health-dropdown", "tasks-panel", "lr-warning", "red-notice", "crop-preview", "group-actions", "profile-picker", "info-card", "tech-card"];
+    const bar = document.createElement("div");
+    bar.className = "coll-compact"; // created by library.js on demand
+    document.body.append(bar);
+    const bad = [];
+    for (const el of [...toggled.map((id) => document.getElementById(id)).filter(Boolean), bar]) {
+      const was = el.hidden;
+      el.hidden = true;
+      if (getComputedStyle(el).display !== "none") bad.push(el.id || el.className);
+      el.hidden = was;
+    }
+    bar.remove();
+    ok("every element the UI hides with .hidden really disappears", bad.length === 0, bad.join(", "));
+  });
+
   // --- the UI and the backend agree on what exists -----------------------
   // Scraped by build.js from `tauri::generate_handler![...]` and from
   // `invoke("name"` across ui/*.js. This is the check that would have caught
@@ -483,6 +536,35 @@
       results.push({ name: "splash gate (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
+    // --- the one preload-then-swap loader (review #40) --------------------
+    try {
+      const png1x1 = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+      ok("whenPaintable: a real image is ready to paint", (await whenPaintable(png1x1)) === true);
+      ok("whenPaintable: a broken one says so instead of hanging", (await whenPaintable("data:image/png;base64,AAAA")) === false);
+    } catch (e) {
+      results.push({ name: "whenPaintable (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
+    // --- stepping runs the WHOLE open sequence (review #34) -----------------
+    // The pasted copy in stepDevelop is what kept a dead `#filename` write alive
+    // for nine days, silently skipping the histogram and decode-ahead.
+    try {
+      const saved = developContext;
+      developContext = {
+        collection: { name: "Shoot", path: "E:/P" }, key: "k", title: "t",
+        frames: [{ path: "E:/a.cr3" }, { path: "E:/b.cr3" }, { path: "E:/c.cr3" }], index: 0,
+      };
+      const n0 = window.__SL_CALLS.length;
+      await stepDevelop(1);
+      const cmds = window.__SL_CALLS.slice(n0).map((c) => c.cmd);
+      ok("a step opens, refreshes the histogram and decodes ahead",
+        ["open_image", "histogram", "prefetch_decode"].every((c) => cmds.includes(c)), cmds.join(","));
+      ok("...and does not report a failed open", !/Open failed/.test(document.getElementById("stats").textContent), document.getElementById("stats").textContent);
+      developContext = saved;
+    } catch (e) {
+      results.push({ name: "step sequence (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
     // --- the Technical card (async: it waits on photo_shot_info) ---------
     try {
       const card = document.getElementById("tech-card");
@@ -535,6 +617,28 @@
       developTab = prevTab;
     } catch (e) {
       results.push({ name: "technical card (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
+    // --- the red-for-15-minutes banner (tasks::red_notice via health://tick) --
+    // Here, after the splash gate, because loading.js judges only the FIRST
+    // health tick and these ticks must not be it. Checked by what is drawn.
+    try {
+      const el = document.getElementById("red-notice");
+      const shown = () => getComputedStyle(el).display !== "none";
+      ok("red notice: hidden before any notice", !shown());
+      window.__SL_EMIT("health://tick", { score: 0.3, band: "red", redNotice: true });
+      ok("red notice: shown when the tick says redNotice", shown());
+      document.getElementById("red-notice-close").click();
+      ok("red notice: the close button dismisses it", !shown());
+      window.__SL_EMIT("health://tick", { score: 0.3, band: "red", redNotice: true });
+      ok("red notice: stays dismissed while the notice persists", !shown());
+      window.__SL_EMIT("health://tick", { score: 2.5, band: "green", redNotice: false });
+      ok("red notice: hidden once the band leaves red", !shown());
+      window.__SL_EMIT("health://tick", { score: 0.3, band: "red", redNotice: true });
+      ok("red notice: re-arms after it cleared, and shows again", shown());
+      window.__SL_EMIT("health://tick", { score: 2.5, band: "green", redNotice: false });
+    } catch (e) {
+      results.push({ name: "red notice (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
     window.__SL_DONE = true;
     render();
