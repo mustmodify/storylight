@@ -691,13 +691,15 @@ function onViewportPointer(e) {
   }
 }
 
-// ---- zoom trail -----------------------------------------------------------
-// Double-click the photo to zoom 2× there. The zoomed-out levels collect in a
-// strip — across the top for a landscape frame, down the left for a portrait
-// one (20% of the viewport) — each outlining the area the next level shows,
-// and the rest of the viewport shows the deepest zoom. Drag the big view to
-// pan (parents follow so their outline always contains it); click a strip pane
-// to go back to that level. View state like the crop tool: never an edit.
+// ---- zoom trail: the easel and its context ---------------------------------
+// Double-click the photo to zoom 2× there. The zoomed-out levels — the
+// **context** panes — collect in a strip across the top for a landscape frame,
+// down the left for a portrait one (20% of the viewport), each outlining the
+// area the next level shows. The rest of the viewport is the **easel**: the
+// deepest zoom, the area you are working in right now (JW's word, 2026-08-23 —
+// the darkroom easel is where the print is made). Drag the easel to pan
+// (context panes follow so their outline always contains it); click a context
+// pane to go back to that level. View state like the crop tool: never an edit.
 //
 // The layout lives here, not in Rust, because this is also where clicks are
 // hit-tested against it; Rust (`set_zoom_panes`) only draws the panes handed
@@ -707,11 +709,11 @@ function onViewportPointer(e) {
 const ZOOM_STEP = 2;      // magnification per double-click
 const ZOOM_MAX_DEPTH = 3; // 2×, 4×, 8× — the working image is half-res (#77)
 const ZOOM_STRIP = 0.2;   // the trail's share of the viewport
-const ZOOM_GAP_PX = 6;    // between and around strip panes, in client px
+const ZOOM_GAP_PX = 6;    // between and around context panes, in client px
 
 let zoomCentres = [];      // level 1..n: {cx, cy} in frame space; level 0 is the whole frame
 let zoomVp = { w: 0, h: 0 }; // viewport client px, from the last pointer event
-let zoomPan = null;        // an in-progress drag on the big pane
+let zoomPan = null;        // an in-progress drag on the easel
 let zoomPoppedAt = -Infinity; // when a strip click last zoomed out (see dblclick)
 let zoomSendQueued = false;
 
@@ -726,8 +728,8 @@ function zoomLandscape() {
   return frameAspect() >= 1;
 }
 
-/// Where the deepest zoom is drawn, in viewport units.
-function zoomMainRect() {
+/// The easel (where the deepest zoom is drawn), in viewport units.
+function zoomEaselRect() {
   if (!zoomCentres.length) return { x: 0, y: 0, w: 1, h: 1 };
   return zoomLandscape()
     ? { x: 0, y: ZOOM_STRIP, w: 1, h: 1 - ZOOM_STRIP }
@@ -735,15 +737,15 @@ function zoomMainRect() {
 }
 
 /// The frame window of zoom level `k` (0 = whole frame), sized so it fills the
-/// big pane at ZOOM_STEP^k times the fitted size, clamped inside the frame.
+/// easel at ZOOM_STEP^k times the fitted size, clamped inside the frame.
 /// Clamps the stored centre too, so a pan that hits an edge stops there.
 function zoomWindow(k) {
   if (k === 0) return { x: 0, y: 0, w: 1, h: 1 };
   const A = frameAspect();
   const m = Math.pow(ZOOM_STEP, k);
-  const main = zoomMainRect();
-  const pw = main.w * Math.max(1, zoomVp.w);
-  const ph = main.h * Math.max(1, zoomVp.h) - zoomBandPx(); // the picture, not its size label
+  const easel = zoomEaselRect();
+  const pw = easel.w * Math.max(1, zoomVp.w);
+  const ph = easel.h * Math.max(1, zoomVp.h) - zoomBandPx(); // the picture, not its size label
   const fitW = Math.min(pw, ph * A); // frame width in pane px at level 0
   const w = Math.min(1, pw / (m * fitW));
   const h = Math.min(1, ph / ((m * fitW) / A));
@@ -775,7 +777,7 @@ function zoomSizeLabel(win) {
   return `${w} × ${h}`;
 }
 
-/// Every pane, strip first then the big one: `rect` is the whole pane, `img`
+/// Every pane, the context strip first then the easel: `rect` is the whole pane, `img`
 /// the part of it the picture is drawn in (above the label band), `win` the
 /// frame window it shows.
 function zoomPanes() {
@@ -821,7 +823,7 @@ function zoomPanes() {
       label: zoomSizeLabel(wins[k]),
     });
   });
-  const m = zoomMainRect();
+  const m = zoomEaselRect();
   panes.push({
     level: n,
     rect: m,
@@ -896,7 +898,7 @@ function zoomHit(e) {
     const ty = ((ny - r.y) / r.h - 0.5) / sy + 0.5;
     return {
       pane: p,
-      main: p.level === zoomCentres.length,
+      easel: p.level === zoomCentres.length, // unzoomed, the whole viewport is the easel
       fx: p.win.x + Math.max(0, Math.min(1, tx)) * p.win.w,
       fy: p.win.y + Math.max(0, Math.min(1, ty)) * p.win.h,
       // Frame units per client pixel across this pane's picture, for panning.
@@ -926,11 +928,11 @@ function onZoomPointer(e) {
   if (cropToolOn || !views.develop.classList.contains("active")) return;
   zoomVp = { w: e.w, h: e.h };
   if (e.kind === "dblclick") {
-    // A strip click just zoomed out and re-laid the viewport; the second press
-    // of that same double-click now lands somewhere else entirely.
+    // A context click just zoomed out and re-laid the viewport; the second
+    // press of that same double-click now lands somewhere else entirely.
     if (performance.now() - zoomPoppedAt < 600) return;
     const hit = zoomHit(e);
-    if (!hit || !hit.main || zoomCentres.length >= ZOOM_MAX_DEPTH) return;
+    if (!hit || !hit.easel || zoomCentres.length >= ZOOM_MAX_DEPTH) return;
     zoomCentres.push({ cx: hit.fx, cy: hit.fy });
     zoomWindow(zoomCentres.length); // clamp the new centre
     zoomFollowParents();
@@ -941,11 +943,11 @@ function onZoomPointer(e) {
   if (e.kind === "down") {
     const hit = zoomHit(e);
     if (!hit) return;
-    if (hit.main) {
+    if (hit.easel) {
       const c = zoomCentres[zoomCentres.length - 1];
       zoomPan = { x: e.x, y: e.y, cx: c.cx, cy: c.cy, perPxX: hit.perPxX, perPxY: hit.perPxY };
     } else {
-      // Back to the level that pane shows.
+      // A context pane: back to the level it shows.
       zoomCentres.length = hit.pane.level;
       zoomPoppedAt = performance.now();
       sendZoomPanes();

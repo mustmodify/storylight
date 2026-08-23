@@ -264,11 +264,14 @@ second, adaptive dehaze in the same spirit as the dark-channel prior (He, Sun
 patch of the frame gets more correction than a clear patch right next to it,
 without a fixed global setting. Params travel as eleven vec4s in a 176-byte
 uniform (the last two are the zoom trail's `view` window and outline).
-**Zoom (2026-08-23, untried in the app):** double-click the photo to zoom 2×
-there, up to 8×; zoomed-out levels collect in a 20% strip (top for landscape,
-left for portrait) with the next level outlined, drag pans, a click on a strip
-pane goes back to it — still on the half-res image, so deep zoom is soft
-(@TODO.md #146). A collapsed **Crop & rotate** section adds straighten, a crop tool
+**Zoom (2026-08-23, untried in the app):** double-click the photo to zoom
+2× there, up to 8×. The zoomed view is the **easel**; the zoomed-out levels are
+**context** panes in a 20% strip (top for landscape, left for portrait), each
+outlining the next level. Drag the easel to pan, click a context pane or press
+mouse Back to zoom out, and every pane shows its piece's size in output pixels
+in a band underneath (drawn by the shader's 5×7 font). Still on the half-res
+image, so deep zoom is soft (@TODO.md #146). Params are now thirteen vec4s
+(the last two are the size label and its band). A collapsed **Crop & rotate** section adds straighten, a crop tool
 with aspect locks and composition guides, quarter-turns and flips; the crop
 rect lives in display space and Rust shrinks it so a straightened frame stays
 inside the image (`PipelineParams::effective_crop`). The panel (`ui/develop.js`)

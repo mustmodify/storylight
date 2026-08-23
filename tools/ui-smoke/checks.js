@@ -163,23 +163,23 @@
       ptr("dblclick", 750, 500);
       let panes = zoomPanes();
       ok("double-click zooms one level", zoomCentres.length === 1 && panes.length === 2, `${zoomCentres.length} levels, ${panes.length} panes`);
-      const main = panes[1];
-      ok("landscape: the big pane is the bottom 80%", near(main.rect.y, 0.2) && near(main.rect.h, 0.8) && near(main.rect.w, 1), JSON.stringify(main.rect));
+      const main = panes[1]; // the easel
+      ok("landscape: the easel is the bottom 80%", near(main.rect.y, 0.2) && near(main.rect.h, 0.8) && near(main.rect.w, 1), JSON.stringify(main.rect));
       ok("landscape: the trail sits in the top strip", panes[0].rect.y >= 0 && panes[0].rect.y + panes[0].rect.h <= 0.2 + 1e-9, JSON.stringify(panes[0].rect));
-      // The big pane's picture is 1500 × (800 − label band); frame 3:2, so
+      // The easel's picture is 1500 × (800 − label band); frame 3:2, so
       // fitted it is min(1500, ph·1.5) wide, and 2× doubles that.
       const ph = 800 - zoomBandPx();
       const fit = Math.min(1500, ph * 1.5);
       ok("2× shows the right slice of the frame", near(main.win.w, Math.min(1, 1500 / (2 * fit))) && near(main.win.h, Math.min(1, ph / ((2 * fit) / 1.5))), JSON.stringify(main.win));
       ok("...centred where you double-clicked", near(main.win.x + main.win.w / 2, 0.5) && near(main.win.y + main.win.h / 2, 0.5));
-      ok("the strip pane outlines what the big pane shows", JSON.stringify(panes[0].outline) === JSON.stringify(main.win));
+      ok("the context pane outlines what the easel shows", JSON.stringify(panes[0].outline) === JSON.stringify(main.win));
       // Sizes in real output pixels: the stub's photo is 8000×6000 (4:3) but
       // noteProfile above said 3:2 and no full dims, so set them to match.
       fullDims = { w: 6000, h: 4000 };
       panes = zoomPanes();
       ok("the whole-frame pane is labelled with the photo's size", panes[0].label === "6000 × 4000", String(panes[0].label));
       ok(
-        "the big pane is labelled with its piece's size",
+        "the easel is labelled with its piece's size",
         panes[1].label === `${Math.round(6000 * panes[1].win.w)} × ${Math.round(4000 * panes[1].win.h)}`,
         String(panes[1].label)
       );

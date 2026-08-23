@@ -97,6 +97,13 @@ standardizes on the **bold** one — match it in code, tests, and MCP tools.
   image**.
 - **image** — also *picture*, *photo*. One file. (The catalog table is named
   `photos` for historical reasons; the unit is an image.)
+- **easel** — in Develop, the area you are working in right now: the zoomed
+  view that fills most of the screen (JW, 2026-08-23; a darkroom's easel is
+  where the print is made). Not *canvas* (an HTML element), *loupe* (already
+  the pile drawer, `.stack-loupe`), *focus* (keyboard and lens) or *viewport*
+  (the whole native window the easel sits in).
+- **context** — the zoomed-out panes in the strip beside the easel, each
+  outlining the part of the picture the next level shows.
 
 ## Scores — one 4.0 report-card scale
 

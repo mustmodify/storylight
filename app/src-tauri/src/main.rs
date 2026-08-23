@@ -824,8 +824,8 @@ struct PaneArg {
     label_px: f32,
 }
 
-/// Set the Develop zoom trail: the zoomed-out levels in a strip, the deepest
-/// zoom in the big pane. An empty list is the plain whole-photo view. View
+/// Set the Develop zoom trail: the zoomed-out levels as context panes in a
+/// strip, the deepest zoom on the easel. An empty list is the plain whole-photo view. View
 /// state like the crop tool — never an edit, never in undo or the sidecar. The
 /// layout lives in `develop.js` (which also hit-tests clicks against it); this
 /// only draws what it is handed.
