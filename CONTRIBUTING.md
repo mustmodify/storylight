@@ -23,10 +23,16 @@ git worktree add .claude/worktrees/<name> -b wt/<name> main
 - `.claude/` is gitignored, so worktrees never show up as untracked files.
 - **The first build is cold.** A new worktree has an empty `target/`, and the
   first `cargo build` / `cargo test` compiles every dependency, about
-  **13 minutes** (2026-08-23). Say so up front. If it is too slow, copy the
-  main checkout's `target/` into the worktree first. Don't point the worktree at
+  **13 minutes** (2026-08-23). Say so up front. Don't point the worktree at
   the main `target/`, because JW's running exe locks files in it. A docs-only
   change needs no build.
+- **Our own tooling obeys principle 2 too.** JW is using this machine while we
+  build. On 2026-08-23 a session copied the main `target/` (gigabytes) into a
+  new worktree while other work was running, and JW reported the computer had
+  locked up (the second time that day). Build with limited parallelism
+  (`cargo build -j 2`, or `CARGO_BUILD_JOBS=2`), run one cargo command at a
+  time, and don't bulk-copy `target/` while JW is working. A slower cold build
+  is better than a frozen machine.
 - **Sync before you start each piece of work**, not just before you merge:
   `git merge main` in the worktree. On 2026-08-23 main moved three times in
   under an hour.
@@ -154,6 +160,33 @@ branch lands. That nearly happened with v13 on 2026-08-23.
   say what "more" was. Asking costs a sentence; guessing costs a feature he
   didn't want. Which decisions are yours and which are his:
   @README.md "Whose decision is it".
+
+## 6a. After adding a pass over images, review the whole sequence
+
+A raw is big (an R5 file is about 45 MB, and its embedded JPEG is a 45 MP
+decode), and a collection has hundreds or thousands of them. Each pass was
+reasonable when it was added. Nobody reviewed them together. A trace on
+2026-08-23 found that opening a collection for the first time decodes the
+same embedded JPEG **three, probably four times** per frame: thumbnail and
+fingerprint, sharpness, image stats, and the rank score's differently-spelled
+thumbnail lookup. It also found that sidecars are parsed twice before piles
+are shown, the heaviest pass starts before the piles you are waiting for, and
+the grouping scan overwrites the EXIF capture date with the file's modified
+time. The trace and the fix plan are in TODO #165.
+
+So, whenever you add or change a chore that touches image files:
+
+- **Map the sequence again.** For import, opening a collection, Develop and
+  the grid: what reads which bytes, at what size, in what order, on which
+  thread, through the gate or not. Refactor at that point, not "later".
+- **Decode once, derive everything.** If a pass needs the pixels, add it to the
+  existing decode rather than writing a new one. Store results under the one
+  canonical path (`pathkey`), or the caches miss each other.
+- **Cheap and needed first.** Header reads and what is on screen come before
+  heavy analysis. Nothing someone is waiting for sits behind a chore.
+- **Every decode of a third-party file gets the poison-file guards**
+  (`looks_like_raw` and `catch_unwind`; see README "Lessons learned").
+- **Nothing heavy on the UI thread.** A plain `#[tauri::command]` runs there.
 
 ## 7. Tool and environment traps
 

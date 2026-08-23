@@ -285,7 +285,11 @@ the path back, the crop diagram) and, since 2026-08-23, a **Technical** card —
 camera, lens, focal length, aperture, shutter, ISO, exposure compensation, mode,
 metering, flash, white balance, distance, pixel size, file, serial, GPS,
 artist/copyright, only the rows the file has (`capture::read_shot_info`, read
-live from the raw's header via `photo_shot_info`; raws only). The colour-profile picker sits in Color because it
+live from the raw's header via `photo_shot_info`; raws only). Its row order
+is set in **Settings → Develop** (↑/↓ per field, Reset to default; applies at
+once); JW's default is ISO, aperture, shutter, focal length, lens, size, exposure
+compensation, white balance, then the rest. Kept in `localStorage`
+(`sl.techCard.order`), not the catalog — a display preference of this machine. The colour-profile picker sits in Color because it
 changes the picture the sliders act on. Labels use plain language with the
 Lightroom term as a tooltip ("Effects" -> "Vignette & grain"). Sharpening and
 noise reduction are **not** built — Detail currently holds Texture / Clarity /

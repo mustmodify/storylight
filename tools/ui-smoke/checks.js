@@ -483,18 +483,70 @@
       results.push({ name: "splash gate (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
+    // --- the one preload-then-swap loader (review #40) --------------------
+    try {
+      const png1x1 = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+      ok("whenPaintable: a real image is ready to paint", (await whenPaintable(png1x1)) === true);
+      ok("whenPaintable: a broken one says so instead of hanging", (await whenPaintable("data:image/png;base64,AAAA")) === false);
+    } catch (e) {
+      results.push({ name: "whenPaintable (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
+    // --- stepping runs the WHOLE open sequence (review #34) -----------------
+    // The pasted copy in stepDevelop is what kept a dead `#filename` write alive
+    // for nine days, silently skipping the histogram and decode-ahead.
+    try {
+      const saved = developContext;
+      developContext = {
+        collection: { name: "Shoot", path: "E:/P" }, key: "k", title: "t",
+        frames: [{ path: "E:/a.cr3" }, { path: "E:/b.cr3" }, { path: "E:/c.cr3" }], index: 0,
+      };
+      const n0 = window.__SL_CALLS.length;
+      await stepDevelop(1);
+      const cmds = window.__SL_CALLS.slice(n0).map((c) => c.cmd);
+      ok("a step opens, refreshes the histogram and decodes ahead",
+        ["open_image", "histogram", "prefetch_decode"].every((c) => cmds.includes(c)), cmds.join(","));
+      ok("...and does not report a failed open", !/Open failed/.test(document.getElementById("stats").textContent), document.getElementById("stats").textContent);
+      developContext = saved;
+    } catch (e) {
+      results.push({ name: "step sequence (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
     // --- the Technical card (async: it waits on photo_shot_info) ---------
     try {
       const card = document.getElementById("tech-card");
       const prevTab = developTab;
       developTab = "info";
       await renderTechCard("E:/Photography/a.cr3");
-      const rows = [...card.querySelectorAll(".info-row")].map((r) => [
-        r.querySelector(".info-k").textContent,
-        r.querySelector(".info-v").textContent,
-      ]);
-      ok("the Technical card lists the shot's rows", rows.length === 3 && rows[0][0] === "Aperture" && rows[0][1] === "f/4.5", JSON.stringify(rows));
+      const cardRows = () =>
+        [...card.querySelectorAll(".info-row")].map((r) => [r.querySelector(".info-k").textContent, r.querySelector(".info-v").textContent]);
+      const labels = () => cardRows().map((r) => r[0]).join(",");
+      // The stub sends Aperture, Shutter, ISO (Rust's own order); JW's default
+      // puts ISO first.
+      setTechOrder(null);
+      ok("the Technical card lists the shot's rows", cardRows().length === 3 && cardRows()[1][1] === "f/4.5", JSON.stringify(cardRows()));
+      ok("...in JW's default order: ISO, aperture, shutter", labels() === "ISO,Aperture,Shutter", labels());
       ok("...and shows on the Info tab", !card.hidden);
+
+      // Settings → Develop: the order editor.
+      renderTechOrderEditor();
+      const editor = document.getElementById("tech-order-editor");
+      const names = () => [...editor.querySelectorAll(".order-name")].map((n) => n.textContent);
+      ok("the order editor lists every field, default first", names().slice(0, 8).join(",") === "ISO,Aperture,Shutter,Focal length,Lens,Size,Exp. comp.,White bal." && names().length === TECH_FIELDS_DEFAULT.length, names().join(","));
+      ok("...with the first row's ↑ and the last row's ↓ disabled",
+        editor.querySelector('[data-move="0"][data-dir="-1"]').disabled &&
+        editor.querySelector(`[data-move="${names().length - 1}"][data-dir="1"]`).disabled);
+      editor.querySelector('[data-move="2"][data-dir="-1"]').click(); // Shutter up
+      editor.querySelector('[data-move="1"][data-dir="-1"]').click(); // ...and up again
+      ok("moving Shutter to the top reorders the editor", names().slice(0, 3).join(",") === "Shutter,ISO,Aperture", names().slice(0, 3).join(","));
+      ok("...and the open card at once, without a reload", labels() === "Shutter,ISO,Aperture", labels());
+      ok("...and it is remembered", techOrder().slice(0, 3).join(",") === "Shutter,ISO,Aperture");
+      // A saved order from before a field existed must still show that field.
+      localStorage.setItem(TECH_ORDER_KEY, JSON.stringify(["Aperture", "Bogus"]));
+      ok("an old saved order keeps its own choices, drops unknowns, appends new fields",
+        techOrder()[0] === "Aperture" && !techOrder().includes("Bogus") && techOrder().length === TECH_FIELDS_DEFAULT.length, techOrder().join(","));
+      document.getElementById("tech-order-reset").click();
+      ok("Reset to default restores JW's order", labels() === "ISO,Aperture,Shutter" && names()[0] === "ISO", labels());
       // Checked by what is drawn, not by the attribute: the attribute was
       // already right while an author `display:flex` kept the picker visible.
       setDevelopTab("info");

@@ -29,6 +29,11 @@
 > **UPDATE, 2026-08-23.** **#4** closed (the raw wins the shared sidecar —
 > TODO #85), and **#27** removed: it was measured at 2.83 ms on JW-scale data
 > and closed as not worth doing (TODO #98). Still-open perf item: #21.
+>
+> **UPDATE, 2026-08-23.** **#34** (the photo-switch sequence, pasted into
+> `openInDevelop` and `stepDevelop` — now `loadDevelopPhoto`; `resetDevelop`
+> was already reduced to `applyDevelop(null)` plus the history switch) and
+> **#40** (the two preload-then-swap loaders — now `whenPaintable`) removed.
 
 Adversarial multi-agent review of the GPU-demosaic / thumb:// / catalog+XMP
 commits, 2026-08-08. Ten reviewers (line-by-line, removed-behavior audit,
@@ -84,8 +89,6 @@ None open. (#4, RAW+JPEG sharing one sidecar, closed 2026-08-23: the raw wins �
     `fn *_tx(&Transaction)` forms.
 33. Media-extension predicate now has five copies — use
     `storylight_library::is_media_path` or move next to RAW/IMG_EXTS.
-34. `resetDevelop()` ≡ `applyDevelop(null)` (`develop.js:196`); the 5-step
-    photo-switch sequence is pasted ×3 (`library.js:1200/1250`, `main.js:679`).
 35. DevelopEdit field list exists in 3 unlinked copies (struct, xmp.rs string
     keys, develop.js sliders) — a renamed slider silently stops exporting to
     LR. Move the struct to the catalog crate and derive the crs mapping.
@@ -94,8 +97,6 @@ None open. (#4, RAW+JPEG sharing one sidecar, closed 2026-08-23: the raw wins �
     catalog crate.
 38. `ingest_import` bypasses the `seed_sidecars` logging wrapper
     (`ingest_cmds.rs:~277` calls `seed_dir_from_sidecars` directly). TODO #160.
-40. Preload-before-swap image loader hand-rolled twice with different
-    cache-hit semantics (`library.js:1341` vs `:1418`) — shared helper.
 
 ## Noted, not bugs
 
