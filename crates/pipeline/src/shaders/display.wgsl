@@ -129,9 +129,68 @@ fn crop_guides(c: vec3<f32>, t: vec2<f32>, crop: vec4<f32>) -> vec3<f32> {
     return col;
 }
 
+// A 5×7 pixel font for the zoom trail's size labels — just what a size needs:
+// 0-9, then '×' (10) and space (11). Seven rows per glyph, top first, 5 bits
+// per row with the leftmost pixel in bit 4. A font file and a text renderer
+// would be a lot of machinery for twelve glyphs.
+var<private> FONT: array<u32, 84> = array<u32, 84>(
+    0x0Eu, 0x11u, 0x13u, 0x15u, 0x19u, 0x11u, 0x0Eu, // 0
+    0x04u, 0x0Cu, 0x04u, 0x04u, 0x04u, 0x04u, 0x0Eu, // 1
+    0x0Eu, 0x11u, 0x01u, 0x02u, 0x04u, 0x08u, 0x1Fu, // 2
+    0x1Fu, 0x02u, 0x04u, 0x02u, 0x01u, 0x11u, 0x0Eu, // 3
+    0x02u, 0x06u, 0x0Au, 0x12u, 0x1Fu, 0x02u, 0x02u, // 4
+    0x1Fu, 0x10u, 0x1Eu, 0x01u, 0x01u, 0x11u, 0x0Eu, // 5
+    0x06u, 0x08u, 0x10u, 0x1Eu, 0x11u, 0x11u, 0x0Eu, // 6
+    0x1Fu, 0x01u, 0x02u, 0x04u, 0x08u, 0x08u, 0x08u, // 7
+    0x0Eu, 0x11u, 0x11u, 0x0Eu, 0x11u, 0x11u, 0x0Eu, // 8
+    0x0Eu, 0x11u, 0x11u, 0x0Fu, 0x01u, 0x02u, 0x0Cu, // 9
+    0x00u, 0x11u, 0x0Au, 0x04u, 0x0Au, 0x11u, 0x00u, // ×
+    0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, // space
+);
+
+fn label_code(i: u32) -> u32 {
+    let word = select(u32(params.label.x), u32(params.label.y), i >= 6u);
+    return (word >> (4u * (i % 6u))) & 15u;
+}
+
+// The zoom trail's size label: light text centred in a dark band under a pane.
+// `pos` is the fragment's framebuffer position.
+fn label_band(pos: vec2<f32>, bg: vec4<f32>) -> vec4<f32> {
+    var n = 0u;
+    for (var i = 0u; i < 12u; i = i + 1u) {
+        if (label_code(i) == 15u) { break; }
+        n = i + 1u;
+    }
+    let s = max(params.label.z, 1.0);
+    let band = params.band;
+    let text_w = f32(n) * 6.0 * s - s; // 5 px glyphs with a 1 px gap
+    let origin = vec2<f32>(
+        floor(band.x + (band.z - text_w) * 0.5),
+        floor(band.y + (band.w - 7.0 * s) * 0.5),
+    );
+    let local = pos - origin;
+    if (local.x < 0.0 || local.y < 0.0 || local.x >= text_w || local.y >= 7.0 * s) {
+        return bg;
+    }
+    let gi = u32(local.x / (6.0 * s));
+    let cx = u32((local.x - f32(gi) * 6.0 * s) / s);
+    let cy = u32(local.y / s);
+    if (gi >= n || cx >= 5u || cy >= 7u) {
+        return bg;
+    }
+    let row = FONT[min(label_code(gi), 11u) * 7u + cy];
+    if (((row >> (4u - cx)) & 1u) == 1u) {
+        return vec4<f32>(0.82, 0.82, 0.84, 1.0);
+    }
+    return bg;
+}
+
 @fragment
 fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let bg = vec4<f32>(0.055, 0.055, 0.062, 1.0);
+    if (params.label.w > 0.5) {
+        return label_band(in.pos.xy, bg);
+    }
     let scale = params.ev_contrast.zw;
 
     // `tv` spans what this pane shows (`params.view`), letterboxed into it.

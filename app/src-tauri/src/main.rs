@@ -817,6 +817,11 @@ struct PaneArg {
     rect: [f32; 4],
     window: [f32; 4],
     outline: Option<[f32; 4]>,
+    /// The piece's size, drawn in a band under the picture.
+    #[serde(default)]
+    label: Option<String>,
+    #[serde(default)]
+    label_px: f32,
 }
 
 /// Set the Develop zoom trail: the zoomed-out levels in a strip, the deepest
@@ -830,7 +835,13 @@ fn set_zoom_panes(state: tauri::State<'_, AppState>, panes: Vec<PaneArg>) -> Res
     let v = vp.as_mut().ok_or("viewport not ready")?;
     v.panes = panes
         .into_iter()
-        .map(|p| storylight_pipeline::Pane { rect: p.rect, window: p.window, outline: p.outline })
+        .map(|p| storylight_pipeline::Pane {
+            rect: p.rect,
+            window: p.window,
+            outline: p.outline,
+            label: p.label,
+            label_px: p.label_px,
+        })
         .collect();
     v.render().map_err(|e| e.to_string())?;
     Ok(())

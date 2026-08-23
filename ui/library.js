@@ -3059,6 +3059,8 @@ tabs.library.onclick = () => showLibrary();
 function goBack() {
   if (document.getElementById("frame-menu")) { hideFrameMenu(); return; }
   if (document.querySelector(".stack-loupe")) { closeLoupe(); return; }
+  // Zoomed in Develop: Back steps out one zoom level before it leaves (JW).
+  if (views.develop.classList.contains("active") && zoomOutOne()) return;
   if (views.develop.classList.contains("active") && developContext) { backToGrouping(); return; }
   if (views.library.classList.contains("active") && openCollection) { renderLibraryRoot(); return; }
   if (!views.home.classList.contains("active")) { showHome(); return; }

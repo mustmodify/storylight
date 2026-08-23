@@ -626,8 +626,8 @@ fn mip_count_for(w: u32, h: u32) -> u32 {
 }
 
 /// Floats in the display/histogram `Params` uniform (`pipeline_common.wgsl`):
-/// eleven vec4s.
-const PARAMS_FLOATS: usize = 44;
+/// thirteen vec4s.
+const PARAMS_FLOATS: usize = 52;
 
 /// One rectangle of the viewport and the part of the photo it shows — the zoom
 /// trail's building block. With no panes the viewport is one pane showing the
@@ -636,16 +636,64 @@ const PARAMS_FLOATS: usize = 44;
 /// All three rects are origin + size, normalised: `rect` over the viewport,
 /// `window` and `outline` over the output frame (the crop, or the whole image
 /// while the crop tool is open).
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Pane {
     pub rect: [f32; 4],
     pub window: [f32; 4],
     /// The area the next zoom level shows, outlined on this pane; None for none.
     pub outline: Option<[f32; 4]>,
+    /// Text for a band along the bottom of the pane (the piece's size, e.g.
+    /// "4096 × 2732"). Digits, '×'/'x' and spaces only — the shader's font has
+    /// nothing else — and at most [`LABEL_MAX`] characters.
+    pub label: Option<String>,
+    /// Device pixels per font pixel; the band is [`LABEL_BAND_UNITS`] of them tall.
+    pub label_px: f32,
 }
 
 impl Pane {
-    const FULL: Pane = Pane { rect: [0.0, 0.0, 1.0, 1.0], window: [0.0, 0.0, 1.0, 1.0], outline: None };
+    const FULL: Pane = Pane {
+        rect: [0.0, 0.0, 1.0, 1.0],
+        window: [0.0, 0.0, 1.0, 1.0],
+        outline: None,
+        label: None,
+        label_px: 0.0,
+    };
+}
+
+/// Glyphs a pane label can hold (two floats of six 4-bit codes).
+pub const LABEL_MAX: usize = 12;
+/// Label band height in font pixels: 7 for the glyphs, 2 above and below.
+pub const LABEL_BAND_UNITS: f32 = 11.0;
+
+/// Pack a label into the shader's glyph codes: 0-9 digits, 10 '×', 11 space,
+/// 15 end. Six codes per float, 4 bits each — 24 bits, which an f32 holds
+/// exactly. Anything the font lacks becomes a space; past LABEL_MAX is cut.
+fn encode_label(text: &str) -> [f32; 2] {
+    let mut codes = [15u32; LABEL_MAX];
+    for (slot, ch) in codes.iter_mut().zip(text.chars()) {
+        *slot = match ch {
+            '0'..='9' => ch as u32 - '0' as u32,
+            '×' | 'x' | 'X' => 10,
+            _ => 11,
+        };
+    }
+    let pack = |cs: &[u32]| cs.iter().enumerate().fold(0u32, |acc, (i, c)| acc | (c << (4 * i))) as f32;
+    [pack(&codes[..6]), pack(&codes[6..])]
+}
+
+/// What one draw of the display shader shows, beyond the photo's own params.
+struct PaneUniform {
+    view: [f32; 4],
+    outline: [f32; 4],
+    /// x, y: packed glyphs; z: px per font pixel; w: 1 = draw the label band.
+    label: [f32; 4],
+    /// The label band, in framebuffer px.
+    band: [f32; 4],
+}
+
+impl PaneUniform {
+    const WHOLE: PaneUniform =
+        PaneUniform { view: [0.0, 0.0, 1.0, 1.0], outline: [0.0; 4], label: [0.0; 4], band: [0.0; 4] };
 }
 
 struct ImagePlane {
@@ -1465,7 +1513,9 @@ impl Viewport {
         // panes is three tiny submits — the shader is the cost, not this.
         let (vw, vh) = (self.config.width as f32, self.config.height as f32);
         let panes = if self.panes.is_empty() { vec![Pane::FULL] } else { self.panes.clone() };
-        let mut cleared = false;
+        // Each pane is one draw for its picture and, if labelled, one for the
+        // label band under it: (viewport px, letterbox scale, uniform).
+        let mut draws: Vec<([f32; 4], (f32, f32), PaneUniform)> = Vec::new();
         for pane in &panes {
             let [rx, ry, rw, rh] = pane.rect;
             let (px, py) = ((rx * vw).round().max(0.0), (ry * vh).round().max(0.0));
@@ -1474,16 +1524,39 @@ impl Viewport {
             if pw < 1.0 || ph < 1.0 {
                 continue;
             }
-            // Letterbox: uv span the pane's window occupies inside the pane.
+            let band = match &pane.label {
+                Some(_) => (pane.label_px.max(1.0) * LABEL_BAND_UNITS).round().min(ph - 1.0).max(0.0),
+                None => 0.0,
+            };
+            let ih = ph - band; // the picture's height, above the band
+            // Letterbox: uv span the pane's window occupies inside the picture.
             let win = pane.window;
             let win_aspect = frame_aspect * win[2] / win[3].max(1e-6);
-            let pane_aspect = pw / ph;
-            let (sx, sy) = if win_aspect > pane_aspect {
+            let pane_aspect = pw / ih;
+            let scale = if win_aspect > pane_aspect {
                 (1.0, pane_aspect / win_aspect)
             } else {
                 (win_aspect / pane_aspect, 1.0)
             };
-            self.write_params(orient, sx, sy, previewing, img_aspect, win, pane.outline.unwrap_or([0.0; 4]));
+            let outline = pane.outline.unwrap_or([0.0; 4]);
+            draws.push(([px, py, pw, ih], scale, PaneUniform { view: win, outline, ..PaneUniform::WHOLE }));
+            if let (Some(text), true) = (&pane.label, band >= 1.0) {
+                let [a, b] = encode_label(text);
+                draws.push((
+                    [px, py + ih, pw, band],
+                    (1.0, 1.0),
+                    PaneUniform {
+                        label: [a, b, pane.label_px.max(1.0), 1.0],
+                        band: [px, py + ih, pw, band],
+                        ..PaneUniform::WHOLE
+                    },
+                ));
+            }
+        }
+        let mut cleared = false;
+        for ([px, py, pw, ph], (sx, sy), u) in &draws {
+            let (px, py, pw, ph, sx, sy) = (*px, *py, *pw, *ph, *sx, *sy);
+            self.write_params(orient, sx, sy, previewing, img_aspect, u);
 
             let mut encoder = self
                 .device
@@ -1534,19 +1607,10 @@ impl Viewport {
     /// and an identity crop, since it reads the whole working texture (the
     /// histogram does not yet respect the crop — @TODO.md #143).
     ///
-    /// `view` and `outline` are the zoom trail's (`Pane::window` / `outline`);
-    /// the histogram passes the whole frame and no outline.
-    #[allow(clippy::too_many_arguments)]
-    fn write_params(
-        &self,
-        orient: f32,
-        sx: f32,
-        sy: f32,
-        preview: bool,
-        aspect: f32,
-        view: [f32; 4],
-        outline: [f32; 4],
-    ) {
+    /// `u` is the zoom trail's per-draw part (window, outline, label band); the
+    /// histogram passes `PaneUniform::WHOLE`.
+    fn write_params(&self, orient: f32, sx: f32, sy: f32, preview: bool, aspect: f32, u: &PaneUniform) {
+        let (view, outline, label, band) = (u.view, u.outline, u.label, u.band);
         let p = &self.params;
         // vig_grain.w is the preview flag: 1.0 makes the display shader blit the
         // (already-encoded) preview texture straight through, skipping grading.
@@ -1590,6 +1654,10 @@ impl Viewport {
             view[0], view[1], view[2], view[3],
             // outline: the next zoom level's area, zw <= 0 for none
             outline[0], outline[1], outline[2], outline[3],
+            // label: packed glyphs ×2, px per font pixel, label-band mode
+            label[0], label[1], label[2], label[3],
+            // band: the label band in framebuffer px
+            band[0], band[1], band[2], band[3],
         ];
         self.queue.write_buffer(&self.params_buf, 0, bytemuck::cast_slice(&data));
     }
@@ -1613,7 +1681,7 @@ impl Viewport {
         let orient = compose_quarter_turns(img.orientation, self.params.rotate_quarters);
         let rotated = matches!(orient, 5 | 6 | 7 | 8);
         let (dw, dh) = if rotated { (h as f32, w as f32) } else { (w as f32, h as f32) };
-        self.write_params(orient as f32, 1.0, 1.0, false, dw / dh.max(1e-6), Pane::FULL.window, [0.0; 4]);
+        self.write_params(orient as f32, 1.0, 1.0, false, dw / dh.max(1e-6), &PaneUniform::WHOLE);
         self.queue.write_buffer(&self.histogram.buckets_buf, 0, &[0u8; 1024 * 4]);
 
         let Some(bg) = &self.histogram_bind_group else {
@@ -1960,9 +2028,23 @@ mod tests {
         assert!(err.is_none(), "display.wgsl failed to compile: {err:?}");
     }
 
+    /// Label glyph packing: six 4-bit codes per float, 15 marks the end, and
+    /// anything the font lacks becomes a space.
+    #[test]
+    fn labels_pack_into_glyph_codes() {
+        let [a, b] = encode_label("4096 × 2732");
+        let codes = |f: f32| (0..6).map(move |i| (f as u32 >> (4 * i)) & 15).collect::<Vec<_>>();
+        assert_eq!(codes(a), vec![4, 0, 9, 6, 11, 10]);
+        assert_eq!(codes(b), vec![11, 2, 7, 3, 2, 15]);
+        let [a, _] = encode_label("8k");
+        assert_eq!(codes(a), vec![8, 11, 15, 15, 15, 15]);
+        // Too long: cut at LABEL_MAX, never spilling past two floats.
+        let [_, b] = encode_label("1234567890123456");
+        assert_eq!(codes(b), vec![7, 8, 9, 0, 1, 2]);
+    }
+
     /// The Params uniform is written as a flat float array; its length must
-    /// match the WGSL struct (eleven vec4s) or every field after the gap reads
-    /// the wrong value.
+    /// match the WGSL struct or every field after the gap reads the wrong value.
     #[test]
     fn params_floats_match_the_wgsl_struct() {
         let src = include_str!("shaders/pipeline_common.wgsl");

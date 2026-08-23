@@ -317,16 +317,15 @@ function activeViewName() {
   return Object.entries(views).find(([, el]) => el.classList.contains("active"))?.[0] || null;
 }
 
-// Mouse "Back" button (X1 = button 3): from Develop, go back to the Library, the
-// same as the ← breadcrumb. Also swallow Forward (X2 = button 4) so the webview
-// never tries to navigate its (nonexistent) history and reload the app.
+// Swallow the mouse's Back/Forward buttons (X1 = 3, X2 = 4) so the webview
+// never tries to navigate its (nonexistent) history and reload the app. What
+// Back actually DOES is goBack() in library.js — one place, so Develop's zoom
+// can claim it first. (This used to also leave Develop from here, which meant
+// one press was handled twice.)
 for (const type of ["mousedown", "mouseup"]) {
   window.addEventListener(type, (e) => {
     if (e.button !== 3 && e.button !== 4) return;
     e.preventDefault();
-    if (type === "mouseup" && e.button === 3 && activeViewName() === "develop") {
-      if (typeof backToGrouping === "function") backToGrouping();
-    }
   });
 }
 

@@ -38,6 +38,12 @@ struct Params {
     // Zoom trail (display only): a rectangle to outline, in frame space — the
     // area the next zoom level shows. zw <= 0 means no outline.
     outline: vec4<f32>,
+    // Zoom trail size label (display only). x, y: glyph codes, six 4-bit codes
+    // each (0-9 digits, 10 '×', 11 space, 15 end); z: px per font pixel;
+    // w: 1 = this draw is a label band, not the photo.
+    label: vec4<f32>,
+    // The label band, in framebuffer px (x, y, w, h).
+    band: vec4<f32>,
 };
 
 @group(0) @binding(0) var img: texture_2d<f32>;

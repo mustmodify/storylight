@@ -743,7 +743,7 @@ function zoomWindow(k) {
   const m = Math.pow(ZOOM_STEP, k);
   const main = zoomMainRect();
   const pw = main.w * Math.max(1, zoomVp.w);
-  const ph = main.h * Math.max(1, zoomVp.h);
+  const ph = main.h * Math.max(1, zoomVp.h) - zoomBandPx(); // the picture, not its size label
   const fitW = Math.min(pw, ph * A); // frame width in pane px at level 0
   const w = Math.min(1, pw / (m * fitW));
   const h = Math.min(1, ph / ((m * fitW) / A));
@@ -753,7 +753,31 @@ function zoomWindow(k) {
   return { x: c.cx - w / 2, y: c.cy - h / 2, w, h };
 }
 
-/// Every pane, strip first then the big one, with the window each shows.
+// Every pane carries a size label in a band under its picture (JW): a 5×7
+// pixel font the display shader draws, `zoomLabelPx()` device pixels per font
+// pixel, in a band 11 font pixels tall. Under the picture rather than over it,
+// so the label never hides any of the photo.
+function zoomLabelPx() {
+  return Math.max(2, Math.round((window.devicePixelRatio || 1) * 1.25));
+}
+function zoomBandPx() {
+  return 11 * zoomLabelPx();
+}
+
+/// What a frame window measures in real output pixels — the same numbers the
+/// crop readout uses (full-resolution, oriented, through the crop).
+function zoomSizeLabel(win) {
+  const F = orientedFullDims();
+  if (!F) return null;
+  const r = cropRect();
+  const w = Math.max(1, Math.round(F.w * r.w * win.w));
+  const h = Math.max(1, Math.round(F.h * r.h * win.h));
+  return `${w} × ${h}`;
+}
+
+/// Every pane, strip first then the big one: `rect` is the whole pane, `img`
+/// the part of it the picture is drawn in (above the label band), `win` the
+/// frame window it shows.
 function zoomPanes() {
   const n = zoomCentres.length;
   if (!n) return [];
@@ -762,26 +786,50 @@ function zoomPanes() {
   for (let k = 0; k <= n; k++) wins.push(zoomWindow(k));
   const vw = Math.max(1, zoomVp.w), vh = Math.max(1, zoomVp.h);
   const g = ZOOM_GAP_PX;
+  const band = zoomBandPx();
   const land = zoomLandscape();
   // Strip panes keep their window's true shape, laid end to end along the
-  // strip, shrunk together if a deep trail would overflow it.
+  // strip, shrunk together if a deep trail would overflow it. Sizes here are
+  // the picture's; each pane is its picture plus the label band below.
   const along = land ? vw : vh;  // the strip's long side, px
   const across = (land ? vh : vw) * ZOOM_STRIP - 2 * g;
   const sizes = wins.slice(0, n).map((win) => {
     const ar = (A * win.w) / win.h; // window aspect, w/h
-    return land ? { w: across * ar, h: across } : { w: across, h: across / ar };
+    if (land) {
+      const h = Math.max(1, across - band);
+      return { w: h * ar, h };
+    }
+    return { w: across, h: across / ar };
   });
-  const total = sizes.reduce((s, z) => s + (land ? z.w : z.h), 0) + g * (n + 1);
-  const shrink = total > along ? (along - g * (n + 1)) / (total - g * (n + 1)) : 1;
+  const len = (z) => (land ? z.w : z.h + band);
+  const fixed = land ? 0 : n * band; // what shrinking can't take from
+  const total = sizes.reduce((s, z) => s + len(z), 0) + g * (n + 1);
+  const shrink = total > along ? Math.max(0.05, (along - g * (n + 1) - fixed) / (total - g * (n + 1) - fixed)) : 1;
+  const norm = (px, py, w, h) => ({ x: px / vw, y: py / vh, w: w / vw, h: h / vh });
   const panes = [];
   let pos = g;
   sizes.forEach((z, k) => {
     const w = z.w * (land ? shrink : 1), h = z.h * (land ? 1 : shrink);
     const px = land ? pos : g, py = land ? g : pos;
-    pos += (land ? w : h) + g;
-    panes.push({ level: k, rect: { x: px / vw, y: py / vh, w: w / vw, h: h / vh }, win: wins[k], outline: wins[k + 1] });
+    pos += (land ? w : h + band) + g;
+    panes.push({
+      level: k,
+      rect: norm(px, py, w, h + band),
+      img: norm(px, py, w, h),
+      win: wins[k],
+      outline: wins[k + 1],
+      label: zoomSizeLabel(wins[k]),
+    });
   });
-  panes.push({ level: n, rect: zoomMainRect(), win: wins[n], outline: null });
+  const m = zoomMainRect();
+  panes.push({
+    level: n,
+    rect: m,
+    img: { x: m.x, y: m.y, w: m.w, h: Math.max(0, m.h - band / vh) },
+    win: wins[n],
+    outline: null,
+    label: zoomSizeLabel(wins[n]),
+  });
   return panes;
 }
 
@@ -793,15 +841,29 @@ function sendZoomPanes() {
   zoomSendQueued = true;
   requestAnimationFrame(() => {
     zoomSendQueued = false;
+    const labelPx = zoomLabelPx();
     const panes = zoomPanes().map((p) => ({
       rect: asArr(p.rect),
       window: asArr(p.win),
       outline: p.outline ? asArr(p.outline) : null,
+      label: p.label,
+      label_px: labelPx,
     }));
     invoke("set_zoom_panes", { panes }).catch((e) => {
       if (!String(e).includes("viewport not ready")) slog(`zoom: ${e}`, "warn");
     });
   });
+}
+
+/// One zoom level out — the mouse's Back button while zoomed (goBack in
+/// library.js asks here first). False when there was nothing to zoom out of,
+/// so Back carries on to its usual job.
+function zoomOutOne() {
+  if (!zoomCentres.length || cropToolOn) return false;
+  zoomCentres.length -= 1;
+  zoomPan = null;
+  sendZoomPanes();
+  return true;
 }
 
 /// Back to the whole photo. `send` false when Rust has already reset (a new
@@ -817,11 +879,15 @@ function resetZoom(send = true) {
 /// Undoes the pane's letterboxing the same way `Viewport::render` applies it.
 function zoomHit(e) {
   const nx = e.x / Math.max(1, e.w), ny = e.y / Math.max(1, e.h);
-  const panes = zoomCentres.length ? zoomPanes() : [{ level: 0, rect: { x: 0, y: 0, w: 1, h: 1 }, win: zoomWindow(0) }];
+  const whole = { x: 0, y: 0, w: 1, h: 1 };
+  const panes = zoomCentres.length ? zoomPanes() : [{ level: 0, rect: whole, img: whole, win: zoomWindow(0) }];
   const A = frameAspect();
   for (const p of panes) {
-    const r = p.rect;
-    if (nx < r.x || nx > r.x + r.w || ny < r.y || ny > r.y + r.h) continue;
+    // Anywhere on the pane counts (its label included); the picture maths
+    // use the picture's own rect, which is what Rust letterboxes into.
+    const o = p.rect;
+    if (nx < o.x || nx > o.x + o.w || ny < o.y || ny > o.y + o.h) continue;
+    const r = p.img;
     const paneAr = (r.w * e.w) / Math.max(1e-6, r.h * e.h);
     const winAr = (A * p.win.w) / p.win.h;
     const sx = winAr > paneAr ? 1 : winAr / paneAr;
