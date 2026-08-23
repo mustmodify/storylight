@@ -5,8 +5,33 @@
 /// are UI units; `fmt` renders the readout. Labels favour plain language over
 /// Lightroom's jargon (JW: "I never understood Detail"), with the Lightroom
 /// name kept as a tooltip so muscle memory still finds it.
+// The Develop panel's six groups, in JW's order (2026-08-23), shown as a nav
+// directly under the histogram. One group is visible at a time.
+//
+// Why a nav rather than Lightroom's stack of collapsible panels: at 300 px wide
+// the stack means scrolling past three closed headers to reach Blacks, and the
+// thing you are actually doing at any moment lives in one group. The cost is
+// real and worth naming — you cannot see Light and Color at once, so a change
+// in one is judged against the *photo*, not against the other group's sliders.
+// If that turns out to be the wrong trade, the sections are unchanged
+// underneath and reverting is deleting the filter in `buildDevelopPanel`.
+//
+// `info` has no sliders: it is the Info card (filename, path back, crop
+// diagram), which is why it is a tab rather than something pinned above.
+const DEVELOP_TABS = [
+  { id: "info", label: "Info", tip: "Which photo this is" },
+  { id: "color", label: "Color", tip: "White balance and how strong the colours are" },
+  { id: "shape", label: "Shape", tip: "Crop, rotate, straighten, flip" },
+  { id: "light", label: "Light", tip: "Exposure, contrast and the tone curve" },
+  { id: "detail", label: "Detail", tip: "Texture, clarity, haze — and sharpening when it lands" },
+  { id: "other", label: "Other", tip: "Vignette and grain" },
+];
+const DEV_TAB_KEY = "sl.develop.tab";
+let developTab = "light"; // where you actually start editing; overridden below
+
 const DEVELOP_SECTIONS = [
   {
+    tab: "color",
     title: "White balance",
     rows: [
       { k: "temp", label: "Warmth", tip: "Temp — blue ↔ yellow", min: -100, max: 100, def: 0 },
@@ -14,6 +39,18 @@ const DEVELOP_SECTIONS = [
     ],
   },
   {
+    // Split out of the old "Presence" section: vibrance and saturation are
+    // about colour, while texture/clarity/dehaze are about detail, and the six
+    // groups make that split obvious rather than incidental.
+    tab: "color",
+    title: "Colour strength",
+    rows: [
+      { k: "vibrance", label: "Vibrance", tip: "boosts muted colours, spares skin", min: -100, max: 100, def: 0 },
+      { k: "saturation", label: "Saturation", tip: "all colours equally", min: -100, max: 100, def: 0 },
+    ],
+  },
+  {
+    tab: "light",
     title: "Light",
     rows: [
       { k: "exposure", label: "Exposure", tip: "overall brightness, in stops", min: -5, max: 5, step: 0.01, def: 0, fmt: (v) => `${v > 0 ? "+" : ""}${v.toFixed(2)}` },
@@ -25,17 +62,18 @@ const DEVELOP_SECTIONS = [
     ],
   },
   {
+    tab: "detail",
     title: "Presence",
+    note: "Sharpening and noise reduction will join this group — they need their own neighbour pass (TODO #78).",
     rows: [
       { k: "texture", label: "Texture", tip: "fine detail, edge-level punch", min: -100, max: 100, def: 0 },
       { k: "clarity", label: "Clarity", tip: "midtone punch", min: -100, max: 100, def: 0 },
       { k: "dehaze", label: "Dehaze", tip: "cut through (or add) haze — one setting for the whole photo", min: -100, max: 100, def: 0 },
       { k: "encrisp", label: "Encrisp", tip: "adaptive dehaze — reads haze density patch by patch instead of applying one setting everywhere", min: -100, max: 100, def: 0 },
-      { k: "vibrance", label: "Vibrance", tip: "boosts muted colours, spares skin", min: -100, max: 100, def: 0 },
-      { k: "saturation", label: "Saturation", tip: "all colours equally", min: -100, max: 100, def: 0 },
     ],
   },
   {
+    tab: "light",
     title: "Tone curve",
     collapsed: true,
     rows: [
@@ -50,8 +88,8 @@ const DEVELOP_SECTIONS = [
     // tool toggle, aspect presets, quarter-turns, flips) are buttons and a
     // select, injected by `renderGeometryExtras` under the `extras` marker
     // because they are not values you scrub.
+    tab: "shape",
     title: "Crop & rotate",
-    collapsed: true,
     extras: "geometry",
     rows: [
       { k: "straighten", label: "Straighten", tip: "level the horizon — the frame shrinks to stay inside the picture", min: -45, max: 45, step: 0.1, def: 0, fmt: (v) => `${v > 0 ? "+" : ""}${v.toFixed(1)}°` },
@@ -60,8 +98,8 @@ const DEVELOP_SECTIONS = [
   {
     // "Effects" in Lightroom; a vignette is literally "a story about an
     // instant", and the corner-shading sense shares the root. JW's call.
+    tab: "other",
     title: "Vignette & grain",
-    collapsed: true,
     rows: [
       { k: "vignette_amount", label: "Shading", tip: "darken (−) or lighten (+) the corners", min: -100, max: 100, def: 0 },
       { k: "vignette_midpoint", label: "Spread", tip: "how far in the shading reaches", min: 0, max: 100, def: 50 },
@@ -641,7 +679,9 @@ function renderInfoCard(ctx) {
     `<div class="info-row"><span class="info-k">${esc(label)}</span>` +
     `<span class="info-v" ${attrs}>${value}</span></div>`;
 
-  el.hidden = false;
+  // Built whenever the photo changes, but only *shown* on the Info tab — the
+  // content has to stay current either way so switching to Info is instant.
+  el.hidden = developTab !== "info";
   el.innerHTML = `
     <div class="dev-section-head" data-info-toggle>
       <span>Info</span><span class="chev">▾</span>
@@ -686,11 +726,52 @@ function renderInfoCard(ctx) {
   if (next) next.onclick = () => stepDevelop(1);
 }
 
+/// Paint the nav and switch groups. Keeps the choice in localStorage, because
+/// which group you work in is a habit, not a per-photo decision — and unlike
+/// the flag filter it cannot hide anything from you: the photo is unaffected
+/// and the other five groups are one click away.
+function setDevelopTab(id) {
+  developTab = DEVELOP_TABS.some((t) => t.id === id) ? id : "light";
+  try { localStorage.setItem(DEV_TAB_KEY, developTab); } catch (_) {}
+  buildDevelopPanel();
+}
+
+function renderDevelopTabs() {
+  const nav = $("dev-tabs");
+  if (!nav) return;
+  nav.innerHTML = DEVELOP_TABS.map(
+    (t) =>
+      `<button type="button" role="tab" data-tab="${t.id}" title="${esc(t.tip)}"
+               aria-selected="${t.id === developTab}"
+               class="${t.id === developTab ? "on" : ""}">${esc(t.label)}</button>`
+  ).join("");
+  nav.onclick = (e) => {
+    const b = e.target.closest("[data-tab]");
+    if (b) setDevelopTab(b.dataset.tab);
+  };
+}
+
 function buildDevelopPanel() {
   const host = $("develop-controls");
   if (!host) return;
+  renderDevelopTabs();
+  // The colour-profile picker belongs to Color: it changes the picture the
+  // sliders act on, so it sits with them rather than floating above every group.
+  const picker = $("profile-picker");
+  if (picker) picker.hidden = developTab !== "color";
   renderProfilePicker();
-  host.innerHTML = DEVELOP_SECTIONS.map((s, si) => {
+  // Info is the card, not sliders — show one or the other, never both.
+  const card = $("info-card");
+  if (card) card.hidden = developTab !== "info" || !card.innerHTML;
+  if (developTab === "info") {
+    host.innerHTML = "";
+    return;
+  }
+  // `si` must stay the index into DEVELOP_SECTIONS, not into the filtered list:
+  // the reset buttons and the collapse toggles address sections by it.
+  host.innerHTML = DEVELOP_SECTIONS.map((s, si) => [s, si])
+    .filter(([s]) => s.tab === developTab)
+    .map(([s, si]) => {
     const rows = s.rows
       .map((r) => {
         const fmt = r.fmt || ((v) => `${v > 0 && r.min < 0 ? "+" : ""}${Math.round(v)}`);
@@ -718,7 +799,8 @@ function buildDevelopPanel() {
           ${rows}
         </div>
       </section>`;
-  }).join("");
+    })
+    .join("");
 
   host.querySelectorAll("input[data-slider]").forEach((sl) => {
     sl.addEventListener("input", () => {
@@ -1010,4 +1092,12 @@ function drawHistogram(canvas, h) {
   ctx.globalCompositeOperation = "source-over";
 }
 
+// Restore the group you were last working in before the first paint, so the
+// panel does not flash Light and then jump.
+try {
+  const saved = localStorage.getItem(DEV_TAB_KEY);
+  if (saved && DEVELOP_TABS.some((t) => t.id === saved)) developTab = saved;
+} catch (_) {
+  /* private window / blocked storage — the default stands */
+}
 buildDevelopPanel();

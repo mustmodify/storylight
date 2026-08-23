@@ -320,6 +320,22 @@
     .done-card .msg small { display: block; color: var(--dim); }
 
 
+    /* Develop nav: Info · Color · Shape · Light · Detail · Other. Wraps to a
+       second row rather than scrolling or shrinking the labels — six words have
+       to stay readable at 300 px, and a nav you cannot read is worse than one
+       that takes two lines. */
+    /* A 3x2 grid, not flex-wrap: six items wrapping by content orphan "Other"
+       alone on a stretched second row, which reads as a mistake. Equal columns
+       make it a deliberate block, and at 300 px each cell still fits "Detail". */
+    .dev-tabs { display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px; }
+    .dev-tabs button {
+      cursor: pointer; padding: 5px 9px; font: inherit; font-size: 12px;
+      color: var(--dim); background: var(--raised); border: 1px solid var(--line);
+      border-radius: 5px; white-space: nowrap;
+    }
+    .dev-tabs button:hover { color: var(--text); border-color: var(--dim); }
+    .dev-tabs button.on { background: var(--accent); border-color: var(--accent); color: #16130d; font-weight: 600; }
+
     /* Info card — which photo this is, and the way back to it. A real
        `.dev-section`, so it collapses and looks like the panels below it;
        reordering and hiding it like the other panels is SPEC C-9.5. */
@@ -1151,6 +1167,10 @@
       <canvas id="histogram" width="600" height="120"></canvas>
       <!-- Info card: which photo this is, and the path back to it. Under the
            histogram by default (JW 2026-08-23); see renderInfoCard. -->
+      <!-- Develop nav (JW 2026-08-23): Info · Color · Shape · Light · Detail ·
+           Other, directly under the histogram. One group at a time; see
+           DEVELOP_TABS in develop.js for what lives where. -->
+      <nav id="dev-tabs" class="dev-tabs" role="tablist"></nav>
       <section id="info-card" class="dev-section info-card" hidden></section>
       <div id="profile-picker"></div>
       <div id="develop-controls"></div>

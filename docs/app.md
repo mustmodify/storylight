@@ -262,10 +262,18 @@ without a fixed global setting. Params travel as nine vec4s in a 144-byte
 uniform. A collapsed **Crop & rotate** section adds straighten, a crop tool
 with aspect locks and composition guides, quarter-turns and flips; the crop
 rect lives in display space and Rust shrinks it so a straightened frame stays
-inside the image (`PipelineParams::effective_crop`). The panel (`ui/develop.js`) is data-driven with collapsible sections
-and per-section / double-click-per-slider reset, and uses plain language with
-the Lightroom term as a tooltip ("Effects" -> "Vignette & grain"). The Detail
-panel (sharpen/denoise) is still shown but inert — it needs its own pass.
+inside the image (`PipelineParams::effective_crop`). The panel (`ui/develop.js`)
+is data-driven, and since 2026-08-23 it is grouped behind a **nav directly under
+the histogram — Info · Color · Shape · Light · Detail · Other** (JW's order),
+one group at a time, with the choice remembered in `localStorage`. A group holds
+one or more of the old collapsible sections, which keep their per-section and
+double-click-per-slider reset; `DEVELOP_TABS` and each section's `tab` decide
+what lives where. Info is the card (filename, the path back, the crop diagram)
+rather than sliders, and the colour-profile picker sits in Color because it
+changes the picture the sliders act on. Labels use plain language with the
+Lightroom term as a tooltip ("Effects" -> "Vignette & grain"). Sharpening and
+noise reduction are **not** built — Detail currently holds Texture / Clarity /
+Dehaze / Encrisp, and says in a note that the rest needs its own pass (#78).
 Edits persist per photo: saved to the catalog on slider release (debounced),
 applied before the first paint on reopen, and mirrored to the photo's XMP
 sidecar ~2 s later. Ctrl+Z / Ctrl+Shift+Z (or Ctrl+Y) undo/redo one slider
