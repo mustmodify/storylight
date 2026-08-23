@@ -285,6 +285,20 @@
     }
     .btn:hover { border-color: var(--dim); }
     .btn.danger:hover { border-color: var(--bad); color: var(--bad); }
+    /* Keymap editor (#110). */
+    .keymap { display: flex; flex-direction: column; gap: 4px; }
+    .keymap-row { display: flex; align-items: center; gap: 10px; }
+    .keymap-act { flex: 0 0 170px; color: var(--dim); }
+    .keymap-key {
+      flex: 0 0 110px; cursor: pointer; padding: 4px 8px; font: inherit;
+      color: var(--text); background: var(--raised); border: 1px solid var(--line);
+      border-radius: 4px; font-variant-numeric: tabular-nums;
+    }
+    .keymap-key:hover { border-color: var(--dim); }
+    .keymap-key.capturing { border-color: var(--accent); color: var(--accent); }
+    .keymap-alt { color: var(--faint); font-size: 11.5px; }
+    /* A button that stays pressed — a mode, not an action (auto-advance, #83). */
+    .btn.toggle.on { background: var(--accent); border-color: var(--accent); color: #16130d; font-weight: 600; }
     .btn:disabled { opacity: .4; cursor: default; }
     .link { background: none; border: 0; color: var(--dim); cursor: pointer; font: inherit; text-decoration: underline; }
     .link:hover { color: var(--text); }
@@ -1018,9 +1032,18 @@
     .adv-head { font-size: 13px; font-weight: 600; color: var(--dim); text-transform: uppercase;
       letter-spacing: .06em; margin: 18px 0 10px; padding-top: 14px; border-top: 1px solid var(--line); }
     /* ---------------- fonts (bundled for offline; OFL, see ui/fonts) ---------------- */
-    @font-face { font-family: "Megrim"; src: url("./fonts/Megrim-Regular.ttf") format("truetype"); font-weight: 400; font-display: swap; }
-    @font-face { font-family: "DM Sans"; src: url("./fonts/DMSans-Regular.ttf") format("truetype"); font-weight: 400; font-display: swap; }
-    @font-face { font-family: "DM Sans"; src: url("./fonts/DMSans-Medium.ttf") format("truetype"); font-weight: 500; font-display: swap; }
+    /* Subset to woff2 (#139): 168 KB of full TTFs became 15.7 KB, embedded in
+       the binary at compile time. Both faces are used ONLY by the splash.
+       - Megrim renders one fixed string, the wordmark, so it carries exactly
+         the nine letters of "storylight" (884 bytes).
+       - DM Sans keeps all printable ASCII, NOT just the four status phrases:
+         the same line shows arbitrary startup-error text (SLLoading.error), and
+         a subset fitted to the happy path would drop to a fallback font mid
+         sentence exactly when something has already gone wrong. Non-ASCII in an
+         error message still falls back, which is the honest trade. */
+    @font-face { font-family: "Megrim"; src: url("./fonts/Megrim-Regular.woff2") format("woff2"); font-weight: 400; font-display: swap; }
+    @font-face { font-family: "DM Sans"; src: url("./fonts/DMSans-Regular.woff2") format("woff2"); font-weight: 400; font-display: swap; }
+    @font-face { font-family: "DM Sans"; src: url("./fonts/DMSans-Medium.woff2") format("woff2"); font-weight: 500; font-display: swap; }
 
     /* ---------------- startup loading overlay (loading.js) ----------------
        A chore, by the four principles: shown only while the app loads, removed
@@ -1181,6 +1204,14 @@
           Storylight's catalog only &mdash; nothing is deleted, and switching it back on writes every pending
           sidecar. Sidecars other apps leave behind are still read either way.</small>
       </label>
+    </div>
+    <h3 class="adv-head">Keyboard</h3>
+    <div class="field">
+      <label>Culling shortcuts</label>
+      <div id="keymap-editor" class="keymap"></div>
+      <div class="dest" style="margin-top:6px">Click a shortcut, then press the key you want.
+        Esc cancels; a key already used by another action is refused rather than silently stolen.
+        These apply in the Library drawer and on the collection grid.</div>
     </div>
     <h3 class="adv-head">Advanced</h3>
     <div class="field">

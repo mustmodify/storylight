@@ -961,6 +961,24 @@ fn keymap_set(cat: tauri::State<'_, CatalogState>, json: String) -> Result<(), S
     cat.0.meta_set("keymap", &json).map_err(|e| e.to_string())
 }
 
+/// Where the user was in the Library last time, as opaque JSON the front end
+/// defines (#112). Library state was in memory only, so a restart always
+/// dropped you at the root even if you had been three thousand frames deep in
+/// a shoot.
+///
+/// Deliberately opaque here: what "where you were" means is a UI question and
+/// will grow (scroll position, the open pile, a filter), and none of that is
+/// worth a schema change — it is a single `meta` row, like the keymap above.
+#[tauri::command]
+fn ui_location_get(cat: tauri::State<'_, CatalogState>) -> Result<Option<String>, String> {
+    cat.0.meta_get("ui_location").map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn ui_location_set(cat: tauri::State<'_, CatalogState>, json: String) -> Result<(), String> {
+    cat.0.meta_set("ui_location", &json).map_err(|e| e.to_string())
+}
+
 /// Every registered background task, for the tasks button/panel.
 #[tauri::command]
 fn tasks_list() -> Vec<tasks::TaskInfo> {
@@ -1348,6 +1366,8 @@ fn main() {
             claude_code_setup,
             keymap_get,
             keymap_set,
+            ui_location_get,
+            ui_location_set,
             tasks_list,
             bus_bridge::bus_publish,
             ingest_cmds::ingest_devices,
