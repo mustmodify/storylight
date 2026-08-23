@@ -929,12 +929,7 @@ pub fn home_data(cat: tauri::State<'_, CatalogState>) -> HomeData {
             .iter()
             .find(|(p, ..)| p.eq_ignore_ascii_case(path))
             .map(|(_, n, ..)| n.clone())
-            .or_else(|| {
-                PathBuf::from(path)
-                    .file_name()
-                    .map(|s| s.to_string_lossy().into_owned())
-            })
-            .unwrap_or_else(|| path.to_string())
+            .unwrap_or_else(|| ing::pathkey::display_name(path))
     };
     let grouping_names = cat.0.names(SCOPE).unwrap_or_default();
 
@@ -1224,10 +1219,7 @@ pub fn library_new_pile(
     }
     // Make sure the collection is registered (a no-op when it already is) so
     // the pile has a row to hang off.
-    let folder_name = PathBuf::from(&path)
-        .file_name()
-        .map(|s| s.to_string_lossy().into_owned())
-        .unwrap_or_else(|| path.clone());
+    let folder_name = ing::pathkey::display_name(&path);
     cat.0.collection_add(&path, &folder_name, "registered").map_err(err)?;
     cat.0
         .pile_create(&path, &files, name.as_deref())
