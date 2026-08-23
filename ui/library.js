@@ -3013,7 +3013,10 @@ async function stepDevelop(delta) {
     if (frame.path !== currentDevelopPath) return; // user moved on while this was decoding
     noteProfile(res);
     if (res.edit) applyDevelop(res.edit);
-    $("filename").textContent = frame.filename;
+    // (A `$("filename").textContent = …` used to sit here. That element was
+    // deleted on 2026-08-23, so it threw on every step and skipped the
+    // histogram refresh and decode-ahead below. The name is in the Info card
+    // and the window title now — renderDevelopNav, already called above.)
     statsEl.textContent =
       `Image: ${res.width}×${res.height} (half-res preview)\nDecode: ${res.decode_ms.toFixed(0)} ms`;
     refreshHistogram();

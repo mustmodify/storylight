@@ -152,6 +152,7 @@
   // asserting on what will be drawn.
   section("zoom", () => {
     const wasActive = views.develop.classList.contains("active");
+    const prevView = activeViewName();
     views.develop.classList.add("active");
     const ptr = (kind, x, y) => window.__SL_EMIT("viewport://pointer", { kind, x, y, w: 1500, h: 1000, buttons: 0 });
     const inside = (a, b) => a.x >= b.x - 1e-9 && a.y >= b.y - 1e-9 && a.x + a.w <= b.x + b.w + 1e-9 && a.y + a.h <= b.y + b.h + 1e-9;
@@ -226,8 +227,37 @@
       noteProfile({ profile: "Camera", profiles: [], display_aspect: 1.5, edit: null });
       ok("opening another photo drops the zoom", zoomCentres.length === 0);
       ok("unzoomed, zoomOutOne leaves Back to do its usual job", zoomOutOne() === false);
+
+      // Every photo starts on a full easel (JW) — reset as the photo CHANGES,
+      // not when its decode replies, or a resize in between re-sent the old
+      // zoom and it stuck.
+      ptr("dblclick", 750, 500);
+      ok("(zoomed, for the next two checks)", zoomCentres.length === 1);
+      const savedCtx = developContext;
+      developContext = {
+        collection: { name: "Shoot", path: "E:/Photography/Shoot" },
+        key: "k",
+        title: "t",
+        frames: [{ path: "E:/a.cr3", filename: "a.cr3" }, { path: "E:/b.cr3", filename: "b.cr3" }],
+        index: 0,
+      };
+      // The Info card reads localStorage, which throws in this harness's data:
+      // URL (not in the app); the card is not what is under test here.
+      const realNav = renderDevelopNav;
+      renderDevelopNav = () => {};
+      const stepped = stepDevelop(1);
+      ok("stepping to the next photo starts on a full easel, before its decode returns", zoomCentres.length === 0);
+      stepped.finally(() => {
+        developContext = savedCtx;
+        renderDevelopNav = realNav;
+      });
+      ptr("dblclick", 750, 500);
+      showView("library");
+      showView("develop");
+      ok("leaving Develop and coming back starts on a full easel", zoomCentres.length === 0);
     } finally {
       resetZoom(false);
+      if (prevView) showView(prevView);
       if (!wasActive) views.develop.classList.remove("active");
     }
   });

@@ -306,6 +306,9 @@ function showView(name) {
   // otherwise it floats above the import screen.
   if (name === "develop") syncViewportRect();
   else invoke("set_viewport_rect", { x: 0, y: 0, w: 0, h: 0 }).catch(() => {});
+  // Develop always opens on a full easel — coming back by the tab, without
+  // reopening the photo, included (JW 2026-08-23).
+  if (typeof resetZoom === "function") resetZoom();
   // The title tracks where you are. Library and Develop name the collection and
   // the frame from their own render paths (they know more than the view name);
   // these two have nothing more specific to say.

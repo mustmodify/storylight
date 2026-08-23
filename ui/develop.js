@@ -1511,6 +1511,12 @@ window.addEventListener("keydown", (e) => {
 function resetDevelop() {
   switchDevelopHistory(currentDevelopPath);
   applyDevelop(null);
+  // Every photo starts on a full easel (JW). Reset HERE, as the photo changes,
+  // not only when its decode replies: in between, anything that re-sends the
+  // panes (a resize, a pointer event) sent the OLD zoom, and if that landed
+  // after open_image's own reset the stale zoom stuck — "sometimes it
+  // remembers zooms and sometimes it doesn't".
+  resetZoom();
 }
 
 let devRendering = false;
