@@ -687,13 +687,16 @@ pub struct ImportOutcome {
 }
 
 /// Copy a group's files to `dest_dir`, preserving modification times, verifying
-/// each by content hash. Never touches the source.
-pub fn import_group<F: FnMut(ImportProgress)>(
+/// each by content hash. Never touches the source. `pace` is called before
+/// each file; the app uses it to slow an import while the machine is under
+/// pressure (it may sleep).
+pub fn import_group<F: FnMut(ImportProgress), P: FnMut()>(
     key: &str,
     shots: &[Shot],
     dest_dir: &Path,
     verify: bool,
     mut on_progress: F,
+    mut pace: P,
 ) -> Result<ImportOutcome> {
     fs::create_dir_all(dest_dir)
         .with_context(|| format!("cannot create {}", dest_dir.display()))?;
@@ -721,6 +724,7 @@ pub fn import_group<F: FnMut(ImportProgress)>(
             })
         };
 
+        pace();
         emit("copy", i, bytes_done, bytes_verified, &shot.filename, &mut on_progress);
 
         let src = Path::new(&shot.path);
@@ -1265,7 +1269,9 @@ mod copy_atomicity_tests {
             });
         }
 
-        let outcome = import_group("k", &shots, &dest_dir, true, |_| {}).unwrap();
+        let mut paced = 0;
+        let outcome = import_group("k", &shots, &dest_dir, true, |_| {}, || paced += 1).unwrap();
+        assert_eq!(paced, shots.len(), "paced once per file");
         assert!(outcome.verified, "verified import reports verified");
         assert_eq!(outcome.copied, 3);
         assert!(outcome.failures.is_empty(), "no failures: {:?}", outcome.failures);

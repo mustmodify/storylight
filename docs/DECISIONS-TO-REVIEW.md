@@ -18,8 +18,10 @@ This is a queue, not a log.
   chore."* So import is never held at red, but it is **paced** (it slows down)
   while its resource is red or orange. The general rule: user-initiated means
   action, but a heavy action still gives up its *speed*, not its turn, under
-  pressure. Owner: mcp-lhf, after wt/mcp-lhf. Should become a line in README's
-  four principles once built.
+  pressure. **Built by mcp-lhf:** import runs as `Class::Action` and pauses
+  between files, 200 ms at orange and 500 ms at red (`tasks::pace_for`). The
+  numbers are mcp-lhf's choice. Reverse or tune: `pace_for` in tasks.rs. Not
+  yet in README's four principles; that wording is JW's to approve.
 - **Chores never run at red, with no time limit; a banner appears after 15 min
   of red** (relayed by gate-red, merged in 19415dc).
 

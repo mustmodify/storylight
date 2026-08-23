@@ -577,15 +577,28 @@
       openSettings();
       ok("opening Settings in Develop moves the photo out of its way", zero() && viewportOverlays.has("settings"));
       const n = rects().length;
-      document.getElementById("settings").close();
+      const dialog = document.getElementById("settings");
+      let closeSeen = false;
+      dialog.addEventListener("close", () => { closeSeen = true; }, { once: true });
+      dialog.close();
       // The close event is queued, not synchronous, and how long it waits
       // varies (a fixed 30 ms was flaky). Wait for it, up to half a second.
-      for (let i = 0; i < 50 && viewportOverlays.has("settings"); i++) await wait(10);
-      // The restored rect may itself be 0×0 here (the harness's Develop view has
-      // no laid-out size), so check the state that decides it and that a
-      // restore was actually sent.
-      ok("closing Settings (any way) brings it back", !viewportOverlays.has("settings") && rects().length > n,
-        JSON.stringify({ still: [...viewportOverlays], sent: rects().length - n, open: document.getElementById("settings").open, develop: views.develop.classList.contains("active") }));
+      for (let i = 0; i < 50 && !closeSeen; i++) await wait(10);
+      if (!closeSeen) {
+        // Seen 2026-08-23 (load-fix's run, page not in front): the dialog shut
+        // but its close event never arrived, so whether the app restores the
+        // photo cannot be observed here. CONTRIBUTING §5: SKIP, not FAIL.
+        skip("closing Settings (any way) brings it back",
+          "the dialog's close event was not delivered (page probably not in front). Bring it to the front and reload.");
+      } else {
+        // The restored rect may itself be 0×0 here (the harness's Develop view
+        // has no laid-out size), so check the state that decides it and that a
+        // restore was actually sent.
+        ok("closing Settings (any way) brings it back", !viewportOverlays.has("settings") && rects().length > n,
+          JSON.stringify({ still: [...viewportOverlays], sent: rects().length - n }));
+      }
+      // Leave nothing behind for later checks either way.
+      suspendViewportForOverlay(false, "settings");
       if (prev && prev !== "develop") showView(prev);
     } catch (e) {
       results.push({ name: "Settings over Develop (threw)", pass: false, detail: String((e && e.stack) || e) });
