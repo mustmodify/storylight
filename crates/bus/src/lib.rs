@@ -91,6 +91,46 @@ use serde_json::Value;
 /// limit (principle 2).
 const CHANNEL_BOUND: usize = 4096;
 
+/// A broadcast callback that runs longer than this is counted as slow: every
+/// other subscriber waits behind it on the one dispatcher thread, and it is the
+/// realistic way the broadcast channel ever backs up enough to drop.
+pub const SLOW_CALLBACK: Duration = Duration::from_millis(50);
+/// A request handler that runs longer than this is counted as slow. Requests
+/// are allowed more (they write the catalog), but only their own inbox waits.
+pub const SLOW_REQUEST: Duration = Duration::from_millis(500);
+
+/// What the bus has noticed about its own health, for the health monitor to
+/// surface. Counts only grow; a caller compares against its last reading.
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+pub struct BusStats {
+    /// Broadcast messages dropped because the dispatch channel was full.
+    pub dropped: u64,
+    /// Broadcast callbacks that ran longer than [`SLOW_CALLBACK`].
+    pub slow_callbacks: u64,
+    /// Request handlers that ran longer than [`SLOW_REQUEST`].
+    pub slow_requests: u64,
+    /// The most recent slow one: its topic and how long it took, in ms.
+    pub last_slow: Option<(String, u64)>,
+}
+
+/// The counters shared between the bus handle, the dispatcher and receivers.
+#[derive(Default)]
+struct Health {
+    dropped: AtomicU64,
+    slow_callbacks: AtomicU64,
+    slow_requests: AtomicU64,
+    last_slow: Mutex<Option<(String, u64)>>,
+}
+
+impl Health {
+    fn note_slow(&self, counter: &AtomicU64, topic: &str, took: Duration) {
+        counter.fetch_add(1, Relaxed);
+        if let Ok(mut l) = self.last_slow.lock() {
+            *l = Some((topic.to_string(), took.as_millis() as u64));
+        }
+    }
+}
+
 /// Who published a message. The bus itself only carries it; the shell bridge
 /// uses it to avoid an echo loop (a `Frontend` message already exists in the JS
 /// world, so the bridge must not emit it back to JS).
@@ -282,7 +322,7 @@ pub struct Bus {
     tx: SyncSender<Message>,
     subs: Arc<Mutex<Vec<Arc<Sub>>>>,
     next_id: AtomicU64,
-    dropped: Arc<AtomicU64>,
+    health: Arc<Health>,
     /// Request topic → that receiver's inbox. One receiver per topic.
     receivers: Arc<Mutex<HashMap<String, Sender<Message>>>>,
     /// Request id → where to deliver its reply, for senders that wait.
@@ -303,6 +343,8 @@ impl Bus {
         // only the channel. When the last `Bus` drops, `tx` drops, `recv`
         // returns `Err`, and the thread exits.
         let disp_subs = subs.clone();
+        let health = Arc::new(Health::default());
+        let disp_health = health.clone();
         std::thread::Builder::new()
             .name("storylight-bus".into())
             .spawn(move || {
@@ -332,11 +374,16 @@ impl Bus {
                         // mutex, so it is skipped from then on — a panicking
                         // subscriber effectively removes itself, which is the
                         // right failure mode.
+                        let t0 = std::time::Instant::now();
                         let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                             if let Ok(cb) = sub.cb.lock() {
                                 cb(&msg);
                             }
                         }));
+                        let took = t0.elapsed();
+                        if took > SLOW_CALLBACK {
+                            disp_health.note_slow(&disp_health.slow_callbacks, &msg.topic, took);
+                        }
                     }
                 }
             })
@@ -345,7 +392,7 @@ impl Bus {
             tx,
             subs,
             next_id: AtomicU64::new(1),
-            dropped: Arc::new(AtomicU64::new(0)),
+            health,
             receivers: Arc::new(Mutex::new(HashMap::new())),
             pending: Arc::new(Mutex::new(HashMap::new())),
         }
@@ -355,7 +402,7 @@ impl Bus {
     /// dispatch channel is momentarily full (a flood far past milestone
     /// traffic), the message is dropped and counted; see [`Bus::dropped`].
     pub fn publish(&self, msg: Message) {
-        broadcast(&self.tx, &self.dropped, msg);
+        broadcast(&self.tx, &self.health, msg);
     }
 
     /// Register the one receiver for request topic `topic`. `handler` runs on
@@ -379,15 +426,20 @@ impl Bus {
             m.insert(topic.clone(), inbox_tx);
         }
         let tx = self.tx.clone();
-        let dropped = self.dropped.clone();
+        let health = self.health.clone();
         let pending = self.pending.clone();
         let t = topic.clone();
         std::thread::Builder::new()
             .name(format!("storylight-recv:{topic}"))
             .spawn(move || {
                 while let Ok(req) = inbox.recv() {
+                    let t0 = std::time::Instant::now();
                     let reply = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| handler(&req)))
                         .unwrap_or_else(|_| Err(format!("the '{t}' receiver panicked")));
+                    let took = t0.elapsed();
+                    if took > SLOW_REQUEST {
+                        health.note_slow(&health.slow_requests, &t, took);
+                    }
                     // The waiting sender first (reliable), then everyone (broadcast).
                     let waiter = pending.lock().ok().and_then(|mut m| m.remove(&req.id));
                     if let Some(w) = waiter {
@@ -399,7 +451,7 @@ impl Bus {
                     };
                     let mut msg = Message::backend(format!("{t}/{suffix}"), payload);
                     msg.reply_to = Some(req.id.clone());
-                    broadcast(&tx, &dropped, msg);
+                    broadcast(&tx, &health, msg);
                 }
             })
             .expect("spawn storylight receiver");
@@ -466,17 +518,27 @@ impl Bus {
     /// but never a correctness problem for alive-only signals. Expected to stay
     /// zero in normal use.
     pub fn dropped(&self) -> u64 {
-        self.dropped.load(Relaxed)
+        self.health.dropped.load(Relaxed)
+    }
+
+    /// A snapshot of the bus's own health counters (drops and slow deliveries).
+    pub fn stats(&self) -> BusStats {
+        BusStats {
+            dropped: self.health.dropped.load(Relaxed),
+            slow_callbacks: self.health.slow_callbacks.load(Relaxed),
+            slow_requests: self.health.slow_requests.load(Relaxed),
+            last_slow: self.health.last_slow.lock().ok().and_then(|l| l.clone()),
+        }
     }
 }
 
 /// Hand one message to the broadcast dispatcher, dropping and counting it if the
 /// channel is full. Shared by `publish` and the receiver threads' replies.
-fn broadcast(tx: &SyncSender<Message>, dropped: &AtomicU64, msg: Message) {
+fn broadcast(tx: &SyncSender<Message>, health: &Health, msg: Message) {
     match tx.try_send(msg) {
         Ok(()) => {}
         Err(TrySendError::Full(_)) | Err(TrySendError::Disconnected(_)) => {
-            dropped.fetch_add(1, Relaxed);
+            health.dropped.fetch_add(1, Relaxed);
         }
     }
 }
@@ -743,6 +805,31 @@ mod tests {
         let r = bus.receive("gone/soon", |_m| Ok(Value::Null));
         drop(r);
         assert!(bus.request(Message::backend("gone/soon", Value::Null)).is_err());
+    }
+
+    #[test]
+    fn slow_callbacks_and_requests_are_counted_with_their_topic() {
+        let bus = Bus::new();
+        let (tx, rx) = channel::<()>();
+        let _s = bus.subscribe(Filter::exact("sloth/cb"), move |_m| {
+            std::thread::sleep(SLOW_CALLBACK + Duration::from_millis(20));
+            let _ = tx.send(());
+        });
+        bus.publish(Message::backend("sloth/cb", Value::Null));
+        rx.recv_timeout(WAIT).unwrap();
+        std::thread::sleep(Duration::from_millis(20)); // let the dispatcher record it
+        let s = bus.stats();
+        assert_eq!((s.slow_callbacks, s.slow_requests, s.dropped), (1, 0, 0));
+        assert_eq!(s.last_slow.as_ref().map(|l| l.0.as_str()), Some("sloth/cb"));
+
+        let _r = bus.receive("sloth/req", |_m| {
+            std::thread::sleep(SLOW_REQUEST + Duration::from_millis(20));
+            Ok(Value::Null)
+        });
+        bus.call(Message::backend("sloth/req", Value::Null), WAIT).unwrap();
+        let s = bus.stats();
+        assert_eq!(s.slow_requests, 1);
+        assert_eq!(s.last_slow.map(|l| l.0), Some("sloth/req".to_string()));
     }
 
     #[test]

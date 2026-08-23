@@ -68,7 +68,32 @@ fn run(app: tauri::AppHandle, working_path: std::path::PathBuf) {
     std::thread::sleep(SAMPLE_EVERY);
 
     let mut last_band: Option<Band> = None;
+    let mut last_bus = storylight_bus::BusStats::default();
     loop {
+        // The bus's own health rides the same tick: a drop or a slow delivery
+        // since the last look is logged and announced once, not every tick.
+        let bus_now = storylight_bus::bus().stats();
+        if bus_now.dropped > last_bus.dropped
+            || bus_now.slow_callbacks > last_bus.slow_callbacks
+            || bus_now.slow_requests > last_bus.slow_requests
+        {
+            let (topic, ms) = bus_now.last_slow.clone().unwrap_or_default();
+            crate::applog::warn(
+                "bus",
+                &format!(
+                    "dropped {} (+{}), slow subscribers {} (+{}), slow requests {} (+{}); last slow: {topic} {ms} ms",
+                    bus_now.dropped,
+                    bus_now.dropped - last_bus.dropped,
+                    bus_now.slow_callbacks,
+                    bus_now.slow_callbacks - last_bus.slow_callbacks,
+                    bus_now.slow_requests,
+                    bus_now.slow_requests - last_bus.slow_requests,
+                ),
+            );
+            crate::bus_bridge::publish("bus/warning", serde_json::to_value(&bus_now).unwrap_or_default());
+            last_bus = bus_now;
+        }
+
         let health = mon.sample();
         let band = health.gate_min().band();
         if let Ok(mut cell) = latest_cell().lock() {
