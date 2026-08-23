@@ -145,6 +145,73 @@
     ok("viewport centre maps to frame centre", near(mid.x, 0.5, 1e-6) && near(mid.y, 0.5, 1e-6), JSON.stringify(mid));
   });
 
+  // --- zoom trail ---------------------------------------------------------
+  // Driven through the same `viewport://pointer` events the native window
+  // forwards, on a 1500×1000 viewport. Pane layout and hit-testing are pure
+  // JS; Rust only draws what `zoomPanes()` hands it, so asserting on that is
+  // asserting on what will be drawn.
+  section("zoom", () => {
+    const wasActive = views.develop.classList.contains("active");
+    views.develop.classList.add("active");
+    const ptr = (kind, x, y) => window.__SL_EMIT("viewport://pointer", { kind, x, y, w: 1500, h: 1000, buttons: 0 });
+    const inside = (a, b) => a.x >= b.x - 1e-9 && a.y >= b.y - 1e-9 && a.x + a.w <= b.x + b.w + 1e-9 && a.y + a.h <= b.y + b.h + 1e-9;
+    try {
+      applyDevelop(null);
+      noteProfile({ profile: "Camera", profiles: [], display_aspect: 1.5, edit: null });
+      ok("a photo opens unzoomed", zoomCentres.length === 0 && zoomPanes().length === 0);
+
+      ptr("dblclick", 750, 500);
+      let panes = zoomPanes();
+      ok("double-click zooms one level", zoomCentres.length === 1 && panes.length === 2, `${zoomCentres.length} levels, ${panes.length} panes`);
+      const main = panes[1];
+      ok("landscape: the big pane is the bottom 80%", near(main.rect.y, 0.2) && near(main.rect.h, 0.8) && near(main.rect.w, 1), JSON.stringify(main.rect));
+      ok("landscape: the trail sits in the top strip", panes[0].rect.y >= 0 && panes[0].rect.y + panes[0].rect.h <= 0.2 + 1e-9, JSON.stringify(panes[0].rect));
+      // 1500×800 pane, frame 3:2 → fitted 1200 px wide; 2× → 2400 px, so a
+      // 1500/2400 slice across and 800/1600 down.
+      ok("2× shows the right slice of the frame", near(main.win.w, 0.625) && near(main.win.h, 0.5), JSON.stringify(main.win));
+      ok("...centred where you double-clicked", near(main.win.x + main.win.w / 2, 0.5) && near(main.win.y + main.win.h / 2, 0.5));
+      ok("the strip pane outlines what the big pane shows", JSON.stringify(panes[0].outline) === JSON.stringify(main.win));
+
+      ptr("down", 750, 600);
+      ptr("move", 850, 600);
+      ptr("up", 850, 600);
+      const c1 = zoomCentres[0];
+      ok("dragging pans: 100 px right moves the view left by 100 px of picture", near(c1.cx, 0.5 - (100 * 0.625) / 1500, 1e-9), String(c1.cx));
+
+      ptr("dblclick", 750, 600);
+      ok("a second double-click zooms again", zoomCentres.length === 2);
+      panes = zoomPanes();
+      ok("the trail now holds the whole frame and zoom 1", panes.length === 3 && panes[0].level === 0 && panes[1].level === 1);
+      ok("each level sits inside its parent", inside(panes[2].win, panes[1].win) && inside(panes[1].win, panes[0].win));
+
+      ptr("down", 750, 600);
+      ptr("move", -100000, 600); // far past the right edge of the picture
+      ptr("up", -100000, 600);
+      panes = zoomPanes();
+      ok("a pan stops at the frame's edge", near(panes[2].win.x + panes[2].win.w, 1), JSON.stringify(panes[2].win));
+      ok("...and drags its parent along so the outline stays on it", inside(panes[2].win, panes[1].win), JSON.stringify([panes[1].win, panes[2].win]));
+
+      const s0 = panes[0].rect;
+      ptr("down", (s0.x + s0.w / 2) * 1500, (s0.y + s0.h / 2) * 1000);
+      ptr("up", (s0.x + s0.w / 2) * 1500, (s0.y + s0.h / 2) * 1000);
+      ok("clicking the whole-frame pane zooms all the way out", zoomCentres.length === 0);
+      ptr("dblclick", 750, 500);
+      ok("...and the second half of that double-click does not zoom straight back in", zoomCentres.length === 0);
+
+      noteProfile({ profile: "Camera", profiles: [], display_aspect: 2 / 3, edit: null });
+      zoomPoppedAt = -Infinity; // stand in for "a while later"
+      ptr("dblclick", 750, 500);
+      panes = zoomPanes();
+      ok("portrait: the trail runs down the left 20%", near(panes[1].rect.x, 0.2) && near(panes[1].rect.w, 0.8) && panes[0].rect.x + panes[0].rect.w <= 0.2 + 1e-9, JSON.stringify(panes.map((p) => p.rect)));
+
+      noteProfile({ profile: "Camera", profiles: [], display_aspect: 1.5, edit: null });
+      ok("opening another photo drops the zoom", zoomCentres.length === 0);
+    } finally {
+      resetZoom(false);
+      if (!wasActive) views.develop.classList.remove("active");
+    }
+  });
+
   // --- the remembered profile (#124) ------------------------------------
   section("profile", () => {
     noteProfile({ profile: "Camera", profiles: ["Camera", "Adobe Standard"], display_aspect: 1.5, full_width: 6000, full_height: 4000, edit: null });

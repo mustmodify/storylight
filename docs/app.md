@@ -262,8 +262,13 @@ Dehaze applies one veil-removal amount across the whole frame; Encrisp is a
 second, adaptive dehaze in the same spirit as the dark-channel prior (He, Sun
 & Tang) — it estimates transmission per pixel from the blur pyramid, so a hazy
 patch of the frame gets more correction than a clear patch right next to it,
-without a fixed global setting. Params travel as nine vec4s in a 144-byte
-uniform. A collapsed **Crop & rotate** section adds straighten, a crop tool
+without a fixed global setting. Params travel as eleven vec4s in a 176-byte
+uniform (the last two are the zoom trail's `view` window and outline).
+**Zoom (2026-08-23, untried in the app):** double-click the photo to zoom 2×
+there, up to 8×; zoomed-out levels collect in a 20% strip (top for landscape,
+left for portrait) with the next level outlined, drag pans, a click on a strip
+pane goes back to it — still on the half-res image, so deep zoom is soft
+(@TODO.md #146). A collapsed **Crop & rotate** section adds straighten, a crop tool
 with aspect locks and composition guides, quarter-turns and flips; the crop
 rect lives in display space and Rust shrinks it so a straightened frame stays
 inside the image (`PipelineParams::effective_crop`). The panel (`ui/develop.js`)

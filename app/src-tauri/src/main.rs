@@ -26,7 +26,7 @@ use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture};
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, GetClientRect, MoveWindow, RegisterClassW, SetWindowPos,
-    CS_HREDRAW, CS_VREDRAW, HWND_TOP, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW,
+    CS_DBLCLKS, CS_HREDRAW, CS_VREDRAW, HWND_TOP, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW,
     WINDOW_EX_STYLE, WNDCLASSW, WS_CHILD, WS_CLIPSIBLINGS, WS_VISIBLE,
 };
 
@@ -167,6 +167,7 @@ const XBUTTON1: u16 = 1;
 const WM_MOUSEMOVE: u32 = 0x0200;
 const WM_LBUTTONDOWN: u32 = 0x0201;
 const WM_LBUTTONUP: u32 = 0x0202;
+const WM_LBUTTONDBLCLK: u32 = 0x0203;
 const WM_SETCURSOR: u32 = 0x0020;
 const HTCLIENT: u16 = 1;
 
@@ -220,7 +221,7 @@ fn set_viewport_cursor(kind: String) {
 /// does not own).
 #[derive(Clone, Serialize)]
 struct ViewportPointer {
-    kind: &'static str, // "down" | "move" | "up"
+    kind: &'static str, // "down" | "dblclick" | "move" | "hover" | "up"
     x: i32,
     y: i32,
     w: i32,
@@ -276,6 +277,13 @@ extern "system" fn viewport_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
             unsafe { SetCapture(hwnd) };
             emit_pointer(hwnd, "down", lp, wp);
         }
+        // The second press of a double-click (CS_DBLCLKS). It is still a press
+        // — a WM_LBUTTONUP follows — so capture as for "down"; the UI treats it
+        // as a press for the crop tool and as a zoom everywhere else.
+        WM_LBUTTONDBLCLK => {
+            unsafe { SetCapture(hwnd) };
+            emit_pointer(hwnd, "dblclick", lp, wp);
+        }
         // A held button is a drag. A plain hover is only worth forwarding while
         // the crop tool is open, where the UI turns it into a resize cursor;
         // otherwise an idle mouse over the photo would fire an event per
@@ -308,7 +316,11 @@ fn create_viewport_child(parent: HWND) -> anyhow::Result<HWND> {
     unsafe {
         let hinstance = GetModuleHandleW(None)?;
         let class = WNDCLASSW {
-            style: CS_HREDRAW | CS_VREDRAW,
+            // CS_DBLCLKS: Windows recognises the double-click (honouring the
+            // user's own double-click speed setting) and sends
+            // WM_LBUTTONDBLCLK in place of the second press. Develop's zoom
+            // trail is driven by it.
+            style: CS_DBLCLKS | CS_HREDRAW | CS_VREDRAW,
             lpfnWndProc: Some(viewport_wndproc),
             hInstance: hinstance.into(),
             lpszClassName: w!("StorylightViewport"),
@@ -537,6 +549,9 @@ fn open_image(
     // to crop. The UI mirrors this on every open_image reply (noteProfile).
     v.params.crop_overlay = false;
     CROP_TOOL_ACTIVE.store(false, std::sync::atomic::Ordering::Relaxed);
+    // Zoom is view state too: a new photo opens whole. The UI drops its trail
+    // on the same reply (noteProfile).
+    v.panes.clear();
     v.render().map_err(|e| e.to_string())?;
     let (width, height) = (stats.width, stats.height);
     let ms = start.elapsed().as_secs_f64() * 1000.0;
@@ -773,6 +788,31 @@ fn set_crop_tool(state: tauri::State<'_, AppState>, active: bool, guide: Option<
     if let Some(g) = guide {
         v.params.crop_guide = g.min(3);
     }
+    v.render().map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+/// One pane of the zoom trail, as the UI lays it out (see `storylight_pipeline::Pane`).
+#[derive(serde::Deserialize)]
+struct PaneArg {
+    rect: [f32; 4],
+    window: [f32; 4],
+    outline: Option<[f32; 4]>,
+}
+
+/// Set the Develop zoom trail: the zoomed-out levels in a strip, the deepest
+/// zoom in the big pane. An empty list is the plain whole-photo view. View
+/// state like the crop tool — never an edit, never in undo or the sidecar. The
+/// layout lives in `develop.js` (which also hit-tests clicks against it); this
+/// only draws what it is handed.
+#[tauri::command]
+fn set_zoom_panes(state: tauri::State<'_, AppState>, panes: Vec<PaneArg>) -> Result<(), String> {
+    let mut vp = state.viewport.lock().unwrap();
+    let v = vp.as_mut().ok_or("viewport not ready")?;
+    v.panes = panes
+        .into_iter()
+        .map(|p| storylight_pipeline::Pane { rect: p.rect, window: p.window, outline: p.outline })
+        .collect();
     v.render().map_err(|e| e.to_string())?;
     Ok(())
 }
@@ -1440,6 +1480,7 @@ fn main() {
             clear_decode_cache,
             set_params,
             set_crop_tool,
+            set_zoom_panes,
             set_window_title,
             set_viewport_cursor,
             histogram,

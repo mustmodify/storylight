@@ -608,6 +608,29 @@ fn mip_count_for(w: u32, h: u32) -> u32 {
     MIP_LEVELS.min(max_by_size.max(1))
 }
 
+/// Floats in the display/histogram `Params` uniform (`pipeline_common.wgsl`):
+/// eleven vec4s.
+const PARAMS_FLOATS: usize = 44;
+
+/// One rectangle of the viewport and the part of the photo it shows — the zoom
+/// trail's building block. With no panes the viewport is one pane showing the
+/// whole frame, which is how it has always rendered.
+///
+/// All three rects are origin + size, normalised: `rect` over the viewport,
+/// `window` and `outline` over the output frame (the crop, or the whole image
+/// while the crop tool is open).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Pane {
+    pub rect: [f32; 4],
+    pub window: [f32; 4],
+    /// The area the next zoom level shows, outlined on this pane; None for none.
+    pub outline: Option<[f32; 4]>,
+}
+
+impl Pane {
+    const FULL: Pane = Pane { rect: [0.0, 0.0, 1.0, 1.0], window: [0.0, 0.0, 1.0, 1.0], outline: None };
+}
+
 struct ImagePlane {
     /// Never read directly — the display bind group holds the live reference —
     /// but kept as the explicit owner, and a full-res pass will want it.
@@ -642,6 +665,10 @@ pub struct Viewport {
     preview_dims: Option<(u32, u32)>,
     show_preview: bool,
     pub params: PipelineParams,
+    /// The zoom trail's panes (view state, not an edit). Empty = one pane
+    /// showing the whole frame. Laid out by the UI (`develop.js`), which also
+    /// hit-tests clicks against them.
+    pub panes: Vec<Pane>,
     /// Human-readable GPU adapter description, e.g. "NVIDIA GeForce RTX 2060
     /// (Dx12, DiscreteGpu)". Surfaced so the shell can log the hardware once.
     pub adapter_info: String,
@@ -807,7 +834,7 @@ impl Viewport {
 
         let params_buf = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("params"),
-            size: 144, // 9 * vec4<f32>
+            size: PARAMS_FLOATS as u64 * 4,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -835,6 +862,7 @@ impl Viewport {
             preview_dims: None,
             show_preview: false,
             params: PipelineParams::default(),
+            panes: Vec::new(),
             adapter_info,
             is_software,
         })
@@ -863,6 +891,7 @@ impl Viewport {
         self.preview_dims = None;
         self.show_preview = false;
         self.params = PipelineParams::default();
+        self.panes.clear();
     }
 
     /// Show the camera's embedded preview (oriented RGBA8, `w`×`h`) instantly,
@@ -1387,13 +1416,6 @@ impl Viewport {
             let c = self.params.effective_crop(img_aspect);
             img_aspect * (c.w / c.h.max(1e-6))
         };
-        let vp_aspect = self.config.width as f32 / self.config.height as f32;
-        let (sx, sy) = if frame_aspect > vp_aspect {
-            (1.0, vp_aspect / frame_aspect)
-        } else {
-            (frame_aspect / vp_aspect, 1.0)
-        };
-        self.write_params(orient, sx, sy, previewing, img_aspect);
 
         let frame = match self.surface.get_current_texture() {
             Ok(f) => f,
@@ -1403,38 +1425,74 @@ impl Viewport {
             }
         };
         let view = frame.texture.create_view(&Default::default());
-        let mut encoder = self
-            .device
-            .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("frame") });
-        {
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("display"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &view,
-                    resolve_target: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color { r: 0.055, g: 0.055, b: 0.062, a: 1.0 }),
-                        store: wgpu::StoreOp::Store,
-                    },
-                })],
-                depth_stencil_attachment: None,
-                timestamp_writes: None,
-                occlusion_query_set: None,
-            });
-            let bind = if previewing { self.preview_bind_group.as_ref() } else { self.bind_group.as_ref() };
-            if let Some(bg) = bind {
-                pass.set_pipeline(&self.pipeline);
-                pass.set_bind_group(0, bg, &[]);
-                pass.draw(0..3, 0..1);
+
+        // One pass per pane. They share the one Params uniform, so each pane
+        // writes it and submits before the next: a `write_buffer` is applied
+        // ahead of the next `submit`, so every pane sees its own values. Three
+        // panes is three tiny submits — the shader is the cost, not this.
+        let (vw, vh) = (self.config.width as f32, self.config.height as f32);
+        let panes = if self.panes.is_empty() { vec![Pane::FULL] } else { self.panes.clone() };
+        let mut cleared = false;
+        for pane in &panes {
+            let [rx, ry, rw, rh] = pane.rect;
+            let (px, py) = ((rx * vw).round().max(0.0), (ry * vh).round().max(0.0));
+            let pw = (rw * vw).round().min(vw - px);
+            let ph = (rh * vh).round().min(vh - py);
+            if pw < 1.0 || ph < 1.0 {
+                continue;
             }
+            // Letterbox: uv span the pane's window occupies inside the pane.
+            let win = pane.window;
+            let win_aspect = frame_aspect * win[2] / win[3].max(1e-6);
+            let pane_aspect = pw / ph;
+            let (sx, sy) = if win_aspect > pane_aspect {
+                (1.0, pane_aspect / win_aspect)
+            } else {
+                (win_aspect / pane_aspect, 1.0)
+            };
+            self.write_params(orient, sx, sy, previewing, img_aspect, win, pane.outline.unwrap_or([0.0; 4]));
+
+            let mut encoder = self
+                .device
+                .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("frame") });
+            {
+                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("display"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: &view,
+                        resolve_target: None,
+                        ops: wgpu::Operations {
+                            // The first pass clears the whole surface (the gaps
+                            // between panes included); later ones draw over it.
+                            load: if !cleared {
+                                wgpu::LoadOp::Clear(wgpu::Color { r: 0.055, g: 0.055, b: 0.062, a: 1.0 })
+                            } else {
+                                wgpu::LoadOp::Load
+                            },
+                            store: wgpu::StoreOp::Store,
+                        },
+                    })],
+                    depth_stencil_attachment: None,
+                    timestamp_writes: None,
+                    occlusion_query_set: None,
+                });
+                let bind = if previewing { self.preview_bind_group.as_ref() } else { self.bind_group.as_ref() };
+                if let Some(bg) = bind {
+                    pass.set_viewport(px, py, pw, ph, 0.0, 1.0);
+                    pass.set_pipeline(&self.pipeline);
+                    pass.set_bind_group(0, bg, &[]);
+                    pass.draw(0..3, 0..1);
+                }
+            }
+            self.queue.submit([encoder.finish()]);
+            cleared = true;
         }
-        self.queue.submit([encoder.finish()]);
         frame.present();
 
         Ok(RenderStats { cpu_encode_ms: start.elapsed().as_secs_f32() * 1000.0 })
     }
 
-    /// Write the nine-vec4 Params uniform both `render` and `histogram` read.
+    /// Write the Params uniform (`PARAMS_FLOATS`) both `render` and `histogram` read.
     /// `sx`/`sy` (letterbox scale) and the geometry rows only matter to the
     /// display shader, but writing them here too costs nothing and keeps one
     /// shared uniform for both passes.
@@ -1442,7 +1500,20 @@ impl Viewport {
     /// `aspect` is the image's display aspect; the histogram path passes 1.0
     /// and an identity crop, since it reads the whole working texture (the
     /// histogram does not yet respect the crop — @TODO.md #143).
-    fn write_params(&self, orient: f32, sx: f32, sy: f32, preview: bool, aspect: f32) {
+    ///
+    /// `view` and `outline` are the zoom trail's (`Pane::window` / `outline`);
+    /// the histogram passes the whole frame and no outline.
+    #[allow(clippy::too_many_arguments)]
+    fn write_params(
+        &self,
+        orient: f32,
+        sx: f32,
+        sy: f32,
+        preview: bool,
+        aspect: f32,
+        view: [f32; 4],
+        outline: [f32; 4],
+    ) {
         let p = &self.params;
         // vig_grain.w is the preview flag: 1.0 makes the display shader blit the
         // (already-encoded) preview texture straight through, skipping grading.
@@ -1463,7 +1534,7 @@ impl Viewport {
                     | (((p.crop_guide & 3) as i32) << 3),
             )
         };
-        let data: [f32; 36] = [
+        let data: [f32; PARAMS_FLOATS] = [
             // ev_contrast
             p.exposure_ev, p.contrast, sx, sy,
             // orient_wb_sat
@@ -1482,6 +1553,10 @@ impl Viewport {
             crop.x, crop.y, crop.w, crop.h,
             // geom: cos/sin of the straighten, display aspect, packed flags
             th.cos(), th.sin(), aspect, flags as f32,
+            // view: the part of the frame this pane shows (zoom)
+            view[0], view[1], view[2], view[3],
+            // outline: the next zoom level's area, zw <= 0 for none
+            outline[0], outline[1], outline[2], outline[3],
         ];
         self.queue.write_buffer(&self.params_buf, 0, bytemuck::cast_slice(&data));
     }
@@ -1505,7 +1580,7 @@ impl Viewport {
         let orient = compose_quarter_turns(img.orientation, self.params.rotate_quarters);
         let rotated = matches!(orient, 5 | 6 | 7 | 8);
         let (dw, dh) = if rotated { (h as f32, w as f32) } else { (w as f32, h as f32) };
-        self.write_params(orient as f32, 1.0, 1.0, false, dw / dh.max(1e-6));
+        self.write_params(orient as f32, 1.0, 1.0, false, dw / dh.max(1e-6), Pane::FULL.window, [0.0; 4]);
         self.queue.write_buffer(&self.histogram.buckets_buf, 0, &[0u8; 1024 * 4]);
 
         let Some(bg) = &self.histogram_bind_group else {
@@ -1826,6 +1901,42 @@ mod tests {
             ..Default::default()
         }))
         .ok()
+    }
+
+    /// The display shader is only built by `Viewport::new`, which needs a real
+    /// window, so a WGSL mistake in it used to surface only when the app
+    /// opened Develop. Compile it here, the same way, and fail on any
+    /// validation error.
+    #[test]
+    fn display_shader_compiles() {
+        let Some((device, _queue)) = gpu_device() else {
+            eprintln!("no GPU adapter; skipping");
+            return;
+        };
+        let source = format!(
+            "{}\n{}",
+            include_str!("shaders/pipeline_common.wgsl"),
+            include_str!("shaders/display.wgsl"),
+        );
+        device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let _ = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("display-test"),
+            source: wgpu::ShaderSource::Wgsl(source.into()),
+        });
+        let err = pollster::block_on(device.pop_error_scope());
+        assert!(err.is_none(), "display.wgsl failed to compile: {err:?}");
+    }
+
+    /// The Params uniform is written as a flat float array; its length must
+    /// match the WGSL struct (eleven vec4s) or every field after the gap reads
+    /// the wrong value.
+    #[test]
+    fn params_floats_match_the_wgsl_struct() {
+        let src = include_str!("shaders/pipeline_common.wgsl");
+        let body = &src[src.find("struct Params").unwrap()..];
+        let body = &body[..body.find("};").unwrap()];
+        let vec4s = body.lines().filter(|l| l.trim_end().ends_with("vec4<f32>,")).count();
+        assert_eq!(vec4s * 4, PARAMS_FLOATS);
     }
 
     /// Run the demosaic compute pass on a raw Bayer plane and read the

@@ -134,13 +134,17 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let bg = vec4<f32>(0.055, 0.055, 0.062, 1.0);
     let scale = params.ev_contrast.zw;
 
-    // `t` spans the output frame: the crop rect normally, the whole image while
-    // the crop tool is open (Rust picks which by how it letterboxes — see
-    // Viewport::render).
-    let t = (in.uv - vec2<f32>(0.5)) / scale + vec2<f32>(0.5);
-    if (t.x < 0.0 || t.x > 1.0 || t.y < 0.0 || t.y > 1.0) {
+    // `tv` spans what this pane shows (`params.view`), letterboxed into it.
+    let tv = (in.uv - vec2<f32>(0.5)) / scale + vec2<f32>(0.5);
+    if (tv.x < 0.0 || tv.x > 1.0 || tv.y < 0.0 || tv.y > 1.0) {
         return bg;
     }
+    // `t` spans the output frame: the crop rect normally, the whole image while
+    // the crop tool is open (Rust picks which by how it letterboxes — see
+    // Viewport::render). A zoomed pane shows only `params.view` of it, so
+    // everything below — straighten, vignette, crop guides — works in the same
+    // frame coordinates at any zoom.
+    let t = params.view.xy + tv * params.view.zw;
 
     let crop = params.crop;
     let ca = params.geom.x;
@@ -201,5 +205,25 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     if (cropping) {
         c = crop_guides(c, t, crop);
     }
+    c = zoom_outline(c, t, params.outline);
     return vec4<f32>(c, 1.0);
+}
+
+// Zoom trail: on a zoomed-out pane, mark the area the next level shows — a
+// white border with the rest held back a little, so the eye finds it at a
+// glance. `fwidth` keeps the line about a pixel wide at any pane size.
+fn zoom_outline(c: vec3<f32>, t: vec2<f32>, r: vec4<f32>) -> vec3<f32> {
+    if (r.z <= 0.0 || r.w <= 0.0) {
+        return c;
+    }
+    let lo = r.xy;
+    let hi = r.xy + r.zw;
+    let w = fwidth(t) * 1.5;
+    let inside = all(t >= lo) && all(t <= hi);
+    let on_edge = all(t >= lo - w) && all(t <= hi + w)
+        && (abs(t.x - lo.x) < w.x || abs(t.x - hi.x) < w.x || abs(t.y - lo.y) < w.y || abs(t.y - hi.y) < w.y);
+    if (on_edge) {
+        return vec3<f32>(1.0);
+    }
+    return select(c * 0.55, c, inside);
 }

@@ -305,6 +305,8 @@ function noteProfile(res) {
   // edit), so mirror it here rather than invoking a redundant set_crop_tool.
   cropToolOn = false;
   cropDrag = null;
+  // Likewise zoom: open_image cleared the panes Rust-side.
+  resetZoom(false);
   // A new photo starts with everything in the picture. Carrying a bypass
   // across would silently hide a group of the NEXT photo's stored edit.
   bypassTab = null;
@@ -416,6 +418,8 @@ function resetGeometry() {
 }
 
 async function setCropTool(on) {
+  // The crop tool shows the whole image to drag on, so it starts from no zoom.
+  if (on) resetZoom();
   cropToolOn = on;
   const b = $("crop-tool");
   if (b) b.classList.toggle("on", on);
@@ -543,6 +547,9 @@ function wireGeometry(host) {
       else if (a === "fliph") developState.flip_h = !developState.flip_h;
       else if (a === "flipv") developState.flip_v = !developState.flip_v;
       else if (a === "reset") resetGeometry();
+      // A turn or a reset changes the frame's shape, which every zoom window
+      // was sized against; start whole rather than show stale panes.
+      resetZoom();
       pushDevelop();
       saveDevelop();
     };
@@ -649,7 +656,9 @@ function onViewportPointer(e) {
     setViewportCursor(ZONE_CURSOR[cropZone(p)] || "default");
     return;
   }
-  if (e.kind === "down") {
+  // The second press of a double-click arrives as "dblclick" (CS_DBLCLKS); to
+  // the crop tool it is just a press.
+  if (e.kind === "down" || e.kind === "dblclick") {
     const r = cropRect();
     cropDrag = { zone: cropZone(p), from: p, start: r, before: { ...developState } };
     if (cropDrag.zone === "new") cropDragUpdate(p);
@@ -667,7 +676,230 @@ function onViewportPointer(e) {
   }
 }
 
-listen("viewport://pointer", (ev) => onViewportPointer(ev.payload));
+// ---- zoom trail -----------------------------------------------------------
+// Double-click the photo to zoom 2× there. The zoomed-out levels collect in a
+// strip — across the top for a landscape frame, down the left for a portrait
+// one (20% of the viewport) — each outlining the area the next level shows,
+// and the rest of the viewport shows the deepest zoom. Drag the big view to
+// pan (parents follow so their outline always contains it); click a strip pane
+// to go back to that level. View state like the crop tool: never an edit.
+//
+// The layout lives here, not in Rust, because this is also where clicks are
+// hit-tested against it; Rust (`set_zoom_panes`) only draws the panes handed
+// to it. All rects are origin + size, normalised: pane rects over the
+// viewport, windows and outlines over the output frame (the crop).
+
+const ZOOM_STEP = 2;      // magnification per double-click
+const ZOOM_MAX_DEPTH = 3; // 2×, 4×, 8× — the working image is half-res (#77)
+const ZOOM_STRIP = 0.2;   // the trail's share of the viewport
+const ZOOM_GAP_PX = 6;    // between and around strip panes, in client px
+
+let zoomCentres = [];      // level 1..n: {cx, cy} in frame space; level 0 is the whole frame
+let zoomVp = { w: 0, h: 0 }; // viewport client px, from the last pointer event
+let zoomPan = null;        // an in-progress drag on the big pane
+let zoomPoppedAt = -Infinity; // when a strip click last zoomed out (see dblclick)
+let zoomSendQueued = false;
+
+/// Output-frame aspect (w/h): the crop's shape, in display terms. The
+/// straighten shrink in `effective_crop` is uniform, so it keeps this aspect.
+function frameAspect() {
+  const r = cropRect();
+  return (displayAspect() * r.w) / Math.max(1e-6, r.h);
+}
+
+function zoomLandscape() {
+  return frameAspect() >= 1;
+}
+
+/// Where the deepest zoom is drawn, in viewport units.
+function zoomMainRect() {
+  if (!zoomCentres.length) return { x: 0, y: 0, w: 1, h: 1 };
+  return zoomLandscape()
+    ? { x: 0, y: ZOOM_STRIP, w: 1, h: 1 - ZOOM_STRIP }
+    : { x: ZOOM_STRIP, y: 0, w: 1 - ZOOM_STRIP, h: 1 };
+}
+
+/// The frame window of zoom level `k` (0 = whole frame), sized so it fills the
+/// big pane at ZOOM_STEP^k times the fitted size, clamped inside the frame.
+/// Clamps the stored centre too, so a pan that hits an edge stops there.
+function zoomWindow(k) {
+  if (k === 0) return { x: 0, y: 0, w: 1, h: 1 };
+  const A = frameAspect();
+  const m = Math.pow(ZOOM_STEP, k);
+  const main = zoomMainRect();
+  const pw = main.w * Math.max(1, zoomVp.w);
+  const ph = main.h * Math.max(1, zoomVp.h);
+  const fitW = Math.min(pw, ph * A); // frame width in pane px at level 0
+  const w = Math.min(1, pw / (m * fitW));
+  const h = Math.min(1, ph / ((m * fitW) / A));
+  const c = zoomCentres[k - 1];
+  c.cx = Math.max(w / 2, Math.min(1 - w / 2, c.cx));
+  c.cy = Math.max(h / 2, Math.min(1 - h / 2, c.cy));
+  return { x: c.cx - w / 2, y: c.cy - h / 2, w, h };
+}
+
+/// Every pane, strip first then the big one, with the window each shows.
+function zoomPanes() {
+  const n = zoomCentres.length;
+  if (!n) return [];
+  const A = frameAspect();
+  const wins = [];
+  for (let k = 0; k <= n; k++) wins.push(zoomWindow(k));
+  const vw = Math.max(1, zoomVp.w), vh = Math.max(1, zoomVp.h);
+  const g = ZOOM_GAP_PX;
+  const land = zoomLandscape();
+  // Strip panes keep their window's true shape, laid end to end along the
+  // strip, shrunk together if a deep trail would overflow it.
+  const along = land ? vw : vh;  // the strip's long side, px
+  const across = (land ? vh : vw) * ZOOM_STRIP - 2 * g;
+  const sizes = wins.slice(0, n).map((win) => {
+    const ar = (A * win.w) / win.h; // window aspect, w/h
+    return land ? { w: across * ar, h: across } : { w: across, h: across / ar };
+  });
+  const total = sizes.reduce((s, z) => s + (land ? z.w : z.h), 0) + g * (n + 1);
+  const shrink = total > along ? (along - g * (n + 1)) / (total - g * (n + 1)) : 1;
+  const panes = [];
+  let pos = g;
+  sizes.forEach((z, k) => {
+    const w = z.w * (land ? shrink : 1), h = z.h * (land ? 1 : shrink);
+    const px = land ? pos : g, py = land ? g : pos;
+    pos += (land ? w : h) + g;
+    panes.push({ level: k, rect: { x: px / vw, y: py / vh, w: w / vw, h: h / vh }, win: wins[k], outline: wins[k + 1] });
+  });
+  panes.push({ level: n, rect: zoomMainRect(), win: wins[n], outline: null });
+  return panes;
+}
+
+const asArr = (r) => [r.x, r.y, r.w, r.h];
+
+/// Send the panes to Rust, at most once per frame however fast a pan drags.
+function sendZoomPanes() {
+  if (zoomSendQueued) return;
+  zoomSendQueued = true;
+  requestAnimationFrame(() => {
+    zoomSendQueued = false;
+    const panes = zoomPanes().map((p) => ({
+      rect: asArr(p.rect),
+      window: asArr(p.win),
+      outline: p.outline ? asArr(p.outline) : null,
+    }));
+    invoke("set_zoom_panes", { panes }).catch((e) => {
+      if (!String(e).includes("viewport not ready")) slog(`zoom: ${e}`, "warn");
+    });
+  });
+}
+
+/// Back to the whole photo. `send` false when Rust has already reset (a new
+/// photo opening clears its panes on its own).
+function resetZoom(send = true) {
+  const had = zoomCentres.length > 0;
+  zoomCentres = [];
+  zoomPan = null;
+  if (had && send) sendZoomPanes();
+}
+
+/// Which pane a pointer event landed in, and where in the frame that is.
+/// Undoes the pane's letterboxing the same way `Viewport::render` applies it.
+function zoomHit(e) {
+  const nx = e.x / Math.max(1, e.w), ny = e.y / Math.max(1, e.h);
+  const panes = zoomCentres.length ? zoomPanes() : [{ level: 0, rect: { x: 0, y: 0, w: 1, h: 1 }, win: zoomWindow(0) }];
+  const A = frameAspect();
+  for (const p of panes) {
+    const r = p.rect;
+    if (nx < r.x || nx > r.x + r.w || ny < r.y || ny > r.y + r.h) continue;
+    const paneAr = (r.w * e.w) / Math.max(1e-6, r.h * e.h);
+    const winAr = (A * p.win.w) / p.win.h;
+    const sx = winAr > paneAr ? 1 : winAr / paneAr;
+    const sy = winAr > paneAr ? paneAr / winAr : 1;
+    const tx = ((nx - r.x) / r.w - 0.5) / sx + 0.5;
+    const ty = ((ny - r.y) / r.h - 0.5) / sy + 0.5;
+    return {
+      pane: p,
+      main: p.level === zoomCentres.length,
+      fx: p.win.x + Math.max(0, Math.min(1, tx)) * p.win.w,
+      fy: p.win.y + Math.max(0, Math.min(1, ty)) * p.win.h,
+      // Frame units per client pixel across this pane's picture, for panning.
+      perPxX: p.win.w / Math.max(1, r.w * e.w * sx),
+      perPxY: p.win.h / Math.max(1, r.h * e.h * sy),
+    };
+  }
+  return null;
+}
+
+/// After the deepest level moves, pull each parent along just far enough that
+/// its window still contains its child's — the outline never points off-pane.
+function zoomFollowParents() {
+  for (let k = zoomCentres.length - 1; k >= 1; k--) {
+    const child = zoomWindow(k + 1);
+    const win = zoomWindow(k);
+    const c = zoomCentres[k - 1];
+    if (child.x < win.x) c.cx -= win.x - child.x;
+    if (child.x + child.w > win.x + win.w) c.cx += child.x + child.w - (win.x + win.w);
+    if (child.y < win.y) c.cy -= win.y - child.y;
+    if (child.y + child.h > win.y + win.h) c.cy += child.y + child.h - (win.y + win.h);
+    zoomWindow(k); // re-clamp
+  }
+}
+
+function onZoomPointer(e) {
+  if (cropToolOn || !views.develop.classList.contains("active")) return;
+  zoomVp = { w: e.w, h: e.h };
+  if (e.kind === "dblclick") {
+    // A strip click just zoomed out and re-laid the viewport; the second press
+    // of that same double-click now lands somewhere else entirely.
+    if (performance.now() - zoomPoppedAt < 600) return;
+    const hit = zoomHit(e);
+    if (!hit || !hit.main || zoomCentres.length >= ZOOM_MAX_DEPTH) return;
+    zoomCentres.push({ cx: hit.fx, cy: hit.fy });
+    zoomWindow(zoomCentres.length); // clamp the new centre
+    zoomFollowParents();
+    sendZoomPanes();
+    return;
+  }
+  if (!zoomCentres.length) return;
+  if (e.kind === "down") {
+    const hit = zoomHit(e);
+    if (!hit) return;
+    if (hit.main) {
+      const c = zoomCentres[zoomCentres.length - 1];
+      zoomPan = { x: e.x, y: e.y, cx: c.cx, cy: c.cy, perPxX: hit.perPxX, perPxY: hit.perPxY };
+    } else {
+      // Back to the level that pane shows.
+      zoomCentres.length = hit.pane.level;
+      zoomPoppedAt = performance.now();
+      sendZoomPanes();
+    }
+  } else if (e.kind === "move" && zoomPan) {
+    const c = zoomCentres[zoomCentres.length - 1];
+    c.cx = zoomPan.cx - (e.x - zoomPan.x) * zoomPan.perPxX;
+    c.cy = zoomPan.cy - (e.y - zoomPan.y) * zoomPan.perPxY;
+    zoomWindow(zoomCentres.length);
+    zoomFollowParents();
+    sendZoomPanes();
+  } else if (e.kind === "up") {
+    zoomPan = null;
+  }
+}
+
+listen("viewport://pointer", (ev) => {
+  onViewportPointer(ev.payload);
+  onZoomPointer(ev.payload);
+});
+
+// The strip and the zoom windows are sized in viewport pixels, so a window
+// resize re-lays them. The element's CSS size × devicePixelRatio is the native
+// window's client size (set_viewport_rect sizes it from exactly that).
+{
+  const el = $("viewport");
+  if (el) {
+    new ResizeObserver(() => {
+      if (!zoomCentres.length) return;
+      const r = el.getBoundingClientRect();
+      zoomVp = { w: Math.round(r.width * devicePixelRatio), h: Math.round(r.height * devicePixelRatio) };
+      sendZoomPanes();
+    }).observe(el);
+  }
+}
 
 // R toggles the crop tool — Lightroom's binding (SPEC C-9.1 keeps LR muscle
 // memory as the default profile).

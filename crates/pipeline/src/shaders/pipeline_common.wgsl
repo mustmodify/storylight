@@ -32,6 +32,12 @@ struct Params {
     // w: packed flags — bit 0 flip H, bit 1 flip V, bit 2 draw the crop guides.
     // Geometry is display-shader-only; the histogram ignores it (@TODO.md #143).
     geom: vec4<f32>,
+    // Zoom (display only). The part of the output frame this pane shows, as
+    // origin + size in frame space (0..1); (0,0,1,1) is the whole frame.
+    view: vec4<f32>,
+    // Zoom trail (display only): a rectangle to outline, in frame space — the
+    // area the next zoom level shows. zw <= 0 means no outline.
+    outline: vec4<f32>,
 };
 
 @group(0) @binding(0) var img: texture_2d<f32>;
