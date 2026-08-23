@@ -82,7 +82,7 @@ fn tools() -> Value {
         {
             "name": "list_catalog_sheets",
             "description":
-                "List the contact sheets available for a collection - one per kept stack (pile), with its stack_id, name and frame count. Pass a stack_id to get_sheet to see the images. Only KEPT stacks are listed: a draft stack is the clustering pass's suggestion, recomputed on every scan and never stored, so it has no id to address.",
+                "List the contact sheets available for a collection - one per stack (pile), with its stack_id, name and frame count. Pass a stack_id to get_sheet to see the images. Both draft stacks (the clustering pass's suggestions) and kept stacks (ones the user named, merged or carved) are stored, so both are listed and addressable; a re-cluster may replace draft stacks, so a draft's stack_id can go stale.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -98,7 +98,7 @@ fn tools() -> Value {
         {
             "name": "list_capture_times",
             "description":
-                "For one collection, compare each frame's EXIF capture time against its filesystem mtime, and say whether any difference looks like a copy or like a camera set to another clock. Storylight currently dates a collection by mtime, which is correct for anything imported from a card (the camera stamps it) and wrong for anything that arrived by a plain copy, a Lightroom export or a restore. Read-only: this diagnoses a wrong date on a tile, it does not change any file.",
+                "For one collection, compare each frame's EXIF capture time against its filesystem mtime, and say whether any difference looks like a copy or like a camera set to another clock. Storylight shows a collection's dates from EXIF capture time once its camera-info pass has run, and falls back to mtime before that; mtime is correct for anything imported from a card (the camera stamps it) and wrong for anything that arrived by a plain copy, a Lightroom export or a restore. Pile time-ordering still uses mtime. Read-only: this diagnoses a wrong date on a tile, it does not change any file.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -296,7 +296,7 @@ fn list_catalog_sheets(cat: &Catalog, collection_id: &str) -> Result<Value, Stri
     let piles = cat.piles_with_ids(row).map_err(|e| e.to_string())?;
     if piles.is_empty() {
         return Ok(text_reply(
-            "No kept stacks in this collection, so there are no sheets. Only stacks the user kept - by naming one, or carving it out by hand - are stored and addressable; draft stacks from the clustering pass are not."
+            "No stacks in this collection yet, so there are no sheets. Open the collection in Storylight once so the grouping pass can build its stacks."
                 .into(),
         ));
     }
@@ -1166,3 +1166,24 @@ fn serve_conn(file: std::fs::File, ctx: &McpCtx) {
 /// Non-Windows stub: a Unix port swaps the named pipe for a socket here.
 #[cfg(not(windows))]
 pub fn serve_pipe(_ctx: McpCtx) {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The relay (crates/mcp-proxy) serves this file as `tools/list` while the app is
+    /// down, so it must match `tools()`. Regenerate with
+    /// `SL_BLESS_TOOLS=1 cargo test -p storylight tools_fallback`.
+    #[test]
+    fn tools_fallback_matches_live_tools() {
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../crates/mcp-proxy/tools_fallback.json");
+        let live = tools();
+        if std::env::var_os("SL_BLESS_TOOLS").is_some() {
+            std::fs::write(path, serde_json::to_string(&live).unwrap()).unwrap();
+            return;
+        }
+        let file: Value = serde_json::from_str(&std::fs::read_to_string(path).expect("read fallback"))
+            .expect("fallback is valid JSON");
+        assert_eq!(file, live, "tools_fallback.json is stale; re-bless it (see the doc comment)");
+    }
+}

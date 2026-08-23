@@ -1,8 +1,8 @@
 {
   "mcpServers": {
     "storylight": {
-      "command": "target/debug/storylight.exe",
-      "args": ["--mcp"]
+      "command": "target/debug/storylight-mcp.exe",
+      "args": []
     }
   }
 }

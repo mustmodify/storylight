@@ -1529,9 +1529,8 @@ impl Catalog {
     /// The kept piles of one collection, by collection id, each with its own
     /// id and members.
     ///
-    /// Only *kept* piles exist here. A draft pile is the clustering
-    /// algorithm's suggestion, recomputed on every scan and never stored, so
-    /// it has no id to address and cannot appear in this list.
+    /// Returns draft and kept piles alike (since v7 both are stored rows; the
+    /// `draft` column tells them apart but is not read here).
     pub fn piles_with_ids(
         &self,
         collection_id: i64,
