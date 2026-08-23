@@ -2576,11 +2576,14 @@ impl Catalog {
             if !excluded {
                 continue;
             }
-            let piles: i64 =
-                conn.query_row("SELECT count(*) FROM piles WHERE collection_id=?1", [id], |r| {
-                    r.get(0)
-                })?;
-            if piles > 0 {
+            // Kept piles only: drafts are the grouping pass's disposable
+            // suggestion, written on first open, and cascade away with the row.
+            let kept: i64 = conn.query_row(
+                "SELECT count(*) FROM piles WHERE collection_id=?1 AND draft=0",
+                [id],
+                |r| r.get(0),
+            )?;
+            if kept > 0 {
                 continue;
             }
             conn.execute("DELETE FROM collections WHERE id=?1", [id])?;

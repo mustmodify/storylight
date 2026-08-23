@@ -20,8 +20,17 @@ This is a queue, not a log.
   action, but a heavy action still gives up its *speed*, not its turn, under
   pressure. **Built by mcp-lhf:** import runs as `Class::Action` and pauses
   between files, 200 ms at orange and 500 ms at red (`tasks::pace_for`). The
-  numbers are mcp-lhf's choice. Reverse or tune: `pace_for` in tasks.rs. Not
-  yet in README's four principles; that wording is JW's to approve.
+  numbers are mcp-lhf's choice. "Pressure" is the worse of CPU and memory, not
+  the disk score, because the disk score is free space only and pausing can't
+  help a full disk (ui-lhf's review). Reverse or tune: `pace_for` / `pace` in
+  tasks.rs. Not yet in README's four principles; that wording is JW's to approve.
+- **Open question for JW (found by ui-lhf, not decided):** the health score for
+  disk work is *free space only* ("a coarse proxy: free space, not I/O" in
+  crates/metrics). With "no chores at red, ever", a drive that is nearly full
+  (under 3% and under 10 GiB) stops every disk and catalog-write chore until
+  space is freed, possibly for days. That may even be what you want (don't fill
+  the disk), but it is capacity, not pressure, and nobody chose it. Longer term
+  the disk score wants a load signal (queue depth / active time) next to free space.
 - **Chores never run at red, with no time limit; a banner appears after 15 min
   of red** (relayed by gate-red, merged in 19415dc).
 

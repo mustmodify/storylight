@@ -252,7 +252,8 @@ pause pipe was a stopgap for.
   EXIF read and image stats — are gated today. Import is an **action** (JW
   2026-08-23: the user asked for it), so it is never held at red. Instead it is
   **paced**: `tasks::pace` pauses it between files, 200 ms at orange and 500 ms
-  at red, so it gives up speed rather than its turn. Still deferred (the scheduler pass, #45/#46): the
+  at red on CPU or memory, so it gives up speed rather than its turn. Disk
+  free space doesn't pace it, because pausing can't make a full disk emptier. Still deferred (the scheduler pass, #45/#46): the
   AIMD cap on an endogenous signal (O2/O3), per-resource *queues* with an action
   lane, and mid-flight cooperative throttling of the interactive grouping scan
   (§6 — the scan runs ungated for now, since it's what the user is watching

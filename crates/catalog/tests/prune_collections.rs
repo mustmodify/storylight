@@ -90,6 +90,29 @@ fn a_folder_with_a_kept_pile_is_never_unregistered() {
     assert_eq!(names(&db), vec!["_scratch".to_string()]);
 }
 
+/// Draft piles are the grouping pass's disposable suggestion, written the first
+/// time a folder is opened. They aren't a user decision, so they don't save a
+/// scratch folder: the 'Temporary Folder' left over from 2026-09 had been opened
+/// once and so survived every prune.
+#[test]
+fn draft_piles_alone_do_not_keep_a_scratch_folder() {
+    let db = tmpdir("drafts").join("catalog.slcat");
+    let (cat, _) = Catalog::open_at(&db, None, None).unwrap();
+    let scratch = "e:/photos/shoot/tempparent/temporary folder b39d9bc2";
+    cat.collection_add(scratch, "temporary folder b39d9bc2", "registered").unwrap();
+    cat.replace_draft_piles(
+        scratch,
+        &[storylight_catalog::NewDraftPile { name: None, files: vec!["a.cr3".into()] }],
+    )
+    .unwrap();
+
+    let removed = cat.prune_excluded_collections().unwrap();
+    drop(cat);
+
+    assert_eq!(removed, vec!["temporary folder b39d9bc2".to_string()]);
+    assert!(names(&db).is_empty());
+}
+
 #[test]
 fn an_ordinary_collection_is_left_alone() {
     let db = tmpdir("ordinary").join("catalog.slcat");

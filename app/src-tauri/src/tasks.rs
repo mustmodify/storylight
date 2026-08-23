@@ -530,11 +530,17 @@ fn pace_for(band: Band) -> Duration {
     }
 }
 
-/// Pause a heavy action as its resource's current health calls for (see
+/// Pause a heavy action as the machine's current pressure calls for (see
 /// [`pace_for`]). Call it between units of work, on a blocking thread.
-pub fn pace(resource: Resource) {
+///
+/// Pressure means CPU and memory here, not `gate_score`'s storage score. That
+/// score is free space, and pausing can't make a full disk emptier. It would
+/// only slow an import onto a nearly-full drive for the whole run (ui-lhf
+/// review of b874a48). An import hashes every file, so CPU is a real
+/// pressure for it, and so is memory.
+pub fn pace() {
     let band = match crate::health::latest() {
-        Some(h) => gate_score(&h, resource).band(),
+        Some(h) => storylight_metrics::worst([h.processor.score, h.memory.score]).band(),
         None => Band::Unknown,
     };
     let d = pace_for(band);
