@@ -1379,7 +1379,15 @@ pub fn collection_quality_progress(
                 // acceptability score (docs/design/best-of-stack.md). The sharpness
                 // read is a cache hit — frame_issues just populated it.
                 let best_region = sharpness_cached(&path_str).map(|s| s.best_region);
-                let rank_score = rank_score_for(&path_str, best_region);
+                // The rank score's 320 px thumbnail is the SAME one the grid and
+                // the fingerprint already made, cached under the canonical path
+                // (`from_path`). walkdir's spelling (`…/shoot\img.cr3`) hashed to
+                // a different key, so this decoded every frame's embedded JPEG
+                // again and kept a second copy (#165). The sharpness cache keeps
+                // its existing key on purpose: changing it re-decodes every
+                // collection once.
+                let canon = storylight_ingest::pathkey::from_path(p);
+                let rank_score = rank_score_for(&canon, best_region);
                 progress.fetch_add(1, Relaxed);
                 Some((name, FrameQuality { score, rank_score, issues }))
             })
