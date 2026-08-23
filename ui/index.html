@@ -58,7 +58,7 @@
        flex item allowed to shrink below its content just overflows its own box
        and paints over its neighbour. The breadcrumb absorbs the squeeze
        instead (it ellipsizes, which the tabs cannot). */
-    nav { flex: 0 0 auto; }
+    header nav { flex: 0 0 auto; }
     header .icon-btn { flex: 0 0 auto; }
     /* The top nav is three things (JW 2026-08-23): **branding**, the **major
        sections**, and **status**. Nothing about the open photo belongs here —
@@ -74,13 +74,18 @@
     @media (max-width: 900px) { #rescan { display: none; } }
     .brand { font-weight: 600; letter-spacing: .04em; }
     .brand span { color: var(--accent); }
-    nav { display: flex; gap: 4px; margin-left: 8px; }
-    nav button {
+    /* Scoped to `header` on purpose (2026-08-23). These were bare `nav` element
+       selectors, written when the header held the only <nav> in the document —
+       so the moment Develop got a nav of its own it inherited `margin-left: 8px`
+       and `flex: 0 0 auto`, which indented it 8 px and stopped it stretching, and
+       it came out 15 px narrower than the buttons beneath it. */
+    header nav { display: flex; gap: 4px; margin-left: 8px; }
+    header nav button {
       background: none; border: 0; color: var(--dim);
       font: inherit; padding: 6px 12px; border-radius: 5px; cursor: pointer;
     }
-    nav button:hover { background: var(--raised); color: var(--text); }
-    nav button.active { background: var(--raised); color: var(--accent); }
+    header nav button:hover { background: var(--raised); color: var(--text); }
+    header nav button.active { background: var(--raised); color: var(--accent); }
     .spacer { flex: 1; }
     .icon-btn {
       background: none; border: 1px solid var(--line); color: var(--dim);
