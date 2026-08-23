@@ -29,6 +29,19 @@
          the pinning, inserting the banner pushed the view into an implicit
          third row and the banner ate the whole screen. */
       grid-template-rows: 44px auto 1fr;
+      /* ONE column, pinned to the window — `minmax(0, 1fr)`, never a bare
+         `auto`/`1fr`. A grid track's automatic minimum is its content's
+         min-content width, so with an implicit `auto` column the body grew to
+         the WIDEST row's min-content and every other row grew with it. The
+         header is that widest row (brand + four tabs + Tasks/Rescan/settings +
+         the health pill ≈ 770 px), so narrowing the window past that pushed the
+         Develop slider panel clean off the right edge — and `overflow: hidden`
+         meant you could not even scroll to it. Measured before the fix: at a
+         520 px window the body laid out 771 px wide and the panel's right edge
+         sat 251 px past the window. `minmax(0, …)` lets the column shrink with
+         the window and makes the header's own overflow the header's problem,
+         which it now handles below. */
+      grid-template-columns: minmax(0, 1fr);
       user-select: none;
       overflow: hidden;
     }
@@ -36,7 +49,27 @@
       grid-row: 1;
       display: flex; align-items: center; gap: 16px;
       padding: 0 14px; border-bottom: 1px solid var(--line);
+      /* The header is what used to set the whole app's minimum width. It may
+         now shrink: the brand and the view tabs are the parts worth keeping,
+         so everything else gives way first. */
+      min-width: 0;
     }
+    /* The view tabs never shrink — they are how you leave the screen, and a
+       flex item allowed to shrink below its content just overflows its own box
+       and paints over its neighbour. The breadcrumb absorbs the squeeze
+       instead (it ellipsizes, which the tabs cannot). */
+    nav { flex: 0 0 auto; }
+    header .icon-btn { flex: 0 0 auto; }
+    /* What the header gives up, in order, as the window narrows. The budget at
+       the app's 900 px minimum: brand 62 + tabs 286 + Tasks 49 + Rescan 59 +
+       settings 30 + health 137, plus ~112 of gaps — which leaves about 129 px
+       for a breadcrumb that wants 278. Something has to go, so it goes
+       deliberately rather than by being squeezed into illegibility.
+       "System Health:" becomes just its pill (the number is the information;
+       the words are not), then Rescan hides — it is a rare action and lives
+       nowhere else only by habit. */
+    @media (max-width: 1050px) { #health-label { font-size: 0; gap: 0; } }
+    @media (max-width: 980px) { #rescan { display: none; } }
     .brand { font-weight: 600; letter-spacing: .04em; }
     .brand span { color: var(--accent); }
     nav { display: flex; gap: 4px; margin-left: 8px; }
@@ -101,12 +134,22 @@
     .view.active { display: grid; }
 
     /* develop */
-    #view-develop { grid-template-columns: 1fr 300px; }
-    #viewport { background: #101012; }
+    /* The panel DOCKS RIGHT and stays on screen at any window size. Two halves
+       to that: `minmax(0, 1fr)` lets the photo column shrink below its
+       content's minimum (a bare `1fr` cannot), and `minmax(0, 300px)` gives the
+       panel 300 px when there is room and lets it narrow instead of sliding off
+       when there is not. A fixed `300px` track plus a `1fr` that will not
+       shrink is what put the sliders past the right edge. */
+    #view-develop { grid-template-columns: minmax(0, 1fr) minmax(0, 300px); }
+    #viewport { background: #101012; min-width: 0; }
     aside {
       background: var(--panel); border-left: 1px solid var(--line);
       padding: 14px; display: flex; flex-direction: column; gap: 16px;
       overflow-y: auto;
+      /* Without this an over-wide child (the histogram canvas has a 600 px
+         intrinsic width) would set the panel's minimum and re-create the
+         overflow one level down. */
+      min-width: 0; overflow-x: hidden;
     }
     button.primary {
       background: var(--accent); color: #1a1408; border: 0; border-radius: 4px;
@@ -260,7 +303,15 @@
     .done-card .msg { margin-right: auto; }
     .done-card .msg small { display: block; color: var(--dim); }
 
-    .dev-nav { display: flex; gap: 8px; align-items: center; color: var(--dim); }
+    /* The breadcrumb is the header's biggest item and the reason the Develop
+       panel used to slide off the right edge. `max-width` on a `.crumb` caps how
+       wide it may GROW, but a flex item's automatic minimum is its content, so
+       three long names still contributed ~635 px of min-content and the header
+       demanded ~1100 px at a 900 px window (the enforced minimum). `min-width:0`
+       at both levels is what actually lets them ellipsize — which is what the
+       `text-overflow` here was always for. */
+    .dev-nav { display: flex; gap: 8px; align-items: center; color: var(--dim);
+      flex: 0 1 auto; min-width: 0; overflow: hidden; }
     .dev-nav button {
       background: var(--raised); border: 1px solid var(--line); color: var(--text);
       border-radius: 5px; padding: 3px 9px; font: inherit; cursor: pointer;
@@ -270,12 +321,32 @@
     .dev-nav .pos { font-variant-numeric: tabular-nums; min-width: 62px; text-align: center; }
     /* Breadcrumbs: Collection › Stack › filename. Collection/Stack are text
        buttons (navigate); the filename is the current, non-clickable leaf. */
-    .dev-nav .crumbs { display: flex; align-items: center; gap: 5px; min-width: 0; }
+    .dev-nav .crumbs { display: flex; align-items: center; gap: 5px; min-width: 0; overflow: hidden; }
     .dev-nav .crumb {
       background: none; border: 0; color: var(--dim); padding: 3px 5px; font: inherit;
       cursor: pointer; border-radius: 4px; max-width: 240px; overflow: hidden;
       text-overflow: ellipsis; white-space: nowrap;
+      min-width: 0; flex: 0 1 auto;
     }
+    /* The filename is the crumb worth keeping when space runs out — it says
+       which photo you are editing — so the two ancestors give way first. That
+       ordering is what the lopsided shrink factors buy: flexbox shrinks items
+       in proportion to them, so at 100-to-1 the collection and stack names are
+       almost entirely gone before the filename loses a character. Every one of
+       them must still be *able* to shrink, though — an item that refuses
+       overflows its own box and paints over the position readout instead. */
+    .dev-nav .crumb:not(.crumb-current) { flex-shrink: 100; }
+    .dev-nav .crumb.crumb-current { flex-shrink: 1; max-width: 200px; }
+    /* Past the squeeze there is simply not room for the whole path, and a
+       filename ground down to 10 px is worse than no path at all. Drop the two
+       ancestors and keep what identifies the photo: the back arrow, the
+       filename, and the position. Nothing is lost — ← still returns, and the
+       crumbs come back the moment the window does. */
+    @media (max-width: 1150px) {
+      .dev-nav .crumb:not(.crumb-current), .dev-nav .crumb-sep { display: none; }
+    }
+    .dev-nav .pos { flex: 0 0 auto; }
+    .dev-nav > button { flex: 0 0 auto; }
     .dev-nav .crumb:hover { color: var(--text); background: var(--raised); }
     .dev-nav .crumb.crumb-current { color: var(--text); cursor: default; background: none; }
     .dev-nav .crumb-sep { color: var(--faint); flex: 0 0 auto; }
