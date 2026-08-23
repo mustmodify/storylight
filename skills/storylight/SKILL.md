@@ -36,10 +36,11 @@ the Storylight repo.
 | Tool | Use it to | Cost |
 |---|---|---|
 | `current_screen_type` | see what the user is looking at in the app | instant |
-| `list_collections` | get `collection_id`s (start here) | instant |
+| `list_collections` | get `collection_id`s, with each shoot's frame count, dates, stacks and whether tags are ready (start here) | instant |
 | `list_frames` | enumerate a collection's filenames, flags, camera-fact tags; filter `flag:"pick"` etc. | catalog only, fast |
 | `list_catalog_sheets` | a collection's stacks in shoot order: `stack_id`, name, size, first-last frame (singles listed apart) | fast |
 | `get_sheet` | **see** frames as a numbered contact sheet (image + key) - a pile (`stack_id`), chosen `filenames`, or a whole-shoot sample (`collection_id` + `stride`) | ~10 s cold, 2-4 s warm |
+| `get_crop` | **loupe**: a 100% crop of one frame at x/y, to check focus by eye | embedded JPEG, ~1 s |
 | `rank_stack` | order a pile by sharpness + tone, mark the winner or a tie | ~1-1.5 s per frame cold; fast warm |
 | `get_frame_metrics` | quality of named frames + a grade histogram of them | decodes (cached) |
 | `search_by_tag` | find frames by tag (`night`, `underexposed`, `blown-highlights`, `telephoto`...) | fast |
@@ -75,8 +76,8 @@ Tags only exist after the collection has been opened in the app once.
    acceptability grade is sharpness-only and **misreads two kinds of photo**:
    low-texture scenes (fog, haze, sky) and **shallow depth of field or shots
    through a crowd** (the blurred foreground drags it down) - sharp frames
-   grade D/F. When a frame looks good at 700+ px, trust your eyes over the
-   grade, and tell the user focus is unconfirmed (there is no 100% view yet).
+   grade D/F. When a grade is in doubt, look: `get_crop` on the eyes or the
+   subject shows it at 100%, and your eyes outrank the grade.
 4. **Render.** `render_frames {collection_id, filenames, out_dir, long_edge}`,
    plus `min_score` only when step 3's histogram says the grades mean something
    for this shoot. Report skipped frames to the user; don't drop silently.

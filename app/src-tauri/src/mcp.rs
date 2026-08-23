@@ -370,13 +370,60 @@ fn list_collections(cat: &Catalog) -> Result<Value, String> {
     if rows.is_empty() {
         return Ok(text_reply("The catalog has no collections yet.".into()));
     }
-    let mut out = String::from("collection_id | name | path
-");
+    let mut out = String::from(
+        "collection_id | name | frames | dates | stacks | tags | path\n",
+    );
+    let mut unopened = 0;
     for (uuid, path, name) in rows {
-        out.push_str(&format!("{uuid} | {name} | {}
-", pathkey::display(&path)));
+        let s = cat.photo_summary_in(&path).map_err(|e| e.to_string())?;
+        let (stacks, singles) = cat.pile_counts(&uuid).map_err(|e| e.to_string())?;
+        if s.photos == 0 {
+            unopened += 1;
+        }
+        out.push_str(&format!(
+            "{uuid} | {name} | {} | {} | {} | {} | {}\n",
+            if s.photos == 0 { "-".to_string() } else { s.photos.to_string() },
+            fmt_date_range(s.captured),
+            if stacks + singles == 0 {
+                "-".to_string()
+            } else {
+                format!("{stacks} (+{singles} single)")
+            },
+            match (s.photos, s.indexed) {
+                (0, _) => "-".to_string(),
+                (n, i) if i >= n => "yes".to_string(),
+                (n, i) => format!("{i}/{n}"),
+            },
+            pathkey::display(&path)
+        ));
+    }
+    out.push_str(
+        "\nframes, dates, stacks and tags come from the catalog, so they fill in once a \
+         collection has been opened in Storylight: '-' means not yet. frames counts the photos \
+         the catalog has seen, which is fewer than the folder holds until it has been opened \
+         (a 1 is usually a flag carried in from a sidecar). dates = EXIF capture range. tags = \
+         whether the index pass has read every frame (list_frames and search_by_tag need it).\n",
+    );
+    if unopened > 0 {
+        out.push_str(&format!("{unopened} collection(s) have not been opened yet.\n"));
     }
     Ok(text_reply(out))
+}
+
+/// A collection's capture range as dates: one day, or "first to last".
+fn fmt_date_range(range: Option<(i64, i64)>) -> String {
+    use chrono::TimeZone;
+    let day = |s: i64| {
+        chrono::Local
+            .timestamp_opt(s, 0)
+            .single()
+            .map(|t| t.format("%Y-%m-%d").to_string())
+    };
+    match range.map(|(lo, hi)| (day(lo), day(hi))) {
+        Some((Some(a), Some(b))) if a == b => a,
+        Some((Some(a), Some(b))) => format!("{a} to {b}"),
+        _ => "-".into(),
+    }
 }
 
 fn list_catalog_sheets(cat: &Catalog, collection_id: &str) -> Result<Value, String> {
@@ -963,6 +1010,37 @@ fn list_frames(
 /// size" has no resource behind it. Writes files (never the catalog), so it keeps
 /// the server's catalog-read-only stance; the decode is `storylight_ingest`'s
 /// embedded-preview-first path (raw fallback), orientation applied.
+/// The loupe (#162): a 100% crop of one frame, so focus can be checked by eye
+/// rather than taken from a sharpness grade.
+fn get_crop(cat: &Catalog, collection_id: &str, filename: &str, x: f32, y: f32, size: u32) -> Result<Value, String> {
+    use base64::Engine;
+    let dir = collection_dir(cat, collection_id)?;
+    let src = std::path::Path::new(&dir).join(filename);
+    if !src.is_file() {
+        return Err(format!("{filename} is not in this collection (see list_frames)."));
+    }
+    let (jpeg, (w, h), (left, top)) =
+        storylight_ingest::preview_crop_jpeg(&src.to_string_lossy(), x, y, size).map_err(|e| e.to_string())?;
+    let side = (w.min(h)).min(size.max(64));
+    let key = format!(
+        "{filename} - a {side}x{side} px crop at 100% from the {w}x{h} frame, top-left at ({left}, {top}) \
+         = {:.0}%-{:.0}% across, {:.0}%-{:.0}% down. Source: the camera's embedded full-size JPEG \
+         (in-camera sharpening), so judge focus from it, not fine raw detail. Move with x/y (0-1).\n",
+        left as f32 / w as f32 * 100.0,
+        (left + side) as f32 / w as f32 * 100.0,
+        top as f32 / h as f32 * 100.0,
+        (top + side) as f32 / h as f32 * 100.0,
+    );
+    Ok(json!({ "content": [
+        { "type": "text", "text": key },
+        {
+            "type": "image",
+            "mimeType": "image/jpeg",
+            "data": base64::engine::general_purpose::STANDARD.encode(&jpeg)
+        }
+    ]}))
+}
+
 fn render_frames(
     cat: &Catalog,
     collection_id: &str,
@@ -1186,6 +1264,17 @@ fn respond(msg: &Value, ctx: &McpCtx) -> Option<Value> {
                     .unwrap_or_default()
             };
 
+            // Tools that decode images run one at a time across all connected
+            // sessions: each can hold a full-size frame or two in memory and a
+            // core busy, and several sessions at once would crowd JW's machine
+            // (principle 2). Catalog-only tools stay concurrent.
+            static HEAVY: std::sync::Mutex<()> = std::sync::Mutex::new(());
+            let _heavy = matches!(
+                name,
+                Some("get_sheet" | "get_crop" | "rank_stack" | "get_frame_metrics" | "render_frames")
+            )
+            .then(|| HEAVY.lock().unwrap_or_else(|p| p.into_inner()));
+
             let result = match name {
                 Some("current_screen_type") => Ok(text_reply(current_screen(&ctx.screen))),
                 Some("list_collections") => list_collections(&ctx.catalog),
@@ -1275,6 +1364,23 @@ fn respond(msg: &Value, ctx: &McpCtx) -> Option<Value> {
                         )
                     }
                     None => Err("collection_id is required (see list_collections).".into()),
+                },
+                Some("get_crop") => match (text("collection_id"), text("filename")) {
+                    (Some(id), Some(name)) => {
+                        let frac = |k: &str| {
+                            args.and_then(|a| a.get(k)).and_then(|v| v.as_f64()).unwrap_or(0.5).clamp(0.0, 1.0) as f32
+                        };
+                        get_crop(
+                            &ctx.catalog,
+                            id,
+                            name,
+                            frac("x"),
+                            frac("y"),
+                            int("size").unwrap_or(1024).clamp(64, 1600) as u32,
+                        )
+                    }
+                    (None, _) => Err("collection_id is required (see list_collections).".into()),
+                    (_, None) => Err("filename is required (one frame, e.g. '_T1A7392.CR3').".into()),
                 },
                 Some("render_frames") => match text("collection_id") {
                     Some(id) => {
@@ -1418,8 +1524,8 @@ pub fn serve_pipe(ctx: McpCtx) {
     // TYPE/MODE flags live under System::Pipes.
     use windows::Win32::Storage::FileSystem::PIPE_ACCESS_DUPLEX;
     use windows::Win32::System::Pipes::{
-        ConnectNamedPipe, CreateNamedPipeW, PIPE_READMODE_BYTE, PIPE_TYPE_BYTE,
-        PIPE_UNLIMITED_INSTANCES, PIPE_WAIT,
+        ConnectNamedPipe, CreateNamedPipeW, PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS,
+        PIPE_TYPE_BYTE, PIPE_UNLIMITED_INSTANCES, PIPE_WAIT,
     };
     // Must match crates/mcp-proxy. NT object namespace — not %APPDATA%-redirected.
     const PIPE_NAME: PCWSTR = w!(r"\\.\pipe\storylight-mcp");
@@ -1430,7 +1536,8 @@ pub fn serve_pipe(ctx: McpCtx) {
             CreateNamedPipeW(
                 PIPE_NAME,
                 PIPE_ACCESS_DUPLEX,
-                PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT,
+                // Local relays only; the pipe is never meant to be reached over SMB.
+                PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
                 PIPE_UNLIMITED_INSTANCES,
                 65536,
                 65536,
@@ -1450,8 +1557,9 @@ pub fn serve_pipe(ctx: McpCtx) {
         // raced in) is success, so we ignore the result like the UI pipe does.
         let _ = unsafe { ConnectNamedPipe(handle, None) };
         // Own the handle as a std File for line-framed JSON-RPC I/O; dropping it
-        // when the client disconnects closes this instance. Meanwhile the loop
-        // has already made a fresh instance for the next client.
+        // when the client disconnects closes this instance. The loop makes the
+        // next instance as soon as this one is handed off, so a client arriving
+        // in that gap finds none or a busy one; the relay retries briefly.
         let file = unsafe { std::fs::File::from_raw_handle(handle.0 as _) };
         let conn_ctx = ctx.clone();
         let spawned = std::thread::Builder::new()

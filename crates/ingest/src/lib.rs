@@ -452,6 +452,54 @@ pub fn preview_rgba8(path: &str) -> Result<(Vec<u8>, u32, u32)> {
 }
 
 fn preview_rgba8_inner(path: &str) -> Result<(Vec<u8>, u32, u32)> {
+    let rgb = oriented_preview_rgb(path)?;
+    // Cap the preview to a screen-sensible size. The embedded JPEG is full-res
+    // (a CR3 is ~45 MP = a 179 MB RGBA texture); uploading that per open thrashed
+    // a RAM-limited machine into a lockup. ~2048 px is sharper than any viewport
+    // and ~11 MB — the full render (still sharper) swaps in a moment later.
+    const MAX_PREVIEW_PX: u32 = 2048;
+    let dyn_rgb = image::DynamicImage::ImageRgb8(rgb);
+    let dyn_rgb = if dyn_rgb.width().max(dyn_rgb.height()) > MAX_PREVIEW_PX {
+        dyn_rgb.thumbnail(MAX_PREVIEW_PX, MAX_PREVIEW_PX)
+    } else {
+        dyn_rgb
+    };
+    let rgba = dyn_rgb.into_rgba8();
+    let (w, h) = (rgba.width(), rgba.height());
+    Ok((rgba.into_raw(), w, h))
+}
+
+/// A 100% crop of a frame's full-resolution embedded preview, as JPEG bytes —
+/// the loupe (#162): a square of `size` px centred at (`cx`, `cy`), given as
+/// fractions of the oriented frame (0.5, 0.5 = the centre), clamped to stay
+/// inside it. Returns the JPEG plus the full frame's (width, height) and the
+/// crop's top-left corner in pixels. The preview is the camera's own JPEG (its
+/// sharpening and noise reduction), so it confirms focus, not raw detail.
+pub fn preview_crop_jpeg(path: &str, cx: f32, cy: f32, size: u32) -> Result<(Vec<u8>, (u32, u32), (u32, u32))> {
+    let path = path.to_string();
+    let _quiet = PanicQuiet::new();
+    let run = || -> Result<_> {
+        let rgb = oriented_preview_rgb(&path)?;
+        let (w, h) = (rgb.width(), rgb.height());
+        // Not `clamp`: it panics when a tiny image is under the 64 px floor.
+        let side = size.max(64).min(w.min(h));
+        let left = ((cx.clamp(0.0, 1.0) * w as f32) as i64 - side as i64 / 2).clamp(0, (w - side) as i64) as u32;
+        let top = ((cy.clamp(0.0, 1.0) * h as f32) as i64 - side as i64 / 2).clamp(0, (h - side) as i64) as u32;
+        let crop = image::imageops::crop_imm(&rgb, left, top, side, side).to_image();
+        drop(rgb);
+        let mut out = Vec::new();
+        image::DynamicImage::ImageRgb8(crop).write_to(&mut std::io::Cursor::new(&mut out), image::ImageFormat::Jpeg)?;
+        Ok((out, (w, h), (left, top)))
+    };
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(run)) {
+        Ok(result) => result,
+        Err(_) => anyhow::bail!("preview extract panicked (corrupt or unusual raw metadata)"),
+    }
+}
+
+/// The frame's embedded preview (or the image itself) at full size, rotated
+/// upright by its EXIF orientation.
+fn oriented_preview_rgb(path: &str) -> Result<image::RgbImage> {
     let p = Path::new(path);
     let ext = ext_of(p).unwrap_or_default();
     // rawler hands back a DynamicImage from its own (older) `image` version, so
@@ -474,26 +522,12 @@ fn preview_rgba8_inner(path: &str) -> Result<(Vec<u8>, u32, u32)> {
     // Embedded previews are stored unrotated; bake in EXIF orientation so the
     // viewport shows it with no transform (the 5/7 transposes are rare and left
     // upright, matching the thumbnail path).
-    let rgb = match orientation_of(p) {
+    Ok(match orientation_of(p) {
         3 => image::imageops::rotate180(&rgb),
         6 => image::imageops::rotate90(&rgb),
         8 => image::imageops::rotate270(&rgb),
         _ => rgb,
-    };
-    // Cap the preview to a screen-sensible size. The embedded JPEG is full-res
-    // (a CR3 is ~45 MP = a 179 MB RGBA texture); uploading that per open thrashed
-    // a RAM-limited machine into a lockup. ~2048 px is sharper than any viewport
-    // and ~11 MB — the full render (still sharper) swaps in a moment later.
-    const MAX_PREVIEW_PX: u32 = 2048;
-    let dyn_rgb = image::DynamicImage::ImageRgb8(rgb);
-    let dyn_rgb = if dyn_rgb.width().max(dyn_rgb.height()) > MAX_PREVIEW_PX {
-        dyn_rgb.thumbnail(MAX_PREVIEW_PX, MAX_PREVIEW_PX)
-    } else {
-        dyn_rgb
-    };
-    let rgba = dyn_rgb.into_rgba8();
-    let (w, h) = (rgba.width(), rgba.height());
-    Ok((rgba.into_raw(), w, h))
+    })
 }
 
 /// EXIF orientation, read from headers only. Embedded thumbnails are stored

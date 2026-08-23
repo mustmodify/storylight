@@ -219,8 +219,8 @@ fn apply_stored(mut groupings: Vec<lib::Grouping>, path: &str, d: &Decoration) -
 
 /// Pick up state carried in XMP sidecars (LR-authored or our own, e.g. after
 /// a catalog rebuild) for files the catalog has no fresher row for. Quiet
-/// unless something was actually seeded.
-fn seed_sidecars(cat: &storylight_catalog::Catalog, dir: &str) {
+/// unless something was actually seeded. Used on open and after an import.
+pub(crate) fn seed_sidecars(cat: &storylight_catalog::Catalog, dir: &str) {
     if let Ok((flags, edits)) = cat.seed_dir_from_sidecars(Path::new(dir)) {
         if flags + edits > 0 {
             crate::applog::proc(&format!(
@@ -928,12 +928,7 @@ pub fn home_data(cat: tauri::State<'_, CatalogState>) -> HomeData {
             .iter()
             .find(|(p, ..)| p.eq_ignore_ascii_case(path))
             .map(|(_, n, ..)| n.clone())
-            .or_else(|| {
-                PathBuf::from(path)
-                    .file_name()
-                    .map(|s| s.to_string_lossy().into_owned())
-            })
-            .unwrap_or_else(|| path.to_string())
+            .unwrap_or_else(|| ing::pathkey::display_name(path))
     };
     let grouping_names = cat.0.names(SCOPE).unwrap_or_default();
 
@@ -1233,10 +1228,7 @@ pub fn library_new_pile(
     }
     // Make sure the collection is registered (a no-op when it already is) so
     // the pile has a row to hang off.
-    let folder_name = PathBuf::from(&path)
-        .file_name()
-        .map(|s| s.to_string_lossy().into_owned())
-        .unwrap_or_else(|| path.clone());
+    let folder_name = ing::pathkey::display_name(&path);
     cat.0.collection_add(&path, &folder_name, "registered").map_err(err)?;
     cat.0
         .pile_create(&path, &files, name.as_deref())

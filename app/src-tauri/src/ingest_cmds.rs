@@ -274,7 +274,7 @@ pub async fn ingest_import(
             .map_err(err)?;
         // Sidecars that rode along with the files (an LR-managed folder, or a
         // re-import) seed flags/edits for photos we know nothing about yet.
-        let _ = cat.0.seed_dir_from_sidecars(&PathBuf::from(&record.destination));
+        crate::library_cmds::seed_sidecars(&cat.0, &record.destination);
     }
 
     Ok(ImportResult { outcome, record })
