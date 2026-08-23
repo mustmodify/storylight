@@ -1,7 +1,7 @@
 # Messaging for changes, and undo
 
-Status: **flags converted and undoable (2026-08-23)**; pile edits, names,
-labels and Develop still to move. Code: `crates/bus` (Requests),
+Status (2026-08-23): **flags, pile edits and pile/single names are requests and
+undoable**; labels, collection cover and Develop still to move. Code: `crates/bus` (Requests),
 `app/src-tauri/src/mutations/`, schema v13 (`crates/catalog/src/schema.rs`).
 
 ## Why this exists
@@ -83,8 +83,12 @@ MCP update_frame ── bus().call("flag/set", …) ─────────�
 
 ## Not done yet (in order)
 
-1. Pile edits (`library_update_pile`, name, cover, split/merge leftovers) →
-   requests + history.
+1. ~~Pile edits and names~~ — done: `pile/update` (before/after snapshots of
+   every touched pile; undo brings a dissolved pile back with its own uuid) and
+   `pile/name` (names row + the pile's own name). Undo checks JW's message ids
+   *and* that the piles/name still look as the step left them, because
+   re-clustering and Reset rewrite piles outside the history. Still to move:
+   collection cover; the dead merge/split commands (#43).
 2. Develop → per-image history scope (replaces the in-memory snapshots; #81).
 3. Colour labels, recycle (Recycle Bin already covers undo there), import
    (not undoable by design).

@@ -215,8 +215,8 @@ best-first — both reuse the library's existing `rank_score`/acceptability scor
 and `render_frames` (export orientation-corrected, web-sized JPEGs from the raws,
 with an optional `min_score` quality gate). `get_sheet` shows a pile, chosen
 frames, or a stride sample of a whole collection, capped and paged at 30 tiles. `update_frame` is the first **write** — set/clear a
-frame's pick/reject flag, mirroring `library_set_flag` and republishing `flag/set`
-on the bus — and it carries an `Actor`/`SeqId` origin (attribution + a chaining id;
+frame's pick/reject flag by sending the same `flag/set` request the culling UI
+sends, so it is recorded in the library history and undoable — and it carries an `Actor`/`SeqId` origin (attribution + a chaining id;
 @docs/design/task-system.md §5). All hosted in the running app
 (`app/src-tauri/src/mcp.rs`); flag attribution is carried but not yet stored
 (TODO #55).

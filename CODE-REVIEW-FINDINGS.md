@@ -102,8 +102,8 @@ reviewers. Line numbers were verified against the working tree at review time.
 
 ## Noted, not bugs
 
-- (#39) `library_set_flag`'s inline `if ms > 20.0` before `applog::perf`
-  (`library_cmds.rs:~867`) is deliberate, not a re-implementation: `perf`
+- (#39) The flag path's inline `if ms > 20.0` before `applog::perf`
+  (now `app/src-tauri/src/mutations/flag.rs`, the `flag/set` receiver) is deliberate, not a re-implementation: `perf`
   logs an INFO line on every call under budget, and culling fires this per
   keystroke, so the gate keeps the log quiet unless the budget is blown.
 
