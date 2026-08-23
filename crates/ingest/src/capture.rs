@@ -241,12 +241,6 @@ pub fn read_exif(p: &Path) -> Option<ExifFacts> {
     })
 }
 
-/// The Develop Info tab's "Technical" card: everything the camera recorded about
-/// how the shot was taken, as ready-to-show (label, value) rows in a
-/// photographer's reading order. Only rows the file actually carries are
-/// returned — no "—" padding. Read live from the file's header (milliseconds;
-/// no pixel decode) rather than from the catalog's stored `ExifFacts`, because
-/// it shows more than the index needs to store. Raws only, like [`read_exif`].
 /// Every label [`read_shot_info`] can emit. The UI orders the Technical card by
 /// these exact strings (`TECH_FIELDS_DEFAULT` in `ui/develop.js`), so renaming
 /// one here without there would silently drop that row to the bottom and lose
@@ -256,6 +250,12 @@ pub const SHOT_INFO_LABELS: [&str; 18] = [
     "Flash", "White bal.", "Distance", "Size", "File", "Serial", "Location", "Artist", "Copyright",
 ];
 
+/// The Develop Info tab's "Technical" card: everything the camera recorded about
+/// how the shot was taken, as ready-to-show (label, value) rows in a
+/// photographer's reading order. Only rows the file actually carries are
+/// returned — no "—" padding. Read live from the file's header (milliseconds;
+/// no pixel decode) rather than from the catalog's stored `ExifFacts`, because
+/// it shows more than the index needs to store. Raws only, like [`read_exif`].
 pub fn read_shot_info(p: &Path) -> Option<Vec<(String, String)>> {
     let (meta, dims) = raw_metadata(p)?;
     let ex = &meta.exif;
