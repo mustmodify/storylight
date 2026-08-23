@@ -6,3 +6,6 @@ dist/
 *.slcat-shm
 .DS_Store
 Thumbs.db
+
+# Reference clones for algorithm research (docs/design/masking.md); disposable
+.research/

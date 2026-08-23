@@ -42,12 +42,22 @@ sample → orientation → white balance → exposure → highlights/shadows/whi
        → display encode
 ```
 
-Parameters travel as six `vec4`s in a 96-byte uniform; the Rust side
-(`PipelineParams`) packs them and the UI (@ui/develop.js) sends only the fields
-it changed. Everything here is per-pixel on purpose. **Texture, Clarity, Dehaze,
-sharpening and denoise are deliberately absent** — they need neighbouring pixels,
-so they belong in their own blur/convolution passes, not a line in this shader.
-The UI shows them greyed rather than faking them.
+Parameters travel as **seven `vec4`s in a 112-byte uniform** (`Params` in
+@crates/pipeline/src/shaders/pipeline_common.wgsl — 24 live floats in 28 slots,
+so it is effectively full); the Rust side (`PipelineParams`) packs them and the
+UI (@ui/develop.js) sends only the fields it changed. Anything needing a
+per-mask parameter set will need a storage buffer rather than more uniform
+(@docs/design/masking.md §5).
+
+Most of that shader is per-pixel on purpose. **Texture, Clarity, Dehaze and
+Encrisp are the exceptions and they are real now**: `load_image` box-downsamples
+the working image into a **mip chain** after demosaic (@crates/pipeline/src/shaders/mipgen.wgsl),
+and the display shader reads it with `textureSampleLevel` at a nonzero LOD as a
+genuine local-contrast reference — not a per-pixel fake. Encrisp is a second,
+spatially adaptive dehaze (dark-channel-prior-style) that estimates transmission
+per pixel from that same pyramid. **Sharpening and denoise are still absent** —
+they need their own neighbour pass, and the Detail panel is shown greyed rather
+than faked.
 
 ## Orientation
 
@@ -116,6 +126,11 @@ contact-sheet tiles; its math and the shader's must stay in lockstep.
 (Edits *do* persist now — per photo in the catalog, saved on slider release,
 restored before first paint, mirrored to XMP; see @docs/architecture/data.md.)
 
-- Any neighbour-pixel op (see above).
-- Crop/geometry, masks, HDR merge — all specced (@docs/SPEC.md §6–8), none built.
-- 1:1 / zoom; it renders at fit-view proxy resolution only.
+- Sharpening and denoise — the remaining neighbour-pixel ops (see above).
+- Crop/geometry, masks, HDR merge — all specced (@docs/SPEC.md §6–8), none
+  built. Geometry and masking are now scoped into @TODO.md **#141–#151**, with
+  the research and the recommended shape in @docs/design/masking.md; the item
+  blocking both is **#141**, drawing handles and overlays over a native Win32
+  child window that ignores DOM z-index entirely.
+- 1:1 / zoom **and pan** — it renders at fit-view proxy resolution only, so
+  panning is engine work (@TODO.md #145), not a UI knob.
