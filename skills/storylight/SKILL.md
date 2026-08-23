@@ -46,8 +46,9 @@ the Storylight repo.
 | `list_capture_times` | diagnose a wrong date (EXIF vs file time) | fast |
 | `render_frames` | export oriented, web-sized JPEGs; `min_score` skips soft frames | decodes; seconds per frame on a cold raw |
 | `update_frame` | set/clear pick/reject flags | **writes the user's catalog** (one undoable step) |
-| `list_history` | see recent library changes, who made them, applied or undone | fast |
-| `undo` / `redo` | step the library history, exactly like Ctrl+Z / Ctrl+Shift+Z | **writes** - undoes the newest change whoever made it, the user's included |
+| `create_pile` / `update_pile` / `delete_pile` | make a stack from frames; add, remove, merge stacks, rename; dissolve one (photos untouched) | **writes** (each call one undoable step) |
+| `list_history` | see recent library changes, who made them, applied or undone; with `collection_id` + `filename`, one photo's Develop edits | fast |
+| `undo` / `redo` | step the library history, exactly like Ctrl+Z / Ctrl+Shift+Z; with `collection_id` + `filename`, that photo's Develop history | **writes** - undoes the newest change whoever made it, the user's included |
 
 Tags only exist after the collection has been opened in the app once.
 
@@ -72,7 +73,11 @@ and listed by `list_frames`; the user's judgement outranks a score. Only call
 `update_frame` when the user asked you to flag - each call is one step in the
 library history (shown as "Claude: ..."), so it can be undone, but it is their
 catalog. Before `undo`, check `list_history`: the newest step may be the
-user's, not yours.
+user's, not yours. The same goes for stacks: reorganise them
+(`create_pile` / `update_pile` / `delete_pile`) only when asked, and prefer
+one `update_pile` call per intended change (e.g. `merge_stacks` plus a rename)
+so the user can undo it as a unit. A frame lives in one stack at most, so adding
+it to a stack takes it out of its old one.
 
 **Images come from Storylight.** Don't extract embedded JPEGs, decode raws,
 rotate or montage images yourself; if the photos aren't in Storylight yet, ask

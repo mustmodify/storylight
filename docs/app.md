@@ -217,9 +217,11 @@ with an optional `min_score` quality gate). `get_sheet` shows a pile, chosen
 frames, or a stride sample of a whole collection, capped and paged at 30 tiles. `update_frame` is the first **write** — set/clear a
 frame's pick/reject flag by sending the same `flag/set` request the culling UI
 sends, so it is recorded in the library history and undoable — and it carries an `Actor`/`SeqId` origin (attribution + a chaining id;
-@docs/design/task-system.md §5). All hosted in the running app
-(`app/src-tauri/src/mcp.rs`); flag attribution is carried but not yet stored
-(TODO #55).
+@docs/design/task-system.md §5). `create_pile` / `update_pile` / `delete_pile`
+let an assistant reorganise stacks through the same `pile/update` and
+`pile/name` requests, and `list_history` / `undo` / `redo` step the library
+history (or, given a photo, its Develop history) — every assistant write lists
+as "assistant" there. All hosted in the running app (`app/src-tauri/src/mcp.rs`).
 
 ### Develop (`crates/pipeline`, `ui/develop.js`)
 

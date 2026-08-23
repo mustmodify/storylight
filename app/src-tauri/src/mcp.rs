@@ -96,6 +96,189 @@ id | when (unix) | who | what | state
     Ok(text_reply(out))
 }
 
+/// The history scope a history tool addresses: one photo's Develop history when
+/// `collection_id` + `filename` name a photo, else `scope` (default: the library).
+fn history_scope(
+    cat: &Catalog,
+    scope: Option<&str>,
+    collection_id: Option<&str>,
+    filename: Option<&str>,
+) -> Result<String, String> {
+    match (collection_id, filename) {
+        (Some(id), Some(f)) => {
+            let dir = collection_dir(cat, id)?;
+            let p = std::path::Path::new(&dir).join(f);
+            if !p.is_file() {
+                return Err(format!("{f} is not in this collection. Use list_frames."));
+            }
+            Ok(crate::mutations::develop::scope(&p.to_string_lossy()))
+        }
+        (None, Some(_)) | (Some(_), None) => {
+            Err("To address one photo's Develop history pass both collection_id and filename.".into())
+        }
+        (None, None) => Ok(scope.unwrap_or(crate::mutations::history::LIBRARY).to_string()),
+    }
+}
+
+// ------------------------------------------------------------- pile writes
+//
+// Assistant pile edits (TODO #55b) send exactly the requests the culling UI
+// sends — `pile/update` and `pile/name` — tagged `actor: assistant`. So each is
+// one step in the library history ("Claude: …"), undoable by Ctrl+Z or the
+// `undo` tool, and every screen showing the collection repaints from the
+// `pile/changed` fact. Nothing here writes the catalog directly.
+
+fn bus_request(topic: &str, payload: Value) -> Result<Value, String> {
+    storylight_bus::bus().call(
+        storylight_bus::Message::backend(topic, payload),
+        std::time::Duration::from_secs(30),
+    )
+}
+
+/// Name (or clear the name of) the pile `uuid` in `dir`. The name is keyed by
+/// the grouping key the UI shows the pile under, so it is looked up rather
+/// than built here.
+fn name_pile(cat: &Catalog, dir: &str, uuid: &str, name: &str) -> Result<(), String> {
+    let groupings = crate::library_cmds::read_piles(cat, dir)?;
+    let key = groupings
+        .iter()
+        .find(|g| g.uuid.as_deref() == Some(uuid))
+        .map(|g| g.key.clone())
+        .ok_or_else(|| format!("Stack {uuid} was not found in its collection after the edit."))?;
+    bus_request(
+        crate::mutations::name::TOPIC,
+        json!({ "key": key, "name": name, "actor": Actor::Assistant }),
+    )?;
+    Ok(())
+}
+
+/// A pile's collection folder, from its first member.
+fn pile_dir(pile: &storylight_catalog::PileDetail) -> Result<String, String> {
+    pile.paths
+        .first()
+        .and_then(|p| pathkey::parent(p))
+        .map(str::to_string)
+        .ok_or_else(|| format!("Stack {} has no frames.", pile.uuid))
+}
+
+fn check_members(dir: &str, names: &[String]) -> Result<(), String> {
+    let missing: Vec<&str> = names
+        .iter()
+        .filter(|f| !std::path::Path::new(dir).join(f).is_file())
+        .map(String::as_str)
+        .collect();
+    if missing.is_empty() {
+        Ok(())
+    } else {
+        Err(format!("Not found in this collection: {}. Use list_frames.", missing.join(", ")))
+    }
+}
+
+fn create_pile(cat: &Catalog, collection_id: &str, filenames: &[String], name: Option<&str>) -> Result<Value, String> {
+    if filenames.is_empty() {
+        return Err("filenames is required: the frames that make up the new stack.".into());
+    }
+    let dir = collection_dir(cat, collection_id)?;
+    check_members(&dir, filenames)?;
+    let reply = bus_request(
+        crate::mutations::pile::TOPIC,
+        json!({ "path": dir, "uuid": Value::Null, "images": filenames, "actor": Actor::Assistant }),
+    )?;
+    let uuid = reply.get("uuid").and_then(Value::as_str).ok_or("the pile request returned no stack id")?.to_string();
+    if let Some(n) = name.filter(|n| !n.trim().is_empty()) {
+        name_pile(cat, &dir, &uuid, n)?;
+    }
+    Ok(text_reply(format!(
+        "Created stack {uuid} with {} frame(s){}. Frames were taken out of any stack they were in \
+         (a frame is in one stack at most). One undoable step in the library history.",
+        filenames.len(),
+        name.map(|n| format!(", named \"{n}\"")).unwrap_or_default()
+    )))
+}
+
+/// Change a pile's members and/or name. Membership is computed here as one new
+/// set — (replace, or current) + add + merged stacks − remove — and sent as one
+/// request, so the whole edit is one undo step.
+#[allow(clippy::too_many_arguments)]
+fn update_pile(
+    cat: &Catalog,
+    stack_id: &str,
+    replace: Option<Vec<String>>,
+    add: &[String],
+    remove: &[String],
+    merge_stacks: &[String],
+    name: Option<&str>,
+) -> Result<Value, String> {
+    let Some(pile) = cat.pile_by_uuid(stack_id).map_err(|e| e.to_string())? else {
+        return Err(format!("No stack with id {stack_id}. Use list_catalog_sheets."));
+    };
+    let dir = pile_dir(&pile)?;
+    let membership_change =
+        replace.is_some() || !add.is_empty() || !remove.is_empty() || !merge_stacks.is_empty();
+    if !membership_change && name.is_none() {
+        return Err("Nothing to change: pass filenames / add_filenames / remove_filenames / merge_stacks and/or name.".into());
+    }
+
+    let mut summary = Vec::new();
+    if membership_change {
+        let mut set: Vec<String> = replace.unwrap_or_else(|| pile.files.clone());
+        let mut merged = 0;
+        for other in merge_stacks {
+            if other == stack_id {
+                continue;
+            }
+            let Some(o) = cat.pile_by_uuid(other).map_err(|e| e.to_string())? else {
+                return Err(format!("No stack with id {other} to merge. Use list_catalog_sheets."));
+            };
+            if pile_dir(&o)? != dir {
+                return Err(format!("Stack {other} is in a different collection; stacks only merge within one."));
+            }
+            set.extend(o.files);
+            merged += 1;
+        }
+        set.extend(add.iter().cloned());
+        set.retain(|f| !remove.contains(f));
+        set.sort();
+        set.dedup();
+        if set.is_empty() {
+            return Err("That would leave the stack empty. To dissolve it, use delete_pile.".into());
+        }
+        check_members(&dir, &set)?;
+        bus_request(
+            crate::mutations::pile::TOPIC,
+            json!({ "path": dir, "uuid": stack_id, "images": set, "actor": Actor::Assistant }),
+        )?;
+        summary.push(format!("now {} frame(s) (was {})", set.len(), pile.files.len()));
+        if merged > 0 {
+            summary.push(format!("merged {merged} stack(s) in - they no longer exist"));
+        }
+    }
+    if let Some(n) = name {
+        name_pile(cat, &dir, stack_id, n)?;
+        summary.push(if n.trim().is_empty() { "name cleared".into() } else { format!("named \"{}\"", n.trim()) });
+    }
+    Ok(text_reply(format!(
+        "Stack {stack_id}: {}. Each change is one undoable step in the library history.",
+        summary.join("; ")
+    )))
+}
+
+fn delete_pile(cat: &Catalog, stack_id: &str) -> Result<Value, String> {
+    let Some(pile) = cat.pile_by_uuid(stack_id).map_err(|e| e.to_string())? else {
+        return Err(format!("No stack with id {stack_id}. Use list_catalog_sheets."));
+    };
+    let dir = pile_dir(&pile)?;
+    bus_request(
+        crate::mutations::pile::TOPIC,
+        json!({ "path": dir, "uuid": stack_id, "images": Value::Null, "actor": Actor::Assistant }),
+    )?;
+    Ok(text_reply(format!(
+        "Dissolved stack {stack_id}: its {} frame(s) are now unstacked (no photo is deleted or changed). \
+         One undoable step in the library history.",
+        pile.files.len()
+    )))
+}
+
 /// Undo or redo one step, by sending the same request Ctrl+Z / Ctrl+Shift+Z do.
 fn history_step(scope: &str, redo: bool) -> Result<Value, String> {
     let topic = if redo { crate::mutations::history::REDO } else { crate::mutations::history::UNDO };
@@ -1137,15 +1320,35 @@ fn respond(msg: &Value, ctx: &McpCtx) -> Option<Value> {
                     }
                     None => Err("collection_id is required (see list_collections).".into()),
                 },
-                Some("list_history") => list_history(
-                    &ctx.catalog,
-                    text("scope").unwrap_or(crate::mutations::history::LIBRARY),
-                    int("limit").unwrap_or(20).clamp(1, 500) as usize,
-                ),
-                Some(t @ ("undo" | "redo")) => history_step(
-                    text("scope").unwrap_or(crate::mutations::history::LIBRARY),
-                    t == "redo",
-                ),
+                Some("list_history") => {
+                    history_scope(&ctx.catalog, text("scope"), text("collection_id"), text("filename")).and_then(
+                        |scope| list_history(&ctx.catalog, &scope, int("limit").unwrap_or(20).clamp(1, 500) as usize),
+                    )
+                }
+                Some(t @ ("undo" | "redo")) => {
+                    history_scope(&ctx.catalog, text("scope"), text("collection_id"), text("filename"))
+                        .and_then(|scope| history_step(&scope, t == "redo"))
+                }
+                Some("create_pile") => match text("collection_id") {
+                    Some(id) => create_pile(&ctx.catalog, id, &strings("filenames"), text("name")),
+                    None => Err("collection_id is required (see list_collections).".into()),
+                },
+                Some("update_pile") => match text("stack_id") {
+                    Some(id) => update_pile(
+                        &ctx.catalog,
+                        id,
+                        args.and_then(|a| a.get("filenames")).map(|_| strings("filenames")),
+                        &strings("add_filenames"),
+                        &strings("remove_filenames"),
+                        &strings("merge_stacks"),
+                        text("name"),
+                    ),
+                    None => Err("stack_id is required (see list_catalog_sheets).".into()),
+                },
+                Some("delete_pile") => match text("stack_id") {
+                    Some(id) => delete_pile(&ctx.catalog, id),
+                    None => Err("stack_id is required (see list_catalog_sheets).".into()),
+                },
                 other => {
                     return err(-32602, format!("Unknown tool: {}", other.unwrap_or("<none>")))
                 }
@@ -1271,5 +1474,77 @@ mod tests {
         }
         drop(ctx);
         let _ = std::fs::remove_dir_all(&dir);
+
+        // Run here, not as its own #[test]: the bus is process-global, and the
+        // no-argument `undo` above must not reach receivers registered below.
+        assistant_pile_edits_round_trip_through_history();
+    }
+
+    /// Call a tool the way the relay does; the reply's text, and whether the
+    /// tool flagged it as an error.
+    fn call(ctx: &McpCtx, name: &str, args: Value) -> (String, bool) {
+        let msg = json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":name,"arguments":args}});
+        let r = respond(&msg, ctx).unwrap();
+        let res = &r["result"];
+        (res["content"][0]["text"].as_str().unwrap_or("").to_string(), res["isError"] == json!(true))
+    }
+
+    /// TODO #55b: create -> merge + rename -> dissolve through the MCP tools,
+    /// each an assistant-attributed library-history step, and `undo` walks it
+    /// back — against a temp catalog with the real mutation receivers.
+    fn assistant_pile_edits_round_trip_through_history() {
+        let root = std::env::temp_dir().join(format!("sl-mcp-piles-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let coll = root.join("shoot");
+        std::fs::create_dir_all(&coll).unwrap();
+        for f in ["a.jpg", "b.jpg", "c.jpg", "d.jpg"] {
+            std::fs::write(coll.join(f), b"x").unwrap();
+        }
+        let cat = Arc::new(Catalog::open_at(&root.join("t.slcat"), None, None).unwrap().0);
+        let coll_path = pathkey::canon_keep_case(&coll.to_string_lossy());
+        cat.collection_add(&coll_path, "Shoot", "registered").unwrap();
+        let (cid, ..) = cat.collections_with_ids().unwrap().into_iter().next().unwrap();
+        crate::mutations::init(cat.clone());
+        let ctx = McpCtx { catalog: cat.clone(), screen: Default::default() };
+        let piles = || cat.piles_with_ids(cat.collection_row_for_uuid(&cid).unwrap().unwrap()).unwrap();
+
+        let (t, e) = call(&ctx, "create_pile", json!({"collection_id": cid, "filenames": ["a.jpg", "b.jpg"]}));
+        assert!(!e, "create_pile failed: {t}");
+        let (t, e) = call(&ctx, "create_pile", json!({"collection_id": cid, "filenames": ["c.jpg"]}));
+        assert!(!e, "{t}");
+        assert_eq!(piles().len(), 2);
+        let ab = piles().into_iter().find(|p| p.2.len() == 2).unwrap().0;
+        let c = piles().into_iter().find(|p| p.2.len() == 1).unwrap().0;
+
+        // Merge c in and add d, in one call -> one pile of four.
+        let (t, e) = call(&ctx, "update_pile", json!({"stack_id": ab, "merge_stacks": [c], "add_filenames": ["d.jpg"]}));
+        assert!(!e, "update_pile failed: {t}");
+        assert_eq!(piles().len(), 1);
+        assert_eq!(piles()[0].2.len(), 4);
+
+        let (_, e) = call(&ctx, "update_pile", json!({"stack_id": ab, "remove_filenames": ["a.jpg","b.jpg","c.jpg","d.jpg"]}));
+        assert!(e, "emptying a pile must be refused (use delete_pile)");
+
+        let (t, e) = call(&ctx, "update_pile", json!({"stack_id": ab, "name": "Sunset"}));
+        assert!(!e, "rename failed: {t}");
+        assert_eq!(piles()[0].1.as_deref(), Some("Sunset"));
+        call(&ctx, "undo", json!({}));
+        assert_eq!(piles()[0].1, None, "undo clears the name again");
+
+        let (t, e) = call(&ctx, "delete_pile", json!({"stack_id": ab}));
+        assert!(!e, "{t}");
+        assert!(piles().is_empty());
+
+        // The history names the assistant, and undo walks it back step by step.
+        let (t, _) = call(&ctx, "list_history", json!({}));
+        assert!(t.contains("assistant"), "history should attribute the edits: {t}");
+        call(&ctx, "undo", json!({}));
+        assert_eq!(piles().len(), 1, "undo restores the dissolved pile");
+        assert_eq!(piles()[0].2.len(), 4);
+        call(&ctx, "undo", json!({}));
+        assert_eq!(piles().len(), 2, "undo splits the merge back out");
+
+        drop(ctx);
+        let _ = std::fs::remove_dir_all(&root);
     }
 }
