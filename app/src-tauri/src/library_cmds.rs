@@ -105,6 +105,7 @@ pub fn library_child_collections(
                 end: c.end,
                 sample: sample_frames(&p, 6),
                 stacks: scene_samples(&p, 4, 120),
+                portrait: None, // no catalog handle here; the UI probes as before
                 path: c.path,
                 name: c.name,
             })
@@ -501,6 +502,12 @@ pub async fn library_scan_progress(
     use std::sync::Arc;
     use tauri::Emitter;
 
+    // The bar the user is already looking at said "Grouping 0 / N photos by
+    // similarity" throughout this seed, which is a lie: nothing is being grouped
+    // yet, and on a big folder the sidecar read is the slowest part of entering
+    // a collection (#113). Name the phase instead; the UI swaps the label and
+    // shows an indeterminate bar until real progress starts arriving.
+    let _ = app.emit("library://scan-phase", (scan_id.unwrap_or(0), "sidecars"));
     seed_sidecars(&cat.0, &path);
     // Names/merges/splits/piles ARE editable mid-scan (the partial UI is
     // deliberately fully interactive), so decoration is re-fetched for every
@@ -509,6 +516,7 @@ pub async fn library_scan_progress(
     let deco = Arc::new(fetch_decoration(&cat.0, &path)?);
     let cat_for_ticker = cat.0.clone();
     let total = count_media(&path);
+    let _ = app.emit("library://scan-phase", (scan_id.unwrap_or(0), "grouping"));
     let sid = scan_id.unwrap_or(0);
     let name = crate::applog::base(&path).to_string();
     let t0 = std::time::Instant::now();
@@ -798,6 +806,25 @@ pub fn library_flags(
     cat.0.flags_under(&dir).map_err(err)
 }
 
+/// Stored display-oriented dimensions for photos under a collection folder,
+/// keyed by canonical path, as `[width, height]` (#141). The UI loads this
+/// beside `library_flags` when a collection opens and uses it instead of
+/// probing thumbnails for their aspect. Absent for anything the EXIF pass has
+/// not reached; callers keep a fallback.
+#[tauri::command]
+pub fn library_dims(
+    cat: tauri::State<'_, CatalogState>,
+    dir: String,
+) -> Result<std::collections::BTreeMap<String, [u32; 2]>, String> {
+    Ok(cat
+        .0
+        .dims_under(&dir)
+        .map_err(err)?
+        .into_iter()
+        .map(|(p, (w, h))| (p, [w, h]))
+        .collect())
+}
+
 /// Set (or, with `flag == 0`, clear) the pick/reject flag on one or more photos.
 /// Returns the flags that now apply to the given paths so the UI can repaint
 /// without a full rescan.
@@ -874,6 +901,11 @@ pub struct CollCard {
     /// Up to a few representative frames, one per stack (scene), for the tile's
     /// stack strip. Chosen cheaply by time-gap scenes for now.
     pub stacks: Vec<String>,
+    /// Is this shoot mostly portrait? From the stored, display-oriented
+    /// dimensions (#141), so the Welcome tile can pick its footprint without
+    /// loading six thumbnails off-DOM to measure them. `None` when the EXIF pass
+    /// has not reached this folder — the UI then falls back to probing.
+    pub portrait: Option<bool>,
 }
 
 fn is_media_path(p: &Path) -> bool {
@@ -1050,6 +1082,12 @@ pub fn home_data(cat: tauri::State<'_, CatalogState>) -> HomeData {
                 // Up to six per-scene nominees for the tile's strip; smaller
                 // tiles show fewer.
                 stacks: scene_samples(p, 6, 120),
+                // One aggregate over the stored dimensions replaces six off-DOM
+                // thumbnail loads per tile (#141); None until the EXIF pass runs.
+                portrait: match cat.0.orientation_counts_under(p) {
+                    Ok((pt, ls)) if pt + ls > 0 => Some(pt > ls),
+                    _ => None,
+                },
             }
         })
         .collect();

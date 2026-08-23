@@ -693,7 +693,22 @@ impl Catalog {
         // transaction back and leaves the JSON in place, so this retries.
         if let Some(ledger) = ledger_json {
             if ledger.exists() && cat.meta_get("migrated_from")?.is_none() {
-                migrate::migrate_from_ledger(&cat, ledger)?;
+                // Record what came across. The counts were being computed and
+                // dropped (#105), which meant a one-shot, once-per-user
+                // migration of everything the app knows left no evidence of
+                // what it moved — exactly the thing you want in the log when
+                // somebody reports that a name or a pile went missing.
+                if let Some(s) = migrate::migrate_from_ledger(&cat, ledger)? {
+                    let _ = cat.meta_set(
+                        "migrated_summary",
+                        &format!(
+                            "{} collection(s), {} import(s), {} name(s), {} merge(s), \
+                             {} split(s), {} pile(s) ({} skipped), {} flag(s), {} recent(s)",
+                            s.collections, s.imports, s.names, s.merges, s.splits,
+                            s.piles, s.piles_skipped, s.flags, s.recents
+                        ),
+                    );
+                }
             }
             // Crash-after-commit-before-rename: complete the rename.
             if ledger.exists() && cat.meta_get("migrated_from")?.is_some() {
@@ -1008,6 +1023,72 @@ impl Catalog {
             }
         };
         Ok(rows.into_iter().map(|(p, f)| (pathkey::canon(&p), f)).collect())
+    }
+
+    /// Stored, display-oriented pixel dimensions for photos under a collection
+    /// folder, keyed by canonical path (#141). The EXIF pass writes these
+    /// (schema v12) with the rotation already applied, so `height > width` means
+    /// portrait and no caller has to re-consult the orientation tag.
+    ///
+    /// Exists so the UI can stop *probing* aspect ratios — loading a thumbnail
+    /// off-DOM just to read `naturalWidth` — which cost a visible reflow on
+    /// every drawer open and every Welcome render. Same sargable prefix range as
+    /// [`Self::flags_under`]; rows with no dimensions yet are simply absent, and
+    /// callers keep their old fallback for those.
+    pub fn dims_under(&self, dir: &str) -> Result<BTreeMap<String, (u32, u32)>> {
+        let prefix = pathkey::dir_prefix(dir);
+        let conn = self.reader();
+        let row = |r: &rusqlite::Row| -> rusqlite::Result<(String, u32, u32)> {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+        };
+        const COLS: &str = "SELECT path, width, height FROM photos \
+                            WHERE width IS NOT NULL AND height IS NOT NULL AND width > 0 AND height > 0";
+        let rows: Vec<(String, u32, u32)> = match prefix_upper(&prefix) {
+            // Bound to a local before the block ends: the prepared statement is
+            // a temporary, and the `MappedRows` borrowing it must be collected
+            // and dropped while it is still alive.
+            Some(upper) => {
+                let mut st = conn.prepare(&format!("{COLS} AND path >= ?1 AND path < ?2"))?;
+                let v = st.query_map([&prefix, &upper], row)?.collect::<rusqlite::Result<Vec<_>>>()?;
+                v
+            }
+            None => {
+                let mut st = conn.prepare(COLS)?;
+                let v = st.query_map([], row)?.collect::<rusqlite::Result<Vec<_>>>()?;
+                v
+            }
+        };
+        Ok(rows.into_iter().map(|(p, w, h)| (pathkey::canon(&p), (w, h))).collect())
+    }
+
+    /// Is a collection mostly portrait? `(portrait, landscape)` counts from the
+    /// stored display-oriented dimensions (#141).
+    ///
+    /// The Welcome grid used to answer this by loading up to six of the
+    /// collection's thumbnails off-DOM on every render just to read their
+    /// `naturalWidth` — real image decodes, for a layout decision, on a screen
+    /// that is meant to paint instantly. One aggregate replaces all of them.
+    /// `(0, 0)` means the EXIF pass has not reached this folder; callers should
+    /// keep whatever default they had.
+    pub fn orientation_counts_under(&self, dir: &str) -> Result<(u32, u32)> {
+        let prefix = pathkey::dir_prefix(dir);
+        let conn = self.reader();
+        const COLS: &str = "SELECT \
+             SUM(CASE WHEN height > width THEN 1 ELSE 0 END), \
+             SUM(CASE WHEN width >= height THEN 1 ELSE 0 END) \
+             FROM photos WHERE width > 0 AND height > 0";
+        let row = |r: &rusqlite::Row| -> rusqlite::Result<(Option<u32>, Option<u32>)> {
+            Ok((r.get(0)?, r.get(1)?))
+        };
+        let (p, l) = match prefix_upper(&prefix) {
+            Some(upper) => conn.query_row(
+                &format!("{COLS} AND path >= ?1 AND path < ?2"),
+                [&prefix, &upper],
+                row,
+            )?,
+            None => conn.query_row(COLS, [], row)?,
+        };
+        Ok((p.unwrap_or(0), l.unwrap_or(0)))
     }
 
     /// Set (or clear, with 0) the flag on one photo path. One UPSERT.

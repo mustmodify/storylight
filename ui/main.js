@@ -14,12 +14,38 @@ const esc = (s) =>
     ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c])
   );
 
+/// File version per path — the frame's `epoch` (its mtime in seconds), which
+/// every `Frame` the backend sends already carries. Used only to version the
+/// thumbnail URL below; unknown paths simply get no version.
+const thumbVersions = new Map();
+
+/// Record the versions of a batch of frames (anything with `path` and `epoch`).
+/// Called wherever a frame list lands, so `thumbSrc` can stay a plain
+/// path-in/URL-out helper at its ~13 call sites instead of every one of them
+/// having to thread a version it mostly doesn't have.
+function noteThumbVersions(frames) {
+  if (!frames) return;
+  for (const f of frames) {
+    if (f && f.path && f.epoch != null) thumbVersions.set(f.path, f.epoch);
+  }
+}
+
 /// Thumbnail URL on the thumb:// protocol (the webview addresses it as
 /// http://thumb.localhost/). The on-disk JPEG cache serves it; the browser's
 /// image cache handles eviction. Interpolated into HTML, so pass through esc()
 /// there — the URL contains "&".
-const thumbSrc = (path, px = 320) =>
-  `http://thumb.localhost/?path=${encodeURIComponent(path)}&px=${px}`;
+///
+/// `v` is the file's mtime. The response is served `immutable`, and the
+/// webview's per-document image cache dedups by URL for the life of the page —
+/// which never reloads — so without a version in the URL a file that changes on
+/// disk keeps showing its old thumbnail for the whole session even though our
+/// own disk cache (keyed by path+mtime+size) has already regenerated it.
+/// Backend side the extra parameter is ignored, so an unversioned URL still
+/// works exactly as before.
+const thumbSrc = (path, px = 320) => {
+  const v = thumbVersions.get(path);
+  return `http://thumb.localhost/?path=${encodeURIComponent(path)}&px=${px}${v != null ? `&v=${v}` : ""}`;
+};
 
 // Gate for anything that shouldn't kick off during the app's own initial
 // bootstrap (e.g. a fast collection streaming its first few partials before

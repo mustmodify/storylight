@@ -1027,6 +1027,22 @@ fn main() {
     // the interactive path (2026-08-16); it is a startup chore, so it warms at
     // below-normal priority off the open path.
     storylight_pipeline::dcp::warm_index();
+    // Trim the thumbnail cache if it has outgrown its cap (#91). A chore by
+    // every measure — nobody is waiting on it, it only touches our own
+    // disposable cache — so it gets its own low-priority thread and never holds
+    // up the window. Once per launch is enough: the cache only grows while the
+    // app is running, and a launch is the cheapest moment to notice.
+    let _ = std::thread::Builder::new().name("thumb-sweep".into()).spawn(|| {
+        let (n, bytes) = storylight_ingest::thumb_cache_sweep(
+            storylight_ingest::THUMB_CACHE_MAX_BYTES,
+        );
+        if n > 0 {
+            applog::sys(&format!(
+                "thumbnail cache swept: {n} file(s), {} MB freed",
+                bytes / (1024 * 1024)
+            ));
+        }
+    });
     tauri::Builder::default()
         // Single-instance guard, registered first so it runs before anything
         // else. A second launch triggers this callback in the *running* instance
@@ -1087,7 +1103,13 @@ fn main() {
                     applog::warn("sys", &note);
                 }
                 if let Some(from) = catalog.meta_get("migrated_from").ok().flatten() {
-                    applog::sys(&format!("catalog open (migrated from {from})"));
+                    // The counts the migration produced are stored beside the
+                    // source name (#105 — they used to be computed and dropped),
+                    // so a "my pile names are gone" report has something to read.
+                    match catalog.meta_get("migrated_summary").ok().flatten() {
+                        Some(s) => applog::sys(&format!("catalog open (migrated from {from}: {s})")),
+                        None => applog::sys(&format!("catalog open (migrated from {from})")),
+                    }
                 } else {
                     applog::sys("catalog open");
                 }
@@ -1207,6 +1229,7 @@ fn main() {
             library_cmds::library_merge_groupings,
             library_cmds::library_split_grouping,
             library_cmds::library_flags,
+            library_cmds::library_dims,
             library_cmds::library_set_flag,
             library_cmds::home_data,
             library_cmds::collection_image_counts,

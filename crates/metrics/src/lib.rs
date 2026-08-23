@@ -187,13 +187,33 @@ fn score_processor(busy: f32) -> Score {
     Score::from_points(4.0 * (1.0 - ramp(busy, 10.0, 90.0)))
 }
 
-/// Score memory by the fraction available: 4.0 with ample headroom (≥40% free),
-/// decaying to 0 as it runs out (~5%). Idle needn't be 4.0 — a genuinely tight
-/// machine reads below it, which is honest. `avail_frac` is 0.0..=1.0. (A future
-/// refinement, #47: fold in *absolute* free RAM, so a small machine reads low
-/// even at a high percentage.)
-fn score_memory(avail_frac: f32) -> Score {
-    Score::from_points(4.0 * ramp(avail_frac, 0.05, 0.40))
+/// Score memory the same way [`score_storage`] scores the disk: the **better**
+/// of a free-*fraction* ramp and an absolute free-**GiB** ramp (#47d).
+///
+/// The fraction alone was over-alarmist. JW's machine reading 3 GiB free / 24%
+/// scored a C, and 3 GiB of real headroom is not a C — nothing Storylight does
+/// needs more than a fraction of that at once, and the gate throttles chores on
+/// the strength of this number, so an over-harsh score makes the app slower for
+/// no reason. Taking the max means a roomy machine at a low percentage reads
+/// healthy while a machine genuinely down to its last gigabyte still reads low,
+/// because then *both* terms are low.
+///
+/// **Not** folding in absolute RAM to push a *small* machine's score down (the
+/// old #47b): JW reversed that on 2026-08-23 — "drop 47b if it improves grades,
+/// I was wrong". The two pulled in opposite directions, and the reason 47b is
+/// the one that goes: the score exists to decide whether to run a chore right
+/// now, and "this computer has 8 GB" is not a reason to refuse — it is a fact
+/// about the machine, not about pressure on it. A small machine under no
+/// pressure should read healthy and get on with the work.
+///
+/// `avail_frac` is 0.0..=1.0; `avail_gib` is absolute available memory.
+fn score_memory(avail_frac: f32, avail_gib: f32) -> Score {
+    let by_frac = 4.0 * ramp(avail_frac, 0.05, 0.40);
+    // Knees chosen against what Storylight actually needs at once: a Bayer plane
+    // is ~93 MB and the decode cache holds three, so a couple of gigabytes is
+    // genuine headroom, not a warning. 3 GiB free reads as a B.
+    let by_abs = 4.0 * ramp(avail_gib, 0.5, 4.0);
+    Score::from_points(by_frac.max(by_abs))
 }
 
 /// Score the working disk: 4.0 with ample room, decaying only under real
@@ -270,7 +290,7 @@ impl Monitor {
         let memory = Metric {
             kind: "memory",
             score: if total > 0 {
-                score_memory(avail_frac)
+                score_memory(avail_frac, avail as f32 / (1u64 << 30) as f32)
             } else {
                 Score::Unknown
             },
@@ -403,8 +423,22 @@ mod tests {
         assert_eq!(score_processor(90.0), Score::Points(0.0));
         assert_eq!(score_processor(50.0), Score::Points(2.0));
         // Memory: optimal with headroom, worst when nearly gone.
-        assert_eq!(score_memory(0.9), Score::Points(4.0));
-        assert_eq!(score_memory(0.05), Score::Points(0.0));
+        assert_eq!(score_memory(0.9, 32.0), Score::Points(4.0));
+        assert_eq!(score_memory(0.05, 0.4), Score::Points(0.0));
+        // #47d: a roomy machine at a low percentage is NOT unhealthy. The case
+        // that prompted this (JW, 2026-08-16): 3 GiB free at 24% used to score a
+        // C on the fraction alone; the absolute term now carries it.
+        let by_frac_only = Score::from_points(4.0 * ramp(0.24, 0.05, 0.40));
+        assert!(matches!(by_frac_only, Score::Points(p) if p < 2.5), "premise: {by_frac_only:?}");
+        match score_memory(0.24, 3.0) {
+            Score::Points(p) => assert!(p > 2.5, "3 GiB free should not read as a C: {p}"),
+            s => panic!("expected points, got {s:?}"),
+        }
+        // But a machine actually out of memory still reads low on both terms.
+        match score_memory(0.06, 0.5) {
+            Score::Points(p) => assert!(p < 1.0, "genuinely tight should read low: {p}"),
+            s => panic!("expected points, got {s:?}"),
+        }
         // Storage takes the better of a fraction ramp and an absolute-GiB ramp:
         // a small drive is judged by %, a big drive by its absolute free space.
         assert_eq!(score_storage(0.5, 0.0), Score::Points(4.0)); // small drive, plenty %

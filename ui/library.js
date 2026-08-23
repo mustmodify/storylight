@@ -166,6 +166,10 @@ async function refreshUndecodable(path, gen, rerender) {
 // Pick/reject flags for the open collection: lowercased path -> 1 (pick) or -1
 // (reject). Loaded when a collection opens; kept in sync as the user flags.
 let flagMap = {};
+// Stored, display-oriented dimensions for the open collection: lowercased path
+// -> [w, h] (#141). Loaded beside the flags; lets the drawer and the Welcome
+// grid know a frame's shape without loading a thumbnail to measure it.
+let dimsMap = {};
 // The loupe's single "current image" cursor (a filename), moved by the arrow
 // keys. Distinct from the multi-frame `frameSelection` used for piles: pick and
 // reject act on the selection if there is one, otherwise on this cursor.
@@ -508,6 +512,9 @@ async function enterCollection(c, focusFrame) {
     showKnownOrProgress();
     loadChildStrip(c);
     invoke("library_flags", { dir: c.path }).then((m) => (flagMap = m || {})).catch(() => {});
+    // Stored dimensions alongside the flags (#141) — the drawer and Welcome use
+    // them instead of probing a thumbnail for its aspect.
+    invoke("library_dims", { dir: c.path }).then((m) => (dimsMap = m || {})).catch(() => {});
     return;
   }
 
@@ -549,6 +556,7 @@ async function enterCollection(c, focusFrame) {
   const t = performance.now();
   try {
     const flagsP = invoke("library_flags", { dir: c.path }).catch(() => ({}));
+    invoke("library_dims", { dir: c.path }).then((m) => (dimsMap = m || {})).catch(() => {});
     refreshUndecodable(c.path, gen);
     setTimeout(() => refreshUndecodable(c.path, gen, true), 2500);
     const scanP = invoke("library_scan_progress", {
@@ -591,10 +599,31 @@ async function enterCollection(c, focusFrame) {
 function scanProgressHtml(count) {
   return `
     <div class="scan-progress">
-      <div class="scan-label">Grouping <b id="scan-num">0</b> / ${count} photos by similarity…</div>
+      <div class="scan-label" id="scan-label" data-count="${count}">Grouping <b id="scan-num">0</b> / ${count} photos by similarity…</div>
       <div class="scan-track"><div class="scan-fill" id="scan-fill"></div></div>
     </div>`;
 }
+
+// Opening a collection has two phases and they used to share one label, so a
+// big folder sat on "Grouping 0 / 4097 photos by similarity…" for the whole
+// sidecar read — naming a step that had not started (#113). The backend now
+// says which phase it is in; this swaps the wording, and the bar goes
+// indeterminate while there is no count to show.
+listen("library://scan-phase", (ev) => {
+  const [sid, phase] = ev.payload || [0, ""];
+  if (sid !== scanGen) return;
+  const label = $("scan-label");
+  const fill = $("scan-fill");
+  if (phase === "sidecars") {
+    if (label) label.textContent = "Reading Lightroom sidecars…";
+    if (fill) fill.classList.add("indeterminate");
+  } else if (label) {
+    // Restore the determinate label; the progress listener fills in the count.
+    const n = label.dataset.count || "";
+    label.innerHTML = `Grouping <b id="scan-num">0</b> / ${esc(n)} photos by similarity…`;
+    if (fill) fill.classList.remove("indeterminate");
+  }
+});
 
 listen("library://scan-progress", (ev) => {
   const [sid, done, total] = ev.payload || [0, 0, 0];
@@ -655,6 +684,7 @@ const LIVE_ANIM_MAX_STACKS = 60;
 /// another fly into their new home — so live regrouping reads as "images flying
 /// together into piles" rather than a blink.
 function renderCollectionLive(keepLoupe = false) {
+  noteThumbVersions(groupings.flatMap((g) => g.frames || []));
   if (!flyAnimationsReady()) {
     // The app's own bootstrap can stream a fast collection's first few
     // partials before the screen has visually settled (flyAnimationDelayMs
@@ -996,6 +1026,7 @@ function applyPartialLive(next) {
   updateGroupingMergeBar();
   paintQualityBadges();
   paintGridFlags();
+  applyFlagFilter();
   const pilesEl = document.querySelector(".collection-head .event-meta span:nth-child(3)");
   if (pilesEl) pilesEl.textContent = `${container.children.length} piles`;
 
@@ -1094,6 +1125,10 @@ function refreshLoupeAfterMove(remainingFilenames, movedRects, targetRect) {
 }
 
 function renderCollection(keepLoupe = false) {
+  // Every frame the backend sends carries its mtime as `epoch`; bank those so
+  // thumbSrc can version its URLs (#99) without threading a version through a
+  // dozen call sites that only have a path.
+  noteThumbVersions(groupings.flatMap((g) => g.frames || []));
   const c = openCollection;
   // A re-render (merge, pile, regroup) tears down any open stack loupe —
   // unless the caller is specifically preserving it (see refreshLoupeAfterMove:
@@ -1115,6 +1150,7 @@ function renderCollection(keepLoupe = false) {
         <div class="scan-track"><div class="scan-fill" id="scan-strip-fill"></div></div>
       </div>` : ""}
       <div class="actions">
+        ${flagFilterHtml()}
         <label style="display:flex;gap:8px;align-items:center;color:var(--dim)"
                title="How alike frames must look to land in the same draft pile">
           Similarity
@@ -1155,6 +1191,13 @@ function renderCollection(keepLoupe = false) {
     enterCollection(c);
   };
   $("reveal-collection").onclick = () => invoke("ingest_reveal", { path: c.path });
+  // The flag filter (#82). Delegated on the group so the three buttons share
+  // one listener and a re-render re-wires in one line.
+  const ff = $("flag-filter");
+  if (ff) ff.onclick = (e) => {
+    const b = e.target.closest("[data-filter]");
+    if (b) setFlagFilter(b.dataset.filter);
+  };
   const cs = $("check-sharpness");
   if (Object.keys(qualityScores).length) {
     cs.textContent = "Sharpness ✓";
@@ -1166,6 +1209,7 @@ function renderCollection(keepLoupe = false) {
   // Re-apply badges to any expanded grid after a re-render.
   paintQualityBadges();
   paintGridFlags();
+  applyFlagFilter();
 }
 
 // Selection lives within the currently open grouping's frame grid.
@@ -1496,10 +1540,23 @@ function wireLoupeResize(loupe, pileId) {
   handle.addEventListener("pointercancel", end);
 }
 
-// Read each frame's true aspect from its (EXIF-rotated) thumbnail and stash it on
-// the figure, relaying out as thumbs arrive. Default 1.5 (3:2) until a thumb loads.
+// Each frame's true aspect, for the justified-rows layout.
+//
+// The catalog stores display-oriented dimensions (schema v12), so the common
+// case is answered before anything paints and the drawer lays out ONCE (#141).
+// Reading `naturalWidth` off the loaded thumbnail is the fallback now, not the
+// mechanism: it only runs for frames the EXIF pass has not reached, and it is
+// what produced the visible reflow — every row re-justifying as thumbs trickled
+// in. Default 1.5 (3:2) until something better arrives.
 function probeDrawerAspects(panel) {
+  let needsLayout = false;
   panel.querySelectorAll("figure").forEach((fig) => {
+    const d = dimsMap[(fig.dataset.path || "").toLowerCase()];
+    if (d && d[0] > 0 && d[1] > 0) {
+      fig.dataset.ar = (d[0] / d[1]).toFixed(4);
+      needsLayout = true;
+      return;
+    }
     const img = fig.querySelector("img");
     if (!img) return;
     const set = () => {
@@ -1511,6 +1568,7 @@ function probeDrawerAspects(panel) {
     if (img.complete) set();
     else img.addEventListener("load", set, { once: true });
   });
+  if (needsLayout) scheduleDrawerLayout();
 }
 
 let _drawerLayoutRaf = 0;
@@ -1725,6 +1783,73 @@ function expandStack(g, stackEl) {
 
 const flagOf = (path) => flagMap[path.toLowerCase()] || 0;
 
+// --- the flag filter (#82) ----------------------------------------------
+// Flags persisted but paid off nowhere: you could mark a reject and still had
+// to look at it. This is the payoff — the cull loop's missing half.
+//
+// It filters by HIDING, never by re-rendering. Rebuilding the grid would
+// discard every in-flight thumbnail load, which is the exact failure
+// @docs/async.md records from 2026-08-09 ("a wall of blank tiles"), and it
+// would also drop the selection. So the filter only toggles a class.
+//
+// Session state, not persisted: a filter you forgot you left on is a bug
+// report ("half my photos are missing"), and re-applying it is one click.
+const FLAG_FILTERS = [
+  ["All", "all"],
+  ["Picks only", "picks"],
+  ["Hide rejects", "keep"],
+];
+let flagFilter = "all";
+
+/// Does one frame survive the filter?
+const framePasses = (path) => {
+  const f = flagOf(path);
+  return flagFilter === "all" || (flagFilter === "picks" ? f === 1 : f !== -1);
+};
+
+/// Does a whole card survive? A pile stays while any member does — hiding a
+/// pile because some of it is rejected would lose the picks inside it.
+const groupingPasses = (g) => flagFilter === "all" || (g.frames || []).some((f) => framePasses(f.path));
+
+function flagFilterHtml() {
+  return `<div class="flag-filter" id="flag-filter" role="group" aria-label="Filter by flag">${FLAG_FILTERS.map(
+    ([label, v]) =>
+      `<button type="button" data-filter="${v}" class="${v === flagFilter ? "on" : ""}">${esc(label)}</button>`
+  ).join("")}</div>`;
+}
+
+function setFlagFilter(v) {
+  flagFilter = v;
+  document.querySelectorAll("#flag-filter [data-filter]").forEach((b) => {
+    b.classList.toggle("on", b.dataset.filter === v);
+  });
+  applyFlagFilter();
+  const label = FLAG_FILTERS.find(([, k]) => k === v);
+  slog(`flag filter: ${label ? label[0] : v}`);
+}
+
+/// Apply the current filter to whatever is on screen — the collection grid and
+/// any open drawer. Called after every flag change so a frame you just rejected
+/// leaves the view immediately under "Hide rejects".
+function applyFlagFilter() {
+  const byKey = new Map(groupings.map((g) => [g.key, g]));
+  document.querySelectorAll("#library-body .grouping").forEach((n) => {
+    const g = byKey.get(n.dataset.key);
+    n.classList.toggle("filtered-out", !!g && !groupingPasses(g));
+  });
+  document.querySelectorAll(".stack-loupe .frame-panel figure").forEach((fig) => {
+    fig.classList.toggle("filtered-out", !framePasses(fig.dataset.path));
+  });
+  // Rows are justified to a target height from the frames in them, so hiding
+  // some has to re-run the layout or the drawer keeps gaps where they were.
+  if (typeof scheduleDrawerLayout === "function") scheduleDrawerLayout();
+  const empty = document.querySelector("#library-body");
+  if (empty) {
+    const anyVisible = !!empty.querySelector(".grouping:not(.filtered-out)");
+    empty.classList.toggle("all-filtered", !anyVisible && flagFilter !== "all");
+  }
+}
+
 function paintFlags(panel) {
   panel.querySelectorAll("figure").forEach((fig) => {
     const f = flagOf(fig.dataset.path);
@@ -1733,6 +1858,7 @@ function paintFlags(panel) {
     const badge = fig.querySelector(".flag-badge");
     if (badge) badge.textContent = f === 1 ? "⚑" : f === -1 ? "✕" : "";
   });
+  applyFlagFilter();
 }
 
 /// Flag the current target — the frame selection if there is one, else the
@@ -1819,6 +1945,7 @@ async function applyGridFlag(flag, keys) {
     else flagMap[p.toLowerCase()] = flag;
   }
   paintGridFlags();
+  applyFlagFilter();
   slog(`flag ${flag === 1 ? "pick" : flag === -1 ? "reject" : "clear"}: ${paths.length} frame${paths.length === 1 ? "" : "s"} (grid)`);
   try {
     await invoke("library_set_flag", { paths, flag });
@@ -3076,18 +3203,30 @@ function collectionTileSize(c) {
 /// cover frames, which an earlier version used and which are often landscape even
 /// in a portrait shoot — is what "if most files in a collection are portrait"
 /// actually needs.
-function probeOrientation(tile, samplePaths, wPort, hPort) {
+///
+/// `portrait` is the catalog's own answer, aggregated over the collection's
+/// stored display-oriented dimensions (#141). When it is there, use it and load
+/// nothing: the probe below is six real image decodes per tile on a screen whose
+/// whole job is to paint instantly. The probe stays only as the fallback for a
+/// folder the EXIF pass has not reached yet.
+function probeOrientation(tile, samplePaths, wPort, hPort, portrait) {
   if (!wPort || !hPort) return;
+  const goPortrait = () => {
+    if (tile.classList.contains("portrait")) return;
+    tile.classList.add("portrait");
+    tile.style.gridColumn = `span ${wPort}`;
+    tile.style.gridRow = `span ${hPort}`;
+  };
+  if (portrait != null) {
+    if (portrait) goPortrait();
+    return;
+  }
   const paths = (samplePaths || []).filter(Boolean).slice(0, 6);
   if (paths.length < 2) return;
   let port = 0, land = 0, done = 0;
   const decide = () => {
     const enough = done >= Math.min(3, paths.length) || done === paths.length;
-    if (enough && port > land && !tile.classList.contains("portrait")) {
-      tile.classList.add("portrait");
-      tile.style.gridColumn = `span ${wPort}`;
-      tile.style.gridRow = `span ${hPort}`;
-    }
+    if (enough && port > land) goPortrait();
   };
   paths.forEach((p) => {
     const im = new Image();
@@ -3393,7 +3532,7 @@ function renderHome() {
       el.onclick = () => openColl(coll.path);
       wireSlideshow(el, homeFrames(coll.sample));
       if (!el.classList.contains("tier-small"))
-        probeOrientation(el, (coll.sample || []).filter(homeShowable), Number(el.dataset.wport || 0), Number(el.dataset.hport || 0));
+        probeOrientation(el, (coll.sample || []).filter(homeShowable), Number(el.dataset.wport || 0), Number(el.dataset.hport || 0), coll.portrait);
     } else if (t === "filler") {
       el.onclick = () => openInDevelop(el.dataset.path);
       // A filler is disposable: if its thumbnail can't load, drop the whole tile

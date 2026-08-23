@@ -244,11 +244,21 @@ pub fn read_exif(p: &Path) -> Option<ExifFacts> {
 pub fn tags_from_exif(f: &ExifFacts) -> Vec<String> {
     let mut tags: Vec<&'static str> = Vec::new();
 
-    // A portrait EXIF orientation (a quarter turn) reads as "tall"; anything else
-    // (including unknown, usually the landscape case) as "wide".
-    match f.orientation {
-        Some(5) | Some(6) | Some(7) | Some(8) => tags.push("tall"),
-        _ => tags.push("wide"),
+    // Shape from the stored, display-oriented dimensions when we have them
+    // (schema v12): they already have the EXIF rotation applied, and they are
+    // the truth for a file whose orientation tag is missing or lying — which
+    // includes every non-raw, and CR3, whose `RawImage.orientation` reads
+    // Normal (see `exif_orientation` in the pipeline crate).
+    //
+    // Orientation is only the fallback now, for rows indexed before v12
+    // backfilled dimensions. A square frame counts as "wide": it is not tall,
+    // and something has to break the tie.
+    match (f.width, f.height) {
+        (Some(w), Some(h)) if w > 0 && h > 0 => tags.push(if h > w { "tall" } else { "wide" }),
+        _ => match f.orientation {
+            Some(5) | Some(6) | Some(7) | Some(8) => tags.push("tall"),
+            _ => tags.push("wide"),
+        },
     }
 
     // Angle of view from focal length (full-frame). Normal-ish lengths get no tag.

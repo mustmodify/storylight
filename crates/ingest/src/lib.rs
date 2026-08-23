@@ -529,6 +529,59 @@ pub fn thumb_cache_dir() -> PathBuf {
     PathBuf::from(base).join("Storylight").join("thumbs")
 }
 
+/// How large the on-disk thumbnail cache may grow before a sweep trims it.
+/// At ~45 KB a tile this is roughly 45,000 thumbnails — more than a working set
+/// and far less than the unbounded growth it replaces (#91).
+pub const THUMB_CACHE_MAX_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+
+/// Trim the thumbnail cache to `max_bytes`, oldest first. Returns
+/// `(files_removed, bytes_freed)`.
+///
+/// **Eviction order is by file mtime, i.e. when the thumbnail was generated —
+/// least-recently-*written*, not least-recently-used.** Real LRU would mean
+/// touching a file on every cache hit, which is a disk write per tile on a grid
+/// that draws hundreds of them; that trade is not worth it for a cache whose
+/// entries are all cheap to rebuild. The consequence is honest and small: a
+/// thumbnail you look at constantly can still be evicted if it is old, and it
+/// costs one decode to come back.
+///
+/// A file that vanishes mid-sweep (another process, or a racing generation) is
+/// skipped rather than failing the sweep — the cache is disposable by
+/// construction, so nothing here is worth an error.
+pub fn thumb_cache_sweep(max_bytes: u64) -> (usize, u64) {
+    let dir = thumb_cache_dir();
+    let Ok(rd) = fs::read_dir(&dir) else { return (0, 0) };
+    let mut entries: Vec<(std::time::SystemTime, u64, PathBuf)> = rd
+        .filter_map(|e| e.ok())
+        .filter_map(|e| {
+            let md = e.metadata().ok()?;
+            if !md.is_file() {
+                return None;
+            }
+            Some((md.modified().unwrap_or(std::time::UNIX_EPOCH), md.len(), e.path()))
+        })
+        .collect();
+    let total: u64 = entries.iter().map(|(_, n, _)| *n).sum();
+    if total <= max_bytes {
+        return (0, 0);
+    }
+    // Oldest first, and take the cache to 80% of the cap rather than exactly to
+    // it, so the next sweep is not immediately due again.
+    entries.sort_by_key(|(t, _, _)| *t);
+    let target = max_bytes / 5 * 4;
+    let (mut removed, mut freed) = (0usize, 0u64);
+    for (_, len, path) in entries {
+        if total - freed <= target {
+            break;
+        }
+        if fs::remove_file(&path).is_ok() {
+            removed += 1;
+            freed += len;
+        }
+    }
+    (removed, freed)
+}
+
 fn thumb_cache_key(path: &str, max_px: u32) -> Option<String> {
     let md = fs::metadata(path).ok()?;
     let mtime = md.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?;
