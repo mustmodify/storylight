@@ -83,6 +83,15 @@ This is a queue, not a log.
   list is not worth it. Reverse: add the dependency and use `is_media_path`.
 - **The ui-smoke test stub now gives the page an in-memory `localStorage`**, so
   code that remembers preferences runs in tests instead of being stubbed around.
+- **A worktree's Rust can be checked against the main checkout's build cache
+  while your app is closed** (`CARGO_TARGET_DIR=<main>/target`, `-j 2`). Why:
+  a fresh worktree has no cache, so a cold build (13 min at full speed, much
+  longer at `-j 2`) means a second ~70 GB `target/`, and copying caches is what
+  locked up your machine this morning. The cost is that main's cache briefly
+  holds the branch's build, so main is rebuilt from `main` straight after the
+  merge, as it was here (`d854796`, 53 s). Only safe while the app is closed,
+  because a running app locks the exe in that cache. Reverse: CONTRIBUTING §1's
+  cold worktree build.
 - **Overlays over Develop are tracked by name** (`suspendViewportForOverlay(on,
   name)`), so closing one of two open overlays doesn't bring the photo back over
   the other.
