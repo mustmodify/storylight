@@ -50,6 +50,40 @@ pub fn sidecar_path(media: &Path) -> PathBuf {
     media.with_extension("xmp")
 }
 
+/// Does `media` own the sidecar at `sidecar_path(media)`?
+///
+/// The name is stem-based (Lightroom's convention), so a RAW+JPEG pair —
+/// `IMG_0001.CR3` and `IMG_0001.JPG` — maps onto one `IMG_0001.xmp`. Left
+/// alone, the last writer won and a rebuild seeded one file's flag and edit
+/// onto both (CODE-REVIEW-FINDINGS.md #4, TODO #85).
+///
+/// **The raw wins** (JW, 2026-08-23): a raw always owns its sidecar; any other
+/// file owns it only when no raw shares its stem. A non-owner neither reads nor
+/// writes the sidecar — its flag and edits live in the catalog alone. Why: it
+/// is the smallest change that keeps every file's state its own, and it is what
+/// Lightroom does (it writes no sidecars for JPEGs). What would reverse it:
+/// wanting a JPEG's state to survive a catalog rebuild, which needs its own
+/// sidecar name (`IMG_0001.JPG.xmp`) — the option not taken.
+///
+/// Two non-raws sharing a stem (JPG + TIFF) still collide; nothing here picks
+/// between them.
+pub fn owns_sidecar(media: &Path) -> bool {
+    let ext = media
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.to_ascii_lowercase())
+        .unwrap_or_default();
+    if storylight_ingest::RAW_EXTS.contains(&ext.as_str()) {
+        return true;
+    }
+    // Both spellings, because on a case-sensitive filesystem `IMG_0001.CR3`
+    // and `IMG_0001.cr3` are different names (on Windows the second check is
+    // simply redundant).
+    !storylight_ingest::RAW_EXTS.iter().any(|raw| {
+        media.with_extension(raw).exists() || media.with_extension(raw.to_ascii_uppercase()).exists()
+    })
+}
+
 /// The (namespace, local, value) properties we own, for the given state.
 /// `None` values mean "remove the property" (e.g. xmpDM:good when unflagged).
 fn our_props(s: &SidecarState) -> Vec<(&'static str, &'static str, Option<String>)> {
@@ -338,7 +372,14 @@ fn merge_into_existing(original: &str, s: &SidecarState) -> Result<String> {
 }
 
 /// Write (or merge into) the sidecar for `media`. Atomic: temp + rename.
+///
+/// A no-op `Ok` when `media` does not own its sidecar (a JPEG beside its raw,
+/// see `owns_sidecar`): there is nothing to write, so the caller may mark the
+/// row clean.
 pub fn write_sidecar(media: &Path, s: &SidecarState) -> Result<()> {
+    if !owns_sidecar(media) {
+        return Ok(());
+    }
     let path = sidecar_path(media);
     let content = if path.exists() {
         let original = std::fs::read_to_string(&path)?;
@@ -470,7 +511,12 @@ fn parse_crs_number(raw: &str) -> Option<f64> {
     t.parse().ok().filter(|v: &f64| v.is_finite())
 }
 
+/// None also when `media` does not own its sidecar (`owns_sidecar`) — the
+/// file at that name belongs to its raw sibling.
 pub fn read_sidecar(media: &Path) -> Option<SidecarRead> {
+    if !owns_sidecar(media) {
+        return None;
+    }
     let path = sidecar_path(media);
     let text = std::fs::read_to_string(&path).ok()?;
     let mut reader = Reader::from_str(&text);
@@ -822,6 +868,36 @@ mod tests {
         let r = read_sidecar(&media).unwrap();
         assert_eq!(r.flag, Some(1));
         assert!(r.foreign);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// RAW+JPEG: the raw owns `IMG_0005.xmp`. Rejecting the JPEG must not
+    /// touch it, and the JPEG must not read the raw's pick back as its own
+    /// (TODO #85). A JPEG with no raw beside it keeps its sidecar.
+    #[test]
+    fn raw_wins_the_shared_sidecar() {
+        let dir = std::env::temp_dir().join(format!("sl-xmp-pair-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let raw = dir.join("IMG_0005.CR3");
+        let jpg = dir.join("IMG_0005.JPG");
+        std::fs::write(&raw, b"raw").unwrap();
+        std::fs::write(&jpg, b"jpg").unwrap();
+
+        write_sidecar(&raw, &state()).unwrap(); // picked
+        let reject = SidecarState { flag: -1, ..state() };
+        write_sidecar(&jpg, &reject).unwrap(); // must be a no-op
+
+        assert!(owns_sidecar(&raw));
+        assert!(!owns_sidecar(&jpg));
+        assert_eq!(read_sidecar(&raw).unwrap().flag, Some(1), "the JPEG overwrote the raw's pick");
+        assert!(read_sidecar(&jpg).is_none(), "the JPEG read the raw's sidecar as its own");
+
+        // Lone JPEG: no raw sibling, so it owns its sidecar as before.
+        let lone = dir.join("IMG_0006.jpg");
+        std::fs::write(&lone, b"jpg").unwrap();
+        assert!(owns_sidecar(&lone));
+        write_sidecar(&lone, &reject).unwrap();
+        assert_eq!(read_sidecar(&lone).unwrap().flag, Some(-1));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

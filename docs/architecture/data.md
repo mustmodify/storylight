@@ -187,6 +187,12 @@ don't own; unparseable ones are backed up as `.xmp.storylight-bak` first. LR
 reads `.xmp` sidecars **only for proprietary raws** — don't promise interop
 for JPEG/TIFF/DNG (those expect embedded XMP).
 
+**RAW+JPEG pairs: the raw wins** (JW, 2026-08-23; `xmp::owns_sidecar`). The
+name is stem-based, so `IMG_0001.CR3` and `IMG_0001.JPG` map onto one
+`IMG_0001.xmp`. The raw owns it; a non-raw beside a same-stem raw neither reads
+nor writes it, and its flag and edits live in the catalog only — so a rebuild
+does not recover them. Two non-raws sharing a stem (JPG + TIFF) still collide.
+
 The reader runs on import and on every library scan: files with a sidecar and
 no fresher DB row are seeded (preferring `storylight:*`, falling back to
 `xmpDM:pick`/`xmp:Label`), which is also how a rebuilt catalog recovers.

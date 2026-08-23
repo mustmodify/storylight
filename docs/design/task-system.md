@@ -778,7 +778,7 @@ unified behind `tasks::run_blocking` — `docs/async.md`).
   page" is **not** a privacy control (free-account Pages requires a public
   repo; the file listing enumerates every photo regardless). Open question
   carried over from it: index-page setting per-catalog (recommended) vs global.
-- **RAW+JPEG sidecar naming**, **the pass-2 transitive merge chain**, and the
+- **The pass-2 transitive merge chain** and the
   other items already tracked in `TODO.md` and `docs/concerns.md` are
   unaffected by this design and stay there.
 

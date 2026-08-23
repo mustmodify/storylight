@@ -25,6 +25,10 @@
 > `meta.migrated_summary` — TODO #105). **#29** is trimmed to its residue and
 > **#39** moved to "Noted, not bugs". Still-open perf items are #21 and #27.
 > Line numbers below were re-verified on this date.
+>
+> **UPDATE, 2026-08-23.** **#4** closed (the raw wins the shared sidecar —
+> TODO #85), and **#27** removed: it was measured at 2.83 ms on JW-scale data
+> and closed as not worth doing (TODO #98). Still-open perf item: #21.
 
 Adversarial multi-agent review of the GPU-demosaic / thumb:// / catalog+XMP
 commits, 2026-08-08. Ten reviewers (line-by-line, removed-behavior audit,
@@ -45,14 +49,8 @@ reviewers. Line numbers were verified against the working tree at review time.
 
 ## Tier 1 — data loss / user work destroyed
 
-4. **RAW+JPEG pairs share one sidecar and cross-contaminate.**
-   `crates/catalog/src/xmp.rs:~50` — `with_extension("xmp")` collides
-   `IMG_0001.CR3` and `IMG_0001.JPG` onto one `IMG_0001.xmp`; last writer wins
-   and seeding applies one file's flag/edit to both (a picked raw can become a
-   reject after a rebuild). Fix: LR convention is stem-based, so this needs a
-   deliberate policy — at minimum detect the pair case and prefer the raw,
-   or use `IMG_0001.JPG.xmp`-style names for non-raw media (LR ignores
-   sidecars for JPEGs anyway).
+None open. (#4, RAW+JPEG sharing one sidecar, closed 2026-08-23: the raw wins —
+`xmp::owns_sidecar`, TODO #85.)
 
 ## Tier 2 — correctness / consistency
 
@@ -74,7 +72,6 @@ reviewers. Line numbers were verified against the working tree at review time.
     compare sidecar mtime BEFORE parsing, run in spawn_blocking, and/or a
     per-dir high-water mtime. (The per-directory writes are now one
     transaction — TODO #86 — but every sidecar is still parsed first.)
-27. **piles_query is N+1** — single JOIN (`crates/catalog/src/lib.rs:~1603`).
 
 ## Tier 4 — structure / duplication (fix opportunistically)
 
