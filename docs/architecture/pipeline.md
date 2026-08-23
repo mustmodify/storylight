@@ -128,9 +128,9 @@ restored before first paint, mirrored to XMP; see @docs/architecture/data.md.)
 
 - Sharpening and denoise — the remaining neighbour-pixel ops (see above).
 - Crop/geometry, masks, HDR merge — all specced (@docs/SPEC.md §6–8), none
-  built. Geometry and masking are now scoped into @TODO.md **#141–#151**, with
+  built. Geometry and masking are now scoped into @TODO.md **#142–#152**, with
   the research and the recommended shape in @docs/design/masking.md; the item
-  blocking both is **#141**, drawing handles and overlays over a native Win32
+  blocking both is **#142**, drawing handles and overlays over a native Win32
   child window that ignores DOM z-index entirely.
 - 1:1 / zoom **and pan** — it renders at fit-view proxy resolution only, so
-  panning is engine work (@TODO.md #145), not a UI knob.
+  panning is engine work (@TODO.md #146), not a UI knob.

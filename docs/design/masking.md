@@ -1,8 +1,8 @@
 # Masking — the reference implementations, and what they imply for us
 
 Status: **research + a recommended shape, nothing built.** Closes the "fully
-open, no design" note on @TODO.md #73; the work items it produces are #146–#151,
-and the geometry ones it leans on are #141–#145.
+open, no design" note on @TODO.md #73; the work items it produces are #146–#152,
+and the geometry ones it leans on are #142–#146.
 
 Up: @docs/SPEC.md §6 (Masking & Local Adjustments) and §7 (Crop / Geometry) ·
 @docs/architecture/pipeline.md (the engine this has to fit inside).
@@ -75,10 +75,18 @@ you get **zero hits**. `blend.c` — the step that *applies* an already-finished
 mask — has 135. So darktable rasterizes every shape and runs the entire group
 algebra on the CPU, and only hands the finished mask to the GPU to blend.
 
-That is not a criticism of darktable; it is a consequence of its pixelpipe,
-where modules are CPU-first with optional OpenCL mirrors, and of masks needing to
-survive on machines with no usable GPU. But it is exactly the constraint
-**Storylight does not have**: our working image is already an `Rgba16Float`
+**That is a requirement, not sloppiness, and it is worth being exact about it**
+(JW asked; the first draft of this file was too glib). darktable's pixelpipe
+calls a module's `process_cl` only when `piece->process_cl_ready`, and falls
+back to `_pixelpipe_process_on_CPU` at three separate points
+(`src/develop/pixelpipe_hb.c` ~L3051/3088/3101). **Every module must have a
+working CPU path**; OpenCL is an optional accelerator, not the engine. darktable
+runs on machines with no usable OpenCL at all — which on Windows is common, since
+vendor OpenCL runtimes are frequently absent, stale or blacklisted. Their CPU
+mask buffers are what portability costs them.
+
+It is exactly the constraint **Storylight does not have**: @docs/SPEC.md N-1
+already requires a DX12 GPU, and our working image is already an `Rgba16Float`
 texture on a DX12 device, the display shader already runs per-pixel every slider
 tick at 0.5 ms, and we already ship a blur mip-pyramid and a histogram compute
 pass. A mask, for us, is a single-channel texture written by a compute shader
@@ -87,6 +95,18 @@ next to the image it masks — no readback, no CPU buffer, no per-shape malloc.
 So "at least as efficient as the reference" is not the bar to strain for. The bar
 is *structurally lower cost than the reference*, and the way to fail it is to
 port darktable's CPU buffers instead of its ideas.
+
+**The converse risk, which their design does cover and ours would not.** A
+GPU-only mask has no answer for the paths that are not the viewport: `slcli`
+(which already reuses the CPU `demosaic_half` for contact sheets), a future
+export that renders without a window, and @docs/SPEC.md P-4.6's standing
+promise that "a CPU fallback exists but only needs to be correct, not fast."
+So the recommendation is *not* "GPU only" — it is **GPU as the only
+interactive path, with every mask type defined as math simple enough to have an
+obvious CPU mirror**, the way `demosaic_half` mirrors `demosaic.wgsl` today and
+is held to it by a parity test. Range masks and the shape primitives all satisfy
+that trivially. The one that will not is the AI mask, and that is fine: its
+output is a cached texture, so the CPU path loads the cache or does without.
 
 ### Parametric and detail masks — the cheap "auto" nobody talks about
 
@@ -127,7 +147,7 @@ design decisions in it are worth copying outright:
    includes a **`distort_hash`: a hash of the geometry modules' parameters.**
    So moving an exposure slider does not invalidate the embedding; changing the
    **crop, rotation or perspective does.** This is a direct, hard dependency
-   from masking onto our geometry work (#141–#145): whatever we build for crop
+   from masking onto our geometry work (#142–#146): whatever we build for crop
    and rotate must be able to produce a stable hash of its parameters, and the
    mask layer must key on it. Decide it once, at the start, not after both exist.
 
@@ -190,7 +210,7 @@ Facts, checked against the code, not the docs:
   **storage buffer**, not more uniform.
 - The image is `Rgba16Float`, GPU-resident, **half-resolution and fit-view
   only**. There is no 1:1 path (#77) and no zoom or pan at all — which is why
-  "pan" is a geometry work item (#145) and not a UI nicety.
+  "pan" is a geometry work item (#146) and not a UI nicety.
 - Orientation is applied **by swizzling UVs in the shader**, so rotation by
   quarter-turns is already free. Arbitrary-angle straighten and crop are *not*
   the same thing — they change the sampled rectangle and the output aspect, so
@@ -202,7 +222,7 @@ Facts, checked against the code, not the docs:
   cursors and the red mask overlay all have to live **inside the wgpu layer**, or
   the native window has to get out of the way. @docs/SPEC.md §2 flagged this as
   the hardest engineering in the shell and said to budget real time for it — that
-  is #141, and **every** item in both groups is behind it.
+  is #142, and **every** item in both groups is behind it.
 - Edits persist as a params blob in `develop_edits` + an LR-compatible XMP
   sidecar. A mask stack is much larger and much less LR-shaped than a slider
   set; where it lives is an open decision (§6).
@@ -231,20 +251,20 @@ happens.
 
 ## 7. Sequencing
 
-Geometry has to move first, because the overlay problem (#141) blocks both
-groups and the geometry hash (#146/recommendation 6) is an input to masking:
+Geometry has to move first, because the overlay problem (#142) blocks both
+groups and the geometry hash (#147/recommendation 6) is an input to masking:
 
 ```
-#141 overlay/handles over the native viewport   ← blocks everything below
-  ├── #142 crop + aspect        #143 rotate/straighten     #144 perspective
-  ├── #145 zoom & pan (needs #77 full-res demosaic to be worth much)
-  └── #146 mask substrate (mask texture + storage buffer + overlay viz)
-        ├── #148 range masks (luminance/colour)  ← cheapest real masking
-        ├── #147 manual masks (linear, radial/ellipse, brush)
-        ├── #149 mask algebra + named/reusable/merged masks
-        ├── #151 persistence (catalog rows; XMP is a separate decision)
-        └── #150 AI masks (needs #80's ort/DirectML runtime)
+#142 overlay/handles over the native viewport   ← blocks everything below
+  ├── #143 crop + aspect        #144 rotate/straighten     #145 perspective
+  ├── #146 zoom & pan (needs #77 full-res demosaic to be worth much)
+  └── #147 mask substrate (mask texture + storage buffer + overlay viz)
+        ├── #149 range masks (luminance/colour)  ← cheapest real masking
+        ├── #148 manual masks (linear, radial/ellipse, brush)
+        ├── #150 mask algebra + named/reusable/merged masks
+        ├── #152 persistence (catalog rows; XMP is a separate decision)
+        └── #151 AI masks (needs #80's ort/DirectML runtime)
 ```
 
-Do not start #150. It sits behind the model runtime (#80), which is described in
+Do not start #151. It sits behind the model runtime (#80), which is described in
 @TODO.md as "the biggest bet here", and everything above it delivers without it.
