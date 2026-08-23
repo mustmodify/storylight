@@ -781,6 +781,11 @@ impl CatalogTx<'_> {
     /// if new; on an existing row updates only `captured_at`, so a prior flag,
     /// label, or develop edit — and the `edited_at` version token — are
     /// untouched (`captured_at` is deliberately not a `content` column, v6).
+    ///
+    /// The caller's `captured_at` is the grouping scan's file-mtime guess. It
+    /// never replaces a real EXIF capture time: when the EXIF pass has stored
+    /// one in `exif` (see [`exif_captured_at`]), that wins (TODO #165(a): the
+    /// scan used to overwrite it on every open, undoing #60).
     pub fn load_image(&self, path: &str, captured_at: Option<i64>) -> Result<()> {
         let key = pathkey::canon(path);
         let filename = Path::new(&key)
@@ -789,9 +794,13 @@ impl CatalogTx<'_> {
             .unwrap_or_else(|| key.clone());
         let coll = Catalog::collection_for_photo(&self.tx, &key);
         self.tx.execute(
-            "INSERT INTO photos(path, collection_id, filename, captured_at)
-             VALUES(?1, ?2, ?3, ?4)
-             ON CONFLICT(path) DO UPDATE SET captured_at=excluded.captured_at",
+            &format!(
+                "INSERT INTO photos(path, collection_id, filename, captured_at)
+                 VALUES(?1, ?2, ?3, ?4)
+                 ON CONFLICT(path) DO UPDATE SET
+                   captured_at=COALESCE({}, excluded.captured_at)",
+                exif_captured_at("photos.exif")
+            ),
             params![key, coll, filename, captured_at],
         )?;
         Ok(())
@@ -1653,6 +1662,36 @@ impl Catalog {
             }
         };
         Ok(rows.into_iter().map(|(p, e, s)| (pathkey::canon(&p), e, s)).collect())
+    }
+
+    /// Put back the real EXIF capture time on photos under `dir` whose
+    /// `captured_at` was overwritten by the grouping scan's file-mtime guess
+    /// (TODO #165(a)). Reads only what the EXIF pass already stored in `exif`,
+    /// with no file access, so it is cheap and idempotent. Run after the EXIF
+    /// pass. Returns how many rows changed.
+    pub fn restore_exif_capture_times(&self, dir: &str) -> Result<usize> {
+        let prefix = pathkey::dir_prefix(dir);
+        let real = exif_captured_at("exif");
+        self.transaction(|tx| {
+            let n = match prefix_upper(&prefix) {
+                Some(upper) => tx.tx.execute(
+                    &format!(
+                        "UPDATE photos SET captured_at={real} \
+                         WHERE path >= ?1 AND path < ?2 \
+                           AND {real} IS NOT NULL AND captured_at IS NOT {real}"
+                    ),
+                    [&prefix, &upper],
+                )?,
+                None => tx.tx.execute(
+                    &format!(
+                        "UPDATE photos SET captured_at={real} \
+                         WHERE {real} IS NOT NULL AND captured_at IS NOT {real}"
+                    ),
+                    [],
+                )?,
+            };
+            Ok(n)
+        })
     }
 
     /// Earliest and latest EXIF capture time (unix seconds) among photos under
@@ -2645,6 +2684,14 @@ fn prefix_upper(prefix: &str) -> Option<String> {
     let mut s = prefix[..prefix.len() - last.len_utf8()].to_string();
     s.push(next);
     Some(s)
+}
+
+/// SQL for the real EXIF capture time the EXIF pass stored inside the JSON
+/// column `col` (`ExifFacts.captured_at`, unix seconds), or NULL. `json_valid`
+/// first, so one malformed blob reads as "no EXIF time" instead of failing the
+/// whole statement (and the transaction around it).
+fn exif_captured_at(col: &str) -> String {
+    format!("(CASE WHEN json_valid({col}) THEN json_extract({col}, '$.captured_at') END)")
 }
 
 #[cfg(test)]

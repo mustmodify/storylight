@@ -659,7 +659,19 @@ async function enterCollection(c, focusFrame) {
   ensureQuality(c.path);
   // Read camera facts (EXIF) into the catalog in the background — incremental, a
   // below-normal chore. Fire-and-forget; nothing on screen waits on it.
-  invoke("library_exif", { path: c.path }).catch(() => {});
+  // When it stored anything new, re-read the dimensions: on a first visit the
+  // fetch below runs before this pass has written any, so without this the
+  // drawer probes thumbnails instead of using #141's stored sizes until the
+  // NEXT visit (#165).
+  invoke("library_exif", { path: c.path })
+    .then((n) => {
+      if (n > 0 && openCollection && openCollection.path === c.path) {
+        return invoke("library_dims", { dir: c.path }).then((m) => {
+          if (openCollection && openCollection.path === c.path) dimsMap = m || {};
+        });
+      }
+    })
+    .catch(() => {});
   // And the develop-state analysis (exposure/contrast/colour) for #120 tags —
   // also a below-normal, incremental background chore.
   invoke("library_image_stats", { path: c.path }).catch(() => {});
@@ -1416,14 +1428,17 @@ let frameAnchor = null; // filename of the last plain click, for shift-range
 
 // Sharpness scores for the open collection: filename -> 0(useless)..4(sharp).
 let qualityScores = {};
-let qualityRunning = false;
+// Collections whose sharpness pass is in flight. Per collection, not one global
+// flag: with a single flag, opening collection B while A's pass ran started
+// nothing for B (#165).
+const qualityRunning = new Set();
 
 /// Kick off (or reuse) the sharpness pass for the open collection, then repaint
 /// badges. Runs in the background — the first pass on a big collection decodes
 /// every preview, so it can take a bit; scores cache after that.
 async function ensureQuality(path) {
-  if (qualityRunning) return;
-  qualityRunning = true;
+  if (qualityRunning.has(path)) return;
+  qualityRunning.add(path);
   const btn = $("check-sharpness");
   if (btn) {
     btn.disabled = true;
@@ -1440,10 +1455,13 @@ async function ensureQuality(path) {
     if (btn) btn.textContent = "Sharpness check failed";
     console.error(e);
   } finally {
-    qualityRunning = false;
-    if (btn && qualityScores && Object.keys(qualityScores).length) {
+    qualityRunning.delete(path);
+    // The button belongs to whichever collection is open now; if that is no
+    // longer this one, its own pass owns the button.
+    const stillOpen = !openCollection || openCollection.path === path;
+    if (stillOpen && btn && qualityScores && Object.keys(qualityScores).length) {
       btn.textContent = "Sharpness ✓";
-    } else if (btn) {
+    } else if (stillOpen && btn) {
       btn.disabled = false;
     }
   }
