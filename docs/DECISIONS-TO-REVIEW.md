@@ -11,6 +11,18 @@ This is a queue, not a log.
 
 ---
 
+## JW's own decisions, relayed by sessions (2026-08-23) — recorded, being built
+
+- **Import is an action, not a chore** (JW, relayed by the docs session): *"If I
+  ask for an import, it's user-initiated. Better do it slowly but not as a
+  chore."* So import is never held at red, but it is **paced** (it slows down)
+  while its resource is red or orange. The general rule: user-initiated means
+  action, but a heavy action still gives up its *speed*, not its turn, under
+  pressure. Owner: mcp-lhf, after wt/mcp-lhf. Should become a line in README's
+  four principles once built.
+- **Chores never run at red, with no time limit; a banner appears after 15 min
+  of red** (relayed by gate-red, merged in 19415dc).
+
 ## 2026-08-23 — Develop/zoom session ("ui-lhf")
 
 ### Zoom (the easel and its context)
