@@ -98,7 +98,7 @@
   },
   {
     "name": "get_crop",
-    "description": "A loupe: a 100% (pixel-for-pixel) square crop of one frame, returned as an image, to check focus by eye - on eyes, a face, or whatever should be sharp. Use it when a sharpness grade is in doubt (a D/F on a shallow-depth-of-field portrait may be a sharp subject on a soft background) or before picking a winner from a stack. Comes from the camera's full-size embedded JPEG, so ~0.3 s, no raw decode. Place it with x/y as fractions of the upright frame; find the spot on a get_sheet tile first.",
+    "description": "A loupe: a 100% (pixel-for-pixel) square crop of one frame, returned as an image, to check focus by eye - on eyes, a face, or whatever should be sharp. Use it when a sharpness grade is in doubt (a D/F on a shallow-depth-of-field portrait may be a sharp subject on a soft background) or before picking a winner from a stack. Comes from the camera's full-size embedded JPEG, so about a second, no raw decode. Place it with x/y as fractions of the upright frame; find the spot on a get_sheet tile first.",
     "inputSchema": {
       "type": "object",
       "properties": {

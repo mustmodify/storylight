@@ -92,7 +92,7 @@ This is a queue, not a log.
 - **The loupe (#162) is a separate MCP tool, `get_crop`, not a crop mode on
   `get_sheet`.** Why: one frame, one purpose, its own small argument list
   (filename, x, y, size), and contact-sheet calls stay simple. It crops the
-  camera's full-size embedded JPEG (~0.3 s), not a raw decode, so it shows
+  camera's full-size embedded JPEG (about a second), not a raw decode, so it shows
   in-camera sharpening; good enough to confirm focus. Reverse: fold `get_crop`
   into `get_sheet` as a `crop` argument (mcp.rs + tools.json), or switch the
   source to a raw decode in `preview_crop_jpeg` (crates/ingest).

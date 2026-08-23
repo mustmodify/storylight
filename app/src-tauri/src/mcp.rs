@@ -399,9 +399,10 @@ fn list_collections(cat: &Catalog) -> Result<Value, String> {
     }
     out.push_str(
         "\nframes, dates, stacks and tags come from the catalog, so they fill in once a \
-         collection has been opened in Storylight: '-' means not yet. dates = EXIF capture \
-         range. tags = whether the index pass has read every frame (list_frames and \
-         search_by_tag need it).\n",
+         collection has been opened in Storylight: '-' means not yet. frames counts the photos \
+         the catalog has seen, which is fewer than the folder holds until it has been opened \
+         (a 1 is usually a flag carried in from a sidecar). dates = EXIF capture range. tags = \
+         whether the index pass has read every frame (list_frames and search_by_tag need it).\n",
     );
     if unopened > 0 {
         out.push_str(&format!("{unopened} collection(s) have not been opened yet.\n"));
