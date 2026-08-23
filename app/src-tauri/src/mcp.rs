@@ -109,10 +109,9 @@ fn history_scope(
     match (collection_id, filename) {
         (Some(id), Some(f)) => {
             let dir = collection_dir(cat, id)?;
-            let p = std::path::Path::new(&dir).join(f);
-            if !p.is_file() {
+            let Some(p) = frame_file(&dir, f) else {
                 return Err(format!("{f} is not in this collection. Use list_frames."));
-            }
+            };
             Ok(crate::mutations::develop::scope(&p.to_string_lossy()))
         }
         (None, Some(_)) | (Some(_), None) => {
@@ -166,7 +165,7 @@ fn pile_dir(pile: &storylight_catalog::PileDetail) -> Result<String, String> {
 fn check_members(dir: &str, names: &[String]) -> Result<(), String> {
     let missing: Vec<&str> = names
         .iter()
-        .filter(|f| !std::path::Path::new(dir).join(f).is_file())
+        .filter(|f| frame_file(dir, f).is_none())
         .map(String::as_str)
         .collect();
     if missing.is_empty() {
@@ -354,6 +353,15 @@ fn grade_histogram(label: &str, scores: &[f32]) -> String {
         out.push_str(&format!("  {g} {range} | {n:>4} {bar}\n"));
     }
     out
+}
+
+/// A frame in a collection folder, by file name: `Some` only when `name` is a
+/// bare file name (no separators, no `..`, no drive) and the file exists. So a
+/// tool can't be pointed at a file outside the collection it names.
+fn frame_file(dir: &str, name: &str) -> Option<std::path::PathBuf> {
+    let bare = std::path::Path::new(name).file_name() == Some(std::ffi::OsStr::new(name));
+    let p = std::path::Path::new(dir).join(name);
+    (bare && p.is_file()).then_some(p)
 }
 
 /// The catalog flag as the word the culling UI uses (P/X/U -> pick/reject/-).
@@ -704,8 +712,7 @@ fn get_sheet(cat: &Catalog, source: SheetSource, tile: u32, count: usize, offset
             let mut page = Vec::new();
             let mut missing = Vec::new();
             for f in filenames.iter().skip(offset).take(count) {
-                let p = std::path::Path::new(&dir).join(f);
-                if p.is_file() {
+                if let Some(p) = frame_file(&dir, f) {
                     page.push(p.to_string_lossy().into_owned());
                 } else {
                     missing.push(f.as_str());
@@ -893,8 +900,7 @@ fn get_frame_metrics(cat: &Catalog, collection_id: &str, filenames: &[String]) -
     let mut out = String::new();
     let mut accepts: Vec<f32> = Vec::new();
     for name in filenames {
-        let path = std::path::Path::new(&dir).join(name);
-        if !path.is_file() {
+        let Some(path) = frame_file(&dir, name) else {
             out.push_str(&format!("{name}: not found in this collection.\n\n"));
             continue;
         }
@@ -1005,20 +1011,14 @@ fn list_frames(
     Ok(text_reply(out))
 }
 
-/// Export named frames as oriented JPEGs at a chosen long edge into a directory,
-/// returning the written paths. The one RPC-shaped tool here: "render at this
-/// size" has no resource behind it. Writes files (never the catalog), so it keeps
-/// the server's catalog-read-only stance; the decode is `storylight_ingest`'s
-/// embedded-preview-first path (raw fallback), orientation applied.
 /// The loupe (#162): a 100% crop of one frame, so focus can be checked by eye
 /// rather than taken from a sharpness grade.
 fn get_crop(cat: &Catalog, collection_id: &str, filename: &str, x: f32, y: f32, size: u32) -> Result<Value, String> {
     use base64::Engine;
     let dir = collection_dir(cat, collection_id)?;
-    let src = std::path::Path::new(&dir).join(filename);
-    if !src.is_file() {
+    let Some(src) = frame_file(&dir, filename) else {
         return Err(format!("{filename} is not in this collection (see list_frames)."));
-    }
+    };
     let (jpeg, (w, h), (left, top)) =
         storylight_ingest::preview_crop_jpeg(&src.to_string_lossy(), x, y, size).map_err(|e| e.to_string())?;
     let side = (w.min(h)).min(size.max(64));
@@ -1041,6 +1041,11 @@ fn get_crop(cat: &Catalog, collection_id: &str, filename: &str, x: f32, y: f32, 
     ]}))
 }
 
+/// Export named frames as oriented JPEGs at a chosen long edge into a directory,
+/// returning the written paths. The one RPC-shaped tool here: "render at this
+/// size" has no resource behind it. Writes files (never the catalog), so it keeps
+/// the server's catalog-read-only stance; the decode is `storylight_ingest`'s
+/// embedded-preview-first path (raw fallback), orientation applied.
 fn render_frames(
     cat: &Catalog,
     collection_id: &str,
@@ -1060,9 +1065,9 @@ fn render_frames(
     let mut held_back: Vec<(String, f32, String)> = Vec::new();
     let mut to_render: Vec<&String> = Vec::new();
     for name in filenames {
-        let path = std::path::Path::new(&dir).join(name);
-        match min_score {
-            Some(bar) if path.is_file() => {
+        let path = frame_file(&dir, name);
+        match (min_score, path) {
+            (Some(bar), Some(path)) => {
                 let issues = storylight_library::frame_issues(&path.to_string_lossy());
                 let accept = issues.iter().map(|i| i.score).fold(4.0_f32, f32::min);
                 scores.push(accept);
@@ -1096,8 +1101,7 @@ fn render_frames(
     let mut written: Vec<(String, usize)> = Vec::new();
     let mut failed: Vec<(String, String)> = Vec::new();
     for name in to_render {
-        let src = std::path::Path::new(&dir).join(name);
-        if !src.is_file() {
+        let Some(src) = frame_file(&dir, name) else {
             failed.push((name.clone(), "not found in this collection".into()));
             continue;
         }
@@ -1173,8 +1177,7 @@ fn update_frame(
     let mut paths: Vec<String> = Vec::new();
     let mut missing: Vec<String> = Vec::new();
     for name in filenames {
-        let p = std::path::Path::new(&dir).join(name);
-        if p.is_file() {
+        if let Some(p) = frame_file(&dir, name) {
             paths.push(p.to_string_lossy().into_owned());
         } else {
             missing.push(name.clone());
@@ -1631,6 +1634,24 @@ mod tests {
         // Run here, not as its own #[test]: the bus is process-global, and the
         // no-argument `undo` above must not reach receivers registered below.
         assistant_pile_edits_round_trip_through_history();
+    }
+
+    /// A tool's filename reaches only files directly in the collection folder.
+    #[test]
+    fn frame_file_rejects_anything_but_a_bare_name() {
+        let root = std::env::temp_dir().join(format!("sl-mcp-frame-file-{}", std::process::id()));
+        let coll = root.join("shoot");
+        std::fs::create_dir_all(&coll).unwrap();
+        std::fs::write(coll.join("a.cr3"), b"x").unwrap();
+        std::fs::write(root.join("outside.cr3"), b"x").unwrap();
+        let dir = coll.to_string_lossy().into_owned();
+
+        assert!(frame_file(&dir, "a.cr3").is_some());
+        assert!(frame_file(&dir, "missing.cr3").is_none());
+        for bad in [r"..\outside.cr3", "../outside.cr3", "..", r"sub\a.cr3", "", r"C:\x.cr3"] {
+            assert!(frame_file(&dir, bad).is_none(), "{bad:?} must not resolve");
+        }
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     /// Call a tool the way the relay does; the reply's text, and whether the
