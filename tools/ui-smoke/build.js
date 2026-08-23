@@ -55,6 +55,42 @@ const invoked = [
   ...new Set([...uiSource.matchAll(/invoke\(\s*"([a-z_][a-z0-9_]*)"/g)].map((m) => m[1])),
 ].sort();
 
+// --- the same check for bus REQUESTS -------------------------------------
+// Changes to the user's data are request messages now (flag/set, pile/update,
+// history/undo, …), each handled by exactly one receiver registered in
+// mutations/mod.rs. A request with no receiver fails at runtime exactly like a
+// missing command ("nothing receives 'x' requests"), so the same two lists are
+// scraped: `bus().receive(module::CONST` resolved through that module's
+// `pub const CONST: &str = "topic"`, and every quoted topic in the first
+// argument of `Bus.request(` across ui/*.js (which catches both arms of a
+// `redo ? "history/redo" : "history/undo"`).
+const mutDir = path.join(root, "app/src-tauri/src/mutations");
+const modRs = fs.readFileSync(path.join(mutDir, "mod.rs"), "utf8");
+const receivers = [
+  ...new Set(
+    [...modRs.matchAll(/receive\(\s*([a-z_]+)::([A-Z_]+)/g)].map(([, mod, name]) => {
+      const src = fs.readFileSync(path.join(mutDir, `${mod}.rs`), "utf8");
+      const m = src.match(new RegExp(`pub const ${name}: &str = "([^"]+)"`));
+      if (!m) {
+        console.error(`receive(${mod}::${name}) in mutations/mod.rs: no such const in ${mod}.rs — fix the scrape`);
+        process.exit(1);
+      }
+      return m[1];
+    })
+  ),
+].sort();
+const requested = [
+  ...new Set(
+    [...uiSource.matchAll(/Bus\.request\(\s*([^,]+),/g)].flatMap(([, arg]) =>
+      [...arg.matchAll(/"([a-z]+\/[a-z]+)"/g)].map((m) => m[1])
+    )
+  ),
+].sort();
+if (receivers.length < 3) {
+  console.error(`only ${receivers.length} receivers scraped from mutations/mod.rs — fix the scrape`);
+  process.exit(1);
+}
+
 if (registered.length < 10) {
   console.error(`only ${registered.length} commands scraped from main.rs — that cannot be right; fix the scrape`);
   process.exit(1);
@@ -78,7 +114,9 @@ let inlined = html.replace(/<script src="\.\/([^"]+)"><\/script>/g, (_m, file) =
 const preamble =
   `<script>\n${stub}\n` +
   `window.__SL_REGISTERED = ${JSON.stringify(registered)};\n` +
-  `window.__SL_INVOKED = ${JSON.stringify(invoked)};\n</script>\n`;
+  `window.__SL_INVOKED = ${JSON.stringify(invoked)};\n` +
+  `window.__SL_RECEIVERS = ${JSON.stringify(receivers)};\n` +
+  `window.__SL_REQUESTED = ${JSON.stringify(requested)};\n</script>\n`;
 inlined = inlined.replace("<script data-from=", `${preamble}<script data-from=`);
 
 // Checks run last, once every script has defined its globals.
@@ -88,5 +126,6 @@ fs.mkdirSync(path.dirname(out), { recursive: true });
 fs.writeFileSync(out, inlined);
 console.log(
   `wrote ${out} (${(inlined.length / 1024).toFixed(0)} KB) — ` +
-    `${registered.length} registered commands, ${invoked.length} invoked by the UI`
+    `${registered.length} registered commands, ${invoked.length} invoked by the UI; ` +
+    `${receivers.length} request receivers, ${requested.length} request topics sent by the UI`
 );

@@ -13,6 +13,7 @@
 //! mutations refactor settled on (TODO.md, "The directory system").
 
 pub mod cover;
+pub mod develop;
 pub mod flag;
 pub mod history;
 pub mod name;
@@ -40,6 +41,10 @@ pub fn init(cat: Arc<Catalog>) {
         bus().receive(pile::RESET, {
             let cat = cat.clone();
             move |m| pile::handle_reset(&cat, m, &scan)
+        }),
+        bus().receive(develop::TOPIC, {
+            let cat = cat.clone();
+            move |m| develop::handle(&cat, m)
         }),
         bus().receive(cover::TOPIC, {
             let cat = cat.clone();

@@ -632,7 +632,7 @@ fn clear_decode_cache(decode_cache: tauri::State<'_, DecodeCacheState>) {
 /// catalog, not columns, for exactly that reason).
 #[derive(serde::Deserialize, serde::Serialize, Clone, Default)]
 #[serde(default)]
-struct DevelopEdit {
+pub(crate) struct DevelopEdit {
     exposure: f32, // EV, -5..5
     contrast: f32, // -100..100
     temp: f32,

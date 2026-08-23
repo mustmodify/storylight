@@ -20,6 +20,7 @@ use storylight_catalog::{Actor, Catalog, SeqId};
 
 use super::flag::{self, Change, Recorded};
 use super::cover::{self, CoverEdit};
+use super::develop::{self, DevelopStep};
 use super::name::{self, Rename};
 use super::pile::{self, PileEdit};
 
@@ -48,10 +49,22 @@ pub enum Effect {
     Piles { collection: String },
     /// This collection's pinned cover, now `cover`.
     Cover { collection: String, cover: Option<String> },
+    /// This photo's whole develop edit, now `edit`.
+    Develop { path: String, edit: serde_json::Map<String, Value> },
+}
+
+/// The scope a request names: `{ "image": <photo path> }` for that photo's
+/// Develop history, else `{ "scope": … }`, defaulting to the library.
+fn scope_of(payload: &Value) -> String {
+    if let Some(p) = payload.get("image").and_then(Value::as_str) {
+        return develop::scope(p);
+    }
+    payload.get("scope").and_then(Value::as_str).unwrap_or(LIBRARY).to_string()
 }
 
 pub fn handle(cat: &Catalog, msg: &Message, redo: bool) -> Result<Value, String> {
-    let scope = msg.payload.get("scope").and_then(Value::as_str).unwrap_or(LIBRARY);
+    let scope = scope_of(&msg.payload);
+    let scope = scope.as_str();
     let actor = flag::actor_of(&msg.payload);
     let cause = if redo { "redo" } else { "undo" };
     match step(cat, scope, redo, actor).map_err(|e| e.to_string())? {
@@ -63,6 +76,10 @@ pub fn handle(cat: &Catalog, msg: &Message, redo: bool) -> Result<Value, String>
         Outcome::Applied { label, effect: Effect::Piles { collection } } => {
             pile::publish_changed(&collection, &msg.id, cause);
             Ok(json!({ "status": "applied", "scope": scope, "label": label, "redo": redo, "collection": collection }))
+        }
+        Outcome::Applied { label, effect: Effect::Develop { path, edit } } => {
+            develop::publish_changed(&path, &edit);
+            Ok(json!({ "status": "applied", "scope": scope, "label": label, "redo": redo, "path": path, "edit": edit }))
         }
         Outcome::Applied { label, effect: Effect::Cover { collection, cover } } => {
             cover::publish_changed(&collection, cover.as_deref());
@@ -190,6 +207,19 @@ pub fn step(cat: &Catalog, scope: &str, redo: bool, actor: Actor) -> anyhow::Res
                 }
                 tx.history_set_state(e.id, !redo)?;
                 Ok(Outcome::Applied { label: e.label, effect: Effect::Piles { collection: r.collection().to_string() } })
+            }
+            develop::TOPIC => {
+                let s: DevelopStep = serde_json::from_str(&e.changes)?;
+                match develop::step(tx, &e.msg_id, &s, redo)? {
+                    Err(keys) => {
+                        tx.history_remove(e.id)?;
+                        Ok(Outcome::Conflict { label: e.label, paths: keys })
+                    }
+                    Ok(edit) => {
+                        tx.history_set_state(e.id, !redo)?;
+                        Ok(Outcome::Applied { label: e.label, effect: Effect::Develop { path: s.path, edit } })
+                    }
+                }
             }
             cover::TOPIC => {
                 let c: CoverEdit = serde_json::from_str(&e.changes)?;
@@ -432,6 +462,67 @@ mod tests {
 
         assert!(matches!(step(&c, LIBRARY, false, Actor::User).unwrap(), Outcome::Applied { .. }));
         assert_eq!(state(&c), curated, "one undo brings the curated piles back, same uuids");
+    }
+
+    // --- Develop: one history per photo ------------------------------------
+
+    const IMG: &str = "C:/shoot/a.cr3";
+
+    fn dev(v: serde_json::Value) -> serde_json::Map<String, Value> {
+        develop::normalize(&v)
+    }
+
+    fn stored(c: &Catalog) -> serde_json::Map<String, Value> {
+        let j = c.transaction(|tx| tx.develop_params(IMG)).unwrap().unwrap_or_default();
+        dev(serde_json::from_str(&j).unwrap_or(Value::Null))
+    }
+
+    fn undo_img(c: &Catalog, redo: bool) -> Outcome {
+        step(c, &develop::scope(IMG), redo, Actor::User).unwrap()
+    }
+
+    #[test]
+    fn develop_gestures_undo_per_photo_and_leave_other_settings_alone() {
+        let c = cat("develop");
+        let s0 = dev(serde_json::json!({}));
+        let s1 = dev(serde_json::json!({ "exposure": 0.7 }));
+        let s2 = dev(serde_json::json!({ "exposure": 0.7, "contrast": 20 }));
+        assert_eq!(develop::set(&c, "d1", IMG, &s0, &s1, Actor::User).unwrap(), vec!["exposure".to_string()]);
+        develop::set(&c, "d2", IMG, &s1, &s2, Actor::User).unwrap();
+        // The profile changes outside the history (it is saved, not undoable).
+        let mut with_profile = s2.clone();
+        with_profile.insert("profile".into(), Value::String("Canon EOS R5".into()));
+        c.transaction(|tx| tx.develop_write(IMG, &serde_json::to_string(&with_profile).unwrap())).unwrap();
+
+        // The library history knows nothing of it: Develop is its own scope.
+        assert_eq!(step(&c, LIBRARY, false, Actor::User).unwrap(), Outcome::Nothing);
+
+        assert!(matches!(undo_img(&c, false), Outcome::Applied { .. }));
+        let now = stored(&c);
+        assert_eq!(now.get("contrast"), s1.get("contrast"), "contrast undone");
+        assert_eq!(now.get("exposure"), s1.get("exposure"), "exposure untouched");
+        assert_eq!(now.get("profile"), Some(&Value::String("Canon EOS R5".into())), "profile kept");
+
+        undo_img(&c, false);
+        assert_eq!(stored(&c).get("exposure"), s0.get("exposure"));
+        assert_eq!(undo_img(&c, false), Outcome::Nothing);
+        undo_img(&c, true);
+        undo_img(&c, true);
+        assert_eq!(stored(&c).get("contrast"), s2.get("contrast"));
+        assert_eq!(stored(&c).get("profile"), Some(&Value::String("Canon EOS R5".into())));
+    }
+
+    #[test]
+    fn a_setting_changed_since_blocks_its_develop_undo() {
+        let c = cat("develop-conflict");
+        let s0 = dev(serde_json::json!({}));
+        let s1 = dev(serde_json::json!({ "exposure": 0.7 }));
+        develop::set(&c, "d1", IMG, &s0, &s1, Actor::User).unwrap();
+        // A live save wrote a newer exposure without a gesture (a lost commit).
+        let s_other = dev(serde_json::json!({ "exposure": 1.3 }));
+        c.transaction(|tx| tx.develop_write(IMG, &serde_json::to_string(&s_other).unwrap())).unwrap();
+        assert!(matches!(undo_img(&c, false), Outcome::Conflict { .. }));
+        assert_eq!(stored(&c).get("exposure"), s_other.get("exposure"), "not overwritten");
     }
 
     #[test]

@@ -1051,6 +1051,7 @@ function flushDevelopSave() {
   // already drawn the new one, flashing the wrong image until the re-fire
   // corrects it (CODE-REVIEW-FINDINGS.md #16).
   devPending = false;
+  sendGesture(); // a gesture still waiting for its tick belongs to this photo
   if (!saveTimer) return;
   clearTimeout(saveTimer);
   saveTimer = null;
@@ -1094,56 +1095,82 @@ function applyDevelop(edit) {
 }
 
 // ---- undo/redo -----------------------------------------------------------
-// Per photo, kept for the life of the app session — leave a photo and come
-// back, and its undo/redo history is still there (developHistory, keyed by
-// path). Not persisted across an app restart: that would mean storing a real
-// edit *history* per photo rather than just the latest edit, which is a
-// bigger backend change (the catalog's develop_edits table has one row per
-// photo, by design — see docs/architecture/data.md).
+// One history per photo, kept in the catalog across restarts (JW, 2026-08-23;
+// this was TODO #81). Every gesture already calls commitUndoSnapshot(before) —
+// a slider drag at its end, a click or Reset just before it changes the state.
+// Once that gesture's synchronous change has run, a develop/set request carries
+// the before and after state to the Develop receiver, which saves it and
+// records only the settings that gesture changed. Ctrl+Z is a history/undo
+// request for this photo; the result comes back as a develop/changed fact.
 
-const developHistory = new Map(); // path -> { undo: [...], redo: [...] }
-let undoStack = [];
-let redoStack = [];
 let dragUndoSnapshot = null; // captured at drag-start, committed at drag-end
-let historyPath = null; // which path undoStack/redoStack currently belong to
+let historyPath = null; // the photo whose gesture is being recorded
+let gestureBefore = null; // the state before the gesture not yet sent
+let gestureTimer = null;
 
-/// Called from resetDevelop, which runs after currentDevelopPath has already
-/// been updated to the photo being opened — so this both banks the outgoing
-/// photo's stacks under its (still current, about-to-change) historyPath and
-/// loads the incoming photo's.
+/// Send the pending gesture, if any, as a develop/set request — now. The after
+/// state is the state as it stands, so this must run before anything replaces
+/// developState with another photo's.
+function sendGesture() {
+  clearTimeout(gestureTimer);
+  gestureTimer = null;
+  if (!gestureBefore || !historyPath) {
+    gestureBefore = null;
+    return;
+  }
+  const payload = { path: historyPath, before: gestureBefore, after: { ...developState }, actor: "user" };
+  gestureBefore = null;
+  Bus.request("develop/set", payload).catch((e) => slog(`develop history failed: ${e}`, "warn"));
+}
+
+/// Called from resetDevelop when a photo opens: the outgoing photo's pending
+/// gesture is sent first, then new gestures belong to the new photo.
 function switchDevelopHistory(newPath) {
-  if (historyPath) developHistory.set(historyPath, { undo: undoStack, redo: redoStack });
+  sendGesture();
   historyPath = newPath;
-  const h = newPath && developHistory.get(newPath);
-  undoStack = h ? h.undo : [];
-  redoStack = h ? h.redo : [];
   dragUndoSnapshot = null;
 }
 
 function commitUndoSnapshot(before) {
   if (!before) return;
-  undoStack.push(before);
-  if (undoStack.length > 100) undoStack.shift();
-  redoStack = []; // a new change invalidates the redo branch
+  // Several commits in one tick are one gesture: keep the earliest "before".
+  if (!gestureBefore) gestureBefore = before;
+  clearTimeout(gestureTimer);
+  gestureTimer = setTimeout(sendGesture, 0);
+}
+
+async function stepDevelopHistory(redo) {
+  if (!currentDevelopPath) return;
+  sendGesture(); // a gesture still in this tick is part of the history first
+  flushDevelopSave(); // so the catalog holds exactly what is on screen
+  const verb = redo ? "redo" : "undo";
+  try {
+    const r = await Bus.request(redo ? "history/redo" : "history/undo", { image: currentDevelopPath, actor: "user" });
+    if (r.status === "applied") slog(`${verb}: ${r.label}`);
+    else if (r.status === "conflict") slog(`can't ${verb} "${r.label}": changed since, so it was dropped`, "warn");
+    else slog(`nothing to ${verb} on this photo`);
+  } catch (e) {
+    slog(`${verb} failed: ${e}`, "error");
+  }
 }
 
 function undoDevelop() {
-  if (!undoStack.length) return;
-  const prev = undoStack.pop();
-  redoStack.push({ ...developState });
-  applyDevelop(prev);
-  pushDevelop();
-  saveDevelop();
+  stepDevelopHistory(false);
 }
 
 function redoDevelop() {
-  if (!redoStack.length) return;
-  const next = redoStack.pop();
-  undoStack.push({ ...developState });
-  applyDevelop(next);
-  pushDevelop();
-  saveDevelop();
+  stepDevelopHistory(true);
 }
+
+// An undo or redo of this photo (from Ctrl+Z or from Claude) arrives as the
+// photo's whole edit: show it and render it. It is already saved.
+const sameDevPath = (a, b) =>
+  String(a || "").replace(/\\/g, "/").toLowerCase() === String(b || "").replace(/\\/g, "/").toLowerCase();
+if (window.Bus) window.Bus.on("develop/changed", (p) => {
+  if (!p || !p.edit || !sameDevPath(p.path, currentDevelopPath)) return;
+  applyDevelop(p.edit);
+  pushDevelop();
+});
 
 // Ctrl+Z / Ctrl+Shift+Z (or Ctrl+Y). Deliberately not gated on
 // "e.target.matches('input, textarea')" the way other Develop shortcuts are —

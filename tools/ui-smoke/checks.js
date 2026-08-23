@@ -175,6 +175,79 @@
     );
   });
 
+  // --- bus requests have receivers -----------------------------------------
+  // The messaging counterpart of the check above: every request topic the UI
+  // sends must have its one receiver registered in mutations/mod.rs.
+  section("requests", () => {
+    const receivers = window.__SL_RECEIVERS || [];
+    const requested = window.__SL_REQUESTED || [];
+    ok("the request lists were scraped", receivers.length >= 3 && requested.length >= 3, `${receivers.length} receivers, ${requested.length} requested`);
+    const orphan = requested.filter((t) => !receivers.includes(t));
+    ok(
+      "every request topic the UI sends has a receiver",
+      orphan.length === 0,
+      orphan.length ? `no receiver: ${orphan.join(", ")}` : ""
+    );
+  });
+
+  // --- changes go out as requests, not commands ----------------------------
+  // What the UI asks the backend to do when the user changes something. The
+  // stub answers bus_request with null, so these look at the send, not a reply.
+  const sent = (topic) =>
+    window.__SL_CALLS.filter((c) => c.cmd === "bus_request" && c.args && c.args.topic === topic);
+
+  section("flag request", () => {
+    const n = sent("flag/set").length;
+    applyGridFlag(1, []); // no selection → nothing sent
+    ok("flagging nothing sends nothing", sent("flag/set").length === n);
+  });
+
+  section("develop history", () => {
+    currentDevelopPath = "E:/Photography/2026/Shoot/a.cr3";
+    switchDevelopHistory(currentDevelopPath);
+    applyDevelop(null);
+    const before = { ...developState };
+    commitUndoSnapshot(before);
+    developState.exposure = 0.8;
+    sendGesture(); // what the next tick would do
+    const reqs = sent("develop/set");
+    const last = reqs[reqs.length - 1];
+    ok("a gesture sends a develop/set request", !!last, "no develop/set sent");
+    ok(
+      "...carrying the state before and after the gesture",
+      last && last.args.payload.before.exposure === before.exposure && last.args.payload.after.exposure === 0.8,
+      last ? JSON.stringify({ b: last.args.payload.before.exposure, a: last.args.payload.after.exposure }) : ""
+    );
+    ok("...for this photo", last && last.args.payload.path === currentDevelopPath);
+    const n = sent("develop/set").length;
+    sendGesture();
+    ok("sending again with no new gesture sends nothing", sent("develop/set").length === n);
+
+    commitUndoSnapshot({ ...developState });
+    commitUndoSnapshot({ ...developState, exposure: 99 });
+    developState.contrast = 10;
+    sendGesture();
+    const g = sent("develop/set").pop();
+    ok("two commits in one tick are one gesture, with the earliest before", g && g.args.payload.before.exposure === 0.8);
+
+    undoDevelop();
+    const u = sent("history/undo").pop();
+    ok("Ctrl+Z in Develop asks for an undo of THIS photo", u && u.args.payload.image === currentDevelopPath, u ? JSON.stringify(u.args.payload) : "none");
+
+    window.__SL_EMIT("bus://message", {
+      topic: "develop/changed",
+      origin: "backend",
+      payload: { path: currentDevelopPath.replace(/\//g, "\\"), edit: { exposure: -1.25 } },
+    });
+    ok("develop/changed for this photo applies the edit", developState.exposure === -1.25, String(developState.exposure));
+    window.__SL_EMIT("bus://message", {
+      topic: "develop/changed",
+      origin: "backend",
+      payload: { path: "E:/other.cr3", edit: { exposure: 3 } },
+    });
+    ok("...and for another photo is ignored", developState.exposure === -1.25, String(developState.exposure));
+  });
+
   // --- render pump -------------------------------------------------------
   section("render", () => {
     ok(

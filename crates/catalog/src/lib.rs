@@ -603,6 +603,27 @@ impl CatalogTx<'_> {
         self.collection_id(collection_path)
     }
 
+    /// One photo's stored develop edit (the params JSON), if it has one.
+    pub fn develop_params(&self, path: &str) -> Result<Option<String>> {
+        Ok(self
+            .tx
+            .query_row("SELECT params FROM develop_edits WHERE path=?1", [pathkey::canon(path)], |r| r.get(0))
+            .optional()?)
+    }
+
+    /// Store one photo's develop edit and mark its sidecar dirty — the same
+    /// write as [`Catalog::develop_set`], inside this transaction.
+    pub fn develop_write(&self, path: &str, params_json: &str) -> Result<()> {
+        self.tx.execute(
+            "INSERT INTO develop_edits(path, params, params_version, edited_at, xmp_dirty)
+             VALUES(?1, ?2, 1, unixepoch('subsec'), 1)
+             ON CONFLICT(path) DO UPDATE SET params=excluded.params,
+               edited_at=unixepoch('subsec'), xmp_dirty=1",
+            params![pathkey::canon(path), params_json],
+        )?;
+        Ok(())
+    }
+
     /// A collection's pinned cover frame, if one is pinned.
     pub fn cover_of(&self, collection_path: &str) -> Result<Option<String>> {
         Ok(self
