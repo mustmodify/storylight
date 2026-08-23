@@ -483,6 +483,35 @@
       results.push({ name: "splash gate (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
+    // --- the one preload-then-swap loader (review #40) --------------------
+    try {
+      const png1x1 = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+      ok("whenPaintable: a real image is ready to paint", (await whenPaintable(png1x1)) === true);
+      ok("whenPaintable: a broken one says so instead of hanging", (await whenPaintable("data:image/png;base64,AAAA")) === false);
+    } catch (e) {
+      results.push({ name: "whenPaintable (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
+    // --- stepping runs the WHOLE open sequence (review #34) -----------------
+    // The pasted copy in stepDevelop is what kept a dead `#filename` write alive
+    // for nine days, silently skipping the histogram and decode-ahead.
+    try {
+      const saved = developContext;
+      developContext = {
+        collection: { name: "Shoot", path: "E:/P" }, key: "k", title: "t",
+        frames: [{ path: "E:/a.cr3" }, { path: "E:/b.cr3" }, { path: "E:/c.cr3" }], index: 0,
+      };
+      const n0 = window.__SL_CALLS.length;
+      await stepDevelop(1);
+      const cmds = window.__SL_CALLS.slice(n0).map((c) => c.cmd);
+      ok("a step opens, refreshes the histogram and decodes ahead",
+        ["open_image", "histogram", "prefetch_decode"].every((c) => cmds.includes(c)), cmds.join(","));
+      ok("...and does not report a failed open", !/Open failed/.test(document.getElementById("stats").textContent), document.getElementById("stats").textContent);
+      developContext = saved;
+    } catch (e) {
+      results.push({ name: "step sequence (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
     // --- the Technical card (async: it waits on photo_shot_info) ---------
     try {
       const card = document.getElementById("tech-card");

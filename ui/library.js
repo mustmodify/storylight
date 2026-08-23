@@ -2922,17 +2922,26 @@ async function openInDevelop(path, grouping) {
   }
   showView("develop");
   renderDevelopNav();
+  await loadDevelopPhoto(path);
+}
+
+/// Put `path` into Develop: the one sequence both opening a photo and stepping
+/// to the next run (CODE-REVIEW-FINDINGS #34). It was pasted into both, and
+/// the copies drifted — the deleted `#filename` write was removed from one and
+/// survived in the other, throwing on every arrow-step for nine days. The
+/// caller has already set `developContext` and drawn the nav; this owns
+/// everything from banking the old photo's edits to decoding ahead.
+async function loadDevelopPhoto(path) {
   flushDevelopSave(); // bank pending edits of the photo we're leaving
   currentDevelopPath = path;
-  resetDevelop();
+  resetDevelop(); // also resets zoom: every photo starts on a full easel
   statsEl.textContent = "Decoding…";
   try {
     const res = await invoke("open_image", { path });
     if (path !== currentDevelopPath) return; // user moved on while this was decoding
     noteProfile(res);
     if (res.edit) applyDevelop(res.edit);
-    // (The filename used to be written to a #filename slot in the header. It
-    // lives in the Info card and the window title now — renderDevelopNav.)
+    // (The filename is in the Info card and the window title — renderDevelopNav.)
     statsEl.textContent =
       `Image: ${res.width}×${res.height} (half-res preview)\nDecode: ${res.decode_ms.toFixed(0)} ms`;
     refreshHistogram();
@@ -3005,25 +3014,7 @@ async function stepDevelop(delta) {
   const frame = developContext.frames[next];
   invoke("record_recent_photo", { path: frame.path }).catch(() => {});
   renderDevelopNav();
-  flushDevelopSave(); // bank pending edits of the photo we're leaving
-  currentDevelopPath = frame.path;
-  resetDevelop();
-  try {
-    const res = await invoke("open_image", { path: frame.path });
-    if (frame.path !== currentDevelopPath) return; // user moved on while this was decoding
-    noteProfile(res);
-    if (res.edit) applyDevelop(res.edit);
-    // (A `$("filename").textContent = …` used to sit here. That element was
-    // deleted on 2026-08-23, so it threw on every step and skipped the
-    // histogram refresh and decode-ahead below. The name is in the Info card
-    // and the window title now — renderDevelopNav, already called above.)
-    statsEl.textContent =
-      `Image: ${res.width}×${res.height} (half-res preview)\nDecode: ${res.decode_ms.toFixed(0)} ms`;
-    refreshHistogram();
-    prefetchNeighbors(); // keep decoding ahead in the step direction (#128)
-  } catch (e) {
-    if (frame.path === currentDevelopPath) statsEl.textContent = `Open failed: ${e}`;
-  }
+  await loadDevelopPhoto(frame.path);
 }
 
 /// Decode-ahead (#128): ask the backend to background-decode the frames on
@@ -3314,14 +3305,11 @@ function wireStackScrub(tile, samplePaths) {
 
   const show = (third) => {
     topSheet.style.transform = `rotate(${angleFor(third)})`;
-    // Preload-then-swap: never point the visible img at a URL that hasn't
-    // loaded yet, or the tile flashes empty on a cold cache.
     const url = thumbSrc(chosen[third]);
-    const im = new Image();
-    im.onload = () => {
-      if (last === third) topImg.src = url;
-    };
-    im.src = url;
+    // Only if the pointer is still over this third by the time it can paint.
+    whenPaintable(url).then((ok) => {
+      if (ok && last === third) topImg.src = url;
+    });
   };
 
   // Warm the three scrub frames so the first swap is instant.
@@ -3343,6 +3331,25 @@ function wireStackScrub(tile, samplePaths) {
     topSheet.style.transform = origTransform;
     topImg.src = thumbSrc(origSrcPath);
   });
+}
+
+/// Resolves true once `url` is loaded AND decoded — ready to paint the moment a
+/// visible <img> points at it — or false if it fails to load. The one
+/// preload-then-swap primitive: never point a visible img at a URL that is not
+/// ready, or the tile flashes empty on a cold cache.
+///
+/// There used to be two hand-rolled loaders here with different cache-hit
+/// rules (CODE-REVIEW-FINDINGS #40): the cover scrub swapped on an off-screen
+/// `onload`, the slideshow loaded into its hidden layer and special-cased
+/// "already cached, onload may not refire". `decode()` settles the same way
+/// whether or not the image was cached, so neither special case is needed.
+function whenPaintable(url) {
+  const im = new Image();
+  im.src = url;
+  return im.decode().then(
+    () => im.naturalWidth > 0,
+    () => false
+  );
 }
 
 // Home presentation style — the collection art treatment, persisted per user.
@@ -3609,23 +3616,17 @@ function wireSlideshow(tile, samplePaths) {
   let front = a; // the layer currently shown
   let back = b;
 
-  // Crossfade only once the back layer has actually loaded, so a cold cache
-  // never fades to an empty img.
+  // Crossfade only once the next frame can paint, so a cold cache never fades
+  // to an empty img (and a broken thumbnail is simply skipped).
   const swapTo = (path) => {
-    const fade = () => {
-      if (!tile.isConnected) return;
+    const url = thumbSrc(path);
+    whenPaintable(url).then((ok) => {
+      if (!ok || !tile.isConnected) return;
+      back.src = url;
       back.classList.add("on");
       front.classList.remove("on");
       [front, back] = [back, front];
-    };
-    const url = thumbSrc(path);
-    back.onload = fade;
-    back.src = url;
-    if (back.complete && back.src === url) {
-      // Already in the image cache — onload may not refire.
-      back.onload = null;
-      fade();
-    }
+    });
   };
   const tick = () => {
     if (!tile.isConnected) return; // re-rendered away — stop
