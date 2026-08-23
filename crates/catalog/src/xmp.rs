@@ -132,11 +132,22 @@ fn our_props(s: &SidecarState) -> Vec<(&'static str, &'static str, Option<String
             out.push(("crs", "CropTop", Some(format!("{t:.6}"))));
             out.push(("crs", "CropRight", Some(format!("{:.6}", 1.0 - r))));
             out.push(("crs", "CropBottom", Some(format!("{:.6}", 1.0 - b))));
-            // SIGN UNVERIFIED against a real Lightroom (see @TODO.md #92 — the
-            // LR interop test has never been run). Adobe's CropAngle is the
-            // angle the *image* is turned counter-clockwise; our `straighten` is
-            // positive-clockwise, so it is negated here. If a round-trip ever
-            // shows a photo straightened the wrong way, this line is why.
+            // SIGN STILL UNVERIFIED against a real Lightroom (@TODO.md #92 —
+            // that test has never been run). Adobe's CropAngle is believed to
+            // be the angle the *image* turns counter-clockwise, and our
+            // `straighten` is positive-clockwise, so it is negated here.
+            //
+            // Corroboration, not proof (2026-08-23): darktable's Lightroom
+            // importer negates it too — `data->pc.angle = -CropAngle` in
+            // `src/develop/lightroom.c`. So an independent implementation also
+            // treats Adobe's sign as opposite to its own internal one. That is
+            // evidence the negation is the right instinct; it is NOT a check of
+            // OUR convention, because it says nothing about how darktable's own
+            // angle relates to ours. Settling it properly needs one photo
+            // cropped here and opened there — and only that.
+            //
+            // If a round-trip ever shows a photo straightened the wrong way,
+            // this line is why.
             out.push(("crs", "CropAngle", Some(format!("{:.4}", -angle))));
             out.push(("crs", "CropConstrainToWarp", Some("1".into())));
         }

@@ -208,14 +208,57 @@
   const MAX_MS = 14000;      // safety: never hang the app behind the splash (room for a slow first open)
   let finishing = false, done = false, safetyTimer = 0;
 
+  // ---- health gate (#136) ----------------------------------------------
+  // The splash is a chore by the four principles, so it must not animate on a
+  // machine that has nothing to spare. It cannot gate at frame one — no health
+  // sample exists yet, and a splash that appears late is worse than one that
+  // animates for a second too long — so it starts alive and stands down on the
+  // FIRST sample below the floor.
+  //
+  // The floor is 1.5, not the 2.5 first proposed: JW was seeing low-2.0 scores
+  // driven by ~3 GB free RAM and did not accept that as a C. (That reading has
+  // since been fixed at the source — #47(d) — so 1.5 now means genuinely tight.)
+  const HEALTH_FLOOR = 1.5;
+  let gatedOff = false, healthDecided = false, unlistenHealth = null;
+
+  function applyHealthGate(score) {
+    if (healthDecided || done) return;
+    healthDecided = true;                 // first sample decides; later ones don't re-judge
+    if (unlistenHealth) { try { unlistenHealth(); } catch (_) {} unlistenHealth = null; }
+    if (typeof score !== "number" || score >= HEALTH_FLOOR) return;  // healthy enough: carry on
+    gatedOff = true;
+    cancelAnimationFrame(raf);
+    raf = 0;
+    drawMode();                           // one static frame — a still light field, not a blank hole
+  }
+
+  // loading.js runs before main.js, so the `listen` helper does not exist yet;
+  // go to the global Tauri API directly. Every failure here is non-fatal by
+  // design: no Tauri, no event, a bad payload — the splash simply keeps
+  // animating, which is the behaviour this had before the gate existed.
+  try {
+    const ev = window.__TAURI__ && window.__TAURI__.event;
+    if (ev && ev.listen) {
+      ev.listen("health://tick", (e) => {
+        const s = e && e.payload && typeof e.payload.score === "number" ? e.payload.score : null;
+        applyHealthGate(s);
+      })
+        .then((un) => { if (done) { try { un(); } catch (_) {} } else { unlistenHealth = un; } })
+        .catch(() => {});
+    }
+  } catch (_) {}
+
   // Drop the resize listener too: without it, every window resize for the rest of
   // the session re-allocated a multi-megapixel backing store on a canvas that is
   // no longer in the document.
-  function cleanup() { if (done) return; done = true; cancelAnimationFrame(raf); clearInterval(statusTimer); clearTimeout(safetyTimer); removeEventListener("resize", resize); if (host && host.parentNode) host.parentNode.removeChild(host); }
+  function cleanup() { if (done) return; done = true; cancelAnimationFrame(raf); clearInterval(statusTimer); clearTimeout(safetyTimer); removeEventListener("resize", resize); if (unlistenHealth) { try { unlistenHealth(); } catch (_) {} unlistenHealth = null; } if (host && host.parentNode) host.parentNode.removeChild(host); }
 
   function playOut() {
     if (statusEl) statusEl.textContent = "Ready";
-    if (reduce) { host.classList.add("sl-hide"); setTimeout(cleanup, 420); return; }
+    // Nothing to resolve INTO when the field is not moving: a gated-off splash
+    // takes the same quiet exit reduced-motion does, rather than starting the
+    // warp loop back up on a machine we just decided is struggling.
+    if (reduce || gatedOff) { host.classList.add("sl-hide"); setTimeout(cleanup, 420); return; }
     warp = 0; setPhase("warp");                 // short resolve (streaks / bloom / swell)
     setTimeout(() => host.classList.add("sl-hide"), 320);   // fade the overlay to reveal the app
     setTimeout(cleanup, 320 + 780);
