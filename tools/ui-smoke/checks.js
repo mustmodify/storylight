@@ -309,6 +309,8 @@
     const n = rects().length;
     closeHealthDropdown(); // already closed: Esc fires this every time
     ok("Esc with nothing open does not touch the photo", rects().length === n);
+    // (Settings over Develop is checked in the async section: a dialog's
+    // `close` event is dispatched asynchronously.)
     if (prev && prev !== "develop") showView(prev);
     if (!wasDevelop) views.develop.classList.remove("active");
   });
@@ -534,6 +536,32 @@
       }
     } catch (e) {
       results.push({ name: "splash gate (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
+    // --- Settings over Develop ----------------------------------------------
+    // A <dialog>'s top layer beats every DOM element but not the native photo.
+    try {
+      const prev = activeViewName();
+      showView("develop");
+      // main.js's `settings` is a script-level let, filled by loadSettings at boot.
+      if (settings == null) settings = { library_root: "", folder_template: "", gap_secs: 3600 };
+      const rects = () => window.__SL_CALLS.filter((c) => c.cmd === "set_viewport_rect").map((c) => c.args);
+      const zero = () => { const r = rects().pop(); return !!r && r.w === 0 && r.h === 0; };
+      openSettings();
+      ok("opening Settings in Develop moves the photo out of its way", zero() && viewportOverlays.has("settings"));
+      const n = rects().length;
+      document.getElementById("settings").close();
+      // The close event is queued, not synchronous, and how long it waits
+      // varies (a fixed 30 ms was flaky). Wait for it, up to half a second.
+      for (let i = 0; i < 50 && viewportOverlays.has("settings"); i++) await wait(10);
+      // The restored rect may itself be 0×0 here (the harness's Develop view has
+      // no laid-out size), so check the state that decides it and that a
+      // restore was actually sent.
+      ok("closing Settings (any way) brings it back", !viewportOverlays.has("settings") && rects().length > n,
+        JSON.stringify({ still: [...viewportOverlays], sent: rects().length - n, open: document.getElementById("settings").open, develop: views.develop.classList.contains("active") }));
+      if (prev && prev !== "develop") showView(prev);
+    } catch (e) {
+      results.push({ name: "Settings over Develop (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
     // --- the one preload-then-swap loader (review #40) --------------------
