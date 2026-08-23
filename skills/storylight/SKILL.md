@@ -26,8 +26,8 @@ the Storylight repo.
   **3.0 / B is healthy** - don't treat anything under an A as a problem.
   - *acceptability* = "is this frame usable?" - its weakest issue (today:
     sharpness). This is what `min_score` filters on. Its thresholds are fitted
-    to detailed subjects: fog, haze, sky and other low-texture scenes can grade
-    D/F while perfectly sharp. Judge a whole-set F with your eyes, not the number.
+    to detailed subjects: fog, haze, sky, and shallow depth of field or a blurred
+    foreground can grade D/F while the subject is sharp. Judge with your eyes.
   - *rank_score* = "which of these usable frames is best?" - sharpness .60,
     exposure .20, contrast .12, colour .08. Only for ordering a burst.
 
@@ -38,9 +38,9 @@ the Storylight repo.
 | `current_screen_type` | see what the user is looking at in the app | instant |
 | `list_collections` | get `collection_id`s (start here) | instant |
 | `list_frames` | enumerate a collection's filenames, flags, camera-fact tags; filter `flag:"pick"` etc. | catalog only, fast |
-| `list_catalog_sheets` | list a collection's piles with `stack_id`, name, size | fast |
-| `get_sheet` | **see** frames as a numbered contact sheet (image + key) - a pile (`stack_id`), chosen `filenames`, or a whole-shoot sample (`collection_id` + `stride`) | cached thumbnails, fast |
-| `rank_stack` | order a pile best-first, mark the winner | decodes (sharpness cached) |
+| `list_catalog_sheets` | a collection's stacks in shoot order: `stack_id`, name, size, first-last frame (singles listed apart) | fast |
+| `get_sheet` | **see** frames as a numbered contact sheet (image + key) - a pile (`stack_id`), chosen `filenames`, or a whole-shoot sample (`collection_id` + `stride`) | ~10 s cold, 2-4 s warm |
+| `rank_stack` | order a pile by sharpness + tone, mark the winner or a tie | ~1-1.5 s per frame cold; fast warm |
 | `get_frame_metrics` | quality of named frames + a grade histogram of them | decodes (cached) |
 | `search_by_tag` | find frames by tag (`night`, `underexposed`, `blown-highlights`, `telephoto`...) | fast |
 | `list_capture_times` | diagnose a wrong date (EXIF vs file time) | fast |
@@ -55,18 +55,31 @@ Tags only exist after the collection has been opened in the app once.
 ## Workflow: survey -> cull -> rank -> render
 
 1. **Survey without opening files.** `get_sheet {collection_id, stride}` shows
-   every Nth frame of the shoot; `list_catalog_sheets` + `get_sheet {stack_id}`
-   walks it pile by pile. Contact sheets are for composition, expression and
-   obvious rejects - a vision model downscales each image to ~1.15 MP, so keep
-   sheets to ~12-20 tiles and don't judge fine focus from them.
-2. **Cull bursts.** `rank_stack` per pile; take the winner unless something the
-   score can't see (expression, a closed eye - faces aren't scored yet) says
-   otherwise.
-3. **Check finalists.** `get_frame_metrics` on the chosen filenames: anything
-   graded D/F for acceptability is probably soft. Its histogram shows the spread
-   so you can pick a sensible `min_score`.
-4. **Render.** `render_frames {collection_id, filenames, out_dir, long_edge,
-   min_score}`. Report skipped frames to the user; don't drop silently.
+   every Nth frame of the shoot; `list_catalog_sheets` (stacks in shoot order,
+   first-last frame each) + `get_sheet {stack_id}` walks it pile by pile. A
+   collection nobody has opened in the app has **no stacks**: survey it by
+   stride and skip step 2's `rank_stack`. ~20-tile sheets map the shoot and
+   show obvious rejects; they do **not** show eyes or expressions reliably (a
+   20-tile sheet hid closed eyes). A vision model downscales each image to
+   ~1.15 MP, so for detail use few tiles and a big tile: **4-8 tiles at
+   `tile` 700-1100**.
+2. **Cull bursts.** `rank_stack` per pile orders frames by sharpness and tone
+   and marks near-ties (within 0.05 - noise) as `[tied for top]`. For
+   landscapes and still subjects its winner is a good default. **For people
+   and events, expression and gesture decide** - the score can't see them
+   (no faces model yet), and in a real cull its winner disagreed with a
+   photographer's eye in 4 of 5 piles; use it to break ties between moments
+   you already like. It is slow cold (~1-1.5 s per frame; a 40-frame pile can
+   take a minute), so rank the piles you care about, not all of them.
+3. **Check finalists.** `get_frame_metrics` on the chosen filenames. Its
+   acceptability grade is sharpness-only and **misreads two kinds of photo**:
+   low-texture scenes (fog, haze, sky) and **shallow depth of field or shots
+   through a crowd** (the blurred foreground drags it down) - sharp frames
+   grade D/F. When a frame looks good at 700+ px, trust your eyes over the
+   grade, and tell the user focus is unconfirmed (there is no 100% view yet).
+4. **Render.** `render_frames {collection_id, filenames, out_dir, long_edge}`,
+   plus `min_score` only when step 3's histogram says the grades mean something
+   for this shoot. Report skipped frames to the user; don't drop silently.
 
 **Respect the user's culling.** Existing picks and rejects are drawn on sheets
 and listed by `list_frames`; the user's judgement outranks a score. Only call
@@ -85,7 +98,8 @@ the user to add the folder (Library -> "+ Add collection") and open it once.
 
 ## Calling a tool from a shell
 
-If the MCP tools aren't in your tool list (or you need a tool added after your
+Prefer the `mcp__storylight__*` tools (load them first if your session lists them
+as deferred). If they aren't available at all (or you need a tool added after your
 session started), the relay has a one-shot mode. It is not on PATH; this is
 where it was when this skill was installed:
 

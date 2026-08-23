@@ -388,15 +388,39 @@ fn list_catalog_sheets(cat: &Catalog, collection_id: &str) -> Result<Value, Stri
                 .into(),
         ));
     }
-    let mut out = format!("{} sheet(s) for collection {collection_id}:
-", piles.len());
-    for (uuid, name, files) in piles {
+    // In shoot order (filenames are camera-sequential), each with its first and
+    // last frame, so a stack can be tied back to a place in the shoot; single
+    // frames are counted, not listed one per line (a skill-only cull found 17
+    // of 39 "stacks" were singles, burying the real ones).
+    let mut piles: Vec<(String, Option<String>, Vec<String>)> = piles
+        .into_iter()
+        .map(|(u, n, mut f)| {
+            f.sort();
+            (u, n, f)
+        })
+        .collect();
+    piles.sort_by(|a, b| a.2.first().cmp(&b.2.first()));
+    let (multi, singles): (Vec<_>, Vec<_>) = piles.into_iter().partition(|p| p.2.len() > 1);
+    let mut out = format!(
+        "{} stack(s) for collection {collection_id}, in shoot order (+ {} single frame(s) below):\n\
+         stack_id | name | frames | first - last\n",
+        multi.len(),
+        singles.len()
+    );
+    for (uuid, name, files) in &multi {
         out.push_str(&format!(
-            "stack_id {uuid} | {} | {} frames
-",
-            name.unwrap_or_else(|| String::from("(unnamed)")),
-            files.len()
+            "{uuid} | {} | {} | {} - {}\n",
+            name.as_deref().unwrap_or("(unnamed)"),
+            files.len(),
+            files.first().map(String::as_str).unwrap_or(""),
+            files.last().map(String::as_str).unwrap_or(""),
         ));
+    }
+    if !singles.is_empty() {
+        out.push_str("\nSingle frames (stack_id | frame):\n");
+        for (uuid, _, files) in &singles {
+            out.push_str(&format!("{uuid} | {}\n", files.first().map(String::as_str).unwrap_or("")));
+        }
     }
     Ok(text_reply(out))
 }
@@ -771,11 +795,22 @@ fn rank_stack(cat: &Catalog, stack_id: &str, limit: usize) -> Result<Value, Stri
         pile.collection_name,
         pile.name.clone().unwrap_or_else(|| String::from("unnamed stack")),
     );
+    // Scores this close are noise, not a verdict (a cull saw 3.77 vs 3.75 and
+    // 3.15 vs 3.15 decide "winners"): mark every frame within RANK_TIE of the
+    // top as tied, so the caller knows to choose by eye.
+    const RANK_TIE: f32 = 0.05;
+    let top = rows.first().map(|r| r.rank).unwrap_or(0.0);
+    let tied = rows.iter().filter(|r| top - r.rank <= RANK_TIE).count();
     for (i, r) in rows.iter().take(limit).enumerate() {
+        let tag = match (i, tied > 1 && top - r.rank <= RANK_TIE) {
+            (_, true) => " [tied for top]",
+            (0, false) => " [winner]",
+            _ => "",
+        };
         out.push_str(&format!(
             "{}{} | {} | {:.2} ({}) | {:.2} {:.2} {:.2} {:.2} | {:.1} ({}) | {}\n",
             i + 1,
-            if i == 0 { " [winner]" } else { "" },
+            tag,
             r.name,
             r.rank,
             grade(r.rank),
@@ -792,7 +827,7 @@ fn rank_stack(cat: &Catalog, stack_id: &str, limit: usize) -> Result<Value, Stri
         out.push_str(&format!("... and {} more\n", total - limit));
     }
     out.push_str(
-        "\nrank = weighted composite (sharpness .60 / exposure .20 / contrast .12 / colour .08), 0-4; the four sub-scores are 0-1. accept = weakest-issue acceptability, 0-4. [winner] marks the suggested #1. See docs/design/best-of-stack.md.\n",
+        "\nrank = weighted composite (sharpness .60 / exposure .20 / contrast .12 / colour .08), 0-4; the four sub-scores are 0-1. accept = weakest-issue acceptability, 0-4. [winner] marks the suggested #1; [tied for top] means the top scores are within 0.05 - noise, so choose among them by eye. The score sees sharpness and tone, not expression, gesture or closed eyes. See docs/design/best-of-stack.md.\n",
     );
     Ok(text_reply(out))
 }

@@ -19,7 +19,7 @@
   },
   {
     "name": "list_catalog_sheets",
-    "description": "List the contact sheets available for a collection - one per stack (pile), with its stack_id, name and frame count. Pass a stack_id to get_sheet to see the images. Both draft stacks (the clustering pass's suggestions) and kept stacks (ones the user named, merged or carved) are stored, so both are listed and addressable; a re-cluster may replace draft stacks, so a draft's stack_id can go stale.",
+    "description": "List a collection's stacks (piles) in shoot order, each with its stack_id, name, frame count and first-last frame; single-frame stacks are listed separately at the end. Pass a stack_id to get_sheet to see the images, or to rank_stack to order it. A collection nobody has opened in the app yet has no stacks - survey it with get_sheet {collection_id, stride} instead.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -57,7 +57,7 @@
   },
   {
     "name": "get_sheet",
-    "description": "Render a contact sheet and return it as an image plus a text key mapping each numbered tile to its filename. Three ways to choose the frames: a stack (stack_id, from list_catalog_sheets); chosen frames (collection_id + filenames); or a sample across a whole collection (collection_id alone, optionally with stride = every Nth frame) - the fast way to survey a shoot without opening files. Tiles are numbered in reading order; refer to frames by that number or by filename. Existing pick/reject flags are drawn on each tile. At most `count` tiles per sheet; when more remain the key says which offset fetches the next sheet.",
+    "description": "Render a contact sheet and return it as an image plus a text key mapping each numbered tile to its filename. Three ways to choose the frames: a stack (stack_id, from list_catalog_sheets); chosen frames (collection_id + filenames); or a sample across a whole collection (collection_id alone, optionally with stride = every Nth frame) - the fast way to survey a shoot without opening files. Tiles are numbered in reading order; refer to frames by that number or by filename. Existing pick/reject flags are drawn on each tile. At most `count` tiles per sheet; when more remain, the key prints the exact offset for the next sheet - pass that. For detail (eyes, expressions, rough focus) use few tiles and a big `tile`: 4-8 tiles at tile 700-1100; a 20-tile sheet can hide closed eyes. Cost: ~10 s for a cold 20-tile sheet, 2-4 s warm.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -86,11 +86,11 @@
         },
         "offset": {
           "type": "integer",
-          "description": "Page on: skip this many frames (for a sample, the index of the first sampled frame). The key tells you the next offset."
+          "description": "Next page: pass the offset the previous sheet's key printed. (It counts frames, not sheets or tiles: for a sample it is the index of the first frame to take.)"
         },
         "tile": {
           "type": "integer",
-          "description": "Pixel size of each tile (default 420)."
+          "description": "Pixel size of each tile (default 420, max 1024). Raise it with a small count to judge detail."
         }
       },
       "additionalProperties": false
@@ -123,7 +123,7 @@
   },
   {
     "name": "rank_stack",
-    "description": "Rank one stack's (pile's) frames best-first by their composite rank_score and flag the suggested winner. rank_score (0-4) weights sharpness .60 / exposure .20 / contrast .12 / colourfulness .08 (docs/design/best-of-stack.md); it separates two acceptable frames ('which is best?'), unlike the acceptability score ('is it usable?'), which is shown alongside. Use it to pick the keeper out of a burst. Reads the frame files (with a cached sharpness read), so a cold cache on a large pile can take a few seconds.",
+    "description": "Rank one stack's (pile's) frames best-first by their composite rank_score and flag the suggested winner. rank_score (0-4) weights sharpness .60 / exposure .20 / contrast .12 / colourfulness .08 (docs/design/best-of-stack.md); it separates two acceptable frames ('which is best?'), unlike the acceptability score ('is it usable?'), which is shown alongside. Use it to pick the keeper out of a burst. Frames whose top scores are within 0.05 are marked [tied for top] - that gap is noise, so choose by eye. The score sees sharpness and tone, not expression, gesture or closed eyes: for people and events it breaks ties, it does not pick the moment. Cost: about 1-1.5 s per frame on a cold cache (a 40-frame pile can take a minute), near-instant once warm.",
     "inputSchema": {
       "type": "object",
       "properties": {
