@@ -478,13 +478,11 @@ pub async fn library_scan_progress(
     use std::sync::Arc;
     use tauri::Emitter;
 
-    // The bar the user is already looking at said "Grouping 0 / N photos by
-    // similarity" throughout this seed, which is a lie: nothing is being grouped
-    // yet, and on a big folder the sidecar read is the slowest part of entering
-    // a collection (#113). Name the phase instead; the UI swaps the label and
-    // shows an indeterminate bar until real progress starts arriving.
-    let _ = app.emit("library://scan-phase", (scan_id.unwrap_or(0), "sidecars"));
-    seed_sidecars(&cat.0, &path);
+    // No sidecar seed here: the UI always calls `library_open` first, which has
+    // just seeded this folder, and a second pass re-parsed every .xmp on every
+    // open (#165). The "Reading Lightroom sidecars" label (#113) is set by the
+    // UI around `library_open` now; the "grouping" phase below restores the
+    // determinate bar.
     // Names/merges/splits/piles ARE editable mid-scan (the partial UI is
     // deliberately fully interactive), so decoration is re-fetched for every
     // partial tick and for the final result — not snapshotted once — or a
