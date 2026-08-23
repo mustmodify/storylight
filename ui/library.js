@@ -1355,7 +1355,20 @@ function renderCollection(keepLoupe = false) {
 
   wireChildCollections();
   $("reset-groupings").onclick = async () => {
-    groupings = await invoke("library_reset_groupings", { path: c.path, params: groupingParams });
+    // A request: the reset receiver records every kept pile first, so Ctrl+Z
+    // brings them all back. Counted as in flight so its own pile/changed fact
+    // doesn't trigger a second reload.
+    pileRequestsInFlight++;
+    try {
+      const r = await Bus.request("pile/reset", { path: c.path, params: groupingParams, actor: "user" });
+      groupings = r.groupings;
+      slog("reset to drafts — Ctrl+Z brings the kept piles back");
+    } catch (e) {
+      slog(`reset failed: ${e}`, "error");
+      return;
+    } finally {
+      pileRequestsInFlight--;
+    }
     selectedGroupings.clear();
     renderCollection();
   };

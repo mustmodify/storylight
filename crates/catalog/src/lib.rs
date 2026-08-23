@@ -680,6 +680,13 @@ impl CatalogTx<'_> {
         Ok(Some(PileSnap { uuid: uuid.to_string(), name, draft: draft != 0, files }))
     }
 
+    /// The uuids of every pile in collection `coll`.
+    pub fn pile_uuids(&self, coll: i64) -> Result<Vec<String>> {
+        let mut st = self.tx.prepare("SELECT uuid FROM piles WHERE collection_id=?1 ORDER BY id")?;
+        let v = st.query_map([coll], |r| r.get::<_, String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(v)
+    }
+
     /// The uuids of every pile in collection `coll` that holds any of `files` —
     /// the piles a membership write can take frames from.
     pub fn piles_holding(&self, coll: i64, files: &[String]) -> Result<Vec<String>> {

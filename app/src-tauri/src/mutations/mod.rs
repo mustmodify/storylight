@@ -37,6 +37,10 @@ pub fn init(cat: Arc<Catalog>) {
             let cat = cat.clone();
             move |m| pile::handle(&cat, m, &read_piles)
         }),
+        bus().receive(pile::RESET, {
+            let cat = cat.clone();
+            move |m| pile::handle_reset(&cat, m, &scan)
+        }),
         bus().receive(cover::TOPIC, {
             let cat = cat.clone();
             move |m| cover::handle(&cat, m, &describe)
@@ -55,6 +59,14 @@ pub fn init(cat: Arc<Catalog>) {
         }),
     ];
     let _ = RECEIVERS.set(receivers);
+}
+
+/// A full re-cluster of one collection (the shell's synchronous scan), for the
+/// reset receiver. `params` are the UI's grouping parameters, if it sent any.
+fn scan(cat: &Catalog, path: &str, params: Option<&serde_json::Value>) -> Result<serde_json::Value, String> {
+    let params = params.and_then(|p| serde_json::from_value(p.clone()).ok());
+    let g = crate::library_cmds::scan_now(cat, path, params)?;
+    serde_json::to_value(g).map_err(|e| e.to_string())
 }
 
 /// A collection re-described with its (new) cover, for the cover reply.

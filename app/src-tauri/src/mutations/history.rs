@@ -412,6 +412,29 @@ mod tests {
     }
 
     #[test]
+    fn a_reset_to_drafts_undoes_back_to_every_kept_pile() {
+        let (c, x, y) = two_piles("reset");
+        // The user keeps both piles (a merge of X with one of Y's frames).
+        edit(&c, "m1", Some(&x), Some(&["a.cr3", "b.cr3", "c.cr3", "d.cr3"]));
+        let curated = state(&c);
+        // Reset: every pile goes, the algorithm re-clusters into new drafts.
+        let msg = storylight_bus::Message::backend(pile::RESET, serde_json::json!({ "path": COLL }));
+        let fresh = |c: &Catalog, _p: &str, _params: Option<&Value>| -> Result<Value, String> {
+            c.replace_draft_piles(
+                COLL,
+                &[storylight_catalog::NewDraftPile { name: None, files: files(&["a.cr3", "e.cr3"]) }],
+            )
+            .map_err(|e| e.to_string())?;
+            Ok(Value::Null)
+        };
+        pile::handle_reset(&c, &msg, &fresh).unwrap();
+        assert!(state(&c).iter().all(|(u, _, _)| *u != x && *u != y), "reset replaced every pile");
+
+        assert!(matches!(step(&c, LIBRARY, false, Actor::User).unwrap(), Outcome::Applied { .. }));
+        assert_eq!(state(&c), curated, "one undo brings the curated piles back, same uuids");
+    }
+
+    #[test]
     fn a_cover_pin_undoes_and_redoes() {
         let (c, _x, _y) = two_piles("cover");
         let cover_now = |c: &Catalog| c.transaction(|tx| tx.cover_of(COLL)).unwrap();

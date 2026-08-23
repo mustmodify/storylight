@@ -75,6 +75,57 @@ pub fn handle(
     Ok(json!({ "uuid": new_uuid, "groupings": read_piles(cat, path)? }))
 }
 
+/// `pile/reset` — "Reset to drafts": forget every kept pile in a collection and
+/// re-cluster from scratch. Payload `{ "path", "params"?, "actor"? }`.
+pub const RESET: &str = "pile/reset";
+
+/// Reset is the one pile action that throws away the user's own curation, so
+/// it is recorded like any pile edit — the whole collection's piles before and
+/// after — and one Ctrl+Z brings every kept pile back with its own uuid. It
+/// runs the full re-cluster on this receiver's thread; only its inbox waits.
+pub fn handle_reset(
+    cat: &Catalog,
+    msg: &Message,
+    scan: &dyn Fn(&Catalog, &str, Option<&Value>) -> Result<Value, String>,
+) -> Result<Value, String> {
+    let path = msg.payload.get("path").and_then(Value::as_str).ok_or("path (the collection) is required")?;
+    let actor = flag::actor_of(&msg.payload);
+    let collection = pathkey::canon_keep_case(path);
+    let all = |tx: &CatalogTx| -> anyhow::Result<Vec<PileSnap>> {
+        let coll = tx.collection_row(&collection)?;
+        snaps(tx, &tx.pile_uuids(coll)?)
+    };
+    let before = cat.transaction(|tx| all(tx)).map_err(|e| e.to_string())?;
+    cat.reset_collection_structure(path, super::name::SCOPE).map_err(|e| e.to_string())?;
+    let groupings = scan(cat, path, msg.payload.get("params"))?;
+    cat.transaction(|tx| {
+        let after = all(tx)?;
+        if before == after {
+            return Ok(());
+        }
+        let mut prev_msg = BTreeMap::new();
+        for p in before.iter().chain(&after) {
+            prev_msg.insert(p.uuid.clone(), tx.last_change(&key(&p.uuid), FIELD)?);
+            tx.set_last_change(&key(&p.uuid), FIELD, &msg.id)?;
+        }
+        let kept = before.iter().filter(|p| !p.draft).count();
+        let edit = PileEdit { collection: collection.clone(), before, after, prev_msg };
+        tx.history_push(&NewHistory {
+            scope: history::LIBRARY.into(),
+            msg_id: msg.id.clone(),
+            // Undone exactly like a pile edit: put the "before" piles back.
+            topic: TOPIC.into(),
+            actor: flag::actor_name(actor),
+            label: format!("Reset to drafts ({kept} kept pile{})", if kept == 1 { "" } else { "s" }),
+            changes: serde_json::to_string(&edit)?,
+        })?;
+        Ok(())
+    })
+    .map_err(|e| e.to_string())?;
+    publish_changed(path, &msg.id, "update");
+    Ok(json!({ "groupings": groupings }))
+}
+
 pub fn publish_changed(path: &str, by: &str, cause: &str) {
     crate::bus_bridge::publish(CHANGED, json!({ "path": path, "by": by, "cause": cause }));
 }

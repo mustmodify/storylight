@@ -417,13 +417,24 @@ pub fn library_scan(
     path: String,
     params: Option<lib::GroupingParams>,
 ) -> Result<Vec<lib::Grouping>, String> {
-    seed_sidecars(&cat.0, &path);
+    scan_now(&cat.0, &path, params)
+}
+
+/// The synchronous full scan behind `library_scan`, callable without a Tauri
+/// handle (the `pile/reset` receiver re-clusters with it).
+pub(crate) fn scan_now(
+    cat: &storylight_catalog::Catalog,
+    path: &str,
+    params: Option<lib::GroupingParams>,
+) -> Result<Vec<lib::Grouping>, String> {
+    let path = path.to_string();
+    seed_sidecars(cat, &path);
     let name = crate::applog::base(&path).to_string();
     // The synchronous scan path (new-collection / reset) announces itself on the
     // bus like the streaming one, so both are visible; no scanId here (this path
     // has no generation token — it doesn't stream partials to suppress).
     crate::bus_bridge::publish("scan/start", serde_json::json!({ "path": path, "name": name }));
-    let deco = fetch_decoration(&cat.0, &path)?;
+    let deco = fetch_decoration(cat, &path)?;
     let groupings = match lib::scan_collection(&path, params.unwrap_or_default()) {
         Ok(g) => g,
         Err(e) => {
@@ -436,7 +447,7 @@ pub fn library_scan(
         }
     };
     let decorated = apply_stored(groupings, &path, &deco);
-    let result = persist_and_read(&cat.0, &path, decorated, false);
+    let result = persist_and_read(cat, &path, decorated, false);
     crate::bus_bridge::publish(
         "scan/done",
         serde_json::json!({ "path": path, "name": name, "piles": result.len() }),
@@ -1421,20 +1432,9 @@ fn cleanup(dest: &Path, files: &[String]) {
     }
 }
 
-/// Undo manual merges, splits and piles for one collection, returning to what
-/// similarity detection produced on its own.
-#[tauri::command(async)]
-pub fn library_reset_groupings(
-    cat: tauri::State<'_, CatalogState>,
-    path: String,
-    params: Option<lib::GroupingParams>,
-) -> Result<Vec<lib::Grouping>, String> {
-    // One transaction for one gesture: merges, splits and piles go together or
-    // not at all (finding #13).
-    cat.0.reset_collection_structure(&path, SCOPE).map_err(err)?;
-    crate::bus_bridge::publish("pile/reset", serde_json::json!({ "path": path.clone() }));
-    library_scan(cat, path, params)
-}
+// "Reset to drafts" is a message now: the `pile/reset` request, received by
+// `mutations::pile::handle_reset`, which records every pile first so one undo
+// brings the kept piles back.
 
 /// Files the decoder has refused, as lowercased absolute paths -> reason.
 /// `path` scopes it to one collection; omitted (Home, which shows tiles from
