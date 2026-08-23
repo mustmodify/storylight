@@ -1452,7 +1452,8 @@ async function ensureQuality(path) {
     qualityScores = scored;
     refreshRanking(path);
   } catch (e) {
-    if (btn) btn.textContent = "Sharpness check failed";
+    // Only on this collection's own button (review of 09a8440).
+    if (btn && (!openCollection || openCollection.path === path)) btn.textContent = "Sharpness check failed";
     console.error(e);
   } finally {
     qualityRunning.delete(path);

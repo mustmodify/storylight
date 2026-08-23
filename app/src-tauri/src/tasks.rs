@@ -40,6 +40,10 @@ pub struct TaskInfo {
     pub class: Class,
     /// "running" | "done" | "error".
     pub state: String,
+    /// A running chore held by the health gate because its resource is red
+    /// (it has not started its work yet). Shown in the panel as waiting, not
+    /// as running at 0 / N.
+    pub waiting: bool,
     pub done: usize,
     pub total: usize,
     /// Epoch milliseconds.
@@ -91,6 +95,7 @@ fn start(spec: &Spec) -> u64 {
             resource: spec.resource,
             class: spec.class,
             state: "running".into(),
+            waiting: false,
             done: 0,
             total: spec.total,
             started_ms: now_ms(),
@@ -125,6 +130,16 @@ pub fn progress(id: u64, done: usize) {
         }
     }
     emit(false);
+}
+
+/// Mark a running task as held by the health gate (or released from it).
+fn set_waiting(id: u64, waiting: bool) {
+    if let Ok(mut v) = TASKS.lock() {
+        if let Some(t) = v.iter_mut().find(|t| t.id == id) {
+            t.waiting = waiting;
+        }
+    }
+    emit(true);
 }
 
 pub fn finish(id: u64, detail: &str) {
@@ -454,7 +469,7 @@ pub fn red_notice(health: &Health) -> bool {
 /// [`RED_NOTICE_AFTER`] while a chore waits, the UI shows a banner saying so
 /// ([`red_notice`]). Runs on the caller's blocking thread (it sleeps); never
 /// call it on the async runtime.
-fn gate(resource: Resource, class: Class) {
+fn gate(resource: Resource, class: Class, task: u64) {
     if matches!(class, Class::Action) {
         return; // actions jump ahead of the health check — principle 3 over 2
     }
@@ -475,6 +490,7 @@ fn gate(resource: Resource, class: Class) {
             GateAction::WaitRed => {
                 if waiter.is_none() {
                     waiter = Some(RedWaiter::new(resource));
+                    set_waiting(task, true);
                     crate::bus_bridge::publish(
                         "gate/wait",
                         serde_json::json!({ "resource": resource, "band": "red" }),
@@ -492,6 +508,7 @@ fn gate(resource: Resource, class: Class) {
     }
     // Leaving the gate releases the waiter slot (its Drop) before the work runs.
     if waiter.take().is_some() {
+        set_waiting(task, false);
         crate::bus_bridge::publish(
             "gate/admit",
             serde_json::json!({ "resource": resource, "waitedMs": start.elapsed().as_millis() as u64 }),
@@ -549,13 +566,14 @@ where
 {
     let (resource, class) = (spec.resource, spec.class);
     let active = Active::start(&spec);
+    let task = active.id();
     // Move `active` into the worker so that a panic there drops it mid-unwind and
     // records the terminal outcome; on the normal paths it rides back out.
     let joined = tauri::async_runtime::spawn_blocking(move || {
         // Admission gate runs on the blocking thread (it may sleep), not the
-        // async runtime. The task is already registered "running" above, so a
-        // gated chore shows honestly in the Tasks panel as running-but-waiting.
-        gate(resource, class);
+        // async runtime. The task is already registered above; while the gate
+        // holds it at red it is marked `waiting`, so the panel says so.
+        gate(resource, class, task);
         let r = f();
         (active, r)
     })

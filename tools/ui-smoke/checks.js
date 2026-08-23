@@ -320,6 +320,25 @@
   // element can be "hidden" and still drawn. The colour-profile picker shipped
   // that way, visible on every Develop tab. Checked by what is drawn, not by
   // the attribute — the attribute is exactly what was right while it leaked.
+  // --- a chore held at red says so in the Tasks panel ----------------------
+  section("tasks panel: waiting", () => {
+    const saved = tasksList;
+    const now = Date.now();
+    tasksList = [
+      { id: 1, kind: "sharpness", label: "Checking sharpness Shoot", state: "running", waiting: true, done: 0, total: 0, started_ms: now, finished_ms: null, detail: "" },
+      { id: 2, kind: "exif", label: "Reading camera info Shoot", state: "running", waiting: false, done: 3, total: 10, started_ms: now - 1, finished_ms: null, detail: "" },
+    ];
+    renderTasksPanel();
+    const rows = [...document.querySelectorAll("#tasks-panel .task-row")];
+    const held = rows.find((r) => /sharpness/.test(r.textContent));
+    const busy = rows.find((r) => /camera info/.test(r.textContent));
+    ok("a chore held at red reads 'waiting', not 0 / 0", held && /waiting/.test(held.querySelector(".task-state").textContent), held && held.textContent);
+    ok("...with no progress bar", held && !held.querySelector(".scan-track"));
+    ok("a running chore still shows its progress", busy && busy.querySelector(".task-state").textContent === "3 / 10" && busy.querySelector(".scan-track"), busy && busy.textContent);
+    tasksList = saved;
+    renderTasksPanel();
+  });
+
   section("hidden really hides", () => {
     // Everything marked hidden right now.
     const leaking = [...document.querySelectorAll("[hidden]")]
