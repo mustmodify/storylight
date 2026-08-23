@@ -9,3 +9,7 @@ Thumbs.db
 
 # Reference clones for algorithm research (docs/design/masking.md); disposable
 .research/
+
+# Session scratch: agent worktrees and the running chat transcript
+.claude/
+chat.txt

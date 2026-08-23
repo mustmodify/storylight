@@ -23,6 +23,15 @@ struct Params {
     vig_grain: vec4<f32>,
     // x: texture, y: clarity, z: dehaze, w: dehaze_adaptive ("Encrisp")
     tex_clarity_dehaze: vec4<f32>,
+    // The EFFECTIVE crop rect in display space (post-EXIF-orientation), as
+    // origin + size in 0..1 — already shrunk on the Rust side so that, once
+    // rotated by the straighten angle, it still lies inside the image
+    // (PipelineParams::effective_crop). xy: origin, zw: size.
+    crop: vec4<f32>,
+    // x: cos(straighten), y: sin(straighten), z: image display aspect (w/h),
+    // w: packed flags — bit 0 flip H, bit 1 flip V, bit 2 draw the crop guides.
+    // Geometry is display-shader-only; the histogram ignores it (@TODO.md #143).
+    geom: vec4<f32>,
 };
 
 @group(0) @binding(0) var img: texture_2d<f32>;

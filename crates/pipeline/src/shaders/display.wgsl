@@ -59,12 +59,82 @@ fn grain(c: vec3<f32>, frag: vec2<f32>, amount: f32, size: f32) -> vec3<f32> {
     return max(c + n * amount * 0.25 * weight, vec3<f32>(0.0));
 }
 
+// Crop-tool guides, drawn in frame space (`t`, 0..1 over whatever the viewport
+// is letterboxing). Only ever called while the crop tool is open, where the
+// frame is the WHOLE image so the rectangle has room around it to drag.
+// Line widths come from `fwidth`, so they stay one-ish pixel at any zoom
+// without the shader needing to know the viewport's size in pixels.
+fn crop_guides(c: vec3<f32>, t: vec2<f32>, crop: vec4<f32>) -> vec3<f32> {
+    let lo = crop.xy;
+    let hi = crop.xy + crop.zw;
+    let inside = t.x >= lo.x && t.x <= hi.x && t.y >= lo.y && t.y <= hi.y;
+
+    // Everything outside the crop still shows, but held back, so you can see
+    // what you are giving up.
+    var col = select(c * 0.34, c, inside);
+
+    let wx = fwidth(t.x);
+    let wy = fwidth(t.y);
+
+    // The crop border.
+    let on_v = (abs(t.x - lo.x) < wx || abs(t.x - hi.x) < wx) && t.y >= lo.y - wy && t.y <= hi.y + wy;
+    let on_h = (abs(t.y - lo.y) < wy || abs(t.y - hi.y) < wy) && t.x >= lo.x - wx && t.x <= hi.x + wx;
+    if (on_v || on_h) {
+        return mix(col, vec3<f32>(1.0), 0.85);
+    }
+
+    // Rule-of-thirds, inside the crop only, fainter than the border.
+    if (inside) {
+        let u = (t - lo) / max(crop.zw, vec2<f32>(1e-6));
+        let du = vec2<f32>(wx, wy) / max(crop.zw, vec2<f32>(1e-6));
+        let third_v = abs(u.x - 0.3333) < du.x || abs(u.x - 0.6667) < du.x;
+        let third_h = abs(u.y - 0.3333) < du.y || abs(u.y - 0.6667) < du.y;
+        if (third_v || third_h) {
+            col = mix(col, vec3<f32>(1.0), 0.28);
+        }
+    }
+    return col;
+}
+
 @fragment
 fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
+    let bg = vec4<f32>(0.055, 0.055, 0.062, 1.0);
     let scale = params.ev_contrast.zw;
-    let uv = (in.uv - vec2<f32>(0.5)) / scale + vec2<f32>(0.5);
+
+    // `t` spans the output frame: the crop rect normally, the whole image while
+    // the crop tool is open (Rust picks which by how it letterboxes — see
+    // Viewport::render).
+    let t = (in.uv - vec2<f32>(0.5)) / scale + vec2<f32>(0.5);
+    if (t.x < 0.0 || t.x > 1.0 || t.y < 0.0 || t.y > 1.0) {
+        return bg;
+    }
+
+    let crop = params.crop;
+    let ca = params.geom.x;
+    let sa = params.geom.y;
+    let aspect = max(params.geom.z, 1e-6);
+    let flags = i32(params.geom.w);
+    let cropping = (flags & 4) != 0;
+
+    // Frame space -> display space. Straighten rotates the CONTENT about the
+    // crop's centre, which is what makes the crop rectangle sit still while the
+    // photo turns under it. The rotation is done in a square space (x scaled by
+    // the display aspect) or it would shear instead of rotate.
+    let centre = crop.xy + crop.zw * 0.5;
+    let d = select(t - centre, (t - vec2<f32>(0.5)) * crop.zw, !cropping);
+    var q = vec2<f32>(d.x * aspect, d.y);
+    q = vec2<f32>(q.x * ca - q.y * sa, q.x * sa + q.y * ca);
+    var uv = centre + vec2<f32>(q.x / aspect, q.y);
+
+    // User flips, about the image centre and after the rotation, so flipping a
+    // straightened photo mirrors the picture rather than the correction.
+    if ((flags & 1) != 0) { uv.x = 1.0 - uv.x; }
+    if ((flags & 2) != 0) { uv.y = 1.0 - uv.y; }
+
     if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0) {
-        return vec4<f32>(0.055, 0.055, 0.062, 1.0);
+        // Outside the picture — only reachable with a straighten angle, and
+        // only while cropping, since effective_crop keeps the sampled rect in.
+        return select(bg, vec4<f32>(crop_guides(bg.rgb, t, crop), 1.0), cropping);
     }
 
     // Orientation applied here, so rotated images cost nothing to display.
@@ -88,9 +158,15 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
 
     let raw = textureSample(img, samp, suv).rgb;
     var c = graded_color(raw, suv);
-    c = vignette(c, uv, params.curve_vig.y, params.curve_vig.z, params.curve_vig.w, params.vig_grain.x);
+    // Vignette shades the OUTPUT frame, not the original rectangle: crop into a
+    // corner and the shading follows the new edges, which is what a vignette is
+    // for. `t` is that frame; `uv` was the whole picture.
+    c = vignette(c, t, params.curve_vig.y, params.curve_vig.z, params.curve_vig.w, params.vig_grain.x);
     c = grain(c, in.pos.xy, params.vig_grain.y, params.vig_grain.z);
 
     c = pow(clamp(c, vec3<f32>(0.0), vec3<f32>(1.0)), vec3<f32>(1.0 / 2.2));
+    if (cropping) {
+        c = crop_guides(c, t, crop);
+    }
     return vec4<f32>(c, 1.0);
 }

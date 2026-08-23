@@ -46,6 +46,18 @@ const DEVELOP_SECTIONS = [
     ],
   },
   {
+    // Geometry. The straighten angle is an ordinary slider; the rest (the crop
+    // tool toggle, aspect presets, quarter-turns, flips) are buttons and a
+    // select, injected by `renderGeometryExtras` under the `extras` marker
+    // because they are not values you scrub.
+    title: "Crop & rotate",
+    collapsed: true,
+    extras: "geometry",
+    rows: [
+      { k: "straighten", label: "Straighten", tip: "level the horizon — the frame shrinks to stay inside the picture", min: -45, max: 45, step: 0.1, def: 0, fmt: (v) => `${v > 0 ? "+" : ""}${v.toFixed(1)}°` },
+    ],
+  },
+  {
     // "Effects" in Lightroom; a vignette is literally "a story about an
     // instant", and the corner-shading sense shares the root. JW's call.
     title: "Vignette & grain",
@@ -61,8 +73,47 @@ const DEVELOP_SECTIONS = [
   },
 ];
 
+// Geometry values that are NOT sliders but still belong to the saved edit, the
+// undo stack and the reset paths. Kept in `developState` alongside the slider
+// keys so every one of those mechanisms picks them up without a special case —
+// `DEVELOP_EXTRA_DEFAULTS` is the list `applyDevelop`/`resetDevelop` iterate.
+//
+// The crop travels as four insets (fraction trimmed off each edge) rather than
+// an origin+size rect so that "no crop" is all-zeroes, which is what a stored
+// edit written before crop existed deserializes to. See DevelopEdit in main.rs.
+const DEVELOP_EXTRA_DEFAULTS = {
+  crop_left: 0,
+  crop_top: 0,
+  crop_right: 0,
+  crop_bottom: 0,
+  rotate_quarters: 0,
+  flip_h: false,
+  flip_v: false,
+};
+
 const developState = {};
 DEVELOP_SECTIONS.forEach((s) => s.rows.forEach((r) => (developState[r.k] = r.def)));
+Object.assign(developState, DEVELOP_EXTRA_DEFAULTS);
+
+// Aspect presets for the crop. `null` = free (drag whatever shape you like);
+// "orig" = whatever the photo's own aspect is.
+const CROP_ASPECTS = [
+  ["Free", ""],
+  ["Original", "orig"],
+  ["1:1", "1"],
+  ["4:5", "0.8"],
+  ["5:4", "1.25"],
+  ["2:3", "0.6667"],
+  ["3:2", "1.5"],
+  ["4:3", "1.3333"],
+  ["16:9", "1.7778"],
+];
+let cropAspect = ""; // the select's current value, not part of the saved edit
+let cropToolOn = false;
+// Display aspect (w/h) of the open photo with no user quarter-turn, from
+// open_image. Needed to undo the viewport's letterboxing when mapping a pointer
+// position into the frame.
+let baseDisplayAspect = 1.5;
 
 // Slider curvature: the DOM <input type="range"> always holds a plain 0..1
 // "position" t; posToValue/valueToPos convert to and from the slider's real
@@ -168,8 +219,266 @@ async function setProfile(name) {
 function noteProfile(res) {
   currentProfile = res?.profile ?? null;
   availableProfiles = res?.profiles ?? [];
+  if (res?.display_aspect > 0) baseDisplayAspect = res.display_aspect;
+  // open_image closes the crop tool on the Rust side (it is view state, not an
+  // edit), so mirror it here rather than invoking a redundant set_crop_tool.
+  cropToolOn = false;
+  cropDrag = null;
+  const cb = $("crop-tool");
+  if (cb) cb.classList.remove("on");
   renderProfilePicker();
 }
+
+// ---- geometry -----------------------------------------------------------
+// Crop / straighten / quarter-turns / flips. The engine side is documented on
+// PipelineParams::effective_crop and display.wgsl; the short version is that the
+// crop rect lives in display space (0..1 over the EXIF-oriented photo) and the
+// straighten angle rotates the picture *under* it, with Rust shrinking the rect
+// so the rotated frame stays inside the image.
+
+function geometryExtrasHtml() {
+  const opts = CROP_ASPECTS.map(
+    ([label, v]) => `<option value="${v}"${v === cropAspect ? " selected" : ""}>${esc(label)}</option>`
+  ).join("");
+  return `
+    <div class="geo-row">
+      <button id="crop-tool" class="geo-btn wide" title="Show the crop rectangle and drag it on the photo (R)">Crop</button>
+      <select id="crop-aspect" title="Lock the crop to a shape">${opts}</select>
+    </div>
+    <div class="geo-row">
+      <button class="geo-btn" data-geo="ccw" title="Rotate 90° left">⟲</button>
+      <button class="geo-btn" data-geo="cw" title="Rotate 90° right">⟳</button>
+      <button class="geo-btn" data-geo="fliph" title="Flip left-to-right">⇄</button>
+      <button class="geo-btn" data-geo="flipv" title="Flip top-to-bottom">⇅</button>
+      <button class="geo-btn" data-geo="reset" title="Undo all cropping and rotation">↺ all</button>
+    </div>`;
+}
+
+/// The crop rect as origin+size in 0..1, from the stored insets.
+function cropRect() {
+  const l = developState.crop_left, t = developState.crop_top;
+  return { x: l, y: t, w: 1 - l - developState.crop_right, h: 1 - t - developState.crop_bottom };
+}
+
+function setCropRect(x, y, w, h) {
+  // Keep a floor on the size: a zero-extent crop divides by zero downstream,
+  // and a crop smaller than this is never what a drag meant.
+  w = Math.max(0.03, Math.min(1, w));
+  h = Math.max(0.03, Math.min(1, h));
+  x = Math.max(0, Math.min(1 - w, x));
+  y = Math.max(0, Math.min(1 - h, y));
+  developState.crop_left = x;
+  developState.crop_top = y;
+  developState.crop_right = 1 - x - w;
+  developState.crop_bottom = 1 - y - h;
+}
+
+/// Display aspect right now — the photo's own, swapped if the user has added an
+/// odd number of quarter-turns. Mirrors `Viewport::render`'s rule.
+function displayAspect() {
+  const odd = ((developState.rotate_quarters % 2) + 2) % 2 === 1;
+  return odd ? 1 / baseDisplayAspect : baseDisplayAspect;
+}
+
+/// The aspect the crop is locked to, in display-uv terms, or null for free.
+/// A preset is a *picture* aspect, so it has to be divided by the display aspect
+/// to become a rect in the 0..1-by-0..1 uv square.
+function lockedUvAspect() {
+  if (!cropAspect) return null;
+  const want = cropAspect === "orig" ? displayAspect() : parseFloat(cropAspect);
+  if (!isFinite(want) || want <= 0) return null;
+  return want / displayAspect();
+}
+
+/// Re-fit the crop to the locked aspect, keeping its centre, largest that fits.
+function applyCropAspect() {
+  const ar = lockedUvAspect();
+  if (ar == null) return;
+  const r = cropRect();
+  const cx = r.x + r.w / 2, cy = r.y + r.h / 2;
+  let w = Math.min(1, ar >= 1 ? 1 : ar);
+  let h = w / ar;
+  if (h > 1) { h = 1; w = h * ar; }
+  setCropRect(cx - w / 2, cy - h / 2, w, h);
+}
+
+/// Rotate the crop with the picture. Turning the photo 90° clockwise makes the
+/// old left edge the new top edge, so the insets cycle (l,t,r,b) -> (b,l,t,r).
+function rotateGeometry(dir) {
+  const { crop_left: l, crop_top: t, crop_right: r, crop_bottom: b } = developState;
+  if (dir > 0) {
+    Object.assign(developState, { crop_left: b, crop_top: l, crop_right: t, crop_bottom: r });
+  } else {
+    Object.assign(developState, { crop_left: t, crop_top: r, crop_right: b, crop_bottom: l });
+  }
+  developState.rotate_quarters = (((developState.rotate_quarters + dir) % 4) + 4) % 4;
+}
+
+function resetGeometry() {
+  Object.assign(developState, DEVELOP_EXTRA_DEFAULTS);
+  developState.straighten = 0;
+  const sl = document.querySelector('[data-slider="straighten"]');
+  const row = DEVELOP_SECTIONS.flatMap((s) => s.rows).find((r) => r.k === "straighten");
+  if (sl && row) sl.value = valueToPos(row, 0);
+  const out = document.querySelector('[data-out="straighten"]');
+  if (out && row) out.textContent = row.fmt(0);
+}
+
+async function setCropTool(on) {
+  cropToolOn = on;
+  const b = $("crop-tool");
+  if (b) b.classList.toggle("on", on);
+  try {
+    await invoke("set_crop_tool", { active: on });
+  } catch (e) {
+    if (!String(e).includes("viewport not ready")) slog(`crop tool: ${e}`, "warn");
+  }
+}
+
+function wireGeometry(host) {
+  const btn = host.querySelector("#crop-tool");
+  if (btn) btn.onclick = () => setCropTool(!cropToolOn);
+  const sel = host.querySelector("#crop-aspect");
+  if (sel) {
+    sel.onchange = (e) => {
+      cropAspect = e.target.value;
+      if (!cropAspect) return;
+      commitUndoSnapshot({ ...developState });
+      applyCropAspect();
+      pushDevelop();
+      saveDevelop();
+    };
+  }
+  host.querySelectorAll("[data-geo]").forEach((b) => {
+    b.onclick = () => {
+      commitUndoSnapshot({ ...developState });
+      const a = b.dataset.geo;
+      if (a === "cw") rotateGeometry(1);
+      else if (a === "ccw") rotateGeometry(-1);
+      else if (a === "fliph") developState.flip_h = !developState.flip_h;
+      else if (a === "flipv") developState.flip_v = !developState.flip_v;
+      else if (a === "reset") resetGeometry();
+      pushDevelop();
+      saveDevelop();
+    };
+  });
+}
+
+// ---- crop dragging on the photo ----------------------------------------
+// The photo is a native Win32 window, so no DOM pointer event fires over it;
+// `viewport_wndproc` forwards left-drags as `viewport://pointer` instead (see
+// @README.md "Lessons learned"). These handlers turn one of those into a crop
+// edit: grab a corner or edge to resize, the middle to move, outside to draw a
+// fresh rectangle.
+
+const CROP_GRAB = 0.035; // how near an edge counts as grabbing it, in frame units
+let cropDrag = null;
+
+/// Client pixels inside the viewport -> position in the frame (0..1 over the
+/// whole photo, which is what the viewport shows while the crop tool is open).
+/// Undoes the same letterboxing `Viewport::render` applies.
+function pointerToFrame(e) {
+  const A = displayAspect();
+  const vp = e.w / Math.max(1, e.h);
+  const sx = A > vp ? 1 : A / vp;
+  const sy = A > vp ? vp / A : 1;
+  return {
+    x: (e.x / Math.max(1, e.w) - 0.5) / sx + 0.5,
+    y: (e.y / Math.max(1, e.h) - 0.5) / sy + 0.5,
+  };
+}
+
+function cropZone(p) {
+  const r = cropRect();
+  const nearL = Math.abs(p.x - r.x) < CROP_GRAB;
+  const nearR = Math.abs(p.x - (r.x + r.w)) < CROP_GRAB;
+  const nearT = Math.abs(p.y - r.y) < CROP_GRAB;
+  const nearB = Math.abs(p.y - (r.y + r.h)) < CROP_GRAB;
+  const inX = p.x > r.x - CROP_GRAB && p.x < r.x + r.w + CROP_GRAB;
+  const inY = p.y > r.y - CROP_GRAB && p.y < r.y + r.h + CROP_GRAB;
+  if (inX && inY) {
+    const h = (nearL ? "l" : nearR ? "r" : "") + (nearT ? "t" : nearB ? "b" : "");
+    if (h) return h; // one of the eight handles
+    return "move";
+  }
+  return "new";
+}
+
+function cropDragUpdate(p) {
+  const d = cropDrag;
+  if (!d) return;
+  const ar = lockedUvAspect();
+  if (d.zone === "move") {
+    setCropRect(d.start.x + (p.x - d.from.x), d.start.y + (p.y - d.from.y), d.start.w, d.start.h);
+    return;
+  }
+  let { x, y, w, h } = d.start;
+  if (d.zone === "new") {
+    x = Math.min(d.from.x, p.x);
+    y = Math.min(d.from.y, p.y);
+    w = Math.abs(p.x - d.from.x);
+    h = Math.abs(p.y - d.from.y);
+  } else {
+    let x2 = x + w, y2 = y + h;
+    if (d.zone.includes("l")) x = p.x;
+    if (d.zone.includes("r")) x2 = p.x;
+    if (d.zone.includes("t")) y = p.y;
+    if (d.zone.includes("b")) y2 = p.y;
+    if (x2 < x) [x, x2] = [x2, x];
+    if (y2 < y) [y, y2] = [y2, y];
+    w = x2 - x;
+    h = y2 - y;
+  }
+  if (ar != null) {
+    // Honour the lock by fixing whichever dimension the drag grew more, then
+    // deriving the other — so a corner drag feels like it follows the cursor.
+    if (w / Math.max(1e-6, h) > ar) h = w / ar;
+    else w = h * ar;
+    // Resizing from a left/top handle has to keep the opposite edge pinned.
+    if (d.zone.includes("l")) x = d.start.x + d.start.w - w;
+    if (d.zone.includes("t")) y = d.start.y + d.start.h - h;
+  }
+  setCropRect(x, y, w, h);
+}
+
+function onViewportPointer(e) {
+  if (!cropToolOn || !views.develop.classList.contains("active")) return;
+  const p = pointerToFrame(e);
+  if (e.kind === "down") {
+    const r = cropRect();
+    cropDrag = { zone: cropZone(p), from: p, start: r, before: { ...developState } };
+    if (cropDrag.zone === "new") cropDragUpdate(p);
+    pushDevelop();
+  } else if (e.kind === "move" && cropDrag) {
+    cropDragUpdate(p);
+    pushDevelop();
+  } else if (e.kind === "up" && cropDrag) {
+    cropDragUpdate(p);
+    // One undo entry per drag, like a slider.
+    commitUndoSnapshot(cropDrag.before);
+    cropDrag = null;
+    pushDevelop();
+    saveDevelop();
+  }
+}
+
+listen("viewport://pointer", (ev) => onViewportPointer(ev.payload));
+
+// R toggles the crop tool — Lightroom's binding (SPEC C-9.1 keeps LR muscle
+// memory as the default profile).
+window.addEventListener("keydown", (e) => {
+  if (!views.develop.classList.contains("active")) return;
+  if (e.ctrlKey || e.altKey || e.metaKey) return;
+  const isTextEntry = e.target.tagName === "TEXTAREA" || (e.target.tagName === "INPUT" && e.target.type !== "range");
+  if (isTextEntry) return;
+  if (e.key === "r" || e.key === "R") {
+    e.preventDefault();
+    setCropTool(!cropToolOn);
+  } else if (e.key === "Escape" && cropToolOn) {
+    e.preventDefault();
+    setCropTool(false);
+  }
+});
 
 function buildDevelopPanel() {
   const host = $("develop-controls");
@@ -199,6 +508,7 @@ function buildDevelopPanel() {
         </div>
         <div class="dev-section-body">
           ${s.note ? `<div class="dev-note">${esc(s.note)}</div>` : ""}
+          ${s.extras === "geometry" ? geometryExtrasHtml() : ""}
           ${rows}
         </div>
       </section>`;
@@ -237,6 +547,8 @@ function buildDevelopPanel() {
     });
   });
 
+  wireGeometry(host);
+
   host.querySelectorAll("[data-toggle]").forEach((h) => {
     h.addEventListener("click", (e) => {
       if (e.target.matches("[data-reset]")) return;
@@ -248,6 +560,9 @@ function buildDevelopPanel() {
       e.stopPropagation();
       const sec = DEVELOP_SECTIONS[Number(b.dataset.reset)];
       commitUndoSnapshot({ ...developState });
+      // A section's non-slider values (the crop rect, quarter-turns, flips) are
+      // part of that section and have to reset with it.
+      if (sec.extras === "geometry") Object.assign(developState, DEVELOP_EXTRA_DEFAULTS);
       sec.rows.forEach((r) => {
         developState[r.k] = r.def;
         const sl = host.querySelector(`[data-slider="${r.k}"]`);
@@ -308,6 +623,11 @@ window.addEventListener("beforeunload", flushDevelopSave);
 /// Set sliders + readouts + state from a stored edit WITHOUT invoking
 /// set_params — the backend already rendered with it in open_image.
 function applyDevelop(edit) {
+  // The non-slider keys first — nothing draws them, but the state has to be
+  // right before pushDevelop/render reads it.
+  Object.keys(DEVELOP_EXTRA_DEFAULTS).forEach((k) => {
+    developState[k] = edit && edit[k] != null ? edit[k] : DEVELOP_EXTRA_DEFAULTS[k];
+  });
   DEVELOP_SECTIONS.forEach((s) =>
     s.rows.forEach((r) => {
       const v = edit && edit[r.k] != null ? edit[r.k] : r.def;

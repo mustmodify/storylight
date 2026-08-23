@@ -20,12 +20,13 @@ use serde::Serialize;
 use storylight_pipeline::Viewport;
 use tauri::Manager;
 use windows::core::w;
-use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, MoveWindow, RegisterClassW, SetWindowPos, CS_HREDRAW,
-    CS_VREDRAW, HWND_TOP, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, WINDOW_EX_STYLE,
-    WNDCLASSW, WS_CHILD, WS_CLIPSIBLINGS, WS_VISIBLE,
+    CreateWindowExW, DefWindowProcW, GetClientRect, MoveWindow, RegisterClassW, SetWindowPos,
+    CS_HREDRAW, CS_VREDRAW, HWND_TOP, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW,
+    WINDOW_EX_STYLE, WNDCLASSW, WS_CHILD, WS_CLIPSIBLINGS, WS_VISIBLE,
 };
 
 struct AppState {
@@ -162,16 +163,88 @@ static VIEWPORT_APP: std::sync::OnceLock<tauri::AppHandle> = std::sync::OnceLock
 
 const WM_XBUTTONUP: u32 = 0x020C;
 const XBUTTON1: u16 = 1;
+const WM_MOUSEMOVE: u32 = 0x0200;
+const WM_LBUTTONDOWN: u32 = 0x0201;
+const WM_LBUTTONUP: u32 = 0x0202;
+
+/// A left-drag over the photo, forwarded to the front end.
+///
+/// This exists because the Develop viewport is a native Win32 child window: no
+/// DOM event ever fires for input landing on the picture, so anything that has
+/// to respond to a drag there (the crop rectangle today) must be picked up in
+/// the window procedure and re-emitted as a Tauri event. Same pattern as the
+/// mouse-back button below it — see @README.md "Lessons learned".
+///
+/// Coordinates are client pixels, and the client size rides along so the front
+/// end can normalise without a second round trip (it cannot measure a window it
+/// does not own).
+#[derive(Clone, Serialize)]
+struct ViewportPointer {
+    kind: &'static str, // "down" | "move" | "up"
+    x: i32,
+    y: i32,
+    w: i32,
+    h: i32,
+    buttons: u32,
+}
+
+/// Is the left button currently held? `wp` carries the modifier/button state on
+/// mouse messages; MK_LBUTTON is bit 0.
+fn lbutton_down(wp: WPARAM) -> bool {
+    wp.0 & 0x0001 != 0
+}
+
+fn emit_pointer(hwnd: HWND, kind: &'static str, lp: LPARAM, wp: WPARAM) {
+    let Some(app) = VIEWPORT_APP.get() else { return };
+    // LOWORD/HIWORD of lParam, as *signed* 16-bit: a drag can leave the window
+    // (we capture the mouse), and then these go negative.
+    let x = (lp.0 & 0xFFFF) as u16 as i16 as i32;
+    let y = ((lp.0 >> 16) & 0xFFFF) as u16 as i16 as i32;
+    let mut rect = RECT::default();
+    let ok = unsafe { GetClientRect(hwnd, &mut rect) }.is_ok();
+    if !ok {
+        return;
+    }
+    use tauri::Emitter;
+    let _ = app.emit(
+        "viewport://pointer",
+        ViewportPointer {
+            kind,
+            x,
+            y,
+            w: rect.right - rect.left,
+            h: rect.bottom - rect.top,
+            buttons: wp.0 as u32,
+        },
+    );
+}
 
 extern "system" fn viewport_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
-    if msg == WM_XBUTTONUP {
-        let xbutton = ((wp.0 >> 16) & 0xFFFF) as u16;
-        if xbutton == XBUTTON1 {
-            if let Some(app) = VIEWPORT_APP.get() {
-                use tauri::Emitter;
-                let _ = app.emit("viewport://mouse-back", ());
+    match msg {
+        WM_XBUTTONUP => {
+            let xbutton = ((wp.0 >> 16) & 0xFFFF) as u16;
+            if xbutton == XBUTTON1 {
+                if let Some(app) = VIEWPORT_APP.get() {
+                    use tauri::Emitter;
+                    let _ = app.emit("viewport://mouse-back", ());
+                }
             }
         }
+        // Capture on press and release on lift, or a drag that leaves the
+        // window stops sending moves and the crop rectangle sticks mid-drag.
+        WM_LBUTTONDOWN => {
+            unsafe { SetCapture(hwnd) };
+            emit_pointer(hwnd, "down", lp, wp);
+        }
+        // Only forward moves while the button is held. An idle hover over the
+        // photo would otherwise fire an event per mouse-move message for a
+        // front end that has nothing to do with them.
+        WM_MOUSEMOVE if lbutton_down(wp) => emit_pointer(hwnd, "move", lp, wp),
+        WM_LBUTTONUP => {
+            let _ = unsafe { ReleaseCapture() };
+            emit_pointer(hwnd, "up", lp, wp);
+        }
+        _ => {}
     }
     unsafe { DefWindowProcW(hwnd, msg, wp, lp) }
 }
@@ -211,6 +284,10 @@ fn create_viewport_child(parent: HWND) -> anyhow::Result<HWND> {
 struct OpenResult {
     width: u32,
     height: u32,
+    /// Width / height of the image **as displayed** (EXIF orientation applied,
+    /// before any user quarter-turn). The crop tool needs it to turn a pointer
+    /// position in the letterboxed viewport into a position in the frame.
+    display_aspect: f32,
     decode_ms: f32,
     /// The stored develop edit this image was just rendered with, if any —
     /// the UI sets its sliders from this instead of resetting.
@@ -378,7 +455,15 @@ fn open_image(
     });
     if let Some(e) = &edit {
         apply_edit(v, e);
+    } else {
+        // No stored edit: clear the previous photo's geometry too, or opening an
+        // uncropped frame after a cropped one keeps the old rectangle.
+        apply_edit(v, &DevelopEdit::default());
     }
+    // A new photo always opens with the crop tool closed — it is view state, not
+    // an edit, and leaving it armed would show guides over a photo nobody asked
+    // to crop. The UI mirrors this on every open_image reply (noteProfile).
+    v.params.crop_overlay = false;
     v.render().map_err(|e| e.to_string())?;
     let (width, height) = (stats.width, stats.height);
     let ms = start.elapsed().as_secs_f64() * 1000.0;
@@ -401,9 +486,20 @@ fn open_image(
             ),
         );
     }
+    // The front end needs the DISPLAY aspect to map a pointer position inside
+    // the letterboxed viewport (the crop tool's drag), and `width`/`height` are
+    // sensor-space — a quarter-turn in EXIF means they are the wrong way round.
+    // Reported for zero user quarter-turns; the UI swaps it for odd ones, the
+    // same rule `Viewport::render` uses.
+    let display_aspect = if matches!(stats.orientation, 5 | 6 | 7 | 8) {
+        height as f32 / width as f32
+    } else {
+        width as f32 / height as f32
+    };
     Ok(OpenResult {
         width,
         height,
+        display_aspect,
         decode_ms: ms as f32,
         edit,
         profile: stats.profile.clone(),
@@ -480,6 +576,22 @@ struct DevelopEdit {
     vignette_roundness: f32,
     grain_amount: f32,
     grain_size: f32,
+    // ---- Geometry -------------------------------------------------------
+    // The crop travels as four **insets** — the fraction trimmed off each edge
+    // of the display-oriented frame — rather than an origin+size rect, because
+    // every inset defaults to 0.0 and `#[serde(default)]` then means "no crop"
+    // for free. An origin+size rect would default to a zero-area crop and every
+    // stored edit written before today would open as a black frame.
+    crop_left: f32,   // 0..1
+    crop_top: f32,    // 0..1
+    crop_right: f32,  // 0..1
+    crop_bottom: f32, // 0..1
+    straighten: f32,  // degrees, -45..45
+    flip_h: bool,
+    flip_v: bool,
+    /// Extra quarter-turns the user asked for, on top of the EXIF orientation:
+    /// 0..3, clockwise.
+    rotate_quarters: i32,
 }
 
 /// Map a UI-unit edit onto the viewport's pipeline params. Shared by the
@@ -510,6 +622,20 @@ fn apply_edit(v: &mut Viewport, edit: &DevelopEdit) {
     v.params.vignette_roundness = n(edit.vignette_roundness);
     v.params.grain_amount = edit.grain_amount / 100.0;
     v.params.grain_size = edit.grain_size / 100.0;
+    // Insets -> origin+size, clamped so a nonsense pair (left+right >= 1) can
+    // never produce a zero or negative extent the shader would divide by.
+    let l = edit.crop_left.clamp(0.0, 0.9);
+    let t = edit.crop_top.clamp(0.0, 0.9);
+    let r = edit.crop_right.clamp(0.0, 0.9);
+    let b = edit.crop_bottom.clamp(0.0, 0.9);
+    v.params.crop_x = l;
+    v.params.crop_y = t;
+    v.params.crop_w = (1.0 - l - r).max(0.05);
+    v.params.crop_h = (1.0 - t - b).max(0.05);
+    v.params.straighten = edit.straighten.clamp(-45.0, 45.0);
+    v.params.rotate_quarters = edit.rotate_quarters;
+    v.params.flip_h = edit.flip_h;
+    v.params.flip_v = edit.flip_v;
 }
 
 #[tauri::command]
@@ -520,6 +646,20 @@ fn set_params(state: tauri::State<'_, AppState>, edit: DevelopEdit) -> Result<Re
     apply_edit(v, &edit);
     v.render().map_err(|e| e.to_string())?;
     Ok(RenderResult { latency_ms: start.elapsed().as_secs_f32() * 1000.0 })
+}
+
+/// Open or close the crop tool. Transient view state, not part of the saved
+/// edit: while it is on, the viewport shows the whole frame with the crop
+/// rectangle drawn over it (dimmed surround, border, thirds) instead of showing
+/// only the crop. Separate from `set_params` so toggling the tool never looks
+/// like an edit to the undo stack or the sidecar.
+#[tauri::command]
+fn set_crop_tool(state: tauri::State<'_, AppState>, active: bool) -> Result<(), String> {
+    let mut vp = state.viewport.lock().unwrap();
+    let v = vp.as_mut().ok_or("viewport not ready")?;
+    v.params.crop_overlay = active;
+    v.render().map_err(|e| e.to_string())?;
+    Ok(())
 }
 
 #[derive(Serialize)]
@@ -1025,6 +1165,7 @@ fn main() {
             prefetch_decode,
             clear_decode_cache,
             set_params,
+            set_crop_tool,
             histogram,
             develop_save,
             log_ui,

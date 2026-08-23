@@ -71,6 +71,95 @@ pub struct PipelineParams {
     // Grain
     pub grain_amount: f32, // 0..1
     pub grain_size: f32,   // 0..1
+    // ---- Geometry (crop / straighten / flip) ----------------------------
+    // The crop is an origin+size rect in **display space** — the image after
+    // EXIF orientation, so (0,0,1,1) is always the whole picture the user sees
+    // regardless of how the camera wrote it. Straighten rotates the content
+    // *under* that rect, which is why the rect stays put while the photo turns.
+    pub crop_x: f32, // 0..1
+    pub crop_y: f32,
+    pub crop_w: f32, // 0..1, fraction of the display width
+    pub crop_h: f32,
+    pub straighten: f32, // degrees, -45..45 (positive = content turns clockwise)
+    /// Quarter-turns clockwise the user added on top of the EXIF orientation,
+    /// 0..3. Composed with it via [`compose_quarter_turns`] rather than applied
+    /// separately, so it stays free (a UV swizzle) exactly like EXIF rotation.
+    pub rotate_quarters: i32,
+    pub flip_h: bool,
+    pub flip_v: bool,
+    /// Draw the crop tool's guides (dimmed surround, border, thirds) and show
+    /// the **whole** frame rather than only the crop. Transient UI state, not
+    /// part of the saved edit.
+    pub crop_overlay: bool,
+}
+
+/// Compose `quarters` clockwise quarter-turns onto an EXIF orientation (1..8),
+/// returning the EXIF orientation that produces the same picture.
+///
+/// EXIF's eight orientations are the dihedral group of the square, so a user
+/// rotation is a group element, not an extra transform: composing means the
+/// shader still does one UV swizzle and a quarter turn still costs nothing.
+/// The two cycles under a 90° clockwise turn are 1→6→3→8 (the rotations) and
+/// 2→7→4→5 (the mirrored ones).
+pub fn compose_quarter_turns(orientation: u32, quarters: i32) -> u32 {
+    const ROT_CW: [u32; 9] = [1, 6, 7, 8, 5, 2, 3, 4, 1];
+    let mut o = if (1..=8).contains(&orientation) { orientation } else { 1 };
+    for _ in 0..quarters.rem_euclid(4) {
+        o = ROT_CW[o as usize];
+    }
+    o
+}
+
+/// The crop rect actually sampled, after straighten has been allowed to shrink
+/// it. Returned by [`PipelineParams::effective_crop`] so the shader, the
+/// letterbox maths and the UI all agree on one answer.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct EffectiveCrop {
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+}
+
+impl PipelineParams {
+    /// The crop rect shrunk (and re-centred) so that, once rotated by
+    /// `straighten`, it still lies entirely inside the image — the behaviour
+    /// every editor has, where straightening eats a little of the frame.
+    ///
+    /// `aspect` is the image's **display** aspect (width / height after EXIF
+    /// orientation), because the rotation is only correct in a square space.
+    ///
+    /// The shrink is the classic largest-inscribed-rect bound: a rect of
+    /// `w × h` rotated by θ needs `w·cosθ + h·sinθ` of width and
+    /// `w·sinθ + h·cosθ` of height, so scale down by whichever of those two
+    /// budgets is tighter. The centre is then clamped so that rotated bounding
+    /// box fits — without which an off-centre crop could still walk off the
+    /// edge and sample background.
+    pub fn effective_crop(&self, aspect: f32) -> EffectiveCrop {
+        let a = aspect.max(1e-6);
+        let th = self.straighten.to_radians().abs();
+        let (s, c) = (th.sin(), th.cos());
+
+        // Work in a square space where x is multiplied by the aspect, so a
+        // rotation is a rotation and not a shear.
+        let (pw, ph) = ((self.crop_w * a).max(1e-6), self.crop_h.max(1e-6));
+        let (iw, ih) = (a, 1.0_f32);
+
+        let need_w = pw * c + ph * s;
+        let need_h = pw * s + ph * c;
+        let f = (iw / need_w).min(ih / need_h).min(1.0);
+        let (pw, ph) = (pw * f, ph * f);
+
+        // Clamp the centre so the rotated AABB stays inside the image.
+        let (half_w, half_h) = ((pw * c + ph * s) * 0.5, (pw * s + ph * c) * 0.5);
+        let cx = (self.crop_x + self.crop_w * 0.5) * a;
+        let cy = self.crop_y + self.crop_h * 0.5;
+        let cx = cx.clamp(half_w, (iw - half_w).max(half_w));
+        let cy = cy.clamp(half_h, (ih - half_h).max(half_h));
+
+        let (w, h) = (pw / a, ph);
+        EffectiveCrop { x: cx / a - w * 0.5, y: cy - h * 0.5, w, h }
+    }
 }
 
 impl Default for PipelineParams {
@@ -100,6 +189,15 @@ impl Default for PipelineParams {
             vignette_roundness: 0.0,
             grain_amount: 0.0,
             grain_size: 0.25,
+            crop_x: 0.0,
+            crop_y: 0.0,
+            crop_w: 1.0,
+            crop_h: 1.0,
+            straighten: 0.0,
+            rotate_quarters: 0,
+            flip_h: false,
+            flip_v: false,
+            crop_overlay: false,
         }
     }
 }
@@ -116,6 +214,10 @@ pub struct LoadStats {
     pub profiles_available: Vec<String>,
     pub width: u32,
     pub height: u32,
+    /// EXIF orientation (1..8) the image will be displayed with, before any
+    /// user quarter-turn. The shell reports the display aspect from it so the
+    /// crop tool can map a pointer position inside the letterboxed viewport.
+    pub orientation: u32,
     pub decode_ms: f32,
     pub demosaic_ms: f32,
     pub upload_ms: f32,
@@ -696,7 +798,7 @@ impl Viewport {
 
         let params_buf = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("params"),
-            size: 112, // 7 * vec4<f32>
+            size: 144, // 9 * vec4<f32>
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -1072,6 +1174,7 @@ impl Viewport {
             profiles_available: d.profiles_available.clone(),
             width: w,
             height: h,
+            orientation: d.orientation,
             decode_ms,
             demosaic_ms,
             upload_ms,
@@ -1217,6 +1320,7 @@ impl Viewport {
             profiles_available: Vec::new(),
             width: w,
             height: h,
+            orientation,
             decode_ms,
             demosaic_ms: 0.0,
             upload_ms,
@@ -1240,27 +1344,42 @@ impl Viewport {
         } else {
             match &self.image {
                 Some(img) => {
+                    // The user's quarter-turns fold into the EXIF orientation,
+                    // so there is still exactly one swizzle to apply.
+                    let o = compose_quarter_turns(img.orientation, self.params.rotate_quarters);
                     // A quarter turn swaps the displayed dimensions.
-                    let rotated = matches!(img.orientation, 5 | 6 | 7 | 8);
+                    let rotated = matches!(o, 5 | 6 | 7 | 8);
                     let (dw, dh) = if rotated {
                         (img.height as f32, img.width as f32)
                     } else {
                         (img.width as f32, img.height as f32)
                     };
-                    (dw, dh, img.orientation as f32)
+                    (dw, dh, o as f32)
                 }
                 None => (1.0, 1.0, 1.0),
             }
         };
-        // Letterbox: uv span the image occupies inside the viewport.
+        // Letterbox: uv span the *output frame* occupies inside the viewport.
+        //
+        // Normally the output frame is the crop, so a cropped photo fills the
+        // viewport at its new aspect. While the crop tool is open it is the
+        // whole image instead — the crop rectangle has to be visible with room
+        // around it to drag, which is how every editor's crop mode behaves.
+        // The embedded preview is never cropped (it is a straight blit).
         let img_aspect = dw / dh;
-        let vp_aspect = self.config.width as f32 / self.config.height as f32;
-        let (sx, sy) = if img_aspect > vp_aspect {
-            (1.0, vp_aspect / img_aspect)
+        let frame_aspect = if previewing || self.params.crop_overlay {
+            img_aspect
         } else {
-            (img_aspect / vp_aspect, 1.0)
+            let c = self.params.effective_crop(img_aspect);
+            img_aspect * (c.w / c.h.max(1e-6))
         };
-        self.write_params(orient, sx, sy, previewing);
+        let vp_aspect = self.config.width as f32 / self.config.height as f32;
+        let (sx, sy) = if frame_aspect > vp_aspect {
+            (1.0, vp_aspect / frame_aspect)
+        } else {
+            (frame_aspect / vp_aspect, 1.0)
+        };
+        self.write_params(orient, sx, sy, previewing, img_aspect);
 
         let frame = match self.surface.get_current_texture() {
             Ok(f) => f,
@@ -1301,16 +1420,33 @@ impl Viewport {
         Ok(RenderStats { cpu_encode_ms: start.elapsed().as_secs_f32() * 1000.0 })
     }
 
-    /// Write the seven-vec4 Params uniform both `render` and `histogram` read.
-    /// `sx`/`sy` (letterbox scale) only matter to the display shader, but
-    /// writing them here too costs nothing and keeps one shared uniform for
-    /// both passes.
-    fn write_params(&self, orient: f32, sx: f32, sy: f32, preview: bool) {
+    /// Write the nine-vec4 Params uniform both `render` and `histogram` read.
+    /// `sx`/`sy` (letterbox scale) and the geometry rows only matter to the
+    /// display shader, but writing them here too costs nothing and keeps one
+    /// shared uniform for both passes.
+    ///
+    /// `aspect` is the image's display aspect; the histogram path passes 1.0
+    /// and an identity crop, since it reads the whole working texture (the
+    /// histogram does not yet respect the crop — @TODO.md #143).
+    fn write_params(&self, orient: f32, sx: f32, sy: f32, preview: bool, aspect: f32) {
         let p = &self.params;
         // vig_grain.w is the preview flag: 1.0 makes the display shader blit the
         // (already-encoded) preview texture straight through, skipping grading.
         let preview_flag = if preview { 1.0 } else { 0.0 };
-        let data: [f32; 28] = [
+        // The embedded preview is the camera's own JPEG — already oriented, and
+        // blitted straight through — so geometry must not touch it. Write the
+        // identity instead of branching for it in the shader.
+        let (crop, th, flags) = if preview {
+            (EffectiveCrop { x: 0.0, y: 0.0, w: 1.0, h: 1.0 }, 0.0, 0)
+        } else {
+            (
+                p.effective_crop(aspect),
+                p.straighten.to_radians(),
+                // geom.w packs three booleans: flip H | flip V | crop guides.
+                (p.flip_h as i32) | ((p.flip_v as i32) << 1) | ((p.crop_overlay as i32) << 2),
+            )
+        };
+        let data: [f32; 36] = [
             // ev_contrast
             p.exposure_ev, p.contrast, sx, sy,
             // orient_wb_sat
@@ -1325,6 +1461,10 @@ impl Viewport {
             p.vignette_roundness, p.grain_amount, p.grain_size, preview_flag,
             // tex_clarity_dehaze
             p.texture, p.clarity, p.dehaze, p.dehaze_adaptive,
+            // crop (effective, i.e. already shrunk to survive the straighten)
+            crop.x, crop.y, crop.w, crop.h,
+            // geom: cos/sin of the straighten, display aspect, packed flags
+            th.cos(), th.sin(), aspect, flags as f32,
         ];
         self.queue.write_buffer(&self.params_buf, 0, bytemuck::cast_slice(&data));
     }
@@ -1340,7 +1480,7 @@ impl Viewport {
         };
         let (w, h) = (img.width, img.height);
         let orient = img.orientation as f32;
-        self.write_params(orient, 1.0, 1.0, false);
+        self.write_params(orient, 1.0, 1.0, false, 1.0);
         self.queue.write_buffer(&self.histogram.buckets_buf, 0, &[0u8; 1024 * 4]);
 
         let Some(bg) = &self.histogram_bind_group else {
@@ -2085,5 +2225,96 @@ mod tests {
             }
         }
         eprintln!("adobe-profile parity ({}): worst channel diff {worst}", profile.name);
+    }
+}
+
+#[cfg(test)]
+mod geometry_tests {
+    use super::*;
+
+    fn params(straighten: f32, crop: [f32; 4]) -> PipelineParams {
+        PipelineParams {
+            crop_x: crop[0],
+            crop_y: crop[1],
+            crop_w: crop[2],
+            crop_h: crop[3],
+            straighten,
+            ..Default::default()
+        }
+    }
+
+    /// With no straighten the crop is passed through untouched — the shrink
+    /// must not quietly nibble a frame nobody rotated.
+    #[test]
+    fn an_unrotated_crop_is_left_alone() {
+        let c = params(0.0, [0.1, 0.2, 0.5, 0.6]).effective_crop(1.5);
+        assert!((c.x - 0.1).abs() < 1e-5, "{c:?}");
+        assert!((c.y - 0.2).abs() < 1e-5, "{c:?}");
+        assert!((c.w - 0.5).abs() < 1e-5, "{c:?}");
+        assert!((c.h - 0.6).abs() < 1e-5, "{c:?}");
+    }
+
+    /// Straightening a full-frame crop has to shrink it, or the corners sample
+    /// outside the picture and the user sees background wedges.
+    #[test]
+    fn straightening_shrinks_a_full_frame_crop() {
+        let c = params(10.0, [0.0, 0.0, 1.0, 1.0]).effective_crop(1.5);
+        assert!(c.w < 1.0 && c.h < 1.0, "expected a shrink, got {c:?}");
+        // Still centred, and still the same shape.
+        assert!(((c.x + c.w / 2.0) - 0.5).abs() < 1e-4, "{c:?}");
+        assert!(((c.y + c.h / 2.0) - 0.5).abs() < 1e-4, "{c:?}");
+        assert!((c.w / c.h - 1.0).abs() < 1e-4, "aspect drifted: {c:?}");
+    }
+
+    /// The rotated rect must stay inside the image for every angle and aspect —
+    /// this is the property the shader relies on to skip a bounds check.
+    #[test]
+    fn the_rotated_crop_always_fits_inside_the_image() {
+        for &aspect in &[0.5_f32, 1.0, 1.5, 2.0] {
+            for &angle in &[-45.0_f32, -17.0, -1.0, 0.0, 1.0, 17.0, 45.0] {
+                for &rect in &[[0.0, 0.0, 1.0, 1.0], [0.0, 0.0, 0.4, 0.3], [0.7, 0.6, 0.3, 0.4]] {
+                    let c = params(angle, rect).effective_crop(aspect);
+                    let th = angle.to_radians().abs();
+                    let (s, co) = (th.sin(), th.cos());
+                    // Half-extents of the rotated rect's bounding box, in the
+                    // square space the rotation happens in.
+                    let (pw, ph) = (c.w * aspect, c.h);
+                    let (hw, hh) = ((pw * co + ph * s) * 0.5, (pw * s + ph * co) * 0.5);
+                    let (cx, cy) = ((c.x + c.w / 2.0) * aspect, c.y + c.h / 2.0);
+                    let eps = 1e-4;
+                    assert!(
+                        cx - hw >= -eps && cx + hw <= aspect + eps && cy - hh >= -eps && cy + hh <= 1.0 + eps,
+                        "escaped: aspect {aspect} angle {angle} rect {rect:?} -> {c:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// Four quarter-turns is the identity, for every EXIF orientation — the
+    /// property that makes composing them safe rather than a lookup that drifts.
+    #[test]
+    fn four_quarter_turns_return_the_original_orientation() {
+        for o in 1..=8u32 {
+            assert_eq!(compose_quarter_turns(o, 4), o, "orientation {o}");
+            assert_eq!(compose_quarter_turns(o, 0), o, "orientation {o}");
+            assert_eq!(compose_quarter_turns(compose_quarter_turns(o, 1), 3), o, "orientation {o}");
+            // Negative turns are the inverse of positive ones.
+            assert_eq!(compose_quarter_turns(o, -1), compose_quarter_turns(o, 3), "orientation {o}");
+        }
+    }
+
+    /// The known EXIF rotation cycles: 1→6→3→8 for the plain rotations, and
+    /// 2→7→4→5 for the mirrored ones.
+    #[test]
+    fn quarter_turns_follow_the_exif_cycles() {
+        assert_eq!(compose_quarter_turns(1, 1), 6);
+        assert_eq!(compose_quarter_turns(6, 1), 3);
+        assert_eq!(compose_quarter_turns(3, 1), 8);
+        assert_eq!(compose_quarter_turns(8, 1), 1);
+        assert_eq!(compose_quarter_turns(2, 1), 7);
+        assert_eq!(compose_quarter_turns(7, 1), 4);
+        assert_eq!(compose_quarter_turns(4, 1), 5);
+        assert_eq!(compose_quarter_turns(5, 1), 2);
     }
 }
