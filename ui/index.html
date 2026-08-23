@@ -60,16 +60,18 @@
        instead (it ellipsizes, which the tabs cannot). */
     nav { flex: 0 0 auto; }
     header .icon-btn { flex: 0 0 auto; }
-    /* What the header gives up, in order, as the window narrows. The budget at
-       the app's 900 px minimum: brand 62 + tabs 286 + Tasks 49 + Rescan 59 +
-       settings 30 + health 137, plus ~112 of gaps — which leaves about 129 px
-       for a breadcrumb that wants 278. Something has to go, so it goes
-       deliberately rather than by being squeezed into illegibility.
-       "System Health:" becomes just its pill (the number is the information;
-       the words are not), then Rescan hides — it is a rare action and lives
-       nowhere else only by habit. */
+    /* The top nav is three things (JW 2026-08-23): **branding**, the **major
+       sections**, and **status**. Nothing about the open photo belongs here —
+       that is the Info card in the Develop panel — which is what makes the
+       header's width finite and knowable instead of following the longest
+       collection name in the library.
+       Branding and the sections are the two that must survive; status gives way
+       first, in order: "System Health:" drops to its pill (the number is the
+       information, the words are not), then Rescan hides — a rare action that
+       lives in the header only by habit. Both are still one window-width away
+       from coming back. */
     @media (max-width: 1050px) { #health-label { font-size: 0; gap: 0; } }
-    @media (max-width: 980px) { #rescan { display: none; } }
+    @media (max-width: 900px) { #rescan { display: none; } }
     .brand { font-weight: 600; letter-spacing: .04em; }
     .brand span { color: var(--accent); }
     nav { display: flex; gap: 4px; margin-left: 8px; }
@@ -303,55 +305,34 @@
     .done-card .msg { margin-right: auto; }
     .done-card .msg small { display: block; color: var(--dim); }
 
-    /* The breadcrumb is the header's biggest item and the reason the Develop
-       panel used to slide off the right edge. `max-width` on a `.crumb` caps how
-       wide it may GROW, but a flex item's automatic minimum is its content, so
-       three long names still contributed ~635 px of min-content and the header
-       demanded ~1100 px at a 900 px window (the enforced minimum). `min-width:0`
-       at both levels is what actually lets them ellipsize — which is what the
-       `text-overflow` here was always for. */
-    .dev-nav { display: flex; gap: 8px; align-items: center; color: var(--dim);
-      flex: 0 1 auto; min-width: 0; overflow: hidden; }
-    .dev-nav button {
-      background: var(--raised); border: 1px solid var(--line); color: var(--text);
-      border-radius: 5px; padding: 3px 9px; font: inherit; cursor: pointer;
+
+    /* Info card — which photo this is, and the way back to it. A real
+       `.dev-section`, so it collapses and looks like the panels below it;
+       reordering and hiding it like the other panels is SPEC C-9.5. */
+    .info-card { border: 1px solid var(--line); border-radius: 6px; background: var(--raised); }
+    .info-card .dev-section-head { padding: 7px 10px; }
+    .info-card .dev-section-body { padding: 0 10px 10px; }
+    .info-file {
+      color: var(--text); font-size: 12.5px; margin-bottom: 8px; word-break: break-all;
     }
-    .dev-nav button:hover { border-color: var(--dim); }
-    .dev-nav button:disabled { opacity: .35; cursor: default; }
-    .dev-nav .pos { font-variant-numeric: tabular-nums; min-width: 62px; text-align: center; }
-    /* Breadcrumbs: Collection › Stack › filename. Collection/Stack are text
-       buttons (navigate); the filename is the current, non-clickable leaf. */
-    .dev-nav .crumbs { display: flex; align-items: center; gap: 5px; min-width: 0; overflow: hidden; }
-    .dev-nav .crumb {
-      background: none; border: 0; color: var(--dim); padding: 3px 5px; font: inherit;
-      cursor: pointer; border-radius: 4px; max-width: 240px; overflow: hidden;
-      text-overflow: ellipsis; white-space: nowrap;
-      min-width: 0; flex: 0 1 auto;
+    .info-row { display: flex; gap: 10px; align-items: baseline; font-size: 11.5px; padding: 2px 0; }
+    .info-k { color: var(--faint); flex: 0 0 64px; }
+    /* The value column may shrink and truncate; the label column never does. */
+    .info-v { color: var(--dim); min-width: 0; flex: 1 1 auto; }
+    .info-link {
+      background: none; border: 0; padding: 0; font: inherit; color: var(--dim);
+      cursor: pointer; text-align: left; max-width: 100%; overflow: hidden;
+      text-overflow: ellipsis; white-space: nowrap; display: block;
     }
-    /* The filename is the crumb worth keeping when space runs out — it says
-       which photo you are editing — so the two ancestors give way first. That
-       ordering is what the lopsided shrink factors buy: flexbox shrinks items
-       in proportion to them, so at 100-to-1 the collection and stack names are
-       almost entirely gone before the filename loses a character. Every one of
-       them must still be *able* to shrink, though — an item that refuses
-       overflows its own box and paints over the position readout instead. */
-    .dev-nav .crumb:not(.crumb-current) { flex-shrink: 100; }
-    .dev-nav .crumb.crumb-current { flex-shrink: 1; max-width: 200px; }
-    /* Past the squeeze there is simply not room for the whole path, and a
-       filename ground down to 10 px is worse than no path at all. Drop the two
-       ancestors and keep what identifies the photo: the back arrow, the
-       filename, and the position. Nothing is lost — ← still returns, and the
-       crumbs come back the moment the window does. */
-    @media (max-width: 1150px) {
-      .dev-nav .crumb:not(.crumb-current), .dev-nav .crumb-sep { display: none; }
+    .info-link:hover { color: var(--accent); text-decoration: underline; }
+    .info-step { display: flex; align-items: center; gap: 6px; }
+    .info-step .pos { font-variant-numeric: tabular-nums; color: var(--text); }
+    .info-step button {
+      background: var(--panel); border: 1px solid var(--line); color: var(--dim);
+      border-radius: 4px; padding: 0 7px; font: inherit; line-height: 1.6; cursor: pointer;
     }
-    .dev-nav .pos { flex: 0 0 auto; }
-    .dev-nav > button { flex: 0 0 auto; }
-    .dev-nav .crumb:hover { color: var(--text); background: var(--raised); }
-    .dev-nav .crumb.crumb-current { color: var(--text); cursor: default; background: none; }
-    .dev-nav .crumb-sep { color: var(--faint); flex: 0 0 auto; }
-    /* Filename now lives in the breadcrumb; hide the standalone header slot. */
-    #filename { display: none; }
+    .info-step button:hover:not(:disabled) { border-color: var(--dim); color: var(--text); }
+    .info-step button:disabled { opacity: .35; cursor: default; }
 
     /* develop panel */
     #develop-controls { display: flex; flex-direction: column; gap: 2px; }
@@ -1079,8 +1060,9 @@
       <button id="tab-library">Library</button>
       <button id="tab-develop">Develop</button>
     </nav>
-    <div id="filename" style="color: var(--dim)"></div>
-    <div id="develop-nav" class="dev-nav"></div>
+    <!-- Kept as an empty hook: renderDevelopNav clears it, and nothing about
+         the open photo belongs in the top nav (JW: branding, sections, status). -->
+    <div id="develop-nav" class="dev-nav" hidden></div>
     <div class="spacer"></div>
     <div id="tasks-panel" class="tasks-panel" hidden></div>
     <button class="icon-btn" id="tasks-btn" title="Background tasks">Tasks</button>
@@ -1125,6 +1107,9 @@
     <div id="viewport"></div>
     <aside>
       <canvas id="histogram" width="600" height="120"></canvas>
+      <!-- Info card: which photo this is, and the path back to it. Under the
+           histogram by default (JW 2026-08-23); see renderInfoCard. -->
+      <section id="info-card" class="dev-section info-card" hidden></section>
       <div id="profile-picker"></div>
       <div id="develop-controls"></div>
       <div class="stats" id="stats">No image loaded.</div>

@@ -2689,32 +2689,24 @@ function renderDevelopNav() {
   if (!el) return;
   if (!developContext) {
     el.innerHTML = "";
+    renderInfoCard(null); // no open photo — the card hides rather than going stale
     return;
   }
-  const { collection, title, frames, index } = developContext;
-  const collName = (collection && collection.name) || "Library";
-  const stackName = title || "Stack";
-  const fname = (frames[index] && frames[index].path.split(/[\\/]/).pop()) || "";
-  const sep = `<span class="crumb-sep">›</span>`;
-  el.innerHTML =
-    `<button id="dev-back" title="Back to the Library (mouse Back button, or Esc)">&larr;</button>` +
-    `<span class="crumbs">` +
-      `<button class="crumb" id="crumb-coll" title="Back to ${esc(collName)}">${esc(collName)}</button>` +
-      sep +
-      `<button class="crumb" id="crumb-stack" title="Back to this stack">${esc(stackName)}</button>` +
-      sep +
-      `<span class="crumb crumb-current" title="${esc(fname)}">${esc(fname)}</span>` +
-    `</span>` +
-    `<button id="dev-prev" title="Previous (Left arrow)" ${index <= 0 ? "disabled" : ""}>&lsaquo;</button>` +
-    `<span class="pos">${index + 1} of ${frames.length}</span>` +
-    `<button id="dev-next" title="Next (Right arrow)" ${
-      index >= frames.length - 1 ? "disabled" : ""
-    }>&rsaquo;</button>`;
-  $("dev-back").onclick = () => backToGrouping();
-  $("crumb-coll").onclick = () => backToCollection();
-  $("crumb-stack").onclick = () => backToGrouping();
-  $("dev-prev").onclick = () => stepDevelop(-1);
-  $("dev-next").onclick = () => stepDevelop(1);
+  // Nothing about the open photo lives in the header any more.
+  //
+  // JW's contract for the top nav (2026-08-23): it is **three things —
+  // branding, the major sections, and status**. A breadcrumb naming the current
+  // collection / stack / file is none of them, and neither is a frame stepper;
+  // they are about the photo, so they belong beside the photo. Both moved into
+  // the Info card in the right panel. Esc and the mouse Back button still leave
+  // Develop, and the card's Collection and Stack links do what the old ← and
+  // crumb buttons did.
+  //
+  // This is also what makes the header's width fixed and knowable: three names
+  // that could not ellipsize were forcing it to ~1100 px at the 900 px minimum
+  // window, which is what pushed the slider panel off the right edge.
+  el.innerHTML = "";
+  renderInfoCard(developContext);
 }
 
 /// Leave Develop for the stack you came from (the ← button, the Stack crumb, and

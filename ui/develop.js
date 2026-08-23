@@ -480,6 +480,74 @@ window.addEventListener("keydown", (e) => {
   }
 });
 
+// ---- info card ----------------------------------------------------------
+// Which photo this is, and the way back to it. It used to be a breadcrumb in
+// the header, which was the wrong home twice over: it is information, not a
+// control, and as header text it was the widest thing in the app — three names
+// that could not ellipsize forced the whole window wider than the slider panel
+// could fit beside (JW 2026-08-23, "that should be in a card … by default an
+// info card under the histogram").
+//
+// "Configurable" is honoured as far as the panel machinery goes today: it is a
+// real `.dev-section`, so it collapses and remembers that in localStorage. Being
+// *reorderable and hideable* like the rest of the panels is SPEC C-9.5 and does
+// not exist for any section yet — when it lands, this card is one of its rows.
+const INFO_CARD_KEY = "sl.infoCard.collapsed";
+
+function renderInfoCard(ctx) {
+  const el = $("info-card");
+  if (!el) return;
+  if (!ctx) {
+    el.hidden = true;
+    el.innerHTML = "";
+    return;
+  }
+  const { collection, title, frames, index } = ctx;
+  const frame = frames[index] || {};
+  const collName = (collection && collection.name) || "Library";
+  const stackName = title || "Stack";
+  const fname = (frame.path || "").split(/[\\/]/).pop() || "";
+  const row = (label, value, attrs = "") =>
+    `<div class="info-row"><span class="info-k">${esc(label)}</span>` +
+    `<span class="info-v" ${attrs}>${value}</span></div>`;
+
+  el.hidden = false;
+  el.innerHTML = `
+    <div class="dev-section-head" data-info-toggle>
+      <span>Info</span><span class="chev">▾</span>
+    </div>
+    <div class="dev-section-body">
+      <div class="info-file" title="${esc(fname)}">${esc(fname)}</div>
+      ${row("Collection", `<button class="info-link" id="info-coll" title="Back to ${esc(collName)}">${esc(collName)}</button>`)}
+      ${row("Stack", `<button class="info-link" id="info-stack" title="Back to this stack">${esc(stackName)}</button>`)}
+      ${row(
+        "Frame",
+        `<span class="info-step">` +
+          `<button id="info-prev" title="Previous (Left arrow)" ${index <= 0 ? "disabled" : ""}>&lsaquo;</button>` +
+          `<span class="pos">${index + 1} of ${frames.length}</span>` +
+          `<button id="info-next" title="Next (Right arrow)" ${index >= frames.length - 1 ? "disabled" : ""}>&rsaquo;</button>` +
+        `</span>`
+      )}
+      ${frame.captured ? row("Captured", esc(frame.captured)) : ""}
+    </div>`;
+
+  if (localStorage.getItem(INFO_CARD_KEY) === "1") el.classList.add("collapsed");
+  el.querySelector("[data-info-toggle]").onclick = () => {
+    const now = el.classList.toggle("collapsed");
+    try { localStorage.setItem(INFO_CARD_KEY, now ? "1" : "0"); } catch (_) {}
+  };
+  // The two crumbs kept their jobs, they just moved. `backToCollection` and
+  // `backToGrouping` live in library.js, which loads before this file.
+  const coll = el.querySelector("#info-coll");
+  const stack = el.querySelector("#info-stack");
+  if (coll) coll.onclick = () => backToCollection();
+  if (stack) stack.onclick = () => backToGrouping();
+  const prev = el.querySelector("#info-prev");
+  const next = el.querySelector("#info-next");
+  if (prev) prev.onclick = () => stepDevelop(-1);
+  if (next) next.onclick = () => stepDevelop(1);
+}
+
 function buildDevelopPanel() {
   const host = $("develop-controls");
   if (!host) return;
