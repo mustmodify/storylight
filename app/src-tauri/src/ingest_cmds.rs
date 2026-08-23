@@ -239,7 +239,7 @@ pub async fn ingest_import(
                 |p| {
                     let _ = app2.emit("ingest://progress", p);
                 },
-                || crate::tasks::pace(crate::tasks::Resource::Io),
+                crate::tasks::pace,
             )
             .map_err(|e| anyhow::anyhow!(e.to_string()))
         },

@@ -724,8 +724,9 @@ pub fn import_group<F: FnMut(ImportProgress), P: FnMut()>(
             })
         };
 
-        pace();
+        // Progress first, so the UI names the file it's waiting to copy.
         emit("copy", i, bytes_done, bytes_verified, &shot.filename, &mut on_progress);
+        pace();
 
         let src = Path::new(&shot.path);
         let dest = dest_dir.join(&shot.filename);
