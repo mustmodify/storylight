@@ -1549,4 +1549,62 @@ mod tests {
             );
         }
     }
+
+    /// The THIRD copy (#102): the front end names these fields too, and that
+    /// copy was the one nothing checked.
+    ///
+    /// `DevelopEdit` is `#[serde(default)]`, so a key the UI sends that the
+    /// struct does not have is **silently dropped** — no error, no warning, the
+    /// slider just stops doing anything. That is the same class of bug as the
+    /// XMP one above, with an even quieter failure, and today's crop work
+    /// widened the surface by seven fields.
+    ///
+    /// Scanned rather than parsed: the UI is a plain script with no build step,
+    /// so there is nothing to import. Both shapes it uses are covered — a
+    /// slider row's `k: "name"` and the keys of `DEVELOP_EXTRA_DEFAULTS`.
+    #[test]
+    fn develop_js_sends_only_fields_that_exist() {
+        const JS: &str = include_str!("../../../ui/develop.js");
+        let json = serde_json::to_value(DevelopEdit::default()).expect("DevelopEdit serialises");
+        let obj = json.as_object().expect("serialises to an object");
+
+        let mut keys: Vec<String> = Vec::new();
+
+        // Slider rows: `{ k: "exposure", label: ... }`.
+        for (i, _) in JS.match_indices("k: \"") {
+            let rest = &JS[i + 4..];
+            if let Some(end) = rest.find('"') {
+                keys.push(rest[..end].to_string());
+            }
+        }
+
+        // The non-slider block: `const DEVELOP_EXTRA_DEFAULTS = { crop_left: 0, ... };`
+        let start = JS
+            .find("const DEVELOP_EXTRA_DEFAULTS = {")
+            .expect("DEVELOP_EXTRA_DEFAULTS is where develop.js keeps its non-slider fields");
+        let block = &JS[start..];
+        let end = block.find("};").expect("DEVELOP_EXTRA_DEFAULTS is not closed");
+        for line in block[..end].lines().skip(1) {
+            let t = line.trim();
+            if let Some(name) = t.split(':').next() {
+                let name = name.trim();
+                if !name.is_empty()
+                    && name.chars().all(|c| c.is_ascii_lowercase() || c == '_' || c.is_ascii_digit())
+                {
+                    keys.push(name.to_string());
+                }
+            }
+        }
+
+        assert!(keys.len() > 20, "the scan found only {} keys — develop.js changed shape and this test is now blind", keys.len());
+        keys.sort();
+        keys.dedup();
+        for key in keys {
+            assert!(
+                obj.contains_key(&key),
+                "ui/develop.js sends `{key}`, but DevelopEdit has no such field — \
+                 serde(default) drops it silently, so that control would just stop working"
+            );
+        }
+    }
 }
