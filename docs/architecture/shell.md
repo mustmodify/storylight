@@ -14,10 +14,14 @@ The UI is plain HTML/JS in @ui/, embedded into the binary at compile time
 no bundler, no framework**. Consequences:
 
 - A UI-only change still needs `cargo build` to take effect.
-- A rebuild fails with "Access is denied" while the app is running — kill it
-  first (`taskkill //F //IM storylight.exe`).
-- `library.js` and `develop.js` load after `main.js` and share its globals
-  (`$`, `esc`, `invoke`, `views`, `showView`, helpers). Order matters.
+- A rebuild fails with "Access is denied" while the app is running — stop only
+  the dev build first, never by image name (that also kills a user-launched
+  instance; @docs/incident-2026-08-08-appdata-and-review.md). PowerShell:
+  `Get-Process storylight | Where-Object Path -like '*\target\debug\*' | Stop-Process`
+  — or better, kill the PID you recorded at launch.
+- Script order (@ui/index.html): `loading.js`, `score.js`, `bus.js`, then
+  `main.js`; `library.js` and `develop.js` load after `main.js` and share its
+  globals (`$`, `esc`, `invoke`, `views`, `showView`, helpers). Order matters.
 
 ## The views
 
@@ -46,11 +50,22 @@ Everything the UI can ask Rust to do is a `#[tauri::command]` registered in
 `main`'s `invoke_handler`. They fall into groups:
 
 - **ingest_** (@app/src-tauri/src/ingest_cmds.rs) — devices, scan, import,
-  split/merge, delete-from-card, thumbnails, settings.
+  split/merge, relink, delete-from-card, reveal, settings. (Thumbnails are not
+  a command — see the `thumb://` scheme below.)
 - **library_** and **home_** (@app/src-tauri/src/library_cmds.rs) — collections,
-  grouping scan, piles, new/add collection, quality, home data, recents.
+  grouping scan, piles, new/add collection, flags, quality, EXIF, home data,
+  recents, background pause.
 - **viewport / develop** (@app/src-tauri/src/main.rs) — `set_viewport_rect`,
-  `open_image`, `set_params`.
+  `open_preview`/`open_image`, decode-ahead (`prefetch_decode`), `set_params`,
+  `set_crop_tool`, `histogram`, `develop_save`.
+- **app plumbing** (@app/src-tauri/src/main.rs) — window title/cursor, logging,
+  build info, keymap (`keymap_get`/`keymap_set`), `tasks_list`, Claude Code
+  setup, and `bus_publish` (@app/src-tauri/src/bus_bridge.rs, the UI's end of
+  the message bus; backend messages reach the UI as one `bus://message` event).
+
+Not a Tauri command but also in-process: the MCP server
+(@app/src-tauri/src/mcp.rs), served over a named pipe to the thin
+`storylight-mcp` relay, using the app's own catalog handle.
 
 Convention: commands return `Result<T, String>` (the UI shows the string on
 error) or a plain value for infallible reads. Slow work (`import`, `quality`)
@@ -70,5 +85,6 @@ runs on `spawn_blocking` and streams progress via events (`ingest://progress`).
   `dragstart`/`drop`. Images must carry `draggable="false"` /
   `-webkit-user-drag:none` or a native image drag preempts ours (this was a real
   bug). See @ui/library.js `wireStackDrag` / `wireFrameDrag`.
-- **State is in memory.** Reopening the app returns to Home; the open collection,
-  selection, and grouping edits-in-progress are not restored.
+- **View state is in memory.** Reopening the app returns to Home; the open
+  collection and selection are not restored. Grouping/pile edits are not lost —
+  they persist to the catalog as made (since #62).

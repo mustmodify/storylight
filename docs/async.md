@@ -45,7 +45,9 @@ the user asked for — so it is a chore even though an action started it. (This
 will get sticky: some day a user will explicitly ask for a scan and mean it.
 Revisit the taxonomy then rather than pretending it is already settled.)
 
-Three rules follow, and none of them is satisfied today:
+Three rules follow. None was satisfied on 2026-08-09; since then the scan is
+pausable (the `control/pause` bus message — see "The message bus" below — sent
+by the UI around each pile action) and the placeholder is visible:
 
 - **A chore must be pausable, not just cancellable.** The scan should yield to
   keep the machine usable (rule 2) *and* yield so an action can be served
@@ -126,9 +128,10 @@ tasks. Capping threads would not have fixed that; isolation does.
   and sharpness passes run inside `pool.install(..)` on their own rayon pool,
   sized `max(1, cores/2 − 1)` (5 threads on a 12-core machine). The global pool
   — used by foreground decode and visible-thumbnail batches — is never touched
-  by index work. Pure portable Rust; no OS-priority calls. If logs ever show
-  that isn't gentle enough, OS thread priority can be added behind a seam
-  without touching callers.
+  by index work. Each index-pool worker also drops itself to below-normal OS
+  thread priority (rayon `start_handler` → `lower_current_thread_priority`;
+  Windows only, a no-op elsewhere), so an action thread always preempts it
+  while the chore still finishes whenever cores are free.
 - **Background work is never cancelled by navigation.** Leaving a collection
   mid-scan lets the scan finish and bank its fingerprint cache (each frame's
   signature is written to disk as it completes), so the next visit is instant.
@@ -175,12 +178,13 @@ interface, in `app/src-tauri/src/tasks.rs`:
   that must not spam the registry — thumbnail decodes hold a `GpuDecode` permit
   (the old `THUMB_GEN_SEM`, now named by its resource).
 
-What is deliberately **not** here yet (the scheduler pass — design §7,
-`TODO.md` #45–#46, held until a real collection cycle): health-gating, the AIMD
-cap, and per-resource queues. `Resource`/`Class` are recorded on every task now
-so the gate can read them later with no call-site changes; today they only
-annotate and are shown in the panel. Long-lived **services** (the sidecar drain
-loop, the UI-state pipe server) are intentionally outside this interface — they
+`Resource`/`Class` are recorded on every task and shown in the panel, and
+`run_blocking` also feeds them to the health gate (`tasks::gate`, built with the
+bus — see "The dispatch gate" below) with no call-site changes. What is
+deliberately **not** here yet (the scheduler pass — design §7, `TODO.md`
+#45–#46, held until a real collection cycle): the AIMD cap and per-resource
+queues. Long-lived **services** (the sidecar drain
+loop, the MCP pipe server, the health monitor) are intentionally outside this interface — they
 schedule work, they aren't jobs (design §2).
 
 ### The message bus (2026-08-16)
@@ -223,7 +227,8 @@ pause pipe was a stopgap for.
   exactly.
 - **Health on the bus.** A monitor **service** (`app/src-tauri/src/health.rs`)
   samples `crates/metrics` every ~1.5 s and publishes `health/sample` on the bus
-  whenever the whole-machine band changes (green/yellow/orange/red), plus once at
+  whenever the whole-machine band changes (teal = A / green / yellow / orange /
+  red — `crates/metrics` `Band`), plus once at
   startup — a transition, not a per-tick firehose, so the machine's state is part
   of "what's happening" without flooding. It also parks the latest sample behind
   `health::latest()`, the cheap read the dispatch gate uses.
@@ -231,7 +236,7 @@ pause pipe was a stopgap for.
   a per-resource health gate (`tasks::gate`) before its work runs; **actions**
   skip it (principle 3 over principle 2). The gate reads the score for the
   resource the chore needs — `min(that resource, memory)`, unknowns excluded
-  (review O1/O5) — and runs at green/yellow, **trickles** at orange (brief
+  (review O1/O5) — and runs at teal/green/yellow, **trickles** at orange (brief
   spacing), and **waits** at red, with a forward-progress floor (admit after a
   bounded wait, so a chore never starves — review C5/O4). A gated chore publishes
   `gate/wait` / `gate/admit` so the throttling is visible in the panel. The two
@@ -262,8 +267,9 @@ its workers and ticker read), then announces the edge as `scan/paused` /
 broadcast bus does the addressing, and the subscription unsubscribes itself
 (RAII) when the scan ends, so there is no map to register in or clean up.
 
-What is **not** on the bus yet: the completion/sequence accounting (design §5)
-and the scheduler gate (§7) that will sit on top of it.
+What is **not** on the bus yet: the completion/sequence accounting (design §5).
+(The dispatch gate of design §7 is built and publishes `gate/wait` /
+`gate/admit`; its AIMD cap and per-resource queues are not.)
 
 ## Memory (audit, Aug 2026)
 

@@ -1,7 +1,12 @@
 # Design — the task system, health metrics, and the 0–4 score
 
-Status: **design, mostly unbuilt.** This is the forward plan for how Storylight
-runs background work — a decision record, not a description of what exists.
+Status: **design, mostly built** (as of 2026-08-23). Built: the 0–4 remap (§10),
+`crates/metrics` + the health monitor and per-resource dispatch gate (§7), the
+message bus (§3), and the MCP pipe host + relay (§8). Still unbuilt: the AIMD cap
+and per-resource queues with an action lane (`TODO.md` #45/#46), real-load
+calibration of the metric thresholds (#47), and mid-flight throttling of the
+foreground grouping scan (§6/§7). This is a decision record, not a description
+of what exists.
 `docs/async.md` is the sibling: the principles and what is *actually built*
 today. Where this doc and the code disagree, the code is right and this doc is
 the plan it hasn't caught up to yet.
@@ -16,6 +21,10 @@ These are JW's, and they are product decisions — they yield to JW, not to
 evidence. Everything mechanical in this doc exists to serve them. Restated by
 JW in this conversation, sharpened from the four-level order in
 `docs/async.md`:
+
+(Numbering: this doc's 1 and 2 are async.md's 1 and 2; this doc's 3 folds
+async.md's 3 (actions) and 4 (chores) into one. Code comments cite async.md's
+four — "principle 4" there means "chores yield".)
 
 1. **A great user experience.** The app stays responsive and legible at all
    times. A frame that doesn't paint, a hover that doesn't light, a drag that
@@ -127,7 +136,7 @@ should be acknowledged so nobody tries:
 
 ### The signature trap (correction to the prior design)
 
-The prior design-doc summary defined Action as `image + params → image`
+An earlier design summary (from a pre-2026-08-09 session, not in the repo) defined Action as `image + params → image`
 (rotate, dehaze, saturation…). **That describes a destructive editor
 Storylight deliberately isn't.** Verified in code: rotation is applied in the
 display shader (`display.wgsl:70`, "rotated images cost nothing to display");
@@ -215,6 +224,12 @@ the merge writes and returns; a *separate, debounced* re-cluster chore reacts �
 and can be skipped entirely in favour of patching only the affected piles.
 (`library_name_grouping` is the counter-example done right: two writes, no
 rescan.)
+
+> **Fixed 2026-08-16 (#43).** The UI's pile actions now call
+> `library_update_pile`, which writes membership and returns a cheap
+> `read_piles` read-back — no clustering. The old welded commands
+> (`library_merge_groupings` / `library_split_grouping`) still exist and still
+> end in `library_scan`, but nothing in the UI calls them.
 
 **SetBrightness is not a message.** It's a shader uniform → redraw in ~0.5 ms.
 Routing it through a queue would add latency to the one path the native
@@ -341,8 +356,8 @@ Two mechanisms, kept apart:
   (the fingerprint pass) need real interruption — which is also the only place
   the "pausable, not merely cancellable" rule (`docs/async.md`) actually bites.
 
-Preserve the **continue-don't-cancel** contract (`storylight-async-design`
-memory): leaving a collection mid-scan lets the scan finish and bank its cache.
+Preserve the **continue-don't-cancel** contract (JW; `docs/async.md`, "Background
+work is never cancelled by navigation"): leaving a collection mid-scan lets the scan finish and bank its cache.
 Cancellation is for *superseded* work (a second scan of the same collection),
 not for navigation.
 
@@ -355,8 +370,8 @@ not for navigation.
 The submitter **declares what it needs** (resource: index-CPU / GPU /
 catalog-write; class: action or chore; a dedup key); the scheduler decides
 inline-vs-queue. This replaces today's five ad-hoc answers (`index_pool`, global
-rayon, `spawn_blocking`, bare `thread::spawn`, one semaphore — full census in
-the salvage map). Queues are **per-resource**:
+rayon, `spawn_blocking`, bare `thread::spawn`, one semaphore — since unified behind
+`tasks::run_blocking` / `tasks::acquire`, see `docs/async.md`). Queues are **per-resource**:
 
 - **catalog-write** — a serialized queue of depth 1; the ordering guarantee
   *is* the point (this is JW's "if we're operating on a catalog, queue it").
@@ -376,7 +391,8 @@ cap bounds.)
 > problem below is the *rationale*, kept for the record; the remaining open piece
 > is the batching single-writer *thread*, still unbuilt (see the attribution flag).
 
-Verified top risk (salvage map): `Catalog` holds **one `Connection` behind one
+Verified top risk (from the design conversation's code audit, not kept in the
+repo): `Catalog` holds **one `Connection` behind one
 `Mutex`**; the `conn()` accessor serves reads and writes alike, so **reads
 serialize against reads** — WAL's many-readers-one-writer is discarded above
 SQLite, in our own code. And **no `busy_timeout` is set**, which matters
@@ -428,7 +444,7 @@ JW's aggregation pattern: one metric per subsystem — `MemoryMetric`,
 plus a 0–4 score**. The score is a **decimal** (JW): it is routinely computed
 continuously ("4.0 less 0.1 for every…"), so an integer would throw the
 fractions away — the whole-point anchors are just where the letter grades land.
-The A–F letter is read off the score by rounding: ~4 = A / green, 3 = B / green,
+The A–F letter is read off the score by rounding: ~4 = A / teal, 3 = B / green,
 2 = C / yellow, 1 = D / orange, 0 = F / red (4.0 rarely reached; the
 discrimination that matters is all at the bottom). JW has found this a good way
 to aggregate heterogeneous status into one comparable score. It matches the
@@ -450,8 +466,8 @@ Implementation notes (this session):
   red?"); the **gate** for a queued task reads `min(score[its resource],
   score[memory])` (only memory is truly global). As built, `crates/metrics`
   ships the per-subsystem scores and a `worst()`/`gate_min()` helper *labelled*
-  as the badge, never as the gate contract — the gate itself belongs to the
-  unbuilt scheduler. (This weakest-link `min` is the same rule the frame score
+  as the badge, never as the gate contract — the gate itself is `tasks::gate`
+  in the shell (built; see the note at the end of this section). (This weakest-link `min` is the same rule the frame score
   uses in §10 — one aggregation idea across both systems.)
 - **Unknown is excluded, not neutralised** (§15, O5). A subsystem that can't be
   read (no GPU probe on this OS, a failed driver call) is `Score::Unknown` and
@@ -482,6 +498,13 @@ slot free?** → **score ≥ threshold for this task's resource?** (principle 2)
 Score 0 sheds load; score 1 stops *new* chores but keeps the forward-progress
 trickle; 2 throttles (inject pauses / lower the cap); 3–4 full speed. Actions
 always jump ahead of the score check — principle 3 sits above principle 2.
+
+*As built* (`tasks::gate_action`), by band: red (< 0.7) waits, re-checking
+every 250 ms, and is admitted anyway after 20 s (the floor); orange (< 1.5)
+admits after a 200 ms trickle delay; **yellow, green and teal admit at full
+speed** — there is no score-2 throttle, because the lower-the-cap half needs the
+unbuilt AIMD cap. The "2 throttles" rule above was this session's proposal, not
+a JW call; the code's rule stands until the scheduler pass revisits it.
 
 Placement (map): a new **leaf crate `crates/metrics`** (built), depending on no
 internal crate, consumable by both the shell and `slcli`. `sysinfo` (0.33)
@@ -522,6 +545,18 @@ health "unknown", and filling in *its* backend is a contribution, not a rewrite.
 
 ## 8. MCP — host in the app, reach it over the pipe
 
+> **Built.** The app hosts the MCP server (`app/src-tauri/src/mcp.rs`,
+> `serve_pipe`) on its own pipe, `\\.\pipe\storylight-mcp` (JSON-RPC, one object
+> per line), and the thin relay `crates/mcp-proxy` (`storylight-mcp.exe`) owns
+> the client end. The relay opens no catalog: it answers `initialize` itself and
+> serves a static `tools/list` fallback while the app is down, forwarding
+> everything else, so **reads and writes both need the app running** (this
+> settles the §15 "§8" read-story question). `storylight.exe --mcp` is retired —
+> it now prints a pointer to the relay and exits (`main.rs`) — so the read-only
+> `--mcp` stopgap below was never needed. The old `\\.\pipe\storylight-ui` pipe
+> in `uistate.rs` is gone too (the in-process server reads the screen cell
+> directly). The rest of this section is the rationale, kept for the record.
+
 JW's constraint: **MCP must be able to change pictures**, so read-only is not
 the destination. A second *writer* process is wrong for reasons stronger than
 locking:
@@ -534,9 +569,9 @@ locking:
   reaches neither.
 
 So: **the running app hosts the MCP server**; a **thin proxy binary** owns the
-client end and talks to the app over the existing named pipe (`uistate.rs`,
-`\\.\pipe\storylight-ui` — today one-way + one-shot; make it duplex + framed).
-The pipe (not a localhost port file) is deliberate: an agent-spawned process
+client end and talks to the app over a named pipe (built as a dedicated duplex
+pipe, `\\.\pipe\storylight-mcp`, rather than by extending the old one-way
+`storylight-ui` pipe as first proposed). The pipe (not a localhost port file) is deliberate: an agent-spawned process
 has its `%APPDATA%` MSIX-redirected, so a file rendezvous is invisible to it,
 while pipe names live in the un-redirected NT object namespace — a landmine
 this project has already hit once.
@@ -545,24 +580,18 @@ Payoffs (answers all three tangled TODO questions at once):
 
 - The proxy compiles in **no catalog/library/ingest/rawler code** — a few
   hundred KB, and it *cannot* migrate, rebuild, or lock the catalog, ever,
-  because it has no DB code. (Today's `--mcp` subprocess opens the catalog
-  read-write and `open_default` can migrate/rebuild it silently, with logging
-  disabled by design — a live hazard.)
-- Fixes the documented build failure where a live `--mcp` server holds
-  `storylight.exe` open and `cargo build` dies with "Access is denied".
+  because it has no DB code. (The retired `--mcp` subprocess opened the catalog
+  read-write and `open_default` could migrate/rebuild it silently, with logging
+  disabled by design.)
+- Fixes the build failure where a live `--mcp` server held `storylight.exe`
+  open and `cargo build` died with "Access is denied".
 - Only the running app can add a **confirmation prompt, an undo entry, or a
   toast** for an assistant write ("an assistant rejecting 40 frames on its own
   reading" — the open TODO question), and push it onto the same undo stack
   attributed as assistant-originated. An external process can do none of that.
-- Rule the tool descriptions can state plainly: **reads always work; writes
-  need the app running.** The proxy serves the static tool list with the app
-  closed and returns a clear "Storylight isn't running" for writes; it may keep
-  a read-only catalog open for the read tools if app-closed reads are wanted.
-
-**Sequencing:** open the `--mcp` catalog **read-only + `busy_timeout` + refuse
-to migrate** *now* — it's a small change, correct while the surface is
-read-only, and removes the live silent-rebuild hazard. It gets deleted when the
-pipe host lands. It is a stopgap, not the design.
+- The proxy serves the static tool list with the app closed. (The first draft
+  had it keep a read-only catalog for app-closed reads; as built it doesn't —
+  every call needs the app.)
 
 ---
 
@@ -582,6 +611,10 @@ to prove the DataProduct abstraction before saliency maps are built on it.
 ---
 
 ## 10. The 0–4 frame-score remap (first concrete build)
+
+> **Built 2026-08-09.** The lockstep chain below is the record of what moved;
+> line numbers are as of then. `sharpness_severity` is now `sharpness_score`
+> (`crates/library/src/lib.rs`), returning the 0–4 decimal directly.
 
 JW: change the frame quality score from 1–5 to 0–4. Polarity (JW, this
 session): **0 = worst, 4 = best**, matching the health score — a frame scores
@@ -636,9 +669,10 @@ it touches updated in the same commit.
    read-only connection pool (`Catalog::read`); `busy_timeout` set on every
    connection. The single-writer *thread* (#18) was not built — writes still
    commit on the caller's thread under the mutex; revisit only if measured.
-2. **The 0–4 frame-score remap** (§10). Self-contained; the score consistency
-   the metrics score wants.
-3. **`crates/metrics`** (§7): the three `sysinfo` metrics + the `GpuProbe`
+2. ~~**The 0–4 frame-score remap** (§10).~~ **Built 2026-08-09.**
+   Self-contained; the score consistency the metrics score wants.
+3. ~~**`crates/metrics`** (§7)~~ **Built 2026-08-09** (sensor; the monitor
+   service and dispatch gate followed 2026-08-16 — see §7's note): the three `sysinfo` metrics + the `GpuProbe`
    seam + the 0–4 score + `min` aggregation, with a unit-tested scoring fn and
    an `examples/` calibration harness (mirroring `crates/library/examples/`).
    Greenfield, no dependents yet — safe to land before the scheduler consumes
@@ -647,19 +681,22 @@ it touches updated in the same commit.
    with the **grouping scan as the first client** — refactoring
    `library_scan_progress`'s hand-rolled ticker onto them without changing an
    observable behaviour, then folding in sharpness, import, and the drain.
-5. **The MCP pipe host + proxy binary** (§8), with the read-only stopgap landed
-   at step 1's convenience.
+5. ~~**The MCP pipe host + proxy binary** (§8).~~ **Built** — `mcp.rs`
+   `serve_pipe` + `crates/mcp-proxy`; `--mcp` retired, so the read-only stopgap
+   was dropped.
 
-Steps 1–3 are bounded and buildable now. Step 4 is the real refactor and wants
-its own design pass against the salvage inventory. Step 5 is independent and can
-slot whenever.
+Steps 1–3 and 5 are built. Step 4 is the real refactor and wants its own design
+pass against the current code (the five ad-hoc concurrency paths are already
+unified behind `tasks::run_blocking` — `docs/async.md`).
 
 > **The message bus landed 2026-08-16** as the transport substrate step 4 builds
 > on (`crates/bus`; see §3's note and `docs/async.md`). JW's sequencing for what
 > follows: convert the remaining actions to publish/subscribe over it, *then* the
 > health metrics + dispatch gate (§7), then reassess. The lifecycle/fan-out
 > wrappers and per-resource queues (step 4 proper) are that conversion's later
-> half.
+> half. In practice the health monitor and dispatch gate landed the same day as
+> the bus (2026-08-16), alongside rather than after the action conversion; the
+> library actions now publish their completions (`docs/async.md`, "Producers").
 
 ---
 
@@ -733,13 +770,14 @@ slot whenever.
 - **Whether the single-writer thread is needed at all** (#18) vs a plain
   reader/writer connection split — decide when writes are measured.
 - **GitHub Pages catalog publishing** — a separate feature from the async work,
-  introduced in the prior design-doc summary (§7 there), *not covered here*.
+  first raised in the earlier (pre-2026-08-09, not in the repo) design summary,
+  *not covered here*.
   Two hard constraints to design around when it's picked up: the 1 GB
   site/repo limit (~2000 web-JPEGs — Safari alone is 4097 frames, so export
   must resize + budget-check, likely a site per collection), and that "no index
   page" is **not** a privacy control (free-account Pages requires a public
   repo; the file listing enumerates every photo regardless). Open question
-  recorded there: index-page setting per-catalog (recommended) vs global.
+  carried over from it: index-page setting per-catalog (recommended) vs global.
 - **RAW+JPEG sidecar naming**, **the pass-2 transitive merge chain**, and the
   other items already tracked in `TODO.md` and `docs/concerns.md` are
   unaffected by this design and stay there.
@@ -788,3 +826,10 @@ Claude collection cycle reveals what it actually needs. The score remap and the
 metrics *sensor* were still judged safe and cheap. This is recorded, not
 dismissed: **after the two built items, the recommended next work is those three
 local fixes and a first real collection cycle — not the scheduler.**
+
+*Status (2026-08-23):* all three local fixes are done — `busy_timeout` + read
+pool (#42, 2026-08-15), one-transaction `set_flag` (#44, 2026-08-15), and the
+merge weld (#43, 2026-08-16: the UI's pile actions go through
+`library_update_pile`, a write plus a cheap `read_piles`, no clustering; the old
+`library_merge_groupings` / `library_split_grouping` commands still end in a full
+`library_scan` but have no UI caller).

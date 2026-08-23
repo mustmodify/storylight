@@ -1,7 +1,9 @@
 # Auto and Fix it — design notes
 
-Status: **agreed shape, not yet built.** Conversation 2026-08-09 (JW + Claude).
-Nothing here is implemented. Decisions are attributed per
+Status: **agreed shape, mostly not built.** Conversation 2026-08-09 (JW + Claude).
+The Auto and Fix it buttons are not implemented. What is built: the
+model-free semantic tags (@TODO.md #120, 2026-08-22) — see "Semantic tags"
+below. Decisions are attributed per
 @docs/design/task-system.md §12 — who decided, why, what would reverse it.
 
 ## The two buttons
@@ -82,11 +84,19 @@ a thing that is on, because:
 
 - It drifts: same photo, newer model, different residual.
 - Stacks can flicker: run per frame across 30 near-identical shots and the
-  residuals won't match each other. Per-stack Fix it avoids this.
+  residuals won't match each other. *Proposal (Claude, not a JW decision):*
+  per-stack Fix it avoids this. Unverified — would reverse it: a per-stack run
+  that still leaves visibly different residuals frame to frame.
 - A sidecar read elsewhere gets the slider part but not the residual.
 
 The consolation is that the residual is now *small and meaningful* rather than
 the whole edit — and it is exactly the mask signal described above.
+
+**Open question for JW:** where does this per-pixel leftover layer sit in the
+mask model proposed in @docs/design/masking.md §6? Options include a raster
+mask type of its own (rec 5's fallback), converting it to ordinary named masks
+(rec 4/5), or a separate non-mask layer. Its persistence also meets rec 7
+(masks as catalog rows, not forced into XMP). Mirrored in masking.md.
 
 ## Training data
 
@@ -148,14 +158,25 @@ EXIF with no model at all), **scene descriptions** (outdoor, landscape,
 backlit, silhouette, low-key, studio), and **subject identification** (face,
 flower, clown, macro, single-subject).
 
-The EXIF group is free and needs no runtime. JW's own collection names
+The EXIF group is free and needs no runtime. **Built 2026-08-22 (#120)**,
+derived on read, never stored: camera-fact tags in
+`ingest::capture::tags_from_exif` and develop-state tags in
+`library::tags_from_stats`. The built names differ from the list above:
+camera facts are `wide`/`tall`, `wide-angle`/`telephoto`, `low-light`,
+`long-exposure`/`action`, `daylight`/`night` (hyphenated `low-light`; lens
+and shutter tags added). The 12 develop-state tags are new, not on JW's list:
+`underexposed`/`overexposed`, `blown-highlights`/`crushed-blacks`,
+`flat`/`high-contrast`, `low-key`/`high-key`, `muted`/`vivid`,
+`warm-cast`/`cool-cast` — so `low-key` landed as a histogram fact rather than
+a scene description. Scene and subject tags still need the model runtime
+(#80). JW's own collection names
 ("Sunrise, April 1", "Craggy Sunset", "PRHS Prom", "Safari") give a labelled
 evaluation set for checking the rest.
 
 **Modern practice uses continuous embeddings, not hard categories** — a hard
 label creates a cliff for a portrait *in* a landscape at golden hour. Suggested
 shape: condition on the embedding, show the tag as the human-readable
-explanation. Embeddings are shared with the grouping rewrite (#81), so this is
+explanation. Embeddings are shared with the grouping rewrite (#65, CLIP-embedding grouping), so this is
 infrastructure paid for twice.
 
 ## Bounding boxes
@@ -171,11 +192,13 @@ committing.
 *(JW: "I would encourage you to set sharpness, etc. I'm terrible at that.
 Particularly for skin.")* An explicit invitation to make these calls rather
 than surface them — noted here so a later session doesn't mistake it for
-something to ask about. Skin-aware sharpening depends on face detection above.
+something to ask about. Skin-aware sharpening depends on face detection above
+— the same detector best-of-stack needs for eyes-open
+(@docs/design/best-of-stack.md "Face model plan"); one shared design.
 
 ## Open, not decided
 
-- **Which sliders Auto touches.** Lightroom's Auto uses eight (Exposure,
+- **Which sliders Auto touches** (blocks #71). Lightroom's Auto uses eight (Exposure,
   Contrast, Highlights, Shadows, Whites, Blacks, Vibrance, Saturation) and
   deliberately avoids Clarity/Texture/Dehaze. That is a prior, **not** a rule —
   an earlier session wrongly presented copying it as settled. We have
@@ -184,4 +207,13 @@ something to ask about. Skin-aware sharpening depends on face detection above.
 - **Explicit black/white point sliders.** JW: "not sure what you mean, but
   interested to see it implemented." Stage 1 computes these internally and has
   nowhere honest to put them.
-- **Colour-space alignment with Lightroom** — see #TBD; deferred deliberately.
+- **Which teacher model, under what licence.** The bridge above needs a
+  pixels-out teacher; none is chosen, and its licence decides whether its
+  labels can train a model we ship. Blocks Fix it and the manufactured
+  training data.
+- **FiveK dataset terms.** Whether MIT-Adobe FiveK's licence permits training
+  a model shipped in Storylight has not been checked. Blocks training Auto on
+  it.
+- **Colour-space alignment with Lightroom** — deferred deliberately. Colour
+  profiles (camera matrix + Adobe DCPs) shipped 2026-08-15; see
+  @docs/design/color-profiles.md.

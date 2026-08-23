@@ -1,7 +1,8 @@
 # Architecture: the data model & where state lives
 
-Up: @ARCHITECTURE.md · Source: @crates/catalog/src/lib.rs (`Catalog`, the
-schema constant), @crates/catalog/src/xmp.rs (sidecars),
+Up: @ARCHITECTURE.md · Source: @crates/catalog/src/lib.rs (`Catalog`),
+@crates/catalog/src/schema.rs (`CURRENT_VERSION`, the migration ladder),
+@crates/catalog/src/xmp.rs (sidecars),
 @crates/catalog/src/migrate.rs (the one-shot JSON-ledger migration)
 
 The catalog is real now: **all persistent state lives in one WAL-mode SQLite
@@ -29,13 +30,16 @@ catalog ─┬─ collection (a folder on disk = one imported shoot)
 |---|---|---|
 | The catalog | `%APPDATA%\Storylight\catalog.slcat` | WAL, `synchronous=NORMAL`, foreign keys on |
 | Catalog backups | `catalog.slcat.bak1..3` | `VACUUM INTO` on clean exit, rotating |
+| Pre-migration copy | `catalog.slcat.pre-vN` | N = the target version; one copy taken before any schema migration, never overwritten |
 | Library-root breadcrumb | `%APPDATA%\Storylight\library-root.txt` | written on every settings save — the DB must never be the only place that knows where the library is |
 | Label-name defaults | `%APPDATA%\Storylight\label-defaults.json` | app-level defaults copied into each new catalog |
 | XMP sidecars | `IMG_1234.xmp` next to each raw | flags + develop edits, LR-compatible; written by a 2 s debounce thread |
 | Thumbnail cache | `%LOCALAPPDATA%\Storylight\thumbs\<blake3>.jpg` | keyed by path+mtime+size; written atomically |
 | Sharpness cache | `%LOCALAPPDATA%\Storylight\sharpness\<blake3>.txt` | two floats per frame |
+| Signature cache | `%LOCALAPPDATA%\Storylight\signatures\` | grouping signatures, keyed by path+mtime+size (@crates/library/src/lib.rs) |
+| Logs | `%LOCALAPPDATA%\Storylight\logs\storylight-YYYY-MM-DD.log` | daily files, pruned after 5 days (@app/src-tauri/src/applog.rs) |
 
-## The schema (v1, one line each)
+## The schema (v12, one line each)
 
 - `settings` — key/value; the app settings as one JSON blob under `app`.
 - `collections` — path (UNIQUE NOCASE), display name, source (`import` or
@@ -113,8 +117,9 @@ schema gained that default had a `NOT NULL` column with no default, so the first
 develop edit to each photo failed (`NOT NULL constraint failed`) and was silently
 dropped; SQLite can't ALTER a column default, hence a table rebuild. **v10** adds
 `photos.camera_model` + `photos.exif`; **v11** adds `photos.stats` — the analysis
-blobs above, both non-content. Current schema version is **11**; a new migration
-is **v12+**.
+blobs above, both non-content. **v12** adds `photos.width`/`height` (see the
+`photos` note above). Current schema version is **12** (`CURRENT_VERSION` in
+@crates/catalog/src/schema.rs); a new migration is **v13+**.
 
 **Why triggers and not the call sites** (decided 2026-08-09, don't re-litigate):
 Rails stamps timestamps in code because ActiveRecord is a single door every
@@ -150,9 +155,12 @@ shoot. So:
   addresses. Its membership is the *set of filenames* in `pile_members`
   (exclusive across the collection), so it is robust to re-clustering; the key
   above is derived for display, not identity.
-- **Flags and develop edits are keyed by absolute path** (case-insensitive;
-  flags store lowercase), so they survive re-clustering and follow the photo
-  between piles.
+- **Flags and develop edits are keyed by absolute path**, so they survive
+  re-clustering and follow the photo between piles. Since schema v3 the path
+  keys `photos.path`, `develop_edits.path` and `recents.path` are stored
+  **lowercased with forward slashes**; `collections.path` and
+  `imports.destination` get forward slashes but keep their case (they are shown
+  to the user).
 
 ## XMP sidecars
 
@@ -183,7 +191,9 @@ no fresher DB row are seeded (preferring `storylight:*`, falling back to
 
 ## Corruption & recovery
 
-`PRAGMA integrity_check` on open. A corrupt catalog is renamed to
+`PRAGMA quick_check` on open — deliberately not `integrity_check`, which
+cross-verifies index content against the whole file and is too slow for every
+open (finding #24, @crates/catalog/src/lib.rs). A corrupt catalog is renamed to
 `catalog.slcat.corrupt-<timestamp>` (never silently zeroed — the old ledger's
 failure mode), a fresh one is built, collections re-register by walking the
 library root from the breadcrumb, and flags/edits re-seed from sidecars as

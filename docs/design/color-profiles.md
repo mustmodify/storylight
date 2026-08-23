@@ -1,6 +1,7 @@
 # Colour profiles — design and decisions
 
-Status: **built and verified on GPU and CPU**, not yet selectable in the UI.
+Status: **built and verified on GPU and CPU**, selectable in Develop; the
+choice is not yet remembered (#124).
 Attribution follows @docs/design/task-system.md §12 — who decided, why, what
 would reverse it.
 
@@ -9,8 +10,9 @@ selection, Adobe `.dcp` reading including the taste layer (`dcp.rs`), and the
 whole chain in the demosaic shader. `open_image` takes a profile name and
 returns the one used plus the ones available.
 
-Left: the picker itself — `ui/develop.js`, `ui/index.html` — and remembering
-the choice.
+The picker is built too (`renderProfilePicker` / `setProfile` in
+`ui/develop.js`; #123). Left: remembering the choice — it resets on reopen
+(#124).
 
 ## What a profile is
 
@@ -31,17 +33,8 @@ sRGB. rawler ships a measured matrix for every camera it supports and we
 ignored it. This was the single biggest reason a photo looked different here
 than in another raw developer.
 
-Three traps, all hit on the first attempt, all caught by adversarial review
-before the change was believed. They are recorded in `color.rs`'s module docs
-because each one will catch the next person:
-
-1. `RawImage::xyz_to_cam` is vestigial in rawler 0.6.0 — declared, marked
-   deprecated, never populated. `cam_to_xyz_normalized()` inverts a zero matrix
-   and returns all NaN. A `!= 0.0` guard cannot catch that.
-2. That same helper normalises to illuminant E, not D65, leaving a warm cast on
-   every neutral. Compose the dcraw way instead: normalise in sRGB space.
-3. `cargo check --tests` was failing, which is why 1 and 2 went unnoticed.
-   `cargo check` alone is not enough before believing a pipeline change.
+Three traps were hit on the first attempt; see "What the build actually taught
+us" below. They are also recorded in `color.rs`'s module docs.
 
 ## Decision: read Adobe's profiles, taste included
 
@@ -60,7 +53,8 @@ JW's own test for this: *"If I'm using the adobe profile and I open a file I
 already edited will I want to re-edit it? If so, use Adobe."* The answer is yes,
 so: Adobe.
 
-**Scope this implies.** Reading only the correction half is worthless and must
+**Scope this implies** *(Claude's technical reasoning from the measurement
+below, 2026-08-15 — not a separate JW ruling).* Reading only the correction half is worthless and must
 not be shipped as though it were the feature. Measured across all 4,373 Adobe
 profiles installed on JW's machine: **94.7% of cameras use the same
 ColorMatrix across every one of their profiles**, and 86.9% of the
@@ -79,6 +73,11 @@ looks instead".
 and our sliders are not Adobe's internals; the profile removes the biggest
 difference, not all of it. And this only matters for photos edited in
 Lightroom — for new work here, Adobe's profiles are just another look.
+
+Two more limits: **"Adobe Color" is not a DCP** (#125) — Lightroom's default
+since 2018 is an XMP Look, so we cannot read it; harmless for JW (his sidecars
+all name "Adobe Standard") but a newer Lightroom user's default will be
+missing. And **untested beyond one GPU** (#126; see "Portability").
 
 ## Dual illuminant — done
 
@@ -128,7 +127,8 @@ would have shipped looking plausible:
    guard cannot catch NaN. Every pixel of every photo would have rendered as
    garbage.
 2. That helper also normalises to illuminant E rather than D65, leaving a warm
-   cast on every neutral.
+   cast on every neutral. Compose the dcraw way instead: normalise in sRGB
+   space.
 3. `cargo check --tests` was failing, which is precisely why 1 and 2 went
    unnoticed. `cargo check` alone is not enough before believing a pipeline
    change.
@@ -164,7 +164,9 @@ a side-by-side JPEG.
 Designed for it, tested on one GPU — an RTX 2060 via DX12. wgpu covers Vulkan
 and Metal too and the parity test would catch a vendor difference immediately,
 but nobody has run it on AMD, Intel or a Mac. The CPU path does identical maths,
-so `slcli` renders correctly with no usable GPU at all.
+so `slcli` renders correctly with no usable GPU at all. (#126.) Cameras are
+covered: Canon R5 (CR3) and 5D Mark III (CR2) both pass, including GPU/CPU
+parity.
 
 ## Still undecided
 

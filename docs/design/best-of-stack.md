@@ -31,18 +31,22 @@ this frame usable?") but the **wrong** shape for *ranking* ("which of these five
 usable frames is best?") — five frames that are all sharp and well-exposed would
 tie at the ceiling and rank arbitrarily.
 
-**Decision:** keep the min-issue score for the badge/acceptability, and add a
-separate **`rank_score`** — a weighted *combination* of signals — used only for
-ordering and picking the winner. They answer different questions and must not be
-collapsed. (Open for JW: whether the badge should stay min-issue or also show the
-composite.)
+**Proposal (this session's, not a JW decision; built as v1):** keep the
+min-issue score for the badge/acceptability, and add a separate
+**`rank_score`** — a weighted *combination* of signals — used only for ordering
+and picking the winner. They answer different questions and must not be
+collapsed. Would reverse it: JW deciding one number should do both jobs (see
+the badge question at the end). (Open for JW: whether the badge should stay
+min-issue or also show the composite.)
 
 ## Signals
 
 ### v1 — computable now, no ML model (this session targets these)
 
 Each signal returns a 0..1 sub-score; `rank_score` is their weighted sum, then
-scaled to 0–4 to match the existing scale.
+scaled to 0.0–4.0 and clamped there (`rank_score_for`). That is the README's
+4.0 score scale, but only up to 4.0 / A — the table's 4.3 / A+ ceiling is never
+reached by `rank_score`.
 
 | Signal | How (CPU, from a downsampled decode / thumbnail) | Weight (initial guess) |
 |---|---|---|
@@ -104,9 +108,16 @@ eyes-open read, shipped in the installer so ranking works offline on first run:
 **Tier 2 — heavy, downloaded on demand from GitHub Releases.** Better detection
 in hard light, dense groups, profiles; proper landmark/attribute model (eyes-open
 confidence, gaze, maybe expression). 100 MB – 2 GB.
-- Downloaded on first use to `%LOCALAPPDATA%\Storylight\models\<name>-<ver>/`,
-  **verified by blake3** against a manifest, cached; **falls back to Tier 1** when
-  absent or offline. A models manifest (name, url, sha, bytes) ships with the app.
+- *Proposal (this session's, not built, not a JW decision):* downloaded on first
+  use to `%LOCALAPPDATA%\Storylight\models\<name>-<ver>/`, **verified by blake3**
+  against a manifest, cached; **falls back to Tier 1** when absent or offline. A
+  models manifest (name, url, sha, bytes) ships with the app. **Risk:** a process
+  launched with an MSIX package identity (e.g. from a Claude agent shell) has
+  `%LOCALAPPDATA%` silently redirected into
+  `%LOCALAPPDATA%\Packages\...\LocalCache`, so a multi-GB model could be
+  downloaded twice or "missing" depending on who launched the app — see
+  @docs/incident-2026-08-08-appdata-and-review.md. Would reverse the location:
+  that risk proving real for users, not only for agent-launched dev builds.
 - Surfaced as a one-time "Download the better face model (NNN MB)?" — progressive
   disclosure; never silent, never required.
 
@@ -117,6 +128,11 @@ global terms renormalized; when no face is present, the current weights stand
 unchanged. Also feeds the Issue model (an `"eyes-closed"` / `"subject-soft"`
 Issue), so the acceptability badge benefits too. **Current v1 weights are
 unchanged** (no face term yet) — the slot is designed, not yet wired.
+
+**Shared with Auto / Fix it.** This is the same face detector
+@docs/design/auto-and-fix-it.md needs (the `face`/`faces` tags, bounding boxes,
+skin-aware sharpening). One shared design and one runtime seam (#80), not two
+detectors.
 
 **Not built tonight** (scope honesty): the ONNX runtime seam, the model download/
 verify/cache path, and the detectors are the #80 body of work — a real multi-step
@@ -146,8 +162,8 @@ productionization step.
 
 ## Decisions & directions (2026-08-16 night — JW answered mid-build)
 
-- **Score scale + colours (done, on master):** the 0–4 score table is canonical in
-  the README; `Score::band` gained a **teal** band and `score.js` is re-anchored to
+- **Score scale + colours (done, on master):** the 4.0 score table (0 to a 4.3
+  A+ ceiling) is canonical in the README; `Score::band` gained a **teal** band and `score.js` is re-anchored to
   match (A→teal, B→green, C→yellow, D→orange, F→red).
 - **Weights (done):** sharpness dominates — 0.60/0.20/0.12/0.08 (see above).
 - **Faces (greenlit):** two-tier — light bundled + heavy from GitHub Releases (see

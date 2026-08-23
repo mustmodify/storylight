@@ -82,8 +82,9 @@ small `2×2`, medium `3×2`, large `4×3` cells (~50 / 30 / 20% of collections).
 `photos` table is deliberately *not* the count source — a registered-but-
 unimported folder has few/no rows and would collapse every tile to the smallest
 size. Orientation swaps the medium/large tiers to a portrait footprint (`2×3`,
-`3×4`), decided by probing several of the collection's own thumbnails (physically
-EXIF-rotated, so natural w/h is reliable; the catalog stores no dimensions);
+`3×4`), decided from the catalog's stored display-oriented `photos.width/height`
+(schema v12) where present, else by probing several of the collection's own
+thumbnails (physically EXIF-rotated, so natural w/h is reliable);
 small tiles stay square, and the dense grid re-packs itself.
 
 Because every footprint is a small integer and 1×1 fillers plug the gaps,
@@ -257,8 +258,11 @@ Dehaze applies one veil-removal amount across the whole frame; Encrisp is a
 second, adaptive dehaze in the same spirit as the dark-channel prior (He, Sun
 & Tang) — it estimates transmission per pixel from the blur pyramid, so a hazy
 patch of the frame gets more correction than a clear patch right next to it,
-without a fixed global setting. Params travel as seven vec4s in a 112-byte
-uniform. The panel (`ui/develop.js`) is data-driven with collapsible sections
+without a fixed global setting. Params travel as nine vec4s in a 144-byte
+uniform. A collapsed **Crop & rotate** section adds straighten, a crop tool
+with aspect locks and composition guides, quarter-turns and flips; the crop
+rect lives in display space and Rust shrinks it so a straightened frame stays
+inside the image (`PipelineParams::effective_crop`). The panel (`ui/develop.js`) is data-driven with collapsible sections
 and per-section / double-click-per-slider reset, and uses plain language with
 the Lightroom term as a tooltip ("Effects" -> "Vignette & grain"). The Detail
 panel (sharpen/denoise) is still shown but inert — it needs its own pass.
@@ -292,7 +296,7 @@ A 256-bucket RGB+luma histogram sits above the sliders, computed by a GPU
 compute pass (`histogram.wgsl`) sharing the exact colour-grading math the
 display shader paints — both are built by concatenating
 `pipeline_common.wgsl` onto the shader-specific entry point at shader-module
-build time (see `Viewport::new`/`HistogramPass::new` in `pipeline.rs`), so the
+build time (see `Viewport::new`/`HistogramPass::new` in `crates/pipeline/src/lib.rs`), so the
 histogram can never drift from what's on screen. It skips vignette/grain and
 orientation/letterboxing (position-dependent, not part of the tonal edit).
 Refreshed once immediately on open, then debounced ~150 ms after slider
@@ -332,9 +336,9 @@ of here — this list is what's built but incomplete or approximate.
   `crates/pipeline/src/shaders/mipgen.wgsl`). The tone-curve *graph* (only the
   region sliders exist), HSL, and Detail (sharpen/denoise) still need their own
   passes.
-- **Flags don't pay off yet**: picks/rejects exist and persist, but there is no
-  filter (show picks / hide rejects), no auto-advance culling mode, and no
-  export — the cull → deliver loop is open at the deliver end.
+- **Flags only half pay off**: picks/rejects persist and a session-only filter
+  (Picks only / Hide rejects) exists, but there is no auto-advance culling mode
+  and no export — the cull → deliver loop is open at the deliver end.
 - Grouping's pass-2 merge only reaches ~8 minutes, so a subject revisited much
   later stays in separate piles. The descriptor is hand-rolled, not the CLIP
   embedding SPEC L-5.9b calls for.
@@ -343,7 +347,7 @@ of here — this list is what's built but incomplete or approximate.
 - Quality is sharpness-only so far (a composite Issue model is in place; exposure/eyes/composition are future one-line additions). Absolute VoL thresholds want recalibration across more collections; sensor noise inflates VoL.
 - New-collection MOVES originals (copy-verify-then-delete); tested for safety by the review workflow but not yet exercised on a real cross-volume move.
 - Frame drag-to-stack "moves" via a union pile; built without live testing.
-- Library state is in memory: reopening the app returns to the library root.
+- Library state is in memory: reopening the app returns to Home.
 - **Auto-tags are camera-fact + develop-state only.** On opening a collection,
   two background passes read each frame once and store the results: a metadata
   pass (camera/lens/ISO/shutter/focal/orientation/capture time) and an
@@ -354,4 +358,4 @@ of here — this list is what's built but incomplete or approximate.
   `search_by_tag`. Two limits: the develop-state tags read the camera JPEG
   preview, so they describe how a frame looks *as shot* (coarse for absolute raw
   latitude), their thresholds are first-pass, and the **scene tags** (`face`,
-  `landscape`, `silhouette`, …) aren't built — they need the local model (#80/#81).
+  `landscape`, `silhouette`, …) aren't built — they need the local model (#80).

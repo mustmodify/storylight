@@ -65,8 +65,8 @@ and `_T1A5302.JPG` (19:57:42) — 59 frames, 9 minutes apart — ended up in the
 *same* grouping. JW: "confused about why 5302 and 5247 would be in the same
 group. It's ok but suboptimal."
 
-**Root cause, confirmed directly** (`crates/library/examples/pair_distance.rs`
-against the real folder): it isn't that those two frames look alike to each
+**Root cause, confirmed directly** (an ad-hoc pair-distance measurement against
+the real folder; the script was not kept): it isn't that those two frames look alike to each
 other. Pass 2 (`cluster_items`, `crates/library/src/lib.rs`) unions any two
 *runs* whose centroids are within `max_distance` (default 22/64) and within
 `gap_secs * 4` (default 480s / 8 min) of each other — and does this pairwise

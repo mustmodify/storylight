@@ -35,9 +35,11 @@ after the write). A file already present at the right size is **not** assumed
 good: with verify on, both sides are hashed before it counts — because the
 `verified` flag is what gates deleting originals, so it must never over-claim.
 
-`delete_from_card` refuses unless a verified import of *exactly this content*
-exists and the destination folder is still present. Removable media has no
-Recycle Bin.
+Deleting from the card refuses unless a verified import of *exactly this
+content* exists and the destination folder is still present. Removable media has
+no Recycle Bin. The guard lives in the command `ingest_delete_from_card`
+(@app/src-tauri/src/ingest_cmds.rs); the crate's `delete_from_card` just removes
+the files it is given, so never call it without that check.
 
 `copy_verified` (public) is the reusable form of this discipline; the library's
 "new collection" move uses it too (@docs/architecture/library.md).
@@ -61,5 +63,6 @@ hash detects frames added since an import. Groupings are keyed by
 ## Known gaps
 
 - No split for a *collection* (only events and groupings).
-- Timestamp fidelity depends on the camera; files with no usable mtime fall back
-  to "now" and would mis-group (the CLI warns about this; the app does not yet).
+- Timestamp fidelity depends on the camera; `scan` groups by file mtime, and a
+  file whose metadata or mtime can't be read is **silently dropped** from the
+  scan (a `filter_map` in @crates/ingest/src/lib.rs) — no warning anywhere.

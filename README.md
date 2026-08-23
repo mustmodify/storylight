@@ -203,7 +203,7 @@ produce.
 
 One **peripheral how-to** sits off to the side of that subsystem map, for when the
 task is *delivering* a set of photos rather than editing them:
-@docs/creating-html-photo-albums-hosted-on-github.md — building a shareable
+@docs/guides/creating-html-photo-albums-hosted-on-github.md — building a shareable
 single-page photo-album website and publishing it free on GitHub Pages (pairs with
 the `render_frames` MCP tool, which exports the web-sized JPEGs it needs). Most work
 in this repo never touches it; skip it unless you're building an album.
@@ -278,7 +278,8 @@ Be honest with yourself about these; they're where the dragons are.
   Laplacian filter (can overshoot slightly at hard edges), and Encrisp's dehaze
   uses a coarse/sharp mip blend rather than a proper guided filter. Sharpening
   and denoise (Detail panel) still need their own pass and don't exist at all.
-  No crop, masks, or HDR merge yet — all specced, none built. See @TODO.md.
+  Crop/straighten/flip are built; masks and HDR merge are specced, not built.
+  See @TODO.md.
 - **Grouping uses a hand-rolled image descriptor**, not the CLIP embedding the
   spec envisions; its cross-time merge only reaches ~8 minutes.
 - **UI state is in memory**: reopening returns to Home.
@@ -360,9 +361,10 @@ redirection). So an assistant can ask the app about itself. Tools are named and
 shaped like a REST API, not like a remote procedure call:
 
 - **`verb_noun`**, and prefer the small set of verbs a resource actually
-  supports: `list_collections`, `get_sheet`, `create_pile`, `update_pile`,
-  `delete_pile`. The noun is the resource; the verb is what you are doing to
-  it. Not `sheet_for_stack` or `do_grouping_scan`.
+  supports: `list_collections`, `get_sheet`, `list_frames`, `update_frame`
+  (real tools; `create_pile`/`update_pile`/`delete_pile` show the pattern a
+  future pile surface would follow — not built). The noun is the resource; the
+  verb is what you are doing to it. Not `sheet_for_stack` or `do_grouping_scan`.
 - **Address resources by their public id — the `uuid`, never the rowid.**
   Integers are a position in one catalog; they collide the moment two catalogs
   meet and mean nothing in a URL.
@@ -374,7 +376,7 @@ shaped like a REST API, not like a remote procedure call:
   status (`in_progress`, `done`, `failed`), a percentage where one is
   meaningful, and a result reference when it finishes. Pair it with
   `list_tasks` and, where the operation can sensibly be stopped,
-  `cancel_task`. The app already has a task registry for exactly this
+  `cancel_task` (neither exists as an MCP tool yet). The app already has a task registry for exactly this
   (@app/src-tauri/src/tasks.rs, feeding the header Tasks button) — an MCP task
   should be the same object, not a parallel one.
 

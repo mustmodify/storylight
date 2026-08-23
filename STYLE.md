@@ -37,12 +37,13 @@ gaps, pick the tier by *role*, not by "bigger than the thing it covers":
 | tier | z | members |
 |---|--:|---|
 | sticky chrome | 100 | condensed collection header (`.coll-compact`, now 30) |
-| drawers / bottom sheets | 200 | pile drawer (`.stack-loupe`, now 40) |
+| drawers / bottom sheets | 200 | pile drawer (`.stack-loupe`, now 40), pile-merge action bar (`#gmerge-bar`, now 50) |
 | popovers / dropdowns | 300 | header dropdowns — tasks panel (now 600), health breakdown (now 50) |
 | context menus | 400 | right-click menus (`.ctx-menu` now 1000, `.decode-menu` 400) |
 | transient drag / marquee | 500 | drag ghosts (now 999), marquee (`.rubber-band` 950), fly-ghosts (900) |
 | modal dialogs | 600 | `<dialog>` (settings) — the browser's top layer already wins; a value is belt-and-suspenders |
 | startup splash | 9000 | `#sl-loading` — covers everything until first render |
+| debug panels | — | `#bus-log` message-bus log (`ui/bus.js`, now 2147483000) — no tier assigned yet |
 
 When you add an overlay, pick the tier and use its number; don't invent a bigger
 one to win a fight. If two things in the same tier overlap, that's a design
@@ -110,7 +111,7 @@ many fillers** to add so the block ends in a flush rectangle:
   `buildCountHistogram` makes **equal-frequency (quantile) bins** across the whole
   library (so it generalizes: a right-skewed library of many small folders + a
   few giant shoots doesn't dump everything in bin 0), `tierForBin` maps a bin to
-  a `TILE_TIERS` entry (landscape `w`×`h` span + a portrait `wP`×`hP` span +
+  a `TILE_TIERS` entry (landscape `wL`×`hL` span + a portrait `wP`×`hP` span +
   nominee-thumb count). Import and piles are fixed 2×2; a filler photo is 1×1.
 - **`probeOrientation(tile, samplePaths, …)`** loads up to six of the
   collection's *own* cached thumbnails off-DOM (already rotated to EXIF

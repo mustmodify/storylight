@@ -37,7 +37,7 @@ README.md
 - **Phone JPEGs are easier:** they carry standard EXIF orientation — just call
   `PIL.ImageOps.exif_transpose(img)`. Phone files may be named `….MP.jpg` (Motion
   Photo) or `….PORTRAIT.jpg`; they open as ordinary JPEGs.
-- **Export size:** ~2000 px on the long edge, JPEG quality ~82, `progressive=True`,
+- **Export size:** 2048 px on the long edge (`render_frames`' default), JPEG quality ~82, `progressive=True`,
   `optimize=True`. Crisp on screen, small files — a 40–50 photo album lands well
   under 15 MB, which Pages serves happily.
 - **Working from a Storylight catalog?** `render_frames` does all of the above (embedded
@@ -138,7 +138,7 @@ an Open Graph card. Get this right or the link shows as bare text.
 
 ## Quick checklist
 
-- [ ] Photos extracted with orientation applied; long edge ~2000 px, quality ~82
+- [ ] Photos extracted with orientation applied; long edge 2048 px, quality ~82
 - [ ] Near-duplicates culled; captions written
 - [ ] Content is static HTML; JS only for lightbox/animations; `[hidden]` reset present
 - [ ] Single-weight display fonts set to `font-weight:normal; font-synthesis:none`

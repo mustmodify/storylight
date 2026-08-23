@@ -25,7 +25,12 @@ Two traps, both learned the hard way and worth not re-learning:
    every command returns success.
 2. **Clear before decode.** The decode is ~1 s; if you don't `clear()` and
    present a blank frame first, the *previous* photo sits on screen during the
-   load. `open_image` clears, presents, then decodes.
+   load. `open_image` clears, presents, then decodes — unless `open_preview`
+   (#128) already painted the camera's embedded preview (~250 ms), which then
+   stays up as the loading visual. A prefetched frame (`prefetch_decode`, the
+   decode-ahead cache for a frame's neighbours) skips the decode entirely, and
+   non-raws (JPEG/TIFF/PNG) take `load_rgb_image` into the same working texture
+   (@app/src-tauri/src/main.rs `open_preview`/`open_image`).
 
 Measured end-to-end: **0.5 ms core render, 2.4 ms round-trip** against a 50 ms
 budget. The seam is not the bottleneck; the raw decode is.
@@ -37,14 +42,21 @@ how a photographer thinks. The whole Basic panel runs **per pixel** in one WGSL
 fragment shader (@crates/pipeline/src/shaders/display.wgsl):
 
 ```
-sample → orientation → white balance → exposure → highlights/shadows/whites/blacks
-       → contrast → parametric tone curve → vibrance/saturation → vignette → grain
-       → display encode
+geometry (crop / straighten / flip) → orientation → sample → white balance
+       → exposure → highlights/shadows/whites/blacks → contrast
+       → parametric tone curve → vibrance/saturation → vignette → grain
+       → display encode (→ crop guides, while the crop tool is open)
 ```
 
-Parameters travel as **seven `vec4`s in a 112-byte uniform** (`Params` in
-@crates/pipeline/src/shaders/pipeline_common.wgsl — 24 live floats in 28 slots,
-so it is effectively full); the Rust side (`PipelineParams`) packs them and the
+Geometry is a UV mapping ahead of the sample, not a pixel pass: the output frame
+maps through the crop rect, the straighten rotation and the flips, then the EXIF
+swizzle. It is display-shader-only (the histogram re-derives the crop mask
+itself, `inside_crop` in histogram.wgsl).
+
+Parameters travel as **nine `vec4`s in a 144-byte uniform** (`Params` in
+@crates/pipeline/src/shaders/pipeline_common.wgsl — the seven Basic/effects
+vec4s plus `crop` (the effective rect) and `geom` (straighten cos/sin, aspect,
+flip/guide flags)); the Rust side (`PipelineParams`) packs them and the
 UI (@ui/develop.js) sends only the fields it changed. Anything needing a
 per-mask parameter set will need a storage buffer rather than more uniform
 (@docs/design/masking.md §5).
@@ -127,10 +139,13 @@ contact-sheet tiles; its math and the shader's must stay in lockstep.
 restored before first paint, mirrored to XMP; see @docs/architecture/data.md.)
 
 - Sharpening and denoise — the remaining neighbour-pixel ops (see above).
-- Crop/geometry, masks, HDR merge — all specced (@docs/SPEC.md §6–8), none
-  built. Geometry and masking are now scoped into @TODO.md **#142–#152**, with
-  the research and the recommended shape in @docs/design/masking.md; the item
-  blocking both is **#142**, drawing handles and overlays over a native Win32
-  child window that ignores DOM z-index entirely.
+- Crop, rotate, straighten and flip **are built** (2026-08-23, @TODO.md
+  #143/#144; `set_crop_tool`, `PipelineParams::straighten`/`effective_crop`),
+  and the overlay fork #142 is settled: overlays draw in the wgpu layer, pointer
+  input is forwarded from `viewport_wndproc`. Still missing: perspective (#145),
+  masks and HDR merge (@docs/SPEC.md §6–8, @TODO.md #145–#152, design in
+  @docs/design/masking.md). No geometry-parameter hash exists yet;
+  @docs/design/masking.md recommendation 6 wants one before AI-mask embeddings
+  are cached.
 - 1:1 / zoom **and pan** — it renders at fit-view proxy resolution only, so
   panning is engine work (@TODO.md #146), not a UI knob.

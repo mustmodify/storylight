@@ -1,8 +1,9 @@
 # Masking — the reference implementations, and what they imply for us
 
-Status: **research + a recommended shape, nothing built.** Closes the "fully
-open, no design" note on @TODO.md #73; the work items it produces are #146–#152,
-and the geometry ones it leans on are #142–#146.
+Status: **research + a recommended shape; no masking built.** Closes the "fully
+open, no design" note on @TODO.md #73; the work items it produces are #147–#152,
+and the geometry ones it leans on are #142–#146 (#142's overlay fork settled and
+#143 crop + #144 rotate built 2026-08-23 — see §5).
 
 Up: @docs/SPEC.md §6 (Masking & Local Adjustments) and §7 (Crop / Geometry) ·
 @docs/architecture/pipeline.md (the engine this has to fit inside).
@@ -149,7 +150,8 @@ design decisions in it are worth copying outright:
    **crop, rotation or perspective does.** This is a direct, hard dependency
    from masking onto our geometry work (#142–#146): whatever we build for crop
    and rotate must be able to produce a stable hash of its parameters, and the
-   mask layer must key on it. Decide it once, at the start, not after both exist.
+   mask layer must key on it. (Crop and rotate have since shipped without one —
+   see §6 rec 6.)
 
 3. **The decoder is warmed on a background thread right after load**, because
    ORT compiles kernels lazily on the first `Run()` and that can take *seconds*.
@@ -204,10 +206,12 @@ mask" and be understood.
 Facts, checked against the code, not the docs:
 
 - The Basic panel is **one WGSL fragment shader**, parameters arriving as
-  **seven `vec4`s in a 112-byte uniform** (`Params` in
-  @crates/pipeline/src/shaders/pipeline_common.wgsl). It is **full** — 24 live
-  floats in 28 slots. Per-mask adjustment sets cannot go in it; masks need a
-  **storage buffer**, not more uniform.
+  **nine `vec4`s in a 144-byte uniform** (`Params` in
+  @crates/pipeline/src/shaders/pipeline_common.wgsl) — seven for the sliders,
+  plus `crop` (the effective crop rect) and `geom` (straighten cos/sin, aspect,
+  packed flip/guide flags) added with #143/#144. One slot is unused. Per-mask
+  adjustment sets cannot go in it; masks need a **storage buffer**, not more
+  uniform.
 - The image is `Rgba16Float`, GPU-resident, **half-resolution and fit-view
   only**. There is no 1:1 path (#77) and no zoom or pan at all — which is why
   "pan" is a geometry work item (#146) and not a UI nicety.
@@ -222,7 +226,11 @@ Facts, checked against the code, not the docs:
   cursors and the red mask overlay all have to live **inside the wgpu layer**, or
   the native window has to get out of the way. @docs/SPEC.md §2 flagged this as
   the hardest engineering in the shell and said to budget real time for it — that
-  is #142, and **every** item in both groups is behind it.
+  is #142. **Settled 2026-08-23:** overlays are drawn in the wgpu layer, with
+  pointer input forwarded out of `viewport_wndproc`; the crop tool is the first
+  consumer. Not yet proved for an overlay that must sit over *other* tools —
+  which the mask overlay is. Every item in both groups except #146 (zoom & pan,
+  which needs input routing, not handles) is behind it.
 - Edits persist as a params blob in `develop_edits` + an LR-compatible XMP
   sidecar. A mask stack is much larger and much less LR-shaped than a slider
   set; where it lives is an open decision (§6).
@@ -238,8 +246,15 @@ Facts, checked against the code, not the docs:
 | 3 | **Ellipse subsumes circle and radial; linear gradient is its own shape; brush is a stamped-path raster** | darktable's own decomposition after two decades; three shapes cover LR's four | — |
 | 4 | **Referential, named masks (ART's model), not positional groups (darktable's)** | Superset of the positional model; it is what "merge masks into a new mask" and the AI chat's `create_mask("the subject mask")` both require | Naming proves to be ceremony users skip, and an ordered list with add/subtract per row is enough |
 | 5 | **AI masks author an ordinary shape** (segment → CRF refine → raster-to-vector → editable path), rather than being a fourth kind of mask | darktable's best idea here; keeps the mask model small and makes every refinement control work on AI masks for free | Vectorization loses too much fidelity on hair/foliage, in which case keep a raster mask type and accept the extra branch |
-| 6 | **The SAM embedding cache is keyed by a geometry-parameter hash from day one**, even before AI masks exist | Retrofitting the key after crop/rotate ship means re-deriving it from params that were not designed to hash stably | — (this one is cheap insurance; reversing it costs nothing) |
+| 6 | **The SAM embedding cache is keyed by a geometry-parameter hash** | Crop/rotate shipped (2026-08-23) without one, so this is now a small retrofit rather than day-one insurance: the geometry params are a handful of floats (crop rect, straighten, flips). It must hash *stably* — quantise the floats so a round trip through JSON/XMP doesn't change the key. Only needed once AI-mask embeddings are cached (#151) | — (still cheap; nothing needs it before #151) |
 | 7 | **Mask stacks persist in the catalog as their own rows, and are *not* forced into the XMP sidecar** | Sidecar interop is a courtesy, not a constraint (@README.md "inherited premises" — this is exactly the trap that was called out about auto-tone); LR's mask XMP is large, private and version-fragile | JW decides round-tripping masks to Lightroom is a real requirement, not a nice-to-have |
+
+**Open question for JW:** where does Fix it's per-pixel leftover layer
+(@docs/design/auto-and-fix-it.md "What the residual layer costs") fit here?
+It is a model-made, per-pixel, version-stamped local adjustment — a raster
+mask type (rec 5's fallback), something converted into ordinary named masks
+(rec 4/5), or a separate layer outside the mask model — and its persistence
+meets rec 7. Mirrored in auto-and-fix-it.md.
 
 **Licensing is already handled.** @docs/SPEC.md §14 commits Storylight to GPLv3
 precisely so darktable/RawTherapee algorithm ports are legitimate. Porting ideas
@@ -251,13 +266,16 @@ happens.
 
 ## 7. Sequencing
 
-Geometry has to move first, because the overlay problem (#142) blocks both
-groups and the geometry hash (#147/recommendation 6) is an input to masking:
+Geometry moved first, because the overlay problem (#142) blocks both groups and
+the geometry hash (#147/recommendation 6) is an input to masking. As of
+2026-08-23 #142 is settled and #143/#144 are built (unverified in the app):
 
 ```
-#142 overlay/handles over the native viewport   ← blocks everything below
-  ├── #143 crop + aspect        #144 rotate/straighten     #145 perspective
-  ├── #146 zoom & pan (needs #77 full-res demosaic to be worth much)
+#146 zoom & pan (not behind #142 — input routing only; needs #77 full-res
+     demosaic to be worth much)
+
+#142 overlay/handles in the wgpu layer   ✔ settled 2026-08-23; blocks below
+  ├── #143 crop + aspect ✔ built   #144 rotate/straighten ✔ built   #145 perspective
   └── #147 mask substrate (mask texture + storage buffer + overlay viz)
         ├── #149 range masks (luminance/colour)  ← cheapest real masking
         ├── #148 manual masks (linear, radial/ellipse, brush)

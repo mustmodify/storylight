@@ -7,7 +7,8 @@ magenta) is enforced two ways:
   `gpu_reconstructs_a_blown_neutral` GPU test in `../src/lib.rs`. Always run.
 - **Real raws** — `gpu_demosaic_parity_live_tests` (also in `../src/lib.rs`)
   decodes every raw dropped in **this** directory and checks the GPU shader
-  matches the CPU path to 0.002 on genuinely clipped data. It **skips cleanly
+  matches the CPU path within `0.002 + |v|·0.0015` (value-scaled, since f16
+  steps grow with the value) on genuinely clipped data. It **skips cleanly
   when this dir is empty**, so fresh clones and CI never need the files.
 
 The raws themselves are **git-ignored** (large + personal) — only this README and
@@ -19,7 +20,12 @@ clip% per channel (`neutral` = blown sky = the magenta case; `colour` = a
 specular that should keep its hue):
 
 ```
+# Git Bash
 cargo run -p storylight-pipeline --example find_blown --release -- <root> | sort -k2 -rn
+
+# PowerShell (no `sort -k`); rows are streamed unsorted, candidates start "HIT"
+cargo run -p storylight-pipeline --example find_blown --release -- <root> |
+  Select-String '^HIT' | Sort-Object { [double](-split $_.Line)[1] } -Descending
 ```
 
 The spread this dir was seeded with (from `M:\media`): an R5 CR3 blown snow-sky, a

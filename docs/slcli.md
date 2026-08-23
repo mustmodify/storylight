@@ -63,8 +63,11 @@ carries the group number, date, and shot count.
     "files": [ { "name": "_T1A2372.CR3", "time": "...", "flag": "pick", "rating": null,
                  "bracket": { "id": 1, "role": "base", "index": 1, "size": 4 },
                  "slow_shutter_stops": 0.58 } ],
-    "sheets": ["group-02-p1.jpg"] } ]
+    "sheets": ["group-01-p1.jpg", "group-01-p2.jpg"] } ]
 ```
+
+Sheets are `group-NN.jpg`, or `group-NN-pK.jpg` when a group spans more than
+one page (`--per-sheet`).
 
 `flag` is `"pick"` / `"reject"` / `"none"`, or `null` when no catalog was given
 or the file is not in the catalog. `bracket` and `slow_shutter_stops` are

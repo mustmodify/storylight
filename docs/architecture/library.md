@@ -52,11 +52,13 @@ singleton). `actor` (User/Algorithm/Import) sets the draft flag. The legacy
 decorate but is being superseded by the pile rows; `Grouping.uuid` is the handle
 the UI passes back, `Grouping.is_pile` (= not draft) offers "dissolve".
 
-While a scan runs, a user edit **preempts** it: the UI sends a Pause message to
-the scan's per-collection mailbox (`library_pause_background` → `ScanControl`),
-the scan parks its fingerprint workers and stops repainting, the edit applies,
-then it resumes where it left off. (This pause pipe is a stopgap for the real
-message bus — @docs/design/task-system.md §3, TODO #45.)
+While a scan runs, a user edit **preempts** it: `library_pause_background`
+publishes `{path, paused}` on the message bus topic `control/pause`; each scan
+subscribes to that topic and ignores messages for other collections (paths
+compared lowercased). The scan parks its fingerprint workers and stops
+repainting, the edit applies, then it resumes where it left off. (This replaced
+the old per-collection `ScanControl` mailbox — @crates/bus/src/lib.rs,
+@docs/design/task-system.md §3.)
 
 ## Quality (not just sharpness)
 
@@ -110,4 +112,5 @@ The full model (and the Lightroom research behind it): @docs/async.md.
 - Collections are folders + catalog rows; there is no collection *split*, only
   event and pile splits (@docs/architecture/data.md).
 - Grouping's pass-2 merge only reaches ~8 minutes in time.
-- Library view state is in memory; reopening returns to the library root.
+- Library view state is in memory; reopening lands on Home (@ui/main.js
+  `showHome` at startup), not the collection you had open.
