@@ -1,0 +1,86 @@
+---
+name: storylight
+description: How to use the Storylight photo app's MCP tools (mcp__storylight__*) to look at, cull, rank and export the user's photos - the tool menu, what each returns, and the survey -> cull -> rank -> render workflow. Use whenever a task involves the user's photo shoots, collections, stacks/piles, picks and rejects, contact sheets, or exporting JPEGs from their raws.
+---
+
+# Using Storylight
+
+Storylight is the user's raw photo editor and library. Its MCP server lives
+**inside the running app**; the `storylight` MCP entry is a thin relay to it.
+If the app is closed, every tool replies "Storylight is not running" - ask the
+user to open it, then retry (the relay reconnects by itself).
+
+Installed by Storylight's "Set up Storylight for Claude Code" button and
+overwritten on the next setup; the source is `skills/storylight/SKILL.md` in
+the Storylight repo.
+
+## Words
+
+- **catalog** -> **collection** (one shoot = one folder) -> **pile** (a *stack*:
+  a run of similar frames the app grouped) -> **image** (one file).
+- A pile is a *draft* (the algorithm's suggestion) or *kept* (the user shaped
+  or named it). Both have a `stack_id`.
+- Everything is addressed by uuid (`collection_id`, `stack_id`) plus filename
+  within a collection. Never guess ids - list first.
+- **Scores** are one 0-4 report-card scale: 4 A, 3 B, 2 C, 1 D, below 0.7 F.
+  **3.0 / B is healthy** - don't treat anything under an A as a problem.
+  - *acceptability* = "is this frame usable?" - its weakest issue (today:
+    sharpness). This is what `min_score` filters on.
+  - *rank_score* = "which of these usable frames is best?" - sharpness .60,
+    exposure .20, contrast .12, colour .08. Only for ordering a burst.
+
+## The tools
+
+| Tool | Use it to | Cost |
+|---|---|---|
+| `current_screen_type` | see what the user is looking at in the app | instant |
+| `list_collections` | get `collection_id`s (start here) | instant |
+| `list_frames` | enumerate a collection's filenames, flags, camera-fact tags; filter `flag:"pick"` etc. | catalog only, fast |
+| `list_catalog_sheets` | list a collection's piles with `stack_id`, name, size | fast |
+| `get_sheet` | **see** frames as a numbered contact sheet (image + key) - a pile (`stack_id`), chosen `filenames`, or a whole-shoot sample (`collection_id` + `stride`) | cached thumbnails, fast |
+| `rank_stack` | order a pile best-first, mark the winner | decodes (sharpness cached) |
+| `get_frame_metrics` | quality of named frames + a grade histogram of them | decodes (cached) |
+| `search_by_tag` | find frames by tag (`night`, `underexposed`, `blown-highlights`, `telephoto`...) | fast |
+| `list_capture_times` | diagnose a wrong date (EXIF vs file time) | fast |
+| `render_frames` | export oriented, web-sized JPEGs; `min_score` skips soft frames | decodes; seconds per frame on a cold raw |
+| `update_frame` | set/clear pick/reject flags | **writes the user's catalog** |
+
+Tags only exist after the collection has been opened in the app once.
+
+## Workflow: survey -> cull -> rank -> render
+
+1. **Survey without opening files.** `get_sheet {collection_id, stride}` shows
+   every Nth frame of the shoot; `list_catalog_sheets` + `get_sheet {stack_id}`
+   walks it pile by pile. Contact sheets are for composition, expression and
+   obvious rejects - a vision model downscales each image to ~1.15 MP, so keep
+   sheets to ~12-20 tiles and don't judge fine focus from them.
+2. **Cull bursts.** `rank_stack` per pile; take the winner unless something the
+   score can't see (expression, a closed eye - faces aren't scored yet) says
+   otherwise.
+3. **Check finalists.** `get_frame_metrics` on the chosen filenames: anything
+   graded D/F for acceptability is probably soft. Its histogram shows the spread
+   so you can pick a sensible `min_score`.
+4. **Render.** `render_frames {collection_id, filenames, out_dir, long_edge,
+   min_score}`. Report skipped frames to the user; don't drop silently.
+
+**Respect the user's culling.** Existing picks and rejects are drawn on sheets
+and listed by `list_frames`; the user's judgement outranks a score. Only call
+`update_frame` when the user asked you to flag - it is reversible (flag null
+clears it) but it is their catalog.
+
+**Images come from Storylight.** Don't extract embedded JPEGs, decode raws,
+rotate or montage images yourself; if the photos aren't in Storylight yet, ask
+the user to add the folder (Library -> "+ Add collection") and open it once.
+
+## Calling a tool from a shell
+
+If the MCP tools aren't in your tool list (or you need a tool added after your
+session started), the relay has a one-shot mode:
+
+```
+storylight-mcp list
+storylight-mcp call get_sheet '{"collection_id":"...","stride":10}'
+```
+
+It prints text replies and saves images to temp files, printing their paths.
+The relay is `storylight-mcp.exe` next to `storylight.exe`.

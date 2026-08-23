@@ -14,7 +14,7 @@ at a file you can open; follow them down as far as you need.
 - What's not done yet, prioritized: @TODO.md
 - Landed plans, kept only for their reasoning — **not needed on init, skip them**: @docs/old/README.md
 - Start here if you are new: @README.md
-- The MCP server Claude Code talks to — hosted in the running app, reached via the thin `storylight-mcp` relay (@crates/mcp-proxy): @app/src-tauri/src/mcp.rs
+- The MCP server Claude Code talks to — hosted in the running app, reached via the thin `storylight-mcp` relay (@crates/mcp-proxy): @app/src-tauri/src/mcp.rs; tool definitions in @crates/mcp-proxy/tools.json; authoring guide @docs/building-mcp-tools.md; the skills that teach a Claude to *use* it: @skills/
 
 ## The priority order
 
@@ -68,7 +68,7 @@ Each crate is a subsystem with its own architecture note:
 | `metrics` | system-health sensing (CPU/mem/disk/GPU → a 0–4 score); a leaf, consumed by the shell + `slcli` | @docs/design/task-system.md §7 |
 | `bus` | the message bus — a broadcast/subscribe transport (alive messages only) that any subsystem and the JS UI subscribe to; a leaf, like `metrics` | @docs/async.md "The message bus" |
 | `cli` | `slcli` — the same core, driven headlessly (contact sheets, culling) | @docs/slcli.md |
-| `mcp-proxy` | `storylight-mcp` — dependency-free relay that pumps MCP JSON-RPC between Claude Code and the running app's named pipe; opens no catalog | @README.md "MCP surface conventions" |
+| `mcp-proxy` | `storylight-mcp` — dependency-free relay that pumps MCP JSON-RPC between Claude Code and the running app's named pipe; opens no catalog. Owns `tools.json` (the one copy of the tool definitions) and a one-shot `list` / `call` command line | @README.md "MCP surface conventions" |
 | the shell | Tauri app: views, the viewport seam, the `#[tauri::command]` surface | @docs/architecture/shell.md |
 
 Three cross-cutting rules live in `crates/ingest` and `crates/catalog` and are

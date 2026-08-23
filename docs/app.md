@@ -211,8 +211,10 @@ alongside `search_by_tag`/`list_collections`/`list_catalog_sheets`/`get_sheet`:
 `list_frames` (enumerate a collection's frames with flag + camera-fact tags),
 `get_frame_metrics` and `rank_stack` (per-frame quality, and a pile ordered
 best-first — both reuse the library's existing `rank_score`/acceptability scoring,
-@docs/design/best-of-stack.md), and `render_frames` (export orientation-corrected,
-web-sized JPEGs from the raws). `update_frame` is the first **write** — set/clear a
+@docs/design/best-of-stack.md; `get_frame_metrics` opens with a grade histogram),
+and `render_frames` (export orientation-corrected, web-sized JPEGs from the raws,
+with an optional `min_score` quality gate). `get_sheet` shows a pile, chosen
+frames, or a stride sample of a whole collection, capped and paged at 30 tiles. `update_frame` is the first **write** — set/clear a
 frame's pick/reject flag, mirroring `library_set_flag` and republishing `flag/set`
 on the bus — and it carries an `Actor`/`SeqId` origin (attribution + a chaining id;
 @docs/design/task-system.md §5). All hosted in the running app

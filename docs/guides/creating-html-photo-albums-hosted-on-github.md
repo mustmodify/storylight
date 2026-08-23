@@ -6,9 +6,11 @@ one (a concert album) end to end — it records the traps that cost real time so
 next one is fast.
 
 This is **peripheral to Storylight's core** — it's the "deliver a set of picks to
-people" end of the workflow, not the editor. But it pairs naturally with the app:
-the MCP `render_frames` tool (`app/src-tauri/src/mcp.rs`) exports exactly the
-web-sized, orientation-corrected JPEGs an album needs, straight from the catalog.
+people" end of the workflow, not the editor. **Storylight is the image pipeline**
+for it (TODO #159): the photos are surveyed, culled and exported with its MCP
+tools, never with a hand-rolled extractor. For a Claude doing the work, the
+installed `storylight-photo-album` skill (source: `skills/storylight-photo-album/`)
+is the working version of this guide; this file keeps the reasoning.
 
 ## The shape
 
@@ -22,38 +24,36 @@ images/         the photographs (web-sized JPEGs) + a social-preview card
 README.md
 ```
 
-## 1. Getting the photos out of the raws
+## 1. Getting the photos: Storylight, not a script
 
-- **Most raw formats embed a full-resolution JPEG preview** you can pull out with
-  only Python + Pillow — no Adobe, no raw developer, no GPU. Read the file bytes and
-  scan for JPEG markers (start `FF D8 FF`, end `FF D9`); keep the **largest** valid
-  stream (that's the full preview, often 8000+ px on a modern Canon). Validate each
-  candidate by opening it with Pillow and keeping the biggest that decodes.
-- **Orientation is the trap.** That embedded preview usually carries **no** rotation
-  tag — the orientation lives in the raw container's own metadata (on Canon CR3, the
-  `CMT1`/EXIF box, tag `0x0112`). If you don't read it and rotate, every portrait
-  comes out sideways. Map the EXIF orientation value to a Pillow transpose (6 →
-  `ROTATE_270`, 8 → `ROTATE_90`, 3 → `ROTATE_180`).
-- **Phone JPEGs are easier:** they carry standard EXIF orientation — just call
-  `PIL.ImageOps.exif_transpose(img)`. Phone files may be named `….MP.jpg` (Motion
-  Photo) or `….PORTRAIT.jpg`; they open as ordinary JPEGs.
-- **Export size:** 2048 px on the long edge (`render_frames`' default), JPEG quality ~82, `progressive=True`,
-  `optimize=True`. Crisp on screen, small files — a 40–50 photo album lands well
+The first album pulled embedded JPEG previews out of raws with Python + Pillow
+and fixed orientation by hand — and that is exactly the work Storylight's tools
+exist to remove. Every trap it hit is handled once, inside the app: the embedded
+preview usually carries **no** rotation tag (on a CR3 the orientation lives in
+the container's own EXIF), so a naive extractor ships every portrait sideways;
+phone JPEGs rotate differently again. Don't rediscover this. If the photos
+aren't in Storylight yet, add the folder (Library → "+ Add collection") and open
+it once — that is what Storylight is for — then:
+
+- **`render_frames`** writes orientation-corrected JPEGs to a folder (embedded
+  preview first, raw decode as the fallback, never upscaled). **2048 px on the
+  long edge** (its default) is crisp on screen; a 40–50 photo album lands well
   under 15 MB, which Pages serves happily.
-- **Working from a Storylight catalog?** `render_frames` does all of the above (embedded
-  preview first, raw-decode fallback, orientation applied) and writes the JPEGs to a
-  folder — skip the hand-rolled extractor.
+- Pass **`min_score`** (e.g. 2.0) so a soft frame can't slip into the album — a
+  blurry pick once did. It reports what it held back and a grade histogram of
+  everything requested; tell the person rather than dropping a frame silently.
 
 ## 2. Choosing the photos
 
-- Don't open hundreds of files. **Extract a sample across the whole shoot** (every
-  Nth frame at ~500 px), tile them into **contact-sheet montages** (e.g. 5 columns),
-  and review those to pick finalists. Then export just the finalists at full web
-  size. This is dramatically faster than scrubbing a folder.
-- **Cull near-duplicate bursts** — keep only the single best of each run of similar
-  frames. If the photos live in a tool that clusters similar frames (Storylight's
-  piles), that grouping does the culling for you; `rank_stack` even orders a pile
-  best-first.
+- Don't open hundreds of files. **Survey with contact sheets:** `get_sheet` with
+  a `collection_id` and a `stride` shows every Nth frame of the shoot on one
+  numbered sheet; with a `stack_id` it shows one pile. Pick finalists from those,
+  then export only the finalists.
+- **Cull near-duplicate bursts** — keep the single best of each run of similar
+  frames. Storylight's piles are those runs, and `rank_stack` orders a pile
+  best-first; `get_frame_metrics` checks a specific frame before you keep it.
+- The piles are also a natural source of **album sections** (one per pile, or
+  "the best of each pile") — a suggestion, not a template.
 
 ## 3. Building the page
 
@@ -102,7 +102,7 @@ an Open Graph card. Get this right or the link shows as bare text.
   `theme-color` (some clients tint the card with it).
 - **Make a dedicated 1200×630 card image** rather than reusing a random photo — a
   darkened hero shot with the title over it reads well at that size. It can be
-  generated with Pillow (download the display fonts as TTF files and draw the text).
+  built as a small HTML page and screenshotted at 1200×630, or with any image tool.
 
 ## 5. Hosting on GitHub Pages
 
@@ -138,7 +138,7 @@ an Open Graph card. Get this right or the link shows as bare text.
 
 ## Quick checklist
 
-- [ ] Photos extracted with orientation applied; long edge 2048 px, quality ~82
+- [ ] Photos exported with `render_frames` (2048 px, `min_score` set); held-back frames reported
 - [ ] Near-duplicates culled; captions written
 - [ ] Content is static HTML; JS only for lightbox/animations; `[hidden]` reset present
 - [ ] Single-weight display fonts set to `font-weight:normal; font-synthesis:none`

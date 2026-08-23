@@ -930,10 +930,15 @@ async function refreshClaudeStatus() {
   }
   if (!st.installed) {
     out.textContent = "Claude Code not detected on this machine.";
-  } else if (st.registered && st.current) {
+  } else if (st.registered && st.current && st.skills_current) {
     out.textContent = "Already set up.";
     btn.disabled = false; // re-running is harmless and refreshes the path
     btn.textContent = "Re-register";
+  } else if (st.registered && st.current) {
+    // Registered, but the skills are missing or from an older build.
+    out.textContent = "Set up, but the Storylight skills are missing or out of date.";
+    btn.disabled = false;
+    btn.textContent = "Update skills";
   } else if (st.registered) {
     out.textContent = "Registered, but pointing at a different copy of Storylight.";
     btn.disabled = false;
