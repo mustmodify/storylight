@@ -247,11 +247,21 @@ pub fn read_exif(p: &Path) -> Option<ExifFacts> {
 /// returned — no "—" padding. Read live from the file's header (milliseconds;
 /// no pixel decode) rather than from the catalog's stored `ExifFacts`, because
 /// it shows more than the index needs to store. Raws only, like [`read_exif`].
+/// Every label [`read_shot_info`] can emit. The UI orders the Technical card by
+/// these exact strings (`TECH_FIELDS_DEFAULT` in `ui/develop.js`), so renaming
+/// one here without there would silently drop that row to the bottom and lose
+/// it from a saved order. `tech_card_order_lists_every_label` pins the two.
+pub const SHOT_INFO_LABELS: [&str; 18] = [
+    "Camera", "Lens", "Focal length", "Aperture", "Shutter", "ISO", "Exp. comp.", "Mode", "Metering",
+    "Flash", "White bal.", "Distance", "Size", "File", "Serial", "Location", "Artist", "Copyright",
+];
+
 pub fn read_shot_info(p: &Path) -> Option<Vec<(String, String)>> {
     let (meta, dims) = raw_metadata(p)?;
     let ex = &meta.exif;
     let mut rows: Vec<(String, String)> = Vec::new();
     let mut add = |k: &str, v: Option<String>| {
+        debug_assert!(SHOT_INFO_LABELS.contains(&k), "{k} is not in SHOT_INFO_LABELS");
         if let Some(v) = v.filter(|v| !v.is_empty()) {
             rows.push((k.to_string(), v));
         }
@@ -399,6 +409,24 @@ mod shot_info_tests {
         assert_eq!(shutter_text("1/200"), "1/200 s");
         assert_eq!(shutter_text("0.5s"), "0.5 s");
         assert_eq!(shutter_text("30s"), "30 s");
+    }
+
+    /// The UI's Technical-card order (`TECH_FIELDS_DEFAULT`, ui/develop.js) must
+    /// name exactly the labels Rust emits. A label renamed on one side only
+    /// would fall to "other" and vanish from a saved order without any error.
+    /// (A source scan, like the app's `develop_js_sends_only_fields_that_exist`:
+    /// the JS list is data, and there is no JS runtime in `cargo test`.)
+    #[test]
+    fn tech_card_order_lists_every_label() {
+        let js = include_str!("../../../ui/develop.js");
+        let start = js.find("const TECH_FIELDS_DEFAULT = [").expect("TECH_FIELDS_DEFAULT in develop.js");
+        let body = &js[start..];
+        let body = &body[body.find('[').unwrap() + 1..body.find("];").unwrap()];
+        let mut js_labels: Vec<&str> = body.split('"').skip(1).step_by(2).collect();
+        let mut rust_labels = SHOT_INFO_LABELS.to_vec();
+        js_labels.sort();
+        rust_labels.sort();
+        assert_eq!(js_labels, rust_labels, "ui/develop.js TECH_FIELDS_DEFAULT vs SHOT_INFO_LABELS");
     }
 
     #[test]

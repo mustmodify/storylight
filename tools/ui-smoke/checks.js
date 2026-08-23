@@ -332,6 +332,13 @@
     const bar = document.createElement("div");
     bar.className = "coll-compact"; // created by library.js on demand
     document.body.append(bar);
+    // #crop-preview lives inside the Info card, which is built only while a
+    // photo is open; build it with a stand-in so its element exists to check.
+    renderInfoCard({ collection: { name: "Shoot", path: "E:/P" }, title: "t", frames: [{ path: "E:/a.cr3" }], index: 0 });
+    // A listed id that no longer exists is a guard that silently stopped
+    // guarding (a rename): fail on it rather than skip it.
+    const missing = toggled.filter((id) => !document.getElementById(id));
+    ok("every element on the hidden-guard list still exists", missing.length === 0, `gone: ${missing.join(", ")} - update the list`);
     const bad = [];
     for (const el of [...toggled.map((id) => document.getElementById(id)).filter(Boolean), bar]) {
       const was = el.hidden;
@@ -340,6 +347,7 @@
       el.hidden = was;
     }
     bar.remove();
+    renderInfoCard(null); // put the card back as it was: no photo open
     ok("every element the UI hides with .hidden really disappears", bad.length === 0, bad.join(", "));
   });
 
