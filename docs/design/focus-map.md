@@ -45,7 +45,8 @@ Three shades of one colour, a blink and nothing:
   today.
 - (proposed) Null blinks slowly and at low contrast by default. In a fog or
   sunset frame most of the picture is null, and a hard blink over most of a
-  photo reads as an alarm.
+  photo reads as an alarm. **JW: blinking null is fine; adjusting for fog comes
+  later, perhaps using context awareness** (knowing the scene is fog or sky).
 - (proposed) The two relative cut-offs start as settings, to be tuned by eye on
   real shoots. Choosing them is a matter of taste.
 
@@ -74,8 +75,12 @@ Three shades of one colour, a blink and nothing:
   is about 100 ms and 30 about 200 ms. Finished maps go in a file cache next to
   today's sharpness cache. That means no schema change, and nothing to undo if
   the design changes.
-- **An on-demand mask is an action, not a chore.** Someone is waiting for it,
-  so it must not queue behind the grouping scan (README, the four principles).
+- **Sharpness someone is waiting for comes before chores; the passive scan is
+  a chore (JW).** An on-demand mask is an action, so it must not queue behind
+  the grouping scan or the background sharpness pass (README, the four
+  principles).
+- **Drop maps nobody has viewed in two months (JW).** They are quick to
+  recompute. That means the cache records last *viewed*, not last written.
 - **Summary numbers are computed for every frame** during the existing
   sharpness pass (proposed). Rating and culling need them for every frame in a
   pile, and that pass already has the pixels in memory.
@@ -94,11 +99,13 @@ Three shades of one colour, a blink and nothing:
 
 How that fits the machinery (proposed):
 
-- **It is a new tier below chores.** Today's `gate()` (@app/src-tauri/src/tasks.rs)
-  admits chores from yellow upward, trickles them at orange, and after
-  20 s admits them *even at red*, so a chore always finishes. The raw upgrade
-  is optional enrichment, so it must not have that floor. It runs only above
-  the bar, and it never forces its way through. Call it **idle work**.
+- **It is a new tier below chores.** It runs only above the bar and never
+  forces its way through. Call it **idle work**. (Today's `gate()`,
+  @app/src-tauri/src/tasks.rs, also admits ordinary chores at red after a 20 s
+  wait. JW 2026-08-23: that contradicts the principles and should be fixed
+  for chores too. See TODO #46.)
+- **The bar is a score, not a band.** 3.2 sits inside green (2.5–3.5), and
+  the gate works in bands today, so idle work needs a numeric check.
 - **Hysteresis:** start above 3.2, stop below about 2.8. The upgrade loads the
   machine itself (the score measures our own CPU too), so a single threshold
   would flap on and off. That is the unbuilt AIMD controller's job (#46); a
