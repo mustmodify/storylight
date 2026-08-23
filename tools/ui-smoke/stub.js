@@ -7,6 +7,12 @@
 // exercise UI logic, not to model the backend.
 window.__SL_CALLS = [];
 
+// Count animation frames, so a check can tell whether the splash is still
+// animating. Patched here because it has to be in place before loading.js runs.
+window.__SL_RAF = 0;
+const __rafOrig = window.requestAnimationFrame.bind(window);
+window.requestAnimationFrame = (fn) => __rafOrig((t) => { window.__SL_RAF++; fn(t); });
+
 const CANNED = {
   // Enough of an OpenResult that develop.js can set up a photo.
   open_image: {
