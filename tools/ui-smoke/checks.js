@@ -320,6 +320,22 @@
   // element can be "hidden" and still drawn. The colour-profile picker shipped
   // that way, visible on every Develop tab. Checked by what is drawn, not by
   // the attribute — the attribute is exactly what was right while it leaked.
+  // --- the sidecar phase is named by the UI now (#113, #165) --------------
+  // library_scan_progress no longer re-seeds (library_open just did), so the
+  // "Reading Lightroom sidecars" label is set by enterCollection itself.
+  section("scan phase label", () => {
+    const host = document.createElement("div");
+    host.innerHTML = scanProgressHtml(42);
+    document.body.append(host);
+    showScanPhase("sidecars");
+    const label = () => document.getElementById("scan-label").textContent;
+    ok("the sidecar phase is named on the bar", /sidecars/.test(label()), label());
+    ok("...with an indeterminate bar", document.getElementById("scan-fill").classList.contains("indeterminate"));
+    showScanPhase("grouping");
+    ok("the grouping phase restores 'Grouping 0 / 42'", /Grouping 0 \/ 42/.test(label()), label());
+    host.remove();
+  });
+
   // --- a chore held at red says so in the Tasks panel ----------------------
   section("tasks panel: waiting", () => {
     const saved = tasksList;

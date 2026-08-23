@@ -715,6 +715,9 @@ async function enterCollection(c, focusFrame) {
   // Show persisted piles immediately (a read, no clustering) for instant
   // feedback — then always run the incremental pass below.
   try {
+    // library_open seeds from the folder's .xmp sidecars before reading piles,
+    // the slow part of a first open on a big folder: say so on the bar (#113).
+    showScanPhase("sidecars");
     const opened = await invoke("library_open", { path: c.path });
     if (gen !== scanGen || !openCollection || openCollection.path !== c.path) return; // moved on
     if (opened && opened.length) {
@@ -800,6 +803,13 @@ function scanProgressHtml(count) {
 listen("library://scan-phase", (ev) => {
   const [sid, phase] = ev.payload || [0, ""];
   if (sid !== scanGen) return;
+  showScanPhase(phase);
+});
+
+/// Name the phase on the big progress bar, if it is showing: "sidecars" while
+/// `library_open` seeds from .xmp files (set by enterCollection), anything else
+/// restores the determinate "Grouping N / M" bar.
+function showScanPhase(phase) {
   const label = $("scan-label");
   const fill = $("scan-fill");
   if (phase === "sidecars") {
@@ -811,7 +821,7 @@ listen("library://scan-phase", (ev) => {
     label.innerHTML = `Grouping <b id="scan-num">0</b> / ${esc(n)} photos by similarity…`;
     if (fill) fill.classList.remove("indeterminate");
   }
-});
+}
 
 listen("library://scan-progress", (ev) => {
   const [sid, done, total] = ev.payload || [0, 0, 0];
