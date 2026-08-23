@@ -1112,13 +1112,18 @@ function renderTasksPanel() {
     .map((t) => {
       const pct = t.total ? Math.round((t.done / t.total) * 100) : 0;
       const secs = (((t.finished_ms || Date.now()) - t.started_ms) / 1000).toFixed(1);
-      const state =
-        t.state === "running" ? `${t.done} / ${t.total}` : t.state === "done" ? "✓ done" : "✗ failed";
-      const body =
-        t.state === "running"
+      // A chore the health gate is holding at red hasn't started its work: say
+      // it is waiting and why, rather than "running 0 / N" (tasks.rs `waiting`).
+      const waiting = t.state === "running" && t.waiting;
+      const state = waiting
+        ? "waiting"
+        : t.state === "running" ? `${t.done} / ${t.total}` : t.state === "done" ? "✓ done" : "✗ failed";
+      const body = waiting
+        ? `<div class="task-detail">Waiting until the machine is less busy · ${secs}s</div>`
+        : t.state === "running"
           ? `<div class="scan-track"><div class="scan-fill" style="width:${pct}%"></div></div>`
           : `<div class="task-detail">${esc(t.detail || "")} · ${secs}s</div>`;
-      return `<div class="task-row ${t.state}">
+      return `<div class="task-row ${t.state}${waiting ? " waiting" : ""}">
         <div class="task-top"><span class="task-label">${esc(t.label)}</span><span class="task-state">${state}</span></div>
         ${body}</div>`;
     })
