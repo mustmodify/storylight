@@ -76,6 +76,9 @@ to get the native window out of the way while the overlay is up:
   with `.hidden` that *also* sets `display` must add its own
   `.thing[hidden]{ display:none }` rule (see `.coll-compact`, `.lr-warning`).
   Prefer toggling `el.hidden` over `style.display` so this stays consistent.
+- **Advisory banners** (`.lr-warning`, `.red-notice`) are in-flow, non-modal,
+  and live inside `#banners` (body grid row 2), so several can show at once;
+  being in flow they need no z-index tier. Add a new one there.
 - **Header dropdowns** (tasks panel, health breakdown) are `position:fixed`,
   toggled by `.hidden`, and closed by a document-level `pointerdown` "click-away"
   listener that ignores clicks inside the panel or on its button. Copy that
