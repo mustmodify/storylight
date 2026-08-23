@@ -81,12 +81,19 @@ the user to add the folder (Library -> "+ Add collection") and open it once.
 ## Calling a tool from a shell
 
 If the MCP tools aren't in your tool list (or you need a tool added after your
-session started), the relay has a one-shot mode:
+session started), the relay has a one-shot mode. It is not on PATH; this is
+where it was when this skill was installed:
 
 ```
-storylight-mcp list
-storylight-mcp call get_sheet '{"collection_id":"...","stride":10}'
+"{{STORYLIGHT_MCP}}" list                 # every tool, one line each
+"{{STORYLIGHT_MCP}}" list get_sheet       # one tool: full description + arguments
+"{{STORYLIGHT_MCP}}" call get_sheet '{"collection_id":"...","stride":10}'
 ```
 
-It prints text replies and saves images to temp files, printing their paths.
-The relay is `storylight-mcp.exe` next to `storylight.exe`.
+`call` prints text replies and saves images to temp files, printing their
+paths - open them to look. Exit codes: 0 ok, 1 the tool reported an error,
+2 bad usage, 3 Storylight is not running.
+
+**Storylight not running and nobody to ask** (an unattended run): stop and
+report. Don't launch, kill or restart the app yourself - an agent-launched copy
+can see a different catalog than the user's (Windows redirects its AppData).

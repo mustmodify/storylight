@@ -109,7 +109,7 @@ target/debug/storylight-mcp.exe call get_sheet '{"collection_id":"<uuid>","strid
 ```
 
 `call` prints the text blocks and saves images to temp files (open them with
-Read to see them); it exits 1 on a tool error. `list` shows *this binary's*
+Read to see them); exit 1 = tool error, 3 = app not running. `list <tool>` prints a tool's full description and arguments. `list` shows *this binary's*
 `tools.json`, which can differ from a running app built from another commit.
 
 ## Checklist for a new tool

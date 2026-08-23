@@ -883,8 +883,20 @@ fn claude_skills_dir() -> Option<PathBuf> {
 fn claude_skills_current() -> bool {
     let Some(dir) = claude_skills_dir() else { return false };
     CLAUDE_SKILLS.iter().all(|(name, body)| {
-        std::fs::read_to_string(dir.join(name).join("SKILL.md")).is_ok_and(|t| t == *body)
+        std::fs::read_to_string(dir.join(name).join("SKILL.md")).is_ok_and(|t| t == skill_text(body))
     })
+}
+
+/// A skill as installed: `{{STORYLIGHT_MCP}}` becomes this copy's relay path, so
+/// a Claude reading the skill can run the relay's CLI without hunting the disk
+/// for it (it is not on PATH). Forward slashes: they work in every shell.
+fn skill_text(body: &str) -> String {
+    let relay = std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(|d| d.join("storylight-mcp.exe")))
+        .map(|p| p.to_string_lossy().replace('\\', "/"))
+        .unwrap_or_else(|| "storylight-mcp.exe".into());
+    body.replace("{{STORYLIGHT_MCP}}", &relay)
 }
 
 /// Write (or overwrite) every Storylight skill. Only our own folders are
@@ -895,7 +907,7 @@ fn install_claude_skills() -> Result<(), String> {
         let d = dir.join(name);
         std::fs::create_dir_all(&d).map_err(|e| format!("Creating {}: {e}", d.display()))?;
         let f = d.join("SKILL.md");
-        storylight_ingest::write_atomic(&f, body.as_bytes())
+        storylight_ingest::write_atomic(&f, skill_text(body).as_bytes())
             .map_err(|e| format!("Writing {}: {e}", f.display()))?;
     }
     Ok(())
