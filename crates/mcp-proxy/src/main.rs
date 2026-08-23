@@ -24,8 +24,9 @@
 //!     were built from different commits — and the notification corrects that.
 //!
 //! The relay never exits on a missing or broken pipe — only when its own stdin
-//! closes (Claude Code gone). The app hosts one client at a time and re-accepts
-//! after each disconnect, and its request handling is stateless per message, so
+//! closes (Claude Code gone). The app serves many relays at once (one per open
+//! Claude session) and re-accepts after each disconnect. Its request handling is
+//! stateless per message, so
 //! reconnecting across an app restart needs no session state on either side.
 //!
 //! It also has a one-shot command-line mode, for a Claude session (or a person)

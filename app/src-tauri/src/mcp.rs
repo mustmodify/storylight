@@ -26,7 +26,9 @@ use crate::uistate;
 
 /// What the pipe server needs to answer a request: the app's shared catalog
 /// handle (reads only — WAL lets these run alongside the app's own writes) and
-/// the live UI-screen state the webview keeps updated.
+/// the live UI-screen state the webview keeps updated. Both are `Arc`s, so each
+/// connected relay gets its own clone.
+#[derive(Clone)]
 pub struct McpCtx {
     pub catalog: Arc<Catalog>,
     pub screen: uistate::Shared,
@@ -1402,8 +1404,10 @@ fn respond(msg: &Value, ctx: &McpCtx) -> Option<Value> {
 }
 
 /// Host the MCP server on a duplex named pipe, forever, on a background thread of
-/// the running app. One client (the `storylight-mcp` relay) at a time — accept a
-/// connection, serve JSON-RPC lines until it disconnects, then accept the next.
+/// the running app. Many clients at once: every open Claude session runs its own
+/// `storylight-mcp` relay, and each relay holds its connection for the session's
+/// whole life, so each connection gets its own thread while the loop goes
+/// straight back to accepting.
 /// A pipe-creation failure is not fatal: the feature goes dark and we back off.
 #[cfg(windows)]
 pub fn serve_pipe(ctx: McpCtx) {
@@ -1446,10 +1450,16 @@ pub fn serve_pipe(ctx: McpCtx) {
         // raced in) is success, so we ignore the result like the UI pipe does.
         let _ = unsafe { ConnectNamedPipe(handle, None) };
         // Own the handle as a std File for line-framed JSON-RPC I/O; dropping it
-        // at the end of the connection closes this instance, and the loop makes a
-        // fresh one for the next client.
+        // when the client disconnects closes this instance. Meanwhile the loop
+        // has already made a fresh instance for the next client.
         let file = unsafe { std::fs::File::from_raw_handle(handle.0 as _) };
-        serve_conn(file, &ctx);
+        let conn_ctx = ctx.clone();
+        let spawned = std::thread::Builder::new()
+            .name("mcp-conn".into())
+            .spawn(move || serve_conn(file, &conn_ctx));
+        if let Err(e) = spawned {
+            crate::applog::warn("sys", &format!("MCP connection thread failed: {e}"));
+        }
     }
 }
 
