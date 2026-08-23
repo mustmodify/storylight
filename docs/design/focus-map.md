@@ -1,0 +1,160 @@
+# Focus map — where a frame is sharp, and how sharp
+
+Status: **design, not started** (2026-08-23). TODO #164.
+
+A per-frame map of which parts of the image are sharp, shown as a coloured
+overlay in Develop, in a pile (the drawer) and on the collection grid, plus
+summary numbers that feed rating and assisted culling. It is the per-region
+version of the sharpness score that exists today
+(`assess_sharpness`, @crates/library/src/lib.rs), which already computes a
+sharpness value for every pixel of the preview and then keeps only a 6×4 grid
+and two numbers.
+
+Decisions are marked **(JW)** when JW made them, and **(proposed)** when they
+are an AI recommendation he has not yet ruled on, per
+@docs/design/task-system.md §12.
+
+---
+
+## 1. What the overlay shows
+
+Three shades of one colour, a blink and nothing:
+
+| Shade | Meaning | Measured against |
+|---|---|---|
+| Darkest | Absolutely tack sharp | a **fixed** threshold, the same for every frame |
+| Middle | Really, really sharp | **relative** to this frame's own sharpest area |
+| Lightest | Quite good | **relative**, further below the frame's peak |
+| Blinking | Can't tell | too little detail to judge (**null**) |
+| Nothing | Soft | — |
+
+- **Three shades give both a fixed and a relative reading (JW).** An area that
+  meets the fixed bar is darkest regardless of its relative rank. A frame that is
+  soft everywhere still shows where focus *landed* in the lighter shades, while
+  the darkest shade never appears. "Focus is on her ear and nothing is truly
+  sharp" is readable at a glance.
+- **Can't tell is null, never soft (JW).** Sky, fog and smooth walls carry no
+  detail to measure. Painting them "soft" is the false-F failure of #69 (Craggy
+  Sunset: 7 F + 1 C on frames that look fine). Null is its own state, and it is
+  the one that blinks.
+- **Configurable (JW):** whether null blinks (or uses another colour instead),
+  the colour, and a change of colour when the photo already contains it.
+  (proposed) The three shades are one hue at three strengths, so the
+  colour-avoidance check only picks a hue. It needs a coarse hue histogram,
+  which is cheap to record in the same pass; `ImageStats` has only mean R/G/B
+  today.
+- (proposed) Null blinks slowly and at low contrast by default. In a fog or
+  sunset frame most of the picture is null, and a hard blink over most of a
+  photo reads as an alarm.
+- (proposed) The two relative cut-offs start as settings, to be tuned by eye on
+  real shoots. Choosing them is a matter of taste.
+
+## 2. The data
+
+- **Store raw sharpness values, not shades (proposed).** The map holds the
+  measured value per cell. Shading is applied when it is drawn, so the fixed
+  threshold, the relative cut-offs and any recalibration (#69) are settings
+  changes, not recomputation.
+- **Null comes from a detail check** (proposed): a cell whose local contrast is
+  below a floor is null, whatever its sharpness value says.
+- **Grid size:** around 64×43 cells on the preview, about 2.7 KB per frame
+  (proposed; to be checked by eye against real masks).
+- **Summary numbers per frame**, for rating and culling: % of the *textured*
+  area that is tack sharp, % at each shade, and whether the sharp area sits under
+  the camera's **AF point** (Canon writes it in the maker notes) and, once #80
+  lands, on a **face**. "Sharp background, soft face" is a missed shot that a
+  plain percentage would rate highly. That is the signal `rank_stack` lacked
+  in the #52 run, where it disagreed with JW's eye in 4 of 5 piles.
+
+## 3. When it is computed
+
+- **Masks are computed on demand (JW: "30 AT MOST, usually more like 10").** At
+  ~50 ms per frame (the preview extract dominates; figure from the
+  sharpness-cache comment, not re-measured) spread over the index pool, 10 frames
+  is about 100 ms and 30 about 200 ms. Finished maps go in a file cache next to
+  today's sharpness cache. That means no schema change, and nothing to undo if
+  the design changes.
+- **An on-demand mask is an action, not a chore.** Someone is waiting for it,
+  so it must not queue behind the grouping scan (README, the four principles).
+- **Summary numbers are computed for every frame** during the existing
+  sharpness pass (proposed). Rating and culling need them for every frame in a
+  pile, and that pass already has the pixels in memory.
+- **Develop:** the cached map appears instantly. Later, a live GPU pass over the
+  full-resolution demosaiced image can replace it; on data already on the card
+  that costs well under a millisecond.
+
+## 4. Source: the preview first, the raw when the machine is idle
+
+- **Start from the camera's embedded preview (JW).** It is fast and good
+  enough to begin with.
+- **Upgrade from the raw opportunistically (JW):** when the health score is
+  above a high bar (**3.2 proposed by JW**, a B+), compute sharpness and other
+  analysis from the raw for frames in **recently viewed** and **recently
+  imported** collections. Still noise-compensated (§5).
+
+How that fits the machinery (proposed):
+
+- **It is a new tier below chores.** Today's `gate()` (@app/src-tauri/src/tasks.rs)
+  admits chores from yellow upward, trickles them at orange, and after
+  20 s admits them *even at red*, so a chore always finishes. The raw upgrade
+  is optional enrichment, so it must not have that floor. It runs only above
+  the bar, and it never forces its way through. Call it **idle work**.
+- **Hysteresis:** start above 3.2, stop below about 2.8. The upgrade loads the
+  machine itself (the score measures our own CPU too), so a single threshold
+  would flap on and off. That is the unbuilt AIMD controller's job (#46); a
+  start/stop pair is enough until it exists.
+- **Granularity: one frame per admission.** The check happens between frames,
+  which gives the pause-for-an-action behaviour the principles require without
+  the general pausable-chore machinery.
+- **Memory bounds concurrency:** a full R5 Bayer plane is about 93 MB (#47(d)),
+  so one or two raw decodes at a time, not the whole pool. Disk counts as a
+  neighbour too: each CR3 is about 45 MB to read.
+- **Order:** the open collection first, then recently viewed, then recently
+  imported.
+- **Every result records its source** (`preview` or `raw`) and an algorithm
+  version. A raw result supersedes the preview one. This is the
+  content-plus-algorithm cache key that #50 asks for.
+- **The two sources need separate calibrations.** The preview is gamma-encoded,
+  sharpened and noise-reduced in camera; the raw is none of those. The fixed
+  "tack sharp" threshold fitted on previews will not transfer. Each source needs
+  its own thresholds, fitted against the same hand-labelled frames.
+- Open: other analysis worth upgrading the same way, such as true highlight
+  clipping from the raw rather than the preview's clipped 8-bit rendering.
+
+## 5. ISO and noise
+
+- **Record ISO and compensate where feasible, by camera if possible (JW).**
+  ISO and the camera model are already stored per frame by the EXIF pass
+  (`ingest::capture`, which also drives the `low-light` tag).
+- **Proposed method: measure each frame's noise from its own flat areas and
+  subtract it** rather than look it up in an ISO-by-camera table. For even
+  noise, the sharpness measure in use (variance of a 4-neighbour Laplacian)
+  rises by a fixed multiple of the noise variance (20σ²), so an estimate of σ
+  from low-detail regions gives a direct correction. Why not a table first:
+  - the preview has been through the camera's own noise reduction, set by
+    in-camera options as well as ISO, so a raw-ISO table would not match it;
+  - it works for any camera with no calibration data;
+  - raw-sourced results (§4) have no in-camera noise reduction, which makes the
+    correction matter more there, and an in-frame estimate covers both sources.
+- **A table remains the fallback** if in-frame estimates prove unreliable.
+  Calibrate it on JW's own R5: one scene at ISO 100 / 800 / 3200 / 12800.
+
+## 6. Analysis resolution
+
+At 1000 px "tack sharp" means "not visibly soft at screen size", not "sharp at
+100%". Moving the analysis to ~2000 px roughly quadruples the arithmetic but not
+the decode. Measure on a real R5 file before choosing. The raw upgrade (§4)
+makes full resolution available anyway.
+
+## 7. First step
+
+Before any UI: extend the sharpness pass to emit the grid and render masks
+for one real pile, one portrait and one sunset as images to look at. If the
+map doesn't read right on those, nothing built on top of it will.
+
+## Open questions (JW's)
+
+- Where the summary numbers live once sorting or filtering by them is wanted:
+  catalog rows (a schema step that competes with #131/#152 for v14) or the cache.
+- The two relative cut-offs (tune by eye).
+- Whether 3.2 is the right bar once the idle tier runs on a loaded machine.
