@@ -939,7 +939,12 @@ function openSettings() {
   // develop.js, likewise loaded after this file.
   if (typeof renderTechOrderEditor === "function") renderTechOrderEditor();
   $("settings").showModal();
+  // The browser's top layer beats every DOM element but not the native Develop
+  // photo, which would sit over the dialog. The dialog's `close` event (Save,
+  // Cancel, Esc alike) brings it back.
+  suspendViewportForOverlay(true, "settings");
 }
+$("settings").addEventListener("close", () => suspendViewportForOverlay(false, "settings"));
 
 // ------------------------------------------------- Advanced: Claude Code
 

@@ -58,12 +58,11 @@ pub fn migrate_from_ledger(cat: &Catalog, ledger_path: &Path) -> Result<Option<M
         // the UNIQUE NOCASE path constraint dedupes. An import's display name
         // is its event name when one was given (what the library shows today).
         for (key, rec) in &ledger.imports {
-            let name = ledger.names.get(key).cloned().unwrap_or_else(|| {
-                Path::new(&rec.destination)
-                    .file_name()
-                    .map(|s| s.to_string_lossy().into_owned())
-                    .unwrap_or_else(|| rec.destination.clone())
-            });
+            let name = ledger
+                .names
+                .get(key)
+                .cloned()
+                .unwrap_or_else(|| pathkey::display_name(&rec.destination));
             stats.collections += tx.execute(
                 "INSERT INTO collections(path,name,source) VALUES(?1,?2,'import')
                  ON CONFLICT(path) DO NOTHING",

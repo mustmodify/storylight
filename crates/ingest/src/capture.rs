@@ -191,6 +191,13 @@ fn raw_metadata(p: &Path) -> Option<(rawler::decoders::RawMetadata, Option<(u32,
     if !RAW_EXTS.contains(&ext.as_str()) {
         return None;
     }
+    // A zeroed or truncated header can make rawler attempt a multi-GB
+    // allocation, which ABORTS the process — catch_unwind cannot stop that
+    // (#127). This runs on every Develop open now (the Technical card), so
+    // refuse such a file before rawler sees it; the 16-byte check is free.
+    if !crate::looks_like_raw(p) {
+        return None;
+    }
     let _quiet = PanicQuiet::new();
     let owned = p.to_path_buf();
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
@@ -240,11 +247,21 @@ pub fn read_exif(p: &Path) -> Option<ExifFacts> {
 /// returned — no "—" padding. Read live from the file's header (milliseconds;
 /// no pixel decode) rather than from the catalog's stored `ExifFacts`, because
 /// it shows more than the index needs to store. Raws only, like [`read_exif`].
+/// Every label [`read_shot_info`] can emit. The UI orders the Technical card by
+/// these exact strings (`TECH_FIELDS_DEFAULT` in `ui/develop.js`), so renaming
+/// one here without there would silently drop that row to the bottom and lose
+/// it from a saved order. `tech_card_order_lists_every_label` pins the two.
+pub const SHOT_INFO_LABELS: [&str; 18] = [
+    "Camera", "Lens", "Focal length", "Aperture", "Shutter", "ISO", "Exp. comp.", "Mode", "Metering",
+    "Flash", "White bal.", "Distance", "Size", "File", "Serial", "Location", "Artist", "Copyright",
+];
+
 pub fn read_shot_info(p: &Path) -> Option<Vec<(String, String)>> {
     let (meta, dims) = raw_metadata(p)?;
     let ex = &meta.exif;
     let mut rows: Vec<(String, String)> = Vec::new();
     let mut add = |k: &str, v: Option<String>| {
+        debug_assert!(SHOT_INFO_LABELS.contains(&k), "{k} is not in SHOT_INFO_LABELS");
         if let Some(v) = v.filter(|v| !v.is_empty()) {
             rows.push((k.to_string(), v));
         }
@@ -254,19 +271,13 @@ pub fn read_shot_info(p: &Path) -> Option<Vec<(String, String)>> {
     // others don't ("ILCE-7M4"), so the make is added only when missing.
     let make = clean_str(&meta.make);
     let model = clean_str(&meta.model);
-    add("Camera", match (make, model) {
-        (Some(mk), Some(md)) if !md.to_lowercase().starts_with(&mk.to_lowercase()) => Some(format!("{mk} {md}")),
-        (_, Some(md)) => Some(md),
-        (mk, None) => mk,
-    });
+    add("Camera", camera_text(make, model));
     add("Lens", ex.lens_model.as_deref().and_then(clean_str));
     add("Focal length", ex.focal_length.as_ref().and_then(rational_f32).map(|mm| format!("{} mm", trim_num(mm, 1))));
 
     // The exposure triangle, then what shaped it.
     add("Aperture", ex.fnumber.as_ref().and_then(rational_f32).map(|f| format!("f/{}", trim_num(f, 1))));
-    add("Shutter", ex.exposure_time.as_ref().map(rational_shutter).map(|s| {
-        if s.ends_with('s') { s } else { format!("{s} s") }
-    }));
+    add("Shutter", ex.exposure_time.as_ref().map(rational_shutter).map(|s| shutter_text(&s)));
     add("ISO", ex.iso_speed_ratings.map(|v| v as u32).or(ex.iso_speed).map(|v| v.to_string()));
     add("Exp. comp.", ex.exposure_bias.as_ref().and_then(|b| {
         (b.d != 0).then(|| ev_text(b.n as f32 / b.d as f32))
@@ -293,6 +304,26 @@ pub fn read_shot_info(p: &Path) -> Option<Vec<(String, String)>> {
     add("Artist", ex.artist.as_deref().and_then(clean_str));
     add("Copyright", ex.copyright.as_deref().and_then(clean_str));
     Some(rows)
+}
+
+/// The body's name. Most makers repeat the make in the model ("Canon" +
+/// "Canon EOS R5"); Nikon's make is the company ("NIKON CORPORATION" +
+/// "NIKON Z 6"), so compare on the make's first word, not the whole string.
+fn camera_text(make: Option<String>, model: Option<String>) -> Option<String> {
+    match (make, model) {
+        (Some(mk), Some(md)) => {
+            let brand = mk.split_whitespace().next().unwrap_or(&mk).to_lowercase();
+            if md.to_lowercase().starts_with(&brand) { Some(md) } else { Some(format!("{mk} {md}")) }
+        }
+        (None, md) => md,
+        (mk, None) => mk,
+    }
+}
+
+/// One spelling for every shutter speed: "1/200 s", "0.5 s", "30 s".
+/// `rational_shutter` (shared with the stored EXIF facts) says "1/200" / "0.5s".
+fn shutter_text(s: &str) -> String {
+    format!("{} s", s.trim_end_matches('s').trim())
 }
 
 /// A number without trailing zeros: 2.8 → "2.8", 35.0 → "35".
@@ -367,6 +398,44 @@ mod shot_info_tests {
         assert_eq!(ev_text(0.0), "0 EV");
         assert_eq!(ev_text(1.0 / 3.0), "+0.3 EV");
         assert_eq!(ev_text(-2.0 / 3.0), "−0.7 EV");
+    }
+
+    #[test]
+    fn camera_and_shutter_read_once_and_consistently() {
+        let s = |v: &str| Some(v.to_string());
+        assert_eq!(camera_text(s("Canon"), s("Canon EOS R5")).as_deref(), Some("Canon EOS R5"));
+        assert_eq!(camera_text(s("NIKON CORPORATION"), s("NIKON Z 6")).as_deref(), Some("NIKON Z 6"));
+        assert_eq!(camera_text(s("SONY"), s("ILCE-7M4")).as_deref(), Some("SONY ILCE-7M4"));
+        assert_eq!(shutter_text("1/200"), "1/200 s");
+        assert_eq!(shutter_text("0.5s"), "0.5 s");
+        assert_eq!(shutter_text("30s"), "30 s");
+    }
+
+    /// The UI's Technical-card order (`TECH_FIELDS_DEFAULT`, ui/develop.js) must
+    /// name exactly the labels Rust emits. A label renamed on one side only
+    /// would fall to "other" and vanish from a saved order without any error.
+    /// (A source scan, like the app's `develop_js_sends_only_fields_that_exist`:
+    /// the JS list is data, and there is no JS runtime in `cargo test`.)
+    #[test]
+    fn tech_card_order_lists_every_label() {
+        let js = include_str!("../../../ui/develop.js");
+        let start = js.find("const TECH_FIELDS_DEFAULT = [").expect("TECH_FIELDS_DEFAULT in develop.js");
+        let body = &js[start..];
+        let body = &body[body.find('[').unwrap() + 1..body.find("];").unwrap()];
+        let mut js_labels: Vec<&str> = body.split('"').skip(1).step_by(2).collect();
+        let mut rust_labels = SHOT_INFO_LABELS.to_vec();
+        js_labels.sort();
+        rust_labels.sort();
+        assert_eq!(js_labels, rust_labels, "ui/develop.js TECH_FIELDS_DEFAULT vs SHOT_INFO_LABELS");
+    }
+
+    #[test]
+    fn a_zeroed_header_is_refused_before_rawler_sees_it() {
+        let p = std::env::temp_dir().join(format!("sl-zeroed-{}.CR2", std::process::id()));
+        std::fs::write(&p, [0u8; 4096]).unwrap();
+        assert!(read_shot_info(&p).is_none());
+        assert!(read_exif(&p).is_none());
+        let _ = std::fs::remove_file(&p);
     }
 
     #[test]
