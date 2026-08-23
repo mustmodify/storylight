@@ -38,6 +38,21 @@ window.__SL_RESULTS.filter(r => !r.pass)
   `window.__SL_EMIT(topic, payload)` fires a Tauri event at whatever subscribed.
 - `checks.js` holds the assertions.
 
+## The check that pays for the whole thing
+
+`build.js` scrapes two lists — the commands `main.rs` registers in
+`tauri::generate_handler![...]`, and the commands the UI invokes across
+`ui/*.js` — and `checks.js` asserts the second is a subset of the first.
+
+A command renamed or removed on the Rust side does not fail the build. It fails
+at **runtime, once, on whichever screen happens to call it**, which is how a UI
+keeps "working" right up until someone clicks the one button nobody clicked in
+testing. This is exactly the shape of the `library_set_flag` hazard of
+2026-08-23, when flags became bus requests and the command went away.
+
+Verified by reintroducing that call: the run goes red with
+`not registered: library_set_flag`.
+
 ## What it does and does not cover
 
 It covers **behaviour**: what the panel computes, what it sends, what it shows.
