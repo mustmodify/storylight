@@ -108,8 +108,17 @@ const CROP_ASPECTS = [
   ["4:3", "1.3333"],
   ["16:9", "1.7778"],
 ];
+// Composition guides drawn inside the crop. Index is what the shader reads
+// (bits 3-4 of the geometry flags), so the order here is load-bearing.
+const CROP_GUIDES = [["Thirds"], ["Golden"], ["Diagonals"], ["No guide"]];
+let cropGuide = 0;
+
 let cropAspect = ""; // the select's current value, not part of the saved edit
 let cropToolOn = false;
+// Full-resolution, display-oriented pixel dimensions of the open photo, from
+// open_image. The crop readout speaks in output pixels, and the working texture
+// is half-res — reporting those would halve the number in each axis.
+let fullDims = null;
 // Display aspect (w/h) of the open photo with no user quarter-turn, from
 // open_image. Needed to undo the viewport's letterboxing when mapping a pointer
 // position into the frame.
@@ -220,6 +229,7 @@ function noteProfile(res) {
   currentProfile = res?.profile ?? null;
   availableProfiles = res?.profiles ?? [];
   if (res?.display_aspect > 0) baseDisplayAspect = res.display_aspect;
+  fullDims = res?.full_width > 0 ? { w: res.full_width, h: res.full_height } : null;
   // open_image closes the crop tool on the Rust side (it is view state, not an
   // edit), so mirror it here rather than invoking a redundant set_crop_tool.
   cropToolOn = false;
@@ -244,6 +254,12 @@ function geometryExtrasHtml() {
     <div class="geo-row">
       <button id="crop-tool" class="geo-btn wide" title="Show the crop rectangle and drag it on the photo (R)">Crop</button>
       <select id="crop-aspect" title="Lock the crop to a shape">${opts}</select>
+    </div>
+    <div class="geo-row">
+      <select id="crop-guide" title="Composition guide drawn inside the crop">${CROP_GUIDES.map(
+        ([label], i) => `<option value="${i}"${i === cropGuide ? " selected" : ""}>${esc(label)}</option>`
+      ).join("")}</select>
+      <span class="geo-readout" id="crop-readout"></span>
     </div>
     <div class="geo-row">
       <button class="geo-btn" data-geo="ccw" title="Rotate 90° left">⟲</button>
@@ -328,10 +344,94 @@ async function setCropTool(on) {
   cropToolOn = on;
   const b = $("crop-tool");
   if (b) b.classList.toggle("on", on);
+  updateCropReadout();
   try {
-    await invoke("set_crop_tool", { active: on });
+    await invoke("set_crop_tool", { active: on, guide: cropGuide });
   } catch (e) {
     if (!String(e).includes("viewport not ready")) slog(`crop tool: ${e}`, "warn");
+  }
+}
+
+/// Live size and shape of the crop, in real output pixels. Reports the whole
+/// frame when nothing is cropped, so the line is never blank and always says
+/// what you would get if you exported now.
+function updateCropReadout() {
+  const el = $("crop-readout");
+  if (!el) return;
+  if (!fullDims) {
+    el.textContent = "";
+    return;
+  }
+  const r = cropRect();
+  const w = Math.max(1, Math.round(fullDims.w * r.w));
+  const h = Math.max(1, Math.round(fullDims.h * r.h));
+  // Reduce the aspect to small whole numbers when it is close to one (3:2,
+  // 16:9); otherwise a decimal, which is more honest than a 1000:673.
+  const g = (a, b) => (b < 1 ? a : g(b, a % b));
+  const d = g(w, h);
+  const ar = d > 0 && w / d <= 40 && h / d <= 40 ? `${w / d}:${h / d}` : (w / h).toFixed(2);
+  el.textContent = `${w} × ${h} · ${ar}`;
+}
+
+/// Original pixel dimensions as the photo is currently *oriented* — `fullDims`
+/// is display-oriented for EXIF, but a user quarter-turn swaps the axes on top
+/// of that.
+function orientedFullDims() {
+  if (!fullDims) return null;
+  const odd = ((developState.rotate_quarters % 2) + 2) % 2 === 1;
+  return odd ? { w: fullDims.h, h: fullDims.w } : fullDims;
+}
+
+/// The crop diagram in the Info card: the whole picture faded at thumbnail
+/// size with the kept region outlined over it, plus the original and cropped
+/// pixel sizes (JW 2026-08-23). Shown only when there is something to show —
+/// an uncropped, unrotated frame would just be a box around a box.
+function updateCropPreview() {
+  const host = $("crop-preview");
+  if (!host) return;
+  const dims = orientedFullDims();
+  const r = cropRect();
+  const cropped = r.w < 0.999 || r.h < 0.999;
+  const rotated = developState.straighten !== 0 || developState.rotate_quarters !== 0;
+  if (!dims || !currentDevelopPath || (!cropped && !rotated)) {
+    host.hidden = true;
+    return;
+  }
+  host.hidden = false;
+
+  const A = displayAspect();
+  const box = $("cp-box");
+  const img = $("cp-img");
+  const rect = $("cp-rect");
+  if (box) box.style.aspectRatio = `${A}`;
+
+  if (img) {
+    const src = thumbSrc(currentDevelopPath, 200);
+    if (img.getAttribute("src") !== src) img.setAttribute("src", src);
+    // The cached thumbnail is EXIF-rotated but knows nothing about the user's
+    // quarter-turns, so turn it here. On an odd turn the image's own aspect is
+    // the inverse of the box's, so it is sized to the box's other axis first
+    // and then rotated into place.
+    const q = ((developState.rotate_quarters % 4) + 4) % 4;
+    const odd = q % 2 === 1;
+    img.style.width = odd ? `${100 / A}%` : "100%";
+    img.style.height = odd ? `${100 * A}%` : "100%";
+    img.style.transform = `translate(-50%, -50%) rotate(${q * 90}deg)`;
+  }
+  if (rect) {
+    rect.style.left = `${r.x * 100}%`;
+    rect.style.top = `${r.y * 100}%`;
+    rect.style.width = `${r.w * 100}%`;
+    rect.style.height = `${r.h * 100}%`;
+  }
+  const o = $("cp-orig");
+  const c = $("cp-crop");
+  if (o) o.textContent = `${dims.w} × ${dims.h}`;
+  if (c) {
+    const cw = Math.max(1, Math.round(dims.w * r.w));
+    const ch = Math.max(1, Math.round(dims.h * r.h));
+    const pct = Math.round(r.w * r.h * 100);
+    c.textContent = `${cw} × ${ch}  (${pct}%)`;
   }
 }
 
@@ -349,6 +449,16 @@ function wireGeometry(host) {
       saveDevelop();
     };
   }
+  const guideSel = host.querySelector("#crop-guide");
+  if (guideSel) {
+    guideSel.onchange = (e) => {
+      cropGuide = Number(e.target.value) || 0;
+      // A guide is a preference about the tool, not an edit: no undo entry, no
+      // save, and the render happens inside set_crop_tool.
+      invoke("set_crop_tool", { active: cropToolOn, guide: cropGuide }).catch(() => {});
+    };
+  }
+  updateCropReadout();
   host.querySelectorAll("[data-geo]").forEach((b) => {
     b.onclick = () => {
       commitUndoSnapshot({ ...developState });
@@ -441,9 +551,29 @@ function cropDragUpdate(p) {
   setCropRect(x, y, w, h);
 }
 
+/// The cursor each grab zone should show. The photo is a native window, so CSS
+/// cursors never apply there — the name goes to Rust, which serves it on
+/// WM_SETCURSOR.
+const ZONE_CURSOR = {
+  move: "move", lt: "nwse", rb: "nwse", rt: "nesw", lb: "nesw",
+  l: "we", r: "we", t: "ns", b: "ns", new: "cross",
+};
+let lastCursor = "";
+function setViewportCursor(kind) {
+  if (kind === lastCursor) return; // one call per zone change, not per mouse move
+  lastCursor = kind;
+  invoke("set_viewport_cursor", { kind }).catch(() => {});
+}
+
 function onViewportPointer(e) {
   if (!cropToolOn || !views.develop.classList.contains("active")) return;
   const p = pointerToFrame(e);
+  if (e.kind === "hover") {
+    // Hovers only arrive while the crop tool is open (the window procedure
+    // gates them), and only change the cursor.
+    setViewportCursor(ZONE_CURSOR[cropZone(p)] || "default");
+    return;
+  }
   if (e.kind === "down") {
     const r = cropRect();
     cropDrag = { zone: cropZone(p), from: p, start: r, before: { ...developState } };
@@ -529,6 +659,13 @@ function renderInfoCard(ctx) {
         `</span>`
       )}
       ${frame.captured ? row("Captured", esc(frame.captured)) : ""}
+      <!-- Crop diagram: the whole picture faded, with the kept region outlined.
+           Filled in by updateCropPreview and hidden while nothing is cropped. -->
+      <div class="crop-preview" id="crop-preview" hidden>
+        <div class="cp-box" id="cp-box"><img id="cp-img" alt=""><div class="cp-rect" id="cp-rect"></div></div>
+        ${row("Original", `<span id="cp-orig"></span>`)}
+        ${row("Cropped", `<span id="cp-crop"></span>`)}
+      </div>
     </div>`;
 
   if (localStorage.getItem(INFO_CARD_KEY) === "1") el.classList.add("collapsed");
@@ -542,6 +679,7 @@ function renderInfoCard(ctx) {
   const stack = el.querySelector("#info-stack");
   if (coll) coll.onclick = () => backToCollection();
   if (stack) stack.onclick = () => backToGrouping();
+  updateCropPreview();
   const prev = el.querySelector("#info-prev");
   const next = el.querySelector("#info-next");
   if (prev) prev.onclick = () => stepDevelop(-1);
@@ -792,6 +930,11 @@ function resetDevelop() {
 let devRendering = false;
 let devPending = false;
 async function pushDevelop() {
+  // Every way the crop can move — a drag, an aspect preset, a quarter-turn, a
+  // reset, an undo — ends up here, so the readout and the diagram refresh from
+  // one place rather than from each of those call sites.
+  updateCropReadout();
+  updateCropPreview();
   if (devRendering) {
     devPending = true;
     return;

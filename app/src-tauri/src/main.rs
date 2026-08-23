@@ -166,6 +166,45 @@ const XBUTTON1: u16 = 1;
 const WM_MOUSEMOVE: u32 = 0x0200;
 const WM_LBUTTONDOWN: u32 = 0x0201;
 const WM_LBUTTONUP: u32 = 0x0202;
+const WM_SETCURSOR: u32 = 0x0020;
+const HTCLIENT: u16 = 1;
+
+/// Is the crop tool open? Read by `viewport_wndproc`, which is a raw WNDPROC
+/// with nowhere to keep state, to decide whether a plain hover is worth
+/// forwarding. Off, a hover over the photo emits nothing at all.
+static CROP_TOOL_ACTIVE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Which cursor the viewport should show, as an index into [`CURSORS`]. The web
+/// UI cannot set a cursor over the photo — it is a native window, so CSS never
+/// applies — so it names one and the window procedure serves it on WM_SETCURSOR.
+static VIEWPORT_CURSOR: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// Cursor names the UI may ask for, paired with their Win32 ids. Index 0 is the
+/// default; an unknown name falls back to it.
+const CURSORS: [&str; 7] = ["default", "move", "ns", "we", "nwse", "nesw", "cross"];
+
+fn cursor_id(idx: usize) -> windows::core::PCWSTR {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        IDC_ARROW, IDC_CROSS, IDC_SIZEALL, IDC_SIZENESW, IDC_SIZENS, IDC_SIZENWSE, IDC_SIZEWE,
+    };
+    match idx {
+        1 => IDC_SIZEALL,
+        2 => IDC_SIZENS,
+        3 => IDC_SIZEWE,
+        4 => IDC_SIZENWSE,
+        5 => IDC_SIZENESW,
+        6 => IDC_CROSS,
+        _ => IDC_ARROW,
+    }
+}
+
+/// Name the cursor shown over the photo. Cheap and idempotent — the UI calls it
+/// only when the zone under the pointer changes.
+#[tauri::command]
+fn set_viewport_cursor(kind: String) {
+    let idx = CURSORS.iter().position(|c| *c == kind).unwrap_or(0);
+    VIEWPORT_CURSOR.store(idx, std::sync::atomic::Ordering::Relaxed);
+}
 
 /// A left-drag over the photo, forwarded to the front end.
 ///
@@ -236,10 +275,25 @@ extern "system" fn viewport_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
             unsafe { SetCapture(hwnd) };
             emit_pointer(hwnd, "down", lp, wp);
         }
-        // Only forward moves while the button is held. An idle hover over the
-        // photo would otherwise fire an event per mouse-move message for a
-        // front end that has nothing to do with them.
+        // A held button is a drag. A plain hover is only worth forwarding while
+        // the crop tool is open, where the UI turns it into a resize cursor;
+        // otherwise an idle mouse over the photo would fire an event per
+        // mouse-move message for a front end with nothing to do with them.
         WM_MOUSEMOVE if lbutton_down(wp) => emit_pointer(hwnd, "move", lp, wp),
+        WM_MOUSEMOVE if CROP_TOOL_ACTIVE.load(std::sync::atomic::Ordering::Relaxed) => {
+            emit_pointer(hwnd, "hover", lp, wp)
+        }
+        // CSS cursors never reach this window, so serve the one the UI asked
+        // for. Returning TRUE is required: DefWindowProc would otherwise put the
+        // class cursor straight back.
+        WM_SETCURSOR if (lp.0 & 0xFFFF) as u16 == HTCLIENT => {
+            use windows::Win32::UI::WindowsAndMessaging::{LoadCursorW, SetCursor};
+            let idx = VIEWPORT_CURSOR.load(std::sync::atomic::Ordering::Relaxed);
+            if let Ok(c) = unsafe { LoadCursorW(None, cursor_id(idx)) } {
+                unsafe { SetCursor(Some(c)) };
+            }
+            return LRESULT(1);
+        }
         WM_LBUTTONUP => {
             let _ = unsafe { ReleaseCapture() };
             emit_pointer(hwnd, "up", lp, wp);
@@ -288,6 +342,11 @@ struct OpenResult {
     /// before any user quarter-turn). The crop tool needs it to turn a pointer
     /// position in the letterboxed viewport into a position in the frame.
     display_aspect: f32,
+    /// Full sensor dimensions, display-oriented. `width`/`height` above are the
+    /// half-resolution working texture, so the crop tool would report an output
+    /// half the real size in each axis if it used those.
+    full_width: u32,
+    full_height: u32,
     decode_ms: f32,
     /// The stored develop edit this image was just rendered with, if any —
     /// the UI sets its sliders from this instead of resetting.
@@ -464,6 +523,7 @@ fn open_image(
     // an edit, and leaving it armed would show guides over a photo nobody asked
     // to crop. The UI mirrors this on every open_image reply (noteProfile).
     v.params.crop_overlay = false;
+    CROP_TOOL_ACTIVE.store(false, std::sync::atomic::Ordering::Relaxed);
     v.render().map_err(|e| e.to_string())?;
     let (width, height) = (stats.width, stats.height);
     let ms = start.elapsed().as_secs_f64() * 1000.0;
@@ -491,15 +551,23 @@ fn open_image(
     // sensor-space — a quarter-turn in EXIF means they are the wrong way round.
     // Reported for zero user quarter-turns; the UI swaps it for odd ones, the
     // same rule `Viewport::render` uses.
-    let display_aspect = if matches!(stats.orientation, 5 | 6 | 7 | 8) {
+    let rotated = matches!(stats.orientation, 5 | 6 | 7 | 8);
+    let display_aspect = if rotated {
         height as f32 / width as f32
     } else {
         width as f32 / height as f32
+    };
+    let (full_width, full_height) = if rotated {
+        (stats.full_height, stats.full_width)
+    } else {
+        (stats.full_width, stats.full_height)
     };
     Ok(OpenResult {
         width,
         height,
         display_aspect,
+        full_width,
+        full_height,
         decode_ms: ms as f32,
         edit,
         profile: stats.profile.clone(),
@@ -666,11 +734,21 @@ fn set_window_title(window: tauri::Window, title: String) {
 /// rectangle drawn over it (dimmed surround, border, thirds) instead of showing
 /// only the crop. Separate from `set_params` so toggling the tool never looks
 /// like an edit to the undo stack or the sidecar.
+/// `guide` picks the composition overlay: 0 thirds, 1 golden ratio, 2
+/// diagonals, 3 off. A preference about the tool, not an edit to the photo, so
+/// it rides here rather than in `DevelopEdit`.
 #[tauri::command]
-fn set_crop_tool(state: tauri::State<'_, AppState>, active: bool) -> Result<(), String> {
+fn set_crop_tool(state: tauri::State<'_, AppState>, active: bool, guide: Option<u32>) -> Result<(), String> {
     let mut vp = state.viewport.lock().unwrap();
     let v = vp.as_mut().ok_or("viewport not ready")?;
     v.params.crop_overlay = active;
+    CROP_TOOL_ACTIVE.store(active, std::sync::atomic::Ordering::Relaxed);
+    if !active {
+        VIEWPORT_CURSOR.store(0, std::sync::atomic::Ordering::Relaxed);
+    }
+    if let Some(g) = guide {
+        v.params.crop_guide = g.min(3);
+    }
     v.render().map_err(|e| e.to_string())?;
     Ok(())
 }
@@ -1202,6 +1280,7 @@ fn main() {
             set_params,
             set_crop_tool,
             set_window_title,
+            set_viewport_cursor,
             histogram,
             develop_save,
             log_ui,

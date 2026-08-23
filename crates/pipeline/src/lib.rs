@@ -87,7 +87,10 @@ pub struct PipelineParams {
     pub rotate_quarters: i32,
     pub flip_h: bool,
     pub flip_v: bool,
-    /// Draw the crop tool's guides (dimmed surround, border, thirds) and show
+    /// Which composition guide the crop tool draws: 0 thirds, 1 golden, 2
+    /// diagonals, 3 off. Packed into the geometry flags, not its own row.
+    pub crop_guide: u32,
+    /// Draw the crop tool's guides (dimmed surround, border, handles) and show
     /// the **whole** frame rather than only the crop. Transient UI state, not
     /// part of the saved edit.
     pub crop_overlay: bool,
@@ -198,6 +201,7 @@ impl Default for PipelineParams {
             flip_h: false,
             flip_v: false,
             crop_overlay: false,
+            crop_guide: 0,
         }
     }
 }
@@ -214,6 +218,11 @@ pub struct LoadStats {
     pub profiles_available: Vec<String>,
     pub width: u32,
     pub height: u32,
+    /// Full sensor dimensions, before the half-resolution demosaic. The working
+    /// texture is half of these, so a crop size readout that spoke in working
+    /// pixels would understate the real output by 2x in each axis.
+    pub full_width: u32,
+    pub full_height: u32,
     /// EXIF orientation (1..8) the image will be displayed with, before any
     /// user quarter-turn. The shell reports the display aspect from it so the
     /// crop tool can map a pointer position inside the letterboxed viewport.
@@ -1175,6 +1184,8 @@ impl Viewport {
             width: w,
             height: h,
             orientation: d.orientation,
+            full_width: d.full_w,
+            full_height: d.full_h,
             decode_ms,
             demosaic_ms,
             upload_ms,
@@ -1321,6 +1332,9 @@ impl Viewport {
             width: w,
             height: h,
             orientation,
+            // Non-raw path: the working texture IS the full image.
+            full_width: w,
+            full_height: h,
             decode_ms,
             demosaic_ms: 0.0,
             upload_ms,
@@ -1443,7 +1457,10 @@ impl Viewport {
                 p.effective_crop(aspect),
                 p.straighten.to_radians(),
                 // geom.w packs three booleans: flip H | flip V | crop guides.
-                (p.flip_h as i32) | ((p.flip_v as i32) << 1) | ((p.crop_overlay as i32) << 2),
+                (p.flip_h as i32)
+                    | ((p.flip_v as i32) << 1)
+                    | ((p.crop_overlay as i32) << 2)
+                    | (((p.crop_guide & 3) as i32) << 3),
             )
         };
         let data: [f32; 36] = [
@@ -1479,8 +1496,16 @@ impl Viewport {
             return Ok(HistogramData { r: [0; 256], g: [0; 256], b: [0; 256], luma: [0; 256] });
         };
         let (w, h) = (img.width, img.height);
-        let orient = img.orientation as f32;
-        self.write_params(orient, 1.0, 1.0, false, 1.0);
+        // The composed orientation and the real display aspect, not the raw
+        // ones: the histogram now maps each pixel back into frame space to test
+        // it against the crop (`inside_crop` in histogram.wgsl), and that
+        // mapping is only correct with the same orientation and aspect `render`
+        // uses. The letterbox scale still does not apply — a histogram does not
+        // care how the frame is fitted into the viewport.
+        let orient = compose_quarter_turns(img.orientation, self.params.rotate_quarters);
+        let rotated = matches!(orient, 5 | 6 | 7 | 8);
+        let (dw, dh) = if rotated { (h as f32, w as f32) } else { (w as f32, h as f32) };
+        self.write_params(orient as f32, 1.0, 1.0, false, dw / dh.max(1e-6));
         self.queue.write_buffer(&self.histogram.buckets_buf, 0, &[0u8; 1024 * 4]);
 
         let Some(bg) = &self.histogram_bind_group else {

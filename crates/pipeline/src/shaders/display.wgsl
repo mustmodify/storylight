@@ -83,13 +83,46 @@ fn crop_guides(c: vec3<f32>, t: vec2<f32>, crop: vec4<f32>) -> vec3<f32> {
         return mix(col, vec3<f32>(1.0), 0.85);
     }
 
-    // Rule-of-thirds, inside the crop only, fainter than the border.
-    if (inside) {
-        let u = (t - lo) / max(crop.zw, vec2<f32>(1e-6));
-        let du = vec2<f32>(wx, wy) / max(crop.zw, vec2<f32>(1e-6));
-        let third_v = abs(u.x - 0.3333) < du.x || abs(u.x - 0.6667) < du.x;
-        let third_h = abs(u.y - 0.3333) < du.y || abs(u.y - 0.6667) < du.y;
-        if (third_v || third_h) {
+    // Corner handles: short thick brackets rather than dots, because they read
+    // as "grab the corner" and stay visible over a bright or a dark photo.
+    let hlen = 0.045;  // bracket arm length, as a fraction of the crop
+    let hthick = 3.0;  // in line widths
+    let arm_x = hlen * crop.z;
+    let arm_y = hlen * crop.w;
+    let near_lx = abs(t.x - lo.x) < wx * hthick;
+    let near_hx = abs(t.x - hi.x) < wx * hthick;
+    let near_ly = abs(t.y - lo.y) < wy * hthick;
+    let near_hy = abs(t.y - hi.y) < wy * hthick;
+    let in_arm_x = (t.x >= lo.x && t.x <= lo.x + arm_x) || (t.x <= hi.x && t.x >= hi.x - arm_x);
+    let in_arm_y = (t.y >= lo.y && t.y <= lo.y + arm_y) || (t.y <= hi.y && t.y >= hi.y - arm_y);
+    if (((near_lx || near_hx) && in_arm_y) || ((near_ly || near_hy) && in_arm_x)) {
+        return vec3<f32>(1.0);
+    }
+
+    // Composition guides, inside the crop only and fainter than the border.
+    // Which one is bits 3-4 of the flags: 0 thirds, 1 golden ratio (phi), 2
+    // diagonals, 3 off.
+    let guide = (i32(params.geom.w) >> 3) & 3;
+    if (inside && guide != 3) {
+        let size = max(crop.zw, vec2<f32>(1e-6));
+        let u = (t - lo) / size;
+        let du = vec2<f32>(wx, wy) / size;
+        var hit = false;
+        if (guide == 2) {
+            // Diagonals corner to corner: |u.x - u.y| and |u.x + u.y - 1|.
+            let d1 = abs(u.x - u.y);
+            let d2 = abs(u.x + u.y - 1.0);
+            let w = max(du.x, du.y) * 1.4;
+            hit = d1 < w || d2 < w;
+        } else {
+            // Thirds at 1/3, golden at 1/phi^2 — the same two-line-each-way
+            // shape, just moved in to 0.382 / 0.618.
+            let a = select(0.3333, 0.382, guide == 1);
+            let b = 1.0 - a;
+            hit = abs(u.x - a) < du.x || abs(u.x - b) < du.x
+               || abs(u.y - a) < du.y || abs(u.y - b) < du.y;
+        }
+        if (hit) {
             col = mix(col, vec3<f32>(1.0), 0.28);
         }
     }
