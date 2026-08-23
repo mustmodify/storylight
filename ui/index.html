@@ -344,6 +344,9 @@
       border: 1px solid currentColor; opacity: .5;
     }
     .dev-tabs .tab-dot.on { background: currentColor; opacity: 1; }
+    /* Reset / Before, directly under the nav and acting on the shown group. */
+    .group-actions { display: flex; gap: 4px; margin-top: -8px; }
+    .group-actions[hidden] { display: none; }
     .dev-tabs button:hover { color: var(--text); border-color: var(--dim); }
     .dev-tabs button.on { background: var(--accent); border-color: var(--accent); color: #16130d; font-weight: 600; }
 
@@ -1182,6 +1185,8 @@
            Other, directly under the histogram. One group at a time; see
            DEVELOP_TABS in develop.js for what lives where. -->
       <nav id="dev-tabs" class="dev-tabs" role="tablist"></nav>
+      <!-- Reset / Before, acting on whichever group the nav is showing. -->
+      <div id="group-actions" class="group-actions" hidden></div>
       <section id="info-card" class="dev-section info-card" hidden></section>
       <div id="profile-picker"></div>
       <div id="develop-controls"></div>
