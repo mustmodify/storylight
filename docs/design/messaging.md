@@ -1,8 +1,9 @@
 # Messaging for changes, and undo
 
-Status (2026-08-23): **flags, pile edits, pile/single names, collection cover
-and Reset to drafts are requests and undoable**; Develop still to move (labels
-have no UI setter yet — sidecars only). Code: `crates/bus` (Requests),
+Status (2026-08-23): **flags, pile edits, pile/single names, collection cover,
+Reset to drafts and Develop edits are requests and undoable** (Develop with one
+history per photo). Not yet tried in the running app. Labels still to move once
+they have a UI setter (today they only arrive from sidecars). Code: `crates/bus` (Requests),
 `app/src-tauri/src/mutations/`, schema v13 (`crates/catalog/src/schema.rs`).
 
 ## Why this exists
@@ -71,8 +72,7 @@ MCP update_frame ── bus().call("flag/set", …) ─────────�
   reads better.) A sidecar seed that changes a flag stamps that photo
   with a fresh id, so neither an undo nor a redo overwrites it.
 - **Two histories** (JW): one for the **library**, one **per image** for
-  Develop. Develop still has its own in-memory undo; moving it onto a per-image
-  scope (`image:<path>`) is the next step and absorbs TODO #81.
+  Develop (scope `image:<path>`; see item 2 below).
 - **Kept across restarts** (JW): the `history` table, newest 500 per scope
   (`HISTORY_CAP` — Claude's number, just a bound).
 - **Ctrl+Z undoes the newest entry whoever made it** (JW: "whichever is less
@@ -95,9 +95,18 @@ MCP update_frame ── bus().call("flag/set", …) ─────────�
    Leftover: the dead merge/split commands (#43). Bus health: drops and slow
    deliveries are counted (`Bus::stats`) and the health monitor logs + publishes
    `bus/warning` when they rise.
-2. Develop → per-image history scope (replaces the in-memory snapshots; #81).
+2. ~~Develop → per-image history~~ — done 2026-08-23: every gesture (the
+   existing `commitUndoSnapshot` call sites) sends `develop/set` with before +
+   after; the receiver records **only the settings that gesture changed**, in
+   scope `image:<path>`. Undo puts back and checks only those keys (plus JW's
+   per-photo message id), so the colour profile — saved without an undo step —
+   is never reverted by an undo nor blocks one. Ctrl+Z in Develop sends
+   `history/undo {image}`; `develop/changed {path, edit}` carries the result.
+   The in-memory stacks are gone; #81 is absorbed.
 3. Colour labels, recycle (Recycle Bin already covers undo there), import
    (not undoable by design).
 4. The history panel, when JW wants it — it reads the same `history` rows the
    MCP tool does.
-5. Bus health: surface `dropped()` and log slow broadcast subscribers.
+5. ~~Bus health~~ — done (see item 1).
+6. Undo feedback is the activity log only (no toast/pop-up) — a look-and-feel
+   call left for JW.
