@@ -202,6 +202,34 @@
     ok("flagging nothing sends nothing", sent("flag/set").length === n);
   });
 
+  // A fact from the backend, as the bridge delivers it.
+  const fact = (topic, payload) => window.__SL_EMIT("bus://message", { topic, origin: "backend", payload });
+
+  section("library facts", () => {
+    const p = "e:/photography/2026/shoot/a.cr3";
+    fact("flag/changed", { changes: [{ path: p, before: 0, after: 1 }], by: "x" });
+    ok("flag/changed from anywhere (e.g. Claude) updates the flag map", flagOf(p) === 1, String(flagOf(p)));
+    fact("flag/changed", { changes: [{ path: p, before: 1, after: 0 }], by: "y" });
+    ok("...and a clear removes it", flagOf(p) === 0, String(flagOf(p)));
+
+    const coll = { path: "E:/Photography/2026/Shoot", name: "Shoot", cover: null };
+    collections.push(coll);
+    fact("collection/cover", { collection: "e:\\photography\\2026\\shoot", cover: "E:/x.cr3" });
+    ok("collection/cover updates the in-memory collection (path case/slash-insensitive)", coll.cover === "E:/x.cr3", String(coll.cover));
+    collections.pop();
+  });
+
+  section("library undo", () => {
+    const before = sent("history/undo").length;
+    stepLibraryHistory(false);
+    const u = sent("history/undo");
+    ok("library Ctrl+Z asks for an undo of the LIBRARY history", u.length === before + 1 && u[u.length - 1].args.payload.scope === "library",
+      u.length ? JSON.stringify(u[u.length - 1].args.payload) : "none");
+    stepLibraryHistory(true);
+    const r = sent("history/redo");
+    ok("...and redo likewise", r.length && r[r.length - 1].args.payload.scope === "library");
+  });
+
   section("develop history", () => {
     currentDevelopPath = "E:/Photography/2026/Shoot/a.cr3";
     switchDevelopHistory(currentDevelopPath);

@@ -715,41 +715,6 @@ fn count_media(dir: &str) -> usize {
 // `mutations::name` (which writes the names row and the pile's own name, and
 // records both for undo).
 
-#[tauri::command(async)]
-pub fn library_merge_groupings(
-    cat: tauri::State<'_, CatalogState>,
-    path: String,
-    keys: Vec<String>,
-    params: Option<lib::GroupingParams>,
-) -> Result<Vec<lib::Grouping>, String> {
-    let mut merges = cat.0.merges(SCOPE).map_err(err)?;
-    ing::record_merge(&mut merges, &keys);
-    cat.0.set_merges(SCOPE, &merges).map_err(err)?;
-    crate::bus_bridge::publish("pile/merged", serde_json::json!({ "path": path.clone(), "keys": keys }));
-    library_scan(cat, path, params)
-}
-
-#[tauri::command(async)]
-pub fn library_split_grouping(
-    cat: tauri::State<'_, CatalogState>,
-    path: String,
-    key: String,
-    filename: String,
-    params: Option<lib::GroupingParams>,
-) -> Result<Vec<lib::Grouping>, String> {
-    let mut merges = cat.0.merges(SCOPE).map_err(err)?;
-    let mut splits = cat.0.splits(SCOPE).map_err(err)?;
-    // A split inside a merged set means the user no longer wants that merge.
-    ing::record_split(&mut merges, &mut splits, &key, &filename);
-    cat.0.set_merges(SCOPE, &merges).map_err(err)?;
-    cat.0.set_splits(SCOPE, &splits).map_err(err)?;
-    crate::bus_bridge::publish(
-        "pile/split",
-        serde_json::json!({ "path": path.clone(), "key": key, "filename": filename }),
-    );
-    library_scan(cat, path, params)
-}
-
 // ---------------------------------------------------------------- pick/reject flags
 
 /// All pick/reject flags for photos under a collection folder, keyed by

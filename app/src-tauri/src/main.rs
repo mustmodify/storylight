@@ -1481,8 +1481,6 @@ fn main() {
             library_cmds::library_scan_progress,
             library_cmds::library_open,
             library_cmds::library_pause_background,
-            library_cmds::library_merge_groupings,
-            library_cmds::library_split_grouping,
             library_cmds::library_flags,
             library_cmds::library_dims,
             library_cmds::home_data,

@@ -92,7 +92,7 @@ MCP update_frame ── bus().call("flag/set", …) ─────────�
    `cover/set` (pin/unpin, fact `collection/cover`) and `pile/reset` (Reset to
    drafts — the whole collection's piles recorded, so one undo brings every
    kept pile back; the legacy merge/split rule rows it clears are not restored).
-   Leftover: the dead merge/split commands (#43). Bus health: drops and slow
+   The dead merge/split commands (#43) are deleted. Bus health: drops and slow
    deliveries are counted (`Bus::stats`) and the health monitor logs + publishes
    `bus/warning` when they rise.
 2. ~~Develop → per-image history~~ — done 2026-08-23: every gesture (the
