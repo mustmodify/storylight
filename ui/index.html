@@ -352,6 +352,20 @@
     /* Reset / Before, directly under the nav and acting on the shown group. */
     .group-actions { display: flex; gap: 4px; margin-top: -8px; }
     .group-actions[hidden] { display: none; }
+    /* Secondary button: an outline, no fill (JW 2026-08-23). Neither `.btn` nor
+       `.geo-btn` is one — both sit on `--raised` — so this is the first, and it
+       is named generically because it will not be the last. These act ON the
+       group above them, so they must not compete with it for attention. */
+    .btn-secondary {
+      flex: 1; cursor: pointer; padding: 5px 0; font: inherit; font-size: 12.5px;
+      line-height: 1.2; color: var(--dim); background: none;
+      border: 1px solid var(--line); border-radius: 5px;
+    }
+    .btn-secondary:hover { color: var(--text); border-color: var(--dim); }
+    /* Engaged and still an outline: accent border and text rather than a fill,
+       the same treatment `.keymap-key.capturing` already uses for "this control
+       is live right now". */
+    .btn-secondary.on { color: var(--accent); border-color: var(--accent); }
     .dev-tabs button:hover { color: var(--text); border-color: var(--dim); }
     .dev-tabs button.on { background: var(--accent); border-color: var(--accent); color: #16130d; font-weight: 600; }
 
