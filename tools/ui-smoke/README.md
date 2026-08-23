@@ -1,0 +1,55 @@
+# ui-smoke — run the front end without the app
+
+The UI is plain scripts embedded in the binary at compile time, so for most of
+this project's life the only way to execute a line of `ui/*.js` was to
+`cargo build` and click. That means front-end work can reach `main` having
+**never run**. It has: on 2026-08-23 `open_image` kept writing to a `#filename`
+element that had been deleted, which would have thrown on every photo open, and
+it was caught by reading the code rather than by running it.
+
+This builds a single self-contained page that really executes `ui/*.js` against
+a fake backend, then asserts behaviour.
+
+## Run it
+
+```bash
+node tools/ui-smoke/build.js /path/to/ui-smoke.html
+```
+
+Open that file in any browser and read the overlay: `N/M passed`, with every
+failure named. The results are also on `window.__SL_RESULTS` if you would
+rather query them:
+
+```js
+window.__SL_RESULTS.filter(r => !r.pass)
+```
+
+## How it works
+
+- `build.js` inlines `ui/index.html`'s markup **and** its scripts. Nothing is
+  loaded with `<script src>`, because the preview surfaces this gets viewed in
+  serve the page from a `data:` URL and never fetch relative files — inlining is
+  what makes it work anywhere.
+- `stub.js` defines `window.__TAURI__` before any UI script runs (`loading.js`
+  reaches for it immediately). Commands answer with the smallest shape that
+  keeps the UI honest, unknown ones resolve to `null` rather than throwing, and
+  **every call is recorded on `window.__SL_CALLS`** — usually the thing worth
+  asserting is what the UI asked the backend to do.
+  `window.__SL_EMIT(topic, payload)` fires a Tauri event at whatever subscribed.
+- `checks.js` holds the assertions.
+
+## What it does and does not cover
+
+It covers **behaviour**: what the panel computes, what it sends, what it shows.
+It does not cover the native viewport (a Win32 child window — no DOM, no
+pixels here), the Rust side of any command, or how anything *looks*. A green
+run means the logic holds together, not that the app is right.
+
+Keep assertions about behaviour rather than markup, or this becomes a test that
+fails every time someone renames a class.
+
+## When you add a check
+
+Make it fail first. A check that has never been seen to fail is not a check —
+the suite here was verified by breaking `effectiveEdit` and confirming that
+exactly one assertion, the right one, went red.
