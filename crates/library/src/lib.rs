@@ -877,17 +877,33 @@ pub fn assess_sharpness(path: &str) -> Option<Sharpness> {
     Some(Sharpness { overall, best_region })
 }
 
-fn preview_luma(path: &str) -> Option<image::GrayImage> {
+/// Run a third-party decode of `path` with the poison-file guards
+/// (#165(a), README "Lessons learned"): skip a raw whose header isn't
+/// recognisable before rawler sees it (the #127 file made it allocate until the
+/// process aborted, which no `catch_unwind` can stop), and catch a decoder
+/// panic so one bad file fails only itself, not the whole pass.
+fn guarded_decode<T>(path: &str, decode: impl FnOnce(&Path) -> Option<T>) -> Option<T> {
     let p = Path::new(path);
+    let ext = p.extension().and_then(|e| e.to_str()).map(|e| e.to_ascii_lowercase()).unwrap_or_default();
+    if storylight_ingest::RAW_EXTS.contains(&ext.as_str()) && !storylight_ingest::looks_like_raw(p) {
+        return None;
+    }
+    let _quiet = storylight_ingest::PanicQuiet::new();
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| decode(p))).ok().flatten()
+}
+
+fn preview_luma(path: &str) -> Option<image::GrayImage> {
+    guarded_decode(path, preview_luma_inner)
+}
+
+fn preview_luma_inner(p: &Path) -> Option<image::GrayImage> {
     let ext = p
         .extension()
         .and_then(|e| e.to_str())
         .map(|e| e.to_ascii_lowercase())
         .unwrap_or_default();
     let gray: image::GrayImage = if storylight_ingest::RAW_EXTS.contains(&ext.as_str()) {
-        if !storylight_ingest::looks_like_raw(p) {
-            return None; // corrupt/unrecognizable header — would OOM rawler (#127 poison file)
-        }
+        // (The header check lives in `guarded_decode`.)
         let dynimg = rawler::analyze::extract_preview_pixels(p, Default::default()).ok()?;
         let luma = dynimg.to_luma8();
         let (w, h) = (luma.width(), luma.height());
@@ -1020,7 +1036,10 @@ pub fn tags_from_stats(s: &ImageStats) -> Vec<String> {
 /// `image` version, same as `preview_luma`). ~512 px — global stats don't need
 /// more, and smaller is faster over a whole collection.
 fn preview_rgb(path: &str) -> Option<image::RgbImage> {
-    let p = Path::new(path);
+    guarded_decode(path, preview_rgb_inner)
+}
+
+fn preview_rgb_inner(p: &Path) -> Option<image::RgbImage> {
     let ext = p.extension().and_then(|e| e.to_str()).map(|e| e.to_ascii_lowercase()).unwrap_or_default();
     let rgb: image::RgbImage = if storylight_ingest::RAW_EXTS.contains(&ext.as_str()) {
         let t = rawler::analyze::extract_preview_pixels(p, Default::default()).ok()?.to_rgb8();

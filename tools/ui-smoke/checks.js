@@ -545,6 +545,23 @@
       results.push({ name: "whenPaintable (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
+    // --- the sharpness pass is per collection (#165) -----------------------
+    // One global "running" flag meant entering collection B while A's pass ran
+    // started nothing for B.
+    try {
+      const savedColl = openCollection;
+      openCollection = { path: "E:/P/B", name: "B" };
+      const n0 = window.__SL_CALLS.length;
+      const runs = [ensureQuality("E:/P/A"), ensureQuality("E:/P/B"), ensureQuality("E:/P/A")];
+      const asked = window.__SL_CALLS.slice(n0).filter((c) => c.cmd === "library_quality").map((c) => c.args.path);
+      ok("a second collection's sharpness pass starts while the first runs", asked.includes("E:/P/B"), asked.join(","));
+      ok("...but the same collection's pass is not started twice", asked.filter((p) => p === "E:/P/A").length === 1, asked.join(","));
+      await Promise.all(runs);
+      openCollection = savedColl;
+    } catch (e) {
+      results.push({ name: "per-collection sharpness (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
     // --- stepping runs the WHOLE open sequence (review #34) -----------------
     // The pasted copy in stepDevelop is what kept a dead `#filename` write alive
     // for nine days, silently skipping the histogram and decode-ahead.

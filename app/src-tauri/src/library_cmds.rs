@@ -290,10 +290,9 @@ fn persist_draft_piles(
 /// piles, then reads via `read_piles`. Falls back to the raw `decorated` if the
 /// read-back is empty (persist failed). Blocking; call off the UI thread.
 ///
-/// Note: capture time here is the scan's mtime-based epoch, the same value the
-/// app already used. A future explicit "refresh dates from EXIF" action can
-/// upgrade it via `lib::load_captures` (fixes #60); it is not folded into the
-/// scan to avoid a second decode pass per file.
+/// Note: capture time here is the scan's mtime-based epoch, a fallback only.
+/// `load_image` keeps the real EXIF time whenever the EXIF pass has stored one
+/// (#165(a)); the scan used to overwrite it on every open, undoing #60.
 fn persist_and_read(
     cat: &storylight_catalog::Catalog,
     path: &str,
@@ -1147,6 +1146,16 @@ pub async fn library_exif(cat: tauri::State<'_, CatalogState>, path: String) -> 
                 if let Err(e) = catalog.set_exif_rows(&rows) {
                     crate::applog::warn("proc", &format!("persist exif failed: {e}"));
                 }
+            }
+            // #165(a): put back EXIF capture times the grouping scan overwrote
+            // with its mtime guess before load_image stopped doing that. Runs
+            // even when nothing was new, because the damaged rows are exactly
+            // the ones this pass skips (they already have a width). Catalog
+            // only, no file reads.
+            match catalog.restore_exif_capture_times(&dir) {
+                Ok(0) => {}
+                Ok(k) => crate::applog::proc(&format!("restored {k} EXIF capture times under {dir}")),
+                Err(e) => crate::applog::warn("proc", &format!("restore capture times failed: {e}")),
             }
             Ok(n)
         },
