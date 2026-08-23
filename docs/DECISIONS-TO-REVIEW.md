@@ -127,3 +127,13 @@ This is a queue, not a log.
   So "2025" shows the loose photos in that folder, and "Aruba" shows its own.
   Why: that matches what `list_frames` lists for the same id. Reverse: drop
   the `instr(...)= 0` clause in `photo_summary_in` (catalog).
+- **A photo you set to a named colour profile still waits for the profile
+  index on a cold scan** (decided with ui-lhf, 2026-08-23). The alternative
+  (render with the camera's own profile, then switch when the list lands) was
+  built and then dropped: it would show a photo you deliberately set to a
+  profile in the wrong colours for a moment, against the README's fidelity
+  floor. The wait is rare now: the index is cached (dcp-index.tsv), so it only
+  happens on the very first launch or right after a Lightroom update changes
+  profiles (~20 s then, 0.05 s otherwise). Reverse: show the camera's embedded
+  preview until the list lands (`for_camera_if_ready` + `profiles_pending`),
+  so nothing wrong-coloured is ever drawn.
