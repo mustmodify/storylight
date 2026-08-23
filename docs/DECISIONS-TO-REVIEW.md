@@ -1,0 +1,76 @@
+# Decisions to review
+
+JW, 2026-08-23: *"Make decisions and list them so I can review later. Better to
+make a decision and then rework later."* This is that list. Every session adds
+its own entries here, as it makes them, rather than only in commit messages.
+
+Each entry says **who** decided (which session), **what**, **why**, and **how to
+reverse it**, so a "no" is a cheap edit rather than an archaeology dig. When JW
+has reviewed an entry, delete it, or move what should last into the relevant doc.
+This is a queue, not a log.
+
+---
+
+## 2026-08-23 — Develop/zoom session ("ui-lhf")
+
+### Zoom (the easel and its context)
+
+- **Max zoom depth is 3 levels (2×, 4×, 8×).** Why: the working image is
+  half-resolution, so past 8× there is nothing more to see until #146 step 2.
+  Reverse: `ZOOM_MAX_DEPTH` in `ui/develop.js`.
+- **Context panes have a 6 px gap and the outline is a 1.5 px white border.**
+  Why: smallest that reads on a 4K display. Reverse: `ZOOM_GAP_PX`, and
+  `zoom_outline` in `display.wgsl`.
+- **Size labels sit in a band under each pane, not over the photo.** Why: never
+  hide picture to show a number. Costs ~1 line of height per pane. Reverse:
+  draw the band inside the picture rect in `Viewport::render`.
+- **Size labels are drawn by the display shader with a built-in 5×7 pixel font
+  (digits, ×, space only).** Why: the photo is a native window, so no HTML can sit
+  on it, and a real text renderer is a lot of machinery for twelve glyphs.
+  Reverse: a glyph atlas, if labels ever need letters.
+- **Mouse Back steps out one zoom level before it leaves Develop.** JW asked for
+  this. One detail was mine: Back only leaves Develop once you are unzoomed.
+- **The unzoomed easel shows no size label.** Why: the Info card already shows the
+  photo's size. Reverse: give the single pane a label in `zoomPanes()`.
+
+### Opening photos and colour profiles
+
+- **A photo opens without waiting for the Adobe profile scan**, unless the photo
+  is set to a specific Adobe profile. The dropdown fills in when the scan
+  finishes. Why: principle 4, an action never waits on a chore. It cost 8.8 s
+  this morning.
+- **The profile index is cached at `%LOCALAPPDATA%\Storylight\dcp-index.tsv`.**
+  Why: 1.65 s to 20 s per launch becomes 0.05 s. Reverse: delete the file and the
+  scan simply runs in full again.
+
+### Technical card (Info tab)
+
+- **It is read live from the raw's header, not from the catalog.** Why: it shows
+  more than the index stores, and it takes milliseconds. Cost: none for an offline
+  drive, since Develop cannot open those either. **Raws only**: a JPEG gets no card.
+- **Wording:** "Exp. comp.", "White bal.", metering code 5 shows as "Evaluative"
+  (Canon's word, since you shoot Canon), a subject distance of 0 is hidden, and
+  shutter shows as "1/200 s".
+- **The order is your default, and it is ALSO editable in Settings → Develop
+  (↑/↓, Reset).** That control was built before you said "config later". It is
+  merged and harmless, but **say "remove it" and it goes**: delete the Settings
+  section and `renderTechOrderEditor`.
+- **The order is stored in this machine's WebView storage, not the catalog.**
+  Why: no Rust change needed. Cost: it doesn't travel with the library. Reverse:
+  two Rust commands storing it in catalog `meta`, as the keymap does.
+
+### Cleanups and process
+
+- **While another session's Rust build ran, I took only front-end work** (one
+  cargo at a time, after the morning's lockups). I skipped #111 (label UI), #115
+  (merge animation), #114 (import pacing) and #137/#138 (re-skin) as needing your
+  eye or taste.
+- **TODO #101: I changed only the three folder-name fallbacks.** I left the
+  RAW/IMG extension lists in `slcli` and in two examples and a test, because those
+  crates do not depend on `storylight-ingest`, and adding a dependency to share a
+  list is not worth it. Reverse: add the dependency and use `is_media_path`.
+- **The ui-smoke test stub now gives the page an in-memory `localStorage`**, so
+  code that remembers preferences runs in tests instead of being stubbed around.
+- **Overlays over Develop are tracked by name** (`suspendViewportForOverlay(on,
+  name)`), so closing one of two open overlays doesn't bring the photo back over
+  the other.
