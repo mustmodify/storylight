@@ -209,9 +209,11 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     return vec4<f32>(c, 1.0);
 }
 
-// Zoom trail: on a zoomed-out pane, mark the area the next level shows — a
-// white border with the rest held back a little, so the eye finds it at a
-// glance. `fwidth` keeps the line about a pixel wide at any pane size.
+// Zoom trail: on a zoomed-out pane, mark the area the next level shows with a
+// thin white border — and nothing else. The rest of the pane is deliberately
+// NOT dimmed (JW 2026-08-23): the strip is how you watch the whole picture
+// respond while you move a slider, so it must show the edit at full strength.
+// `fwidth` keeps the line about a pixel wide at any pane size.
 fn zoom_outline(c: vec3<f32>, t: vec2<f32>, r: vec4<f32>) -> vec3<f32> {
     if (r.z <= 0.0 || r.w <= 0.0) {
         return c;
@@ -219,11 +221,7 @@ fn zoom_outline(c: vec3<f32>, t: vec2<f32>, r: vec4<f32>) -> vec3<f32> {
     let lo = r.xy;
     let hi = r.xy + r.zw;
     let w = fwidth(t) * 1.5;
-    let inside = all(t >= lo) && all(t <= hi);
     let on_edge = all(t >= lo - w) && all(t <= hi + w)
         && (abs(t.x - lo.x) < w.x || abs(t.x - hi.x) < w.x || abs(t.y - lo.y) < w.y || abs(t.y - hi.y) < w.y);
-    if (on_edge) {
-        return vec3<f32>(1.0);
-    }
-    return select(c * 0.55, c, inside);
+    return select(c, vec3<f32>(1.0), on_edge);
 }
