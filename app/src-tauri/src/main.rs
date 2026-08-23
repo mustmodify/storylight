@@ -474,6 +474,28 @@ fn open_image(
     let t = std::time::Instant::now();
     // Decode-ahead (#128): if this frame was prefetched, skip the ~800 ms decode
     // and only pay the fast GPU upload. Only the default profile is prefetched,
+    // The stored edit is read BEFORE the decode, not after, because of one
+    // field: the colour profile (#124). A profile is applied inside the
+    // demosaic, so "which profile" has to be settled before a single pixel is
+    // decoded — reading the edit afterwards, as this used to, meant a
+    // remembered profile could only take effect on a second open.
+    //
+    // A parse failure is corruption, not "no edit" — logged so it doesn't
+    // silently disappear when the next slider move overwrites the row
+    // (develop_set backs up the raw value first).
+    let edit: Option<DevelopEdit> = cat.0.develop_get(&path).ok().flatten().and_then(|(json, _version)| {
+        match serde_json::from_str::<DevelopEdit>(&json) {
+            Ok(e) => Some(e),
+            Err(e) => {
+                applog::warn("xmp", &format!("stored develop edit for {path} is corrupt ({e}); ignoring for this open"));
+                None
+            }
+        }
+    });
+    // An explicit `profile` argument wins (the picker asking for a change);
+    // otherwise fall back to the one this photo was last developed with.
+    let profile = profile.or_else(|| edit.as_ref().and_then(|e| e.profile.clone()));
+
     // so a chosen profile always decodes fresh.
     let cached = if profile.is_none() {
         decode_cache.0.lock().unwrap().get(&path)
@@ -500,19 +522,9 @@ fn open_image(
     if from_cache {
         applog::proc(&format!("open_image {} — decode-ahead hit", applog::base(&path)));
     }
-    // Stored edit, applied before the first visible paint so the photo opens
-    // looking the way it was left. A parse failure is corruption, not "no
-    // edit" — logged so it doesn't silently disappear when the next slider
-    // move overwrites the row (develop_set backs up the raw value first).
-    let edit: Option<DevelopEdit> = cat.0.develop_get(&path).ok().flatten().and_then(|(json, _version)| {
-        match serde_json::from_str(&json) {
-            Ok(e) => Some(e),
-            Err(e) => {
-                applog::warn("xmp", &format!("stored develop edit for {path} is corrupt ({e}); ignoring for this open"));
-                None
-            }
-        }
-    });
+    // The stored edit was read above (the profile had to be known before the
+    // decode); apply it before the first visible paint so the photo opens
+    // looking the way it was left.
     if let Some(e) = &edit {
         apply_edit(v, e);
     } else {
@@ -661,6 +673,17 @@ struct DevelopEdit {
     /// Extra quarter-turns the user asked for, on top of the EXIF orientation:
     /// 0..3, clockwise.
     rotate_quarters: i32,
+    /// The colour profile this photo was last developed with (#124), e.g.
+    /// "Camera" or an Adobe `.dcp` name. `None` means "whatever the camera's
+    /// own measured profile is", which is also what every edit stored before
+    /// this field existed deserializes to.
+    ///
+    /// It rides in the develop-edit blob rather than a `photos` column because
+    /// that is additive (no migration) and reaches the XMP sidecar for free —
+    /// a column would need the v6 `_edited` trigger rebuilt. It is NOT a
+    /// pipeline parameter: `apply_edit` ignores it, because a profile is
+    /// applied inside the demosaic and changing one re-decodes the file.
+    profile: Option<String>,
 }
 
 /// Map a UI-unit edit onto the viewport's pipeline params. Shared by the
