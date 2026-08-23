@@ -346,7 +346,7 @@ fn frame_of(collection_path: &str, filename: &str, captured_at: Option<i64>) -> 
 /// the collection has never been scanned. Current names are re-applied so a
 /// rename made since the last scan shows. Shared by `library_open` (the fast
 /// open path) and the scan (which returns this so its result carries uuids).
-fn read_piles(cat: &storylight_catalog::Catalog, path: &str) -> Result<Vec<lib::Grouping>, String> {
+pub(crate) fn read_piles(cat: &storylight_catalog::Catalog, path: &str) -> Result<Vec<lib::Grouping>, String> {
     let piles = cat.piles_of(path).map_err(err)?;
     if piles.is_empty() {
         return Ok(vec![]);
@@ -411,37 +411,9 @@ pub fn library_open(
     read_piles(&cat.0, &path)
 }
 
-/// The one pile mutation — merge, split, carve, drag-between, drag-to-unpile,
-/// and dissolve are all this call, thanks to exclusive membership (see
-/// `CatalogTx::update_pile`). Carries the mutation context: `actor` (who — the UI
-/// sends "user", an assistant would send its own), `path` (the collection), and
-/// `uuid`/`images` (the pile and its new members: `uuid` None creates, `images`
-/// None deletes).
-///
-/// Returns the collection's new pile-state (`read_piles` — a cheap read, **no
-/// clustering**; this is the #43 fix). Returning the whole state rather than a
-/// minimal patch is deliberate: a pile-patch cannot express *unpiled* frames,
-/// and dissolve / drag-out create them. The read is O(piles), and the UI
-/// reconciles by uuid/key — the redux "new state" shape.
-#[tauri::command(async)]
-pub fn library_update_pile(
-    cat: tauri::State<'_, CatalogState>,
-    path: String,
-    actor: storylight_catalog::Actor,
-    uuid: Option<String>,
-    images: Option<Vec<String>>,
-) -> Result<Vec<lib::Grouping>, String> {
-    cat.0.update_pile(uuid.as_deref(), images.as_deref(), actor, Some(&path)).map_err(err)?;
-    crate::bus_bridge::publish(
-        "pile/updated",
-        serde_json::json!({
-            "path": path.clone(),
-            "uuid": uuid,
-            "count": images.as_ref().map(|v| v.len()),
-        }),
-    );
-    read_piles(&cat.0, &path)
-}
+// A pile-membership edit is a message now: the `pile/update` request, received
+// by `mutations::pile` (which records it for undo and replies with the new
+// pile-state — still a cheap `read_piles`, no clustering; the #43 fix).
 
 /// Read one collection and cluster it into groupings, applying any stored
 /// names, merges and splits.

@@ -19,34 +19,50 @@ use storylight_bus::Message;
 use storylight_catalog::{Actor, Catalog, SeqId};
 
 use super::flag::{self, Change, Recorded};
+use super::pile::{self, PileEdit};
 
 pub const UNDO: &str = "history/undo";
 pub const REDO: &str = "history/redo";
-/// The library's history scope (flags now; pile edits as they convert).
+/// The library's history scope: flags and pile edits.
 pub const LIBRARY: &str = "library";
 
 #[derive(Debug, PartialEq)]
 pub enum Outcome {
     /// Nothing to undo (or redo) in this scope.
     Nothing,
-    /// Stepped: `changes` are what this step just did (before → after).
-    Applied { label: String, changes: Vec<Change> },
-    /// These photos changed since the entry was recorded; the entry was dropped.
+    /// Stepped.
+    Applied { label: String, effect: Effect },
+    /// These photos (or piles) changed since the entry was recorded; the entry
+    /// was dropped.
     Conflict { label: String, paths: Vec<String> },
+}
+
+/// What a step changed, so the right fact is published.
+#[derive(Debug, PartialEq)]
+pub enum Effect {
+    /// Flags, before → after as of this step.
+    Flags(Vec<Change>),
+    /// The piles of this collection.
+    Piles { collection: String },
 }
 
 pub fn handle(cat: &Catalog, msg: &Message, redo: bool) -> Result<Value, String> {
     let scope = msg.payload.get("scope").and_then(Value::as_str).unwrap_or(LIBRARY);
     let actor = flag::actor_of(&msg.payload);
+    let cause = if redo { "redo" } else { "undo" };
     match step(cat, scope, redo, actor).map_err(|e| e.to_string())? {
         Outcome::Nothing => Ok(json!({ "status": "nothing", "scope": scope })),
-        Outcome::Applied { label, changes } => {
+        Outcome::Applied { label, effect: Effect::Flags(changes) } => {
             flag::publish_changed(&changes, &msg.id, actor);
             Ok(json!({ "status": "applied", "scope": scope, "label": label, "redo": redo, "changes": changes }))
         }
+        Outcome::Applied { label, effect: Effect::Piles { collection } } => {
+            pile::publish_changed(&collection, &msg.id, cause);
+            Ok(json!({ "status": "applied", "scope": scope, "label": label, "redo": redo, "collection": collection }))
+        }
         Outcome::Conflict { label, paths } => Ok(json!({
             "status": "conflict", "scope": scope, "label": label, "paths": paths,
-            "why": "these photos were changed since, so undoing would overwrite the newer change; the step was dropped"
+            "why": "these were changed since, so undoing would overwrite the newer change; the step was dropped"
         })),
     }
 }
@@ -90,7 +106,55 @@ pub fn step(cat: &Catalog, scope: &str, redo: bool, actor: Actor) -> anyhow::Res
                     applied.push(Change { path: c.path.clone(), before: from, after: to });
                 }
                 tx.history_set_state(e.id, !redo)?;
-                Ok(Outcome::Applied { label: e.label, changes: applied })
+                Ok(Outcome::Applied { label: e.label, effect: Effect::Flags(applied) })
+            }
+            pile::TOPIC => {
+                let edit: PileEdit = serde_json::from_str(&e.changes)?;
+                let uuids = edit.uuids();
+                // JW's message-id check, per pile...
+                let mut stale = Vec::new();
+                for u in &uuids {
+                    let now = tx.last_change(&pile::key(u), pile::FIELD)?;
+                    let expect = if redo {
+                        edit.prev_msg.get(u).cloned().flatten()
+                    } else {
+                        Some(e.msg_id.clone())
+                    };
+                    if now != expect {
+                        stale.push(u.clone());
+                    }
+                }
+                // ...and a state check, because re-clustering and "Reset to
+                // drafts" rewrite piles without going through this history: the
+                // piles must still look exactly as this step expects to find them.
+                let (expect, target) = if redo { (&edit.before, &edit.after) } else { (&edit.after, &edit.before) };
+                if pile::snaps(tx, &uuids)? != *expect {
+                    for u in &uuids {
+                        if !stale.contains(u) {
+                            stale.push(u.clone());
+                        }
+                    }
+                }
+                if !stale.is_empty() {
+                    tx.history_remove(e.id)?;
+                    return Ok(Outcome::Conflict {
+                        label: e.label,
+                        paths: stale.iter().map(|u| pile::key(u)).collect(),
+                    });
+                }
+                let coll = tx.collection_row(&edit.collection)?;
+                let remove: Vec<String> =
+                    expect.iter().filter(|p| !target.iter().any(|t| t.uuid == p.uuid)).map(|p| p.uuid.clone()).collect();
+                tx.restore_piles(coll, target, &remove)?;
+                for u in &uuids {
+                    match (redo, edit.prev_msg.get(u).cloned().flatten()) {
+                        (true, _) => tx.set_last_change(&pile::key(u), pile::FIELD, &e.msg_id)?,
+                        (false, Some(prev)) => tx.set_last_change(&pile::key(u), pile::FIELD, &prev)?,
+                        (false, None) => tx.clear_last_change(&pile::key(u), pile::FIELD)?,
+                    }
+                }
+                tx.history_set_state(e.id, !redo)?;
+                Ok(Outcome::Applied { label: e.label, effect: Effect::Piles { collection: edit.collection } })
             }
             other => bail!("history entry {} is a '{other}', which has no undo", e.id),
         }
@@ -170,6 +234,106 @@ mod tests {
         .unwrap();
         assert!(matches!(step(&c, LIBRARY, true, Actor::User).unwrap(), Outcome::Conflict { .. }));
         assert_eq!(flag_of(&c, A), -1);
+    }
+
+    // --- pile edits ---------------------------------------------------------
+
+    const COLL: &str = "e:/photography/shoot";
+
+    fn files(v: &[&str]) -> Vec<String> {
+        v.iter().map(|s| s.to_string()).collect()
+    }
+
+    /// A collection with two draft piles X = {a,b,c} and Y = {d,e}.
+    fn two_piles(name: &str) -> (Catalog, String, String) {
+        let c = cat(name);
+        c.collection_add(COLL, "Shoot", "import").unwrap();
+        c.replace_draft_piles(
+            COLL,
+            &[
+                storylight_catalog::NewDraftPile { name: None, files: files(&["a.cr3", "b.cr3", "c.cr3"]) },
+                storylight_catalog::NewDraftPile { name: None, files: files(&["d.cr3", "e.cr3"]) },
+            ],
+        )
+        .unwrap();
+        let p = c.piles_of(COLL).unwrap();
+        (c, p[0].uuid.clone(), p[1].uuid.clone())
+    }
+
+    /// (uuid, files, draft) per pile, sorted — the observable pile state.
+    fn state(c: &Catalog) -> Vec<(String, Vec<String>, bool)> {
+        let mut v: Vec<_> = c.piles_of(COLL).unwrap().into_iter().map(|p| (p.uuid, p.files, p.draft)).collect();
+        v.sort();
+        v
+    }
+
+    fn edit(c: &Catalog, id: &str, uuid: Option<&str>, images: Option<&[&str]>) -> Option<String> {
+        let images = images.map(files);
+        pile::update(c, id, COLL, uuid, images.as_deref(), Actor::User).unwrap()
+    }
+
+    #[test]
+    fn a_merge_undoes_to_both_piles_with_their_own_ids_and_redoes() {
+        let (c, x, _y) = two_piles("pile-merge");
+        let start = state(&c);
+        edit(&c, "m1", Some(&x), Some(&["a.cr3", "b.cr3", "c.cr3", "d.cr3", "e.cr3"]));
+        let merged = state(&c);
+        assert_eq!(merged.len(), 1);
+
+        assert!(matches!(step(&c, LIBRARY, false, Actor::User).unwrap(), Outcome::Applied { .. }));
+        assert_eq!(state(&c), start, "undo restores both piles, same uuids, still drafts");
+        assert!(matches!(step(&c, LIBRARY, true, Actor::User).unwrap(), Outcome::Applied { .. }));
+        assert_eq!(state(&c), merged);
+    }
+
+    #[test]
+    fn a_dissolved_pile_comes_back_as_itself() {
+        let (c, x, _y) = two_piles("pile-dissolve");
+        let start = state(&c);
+        edit(&c, "m1", Some(&x), None);
+        assert_eq!(state(&c).len(), 1);
+        step(&c, LIBRARY, false, Actor::User).unwrap();
+        assert_eq!(state(&c), start);
+    }
+
+    #[test]
+    fn carving_a_new_pile_undoes_by_removing_it() {
+        let (c, _x, _y) = two_piles("pile-carve");
+        let start = state(&c);
+        let new = edit(&c, "m1", None, Some(&["b.cr3", "d.cr3"])).unwrap();
+        assert!(state(&c).iter().any(|(u, _, _)| *u == new));
+        step(&c, LIBRARY, false, Actor::User).unwrap();
+        assert_eq!(state(&c), start);
+    }
+
+    #[test]
+    fn a_recluster_after_an_edit_blocks_its_undo() {
+        let (c, x, _y) = two_piles("pile-recluster");
+        // Keep X with one frame fewer, then re-cluster (drafts rebuilt; X is kept).
+        edit(&c, "m1", Some(&x), Some(&["a.cr3", "b.cr3"]));
+        c.transaction(|tx| {
+            tx.update_pile(Some(&x), Some(&files(&["a.cr3"])), Actor::User, None)?;
+            Ok(())
+        })
+        .unwrap();
+        let before_undo = state(&c);
+        assert!(matches!(step(&c, LIBRARY, false, Actor::User).unwrap(), Outcome::Conflict { .. }));
+        assert_eq!(state(&c), before_undo, "nothing overwritten");
+    }
+
+    #[test]
+    fn flags_and_pile_edits_share_one_history() {
+        let (c, x, _y) = two_piles("pile-mixed");
+        let start = state(&c);
+        set(&c, "f1", &[A], 1);
+        edit(&c, "p1", Some(&x), None);
+        set(&c, "f2", &[A], -1);
+        step(&c, LIBRARY, false, Actor::User).unwrap(); // the reject
+        assert_eq!(flag_of(&c, A), 1);
+        step(&c, LIBRARY, false, Actor::User).unwrap(); // the dissolve
+        assert_eq!(state(&c), start);
+        step(&c, LIBRARY, false, Actor::User).unwrap(); // the pick
+        assert_eq!(flag_of(&c, A), 0);
     }
 
     #[test]

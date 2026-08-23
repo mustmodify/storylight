@@ -552,6 +552,39 @@ function reconcileMidScan(local, persisted) {
   return out;
 }
 
+// Pile edits are requests (JW, 2026-08-23): the pile receiver applies the
+// edit, records it for undo, and replies with the collection's new pile-state.
+// While one of ours is in flight, its own pile/changed fact is ignored — the
+// reply already carries the state and the caller renders it.
+let pileRequestsInFlight = 0;
+async function pileRequest({ path, uuid = null, images = null }) {
+  pileRequestsInFlight++;
+  try {
+    const r = await Bus.request("pile/update", { path, actor: "user", uuid, images });
+    return r.groupings;
+  } finally {
+    pileRequestsInFlight--;
+  }
+}
+
+const samePath = (a, b) =>
+  String(a || "").replace(/\\/g, "/").toLowerCase() === String(b || "").replace(/\\/g, "/").toLowerCase();
+
+// Piles changed by anything else — an undo or redo (Ctrl+Z), or Claude — reload
+// the open collection from the catalog (a cheap read, no clustering).
+if (window.Bus) window.Bus.on("pile/changed", async (p) => {
+  if (!p || !openCollection || !samePath(p.path, openCollection.path)) return;
+  if (p.cause === "update" && pileRequestsInFlight > 0) return;
+  try {
+    const persisted = await invoke("library_open", { path: openCollection.path });
+    groupings = scanActive ? reconcileMidScan(groupings, persisted) : persisted;
+    groupingsCache.set(openCollection.path, groupings);
+    renderCollection(true);
+  } catch (e) {
+    slog(`reload after pile change failed: ${e}`, "error");
+  }
+});
+
 /// One pile mutation — merge, carve, drag, dissolve are all this. `uuid` names
 /// the pile to change (null creates one); `images` its new members (null
 /// deletes it). Exclusive membership on the backend means the sources take care
@@ -563,7 +596,7 @@ async function pileUpdate({ uuid = null, images = null }) {
   const path = openCollection.path;
   await pauseBackground(true);
   try {
-    const persisted = await invoke("library_update_pile", { path, actor: "user", uuid, images });
+    const persisted = await pileRequest({ path, uuid, images });
     groupings = scanActive ? reconcileMidScan(groupings, persisted) : persisted;
     groupingsCache.set(path, groupings);
     renderCollection();
@@ -2493,12 +2526,7 @@ function wireFrameDrag(fig, g, panel) {
         const dest = groupings.find((x) => x.key === destKey);
         if (dest && destKey !== g.key) {
           const union = Array.from(new Set([...dest.frames.map((f) => f.filename), ...files]));
-          const r = await invoke("library_update_pile", {
-            path: openCollection.path,
-            actor: "user",
-            uuid: dest.uuid || null,
-            images: union,
-          });
+          const r = await pileRequest({ path: openCollection.path, uuid: dest.uuid || null, images: union });
           groupings = scanActive ? reconcileMidScan(groupings, r) : r;
           groupingsCache.set(openCollection.path, groupings);
           const remainingFilenames = g.frames.map((f) => f.filename).filter((fn) => !files.includes(fn));
@@ -2507,12 +2535,7 @@ function wireFrameDrag(fig, g, panel) {
         }
       } else {
         // Dropped on empty space: a new pile of just these frames.
-        const r = await invoke("library_update_pile", {
-          path: openCollection.path,
-          actor: "user",
-          uuid: null,
-          images: files,
-        });
+        const r = await pileRequest({ path: openCollection.path, uuid: null, images: files });
         groupings = scanActive ? reconcileMidScan(groupings, r) : r;
         groupingsCache.set(openCollection.path, groupings);
       }
@@ -2735,9 +2758,8 @@ function beginGroupingRename(g, root) {
         // the new state with the name re-applied.
         try {
           await invoke("library_name_grouping", { key: g.key, name });
-          groupings = await invoke("library_update_pile", {
+          groupings = await pileRequest({
             path: openCollection.path,
-            actor: "user",
             uuid: g.uuid,
             images: g.frames.map((f) => f.filename),
           });
@@ -2803,9 +2825,8 @@ function beginLoupeRename(g, loupe) {
           // Naming a draft keeps it: record the name and re-set its own members
           // as a user edit (promotes draft → kept), same as beginGroupingRename.
           await invoke("library_name_grouping", { key: g.key, name });
-          groupings = await invoke("library_update_pile", {
+          groupings = await pileRequest({
             path: openCollection.path,
-            actor: "user",
             uuid: g.uuid,
             images: g.frames.map((f) => f.filename),
           });

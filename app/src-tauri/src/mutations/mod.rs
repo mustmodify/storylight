@@ -14,6 +14,7 @@
 
 pub mod flag;
 pub mod history;
+pub mod pile;
 
 use std::sync::{Arc, OnceLock};
 
@@ -30,6 +31,10 @@ pub fn init(cat: Arc<Catalog>) {
             let cat = cat.clone();
             move |m| flag::handle(&cat, m)
         }),
+        bus().receive(pile::TOPIC, {
+            let cat = cat.clone();
+            move |m| pile::handle(&cat, m, &read_piles)
+        }),
         bus().receive(history::UNDO, {
             let cat = cat.clone();
             move |m| history::handle(&cat, m, false)
@@ -40,4 +45,11 @@ pub fn init(cat: Arc<Catalog>) {
         }),
     ];
     let _ = RECEIVERS.set(receivers);
+}
+
+/// A collection's pile state as the UI renders it (the shell decorates piles
+/// with stored names), for replies that hand the sender the new state.
+fn read_piles(cat: &Catalog, path: &str) -> Result<serde_json::Value, String> {
+    let g = crate::library_cmds::read_piles(cat, path)?;
+    serde_json::to_value(g).map_err(|e| e.to_string())
 }

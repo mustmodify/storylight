@@ -293,6 +293,15 @@ pub struct NewHistory {
     pub changes: String,
 }
 
+/// One pile's full state, as an undo record keeps it.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct PileSnap {
+    pub uuid: String,
+    pub name: Option<String>,
+    pub draft: bool,
+    pub files: Vec<String>,
+}
+
 /// A recorded history entry.
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct HistoryEntry {
@@ -586,6 +595,83 @@ impl CatalogTx<'_> {
                 params![f, keep, coll],
             )?;
         }
+        Ok(())
+    }
+
+    /// The id of a registered collection, by canonical path (keep-case).
+    pub fn collection_row(&self, collection_path: &str) -> Result<i64> {
+        self.collection_id(collection_path)
+    }
+
+    /// One pile as it stands now — what an undo record keeps — or `None` if no
+    /// pile has that uuid.
+    pub fn pile_snap(&self, uuid: &str) -> Result<Option<PileSnap>> {
+        let head: Option<(i64, Option<String>, i64)> = self
+            .tx
+            .query_row("SELECT id, name, draft FROM piles WHERE uuid=?1", [uuid], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+            })
+            .optional()?;
+        let Some((id, name, draft)) = head else { return Ok(None) };
+        let mut st = self.tx.prepare("SELECT filename FROM pile_members WHERE pile_id=?1 ORDER BY rowid")?;
+        let files = st.query_map([id], |r| r.get::<_, String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(Some(PileSnap { uuid: uuid.to_string(), name, draft: draft != 0, files }))
+    }
+
+    /// The uuids of every pile in collection `coll` that holds any of `files` —
+    /// the piles a membership write can take frames from.
+    pub fn piles_holding(&self, coll: i64, files: &[String]) -> Result<Vec<String>> {
+        let mut out: Vec<String> = Vec::new();
+        let mut st = self.tx.prepare(
+            "SELECT p.uuid FROM pile_members m JOIN piles p ON p.id = m.pile_id
+             WHERE p.collection_id=?1 AND m.filename=?2",
+        )?;
+        for f in files {
+            for u in st.query_map(params![coll, f], |r| r.get::<_, String>(0))? {
+                let u = u?;
+                if !out.contains(&u) {
+                    out.push(u);
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    /// Put a set of piles back exactly as `snaps` records them (same uuids,
+    /// members, draft flag; a deleted pile is recreated with its name), and
+    /// delete the piles in `remove`. Exclusive membership still holds: a
+    /// restored frame leaves any other pile, and a pile emptied that way goes.
+    /// This is how an undo or redo of a pile edit is applied.
+    pub fn restore_piles(&self, coll: i64, snaps: &[PileSnap], remove: &[String]) -> Result<()> {
+        for u in remove {
+            self.tx.execute("DELETE FROM piles WHERE uuid=?1 AND collection_id=?2", params![u, coll])?;
+        }
+        for s in snaps {
+            let id: Option<i64> = self
+                .tx
+                .query_row("SELECT id FROM piles WHERE uuid=?1", [&s.uuid], |r| r.get(0))
+                .optional()?;
+            let id = match id {
+                Some(id) => {
+                    self.tx.execute("UPDATE piles SET draft=?2 WHERE id=?1", params![id, s.draft as i64])?;
+                    id
+                }
+                None => {
+                    self.tx.execute(
+                        "INSERT INTO piles(collection_id, uuid, name, draft) VALUES(?1, ?2, ?3, ?4)",
+                        params![coll, s.uuid, s.name, s.draft as i64],
+                    )?;
+                    self.tx.last_insert_rowid()
+                }
+            };
+            self.set_members(id, &s.files)?;
+            self.claim_from_others(coll, id, &s.files)?;
+        }
+        // Piles emptied by the restore (not ones the snapshot itself holds).
+        self.tx.execute(
+            "DELETE FROM piles WHERE collection_id=?1 AND id NOT IN (SELECT DISTINCT pile_id FROM pile_members)",
+            [coll],
+        )?;
         Ok(())
     }
 
