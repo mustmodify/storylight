@@ -905,6 +905,10 @@ function openSettings() {
   $("xmp-sidecars").checked = settings.store_lightroom_sidecars !== false;
   updateTmplPreview();
   refreshClaudeStatus();
+  // Bindings save the moment they are pressed (they are not part of the Save
+  // button's transaction), so this only has to paint the current state.
+  // Defined in library.js, which loads after this file.
+  if (typeof renderKeymapEditor === "function") renderKeymapEditor();
   $("settings").showModal();
 }
 

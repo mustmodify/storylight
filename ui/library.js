@@ -218,6 +218,92 @@ async function setKeyBinding(action, keys) {
   }
 }
 
+// --- the keymap editor (#110) ---------------------------------------------
+// The binding mechanism has existed since the drawer landed, but the only way
+// to reach it was the devtools console, which is not a feature. This is the
+// press-to-bind UI over the same `setKeyBinding`, living in Settings.
+//
+// Deliberately one key per action rather than the list the table can hold:
+// every default that has two (next/prev's arrows, edit's Enter and E) keeps
+// both, and rebinding replaces the *primary* while leaving the rest intact.
+// A full multi-binding editor is SPEC C-9.2 and wants its own screen.
+const KEYMAP_LABELS = {
+  pick: "Pick",
+  reject: "Reject",
+  unflag: "Clear flag",
+  next: "Next frame",
+  prev: "Previous frame",
+  edit: "Open in Develop",
+  back: "Back",
+  cover: "Set as collection cover",
+};
+
+/// How a stored key reads on screen. The table holds DOM `KeyboardEvent.key`
+/// values, which are not all typeable words.
+function keyLabel(k) {
+  return { ArrowRight: "→", ArrowLeft: "←", ArrowUp: "↑", ArrowDown: "↓", Escape: "Esc", Enter: "Enter", " ": "Space" }[k] || k.toUpperCase();
+}
+
+let keymapCapture = null; // the action currently listening for a keypress
+
+function renderKeymapEditor() {
+  const host = $("keymap-editor");
+  if (!host) return;
+  host.innerHTML = Object.keys(KEYMAP_LABELS)
+    .map((act) => {
+      const keys = KEYMAP[act] || [];
+      const extra = keys.slice(1).map(keyLabel).join(" ");
+      return `<div class="keymap-row">
+        <span class="keymap-act">${esc(KEYMAP_LABELS[act])}</span>
+        <button type="button" class="keymap-key${keymapCapture === act ? " capturing" : ""}"
+                data-bind="${act}">${keymapCapture === act ? "press a key…" : esc(keyLabel(keys[0] || "—"))}</button>
+        <span class="keymap-alt">${extra ? `also ${esc(extra)}` : ""}</span>
+      </div>`;
+    })
+    .join("");
+  host.querySelectorAll("[data-bind]").forEach((b) => {
+    b.onclick = () => {
+      keymapCapture = keymapCapture === b.dataset.bind ? null : b.dataset.bind;
+      renderKeymapEditor();
+    };
+  });
+}
+
+/// Capture runs at the CAPTURE phase on the document so it beats the dialog's
+/// own handlers and the app's global shortcuts — otherwise binding "Escape"
+/// would close Settings instead of being recorded, and binding "P" would flag
+/// a photo behind the dialog.
+document.addEventListener(
+  "keydown",
+  (e) => {
+    if (!keymapCapture) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const act = keymapCapture;
+    if (e.key === "Escape") {
+      keymapCapture = null;
+      renderKeymapEditor();
+      return;
+    }
+    // Modifiers alone are not a binding; wait for the real key.
+    if (["Shift", "Control", "Alt", "Meta"].includes(e.key)) return;
+    const k = e.key.length === 1 ? e.key.toLowerCase() : e.key;
+    const clash = Object.entries(KEYMAP).find(
+      ([other, keys]) => other !== act && keys.some((b) => (b.length === 1 ? b.toLowerCase() : b) === k)
+    );
+    if (clash) {
+      // Refuse rather than steal: silently unbinding another action is how a
+      // user ends up with a keyboard that has quietly stopped working.
+      slog(`"${keyLabel(k)}" is already ${KEYMAP_LABELS[clash[0]] || clash[0]} — pick another key`, "warn");
+      return;
+    }
+    keymapCapture = null;
+    setKeyBinding(act, [k, ...(KEYMAP[act] || []).slice(1)]);
+    renderKeymapEditor();
+  },
+  true
+);
+
 function keyAction(e) {
   const k = e.key.length === 1 ? e.key.toLowerCase() : e.key;
   for (const [act, keys] of Object.entries(KEYMAP)) {
@@ -282,15 +368,61 @@ function stackSheets(paths, seed) {
     .join("");
 }
 
+// --- where you were last (#112) ------------------------------------------
+// Library state lived in memory only, so a restart always dropped you at the
+// root — even three thousand frames into a shoot. The last collection is
+// remembered in the catalog and restored the FIRST time you open Library in a
+// session. Not on app start: Welcome is a designed landing screen and this is
+// not the place to override it (that would be JW's call, not this fix's).
+//
+// Restoring is best-effort by design. A remembered folder can be gone, renamed
+// or on an unplugged drive, and the right answer then is the root, silently —
+// the same place you would have landed before this existed.
+let restoredLocation = false;
+
+function rememberLocation() {
+  const path = openCollection && openCollection.path;
+  invoke("ui_location_set", { json: JSON.stringify(path ? { path } : {}) }).catch(() => {});
+}
+
+async function restoreLocationOnce() {
+  if (restoredLocation) return false;
+  restoredLocation = true; // one attempt per session, success or not
+  let saved = null;
+  try {
+    saved = JSON.parse((await invoke("ui_location_get")) || "{}");
+  } catch (_) {
+    return false;
+  }
+  if (!saved || !saved.path) return false;
+  // Ask the backend for the collection rather than trusting the stored blob:
+  // its name, count and dates may all have changed since, and a folder that no
+  // longer exists must not become a card pointing at nothing.
+  try {
+    const c = await invoke("library_describe", { path: saved.path });
+    if (!c || !c.path) return false;
+    await enterCollection(c);
+    slog(`restored last location: ${c.name}`);
+    return true;
+  } catch (e) {
+    slog(`last location no longer available (${saved.path}); showing the library root`);
+    return false;
+  }
+}
+
 async function showLibrary() {
   showView("library");
   if (openCollection) renderCollection();
+  else if (await restoreLocationOnce()) return;
   else await renderLibraryRoot();
 }
 
 async function renderLibraryRoot() {
   setWindowTitle("Library");
   openCollection = null;
+  // After the clear, not before: this records "the root", and going up is an
+  // explicit choice that should survive a restart like any other.
+  rememberLocation();
   undecodable = {};
   $("library-crumbs").innerHTML =
     `<span>Library</span><span style="flex:1"></span>` +
@@ -477,6 +609,8 @@ async function enterCollection(c, focusFrame) {
   selectedGroupings.clear();
   qualityScores = {};
   userScrolled = false; // re-enable auto-follow of the growing edge for this scan
+  restoredLocation = true; // an explicit open supersedes any pending restore
+  rememberLocation();
   libraryCrumbs(c);
   // Start ranking on entry so the winner covers + trophies populate "by default"
   // (chore, cached). When it finishes, the backend's quality/ranked bus message
@@ -1153,6 +1287,8 @@ function renderCollection(keepLoupe = false) {
       </div>` : ""}
       <div class="actions">
         ${flagFilterHtml()}
+        <button type="button" class="btn toggle${autoAdvance ? " on" : ""}" id="auto-advance"
+                title="After picking or rejecting a frame, move to the next one (#83)">Auto-advance</button>
         <label style="display:flex;gap:8px;align-items:center;color:var(--dim)"
                title="How alike frames must look to land in the same draft pile">
           Similarity
@@ -1199,6 +1335,12 @@ function renderCollection(keepLoupe = false) {
   if (ff) ff.onclick = (e) => {
     const b = e.target.closest("[data-filter]");
     if (b) setFlagFilter(b.dataset.filter);
+  };
+  const aa = $("auto-advance");
+  if (aa) aa.onclick = () => {
+    autoAdvance = !autoAdvance;
+    aa.classList.toggle("on", autoAdvance);
+    slog(`auto-advance ${autoAdvance ? "on" : "off"}`);
   };
   const cs = $("check-sharpness");
   if (Object.keys(qualityScores).length) {
@@ -1882,12 +2024,46 @@ async function applyFlag(flag) {
   }
   paintFlags(panel);
   slog(`flag ${flag === 1 ? "pick" : flag === -1 ? "reject" : "clear"}: ${paths.length} frame${paths.length === 1 ? "" : "s"}`);
+  // Auto-advance (#83): culling a pile becomes P P X P instead of alternating
+  // with the arrow keys. Gated on having flagged exactly ONE frame, not on the
+  // selection being empty — `moveFocus` sets the selection to the focused
+  // frame, so after the first advance the selection is never empty again.
+  // Flagging a real multi-frame selection is a deliberate batch, and moving the
+  // cursor afterwards would be surprising.
+  if (autoAdvance && paths.length === 1) advanceAfterFlag();
   try {
     await invoke("library_set_flag", { paths, flag });
   } catch (e) {
     slog(`flag set failed: ${e}`, "error");
     /* best-effort: the optimistic paint stands */
   }
+}
+
+// --- auto-advance culling (#83) -------------------------------------------
+// Off by default: it is exactly wrong when you are re-reviewing your own
+// picks, and a cursor that moves when you did not ask is worse than one that
+// does not move when you wanted it to. Session state, like the flag filter —
+// finding it silently on next launch is a bug report.
+let autoAdvance = false;
+
+/// Step to the next frame that is still VISIBLE. With "Hide rejects" on,
+/// rejecting the focused frame makes it vanish, and every frame between here
+/// and the next keeper may be hidden too — landing on one of those would
+/// strand the cursor somewhere nobody can see. Stops at the end of the pile
+/// rather than rolling into the next one (Lightroom's behaviour, and the pile
+/// boundary is the unit you are actually judging).
+function advanceAfterFlag() {
+  if (!loupeFrames.length || !focusFile) return;
+  const i = loupeFrames.findIndex((f) => f.filename === focusFile);
+  if (i < 0) return;
+  for (let j = i + 1; j < loupeFrames.length; j++) {
+    if (framePasses(loupeFrames[j].path)) {
+      moveFocus(j - i);
+      return;
+    }
+  }
+  // Nothing left below: stay put. The last frame of a pile is a fine place to
+  // stop, and it tells you the pile is done.
 }
 
 // --- flags on the collection grid (#130) --------------------------------
