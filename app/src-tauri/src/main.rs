@@ -369,6 +369,23 @@ struct OpenResult {
     /// decoding the file a second time.
     profile: String,
     profiles: Vec<String>,
+    /// The profile list was not ready yet (the startup DCP scan was still
+    /// running), so `profiles` is only the camera's own; the UI fills the
+    /// picker by calling `list_profiles` with `camera_model`.
+    profiles_pending: bool,
+    camera_model: String,
+}
+
+/// Every colour profile for a camera, for the picker. Waits for the DCP index
+/// if the startup scan has not finished — on a blocking-pool thread, so the
+/// wait holds up nothing but the dropdown's contents.
+#[tauri::command]
+async fn list_profiles(model: String) -> Result<Vec<String>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        storylight_pipeline::profile_names(storylight_pipeline::dcp::for_camera(&model))
+    })
+    .await
+    .map_err(|e| e.to_string())
 }
 
 #[derive(Serialize)]
@@ -600,6 +617,8 @@ fn open_image(
         edit,
         profile: stats.profile.clone(),
         profiles: stats.profiles_available.clone(),
+        profiles_pending: stats.profiles_pending,
+        camera_model: stats.camera_model.clone(),
     })
 }
 
@@ -1481,6 +1500,7 @@ fn main() {
             set_params,
             set_crop_tool,
             set_zoom_panes,
+            list_profiles,
             set_window_title,
             set_viewport_cursor,
             histogram,

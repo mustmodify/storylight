@@ -493,10 +493,22 @@ pub fn for_camera(model: &str) -> HashMap<String, PathBuf> {
     index().get(&want).cloned().unwrap_or_default()
 }
 
+/// Like [`for_camera`], but never waits: `None` while the index is still being
+/// built. A photo open uses this when no DCP profile was asked for — the pixels
+/// come from the camera's own matrix then, and the index only fills the picker,
+/// so the open must not wait on it. It did: on 2026-08-23 the first open after
+/// launch sat 8.8 s behind the below-normal-priority warm-up thread
+/// (principle 4 — an action is never implemented by waiting on a chore).
+pub fn for_camera_if_ready(model: &str) -> Option<HashMap<String, PathBuf>> {
+    let want = model.trim().to_ascii_lowercase();
+    INDEX.get().map(|i| i.get(&want).cloned().unwrap_or_default())
+}
+
+static INDEX: OnceLock<HashMap<String, HashMap<String, PathBuf>>> = OnceLock::new();
+
 /// The one-time index: lowercased camera model → (profile name → path). Built by
 /// parsing every `.dcp` under the search paths exactly once per process.
 fn index() -> &'static HashMap<String, HashMap<String, PathBuf>> {
-    static INDEX: OnceLock<HashMap<String, HashMap<String, PathBuf>>> = OnceLock::new();
     INDEX.get_or_init(|| {
         let mut by_model: HashMap<String, HashMap<String, PathBuf>> = HashMap::new();
         for root in search_paths() {

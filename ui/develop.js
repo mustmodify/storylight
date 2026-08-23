@@ -288,9 +288,24 @@ async function setProfile(name) {
 }
 
 /// Record what an open_image reply says about profiles, and redraw the picker.
+let profilesAsk = 0; // which noteProfile a late list_profiles answer belongs to
+
 function noteProfile(res) {
   currentProfile = res?.profile ?? null;
   availableProfiles = res?.profiles ?? [];
+  // The open did not wait for the startup DCP scan (it never should — the
+  // default profile's pixels don't need it), so the list may come later. Ask
+  // off the open path; a newer photo's open makes the answer stale.
+  const ask = ++profilesAsk;
+  if (res?.profiles_pending && res.camera_model) {
+    invoke("list_profiles", { model: res.camera_model })
+      .then((names) => {
+        if (ask !== profilesAsk || !Array.isArray(names)) return;
+        availableProfiles = names;
+        renderProfilePicker();
+      })
+      .catch(() => {});
+  }
   // The profile REMEMBERED for this photo (#124), which is not the same as the
   // one it just rendered with: `currentProfile` is always set, while this is
   // null until the user has picked one deliberately. Keeping null meaningful

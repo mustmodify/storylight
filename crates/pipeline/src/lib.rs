@@ -216,6 +216,12 @@ pub struct LoadStats {
     /// camera — so the UI can populate a picker without decoding twice.
     pub profile: String,
     pub profiles_available: Vec<String>,
+    /// True when the DCP index was still being built at open time, so
+    /// `profiles_available` holds only the camera's own profile. The UI asks
+    /// again (`dcp::for_camera`, off the open path) to fill the picker.
+    pub profiles_pending: bool,
+    /// "Make Model" as the DCP index keys it — what to ask with.
+    pub camera_model: String,
     pub width: u32,
     pub height: u32,
     /// Full sensor dimensions, before the half-resolution demosaic. The working
@@ -256,8 +262,19 @@ pub struct DecodedRaw {
     orientation: u32,
     profile_name: String,
     profiles_available: Vec<String>,
+    profiles_pending: bool,
+    camera_model: String,
     decode_ms: f32,
     profile_ms: f32,
+}
+
+/// The picker's list: the camera's own profile first, then every DCP for the
+/// camera by name.
+pub fn profile_names(available: std::collections::HashMap<String, std::path::PathBuf>) -> Vec<String> {
+    let mut names: Vec<String> =
+        std::iter::once(color::CAMERA_NEUTRAL.to_string()).chain(available.into_keys()).collect();
+    names[1..].sort();
+    names
 }
 
 /// Uniform for the demosaic compute pass — must match `DemosaicParams` in
@@ -1005,15 +1022,25 @@ impl Viewport {
         // raw developer.
         let t_profile = Instant::now();
         let model = format!("{} {}", raw.clean_make, raw.clean_model);
-        let available = dcp::for_camera(&model);
-        let chosen = profile.filter(|n| *n != color::CAMERA_NEUTRAL).and_then(|n| {
+        let wanted = profile.filter(|n| *n != color::CAMERA_NEUTRAL);
+        // Only a named DCP needs the index for its pixels; the default does
+        // not, so it takes whatever the index has *now* and never waits for
+        // the startup scan (see `dcp::for_camera_if_ready`). The picker learns
+        // the rest later via `profiles_pending`.
+        let (available, profiles_pending) = if wanted.is_some() {
+            (dcp::for_camera(&model), false)
+        } else {
+            match dcp::for_camera_if_ready(&model) {
+                Some(a) => (a, false),
+                None => (Default::default(), true),
+            }
+        };
+        let chosen = wanted.and_then(|n| {
             let d = dcp::read(available.get(n)?).ok()?;
             color::ColorProfile::from_dcp(&d, 0)
         });
         let prof = chosen.unwrap_or_else(|| color::camera_neutral(&raw));
-        let mut profile_names: Vec<String> =
-            std::iter::once(color::CAMERA_NEUTRAL.to_string()).chain(available.into_keys()).collect();
-        profile_names[1..].sort();
+        let profile_names = profile_names(available);
         let profile_ms = t_profile.elapsed().as_secs_f32() * 1000.0;
         let (look_data, _) = pack_look(&prof);
         let uniform = demosaic_uniform(&raw, w, h, &prof);
@@ -1034,6 +1061,8 @@ impl Viewport {
             orientation,
             profile_name: prof.name.clone(),
             profiles_available: profile_names,
+            profiles_pending,
+            camera_model: model,
             decode_ms,
             profile_ms,
         })
@@ -1210,6 +1239,8 @@ impl Viewport {
         Ok(LoadStats {
             profile: d.profile_name.clone(),
             profiles_available: d.profiles_available.clone(),
+            profiles_pending: d.profiles_pending,
+            camera_model: d.camera_model.clone(),
             width: w,
             height: h,
             orientation: d.orientation,
@@ -1358,6 +1389,8 @@ impl Viewport {
         Ok(LoadStats {
             profile: "sRGB".to_string(),
             profiles_available: Vec::new(),
+            profiles_pending: false,
+            camera_model: String::new(),
             width: w,
             height: h,
             orientation,

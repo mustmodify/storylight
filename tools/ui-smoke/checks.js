@@ -221,6 +221,16 @@
     noteProfile({ profile: "Camera", profiles: [], display_aspect: 1.5, edit: null });
     ok("opening a photo with no stored profile does not inherit the last one", developState.profile === null, String(developState.profile));
 
+    // An open that did not wait for the DCP scan says so; the picker then asks
+    // for the list itself rather than staying at just the camera's profile.
+    const asks = () => window.__SL_CALLS.filter((c) => c.cmd === "list_profiles");
+    const n0 = asks().length;
+    noteProfile({ profile: "Camera", profiles: ["Camera"], display_aspect: 1.5, edit: null, profiles_pending: false, camera_model: "Canon EOS R5" });
+    ok("a complete profile list asks for nothing more", asks().length === n0);
+    noteProfile({ profile: "Camera", profiles: ["Camera"], display_aspect: 1.5, edit: null, profiles_pending: true, camera_model: "Canon EOS R5" });
+    const a = asks();
+    ok("a pending profile list is fetched for that camera", a.length === n0 + 1 && a[a.length - 1].args.model === "Canon EOS R5", JSON.stringify(a.slice(n0)));
+
     applyDevelop(null);
     ok("a reset does not clear the profile", developState.profile === null);
     developState.profile = "Adobe Standard";
