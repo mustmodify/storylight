@@ -1,0 +1,67 @@
+// A fake `window.__TAURI__` for the smoke harness.
+//
+// Every command the front end calls answers with the smallest shape that keeps
+// the UI honest, and every call is recorded so a check can assert what the UI
+// *asked the backend to do* — which is usually the thing worth asserting.
+// Unknown commands resolve to null rather than throwing: the point is to
+// exercise UI logic, not to model the backend.
+window.__SL_CALLS = [];
+
+const CANNED = {
+  // Enough of an OpenResult that develop.js can set up a photo.
+  open_image: {
+    width: 4000,
+    height: 3000,
+    display_aspect: 4 / 3,
+    full_width: 8000,
+    full_height: 6000,
+    decode_ms: 1,
+    edit: null,
+    profile: "Camera",
+    profiles: ["Camera", "Adobe Standard"],
+  },
+  set_params: { latency_ms: 1 },
+  histogram: { r: new Array(256).fill(0), g: new Array(256).fill(0), b: new Array(256).fill(0), luma: new Array(256).fill(0) },
+  settings_get: {
+    library_root: "E:/Photography",
+    folder_template: "{yyyy}/{name}",
+    gap_secs: 3600,
+    verify_after_copy: true,
+    store_lightroom_sidecars: true,
+  },
+  library_collections: [],
+  library_flags: {},
+  library_dims: {},
+  home_data: { recent_collections: [], random_piles: [], recent_photos: [], has_any: false },
+  collection_image_counts: [],
+  library_undecodable: {},
+  tasks_list: [],
+  keymap_get: null,
+  ui_location_get: null,
+  startup_error: null,
+  claude_code_status: { installed: false },
+};
+
+window.__TAURI__ = {
+  core: {
+    invoke(cmd, args) {
+      window.__SL_CALLS.push({ cmd, args });
+      return Promise.resolve(
+        Object.prototype.hasOwnProperty.call(CANNED, cmd) ? CANNED[cmd] : null
+      );
+    },
+  },
+  event: {
+    // Nothing fires by default; a check can call window.__SL_EMIT(topic, payload).
+    listen(topic, fn) {
+      (window.__SL_LISTENERS[topic] || (window.__SL_LISTENERS[topic] = [])).push(fn);
+      return Promise.resolve(() => {
+        window.__SL_LISTENERS[topic] = (window.__SL_LISTENERS[topic] || []).filter((f) => f !== fn);
+      });
+    },
+  },
+  dialog: { open: () => Promise.resolve(null) },
+};
+window.__SL_LISTENERS = {};
+window.__SL_EMIT = (topic, payload) =>
+  (window.__SL_LISTENERS[topic] || []).forEach((f) => f({ payload }));
