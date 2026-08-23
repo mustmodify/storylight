@@ -1,0 +1,275 @@
+[
+  {
+    "name": "current_screen_type",
+    "description": "Report which screen the running Storylight app is currently showing: 'welcome' (Home), 'import', 'collections' (the library root list), 'collection' (one collection open), 'stack' (a pile drawer open over a collection), or 'develop'. Returns 'unknown' with the reason when the app is not running or has not reported yet.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {},
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "list_collections",
+    "description": "List the collections (shoots) in the Storylight catalog with the id each is addressed by. Start here to get a collection_id.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {},
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "list_catalog_sheets",
+    "description": "List the contact sheets available for a collection - one per stack (pile), with its stack_id, name and frame count. Pass a stack_id to get_sheet to see the images. Both draft stacks (the clustering pass's suggestions) and kept stacks (ones the user named, merged or carved) are stored, so both are listed and addressable; a re-cluster may replace draft stacks, so a draft's stack_id can go stale.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "collection_id": {
+          "type": "string",
+          "description": "The collection's id from list_collections (a uuid)."
+        }
+      },
+      "required": [
+        "collection_id"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "list_capture_times",
+    "description": "For one collection, compare each frame's EXIF capture time against its filesystem mtime, and say whether any difference looks like a copy or like a camera set to another clock. Storylight shows a collection's dates from EXIF capture time once its camera-info pass has run, and falls back to mtime before that; mtime is correct for anything imported from a card (the camera stamps it) and wrong for anything that arrived by a plain copy, a Lightroom export or a restore. Pile time-ordering still uses mtime. Read-only: this diagnoses a wrong date on a tile, it does not change any file.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "collection_id": {
+          "type": "string",
+          "description": "The collection's id from list_collections (a uuid)."
+        },
+        "limit": {
+          "type": "integer",
+          "description": "How many frames to list individually (default 20). The drift summary always covers the whole collection."
+        }
+      },
+      "required": [
+        "collection_id"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "get_sheet",
+    "description": "Render a contact sheet and return it as an image plus a text key mapping each numbered tile to its filename. Three ways to choose the frames: a stack (stack_id, from list_catalog_sheets); chosen frames (collection_id + filenames); or a sample across a whole collection (collection_id alone, optionally with stride = every Nth frame) - the fast way to survey a shoot without opening files. Tiles are numbered in reading order; refer to frames by that number or by filename. Existing pick/reject flags are drawn on each tile. At most `count` tiles per sheet; when more remain the key says which offset fetches the next sheet.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "stack_id": {
+          "type": "string",
+          "description": "A stack's id from list_catalog_sheets (a uuid). Use this OR collection_id."
+        },
+        "collection_id": {
+          "type": "string",
+          "description": "A collection's id from list_collections (a uuid). Alone it samples the collection; with filenames it shows exactly those."
+        },
+        "filenames": {
+          "type": "array",
+          "description": "With collection_id: the frames to show, in this order (e.g. '_T1A7392.CR3').",
+          "items": {
+            "type": "string"
+          }
+        },
+        "stride": {
+          "type": "integer",
+          "description": "With collection_id and no filenames: show every Nth frame (in filename order). Omit to spread `count` tiles evenly across the whole collection."
+        },
+        "count": {
+          "type": "integer",
+          "description": "Most tiles on one sheet (default 30, max 60). Vision models downscale an upload to ~1.15 MP, so fewer tiles means more detail each; 12-20 is good for judging expressions."
+        },
+        "offset": {
+          "type": "integer",
+          "description": "Page on: skip this many frames (for a sample, the index of the first sampled frame). The key tells you the next offset."
+        },
+        "tile": {
+          "type": "integer",
+          "description": "Pixel size of each tile (default 420)."
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "search_by_tag",
+    "description": "Find photos carrying a tag, derived from what Storylight's index passes read — no model needed. CAMERA-FACT tags (from EXIF): 'wide'/'tall' (orientation), 'wide-angle'/'telephoto' (focal length), 'low-light' (high ISO), 'long-exposure'/'action' (shutter), 'daylight'/'night' (capture hour). DEVELOP-STATE tags (measured from the preview, i.e. how the frame looks as shot): 'underexposed'/'overexposed', 'blown-highlights'/'crushed-blacks', 'flat'/'high-contrast', 'low-key'/'high-key', 'muted'/'vivid', 'warm-cast'/'cool-cast'. Pass a collection_id to scope to one shoot, or omit it for the whole catalog. Read-only. Tags exist only for collections opened in the app at least once (the passes run in the background on open).",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "collection_id": {
+          "type": "string",
+          "description": "Optional collection uuid (from list_collections) to scope the search; omit to search every collection."
+        },
+        "limit": {
+          "type": "integer",
+          "description": "How many matching photos to list (default 50). The total count is always reported."
+        },
+        "tag": {
+          "type": "string",
+          "description": "Camera-fact: wide, tall, wide-angle, telephoto, low-light, long-exposure, action, daylight, night. Develop-state: underexposed, overexposed, blown-highlights, crushed-blacks, flat, high-contrast, low-key, high-key, muted, vivid, warm-cast, cool-cast."
+        }
+      },
+      "required": [
+        "tag"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "rank_stack",
+    "description": "Rank one stack's (pile's) frames best-first by their composite rank_score and flag the suggested winner. rank_score (0-4) weights sharpness .60 / exposure .20 / contrast .12 / colourfulness .08 (docs/design/best-of-stack.md); it separates two acceptable frames ('which is best?'), unlike the acceptability score ('is it usable?'), which is shown alongside. Use it to pick the keeper out of a burst. Reads the frame files (with a cached sharpness read), so a cold cache on a large pile can take a few seconds.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "limit": {
+          "type": "integer",
+          "description": "How many frames to list (default 100)."
+        },
+        "stack_id": {
+          "type": "string",
+          "description": "The stack's id from list_catalog_sheets (a uuid)."
+        }
+      },
+      "required": [
+        "stack_id"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "get_frame_metrics",
+    "description": "Report the quality metrics for one or more named frames in a collection: the acceptability score (0-4, the weakest-issue 'is it usable?' number) with its issue breakdown (e.g. 'soft'), plus the ranking sub-scores (sharpness, exposure, contrast, colourfulness) and the composite rank_score. Use it to check whether a specific frame is sharp/usable before adding it to a selection. Decodes each frame (cached). With several frames the reply opens with a grade histogram of their acceptability, useful for choosing render_frames' min_score.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "collection_id": {
+          "type": "string",
+          "description": "The collection's id from list_collections (a uuid)."
+        },
+        "filenames": {
+          "type": "array",
+          "description": "Frame filenames within the collection (e.g. '_T1A7392.CR3').",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "required": [
+        "collection_id",
+        "filenames"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "list_frames",
+    "description": "List a collection's frames with their pick/reject flag and camera-fact tags (wide/tall/low-light/night), optionally filtered by flag. Fast - catalog only, no image decode - so use it to enumerate or filter a shoot programmatically, then get per-frame quality from get_frame_metrics or rank_stack. Flags and tags exist only after the collection has been opened in the app at least once.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "collection_id": {
+          "type": "string",
+          "description": "The collection's id from list_collections (a uuid)."
+        },
+        "flag": {
+          "type": "string",
+          "description": "Filter: 'pick', 'reject', 'unflagged', or 'any' (default)."
+        },
+        "limit": {
+          "type": "integer",
+          "description": "How many frames to list (default 200). The total is always reported."
+        }
+      },
+      "required": [
+        "collection_id"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "render_frames",
+    "description": "Export named frames as orientation-corrected JPEGs at a chosen size, written to a directory, returning the written file paths. This is an image-processing verb (there is no resource behind 'render at this size'). Uses the camera's embedded preview where present, else a raw decode; never upscales past the source. Handy for pulling web-ready copies of your picks straight out of the raws. Pass min_score to hold back frames whose acceptability score (0-4, the weakest-issue 'is it usable?' number - today sharpness) is below it: they are not written, the reply names each one and why, and shows a grade histogram of all the requested frames. 2.0 (a C) is a sensible bar for an album; see get_frame_metrics for the spread first.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "collection_id": {
+          "type": "string",
+          "description": "The collection's id from list_collections (a uuid)."
+        },
+        "filenames": {
+          "type": "array",
+          "description": "Frame filenames within the collection to render.",
+          "items": {
+            "type": "string"
+          }
+        },
+        "long_edge": {
+          "type": "integer",
+          "description": "Longest-edge pixels of each output (default 2048; never upscales past the source preview)."
+        },
+        "out_dir": {
+          "type": "string",
+          "description": "Directory to write the JPEGs into (created if needed). Defaults to a temp folder; the reply lists the absolute paths."
+        },
+        "min_score": {
+          "type": "number",
+          "description": "Optional quality gate, 0-4: skip frames whose acceptability is below this and report them. Omit to render everything."
+        }
+      },
+      "required": [
+        "collection_id",
+        "filenames"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "update_frame",
+    "description": "Update fields on one or more frames, given as an `updates` patch object so the tool stays extensible (more fields later without a new signature). Today `updates` supports flag: 'pick', 'reject', or null to clear - the P/X/U cull, from an assistant; any other key is reported, not applied. Writes the catalog flag (queued for the XMP sidecar) and fires the same event the culling UI does, so a running app repaints; reversible. This is the one MCP tool that changes your library - use it only when you mean to.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "collection_id": {
+          "type": "string",
+          "description": "The collection's id from list_collections (a uuid)."
+        },
+        "filenames": {
+          "type": "array",
+          "description": "Frame filenames within the collection to update.",
+          "items": {
+            "type": "string"
+          }
+        },
+        "sequence_id": {
+          "type": "string",
+          "description": "Optional: a GUID sequence id (from a prior update_frame reply) to chain related changes onto one sequence; if omitted, a fresh one is minted."
+        },
+        "updates": {
+          "type": "object",
+          "description": "Fields to set on each frame. Supported now: flag. Unknown fields are reported, not applied.",
+          "properties": {
+            "flag": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "'pick', 'reject', or null (also 'clear'/'unflagged') to remove the flag."
+            }
+          }
+        }
+      },
+      "required": [
+        "collection_id",
+        "filenames",
+        "updates"
+      ],
+      "additionalProperties": false
+    }
+  }
+]
