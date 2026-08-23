@@ -879,9 +879,9 @@ function renderGroupActions() {
   }
   host.hidden = false;
   host.innerHTML =
-    `<button type="button" class="geo-btn" id="group-reset"
+    `<button type="button" class="btn-secondary" id="group-reset"
              title="Put every control in this group back to its default">Reset</button>` +
-    `<button type="button" class="geo-btn${bypassTab ? " on" : ""}" id="group-bypass"
+    `<button type="button" class="btn-secondary${bypassTab ? " on" : ""}" id="group-bypass"
              title="Hold this group back from the picture, so you can see what it was doing">${bypassTab ? "After" : "Before"}</button>`;
   $("group-reset").onclick = resetGroup;
   $("group-bypass").onclick = toggleBypass;
