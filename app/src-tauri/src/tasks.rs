@@ -499,6 +499,33 @@ fn gate(resource: Resource, class: Class) {
     }
 }
 
+/// The pause a heavy **action** takes between its units of work (one file of an
+/// import) for a given health band. An action is never held back the way the
+/// [`gate`] holds a chore, because the user asked for it. Under pressure it
+/// gives up speed instead (JW 2026-08-23: "Better do it slowly but not as a
+/// chore"). Nothing at green/yellow/teal/unknown, a short pause at orange, and
+/// a longer one at red, so it always finishes, just slower.
+fn pace_for(band: Band) -> Duration {
+    match band {
+        Band::Red => Duration::from_millis(500),
+        Band::Orange => Duration::from_millis(200),
+        _ => Duration::ZERO,
+    }
+}
+
+/// Pause a heavy action as its resource's current health calls for (see
+/// [`pace_for`]). Call it between units of work, on a blocking thread.
+pub fn pace(resource: Resource) {
+    let band = match crate::health::latest() {
+        Some(h) => gate_score(&h, resource).band(),
+        None => Band::Unknown,
+    };
+    let d = pace_for(band);
+    if !d.is_zero() {
+        std::thread::sleep(d);
+    }
+}
+
 /// Run a blocking unit of work on the standard executor and register it.
 ///
 /// The closure returns `anyhow::Result<T>` — every task is fallible, and its
@@ -579,6 +606,17 @@ mod gate_tests {
         for _ in [0u64, 19, 20, 21, 60, 15 * 60, 24 * 3600, 365 * 24 * 3600] {
             assert_eq!(gate_action(Band::Red), GateAction::WaitRed, "a chore at red was admitted");
         }
+    }
+
+    #[test]
+    fn a_paced_action_slows_under_pressure_but_never_stops() {
+        // JW 2026-08-23: an import is user-initiated, so red slows it, never holds it.
+        for b in [Band::Teal, Band::Green, Band::Yellow, Band::Unknown] {
+            assert_eq!(pace_for(b), Duration::ZERO, "band {b:?} runs at full speed");
+        }
+        assert!(pace_for(Band::Orange) > Duration::ZERO);
+        assert!(pace_for(Band::Red) > pace_for(Band::Orange), "red slows more than orange");
+        assert!(pace_for(Band::Red) <= Duration::from_secs(1), "a pause, not a wait");
     }
 
     #[test]

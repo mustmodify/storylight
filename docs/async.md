@@ -249,7 +249,10 @@ pause pipe was a stopgap for.
   dismissable banner saying background work is on hold. A gated chore publishes
   `gate/wait` / `gate/admit` so the throttling is visible in the panel. The
   background chores that route through `run_blocking` — the sharpness pass, the
-  EXIF read, image stats and import — are gated today. Still deferred (the scheduler pass, #45/#46): the
+  EXIF read and image stats — are gated today. Import is an **action** (JW
+  2026-08-23: the user asked for it), so it is never held at red. Instead it is
+  **paced**: `tasks::pace` pauses it between files, 200 ms at orange and 500 ms
+  at red, so it gives up speed rather than its turn. Still deferred (the scheduler pass, #45/#46): the
   AIMD cap on an endogenous signal (O2/O3), per-resource *queues* with an action
   lane, and mid-flight cooperative throttling of the interactive grouping scan
   (§6 — the scan runs ungated for now, since it's what the user is watching

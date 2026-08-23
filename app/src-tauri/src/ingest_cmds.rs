@@ -225,13 +225,22 @@ pub async fn ingest_import(
             kind: "import",
             label: import_label,
             resource: crate::tasks::Resource::Io,
-            class: crate::tasks::Class::Chore,
+            // The user asked for this import, so it's an action: never held at
+            // red like a chore. It slows down instead (pace, below). JW 2026-08-23.
+            class: crate::tasks::Class::Action,
             total: total_shots,
         },
         move || {
-            ing::import_group(&key2, &shots, &dest2, verify, |p| {
-                let _ = app2.emit("ingest://progress", p);
-            })
+            ing::import_group(
+                &key2,
+                &shots,
+                &dest2,
+                verify,
+                |p| {
+                    let _ = app2.emit("ingest://progress", p);
+                },
+                || crate::tasks::pace(crate::tasks::Resource::Io),
+            )
             .map_err(|e| anyhow::anyhow!(e.to_string()))
         },
     )
