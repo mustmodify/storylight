@@ -117,8 +117,8 @@ function openDecodeMenu(badge) {
     ev.stopPropagation();
     menu.remove();
     try {
-      const res = await invoke("library_set_flag", { paths: [full], flag: -1 });
-      Object.assign(flags, res);
+      // The flag/changed fact repaints it (see the Bus.on("flag/changed") below).
+      await Bus.request("flag/set", { paths: [full], flag: -1 });
       slog(`flagged undecodable file as rejected: ${file}`);
       if (openCollection) renderCollectionLive(true);
     } catch (err) {
@@ -2031,12 +2031,10 @@ async function applyFlag(flag) {
   // Flagging a real multi-frame selection is a deliberate batch, and moving the
   // cursor afterwards would be surprising.
   if (autoAdvance && paths.length === 1) advanceAfterFlag();
-  try {
-    await invoke("library_set_flag", { paths, flag });
-  } catch (e) {
-    slog(`flag set failed: ${e}`, "error");
-    /* best-effort: the optimistic paint stands */
-  }
+  // A request, not a call: the flag receiver applies it and records it for
+  // undo. The optimistic paint above is what you see; the receiver's
+  // flag/changed fact confirms it.
+  Bus.request("flag/set", { paths, flag }).catch((e) => slog(`flag set failed: ${e}`, "error"));
 }
 
 // --- auto-advance culling (#83) -------------------------------------------
@@ -2125,13 +2123,51 @@ async function applyGridFlag(flag, keys) {
   paintGridFlags();
   applyFlagFilter();
   slog(`flag ${flag === 1 ? "pick" : flag === -1 ? "reject" : "clear"}: ${paths.length} frame${paths.length === 1 ? "" : "s"} (grid)`);
+  Bus.request("flag/set", { paths, flag }).catch((e) => slog(`grid flag set failed: ${e}`, "error"));
+}
+
+// Every flag change, whoever made it — this screen, Claude over MCP, an undo or
+// a redo — arrives as one flag/changed fact. Repaint from it, so the screen
+// always shows what the catalog now holds. Keys are canonical paths, the same
+// keys library_flags returns.
+if (window.Bus) window.Bus.on("flag/changed", (p) => {
+  if (!p || !Array.isArray(p.changes)) return;
+  for (const c of p.changes) {
+    const k = String(c.path).toLowerCase();
+    if (c.after === 0) delete flagMap[k];
+    else flagMap[k] = c.after;
+  }
+  const panel = document.querySelector(".stack-loupe .frame-panel");
+  if (panel) paintFlags(panel);
+  paintGridFlags();
+  applyFlagFilter();
+});
+
+// Undo / redo for the library (JW, 2026-08-23): one history for the library,
+// one per image in Develop (which keeps its own Ctrl+Z there). Ctrl+Z steps back
+// the newest change whoever made it; it's a request, and the flag/changed fact
+// above repaints whatever it touched.
+async function stepLibraryHistory(redo) {
   try {
-    await invoke("library_set_flag", { paths, flag });
+    const r = await Bus.request(redo ? "history/redo" : "history/undo", { scope: "library" });
+    const verb = redo ? "redo" : "undo";
+    if (r.status === "applied") slog(`${verb}: ${r.label}`);
+    else if (r.status === "conflict") slog(`can't ${verb} "${r.label}": those photos changed since, so it was dropped`, "error");
+    else slog(`nothing to ${verb}`);
   } catch (e) {
-    slog(`grid flag set failed: ${e}`, "error");
-    /* best-effort: the optimistic paint stands */
+    slog(`${redo ? "redo" : "undo"} failed: ${e}`, "error");
   }
 }
+
+window.addEventListener("keydown", (e) => {
+  const lib = document.getElementById("view-library");
+  if (!lib || !lib.classList.contains("active")) return;
+  if (!(e.ctrlKey || e.metaKey)) return;
+  if (e.target.matches("input, textarea")) return;
+  const k = e.key.toLowerCase();
+  if (k === "z" && !e.shiftKey) { e.preventDefault(); stepLibraryHistory(false); }
+  else if ((k === "z" && e.shiftKey) || k === "y") { e.preventDefault(); stepLibraryHistory(true); }
+});
 
 /// Right-click a grid card: flag the selection (pick/reject/clear), rename this
 /// pile or single (the single's only naming UI — #129), and merge when 2+ are

@@ -72,6 +72,16 @@
         /* the UI must never throw on a publish */
       }
     },
+
+    /// Send a request — work that must happen, done by the one receiver for
+    /// `topic` (e.g. "flag/set"). Resolves with the receiver's reply payload,
+    /// rejects with its error. The request is handed over before this returns
+    /// its promise, in call order, so P then X on one frame lands as X; the
+    /// caller may ignore the promise if it only needs the send to happen.
+    request(topic, payload = null) {
+      const sent = invoke("bus_request", { topic: String(topic), payload });
+      return sent.then((id) => invoke("bus_await", { id }));
+    },
   };
 
   // -- the message-review panel (Ctrl+Shift+M) -----------------------------

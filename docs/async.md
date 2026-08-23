@@ -217,7 +217,12 @@ pause pipe was a stopgap for.
 - **Producers.** The grouping scan publishes its lifecycle (`scan/start`,
   `scan/paused`, `scan/resumed`, `scan/done`, `scan/failed`), the task registry
   publishes `task/started` / `task/{done,error}`, and the library actions
-  publish their completion: `flag/set`, `pile/updated`, `pile/named`,
+  publish their completion. **These are announcements after a direct call, not
+  messaging** — the action itself is still a Tauri command that does the work.
+  The exception, since 2026-08-23, is flags: `flag/set` is a *request* handled
+  by one receiver, which publishes the `flag/changed` fact and records undo
+  (@docs/design/messaging.md); the rest move the same way. The announcements:
+  `pile/updated`, `pile/named`,
   `pile/merged`, `pile/split`, `pile/created`, `pile/dissolved`, `pile/reset`,
   `collection/cover`, `file/recycled`, and `develop/saved`. All milestone
   transitions — one message per user gesture (a whole rubber-band flag is one

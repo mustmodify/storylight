@@ -8,6 +8,7 @@ mod applog;
 mod bus_bridge;
 mod health;
 mod mcp;
+mod mutations;
 mod ingest_cmds;
 mod library_cmds;
 mod tasks;
@@ -1374,6 +1375,9 @@ fn main() {
                     let ctx = mcp::McpCtx { catalog: catalog.clone(), screen: screen.clone() };
                     std::thread::spawn(move || mcp::serve_pipe(ctx));
                 }
+                // Changes to the user's data are requests with one receiver
+                // each; register them before anything can send one.
+                mutations::init(catalog.clone());
                 app.manage(UiScreen(screen));
                 app.manage(CatalogState(catalog));
                 app.manage(DrainLock(drain_lock));
@@ -1419,6 +1423,8 @@ fn main() {
             ui_location_set,
             tasks_list,
             bus_bridge::bus_publish,
+            bus_bridge::bus_request,
+            bus_bridge::bus_await,
             ingest_cmds::ingest_devices,
             ingest_cmds::ingest_settings,
             ingest_cmds::ingest_save_settings,
@@ -1447,7 +1453,6 @@ fn main() {
             library_cmds::library_split_grouping,
             library_cmds::library_flags,
             library_cmds::library_dims,
-            library_cmds::library_set_flag,
             library_cmds::home_data,
             library_cmds::collection_image_counts,
             library_cmds::record_recent_collection,

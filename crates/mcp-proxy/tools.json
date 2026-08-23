@@ -231,7 +231,7 @@
   },
   {
     "name": "update_frame",
-    "description": "Update fields on one or more frames, given as an `updates` patch object so the tool stays extensible (more fields later without a new signature). Today `updates` supports flag: 'pick', 'reject', or null to clear - the P/X/U cull, from an assistant; any other key is reported, not applied. Writes the catalog flag (queued for the XMP sidecar) and fires the same event the culling UI does, so a running app repaints; reversible. This is the one MCP tool that changes your library - use it only when you mean to.",
+    "description": "Update fields on one or more frames, given as an `updates` patch object so the tool stays extensible (more fields later without a new signature). Today `updates` supports flag: 'pick', 'reject', or null to clear - the P/X/U cull, from an assistant; any other key is reported, not applied. Sends the same request the culling UI does: the catalog flag is written (queued for the XMP sidecar), a running app repaints, and the change is recorded in the library history so `undo` (or Ctrl+Z) reverses it. This is the one MCP tool that changes your library - use it only when you mean to.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -269,6 +269,52 @@
         "filenames",
         "updates"
       ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "list_history",
+    "description": "List the undo history of the library, newest first: each change (e.g. 'Pick 3 frames', 'Claude: Reject 12 frames'), who made it, and whether it is applied or undone (redo-able). Kept across restarts. Today it covers pick/reject flags; more kinds of change join as they move onto messaging.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "limit": {
+          "type": "integer",
+          "description": "How many entries (default 20)."
+        },
+        "scope": {
+          "type": "string",
+          "description": "Which history: 'library' (default)."
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "undo",
+    "description": "Undo the newest applied change in the library history - whoever made it, you or the user - exactly as Ctrl+Z in the app does. Refuses (and drops that step) if any photo it touches was changed since by something outside the history, rather than overwrite the newer change. This changes the library.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "scope": {
+          "type": "string",
+          "description": "Which history: 'library' (default)."
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "redo",
+    "description": "Re-apply the most recently undone change in the library history, as Ctrl+Shift+Z does. Only possible until a new change is made. This changes the library.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "scope": {
+          "type": "string",
+          "description": "Which history: 'library' (default)."
+        }
+      },
       "additionalProperties": false
     }
   }

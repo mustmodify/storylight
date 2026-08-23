@@ -1,0 +1,93 @@
+# Messaging for changes, and undo
+
+Status: **flags converted and undoable (2026-08-23)**; pile edits, names,
+labels and Develop still to move. Code: `crates/bus` (Requests),
+`app/src-tauri/src/mutations/`, schema v13 (`crates/catalog/src/schema.rs`).
+
+## Why this exists
+
+JW asked for messaging "so we could have async": work *happens* by messages —
+a sender posts a request and carries on, a receiver does the work, the result
+comes back as a message. What the 2026-08-16 work built was a broadcast
+**notification** bus (`crates/bus`), and "converting actions to messaging"
+only added announcements after still-direct calls. Only `control/pause` was
+genuinely message-driven. That gap was found on 2026-08-23, and this is the fix
+(JW chose option 2 of four: *messaging for changes, the bus stays for notices*).
+
+## Two kinds of message
+
+| | Broadcast (facts) | Request (work) |
+|---|---|---|
+| Example | `flag/changed`, `scan/done` | `flag/set`, `history/undo` |
+| Who handles it | every subscriber | exactly **one** receiver |
+| Delivery | best-effort; drops when flooded | **never dropped** (unbounded inbox) |
+| Order | publish order | FIFO per receiver, own thread |
+| Answer | none | reply `<topic>/done` or `/failed`, `reply_to` = request id |
+
+Every message has an `id` (v4 GUID). A request's reply goes to the sender that
+waits for it over a private channel (reliable), and is also broadcast so the
+log and the Ctrl+Shift+M panel see it.
+
+- **Rust:** `bus().receive(topic, handler)` registers the receiver (a second
+  receiver for the same topic panics at startup — a wiring bug).
+  `bus().request(msg)` sends; `bus().call(msg, timeout)` sends and waits.
+- **JS:** `Bus.request(topic, payload)` returns a promise of the reply. Under
+  it, `bus_request` is a *synchronous* Tauri command (they run in call order,
+  which is what keeps P-then-X in order) and `bus_await` collects the reply.
+- **MCP** tools send the same requests the UI does (`update_frame` →
+  `flag/set`), so there is one code path per change.
+
+## A mutation, end to end (flags)
+
+```
+UI (P key) ── Bus.request("flag/set", {paths, flag}) ──┐   paints optimistically
+MCP update_frame ── bus().call("flag/set", …) ─────────┤
+                                                        ▼
+                      mutations::flag receiver (own thread, FIFO)
+                        one catalog transaction:
+                          read old flag · write new · last_change[photo,flag] = msg id
+                          history += {scope: library, msg_id, before/after}
+                        publish flag/changed {changes, by: msg id}
+                        reply flag/set/done {changes}
+                                                        ▼
+        UI repaints from flag/changed · sidecar drain wakes · log/panel record it
+```
+
+## Undo (JW's decisions, 2026-08-23)
+
+- **Old state is recorded on the receiver end** (JW), in the same transaction
+  as the change, so a change and its undo record can't disagree.
+- **Conflict check by message id** (JW): each photo remembers the id of the last
+  message that changed each field (`last_change`, keyed by photo *and* field so
+  a Develop edit never blocks a flag undo). An undo applies only if every photo
+  it touches still names the entry's message. Each recorded change also keeps
+  the id of the message *before* it on that photo; undo puts that id back and
+  redo requires it, so five changes to one frame unwind and rewind one step at
+  a time. If a photo names anything else, something changed it
+  since; the entry can never apply again, so it is **dropped and reported**
+  rather than overwriting the newer change. (Dropping, rather than blocking the
+  stack forever, is Claude's choice — reverse it if a stuck-but-visible entry
+  reads better.) A sidecar seed that changes a flag stamps that photo
+  with a fresh id, so neither an undo nor a redo overwrites it.
+- **Two histories** (JW): one for the **library**, one **per image** for
+  Develop. Develop still has its own in-memory undo; moving it onto a per-image
+  scope (`image:<path>`) is the next step and absorbs TODO #81.
+- **Kept across restarts** (JW): the `history` table, newest 500 per scope
+  (`HISTORY_CAP` — Claude's number, just a bound).
+- **Ctrl+Z undoes the newest entry whoever made it** (JW: "whichever is less
+  code"). Assistant entries are labelled ("Claude: Reject 12 frames").
+- **Auto (draft) piles are not undoable** (JW: fine). Draft piles are not
+  normally rebuilt (JW's correction).
+- **No history panel yet, but on MCP now** (JW): `list_history`, `undo`, `redo`.
+- Redo: Ctrl+Shift+Z / Ctrl+Y; any new change ends the redo stack.
+
+## Not done yet (in order)
+
+1. Pile edits (`library_update_pile`, name, cover, split/merge leftovers) →
+   requests + history.
+2. Develop → per-image history scope (replaces the in-memory snapshots; #81).
+3. Colour labels, recycle (Recycle Bin already covers undo there), import
+   (not undoable by design).
+4. The history panel, when JW wants it — it reads the same `history` rows the
+   MCP tool does.
+5. Bus health: surface `dropped()` and log slow broadcast subscribers.

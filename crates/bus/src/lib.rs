@@ -48,10 +48,37 @@
 //! The process-wide [`bus()`] is the handle nearly everything uses (mirroring
 //! the `tasks`/`metrics` globals in the shell); [`Bus::new`] builds an isolated
 //! instance for tests.
+//!
+//! ## Requests: work that happens by message
+//!
+//! Broadcast is for *facts* ("12 frames were flagged"). Work that must happen —
+//! a change to the user's data — is a **request**: a message sent to the **one
+//! receiver** registered for its topic ([`Bus::receive`]). The sender does not
+//! call the receiver and does not wait unless it chooses to; the receiver does
+//! the work on its own thread and answers with a **reply** message
+//! (`<topic>/done` or `<topic>/failed`, `reply_to` = the request's `id`).
+//!
+//! Requests are held to a stronger contract than broadcast, because losing one
+//! loses the user's action:
+//! - **Never dropped.** Each receiver has its own unbounded inbox; `request`
+//!   only fails if nobody is registered for the topic.
+//! - **In order.** One thread per receiver, first in first out, so P then X on
+//!   the same frame lands as X.
+//! - **Isolated.** A slow receiver backs up only its own inbox, never the
+//!   broadcast dispatcher or another receiver.
+//! - **Reliable replies to whoever waits.** A sender that wants the answer
+//!   ([`Bus::request_with_reply`] / [`Bus::call`]) gets it on a private channel,
+//!   not through the lossy broadcast. The reply is *also* broadcast so anyone
+//!   watching sees it.
+//!
+//! Every message carries an `id` (a v4 GUID), so a reply, an undo record or a
+//! "last change to this photo" can name exactly which message it was.
 
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
-use std::sync::mpsc::{sync_channel, SyncSender, TrySendError};
+use std::sync::mpsc::{channel, sync_channel, Receiver as ChanReceiver, Sender, SyncSender, TrySendError};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -86,23 +113,97 @@ pub enum Origin {
 /// process (the JS UI) treats the topic string as an API.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Message {
+    /// This message's own id, a v4 GUID minted at construction. Stable across
+    /// restarts in the sense that it never recurs, so it can be persisted (an
+    /// undo record, a photo's last change) and still mean one message.
+    #[serde(default = "new_id")]
+    pub id: String,
+    /// For a reply: the `id` of the request it answers. `None` otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reply_to: Option<String>,
     pub topic: String,
     #[serde(default)]
     pub payload: Value,
     pub origin: Origin,
 }
 
+fn new_id() -> String {
+    uuid::Uuid::new_v4().to_string()
+}
+
 impl Message {
     /// A message published by Rust code. These are the ones the shell bridge
     /// forwards to the JS UI.
     pub fn backend(topic: impl Into<String>, payload: Value) -> Message {
-        Message { topic: topic.into(), payload, origin: Origin::Backend }
+        Message { id: new_id(), reply_to: None, topic: topic.into(), payload, origin: Origin::Backend }
     }
 
     /// A message that originated in the JS UI (constructed by the `bus_publish`
     /// command from the shell). The bridge does not echo these back to JS.
     pub fn frontend(topic: impl Into<String>, payload: Value) -> Message {
-        Message { topic: topic.into(), payload, origin: Origin::Frontend }
+        Message { id: new_id(), reply_to: None, topic: topic.into(), payload, origin: Origin::Frontend }
+    }
+}
+
+/// The answer to a request: the receiver's result, `Err` carrying its message.
+pub type Reply = Result<Value, String>;
+
+/// Why a request could not be sent.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RequestError {
+    /// No receiver is registered for the topic (or it has shut down).
+    NoReceiver(String),
+}
+
+impl std::fmt::Display for RequestError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            RequestError::NoReceiver(t) => write!(f, "nothing receives '{t}' requests"),
+        }
+    }
+}
+
+impl std::error::Error for RequestError {}
+
+/// A sent request whose reply the sender wants. Hold it and [`wait`](Self::wait);
+/// dropping it just means nobody is waiting (the reply is still broadcast).
+pub struct PendingReply {
+    pub id: String,
+    rx: ChanReceiver<Reply>,
+    pending: Weak<Mutex<HashMap<String, SyncSender<Reply>>>>,
+}
+
+impl PendingReply {
+    /// Block until the reply arrives or `timeout` passes.
+    pub fn wait(self, timeout: Duration) -> Reply {
+        let r = self.rx.recv_timeout(timeout);
+        if let Some(p) = self.pending.upgrade() {
+            if let Ok(mut m) = p.lock() {
+                m.remove(&self.id);
+            }
+        }
+        match r {
+            Ok(reply) => reply,
+            Err(_) => Err(format!("no reply to request {} within {timeout:?}", self.id)),
+        }
+    }
+}
+
+/// A registered request receiver. Drop it to unregister: its inbox closes and
+/// its thread exits once the requests already queued are handled.
+#[must_use = "dropping the Receiver immediately unregisters it"]
+pub struct Receiver {
+    topic: String,
+    receivers: Weak<Mutex<HashMap<String, Sender<Message>>>>,
+}
+
+impl Drop for Receiver {
+    fn drop(&mut self) {
+        if let Some(r) = self.receivers.upgrade() {
+            if let Ok(mut m) = r.lock() {
+                m.remove(&self.topic);
+            }
+        }
     }
 }
 
@@ -181,7 +282,11 @@ pub struct Bus {
     tx: SyncSender<Message>,
     subs: Arc<Mutex<Vec<Arc<Sub>>>>,
     next_id: AtomicU64,
-    dropped: AtomicU64,
+    dropped: Arc<AtomicU64>,
+    /// Request topic → that receiver's inbox. One receiver per topic.
+    receivers: Arc<Mutex<HashMap<String, Sender<Message>>>>,
+    /// Request id → where to deliver its reply, for senders that wait.
+    pending: Arc<Mutex<HashMap<String, SyncSender<Reply>>>>,
 }
 
 impl Bus {
@@ -236,19 +341,106 @@ impl Bus {
                 }
             })
             .expect("spawn storylight-bus dispatcher");
-        Bus { tx, subs, next_id: AtomicU64::new(1), dropped: AtomicU64::new(0) }
+        Bus {
+            tx,
+            subs,
+            next_id: AtomicU64::new(1),
+            dropped: Arc::new(AtomicU64::new(0)),
+            receivers: Arc::new(Mutex::new(HashMap::new())),
+            pending: Arc::new(Mutex::new(HashMap::new())),
+        }
     }
 
     /// Publish a message. Returns immediately — never blocks the caller. If the
     /// dispatch channel is momentarily full (a flood far past milestone
     /// traffic), the message is dropped and counted; see [`Bus::dropped`].
     pub fn publish(&self, msg: Message) {
-        match self.tx.try_send(msg) {
-            Ok(()) => {}
-            Err(TrySendError::Full(_)) | Err(TrySendError::Disconnected(_)) => {
-                self.dropped.fetch_add(1, Relaxed);
-            }
+        broadcast(&self.tx, &self.dropped, msg);
+    }
+
+    /// Register the one receiver for request topic `topic`. `handler` runs on
+    /// the receiver's own thread, once per request, in the order requests were
+    /// sent; its `Ok` value becomes a `<topic>/done` reply and its `Err` a
+    /// `<topic>/failed` reply (payload `{ "error": … }`). A handler that panics
+    /// answers `failed` and the receiver keeps serving.
+    ///
+    /// Panics if `topic` already has a receiver: two receivers for one request
+    /// would do the work twice, and that is a wiring bug to catch at startup.
+    pub fn receive(
+        &self,
+        topic: impl Into<String>,
+        mut handler: impl FnMut(&Message) -> Reply + Send + 'static,
+    ) -> Receiver {
+        let topic = topic.into();
+        let (inbox_tx, inbox) = channel::<Message>();
+        {
+            let mut m = self.receivers.lock().unwrap_or_else(|p| p.into_inner());
+            assert!(!m.contains_key(&topic), "two receivers registered for request topic '{topic}'");
+            m.insert(topic.clone(), inbox_tx);
         }
+        let tx = self.tx.clone();
+        let dropped = self.dropped.clone();
+        let pending = self.pending.clone();
+        let t = topic.clone();
+        std::thread::Builder::new()
+            .name(format!("storylight-recv:{topic}"))
+            .spawn(move || {
+                while let Ok(req) = inbox.recv() {
+                    let reply = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| handler(&req)))
+                        .unwrap_or_else(|_| Err(format!("the '{t}' receiver panicked")));
+                    // The waiting sender first (reliable), then everyone (broadcast).
+                    let waiter = pending.lock().ok().and_then(|mut m| m.remove(&req.id));
+                    if let Some(w) = waiter {
+                        let _ = w.try_send(reply.clone());
+                    }
+                    let (suffix, payload) = match reply {
+                        Ok(v) => ("done", v),
+                        Err(e) => ("failed", serde_json::json!({ "error": e })),
+                    };
+                    let mut msg = Message::backend(format!("{t}/{suffix}"), payload);
+                    msg.reply_to = Some(req.id.clone());
+                    broadcast(&tx, &dropped, msg);
+                }
+            })
+            .expect("spawn storylight receiver");
+        Receiver { topic, receivers: Arc::downgrade(&self.receivers) }
+    }
+
+    /// Send a request to its topic's receiver and return at once with the
+    /// request's id. Never dropped (see the module docs). The request is also
+    /// broadcast, best-effort, so observers (the log, the bus panel) see it.
+    pub fn request(&self, msg: Message) -> Result<String, RequestError> {
+        let inbox = self
+            .receivers
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .get(&msg.topic)
+            .cloned()
+            .ok_or_else(|| RequestError::NoReceiver(msg.topic.clone()))?;
+        let id = msg.id.clone();
+        let topic = msg.topic.clone();
+        self.publish(msg.clone());
+        inbox.send(msg).map_err(|_| RequestError::NoReceiver(topic))?;
+        Ok(id)
+    }
+
+    /// Send a request and get a handle to wait for its reply. The waiter is
+    /// registered *before* the request is sent, so a fast reply cannot be missed.
+    pub fn request_with_reply(&self, msg: Message) -> Result<PendingReply, RequestError> {
+        let (tx, rx) = sync_channel::<Reply>(1);
+        let id = msg.id.clone();
+        self.pending.lock().unwrap_or_else(|p| p.into_inner()).insert(id.clone(), tx);
+        if let Err(e) = self.request(msg) {
+            self.pending.lock().unwrap_or_else(|p| p.into_inner()).remove(&id);
+            return Err(e);
+        }
+        Ok(PendingReply { id, rx, pending: Arc::downgrade(&self.pending) })
+    }
+
+    /// Send a request and wait for its reply (up to `timeout`). For callers that
+    /// are already off the UI thread and need the answer — an MCP tool call.
+    pub fn call(&self, msg: Message, timeout: Duration) -> Reply {
+        self.request_with_reply(msg).map_err(|e| e.to_string())?.wait(timeout)
     }
 
     /// Subscribe. `cb` runs on the bus dispatcher thread, once per matching
@@ -275,6 +467,17 @@ impl Bus {
     /// zero in normal use.
     pub fn dropped(&self) -> u64 {
         self.dropped.load(Relaxed)
+    }
+}
+
+/// Hand one message to the broadcast dispatcher, dropping and counting it if the
+/// channel is full. Shared by `publish` and the receiver threads' replies.
+fn broadcast(tx: &SyncSender<Message>, dropped: &AtomicU64, msg: Message) {
+    match tx.try_send(msg) {
+        Ok(()) => {}
+        Err(TrySendError::Full(_)) | Err(TrySendError::Disconnected(_)) => {
+            dropped.fetch_add(1, Relaxed);
+        }
     }
 }
 
@@ -440,6 +643,114 @@ mod tests {
         assert_eq!(back.payload["n"], 12);
         // Origin serializes lowercase for the JS side.
         assert!(s.contains("\"origin\":\"backend\""));
+    }
+
+    #[test]
+    fn every_message_has_a_unique_id() {
+        let a = Message::backend("x", Value::Null);
+        let b = Message::backend("x", Value::Null);
+        assert_ne!(a.id, b.id);
+        assert!(uuid::Uuid::parse_str(&a.id).is_ok());
+        // An id survives JSON, and a message without one (older JS) gets one.
+        let back: Message = serde_json::from_str(&serde_json::to_string(&a).unwrap()).unwrap();
+        assert_eq!(back.id, a.id);
+        let bare: Message = serde_json::from_str(r#"{"topic":"t","origin":"frontend"}"#).unwrap();
+        assert!(!bare.id.is_empty());
+    }
+
+    #[test]
+    fn call_gets_the_receivers_reply() {
+        let bus = Bus::new();
+        let _r = bus.receive("math/double", |m| Ok(serde_json::json!(m.payload.as_i64().unwrap() * 2)));
+        let reply = bus.call(Message::backend("math/double", serde_json::json!(21)), WAIT);
+        assert_eq!(reply, Ok(serde_json::json!(42)));
+    }
+
+    #[test]
+    fn a_failed_request_replies_failed_and_is_broadcast() {
+        let bus = Bus::new();
+        let (tx, rx) = channel::<(String, Option<String>)>();
+        let _s = bus.subscribe(Filter::prefix("thing/"), move |m| {
+            let _ = tx.send((m.topic.clone(), m.reply_to.clone()));
+        });
+        let _r = bus.receive("thing/do", |_m| Err("nope".into()));
+        let pending = bus.request_with_reply(Message::backend("thing/do", Value::Null)).unwrap();
+        let id = pending.id.clone();
+        assert_eq!(pending.wait(WAIT), Err("nope".into()));
+        // Observers see the request itself, then the failed reply naming it.
+        assert_eq!(rx.recv_timeout(WAIT).unwrap(), ("thing/do".into(), None));
+        assert_eq!(rx.recv_timeout(WAIT).unwrap(), ("thing/do/failed".into(), Some(id)));
+    }
+
+    #[test]
+    fn requests_are_handled_in_order() {
+        let bus = Bus::new();
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let s2 = seen.clone();
+        let _r = bus.receive("seq/push", move |m| {
+            // Slow enough that out-of-order delivery would show.
+            std::thread::sleep(Duration::from_millis(2));
+            s2.lock().unwrap().push(m.payload.as_i64().unwrap());
+            Ok(Value::Null)
+        });
+        for i in 0..50 {
+            bus.request(Message::backend("seq/push", serde_json::json!(i))).unwrap();
+        }
+        // The last reply means everything before it was handled.
+        bus.call(Message::backend("seq/push", serde_json::json!(50)), WAIT).unwrap();
+        assert_eq!(*seen.lock().unwrap(), (0..=50).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn requests_are_never_dropped_even_past_the_broadcast_bound() {
+        let bus = Bus::new();
+        let n = Arc::new(AtomicU64::new(0));
+        let n2 = n.clone();
+        let _r = bus.receive("count/inc", move |_m| {
+            n2.fetch_add(1, Relaxed);
+            Ok(Value::Null)
+        });
+        let total = CHANNEL_BOUND as u64 * 3;
+        for _ in 0..total {
+            bus.request(Message::backend("count/inc", Value::Null)).unwrap();
+        }
+        bus.call(Message::backend("count/inc", Value::Null), Duration::from_secs(30)).unwrap();
+        assert_eq!(n.load(Relaxed), total + 1);
+    }
+
+    #[test]
+    fn a_panicking_receiver_answers_failed_and_keeps_serving() {
+        let bus = Bus::new();
+        let _r = bus.receive("fragile/go", |m| {
+            if m.payload == serde_json::json!("boom") {
+                panic!("boom");
+            }
+            Ok(serde_json::json!("fine"))
+        });
+        let r1 = bus.call(Message::backend("fragile/go", serde_json::json!("boom")), WAIT);
+        assert!(r1.unwrap_err().contains("panicked"));
+        let r2 = bus.call(Message::backend("fragile/go", serde_json::json!("ok")), WAIT);
+        assert_eq!(r2, Ok(serde_json::json!("fine")));
+    }
+
+    #[test]
+    fn a_request_with_no_receiver_is_an_error_not_a_silent_loss() {
+        let bus = Bus::new();
+        assert_eq!(
+            bus.request(Message::backend("nobody/home", Value::Null)),
+            Err(RequestError::NoReceiver("nobody/home".into()))
+        );
+        let r = bus.receive("gone/soon", |_m| Ok(Value::Null));
+        drop(r);
+        assert!(bus.request(Message::backend("gone/soon", Value::Null)).is_err());
+    }
+
+    #[test]
+    #[should_panic(expected = "two receivers")]
+    fn two_receivers_for_one_topic_is_a_wiring_bug() {
+        let bus = Bus::new();
+        let _a = bus.receive("dup/x", |_m| Ok(Value::Null));
+        let _b = bus.receive("dup/x", |_m| Ok(Value::Null));
     }
 
     // Referenced so the shared helper doesn't warn when only some tests use it.

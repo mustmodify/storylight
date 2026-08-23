@@ -1,0 +1,43 @@
+//! Mutations: changes to the user's data, done **by message**.
+//!
+//! Each mutation is a request topic with exactly one receiver, registered here
+//! at startup (JW, 2026-08-23: messaging for changes, option 2 — "let us try
+//! 2"). A sender — the UI, an MCP tool — sends a request and does not call the
+//! code that does the work; the receiver applies the change in one catalog
+//! transaction, records what it replaced for undo (JW: "record old state … on
+//! the receiver end"), publishes the resulting fact for everyone who repaints
+//! from it, and replies. See `crates/bus` (Requests) for the delivery contract
+//! and `docs/design/messaging.md` for the design.
+//!
+//! One file per mutation, all registered in [`init`] — the directory layout the
+//! mutations refactor settled on (TODO.md, "The directory system").
+
+pub mod flag;
+pub mod history;
+
+use std::sync::{Arc, OnceLock};
+
+use storylight_bus::{bus, Receiver};
+use storylight_catalog::Catalog;
+
+/// The receivers live for the life of the process.
+static RECEIVERS: OnceLock<Vec<Receiver>> = OnceLock::new();
+
+/// Register every mutation's receiver. Call once, after the catalog is open.
+pub fn init(cat: Arc<Catalog>) {
+    let receivers = vec![
+        bus().receive(flag::TOPIC, {
+            let cat = cat.clone();
+            move |m| flag::handle(&cat, m)
+        }),
+        bus().receive(history::UNDO, {
+            let cat = cat.clone();
+            move |m| history::handle(&cat, m, false)
+        }),
+        bus().receive(history::REDO, {
+            let cat = cat.clone();
+            move |m| history::handle(&cat, m, true)
+        }),
+    ];
+    let _ = RECEIVERS.set(receivers);
+}

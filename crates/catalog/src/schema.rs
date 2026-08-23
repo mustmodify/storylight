@@ -27,7 +27,7 @@ use anyhow::{bail, Context, Result};
 use rusqlite::{Connection, OptionalExtension, Transaction};
 
 /// The schema this build writes and understands.
-pub const CURRENT_VERSION: i64 = 12;
+pub const CURRENT_VERSION: i64 = 13;
 
 /// Bring `conn` up to [`CURRENT_VERSION`], or explain why it cannot.
 pub fn migrate(conn: &mut Connection, db_path: &std::path::Path) -> Result<()> {
@@ -107,6 +107,7 @@ fn apply(tx: &Transaction, version: i64) -> Result<()> {
         10 => v10_exif(tx),
         11 => v11_image_stats(tx),
         12 => v12_dimensions(tx),
+        13 => v13_history(tx),
         other => bail!("no migration defined for schema v{other}"),
     }
 }
@@ -596,6 +597,44 @@ fn v12_dimensions(tx: &Transaction) -> Result<()> {
     if !has_column(tx, "photos", "height")? {
         tx.execute("ALTER TABLE photos ADD COLUMN height INTEGER", [])?;
     }
+    Ok(())
+}
+
+/// v13 — undo history, recorded by the receivers that apply changes (JW,
+/// 2026-08-23: "record old state … on the receiver end").
+///
+/// `history` is one row per undoable change: its `scope` (`library`, later
+/// `image:<path>` for Develop), the id of the request message that made it
+/// (`msg_id`), and the before/after `changes` as JSON — each also noting the
+/// message that had changed that photo before. `undone = 1` rows are the redo
+/// stack.
+///
+/// `last_change` is JW's conflict check: per photo and per kind of field, the
+/// id of the last message that changed it. An undo only applies if every photo
+/// it touches still names the entry's `msg_id` (nothing changed it since), and
+/// puts back the earlier message's id; a redo requires that earlier id.
+fn v13_history(tx: &Transaction) -> Result<()> {
+    tx.execute_batch(
+        r#"
+        CREATE TABLE IF NOT EXISTS history (
+          id INTEGER PRIMARY KEY,
+          scope TEXT NOT NULL,
+          msg_id TEXT NOT NULL,
+          topic TEXT NOT NULL,
+          actor TEXT NOT NULL,
+          label TEXT NOT NULL,
+          changes TEXT NOT NULL,
+          undone INTEGER NOT NULL DEFAULT 0,
+          created_at REAL NOT NULL DEFAULT (unixepoch('subsec')));
+        CREATE INDEX IF NOT EXISTS history_scope ON history(scope, id);
+
+        CREATE TABLE IF NOT EXISTS last_change (
+          path TEXT NOT NULL COLLATE NOCASE,
+          field TEXT NOT NULL,
+          msg_id TEXT NOT NULL,
+          PRIMARY KEY (path, field)) WITHOUT ROWID;
+        "#,
+    )?;
     Ok(())
 }
 

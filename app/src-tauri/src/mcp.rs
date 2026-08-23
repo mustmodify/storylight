@@ -75,6 +75,49 @@ fn tools() -> Value {
     serde_json::from_str(TOOLS_JSON).expect("crates/mcp-proxy/tools.json is valid JSON")
 }
 
+/// The history of changes in a scope, newest first — the list a history panel
+/// would show (JW: available over MCP now, the panel later).
+fn list_history(cat: &Catalog, scope: &str, limit: usize) -> Result<Value, String> {
+    let rows = cat.history_list(scope, limit).map_err(|e| e.to_string())?;
+    if rows.is_empty() {
+        return Ok(text_reply(format!("No history in '{scope}' yet.")));
+    }
+    let mut out = format!(
+        "History for '{scope}', newest first. `undo` reverses the newest applied step; `redo` re-applies the most recently undone.
+
+id | when (unix) | who | what | state
+"
+    );
+    for h in rows {
+        let state = if h.undone { "undone (redo-able)" } else { "applied" };
+        out.push_str(&format!("{} | {:.0} | {} | {} | {state}
+", h.id, h.created_at, h.actor, h.label));
+    }
+    Ok(text_reply(out))
+}
+
+/// Undo or redo one step, by sending the same request Ctrl+Z / Ctrl+Shift+Z do.
+fn history_step(scope: &str, redo: bool) -> Result<Value, String> {
+    let topic = if redo { crate::mutations::history::REDO } else { crate::mutations::history::UNDO };
+    let reply = storylight_bus::bus().call(
+        storylight_bus::Message::backend(topic, json!({ "scope": scope, "actor": Actor::Assistant })),
+        std::time::Duration::from_secs(30),
+    )?;
+    let verb = if redo { "Redid" } else { "Undid" };
+    let label = reply.get("label").and_then(Value::as_str).unwrap_or("");
+    let n = reply.get("changes").and_then(Value::as_array).map_or(0, |a| a.len());
+    let text = match reply.get("status").and_then(Value::as_str) {
+        Some("applied") => format!("{verb} \"{label}\" ({n} photo(s))."),
+        Some("conflict") => format!(
+            "Could not {} \"{label}\": some of its photos were changed since, and undoing would overwrite that newer change. The step was dropped. Photos: {}",
+            if redo { "redo" } else { "undo" },
+            reply.get("paths").map(|p| p.to_string()).unwrap_or_default()
+        ),
+        _ => format!("Nothing to {} in '{scope}'.", if redo { "redo" } else { "undo" }),
+    };
+    Ok(text_reply(text))
+}
+
 fn text_reply(body: String) -> Value {
     json!({ "content": [{ "type": "text", "text": body }] })
 }
@@ -810,12 +853,11 @@ fn render_frames(
 }
 
 /// Set or clear the pick/reject flag on frames (the P/X/U cull) from an
-/// assistant. The one MCP tool that WRITES: it updates catalog flags in one
-/// transaction (marking them dirty for the XMP drain, exactly as the UI's own
-/// `library_set_flag` does) and publishes the same `flag/set` bus event, so a
-/// running app repaints live. Reversible: flag 0 (null/clear) returns a frame to
-/// unflagged. Attribution: `set_flag` takes no actor yet, so this records the
-/// same flag a person would - not "set by assistant" (TODO #55's attrib contract).
+/// assistant. It does not write the catalog itself: it sends the same `flag/set`
+/// request the culling UI sends and waits for the flag receiver's reply
+/// (`mutations::flag`), which applies it, records it in the library history as
+/// an assistant change ("Claude: Pick 3 frames"), and publishes `flag/changed`
+/// so a running app repaints.
 fn update_frame(
     cat: &Catalog,
     collection_id: &str,
@@ -843,22 +885,18 @@ fn update_frame(
     if paths.is_empty() {
         return Err(format!("None of those frames are in this collection: {}", missing.join(", ")));
     }
-    // One transaction for the whole set (all-or-nothing), like the UI's flag path.
-    // Origin: an assistant write, on the sequence the caller handed us (or a fresh
-    // one minted in the dispatcher when the call didn't carry a sequence_id).
-    cat.transaction(|tx| {
-        for p in &paths {
-            tx.set_flag(p, flag, Actor::Assistant, seq)?;
-        }
-        Ok(())
-    })
-    .map_err(|e| e.to_string())?;
-    // The same milestone-shaped event the culling UI fires (so a live app
-    // repaints), carrying the origin actor + sequence for the completion layer.
-    crate::bus_bridge::publish(
-        "flag/set",
-        json!({ "count": paths.len(), "flag": flag, "actor": "assistant", "seq": seq.to_string() }),
-    );
+    // The same `flag/set` request the culling UI sends, so the one flag receiver
+    // applies it (one transaction, all-or-nothing), records it in the library
+    // history (undoable with the `undo` tool or Ctrl+Z), and publishes the
+    // `flag/changed` fact a running app repaints from.
+    let reply = storylight_bus::bus().call(
+        storylight_bus::Message::backend(
+            crate::mutations::flag::TOPIC,
+            json!({ "paths": paths, "flag": flag, "actor": Actor::Assistant, "seq": seq.to_string() }),
+        ),
+        std::time::Duration::from_secs(30),
+    )?;
+    let changed = reply.get("count").and_then(Value::as_u64).unwrap_or(0);
 
     let word = match flag {
         1 => "pick",
@@ -882,7 +920,9 @@ fn update_frame(
             ignored.join(", ")
         ));
     }
-    out.push_str("\nWrote the catalog flag and queued it for the XMP sidecar; reversible with flag null/clear. Pass sequence_id to chain more updates onto this sequence.\n");
+    out.push_str(&format!(
+        "\n{changed} frame(s) actually changed (frames already at '{word}' are left alone). Wrote the catalog flag and queued it for the XMP sidecar. Undoable: the `undo` tool (or Ctrl+Z in the app) reverses this as one step. Pass sequence_id to chain more updates onto this sequence.\n"
+    ));
     Ok(text_reply(out))
 }
 
@@ -1097,6 +1137,15 @@ fn respond(msg: &Value, ctx: &McpCtx) -> Option<Value> {
                     }
                     None => Err("collection_id is required (see list_collections).".into()),
                 },
+                Some("list_history") => list_history(
+                    &ctx.catalog,
+                    text("scope").unwrap_or(crate::mutations::history::LIBRARY),
+                    int("limit").unwrap_or(20).clamp(1, 500) as usize,
+                ),
+                Some(t @ ("undo" | "redo")) => history_step(
+                    text("scope").unwrap_or(crate::mutations::history::LIBRARY),
+                    t == "redo",
+                ),
                 other => {
                     return err(-32602, format!("Unknown tool: {}", other.unwrap_or("<none>")))
                 }
@@ -1204,14 +1253,23 @@ pub fn serve_pipe(_ctx: McpCtx) {}
 mod tests {
     use super::*;
 
-    /// Every tool in tools.json has a `tools/call` arm, and nothing answers
-    /// "Unknown tool" for a listed name.
+    /// Every tool in tools.json reaches a `tools/call` arm: called with no
+    /// arguments against an empty catalog it may complain (a tool error), but
+    /// it must never get the protocol's "Unknown tool".
     #[test]
     fn every_listed_tool_is_dispatched() {
+        let dir = std::env::temp_dir().join(format!("sl-mcp-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (cat, _) = Catalog::open_at(&dir.join("t.slcat"), None, None).unwrap();
+        let ctx = McpCtx { catalog: Arc::new(cat), screen: Default::default() };
         for t in tools().as_array().unwrap() {
             let name = t["name"].as_str().unwrap();
-            let src = include_str!("mcp.rs");
-            assert!(src.contains(&format!("Some(\"{name}\")")), "no tools/call arm for {name}");
+            let call = json!({"jsonrpc":"2.0","id":1,"method":"tools/call",
+                              "params":{"name":name,"arguments":{}}});
+            let reply = respond(&call, &ctx).expect("a call gets a reply");
+            assert!(reply.get("error").is_none(), "{name} is listed but not dispatched: {reply}");
         }
+        drop(ctx);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

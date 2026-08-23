@@ -272,6 +272,57 @@ impl std::fmt::Display for SeqId {
     }
 }
 
+/// How many undoable changes each history scope keeps (newest win). Not a JW
+/// decision — a bound so the table cannot grow forever; raise it freely.
+pub const HISTORY_CAP: i64 = 500;
+
+/// One undoable change, as a receiver records it (schema v13).
+#[derive(Debug, Clone)]
+pub struct NewHistory {
+    /// `library`, or later `image:<canonical path>` for Develop.
+    pub scope: String,
+    /// The id of the request message that made the change.
+    pub msg_id: String,
+    /// The request topic, which says how to reverse it (`flag/set`).
+    pub topic: String,
+    /// `user`, `assistant`, … (see [`Actor`]).
+    pub actor: String,
+    /// A short human summary: "Pick 3 frames".
+    pub label: String,
+    /// JSON of the before/after state, shaped per topic.
+    pub changes: String,
+}
+
+/// A recorded history entry.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct HistoryEntry {
+    pub id: i64,
+    pub scope: String,
+    pub msg_id: String,
+    pub topic: String,
+    pub actor: String,
+    pub label: String,
+    pub changes: String,
+    pub undone: bool,
+    pub created_at: f64,
+}
+
+impl HistoryEntry {
+    fn from_row(r: &rusqlite::Row) -> rusqlite::Result<HistoryEntry> {
+        Ok(HistoryEntry {
+            id: r.get(0)?,
+            scope: r.get(1)?,
+            msg_id: r.get(2)?,
+            topic: r.get(3)?,
+            actor: r.get(4)?,
+            label: r.get(5)?,
+            changes: r.get(6)?,
+            undone: r.get::<_, i64>(7)? != 0,
+            created_at: r.get(8)?,
+        })
+    }
+}
+
 pub mod schema;
 pub use ing::pathkey;
 pub use ing::pathkey::{canon, dir_prefix};
@@ -316,6 +367,98 @@ impl CatalogTx<'_> {
                edited_at=unixepoch('subsec'), xmp_dirty=1",
             params![key, coll, filename, flag.clamp(-1, 1)],
         )?;
+        Ok(())
+    }
+
+    /// The flag currently on one photo (0 when unflagged or unknown).
+    pub fn flag_of(&self, path: &str) -> Result<i8> {
+        Ok(self
+            .tx
+            .query_row("SELECT flag FROM photos WHERE path=?1", [pathkey::canon(path)], |r| r.get(0))
+            .optional()?
+            .unwrap_or(0))
+    }
+
+    /// Record that message `msg_id` is the last thing to change `field`
+    /// (`"flag"`, later `"develop"`) on this photo — the undo conflict check.
+    pub fn set_last_change(&self, path: &str, field: &str, msg_id: &str) -> Result<()> {
+        self.tx.execute(
+            "INSERT INTO last_change(path, field, msg_id) VALUES(?1, ?2, ?3)
+             ON CONFLICT(path, field) DO UPDATE SET msg_id=excluded.msg_id",
+            params![pathkey::canon(path), field, msg_id],
+        )?;
+        Ok(())
+    }
+
+    /// The id of the last message that changed `field` on this photo, if any
+    /// message did since the history began (a sidecar or import write clears it).
+    pub fn last_change(&self, path: &str, field: &str) -> Result<Option<String>> {
+        Ok(self
+            .tx
+            .query_row(
+                "SELECT msg_id FROM last_change WHERE path=?1 AND field=?2",
+                params![pathkey::canon(path), field],
+                |r| r.get(0),
+            )
+            .optional()?)
+    }
+
+    /// Append an undoable change to `entry.scope`'s history. A new change ends
+    /// any redo: the scope's undone entries are discarded, as in every editor.
+    /// Keeps the newest [`HISTORY_CAP`] entries per scope.
+    pub fn history_push(&self, entry: &NewHistory) -> Result<i64> {
+        self.tx.execute("DELETE FROM history WHERE scope=?1 AND undone=1", [&entry.scope])?;
+        self.tx.execute(
+            "INSERT INTO history(scope, msg_id, topic, actor, label, changes) VALUES(?1, ?2, ?3, ?4, ?5, ?6)",
+            params![entry.scope, entry.msg_id, entry.topic, entry.actor, entry.label, entry.changes],
+        )?;
+        let id = self.tx.last_insert_rowid();
+        self.tx.execute(
+            "DELETE FROM history WHERE scope=?1 AND id <= (
+               SELECT id FROM history WHERE scope=?1 ORDER BY id DESC LIMIT 1 OFFSET ?2)",
+            params![entry.scope, HISTORY_CAP],
+        )?;
+        Ok(id)
+    }
+
+    /// The entry Ctrl+Z would undo in `scope`: the newest one still applied.
+    pub fn history_undo_next(&self, scope: &str) -> Result<Option<HistoryEntry>> {
+        self.history_one("WHERE scope=?1 AND undone=0 ORDER BY id DESC LIMIT 1", scope)
+    }
+
+    /// The entry Ctrl+Shift+Z would redo in `scope`: the most recently undone,
+    /// which is the oldest of the undone ones.
+    pub fn history_redo_next(&self, scope: &str) -> Result<Option<HistoryEntry>> {
+        self.history_one("WHERE scope=?1 AND undone=1 ORDER BY id ASC LIMIT 1", scope)
+    }
+
+    fn history_one(&self, tail: &str, scope: &str) -> Result<Option<HistoryEntry>> {
+        let sql = format!(
+            "SELECT id, scope, msg_id, topic, actor, label, changes, undone, created_at FROM history {tail}"
+        );
+        Ok(self.tx.query_row(&sql, [scope], HistoryEntry::from_row).optional()?)
+    }
+
+    /// Mark an entry undone (on the redo stack) or re-applied.
+    pub fn history_set_state(&self, id: i64, undone: bool) -> Result<()> {
+        self.tx.execute("UPDATE history SET undone=?2 WHERE id=?1", params![id, undone as i64])?;
+        Ok(())
+    }
+
+    /// Forget which message last changed `field` on this photo — an undo back to
+    /// before any recorded change.
+    pub fn clear_last_change(&self, path: &str, field: &str) -> Result<()> {
+        self.tx.execute(
+            "DELETE FROM last_change WHERE path=?1 AND field=?2",
+            params![pathkey::canon(path), field],
+        )?;
+        Ok(())
+    }
+
+    /// Drop an entry that can never apply again (something else changed a photo
+    /// it touches since).
+    pub fn history_remove(&self, id: i64) -> Result<()> {
+        self.tx.execute("DELETE FROM history WHERE id=?1", [id])?;
         Ok(())
     }
 
@@ -1095,6 +1238,20 @@ impl Catalog {
     /// `actor`/`seq` are the mutation origin (see [`CatalogTx::set_flag`]).
     pub fn set_flag(&self, path: &str, flag: i8, actor: Actor, seq: SeqId) -> Result<()> {
         self.transaction(|tx| tx.set_flag(path, flag, actor, seq))
+    }
+
+    /// A scope's history, newest first: what is applied (undoable) and, marked
+    /// `undone`, what could be redone.
+    pub fn history_list(&self, scope: &str, limit: usize) -> Result<Vec<HistoryEntry>> {
+        let conn = self.reader();
+        let mut st = conn.prepare(
+            "SELECT id, scope, msg_id, topic, actor, label, changes, undone, created_at
+             FROM history WHERE scope=?1 ORDER BY id DESC LIMIT ?2",
+        )?;
+        let v = st
+            .query_map(params![scope, limit as i64], HistoryEntry::from_row)?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(v)
     }
 
     /// Run several writes in one transaction. The closure gets a [`CatalogTx`]
@@ -2081,6 +2238,17 @@ impl Catalog {
                            edited_at=unixepoch('subsec'), xmp_dirty=0",
                         params![key, coll, filename, flag, slot, read.flag.is_some(), read.label.is_some()],
                     )?;
+                    // The sidecar just changed this flag behind the history's
+                    // back, so no undo or redo may overwrite it. A fresh id, not
+                    // a delete: a redo expecting "no earlier message" must not
+                    // match a photo the sidecar just changed.
+                    if read.flag.is_some() {
+                        tx.execute(
+                            "INSERT INTO last_change(path, field, msg_id) VALUES(?1, 'flag', ?2)
+                             ON CONFLICT(path, field) DO UPDATE SET msg_id=excluded.msg_id",
+                            params![key, format!("sidecar-{}", uuid::Uuid::new_v4())],
+                        )?;
+                    }
                     flags += 1;
                 }
             }

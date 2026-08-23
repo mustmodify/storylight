@@ -118,8 +118,10 @@ develop edit to each photo failed (`NOT NULL constraint failed`) and was silentl
 dropped; SQLite can't ALTER a column default, hence a table rebuild. **v10** adds
 `photos.camera_model` + `photos.exif`; **v11** adds `photos.stats` — the analysis
 blobs above, both non-content. **v12** adds `photos.width`/`height` (see the
-`photos` note above). Current schema version is **12** (`CURRENT_VERSION` in
-@crates/catalog/src/schema.rs); a new migration is **v13+**.
+`photos` note above). Current schema version is **13** (`CURRENT_VERSION` in
+@crates/catalog/src/schema.rs); a new migration is **v14+**. v13 added the undo
+`history` table and `last_change` (per photo and field, the id of the last
+message that changed it) — see @docs/design/messaging.md.
 
 **Why triggers and not the call sites** (decided 2026-08-09, don't re-litigate):
 Rails stamps timestamps in code because ActiveRecord is a single door every
