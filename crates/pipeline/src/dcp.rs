@@ -506,50 +506,179 @@ pub fn for_camera_if_ready(model: &str) -> Option<HashMap<String, PathBuf>> {
 
 static INDEX: OnceLock<HashMap<String, HashMap<String, PathBuf>>> = OnceLock::new();
 
-/// The one-time index: lowercased camera model → (profile name → path). Built by
-/// parsing every `.dcp` under the search paths exactly once per process.
-fn index() -> &'static HashMap<String, HashMap<String, PathBuf>> {
-    INDEX.get_or_init(|| {
-        let mut by_model: HashMap<String, HashMap<String, PathBuf>> = HashMap::new();
-        for root in search_paths() {
-            collect(&root, &mut by_model, 0);
-        }
-        by_model
-    })
+type Index = HashMap<String, HashMap<String, PathBuf>>;
+
+/// The one-time index: lowercased camera model → (profile name → path). Built
+/// once per process by [`build_index`], which re-reads only the profiles that
+/// changed since the last launch.
+fn index() -> &'static Index {
+    INDEX.get_or_init(|| build_index(&search_paths(), &index_cache_path()).0)
 }
 
+/// What one index build cost — logged by the shell so a slow launch says why.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct IndexStats {
+    /// `.dcp` files found under the search paths.
+    pub files: usize,
+    /// How many of them had to be parsed (new or changed since the cache).
+    pub parsed: usize,
+    pub ms: f32,
+}
+
+static INDEX_STATS: OnceLock<IndexStats> = OnceLock::new();
+
 /// Build the DCP index on a background thread so the first photo open finds it
-/// ready instead of paying the ~4,000-file scan on the interactive path. The
-/// thread runs below-normal priority — it's a startup chore, a good neighbour to
-/// boot (principle 2). Idempotent: [`index`]'s `OnceLock` collapses a racing
-/// open into the same single build.
-pub fn warm_index() {
+/// ready instead of paying the scan on the interactive path. The thread runs
+/// below-normal priority — it's a startup chore, a good neighbour to boot
+/// (principle 2) — and nothing waits for it: not the window, not the intro
+/// screen, and (since 2026-08-23) not a photo open either, unless that photo
+/// was deliberately set to a DCP profile. Idempotent: [`index`]'s `OnceLock`
+/// collapses a racing caller into the same single build. `on_done` gets the
+/// cost, once.
+pub fn warm_index(on_done: impl FnOnce(IndexStats) + Send + 'static) {
     std::thread::Builder::new()
         .name("sl-dcp-warm".into())
-        .spawn(|| {
+        .spawn(move || {
             crate::lower_current_thread_priority();
             let _ = index();
+            on_done(INDEX_STATS.get().copied().unwrap_or_default());
         })
         .ok();
 }
 
-fn collect(dir: &Path, out: &mut HashMap<String, HashMap<String, PathBuf>>, depth: usize) {
+/// Where the index is remembered between launches.
+fn index_cache_path() -> PathBuf {
+    let base = std::env::var("LOCALAPPDATA")
+        .or_else(|_| std::env::var("APPDATA"))
+        .unwrap_or_else(|_| ".".into());
+    PathBuf::from(base).join("Storylight").join("dcp-index.tsv")
+}
+
+/// One profile file as indexed: enough to skip parsing it next launch.
+#[derive(Debug, Clone, PartialEq)]
+struct Entry {
+    mtime_ms: u64,
+    size: u64,
+    /// Lowercased `UniqueCameraModel`; empty for a file that did not parse
+    /// (remembered, so a broken file is not re-read every launch either).
+    model: String,
+    name: String,
+}
+
+const CACHE_HEADER: &str = "storylight-dcp-index v1";
+
+/// Index every `.dcp` under `roots`, reusing `cache` for files whose size and
+/// modification time are unchanged, and rewriting `cache` if anything changed.
+///
+/// Why a cache: the profile list never changes between launches unless
+/// Lightroom updates, yet the scan read and parsed every file — ~4,400 of them
+/// on JW's machine, the bulk of an ~20 s cold scan. Listing the folders is
+/// cheap (Windows hands back size and mtime with the listing); reading the
+/// files was the cost. Now only new or changed files are read. A missing,
+/// unreadable or stale cache just means a full scan, as before.
+fn build_index(roots: &[PathBuf], cache: &Path) -> (Index, IndexStats) {
+    let t = std::time::Instant::now();
+    let old = load_cache(cache);
+    let mut entries: Vec<(PathBuf, Entry)> = Vec::new();
+    let mut parsed = 0usize;
+    for root in roots {
+        walk(root, 0, &mut |p: &Path, md: &std::fs::Metadata| {
+            let mtime_ms = md
+                .modified()
+                .ok()
+                .and_then(|m| m.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|d| d.as_millis() as u64)
+                .unwrap_or(0);
+            let size = md.len();
+            let entry = match old.get(p) {
+                Some(e) if e.mtime_ms == mtime_ms && e.size == size => e.clone(),
+                _ => {
+                    parsed += 1;
+                    match read(p) {
+                        Ok(d) => Entry { mtime_ms, size, model: d.camera_model.trim().to_ascii_lowercase(), name: d.name },
+                        Err(_) => Entry { mtime_ms, size, model: String::new(), name: String::new() },
+                    }
+                }
+            };
+            entries.push((p.to_path_buf(), entry));
+        });
+    }
+    // Rewrite only when it would say something different: a file was read, or
+    // one the cache knew about is gone.
+    if parsed > 0 || entries.len() != old.len() {
+        save_cache(cache, &entries);
+    }
+    let mut by_model: Index = HashMap::new();
+    for (p, e) in &entries {
+        if !e.name.is_empty() {
+            by_model.entry(e.model.clone()).or_default().insert(e.name.clone(), p.clone());
+        }
+    }
+    let stats = IndexStats { files: entries.len(), parsed, ms: t.elapsed().as_secs_f32() * 1000.0 };
+    let _ = INDEX_STATS.set(stats);
+    (by_model, stats)
+}
+
+/// Every `.dcp` under `dir` (to the same depth the scan always used), with the
+/// metadata the directory listing already carries.
+fn walk(dir: &Path, depth: usize, f: &mut impl FnMut(&Path, &std::fs::Metadata)) {
     if depth > 4 {
         return;
     }
     let Ok(rd) = std::fs::read_dir(dir) else { return };
     for e in rd.filter_map(|e| e.ok()) {
+        let Ok(ft) = e.file_type() else { continue };
         let p = e.path();
-        if p.is_dir() {
-            collect(&p, out, depth + 1);
-        } else if p.extension().and_then(|x| x.to_str()).map(|x| x.eq_ignore_ascii_case("dcp"))
-            == Some(true)
-        {
-            if let Ok(d) = read(&p) {
-                let model = d.camera_model.trim().to_ascii_lowercase();
-                out.entry(model).or_default().insert(d.name.clone(), p);
+        if ft.is_dir() {
+            walk(&p, depth + 1, f);
+        } else if p.extension().and_then(|x| x.to_str()).is_some_and(|x| x.eq_ignore_ascii_case("dcp")) {
+            if let Ok(md) = e.metadata() {
+                f(&p, &md);
             }
         }
+    }
+}
+
+/// Lines of `mtime_ms \t size \t model \t name \t path`, under a version
+/// header. Path last, so it is the one field allowed to contain anything.
+fn load_cache(cache: &Path) -> HashMap<PathBuf, Entry> {
+    let Ok(text) = std::fs::read_to_string(cache) else { return HashMap::new() };
+    let mut lines = text.lines();
+    if lines.next() != Some(CACHE_HEADER) {
+        return HashMap::new(); // another version's format: start over
+    }
+    lines
+        .filter_map(|l| {
+            let mut f = l.splitn(5, '\t');
+            let mtime_ms = f.next()?.parse().ok()?;
+            let size = f.next()?.parse().ok()?;
+            let model = f.next()?.to_string();
+            let name = f.next()?.to_string();
+            let path = PathBuf::from(f.next()?);
+            Some((path, Entry { mtime_ms, size, model, name }))
+        })
+        .collect()
+}
+
+/// Best-effort and atomic (temp + rename): a failed write only costs the next
+/// launch a full scan.
+fn save_cache(cache: &Path, entries: &[(PathBuf, Entry)]) {
+    let mut out = String::from(CACHE_HEADER);
+    out.push('\n');
+    for (p, e) in entries {
+        // A tab or newline in a model or name would break the line; such a
+        // file is simply left out and re-read next launch.
+        if [&e.model, &e.name].iter().any(|s| s.contains(['\t', '\n', '\r'])) {
+            continue;
+        }
+        out.push_str(&format!("{}\t{}\t{}\t{}\t{}\n", e.mtime_ms, e.size, e.model, e.name, p.display()));
+    }
+    if let Some(dir) = cache.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    let tmp = cache.with_extension(format!("tsv.tmp.{}", std::process::id()));
+    if std::fs::write(&tmp, out).is_ok() && std::fs::rename(&tmp, cache).is_err() {
+        let _ = std::fs::remove_file(&tmp);
     }
 }
 
@@ -583,6 +712,74 @@ mod tests {
             }
         }
         None
+    }
+
+    fn temp_dir(tag: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("sl-dcp-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    /// No Lightroom, no Camera Raw: the search paths do not exist. The index is
+    /// empty, built at once, and the picker offers only the camera's own
+    /// profile — which is what renders the photo anyway.
+    #[test]
+    fn no_adobe_install_means_an_empty_index_not_an_error() {
+        let d = temp_dir("none");
+        let (idx, stats) = build_index(&[d.join("missing"), d.join("also-missing")], &d.join("cache.tsv"));
+        assert!(idx.is_empty());
+        assert_eq!((stats.files, stats.parsed), (0, 0));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// The cache: a second launch parses nothing, a changed file is re-read,
+    /// a removed one drops out — and the index is the same either way.
+    #[test]
+    fn the_index_cache_skips_unchanged_profiles() {
+        let Some(real) = any_profile() else { return };
+        let d = temp_dir("cache");
+        let root = d.join("profiles");
+        std::fs::create_dir_all(root.join("sub")).unwrap();
+        std::fs::copy(&real, root.join("a.dcp")).unwrap();
+        std::fs::copy(&real, root.join("sub/b.dcp")).unwrap();
+        std::fs::write(root.join("broken.dcp"), b"not a profile").unwrap();
+        let cache = d.join("cache.tsv");
+
+        let (first, s1) = build_index(&[root.clone()], &cache);
+        assert_eq!((s1.files, s1.parsed), (3, 3), "first launch reads everything");
+        assert!(!first.is_empty(), "the real profile is indexed");
+
+        let (second, s2) = build_index(&[root.clone()], &cache);
+        assert_eq!((s2.files, s2.parsed), (3, 0), "nothing changed, nothing read — the broken file included");
+        assert_eq!(first, second);
+
+        // Change one file (different size, so it counts even within one mtime tick).
+        let mut bytes = std::fs::read(root.join("a.dcp")).unwrap();
+        bytes.push(0);
+        std::fs::write(root.join("a.dcp"), bytes).unwrap();
+        let (_, s3) = build_index(&[root.clone()], &cache);
+        assert_eq!(s3.parsed, 1, "only the changed file is re-read");
+
+        std::fs::remove_file(root.join("sub/b.dcp")).unwrap();
+        let (_, s4) = build_index(&[root.clone()], &cache);
+        assert_eq!((s4.files, s4.parsed), (2, 0), "a removed file drops out");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Measure the real install: a full scan, then a cached one. Run with
+    /// `cargo test -p storylight-pipeline --lib real_index -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn real_index_full_then_cached() {
+        let d = temp_dir("real");
+        let cache = d.join("cache.tsv");
+        let (a, s1) = build_index(&search_paths(), &cache);
+        let (b, s2) = build_index(&search_paths(), &cache);
+        eprintln!("full:   {s1:?}\ncached: {s2:?}\nmodels: {}", a.len());
+        assert_eq!(a, b);
+        assert_eq!(s2.parsed, 0);
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     fn r5_adobe_standard() -> Option<Dcp> {

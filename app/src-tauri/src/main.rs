@@ -1290,7 +1290,15 @@ fn main() {
     // with Lightroom) was the bulk of a ~70 s first-open freeze when it ran on
     // the interactive path (2026-08-16); it is a startup chore, so it warms at
     // below-normal priority off the open path.
-    storylight_pipeline::dcp::warm_index();
+    storylight_pipeline::dcp::warm_index(|s| {
+        // Remembered between launches (dcp-index.tsv), so after the first run
+        // `parsed` should be 0 and this a fraction of a second.
+        applog::perf(
+            &format!("dcp profile index ({} profiles, {} read)", s.files, s.parsed),
+            s.ms as f64,
+            2000.0,
+        );
+    });
     // Trim the thumbnail cache if it has outgrown its cap (#91). A chore by
     // every measure — nobody is waiting on it, it only touches our own
     // disposable cache — so it gets its own low-priority thread and never holds
