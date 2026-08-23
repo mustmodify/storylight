@@ -474,14 +474,24 @@ Implementation notes (this session):
   is **dropped from the min**, never fed in as a middling value — a fake neutral
   would either throttle forever on a machine that can't read its GPU, or mask a
   real red. `worst()` returns `Unknown` only when *everything* is unknown.
-- **A minimum-forward-progress floor** (§15, C5+O4). A hard stop on a
-  whole-machine score would let an unrelated app hold the machine at orange and
-  starve Storylight's own scans forever — breaking `docs/async.md`'s "background
-  work always finishes" and the continue-don't-cancel contract. So the hard stop
-  is reserved for score 0; at score 1 at least a slow trickle of chores runs so
-  scans converge. "Always finishes" means "finishes once capacity returns," and
-  per-frame signatures bank incrementally so a throttled scan loses no durable
-  work.
+- **No chores at red — no forward-progress floor** (JW, 2026-08-23, reversing
+  §15 C5+O4). The review proposed a floor so an unrelated app pinning the
+  machine could never starve Storylight's scans forever; as built it admitted a
+  chore after 20 s at red. JW: *"unacceptable, violates principles. No chores
+  when red."* On the starvation argument: *"we're going to let the idea of
+  another poorly-written app cause us to violate our principles? No."* Running
+  at red makes a machine that is already struggling worse (principles 1 and 2),
+  and below-normal thread priority softens that only for CPU, not memory or
+  disk. So a chore waits at red with no time limit and resumes the moment the
+  band clears. Instead of escaping, the app **says so**: when the band a
+  waiting chore is gated on has been red continuously for
+  `tasks::RED_NOTICE_AFTER` (15 min), the UI shows a dismissable banner, JW's
+  text: *"FYI: machine has been low on resources for 15 minutes. I won't do
+  needed background work until it's better."* At orange a slow trickle still
+  runs. "Always finishes" means "finishes once capacity returns"; per-frame
+  signatures bank incrementally so a held scan loses no durable work. *What
+  would reverse it:* JW deciding some chore must make progress even at red
+  (e.g. reclassifying it as an action) — a per-task call, not a floor.
 - **The band is most of the hysteresis.** A raw GPU-util number flapping
   78/82/79 is noise; bucketed to a score it sits at 2. Only add explicit
   "must persist N samples" at the boundaries, where a value straddles two
@@ -495,12 +505,14 @@ Implementation notes (this session):
 The gate, in order (the taskmill dispatch-gate shape, ordered by our
 principles): **is this an action?** (jump the queue — principle 3) → **is a
 slot free?** → **score ≥ threshold for this task's resource?** (principle 2).
-Score 0 sheds load; score 1 stops *new* chores but keeps the forward-progress
-trickle; 2 throttles (inject pauses / lower the cap); 3–4 full speed. Actions
+Score 0 sheds load; score 1 stops *new* chores but keeps a slow trickle (see
+the as-built bands below: red holds chores outright); 2 throttles (inject pauses / lower the cap); 3–4 full speed. Actions
 always jump ahead of the score check — principle 3 sits above principle 2.
 
 *As built* (`tasks::gate_action`), by band: red (< 0.7) waits, re-checking
-every 250 ms, and is admitted anyway after 20 s (the floor); orange (< 1.5)
+every 250 ms, for as long as it stays red (no floor — JW 2026-08-23; after
+15 min of continuous red with a chore waiting, `tasks::red_notice` sets
+`redNotice` on `health://tick` and `ui/main.js` shows the banner); orange (< 1.5)
 admits after a 200 ms trickle delay; **yellow, green and teal admit at full
 speed** — there is no score-2 throttle, because the lower-the-cap half needs the
 unbuilt AIMD cap. The "2 throttles" rule above was this session's proposal, not
@@ -534,9 +546,10 @@ health "unknown", and filling in *its* backend is a contribution, not a rewrite.
 > exists: `tasks::run_blocking` passes every chore through `tasks::gate` before
 > it runs — actions skip it, chores read the per-resource score
 > (`min(resource, memory)`, unknowns excluded — O1/O5), run at green/yellow,
-> trickle at orange, and wait at red with a forward-progress floor (C5/O4),
-> publishing `gate/wait` / `gate/admit`. It gates the two `run_blocking` chores
-> (sharpness, import) today. Still the scheduler pass: the **AIMD cap** on an
+> trickle at orange, and wait at red with no time limit (the C5/O4 floor was
+> removed by JW 2026-08-23; a 15-minute banner explains the hold instead),
+> publishing `gate/wait` / `gate/admit`. It gates the `run_blocking` chores
+> (sharpness, EXIF read, image stats, import) today. Still the scheduler pass: the **AIMD cap** on an
 > endogenous signal (O2/O3), per-resource **queues** with an action lane, and
 > mid-flight cooperative throttling of the interactive grouping scan (§6). Metric
 > thresholds are still the placeholders above (#47).
@@ -728,6 +741,7 @@ unified behind `tasks::run_blocking` — `docs/async.md`).
 | 22 | Cache key = content-hash + kind + params + algo/model version | this session | mtime keys already silently mis-invalidated 7383 files; retuned metrics/models serve stale otherwise | — |
 | 23 | Message bus is a leaf crate (`crates/bus`), alive-only, RAII subscriptions, drop-on-flood, one dispatcher thread | this session (JW asked for "broadcast/subscribe, alive messages only, JS + backend subscribers") | A leaf crate keeps it below all subsystems (finding #36 can't bite); alive-only matches #1/#9 (no durable queue); non-blocking publish serves principle 1, bounded drop-on-flood serves principle 2 | A measured need for at-least-once delivery or replay (would force a durable log — reopens #1); or the wire shape (`{topic, payload, origin}`) proving too thin once real reactors exist |
 | 24 | `Actor::Assistant` + a `SeqId` seam threaded through the flag write; MCP `update_frame` mints/threads a sequence, "create one if it isn't set" | JW (add actor + "get a sequence id if it isn't set") / this session (shape) | Attribution + a chaining/cancellation id (§5/§6) belong on a mutation from the start, so the completion layer is threaded not retrofitted; a reversible flag is the safe first write to carry them | The audit contract — where actor/seq are actually *stored*, and whether MCP writes need confirm/undo — lands differently; the type or its home (`crates/catalog`) could move |
+| 25 | **No chores at red, ever** — the dispatch gate holds a chore at red with no time limit (the review's C5/O4 forward-progress floor, built as "admit after 20 s", is removed); after 15 min of continuous red with a chore waiting, a dismissable banner says background work is on hold (2026-08-23) | JW (rule + banner text) / this session (per-resource red clock, `redNotice` on `health://tick`) | Running at red makes a struggling machine worse — principles 1–2; another app's bad behaviour is not a reason to break them. Telling the user beats a silent escape hatch | JW deciding a specific chore must progress even at red — reclassify that task (e.g. import as an action), not a global floor |
 
 ---
 
@@ -803,7 +817,7 @@ to what was built.
 |---|---|---|---|
 | O1 | Global `min(all scores)` as the gate discards per-resource routing; GPU-F blocks a catalog write | Gate per resource (`min(score[R], score[memory])`); global min is a status badge only. Applied to §7 and the built crate. | scheduler |
 | O5 | GpuProbe "None → neutral score" throttles forever (stub) or masks a red (transient) | `Unknown` is excluded from the min, never a number. Built that way (`Option`/`worst()`). | done in crate |
-| C5+O4 | A whole-machine gate lets an unrelated app starve Storylight's scans forever ("always finishes" broken) | Forward-progress floor: hard-stop only at score 0; a trickle at score 1. "Always finishes" = "once capacity returns". §7 amended. | scheduler |
+| C5+O4 | A whole-machine gate lets an unrelated app starve Storylight's scans forever ("always finishes" broken) | ~~Forward-progress floor: hard-stop only at score 0; a trickle at score 1.~~ Built as "admit after 20 s at red"; **reversed by JW 2026-08-23** ("No chores when red"; an unrelated app's misbehaviour is no reason to break principles 1–2). Now: wait at red without limit + a banner after 15 min red. "Always finishes" = "once capacity returns". §7 amended. Would reverse: JW reclassifying a specific chore, not a floor. | done (gate) |
 | O2 | AIMD probes upward but the score is sampled every 1–2 s, so the cap overshoots into orange | Additive-increase only after N green samples with margin; yellow is the buffer. §7 amended. | scheduler |
 | O3 | AIMD on an exogenous whole-machine signal is an open loop that can't converge | Gate uses the whole-machine score; an AIMD *controller* uses an endogenous signal (own latency/queue depth). §7 + #16 amended. | scheduler |
 | O6+TAX-7 | The global cap governs the pool boundary but can't preempt an in-flight `par_iter` | Pool-boundary contract: cap governs task admission per resource; rayon governs work-items; ProcessorMetric throttles the index pool width / injects yields — never by counting par_iter items. | scheduler §4/§7 |

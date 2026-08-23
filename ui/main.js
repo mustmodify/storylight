@@ -190,6 +190,26 @@ function updateHealthPill(h) {
 }
 listen("health://tick", (ev) => updateHealthPill(ev.payload));
 
+// The "low on resources for 15 minutes" banner. Chores never run while the
+// resource they need is red (tasks::gate, JW 2026-08-23), so when that has
+// lasted 15 minutes with work waiting, the tick carries `redNotice: true` and
+// we say why background work isn't happening. Dismissable; it re-arms once the
+// notice clears (the band left red, or nothing is waiting any more), like the
+// Lightroom banner below.
+let redNoticeDismissed = false;
+function updateRedNotice(h) {
+  const el = $("red-notice");
+  if (!el) return;
+  const on = !!(h && h.redNotice);
+  if (!on) redNoticeDismissed = false;
+  el.hidden = !on || redNoticeDismissed;
+}
+listen("health://tick", (ev) => updateRedNotice(ev.payload));
+$("red-notice-close")?.addEventListener("click", () => {
+  redNoticeDismissed = true;
+  $("red-notice").hidden = true;
+});
+
 // The component-score dropdown: click the pill to open a small panel listing
 // each subsystem's score (coloured by the same SLScore mapping) and its raw
 // reading. No nav — just the numbers behind the whole-machine score.

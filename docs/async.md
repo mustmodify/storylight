@@ -242,11 +242,14 @@ pause pipe was a stopgap for.
   skip it (principle 3 over principle 2). The gate reads the score for the
   resource the chore needs — `min(that resource, memory)`, unknowns excluded
   (review O1/O5) — and runs at teal/green/yellow, **trickles** at orange (brief
-  spacing), and **waits** at red, with a forward-progress floor (admit after a
-  bounded wait, so a chore never starves — review C5/O4). A gated chore publishes
-  `gate/wait` / `gate/admit` so the throttling is visible in the panel. The two
-  background chores that route through `run_blocking` — the sharpness pass and
-  import — are gated today. Still deferred (the scheduler pass, #45/#46): the
+  spacing), and **waits** at red for as long as it stays red — no time limit
+  (JW 2026-08-23: "No chores when red"; this removed the review's C5/O4
+  forward-progress floor). If the band a waiting chore needs stays red for 15
+  minutes, `health://tick` carries `redNotice: true` and the UI shows a
+  dismissable banner saying background work is on hold. A gated chore publishes
+  `gate/wait` / `gate/admit` so the throttling is visible in the panel. The
+  background chores that route through `run_blocking` — the sharpness pass, the
+  EXIF read, image stats and import — are gated today. Still deferred (the scheduler pass, #45/#46): the
   AIMD cap on an endogenous signal (O2/O3), per-resource *queues* with an action
   lane, and mid-flight cooperative throttling of the interactive grouping scan
   (§6 — the scan runs ungated for now, since it's what the user is watching

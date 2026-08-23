@@ -326,7 +326,7 @@
     ok("every element marked hidden is not drawn", leaking.length === 0, leaking.join(", "));
     // And every element the UI toggles with `.hidden`, whatever state it is in
     // now — including ones that only exist after a render.
-    const toggled = ["health-dropdown", "tasks-panel", "lr-warning", "crop-preview", "group-actions", "profile-picker", "info-card", "tech-card"];
+    const toggled = ["health-dropdown", "tasks-panel", "lr-warning", "red-notice", "crop-preview", "group-actions", "profile-picker", "info-card", "tech-card"];
     const bar = document.createElement("div");
     bar.className = "coll-compact"; // created by library.js on demand
     document.body.append(bar);
@@ -617,6 +617,28 @@
       developTab = prevTab;
     } catch (e) {
       results.push({ name: "technical card (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
+    // --- the red-for-15-minutes banner (tasks::red_notice via health://tick) --
+    // Here, after the splash gate, because loading.js judges only the FIRST
+    // health tick and these ticks must not be it. Checked by what is drawn.
+    try {
+      const el = document.getElementById("red-notice");
+      const shown = () => getComputedStyle(el).display !== "none";
+      ok("red notice: hidden before any notice", !shown());
+      window.__SL_EMIT("health://tick", { score: 0.3, band: "red", redNotice: true });
+      ok("red notice: shown when the tick says redNotice", shown());
+      document.getElementById("red-notice-close").click();
+      ok("red notice: the close button dismisses it", !shown());
+      window.__SL_EMIT("health://tick", { score: 0.3, band: "red", redNotice: true });
+      ok("red notice: stays dismissed while the notice persists", !shown());
+      window.__SL_EMIT("health://tick", { score: 2.5, band: "green", redNotice: false });
+      ok("red notice: hidden once the band leaves red", !shown());
+      window.__SL_EMIT("health://tick", { score: 0.3, band: "red", redNotice: true });
+      ok("red notice: re-arms after it cleared, and shows again", shown());
+      window.__SL_EMIT("health://tick", { score: 2.5, band: "green", redNotice: false });
+    } catch (e) {
+      results.push({ name: "red notice (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
     window.__SL_DONE = true;
     render();

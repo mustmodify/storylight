@@ -82,6 +82,9 @@ to get the native window out of the way while the overlay is up:
   ui-smoke's "hidden really hides" section checks it by what is *drawn*: every
   `[hidden]` element, and every id the UI toggles (add yours to its list). The
   colour-profile picker leaked this way onto every Develop tab until 2026-08-23.
+- **Advisory banners** (`.lr-warning`, `.red-notice`) are in-flow, non-modal,
+  and live inside `#banners` (body grid row 2), so several can show at once;
+  being in flow they need no z-index tier. Add a new one there.
 - **Header dropdowns** (tasks panel, health breakdown) are `position:fixed`,
   toggled by `.hidden`, and closed by a document-level `pointerdown` "click-away"
   listener that ignores clicks inside the panel or on its button. Copy that
