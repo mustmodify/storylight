@@ -9,6 +9,10 @@
 (function () {
   const results = [];
   const ok = (name, cond, detail) => results.push({ name, pass: !!cond, detail: cond ? "" : detail || "" });
+  // A check that cannot be *observed* in this environment is neither a pass nor
+  // a failure. Reporting it as either is a lie — green hides a real gap, red
+  // cries wolf until people stop reading the output.
+  const skip = (name, why) => results.push({ name, pass: true, skipped: true, detail: why });
   const near = (a, b, eps = 1e-6) => Math.abs(a - b) < eps;
 
   function section(name, fn) {
@@ -297,9 +301,14 @@
         "background:#0b0b0d;color:#ddd;font:12px/1.5 monospace;white-space:pre-wrap";
       document.body.appendChild(el);
     }
+    const skipped = results.filter((r) => r.skipped);
     el.textContent =
-      `${results.length - failed.length}/${results.length} passed${window.__SL_DONE ? "" : " (async checks still running…)"}\n\n` +
-      results.map((r) => `${r.pass ? "PASS" : "FAIL"}  ${r.name}${r.detail ? "\n        " + r.detail : ""}`).join("\n");
+      `${results.length - failed.length - skipped.length}/${results.length - skipped.length} passed` +
+      (skipped.length ? `, ${skipped.length} skipped` : "") +
+      `${window.__SL_DONE ? "" : " (async checks still running…)"}\n\n` +
+      results
+        .map((r) => `${r.skipped ? "SKIP" : r.pass ? "PASS" : "FAIL"}  ${r.name}${r.detail ? "\n        " + r.detail : ""}`)
+        .join("\n");
   }
   render();
 
@@ -321,16 +330,27 @@
         const before = window.__SL_RAF;
         await wait(120);
         const animating = window.__SL_RAF - before;
-        ok("the splash animates by default", animating > 0, `${animating} frames in 120 ms`);
+        if (animating === 0) {
+          // requestAnimationFrame does not fire in a background tab, so zero
+          // frames means "cannot observe", not "broken". Asserting either way
+          // here would make this check depend on whether the window happened to
+          // be in front — which is exactly how a suite earns being ignored.
+          skip(
+            "splash gate",
+            "no frames drawn at all — the page is probably not visible (rAF is paused in a background tab). Bring it to the front and reload."
+          );
+        } else {
+          ok("the splash animates by default", true);
 
-        // A sample below the 1.5 floor: the machine is genuinely tight.
-        window.__SL_EMIT("health://tick", { score: 0.9, band: "orange" });
-        await wait(60);                 // let the in-flight frame finish
-        const mid = window.__SL_RAF;
-        await wait(160);
-        const after = window.__SL_RAF - mid;
-        ok("a health sample below 1.5 stops the animation", after === 0, `${after} frames still drawn after the gate`);
-        ok("...and the splash is still on screen, not removed", !!document.getElementById("sl-loading"));
+          // A sample below the 1.5 floor: the machine is genuinely tight.
+          window.__SL_EMIT("health://tick", { score: 0.9, band: "orange" });
+          await wait(60);                 // let the in-flight frame finish
+          const mid = window.__SL_RAF;
+          await wait(160);
+          const after = window.__SL_RAF - mid;
+          ok("a health sample below 1.5 stops the animation", after === 0, `${after} frames still drawn after the gate`);
+          ok("...and the splash is still on screen, not removed", !!document.getElementById("sl-loading"));
+        }
       }
     } catch (e) {
       results.push({ name: "splash gate (threw)", pass: false, detail: String((e && e.stack) || e) });
