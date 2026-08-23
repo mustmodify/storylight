@@ -2757,7 +2757,7 @@ function beginGroupingRename(g, root) {
         // draft -> kept, so re-clustering won't dissolve it). update_pile returns
         // the new state with the name re-applied.
         try {
-          await invoke("library_name_grouping", { key: g.key, name });
+          await Bus.request("pile/name", { key: g.key, name, actor: "user" });
           groupings = await pileRequest({
             path: openCollection.path,
             uuid: g.uuid,
@@ -2769,7 +2769,7 @@ function beginGroupingRename(g, root) {
           slog(`promote to pile failed: ${e}`, "error");
         }
       } else {
-        await invoke("library_name_grouping", { key: g.key, name: input.value });
+        await Bus.request("pile/name", { key: g.key, name: input.value, actor: "user" });
         g.name = name || null;
       }
     }
@@ -2824,7 +2824,7 @@ function beginLoupeRename(g, loupe) {
         if (name && !g.is_pile && g.uuid) {
           // Naming a draft keeps it: record the name and re-set its own members
           // as a user edit (promotes draft → kept), same as beginGroupingRename.
-          await invoke("library_name_grouping", { key: g.key, name });
+          await Bus.request("pile/name", { key: g.key, name, actor: "user" });
           groupings = await pileRequest({
             path: openCollection.path,
             uuid: g.uuid,
@@ -2832,7 +2832,7 @@ function beginLoupeRename(g, loupe) {
           });
           groupingsCache.set(openCollection.path, groupings);
         } else {
-          await invoke("library_name_grouping", { key: g.key, name: input.value });
+          await Bus.request("pile/name", { key: g.key, name: input.value, actor: "user" });
         }
         g.name = name || null;
         slog(`stack renamed: ${name || "(cleared)"}`);

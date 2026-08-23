@@ -19,6 +19,7 @@ use storylight_bus::Message;
 use storylight_catalog::{Actor, Catalog, SeqId};
 
 use super::flag::{self, Change, Recorded};
+use super::name::{self, Rename};
 use super::pile::{self, PileEdit};
 
 pub const UNDO: &str = "history/undo";
@@ -155,6 +156,33 @@ pub fn step(cat: &Catalog, scope: &str, redo: bool, actor: Actor) -> anyhow::Res
                 }
                 tx.history_set_state(e.id, !redo)?;
                 Ok(Outcome::Applied { label: e.label, effect: Effect::Piles { collection: edit.collection } })
+            }
+            name::TOPIC => {
+                let r: Rename = serde_json::from_str(&e.changes)?;
+                let now_msg = tx.last_change(&name::key(&r.key), name::FIELD)?;
+                let (expect_msg, expect_name, to) = if redo {
+                    (r.prev_msg.clone(), &r.before, &r.after)
+                } else {
+                    (Some(e.msg_id.clone()), &r.after, &r.before)
+                };
+                // JW's id check, plus the stored name still being what this step
+                // left (a rename outside the history would show here).
+                if now_msg != expect_msg || tx.name_of(name::SCOPE, &r.key)? != *expect_name {
+                    tx.history_remove(e.id)?;
+                    return Ok(Outcome::Conflict { label: e.label, paths: vec![r.key.clone()] });
+                }
+                tx.set_name(name::SCOPE, &r.key, to.as_deref())?;
+                if let Some((uuid, pile_before)) = &r.pile {
+                    let pile_to = if redo { r.after.as_deref() } else { pile_before.as_deref() };
+                    tx.pile_set_name(uuid, pile_to)?;
+                }
+                match (redo, &r.prev_msg) {
+                    (true, _) => tx.set_last_change(&name::key(&r.key), name::FIELD, &e.msg_id)?,
+                    (false, Some(prev)) => tx.set_last_change(&name::key(&r.key), name::FIELD, prev)?,
+                    (false, None) => tx.clear_last_change(&name::key(&r.key), name::FIELD)?,
+                }
+                tx.history_set_state(e.id, !redo)?;
+                Ok(Outcome::Applied { label: e.label, effect: Effect::Piles { collection: r.collection().to_string() } })
             }
             other => bail!("history entry {} is a '{other}', which has no undo", e.id),
         }
@@ -319,6 +347,36 @@ mod tests {
         let before_undo = state(&c);
         assert!(matches!(step(&c, LIBRARY, false, Actor::User).unwrap(), Outcome::Conflict { .. }));
         assert_eq!(state(&c), before_undo, "nothing overwritten");
+    }
+
+    #[test]
+    fn a_rename_undoes_both_the_grouping_name_and_the_piles_own_name() {
+        let (c, x, _y) = two_piles("rename");
+        let k = format!("{COLL}|a.cr3");
+        let pile_name = |c: &Catalog| c.transaction(|tx| Ok(tx.pile_snap(&x)?.unwrap().name)).unwrap();
+        let stored = |c: &Catalog| c.transaction(|tx| tx.name_of(name::SCOPE, &k)).unwrap();
+
+        assert!(name::rename(&c, "n1", &k, Some("Sunset"), Actor::User).unwrap());
+        assert!(name::rename(&c, "n2", &k, Some("Golden hour"), Actor::User).unwrap());
+        assert!(!name::rename(&c, "n3", &k, Some("Golden hour"), Actor::User).unwrap(), "same name = no step");
+        assert_eq!((stored(&c), pile_name(&c)), (Some("Golden hour".into()), Some("Golden hour".into())));
+
+        step(&c, LIBRARY, false, Actor::User).unwrap();
+        assert_eq!((stored(&c), pile_name(&c)), (Some("Sunset".into()), Some("Sunset".into())));
+        step(&c, LIBRARY, false, Actor::User).unwrap();
+        assert_eq!((stored(&c), pile_name(&c)), (None, None));
+        step(&c, LIBRARY, true, Actor::User).unwrap();
+        assert_eq!(stored(&c), Some("Sunset".into()));
+    }
+
+    #[test]
+    fn a_rename_made_outside_the_history_blocks_undo() {
+        let (c, _x, _y) = two_piles("rename-conflict");
+        let k = format!("{COLL}|a.cr3");
+        name::rename(&c, "n1", &k, Some("Sunset"), Actor::User).unwrap();
+        c.transaction(|tx| tx.set_name(name::SCOPE, &k, Some("Hand edited"))).unwrap();
+        assert!(matches!(step(&c, LIBRARY, false, Actor::User).unwrap(), Outcome::Conflict { .. }));
+        assert_eq!(c.transaction(|tx| tx.name_of(name::SCOPE, &k)).unwrap(), Some("Hand edited".into()));
     }
 
     #[test]

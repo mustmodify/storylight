@@ -706,30 +706,9 @@ fn count_media(dir: &str) -> usize {
         .unwrap_or(0)
 }
 
-#[tauri::command]
-pub fn library_name_grouping(
-    cat: tauri::State<'_, CatalogState>,
-    key: String,
-    name: String,
-) -> Result<(), String> {
-    let trimmed = name.trim();
-    cat.0
-        .set_name(SCOPE, &key, (!trimmed.is_empty()).then_some(trimmed))
-        .map_err(err)?;
-    // If this grouping is a manual pile, write the name through to the pile
-    // record too — the home screen reads pile.name directly. The key is
-    // "dir|anchor", and the anchor file belongs to exactly one pile.
-    if let Some((dir, anchor)) = key.rsplit_once('|') {
-        cat.0
-            .pile_set_name_by_member(dir, anchor, (!trimmed.is_empty()).then_some(trimmed))
-            .map_err(err)?;
-    }
-    crate::bus_bridge::publish(
-        "pile/named",
-        serde_json::json!({ "key": key, "name": (!trimmed.is_empty()).then_some(trimmed) }),
-    );
-    Ok(())
-}
+// Naming a grouping is a message now: the `pile/name` request, received by
+// `mutations::name` (which writes the names row and the pile's own name, and
+// records both for undo).
 
 #[tauri::command(async)]
 pub fn library_merge_groupings(

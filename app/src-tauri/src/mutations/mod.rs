@@ -14,6 +14,7 @@
 
 pub mod flag;
 pub mod history;
+pub mod name;
 pub mod pile;
 
 use std::sync::{Arc, OnceLock};
@@ -34,6 +35,10 @@ pub fn init(cat: Arc<Catalog>) {
         bus().receive(pile::TOPIC, {
             let cat = cat.clone();
             move |m| pile::handle(&cat, m, &read_piles)
+        }),
+        bus().receive(name::TOPIC, {
+            let cat = cat.clone();
+            move |m| name::handle(&cat, m)
         }),
         bus().receive(history::UNDO, {
             let cat = cat.clone();

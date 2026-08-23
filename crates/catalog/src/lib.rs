@@ -603,6 +603,46 @@ impl CatalogTx<'_> {
         self.collection_id(collection_path)
     }
 
+    /// A grouping's stored name (the `names` table), if any.
+    pub fn name_of(&self, scope: &str, key: &str) -> Result<Option<String>> {
+        Ok(self
+            .tx
+            .query_row("SELECT name FROM names WHERE scope=?1 AND key=?2", params![scope, key], |r| r.get(0))
+            .optional()?)
+    }
+
+    /// Set (or, with `None`, remove) a grouping's stored name.
+    pub fn set_name(&self, scope: &str, key: &str, name: Option<&str>) -> Result<()> {
+        match name {
+            Some(n) => self.tx.execute(
+                "INSERT INTO names(scope,key,name) VALUES(?1,?2,?3)
+                 ON CONFLICT(scope,key) DO UPDATE SET name=excluded.name",
+                params![scope, key, n],
+            )?,
+            None => self.tx.execute("DELETE FROM names WHERE scope=?1 AND key=?2", params![scope, key])?,
+        };
+        Ok(())
+    }
+
+    /// The pile in a collection that holds `member`, as (uuid, name).
+    pub fn pile_by_member(&self, collection_path: &str, member: &str) -> Result<Option<(String, Option<String>)>> {
+        Ok(self
+            .tx
+            .query_row(
+                "SELECT p.uuid, p.name FROM piles p JOIN pile_members m ON m.pile_id = p.id
+                 WHERE p.collection_id IN (SELECT id FROM collections WHERE path=?1) AND m.filename=?2",
+                params![pathkey::canon_keep_case(collection_path), member],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?)
+    }
+
+    /// Set a pile's own name by uuid (what the home screen shows).
+    pub fn pile_set_name(&self, uuid: &str, name: Option<&str>) -> Result<()> {
+        self.tx.execute("UPDATE piles SET name=?2 WHERE uuid=?1", params![uuid, name])?;
+        Ok(())
+    }
+
     /// One pile as it stands now — what an undo record keeps — or `None` if no
     /// pile has that uuid.
     pub fn pile_snap(&self, uuid: &str) -> Result<Option<PileSnap>> {
