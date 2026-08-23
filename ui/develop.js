@@ -29,6 +29,17 @@ const DEVELOP_TABS = [
 const DEV_TAB_KEY = "sl.develop.tab";
 let developTab = "light"; // where you actually start editing; overridden below
 
+/// Which group is currently being **held back** from the render, or null.
+///
+/// JW asked for a button that "makes those changes not visible in the picture
+/// so you can see what those changes did" — a per-group before/after. It is a
+/// view state, never an edit: the sliders keep their values, nothing is saved,
+/// and it makes no undo entry. `effectiveEdit()` is where it actually bites.
+///
+/// Cleared whenever the group or the photo changes, because a bypass you have
+/// forgotten looks exactly like an edit that was lost.
+let bypassTab = null;
+
 const DEVELOP_SECTIONS = [
   {
     tab: "color",
@@ -272,6 +283,10 @@ function noteProfile(res) {
   // edit), so mirror it here rather than invoking a redundant set_crop_tool.
   cropToolOn = false;
   cropDrag = null;
+  // A new photo starts with everything in the picture. Carrying a bypass
+  // across would silently hide a group of the NEXT photo's stored edit.
+  bypassTab = null;
+  renderGroupActions();
   const cb = $("crop-tool");
   if (cb) cb.classList.remove("on");
   renderProfilePicker();
@@ -733,7 +748,13 @@ function renderInfoCard(ctx) {
 function setDevelopTab(id) {
   developTab = DEVELOP_TABS.some((t) => t.id === id) ? id : "light";
   try { localStorage.setItem(DEV_TAB_KEY, developTab); } catch (_) {}
+  // A bypass belongs to the group you were looking at. Leaving it armed while
+  // you move to another group would hold back edits you can no longer see the
+  // button for, which reads as work that vanished.
+  const wasBypassed = bypassTab !== null;
+  bypassTab = null;
   buildDevelopPanel();
+  if (wasBypassed) pushDevelop(); // put the held-back group back in the picture
 }
 
 /// Every non-slider value belongs to Shape — the crop rect, the quarter-turns
@@ -757,6 +778,54 @@ function tabDirty(tabId) {
   return Object.keys(DEVELOP_EXTRA_DEFAULTS).some(
     (k) => developState[k] !== DEVELOP_EXTRA_DEFAULTS[k]
   );
+}
+
+/// The develop state as the RENDERER should see it: the real values, except
+/// for a group being held back, whose values read as their defaults.
+///
+/// Only the render goes through this. `saveDevelop` still writes the real
+/// `developState`, so a bypass can never be persisted, and the crop readout and
+/// diagram still read the real values, so they keep telling the truth about the
+/// crop while you are looking at the picture without it.
+function effectiveEdit() {
+  if (!bypassTab) return developState;
+  const e = { ...developState };
+  DEVELOP_SECTIONS.filter((s) => s.tab === bypassTab).forEach((s) =>
+    s.rows.forEach((r) => (e[r.k] = r.def))
+  );
+  if (bypassTab === EXTRA_TAB) Object.assign(e, DEVELOP_EXTRA_DEFAULTS);
+  return e;
+}
+
+/// Toggle the current group in and out of the picture.
+function toggleBypass() {
+  bypassTab = bypassTab === developTab ? null : developTab;
+  const b = $("group-bypass");
+  if (b) {
+    b.classList.toggle("on", !!bypassTab);
+    b.textContent = bypassTab ? "After" : "Before";
+  }
+  pushDevelop();
+}
+
+/// Reset the whole visible group to its defaults — one undo entry, saved.
+/// Distinct from each section's own "reset" link: a group can hold more than
+/// one section (Light holds Light and Tone curve), and this clears all of them.
+function resetGroup() {
+  commitUndoSnapshot({ ...developState });
+  DEVELOP_SECTIONS.filter((s) => s.tab === developTab).forEach((s) =>
+    s.rows.forEach((r) => {
+      developState[r.k] = r.def;
+      const sl = document.querySelector(`[data-slider="${r.k}"]`);
+      if (sl) sl.value = valueToPos(r, r.def);
+      const out = document.querySelector(`[data-out="${r.k}"]`);
+      const fmt = r.fmt || ((x) => `${x > 0 && r.min < 0 ? "+" : ""}${Math.round(x)}`);
+      if (out) out.textContent = fmt(r.def);
+    })
+  );
+  if (developTab === EXTRA_TAB) Object.assign(developState, DEVELOP_EXTRA_DEFAULTS);
+  pushDevelop();
+  saveDevelop();
 }
 
 /// Refresh just the dots. Called from the render pump, so it runs on every
@@ -787,6 +856,35 @@ function renderDevelopTabs() {
     if (b) setDevelopTab(b.dataset.tab);
   };
   updateTabDots();
+  renderGroupActions();
+}
+
+/// The two buttons under the nav, acting on whichever group is shown.
+///
+/// **"Before"** rather than JW's working name "Applied": the button says what
+/// you will SEE when you press it, which is how every other toggle in a photo
+/// app is labelled, and "applied" describes the state you are leaving rather
+/// than the one you are going to. It flips to "After" while held back, so the
+/// label always names the thing one press away. (One string if you prefer
+/// Bypass / Off / Mute — the mechanism does not care.)
+///
+/// Hidden on Info, which has nothing to reset and nothing to hold back.
+function renderGroupActions() {
+  const host = $("group-actions");
+  if (!host) return;
+  if (developTab === "info") {
+    host.hidden = true;
+    host.innerHTML = "";
+    return;
+  }
+  host.hidden = false;
+  host.innerHTML =
+    `<button type="button" class="geo-btn" id="group-reset"
+             title="Put every control in this group back to its default">Reset</button>` +
+    `<button type="button" class="geo-btn${bypassTab ? " on" : ""}" id="group-bypass"
+             title="Hold this group back from the picture, so you can see what it was doing">${bypassTab ? "After" : "Before"}</button>`;
+  $("group-reset").onclick = resetGroup;
+  $("group-bypass").onclick = toggleBypass;
 }
 
 function buildDevelopPanel() {
@@ -1067,7 +1165,9 @@ async function pushDevelop() {
   devRendering = true;
   try {
     const t0 = performance.now();
-    const res = await invoke("set_params", { edit: developState });
+    // effectiveEdit(), not developState: a group being held back renders at its
+    // defaults while the sliders keep showing what they are set to.
+    const res = await invoke("set_params", { edit: effectiveEdit() });
     statsEl.textContent = `Render: ${res.latency_ms.toFixed(1)} ms core\nRound-trip: ${(
       performance.now() - t0
     ).toFixed(1)} ms`;
