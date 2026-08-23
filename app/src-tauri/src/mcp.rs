@@ -1253,29 +1253,23 @@ pub fn serve_pipe(_ctx: McpCtx) {}
 mod tests {
     use super::*;
 
-    /// Every tool in tools.json has a `tools/call` arm, and nothing answers
-    /// "Unknown tool" for a listed name.
-    ///
-    /// This is a source grep, so it has to know the shapes an arm can take. It
-    /// originally looked only for `Some("name")` and so failed the moment two
-    /// branches met: `undo`/`redo` are dispatched by one or-pattern,
-    /// `Some(t @ ("undo" | "redo"))`, which is a perfectly good arm the grep
-    /// could not see. Accept the or-pattern spellings too rather than splitting
-    /// a working arm in two to satisfy the test.
+    /// Every tool in tools.json reaches a `tools/call` arm: called with no
+    /// arguments against an empty catalog it may complain (a tool error), but
+    /// it must never get the protocol's "Unknown tool".
     #[test]
     fn every_listed_tool_is_dispatched() {
-        let src = include_str!("mcp.rs");
+        let dir = std::env::temp_dir().join(format!("sl-mcp-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (cat, _) = Catalog::open_at(&dir.join("t.slcat"), None, None).unwrap();
+        let ctx = McpCtx { catalog: Arc::new(cat), screen: Default::default() };
         for t in tools().as_array().unwrap() {
             let name = t["name"].as_str().unwrap();
-            let shapes = [
-                format!("Some(\"{name}\")"),  // its own arm
-                format!("\"{name}\" |"),      // first/middle of an or-pattern
-                format!("| \"{name}\""),      // last of an or-pattern
-            ];
-            assert!(
-                shapes.iter().any(|s| src.contains(s.as_str())),
-                "no tools/call arm for {name}"
-            );
+            let call = json!({"jsonrpc":"2.0","id":1,"method":"tools/call",
+                              "params":{"name":name,"arguments":{}}});
+            let reply = respond(&call, &ctx).expect("a call gets a reply");
+            assert!(reply.get("error").is_none(), "{name} is listed but not dispatched: {reply}");
         }
+        drop(ctx);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

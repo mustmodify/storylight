@@ -858,6 +858,61 @@ fn claude_config_path() -> Option<PathBuf> {
     std::env::var_os("USERPROFILE").map(|h| PathBuf::from(h).join(".claude.json"))
 }
 
+/// The Claude Code skills Storylight installs alongside the MCP registration
+/// (TODO #157/#158): how to use the tools, and how to build a photo album with
+/// them. They teach a Claude working in *any* folder — which never sees this
+/// repo's docs — so they have to be installed, not just written. Compiled in, so
+/// an installed skill always matches the tools of the build that installed it.
+/// The sources are `skills/<name>/SKILL.md`; setup overwrites the installed
+/// copies, which say so at the top.
+const CLAUDE_SKILLS: &[(&str, &str)] = &[
+    ("storylight", include_str!("../../../skills/storylight/SKILL.md")),
+    (
+        "storylight-photo-album",
+        include_str!("../../../skills/storylight-photo-album/SKILL.md"),
+    ),
+];
+
+/// `~/.claude/skills` — Claude Code's user-level skills folder. Like
+/// ~/.claude.json, outside %APPDATA%, so not MSIX-redirected.
+fn claude_skills_dir() -> Option<PathBuf> {
+    std::env::var_os("USERPROFILE").map(|h| PathBuf::from(h).join(".claude").join("skills"))
+}
+
+/// Every Storylight skill is installed and byte-identical to this build's copy.
+fn claude_skills_current() -> bool {
+    let Some(dir) = claude_skills_dir() else { return false };
+    CLAUDE_SKILLS.iter().all(|(name, body)| {
+        std::fs::read_to_string(dir.join(name).join("SKILL.md")).is_ok_and(|t| t == skill_text(body))
+    })
+}
+
+/// A skill as installed: `{{STORYLIGHT_MCP}}` becomes this copy's relay path, so
+/// a Claude reading the skill can run the relay's CLI without hunting the disk
+/// for it (it is not on PATH). Forward slashes: they work in every shell.
+fn skill_text(body: &str) -> String {
+    let relay = std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(|d| d.join("storylight-mcp.exe")))
+        .map(|p| p.to_string_lossy().replace('\\', "/"))
+        .unwrap_or_else(|| "storylight-mcp.exe".into());
+    body.replace("{{STORYLIGHT_MCP}}", &relay)
+}
+
+/// Write (or overwrite) every Storylight skill. Only our own folders are
+/// touched; other skills in the directory are left alone.
+fn install_claude_skills() -> Result<(), String> {
+    let dir = claude_skills_dir().ok_or("Could not locate your user profile.")?;
+    for (name, body) in CLAUDE_SKILLS {
+        let d = dir.join(name);
+        std::fs::create_dir_all(&d).map_err(|e| format!("Creating {}: {e}", d.display()))?;
+        let f = d.join("SKILL.md");
+        storylight_ingest::write_atomic(&f, skill_text(body).as_bytes())
+            .map_err(|e| format!("Writing {}: {e}", f.display()))?;
+    }
+    Ok(())
+}
+
 #[derive(Serialize)]
 struct ClaudeStatus {
     /// Claude Code's config file exists — our proxy for "installed".
@@ -866,6 +921,8 @@ struct ClaudeStatus {
     registered: bool,
     /// The registered command still points at this executable.
     current: bool,
+    /// The Storylight skills are installed and match this build.
+    skills_current: bool,
 }
 
 /// What the Advanced panel needs to label its button.
@@ -888,7 +945,7 @@ fn claude_code_status() -> ClaudeStatus {
         }
         _ => false,
     };
-    ClaudeStatus { installed, registered: entry.is_some(), current }
+    ClaudeStatus { installed, registered: entry.is_some(), current, skills_current: claude_skills_current() }
 }
 
 /// Register this executable as an MCP server with Claude Code, by adding one
@@ -942,10 +999,14 @@ fn claude_code_setup() -> Result<String, String> {
         .map_err(|e| format!("Writing {}: {e}", cfg.display()))?;
 
     applog::sys(&format!("registered MCP relay with Claude Code: {}", relay.display()));
+
+    install_claude_skills()?;
+    applog::sys("installed the Storylight skills for Claude Code");
+
     Ok(if already {
-        "Updated — the recorded path now points at this copy of Storylight. Restart Claude Code.".into()
+        "Updated — the MCP entry points at this copy of Storylight and the skills are current. Restart Claude Code.".into()
     } else {
-        "Done — restart Claude Code and it can ask Storylight what screen you're on.".into()
+        "Done — restart Claude Code. It can now see and cull your shoots, export photos, and build photo albums from them.".into()
     })
 }
 

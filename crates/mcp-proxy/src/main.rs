@@ -35,12 +35,13 @@
 //!
 //! ```text
 //! storylight-mcp list                        # tool names + first sentence
+//! storylight-mcp list <tool>                 # full description + arguments
 //! storylight-mcp call <tool> ['<json args>']
 //! ```
 //!
 //! `call` prints each text block of the reply and saves each image block to a
-//! temp file, printing its path; it exits 1 when the tool reports an error or the
-//! app is not running.
+//! temp file, printing its path. Exit codes: 0 ok, 1 the tool reported an
+//! error, 2 bad usage, 3 the app is not running.
 //!
 //! Windows for now; a Unix port swaps the pipe path for a socket at this one seam.
 
@@ -135,18 +136,44 @@ fn main() {
 
 /// The one-shot command-line mode (see the module docs). Returns the exit code.
 fn cli(args: &[String]) -> i32 {
-    const USAGE: &str = "usage:\n  storylight-mcp list\n  storylight-mcp call <tool> ['<json args>']\n\n\
+    const USAGE: &str = "usage:\n  storylight-mcp list [<tool>]\n  storylight-mcp call <tool> ['<json args>']\n\n\
         With no arguments it runs as the MCP relay Claude Code spawns.";
     match args[0].as_str() {
         "list" => {
             let tools: Value = serde_json::from_str(TOOLS_FALLBACK).expect("tools.json is valid JSON");
-            for t in tools.as_array().into_iter().flatten() {
-                let name = t["name"].as_str().unwrap_or("?");
-                let desc = t["description"].as_str().unwrap_or("");
-                let first = desc.split(". ").next().unwrap_or(desc);
-                println!("{name:22} {first}");
+            let all = tools.as_array().cloned().unwrap_or_default();
+            // `list <tool>`: everything a caller needs to form the arguments.
+            if let Some(want) = args.get(1) {
+                let Some(t) = all.iter().find(|t| t["name"].as_str() == Some(want.as_str())) else {
+                    eprintln!("no tool named {want}; `storylight-mcp list` shows them all");
+                    return 2;
+                };
+                println!("{want}\n\n{}\n", t["description"].as_str().unwrap_or(""));
+                let schema = &t["inputSchema"];
+                let required: Vec<&str> = schema["required"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|v| v.as_str())
+                    .collect();
+                println!("arguments:");
+                for (k, p) in schema["properties"].as_object().into_iter().flatten() {
+                    let ty = match &p["type"] {
+                        Value::String(s) => s.clone(),
+                        Value::Array(a) => a.iter().filter_map(|v| v.as_str()).collect::<Vec<_>>().join("|"),
+                        _ => "object".into(),
+                    };
+                    let req = if required.contains(&k.as_str()) { "required" } else { "optional" };
+                    println!("  {k} ({ty}, {req}) - {}", p["description"].as_str().unwrap_or(""));
+                }
+                return 0;
             }
-            println!("\n(from this binary's tools.json; an app built from another commit may differ)");
+            for t in &all {
+                let name = t["name"].as_str().unwrap_or("?");
+                println!("{name:22} {}", first_sentence(t["description"].as_str().unwrap_or("")));
+            }
+            println!("\n`storylight-mcp list <tool>` shows one tool's full description and arguments.");
+            println!("(from this binary's tools.json; an app built from another commit may differ)");
             0
         }
         "call" if args.len() >= 2 => {
@@ -173,7 +200,7 @@ fn cli(args: &[String]) -> i32 {
                 Ok(r) => r,
                 Err(_) => {
                     eprintln!("{APP_DOWN}");
-                    return 1;
+                    return 3; // distinct from a tool error, so a script can tell them apart
                 }
             };
             let reply: Value = match serde_json::from_str(&raw) {
@@ -200,6 +227,22 @@ fn cli(args: &[String]) -> i32 {
             2
         }
     }
+}
+
+/// The first sentence of a description, for `list`. A naive split on ". " cuts
+/// "e.g. 'soft'" in half, so abbreviations don't end a sentence.
+fn first_sentence(desc: &str) -> &str {
+    let mut from = 0;
+    while let Some(i) = desc[from..].find(". ") {
+        let end = from + i;
+        let before = &desc[..end];
+        if before.ends_with("e.g") || before.ends_with("i.e") || before.ends_with("etc") {
+            from = end + 2;
+            continue;
+        }
+        return &desc[..end];
+    }
+    desc
 }
 
 /// Print a tool result's content blocks: text as-is, and each image written to a
@@ -366,5 +409,17 @@ mod tests {
         for t in tools.as_array().unwrap() {
             assert!(t["name"].is_string() && t["description"].is_string() && t["inputSchema"].is_object());
         }
+    }
+}
+
+#[cfg(test)]
+mod list_tests {
+    use super::first_sentence;
+
+    #[test]
+    fn first_sentence_skips_abbreviations() {
+        assert_eq!(first_sentence("Does a thing. More."), "Does a thing");
+        assert_eq!(first_sentence("Issues (e.g. 'soft') shown. More."), "Issues (e.g. 'soft') shown");
+        assert_eq!(first_sentence("No full stop"), "No full stop");
     }
 }

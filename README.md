@@ -204,9 +204,9 @@ produce.
 One **peripheral how-to** sits off to the side of that subsystem map, for when the
 task is *delivering* a set of photos rather than editing them:
 @docs/guides/creating-html-photo-albums-hosted-on-github.md — building a shareable
-single-page photo-album website and publishing it free on GitHub Pages (pairs with
-the `render_frames` MCP tool, which exports the web-sized JPEGs it needs). Most work
-in this repo never touches it; skip it unless you're building an album.
+single-page photo-album website and publishing it free on GitHub Pages, with
+Storylight's MCP tools as the only image pipeline. Most work in this repo never
+touches it; skip it unless you're building an album.
 
 ## What's done, and what works well
 
@@ -379,6 +379,15 @@ shaped like a REST API, not like a remote procedure call:
   `cancel_task` (neither exists as an MCP tool yet). The app already has a task registry for exactly this
   (@app/src-tauri/src/tasks.rs, feeding the header Tasks button) — an MCP task
   should be the same object, not a parallel one.
+
+**Two audiences, two docs** (JW: keep them apart so neither loads the other's
+notes). Adding or changing a tool: @docs/building-mcp-tools.md — where a tool
+lives (one `crates/mcp-proxy/tools.json` + a handler), the APIs, and how to
+smoke-test it with `storylight-mcp call`. *Using* the tools on photos: the
+Claude Code skills in @skills/ (`storylight`, `storylight-photo-album`), which
+the app's "Set up Storylight for Claude Code" button installs into
+`~/.claude/skills/` — a Claude working elsewhere never sees this repo, so the
+skills are how it learns.
 
 ## How to compile and run
 
