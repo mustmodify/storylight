@@ -190,23 +190,30 @@ function updateHealthPill(h) {
 }
 listen("health://tick", (ev) => updateHealthPill(ev.payload));
 
-// The "low on resources for 15 minutes" banner. Chores never run while the
-// resource they need is red (tasks::gate, JW 2026-08-23), so when that has
-// lasted 15 minutes with work waiting, the tick carries `redNotice: true` and
-// we say why background work isn't happening. Dismissable; it re-arms once the
-// notice clears (the band left red, or nothing is waiting any more), like the
-// Lightroom banner below.
-let redNoticeDismissed = false;
+// The "background work is on hold" banner. Chores never run while the resource
+// they need is red (tasks::gate, JW 2026-08-23). When work is waiting, the tick
+// carries `redNotice: true` and `redReason`: "disk" (the disk is nearly full,
+// at once) or "busy" (low on resources for 15 minutes). Dismissable; it re-arms
+// once the notice clears or its reason changes, like the Lightroom banner below.
+const RED_NOTICE_TEXT = {
+  disk: "Disk is nearly full, can't continue.",
+  busy: "FYI: machine has been low on resources for 15 minutes. I won't do needed background work until it's better.",
+};
+let redNoticeDismissed = null; // the reason the user dismissed, if any
 function updateRedNotice(h) {
   const el = $("red-notice");
   if (!el) return;
   const on = !!(h && h.redNotice);
-  if (!on) redNoticeDismissed = false;
-  el.hidden = !on || redNoticeDismissed;
+  const reason = on ? (h.redReason === "disk" ? "disk" : "busy") : null;
+  if (reason !== redNoticeDismissed) redNoticeDismissed = null;
+  const text = $("red-notice-text");
+  if (text && reason) text.textContent = RED_NOTICE_TEXT[reason];
+  el.hidden = !on || redNoticeDismissed !== null;
 }
 listen("health://tick", (ev) => updateRedNotice(ev.payload));
 $("red-notice-close")?.addEventListener("click", () => {
-  redNoticeDismissed = true;
+  const t = $("red-notice-text")?.textContent;
+  redNoticeDismissed = t === RED_NOTICE_TEXT.disk ? "disk" : "busy";
   $("red-notice").hidden = true;
 });
 

@@ -246,7 +246,10 @@ pause pipe was a stopgap for.
   (JW 2026-08-23: "No chores when red"; this removed the review's C5/O4
   forward-progress floor). If the band a waiting chore needs stays red for 15
   minutes, `health://tick` carries `redNotice: true` and the UI shows a
-  dismissable banner saying background work is on hold. A gated chore publishes
+  dismissable banner saying background work is on hold. When the disk is
+  nearly full (the storage score is free space) and disk or catalog-write work
+  is waiting, the same banner says "Disk is nearly full, can't continue" at
+  once (`redReason: "disk"`; JW 2026-08-23). A gated chore publishes
   `gate/wait` / `gate/admit` so the throttling is visible in the panel. The
   background chores that route through `run_blocking` — the sharpness pass, the
   EXIF read and image stats — are gated today. Import is an **action** (JW

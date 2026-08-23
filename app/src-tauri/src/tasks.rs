@@ -412,12 +412,36 @@ impl Drop for RedWaiter {
     }
 }
 
+/// Why background work is on hold, for the banner.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RedNotice {
+    /// The machine has been low on resources for [`RED_NOTICE_AFTER`].
+    Busy,
+    /// The disk is nearly full. A disk or catalog-write chore is waiting, and
+    /// the storage score (which is free space) is red. Shown at once, since a
+    /// full disk doesn't recover by itself (JW 2026-08-23: "a full disk stops
+    /// tasks: I'm fine with this").
+    DiskFull,
+}
+
+impl RedNotice {
+    /// The word the `health://tick` payload carries as `redReason`.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            RedNotice::Busy => "busy",
+            RedNotice::DiskFull => "disk",
+        }
+    }
+}
+
 /// Since when each resource's gate score has been red, continuously — fed one
 /// health sample at a time. Pure (no globals, the clock is passed in) so the
 /// 15-minute rule is unit-testable.
 #[derive(Default)]
 struct RedClock {
     since: [Option<Instant>; 4],
+    /// The storage score was red in the latest sample: the disk is nearly full.
+    disk_full: bool,
 }
 
 impl RedClock {
@@ -432,25 +456,34 @@ impl RedClock {
                 None
             };
         }
+        self.disk_full = health.storage.score.band() == Band::Red;
     }
 
-    /// True when some resource has a chore waiting on it AND its band has been
-    /// red for at least [`RED_NOTICE_AFTER`].
-    fn notice(&self, waiting: [usize; 4], now: Instant) -> bool {
-        (0..4).any(|i| {
-            waiting[i] > 0 && self.since[i].is_some_and(|s| now.duration_since(s) >= RED_NOTICE_AFTER)
-        })
+    /// What the banner should say, if anything. A full disk with a disk or
+    /// catalog-write chore waiting comes first, at once. Otherwise: some
+    /// resource has a chore waiting on it AND its band has been red for at
+    /// least [`RED_NOTICE_AFTER`].
+    fn notice(&self, waiting: [usize; 4], now: Instant) -> Option<RedNotice> {
+        let disk_waiting = waiting[slot(Resource::Io)] > 0 || waiting[slot(Resource::CatalogWrite)] > 0;
+        if self.disk_full && disk_waiting {
+            return Some(RedNotice::DiskFull);
+        }
+        (0..4)
+            .any(|i| {
+                waiting[i] > 0 && self.since[i].is_some_and(|s| now.duration_since(s) >= RED_NOTICE_AFTER)
+            })
+            .then_some(RedNotice::Busy)
     }
 }
 
-static RED_CLOCK: Mutex<RedClock> = Mutex::new(RedClock { since: [None; 4] });
+static RED_CLOCK: Mutex<RedClock> = Mutex::new(RedClock { since: [None; 4], disk_full: false });
 
 /// Called by the health monitor on every sample (`health.rs`): advances the
-/// per-resource red clocks and answers "should the UI show the red-for-15-
-/// minutes banner right now?". Rides the existing `health://tick` payload as
-/// `redNotice`, so the banner clears on the first sample after the band leaves
-/// red or the last waiting chore is admitted.
-pub fn red_notice(health: &Health) -> bool {
+/// per-resource red clocks and answers "should the UI show the on-hold banner
+/// right now, and why?". Rides the existing `health://tick` payload as
+/// `redNotice` / `redReason`, so the banner clears on the first sample after
+/// the band leaves red or the last waiting chore is admitted.
+pub fn red_notice(health: &Health) -> Option<RedNotice> {
     let now = Instant::now();
     let waiting = std::array::from_fn(|i| RED_WAITERS[i].load(Relaxed));
     match RED_CLOCK.lock() {
@@ -458,7 +491,7 @@ pub fn red_notice(health: &Health) -> bool {
             clock.observe(health, now);
             clock.notice(waiting, now)
         }
-        Err(_) => false,
+        Err(_) => None,
     }
 }
 
@@ -684,10 +717,10 @@ mod gate_tests {
         let red = health(0.0, 3.65); // CPU pinned -> IndexCpu red
         clock.observe(&red, t0);
         clock.observe(&red, t0 + 14 * MIN);
-        assert!(!clock.notice(waiting_on_cpu(1), t0 + 14 * MIN), "14 min is not 15");
+        assert_eq!(clock.notice(waiting_on_cpu(1), t0 + 14 * MIN), None, "14 min is not 15");
         clock.observe(&red, t0 + 15 * MIN);
-        assert!(clock.notice(waiting_on_cpu(1), t0 + 15 * MIN), "15 min red + a waiter -> notice");
-        assert!(!clock.notice(waiting_on_cpu(0), t0 + 15 * MIN), "nobody waiting -> no notice");
+        assert_eq!(clock.notice(waiting_on_cpu(1), t0 + 15 * MIN), Some(RedNotice::Busy), "15 min red + a waiter -> notice");
+        assert_eq!(clock.notice(waiting_on_cpu(0), t0 + 15 * MIN), None, "nobody waiting -> no notice");
     }
 
     #[test]
@@ -697,15 +730,15 @@ mod gate_tests {
         let red = health(0.0, 3.65);
         clock.observe(&red, t0);
         clock.observe(&red, t0 + 20 * MIN);
-        assert!(clock.notice(waiting_on_cpu(1), t0 + 20 * MIN));
+        assert_eq!(clock.notice(waiting_on_cpu(1), t0 + 20 * MIN), Some(RedNotice::Busy));
         // One non-red sample resets it: the notice goes away...
         clock.observe(&health(1.0, 3.65), t0 + 20 * MIN + Duration::from_secs(2)); // orange
-        assert!(!clock.notice(waiting_on_cpu(1), t0 + 20 * MIN + Duration::from_secs(2)));
+        assert_eq!(clock.notice(waiting_on_cpu(1), t0 + 20 * MIN + Duration::from_secs(2)), None);
         // ...and red again must last a fresh 15 minutes ("continuously").
         let t1 = t0 + 21 * MIN;
         clock.observe(&red, t1);
         clock.observe(&red, t1 + 10 * MIN);
-        assert!(!clock.notice(waiting_on_cpu(1), t1 + 10 * MIN));
+        assert_eq!(clock.notice(waiting_on_cpu(1), t1 + 10 * MIN), None);
     }
 
     #[test]
@@ -719,7 +752,31 @@ mod gate_tests {
         clock.observe(&red, t0 + 60 * MIN);
         let mut gpu_waiter = [0; 4];
         gpu_waiter[slot(Resource::GpuDecode)] = 1;
-        assert!(!clock.notice(gpu_waiter, t0 + 60 * MIN));
+        assert_eq!(clock.notice(gpu_waiter, t0 + 60 * MIN), None);
+    }
+
+    #[test]
+    fn a_full_disk_says_so_at_once_when_disk_work_waits() {
+        // JW 2026-08-23: "Disk is nearly full, can't continue". Waiting won't
+        // fix a full disk, so there is no 15-minute delay for this one.
+        let t0 = Instant::now();
+        let mut full = health(4.0, 4.0);
+        full.storage = metric("storage", 0.0); // nearly full -> red
+        let mut clock = RedClock::default();
+        clock.observe(&full, t0);
+        let mut io = [0; 4];
+        io[slot(Resource::Io)] = 1;
+        assert_eq!(clock.notice(io, t0), Some(RedNotice::DiskFull));
+        let mut write = [0; 4];
+        write[slot(Resource::CatalogWrite)] = 1;
+        assert_eq!(clock.notice(write, t0), Some(RedNotice::DiskFull));
+        // A full disk doesn't explain a CPU chore's wait, and with nothing
+        // waiting there is nothing to say.
+        assert_eq!(clock.notice(waiting_on_cpu(1), t0), None);
+        assert_eq!(clock.notice([0; 4], t0), None);
+        // Space freed: the next sample clears it.
+        clock.observe(&health(4.0, 4.0), t0 + MIN);
+        assert_eq!(clock.notice(io, t0 + MIN), None);
     }
 
     #[test]

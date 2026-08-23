@@ -69,7 +69,7 @@ fn run(app: tauri::AppHandle, working_path: std::path::PathBuf) {
 
     let mut last_band: Option<Band> = None;
     let mut last_bus = storylight_bus::BusStats::default();
-    let mut last_red_notice = false;
+    let mut last_red_notice: Option<crate::tasks::RedNotice> = None;
     loop {
         // The bus's own health rides the same tick: a drop or a slow delivery
         // since the last look is logged and announced once, not every tick.
@@ -101,18 +101,22 @@ fn run(app: tauri::AppHandle, working_path: std::path::PathBuf) {
             *cell = Some(health.clone());
         }
 
-        // Has a waiting chore's band been red for 15 minutes? (tasks::gate never
-        // runs a chore at red — JW 2026-08-23 — so after a long red the UI says
-        // why background work isn't happening.) Logged on each edge only.
+        // Is background work on hold, and why? (tasks::gate never runs a chore
+        // at red — JW 2026-08-23 — so the UI says why it isn't happening: a
+        // nearly-full disk at once, other pressure after 15 minutes.) Logged on
+        // each change only.
         let red_notice = crate::tasks::red_notice(&health);
         if red_notice != last_red_notice {
-            if red_notice {
-                crate::applog::warn(
+            match red_notice {
+                Some(crate::tasks::RedNotice::DiskFull) => crate::applog::warn(
+                    "gate",
+                    "the disk is nearly full and disk work is waiting; background work is on hold",
+                ),
+                Some(crate::tasks::RedNotice::Busy) => crate::applog::warn(
                     "gate",
                     "a waiting chore's resource has been red for 15+ min; background work is on hold",
-                );
-            } else {
-                crate::applog::sys("gate: red-for-15-min notice cleared");
+                ),
+                None => crate::applog::sys("gate: on-hold notice cleared"),
             }
             last_red_notice = red_notice;
         }
@@ -121,14 +125,16 @@ fn run(app: tauri::AppHandle, working_path: std::path::PathBuf) {
         // sample, so it rides its own direct Tauri event — like the scan
         // progress bar, and deliberately NOT the bus, which stays milestone-only
         // (a per-tick health message would flood the panel and the log).
-        // `redNotice` drives the "low on resources for 15 minutes" banner.
+        // `redNotice` shows the on-hold banner; `redReason` ("disk" / "busy")
+        // picks its text.
         let _ = app.emit(
             "health://tick",
             serde_json::json!({
                 "score": health.gate_min().points(),
                 "band": band,
                 "health": serde_json::to_value(&health).unwrap_or(serde_json::Value::Null),
-                "redNotice": red_notice,
+                "redNotice": red_notice.is_some(),
+                "redReason": red_notice.map(|r| r.as_str()),
             }),
         );
 

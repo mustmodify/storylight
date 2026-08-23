@@ -24,13 +24,16 @@ This is a queue, not a log.
   the disk score, because the disk score is free space only and pausing can't
   help a full disk (ui-lhf's review). Reverse or tune: `pace_for` / `pace` in
   tasks.rs. Not yet in README's four principles; that wording is JW's to approve.
-- **Open question for JW (found by ui-lhf, not decided):** the health score for
-  disk work is *free space only* ("a coarse proxy: free space, not I/O" in
-  crates/metrics). With "no chores at red, ever", a drive that is nearly full
-  (under 3% and under 10 GiB) stops every disk and catalog-write chore until
-  space is freed, possibly for days. That may even be what you want (don't fill
-  the disk), but it is capacity, not pressure, and nobody chose it. Longer term
-  the disk score wants a load signal (queue depth / active time) next to free space.
+- **A nearly-full disk stops disk work, and the banner says so** (JW: *"a full
+  disk stops tasks: I'm fine with this. We can use the same banner created
+  today to say 'Disk is nearly full, can't continue'"*). The disk's health
+  score is free space only, so a drive under 3% and under 10 GiB free holds
+  every disk and catalog-write chore until space is freed. Built by mcp-lhf.
+  **mcp-lhf's choice:** the disk message appears as soon as disk work is
+  waiting, not after 15 minutes like the other message, because a full disk
+  won't recover by waiting. Reverse: in `RedClock::notice` (tasks.rs), require
+  the same 15 minutes for `DiskFull`. Longer term the disk score could also
+  measure load (queue depth / active time), not only free space.
 - **Chores never run at red, with no time limit; a banner appears after 15 min
   of red** (relayed by gate-red, merged in 19415dc).
 

@@ -738,6 +738,17 @@
       window.__SL_EMIT("health://tick", { score: 0.3, band: "red", redNotice: true });
       ok("red notice: re-arms after it cleared, and shows again", shown());
       window.__SL_EMIT("health://tick", { score: 2.5, band: "green", redNotice: false });
+
+      // A nearly-full disk (JW 2026-08-23): same banner, JW's words.
+      const text = () => document.getElementById("red-notice-text").textContent;
+      window.__SL_EMIT("health://tick", { score: 0.3, band: "red", redNotice: true, redReason: "disk" });
+      ok("red notice: a full disk says so", shown() && text() === "Disk is nearly full, can't continue.", text());
+      window.__SL_EMIT("health://tick", { score: 0.3, band: "red", redNotice: true, redReason: "busy" });
+      ok("red notice: other pressure keeps the 15-minute wording", shown() && /15 minutes/.test(text()), text());
+      document.getElementById("red-notice-close").click();
+      window.__SL_EMIT("health://tick", { score: 0.3, band: "red", redNotice: true, redReason: "disk" });
+      ok("red notice: dismissing 'busy' doesn't hide a new 'disk' notice", shown() && /Disk is nearly full/.test(text()));
+      window.__SL_EMIT("health://tick", { score: 2.5, band: "green", redNotice: false });
     } catch (e) {
       results.push({ name: "red notice (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
