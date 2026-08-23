@@ -222,7 +222,7 @@ fn tools() -> Value {
         {
             "name": "update_frame",
             "description":
-                "Update fields on one or more frames, given as an `updates` patch object so the tool stays extensible (more fields later without a new signature). Today `updates` supports flag: 'pick', 'reject', or null to clear - the P/X/U cull, from an assistant; any other key is reported, not applied. Writes the catalog flag (queued for the XMP sidecar) and fires the same event the culling UI does, so a running app repaints; reversible. This is the one MCP tool that changes your library - use it only when you mean to.",
+                "Update fields on one or more frames, given as an `updates` patch object so the tool stays extensible (more fields later without a new signature). Today `updates` supports flag: 'pick', 'reject', or null to clear - the P/X/U cull, from an assistant; any other key is reported, not applied. Sends the same request the culling UI does: the catalog flag is written (queued for the XMP sidecar), a running app repaints, and the change is recorded in the library history so `undo` (or Ctrl+Z) reverses it. This is the one MCP tool that changes your library - use it only when you mean to.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -240,8 +240,84 @@ fn tools() -> Value {
                 "required": ["collection_id", "filenames", "updates"],
                 "additionalProperties": false
             }
+        },
+        {
+            "name": "list_history",
+            "description":
+                "List the undo history of the library, newest first: each change (e.g. 'Pick 3 frames', 'Claude: Reject 12 frames'), who made it, and whether it is applied or undone (redo-able). Kept across restarts. Today it covers pick/reject flags; more kinds of change join as they move onto messaging.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "scope": { "type": "string", "description": "Which history: 'library' (default)." },
+                    "limit": { "type": "integer", "description": "How many entries (default 20)." }
+                },
+                "additionalProperties": false
+            }
+        },
+        {
+            "name": "undo",
+            "description":
+                "Undo the newest applied change in the library history - whoever made it, you or the user - exactly as Ctrl+Z in the app does. Refuses (and drops that step) if any photo it touches was changed since by something outside the history, rather than overwrite the newer change. This changes the library.",
+            "inputSchema": {
+                "type": "object",
+                "properties": { "scope": { "type": "string", "description": "Which history: 'library' (default)." } },
+                "additionalProperties": false
+            }
+        },
+        {
+            "name": "redo",
+            "description":
+                "Re-apply the most recently undone change in the library history, as Ctrl+Shift+Z does. Only possible until a new change is made. This changes the library.",
+            "inputSchema": {
+                "type": "object",
+                "properties": { "scope": { "type": "string", "description": "Which history: 'library' (default)." } },
+                "additionalProperties": false
+            }
         }
     ])
+}
+
+/// The history of changes in a scope, newest first — the list a history panel
+/// would show (JW: available over MCP now, the panel later).
+fn list_history(cat: &Catalog, scope: &str, limit: usize) -> Result<Value, String> {
+    let rows = cat.history_list(scope, limit).map_err(|e| e.to_string())?;
+    if rows.is_empty() {
+        return Ok(text_reply(format!("No history in '{scope}' yet.")));
+    }
+    let mut out = format!(
+        "History for '{scope}', newest first. `undo` reverses the newest applied step; `redo` re-applies the most recently undone.
+
+id | when (unix) | who | what | state
+"
+    );
+    for h in rows {
+        let state = if h.undone { "undone (redo-able)" } else { "applied" };
+        out.push_str(&format!("{} | {:.0} | {} | {} | {state}
+", h.id, h.created_at, h.actor, h.label));
+    }
+    Ok(text_reply(out))
+}
+
+/// Undo or redo one step, by sending the same request Ctrl+Z / Ctrl+Shift+Z do.
+fn history_step(scope: &str, redo: bool) -> Result<Value, String> {
+    let topic = if redo { crate::mutations::history::REDO } else { crate::mutations::history::UNDO };
+    let reply = storylight_bus::bus().call(
+        storylight_bus::Message::backend(topic, json!({ "scope": scope, "actor": Actor::Assistant })),
+        std::time::Duration::from_secs(30),
+    )?;
+    let verb = if redo { "Redid" } else { "Undid" };
+    let label = reply.get("label").and_then(Value::as_str).unwrap_or("");
+    let n = reply.get("changes").and_then(Value::as_array).map_or(0, |a| a.len());
+    let text = match reply.get("status").and_then(Value::as_str) {
+        Some("applied") => format!("{verb} \"{label}\" ({n} photo(s))."),
+        Some("conflict") => format!(
+            "Could not {} \"{label}\": some of its photos were changed since, and undoing would overwrite that newer change. The step was dropped. Photos: {}",
+            if redo { "redo" } else { "undo" },
+            reply.get("paths").map(|p| p.to_string()).unwrap_or_default()
+        ),
+        _ => format!("Nothing to {} in '{scope}'.", if redo { "redo" } else { "undo" }),
+    };
+    Ok(text_reply(text))
 }
 
 fn text_reply(body: String) -> Value {
@@ -804,12 +880,11 @@ fn render_frames(
 }
 
 /// Set or clear the pick/reject flag on frames (the P/X/U cull) from an
-/// assistant. The one MCP tool that WRITES: it updates catalog flags in one
-/// transaction (marking them dirty for the XMP drain, exactly as the UI's own
-/// `library_set_flag` does) and publishes the same `flag/set` bus event, so a
-/// running app repaints live. Reversible: flag 0 (null/clear) returns a frame to
-/// unflagged. Attribution: `set_flag` takes no actor yet, so this records the
-/// same flag a person would - not "set by assistant" (TODO #55's attrib contract).
+/// assistant. It does not write the catalog itself: it sends the same `flag/set`
+/// request the culling UI sends and waits for the flag receiver's reply
+/// (`mutations::flag`), which applies it, records it in the library history as
+/// an assistant change ("Claude: Pick 3 frames"), and publishes `flag/changed`
+/// so a running app repaints.
 fn update_frame(
     cat: &Catalog,
     collection_id: &str,
@@ -837,22 +912,18 @@ fn update_frame(
     if paths.is_empty() {
         return Err(format!("None of those frames are in this collection: {}", missing.join(", ")));
     }
-    // One transaction for the whole set (all-or-nothing), like the UI's flag path.
-    // Origin: an assistant write, on the sequence the caller handed us (or a fresh
-    // one minted in the dispatcher when the call didn't carry a sequence_id).
-    cat.transaction(|tx| {
-        for p in &paths {
-            tx.set_flag(p, flag, Actor::Assistant, seq)?;
-        }
-        Ok(())
-    })
-    .map_err(|e| e.to_string())?;
-    // The same milestone-shaped event the culling UI fires (so a live app
-    // repaints), carrying the origin actor + sequence for the completion layer.
-    crate::bus_bridge::publish(
-        "flag/set",
-        json!({ "count": paths.len(), "flag": flag, "actor": "assistant", "seq": seq.to_string() }),
-    );
+    // The same `flag/set` request the culling UI sends, so the one flag receiver
+    // applies it (one transaction, all-or-nothing), records it in the library
+    // history (undoable with the `undo` tool or Ctrl+Z), and publishes the
+    // `flag/changed` fact a running app repaints from.
+    let reply = storylight_bus::bus().call(
+        storylight_bus::Message::backend(
+            crate::mutations::flag::TOPIC,
+            json!({ "paths": paths, "flag": flag, "actor": Actor::Assistant, "seq": seq.to_string() }),
+        ),
+        std::time::Duration::from_secs(30),
+    )?;
+    let changed = reply.get("count").and_then(Value::as_u64).unwrap_or(0);
 
     let word = match flag {
         1 => "pick",
@@ -876,7 +947,9 @@ fn update_frame(
             ignored.join(", ")
         ));
     }
-    out.push_str("\nWrote the catalog flag and queued it for the XMP sidecar; reversible with flag null/clear. Pass sequence_id to chain more updates onto this sequence.\n");
+    out.push_str(&format!(
+        "\n{changed} frame(s) actually changed (frames already at '{word}' are left alone). Wrote the catalog flag and queued it for the XMP sidecar. Undoable: the `undo` tool (or Ctrl+Z in the app) reverses this as one step. Pass sequence_id to chain more updates onto this sequence.\n"
+    ));
     Ok(text_reply(out))
 }
 
@@ -1064,6 +1137,15 @@ fn respond(msg: &Value, ctx: &McpCtx) -> Option<Value> {
                     }
                     None => Err("collection_id is required (see list_collections).".into()),
                 },
+                Some("list_history") => list_history(
+                    &ctx.catalog,
+                    text("scope").unwrap_or(crate::mutations::history::LIBRARY),
+                    int("limit").unwrap_or(20).clamp(1, 500) as usize,
+                ),
+                Some(t @ ("undo" | "redo")) => history_step(
+                    text("scope").unwrap_or(crate::mutations::history::LIBRARY),
+                    t == "redo",
+                ),
                 other => {
                     return err(-32602, format!("Unknown tool: {}", other.unwrap_or("<none>")))
                 }

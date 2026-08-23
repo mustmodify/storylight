@@ -87,3 +87,40 @@ pub fn publish(topic: &str, payload: Value) {
 pub fn bus_publish(topic: String, payload: Option<Value>) {
     bus().publish(Message::frontend(topic, payload.unwrap_or(Value::Null)));
 }
+
+/// Replies the JS UI will collect with [`bus_await`], by request id.
+static AWAITING: OnceLock<Mutex<std::collections::HashMap<String, storylight_bus::PendingReply>>> =
+    OnceLock::new();
+
+fn awaiting() -> &'static Mutex<std::collections::HashMap<String, storylight_bus::PendingReply>> {
+    AWAITING.get_or_init(|| Mutex::new(std::collections::HashMap::new()))
+}
+
+/// The JS UI sending a request (`Bus.request`): hand it to its receiver and
+/// return the request's id at once. Deliberately a *synchronous* command — Tauri
+/// runs those on one thread in the order the UI sent them, which is what keeps
+/// "P then X" on a frame arriving at the receiver as P then X. The reply is
+/// collected separately with [`bus_await`].
+#[tauri::command]
+pub fn bus_request(topic: String, payload: Option<Value>) -> Result<String, String> {
+    let pending = bus()
+        .request_with_reply(Message::frontend(topic, payload.unwrap_or(Value::Null)))
+        .map_err(|e| e.to_string())?;
+    let id = pending.id.clone();
+    awaiting().lock().map_err(|e| e.to_string())?.insert(id.clone(), pending);
+    Ok(id)
+}
+
+/// Wait for the reply to a request sent with [`bus_request`]. Async, so the
+/// wait happens off the UI's command thread.
+#[tauri::command]
+pub async fn bus_await(id: String) -> Result<Value, String> {
+    let pending = awaiting()
+        .lock()
+        .map_err(|e| e.to_string())?
+        .remove(&id)
+        .ok_or_else(|| format!("no request {id} is waiting for a reply"))?;
+    tauri::async_runtime::spawn_blocking(move || pending.wait(std::time::Duration::from_secs(30)))
+        .await
+        .map_err(|e| e.to_string())?
+}
