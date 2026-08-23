@@ -40,8 +40,14 @@ Workflow:
    chosen `filenames`). Don't flag frames in their catalog (`update_frame`)
    unless they ask.
 5. **Render**: `render_frames` with the chosen `filenames`, `out_dir` = the
-   album's `images/` folder, `long_edge` 2048 (the default), and `min_score`
-   (e.g. 2.0) so a soft frame cannot slip into the album unnoticed. It reports
+   album's `images/` folder, `long_edge` 2048 (the default), and - after
+   checking the spread with `get_frame_metrics` - a `min_score` so a soft
+   frame cannot slip into the album unnoticed. **Read the histogram first:**
+   the sharpness score is calibrated on detailed subjects, and fog, haze, sky
+   and other low-texture scenes read as "soft" (a hazy sunset shoot graded
+   7 of 8 frames F). If most of a good-looking set grades D/F, the score is
+   misreading the scene - skip `min_score` and look at the frames yourself
+   (`get_sheet` with their filenames). Otherwise ~2.0 (a C) is a sensible bar. It reports
    what it skipped and why; tell the user rather than silently dropping a frame
    they asked for.
 

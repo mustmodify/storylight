@@ -25,7 +25,9 @@ the Storylight repo.
 - **Scores** are one 0-4 report-card scale: 4 A, 3 B, 2 C, 1 D, below 0.7 F.
   **3.0 / B is healthy** - don't treat anything under an A as a problem.
   - *acceptability* = "is this frame usable?" - its weakest issue (today:
-    sharpness). This is what `min_score` filters on.
+    sharpness). This is what `min_score` filters on. Its thresholds are fitted
+    to detailed subjects: fog, haze, sky and other low-texture scenes can grade
+    D/F while perfectly sharp. Judge a whole-set F with your eyes, not the number.
   - *rank_score* = "which of these usable frames is best?" - sharpness .60,
     exposure .20, contrast .12, colour .08. Only for ordering a burst.
 

@@ -39,7 +39,11 @@ it once — that is what Storylight is for — then:
   preview first, raw decode as the fallback, never upscaled). **2048 px on the
   long edge** (its default) is crisp on screen; a 40–50 photo album lands well
   under 15 MB, which Pages serves happily.
-- Pass **`min_score`** (e.g. 2.0) so a soft frame can't slip into the album — a
+- Pass **`min_score`** (e.g. 2.0) so a soft frame can't slip into the album —
+  **after** looking at the grade histogram (`get_frame_metrics`): the sharpness
+  score reads low-texture scenes (fog, haze, sky) as soft, so if a good-looking
+  set grades mostly D/F, the score is wrong for this shoot — skip the gate and
+  look at the frames. Otherwise it earns its keep: a
   blurry pick once did. It reports what it held back and a grade histogram of
   everything requested; tell the person rather than dropping a frame silently.
 
