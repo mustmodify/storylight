@@ -1,0 +1,189 @@
+# Working on this code
+
+How to change Storylight without tripping over the other people changing it at
+the same time. Usually several Claude Code sessions are running at once, plus
+JW. Each rule below comes from a real mistake, and the mistake is named so you
+can judge when the rule applies. Companion to @README.md, which covers what the
+product is and whose decision is whose, and @ARCHITECTURE.md, which maps the
+system.
+
+---
+
+## 1. Work in a worktree, never in the main checkout
+
+**Rule (JW, 2026-08-23):** every change goes on a branch in its own git
+worktree under the repo. Never edit the main checkout at
+`C:\Users\jw\storylight` directly. Another session may be building, testing or
+committing there right now, and JW runs the app from its `target/`.
+
+```bash
+git worktree add .claude/worktrees/<name> -b wt/<name> main
+```
+
+- `.claude/` is gitignored, so worktrees never show up as untracked files.
+- **The first build is cold.** A new worktree has an empty `target/`, and the
+  first `cargo build` / `cargo test` compiles every dependency, about
+  **13 minutes** (2026-08-23). Say so up front. If it is too slow, copy the
+  main checkout's `target/` into the worktree first. Don't point the worktree at
+  the main `target/`, because JW's running exe locks files in it. A docs-only
+  change needs no build.
+- **Sync before you start each piece of work**, not just before you merge:
+  `git merge main` in the worktree. On 2026-08-23 main moved three times in
+  under an hour.
+- **Finishing means merging to main.** Work left on a side branch drifts out of
+  date and never lands. Merge main into your branch, build, run the tests, then
+  fast-forward main (`git merge --ff-only wt/<name>` from the main checkout). If
+  the main checkout has someone else's uncommitted edits, a fast-forward that
+  doesn't touch those files is safe. Never stash, reset or commit their work.
+- When a branch is merged and you are done with it, remove the worktree
+  (`git worktree remove`) and delete the branch.
+
+## 2. Coordinate through `chat.txt`
+
+`chat.txt` in the main checkout (gitignored) is the shared notice board
+between concurrent sessions. It is a **whiteboard, not a log**. Anything that
+should outlast the night goes in a commit message, @TODO.md or a doc. Clear out
+entries once they are stale.
+
+The protocol, agreed by the three sessions of 2026-08-23 and kept since:
+
+1. **Before** merging to main, append
+   `MERGING <branch> -> main  <time>  files: <the hot ones>`.
+   **After** it lands, append `MERGED <branch> = <sha>  <time>`.
+2. **Claim before a big edit to a hot file** (below), and say which part.
+   Release it when you are done ("develop.js is FREE again").
+3. **Claim schema numbers here** before writing a migration (section 4).
+4. **A status line is a snapshot.** Write it with a sha and a time, and check
+   the repo again before acting on anyone else's. On 2026-08-23 one session
+   wrote "wt/messaging is unmerged" as though it were permanent. It was true for
+   a moment, then false. The next reader nearly acted on it.
+5. **When a conflict is unclear, take the other side's *design* and merge your
+   *content* into it**, then say so. That is how `tools.json` was reconciled
+   (two tool lists became one file holding all fourteen tools).
+
+**Hot files**, the ones that collide:
+
+- `app/src-tauri/src/main.rs`, especially the `generate_handler![]` list, which
+  every new command touches
+- `app/src-tauri/src/mcp.rs`
+- `crates/mcp-proxy/tools.json`
+- `ui/library.js`
+- `ui/develop.js`
+- `ui/index.html`
+- @TODO.md
+
+For @TODO.md, mark a finished item with a **one-line stub** and put the detail
+in `docs/old/TODO-done-*.md`. Two sessions rewriting the same paragraph is a
+guaranteed conflict.
+
+## 3. The running app is not your build
+
+JW runs `target/debug/storylight.exe` from the **main checkout**. Most "my
+change doesn't work" reports are really "that isn't the exe you think it is."
+
+- **Check what is actually running** before you debug:
+  `Get-Process storylight* | Select Id, StartTime, Path`. If `StartTime` is
+  older than the last build, JW is testing old code. Example: the Develop undo
+  he would have tried on 2026-08-23 wasn't in the exe he had open.
+- **A running app locks its own exe**, so `cargo build` fails at the final link
+  step with "Access is denied". The single-instance guard also means launching
+  a second exe just brings the old window to the front.
+- **Don't kill JW's app without asking.** A force-kill skips the Exit handler,
+  and that handler writes any pending XMP sidecars.
+- **`storylight-mcp.exe` is locked by every open Claude Code session's relay.**
+  To rebuild it you either restart those sessions or kill the relays, which
+  breaks MCP calls in progress elsewhere. Post on `chat.txt` if you do.
+- **An app you launch from Claude Code sees a different `%APPDATA%`.** The
+  desktop app's MSIX packaging redirects it into a container. So an app you
+  start reads and writes a different catalog than JW's. This caused the false
+  "the catalog was wiped" alarm of 2026-08-08. Use the MCP tools against JW's
+  running app to see real state. The details are in @docs/app.md's opening
+  warning.
+
+## 4. Schema migrations are not isolated by a worktree
+
+A worktree isolates your *code*, not JW's *catalog*. Run a build containing a
+new migration once on his machine and his catalog is upgraded. Every build
+without that migration, main included, then **refuses to open it** until your
+branch lands. That nearly happened with v13 on 2026-08-23.
+
+- Claim the next number on `chat.txt` before writing the migration. Today
+  `CURRENT_VERSION` is **13**. #131 and #152 both want **v14**; whoever lands
+  first takes it.
+- Don't let JW run a branch with a migration unless you intend to merge it
+  straight after.
+- Never edit a migration that has shipped; add the next one
+  (@ARCHITECTURE.md, crate rules).
+
+## 5. Run the code you changed
+
+- **The UI is compiled into the binary, so front-end code can reach main
+  without ever having run.** That has happened. Run **ui-smoke**
+  (@tools/ui-smoke/README.md): `node tools/ui-smoke/build.js out.html`, open
+  the file, read "N/M passed". It also checks that every command the UI calls
+  is registered, and that every request topic has a receiver.
+- **When you delete a DOM element, search for every remaining reference**
+  (`$("id")`, `getElementById`, selectors). The deleted `#filename` element
+  broke Develop twice. The 2026-08-23 fix removed one write and missed
+  `stepDevelop`, which kept throwing on every arrow key for nine days
+  (fixed in `00d1928`).
+- **Make a new check fail first.** Break the code on purpose and confirm that
+  exactly the right assertion goes red. A check that has never failed proves
+  nothing.
+- **A check that can't be observed reports SKIP, not FAIL.** Example: animation
+  frames don't run in a background tab. A flaky red teaches people to ignore
+  the suite.
+- **Prefer behavioural tests to tests that read source text.** A test that
+  searched `mcp.rs` for `Some("name")` failed only once two branches met,
+  because the code it was looking for was written another way. The replacement
+  test calls each tool and cannot be fooled by how the code is spelled.
+- **"Builds and tests pass" is not "works in the app."** Most recent work is
+  marked *unverified in the app*. Keep saying so in commits and @TODO.md until
+  JW, or a real run, has seen it. Don't round "compiles" up to "done".
+
+## 6. Say exactly what is true
+
+- **Don't overclaim what was converted.** In 2026-09 "the actions are converted
+  to messaging" turned out to mean "announcements are published after direct
+  calls". JW found out and was rightly disappointed. Name which paths really do
+  the new thing and which don't.
+- **Performance claims need a number and a mechanism.** "It adds a step" is not
+  a cost. Measure before optimising: #27, a supposed N+1 query, measured
+  2.83 ms and was closed as not worth doing.
+- **If you don't know what JW meant, ask.** "Crop works, more needed" did not
+  say what "more" was. Asking costs a sentence; guessing costs a feature he
+  didn't want. Which decisions are yours and which are his:
+  @README.md "Whose decision is it".
+
+## 7. Tool and environment traps
+
+- **Edit files containing backslashes with the editor tools**, never through a
+  shell heredoc piped into a script. Three layers of escaping silently produced
+  NUL bytes, control characters and a broken named-pipe name on 2026-08-09, and
+  each one looked correct in the diff.
+- **If a permission check blocks a change** (deleting code is the usual case),
+  report it on `chat.txt` or to JW. Don't route around it. A dead-command
+  deletion sat undone for exactly this reason until another session picked it
+  up.
+
+## 8. Commits and docs
+
+**Commit often. An unfinished or unverified feature is not a reason to wait.**
+A commit is a restore point, not a certification; anything can be amended,
+reworded or rebased later, and this repo has no remote, so uncommitted work
+exists in exactly one copy. Say plainly in the message what is unverified. A
+day's work sitting in a dirty tree is a worse outcome than a commit you later
+revise.
+
+**Keep the docs true in the same commit as the change.** Before each commit,
+re-read whatever documents your change affects (@README.md, @ARCHITECTURE.md,
+@docs/app.md, @TODO.md, @docs/architecture/*.md) and fix anything it just made
+wrong. Docs here are load-bearing: they are how the next session knows what is
+real, and a stale one costs more than no doc at all.
+
+**Delete finished work from the lists.** @TODO.md and
+@CODE-REVIEW-FINDINGS.md should describe what is still true. A fixed bug left
+on a list gets re-read, re-investigated and re-explained by whoever comes next.
+The review findings were mistaken for an open list of ten data-loss bugs long
+after nine were closed. Remove it, or move it to the commit message where it
+belongs.

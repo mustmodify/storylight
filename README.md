@@ -336,25 +336,22 @@ them yourself:
   `textureLoad` with an explicit LOD, which matters the moment you try to
   share a function between the two stages.
 
-## Working conventions
+## Working conventions — read @CONTRIBUTING.md before you change anything
 
-**Commit often — an unfinished or unverified feature is not a reason to wait.**
-A commit is a restore point, not a certification; anything can be amended,
-reworded or rebased later, and this repo has no remote, so uncommitted work has
-exactly one copy. Say plainly in the message what is unverified. A day's work
-sitting in a dirty tree is a worse outcome than a commit you later revise.
+Several sessions work on this repo at once, so *how* you change it matters as
+much as what you change. @CONTRIBUTING.md is the working guide, and every rule
+in it comes from a real mistake. In short:
 
-**Keep the docs true in the same commit as the change.** Before each commit,
-re-read whatever documents your change touched — @README.md, @ARCHITECTURE.md,
-@docs/app.md, @TODO.md, @docs/architecture/*.md — and fix anything it just made
-wrong. Docs here are load-bearing: they are how the next session knows what is
-real, and a stale one costs more than no doc at all.
-
-**Delete finished work from the lists.** @TODO.md and @CODE-REVIEW-FINDINGS.md
-should describe what is still true. A fixed bug left on a list gets re-read,
-re-investigated and re-explained by whoever comes next — the review findings
-were mistaken for an open list of ten data-loss bugs long after nine were
-closed. Remove it, or move it to the commit message where it belongs.
+- **Work in a worktree** (`.claude/worktrees/<name>`, branch `wt/<name>`),
+  never in the main checkout. The first build there is cold (~13 min).
+- **Coordinate merges, hot files and schema numbers on `chat.txt`**, and treat
+  every status line there as a snapshot to re-check.
+- **The running app is often not your build.** Check its path and start time.
+  Don't kill JW's app.
+- **Run what you changed**: ui-smoke for `ui/*.js`, and say "unverified in the
+  app" until it has been tried.
+- **Commit often, keep the docs true in the same commit, and delete finished
+  work from the lists.**
 
 ## MCP surface conventions
 
