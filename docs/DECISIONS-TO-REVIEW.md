@@ -86,3 +86,24 @@ This is a queue, not a log.
 - **Overlays over Develop are tracked by name** (`suspendViewportForOverlay(on,
   name)`), so closing one of two open overlays doesn't bring the photo back over
   the other.
+
+## 2026-08-23 - MCP session ("mcp-lhf", was "mcp-relay")
+
+- **The loupe (#162) is a separate MCP tool, `get_crop`, not a crop mode on
+  `get_sheet`.** Why: one frame, one purpose, its own small argument list
+  (filename, x, y, size), and contact-sheet calls stay simple. It crops the
+  camera's full-size embedded JPEG (~0.3 s), not a raw decode, so it shows
+  in-camera sharpening; good enough to confirm focus. Reverse: fold `get_crop`
+  into `get_sheet` as a `crop` argument (mcp.rs + tools.json), or switch the
+  source to a raw decode in `preview_crop_jpeg` (crates/ingest).
+- **Image-decoding MCP tools run one at a time across all Claude sessions**
+  (get_sheet, get_crop, rank_stack, get_frame_metrics, render_frames).
+  Catalog-only tools stay concurrent. Why: since the pipe now serves several
+  sessions at once (bc8b676), two sessions decoding full-size frames together
+  would crowd your machine (principle 2). Before the multi-client fix they were
+  serialized by accident. Reverse: delete the `HEAVY` mutex in `respond`
+  (mcp.rs), or make it a semaphore of 2.
+- **`list_collections` counts only a folder's own photos, not its subfolders'.**
+  So "2025" shows the loose photos in that folder, and "Aruba" shows its own.
+  Why: that matches what `list_frames` lists for the same id. Reverse: drop
+  the `instr(...)= 0` clause in `photo_summary_in` (catalog).
