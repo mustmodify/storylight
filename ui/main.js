@@ -14,6 +14,24 @@ const esc = (s) =>
     ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c])
   );
 
+/// Set the OS window title to say where you are.
+///
+/// The title bar is the one piece of chrome that costs no layout (JW
+/// 2026-08-23), which makes it the right home for "which photo is open" — the
+/// thing that was being carried by a header breadcrumb wide enough to shove the
+/// Develop panel off the screen. It shows in the taskbar and Alt-Tab too, so the
+/// app can say which frame is open without being focused.
+///
+/// `parts` are ordered most-specific-first, because that is the end a taskbar
+/// keeps when it truncates. The app name always comes last.
+let lastWindowTitle = "";
+function setWindowTitle(...parts) {
+  const title = [...parts.filter(Boolean), "Storylight"].join(" — ");
+  if (title === lastWindowTitle) return; // stepping frames fires this a lot
+  lastWindowTitle = title;
+  invoke("set_window_title", { title }).catch(() => {});
+}
+
 /// File version per path — the frame's `epoch` (its mtime in seconds), which
 /// every `Frame` the backend sends already carries. Used only to version the
 /// thumbnail URL below; unknown paths simply get no version.
@@ -288,6 +306,11 @@ function showView(name) {
   // otherwise it floats above the import screen.
   if (name === "develop") syncViewportRect();
   else invoke("set_viewport_rect", { x: 0, y: 0, w: 0, h: 0 }).catch(() => {});
+  // The title tracks where you are. Library and Develop name the collection and
+  // the frame from their own render paths (they know more than the view name);
+  // these two have nothing more specific to say.
+  if (name === "home") setWindowTitle();
+  else if (name === "import") setWindowTitle("Import");
 }
 
 function activeViewName() {

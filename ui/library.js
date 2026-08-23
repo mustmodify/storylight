@@ -289,6 +289,7 @@ async function showLibrary() {
 }
 
 async function renderLibraryRoot() {
+  setWindowTitle("Library");
   openCollection = null;
   undecodable = {};
   $("library-crumbs").innerHTML =
@@ -1125,6 +1126,7 @@ function refreshLoupeAfterMove(remainingFilenames, movedRects, targetRect) {
 }
 
 function renderCollection(keepLoupe = false) {
+  if (openCollection) setWindowTitle(openCollection.name);
   // Every frame the backend sends carries its mtime as `epoch`; bank those so
   // thumbSrc can version its URLs (#99) without threading a version through a
   // dozen call sites that only have a path.
@@ -2674,7 +2676,8 @@ async function openInDevelop(path, grouping) {
     if (path !== currentDevelopPath) return; // user moved on while this was decoding
     noteProfile(res);
     if (res.edit) applyDevelop(res.edit);
-    $("filename").textContent = path.split(/[\\/]/).pop();
+    // (The filename used to be written to a #filename slot in the header. It
+    // lives in the Info card and the window title now — renderDevelopNav.)
     statsEl.textContent =
       `Image: ${res.width}×${res.height} (half-res preview)\nDecode: ${res.decode_ms.toFixed(0)} ms`;
     refreshHistogram();
@@ -2707,6 +2710,16 @@ function renderDevelopNav() {
   // window, which is what pushed the slider panel off the right edge.
   el.innerHTML = "";
   renderInfoCard(developContext);
+
+  // The window title carries the identity instead: filename first (the taskbar
+  // truncates from the right), then the position, then the collection.
+  const { collection, frames, index } = developContext;
+  const fname = (frames[index] && frames[index].path.split(/[\\/]/).pop()) || "";
+  setWindowTitle(
+    fname,
+    frames.length > 1 ? `${index + 1} of ${frames.length}` : "",
+    collection && collection.name
+  );
 }
 
 /// Leave Develop for the stack you came from (the ← button, the Stack crumb, and

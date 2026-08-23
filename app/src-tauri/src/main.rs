@@ -648,6 +648,19 @@ fn set_params(state: tauri::State<'_, AppState>, edit: DevelopEdit) -> Result<Re
     Ok(RenderResult { latency_ms: start.elapsed().as_secs_f32() * 1000.0 })
 }
 
+/// Set the OS window title.
+///
+/// The window title is the one piece of chrome that costs no layout at all, so
+/// it is where "which photo am I looking at" belongs (JW 2026-08-23). It is also
+/// what the taskbar and Alt-Tab show, so the app says which frame is open
+/// without being focused. A Rust command rather than the JS `setTitle` so no
+/// window capability has to be granted for it.
+#[tauri::command]
+fn set_window_title(window: tauri::Window, title: String) {
+    // A title is cosmetic: never fail a render over one.
+    let _ = window.set_title(&title);
+}
+
 /// Open or close the crop tool. Transient view state, not part of the saved
 /// edit: while it is on, the viewport shows the whole frame with the crop
 /// rectangle drawn over it (dimmed surround, border, thirds) instead of showing
@@ -1188,6 +1201,7 @@ fn main() {
             clear_decode_cache,
             set_params,
             set_crop_tool,
+            set_window_title,
             histogram,
             develop_save,
             log_ui,
