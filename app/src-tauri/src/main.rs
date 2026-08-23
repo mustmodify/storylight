@@ -1223,15 +1223,70 @@ fn main() {
                 let catalog = std::sync::Arc::new(catalog);
                 let _ = CATALOG.set(catalog.clone());
                 let drain_lock = std::sync::Arc::new(Mutex::new(()));
-                // XMP sidecar writer: a ~2 s debounce loop draining dirty flags
-                // and develop edits; the Exit handler flushes one last time.
+                // XMP sidecar writer. **Woken by the message bus**, not by a
+                // poll (JW 2026-08-23: "read and write crop to sidecar using
+                // messaging"; also TODO #98/#26).
+                //
+                // It used to run a `sleep(2s)` loop and issue a `sidecar_dirty`
+                // SELECT every two seconds forever, whether or not anything had
+                // changed — 30 queries a minute on a completely idle app, which
+                // is principle 2's problem exactly. The events that dirty a
+                // sidecar already announce themselves on the bus (`flag/`,
+                // `develop/`), so the drain subscribes and sleeps until one
+                // arrives. A flag or a crop now reaches its sidecar as soon as
+                // the debounce allows rather than up to two seconds later.
+                //
+                // The long timeout is a backstop, not the mechanism: sidecar
+                // *seeding* marks rows dirty without publishing anything, so
+                // the loop must still come round on its own eventually. Missing
+                // a wake therefore costs a late write, never a lost one — and
+                // the Exit handler flushes once more regardless.
                 {
                     let cat = catalog.clone();
                     let drain_lock = drain_lock.clone();
+                    // Pair: the flag says "something happened", the condvar is
+                    // what the thread parks on. Held by both the subscription
+                    // and the loop, so it outlives this scope.
+                    let wake = std::sync::Arc::new((Mutex::new(false), std::sync::Condvar::new()));
+                    for topic in ["flag/", "develop/"] {
+                        let wake = wake.clone();
+                        // The subscription is RAII, so it must be leaked to live
+                        // as long as the app: there is nowhere here to own it.
+                        std::mem::forget(storylight_bus::bus().subscribe(
+                            storylight_bus::Filter::prefix(topic),
+                            move |_m| {
+                                let (lock, cv) = &*wake;
+                                *lock.lock().expect("sidecar wake lock poisoned") = true;
+                                cv.notify_all();
+                            },
+                        ));
+                    }
                     std::thread::spawn(move || {
+                        const DEBOUNCE: std::time::Duration = std::time::Duration::from_secs(2);
+                        const BACKSTOP: std::time::Duration = std::time::Duration::from_secs(30);
                         let mut warned = std::collections::HashSet::new();
+                        let (lock, cv) = &*wake;
                         loop {
-                            std::thread::sleep(std::time::Duration::from_secs(2));
+                            {
+                                let mut fired = lock.lock().expect("sidecar wake lock poisoned");
+                                while !*fired {
+                                    let (g, timeout) =
+                                        cv.wait_timeout(fired, BACKSTOP).expect("sidecar wake poisoned");
+                                    fired = g;
+                                    if timeout.timed_out() {
+                                        break;
+                                    }
+                                }
+                                *fired = false;
+                            }
+                            // Still debounce: a rubber-band flag over 200 frames
+                            // is one message, but a burst of separate gestures
+                            // should still coalesce into one drain.
+                            std::thread::sleep(DEBOUNCE);
+                            {
+                                let mut fired = lock.lock().expect("sidecar wake lock poisoned");
+                                *fired = false; // anything during the debounce is covered by this drain
+                            }
                             let _guard = drain_lock.lock().expect("drain lock poisoned");
                             let n = drain_sidecars(&cat, &mut warned);
                             if n > 0 {

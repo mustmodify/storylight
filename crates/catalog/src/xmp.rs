@@ -8,7 +8,10 @@
 //!   (Exposure2012 in stops; Contrast/Highlights/Shadows/Whites/Blacks2012,
 //!   Vibrance, Saturation in −100..100). **Never** `crs:Temperature`/`Tint`:
 //!   those are absolute Kelvin for raws and Storylight's temp/tint are
-//!   relative — writing them would corrupt LR's white balance.
+//!   relative — writing them would corrupt LR's white balance. Plus the crop
+//!   (`HasCrop`, `CropTop/Left/Bottom/Right`, `CropAngle`), written only when
+//!   there IS one, and converted both ways: Lightroom stores the kept
+//!   rectangle's coordinates where we store insets.
 //! - `storylight:Params` — the full develop-edit JSON, the authoritative
 //!   round-trip payload (crs is interop-only); plus `storylight:Flag` and
 //!   `storylight:ParamsVersion`.
@@ -105,6 +108,37 @@ fn our_props(s: &SidecarState) -> Vec<(&'static str, &'static str, Option<String
             if let Some(x) = num(v, json_key).filter(|x| claim(*x)) {
                 out.push(("crs", crs_name, Some(format!("{}{}", if x > 0.0 { "+" } else { "" }, x.round() as i64))));
             }
+        }
+
+        // Crop and straighten. Lightroom stores the crop as *coordinates* of the
+        // kept rectangle (0..1 of the oriented frame), where ours are insets
+        // from each edge, so Right/Bottom are `1 - inset`.
+        //
+        // Written only when there IS a crop or an angle, which follows the same
+        // rule as the sliders above: claiming a property makes
+        // `merge_into_existing` treat it as ours and overwrite it, so an
+        // uncropped photo must claim nothing and leave a Lightroom crop alone.
+        // `storylight:Params` remains the authoritative copy either way — this
+        // is what makes writing crs crop safe rather than binding: we never
+        // read our own crop back from it (see `crs_params`, used only when
+        // there is no `storylight:Params` at all).
+        let (l, t) = (num(v, "crop_left").unwrap_or(0.0), num(v, "crop_top").unwrap_or(0.0));
+        let (r, b) = (num(v, "crop_right").unwrap_or(0.0), num(v, "crop_bottom").unwrap_or(0.0));
+        let angle = num(v, "straighten").unwrap_or(0.0);
+        let cropped = l > 0.0 || t > 0.0 || r > 0.0 || b > 0.0;
+        if cropped || angle != 0.0 {
+            out.push(("crs", "HasCrop", Some("True".into())));
+            out.push(("crs", "CropLeft", Some(format!("{l:.6}"))));
+            out.push(("crs", "CropTop", Some(format!("{t:.6}"))));
+            out.push(("crs", "CropRight", Some(format!("{:.6}", 1.0 - r))));
+            out.push(("crs", "CropBottom", Some(format!("{:.6}", 1.0 - b))));
+            // SIGN UNVERIFIED against a real Lightroom (see @TODO.md #92 — the
+            // LR interop test has never been run). Adobe's CropAngle is the
+            // angle the *image* is turned counter-clockwise; our `straighten` is
+            // positive-clockwise, so it is negated here. If a round-trip ever
+            // shows a photo straightened the wrong way, this line is why.
+            out.push(("crs", "CropAngle", Some(format!("{:.4}", -angle))));
+            out.push(("crs", "CropConstrainToWarp", Some("1".into())));
         }
     }
 
@@ -370,7 +404,51 @@ fn crs_to_json_key(local: &str) -> Option<&'static str> {
     if local == "Exposure2012" {
         return Some("exposure");
     }
+    // Crop: collected under our key names, then converted by `convert_crs_crop`
+    // once the whole file has been read — Right/Bottom are coordinates in
+    // Lightroom and insets here, and the angle's sign is flipped, so neither is
+    // a value that can be passed straight through.
+    if let Some(k) = match local {
+        "CropLeft" => Some("crop_left"),
+        "CropTop" => Some("crop_top"),
+        "CropRight" => Some("crop_right"),
+        "CropBottom" => Some("crop_bottom"),
+        "CropAngle" => Some("straighten"),
+        _ => None,
+    } {
+        return Some(k);
+    }
     CRS_MAPPED.iter().find(|(_, crs)| *crs == local).map(|(json, _)| *json)
+}
+
+/// Turn the crop values collected from `crs:` into ours, in place.
+///
+/// `has_crop` is Lightroom's own switch: a sidecar can carry a stale crop
+/// rectangle with `HasCrop="False"`, and honouring the numbers then would crop
+/// a photo the user had un-cropped.
+fn convert_crs_crop(crs: &mut std::collections::BTreeMap<&'static str, f64>, has_crop: Option<bool>) {
+    const CROP_KEYS: [&str; 5] = ["crop_left", "crop_top", "crop_right", "crop_bottom", "straighten"];
+    if has_crop == Some(false) {
+        for k in CROP_KEYS {
+            crs.remove(k);
+        }
+        return;
+    }
+    // Coordinates -> insets.
+    for k in ["crop_right", "crop_bottom"] {
+        if let Some(v) = crs.get_mut(k) {
+            *v = (1.0 - *v).clamp(0.0, 0.9);
+        }
+    }
+    for k in ["crop_left", "crop_top"] {
+        if let Some(v) = crs.get_mut(k) {
+            *v = v.clamp(0.0, 0.9);
+        }
+    }
+    // See the sign note on the writer.
+    if let Some(v) = crs.get_mut("straighten") {
+        *v = (-*v).clamp(-45.0, 45.0);
+    }
 }
 
 /// Parse a crs value. They are written with an explicit sign ("+25", "-1.00"),
@@ -389,6 +467,7 @@ pub fn read_sidecar(media: &Path) -> Option<SidecarRead> {
     let mut out = SidecarRead::default();
     let mut crs: std::collections::BTreeMap<&'static str, f64> = Default::default();
     let mut pick_fallback: Option<i8> = None;
+    let mut has_crop: Option<bool> = None;
 
     loop {
         match reader.read_event().ok()? {
@@ -416,6 +495,13 @@ pub fn read_sidecar(media: &Path) -> Option<SidecarRead> {
                         // Lightroom's develop settings. Collected here and
                         // resolved after the parse, since we only use them when
                         // storylight:Params turns out to be absent.
+                        // Lightroom's own "is there a crop" switch. A sidecar
+                        // can carry a stale rectangle with HasCrop="False", and
+                        // honouring the numbers then would crop a photo the
+                        // user had un-cropped.
+                        (NS_CRS, "HasCrop") => {
+                            has_crop = val().map(|v| v.eq_ignore_ascii_case("true") || v == "1");
+                        }
                         (NS_CRS, name) => {
                             if let Some(key) = crs_to_json_key(name) {
                                 if let Some(v) = val().and_then(|v| parse_crs_number(&v)) {
@@ -437,6 +523,7 @@ pub fn read_sidecar(media: &Path) -> Option<SidecarRead> {
             out.foreign = true;
         }
     }
+    convert_crs_crop(&mut crs, has_crop);
     // Lightroom's settings only matter when we have none of our own: ours are
     // authoritative and lossless, theirs are a lossy projection.
     if out.params_json.is_none() && !crs.is_empty() {
@@ -725,5 +812,78 @@ mod tests {
         assert_eq!(r.flag, Some(1));
         assert!(r.foreign);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod crop_interop_tests {
+    use super::*;
+
+    fn cropped_state(json: &str) -> SidecarState {
+        SidecarState { flag: 0, label: None, params_json: Some(json.into()), params_version: 1 }
+    }
+
+    /// An uncropped photo must claim no crop property at all: claiming one makes
+    /// `merge_into_existing` treat it as ours and overwrite it, which would wipe
+    /// a crop the user made in Lightroom.
+    #[test]
+    fn an_uncropped_photo_claims_no_crop_properties() {
+        let x = fresh_sidecar(&cropped_state(r#"{"exposure":0.5,"crop_left":0.0,"straighten":0.0}"#));
+        assert!(!x.contains("crs:HasCrop"), "{x}");
+        assert!(!x.contains("crs:CropLeft"), "{x}");
+        assert!(!x.contains("crs:CropAngle"), "{x}");
+    }
+
+    /// Our insets become Lightroom's coordinates: Right/Bottom are `1 - inset`.
+    #[test]
+    fn a_crop_is_written_as_lightroom_coordinates() {
+        let x = fresh_sidecar(&cropped_state(
+            r#"{"crop_left":0.1,"crop_top":0.2,"crop_right":0.25,"crop_bottom":0.05}"#,
+        ));
+        assert!(x.contains(r#"crs:HasCrop="True""#), "{x}");
+        assert!(x.contains(r#"crs:CropLeft="0.100000""#), "{x}");
+        assert!(x.contains(r#"crs:CropTop="0.200000""#), "{x}");
+        assert!(x.contains(r#"crs:CropRight="0.750000""#), "{x}");
+        assert!(x.contains(r#"crs:CropBottom="0.950000""#), "{x}");
+    }
+
+    /// A straighten alone is a crop as far as Lightroom is concerned, and the
+    /// angle's sign is flipped (see the note on the writer).
+    #[test]
+    fn a_straighten_alone_still_writes_the_crop_block() {
+        let x = fresh_sidecar(&cropped_state(r#"{"straighten":2.5}"#));
+        assert!(x.contains(r#"crs:HasCrop="True""#), "{x}");
+        assert!(x.contains(r#"crs:CropAngle="-2.5000""#), "{x}");
+    }
+
+    /// Reading Lightroom's coordinates back gives our insets again — the pair
+    /// of conversions has to be each other's inverse or a round trip through
+    /// Lightroom would walk the crop inward every time.
+    #[test]
+    fn lightroom_coordinates_convert_back_to_our_insets() {
+        let mut crs: std::collections::BTreeMap<&'static str, f64> = Default::default();
+        crs.insert("crop_left", 0.1);
+        crs.insert("crop_top", 0.2);
+        crs.insert("crop_right", 0.75); // coordinate -> inset 0.25
+        crs.insert("crop_bottom", 0.95); // coordinate -> inset 0.05
+        crs.insert("straighten", -2.5);
+        convert_crs_crop(&mut crs, Some(true));
+        assert!((crs["crop_left"] - 0.1).abs() < 1e-9, "{crs:?}");
+        assert!((crs["crop_right"] - 0.25).abs() < 1e-9, "{crs:?}");
+        assert!((crs["crop_bottom"] - 0.05).abs() < 1e-9, "{crs:?}");
+        assert!((crs["straighten"] - 2.5).abs() < 1e-9, "{crs:?}");
+    }
+
+    /// HasCrop="False" with a stale rectangle still present must not crop.
+    #[test]
+    fn has_crop_false_drops_the_rectangle() {
+        let mut crs: std::collections::BTreeMap<&'static str, f64> = Default::default();
+        crs.insert("crop_left", 0.1);
+        crs.insert("straighten", 3.0);
+        crs.insert("exposure", 0.5);
+        convert_crs_crop(&mut crs, Some(false));
+        assert!(!crs.contains_key("crop_left"), "{crs:?}");
+        assert!(!crs.contains_key("straighten"), "{crs:?}");
+        assert!(crs.contains_key("exposure"), "other settings must survive: {crs:?}");
     }
 }
