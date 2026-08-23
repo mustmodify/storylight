@@ -116,32 +116,26 @@ pub fn library_child_collections(
     Ok(out)
 }
 
-/// Pin the frame a collection's tile shows, overriding the auto-picked
-/// (earliest-modified) one; `cover_path` empty clears the pin. Returns the
-/// freshly re-described collection so the caller can repaint immediately.
-#[tauri::command]
-pub fn library_set_cover(
-    cat: tauri::State<'_, CatalogState>,
-    collection_path: String,
-    cover_path: String,
+// Pinning a collection's cover is a message now: the `cover/set` request,
+// received by `mutations::cover` (which records it for undo and replies with
+// `describe_with_cover`).
+
+/// A collection re-described with `cover` pinned, so a caller can repaint.
+pub(crate) fn describe_with_cover(
+    cat: &storylight_catalog::Catalog,
+    collection_path: &str,
+    cover: Option<&str>,
 ) -> Result<lib::Collection, String> {
-    let cover = if cover_path.is_empty() { None } else { Some(cover_path.as_str()) };
-    cat.0.collection_set_cover(&collection_path, cover).map_err(err)?;
-    crate::bus_bridge::publish(
-        "collection/cover",
-        serde_json::json!({ "collection": collection_path, "cover": cover }),
-    );
     // The display name can differ from the folder name (an import's is its
     // event name), so look it up rather than re-derive it from the path.
     let name = cat
-        .0
         .collections()
         .map_err(err)?
         .into_iter()
-        .find(|(p, ..)| p.eq_ignore_ascii_case(&collection_path))
+        .find(|(p, ..)| p.eq_ignore_ascii_case(collection_path))
         .map(|(_, name, ..)| name)
-        .unwrap_or_else(|| ing::pathkey::display_name(&collection_path));
-    Ok(lib::describe_collection(&collection_path, &name, cover))
+        .unwrap_or_else(|| ing::pathkey::display_name(collection_path));
+    Ok(lib::describe_collection(collection_path, &name, cover))
 }
 
 #[tauri::command]

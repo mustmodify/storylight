@@ -603,6 +603,28 @@ impl CatalogTx<'_> {
         self.collection_id(collection_path)
     }
 
+    /// A collection's pinned cover frame, if one is pinned.
+    pub fn cover_of(&self, collection_path: &str) -> Result<Option<String>> {
+        Ok(self
+            .tx
+            .query_row(
+                "SELECT cover_path FROM collections WHERE path=?1 COLLATE NOCASE",
+                [pathkey::canon_keep_case(collection_path)],
+                |r| r.get::<_, Option<String>>(0),
+            )
+            .optional()?
+            .flatten())
+    }
+
+    /// Pin (or, with `None`, unpin) a collection's cover frame.
+    pub fn set_cover(&self, collection_path: &str, cover_path: Option<&str>) -> Result<()> {
+        self.tx.execute(
+            "UPDATE collections SET cover_path=?2 WHERE path=?1 COLLATE NOCASE",
+            params![pathkey::canon_keep_case(collection_path), cover_path],
+        )?;
+        Ok(())
+    }
+
     /// A grouping's stored name (the `names` table), if any.
     pub fn name_of(&self, scope: &str, key: &str) -> Result<Option<String>> {
         Ok(self

@@ -12,6 +12,7 @@
 //! One file per mutation, all registered in [`init`] — the directory layout the
 //! mutations refactor settled on (TODO.md, "The directory system").
 
+pub mod cover;
 pub mod flag;
 pub mod history;
 pub mod name;
@@ -36,6 +37,10 @@ pub fn init(cat: Arc<Catalog>) {
             let cat = cat.clone();
             move |m| pile::handle(&cat, m, &read_piles)
         }),
+        bus().receive(cover::TOPIC, {
+            let cat = cat.clone();
+            move |m| cover::handle(&cat, m, &describe)
+        }),
         bus().receive(name::TOPIC, {
             let cat = cat.clone();
             move |m| name::handle(&cat, m)
@@ -50,6 +55,12 @@ pub fn init(cat: Arc<Catalog>) {
         }),
     ];
     let _ = RECEIVERS.set(receivers);
+}
+
+/// A collection re-described with its (new) cover, for the cover reply.
+fn describe(cat: &Catalog, path: &str, cover: Option<&str>) -> Result<serde_json::Value, String> {
+    let c = crate::library_cmds::describe_with_cover(cat, path, cover)?;
+    serde_json::to_value(c).map_err(|e| e.to_string())
 }
 
 /// A collection's pile state as the UI renders it (the shell decorates piles

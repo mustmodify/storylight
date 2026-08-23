@@ -19,6 +19,7 @@ use storylight_bus::Message;
 use storylight_catalog::{Actor, Catalog, SeqId};
 
 use super::flag::{self, Change, Recorded};
+use super::cover::{self, CoverEdit};
 use super::name::{self, Rename};
 use super::pile::{self, PileEdit};
 
@@ -45,6 +46,8 @@ pub enum Effect {
     Flags(Vec<Change>),
     /// The piles of this collection.
     Piles { collection: String },
+    /// This collection's pinned cover, now `cover`.
+    Cover { collection: String, cover: Option<String> },
 }
 
 pub fn handle(cat: &Catalog, msg: &Message, redo: bool) -> Result<Value, String> {
@@ -59,6 +62,10 @@ pub fn handle(cat: &Catalog, msg: &Message, redo: bool) -> Result<Value, String>
         }
         Outcome::Applied { label, effect: Effect::Piles { collection } } => {
             pile::publish_changed(&collection, &msg.id, cause);
+            Ok(json!({ "status": "applied", "scope": scope, "label": label, "redo": redo, "collection": collection }))
+        }
+        Outcome::Applied { label, effect: Effect::Cover { collection, cover } } => {
+            cover::publish_changed(&collection, cover.as_deref());
             Ok(json!({ "status": "applied", "scope": scope, "label": label, "redo": redo, "collection": collection }))
         }
         Outcome::Conflict { label, paths } => Ok(json!({
@@ -183,6 +190,31 @@ pub fn step(cat: &Catalog, scope: &str, redo: bool, actor: Actor) -> anyhow::Res
                 }
                 tx.history_set_state(e.id, !redo)?;
                 Ok(Outcome::Applied { label: e.label, effect: Effect::Piles { collection: r.collection().to_string() } })
+            }
+            cover::TOPIC => {
+                let c: CoverEdit = serde_json::from_str(&e.changes)?;
+                let (expect_msg, expect_cover, to) = if redo {
+                    (c.prev_msg.clone(), &c.before, &c.after)
+                } else {
+                    (Some(e.msg_id.clone()), &c.after, &c.before)
+                };
+                if tx.last_change(&cover::key(&c.collection), cover::FIELD)? != expect_msg
+                    || tx.cover_of(&c.collection)? != *expect_cover
+                {
+                    tx.history_remove(e.id)?;
+                    return Ok(Outcome::Conflict { label: e.label, paths: vec![c.collection.clone()] });
+                }
+                tx.set_cover(&c.collection, to.as_deref())?;
+                match (redo, &c.prev_msg) {
+                    (true, _) => tx.set_last_change(&cover::key(&c.collection), cover::FIELD, &e.msg_id)?,
+                    (false, Some(prev)) => tx.set_last_change(&cover::key(&c.collection), cover::FIELD, prev)?,
+                    (false, None) => tx.clear_last_change(&cover::key(&c.collection), cover::FIELD)?,
+                }
+                tx.history_set_state(e.id, !redo)?;
+                Ok(Outcome::Applied {
+                    label: e.label,
+                    effect: Effect::Cover { collection: c.collection, cover: to.clone() },
+                })
             }
             other => bail!("history entry {} is a '{other}', which has no undo", e.id),
         }
@@ -377,6 +409,23 @@ mod tests {
         c.transaction(|tx| tx.set_name(name::SCOPE, &k, Some("Hand edited"))).unwrap();
         assert!(matches!(step(&c, LIBRARY, false, Actor::User).unwrap(), Outcome::Conflict { .. }));
         assert_eq!(c.transaction(|tx| tx.name_of(name::SCOPE, &k)).unwrap(), Some("Hand edited".into()));
+    }
+
+    #[test]
+    fn a_cover_pin_undoes_and_redoes() {
+        let (c, _x, _y) = two_piles("cover");
+        let cover_now = |c: &Catalog| c.transaction(|tx| tx.cover_of(COLL)).unwrap();
+        let f1 = format!("{COLL}/a.cr3");
+        let f2 = format!("{COLL}/d.cr3");
+        assert!(cover::set(&c, "c1", COLL, Some(&f1), Actor::User).unwrap());
+        assert!(cover::set(&c, "c2", COLL, Some(&f2), Actor::User).unwrap());
+        assert!(!cover::set(&c, "c3", COLL, Some(&f2), Actor::User).unwrap(), "same cover = no step");
+        step(&c, LIBRARY, false, Actor::User).unwrap();
+        assert_eq!(cover_now(&c), Some(f1.clone()));
+        step(&c, LIBRARY, false, Actor::User).unwrap();
+        assert_eq!(cover_now(&c), None);
+        step(&c, LIBRARY, true, Actor::User).unwrap();
+        assert_eq!(cover_now(&c), Some(f1));
     }
 
     #[test]

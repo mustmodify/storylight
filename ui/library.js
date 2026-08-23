@@ -585,6 +585,14 @@ if (window.Bus) window.Bus.on("pile/changed", async (p) => {
   }
 });
 
+// A cover change from anywhere (an undo, Claude) — keep the in-memory copies
+// in step; the tiles themselves refetch whenever Home / the library root open.
+if (window.Bus) window.Bus.on("collection/cover", (p) => {
+  if (!p) return;
+  if (openCollection && samePath(p.collection, openCollection.path)) openCollection.cover = p.cover;
+  for (const c of collections) if (samePath(c.path, p.collection)) c.cover = p.cover;
+});
+
 /// One pile mutation — merge, carve, drag, dissolve are all this. `uuid` names
 /// the pile to change (null creates one); `images` its new members (null
 /// deletes it). Exclusive membership on the backend means the sources take care
@@ -2290,9 +2298,10 @@ async function setCoverFromFrame(filename) {
   const frame = loupeFrames.find((f) => f.filename === filename);
   if (!frame) return;
   try {
-    const updated = await invoke("library_set_cover", {
-      collectionPath: openCollection.path,
-      coverPath: frame.path,
+    const updated = await Bus.request("cover/set", {
+      collection: openCollection.path,
+      cover: frame.path,
+      actor: "user",
     });
     openCollection.cover = updated.cover;
     const i = collections.findIndex((c) => c.path === openCollection.path);
