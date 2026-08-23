@@ -74,8 +74,30 @@ struct Pipe {
 }
 
 impl Pipe {
+    /// Open the app's pipe. The app keeps one instance listening and makes the
+    /// next only once a client has taken it, so a relay racing another session's
+    /// relay can briefly find every instance busy (ERROR_PIPE_BUSY) or, in the
+    /// gap before the next is created, none at all (not found). Retry both for a
+    /// moment; a pipe that stays missing means the app is down.
     fn connect() -> io::Result<Pipe> {
-        let file = OpenOptions::new().read(true).write(true).open(PIPE)?;
+        const PIPE_BUSY: i32 = 231;
+        const NOT_FOUND: i32 = 2;
+        let mut busy_tries = 20; // x 50 ms
+        let mut missing_tries = 3; // x 20 ms
+        let file = loop {
+            match OpenOptions::new().read(true).write(true).open(PIPE) {
+                Ok(f) => break f,
+                Err(e) if e.raw_os_error() == Some(PIPE_BUSY) && busy_tries > 0 => {
+                    busy_tries -= 1;
+                    std::thread::sleep(std::time::Duration::from_millis(50));
+                }
+                Err(e) if e.raw_os_error() == Some(NOT_FOUND) && missing_tries > 0 => {
+                    missing_tries -= 1;
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                }
+                Err(e) => return Err(e),
+            }
+        };
         let writer = file.try_clone()?;
         Ok(Pipe { reader: BufReader::new(file), writer })
     }

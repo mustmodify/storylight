@@ -219,8 +219,8 @@ fn apply_stored(mut groupings: Vec<lib::Grouping>, path: &str, d: &Decoration) -
 
 /// Pick up state carried in XMP sidecars (LR-authored or our own, e.g. after
 /// a catalog rebuild) for files the catalog has no fresher row for. Quiet
-/// unless something was actually seeded.
-fn seed_sidecars(cat: &storylight_catalog::Catalog, dir: &str) {
+/// unless something was actually seeded. Used on open and after an import.
+pub(crate) fn seed_sidecars(cat: &storylight_catalog::Catalog, dir: &str) {
     if let Ok((flags, edits)) = cat.seed_dir_from_sidecars(Path::new(dir)) {
         if flags + edits > 0 {
             crate::applog::proc(&format!(

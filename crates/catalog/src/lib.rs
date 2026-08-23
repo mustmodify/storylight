@@ -1678,6 +1678,42 @@ impl Catalog {
         Ok(lo.zip(hi))
     }
 
+    /// What the catalog knows about the photos directly in `dir` (not its
+    /// subfolders): how many, how many the index pass has read EXIF for, and
+    /// the EXIF capture range. Catalog-only, so all zeros for a folder that has
+    /// never been opened.
+    pub fn photo_summary_in(&self, dir: &str) -> Result<PhotoSummary> {
+        let prefix = pathkey::dir_prefix(dir);
+        let Some(upper) = prefix_upper(&prefix) else {
+            return Ok(PhotoSummary::default());
+        };
+        // `instr(..., '/') = 0` on the remainder keeps only direct children.
+        let (photos, indexed, lo, hi): (i64, i64, Option<i64>, Option<i64>) =
+            self.reader().query_row(
+                "SELECT COUNT(*), COUNT(exif), MIN(captured_at), MAX(captured_at) FROM photos \
+                 WHERE path >= ?1 AND path < ?2 AND instr(substr(path, ?3), '/') = 0",
+                // substr counts characters, not bytes.
+                params![&prefix, &upper, prefix.chars().count() as i64 + 1],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )?;
+        Ok(PhotoSummary { photos: photos as usize, indexed: indexed as usize, captured: lo.zip(hi) })
+    }
+
+    /// Stacks (piles of two or more frames) and single-frame piles in a
+    /// collection, by its public id.
+    pub fn pile_counts(&self, collection_uuid: &str) -> Result<(usize, usize)> {
+        let (stacks, singles): (i64, i64) = self.reader().query_row(
+            "SELECT COALESCE(SUM(n > 1), 0), COALESCE(SUM(n = 1), 0) FROM ( \
+               SELECT COUNT(m.filename) AS n FROM piles p \
+               JOIN collections c ON c.id = p.collection_id \
+               LEFT JOIN pile_members m ON m.pile_id = p.id \
+               WHERE c.uuid = ?1 GROUP BY p.id)",
+            [collection_uuid],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        Ok((stacks as usize, singles as usize))
+    }
+
     // ---------------------------------------------------------------- imports
 
     pub fn imports(&self) -> Result<BTreeMap<String, ing::ImportRecord>> {
@@ -2593,6 +2629,16 @@ impl Catalog {
 /// rows whose value starts with `prefix`. `None` for an empty prefix (or the
 /// vanishingly rare char with no successor code point), where the caller falls
 /// back to an unscoped query.
+/// The catalog's count of one folder's photos — see [`Catalog::photo_summary_in`].
+#[derive(Debug, Default, Clone, PartialEq)]
+pub struct PhotoSummary {
+    pub photos: usize,
+    /// Photos the index pass has stored EXIF for (which is what tags come from).
+    pub indexed: usize,
+    /// Earliest and latest EXIF capture time, unix seconds.
+    pub captured: Option<(i64, i64)>,
+}
+
 fn prefix_upper(prefix: &str) -> Option<String> {
     let last = prefix.chars().next_back()?;
     let next = char::from_u32(last as u32 + 1)?;

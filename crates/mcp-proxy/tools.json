@@ -10,7 +10,7 @@
   },
   {
     "name": "list_collections",
-    "description": "List the collections (shoots) in the Storylight catalog with the id each is addressed by. Start here to get a collection_id.",
+    "description": "List the collections (shoots) in the Storylight catalog with the id each is addressed by, plus what makes one usable: frame count, EXIF date range, stack count, and whether tags are ready. Catalog-only and fast. A collection that has never been opened in the app shows '-' for all of those. Start here to get a collection_id.",
     "inputSchema": {
       "type": "object",
       "properties": {},
@@ -93,6 +93,40 @@
           "description": "Pixel size of each tile (default 420, max 1024). Raise it with a small count to judge detail."
         }
       },
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "get_crop",
+    "description": "A loupe: a 100% (pixel-for-pixel) square crop of one frame, returned as an image, to check focus by eye - on eyes, a face, or whatever should be sharp. Use it when a sharpness grade is in doubt (a D/F on a shallow-depth-of-field portrait may be a sharp subject on a soft background) or before picking a winner from a stack. Comes from the camera's full-size embedded JPEG, so ~0.3 s, no raw decode. Place it with x/y as fractions of the upright frame; find the spot on a get_sheet tile first.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "collection_id": {
+          "type": "string",
+          "description": "The collection's id from list_collections (a uuid)."
+        },
+        "filename": {
+          "type": "string",
+          "description": "One frame's filename within the collection (e.g. '_T1A7392.CR3')."
+        },
+        "x": {
+          "type": "number",
+          "description": "Centre of the crop, across: 0 = left edge, 1 = right edge (default 0.5)."
+        },
+        "y": {
+          "type": "number",
+          "description": "Centre of the crop, down: 0 = top, 1 = bottom (default 0.5)."
+        },
+        "size": {
+          "type": "integer",
+          "description": "Side of the square in source pixels (default 1024, max 1600). Smaller = more magnified once a vision model downscales the upload to ~1.15 MP."
+        }
+      },
+      "required": [
+        "collection_id",
+        "filename"
+      ],
       "additionalProperties": false
     }
   },
