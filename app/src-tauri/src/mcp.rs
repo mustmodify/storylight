@@ -903,7 +903,7 @@ fn get_frame_metrics(cat: &Catalog, collection_id: &str, filenames: &[String]) -
         let Some(path) = frame_file(&dir, name) else {
             out.push_str(&format!("{name}: not found in this collection.\n\n"));
             continue;
-        }
+        };
         let path_str = path.to_string_lossy().into_owned();
         let (sharp, exp, con, col, rank) = storylight_library::rank_breakdown(&path_str);
         let issues = storylight_library::frame_issues(&path_str);
@@ -1104,7 +1104,7 @@ fn render_frames(
         let Some(src) = frame_file(&dir, name) else {
             failed.push((name.clone(), "not found in this collection".into()));
             continue;
-        }
+        };
         match storylight_ingest::thumbnail_jpeg(&src.to_string_lossy(), long_edge) {
             Ok(bytes) => {
                 let stem = src
