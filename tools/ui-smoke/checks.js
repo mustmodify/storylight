@@ -288,6 +288,31 @@
     ok("applying a stored edit leaves the profile alone", developState.profile === "Adobe Standard");
   });
 
+  // --- overlays over the Develop photo (STYLE.md "the native viewport") -----
+  // The photo is a native window above every DOM element; an overlay must move
+  // it out of the way (a zero rect) while open, and only the LAST one to close
+  // may bring it back.
+  section("overlays over Develop", () => {
+    const wasDevelop = views.develop.classList.contains("active");
+    const prev = activeViewName();
+    showView("develop");
+    const rects = () => window.__SL_CALLS.filter((c) => c.cmd === "set_viewport_rect").map((c) => c.args);
+    const last = () => rects()[rects().length - 1];
+    const hidden = () => last() && last().w === 0 && last().h === 0;
+    openHealthDropdown();
+    ok("opening the health dropdown in Develop moves the photo out of its way", hidden(), JSON.stringify(last()));
+    suspendViewportForOverlay(true, "tasks"); // what the Tasks button does on open
+    closeHealthDropdown();
+    ok("closing one overlay while another is open keeps the photo away", hidden(), JSON.stringify(last()));
+    suspendViewportForOverlay(false, "tasks");
+    ok("closing the last overlay brings the photo back", !hidden(), JSON.stringify(last()));
+    const n = rects().length;
+    closeHealthDropdown(); // already closed: Esc fires this every time
+    ok("Esc with nothing open does not touch the photo", rects().length === n);
+    if (prev && prev !== "develop") showView(prev);
+    if (!wasDevelop) views.develop.classList.remove("active");
+  });
+
   // --- `hidden` really hides (STYLE.md "hidden needs help") ---------------
   // An author `display:` rule outranks the UA's `[hidden]{display:none}`, so an
   // element can be "hidden" and still drawn. The colour-profile picker shipped

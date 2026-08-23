@@ -257,6 +257,9 @@ function openHealthDropdown() {
   if (!dd || !pill) return;
   renderHealthDropdown();
   dd.hidden = false;
+  // In Develop the photo is a native window above every DOM element; without
+  // this the dropdown was drawn UNDER it (STYLE.md "the native viewport").
+  suspendViewportForOverlay(true, "health");
   // Anchor under the pill, right-aligned so it never runs off-screen.
   const r = pill.getBoundingClientRect();
   dd.style.top = `${Math.round(r.bottom + 6)}px`;
@@ -265,7 +268,9 @@ function openHealthDropdown() {
 }
 function closeHealthDropdown() {
   const dd = $("health-dropdown");
-  if (dd) dd.hidden = true;
+  if (!dd || dd.hidden) return; // Esc fires this whether or not it is open
+  dd.hidden = true;
+  suspendViewportForOverlay(false, "health");
 }
 $("health-pill")?.addEventListener("click", (e) => {
   e.stopPropagation();
@@ -1019,8 +1024,16 @@ $("rescan").onclick = () => loadDevices();
 const viewportEl = $("viewport");
 const statsEl = $("stats");
 
+// Overlays currently open over Develop, by name — see suspendViewportForOverlay.
+const viewportOverlays = new Set();
+
 function syncViewportRect() {
   if (!views.develop.classList.contains("active")) return;
+  if (viewportOverlays.size) {
+    // An overlay is open over Develop: keep the native photo out of its way.
+    invoke("set_viewport_rect", { x: 0, y: 0, w: 0, h: 0 }).catch(() => {});
+    return;
+  }
   const r = viewportEl.getBoundingClientRect();
   invoke("set_viewport_rect", { x: r.x, y: r.y, w: r.width, h: r.height }).catch(
     (e) => (statsEl.textContent = `viewport error: ${e}`)
@@ -1034,10 +1047,16 @@ new ResizeObserver(syncViewportRect).observe(viewportEl);
 // by it. Fix the same way we hide the viewport when leaving Develop: give it a
 // zero rect while the overlay is open, and restore it (to the real element rect)
 // when it closes. A no-op outside Develop, where there's no viewport to cover.
-function suspendViewportForOverlay(suspend) {
-  if (!views.develop.classList.contains("active")) return;
-  if (suspend) invoke("set_viewport_rect", { x: 0, y: 0, w: 0, h: 0 }).catch(() => {});
-  else syncViewportRect();
+//
+// Counted by name, not toggled: with the Tasks panel AND the health dropdown
+// open, closing one must not bring the photo back over the other. And
+// `syncViewportRect` honours the set too, so a resize, or arriving in Develop
+// with a panel already open, doesn't restore the photo underneath it either.
+// (`viewportOverlays` is declared above syncViewportRect, which reads it.)
+function suspendViewportForOverlay(suspend, who = "overlay") {
+  if (suspend) viewportOverlays.add(who);
+  else viewportOverlays.delete(who);
+  syncViewportRect();
 }
 
 // Develop is entered from the Library (openInDevelop/stepDevelop in
@@ -1095,10 +1114,10 @@ $("tasks-btn").onclick = async () => {
     } catch {}
     renderTasksPanel();
     panel.hidden = false;
-    suspendViewportForOverlay(true); // let the panel show over the Develop photo
+    suspendViewportForOverlay(true, "tasks"); // let the panel show over the Develop photo
   } else {
     panel.hidden = true;
-    suspendViewportForOverlay(false);
+    suspendViewportForOverlay(false, "tasks");
   }
 };
 
@@ -1108,7 +1127,7 @@ window.addEventListener("pointerdown", (e) => {
   const btn = $("tasks-btn");
   if (panel && !panel.hidden && !panel.contains(e.target) && !(btn && btn.contains(e.target))) {
     panel.hidden = true;
-    suspendViewportForOverlay(false);
+    suspendViewportForOverlay(false, "tasks");
   }
 });
 

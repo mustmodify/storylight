@@ -63,9 +63,12 @@ to get the native window out of the way while the overlay is up:
 
 - `showView()` already hides the viewport off-Develop via
   `invoke("set_viewport_rect", { x:0, y:0, w:0, h:0 })`.
-- An overlay that must sit over Develop should do the same — hide the viewport on
-  open, restore its rect (`syncViewportRect()`) on close — rather than rely on
-  stacking. The header dropdowns (tasks, health) need this; today they don't.
+- An overlay that must sit over Develop calls
+  `suspendViewportForOverlay(true, "<name>")` on open and `(false, "<name>")` on
+  close, rather than relying on stacking. It is counted by name, so with two
+  overlays open only the last to close brings the photo back, and
+  `syncViewportRect()` keeps the photo hidden while any is open. The Tasks
+  panel and the health dropdown both do this (ui-smoke "overlays over Develop").
 
 ---
 
