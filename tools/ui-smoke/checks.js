@@ -288,6 +288,34 @@
     ok("applying a stored edit leaves the profile alone", developState.profile === "Adobe Standard");
   });
 
+  // --- `hidden` really hides (STYLE.md "hidden needs help") ---------------
+  // An author `display:` rule outranks the UA's `[hidden]{display:none}`, so an
+  // element can be "hidden" and still drawn. The colour-profile picker shipped
+  // that way, visible on every Develop tab. Checked by what is drawn, not by
+  // the attribute — the attribute is exactly what was right while it leaked.
+  section("hidden really hides", () => {
+    // Everything marked hidden right now.
+    const leaking = [...document.querySelectorAll("[hidden]")]
+      .filter((el) => getComputedStyle(el).display !== "none")
+      .map((el) => (el.id ? `#${el.id}` : `${el.tagName.toLowerCase()}.${[...el.classList].join(".")}`));
+    ok("every element marked hidden is not drawn", leaking.length === 0, leaking.join(", "));
+    // And every element the UI toggles with `.hidden`, whatever state it is in
+    // now — including ones that only exist after a render.
+    const toggled = ["health-dropdown", "tasks-panel", "lr-warning", "crop-preview", "group-actions", "profile-picker", "info-card", "tech-card"];
+    const bar = document.createElement("div");
+    bar.className = "coll-compact"; // created by library.js on demand
+    document.body.append(bar);
+    const bad = [];
+    for (const el of [...toggled.map((id) => document.getElementById(id)).filter(Boolean), bar]) {
+      const was = el.hidden;
+      el.hidden = true;
+      if (getComputedStyle(el).display !== "none") bad.push(el.id || el.className);
+      el.hidden = was;
+    }
+    bar.remove();
+    ok("every element the UI hides with .hidden really disappears", bad.length === 0, bad.join(", "));
+  });
+
   // --- the UI and the backend agree on what exists -----------------------
   // Scraped by build.js from `tauri::generate_handler![...]` and from
   // `invoke("name"` across ui/*.js. This is the check that would have caught

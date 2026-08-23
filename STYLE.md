@@ -76,6 +76,9 @@ to get the native window out of the way while the overlay is up:
   with `.hidden` that *also* sets `display` must add its own
   `.thing[hidden]{ display:none }` rule (see `.coll-compact`, `.lr-warning`).
   Prefer toggling `el.hidden` over `style.display` so this stays consistent.
+  ui-smoke's "hidden really hides" section checks it by what is *drawn*: every
+  `[hidden]` element, and every id the UI toggles (add yours to its list). The
+  colour-profile picker leaked this way onto every Develop tab until 2026-08-23.
 - **Header dropdowns** (tasks panel, health breakdown) are `position:fixed`,
   toggled by `.hidden`, and closed by a document-level `pointerdown` "click-away"
   listener that ignores clicks inside the panel or on its button. Copy that
