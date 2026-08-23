@@ -7,6 +7,27 @@
 // exercise UI logic, not to model the backend.
 window.__SL_CALLS = [];
 
+// The harness page is a data: URL, where touching `localStorage` throws a
+// SecurityError — so any UI code that remembers a preference (card collapse,
+// the Technical card order, drawer heights) could not run here at all. Give it
+// an in-memory stand-in, so those paths are exercised rather than stubbed around.
+try {
+  window.localStorage.getItem("x");
+} catch (_) {
+  const mem = new Map();
+  Object.defineProperty(window, "localStorage", {
+    configurable: true,
+    value: {
+      getItem: (k) => (mem.has(k) ? mem.get(k) : null),
+      setItem: (k, v) => mem.set(k, String(v)),
+      removeItem: (k) => mem.delete(k),
+      clear: () => mem.clear(),
+      key: (i) => [...mem.keys()][i] ?? null,
+      get length() { return mem.size; },
+    },
+  });
+}
+
 // Count animation frames, so a check can tell whether the splash is still
 // animating. Patched here because it has to be in place before loading.js runs.
 window.__SL_RAF = 0;

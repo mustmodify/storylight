@@ -911,6 +911,8 @@ function openSettings() {
   // button's transaction), so this only has to paint the current state.
   // Defined in library.js, which loads after this file.
   if (typeof renderKeymapEditor === "function") renderKeymapEditor();
+  // develop.js, likewise loaded after this file.
+  if (typeof renderTechOrderEditor === "function") renderTechOrderEditor();
   $("settings").showModal();
 }
 

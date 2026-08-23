@@ -1086,10 +1086,53 @@ function renderInfoCard(ctx) {
 // How the shot was taken — aperture, shutter, ISO, lens, metering, flash… — on
 // the Info tab under the Info card (JW 2026-08-23). The rows come from Rust
 // (`read_shot_info`, read live from the raw's header) already formatted and
-// only for what the file carries, so this just lays them out. Same collapse
-// memory as the Info card.
+// only for what the file carries, so this lays them out in the user's order
+// (Settings → Develop). Same collapse memory as the Info card.
 const TECH_CARD_KEY = "sl.techCard.collapsed";
 let techAsk = 0; // which photo a late answer belongs to
+let techRows = []; // the open photo's rows, as Rust sent them, for re-sorting
+
+// Every row the card can show, by the label Rust gives it (`read_shot_info`),
+// in JW's default order (2026-08-23): "iso, aperture, shutter, focal length,
+// lens, size, exp comp, white bal, other". "Other" is the rest, in the order
+// Rust reads them. A label missing here (one added to Rust later) still shows,
+// after everything listed.
+const TECH_FIELDS_DEFAULT = [
+  "ISO", "Aperture", "Shutter", "Focal length", "Lens", "Size", "Exp. comp.", "White bal.",
+  "Camera", "Mode", "Metering", "Flash", "Distance", "File", "Serial", "Location", "Artist", "Copyright",
+];
+// The order is a display preference of this app on this machine, like the
+// cards' collapsed state, so it lives in localStorage beside them rather than
+// in the catalog. Moving it to catalog `meta` (as the keymap is) would make it
+// travel with the library; that needs two Rust commands and nothing else.
+const TECH_ORDER_KEY = "sl.techCard.order";
+
+/// The current order: the saved one, with any field it does not mention
+/// (new since it was saved) slotted in at the end, and anything unknown dropped.
+function techOrder() {
+  let saved = null;
+  try { saved = JSON.parse(localStorage.getItem(TECH_ORDER_KEY) || "null"); } catch (_) {}
+  if (!Array.isArray(saved)) return TECH_FIELDS_DEFAULT.slice();
+  const known = saved.filter((k) => TECH_FIELDS_DEFAULT.includes(k));
+  return [...new Set([...known, ...TECH_FIELDS_DEFAULT])];
+}
+
+function setTechOrder(order) {
+  try {
+    if (order) localStorage.setItem(TECH_ORDER_KEY, JSON.stringify(order));
+    else localStorage.removeItem(TECH_ORDER_KEY);
+  } catch (_) {}
+  paintTechCard();
+  renderTechOrderEditor();
+}
+
+/// Rows sorted by the user's order; labels it doesn't know keep Rust's order
+/// and go last.
+function sortTechRows(rows) {
+  const order = techOrder();
+  const rank = (k) => (order.includes(k) ? order.indexOf(k) : order.length);
+  return rows.map((r, i) => [r, i]).sort((a, b) => rank(a[0][0]) - rank(b[0][0]) || a[1] - b[1]).map(([r]) => r);
+}
 
 /// Returns the fetch's promise (resolved either way) so a caller can wait on it.
 function renderTechCard(path) {
@@ -1097,39 +1140,85 @@ function renderTechCard(path) {
   if (!el) return Promise.resolve();
   const ask = ++techAsk;
   if (!path) {
-    el.hidden = true;
-    el.innerHTML = "";
+    techRows = [];
+    paintTechCard();
     return Promise.resolve();
   }
   return invoke("photo_shot_info", { path })
     .then((rows) => {
       if (ask !== techAsk) return; // the photo changed while this was reading
-      if (!Array.isArray(rows) || !rows.length) {
-        el.hidden = true; // a JPEG, or nothing readable: no empty card
-        el.innerHTML = "";
-        return;
-      }
-      el.innerHTML = `
-        <div class="dev-section-head" data-tech-toggle>
-          <span>Technical</span><span class="chev">▾</span>
-        </div>
-        <div class="dev-section-body">
-          ${rows
-            .map(([k, v]) => `<div class="info-row"><span class="info-k">${esc(k)}</span><span class="info-v">${esc(v)}</span></div>`)
-            .join("")}
-        </div>`;
-      el.hidden = developTab !== "info";
-      let collapsed = false;
-      try { collapsed = localStorage.getItem(TECH_CARD_KEY) === "1"; } catch (_) {}
-      el.classList.toggle("collapsed", collapsed);
-      el.querySelector("[data-tech-toggle]").onclick = () => {
-        const now = el.classList.toggle("collapsed");
-        try { localStorage.setItem(TECH_CARD_KEY, now ? "1" : "0"); } catch (_) {}
-      };
+      techRows = Array.isArray(rows) ? rows : [];
+      paintTechCard();
     })
     .catch(() => {
-      if (ask === techAsk) el.hidden = true;
+      if (ask === techAsk) {
+        techRows = [];
+        paintTechCard();
+      }
     });
+}
+
+/// Draw the card from `techRows` in the current order — on a new photo, and
+/// again whenever the order changes in Settings.
+function paintTechCard() {
+  const el = $("tech-card");
+  if (!el) return;
+  if (!techRows.length) {
+    el.hidden = true; // a JPEG, or nothing readable: no empty card
+    el.innerHTML = "";
+    return;
+  }
+  el.innerHTML = `
+    <div class="dev-section-head" data-tech-toggle>
+      <span>Technical</span><span class="chev">▾</span>
+    </div>
+    <div class="dev-section-body">
+      ${sortTechRows(techRows)
+        .map(([k, v]) => `<div class="info-row"><span class="info-k">${esc(k)}</span><span class="info-v">${esc(v)}</span></div>`)
+        .join("")}
+    </div>`;
+  el.hidden = developTab !== "info";
+  let collapsed = false;
+  try { collapsed = localStorage.getItem(TECH_CARD_KEY) === "1"; } catch (_) {}
+  el.classList.toggle("collapsed", collapsed);
+  el.querySelector("[data-tech-toggle]").onclick = () => {
+    const now = el.classList.toggle("collapsed");
+    try { localStorage.setItem(TECH_CARD_KEY, now ? "1" : "0"); } catch (_) {}
+  };
+}
+
+/// Settings → Develop: the Technical card's order, one row per field with
+/// up/down buttons. Like the keyboard shortcuts above it, a change applies and
+/// saves at once rather than waiting for Save.
+function renderTechOrderEditor() {
+  const host = $("tech-order-editor");
+  if (!host) return;
+  const order = techOrder();
+  host.innerHTML = order
+    .map(
+      (k, i) => `<div class="order-row">
+        <span class="order-pos">${i + 1}</span>
+        <span class="order-name">${esc(k)}</span>
+        <button type="button" class="order-btn" data-move="${i}" data-dir="-1" title="Move up" ${i === 0 ? "disabled" : ""}>↑</button>
+        <button type="button" class="order-btn" data-move="${i}" data-dir="1" title="Move down" ${i === order.length - 1 ? "disabled" : ""}>↓</button>
+      </div>`
+    )
+    .join("");
+  host.querySelectorAll("[data-move]").forEach((b) => {
+    b.onclick = () => {
+      const i = Number(b.dataset.move), j = i + Number(b.dataset.dir);
+      const next = techOrder();
+      if (j < 0 || j >= next.length) return;
+      [next[i], next[j]] = [next[j], next[i]];
+      setTechOrder(next);
+      // Keep the pressed button's row under the pointer's attention: refocus
+      // the same button on the row's new position, so repeated presses walk it.
+      const again = $("tech-order-editor").querySelector(`[data-move="${j}"][data-dir="${b.dataset.dir}"]`);
+      if (again && !again.disabled) again.focus();
+    };
+  });
+  const reset = $("tech-order-reset");
+  if (reset) reset.onclick = () => setTechOrder(null);
 }
 
 /// Paint the nav and switch groups. Keeps the choice in localStorage, because

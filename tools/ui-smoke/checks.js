@@ -489,12 +489,35 @@
       const prevTab = developTab;
       developTab = "info";
       await renderTechCard("E:/Photography/a.cr3");
-      const rows = [...card.querySelectorAll(".info-row")].map((r) => [
-        r.querySelector(".info-k").textContent,
-        r.querySelector(".info-v").textContent,
-      ]);
-      ok("the Technical card lists the shot's rows", rows.length === 3 && rows[0][0] === "Aperture" && rows[0][1] === "f/4.5", JSON.stringify(rows));
+      const cardRows = () =>
+        [...card.querySelectorAll(".info-row")].map((r) => [r.querySelector(".info-k").textContent, r.querySelector(".info-v").textContent]);
+      const labels = () => cardRows().map((r) => r[0]).join(",");
+      // The stub sends Aperture, Shutter, ISO (Rust's own order); JW's default
+      // puts ISO first.
+      setTechOrder(null);
+      ok("the Technical card lists the shot's rows", cardRows().length === 3 && cardRows()[1][1] === "f/4.5", JSON.stringify(cardRows()));
+      ok("...in JW's default order: ISO, aperture, shutter", labels() === "ISO,Aperture,Shutter", labels());
       ok("...and shows on the Info tab", !card.hidden);
+
+      // Settings → Develop: the order editor.
+      renderTechOrderEditor();
+      const editor = document.getElementById("tech-order-editor");
+      const names = () => [...editor.querySelectorAll(".order-name")].map((n) => n.textContent);
+      ok("the order editor lists every field, default first", names().slice(0, 8).join(",") === "ISO,Aperture,Shutter,Focal length,Lens,Size,Exp. comp.,White bal." && names().length === TECH_FIELDS_DEFAULT.length, names().join(","));
+      ok("...with the first row's ↑ and the last row's ↓ disabled",
+        editor.querySelector('[data-move="0"][data-dir="-1"]').disabled &&
+        editor.querySelector(`[data-move="${names().length - 1}"][data-dir="1"]`).disabled);
+      editor.querySelector('[data-move="2"][data-dir="-1"]').click(); // Shutter up
+      editor.querySelector('[data-move="1"][data-dir="-1"]').click(); // ...and up again
+      ok("moving Shutter to the top reorders the editor", names().slice(0, 3).join(",") === "Shutter,ISO,Aperture", names().slice(0, 3).join(","));
+      ok("...and the open card at once, without a reload", labels() === "Shutter,ISO,Aperture", labels());
+      ok("...and it is remembered", techOrder().slice(0, 3).join(",") === "Shutter,ISO,Aperture");
+      // A saved order from before a field existed must still show that field.
+      localStorage.setItem(TECH_ORDER_KEY, JSON.stringify(["Aperture", "Bogus"]));
+      ok("an old saved order keeps its own choices, drops unknowns, appends new fields",
+        techOrder()[0] === "Aperture" && !techOrder().includes("Bogus") && techOrder().length === TECH_FIELDS_DEFAULT.length, techOrder().join(","));
+      document.getElementById("tech-order-reset").click();
+      ok("Reset to default restores JW's order", labels() === "ISO,Aperture,Shutter" && names()[0] === "ISO", labels());
       // Checked by what is drawn, not by the attribute: the attribute was
       // already right while an author `display:flex` kept the picker visible.
       setDevelopTab("info");
