@@ -616,11 +616,21 @@ pub fn thumb_cache_sweep(max_bytes: u64) -> (usize, u64) {
     (removed, freed)
 }
 
+/// The thumbnail cache key for `path` at `max_px`.
+///
+/// The path is hashed in its canonical form ([`pathkey::canon`]), so a file
+/// gets one key however a caller spelled it. It used to hash the caller's
+/// spelling (only lowercased), so `…/shoot\img.cr3` and `…/shoot/img.cr3` were
+/// two keys: the second spelling decoded the full embedded JPEG again and
+/// stored a duplicate thumbnail (#165; 6742338 fixed one such caller, the MCP
+/// metrics/rank tools were another). For a forward-slash path `canon` is just
+/// the lowercasing that was already here, so every key the grid and the
+/// fingerprint use is unchanged; only the spellings that missed now hit.
 fn thumb_cache_key(path: &str, max_px: u32) -> Option<String> {
     let md = fs::metadata(path).ok()?;
     let mtime = md.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?;
     let mut h = blake3::Hasher::new();
-    h.update(path.to_ascii_lowercase().as_bytes());
+    h.update(pathkey::canon(path).as_bytes());
     h.update(&mtime.as_secs().to_le_bytes());
     h.update(&md.len().to_le_bytes());
     h.update(&max_px.to_le_bytes());
@@ -1197,6 +1207,38 @@ pub fn decorate(
             g.changed_since_import = rec.content_hash != g.content_hash;
             g.imported = Some(rec.clone());
         }
+    }
+}
+
+#[cfg(test)]
+mod thumb_key_tests {
+    use super::*;
+
+    /// One file, one thumbnail key, however the caller spelled the path - and
+    /// a forward-slash spelling keeps exactly the key it always had, so the
+    /// change invalidates nothing already cached.
+    #[test]
+    fn one_key_per_file_whatever_the_spelling() {
+        let dir = std::env::temp_dir().join(format!("sl-thumbkey-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("IMG_0001.CR3");
+        fs::write(&file, b"x").unwrap();
+        let native = file.to_string_lossy().into_owned(); // backslashes on Windows
+        let forward = native.replace('\\', "/");
+        let a = thumb_cache_key(&native, 320).unwrap();
+        let b = thumb_cache_key(&forward, 320).unwrap();
+        assert_eq!(a, b, "the same file spelled two ways must share a key");
+
+        // The old formula, for a forward-slash path: unchanged.
+        let md = fs::metadata(&forward).unwrap();
+        let mtime = md.modified().unwrap().duration_since(std::time::UNIX_EPOCH).unwrap();
+        let mut h = blake3::Hasher::new();
+        h.update(forward.to_ascii_lowercase().as_bytes());
+        h.update(&mtime.as_secs().to_le_bytes());
+        h.update(&md.len().to_le_bytes());
+        h.update(&320u32.to_le_bytes());
+        assert_eq!(b, h.finalize().to_hex().to_string(), "existing forward-slash keys must not move");
+        let _ = fs::remove_dir_all(&dir);
     }
 }
 
