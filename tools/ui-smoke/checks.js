@@ -285,15 +285,57 @@
     );
   });
 
-  window.__SL_RESULTS = results;
-  const failed = results.filter((r) => !r.pass);
-  const el = document.createElement("pre");
-  el.id = "sl-smoke-out";
-  el.style.cssText =
-    "position:fixed;inset:0;z-index:99999;margin:0;padding:16px;overflow:auto;" +
-    "background:#0b0b0d;color:#ddd;font:12px/1.5 monospace;white-space:pre-wrap";
-  el.textContent =
-    `${results.length - failed.length}/${results.length} passed\n\n` +
-    results.map((r) => `${r.pass ? "PASS" : "FAIL"}  ${r.name}${r.detail ? "\n        " + r.detail : ""}`).join("\n");
-  document.body.appendChild(el);
+  function render() {
+    window.__SL_RESULTS = results;
+    const failed = results.filter((r) => !r.pass);
+    let el = document.getElementById("sl-smoke-out");
+    if (!el) {
+      el = document.createElement("pre");
+      el.id = "sl-smoke-out";
+      el.style.cssText =
+        "position:fixed;inset:0;z-index:99999;margin:0;padding:16px;overflow:auto;" +
+        "background:#0b0b0d;color:#ddd;font:12px/1.5 monospace;white-space:pre-wrap";
+      document.body.appendChild(el);
+    }
+    el.textContent =
+      `${results.length - failed.length}/${results.length} passed${window.__SL_DONE ? "" : " (async checks still running…)"}\n\n` +
+      results.map((r) => `${r.pass ? "PASS" : "FAIL"}  ${r.name}${r.detail ? "\n        " + r.detail : ""}`).join("\n");
+  }
+  render();
+
+  // --- the splash health gate (#136), which needs real frames ------------
+  // The only asynchronous check here, because the thing being asserted IS
+  // time: that the animation loop stops. `loading.js` keeps its state inside
+  // an IIFE, so this watches the observable consequence instead — the frame
+  // counter the stub installs — which is also the thing that actually matters.
+  //
+  // One page load can only test one branch: the gate decides on the FIRST
+  // sample and never re-judges. This takes the branch worth proving, since the
+  // healthy one is just "nothing changes".
+  (async () => {
+    const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+    try {
+      if (!document.getElementById("sl-loading")) {
+        ok("splash gate: splash still up to test", false, "the splash was already removed");
+      } else {
+        const before = window.__SL_RAF;
+        await wait(120);
+        const animating = window.__SL_RAF - before;
+        ok("the splash animates by default", animating > 0, `${animating} frames in 120 ms`);
+
+        // A sample below the 1.5 floor: the machine is genuinely tight.
+        window.__SL_EMIT("health://tick", { score: 0.9, band: "orange" });
+        await wait(60);                 // let the in-flight frame finish
+        const mid = window.__SL_RAF;
+        await wait(160);
+        const after = window.__SL_RAF - mid;
+        ok("a health sample below 1.5 stops the animation", after === 0, `${after} frames still drawn after the gate`);
+        ok("...and the splash is still on screen, not removed", !!document.getElementById("sl-loading"));
+      }
+    } catch (e) {
+      results.push({ name: "splash gate (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+    window.__SL_DONE = true;
+    render();
+  })();
 })();
