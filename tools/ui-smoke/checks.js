@@ -157,6 +157,24 @@
     ok("applying a stored edit leaves the profile alone", developState.profile === "Adobe Standard");
   });
 
+  // --- the UI and the backend agree on what exists -----------------------
+  // Scraped by build.js from `tauri::generate_handler![...]` and from
+  // `invoke("name"` across ui/*.js. This is the check that would have caught
+  // `library_set_flag` if the UI had kept calling it after the Rust side
+  // dropped it: a missing command fails at runtime, once, on whichever screen
+  // happens to call it.
+  section("commands", () => {
+    const registered = window.__SL_REGISTERED || [];
+    const invoked = window.__SL_INVOKED || [];
+    ok("the command lists were scraped", registered.length > 10 && invoked.length > 5, `${registered.length} registered, ${invoked.length} invoked`);
+    const missing = invoked.filter((c) => !registered.includes(c));
+    ok(
+      "every command the UI invokes is registered in main.rs",
+      missing.length === 0,
+      missing.length ? `not registered: ${missing.join(", ")}` : ""
+    );
+  });
+
   // --- render pump -------------------------------------------------------
   section("render", () => {
     ok(
