@@ -58,7 +58,7 @@
        flex item allowed to shrink below its content just overflows its own box
        and paints over its neighbour. The breadcrumb absorbs the squeeze
        instead (it ellipsizes, which the tabs cannot). */
-    nav { flex: 0 0 auto; }
+    header nav { flex: 0 0 auto; }
     header .icon-btn { flex: 0 0 auto; }
     /* The top nav is three things (JW 2026-08-23): **branding**, the **major
        sections**, and **status**. Nothing about the open photo belongs here —
@@ -74,13 +74,18 @@
     @media (max-width: 900px) { #rescan { display: none; } }
     .brand { font-weight: 600; letter-spacing: .04em; }
     .brand span { color: var(--accent); }
-    nav { display: flex; gap: 4px; margin-left: 8px; }
-    nav button {
+    /* Scoped to `header` on purpose (2026-08-23). These were bare `nav` element
+       selectors, written when the header held the only <nav> in the document —
+       so the moment Develop got a nav of its own it inherited `margin-left: 8px`
+       and `flex: 0 0 auto`, which indented it 8 px and stopped it stretching, and
+       it came out 15 px narrower than the buttons beneath it. */
+    header nav { display: flex; gap: 4px; margin-left: 8px; }
+    header nav button {
       background: none; border: 0; color: var(--dim);
       font: inherit; padding: 6px 12px; border-radius: 5px; cursor: pointer;
     }
-    nav button:hover { background: var(--raised); color: var(--text); }
-    nav button.active { background: var(--raised); color: var(--accent); }
+    header nav button:hover { background: var(--raised); color: var(--text); }
+    header nav button.active { background: var(--raised); color: var(--accent); }
     .spacer { flex: 1; }
     .icon-btn {
       background: none; border: 1px solid var(--line); color: var(--dim);
@@ -319,6 +324,50 @@
     .done-card .msg { margin-right: auto; }
     .done-card .msg small { display: block; color: var(--dim); }
 
+
+    /* Develop nav: Info · Color · Shape · Light · Detail · Other. Wraps to a
+       second row rather than scrolling or shrinking the labels — six words have
+       to stay readable at 300 px, and a nav you cannot read is worse than one
+       that takes two lines. */
+    /* A 3x2 grid, not flex-wrap: six items wrapping by content orphan "Other"
+       alone on a stretched second row, which reads as a mistake. Equal columns
+       make it a deliberate block, and at 300 px each cell still fits "Detail". */
+    .dev-tabs { display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px; }
+    .dev-tabs button {
+      cursor: pointer; padding: 5px 9px; font: inherit; font-size: 12px;
+      color: var(--dim); background: var(--raised); border: 1px solid var(--line);
+      border-radius: 5px; white-space: nowrap;
+      display: flex; align-items: center; justify-content: center; gap: 6px;
+    }
+    /* A dot per group: hollow when the group is at its defaults, solid once
+       anything in it has been changed (JW 2026-08-23) — so you can see which
+       groups you have touched without opening all six. `currentColor` is what
+       makes it legible both on the dim resting tab and on the accent-filled
+       active one without a second rule. */
+    .dev-tabs .tab-dot {
+      flex: 0 0 auto; width: 6px; height: 6px; border-radius: 50%;
+      border: 1px solid currentColor; opacity: .5;
+    }
+    .dev-tabs .tab-dot.on { background: currentColor; opacity: 1; }
+    /* Reset / Before, directly under the nav and acting on the shown group. */
+    .group-actions { display: flex; gap: 4px; margin-top: -8px; }
+    .group-actions[hidden] { display: none; }
+    /* Secondary button: an outline, no fill (JW 2026-08-23). Neither `.btn` nor
+       `.geo-btn` is one — both sit on `--raised` — so this is the first, and it
+       is named generically because it will not be the last. These act ON the
+       group above them, so they must not compete with it for attention. */
+    .btn-secondary {
+      flex: 1; cursor: pointer; padding: 5px 0; font: inherit; font-size: 12.5px;
+      line-height: 1.2; color: var(--dim); background: none;
+      border: 1px solid var(--line); border-radius: 5px;
+    }
+    .btn-secondary:hover { color: var(--text); border-color: var(--dim); }
+    /* Engaged and still an outline: accent border and text rather than a fill,
+       the same treatment `.keymap-key.capturing` already uses for "this control
+       is live right now". */
+    .btn-secondary.on { color: var(--accent); border-color: var(--accent); }
+    .dev-tabs button:hover { color: var(--text); border-color: var(--dim); }
+    .dev-tabs button.on { background: var(--accent); border-color: var(--accent); color: #16130d; font-weight: 600; }
 
     /* Info card — which photo this is, and the way back to it. A real
        `.dev-section`, so it collapses and looks like the panels below it;
@@ -1151,6 +1200,12 @@
       <canvas id="histogram" width="600" height="120"></canvas>
       <!-- Info card: which photo this is, and the path back to it. Under the
            histogram by default (JW 2026-08-23); see renderInfoCard. -->
+      <!-- Develop nav (JW 2026-08-23): Info · Color · Shape · Light · Detail ·
+           Other, directly under the histogram. One group at a time; see
+           DEVELOP_TABS in develop.js for what lives where. -->
+      <nav id="dev-tabs" class="dev-tabs" role="tablist"></nav>
+      <!-- Reset / Before, acting on whichever group the nav is showing. -->
+      <div id="group-actions" class="group-actions" hidden></div>
       <section id="info-card" class="dev-section info-card" hidden></section>
       <div id="profile-picker"></div>
       <div id="develop-controls"></div>
