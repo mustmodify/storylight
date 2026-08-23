@@ -736,19 +736,57 @@ function setDevelopTab(id) {
   buildDevelopPanel();
 }
 
+/// Every non-slider value belongs to Shape — the crop rect, the quarter-turns
+/// and the flips are all geometry. If a later group grows extras of its own
+/// this becomes a per-key map; today one constant is honest.
+const EXTRA_TAB = "shape";
+
+/// Has anything in this group been changed from its default? Drives the dot on
+/// the nav (JW 2026-08-23), so you can see at a glance which groups you have
+/// touched without opening all six.
+///
+/// "Changed" means *differs from the default*, not "was edited": undoing a
+/// slider back to where it started empties the dot again, which is the honest
+/// reading — the group no longer affects the photo.
+function tabDirty(tabId) {
+  const slider = DEVELOP_SECTIONS.some(
+    (s) => s.tab === tabId && s.rows.some((r) => developState[r.k] !== r.def)
+  );
+  if (slider) return true;
+  if (tabId !== EXTRA_TAB) return false;
+  return Object.keys(DEVELOP_EXTRA_DEFAULTS).some(
+    (k) => developState[k] !== DEVELOP_EXTRA_DEFAULTS[k]
+  );
+}
+
+/// Refresh just the dots. Called from the render pump, so it runs on every
+/// drag tick — hence toggling a class on six nodes rather than re-rendering
+/// the nav.
+function updateTabDots() {
+  const nav = $("dev-tabs");
+  if (!nav) return;
+  nav.querySelectorAll("[data-tab]").forEach((b) => {
+    const dot = b.querySelector(".tab-dot");
+    if (dot) dot.classList.toggle("on", tabDirty(b.dataset.tab));
+  });
+}
+
 function renderDevelopTabs() {
   const nav = $("dev-tabs");
   if (!nav) return;
+  // Info carries a dot too, for alignment — it has nothing to change, so its
+  // dot is always hollow. That is accurate rather than broken.
   nav.innerHTML = DEVELOP_TABS.map(
     (t) =>
       `<button type="button" role="tab" data-tab="${t.id}" title="${esc(t.tip)}"
                aria-selected="${t.id === developTab}"
-               class="${t.id === developTab ? "on" : ""}">${esc(t.label)}</button>`
+               class="${t.id === developTab ? "on" : ""}"><span class="tab-dot" aria-hidden="true"></span>${esc(t.label)}</button>`
   ).join("");
   nav.onclick = (e) => {
     const b = e.target.closest("[data-tab]");
     if (b) setDevelopTab(b.dataset.tab);
   };
+  updateTabDots();
 }
 
 function buildDevelopPanel() {
@@ -929,6 +967,10 @@ function applyDevelop(edit) {
       }
     })
   );
+  // This path deliberately does NOT call pushDevelop (the backend has already
+  // rendered with these values), so the dots have to be refreshed here or a
+  // photo opened with a stored edit would show every group as untouched.
+  updateTabDots();
 }
 
 // ---- undo/redo -----------------------------------------------------------
@@ -1012,11 +1054,12 @@ function resetDevelop() {
 let devRendering = false;
 let devPending = false;
 async function pushDevelop() {
-  // Every way the crop can move — a drag, an aspect preset, a quarter-turn, a
-  // reset, an undo — ends up here, so the readout and the diagram refresh from
-  // one place rather than from each of those call sites.
+  // Every way a value can move — a drag, an aspect preset, a quarter-turn, a
+  // reset, an undo — ends up here, so the crop readout, the crop diagram and
+  // the nav dots all refresh from one place rather than from each call site.
   updateCropReadout();
   updateCropPreview();
+  updateTabDots();
   if (devRendering) {
     devPending = true;
     return;

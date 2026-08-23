@@ -332,7 +332,18 @@
       cursor: pointer; padding: 5px 9px; font: inherit; font-size: 12px;
       color: var(--dim); background: var(--raised); border: 1px solid var(--line);
       border-radius: 5px; white-space: nowrap;
+      display: flex; align-items: center; justify-content: center; gap: 6px;
     }
+    /* A dot per group: hollow when the group is at its defaults, solid once
+       anything in it has been changed (JW 2026-08-23) — so you can see which
+       groups you have touched without opening all six. `currentColor` is what
+       makes it legible both on the dim resting tab and on the accent-filled
+       active one without a second rule. */
+    .dev-tabs .tab-dot {
+      flex: 0 0 auto; width: 6px; height: 6px; border-radius: 50%;
+      border: 1px solid currentColor; opacity: .5;
+    }
+    .dev-tabs .tab-dot.on { background: currentColor; opacity: 1; }
     .dev-tabs button:hover { color: var(--text); border-color: var(--dim); }
     .dev-tabs button.on { background: var(--accent); border-color: var(--accent); color: #16130d; font-weight: 600; }
 
