@@ -278,13 +278,13 @@
     "inputSchema": {
       "type": "object",
       "properties": {
-        "limit": {
-          "type": "integer",
-          "description": "How many entries (default 20)."
-        },
         "scope": {
           "type": "string",
           "description": "Which history: 'library' (default)."
+        },
+        "limit": {
+          "type": "integer",
+          "description": "How many entries (default 20)."
         }
       },
       "additionalProperties": false
