@@ -328,7 +328,7 @@ fn area(r: [u32; 4]) -> u64 {
 fn detail_rect(need: [f32; 4], extent: [u32; 2], cap: u64) -> Option<[u32; 4]> {
     let needed = sensor_rect(need, extent, 0.0)?;
     // A margin m on each side grows the area by (1 + 2m)²; 0.95 leaves room
-    // for sensor_rect's rounding and its two photosites of padding.
+    // for sensor_rect's rounding and its WINDOW_PAD.
     let fits = (((cap as f64 / area(needed) as f64).sqrt() - 1.0) / 2.0 * 0.95) as f32;
     let margin = fits.min(DETAIL_MARGIN);
     if margin < DETAIL_MIN_MARGIN {
@@ -583,7 +583,7 @@ const SHARPEN_GAIN: f32 = 5.5;
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
 struct DenoiseUniform {
     amounts: [f32; 4], // luminance, colour (0..1)
-    dims: [u32; 4],    // window size in photosites
+    dims: [u32; 4],    // image size in texels
 }
 
 /// Noise reduction for the full-resolution window (denoise.wgsl): reads the
@@ -669,13 +669,13 @@ impl DenoisePass {
 
     /// Denoise `src` into `dst` (same size) with `amounts` (luminance, colour).
     /// Submitted, not waited on.
-    fn run(&self, device: &wgpu::Device, queue: &wgpu::Queue, src: &wgpu::Texture, dst: &wgpu::Texture, amounts: [f32; 2]) {
-        self.run_shaped(device, queue, src, dst, Self::shape(amounts));
+    fn run(&self, device: &wgpu::Device, queue: &wgpu::Queue, src: &wgpu::Texture, dst: &wgpu::Texture, amounts: [f32; 2], site: f32) {
+        self.run_shaped(device, queue, src, dst, Self::shape(amounts), site);
     }
 
-    fn run_shaped(&self, device: &wgpu::Device, queue: &wgpu::Queue, src: &wgpu::Texture, dst: &wgpu::Texture, s: [f32; 4]) {
+    fn run_shaped(&self, device: &wgpu::Device, queue: &wgpu::Queue, src: &wgpu::Texture, dst: &wgpu::Texture, s: [f32; 4], site: f32) {
         let (w, h) = (src.width(), src.height());
-        let u = DenoiseUniform { amounts: s, dims: [w, h, 0, 0] };
+        let u = DenoiseUniform { amounts: s, dims: [w, h, 0, 0], site: [site, 0.0, 0.0, 0.0] };
         queue.write_buffer(&self.params_buf, 0, bytemuck::bytes_of(&u));
         // Level 0 of each: a storage binding can't span several mips, and the
         // working image's copy has a chain (rebuilt after this pass).
@@ -1189,6 +1189,9 @@ struct Detail {
     /// With noise reduction on, the window denoised, which is what the display
     /// samples; `texture` is kept so a noise slider re-runs only the pass.
     denoised: Option<Denoised>,
+    /// The GPU refused the denoised copy for this window: it shows as
+    /// demosaiced, and the copy isn't tried again until the window is rebuilt.
+    denoise_refused: bool,
     rect: [u32; 4],
 }
 
@@ -1325,6 +1328,10 @@ pub struct Viewport {
     /// this image. Windows at least this big are not tried again until a new
     /// image loads; smaller ones (zoomed further in) still are.
     detail_refused: Option<u64>,
+    /// The GPU refused the working image's denoised copy for this photo: it
+    /// shows without noise reduction, and the copy isn't tried again (every
+    /// frame) until another photo loads.
+    denoise_refused: bool,
     /// Bound in the detail slot when there is no full-resolution window.
     no_detail: wgpu::TextureView,
     /// Progressive open (#128): the camera's embedded preview, shown instantly
@@ -1468,6 +1475,7 @@ impl Viewport {
             image: None,
             detail: None,
             detail_refused: None,
+            denoise_refused: false,
             no_detail,
             preview_bind_group: None,
             preview_dims: None,
@@ -1505,6 +1513,7 @@ impl Viewport {
         self.image = None;
         self.detail = None;
         self.detail_refused = None;
+        self.denoise_refused = false;
         self.bind_group = None;
         self.histogram_bind_group = None;
         self.preview_bind_group = None;
@@ -1602,13 +1611,19 @@ impl Viewport {
         let mips = img.texture.mip_level_count();
         let fresh = img.denoised.is_none();
         if fresh {
-            let Some(texture) = allocate_image(&self.device, img.width, img.height, mips) else { return };
+            if self.denoise_refused {
+                return;
+            }
+            let Some(texture) = allocate_image(&self.device, img.width, img.height, mips) else {
+                self.denoise_refused = true;
+                return;
+            };
             let view = texture.create_view(&Default::default());
             img.denoised = Some(Denoised { texture, view, noise });
         }
         let d = img.denoised.as_mut().expect("made above");
         d.noise = noise;
-        self.denoise.run(&self.device, &self.queue, &img.texture, &d.texture, noise);
+        self.denoise.run(&self.device, &self.queue, &img.texture, &d.texture, noise, if img.raw { 2.0 } else { 1.0 });
         build_mips(&self.device, &self.mipgen, &d.texture, img.width, img.height, mips, &self.queue);
         // A re-run writes into the same texture, which the bind group holds.
         if fresh {
@@ -1633,13 +1648,19 @@ impl Viewport {
         }
         let fresh = d.denoised.is_none();
         if fresh {
-            let Some(texture) = allocate_window(&self.device, d.rect[2], d.rect[3]) else { return };
+            if d.denoise_refused {
+                return;
+            }
+            let Some(texture) = allocate_window(&self.device, d.rect[2], d.rect[3]) else {
+                d.denoise_refused = true;
+                return;
+            };
             let view = texture.create_view(&Default::default());
             d.denoised = Some(Denoised { texture, view, noise });
         }
         let out = d.denoised.as_mut().expect("made above");
         out.noise = noise;
-        self.denoise.run(&self.device, &self.queue, &d.texture, &out.texture, noise);
+        self.denoise.run(&self.device, &self.queue, &d.texture, &out.texture, noise, 1.0);
         if fresh {
             self.rebind();
         }
@@ -1687,7 +1708,7 @@ impl Viewport {
                 return None;
             };
             let view = texture.create_view(&Default::default());
-            self.detail = Some(Detail { texture, view, denoised: None, rect });
+            self.detail = Some(Detail { texture, view, denoised: None, denoise_refused: false, rect });
             self.denoise_window(noise);
             self.rebind();
             rect
@@ -2016,6 +2037,7 @@ impl Viewport {
         });
         self.detail = None;
         self.detail_refused = None;
+        self.denoise_refused = false;
         // The full render is ready — retire the embedded preview and free its
         // (up to ~45 MP) texture. The next render paints the real image.
         self.show_preview = false;
@@ -2136,6 +2158,7 @@ impl Viewport {
         });
         self.detail = None;
         self.detail_refused = None;
+        self.denoise_refused = false;
         self.show_preview = false;
         self.preview_bind_group = None;
         self.preview_dims = None;
@@ -3422,9 +3445,125 @@ mod tests {
         assert!(a < b && b < c, "Amount 70 < 100 < 150 on the light side of an edge: {a} {b} {c}");
     }
 
+    /// A hidden window and a real `Viewport` on it, as the app makes them
+    /// (render_smoke does the same). None without a GPU.
+    fn test_viewport(w: u32, h: u32) -> Option<Viewport> {
+        use windows::core::w;
+        use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+        use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+        use windows::Win32::UI::WindowsAndMessaging::{
+            CreateWindowExW, DefWindowProcW, RegisterClassW, WINDOW_EX_STYLE, WNDCLASSW, WS_OVERLAPPEDWINDOW,
+        };
+        extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+            unsafe { DefWindowProcW(hwnd, msg, wp, lp) }
+        }
+        let hwnd = unsafe {
+            let hinstance = GetModuleHandleW(None).ok()?;
+            let class = WNDCLASSW {
+                lpfnWndProc: Some(wndproc),
+                hInstance: hinstance.into(),
+                lpszClassName: w!("StorylightPipelineTest"),
+                ..Default::default()
+            };
+            // Registering twice (tests run in parallel) fails harmlessly.
+            RegisterClassW(&class);
+            CreateWindowExW(
+                WINDOW_EX_STYLE::default(),
+                w!("StorylightPipelineTest"),
+                w!("pipeline test"),
+                WS_OVERLAPPEDWINDOW,
+                0,
+                0,
+                w as i32,
+                h as i32,
+                None,
+                None,
+                Some(hinstance.into()),
+                None,
+            )
+            .ok()?
+        };
+        Viewport::new(hwnd.0 as isize, w, h).ok()
+    }
+
+    /// A grainy 2×2-Bayer raw, `full`×`full` photosites, as decode_raw would
+    /// hand it over.
+    fn synthetic_raw(full: u32) -> DecodedRaw {
+        let half = full / 2;
+        DecodedRaw {
+            bayer: (0..full * full).map(|i| (1000 + (i * 7919 % 97) * 10) as u16).collect(),
+            full_w: full,
+            full_h: full,
+            w: half,
+            h: half,
+            uniform: passthrough_uniform("RGGB", 0.0, 4000.0, [1.0, 1.0, 1.0], (half, half)),
+            bayer_2x2: true,
+            look_data: Vec::new(),
+            orientation: 1,
+            profile_name: "test".into(),
+            profiles_available: Vec::new(),
+            profiles_pending: false,
+            provisional: false,
+            base_look: false,
+            camera_model: String::new(),
+            decode_ms: 0.0,
+            profile_ms: 0.0,
+        }
+    }
+
+    /// The noise-reduction wiring in a real Viewport (review of 0fbd733 #6):
+    /// the working image's copy appears with noise reduction on; zoomed in, the
+    /// full-resolution window gets one too; a slider change re-runs both into
+    /// the same textures; turning it off drops both; zooming out drops the
+    /// window.
+    #[test]
+    fn noise_reduction_follows_the_sliders_and_the_zoom() {
+        let Some(mut vp) = test_viewport(256, 256) else {
+            eprintln!("skipping: no GPU window");
+            return;
+        };
+        vp.load_decoded(&synthetic_raw(512)).expect("load");
+        let working = |vp: &Viewport| vp.image.as_ref().unwrap().denoised.as_ref().map(|d| (d.texture.clone(), d.noise));
+        let window = |vp: &Viewport| vp.detail.as_ref().and_then(|d| d.denoised.as_ref()).map(|d| (d.texture.clone(), d.noise));
+
+        vp.render().expect("render");
+        assert!(working(&vp).is_none(), "noise reduction off: no copy");
+
+        vp.params.noise_color = 0.25;
+        vp.render().unwrap();
+        let (first, _) = working(&vp).expect("the working image's copy");
+
+        // 4×: the pane shows a quarter of the frame's width at 256 px.
+        vp.panes = vec![Pane {
+            rect: [0.0, 0.0, 1.0, 1.0],
+            window: [0.375, 0.375, 0.25, 0.25],
+            outline: None,
+            label: None,
+            label_px: 0.0,
+        }];
+        vp.render().unwrap();
+        let (window_copy, _) = window(&vp).expect("zoomed in: the window's copy");
+
+        vp.params.noise_color = 0.5;
+        vp.render().unwrap();
+        let (again, noise) = working(&vp).unwrap();
+        assert!(again == first && noise == [0.0, 0.5], "the working copy re-ran in place");
+        let (again, noise) = window(&vp).unwrap();
+        assert!(again == window_copy && noise == [0.0, 0.5], "the window's copy re-ran in place");
+
+        vp.params.noise_color = 0.0;
+        vp.render().unwrap();
+        assert!(working(&vp).is_none() && window(&vp).is_none(), "off: both copies dropped");
+        assert!(vp.detail.is_some(), "the window itself stays while zoomed in");
+
+        vp.panes.clear();
+        vp.render().unwrap();
+        assert!(vp.detail.is_none(), "zoomed out: the window is dropped");
+    }
+
     /// How long one denoise rebuild takes on the largest window it can get
-    /// (half of DETAIL_MAX_PX, since the window is held twice). It runs on the
-    /// window thread when a noise slider moves, so it has to stay short.
+    /// (DETAIL_MAX_PX). It is submitted from the window thread when a noise
+    /// slider moves, so its GPU time has to stay short.
     /// `cargo test -p storylight-pipeline --lib denoise_pass_timing -- --ignored --nocapture`
     #[test]
     #[ignore]
@@ -3433,7 +3572,7 @@ mod tests {
             eprintln!("skipping: no DX12 adapter");
             return;
         };
-        let (w, h) = (4240u32, 2830u32); // 12 MP
+        let (w, h) = (6000u32, 4000u32); // 24 MP
         let make = |usage| {
             device.create_texture(&wgpu::TextureDescriptor {
                 label: Some("timing"),
@@ -3450,11 +3589,11 @@ mod tests {
         let dst = make(wgpu::TextureUsages::STORAGE_BINDING);
         let pass = DenoisePass::new(&device);
         for amounts in [[0.0, 0.25], [1.0, 0.25], [1.0, 1.0]] {
-            pass.run(&device, &queue, &src, &dst, amounts); // warm up
+            pass.run(&device, &queue, &src, &dst, amounts, 1.0); // warm up
             device.poll(wgpu::PollType::Wait).unwrap();
             let t = Instant::now();
             for _ in 0..5 {
-                pass.run(&device, &queue, &src, &dst, amounts);
+                pass.run(&device, &queue, &src, &dst, amounts, 1.0);
             }
             device.poll(wgpu::PollType::Wait).unwrap();
             eprintln!("denoise {amounts:?} on {w}x{h}: {:.1} ms per rebuild", t.elapsed().as_secs_f32() * 1000.0 / 5.0);
@@ -3491,7 +3630,7 @@ mod tests {
             wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(w * 8), rows_per_image: Some(h) },
             wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
         );
-        DenoisePass::new(device).run_shaped(device, queue, &src, &dst, shaped);
+        DenoisePass::new(device).run_shaped(device, queue, &src, &dst, shaped, 1.0);
         let row_bytes = w * 8;
         let padded = (row_bytes + 255) & !255;
         let readback = device.create_buffer(&wgpu::BufferDescriptor {

@@ -27,8 +27,13 @@ struct DenoiseParams {
     // taps, 3 and 5 photosites apart, beside the dense one. Rust maps the
     // Color slider onto y, z and w, continuously (`DenoisePass::shape`).
     amounts: vec4<f32>,
-    // xy: the window's size in photosites
+    // xy: the image's size in texels
     dims: vec4<u32>,
+    // x: photosites per texel — 1 for the full-resolution window or a
+    // JPEG/TIFF/PNG, 2 for a raw's half-resolution working image, whose texels
+    // each average a 2×2 quad (so they carry about half the grain). Reach and
+    // grain are set in photosites, so the result matches across the switch.
+    site: vec4<f32>,
 };
 
 @group(0) @binding(0) var src: texture_2d<f32>;
@@ -68,12 +73,16 @@ fn chroma(c: vec3<f32>) -> vec3<f32> {
     return (max(c, vec3<f32>(0.0)) + vec3<f32>(FLOOR)) / (max(lum(c), 0.0) + FLOOR);
 }
 
-// The colour of the 5×5 neighbours `step` photosites apart around `p`,
-// weighted by distance and by how alike they are: within about twice the
-// grain in brightness and a colour ratio about 0.5 apart is still the same
-// surface; speckle sits inside that, a red/green edge far outside it.
-fn colour_average(p: vec2<i32>, ch: vec3<f32>, sc: f32, step: i32) -> vec3<f32> {
+// The colour of the 5×5 neighbours about `apart` photosites apart around `p`
+// (in texels, at least one), weighted by distance and by how alike they are:
+// within about twice the grain in brightness and a colour ratio about 0.5
+// apart is still the same surface; speckle sits inside that, a red/green edge
+// far outside it.
+fn colour_average(p: vec2<i32>, ch: vec3<f32>, sc: f32, apart: f32) -> vec3<f32> {
     let tol = 0.5;
+    let site = np.site.x;
+    let step = max(i32(round(apart / site)), 1);
+    let grain = 2.0 * GRAIN / site;
     var csum = vec3<f32>(0.0);
     var wsum = 0.0;
     for (var j = -2; j <= 2; j = j + 1) {
@@ -83,7 +92,7 @@ fn colour_average(p: vec2<i32>, ch: vec3<f32>, sc: f32, step: i32) -> vec3<f32> 
             let d = root(lum(s)) - sc;
             let cs = chroma(s);
             let dc = cs - ch;
-            let w = exp(-dot(o, o) / 8.0 - d * d / (2.0 * 4.0 * GRAIN * GRAIN) - dot(dc, dc) / (2.0 * tol * tol));
+            let w = exp(-dot(o, o) / 8.0 - d * d / (2.0 * grain * grain) - dot(dc, dc) / (2.0 * tol * tol));
             csum = csum + w * cs;
             wsum = wsum + w;
         }
@@ -104,12 +113,15 @@ fn denoise_cs(@builtin(global_invocation_id) gid: vec3<u32>) {
     var l_out = lc;
     let lum_amt = np.amounts.x;
     if (lum_amt > 0.0) {
-        let sigma = lum_amt * GRAIN;
+        // In photosites: a texel holding `site` of them is that much farther
+        // away, and carries 1/site of a photosite's grain.
+        let site = np.site.x;
+        let sigma = lum_amt * GRAIN / site;
         var sum = 0.0;
         var wsum = 0.0;
         for (var j = -2; j <= 2; j = j + 1) {
             for (var i = -2; i <= 2; i = i + 1) {
-                let o = vec2<f32>(f32(i), f32(j));
+                let o = vec2<f32>(f32(i), f32(j)) * site;
                 let l = lum(at(p + vec2<i32>(i, j)));
                 let d = root(l) - sc;
                 let w = exp(-dot(o, o) / 4.5 - d * d / (2.0 * sigma * sigma));
@@ -129,12 +141,12 @@ fn denoise_cs(@builtin(global_invocation_id) gid: vec3<u32>) {
         // the Bayer pattern.
         let w3 = np.amounts.z;
         let w5 = np.amounts.w;
-        var avg = colour_average(p, ch, sc, 1);
+        var avg = colour_average(p, ch, sc, 1.0);
         if (w3 > 0.0) {
-            avg = avg + w3 * colour_average(p, ch, sc, 3);
+            avg = avg + w3 * colour_average(p, ch, sc, 3.0);
         }
         if (w5 > 0.0) {
-            avg = avg + w5 * colour_average(p, ch, sc, 5);
+            avg = avg + w5 * colour_average(p, ch, sc, 5.0);
         }
         ch = mix(ch, avg / (1.0 + w3 + w5), col_amt);
     }

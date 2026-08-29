@@ -82,7 +82,10 @@ linear values but small on screen, is spared, and a frame pushed up from
 underexposure is judged like one exposed right. The result changes
 brightness only and in the encoded values you see, the same amount added to
 each channel after `display_encode`, as Lightroom's does, so colour noise
-isn't sharpened along with it. The histogram ignores it, like vignette and
+isn't sharpened along with it; where that would push a saturated or
+near-clipped colour past 0 or 1, the colour is scaled to the new brightness
+instead, which keeps its hue. The ratio has a soft limit (close to linear up
+to about a stop, easing to ±2). The histogram ignores it, like vignette and
 grain.
 
 **Noise reduction** (denoise.wgsl, a compute pass; Luminance / Color) runs
@@ -96,8 +99,11 @@ every one of sharpening's and Masking's taps are the same denoised pixels:
 - **the working image**: `ensure_denoised` writes a denoised copy with its
   own mips (binding 4, `shown_img`), which is what every zoom below the
   window shows, and every zoom of a JPEG/TIFF/PNG or a non-Bayer raw, which
-  have no window. On a raw it works on half-resolution pixels (two
-  photosites a texel). The Texture/Clarity/Dehaze pyramid stays the original.
+  have no window. On a raw its texels are half-resolution (each averages a
+  2×2 quad), and the pass is told so (`DenoiseUniform::site`): reach and
+  grain are set in photosites, so noise reduction looks the same either side
+  of the window threshold. The Texture/Clarity/Dehaze pyramid stays the
+  original.
 Each is rebuilt only when a noise slider moves or its image changes (about
 14 ms for a 12 MP window on an RTX 2060), into the same texture; a copy the
 GPU refuses leaves that image shown without noise reduction.

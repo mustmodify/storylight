@@ -356,14 +356,22 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     // values you see: the same amount added to each channel there, so colour
     // differences, colour noise included, aren't sharpened along with it. The
     // ratio is linear light, about its 1/2.2 power once encoded.
-    // Kept within what every channel can take, rather than clipping each
-    // channel on its own, which would shift the hue of a near-white colour.
+    // Where adding the same amount to every channel would push one past 0 or
+    // 1 (a saturated or near-clipped colour), the colour is scaled to the new
+    // brightness instead, capped so its brightest channel stays at 1: that
+    // keeps the hue, where clipping each channel on its own would shift it,
+    // and still lets a saturated colour darken and brighten.
     if (sharpen != 1.0) {
         c = clamp(c, vec3<f32>(0.0), vec3<f32>(1.0));
+        let l = luma(c);
+        let delta = l * (pow(sharpen, 1.0 / 2.2) - 1.0);
         let lo = min(c.r, min(c.g, c.b));
         let hi = max(c.r, max(c.g, c.b));
-        let delta = clamp(luma(c) * (pow(sharpen, 1.0 / 2.2) - 1.0), -lo, 1.0 - hi);
-        c = c + vec3<f32>(delta);
+        if (lo + delta >= 0.0 && hi + delta <= 1.0) {
+            c = c + vec3<f32>(delta);
+        } else if (l > 1e-4) {
+            c = c * min((l + delta) / l, 1.0 / max(hi, 1e-4));
+        }
     }
     if (cropping) {
         c = crop_guides(c, t, crop);
