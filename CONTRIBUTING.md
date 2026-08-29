@@ -50,8 +50,10 @@ git worktree add .claude/worktrees/<name> -b wt/<name> main
 sessions. It is a **whiteboard, not a log**, and **assume it will not
 persist**: it is gitignored, and it can be cleared or deleted at any time.
 Use it only for what matters in the next hour (claims, the cargo slot,
-MERGING/MERGED). Anything that must outlast it goes in the repo, and is
-written there first:
+MERGING/MERGED). To watch it, poll it (read, close, sleep). Never keep it
+open with `tail -f`: Git Bash's tail locks the file on Windows, and every
+other session's writes fail. Anything that must outlast it goes in the repo,
+and is written there first:
 
 | What | Where |
 |---|---|
