@@ -76,7 +76,10 @@ on luminance whose blur is a 3×3 binomial kernel stretched to the radius. The
 radius is in photosites (Rust converts it to texture coordinates in
 `write_params`), and the taps go through `sample_raw`, so it means the same at
 every zoom and sharpens the full-resolution window when zoomed in. Masking
-holds it off flat areas by a relative edge strength. Applied as a ratio to the
+holds it off flat areas by edge strength measured as you see it: a Sobel
+gradient over brightness after Exposure, gamma-encoded. So shadow grain,
+large next to tiny linear values but small on screen, is spared, and a frame
+pushed up from underexposure is judged like one exposed right. Applied as a ratio to the
 graded colour, clamped to 0.5..2 against halos. Not calibrated against
 Lightroom's yet: "25" here is our 25, not necessarily theirs. The histogram
 ignores it, like vignette and grain.
@@ -92,10 +95,7 @@ leaving an edge many noise widths high alone. Color averages each
 neighbour's colour (rgb / luma, so brightness is untouched) over 5×5 taps up
 to three photosites apart, weighted so colour doesn't cross a brightness
 edge. Display-only like sharpening, and cheap enough per fragment (50 taps);
-it is a filter, not the AI denoise of #80. Masking still measures its edges
-on the un-denoised neighbours, so in deep shadows it can read noise as edges
-(the reviewer's 2026-08-23 note); with colour noise reduction on by default
-that matters less, but it is not fixed.
+it is a filter, not the AI denoise of #80.
 
 ## Orientation
 

@@ -112,7 +112,7 @@ fn denoise(suv: vec2<f32>, raw: vec3<f32>) -> vec3<f32> {
 // taps go through `sample_raw`, so zoomed in it sharpens the full-resolution
 // pixels. Returned as a ratio for the graded colour, the way Texture is, so it
 // sharpens tone without shifting hue. Masking keeps it off flat areas (skin,
-// sky, noise): 0 sharpens everywhere, 1 only the strongest edges. At fit view
+// sky, shadow grain): 0 sharpens everywhere, 1 only clear edges. At fit view
 // the taps fall closer than a screen pixel and it shows little — like
 // Lightroom, judge sharpening zoomed in.
 fn sharpen_ratio(suv: vec2<f32>, raw: vec3<f32>) -> f32 {
@@ -127,16 +127,28 @@ fn sharpen_ratio(suv: vec2<f32>, raw: vec3<f32>) -> f32 {
     let w = luma(sample_raw(suv - du));
     let s = luma(sample_raw(suv + dv));
     let n = luma(sample_raw(suv - dv));
-    let corners = luma(sample_raw(suv + du + dv)) + luma(sample_raw(suv + du - dv))
-                + luma(sample_raw(suv - du + dv)) + luma(sample_raw(suv - du - dv));
-    let blur = (4.0 * l + 2.0 * (e + w + s + n) + corners) / 16.0;
+    let ne = luma(sample_raw(suv + du - dv));
+    let nw = luma(sample_raw(suv - du - dv));
+    let se = luma(sample_raw(suv + du + dv));
+    let sw = luma(sample_raw(suv - du + dv));
+    let blur = (4.0 * l + 2.0 * (e + w + s + n) + ne + nw + se + sw) / 16.0;
 
-    // Edge strength relative to brightness, so the mask treats shadows and
-    // highlights alike. Purely relative: these are pre-exposure linear values,
-    // often well under 0.05 in the shadows of a frame pushed up later, so an
-    // absolute floor here would make Masking depend on exposure.
-    let edge = (abs(e - w) + abs(s - n)) / max(blur, 1e-4);
-    let t = params.sharpen.w * 0.3;
+    // Masking's edge test, in the brightness you SEE: after Exposure and
+    // gamma-encoded. That keeps it off shadow grain — a dark area on screen
+    // shows its noise as small differences, however large the noise is next
+    // to the tiny linear values — and makes a frame pushed up from
+    // underexposure behave like one exposed right. A Sobel gradient (three
+    // neighbours a side) so one noisy photosite doesn't count as an edge.
+    let k = exp2(params.ev_contrast.x);
+    let enc = vec4<f32>(1.0 / 2.2);
+    let east = pow(max(vec4<f32>(ne, e, e, se) * k, vec4<f32>(0.0)), enc);
+    let west = pow(max(vec4<f32>(nw, w, w, sw) * k, vec4<f32>(0.0)), enc);
+    let south = pow(max(vec4<f32>(sw, s, s, se) * k, vec4<f32>(0.0)), enc);
+    let north = pow(max(vec4<f32>(nw, n, n, ne) * k, vec4<f32>(0.0)), enc);
+    let gx = dot(east - west, vec4<f32>(0.25));
+    let gy = dot(south - north, vec4<f32>(0.25));
+    let edge = abs(gx) + abs(gy);
+    let t = params.sharpen.w * 0.12;
     let mask = select(smoothstep(t * 0.5, t, edge), 1.0, t <= 0.0);
 
     let sharpened = l + amount * (l - blur) * mask;

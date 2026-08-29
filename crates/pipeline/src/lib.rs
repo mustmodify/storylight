@@ -2591,6 +2591,22 @@ mod tests {
         flags: i32,
         noise: [f32; 2],
     ) -> Vec<[f32; 3]> {
+        render_rgb_ev(device, queue, rgb, w, h, sharpen, flags, noise, 0.0)
+    }
+
+    /// [`render_rgb_noise`] with Exposure at `ev` stops.
+    #[allow(clippy::too_many_arguments)]
+    fn render_rgb_ev(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        rgb: &[[f32; 3]],
+        w: u32,
+        h: u32,
+        sharpen: [f32; 4],
+        flags: i32,
+        noise: [f32; 2],
+        ev: f32,
+    ) -> Vec<[f32; 3]> {
         let format = wgpu::TextureFormat::Rgba16Float;
         let (layout, pipeline) = display_pipeline(device, format);
         let texture = |label, usage| {
@@ -2635,6 +2651,7 @@ mod tests {
 
         // Neutral Params, row by row as in pipeline_common.wgsl.
         let mut p = [0.0f32; PARAMS_FLOATS];
+        p[0] = ev; // exposure
         p[2..4].copy_from_slice(&[1.0, 1.0]); // letterbox scale: fill
         p[4] = 1.0; // orientation 1
         p[28..32].copy_from_slice(&[0.0, 0.0, 1.0, 1.0]); // crop: whole frame
@@ -2879,14 +2896,40 @@ mod tests {
         assert!((at(&masked, 8) - at(&plain, 8)).abs() < 0.003, "faint step spared: {} vs {}", at(&masked, 8), at(&plain, 8));
         assert!(at(&masked, 16) > 0.65, "strong edge still sharpened: {}", at(&masked, 16));
 
-        // Masking must not depend on exposure: the same strong edge a hundred
-        // times darker (an underexposed frame, to be pushed up later) is still
-        // an edge, and is sharpened by the same proportion.
-        let dark: Vec<f32> = strong.iter().map(|v| v * 0.01).collect();
-        let dark_plain = render_grey(&device, &queue, &dark, w, h, [0.0; 4]);
-        let dark_masked = render_grey(&device, &queue, &dark, w, h, [1.0, one_px[0], one_px[1], 1.0]);
-        let gain = at(&dark_masked, 16) / at(&dark_plain, 16);
-        assert!(gain > 1.1, "a dark frame's edge is sharpened under Masking too: x{gain}");
+        // An underexposed frame pushed back up is judged like one exposed
+        // right: the same strong edge a hundred times darker, at +6.64 EV, is
+        // still an edge under Masking, and is sharpened by the same proportion.
+        let dark: Vec<[f32; 3]> = strong.iter().map(|v| [v * 0.01; 3]).collect();
+        let push = 100f32.log2();
+        let dark_plain = render_rgb_ev(&device, &queue, &dark, w, h, [0.0; 4], 0, [0.0; 2], push);
+        let dark_masked =
+            render_rgb_ev(&device, &queue, &dark, w, h, [1.0, one_px[0], one_px[1], 1.0], 0, [0.0; 2], push);
+        let gain = dark_masked[(w + 16) as usize][1] / dark_plain[(w + 16) as usize][1];
+        assert!(gain > 1.1, "a pushed frame's edge is sharpened under Masking: x{gain}");
+    }
+
+    /// Masking keeps sharpening off shadow grain: noise in a dark area is a
+    /// big difference next to its tiny brightness, but a small one on screen.
+    #[test]
+    fn masking_keeps_sharpening_off_shadow_grain() {
+        let Some((device, queue)) = gpu_device() else {
+            eprintln!("skipping: no DX12 adapter");
+            return;
+        };
+        let (w, h) = (32u32, 16u32);
+        // A deep shadow, 0.02 linear, with ±20% grain.
+        let grain: Vec<[f32; 3]> = (0..w * h).map(|i| [0.02 * (1.0 + 0.4 * speckle(i, 0)); 3]).collect();
+        let px = [1.0 / w as f32, 1.0 / h as f32];
+        let inner = |img: &[[f32; 3]]| -> Vec<f32> {
+            (3..h - 3).flat_map(|y| (3..w - 3).map(move |x| (x, y))).map(|(x, y)| img[(y * w + x) as usize][1]).collect()
+        };
+        let plain = spread(&inner(&render_rgb_noise(&device, &queue, &grain, w, h, [0.0; 4], 0, [0.0; 2])));
+        let unmasked =
+            spread(&inner(&render_rgb_noise(&device, &queue, &grain, w, h, [1.0, px[0], px[1], 0.0], 0, [0.0; 2])));
+        let masked =
+            spread(&inner(&render_rgb_noise(&device, &queue, &grain, w, h, [1.0, px[0], px[1], 1.0], 0, [0.0; 2])));
+        assert!(unmasked > plain * 1.3, "without Masking the grain is sharpened: {plain} -> {unmasked}");
+        assert!(masked < plain * 1.1, "with Masking it is left alone: {plain} -> {masked}");
     }
 
     /// Label glyph packing: six 4-bit codes per float, 15 marks the end, and
