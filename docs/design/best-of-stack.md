@@ -43,7 +43,10 @@ min-issue or also show the composite.)
 
 ### v1 — computable now, no ML model (this session targets these)
 
-Each signal returns a 0..1 sub-score; `rank_score` is their weighted sum, then
+Each signal returns a 0..1 sub-score (measured by `analysis::measure`, scored by
+the rubrics in @crates/library/src/rubric/: `SharpnessRamp`, `rubric::tone`;
+the formulas and constants of the table below live there, not in the
+measurement code); `rank_score` is their weighted sum, then
 scaled to 0.0–4.0 and clamped there (`rank_parts`). That is the README's
 4.0 score scale, but only up to 4.0 / A — the table's 4.3 / A+ ceiling is never
 reached by `rank_score`.
