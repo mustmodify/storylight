@@ -653,8 +653,21 @@ fn v13_history(tx: &Transaction) -> Result<()> {
 /// Triggers keep the tree whole: a new pile gets an entry under its
 /// collection; a deleted pile's photos stay as loose entries under the
 /// collection; a deleted photo or collection takes its entries with it.
+///
+/// First, `photos_edited` stops firing on `collection_id` and `filename`.
+/// They are where a photo is, not what its sidecar says, and this migration
+/// and every pile write now set them. `edited_at` is what sidecar seeding
+/// compares with a sidecar's mtime, so bumping it would make the catalog
+/// ignore Lightroom's flags and labels from then on.
 fn v14_entries(tx: &Transaction) -> Result<()> {
     use storylight_ingest::pathkey;
+
+    tx.execute_batch(&format!(
+        "DROP TRIGGER IF EXISTS photos_edited;
+         CREATE TRIGGER photos_edited AFTER UPDATE OF path, mtime, size, flag, label_slot, decode_error ON photos
+           WHEN NEW.edited_at IS OLD.edited_at
+           BEGIN UPDATE photos SET edited_at = {NOW_SUBSEC} WHERE rowid = NEW.rowid; END;"
+    ))?;
 
     tx.execute_batch(
         r#"
@@ -718,12 +731,15 @@ fn v14_entries(tx: &Transaction) -> Result<()> {
     )?;
 
     // Members: each becomes a photo row (if it had none) with an entry under
-    // its pile, positioned in the old member order.
+    // its pile, positioned in the old member order. The old table let a photo
+    // sit in two piles; a photo has one entry now, so kept piles go first and
+    // win over drafts, then the newest pile. The dropped duplicates are counted
+    // in `meta` (`v14_dropped_memberships`).
     let members: Vec<(i64, i64, String, String)> = {
         let mut st = tx.prepare(
             "SELECT m.pile_id, p.collection_id, c.path, m.filename FROM pile_members m
              JOIN piles p ON p.id = m.pile_id JOIN collections c ON c.id = p.collection_id
-             ORDER BY m.pile_id, m.rowid",
+             ORDER BY p.draft, m.pile_id DESC, m.rowid",
         )?;
         let v = st
             .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
@@ -732,6 +748,7 @@ fn v14_entries(tx: &Transaction) -> Result<()> {
     };
     let mut last_pile = None;
     let mut pos = 0i64;
+    let mut dropped = 0i64;
     for (pile, coll, coll_path, filename) in members {
         if last_pile != Some(pile) {
             last_pile = Some(pile);
@@ -749,14 +766,30 @@ fn v14_entries(tx: &Transaction) -> Result<()> {
             [pathkey::canon(&pathkey::join(&coll_path, &filename))],
             |r| r.get(0),
         )?;
-        tx.execute(
+        let added = tx.execute(
             "INSERT INTO entries(parent_kind, parent_id, child_kind, child_id, position)
              VALUES('pile', ?1, 'photo', ?2, ?3)
              ON CONFLICT(child_kind, child_id) DO NOTHING",
             rusqlite::params![pile, photo, pos],
         )?;
-        pos += 1;
+        if added == 0 {
+            dropped += 1;
+        } else {
+            pos += 1;
+        }
     }
+    if dropped > 0 {
+        tx.execute(
+            "INSERT INTO meta(key, value) VALUES('v14_dropped_memberships', ?1)
+             ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+            [dropped.to_string()],
+        )?;
+    }
+    // A pile that lost every member to another goes (its entry with it).
+    tx.execute(
+        "DELETE FROM piles WHERE id NOT IN (SELECT parent_id FROM entries WHERE parent_kind='pile')",
+        [],
+    )?;
     tx.execute_batch("DROP TABLE IF EXISTS pile_members;")?;
     Ok(())
 }

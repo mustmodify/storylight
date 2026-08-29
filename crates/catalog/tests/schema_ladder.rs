@@ -24,6 +24,33 @@ fn version_of(db: &std::path::Path) -> i64 {
     .unwrap()
 }
 
+/// The v1 schema the pre-ladder code left behind.
+const V1_SCHEMA: &str = r#"
+            CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+            CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+            CREATE TABLE collections (id INTEGER PRIMARY KEY, path TEXT NOT NULL UNIQUE COLLATE NOCASE,
+              name TEXT NOT NULL, source TEXT NOT NULL DEFAULT 'registered', created_at INTEGER NOT NULL DEFAULT 0);
+            CREATE TABLE labels (slot INTEGER PRIMARY KEY, color TEXT NOT NULL, name TEXT NOT NULL);
+            CREATE TABLE photos (id INTEGER PRIMARY KEY, path TEXT NOT NULL UNIQUE COLLATE NOCASE,
+              collection_id INTEGER, filename TEXT NOT NULL, mtime INTEGER, size INTEGER,
+              flag INTEGER NOT NULL DEFAULT 0, label_slot INTEGER, updated_at INTEGER NOT NULL DEFAULT 0);
+            CREATE TABLE imports (key TEXT PRIMARY KEY, destination TEXT NOT NULL, imported_at TEXT NOT NULL,
+              file_count INTEGER NOT NULL, verified INTEGER NOT NULL, content_hash TEXT NOT NULL,
+              copies TEXT NOT NULL DEFAULT '[]');
+            CREATE TABLE names (scope TEXT NOT NULL, key TEXT NOT NULL, name TEXT NOT NULL, PRIMARY KEY (scope, key));
+            CREATE TABLE merges (id INTEGER PRIMARY KEY, scope TEXT NOT NULL, keys TEXT NOT NULL);
+            CREATE TABLE splits (scope TEXT NOT NULL, key TEXT NOT NULL, filename TEXT NOT NULL,
+              PRIMARY KEY (scope, key, filename));
+            CREATE TABLE piles (id INTEGER PRIMARY KEY, collection_id INTEGER NOT NULL, name TEXT,
+              created_at INTEGER NOT NULL DEFAULT 0);
+            CREATE TABLE pile_members (pile_id INTEGER NOT NULL, filename TEXT NOT NULL, PRIMARY KEY (pile_id, filename));
+            CREATE TABLE recents (kind TEXT NOT NULL, path TEXT NOT NULL COLLATE NOCASE,
+              viewed_at INTEGER NOT NULL, PRIMARY KEY (kind, path));
+            CREATE TABLE develop_edits (path TEXT PRIMARY KEY COLLATE NOCASE, params TEXT NOT NULL,
+              params_version INTEGER NOT NULL DEFAULT 1, updated_at INTEGER NOT NULL,
+              xmp_dirty INTEGER NOT NULL DEFAULT 1);
+"#;
+
 #[test]
 fn a_fresh_catalog_lands_on_the_current_version() {
     let db = tmpdir("fresh").join("catalog.slcat");
@@ -85,31 +112,9 @@ fn v3_converts_every_stored_path_and_keeps_the_rows() {
     // "1", with Windows-native backslashed keys.
     {
         let conn = Connection::open(&db).unwrap();
+        conn.execute_batch(V1_SCHEMA).unwrap();
         conn.execute_batch(
             r#"
-            CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
-            CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
-            CREATE TABLE collections (id INTEGER PRIMARY KEY, path TEXT NOT NULL UNIQUE COLLATE NOCASE,
-              name TEXT NOT NULL, source TEXT NOT NULL DEFAULT 'registered', created_at INTEGER NOT NULL DEFAULT 0);
-            CREATE TABLE labels (slot INTEGER PRIMARY KEY, color TEXT NOT NULL, name TEXT NOT NULL);
-            CREATE TABLE photos (id INTEGER PRIMARY KEY, path TEXT NOT NULL UNIQUE COLLATE NOCASE,
-              collection_id INTEGER, filename TEXT NOT NULL, mtime INTEGER, size INTEGER,
-              flag INTEGER NOT NULL DEFAULT 0, label_slot INTEGER, updated_at INTEGER NOT NULL DEFAULT 0);
-            CREATE TABLE imports (key TEXT PRIMARY KEY, destination TEXT NOT NULL, imported_at TEXT NOT NULL,
-              file_count INTEGER NOT NULL, verified INTEGER NOT NULL, content_hash TEXT NOT NULL,
-              copies TEXT NOT NULL DEFAULT '[]');
-            CREATE TABLE names (scope TEXT NOT NULL, key TEXT NOT NULL, name TEXT NOT NULL, PRIMARY KEY (scope, key));
-            CREATE TABLE merges (id INTEGER PRIMARY KEY, scope TEXT NOT NULL, keys TEXT NOT NULL);
-            CREATE TABLE splits (scope TEXT NOT NULL, key TEXT NOT NULL, filename TEXT NOT NULL,
-              PRIMARY KEY (scope, key, filename));
-            CREATE TABLE piles (id INTEGER PRIMARY KEY, collection_id INTEGER NOT NULL, name TEXT,
-              created_at INTEGER NOT NULL DEFAULT 0);
-            CREATE TABLE pile_members (pile_id INTEGER NOT NULL, filename TEXT NOT NULL, PRIMARY KEY (pile_id, filename));
-            CREATE TABLE recents (kind TEXT NOT NULL, path TEXT NOT NULL COLLATE NOCASE,
-              viewed_at INTEGER NOT NULL, PRIMARY KEY (kind, path));
-            CREATE TABLE develop_edits (path TEXT PRIMARY KEY COLLATE NOCASE, params TEXT NOT NULL,
-              params_version INTEGER NOT NULL DEFAULT 1, updated_at INTEGER NOT NULL,
-              xmp_dirty INTEGER NOT NULL DEFAULT 1);
             INSERT INTO meta(key,value) VALUES('schema_version','1');
             INSERT INTO collections(id,path,name) VALUES(1,'E:\Photos\Shoot','Shoot');
             INSERT INTO photos(id,path,collection_id,filename) VALUES
@@ -247,4 +252,75 @@ fn relink_moves_photos_and_edits_with_the_collection() {
 
     let neighbour = cat.flags_under(r"E:\Photos\Shoot2").unwrap();
     assert_eq!(neighbour.len(), 1, "the sibling collection is untouched");
+}
+
+/// v14 moves pile membership into `entries` (JW's tree). The awkward rows the
+/// old table allowed: a photo in two piles (one spelling differing in case),
+/// a member with no photos row, and a photo with no collection_id. The newest
+/// pile wins a tie (kept piles first), the loser is counted and, emptied,
+/// removed; and none of it bumps `edited_at`, which sidecar seeding compares
+/// with a sidecar's mtime (review of 921155d #1).
+#[test]
+fn v14_moves_memberships_into_entries_without_touching_edited_at() {
+    let dir = tmpdir("v14");
+    let db = dir.join("catalog.slcat");
+    {
+        let conn = Connection::open(&db).unwrap();
+        conn.execute_batch(V1_SCHEMA).unwrap();
+        conn.execute_batch(
+            r#"
+            INSERT INTO meta(key,value) VALUES('schema_version','1');
+            INSERT INTO collections(id,path,name) VALUES(1,'E:/Photos/Shoot','Shoot');
+            INSERT INTO photos(id,path,collection_id,filename,updated_at) VALUES
+              (1,'e:/photos/shoot/a.cr3',1,'a.cr3',100),
+              (3,'e:/photos/shoot/c.cr3',NULL,'c.cr3',300);
+            INSERT INTO piles(id,collection_id,name) VALUES(1,1,'Old'),(2,1,'New');
+            INSERT INTO pile_members(pile_id,filename) VALUES
+              (1,'a.cr3'),
+              (2,'A.CR3'),(2,'c.cr3'),(2,'gone.cr3');
+            "#,
+        )
+        .unwrap();
+    }
+    let (cat, _) = Catalog::open_at(&db, None, None).unwrap();
+    drop(cat);
+    let conn = Connection::open(&db).unwrap();
+
+    let entries: Vec<(String, i64, String, String, Option<i64>)> = {
+        let mut st = conn
+            .prepare(
+                "SELECT e.parent_kind, e.parent_id, e.child_kind,
+                        COALESCE(ph.path, CAST(e.child_id AS TEXT)), e.position
+                 FROM entries e LEFT JOIN photos ph ON e.child_kind='photo' AND ph.id=e.child_id
+                 ORDER BY e.child_kind, e.position, e.child_id",
+            )
+            .unwrap();
+        let v = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))).unwrap();
+        v.collect::<rusqlite::Result<_>>().unwrap()
+    };
+    let photo = |path: &str, pos: i64| ("pile".to_string(), 2, "photo".to_string(), path.to_string(), Some(pos));
+    assert_eq!(
+        entries,
+        [
+            photo("e:/photos/shoot/a.cr3", 0),
+            photo("e:/photos/shoot/c.cr3", 1),
+            photo("e:/photos/shoot/gone.cr3", 2),
+            ("collection".to_string(), 1, "pile".to_string(), "2".to_string(), None),
+        ],
+        "the newer pile keeps a.cr3; the old one, emptied, is gone"
+    );
+    let piles: i64 = conn.query_row("SELECT count(*) FROM piles", [], |r| r.get(0)).unwrap();
+    assert_eq!(piles, 1);
+    let dropped: String = conn
+        .query_row("SELECT value FROM meta WHERE key='v14_dropped_memberships'", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(dropped, "1");
+
+    let c3: Option<i64> =
+        conn.query_row("SELECT collection_id FROM photos WHERE id=3", [], |r| r.get(0)).unwrap();
+    assert_eq!(c3, Some(1), "the photo with no collection_id gets its folder's");
+    for (id, was) in [(1, 100.0), (3, 300.0)] {
+        let edited: f64 = conn.query_row("SELECT edited_at FROM photos WHERE id=?1", [id], |r| r.get(0)).unwrap();
+        assert_eq!(edited, was, "photo {id}: v14 leaves edited_at alone");
+    }
 }

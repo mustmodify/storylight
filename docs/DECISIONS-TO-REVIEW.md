@@ -66,7 +66,7 @@ This is a queue, not a log.
   a regroup; the scan gives an entry to every file it listed at its start,
   including one it couldn't read, and to none that arrived mid-scan; the v14
   migration gives unpiled photos no entry, so they're grouped once more after
-  the upgrade (separated singles may cluster that one time). Reverse: the
+  the upgrade (separated singles may cluster that one time). Where the old table had a photo in two piles, the migration keeps it in the kept pile over a draft, else the newest pile; it counts the dropped duplicates in `meta` (`v14_dropped_memberships`) and removes piles left empty. Reverse: the
   migration copies `pile_members` into `entries`; going back means a v15 that
   does the opposite.
 

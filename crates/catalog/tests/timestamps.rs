@@ -290,3 +290,39 @@ fn a_legacy_catalog_is_backfilled_from_the_stamps_it_already_had() {
 fn stamps(conn: &Connection, sql: &str) -> (i64, i64) {
     conn.query_row(sql, [], |r| Ok((r.get(0)?, r.get(1)?))).unwrap()
 }
+
+/// Where a photo sits is not an edit. Loading it, placing it loose and
+/// stacking it set `collection_id` and `filename`, and none of them may move
+/// `edited_at`: sidecar seeding applies Lightroom's flags and labels only when
+/// the sidecar is newer than it (review of 921155d #1).
+#[test]
+fn placing_a_photo_never_counts_as_editing_it() {
+    let db = tmpdir("placing").join("catalog.slcat");
+    let (cat, _) = Catalog::open_at(&db, None, None).unwrap();
+    cat.collection_add("E:/Photos/Shoot", "Shoot", "registered").unwrap();
+    {
+        let conn = Connection::open(&db).unwrap();
+        conn.execute(
+            "INSERT INTO photos(path, filename, edited_at) VALUES('e:/photos/shoot/a.cr3', 'a.cr3', 5.0)",
+            [],
+        )
+        .unwrap();
+    }
+    cat.load_images(&[storylight_catalog::LoadedImage { path: "E:/Photos/Shoot/a.cr3".into(), captured_at: Some(1) }])
+        .unwrap();
+    cat.place_loose("E:/Photos/Shoot", &["a.cr3".to_string()]).unwrap();
+    cat.transaction(|tx| {
+        tx.update_pile(None, Some(&["A.CR3".to_string()]), storylight_catalog::Actor::User, Some("E:/Photos/Shoot"))
+            .map(|_| ())
+    })
+    .unwrap();
+
+    let conn = Connection::open(&db).unwrap();
+    let (edited, coll): (f64, Option<i64>) = conn
+        .query_row("SELECT edited_at, collection_id FROM photos WHERE path='e:/photos/shoot/a.cr3'", [], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })
+        .unwrap();
+    assert!(coll.is_some(), "it was placed in its collection");
+    assert_eq!(edited, 5.0, "and that isn't an edit");
+}

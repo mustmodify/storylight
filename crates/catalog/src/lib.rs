@@ -476,6 +476,13 @@ impl CatalogTx<'_> {
     /// already be canonical.
     pub fn replace_draft_piles(&self, collection_path: &str, piles: &[NewDraftPile]) -> Result<()> {
         let coll = self.collection_id(collection_path)?;
+        // The old drafts' photos go back to not grouped, so the new clustering
+        // can take them (deleting the piles alone would leave them loose).
+        self.tx.execute(
+            "DELETE FROM entries WHERE child_kind='photo' AND parent_kind='pile'
+               AND parent_id IN (SELECT id FROM piles WHERE collection_id=?1 AND draft=1)",
+            [coll],
+        )?;
         self.tx
             .execute("DELETE FROM piles WHERE collection_id=?1 AND draft=1", [coll])?;
         self.insert_draft_piles(coll, piles)
@@ -496,14 +503,21 @@ impl CatalogTx<'_> {
             .context("collection not registered")
     }
 
+    /// Grouping's own write: a draft only takes photos that have no entry,
+    /// checked in this transaction, so a photo the user placed a moment ago
+    /// (stacked, dragged out) is never taken back by the scan.
     fn insert_draft_piles(&self, coll: i64, piles: &[NewDraftPile]) -> Result<()> {
         for p in piles {
+            let files = self.without_entry(coll, &p.files)?;
+            if files.is_empty() {
+                continue;
+            }
             self.tx.execute(
                 "INSERT INTO piles(collection_id, name, draft) VALUES(?1, ?2, 1)",
                 params![coll, p.name],
             )?;
             let pile_id = self.tx.last_insert_rowid();
-            set_members(&self.tx, pile_id, &p.files)?;
+            set_members(&self.tx, pile_id, &files)?;
         }
         Ok(())
     }
@@ -1251,16 +1265,11 @@ impl Catalog {
     /// The collection whose path is the longest prefix of `photo_path`
     /// (case-insensitive, at a path-separator boundary).
     fn collection_for_photo(conn: &Connection, photo_path: &str) -> Option<i64> {
-        conn.query_row(
-            "SELECT id FROM collections
-             WHERE substr(lower(?1), 1, length(path) + 1) = lower(path) || '\\'
-             ORDER BY length(path) DESC LIMIT 1",
-            [photo_path],
-            |r| r.get(0),
-        )
-        .optional()
-        .ok()
-        .flatten()
+        let folder = pathkey::parent(&pathkey::canon(photo_path))?.to_string();
+        conn.query_row("SELECT id FROM collections WHERE lower(path) = ?1", [folder], |r| r.get(0))
+            .optional()
+            .ok()
+            .flatten()
     }
 
     // ------------------------------------------------------------------ flags
