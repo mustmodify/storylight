@@ -14,7 +14,7 @@ Code first; docs-only merges are lower priority.
 
 ## Code
 
-(none waiting)
+- `0228ddb` one media/raw extension check (`ingest::is_raw_path`; slcli now uses ingest's lists), TODO #101. Author: zoom-ui.
 
 ## Reviewed, findings being fixed
 
