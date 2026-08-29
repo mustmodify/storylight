@@ -88,6 +88,10 @@ standardizes on the **bold** one — match it in code, tests, and MCP tools.
 - **pile** — also *stack*. A run of visually similar frames inside a collection.
   (Legacy note: the code and some catalog scopes still carry the older word
   *grouping* for compatibility — read it as "pile".)
+- **entry** — an element's place in the catalog tree (schema v14): its parent
+  (a collection or a pile) and its *position* there. A photo is *in a pile*,
+  *loose* (placed directly in the collection), or has *no entry* (grouping
+  hasn't reached it). *Placed* means it has a position from the user's drag.
 - **collection** — also *album*, *folder*, *shoot*. One imported shoot; a folder
   on disk. Collections are a **tree** (folders nest), even though the Library
   view currently flattens them (@TODO.md #61).

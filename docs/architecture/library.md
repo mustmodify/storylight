@@ -30,16 +30,25 @@ this as a "Grouping: tight … very loose" slider.
 This is a hand-rolled descriptor, not the CLIP embedding the spec wants
 (@docs/SPEC.md §L-5.9b); that is the eventual upgrade.
 
-## Piles: persisted rows, read on open (#62)
+## Piles: persisted rows, read on open (#62, v14)
 
-Automatic grouping is a starting point; the user reshapes it. As of #62 **all
-piles are persisted rows** (`piles`/`pile_members`) with a `draft` flag — draft
-(algorithm) vs kept (user); any user edit promotes draft→kept. Opening a
-collection **reads** these back (`Catalog::piles_of` → `read_piles` in the
-shell) and shows them with no clustering; the shell's `library_scan_progress`
-then runs an **incremental** pass — `scan_collection_into` skips already-piled
-filenames, so it fingerprints and clusters only *ungrouped* images and
-**appends** their drafts (`add_draft_piles`), never disturbing existing piles.
+Automatic grouping is a starting point; the user reshapes it. **All piles are
+persisted rows** with a `draft` flag — draft (algorithm) vs kept (user); any
+user edit promotes draft→kept — and since schema v14 pile membership is the
+`entries` tree (docs/architecture/data.md). Opening a collection **reads** these
+back (`Catalog::piles_of` → `read_piles` in the shell, ordered by `arrange`:
+placed elements by position, then never-placed ones by capture time, then
+photos with no entry) and shows them with no clustering. If every media file
+in the folder has an entry, grouping is complete and no scan runs
+(`completed_grouping`); otherwise `library_scan_progress` runs an
+**incremental** pass — `scan_collection_into` skips photos that have an entry,
+so it fingerprints and clusters only the ungrouped and **appends** their
+drafts (`add_draft_piles`, which takes only photos still without an entry,
+checked in its own transaction), never disturbing existing piles. Every file
+the scan listed at its start gets an entry (loose if it isn't piled), so the
+next visit skips it; a pile the user stacked from the partial results takes in
+the rest of its cluster (`grow_piles_made_mid_scan`). Details: docs/async.md,
+"Grouping is complete when every photo has an entry".
 
 Every pile edit — merge, carve, drag-between, drag-to-unpile, dissolve, and
 promoting a named draft — is the one call `Catalog::update_pile(uuid, images,
@@ -47,8 +56,9 @@ actor, collection)` (via the `pile/update` request, which also records it for
 undo — @docs/design/messaging.md), enforcing
 **exclusive membership**: setting a pile's members pulls those filenames out of
 every other pile in the collection and deletes an emptied one, so a merge is
-just "survivor = the union". A frame in no pile is *unpiled* (shown as a
-singleton). `actor` (User/Algorithm/Import) sets the draft flag. The legacy
+just "survivor = the union". A frame taken out of a pile (dissolved, dragged
+out) becomes a *loose* entry of the collection, shown as a singleton, and
+grouping leaves it there. `actor` (User/Algorithm/Import) sets the draft flag. The legacy
 `names`/`merges`/`splits` + `extract_pile` path still exists for the initial
 decorate but is being superseded by the pile rows; `Grouping.uuid` is the handle
 the UI passes back, `Grouping.is_pile` (= not draft) offers "dissolve".

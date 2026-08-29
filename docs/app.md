@@ -42,14 +42,17 @@ The hierarchy is **library → collection → pile → image**:
 | Pile | a run of visually similar frames | drafts from clustering; kept piles from naming / carving by hand |
 | Image | one file | — |
 
-As of #62 **all piles are persisted rows** with a `draft` flag. A **draft pile**
+**All piles are persisted rows** with a `draft` flag. A **draft pile**
 (`draft=1`) is the algorithm's suggestion — disposable, a re-cluster may replace
 it. A **kept pile** (`draft=0`) is a user decision — merge/carve/split/name — and
-re-clustering never touches it. Any edit promotes a draft to kept. Opening a
-collection *reads* its piles (no re-cluster); clustering is incremental (groups
-only ungrouped images) and membership is exclusive (an image is in one pile, or
-unpiled). Every edit is `update_pile`. (Code and catalog scopes still say
-`grouping` for compatibility.)
+re-clustering never touches it. Any edit promotes a draft to kept. Since schema
+v14 the catalog is a tree of positioned elements (`entries`,
+docs/architecture/data.md): a photo is in one pile, loose in the collection
+(placed: a single, or dissolved/dragged out), or has no entry yet (not
+grouped). Opening a collection *reads* its piles (no re-cluster); clustering is
+incremental (groups only photos with no entry). Every membership edit is
+`update_pile`; the grid's order is `pile/order`. (Code and catalog scopes still
+say `grouping` for compatibility.)
 
 ## Views
 
@@ -164,7 +167,20 @@ Users can name a pile (naming a draft **promotes it to a kept pile**), drag one
 stack onto another to gather them (a dragged member of a checkbox selection
 brings the selection with it), and shift-click a frame to split there. All of it
 persists in the catalog and is re-applied on rescan — splits before merges,
-since a split can create the anchor a merge refers to.
+since a split can create the anchor a merge refers to. A dissolved pile or a
+frame dragged out stays apart: grouping never re-piles a photo the user placed.
+
+**Reordering the grid** (#131/#140): dragging a stack to the outer quarter of
+another card, or into the gap beside it, shows an insertion bar and moves it
+there; its middle still merges (`dropZoneAt`). A drop sends the collection's
+whole new order as one undoable `pile/order` request, and the order persists
+per collection. The grid shows placed elements by position, then never-placed
+ones by capture time (new piles are appended; JW), then photos grouping
+hasn't reached yet. After a reorder, an edit stays where it happens: a stack
+made from loose photos takes their place, a dissolved pile's photos take its
+place. While the grouping scan is still running, a reorder is held in the UI
+(per collection, re-applied to each partial) and sent when the scan finishes —
+no entry is made for a photo grouping hasn't handled (JW).
 
 **The drawer:** clicking a stack opens a bottom sheet (`min(40vh, 420px)`),
 not a full-screen swap — the collection grid stays visible, dimmed but fully

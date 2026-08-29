@@ -106,7 +106,9 @@ to get the native window out of the way while the overlay is up:
 
 Two places lay tiles out by hand. Both keep **DOM order === visual order** so
 shift-range and marquee selection stay intuitive — never reorder the DOM to
-position things; size/pack them in place.
+position things; size/pack them in place. (The collection grid's own order is
+data: the user's drag reorders the `groupings` array, `pile/order` persists it,
+and the grid renders in array order.)
 
 ### Welcome — dense-flow packed grid (`renderHome`, library.js)
 

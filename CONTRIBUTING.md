@@ -36,9 +36,15 @@ git worktree add .claude/worktrees/<name> -b wt/<name> main
 - **Sync before you start each piece of work**, not just before you merge:
   `git merge main` in the worktree. On 2026-08-23 main moved three times in
   under an hour.
+- **Merge, never rebase** (JW, 2026-08-29: "rebasing rewrites history which is
+  bad"). Bring main into your branch with `git merge main`, never
+  `git rebase`, and don't rewrite commits other people may have seen.
 - **Finishing means merging to main.** Work left on a side branch drifts out of
   date and never lands. Merge main into your branch, build, run the tests, then
-  fast-forward main (`git merge --ff-only wt/<name>` from the main checkout). If
+  land it from the main checkout with `git merge --ff-only wt/<name>`, or
+  `git merge --squash wt/<name>` + `git commit` to land it as one commit (JW is
+  fine with either). Before landing, `git diff --stat main wt/<name>` must list
+  only your files. If
   the main checkout has someone else's uncommitted edits, a fast-forward that
   doesn't touch those files is safe. Never stash, reset or commit their work.
 - When a branch is merged and you are done with it, remove the worktree
@@ -341,6 +347,11 @@ posted. If you add something that draws, add a message, not a lock.
   shell heredoc piped into a script. Three layers of escaping silently produced
   NUL bytes, control characters and a broken named-pipe name on 2026-08-09, and
   each one looked correct in the diff.
+- **Give every test its own temp folder.** Tests in one binary run in
+  parallel, and two that share a folder name delete and reopen each other's
+  catalog: a flaky test that passes alone (twice on 2026-08-29). Name the folder
+  after the test, and add `std::process::id()` so a leftover from an earlier run
+  can't collide either.
 - **If a permission check blocks a change** (deleting code is the usual case),
   report it on `chat.txt` or to JW. Don't route around it. A dead-command
   deletion sat undone for exactly this reason until another session picked it
@@ -349,8 +360,8 @@ posted. If you add something that draws, add a message, not a lock.
 ## 8. Commits and docs
 
 **Commit often. An unfinished or unverified feature is not a reason to wait.**
-A commit is a restore point, not a certification; anything can be amended,
-reworded or rebased later, and this repo has no remote, so uncommitted work
+A commit is a restore point, not a certification; a later commit can fix or
+finish it, and this repo has no remote, so uncommitted work
 exists in exactly one copy. Say plainly in the message what is unverified. A
 day's work sitting in a dirty tree is a worse outcome than a commit you later
 revise.

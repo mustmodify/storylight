@@ -168,7 +168,8 @@ productionization step.
 - **Weights (done):** sharpness dominates — 0.60/0.20/0.12/0.08 (see above).
 - **Faces (greenlit):** two-tier — light bundled + heavy from GitHub Releases (see
   "Face model plan"); the #80 body of work.
-- **Auto-order (done):** drawer only; the collection grid keeps capture order.
+- **Auto-order (done):** drawer only; the collection grid keeps its own order
+  (capture time, or the user's drag: #131/#140).
 - **Cover = winner — yes; but the rest of the preview is NOT by rank.** A pile's
   top card becomes its trophy/winner frame. The **2nd and 3rd** preview cards
   should show the pile's **diversity** (most-different frames — e.g. by the

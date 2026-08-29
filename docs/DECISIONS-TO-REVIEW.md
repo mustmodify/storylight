@@ -70,6 +70,14 @@ This is a queue, not a log.
   migration copies `pile_members` into `entries`; going back means a v15 that
   does the opposite.
 
+- **The grid's order after a reorder** (agents, review of 47e99c8/e7dcb26; JW's
+  rule "new piles get appended", 2026-08-22, applied to piles the *scan* finds).
+  A pile the *user* makes, and photos they dissolve or drag out, keep the place
+  where it happened instead of going to the end: a new pile takes the earliest
+  place its photos had, loosened photos take their pile's place (one apart, in
+  the pile's order). A drop on the spot it came from records nothing. Reverse:
+  `set_members`/`loosen_pile` hints in crates/catalog/src/lib.rs.
+
 - **Import is an action, not a chore** (JW, relayed by the docs session): *"If I
   ask for an import, it's user-initiated. Better do it slowly but not as a
   chore."* So import is never held at red, but it is **paced** (it slows down)

@@ -115,16 +115,22 @@ Two nouns dominate and are worth internalising before reading code:
 
 - **The hierarchy is catalog → collection → pile → image.** A *collection* is
   one imported shoot (a folder on disk). A *pile* is a run of visually similar
-  frames inside it, drawn as a pile of prints. As of #62 **all piles are
-  persisted rows** (`piles`/`pile_members`), carrying a `draft` flag: a **draft
-  pile** (`draft=1`) is the clustering algorithm's suggestion — disposable, a
-  re-cluster may replace it — and a **kept pile** (`draft=0`) is one the user has
-  curated (named, merged, split, carved), which re-clustering never touches. Any
-  user edit promotes a draft to kept. **Membership is exclusive** — an image is
-  in at most one pile — so a merge is just "this pile = the union" and the
-  sources give up those frames; an image in no pile is *unpiled*. Opening a
-  collection **reads** its piles (no re-cluster); clustering is **incremental**
-  (it groups only ungrouped images). An *image* is one file. "Library" is the UI
+  frames inside it, drawn as a pile of prints. **The catalog is a tree of
+  positioned elements** (schema v14 `entries`, JW 2026-08-29): every pile sits
+  under its collection, and every photo under its pile or loose under the
+  collection, each with a `position` among its parent's children — the order
+  the user dragged the grid into (#131/#140). Piles carry a `draft` flag: a
+  **draft pile** (`draft=1`) is the clustering algorithm's suggestion —
+  disposable, a re-cluster may replace it — and a **kept pile** (`draft=0`) is
+  one the user has curated (named, merged, split, carved), which re-clustering
+  never touches. Any user edit promotes a draft to kept. **Membership is
+  exclusive** — a photo has one entry — so a merge is just "this pile = the
+  union" and the sources give up those frames. A photo is *in a pile*, *loose*
+  (placed in the collection: a single, or dissolved/dragged out by the user), or
+  has *no entry* (not grouped yet). Opening a collection **reads** its piles (no
+  re-cluster); clustering is **incremental** (it groups only photos with no
+  entry), and grouping is complete when every photo has one. An *image* is one
+  file. "Library" is the UI
   name for the catalog. (In code and in catalog scopes the older word `grouping`
   survives for compatibility — read `Grouping`/`grouping` as "pile".)
 - **Events vs scenes are different things at different scales.** An *event*
