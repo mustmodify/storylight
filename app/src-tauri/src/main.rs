@@ -228,6 +228,7 @@ const WM_LBUTTONDOWN: u32 = 0x0201;
 const WM_LBUTTONUP: u32 = 0x0202;
 const WM_LBUTTONDBLCLK: u32 = 0x0203;
 const WM_SETCURSOR: u32 = 0x0020;
+const WM_SIZE: u32 = 0x0005;
 const HTCLIENT: u16 = 1;
 
 /// Is the crop tool open? Read by `viewport_wndproc`, which is a raw WNDPROC
@@ -366,6 +367,14 @@ extern "system" fn viewport_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
             let _ = unsafe { ReleaseCapture() };
             emit_pointer(hwnd, "up", lp, wp);
         }
+        // The render thread posts this window's moves, so they land after it
+        // drew at the new size, and the compositor showed that frame stretched
+        // to the old one. Now the window has its size: draw once more.
+        WM_SIZE => {
+            if let Some(s) = VIEWPORT_APP.get().and_then(|app| app.try_state::<AppState>()) {
+                s.render.send(render::Msg::Redraw);
+            }
+        }
         _ => {}
     }
     unsafe { DefWindowProcW(hwnd, msg, wp, lp) }
@@ -487,12 +496,13 @@ fn set_viewport_rect(state: tauri::State<'_, AppState>, x: f64, y: f64, w: f64, 
 #[tauri::command]
 async fn open_preview(app: tauri::AppHandle, path: String) -> Result<(), String> {
     let t = std::time::Instant::now();
+    let gen = OPEN_GEN.load(std::sync::atomic::Ordering::SeqCst);
     let p = path.clone();
     let (rgba, w, h) = tauri::async_runtime::spawn_blocking(move || storylight_ingest::preview_rgba8(&p))
         .await
         .map_err(|e| e.to_string())?
         .map_err(|e| e.to_string())?;
-    app.state::<AppState>().render.send(render::Msg::Preview { rgba, w, h });
+    app.state::<AppState>().render.send(render::Msg::Preview { gen, rgba, w, h });
     applog::perf(
         &format!("open_preview {} ({w}×{h}) read", applog::base(&path)),
         t.elapsed().as_secs_f64() * 1000.0,
@@ -644,8 +654,15 @@ async fn open_image(
         sent: std::time::Instant::now(),
         reply: tx,
     });
-    let render::Loaded { stats, queue_ms, gpu_ms } =
-        render::await_reply(&format!("open_image {}", applog::base(&path)), rx).await?;
+    let loaded = render::await_reply(&format!("open_image {}", applog::base(&path)), rx).await;
+    if loaded.as_ref().is_err_and(|e| e == render::TIMED_OUT) {
+        // Given up on: if the load is still queued, it must not paint later.
+        // The UI took this open as failed and never applied its stored edit,
+        // so a late paint would show that edit under default sliders, and the
+        // next nudge would save the defaults over it.
+        let _ = OPEN_GEN.compare_exchange(my_gen, my_gen + 1, SeqCst, SeqCst);
+    }
+    let render::Loaded { stats, queue_ms, gpu_ms } = loaded?;
     if from_cache {
         applog::proc(&format!("open_image {} — decode-ahead hit", applog::base(&path)));
     }
@@ -937,10 +954,6 @@ fn set_window_title(window: tauri::Window, title: String) {
 /// Sent to the render thread and forgotten.
 #[tauri::command]
 fn set_crop_tool(state: tauri::State<'_, AppState>, active: bool, guide: Option<u32>) {
-    CROP_TOOL_ACTIVE.store(active, std::sync::atomic::Ordering::Relaxed);
-    if !active {
-        VIEWPORT_CURSOR.store(0, std::sync::atomic::Ordering::Relaxed);
-    }
     state.render.send(render::Msg::CropTool { active, guide });
 }
 

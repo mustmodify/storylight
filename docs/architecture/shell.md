@@ -44,7 +44,7 @@ starts the render thread for it (@app/src-tauri/src/render.rs), which creates
 the `Viewport` and is the only code that touches it. The viewport commands send
 it messages: `set_viewport_rect`, `set_crop_tool` and `set_zoom_panes` are sent
 and forgotten; `set_params`, `histogram` and `open_image`'s GPU half await a
-reply without parking a thread, and give up with a logged error after 10 s. The
+reply without parking a thread, log a warning at 10 s and give up at 60 s. The
 thread positions the child window to match the UI's `<div id="viewport">`
 (converting CSS px by the window's DPI) and raises it to `HWND_TOP`, posting
 the move (`SWP_ASYNCWINDOWPOS`) rather than sending it. It draws once per

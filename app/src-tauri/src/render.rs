@@ -1,15 +1,16 @@
-//! The render thread (TODO #166(a)). One thread owns the Develop viewport —
-//! the wgpu device, the swapchain and every texture — and everything that
+//! The render thread (TODO #166(a)). One thread owns the Develop viewport â€”
+//! the wgpu device, the swapchain and every texture â€” and everything that
 //! draws into it reaches it as a message on one channel. Nothing else touches
 //! the [`Viewport`], so there is no lock on it and the window thread never
-//! waits for the GPU (CONTRIBUTING §6b).
+//! waits for the GPU (CONTRIBUTING Â§6b).
 //!
 //! Sending never blocks (the channel is unbounded). Messages the UI needs no
-//! answer to — the viewport's rectangle, the crop tool, the zoom panes, the
-//! blanking clear before a decode — are sent and forgotten. Those whose answer
+//! answer to â€” the viewport's rectangle, the crop tool, the zoom panes, the
+//! blanking clear before a decode â€” are sent and forgotten. Those whose answer
 //! JS shows (`set_params`'s latency, `histogram`, an open's load stats) carry
 //! a oneshot the async command awaits with [`await_reply`]: that parks no
-//! thread, and it gives up loudly after [`REPLY_TIMEOUT`].
+//! thread, logs a slow answer after [`REPLY_SLOW`] and gives up after
+//! [`REPLY_GIVE_UP`].
 //!
 //! The thread drains whatever has queued before it draws, applies it in
 //! order, and renders once per batch. Within a batch only the last slider
@@ -17,10 +18,14 @@
 //! outpaces the GPU costs one render, not one per tick. A histogram waits
 //! until the queue is empty, so it never holds up a frame.
 //!
-//! A panic while handling a batch is caught and logged, and the thread carries
-//! on: everyone waiting on that batch gets an error, not silence; the viewport
-//! is replaced with a fresh one (the old one may be half-way through a load);
-//! and the UI is told (`viewport://reset`) to reopen the photo it shows.
+//! Nothing ends the thread but Quit. A panic while handling a batch is caught
+//! and logged: everyone waiting on that batch gets an error, not silence, and
+//! the viewport is replaced with a fresh one (the old one may be half-way
+//! through a load). A lost GPU device (a driver reset) replaces it too, and
+//! GPU errors are logged rather than panicking. Making a viewport is guarded
+//! the same way; if it fails, the next message tries again, backing off from
+//! 1 s to 30 s. Whenever a viewport is made after such trouble, the UI is told
+//! (`viewport://reset`) and reopens the photo it shows.
 //!
 //! Window moves from this thread go through `SetWindowPos` with
 //! `SWP_ASYNCWINDOWPOS`, which posts to the window's own thread instead of
@@ -36,12 +41,14 @@ use std::time::{Duration, Instant};
 use storylight_pipeline::{DecodedRaw, HistogramData, LoadStats, Pane, Viewport};
 use tokio::sync::oneshot;
 
-use crate::{applog, apply_edit, DevelopEdit, CROP_TOOL_ACTIVE, OPEN_GEN, SUPERSEDED};
+use crate::{applog, apply_edit, DevelopEdit, CROP_TOOL_ACTIVE, OPEN_GEN, SUPERSEDED, VIEWPORT_CURSOR};
 
-/// How long a command waits for the render thread's answer before it gives
-/// up and logs it. A render is milliseconds and an open's GPU half ~100 ms;
-/// this only trips on a wedged GPU or driver.
-pub const REPLY_TIMEOUT: Duration = Duration::from_secs(10);
+/// A render is milliseconds and an open's GPU half ~100 ms. An answer this
+/// late is logged and still waited for (a first shader compile, or a software
+/// GPU, can take this long)...
+pub const REPLY_SLOW: Duration = Duration::from_secs(10);
+/// ...and this late, the command gives up: the GPU or driver is wedged.
+pub const REPLY_GIVE_UP: Duration = Duration::from_secs(60);
 
 /// What the render thread does to the thing it draws into. [`Viewport`] in
 /// the app; a recording fake in the tests, which have no GPU or window.
@@ -61,6 +68,8 @@ pub trait Target {
     fn open_reset(&mut self);
     fn panes(&mut self, panes: Vec<Pane>);
     fn histogram(&mut self) -> anyhow::Result<Self::Hist>;
+    /// Why the target can no longer draw (a lost GPU device), if it can't.
+    fn lost(&self) -> Option<String>;
 }
 
 impl Target for Viewport {
@@ -106,6 +115,9 @@ impl Target for Viewport {
     fn histogram(&mut self) -> anyhow::Result<HistogramData> {
         Viewport::histogram(self)
     }
+    fn lost(&self) -> Option<String> {
+        Viewport::lost(self)
+    }
 }
 
 /// An open's GPU half, as the render thread reports it back.
@@ -126,8 +138,13 @@ pub enum Msg<T: Target> {
     /// Blank the screen before a decode, unless the embedded preview of the
     /// photo being opened is already up.
     Blank,
-    /// The camera's embedded preview, shown while the raw decodes.
-    Preview { rgba: Vec<u8>, w: u32, h: u32 },
+    /// The camera's embedded preview, shown while the raw decodes. `gen` is
+    /// [`OPEN_GEN`] when the preview was asked for; it is dropped if an open
+    /// newer than that has already loaded (it would cover the full render).
+    Preview { gen: u64, rgba: Vec<u8>, w: u32, h: u32 },
+    /// Draw again as it is: the native window has taken the size the last
+    /// rectangle gave it (its move is posted, so it lands after that frame).
+    Redraw,
     /// An open's GPU half. Dropped as superseded when `gen` is no longer
     /// [`OPEN_GEN`]: a newer open owns the screen.
     Load {
@@ -159,19 +176,39 @@ impl<T: Target> Render<T> {
     }
 }
 
-/// Wait for the render thread's answer without parking a thread. Gives up
-/// after [`REPLY_TIMEOUT`] and logs it, so a wedged GPU shows up in the log
-/// rather than as a command that never returns.
+/// What [`await_reply`] fails with when it gives up.
+pub const TIMED_OUT: &str = "render timed out";
+
+/// Wait for the render thread's answer without parking a thread. Logs a
+/// warning after [`REPLY_SLOW`] and keeps waiting; gives up after
+/// [`REPLY_GIVE_UP`] with an error in the log, so a wedged GPU shows up there
+/// rather than as a command that never returns (CONTRIBUTING Â§6b).
 pub async fn await_reply<R>(what: &str, rx: oneshot::Receiver<Result<R, String>>) -> Result<R, String> {
-    match tokio::time::timeout(REPLY_TIMEOUT, rx).await {
-        Ok(Ok(r)) => r,
-        Ok(Err(_)) => {
+    await_reply_within(what, rx, REPLY_SLOW, REPLY_GIVE_UP).await
+}
+
+async fn await_reply_within<R>(
+    what: &str,
+    mut rx: oneshot::Receiver<Result<R, String>>,
+    slow: Duration,
+    give_up: Duration,
+) -> Result<R, String> {
+    let answer = match tokio::time::timeout(slow, &mut rx).await {
+        Ok(a) => Some(a),
+        Err(_) => {
+            applog::warn("render", &format!("{what}: no answer from the render thread after {slow:?}; still waiting"));
+            tokio::time::timeout(give_up.saturating_sub(slow), &mut rx).await.ok()
+        }
+    };
+    match answer {
+        Some(Ok(r)) => r,
+        Some(Err(_)) => {
             applog::error("render", &format!("{what}: the render thread dropped the request (a panic above, or shutting down)"));
             Err("render failed".into())
         }
-        Err(_) => {
-            applog::error("render", &format!("{what}: no answer from the render thread in {REPLY_TIMEOUT:?}"));
-            Err("render timed out".into())
+        None => {
+            applog::error("render", &format!("{what}: no answer from the render thread in {give_up:?}; giving up"));
+            Err(TIMED_OUT.into())
         }
     }
 }
@@ -183,9 +220,10 @@ pub fn spawn_viewport(hwnd: isize, app: tauri::AppHandle) -> Render<Viewport> {
     spawn(move |w, h| {
         let t = Instant::now();
         let v = Viewport::new(hwnd, w, h)?;
+        v.on_gpu_error(|e| applog::error("render", &format!("GPU error: {e}")));
         applog::sys(&format!("GPU adapter: {}", v.adapter_info));
         if v.is_software {
-            applog::warn("perf", "GPU is a software/CPU adapter — the develop pipeline will be slow");
+            applog::warn("perf", "GPU is a software/CPU adapter â€” the develop pipeline will be slow");
         }
         applog::perf("viewport init (wgpu device + swapchain)", t.elapsed().as_secs_f64() * 1000.0, 800.0);
         Ok(v)
@@ -196,10 +234,11 @@ pub fn spawn_viewport(hwnd: isize, app: tauri::AppHandle) -> Render<Viewport> {
 }
 
 /// Start a render thread. `make` builds the target at a size in device
-/// pixels: once as the thread starts, and again at a rectangle if that
-/// failed. `place` positions the native window and returns its size.
-/// `reset` is called after a panic has made a fresh target, which has no
-/// photo in it.
+/// pixels: as the thread starts, and again whenever there is none (it failed,
+/// or a panic or a lost device threw the old one away), at most once per
+/// back-off interval. `place` positions the native window and returns its
+/// size. `reset` is called when a target is made after there was trouble: it
+/// has no photo in it, and the UI reopens the one it shows.
 pub fn spawn<T, M, P, R>(make: M, place: P, reset: R) -> Render<T>
 where
     T: Target + 'static,
@@ -250,6 +289,85 @@ fn place_window(hwnd: isize, x: f64, y: f64, w: f64, h: f64) -> (u32, u32) {
     (pw as u32, ph as u32)
 }
 
+/// The first wait before trying again to make a target that failed; it
+/// doubles on each failure up to [`MAKE_BACKOFF_MAX`].
+const MAKE_BACKOFF_MIN: Duration = Duration::from_secs(1);
+const MAKE_BACKOFF_MAX: Duration = Duration::from_secs(30);
+
+/// The thing drawn into, and how to get a new one. Making it, and dropping a
+/// broken one, can panic too (a driver in trouble); both are caught here, so
+/// nothing can end the thread.
+struct Keeper<T, M, R> {
+    target: Option<T>,
+    make: M,
+    reset: R,
+    /// The size the next target is made at: the last rectangle's.
+    size: (u32, u32),
+    next_try: Instant,
+    backoff: Duration,
+    /// There was trouble since the UI last had a target: tell it (`reset`)
+    /// once a new one is made.
+    tell: bool,
+}
+
+impl<T, M, R> Keeper<T, M, R>
+where
+    T: Target,
+    M: FnMut(u32, u32) -> anyhow::Result<T>,
+    R: FnMut(),
+{
+    /// Make a target if there is none and the back-off allows.
+    fn ensure(&mut self) {
+        if self.target.is_some() || Instant::now() < self.next_try {
+            return;
+        }
+        let (w, h) = self.size;
+        let made = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| (self.make)(w, h)));
+        match made {
+            Ok(Ok(t)) => {
+                self.target = Some(t);
+                self.backoff = MAKE_BACKOFF_MIN;
+                if std::mem::take(&mut self.tell) {
+                    let reset = &mut self.reset;
+                    if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| reset())).is_err() {
+                        applog::error("render", "telling the UI about the new viewport panicked");
+                    }
+                }
+            }
+            Ok(Err(e)) => self.failed(&format!("{e:#}")),
+            Err(p) => self.failed(&format!("panicked: {}", panic_text(&*p))),
+        }
+    }
+
+    fn failed(&mut self, why: &str) {
+        applog::warn("render", &format!("viewport init failed ({why}); trying again in {:?}", self.backoff));
+        self.next_try = Instant::now() + self.backoff;
+        self.backoff = (self.backoff * 2).min(MAKE_BACKOFF_MAX);
+        self.tell = true;
+    }
+
+    /// Throw the target away (it may be half-way through a change after a
+    /// panic, or its device is gone) and make a fresh one straight away.
+    fn replace(&mut self) {
+        if let Some(old) = self.target.take() {
+            // The old device and textures go before the new ones are made.
+            if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(old))).is_err() {
+                applog::error("render", "dropping the broken viewport panicked");
+            }
+        }
+        self.tell = true;
+        self.next_try = Instant::now();
+        self.ensure();
+    }
+}
+
+fn panic_text(p: &(dyn std::any::Any + Send)) -> String {
+    p.downcast_ref::<&str>()
+        .map(|s| s.to_string())
+        .or_else(|| p.downcast_ref::<String>().cloned())
+        .unwrap_or_else(|| "unknown".into())
+}
+
 /// What one batch leaves to do after it is applied.
 struct Pending<T: Target> {
     params: Vec<Reply<f32>>,
@@ -257,7 +375,14 @@ struct Pending<T: Target> {
     dirty: bool,
 }
 
-fn run<T, M, P, R>(rx: Receiver<Msg<T>>, mut make: M, mut place: P, mut reset: R)
+/// What the thread remembers between batches, besides the target.
+struct State<T: Target> {
+    histograms: Vec<Reply<T::Hist>>,
+    /// The newest open whose GPU half has loaded.
+    loaded_gen: u64,
+}
+
+fn run<T, M, P, R>(rx: Receiver<Msg<T>>, make: M, mut place: P, reset: R)
 where
     T: Target,
     M: FnMut(u32, u32) -> anyhow::Result<T>,
@@ -265,16 +390,18 @@ where
     R: FnMut(),
 {
     // Made now, not on the first visit to Develop: creating it takes ~1 s.
-    // The first rectangle sizes it; if this fails, every rectangle retries.
-    let mut target: Option<T> = match make(1, 1) {
-        Ok(t) => Some(t),
-        Err(e) => {
-            applog::warn("render", &format!("viewport init failed: {e:#}"));
-            None
-        }
+    // The first rectangle sizes it.
+    let mut k = Keeper {
+        target: None,
+        make,
+        reset,
+        size: (1, 1),
+        next_try: Instant::now(),
+        backoff: MAKE_BACKOFF_MIN,
+        tell: false,
     };
-    let mut size = (1, 1);
-    let mut histograms: Vec<Reply<T::Hist>> = Vec::new();
+    k.ensure();
+    let mut s: State<T> = State { histograms: Vec::new(), loaded_gen: 0 };
     let mut carry: Option<Msg<T>> = None;
     loop {
         let first = match carry.take() {
@@ -288,25 +415,30 @@ where
         while let Ok(m) = rx.try_recv() {
             batch.push(m);
         }
+        if let Some(why) = k.target.as_ref().and_then(|t| t.lost()) {
+            applog::error("render", &format!("GPU device lost ({why}); replacing the viewport"));
+            k.replace();
+        }
+        k.ensure();
         let mut quit = false;
         let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            apply_batch(batch, &mut target, &mut make, &mut place, &mut size, &mut histograms, &mut quit)
+            apply_batch(batch, &mut k.target, &mut place, &mut k.size, &mut s, &mut quit)
         }));
         if let Err(p) = outcome {
-            let why = p
-                .downcast_ref::<&str>()
-                .map(|s| s.to_string())
-                .or_else(|| p.downcast_ref::<String>().cloned())
-                .unwrap_or_else(|| "unknown".into());
-            applog::error("render", &format!("render thread panicked handling a batch ({why}); rebuilding the viewport"));
-            // The rest of that batch went with the unwind: their waiters
-            // were told (a dropped reply is an error to them).
-            rebuild(&mut target, &mut make, &mut reset, size);
+            applog::error(
+                "render",
+                &format!("render thread panicked handling a batch ({}); replacing the viewport", panic_text(&*p)),
+            );
+            // The rest of that batch went with the unwind, and so do earlier
+            // histogram requests (the new viewport is blank): each waiter
+            // gets an error, as a dropped reply is one.
+            s.histograms.clear();
+            k.replace();
         }
         if quit {
             return;
         }
-        if histograms.is_empty() {
+        if s.histograms.is_empty() {
             continue;
         }
         // A histogram never holds up a frame: anything queued meanwhile goes
@@ -314,25 +446,26 @@ where
         match rx.try_recv() {
             Ok(m) => carry = Some(m),
             Err(TryRecvError::Empty) | Err(TryRecvError::Disconnected) => {
-                let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    match target.as_mut() {
-                        Some(t) => t.histogram().map_err(|e| e.to_string()),
-                        None => Err("viewport not ready".to_string()),
-                    }
+                let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match k.target.as_mut() {
+                    Some(t) => t.histogram().map_err(|e| e.to_string()),
+                    None => Err("viewport not ready".to_string()),
                 }));
                 let result: Result<T::Hist, String> = match outcome {
                     Ok(r) => r,
-                    Err(_) => {
-                        applog::error("render", "render thread panicked reading the histogram; rebuilding the viewport");
-                        histograms.clear(); // dropping the senders fails the waits
-                        rebuild(&mut target, &mut make, &mut reset, size);
+                    Err(p) => {
+                        applog::error(
+                            "render",
+                            &format!("render thread panicked reading the histogram ({}); replacing the viewport", panic_text(&*p)),
+                        );
+                        s.histograms.clear(); // dropping the senders fails the waits
+                        k.replace();
                         continue;
                     }
                 };
                 // HistogramData is not Clone: the first waiter gets it, any
                 // others (a burst the UI's throttle let through) are told to
                 // ask again, which the UI's next refresh does.
-                let mut waiters = std::mem::take(&mut histograms).into_iter();
+                let mut waiters = std::mem::take(&mut s.histograms).into_iter();
                 if let Some(first) = waiters.next() {
                     let _ = first.send(result);
                 }
@@ -344,34 +477,15 @@ where
     }
 }
 
-/// After a panic the target may be part-way through a change (a load half
-/// uploaded), so it is replaced, not trusted: a fresh one at the current size,
-/// and the UI is told to reopen its photo.
-fn rebuild<T: Target>(
-    target: &mut Option<T>,
-    make: &mut impl FnMut(u32, u32) -> anyhow::Result<T>,
-    reset: &mut impl FnMut(),
-    size: (u32, u32),
-) {
-    *target = None; // the old device and textures go first
-    match make(size.0, size.1) {
-        Ok(t) => *target = Some(t),
-        Err(e) => applog::warn("render", &format!("viewport rebuild failed: {e:#}")),
-    }
-    reset();
-}
-
-fn apply_batch<T, M, P>(
+fn apply_batch<T, P>(
     batch: Vec<Msg<T>>,
     target: &mut Option<T>,
-    make: &mut M,
     place: &mut P,
     size: &mut (u32, u32),
-    histograms: &mut Vec<Reply<T::Hist>>,
+    s: &mut State<T>,
     quit: &mut bool,
 ) where
     T: Target,
-    M: FnMut(u32, u32) -> anyhow::Result<T>,
     P: FnMut(f64, f64, f64, f64) -> (u32, u32),
 {
     // Latest wins within a batch for edits, rectangles and pane lists: only
@@ -397,15 +511,12 @@ fn apply_batch<T, M, P>(
                 }
                 let (pw, ph) = place(x, y, w, h);
                 *size = (pw, ph);
-                match target.as_mut() {
-                    Some(t) => t.resize(pw, ph),
-                    None => match make(pw, ph) {
-                        Ok(t) => *target = Some(t),
-                        Err(e) => applog::warn("render", &format!("viewport init failed: {e:#}")),
-                    },
+                if let Some(t) = target.as_mut() {
+                    t.resize(pw, ph);
+                    p.dirty = true;
                 }
-                p.dirty = true;
             }
+            Msg::Redraw => p.dirty = true,
             Msg::Blank => {
                 if let Some(t) = target.as_mut() {
                     if !t.showing_preview() {
@@ -414,7 +525,10 @@ fn apply_batch<T, M, P>(
                     }
                 }
             }
-            Msg::Preview { rgba, w, h } => {
+            Msg::Preview { gen, rgba, w, h } => {
+                if s.loaded_gen > gen {
+                    continue; // a newer open's full render is already up
+                }
                 if let Some(t) = target.as_mut() {
                     t.clear(); // drop the previous photo + its edits first
                     t.load_preview(&rgba, w, h);
@@ -440,6 +554,7 @@ fn apply_batch<T, M, P>(
                         t.apply(&edit);
                         t.open_reset();
                         CROP_TOOL_ACTIVE.store(false, Relaxed);
+                        s.loaded_gen = s.loaded_gen.max(gen);
                         p.loads.push((reply, stats, queue_ms, t0));
                         p.dirty = true;
                     }
@@ -450,17 +565,23 @@ fn apply_batch<T, M, P>(
                 }
             }
             Msg::Params { edit, reply } => {
-                if target.is_none() {
+                let Some(t) = target.as_mut() else {
                     let _ = reply.send(Err("viewport not ready".into()));
                     continue;
-                }
+                };
                 p.params.push(reply);
                 if Some(i) == last_params {
-                    target.as_mut().unwrap().apply(&edit);
+                    t.apply(&edit);
                     p.dirty = true;
                 }
             }
             Msg::CropTool { active, guide } => {
+                // Here, not in the command: an open queued ahead of this
+                // closes the tool, and this must land after it.
+                CROP_TOOL_ACTIVE.store(active, Relaxed);
+                if !active {
+                    VIEWPORT_CURSOR.store(0, Relaxed);
+                }
                 if let Some(t) = target.as_mut() {
                     t.crop_tool(active, guide);
                     p.dirty = true;
@@ -475,7 +596,7 @@ fn apply_batch<T, M, P>(
                     p.dirty = true;
                 }
             }
-            Msg::Histogram(reply) => histograms.push(reply),
+            Msg::Histogram(reply) => s.histograms.push(reply),
         }
     }
 
@@ -519,6 +640,8 @@ mod tests {
         log: Log,
         /// Each render sleeps this long, standing in for the GPU.
         render_ms: u64,
+        /// Set by a test to stand in for a driver reset.
+        lost: Arc<std::sync::atomic::AtomicBool>,
     }
 
     impl Target for Fake {
@@ -564,26 +687,43 @@ mod tests {
             self.log.push("histogram");
             Ok(42)
         }
+        fn lost(&self) -> Option<String> {
+            self.lost.load(SeqCst).then(|| "test reset".to_string())
+        }
     }
 
     fn start(render_ms: u64) -> (Render<Fake>, Log) {
-        start_with(render_ms, false)
+        start_with(render_ms, &[]).0
     }
 
-    /// `fail_first`: the first attempt to make the target fails, as a GPU
-    /// that isn't up yet would.
-    fn start_with(render_ms: u64, fail_first: bool) -> (Render<Fake>, Log) {
+    /// `plan`: how the first attempts to make the target go, in order
+    /// ("fail" or "panic"); every attempt after them succeeds. Also returns
+    /// the flag that makes the current target report a lost device.
+    fn start_with(
+        render_ms: u64,
+        plan: &[&'static str],
+    ) -> ((Render<Fake>, Log), Arc<std::sync::atomic::AtomicBool>) {
         let log = Log::default();
         let l = log.clone();
-        let mut fail = fail_first;
+        let lost = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let lost2 = lost.clone();
+        let mut plan: std::collections::VecDeque<&str> = plan.iter().copied().collect();
         let r = spawn(
             move |w, h| {
-                if std::mem::take(&mut fail) {
-                    l.push("make failed");
-                    anyhow::bail!("no GPU yet");
+                match plan.pop_front() {
+                    Some("fail") => {
+                        l.push("make failed");
+                        anyhow::bail!("no GPU yet");
+                    }
+                    Some("panic") => {
+                        l.push("make panicked");
+                        panic!("make panicked");
+                    }
+                    _ => {}
                 }
                 l.push(format!("make {w}x{h}"));
-                Ok(Fake { log: l.clone(), render_ms })
+                lost2.store(false, SeqCst);
+                Ok(Fake { log: l.clone(), render_ms, lost: lost2.clone() })
             },
             |_, _, w, h| (w as u32, h as u32),
             {
@@ -591,7 +731,18 @@ mod tests {
                 move || l.push("reset")
             },
         );
-        (r, log)
+        ((r, log), lost)
+    }
+
+    /// Held by every test that opens a photo: they share the global OPEN_GEN,
+    /// and one bumping it would supersede another's open.
+    fn gen_lock() -> std::sync::MutexGuard<'static, ()> {
+        static LOCK: Mutex<()> = Mutex::new(());
+        LOCK.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn after_backoff() {
+        std::thread::sleep(MAKE_BACKOFF_MIN + Duration::from_millis(100));
     }
 
     fn edit(exposure: f32) -> DevelopEdit {
@@ -630,17 +781,127 @@ mod tests {
         assert_eq!(l[1], "resize 800x600");
     }
 
-    /// If making it fails, a command is told so rather than left waiting,
-    /// and the next rectangle tries again.
+    /// If making it fails, a command is told so rather than left waiting;
+    /// the next message after the back-off tries again, at the last
+    /// rectangle's size, and the UI is told to reopen its photo.
     #[test]
-    fn not_ready_is_an_answer_and_a_rect_retries() {
-        let (r, log) = start_with(0, true);
+    fn not_ready_is_an_answer_and_a_later_message_retries() {
+        let ((r, log), _) = start_with(0, &["fail"]);
         assert_eq!(wait(params(&r, 1.0)), Err::<f32, _>("viewport not ready".into()));
         rect(&r, 800.0, 600.0);
+        assert_eq!(wait(params(&r, 1.0)), Err::<f32, _>("viewport not ready".into()), "within the back-off");
+        after_backoff();
         assert!(wait(params(&r, 1.0)).is_ok());
         let l = log.take();
-        assert_eq!(l[..2], ["make failed", "make 800x600"]);
+        assert_eq!(l[..3], ["make failed", "make 800x600", "reset"], "{l:?}");
         assert!(l.contains(&"apply 1".to_string()), "{l:?}");
+    }
+
+    /// Making the target can panic too (a driver in trouble). That must not
+    /// end the thread: it is logged and tried again later (review of c6e3b72 #1).
+    #[test]
+    fn a_panicking_make_does_not_end_the_thread() {
+        let ((r, log), _) = start_with(0, &["panic", "panic"]);
+        assert!(wait(params(&r, 1.0)).is_err());
+        after_backoff();
+        assert!(wait(params(&r, 1.0)).is_err(), "the second attempt panics too");
+        std::thread::sleep(Duration::from_millis(2 * MAKE_BACKOFF_MIN.as_millis() as u64 + 100));
+        assert!(wait(params(&r, 1.0)).is_ok(), "the third makes one, after a longer back-off");
+        let l = log.take();
+        assert_eq!(l[..4], ["make panicked", "make panicked", "make 1x1", "reset"], "{l:?}");
+    }
+
+    /// A rebuild that fails tells the UI nothing yet: there is nothing to
+    /// reopen into. It tells it when a later attempt succeeds (review of
+    /// c6e3b72 #2).
+    #[test]
+    fn the_ui_is_told_only_when_a_new_target_exists() {
+        let _g = gen_lock();
+        let ((r, log), _) = start_with(0, &["ok", "fail"]);
+        rect(&r, 10.0, 10.0);
+        let gen = OPEN_GEN.load(SeqCst);
+        let (tx, load) = oneshot::channel();
+        r.send(Msg::Load { gen, path: "panic".into(), decoded: None, edit: edit(0.0), sent: Instant::now(), reply: tx });
+        let _ = load.blocking_recv();
+        assert!(wait(params(&r, 1.0)).is_err(), "the rebuild failed");
+        assert!(!log.take().contains(&"reset".to_string()), "nothing to reopen into yet");
+        after_backoff();
+        assert!(wait(params(&r, 1.0)).is_ok());
+        let l = log.take();
+        assert_eq!(l[..2], ["make 10x10", "reset"], "{l:?}");
+    }
+
+    /// A lost device (a driver reset) is replaced before the next message is
+    /// applied, and the UI is told.
+    #[test]
+    fn a_lost_device_is_replaced() {
+        let ((r, log), lost) = start_with(0, &[]);
+        rect(&r, 10.0, 10.0);
+        assert!(wait(params(&r, 1.0)).is_ok());
+        log.take();
+        lost.store(true, SeqCst);
+        assert!(wait(params(&r, 2.0)).is_ok());
+        let l = log.take();
+        assert_eq!(l[..3], ["make 10x10", "reset", "apply 2"], "{l:?}");
+    }
+
+    /// A histogram asked for before a panic is not answered from the blank
+    /// viewport that replaces it (review of c6e3b72 #5).
+    #[test]
+    fn a_panic_fails_queued_histograms_too() {
+        let _g = gen_lock();
+        let (r, _log) = start(300);
+        rect(&r, 10.0, 10.0);
+        assert!(wait(params(&r, 0.0)).is_ok());
+        let busy = params(&r, 0.5);
+        std::thread::sleep(Duration::from_millis(50));
+        let h = histogram(&r);
+        let gen = OPEN_GEN.load(SeqCst);
+        let (tx, _load) = oneshot::channel();
+        r.send(Msg::Load { gen, path: "panic".into(), decoded: None, edit: edit(0.0), sent: Instant::now(), reply: tx });
+        assert!(wait(busy).is_ok());
+        assert!(h.blocking_recv().is_err(), "failed, not zeros from the new viewport");
+    }
+
+    /// A preview asked for before an open that has since loaded would cover
+    /// that open's full render: it is dropped (review of c6e3b72 #6).
+    #[test]
+    fn a_preview_older_than_the_loaded_open_is_dropped() {
+        let _g = gen_lock();
+        let (r, log) = start(0);
+        rect(&r, 10.0, 10.0);
+        let before = OPEN_GEN.load(SeqCst);
+        let gen = OPEN_GEN.fetch_add(1, SeqCst) + 1;
+        let (tx, load) = oneshot::channel();
+        r.send(Msg::Load { gen, path: "b".into(), decoded: None, edit: edit(0.0), sent: Instant::now(), reply: tx });
+        assert!(wait(load).is_ok());
+        r.send(Msg::Preview { gen: before, rgba: vec![], w: 4, h: 3 });
+        let _ = wait(params(&r, 1.0));
+        assert!(!log.take().iter().any(|s| s.starts_with("preview")));
+        r.send(Msg::Preview { gen: OPEN_GEN.load(SeqCst), rgba: vec![], w: 4, h: 3 });
+        let _ = wait(params(&r, 1.0));
+        assert!(log.take().iter().any(|s| s == "preview 4x3"), "a preview for a newer open shows");
+    }
+
+    /// A slow answer is waited for past the warning; only no answer at all
+    /// gives up (review of c6e3b72 #3).
+    #[test]
+    fn a_slow_answer_is_waited_for_and_none_gives_up() {
+        tauri::async_runtime::block_on(async {
+            let (tx, rx) = oneshot::channel::<Result<u32, String>>();
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(150));
+                let _ = tx.send(Ok(5));
+            });
+            let slow = Duration::from_millis(50);
+            let give_up = Duration::from_millis(1000);
+            assert_eq!(await_reply_within("test", rx, slow, give_up).await, Ok(5));
+            let (_tx, rx) = oneshot::channel::<Result<u32, String>>();
+            assert_eq!(
+                await_reply_within("test", rx, slow, Duration::from_millis(150)).await,
+                Err(TIMED_OUT.to_string())
+            );
+        });
     }
 
     /// A drag that outpaces the GPU: every tick queued behind a slow render
@@ -667,6 +928,7 @@ mod tests {
     /// alone.
     #[test]
     fn opens_keep_their_order_and_stale_ones_are_dropped() {
+        let _g = gen_lock();
         let (r, log) = start(0);
         rect(&r, 10.0, 10.0);
         let gen = OPEN_GEN.fetch_add(1, SeqCst) + 1;
@@ -706,6 +968,7 @@ mod tests {
     /// a fresh one at the current size, tells the UI, and the thread lives on.
     #[test]
     fn a_panic_fails_its_batch_and_the_viewport_is_rebuilt() {
+        let _g = gen_lock();
         let (r, log) = start(300);
         rect(&r, 10.0, 10.0);
         assert!(wait(params(&r, 0.0)).is_ok());
@@ -740,7 +1003,7 @@ mod tests {
     }
 
     /// The cost of going through the thread instead of calling directly:
-    /// message there, render, answer back. Printed for the record (§6b:
+    /// message there, render, answer back. Printed for the record (Â§6b:
     /// measured, not assumed); asserted only loosely.
     #[test]
     fn round_trip_cost() {
@@ -753,7 +1016,7 @@ mod tests {
             let _ = wait(params(&r, i as f32));
         }
         let us = t.elapsed().as_secs_f64() * 1e6 / n as f64;
-        eprintln!("render thread round trip: {us:.1} µs per message (fake render, no GPU)");
+        eprintln!("render thread round trip: {us:.1} Âµs per message (fake render, no GPU)");
         assert!(us < 2000.0);
     }
 }

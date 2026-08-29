@@ -1352,6 +1352,8 @@ pub struct Viewport {
     /// True when wgpu fell back to a CPU/software adapter — a slow path worth a
     /// warning in the logs.
     pub is_software: bool,
+    /// Set by the device-lost callback: see [`Viewport::lost`].
+    lost: std::sync::Arc<std::sync::Mutex<Option<String>>>,
 }
 
 impl Viewport {
@@ -1407,7 +1409,8 @@ impl Viewport {
             .iter()
             .copied()
             .find(|f| !f.is_srgb())
-            .unwrap_or(caps.formats[0]);
+            .or_else(|| caps.formats.first().copied())
+            .ok_or_else(|| anyhow!("the GPU offers no format for this window"))?;
         let config = wgpu::SurfaceConfiguration {
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
             format,
@@ -1458,7 +1461,18 @@ impl Viewport {
             })
             .create_view(&Default::default());
 
+        let lost = std::sync::Arc::new(std::sync::Mutex::new(None));
+        {
+            let lost = lost.clone();
+            device.set_device_lost_callback(move |reason, msg| {
+                if let Ok(mut l) = lost.lock() {
+                    *l = Some(format!("{reason:?}: {msg}"));
+                }
+            });
+        }
+
         Ok(Self {
+            lost,
             surface,
             device,
             queue,
@@ -1486,6 +1500,19 @@ impl Viewport {
             adapter_info,
             is_software,
         })
+    }
+
+    /// Where GPU errors go: each error wgpu would otherwise panic on (a failed
+    /// configure, a validation error). Runs on whatever thread wgpu reports
+    /// from.
+    pub fn on_gpu_error(&self, on_error: impl Fn(String) + Send + Sync + 'static) {
+        self.device.on_uncaptured_error(Box::new(move |e| on_error(e.to_string())));
+    }
+
+    /// Why the GPU device was lost (a driver reset, the GPU removed), if it
+    /// was. A lost viewport draws nothing and must be replaced.
+    pub fn lost(&self) -> Option<String> {
+        self.lost.lock().ok().and_then(|l| l.clone())
     }
 
     /// True while the embedded preview is on screen (open_preview ran and the
