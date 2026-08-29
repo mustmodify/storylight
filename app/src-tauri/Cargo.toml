@@ -44,3 +44,7 @@ features = [
     "Win32_UI_Shell",
     "Win32_Storage_FileSystem",
 ]
+
+[dev-dependencies]
+# Test fixtures only (the grouping-marker tests write small JPEGs).
+image = "0.25"

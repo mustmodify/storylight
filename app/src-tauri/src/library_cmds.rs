@@ -235,13 +235,13 @@ pub(crate) fn seed_sidecars(cat: &storylight_catalog::Catalog, dir: &str) {
 /// instead of re-clustering. Only draft groupings are written; kept piles
 /// already live in the catalog. `incremental` appends the new piles (the scan
 /// only clustered ungrouped images); otherwise it replaces the whole draft set
-/// (a full re-cluster). Best-effort.
+/// (a full re-cluster). Best-effort; false if the write failed.
 fn persist_draft_piles(
     cat: &storylight_catalog::Catalog,
     path: &str,
     decorated: &[lib::Grouping],
     incremental: bool,
-) {
+) -> bool {
     // Incremental persist re-reads the piled set NOW (not at scan start) and
     // drops any image that has since landed in a pile — so a stack the user
     // made *during* the scan is never overwritten by the chore (principle 3).
@@ -279,16 +279,18 @@ fn persist_draft_piles(
     } else {
         cat.replace_draft_piles(path, &drafts)
     };
-    if let Err(e) = res {
+    if let Err(e) = &res {
         applog::warn("proc", &format!("persist draft piles failed: {e}"));
     }
+    res.is_ok()
 }
 
 /// Populate the store from a clustering result and return it read back, so the
 /// scan's result carries pile uuids (mutations address piles by uuid). Writes
 /// capture times (from the scan's own frames — no extra I/O) and the draft
 /// piles, then reads via `read_piles`. Falls back to the raw `decorated` if the
-/// read-back is empty (persist failed). Blocking; call off the UI thread.
+/// read-back is empty (persist failed). The flag is whether the piles were
+/// stored. Blocking; call off the UI thread.
 ///
 /// Note: capture time here is the scan's mtime-based epoch, a fallback only.
 /// `load_image` keeps the real EXIF time whenever the EXIF pass has stored one
@@ -298,7 +300,7 @@ fn persist_and_read(
     path: &str,
     decorated: Vec<lib::Grouping>,
     incremental: bool,
-) -> Vec<lib::Grouping> {
+) -> (Vec<lib::Grouping>, bool) {
     let captures: Vec<storylight_catalog::LoadedImage> = decorated
         .iter()
         .flat_map(|g| g.frames.iter())
@@ -307,11 +309,12 @@ fn persist_and_read(
     if let Err(e) = cat.load_images(&captures) {
         applog::warn("proc", &format!("persist capture times failed: {e}"));
     }
-    persist_draft_piles(cat, path, &decorated, incremental);
-    match read_piles(cat, path) {
+    let stored = persist_draft_piles(cat, path, &decorated, incremental);
+    let groupings = match read_piles(cat, path) {
         Ok(g) if !g.is_empty() => g,
         _ => decorated,
-    }
+    };
+    (groupings, stored)
 }
 
 /// A display `Frame` for one image, resolved from its filename alone. The path
@@ -446,7 +449,7 @@ pub(crate) fn scan_now(
         }
     };
     let decorated = apply_stored(groupings, &path, &deco);
-    let result = persist_and_read(cat, &path, decorated, false);
+    let (result, _) = persist_and_read(cat, &path, decorated, false);
     crate::bus_bridge::publish(
         "scan/done",
         serde_json::json!({ "path": path, "name": name, "piles": result.len() }),
@@ -477,6 +480,26 @@ pub async fn library_scan_progress(
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
     use std::sync::Arc;
     use tauri::Emitter;
+
+    // Grouping is complete for this folder when its marker matches the photos
+    // there now (JW, 2026-08-29): reply with the stored piles and run no scan.
+    // The marker is written only after a scan has finished and stored its
+    // piles, so a scan that is abandoned or fails leaves the old one, and the
+    // next visit scans again.
+    let (sig, done) = {
+        let (cat_m, path_m) = (cat.0.clone(), path.clone());
+        tauri::async_runtime::spawn_blocking(move || {
+            let sig = lib::folder_signature(&path_m);
+            let done = completed_grouping(&cat_m, &path_m, sig.as_deref());
+            (sig, done)
+        })
+        .await
+        .map_err(err)?
+    };
+    if let Some(piles) = done {
+        crate::applog::proc(&format!("grouping complete, no scan: {}", crate::applog::base(&path)));
+        return Ok(piles);
+    }
 
     // No sidecar seed here: the UI always calls `library_open` first, which has
     // just seeded this folder, and a second pass re-parsed every .xmp on every
@@ -688,12 +711,43 @@ pub async fn library_scan_progress(
     // uuids for later mutations. On a blocking thread (it writes the catalog).
     let cat_p = cat.0.clone();
     let path_p = path.clone();
+    // Then mark grouping complete, with the signature taken BEFORE the scan: a
+    // photo that arrived mid-scan wasn't grouped, so the folder no longer
+    // matches it and the next visit scans again.
     let final_result = tauri::async_runtime::spawn_blocking(move || {
-        persist_and_read(&cat_p, &path_p, decorated, true)
+        let (piles, stored) = persist_and_read(&cat_p, &path_p, decorated, true);
+        mark_grouping_complete(&cat_p, &path_p, sig.as_deref(), stored);
+        piles
     })
     .await
     .map_err(err)?;
     Ok(final_result)
+}
+
+/// The catalog `meta` key holding a folder's grouping-complete marker: the
+/// [`lib::folder_signature`] its last finished scan saw.
+fn grouped_marker_key(path: &str) -> String {
+    format!("grouped:{}", ing::pathkey::canon(path))
+}
+
+/// The stored piles, when grouping is complete for `path`: its marker matches
+/// `sig` (the folder as it is now) and there are piles to show. None means
+/// scan. Blocking.
+fn completed_grouping(cat: &storylight_catalog::Catalog, path: &str, sig: Option<&str>) -> Option<Vec<lib::Grouping>> {
+    let sig = sig?;
+    if cat.meta_get(&grouped_marker_key(path)).ok().flatten().as_deref() != Some(sig) {
+        return None;
+    }
+    read_piles(cat, path).ok().filter(|g| !g.is_empty())
+}
+
+/// Mark grouping complete for `path` at `sig`, the signature taken before the
+/// scan, but only if the scan's piles were `stored`. Blocking.
+fn mark_grouping_complete(cat: &storylight_catalog::Catalog, path: &str, sig: Option<&str>, stored: bool) {
+    let (true, Some(sig)) = (stored, sig) else { return };
+    if let Err(e) = cat.meta_set(&grouped_marker_key(path), sig) {
+        applog::warn("proc", &format!("grouping-complete marker not saved: {e}"));
+    }
 }
 
 /// Cheap count of media files directly under a folder, for the progress total.
@@ -1453,4 +1507,59 @@ fn recycle(path: &std::path::Path) -> Result<(), String> {
         return Err("aborted".into());
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod grouping_marker_tests {
+    use super::*;
+
+    /// A folder of two small textured JPEGs, its catalog, and the folder path.
+    fn setup(name: &str) -> (storylight_catalog::Catalog, std::path::PathBuf, String) {
+        let root = std::env::temp_dir().join(format!("sl-groupdone-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let dir = root.join("shoot");
+        std::fs::create_dir_all(&dir).unwrap();
+        for (i, f) in ["a.jpg", "b.jpg"].iter().enumerate() {
+            image::RgbImage::from_fn(64, 48, |x, y| image::Rgb([(x * 4) as u8, (y * 5) as u8, (i * 90) as u8]))
+                .save(dir.join(f))
+                .unwrap();
+        }
+        let (cat, _) = storylight_catalog::Catalog::open_at(&root.join("catalog.slcat"), None, None).unwrap();
+        let path = dir.to_string_lossy().into_owned();
+        cat.collection_add(&path, "shoot", "registered").unwrap();
+        (cat, dir, path)
+    }
+
+    /// JW, 2026-08-29: mark grouping complete once a scan has finished and
+    /// stored its piles; a complete folder isn't scanned again until its
+    /// photos change; a scan that doesn't finish leaves no mark.
+    #[test]
+    fn a_finished_grouping_is_not_scanned_again_until_the_photos_change() {
+        let (cat, dir, path) = setup("finished");
+        let sig = lib::folder_signature(&path);
+        assert!(completed_grouping(&cat, &path, sig.as_deref()).is_none(), "never grouped: scan");
+
+        let groupings = lib::scan_collection(&path, lib::GroupingParams::default()).unwrap();
+        let (_, stored) = persist_and_read(&cat, &path, groupings, false);
+        assert!(stored);
+        mark_grouping_complete(&cat, &path, sig.as_deref(), stored);
+        let piles = completed_grouping(&cat, &path, sig.as_deref()).expect("complete: no scan");
+        assert_eq!(piles.iter().map(|g| g.frames.len()).sum::<usize>(), 2);
+
+        // A new photo: the folder no longer matches, so scan again.
+        image::RgbImage::from_pixel(64, 48, image::Rgb([200, 10, 10])).save(dir.join("c.jpg")).unwrap();
+        let now = lib::folder_signature(&path);
+        assert_ne!(now, sig);
+        assert!(completed_grouping(&cat, &path, now.as_deref()).is_none(), "a photo added: scan");
+    }
+
+    #[test]
+    fn a_scan_whose_piles_were_not_stored_leaves_no_mark() {
+        let (cat, _dir, path) = setup("unstored");
+        let sig = lib::folder_signature(&path);
+        let groupings = lib::scan_collection(&path, lib::GroupingParams::default()).unwrap();
+        let _ = persist_and_read(&cat, &path, groupings, false);
+        mark_grouping_complete(&cat, &path, sig.as_deref(), false);
+        assert!(completed_grouping(&cat, &path, sig.as_deref()).is_none());
+    }
 }
