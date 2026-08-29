@@ -83,7 +83,10 @@ catalog ─┬─ collection (a folder on disk = one imported shoot)
     and until then the photo shows at the end of its collection
     (`photos.collection_id`, JW's fallback against limbo).
 
-  `position` NULL means never placed (shown by capture time). Triggers keep the
+  `position` NULL means never placed: shown after the placed elements, by
+  capture time (so plain capture order until the user reorders). The user's
+  drag sends a collection's whole new order (`pile/order`), which places every
+  pile and loose photo in it. Triggers keep the
   tree whole: a new pile gets an entry under its collection, a deleted pile's
   photos become loose, a deleted photo or collection takes its entries with it.
   Grouping-complete is "every media file has an entry" (docs/async.md).

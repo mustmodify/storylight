@@ -326,3 +326,29 @@ fn placing_a_photo_never_counts_as_editing_it() {
     assert!(coll.is_some(), "it was placed in its collection");
     assert_eq!(edited, 5.0, "and that isn't an edit");
 }
+
+/// A photo row made for bookkeeping (placing a photo the catalog hadn't seen)
+/// starts at edited_at 0, so the photo's existing Lightroom sidecar still
+/// seeds; and a collection at a drive root finds its photos (review of
+/// 7529be9 #2, #4).
+#[test]
+fn a_bookkeeping_row_is_never_newer_than_a_sidecar() {
+    let db = tmpdir("bookkeeping").join("catalog.slcat");
+    let (cat, _) = Catalog::open_at(&db, None, None).unwrap();
+    cat.collection_add("E:/", "E", "registered").unwrap();
+    cat.load_images(&[storylight_catalog::LoadedImage { path: "E:/root.cr3".into(), captured_at: Some(1) }]).unwrap();
+    cat.place_loose("E:/", &["new.cr3".to_string()]).unwrap();
+
+    let conn = Connection::open(&db).unwrap();
+    for name in ["root.cr3", "new.cr3"] {
+        let (edited, coll): (f64, Option<i64>) = conn
+            .query_row(
+                "SELECT edited_at, collection_id FROM photos WHERE path=?1",
+                [format!("e:/{name}")],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(edited, 0.0, "{name}: made for bookkeeping, so not an edit");
+        assert!(coll.is_some(), "{name}: a drive-root collection finds its photo");
+    }
+}

@@ -313,24 +313,38 @@ fn grow_piles_made_mid_scan(
     clusters: &[Vec<String>],
 ) {
     let Ok(piles) = cat.piles_of(path) else { return };
-    let placed = cat.entered_files(path).unwrap_or_default();
-    let mut taken: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let collection = storylight_catalog::pathkey::canon_keep_case(path);
     for p in piles.iter().filter(|p| !before.contains(&p.uuid)) {
         let members: std::collections::HashSet<String> = p.files.iter().map(|f| f.to_ascii_lowercase()).collect();
-        let mut files = p.files.clone();
-        for c in clusters.iter().filter(|c| c.iter().any(|f| members.contains(&f.to_ascii_lowercase()))) {
-            for f in c {
-                let lower = f.to_ascii_lowercase();
-                if !placed.contains(&lower) && taken.insert(lower) {
-                    files.push(f.clone());
-                }
-            }
-        }
-        if files.len() == p.files.len() {
+        let candidates: Vec<String> = clusters
+            .iter()
+            .filter(|c| c.iter().any(|f| members.contains(&f.to_ascii_lowercase())))
+            .flatten()
+            .cloned()
+            .collect();
+        if candidates.is_empty() {
             continue;
         }
         let actor = if p.draft { storylight_catalog::Actor::Algorithm } else { storylight_catalog::Actor::User };
-        if let Err(e) = cat.transaction(|tx| tx.update_pile(Some(&p.uuid), Some(&files), actor, None).map(|_| ())) {
+        // Re-read inside the write: the user may have changed this pile, or
+        // placed one of these photos, since the list above was read. Only
+        // photos still without an entry join, added to the pile as it is now.
+        let res = cat.transaction(|tx| {
+            let coll = tx.collection_row(&collection)?;
+            let Some(now) = tx.pile_snap(&p.uuid)? else { return Ok(()) };
+            let extra = tx.without_entry(coll, &candidates)?;
+            if extra.is_empty() {
+                return Ok(());
+            }
+            let mut files = now.files;
+            for f in extra {
+                if !files.iter().any(|m| m.eq_ignore_ascii_case(&f)) {
+                    files.push(f);
+                }
+            }
+            tx.update_pile(Some(&p.uuid), Some(&files), actor, None).map(|_| ())
+        });
+        if let Err(e) = res {
             applog::warn("proc", &format!("growing a pile made mid-scan failed: {e}"));
         }
     }
@@ -389,6 +403,47 @@ fn frame_of(collection_path: &str, filename: &str, captured_at: Option<i64>) -> 
     }
 }
 
+/// The order a collection's groupings are shown in: the ones the user placed,
+/// by position; then the ones never placed, by capture time (JW, 2026-08-22:
+/// new piles "get appended" and never reshuffle the placed ones, so with
+/// nothing placed this is plain capture order); then the photos grouping
+/// hasn't handled yet (no entry), by capture time, at the end (JW, 2026-08-29).
+fn arrange(
+    mut groupings: Vec<lib::Grouping>,
+    positions: &[(storylight_catalog::Element, Option<i64>)],
+    entered: &std::collections::HashSet<String>,
+) -> Vec<lib::Grouping> {
+    use storylight_catalog::Element;
+    groupings.sort_by(|a, b| a.start.cmp(&b.start));
+    let pos_of: std::collections::HashMap<Element, i64> = positions
+        .iter()
+        .filter_map(|(el, p)| {
+            let el = match el {
+                Element::Photo(f) => Element::Photo(f.to_ascii_lowercase()),
+                other => other.clone(),
+            };
+            p.map(|p| (el, p))
+        })
+        .collect();
+    let element = |g: &lib::Grouping| match (&g.uuid, g.frames.as_slice()) {
+        (Some(u), _) => Some(Element::Pile(u.clone())),
+        (None, [f]) => Some(Element::Photo(f.filename.to_ascii_lowercase())),
+        _ => None,
+    };
+    let mut placed: Vec<(i64, lib::Grouping)> = Vec::new();
+    let mut unplaced = Vec::new();
+    let mut ungrouped = Vec::new();
+    for g in groupings {
+        match element(&g) {
+            Some(el) if pos_of.contains_key(&el) => placed.push((pos_of[&el], g)),
+            Some(Element::Photo(f)) if !entered.contains(&f) => ungrouped.push(g),
+            _ => unplaced.push(g),
+        }
+    }
+    placed.sort_by_key(|(p, _)| *p);
+    placed.into_iter().map(|(_, g)| g).chain(unplaced).chain(ungrouped).collect()
+}
+
 /// Rebuild a collection's groupings from persisted state — **no clustering**.
 /// Stored piles (draft + kept) plus any unpiled image as a singleton. Empty when
 /// the collection has never been scanned. Current names are re-applied so a
@@ -440,7 +495,9 @@ pub(crate) fn read_piles(cat: &storylight_catalog::Catalog, path: &str) -> Resul
             }
         }
     }
-    out.sort_by(|a, b| a.start.cmp(&b.start));
+    let positions = cat.positions_of(path).map_err(err)?;
+    let entered = cat.entered_files(path).map_err(err)?;
+    let mut out = arrange(out, &positions, &entered);
     // Splits/merges/piles are already baked into the stored piles; only names can
     // have changed since (rename doesn't re-scan), so re-apply just those.
     let names = cat.names(SCOPE).map_err(err)?;
@@ -1670,6 +1727,60 @@ mod grouping_marker_tests {
         let files = |u: &str| cat.piles_of(&path).unwrap().into_iter().find(|p| p.uuid == u).unwrap().files;
         assert_eq!(files(&new), ["a.jpg", "b.jpg"], "the mid-scan stack took in b.jpg, not the placed c.jpg");
         assert_eq!(files(&old), ["c.jpg"], "the older pile is unchanged");
+    }
+
+    fn grouping(start: &str, uuid: Option<&str>, file: &str) -> lib::Grouping {
+        lib::Grouping {
+            key: file.into(),
+            anchor_file: file.into(),
+            start: start.into(),
+            end: start.into(),
+            count: 1,
+            name: None,
+            seed: 0,
+            is_pile: false,
+            uuid: uuid.map(str::to_string),
+            frames: vec![frame_of("e:/shoot", file, None)],
+        }
+    }
+
+    fn order(gs: &[lib::Grouping]) -> Vec<String> {
+        gs.iter().map(|g| g.anchor_file.clone()).collect()
+    }
+
+    /// Nothing placed: capture order, with photos grouping hasn't handled yet
+    /// at the end (JW's fallback).
+    #[test]
+    fn unplaced_groupings_show_by_capture_time_and_ungrouped_photos_last() {
+        let gs = vec![
+            grouping("2026-01-01 10:00:03", None, "c.jpg"),
+            grouping("2026-01-01 10:00:01", Some("p1"), "a.jpg"),
+            grouping("2026-01-01 10:00:02", None, "b.jpg"),
+        ];
+        let entered: std::collections::HashSet<String> = ["c.jpg".to_string()].into();
+        assert_eq!(order(&arrange(gs, &[], &entered)), ["a.jpg", "c.jpg", "b.jpg"], "b.jpg has no entry: last");
+    }
+
+    /// Placed groupings keep their positions; one never placed (a new pile)
+    /// comes after them (JW: new piles get appended).
+    #[test]
+    fn placed_groupings_keep_their_order_and_new_ones_are_appended() {
+        use storylight_catalog::Element;
+        let gs = vec![
+            grouping("2026-01-01 10:00:01", Some("p1"), "a.jpg"),
+            grouping("2026-01-01 10:00:02", Some("p2"), "b.jpg"),
+            grouping("2026-01-01 10:00:03", Some("p3"), "c.jpg"),
+            grouping("2026-01-01 10:00:04", Some("p4"), "d.jpg"),
+        ];
+        // The user put c first, then a, then d; b was never placed.
+        let positions = vec![
+            (Element::Pile("p3".into()), Some(1024)),
+            (Element::Pile("p1".into()), Some(2048)),
+            (Element::Pile("p4".into()), Some(3072)),
+            (Element::Pile("p2".into()), None),
+        ];
+        let out = arrange(gs, &positions, &Default::default());
+        assert_eq!(order(&out), ["c.jpg", "a.jpg", "d.jpg", "b.jpg"], "b was never placed: after the placed ones");
     }
 
     /// A dissolved pile's photos are loose, so they stay apart: grouping is

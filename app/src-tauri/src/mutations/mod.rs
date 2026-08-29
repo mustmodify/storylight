@@ -17,6 +17,7 @@ pub mod develop;
 pub mod flag;
 pub mod history;
 pub mod name;
+pub mod order;
 pub mod pile;
 
 use std::sync::{Arc, OnceLock};
@@ -41,6 +42,10 @@ pub fn init(cat: Arc<Catalog>) {
         bus().receive(pile::RESET, {
             let cat = cat.clone();
             move |m| pile::handle_reset(&cat, m, &scan)
+        }),
+        bus().receive(order::TOPIC, {
+            let cat = cat.clone();
+            move |m| order::handle(&cat, m, &read_piles)
         }),
         bus().receive(develop::TOPIC, {
             let cat = cat.clone();

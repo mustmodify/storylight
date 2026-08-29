@@ -62,7 +62,7 @@ pub fn canon_keep_case(path: &str) -> String {
 /// Deliberately not `Path::join`, which would reintroduce a native separator
 /// on Windows and put a backslash back into a key.
 pub fn join(dir: &str, name: &str) -> String {
-    format!("{}/{}", canon_keep_case(dir), name.trim_start_matches('/'))
+    format!("{}/{}", canon_keep_case(dir).trim_end_matches('/'), name.trim_start_matches('/'))
 }
 
 /// Canonical, case-preserving form of a `Path` — the single conversion point
@@ -200,6 +200,7 @@ mod tests {
     fn join_never_reintroduces_a_backslash() {
         assert_eq!(join("E:/Photos/Shoot", "a.CR3"), "E:/Photos/Shoot/a.CR3");
         assert_eq!(join(r"E:\Photos\Shoot\", "a.CR3"), "E:/Photos/Shoot/a.CR3");
+        assert_eq!(join("E:/", "a.CR3"), "E:/a.CR3", "a drive root: one separator");
         assert!(!join(r"E:\Photos", "a.CR3").contains('\\'));
     }
 

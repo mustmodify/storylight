@@ -449,6 +449,91 @@
     collections.pop();
   });
 
+  // --- manual pile order (#131/#140) ---------------------------------------
+  section("pile order", () => {
+    const G = (key, files, uuid) => ({ key, uuid: uuid || null, frames: files.map((filename) => ({ filename })) });
+    const list = [G("a", ["a.cr3", "a2.cr3"], "u-a"), G("b", ["b.cr3"]), G("c", ["c.cr3", "c2.cr3"], "u-c"), G("d", ["d.cr3"])];
+    const keys = (l) => l.map((g) => g.key).join("");
+
+    ok("dropping d before b moves it there", keys(reorderGroupings(list, new Set(["d"]), "b", false)) === "adbc",
+      keys(reorderGroupings(list, new Set(["d"]), "b", false)));
+    ok("...after b", keys(reorderGroupings(list, new Set(["d"]), "b", true)) === "abdc");
+    ok("a selection moves together, in its own order", keys(reorderGroupings(list, new Set(["a", "c"]), "d", true)) === "bdac",
+      keys(reorderGroupings(list, new Set(["a", "c"]), "d", true)));
+
+    ok("a pile is named by uuid, a loose photo by filename",
+      JSON.stringify(orderElement(list[0])) === '{"pile":"u-a"}' && JSON.stringify(orderElement(list[1])) === '{"photo":"b.cr3"}');
+    ok("a cluster the scan hasn't stored yet isn't named", orderElement(G("x", ["x1.cr3", "x2.cr3"])) === null);
+
+    // A held order re-applied to a fresh partial: the matched groupings take
+    // their held slots; an unmatched one stays put.
+    const held = [["c.cr3"], ["a.cr3"]];
+    const fresh = [G("A", ["a.cr3", "a2.cr3"]), G("N", ["n.cr3"]), G("C", ["c.cr3"])];
+    ok("a held order survives a partial", keys(applyHeldOrder(fresh, held)) === "CNA", keys(applyHeldOrder(fresh, held)));
+  });
+
+  section("pile order drop zones", () => {
+    // Two real cards in a real grid, laid out by the page's own CSS.
+    const host = document.createElement("div");
+    host.className = "groupings";
+    host.style.cssText = "position:fixed;left:0;top:0;width:600px;display:grid;grid-template-columns:200px 200px;gap:30px 22px;z-index:99999;background:#000";
+    host.innerHTML =
+      '<div class="grouping" data-key="L" style="height:120px"><div class="stack" style="height:100px"></div></div>' +
+      '<div class="grouping" data-key="R" style="height:120px"><div class="stack" style="height:100px"></div></div>';
+    document.body.appendChild(host);
+    try {
+      const [l, r] = host.querySelectorAll(".grouping");
+      const lr = l.getBoundingClientRect(), rr = r.getBoundingClientRect();
+      const y = lr.top + 50;
+      if (!lr.width || document.elementFromPoint(lr.left + 100, y) == null) {
+        skip("drop zones", "no layout in this view");
+        return;
+      }
+      const z = (x) => dropZoneAt(x, y, "dragged");
+      const mid = z(rr.left + rr.width / 2);
+      ok("the middle of a card merges", mid && mid.merge && mid.merge.parentElement === r, JSON.stringify(mid && Object.keys(mid)));
+      const left = z(rr.left + 10);
+      ok("its left edge inserts before it", left && left.card === r && left.after === false);
+      const right = z(rr.right - 10);
+      ok("its right edge inserts after it", right && right.card === r && right.after === true);
+      const gap = z(lr.right + 11);
+      ok("the gap between two cards inserts after the left one", gap && gap.card === l && gap.after === true,
+        JSON.stringify(gap && { key: gap.card && gap.card.dataset.key, after: gap.after }));
+      ok("a card never drops on itself", dropZoneAt(rr.left + rr.width / 2, y, "R") === null);
+    } finally {
+      host.remove();
+    }
+  });
+
+  section("pile order request", () => {
+    const savedColl = openCollection, savedGroupings = groupings, savedScan = scanActive, savedHeld = heldOrder;
+    try {
+      openCollection = { path: "E:/Photography/2026/Shoot", name: "Shoot" };
+      const G = (key, file, uuid) => ({ key, uuid, count: 1, frames: [{ filename: file, path: `E:/x/${file}` }] });
+      const list = [G("a", "a.cr3", "u-a"), G("b", "b.cr3", null)];
+
+      scanActive = true;
+      const n = sent("pile/order").length;
+      reorderTo([list[1], list[0]]);
+      ok("while grouping runs, a reorder is held, not sent", sent("pile/order").length === n && heldOrder && heldOrder.held[0][0] === "b.cr3",
+        JSON.stringify(heldOrder));
+
+      scanActive = false;
+      heldOrder = null;
+      reorderTo([list[1], list[0]]);
+      const s = sent("pile/order");
+      const last = s.length > n ? s[s.length - 1].args.payload : null;
+      ok("once grouping is done, a reorder sends the whole order",
+        last && JSON.stringify(last.order) === '[{"photo":"b.cr3"},{"pile":"u-a"}]' && last.actor === "user",
+        JSON.stringify(last));
+    } finally {
+      openCollection = savedColl;
+      groupings = savedGroupings;
+      scanActive = savedScan;
+      heldOrder = savedHeld;
+    }
+  });
+
   section("library undo", () => {
     const before = sent("history/undo").length;
     stepLibraryHistory(false);

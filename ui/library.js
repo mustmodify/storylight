@@ -574,7 +574,7 @@ const samePath = (a, b) =>
 // the open collection from the catalog (a cheap read, no clustering).
 if (window.Bus) window.Bus.on("pile/changed", async (p) => {
   if (!p || !openCollection || !samePath(p.path, openCollection.path)) return;
-  if (p.cause === "update" && pileRequestsInFlight > 0) return;
+  if ((p.cause === "update" || p.cause === "order") && pileRequestsInFlight > 0) return;
   try {
     const persisted = await invoke("library_open", { path: openCollection.path });
     groupings = scanActive ? reconcileMidScan(groupings, persisted) : persisted;
@@ -636,6 +636,85 @@ async function mergePiles(keys, preferKey) {
     }
   }
   await pileUpdate({ uuid: survivor ? survivor.uuid : null, images: files });
+}
+
+// ---------------------------------------------------------- manual order (#131/#140)
+// JW, 2026-08-29: the order the user drags the grid into persists per
+// collection and overrides capture order. A drop sends the whole new order of
+// the collection's piles and loose photos as one `pile/order` request.
+
+/// How `pile/order` names a grouping: a stored pile by uuid, a loose photo by
+/// filename. A cluster the scan hasn't stored yet has neither, so it isn't sent.
+function orderElement(g) {
+  if (g.uuid) return { pile: g.uuid };
+  if (g.frames && g.frames.length === 1) return { photo: g.frames[0].filename };
+  return null;
+}
+
+/// `list` with the groupings in `movedKeys` taken out and put back, in their
+/// own order, just before (or `after`) the grouping `targetKey`.
+function reorderGroupings(list, movedKeys, targetKey, after) {
+  const moved = list.filter((g) => movedKeys.has(g.key));
+  const rest = list.filter((g) => !movedKeys.has(g.key));
+  let i = rest.findIndex((g) => g.key === targetKey);
+  if (i < 0 || !moved.length) return list;
+  if (after) i += 1;
+  return [...rest.slice(0, i), ...moved, ...rest.slice(i)];
+}
+
+/// While grouping is still running, a reorder lives only here (JW: "keep the
+/// order info in the UI until you're done" — no entry is made for a photo
+/// grouping hasn't handled): `{ path, held }`, `held` being each grouping's
+/// filenames in the order the user left them.
+let heldOrder = null;
+
+/// Re-impose a held order on a fresh list of groupings (a partial, or the
+/// scan's result): the ones that share a photo with a held grouping take the
+/// slots those groupings fill, in the held order; the rest stay where they
+/// are. A grouping the scan rebuilt can lose its place; JW: "losing a position
+/// or three isn't as big a deal".
+function applyHeldOrder(list, held) {
+  const slotOf = (g) => held.findIndex((fs) => g.frames.some((f) => fs.includes(f.filename)));
+  const matched = list.map((g, i) => ({ g, i, s: slotOf(g) })).filter((m) => m.s >= 0);
+  const sorted = [...matched].sort((a, b) => a.s - b.s);
+  const out = [...list];
+  matched.forEach((m, k) => {
+    out[m.i] = sorted[k].g;
+  });
+  return out;
+}
+
+/// Show `next` as the collection's order, and keep it: sent now, or held until
+/// the grouping scan is done.
+async function reorderTo(next) {
+  if (!openCollection) return;
+  const path = openCollection.path;
+  groupings = next;
+  groupingsCache.set(path, groupings);
+  renderCollectionLive();
+  if (scanActive) {
+    heldOrder = { path, held: next.map((g) => g.frames.map((f) => f.filename)) };
+    return;
+  }
+  await sendOrder(path, next);
+}
+
+/// Send `list`'s order as one `pile/order` request and adopt the reply.
+async function sendOrder(path, list) {
+  const order = list.map(orderElement).filter(Boolean);
+  pileRequestsInFlight++;
+  try {
+    const persisted = await Bus.request("pile/order", { path, order, actor: "user" });
+    if (Array.isArray(persisted) && openCollection && samePath(openCollection.path, path) && !scanActive) {
+      groupings = persisted;
+      groupingsCache.set(path, groupings);
+      renderCollectionLive();
+    }
+  } catch (e) {
+    slog(`reorder failed: ${e}`, "error");
+  } finally {
+    pileRequestsInFlight--;
+  }
 }
 
 /// `focusFrame`, if given (a filename), opens that frame's stack drawer as
@@ -765,10 +844,16 @@ async function enterCollection(c, focusFrame) {
     // Only this visit's own entry: a later visit may have replaced it.
     if (inflightScans.get(c.path) === gen) inflightScans.delete(c.path);
     afterGrouping(c.path);
-    groupingsCache.set(c.path, result);
+    let ready = result;
+    if (heldOrder && samePath(heldOrder.path, c.path)) {
+      ready = applyHeldOrder(result, heldOrder.held);
+      heldOrder = null;
+      sendOrder(c.path, ready);
+    }
+    groupingsCache.set(c.path, ready);
     if (!here()) return; // user moved on
     scanActive = false;
-    groupings = result;
+    groupings = ready;
     slog(`collection ready: ${c.name} — ${groupings.length} groupings in ${Math.round(performance.now() - t)} ms (ui)`);
     if (document.querySelector(".stack-loupe")) pendingRegroup = true;
     else renderCollectionLive();
@@ -867,7 +952,10 @@ listen("library://scan-partial", (ev) => {
   const p = ev.payload || {};
   if (p.scanId !== scanGen || !scanActive) return;
   if (!Array.isArray(p.groupings) || !p.groupings.length) return;
-  groupings = p.groupings;
+  groupings =
+    heldOrder && openCollection && samePath(heldOrder.path, openCollection.path)
+      ? applyHeldOrder(p.groupings, heldOrder.held)
+      : p.groupings;
   if (openCollection) groupingsCache.set(openCollection.path, groupings); // for instant re-entry
   if (document.querySelector(".stack-loupe")) {
     // Don't yank a loupe out from under the user mid-cull; catch up on close.
@@ -2649,6 +2737,34 @@ window.addEventListener("pointerup", () => {
   }
 });
 
+/// What a drop at (x, y) would do for the dragged grouping `key`: `{ merge }`
+/// (the stack under the cursor, as before), `{ card, after }` (insert beside a
+/// grid card: its outer quarter on either side, or the gap next to it), or null.
+function dropZoneAt(x, y, key) {
+  const at = (px) => {
+    const el = document.elementFromPoint(px, y);
+    return el && el.closest ? el.closest(".grouping") : null;
+  };
+  const under = document.elementFromPoint(x, y);
+  const card = under && under.closest ? under.closest(".grouping") : null;
+  if (card) {
+    if (card.dataset.key === key) return null;
+    const r = card.getBoundingClientRect();
+    const fx = (x - r.left) / Math.max(1, r.width);
+    if (fx < 0.25) return { card, after: false };
+    if (fx > 0.75) return { card, after: true };
+    const merge = under.closest(".stack");
+    return merge ? { merge } : null;
+  }
+  // In the gap between two cards: insert beside the nearer one.
+  if (!under || !under.closest || !under.closest(".groupings")) return null;
+  const left = at(x - 16);
+  if (left && left.dataset.key !== key) return { card: left, after: true };
+  const right = at(x + 16);
+  if (right && right.dataset.key !== key) return { card: right, after: false };
+  return null;
+}
+
 function wireStackDrag(g, stack) {
   if (!stack) return;
 
@@ -2692,9 +2808,10 @@ function wireStackDrag(g, stack) {
 
     // The ghost sits under the cursor, so hide it while hit-testing.
     dragState.ghost.style.display = "none";
-    const under = document.elementFromPoint(e.clientX, e.clientY);
+    const hit = dropZoneAt(e.clientX, e.clientY, g.key);
     dragState.ghost.style.display = "";
-    const targetStack = under && under.closest ? under.closest(".stack") : null;
+    const targetStack = hit && hit.merge ? hit.merge : null;
+    const insert = hit && hit.card ? hit : null;
 
     if (dragState.target && dragState.target !== targetStack) {
       dragState.target.classList.remove("drop-target");
@@ -2703,6 +2820,17 @@ function wireStackDrag(g, stack) {
     if (targetStack && targetStack !== stack) {
       targetStack.classList.add("drop-target");
       dragState.target = targetStack;
+    }
+    // Near a card's edge (or in the gap beside it) the drop is an
+    // insertion, shown as a bar in the gap, not a merge.
+    const same = (a, b) => a && b && a.card === b.card && a.after === b.after;
+    if (dragState.insert && !same(dragState.insert, insert)) {
+      dragState.insert.card.classList.remove("insert-before", "insert-after");
+      dragState.insert = null;
+    }
+    if (insert) {
+      insert.card.classList.add(insert.after ? "insert-after" : "insert-before");
+      dragState.insert = insert;
     }
   });
 
@@ -2716,6 +2844,7 @@ function wireStackDrag(g, stack) {
     stack.classList.remove("dragging");
     if (state.ghost) state.ghost.remove();
     if (state.target) state.target.classList.remove("drop-target");
+    if (state.insert) state.insert.card.classList.remove("insert-before", "insert-after");
 
     // A scan partial that arrived mid-drag was held back; apply it now,
     // unless this drag is about to re-render anyway by merging.
@@ -2732,6 +2861,20 @@ function wireStackDrag(g, stack) {
       // open into the loupe. (#129)
       if (g.count === 1 && g.frames[0]) openInDevelop(g.frames[0].path, g);
       else expandStack(g, stack);
+      return;
+    }
+    if (state.insert) {
+      const moved = new Set([g.key]);
+      // A dragged member of a selection brings the rest of the selection along.
+      if (selectedGroupings.has(g.key)) selectedGroupings.forEach((k) => moved.add(k));
+      const targetKey = state.insert.card.dataset.key;
+      if (!targetKey || moved.has(targetKey)) {
+        applyDeferred();
+        return;
+      }
+      pendingRegroup = false;
+      await reorderTo(reorderGroupings(groupings, moved, targetKey, state.insert.after));
+      selectedGroupings.clear();
       return;
     }
     if (!state.target) {

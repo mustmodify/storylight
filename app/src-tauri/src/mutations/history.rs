@@ -22,6 +22,7 @@ use super::flag::{self, Change, Recorded};
 use super::cover::{self, CoverEdit};
 use super::develop::{self, DevelopStep};
 use super::name::{self, Rename};
+use super::order;
 use super::pile::{self, PileEdit};
 
 pub const UNDO: &str = "history/undo";
@@ -180,6 +181,29 @@ pub fn step(cat: &Catalog, scope: &str, redo: bool, actor: Actor) -> anyhow::Res
                         (false, Some(prev)) => tx.set_last_change(&pile::key(u), pile::FIELD, &prev)?,
                         (false, None) => tx.clear_last_change(&pile::key(u), pile::FIELD)?,
                     }
+                }
+                tx.history_set_state(e.id, !redo)?;
+                Ok(Outcome::Applied { label: e.label, effect: Effect::Piles { collection: edit.collection } })
+            }
+            order::TOPIC => {
+                let edit: order::OrderEdit = serde_json::from_str(&e.changes)?;
+                let key = order::key(&edit.collection);
+                let coll = tx.collection_row(&edit.collection)?;
+                // JW's message-id check, and a state check: the positions must
+                // still be exactly what this step left (a regroup or a later
+                // pile edit changes them without this history).
+                let now = tx.last_change(&key, order::FIELD)?;
+                let expect_msg = if redo { edit.prev_msg.clone() } else { Some(e.msg_id.clone()) };
+                let (expect, target) = if redo { (&edit.before, &edit.after) } else { (&edit.after, &edit.before) };
+                if now != expect_msg || tx.positions(coll)? != *expect {
+                    tx.history_remove(e.id)?;
+                    return Ok(Outcome::Conflict { label: e.label, paths: vec![key] });
+                }
+                tx.set_positions(coll, target)?;
+                match (redo, edit.prev_msg) {
+                    (true, _) => tx.set_last_change(&key, order::FIELD, &e.msg_id)?,
+                    (false, Some(prev)) => tx.set_last_change(&key, order::FIELD, &prev)?,
+                    (false, None) => tx.clear_last_change(&key, order::FIELD)?,
                 }
                 tx.history_set_state(e.id, !redo)?;
                 Ok(Outcome::Applied { label: e.label, effect: Effect::Piles { collection: edit.collection } })
@@ -382,6 +406,29 @@ mod tests {
 
         assert!(matches!(step(&c, LIBRARY, true, Actor::User).unwrap(), Outcome::Applied { .. }));
         assert_eq!(state(&c), [(new, files(&["a.cr3", "b.cr3"]), false)]);
+    }
+
+    /// A reorder places the collection's piles; undo puts back the positions
+    /// exactly (never placed again), and redo replays it.
+    #[test]
+    fn a_reorder_undoes_to_unplaced_and_redoes() {
+        use storylight_catalog::Element;
+        let (c, x, y) = two_piles("pile-order");
+        let positions = || c.positions_of(COLL).unwrap();
+        let unplaced = positions();
+        assert!(unplaced.iter().all(|(_, p)| p.is_none()), "nothing placed yet");
+
+        assert!(order::set(&c, "m1", COLL, &[Element::Pile(y.clone()), Element::Pile(x.clone())], Actor::User).unwrap());
+        let placed = positions();
+        let pos = |u: &str| placed.iter().find(|(e, _)| *e == Element::Pile(u.into())).unwrap().1.unwrap();
+        assert!(pos(&y) < pos(&x), "y now comes first");
+        assert!(!order::set(&c, "m2", COLL, &[Element::Pile(y.clone()), Element::Pile(x.clone())], Actor::User).unwrap(),
+            "the same order again changes nothing");
+
+        assert!(matches!(step(&c, LIBRARY, false, Actor::User).unwrap(), Outcome::Applied { .. }));
+        assert_eq!(positions(), unplaced);
+        assert!(matches!(step(&c, LIBRARY, true, Actor::User).unwrap(), Outcome::Applied { .. }));
+        assert_eq!(positions(), placed);
     }
 
     /// Dissolving a pile leaves its photos loose: placed, so grouping leaves

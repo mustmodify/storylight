@@ -89,7 +89,10 @@ MCP update_frame ── bus().call("flag/set", …) ─────────�
    `pile/name` (names row + the pile's own name). Undo checks JW's message ids
    *and* that the piles/name still look as the step left them, because
    re-clustering and Reset rewrite piles outside the history. Also done:
-   `cover/set` (pin/unpin, fact `collection/cover`) and `pile/reset` (Reset to
+   `pile/order` (2026-08-29: the collection's whole new order of piles and
+   loose photos; undo puts back every position exactly, fact `pile/changed`
+   with cause `order`), `cover/set` (pin/unpin, fact `collection/cover`) and
+   `pile/reset` (Reset to
    drafts — the whole collection's piles recorded, so one undo brings every
    kept pile back; the legacy merge/split rule rows it clears are not restored).
    The dead merge/split commands (#43) are deleted. Bus health: drops and slow

@@ -616,6 +616,25 @@ impl CatalogTx<'_> {
         Ok(())
     }
 
+    /// The positions of collection `coll`'s piles and loose photos (see
+    /// [`Element`]), sorted by element.
+    pub fn positions(&self, coll: i64) -> Result<Vec<(Element, Option<i64>)>> {
+        positions_in(&self.tx, coll)
+    }
+
+    /// Set positions exactly as given (an undo puts back `None`s too).
+    pub fn set_positions(&self, coll: i64, items: &[(Element, Option<i64>)]) -> Result<()> {
+        set_positions_in(&self.tx, coll, items)
+    }
+
+    /// Place `order`'s elements in that order, spaced so a later insert has
+    /// room. Elements not listed keep their position.
+    pub fn set_order(&self, coll: i64, order: &[Element]) -> Result<()> {
+        let items: Vec<(Element, Option<i64>)> =
+            order.iter().enumerate().map(|(i, el)| (el.clone(), Some((i as i64 + 1) * ORDER_GAP))).collect();
+        set_positions_in(&self.tx, coll, &items)
+    }
+
     /// The id of a registered collection, by canonical path (keep-case).
     pub fn collection_row(&self, collection_path: &str) -> Result<i64> {
         self.collection_id(collection_path)
@@ -818,8 +837,8 @@ impl CatalogTx<'_> {
         let coll = Catalog::collection_for_photo(&self.tx, &key);
         self.tx.execute(
             &format!(
-                "INSERT INTO photos(path, collection_id, filename, captured_at)
-                 VALUES(?1, ?2, ?3, ?4)
+                "INSERT INTO photos(path, collection_id, filename, captured_at, edited_at)
+                 VALUES(?1, ?2, ?3, ?4, 0)
                  ON CONFLICT(path) DO UPDATE SET
                    collection_id=COALESCE(photos.collection_id, excluded.collection_id),
                    captured_at=COALESCE({}, excluded.captured_at)",
@@ -851,8 +870,8 @@ impl CatalogTx<'_> {
             .unwrap_or_else(|| key.clone());
         let coll = Catalog::collection_for_photo(&self.tx, &key);
         self.tx.execute(
-            "INSERT INTO photos(path, collection_id, filename, camera_model, exif, captured_at, width, height)
-             VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+            "INSERT INTO photos(path, collection_id, filename, camera_model, exif, captured_at, width, height, edited_at)
+             VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 0)
              ON CONFLICT(path) DO UPDATE SET
                camera_model=excluded.camera_model,
                exif=excluded.exif,
@@ -874,8 +893,8 @@ impl CatalogTx<'_> {
             .unwrap_or_else(|| key.clone());
         let coll = Catalog::collection_for_photo(&self.tx, &key);
         self.tx.execute(
-            "INSERT INTO photos(path, collection_id, filename, stats)
-             VALUES(?1, ?2, ?3, ?4)
+            "INSERT INTO photos(path, collection_id, filename, stats, edited_at)
+             VALUES(?1, ?2, ?3, ?4, 0)
              ON CONFLICT(path) DO UPDATE SET stats=excluded.stats",
             params![key, coll, filename, stats_json],
         )?;
@@ -1262,11 +1281,11 @@ impl Catalog {
         Ok(())
     }
 
-    /// The collection whose path is the longest prefix of `photo_path`
-    /// (case-insensitive, at a path-separator boundary).
+    /// The collection that is `photo_path`'s own folder (case-insensitive; a
+    /// drive-root collection is stored with its trailing '/').
     fn collection_for_photo(conn: &Connection, photo_path: &str) -> Option<i64> {
         let folder = pathkey::parent(&pathkey::canon(photo_path))?.to_string();
-        conn.query_row("SELECT id FROM collections WHERE lower(path) = ?1", [folder], |r| r.get(0))
+        conn.query_row("SELECT id FROM collections WHERE rtrim(lower(path), '/') = ?1", [folder], |r| r.get(0))
             .optional()
             .ok()
             .flatten()
@@ -1290,7 +1309,7 @@ impl Catalog {
             .map(|f| f.to_string_lossy().into_owned())
             .unwrap_or_else(|| path.to_string());
         self.writer().execute(
-            "INSERT INTO photos(path, filename, decode_error) VALUES(?1, ?2, ?3)
+            "INSERT INTO photos(path, filename, decode_error, edited_at) VALUES(?1, ?2, ?3, 0)
              ON CONFLICT(path) DO UPDATE SET decode_error=excluded.decode_error",
             params![key, filename, reason],
         )?;
@@ -1530,6 +1549,23 @@ impl Catalog {
             }
             Ok(())
         })
+    }
+
+    /// The positions of a collection's piles and loose photos, `None` where
+    /// never placed. Empty for an unregistered collection.
+    pub fn positions_of(&self, collection_path: &str) -> Result<Vec<(Element, Option<i64>)>> {
+        let conn = self.reader();
+        let coll: Option<i64> = conn
+            .query_row(
+                "SELECT id FROM collections WHERE path=?1",
+                [pathkey::canon_keep_case(collection_path)],
+                |r| r.get(0),
+            )
+            .optional()?;
+        match coll {
+            Some(c) => positions_in(&conn, c),
+            None => Ok(vec![]),
+        }
     }
 
     /// The collection's photos that have an entry, lowercased filenames: the
@@ -2746,7 +2782,7 @@ fn photo_id(conn: &rusqlite::Connection, coll: i64, filename: &str) -> Result<i6
     let coll_path: String = conn.query_row("SELECT path FROM collections WHERE id=?1", [coll], |r| r.get(0))?;
     let key = pathkey::canon(&pathkey::join(&coll_path, filename));
     conn.execute(
-        "INSERT INTO photos(path, collection_id, filename) VALUES(?1, ?2, ?3)
+        "INSERT INTO photos(path, collection_id, filename, edited_at) VALUES(?1, ?2, ?3, 0)
          ON CONFLICT(path) DO UPDATE SET
            collection_id=COALESCE(photos.collection_id, excluded.collection_id),
            filename=excluded.filename",
@@ -2796,6 +2832,75 @@ pub(crate) fn set_members(conn: &rusqlite::Connection, pile_id: i64, files: &[St
                parent_kind='pile', parent_id=excluded.parent_id, position=excluded.position",
             params![pile_id, id, pos as i64],
         )?;
+    }
+    Ok(())
+}
+
+/// The spacing between positions [`CatalogTx::set_order`] writes, so a later
+/// insert between two neighbours fits without renumbering.
+pub const ORDER_GAP: i64 = 1024;
+
+/// A top-level element of a collection: a pile, by uuid, or a loose photo, by
+/// filename. Serialised as `{"pile": uuid}` / `{"photo": filename}`.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Element {
+    Pile(String),
+    Photo(String),
+}
+
+/// The positions of a collection's top-level elements (its piles and loose
+/// photos), `None` where never placed. Sorted by element, so two readings of
+/// the same state compare equal.
+fn positions_in(conn: &rusqlite::Connection, coll: i64) -> Result<Vec<(Element, Option<i64>)>> {
+    let mut st = conn.prepare_cached(
+        "SELECT e.child_kind, p.uuid, ph.filename, e.position FROM entries e
+         LEFT JOIN piles p ON e.child_kind = 'pile' AND p.id = e.child_id
+         LEFT JOIN photos ph ON e.child_kind = 'photo' AND ph.id = e.child_id
+         WHERE e.parent_kind = 'collection' AND e.parent_id = ?1",
+    )?;
+    let rows = st.query_map([coll], |r| {
+        Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?, r.get::<_, Option<String>>(2)?, r.get(3)?))
+    })?;
+    let mut out = Vec::new();
+    for row in rows {
+        let (kind, uuid, filename, pos) = row?;
+        let el = match (kind.as_str(), uuid, filename) {
+            ("pile", Some(u), _) => Element::Pile(u),
+            ("photo", _, Some(f)) => Element::Photo(f),
+            _ => continue,
+        };
+        out.push((el, pos));
+    }
+    out.sort();
+    Ok(out)
+}
+
+/// Set the position of each listed top-level element of `coll`. An element
+/// that isn't one (a photo inside a pile, or one grouping hasn't handled) is
+/// left alone: no entry is made for it.
+fn set_positions_in(conn: &rusqlite::Connection, coll: i64, items: &[(Element, Option<i64>)]) -> Result<()> {
+    for (el, pos) in items {
+        match el {
+            Element::Pile(u) => {
+                conn.execute(
+                    "UPDATE entries SET position = ?3
+                     WHERE child_kind = 'pile' AND parent_kind = 'collection' AND parent_id = ?2
+                       AND child_id = (SELECT id FROM piles WHERE uuid = ?1)",
+                    params![u, coll, pos],
+                )?;
+            }
+            Element::Photo(f) => {
+                if let Some(id) = photo_id_if_any(conn, coll, f)? {
+                    conn.execute(
+                        "UPDATE entries SET position = ?3
+                         WHERE child_kind = 'photo' AND child_id = ?1
+                           AND parent_kind = 'collection' AND parent_id = ?2",
+                        params![id, coll, pos],
+                    )?;
+                }
+            }
+        }
     }
     Ok(())
 }
