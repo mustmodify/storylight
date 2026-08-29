@@ -13,6 +13,15 @@ This is a queue, not a log.
 
 ## JW's own decisions, relayed by sessions (2026-08-23) — recorded, being built
 
+- **How work is sent, in JW's order of preference** (JW, 2026-08-29, relayed
+  by render-prep): *"I'm ok with this but my preference is (a) send and forget
+  (b) direct message and forget (c) anything resulting in waiting / blocking /
+  locking."* (a) is a bus `publish`; (b) a bus `request` to the one receiver
+  without waiting, the result arriving later as its own message; (c) is a
+  last resort. Also: *"even a messaging bus should seriously avoid locking
+  while waiting for a response."* In CONTRIBUTING 6b. Applied: grouping
+  (TODO #168) sends its request as (b) and everything after it, heartbeats
+  included, as (a); the waiting `Bus.request` in ui/bus.js is TODO #169.
 - **Grouping is complete when the folder hasn't changed** (JW, 2026-08-29,
   relayed by the reviewer session): *"create an entry in the db like
   'finished_grouping_set' and create a hash key… Only set that value once it's
@@ -293,7 +302,7 @@ adversarial pros and cons and make a decision, but don't consider how much
 work it is", then, correcting my first design: "no replies. Send and forget.
 Later you may get a response."
 
-- **Decision: grouping is driven by published messages, never awaited**
+- **Decision: grouping is driven by messages, never awaited** (a direct message for the request, broadcasts for everything after it, per JW's order of preference above)
   (TODO #168): the UI publishes `grouping/ensure`; one owner per folder does
   the work and later publishes progress, partials and `grouping/done`. For:
   one owner per folder makes duplicate scans impossible by construction (the

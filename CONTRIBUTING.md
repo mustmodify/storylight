@@ -275,12 +275,28 @@ So:
   synchronous. Adding to the list needs a reason a reviewer can check.
 - **The window thread receives requests and passes them on.** It never does
   the work and never *waits* for it.
-- **Messaging means send and forget** (JW, 2026-08-29: "no replies. Send and
-  forget. Later you may get a response."). The sender publishes and awaits
-  nothing; the receiver does the work and any result arrives later as its own
-  message, correlated by an id. No awaited request/reply for new work; the
-  older `Bus.request` paths predate this. The receiver owns dedupe and
-  ordering, and a repeated message is harmless.
+- **How to send work, in JW's order of preference** (2026-08-29):
+  1. **Send and forget**: `publish` a message; whoever cares listens. For
+     facts and for work any listener may pick up, where a lost message is
+     recovered (re-sent, or re-derived on the next visit).
+  2. **Direct message and forget**: `request` to the topic's one receiver,
+     and don't wait; the result arrives later as its own message
+     (`<topic>/done` / `<topic>/failed`, `reply_to` = the request id, or a
+     message about the subject). For work exactly one owner must do and that
+     must not be lost (requests are never dropped and run in order).
+  3. **Anything that waits, blocks or locks** (`bus_await`, `Bus::call`,
+     `PendingReply::wait`, an awaited invoke of slow work): last resort, only
+     where the caller truly can't continue without the answer (an MCP tool
+     call, whose client is itself waiting), and never on the window thread.
+  JW: "I'm ok with this but my preference is (a) send and forget (b) direct
+  message and forget (c) anything resulting in waiting / blocking / locking."
+  The existing `Bus.request` in ui/bus.js still waits (`bus_await` parks a
+  thread for up to 30 s per request): TODO #169.
+- **The receiver owns dedupe and ordering**, and a repeated message is
+  harmless. A receiver that merges repeats (one job per folder) must
+  correlate its results by **subject** (the folder), or answer every id that
+  joined; correlating by the first sender's id strands everyone who joined
+  later (TODO #168, review of 9708e98).
 - **A result someone waits to see gets a liveness check** (JW: "an
   under-the-wire check or a heartbeat / timeout / log the timeout"): the
   receiver publishes at least every couple of seconds while it works; the
