@@ -296,6 +296,37 @@ fn sensor_rect(r: [f32; 4], extent: [u32; 2], margin: f32) -> Option<[u32; 4]> {
     (x1 > x0 && y1 > y0).then(|| [x0 as u32, y0 as u32, (x1 - x0) as u32, (y1 - y0) as u32])
 }
 
+fn area(r: [u32; 4]) -> u64 {
+    r[2] as u64 * r[3] as u64
+}
+
+/// Whether the current full-resolution window `have` can serve `need`: it
+/// covers it, and is no more than four times its area. Zooming in a level
+/// quarters the area needed, so this rebuilds a smaller window on each zoom
+/// in, while a pan (same area) keeps reusing it.
+fn reuse_window(have: [u32; 4], need: [u32; 4]) -> bool {
+    contains(have, need) && area(need) * 4 >= area(have)
+}
+
+/// True for a plain 2×2 Bayer mosaic: one red, one blue and two green
+/// photosites, repeating every two. The full-resolution pass (Malvar-He-Cutler)
+/// is only correct for that; X-Trans, four-colour and monochrome sensors keep
+/// the working image at every zoom.
+fn is_bayer_2x2(cfa: &rawler::CFA) -> bool {
+    if cfa.width == 0 || !cfa.is_rgb() {
+        return false;
+    }
+    let mut count = [0; 3];
+    for (row, col) in [(0, 0), (0, 1), (1, 0), (1, 1)] {
+        match cfa.color_at(row, col) {
+            c @ 0..=2 => count[c] += 1,
+            _ => return false,
+        }
+    }
+    // The pattern is stored repeated over 48×48, so any period shows up here.
+    count == [1, 2, 1] && (0..48).all(|r| (0..48).all(|c| cfa.color_at(r, c) == cfa.color_at(r % 2, c % 2)))
+}
+
 fn contains(outer: [u32; 4], inner: [u32; 4]) -> bool {
     outer[0] <= inner[0]
         && outer[1] <= inner[1]
@@ -361,6 +392,9 @@ pub struct DecodedRaw {
     w: u32,
     h: u32,
     uniform: DemosaicUniform,
+    /// A plain 2×2 Bayer mosaic (`is_bayer_2x2`): only then is the Bayer plane
+    /// kept for full-resolution zoom.
+    bayer_2x2: bool,
     look_data: Vec<f32>,
     orientation: u32,
     profile_name: String,
@@ -746,6 +780,12 @@ const PARAMS_FLOATS: usize = 56;
 /// How far past the visible area a full-resolution window reaches on each
 /// side, as a fraction of that area: room to pan before it is rebuilt.
 const DETAIL_MARGIN: f32 = 0.125;
+
+/// The most photosites a full-resolution window may hold: 24 MP, ~192 MB as
+/// Rgba16Float. A pane that needs more (a big display barely past 1:1 on a
+/// 45 MP raw) drops the margin, and past that shows the working image, which
+/// at that magnification is close to 1:1 anyway.
+const DETAIL_MAX_PX: u64 = 24_000_000;
 
 /// One rectangle of the viewport and the part of the photo it shows — the zoom
 /// trail's building block. With no panes the viewport is one pane showing the
@@ -1193,22 +1233,32 @@ impl Viewport {
 
     /// Make sure the sensor area under `need` (0..1 over the working image)
     /// is demosaiced at full resolution, and return the window's rect in the
-    /// same units for the display shader. A window that already covers `need`
-    /// is kept; otherwise a new one is built around it with `DETAIL_MARGIN` to
-    /// spare, so a pan rebuilds it only now and then. None for a non-raw or
-    /// an empty area.
+    /// same units for the display shader.
+    ///
+    /// The current window is kept while it covers `need` and is not more than
+    /// four times bigger than it (`reuse_window`); otherwise it is freed first,
+    /// so two windows never hold memory at once, and a new one is built around
+    /// `need` with `DETAIL_MARGIN` to spare. None — show the working image —
+    /// for a non-Bayer or non-raw image, an empty area, an area past
+    /// `DETAIL_MAX_PX`, or an allocation the GPU refuses.
     fn ensure_detail(&mut self, need: [f32; 4]) -> Option<[f32; 4]> {
         let img = self.image.as_ref()?;
-        let (bayer, uniform) = img.sensor.as_ref()?;
+        let (bayer, uniform) = img.sensor.clone()?;
+        let working = img.view.clone();
         let extent = [img.width * 2, img.height * 2];
         let needed = sensor_rect(need, extent, 0.0)?;
         let rect = match &self.detail {
-            Some(d) if contains(d.rect, needed) => d.rect,
+            Some(d) if reuse_window(d.rect, needed) => d.rect,
             _ => {
-                let rect = sensor_rect(need, extent, DETAIL_MARGIN)?;
-                let texture = self.demosaic_window(bayer, *uniform, rect);
+                self.drop_detail();
+                if area(needed) > DETAIL_MAX_PX {
+                    return None;
+                }
+                let roomy = sensor_rect(need, extent, DETAIL_MARGIN)?;
+                let rect = if area(roomy) <= DETAIL_MAX_PX { roomy } else { needed };
+                let texture = self.demosaic_window(&bayer, uniform, rect)?;
                 let view = texture.create_view(&Default::default());
-                self.bind_group = Some(self.display_bind(&img.view, &view));
+                self.bind_group = Some(self.display_bind(&working, &view));
                 self.detail = Some(Detail { texture, rect });
                 rect
             }
@@ -1230,8 +1280,12 @@ impl Viewport {
 
     /// Demosaic `rect` (photosites: origin + size) of the Bayer plane at full
     /// resolution into a new texture. Submitted, not waited on: the queue runs
-    /// it before the render pass that samples it.
-    fn demosaic_window(&self, bayer: &wgpu::Texture, uniform: DemosaicUniform, rect: [u32; 4]) -> wgpu::Texture {
+    /// it before the render pass that samples it. None if the GPU cannot
+    /// allocate the texture; the caller shows the working image instead,
+    /// rather than wgpu's default of panicking on an uncaptured error.
+    fn demosaic_window(&self, bayer: &wgpu::Texture, uniform: DemosaicUniform, rect: [u32; 4]) -> Option<wgpu::Texture> {
+        self.device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
+        self.device.push_error_scope(wgpu::ErrorFilter::Validation);
         let texture = self.device.create_texture(&wgpu::TextureDescriptor {
             label: Some("detail-image"),
             size: wgpu::Extent3d { width: rect[2], height: rect[3], depth_or_array_layers: 1 },
@@ -1242,6 +1296,14 @@ impl Viewport {
             usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::STORAGE_BINDING,
             view_formats: &[],
         });
+        // Checked before the texture is used anywhere: an invalid texture in a
+        // bind group would raise a second error, outside these scopes.
+        let invalid = pollster::block_on(self.device.pop_error_scope());
+        let out_of_memory = pollster::block_on(self.device.pop_error_scope());
+        if let Some(e) = invalid.or(out_of_memory) {
+            eprintln!("full-resolution window {rect:?} not allocated, showing the working image: {e}");
+            return None;
+        }
         let u = DemosaicUniform { window: rect, ..uniform };
         self.queue.write_buffer(&self.demosaic.params_buf, 0, bytemuck::bytes_of(&u));
         let bayer_view = bayer.create_view(&Default::default());
@@ -1269,7 +1331,7 @@ impl Viewport {
             pass.dispatch_workgroups(rect[2].div_ceil(16), rect[3].div_ceil(16), 1);
         }
         self.queue.submit([encoder.finish()]);
-        texture
+        Some(texture)
     }
 
     /// Decode a raw file, upload the Bayer plane, and demosaic it on the GPU
@@ -1358,6 +1420,7 @@ impl Viewport {
         let profile_ms = t_profile.elapsed().as_secs_f32() * 1000.0;
         let (look_data, _) = pack_look(&prof);
         let uniform = demosaic_uniform(&raw, w, h, &prof);
+        let bayer_2x2 = is_bayer_2x2(&raw.camera.cfa);
         // Own the Bayer plane by moving it out of `raw` (done last, after the
         // borrows above) so it costs a move, not a 93 MB clone.
         let bayer: Vec<u16> = match raw.data {
@@ -1371,6 +1434,7 @@ impl Viewport {
             w,
             h,
             uniform,
+            bayer_2x2,
             look_data,
             orientation,
             profile_name: prof.name.clone(),
@@ -1398,9 +1462,10 @@ impl Viewport {
         self.demosaic.upload_look(&self.device, &self.queue, &d.look_data);
         self.queue.write_buffer(&self.demosaic.params_buf, 0, bytemuck::bytes_of(&d.uniform));
 
-        // The full-resolution Bayer plane. It stays on the GPU with the image
-        // (~93 MB for 45 MP) so a zoomed-in view can demosaic its window at
-        // full resolution without decoding the file again.
+        // The full-resolution Bayer plane. For a 2×2 Bayer sensor it stays on
+        // the GPU with the image (~93 MB for 45 MP) so a zoomed-in view can
+        // demosaic its window at full resolution without decoding the file
+        // again; otherwise it is dropped once the working image is built.
         let t = Instant::now();
         let bayer_tex = self.device.create_texture(&wgpu::TextureDescriptor {
             label: Some("bayer-plane"),
@@ -1542,7 +1607,7 @@ impl Viewport {
             width: w,
             height: h,
             orientation,
-            sensor: Some((bayer_tex, d.uniform)),
+            sensor: d.bayer_2x2.then(|| (bayer_tex, d.uniform)),
         });
         self.detail = None;
         // The full render is ready — retire the embedded preview and free its
@@ -2750,6 +2815,34 @@ mod tests {
         let edge = sensor_rect([0.875, 0.0, 0.25, 0.125], extent, 0.0).unwrap();
         assert_eq!(edge[0] + edge[2], 8000);
         assert_eq!(sensor_rect([1.0, 0.0, 0.0, 0.0], extent, 0.0), None);
+    }
+
+    /// A window is reused while panning, rebuilt smaller on each zoom in, and
+    /// rebuilt when the view leaves it.
+    #[test]
+    fn the_full_resolution_window_follows_the_zoom() {
+        let extent = [8192, 5464];
+        let at = |x: f32, y: f32, size: f32| sensor_rect([x, y, size, size], extent, 0.0).unwrap();
+        let window = sensor_rect([0.25, 0.25, 0.5, 0.5], extent, DETAIL_MARGIN).unwrap();
+        assert!(reuse_window(window, at(0.25, 0.25, 0.5)), "the view it was built for");
+        assert!(reuse_window(window, at(0.2, 0.22, 0.5)), "a small pan");
+        assert!(!reuse_window(window, at(0.4, 0.4, 0.5)), "panned out of it");
+        assert!(!reuse_window(window, at(0.375, 0.375, 0.25)), "zoomed in a level: rebuild smaller");
+        assert!(!reuse_window(window, at(0.0, 0.0, 1.0)), "zoomed out past it");
+        // Never more than the cap, margin or not.
+        assert!(area(window) <= DETAIL_MAX_PX);
+    }
+
+    /// Only a 2×2 Bayer sensor gets the full-resolution pass.
+    #[test]
+    fn only_a_bayer_mosaic_is_demosaiced_at_full_resolution() {
+        for pat in ["RGGB", "BGGR", "GRBG", "GBRG"] {
+            assert!(is_bayer_2x2(&rawler::CFA::new(pat)), "{pat}");
+        }
+        let xtrans = "GGRGGBGGBGGRBRGRBGGGBGGRGGRGGBRBGBRG";
+        assert!(!is_bayer_2x2(&rawler::CFA::new(xtrans)), "X-Trans");
+        assert!(!is_bayer_2x2(&rawler::CFA::new("RGBE")), "four-colour");
+        assert!(!is_bayer_2x2(&rawler::CFA::new("")), "monochrome / no CFA");
     }
 
     /// The GPU shader must reconstruct blown highlights exactly like the CPU: a

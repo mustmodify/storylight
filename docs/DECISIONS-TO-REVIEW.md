@@ -155,15 +155,21 @@ the deepest zoom). Built TODO #146 step 2. All of these are zoomres's choices.
   (magnification > 1), not only at "1:1".** Why: any enlargement of the
   half-res image is where softness starts. Reverse: the `magnification > 1.0`
   test in `Viewport::render`.
-- **The Bayer plane stays on the GPU for every open raw (~93 MB VRAM), not only
-  once zoomed.** Why: zooming in then needs no re-decode or re-upload; the
-  alternative is keeping it on the CPU side and uploading on first zoom
-  (~100 ms). Reverse: `ImagePlane::sensor`.
-- **The window reaches 12.5% past the visible area on each side.** Why: a
-  rebuild is one compute dispatch, so a small margin costs little time and
-  saves memory. On a 45 MP R5 the window is about 145 MB at 2× (the easel shows
-  about a quarter of the photo), 36 MB at 4× and 9 MB at 8×; nothing at fit.
-  Reverse: `DETAIL_MARGIN`.
+- **The Bayer plane stays on the GPU for every open Bayer raw (~93 MB VRAM),
+  not only once zoomed.** Why: zooming in then needs no re-decode or
+  re-upload; the alternative is keeping it on the CPU side and uploading on
+  first zoom (~100 ms). X-Trans, four-colour and monochrome raws don't keep it
+  and get no full-resolution zoom (Malvar-He-Cutler is Bayer-only; reviewer's
+  969ecaa #5). Reverse: `ImagePlane::sensor`, `is_bayer_2x2`.
+- **The window reaches 12.5% past the visible area on each side, is capped at
+  24 MP (~192 MB), and is rebuilt smaller on each zoom in.** Why: a rebuild is
+  one compute dispatch, so a small margin costs little time and saves memory.
+  Its size follows the easel: on a 45 MP R5 and a large easel it can reach the
+  cap just past 1:1, then about a quarter of that per level deeper (~48 MB,
+  then ~12 MB). Past the cap the margin goes, and past that the pane shows the
+  working image (it is close to 1:1 there anyway). The old window is freed
+  before a new one is allocated, and a refused allocation falls back to the
+  working image instead of crashing (reviewer's 969ecaa #2/#3). Reverse: `DETAIL_MARGIN`, `DETAIL_MAX_PX`, `reuse_window`.
 - **Max zoom stays at 8× (ui-lhf's entry above), but its "why" has changed:**
   8× of the half-res image is 4× of the sensor, so each photosite is now 4×4
   screen pixels of real data rather than a stretched average. Whether to go

@@ -81,16 +81,27 @@ The protocol, agreed by the three sessions of 2026-08-23 and kept since:
 6. **The cargo slot (one build at a time, section 1) expires** (JW,
    2026-08-23: *"there should be a 'this should have been cleared by now or
    re-reserved' timeout"*). Take it with
-   `=== <time> <session>: TAKING CARGO SLOT (<what>)` and release it with
-   `CARGO SLOT FREE`. A claim lapses **15 minutes** after it was posted or last
-   renewed. If you are still building, renew it before then:
-   `STILL HOLDING CARGO SLOT (<what>)`. Once a claim has lapsed, a waiting
-   session may take the slot, but only if no `cargo` or `rustc` process is
-   running (`Get-Process cargo,rustc`), and it says whose claim it replaces:
-   `TAKING CARGO SLOT (<session>'s <time> claim lapsed)`. A build that is
-   running is never interrupted, claim or no claim. Why: on 2026-08-23 a
-   session finished its build and forgot to post FREE, and the next one could
-   only guess whether the claim was stale.
+   `=== <time> <session>: TAKING CARGO SLOT (<what>, ~<N> min)` and release
+   it with `CARGO SLOT FREE`.
+   - **A claim lapses at its own estimate, or 15 minutes after it was posted
+     if it gave none.** Estimate generously: a cold `-j 2` build is ~13 min
+     before any tests run.
+   - **Renew before every cargo command**, not only when time runs out:
+     re-read the board, then post `STILL HOLDING CARGO SLOT (<next command>,
+     ~<N> min)`. A session blocked inside a foreground cargo command cannot
+     post, so the estimate has to cover the whole command. And between two
+     commands no cargo process exists, so only a fresh claim says you aren't
+     done.
+   - **Taking over a lapsed claim** needs no build running: no `cargo` or
+     `rustc` process except rust-analyzer's own (its `cargo check` runs for
+     as long as an editor is open; `Get-CimInstance Win32_Process -Filter
+     "Name='cargo.exe'"` shows each one's `CommandLine` and
+     `ParentProcessId`). Say whose claim you replace:
+     `TAKING CARGO SLOT (<session>'s <time> claim lapsed)`.
+   - A build that is running is never interrupted, claim or no claim.
+
+   Why: on 2026-08-23 a session finished its build and forgot to post FREE,
+   and the next one could only guess whether the claim was stale.
 
 **Hot files**, the ones that collide:
 

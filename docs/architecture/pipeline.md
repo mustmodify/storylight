@@ -134,26 +134,41 @@ run the real-file parity test, which agrees within one f16 ulp).
 
 Zoomed in, the half-resolution working image would be stretched: at the
 deepest zoom one of its pixels covered several screen pixels, and the photo
-looked soft however sharp it was. So the **Bayer plane stays on the GPU** with
-the image (`ImagePlane::sensor`, ~93 MB for 45 MP), and any pane that enlarges
-the working image past 1:1 gets its visible area demosaiced at **full
-resolution** by a second entry point, `demosaic_full_cs` (Malvar-He-Cutler 5×5
-interpolation, then the same `develop` colour chain as the half-res pass).
+looked soft however sharp it was. So for a 2×2 Bayer sensor (`is_bayer_2x2`;
+X-Trans, four-colour and monochrome raws stay on the working image) the
+**Bayer plane stays on the GPU** with the image (`ImagePlane::sensor`, ~93 MB
+for 45 MP), and any pane that enlarges the working image past 1:1 gets its
+visible area demosaiced at **full resolution** by a second entry point,
+`demosaic_full_cs` (Malvar-He-Cutler 5×5 interpolation, then the same `develop`
+colour chain as the half-res pass).
 
 - `render` works out each pane's magnification (screen px per working px) and,
   through `FrameGeometry` (a mirror of the display shader's crop / straighten /
   flip / orientation mapping), which part of the image it shows.
 - `ensure_detail` keeps one window (`Detail`) covering every enlarged pane,
-  built with `DETAIL_MARGIN` (12.5% per side) to spare, so panning rebuilds it
-  only when the view leaves it. Back at fit it is dropped.
+  built with `DETAIL_MARGIN` (12.5% per side) to spare. It is reused while it
+  covers the view and is at most four times its area (`reuse_window`), so a pan
+  reuses it and each zoom in rebuilds a smaller one. The old window is freed
+  before the new one is allocated, a window is capped at `DETAIL_MAX_PX`
+  (24 MP, ~192 MB), and the allocation runs in a wgpu error scope: past the cap
+  or if the GPU refuses, the pane shows the working image instead. It is
+  dropped when nothing on screen enlarges the working image — usually fit
+  view, but fit itself can enlarge (a crop, a small raw, a 5K display).
 - The display shader's `sample_raw` reads the pixel from that window where
   `params.detail` covers it, else from the working image. Texture, Clarity,
   Dehaze and Encrisp keep reading the working image's pyramid at fixed LODs,
-  so their radii are in image space and the look matches at every zoom.
+  so their radii are in image space. Their *strength* is not quite
+  zoom-independent: the local-contrast ratio divides the pixel by its blur, and
+  a full-resolution pixel carries more fine detail and noise than a half-res
+  one, so Texture in particular grows a little stronger past the 1:1 switch.
 - Tests: `gpu_full_demosaic_matches_cpu_math` (GPU vs a CPU mirror, every CFA,
   edges and an offset window), `full_and_half_resolution_agree_on_flat_colour`
   (zooming changes detail, not the picture), `a_pane_window_maps_to_the_image_area_it_shows`,
-  `display_pipeline_matches_its_bind_layout`.
+  `the_full_resolution_window_follows_the_zoom`,
+  `only_a_bayer_mosaic_is_demosaiced_at_full_resolution`,
+  `display_pipeline_matches_its_bind_layout`. Not tested: `sample_raw`'s rect
+  mapping in a real render, or the window being built on the window thread
+  (TODO #166).
 
 The CPU `demosaic_half` remains `pub` because `slcli` reuses it for
 contact-sheet tiles; its math and the shader's must stay in lockstep.
