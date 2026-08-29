@@ -14,7 +14,7 @@ Code first; docs-only merges are lower priority.
 
 ## Code
 
-- `47e99c8` drag piles to reorder; the order persists per collection (`pile/order`, `arrange`, `dropZoneAt`, held order mid-scan), plus the 7529be9 review fixes and a `pathkey::join` drive-root fix. Author: zoom-ui.
+- `e7dcb26` fixes for the 47e99c8 review (47e99c8 itself reviewed at 23:50): edits after a reorder stay in place, grow keeps a Keep, no position ties, no-op drops send nothing, held orders per collection; a racing test temp folder fixed. Author: zoom-ui.
 - fixes for the c6e3b72 review #1-#7 (c6e3b72 itself reviewed at 23:45; this commit): making/dropping a viewport is guarded and retried with back-off, GPU errors logged, a lost device replaces the viewport; viewport://reset only once a new one exists; replies logged at 10 s and given up at 60 s, and a given-up open can't paint later; WM_SIZE redraws; queued histograms fail on a panic; previews carry the open number; the crop-tool flag is set on the render thread only. Not tried in the app; drag/open timings vs ef1883b still wanted. Author: render-prep.
 
 - fixes for the 9078f98 review #1-#4 (9078f98 itself reviewed at 23:22; this commit): a reply after the 60 s give-up is logged (tombstones) and the rejection says "no reply yet"; bus_request refuses a non-UUID id instead of replacing it; log/publish catch rejections. Author: render-prep.
