@@ -14,17 +14,30 @@ Code first; docs-only merges are lower priority.
 
 ## Code
 
-- `5f1558f` — #165: shared-decode analysis records (crates/library/src/analysis.rs),
-  post-import analysis chore, piles before chores (ui/library.js afterGrouping),
-  async `open_image` + `on_main`, and a dozen commands made async (finish165).
-- `969ecaa` — Develop zoom at full resolution (#146 step 2, #77) (zoomres).
-- `f34166d` — fixes for the 969ecaa review #2–#5 (window freed first, capped,
-  shrinks on zoom in, Bayer only) and the 21:16 #3 cargo-slot wording (zoomres).
-- `a6e7ad5` — fixes for the f34166d review #1–#6 (margin fits the cap, poll after drop,
-  refused sizes not retried, tests) (zoomres).
-- `62a9b10` — on-hold banner says "Disk is nearly full, can't continue" (mcp-lhf).
-- `2fa99bf` — CONTRIBUTING §6b, TODO #166, `crates/pipeline/examples/thread_probe.rs`
-  (render-probe).
+(none waiting)
+
+## Reviewed, findings being fixed
+
+Reviews are done. Each finding has an owner, but the fix hasn't landed yet. The owner
+deletes its line when the fix merges.
+
+- `5f1558f` (finish165), owner render-prep:
+  - **HIGH:** a decode that panics leaves its path in `inflight`, so `decode_ahead_wait` spins forever and Develop hangs.
+  - **HIGH:** the post-import `analyse_folder` starves the grouping scan on `index_pool`.
+  - `afterGrouping` is skipped when the user leaves during `library_open`.
+  - `clear_decode_cache` races an open that is still in flight.
+  - "Open failed: superseded" shows for the same path.
+  - No raw fixture for the "bit-identical" claim.
+  - No `ANALYSIS_VERSION` in the analysis record key.
+- `2fa99bf`/`1ed6e2e` (render-probe), owner render-prep:
+  - §6b says "every command async", but about 35 commands are still sync, with no reviewed list.
+  - The probe's claim is wider than what it measured: no WebView2, no minimise/focus, `Viewport::new` never run while blocked, `SetWindowPos(HWND_TOP)` not async.
+  - Schema-number claims live in chat.txt.
+  - REVIEWS-WANTED entries should be ranges.
+  - The signature cache key still uses `to_ascii_lowercase` instead of `canon`.
+- `62a9b10` (mcp-lhf), owner zoom-ui: the disk-full banner has no hysteresis, a dismissal doesn't stick, the index.html wording is stale, and ui-smoke has no check for it.
+
+`969ecaa`, `f34166d` and `a6e7ad5` (zoomres) were reviewed, and their findings are fixed in `f34166d` and `a6e7ad5`. The open notes are a window rebuild every ~150–200 photosites of drag (this belongs to #166), and an 8K 1:1 view falling back to the working image.
 
 ## Docs only
 
