@@ -2642,6 +2642,15 @@ mod tests {
         let masked = render_grey(&device, &queue, &both, w, h, [1.0, one_px[0], one_px[1], 1.0]);
         assert!((at(&masked, 8) - at(&plain, 8)).abs() < 0.003, "faint step spared: {} vs {}", at(&masked, 8), at(&plain, 8));
         assert!(at(&masked, 16) > 0.65, "strong edge still sharpened: {}", at(&masked, 16));
+
+        // Masking must not depend on exposure: the same strong edge a hundred
+        // times darker (an underexposed frame, to be pushed up later) is still
+        // an edge, and is sharpened by the same proportion.
+        let dark: Vec<f32> = strong.iter().map(|v| v * 0.01).collect();
+        let dark_plain = render_grey(&device, &queue, &dark, w, h, [0.0; 4]);
+        let dark_masked = render_grey(&device, &queue, &dark, w, h, [1.0, one_px[0], one_px[1], 1.0]);
+        let gain = at(&dark_masked, 16) / at(&dark_plain, 16);
+        assert!(gain > 1.1, "a dark frame's edge is sharpened under Masking too: x{gain}");
     }
 
     /// Label glyph packing: six 4-bit codes per float, 15 marks the end, and

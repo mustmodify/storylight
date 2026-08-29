@@ -118,6 +118,13 @@ fn decode_for_cache(
     Ok(d)
 }
 
+/// Does this file go through the raw decoder? A raw extension AND a raw
+/// container header: the header check alone (`looks_like_raw`) also accepts
+/// every TIFF, which is a finished image for `load_rgb_image`, not a raw.
+fn decodes_as_raw(p: &std::path::Path) -> bool {
+    storylight_ingest::is_raw_path(p) && storylight_ingest::looks_like_raw(p)
+}
+
 /// `Viewport::decode_raw` with a decoder panic turned into an error.
 fn decode_guarded(path: &str, profile: Option<&str>) -> Result<storylight_pipeline::DecodedRaw, String> {
     let _quiet = storylight_ingest::PanicQuiet::new();
@@ -662,7 +669,7 @@ async fn open_image(
         // phone JPEG, an exported TIFF/PNG) is already a finished RGB image and
         // takes the load_rgb_image path on the main thread — same working
         // texture, same edit pipeline.
-        if !storylight_ingest::looks_like_raw(&PathBuf::from(&p)) {
+        if !decodes_as_raw(&PathBuf::from(&p)) {
             return Ok((edit, None, false));
         }
         // Decode-ahead (#128) holds default-profile decodes only, so a chosen
@@ -796,6 +803,12 @@ async fn open_image(
 #[tauri::command]
 fn prefetch_decode(decode_cache: tauri::State<'_, DecodeCacheState>, paths: Vec<String>) {
     for path in paths {
+        // A JPEG/TIFF/PNG neighbour has no raw decode to do ahead. By
+        // extension only: this runs on the window thread, and the header check
+        // (a file read) happens in the decode itself, off it.
+        if !storylight_ingest::is_raw_path(&PathBuf::from(&path)) {
+            continue;
+        }
         {
             let mut c = decode_cache.0.lock().unwrap();
             if c.get(&path).is_some() || c.inflight.contains(&path) {
@@ -903,6 +916,14 @@ pub(crate) struct DevelopEdit {
 /// Amount slider's default for a raw (`is_raw` in the open reply).
 const DEFAULT_RAW_SHARPEN: f32 = 25.0;
 
+/// The sharpening Amount (Lightroom's 0..150) an edit means for a file: its
+/// own if it has one, else `DEFAULT_RAW_SHARPEN` for a raw and 0 for anything
+/// else.
+fn sharpen_amount_for(edit: &DevelopEdit, is_raw: bool) -> f32 {
+    let default = if is_raw { DEFAULT_RAW_SHARPEN } else { 0.0 };
+    edit.sharpen_amount.unwrap_or(default).clamp(0.0, 150.0)
+}
+
 /// Map a UI-unit edit onto the viewport's pipeline params. Shared by the
 /// per-slider `set_params` and the stored-edit path in `open_image`.
 fn apply_edit(v: &mut Viewport, edit: &DevelopEdit) {
@@ -931,8 +952,7 @@ fn apply_edit(v: &mut Viewport, edit: &DevelopEdit) {
     v.params.vignette_roundness = n(edit.vignette_roundness);
     v.params.grain_amount = edit.grain_amount / 100.0;
     v.params.grain_size = edit.grain_size / 100.0;
-    let default_amount = if v.is_raw() { DEFAULT_RAW_SHARPEN } else { 0.0 };
-    v.params.sharpen_amount = edit.sharpen_amount.unwrap_or(default_amount).clamp(0.0, 150.0) / 100.0;
+    v.params.sharpen_amount = sharpen_amount_for(edit, v.is_raw()) / 100.0;
     v.params.sharpen_radius = edit.sharpen_radius.unwrap_or(1.0).clamp(0.5, 3.0);
     v.params.sharpen_masking = edit.sharpen_masking.clamp(0.0, 100.0) / 100.0;
     // Insets -> origin+size, clamped so a nonsense pair (left+right >= 1) can
@@ -1851,6 +1871,56 @@ mod tests {
                 "the XMP writer looks for `{key}`, but DevelopEdit has no such field —                  renaming it silently stops that value reaching Lightroom"
             );
         }
+    }
+
+    /// A TIFF starts "II"/"MM" like a CR2 does, but it is a finished image for
+    /// load_rgb_image; only a raw extension with a raw header is a raw.
+    #[test]
+    fn a_tiff_is_not_decoded_as_a_raw() {
+        let dir = std::env::temp_dir().join(format!("sl-decodes-as-raw-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = |name: &str, bytes: &[u8]| {
+            let p = dir.join(name);
+            std::fs::write(&p, bytes).unwrap();
+            p
+        };
+        let tiff_header = b"II*\0\x08\0\0\0\0\0\0\0\0\0\0\0";
+        let cr3_header = b"\0\0\0\x18ftypcrx \0\0\0\x01";
+        assert!(!super::decodes_as_raw(&file("scan.tif", tiff_header)), "a TIFF");
+        assert!(super::decodes_as_raw(&file("old.cr2", tiff_header)), "a CR2");
+        assert!(super::decodes_as_raw(&file("new.cr3", cr3_header)), "a CR3");
+        assert!(!super::decodes_as_raw(&file("zeroed.cr3", &[0u8; 16])), "a corrupt raw");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// What sharpening an edit means for a file: its own Amount if it has one,
+    /// else 25 for a raw and 0 for a JPEG/TIFF/PNG.
+    #[test]
+    fn sharpening_defaults_to_25_on_a_raw_and_0_otherwise() {
+        use super::{sharpen_amount_for, DEFAULT_RAW_SHARPEN};
+        let untouched = DevelopEdit::default();
+        assert_eq!(sharpen_amount_for(&untouched, true), DEFAULT_RAW_SHARPEN);
+        assert_eq!(sharpen_amount_for(&untouched, false), 0.0);
+        let chosen: DevelopEdit = serde_json::from_str(r#"{"sharpen_amount": 60}"#).unwrap();
+        assert_eq!(sharpen_amount_for(&chosen, true), 60.0);
+        assert_eq!(sharpen_amount_for(&chosen, false), 60.0);
+        let off: DevelopEdit = serde_json::from_str(r#"{"sharpen_amount": 0}"#).unwrap();
+        assert_eq!(sharpen_amount_for(&off, true), 0.0, "an explicit 0 is not 'unset'");
+        // An edit stored before sharpening existed has no such key.
+        let old: DevelopEdit = serde_json::from_str(r#"{"exposure": 0.5}"#).unwrap();
+        assert_eq!(sharpen_amount_for(&old, true), DEFAULT_RAW_SHARPEN);
+    }
+
+    /// The UI shows the same default the backend renders with: develop.js's
+    /// `RAW_SHARPEN_DEFAULT` must equal `DEFAULT_RAW_SHARPEN`, or a raw would
+    /// open showing one Amount and rendering another.
+    #[test]
+    fn develop_js_raw_sharpening_default_matches() {
+        const JS: &str = include_str!("../../../ui/develop.js");
+        let decl = "const RAW_SHARPEN_DEFAULT = ";
+        let at = JS.find(decl).expect("develop.js declares RAW_SHARPEN_DEFAULT") + decl.len();
+        let value: f32 = JS[at..][..JS[at..].find(';').expect("declaration ends")].trim().parse().expect("a number");
+        assert_eq!(value, super::DEFAULT_RAW_SHARPEN);
     }
 
     /// The THIRD copy (#102): the front end names these fields too, and that

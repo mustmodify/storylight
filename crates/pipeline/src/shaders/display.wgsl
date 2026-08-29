@@ -65,8 +65,10 @@ fn sharpen_ratio(suv: vec2<f32>, raw: vec3<f32>) -> f32 {
     let blur = (4.0 * l + 2.0 * (e + w + s + n) + corners) / 16.0;
 
     // Edge strength relative to brightness, so the mask treats shadows and
-    // highlights alike.
-    let edge = (abs(e - w) + abs(s - n)) / (blur + 0.02);
+    // highlights alike. Purely relative: these are pre-exposure linear values,
+    // often well under 0.05 in the shadows of a frame pushed up later, so an
+    // absolute floor here would make Masking depend on exposure.
+    let edge = (abs(e - w) + abs(s - n)) / max(blur, 1e-4);
     let t = params.sharpen.w * 0.3;
     let mask = select(smoothstep(t * 0.5, t, edge), 1.0, t <= 0.0);
 

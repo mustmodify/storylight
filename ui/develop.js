@@ -40,6 +40,11 @@ let developTab = "light"; // where you actually start editing; overridden below
 /// forgotten looks exactly like an edit that was lost.
 let bypassTab = null;
 
+/// Lightroom's default sharpening Amount for a raw. Must equal
+/// DEFAULT_RAW_SHARPEN in main.rs, which renders with it
+/// (`develop_js_raw_sharpening_default_matches` checks).
+const RAW_SHARPEN_DEFAULT = 25;
+
 const DEVELOP_SECTIONS = [
   {
     tab: "color",
@@ -89,7 +94,7 @@ const DEVELOP_SECTIONS = [
     title: "Sharpening",
     note: "Judge sharpening zoomed in — at fit view it barely shows. Noise reduction is still to come (TODO #78).",
     rows: [
-      { k: "sharpen_amount", label: "Amount", tip: "how much edges are crisped", min: 0, max: 150, def: 25 },
+      { k: "sharpen_amount", label: "Amount", tip: "how much edges are crisped", min: 0, max: 150, def: RAW_SHARPEN_DEFAULT },
       { k: "sharpen_radius", label: "Radius", tip: "how wide an edge it works on, in pixels", min: 0.5, max: 3, step: 0.1, def: 1, fmt: (v) => v.toFixed(1) },
       { k: "sharpen_masking", label: "Masking", tip: "0 sharpens everything; higher keeps it to edges, off skin, sky and noise", min: 0, max: 100, def: 0 },
     ],
@@ -151,8 +156,16 @@ const DEVELOP_EXTRA_DEFAULTS = {
   flip_v: false,
 };
 
-/// The one slider whose default depends on the photo (see noteProfile).
+/// The one slider whose default depends on the photo: set from the extension
+/// as the photo changes (resetDevelop), then from the open reply (noteProfile).
 const SHARPEN_AMOUNT_ROW = DEVELOP_SECTIONS.flatMap((s) => s.rows).find((r) => r.k === "sharpen_amount");
+
+/// Sharpening Amount for a photo with none stored, by its extension: raws get
+/// RAW_SHARPEN_DEFAULT, anything else (already sharpened when it was made) 0.
+function sharpenDefaultFor(path) {
+  const ext = String(path || "").split(".").pop().toLowerCase();
+  return RAW_EXTS.includes(ext) ? RAW_SHARPEN_DEFAULT : 0;
+}
 
 const developState = {};
 DEVELOP_SECTIONS.forEach((s) => s.rows.forEach((r) => (developState[r.k] = r.def)));
@@ -343,7 +356,7 @@ function noteProfile(res) {
   // `def` makes reset, the group dots and applyDevelop's "not in the stored
   // edit" all use it. With no stored edit the slider was reset before the
   // reply arrived, so show the right default now.
-  SHARPEN_AMOUNT_ROW.def = res?.is_raw === false ? 0 : 25;
+  SHARPEN_AMOUNT_ROW.def = res?.is_raw === false ? 0 : RAW_SHARPEN_DEFAULT;
   if (!res?.edit) {
     const r = SHARPEN_AMOUNT_ROW;
     developState[r.k] = r.def;
@@ -1694,6 +1707,11 @@ window.addEventListener("keydown", (e) => {
 /// could be forgotten.
 function resetDevelop() {
   switchDevelopHistory(currentDevelopPath);
+  // The new photo's sharpening default, before anything can save: a slider
+  // moved during the decode would otherwise store the previous photo's
+  // default (a JPEG's 0) onto this one. From the extension here; the open
+  // reply confirms it (noteProfile).
+  SHARPEN_AMOUNT_ROW.def = sharpenDefaultFor(currentDevelopPath);
   applyDevelop(null);
   // Every photo starts on a full easel (JW). Reset HERE, as the photo changes,
   // not only when its decode replies: in between, anything that re-sends the

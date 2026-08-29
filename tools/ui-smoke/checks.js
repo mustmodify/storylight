@@ -738,6 +738,16 @@
       CANNED.open_image = { ...real, is_raw: false, edit: { exposure: 1 } };
       await loadDevelopPhoto("E:/phone2.jpg");
       ok("a JPEG's stored edit without sharpening reads as 0", amount() === 0, String(amount()));
+      // From that JPEG to a raw whose decode hasn't replied yet: a save in
+      // that gap must not carry the JPEG's 0 onto the raw (review of 374ea76 #3).
+      Object.defineProperty(CANNED, "open_image", {
+        configurable: true,
+        enumerable: true,
+        get: () => new Promise(() => {}), // never replies
+      });
+      loadDevelopPhoto("E:/slow.cr3"); // not awaited: we look during the decode
+      ok("a raw shows 25 before its decode replies", amount() === 25, String(amount()));
+      Object.defineProperty(CANNED, "open_image", { configurable: true, enumerable: true, writable: true, value: real });
       CANNED.open_image = real;
       setDevelopTab(tabBefore);
     } catch (e) {
