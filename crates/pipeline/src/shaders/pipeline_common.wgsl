@@ -290,3 +290,78 @@ fn graded_color(raw: vec3<f32>, suv: vec2<f32>) -> vec3<f32> {
     c = color_boost(c, params.orient_wb_sat.w, params.vib_tone.x);
     return max(c, vec3<f32>(0.0));
 }
+
+// ---- The default look for a raw (crates/pipeline/src/base_tone.rs) ----------
+// Lightroom's default rendering, measured: scene-linear luminance to
+// display-linear, 64 points evenly spaced in stops from 2^-12 to 2^2. Applied
+// in linear ProPhoto with the hue kept, after every edit, before the sRGB
+// encode, and only for a raw (geom.w bit 5). A test pins this table to the
+// Rust copy.
+var<private> BASE_TONE: array<f32, 64> = array<f32, 64>(
+    0.002147, 0.002278, 0.002386, 0.002464, 0.002539, 0.002616, 0.002671, 0.002692,
+    0.002698, 0.002704, 0.002709, 0.002715, 0.002720, 0.002726, 0.002741, 0.002798,
+    0.002923, 0.003125, 0.003422, 0.003861, 0.004484, 0.005304, 0.006372, 0.007762,
+    0.009512, 0.011702, 0.014433, 0.017840, 0.022138, 0.027537, 0.034285, 0.042662,
+    0.053073, 0.065994, 0.081802, 0.101080, 0.124627, 0.153431, 0.188982, 0.232158,
+    0.282568, 0.339440, 0.401598, 0.466713, 0.531595, 0.594311, 0.653865, 0.709232,
+    0.759152, 0.802658, 0.840231, 0.872486, 0.899426, 0.920540, 0.935744, 0.946159,
+    0.953477, 0.959609, 0.968923, 0.983676, 0.996069, 1.000000, 1.000000, 1.000000,
+);
+
+fn base_tone(x: f32) -> f32 {
+    if (x <= 0.0) {
+        return 0.0;
+    }
+    let f = (log2(x) + 12.0) * (63.0 / 14.0);
+    if (f <= 0.0) {
+        return x * BASE_TONE[0] * 4096.0;
+    }
+    if (f >= 63.0) {
+        return 1.0;
+    }
+    let i = u32(floor(f));
+    let t = f - floor(f);
+    return mix(BASE_TONE[i], BASE_TONE[i + 1u], t);
+}
+
+// The DNG SDK's RefBaselineRGBTone: the largest and smallest channels go
+// through the curve, and the middle one keeps its place between them.
+fn rgb_tone(c: vec3<f32>) -> vec3<f32> {
+    let hi = max(c.r, max(c.g, c.b));
+    let lo = min(c.r, min(c.g, c.b));
+    let hh = base_tone(hi);
+    let ll = base_tone(lo);
+    if (hi <= lo) {
+        return vec3<f32>(hh);
+    }
+    return ll + (hh - ll) * (c - vec3<f32>(lo)) / (hi - lo);
+}
+
+const SRGB_TO_PROPHOTO = mat3x3<f32>(
+    vec3<f32>(0.5293, 0.0984, 0.0169),
+    vec3<f32>(0.3300, 0.8734, 0.1177),
+    vec3<f32>(0.1407, 0.0282, 0.8654),
+);
+const PROPHOTO_TO_SRGB = mat3x3<f32>(
+    vec3<f32>(2.0342, -0.2288, -0.0086),
+    vec3<f32>(-0.7276, 1.2317, -0.1533),
+    vec3<f32>(-0.3066, -0.0029, 1.1619),
+);
+
+fn srgb_encode(c: vec3<f32>) -> vec3<f32> {
+    let v = clamp(c, vec3<f32>(0.0), vec3<f32>(1.0));
+    let lo = 12.92 * v;
+    let hi = 1.055 * pow(v, vec3<f32>(1.0 / 2.4)) - vec3<f32>(0.055);
+    return select(hi, lo, v <= vec3<f32>(0.0031308));
+}
+
+// Linear edited colour to what the screen shows: the default look for a raw,
+// then sRGB. A JPEG (decoded with the sRGB curve) round-trips exactly.
+fn display_encode(c: vec3<f32>) -> vec3<f32> {
+    var col = max(c, vec3<f32>(0.0));
+    if (((i32(params.geom.w) >> 5) & 1) == 1) {
+        let pp = max(SRGB_TO_PROPHOTO * col, vec3<f32>(0.0));
+        col = PROPHOTO_TO_SRGB * rgb_tone(pp);
+    }
+    return srgb_encode(col);
+}

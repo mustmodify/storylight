@@ -68,7 +68,7 @@ fn histogram_cs(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
     let raw = textureLoad(img, vec2<i32>(gid.xy), 0).rgb;
     var c = graded_color(raw, suv);
-    c = pow(clamp(c, vec3<f32>(0.0), vec3<f32>(1.0)), vec3<f32>(1.0 / 2.2));
+    c = display_encode(c);
 
     let r = min(u32(c.r * 256.0), 255u);
     let g = min(u32(c.g * 256.0), 255u);

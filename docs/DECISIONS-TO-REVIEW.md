@@ -240,3 +240,22 @@ JW asked to "finish 165". These are my calls.
   Develop isn't kept, so returning to that exact frame within a second or two
   decodes it again. Both are rare and cost time, not correctness; TODO #166's
   render thread is where decodes get a real owner. Reverse: n/a.
+
+## 2026-08-29 - default render (render-prep), JW: Develop is "dull and darker" than Lightroom
+
+- **Every raw now opens with Lightroom's default look, measured from your
+  export.** Adobe Standard is the default profile when it's installed, and the
+  display ends with a tone curve fitted to your Lightroom export of
+  `_T1A8902` (mids about a stop brighter, highlights rolled off, sRGB). This
+  changes how every raw looks by default, toward what Lightroom shows. A photo
+  where "Camera neutral" was picked by name keeps the camera matrix, and your
+  sliders still work underneath it. Why fitted, not Adobe's published default
+  curve: that one measured further from your Lightroom (it clips the
+  highlights Lightroom keeps). Reverse: in `display_encode`
+  (pipeline_common.wgsl) drop the `base_tone` step, and set
+  `color::DEFAULT_PROFILE` aside in `decode_raw`.
+- **A DCP's daylight or tungsten calibration is chosen by the shot's light.**
+  The app always used the first slot, which for Adobe Standard on the R5 is
+  tungsten, so daylight photos with an Adobe profile got the tungsten
+  colour transform. Now the nearer calibration; the DNG spec blends the two,
+  which is left for later. Reverse: `Dcp::slot_for` returning 0.

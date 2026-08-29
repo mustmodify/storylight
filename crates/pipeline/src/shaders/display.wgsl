@@ -324,7 +324,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     c = vignette(c, t, params.curve_vig.y, params.curve_vig.z, params.curve_vig.w, params.vig_grain.x);
     c = grain(c, in.pos.xy, params.vig_grain.y, params.vig_grain.z);
 
-    c = pow(clamp(c, vec3<f32>(0.0), vec3<f32>(1.0)), vec3<f32>(1.0 / 2.2));
+    c = display_encode(c);
     if (cropping) {
         c = crop_guides(c, t, crop);
     }

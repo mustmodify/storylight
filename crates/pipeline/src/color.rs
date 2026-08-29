@@ -50,6 +50,10 @@ use rawler::RawImage;
 /// develop edit all have to agree on the spelling.
 pub const CAMERA_NEUTRAL: &str = "Camera neutral";
 
+/// The profile a raw opens with when nothing else is asked for: Lightroom's
+/// own default, used when it is installed for the camera (TODO #167).
+pub const DEFAULT_PROFILE: &str = "Adobe Standard";
+
 /// Identity — camera numbers passed through untouched. What the pipeline did
 /// before this module existed; the fallback when a camera has no known matrix.
 const PASSTHROUGH: [[f32; 3]; 3] = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
@@ -120,7 +124,8 @@ impl ColorProfile {
 }
 
 /// The camera's own measured profile, as shipped by rawler — the honest
-/// baseline, with no taste applied. This is the default.
+/// baseline, with no taste applied. Used when asked for by name, or when the
+/// camera has no [`DEFAULT_PROFILE`] installed.
 ///
 /// Falls back to passthrough when rawler has no usable matrix for the model,
 /// so an unknown camera renders as it did before rather than turning black.
@@ -232,31 +237,45 @@ fn solve_for_scene(raw: &RawImage) -> Option<[[f32; 3]; 4]> {
 
     match (tungsten, daylight) {
         // Both: interpolate to the scene.
-        (Some(a), Some(d)) => {
-            let neutral = as_shot_neutral(raw);
-            let mut t = 1.0f32;
-            for _ in 0..4 {
-                let cam_to_xyz = pseudo_inverse(blend(a, d, t));
-                let xyz: Vec<f32> = (0..3)
-                    .map(|i| (0..3).map(|j| cam_to_xyz[i][j] * neutral[j]).sum())
-                    .collect();
-                let sum = xyz[0] + xyz[1] + xyz[2];
-                if !sum.is_finite() || sum.abs() < 1e-6 {
-                    break;
-                }
-                let next = weight_for_cct(cct_from_xy(xyz[0] / sum, xyz[1] / sum));
-                if (next - t).abs() < 1e-3 {
-                    t = next;
-                    break;
-                }
-                t = next;
-            }
-            Some(blend(a, d, t))
-        }
+        (Some(a), Some(d)) => Some(blend(a, d, scene_weight(raw, a, d))),
         // Only one characterisation: use it rather than nothing.
         (None, Some(m)) | (Some(m), None) => Some(m),
         (None, None) => None,
     }
+}
+
+/// Where the shot's light sits between tungsten (0) and daylight (1), solved
+/// from its as-shot white balance by the iteration [`solve_for_scene`]
+/// describes. Daylight when the camera has no pair of matrices to solve with.
+pub fn daylight_weight(raw: &RawImage) -> f32 {
+    let daylight = matrix_for(raw, Illuminant::D65).or_else(|| matrix_for(raw, Illuminant::Daylight));
+    let tungsten = matrix_for(raw, Illuminant::A).or_else(|| matrix_for(raw, Illuminant::Tungsten));
+    match (tungsten, daylight) {
+        (Some(a), Some(d)) => scene_weight(raw, a, d),
+        _ => 1.0,
+    }
+}
+
+fn scene_weight(raw: &RawImage, a: [[f32; 3]; 4], d: [[f32; 3]; 4]) -> f32 {
+    let neutral = as_shot_neutral(raw);
+    let mut t = 1.0f32;
+    for _ in 0..4 {
+        let cam_to_xyz = pseudo_inverse(blend(a, d, t));
+        let xyz: Vec<f32> = (0..3)
+            .map(|i| (0..3).map(|j| cam_to_xyz[i][j] * neutral[j]).sum())
+            .collect();
+        let sum = xyz[0] + xyz[1] + xyz[2];
+        if !sum.is_finite() || sum.abs() < 1e-6 {
+            break;
+        }
+        let next = weight_for_cct(cct_from_xy(xyz[0] / sum, xyz[1] / sum));
+        if (next - t).abs() < 1e-3 {
+            t = next;
+            break;
+        }
+        t = next;
+    }
+    t
 }
 
 /// Camera RGB → linear sRGB, normalised so a white-balanced neutral stays

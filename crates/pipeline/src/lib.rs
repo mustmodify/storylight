@@ -5,6 +5,8 @@
 //! + display on a native window surface. The proven seam is
 //! raw → texture → compute → shader → HWND; the full op graph comes later.
 
+pub mod acr3_curve;
+pub mod base_tone;
 pub mod color;
 pub mod dcp;
 
@@ -1456,12 +1458,13 @@ impl Viewport {
         let w = full_w / 2;
         let h = full_h / 2;
 
-        // The camera's own measured profile is the default. Without any
-        // profile the pipeline showed camera RGB as though it were sRGB — the
-        // single biggest reason a photo looked different here than in another
-        // raw developer.
+        // The default profile is Adobe Standard when it is installed for this
+        // camera: it is Lightroom's own default and what JW's sidecars name.
+        // Otherwise, and whenever "Camera" is asked for by name, the camera's
+        // own measured matrix.
         let t_profile = Instant::now();
         let model = format!("{} {}", raw.clean_make, raw.clean_model);
+        let camera_by_name = profile == Some(color::CAMERA_NEUTRAL);
         let wanted = profile.filter(|n| *n != color::CAMERA_NEUTRAL);
         // Only a named DCP needs the index for its pixels; the default does
         // not, so it takes whatever the index has *now* and never waits for
@@ -1475,9 +1478,12 @@ impl Viewport {
                 None => (Default::default(), true),
             }
         };
-        let chosen = wanted.and_then(|n| {
+        // A DCP's daylight or tungsten calibration, whichever is nearer the
+        // shot's light (Dcp::slot_for).
+        let name = wanted.or((!camera_by_name).then_some(color::DEFAULT_PROFILE));
+        let chosen = name.and_then(|n| {
             let d = dcp::read(available.get(n)?).ok()?;
-            color::ColorProfile::from_dcp(&d, 0)
+            color::ColorProfile::from_dcp(&d, d.slot_for(color::daylight_weight(&raw)))
         });
         let prof = chosen.unwrap_or_else(|| color::camera_neutral(&raw));
         let profile_names = profile_names(available);
@@ -2059,11 +2065,13 @@ impl Viewport {
             (
                 p.effective_crop(aspect),
                 p.straighten.to_radians(),
-                // geom.w packs three booleans: flip H | flip V | crop guides.
+                // geom.w packs flip H | flip V | crop guides on | the guide
+                // (2 bits) | the default look for a raw (base_tone.rs).
                 (p.flip_h as i32)
                     | ((p.flip_v as i32) << 1)
                     | ((p.crop_overlay as i32) << 2)
-                    | (((p.crop_guide & 3) as i32) << 3),
+                    | (((p.crop_guide & 3) as i32) << 3)
+                    | ((self.is_raw() as i32) << 5),
             )
         };
         let data: [f32; PARAMS_FLOATS] = [
@@ -2485,8 +2493,22 @@ mod tests {
     /// Render the real display pipeline offscreen over a `w`×`h` grey image
     /// (one value per pixel), at 1:1, with every edit neutral except
     /// `sharpen` (amount, radius u, radius v, masking). Returns the linear
-    /// value of each output pixel (the shader's 2.2 encode undone).
+    /// value of each output pixel (the shader's sRGB encode undone). Not a
+    /// raw, so no default look.
     fn render_grey(device: &wgpu::Device, queue: &wgpu::Queue, grey: &[f32], w: u32, h: u32, sharpen: [f32; 4]) -> Vec<f32> {
+        render_grey_flags(device, queue, grey, w, h, sharpen, 0)
+    }
+
+    /// [`render_grey`] with the geometry flags (`geom.w`) set to `flags`.
+    fn render_grey_flags(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        grey: &[f32],
+        w: u32,
+        h: u32,
+        sharpen: [f32; 4],
+        flags: i32,
+    ) -> Vec<f32> {
         let format = wgpu::TextureFormat::Rgba16Float;
         let (layout, pipeline) = display_pipeline(device, format);
         let texture = |label, usage| {
@@ -2534,7 +2556,7 @@ mod tests {
         p[2..4].copy_from_slice(&[1.0, 1.0]); // letterbox scale: fill
         p[4] = 1.0; // orientation 1
         p[28..32].copy_from_slice(&[0.0, 0.0, 1.0, 1.0]); // crop: whole frame
-        p[32..36].copy_from_slice(&[1.0, 0.0, w as f32 / h as f32, 0.0]); // geom: no straighten
+        p[32..36].copy_from_slice(&[1.0, 0.0, w as f32 / h as f32, flags as f32]); // geom: no straighten
         p[36..40].copy_from_slice(&[0.0, 0.0, 1.0, 1.0]); // view: whole frame
         p[56..60].copy_from_slice(&sharpen);
         let params = device.create_buffer(&wgpu::BufferDescriptor {
@@ -2599,10 +2621,34 @@ mod tests {
         for y in 0..h {
             let row = &mapped[(y * padded) as usize..(y * padded + row_bytes) as usize];
             for px in bytemuck::cast_slice::<u8, half::f16>(row).chunks_exact(4) {
-                out.push(px[0].to_f32().powf(2.2));
+                let v = px[0].to_f32();
+                out.push(if v <= 0.040_45 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) });
             }
         }
         out
+    }
+
+    /// The shader's default look for a raw (geom.w bit 5) is the CPU's
+    /// `base_tone::apply`, and without the bit a value round-trips (a JPEG).
+    #[test]
+    fn the_default_look_on_the_gpu_matches_the_cpu() {
+        let Some((device, queue)) = gpu_device() else {
+            eprintln!("skipping: no DX12 adapter");
+            return;
+        };
+        let values = [0.0, 0.002, 0.01, 0.03, 0.0625, 0.12, 0.25, 0.5, 0.8, 1.0, 1.5, 2.5];
+        let (w, h) = (values.len() as u32, 1u32);
+        let toned = render_grey_flags(&device, &queue, &values, w, h, [0.0; 4], 1 << 5);
+        let plain = render_grey_flags(&device, &queue, &values, w, h, [0.0; 4], 0);
+        for (i, x) in values.iter().enumerate() {
+            let want = base_tone::apply([*x; 3])[0];
+            // f16 target, so compare in encoded steps: within one 8-bit level.
+            let (g, c) = (base_tone::srgb_encode(toned[i]), base_tone::srgb_encode(want));
+            assert!((g - c).abs() < 1.0 / 255.0, "x={x}: gpu {g} cpu {c}");
+            assert!((plain[i] - x.min(1.0)).abs() < 0.002, "x={x}: no look, round trip {}", plain[i]);
+        }
+        // The point of it: a stop above white still has room.
+        assert!(toned[values.len() - 2] < 1.0 && toned[values.len() - 3] < toned[values.len() - 2]);
     }
 
     /// Sharpening puts a dark and a light band either side of an edge, leaves

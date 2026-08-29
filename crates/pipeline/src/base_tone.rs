@@ -1,0 +1,138 @@
+//! The default look for a raw: Lightroom's own default rendering, measured.
+//!
+//! A raw has no look of its own. Lightroom gives it one by default: it lifts
+//! the midtones about a stop and rolls the highlights off smoothly instead of
+//! clipping them, which keeps a bright sky blue. Without it a raw looks duller
+//! and darker than the same photo in Lightroom (JW, 2026-08-23).
+//!
+//! This curve was measured, not designed: `examples/lr_calibrate.rs` matched
+//! JW's Lightroom export of `Witchy Vibe Test Shoot 1/_T1A8902.CR3` (default
+//! settings, Adobe Standard) against our linear Adobe Standard render of the
+//! same raw, percentile by percentile, so no pixel had to line up. It maps
+//! scene-linear luminance to display-linear luminance and already includes the
+//! R5's baseline exposure. It is applied the DNG SDK's way, in linear ProPhoto
+//! with the hue kept ([`crate::acr3_curve::rgb_tone`]), after every edit and
+//! before the sRGB encode. Raws only: a JPEG was finished by whatever made it.
+//!
+//! Re-measure for another camera, or if Lightroom's default changes. One frame
+//! of one camera is the evidence; see TODO #167.
+
+/// Output linear luminance at 64 inputs spaced evenly in stops, from 2^-12 to
+/// 2^2 (`BASE_TONE_MIN_STOP` .. `BASE_TONE_MAX_STOP`).
+pub const BASE_TONE: [f32; 64] = [
+    0.002147, 0.002278, 0.002386, 0.002464, 0.002539, 0.002616, 0.002671, 0.002692, 0.002698, 0.002704,
+    0.002709, 0.002715, 0.002720, 0.002726, 0.002741, 0.002798, 0.002923, 0.003125, 0.003422, 0.003861,
+    0.004484, 0.005304, 0.006372, 0.007762, 0.009512, 0.011702, 0.014433, 0.017840, 0.022138, 0.027537,
+    0.034285, 0.042662, 0.053073, 0.065994, 0.081802, 0.101080, 0.124627, 0.153431, 0.188982, 0.232158,
+    0.282568, 0.339440, 0.401598, 0.466713, 0.531595, 0.594311, 0.653865, 0.709232, 0.759152, 0.802658,
+    0.840231, 0.872486, 0.899426, 0.920540, 0.935744, 0.946159, 0.953477, 0.959609, 0.968923, 0.983676,
+    0.996069, 1.000000, 1.000000, 1.000000,
+];
+
+pub const BASE_TONE_MIN_STOP: f32 = -12.0;
+pub const BASE_TONE_MAX_STOP: f32 = 2.0;
+
+/// Linear sRGB (D65) to linear ProPhoto (D50), Bradford-adapted, and back:
+/// the curve is applied in ProPhoto, as Adobe applies its tone curves.
+pub const SRGB_TO_PROPHOTO: [[f32; 3]; 3] = [
+    [0.529_3, 0.330_0, 0.140_7],
+    [0.098_4, 0.873_4, 0.028_2],
+    [0.016_9, 0.117_7, 0.865_4],
+];
+pub const PROPHOTO_TO_SRGB: [[f32; 3]; 3] = [
+    [2.034_2, -0.727_6, -0.306_6],
+    [-0.228_8, 1.231_7, -0.002_9],
+    [-0.008_6, -0.153_3, 1.161_9],
+];
+
+/// The curve at scene-linear `x`. Below the table it is linear through black;
+/// above it, white.
+pub fn base_tone(x: f32) -> f32 {
+    if x <= 0.0 {
+        return 0.0;
+    }
+    let n = (BASE_TONE.len() - 1) as f32;
+    let f = (x.log2() - BASE_TONE_MIN_STOP) * n / (BASE_TONE_MAX_STOP - BASE_TONE_MIN_STOP);
+    if f <= 0.0 {
+        return x * BASE_TONE[0] / BASE_TONE_MIN_STOP.exp2();
+    }
+    if f >= n {
+        return 1.0;
+    }
+    let i = f.floor() as usize;
+    let t = f - i as f32;
+    BASE_TONE[i] * (1.0 - t) + BASE_TONE[i + 1] * t
+}
+
+fn mul(m: &[[f32; 3]; 3], v: [f32; 3]) -> [f32; 3] {
+    [0, 1, 2].map(|i| m[i][0] * v[0] + m[i][1] * v[1] + m[i][2] * v[2])
+}
+
+/// One pixel through the default look: linear sRGB in (edits applied), linear
+/// sRGB out in 0..1. The CPU twin of `base_tone_rgb` in pipeline_common.wgsl.
+pub fn apply(rgb: [f32; 3]) -> [f32; 3] {
+    let pp = mul(&SRGB_TO_PROPHOTO, rgb).map(|c| c.max(0.0));
+    let toned = crate::acr3_curve::rgb_tone(pp, base_tone);
+    mul(&PROPHOTO_TO_SRGB, toned).map(|c| c.clamp(0.0, 1.0))
+}
+
+/// The sRGB transfer function (encode), as the display does it.
+pub fn srgb_encode(v: f32) -> f32 {
+    let v = v.clamp(0.0, 1.0);
+    if v <= 0.003_130_8 {
+        12.92 * v
+    } else {
+        1.055 * v.powf(1.0 / 2.4) - 0.055
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_curve_rises_from_black_and_reaches_white() {
+        assert!(BASE_TONE.windows(2).all(|w| w[1] >= w[0]), "monotone");
+        assert_eq!(base_tone(0.0), 0.0);
+        assert_eq!(base_tone(10.0), 1.0);
+        // Continuous at the bottom of the table.
+        let x0 = BASE_TONE_MIN_STOP.exp2();
+        assert!((base_tone(x0 * 0.999) - base_tone(x0 * 1.001)).abs() < 1e-5);
+    }
+
+    #[test]
+    fn it_lifts_the_mids_and_keeps_headroom_above_white() {
+        // Scene 4 stops under white: about a stop brighter than linear.
+        let mid = base_tone(1.0 / 16.0);
+        assert!(mid > 0.11 && mid < 0.16, "{mid}");
+        // Scene white is below display white: the highlights roll off...
+        let w = base_tone(1.0);
+        assert!(w > 0.9 && w < 0.97, "{w}");
+        // ...and the stop above white still has somewhere to go.
+        assert!(base_tone(2.0) > w);
+    }
+
+    #[test]
+    fn grey_stays_grey() {
+        let g = apply([0.2, 0.2, 0.2]);
+        assert!((g[0] - g[1]).abs() < 1e-3 && (g[1] - g[2]).abs() < 1e-3, "{g:?}");
+    }
+
+    /// The shader carries its own copy of the table; they must agree.
+    #[test]
+    fn the_shader_table_matches() {
+        let src = include_str!("shaders/pipeline_common.wgsl");
+        let head = "var<private> BASE_TONE: array<f32, 64> = array<f32, 64>(";
+        let start = src.find(head).expect("BASE_TONE in the shader") + head.len();
+        let body = &src[start..start + src[start..].find(");").unwrap()];
+        let nums: Vec<f32> = body
+            .split(|c: char| c == ',' || c.is_whitespace())
+            .filter(|s| !s.is_empty())
+            .map(|s| s.parse().unwrap())
+            .collect();
+        assert_eq!(nums.len(), 64);
+        for (a, b) in nums.iter().zip(BASE_TONE.iter()) {
+            assert!((a - b).abs() < 1e-6, "{a} vs {b}");
+        }
+    }
+}

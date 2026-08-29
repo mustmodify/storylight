@@ -121,6 +121,35 @@ It runs **in the demosaic**, not the display shader, so the blur pyramid and the
 histogram both see corrected colour. That is also why changing profile re-decodes
 the file: the profile is baked into the working image at load.
 
+A raw opens with **Adobe Standard** when it is installed for the camera
+(`color::DEFAULT_PROFILE`; Lightroom's own default), else the camera's matrix,
+which is also what "Camera neutral" asks for by name. A DCP carries a tungsten
+and a daylight calibration; `Dcp::slot_for` picks the one nearer the shot's
+light from `color::daylight_weight` (the nearer one, not the DNG spec's blend).
+
+## The default look (display encode)
+
+A raw has no look of its own, and shown through a plain gamma it reads duller
+and darker than Lightroom shows it (JW, 2026-08-23; @TODO.md #167). So the last
+step of the display and histogram shaders, `display_encode` in
+@crates/pipeline/src/shaders/pipeline_common.wgsl, applies **Lightroom's default
+rendering, measured**: a curve from scene-linear to display-linear luminance
+that lifts the midtones about a stop and rolls roughly 1.3 stops of highlight
+headroom smoothly into white instead of clipping it (a bright sky stays blue).
+It runs after every edit, in linear ProPhoto with the hue kept (the DNG SDK's
+`RefBaselineRGBTone`), then the sRGB encode. Raws only (`geom.w` bit 5): a JPEG
+is decoded with the sRGB curve and round-trips exactly.
+
+The curve is @crates/pipeline/src/base_tone.rs, fitted by
+`examples/lr_calibrate.rs` from a Lightroom export of one R5 frame, matched
+percentile by percentile against our linear Adobe Standard render (so no pixel
+has to line up); it includes the R5's baseline exposure. On that frame: mean
+brightness today 83, the new look 105, Lightroom 101 (0-255); saturation 0.346
+against Lightroom's 0.356, a little lower in the brightest areas. Adobe's older
+default curve (DNG SDK `acr3_default`, @crates/pipeline/src/acr3_curve.rs) is
+kept for comparison: it measured further from Lightroom than this one.
+`the_default_look_on_the_gpu_matches_the_cpu` pins the shader to the CPU twin.
+
 The tables reach the GPU as a read-only storage buffer, indexed by hand rather
 than sampled — hardware filter weights carry few fractional bits and vary by
 vendor, so a sampler would only approximate the CPU path and the parity test
@@ -207,5 +236,5 @@ restored before first paint, mirrored to XMP; see @docs/architecture/data.md.)
   @docs/design/masking.md). No geometry-parameter hash exists yet;
   @docs/design/masking.md recommendation 6 wants one before AI-mask embeddings
   are cached.
-- A base tone curve. The raw shows through a plain 2.2 gamma, so next to the
-  camera's own JPEG or Lightroom (both with an S-curve) it looks flatter.
+- Lightroom's default for cameras other than the R5: the default look was
+  measured on one R5 frame (see "The default look" above).

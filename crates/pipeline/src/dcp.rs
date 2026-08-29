@@ -210,9 +210,33 @@ pub struct Dcp {
     /// Applied after the tone curve rather than before, and always a single
     /// table regardless of illuminant.
     pub look_table: Option<Table>,
+    /// EV the profile adds to the camera's baseline exposure (DNG
+    /// `BaselineExposureOffset`).
+    pub baseline_exposure_offset: Option<f32>,
+    /// DNG `DefaultBlackRender`: 0 = auto (the renderer's default shadow
+    /// lift), 1 = none.
+    pub default_black_render: Option<u32>,
 }
 
 impl Dcp {
+    /// The illuminant slot nearer the shot's light, given its daylight weight
+    /// (0 = tungsten, 1 = daylight; [`crate::color::daylight_weight`]). Slot
+    /// order varies by profile, so it is read from the calibration
+    /// illuminants rather than assumed. The nearer slot, not a blend: the DNG
+    /// spec blends both the matrices and the hue/saturation maps, which is
+    /// more than this needs to stop rendering daylight through the tungsten
+    /// calibration.
+    pub fn slot_for(&self, daylight_weight: f32) -> usize {
+        // EXIF light sources: 17 Standard A and 3 Tungsten are the warm end.
+        let warm = |s: usize| matches!(self.illuminant[s], Some(17) | Some(3));
+        let (tungsten, daylight) = match (warm(0), warm(1)) {
+            (true, false) => (0, 1),
+            (false, true) => (1, 0),
+            _ => return 0,
+        };
+        if daylight_weight >= 0.5 { daylight } else { tungsten }
+    }
+
     /// Camera RGB (already white-balanced) to linear sRGB.
     ///
     /// The forward-matrix route, as the DNG SDK does it:
@@ -446,6 +470,8 @@ pub fn read(path: &Path) -> Result<Dcp> {
             table(DngTag::ProfileHueSatMapDims, DngTag::ProfileHueSatMapData2),
         ],
         look_table: table(DngTag::ProfileLookTableDims, DngTag::ProfileLookTableData),
+        baseline_exposure_offset: floats(DngTag::BaselineExposureOffset).and_then(|f| f.first().copied()),
+        default_black_render: longs(DngTag::DefaultBlackRender).and_then(|v| v.first().copied()),
     })
 }
 
