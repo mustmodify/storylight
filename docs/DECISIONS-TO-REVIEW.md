@@ -302,7 +302,7 @@ Later you may get a response."
   grouping visible to the stack view, MCP and the chores, which start on it;
   it is the messaging JW asked for; the owner is testable without the app; the
   job no longer belongs to the screen that asked. Against, and how each is
-  met: a lost message could leave the screen waiting (re-entering publishes
+  met: a lost message could leave the screen waiting (a heartbeat at least every 2 s per job; after 10 s of silence the screen logs the timeout, checks the task registry directly, and re-publishes if the job is gone; JW asked for exactly this; and re-entering publishes
   `grouping/ensure` again, which merges or re-sends `grouping/done`); two
   grouping paths during a transition (`library_scan_progress` is deleted in
   the same change); progress is keyed by scan id (the message carries it);
