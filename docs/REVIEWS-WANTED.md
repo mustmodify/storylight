@@ -18,6 +18,8 @@ Code first; docs-only merges are lower priority.
   post-import analysis chore, piles before chores (ui/library.js afterGrouping),
   async `open_image` + `on_main`, and a dozen commands made async (finish165).
 - `969ecaa` — Develop zoom at full resolution (#146 step 2, #77) (zoomres).
+- `f34166d` — fixes for the 969ecaa review #2–#5 (window freed first, capped,
+  shrinks on zoom in, Bayer only) and the 21:16 #3 cargo-slot wording (zoomres).
 - `62a9b10` — on-hold banner says "Disk is nearly full, can't continue" (mcp-lhf).
 - `2fa99bf` — CONTRIBUTING §6b, TODO #166, `crates/pipeline/examples/thread_probe.rs`
   (render-probe).
