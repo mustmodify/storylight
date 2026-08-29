@@ -653,10 +653,6 @@ async function enterCollection(c, focusFrame) {
   restoredLocation = true; // an explicit open supersedes any pending restore
   rememberLocation();
   libraryCrumbs(c);
-  // Start ranking on entry so the winner covers + trophies populate "by default"
-  // (chore, cached). When it finishes, the backend's quality/ranked bus message
-  // repaints whatever is on screen (see the Bus.on subscription).
-  ensureQuality(c.path);
   // Read camera facts (EXIF) into the catalog in the background — incremental, a
   // below-normal chore. Fire-and-forget; nothing on screen waits on it.
   // When it stored anything new, re-read the dimensions: on a first visit the
@@ -672,9 +668,6 @@ async function enterCollection(c, focusFrame) {
       }
     })
     .catch(() => {});
-  // And the develop-state analysis (exposure/contrast/colour) for #120 tags —
-  // also a below-normal, incremental background chore.
-  invoke("library_image_stats", { path: c.path }).catch(() => {});
 
   // Never a blank "Grouping 0/N" on a collection we already know: show the last
   // piles we have for it (from a prior visit or a partial), and fall back to the
@@ -758,6 +751,7 @@ async function enterCollection(c, focusFrame) {
     flagMap = await flagsP;
     const result = await scanP;
     inflightScans.delete(c.path);
+    afterGrouping(c.path);
     groupingsCache.set(c.path, result);
     if (gen !== scanGen || !openCollection || openCollection.path !== c.path) return; // user moved on
     scanActive = false;
@@ -774,6 +768,7 @@ async function enterCollection(c, focusFrame) {
     }
   } catch (e) {
     inflightScans.delete(c.path);
+    afterGrouping(c.path);
     if (gen !== scanGen || !openCollection || openCollection.path !== c.path) return;
     scanActive = false;
     slog(`open collection failed: ${c.name} — ${e}`, "error");
@@ -782,6 +777,18 @@ async function enterCollection(c, focusFrame) {
       $("library-body").innerHTML = `<div class="empty">${esc(e)}</div>`;
     }
   }
+}
+
+/// The chores that wait for the piles (#165): ranking (winner covers, trophies;
+/// the backend's quality/ranked bus message repaints whatever is on screen) and
+/// the develop-state stats for #120 tags. They start when the grouping scan
+/// replies, so they never share the index pool with the scan the user is
+/// waiting on. Both are cheap on a collection measured at import; otherwise
+/// they share one decode per frame. Runs even if the user has moved on: the
+/// passes still store their results.
+function afterGrouping(path) {
+  ensureQuality(path);
+  invoke("library_image_stats", { path }).catch(() => {});
 }
 
 // A determinate bar the first fingerprinting pass fills. Re-opening a collection
@@ -1450,7 +1457,9 @@ async function ensureQuality(path) {
   if (qualityRunning.has(path)) return;
   qualityRunning.add(path);
   const btn = $("check-sharpness");
-  if (btn) {
+  // The button belongs to the open collection; a pass for one the user has
+  // left (afterGrouping) mustn't relabel it.
+  if (btn && (!openCollection || openCollection.path === path)) {
     btn.disabled = true;
     btn.textContent = "Checking sharpness…";
   }

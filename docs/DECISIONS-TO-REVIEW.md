@@ -168,3 +168,48 @@ the deepest zoom). Built TODO #146 step 2. All of these are zoomres's choices.
   8× of the half-res image is 4× of the sensor, so each photosite is now 4×4
   screen pixels of real data rather than a stretched average. Whether to go
   deeper is JW's call.
+
+## 2026-08-23 - image-load session ("finish165", was "load-fix")
+
+JW asked to "finish 165". These are my calls.
+
+- **The sharpness cache's spelling is unified, without re-decoding anything.**
+  This was listed as your call, because the obvious fix re-decodes every
+  collection once. Instead, the new per-frame record is keyed by canonical
+  path, and a frame missing from it first reads the old sharpness cache under
+  both spellings. Frames already scored keep their scores, and nothing is
+  decoded again. Reverse: drop `old_sharpness` in `crates/library/src/analysis.rs`
+  (frames then re-measure once as they're next seen).
+- **The grouping scan still decodes for the thumbnail alone.** Measuring
+  everything in that same decode would leave less work in total, but each cold
+  frame would take 884 ms instead of 443 ms (CR3, release build), and the
+  piles are what you wait for when you open a never-seen folder. So the scan
+  stays fast, and sharpness and stats share one decode afterwards (two decodes
+  per cold frame, not three). Imported folders get the full measure right after
+  the import, so opening them only reads. Reverse: in `cached_signature`
+  (crates/library/src/lib.rs), call `analysis::measure` with everything.
+- **Sharpness and stats wait for the grouping scan to reply** before starting
+  (`afterGrouping` in ui/library.js). The winner covers and trophies appear a
+  little later on a first open, after the piles. Reverse: call `afterGrouping`
+  at the top of `enterCollection`.
+- **After an import, a chore measures the new folder** (sharpness, stats, rank
+  inputs, thumbnails) while its bytes are still in the OS cache. It's a chore,
+  so it waits at red, and the import itself is finished before it starts.
+  Reverse: delete the spawn at the end of `ingest_import` (ingest_cmds.rs).
+- **`open_image` runs its decode off the main thread, but the GPU work stays
+  on it.** Moving the whole command off would also move DXGI presents off the
+  window's thread, and the main thread can block on the viewport lock, which
+  is the known recipe for a DXGI deadlock. So only the decode moved (about
+  800 ms of every open). `set_params`, `histogram`, zoom, crop tool and
+  viewport rect stay sync on the main thread: they are milliseconds, and the
+  fire-and-forget ones rely on running in order. Reverse: make `open_image`
+  sync again (git history has the old body).
+- **The event-edit commands (merge, unmerge, split, forget) run async under one
+  lock.** They rescan the card, which is too slow for the main thread. The lock
+  keeps two quick edits from interleaving, which the main thread used to
+  prevent by running one at a time. Reverse: `EVENT_EDITS` in ingest_cmds.rs.
+- **Left on purpose:** `photo_shot_info` still reads the file's header (it
+  shows metering, flash, white balance and more, which the EXIF pass doesn't
+  store; it is already off the main thread). The import screen's card
+  thumbnails are still not reused (the post-import pass makes the library's
+  own).

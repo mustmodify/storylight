@@ -44,7 +44,7 @@ min-issue or also show the composite.)
 ### v1 — computable now, no ML model (this session targets these)
 
 Each signal returns a 0..1 sub-score; `rank_score` is their weighted sum, then
-scaled to 0.0–4.0 and clamped there (`rank_score_for`). That is the README's
+scaled to 0.0–4.0 and clamped there (`rank_parts`). That is the README's
 4.0 score scale, but only up to 4.0 / A — the table's 4.3 / A+ ceiling is never
 reached by `rank_score`.
 

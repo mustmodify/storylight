@@ -4924,6 +4924,7 @@ dependencies = [
  "rawler",
  "rayon",
  "serde",
+ "serde_json",
  "storylight-ingest",
  "walkdir",
  "windows 0.61.3",

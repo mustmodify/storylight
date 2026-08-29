@@ -74,8 +74,8 @@ fills the window exactly and never overflows the right edge at any size; only th
 column count and a matching (square-ish) row height are computed in JS, from the
 content box. A collection tile's **size is driven by how many images its folder
 holds, relative to the rest of the library**: every folder's on-disk media count
-(`collection_image_counts`, a sync command so its directory reads stay off the
-async runtime) goes into a 10-bin **quantile** histogram (equal-frequency,
+(`collection_image_counts`, an async command: a plain sync command runs on the
+main thread in Tauri v2, so its directory reads used to freeze the window) goes into a 10-bin **quantile** histogram (equal-frequency,
 top/bottom 5% trimmed — so the size mix is the same shape for any library, not
 squashed by a right-skewed one), and a collection's bin picks a **size tier**:
 small `2×2`, medium `3×2`, large `4×3` cells (~50 / 30 / 20% of collections). The
@@ -340,7 +340,7 @@ GPU readback is too costly to do on every frame of a drag.
 | Everything persistent (names, merges, splits, imports, flags, piles, recents, settings, develop edits, **per-photo camera info (EXIF) + develop-state analysis**) | `%APPDATA%\Storylight\catalog.slcat` (WAL SQLite; see docs/architecture/data.md) |
 | Flags + develop edits, mirrored for interop/recovery | `IMG_1234.xmp` sidecars next to each raw |
 | Thumbnail cache | `%LOCALAPPDATA%\Storylight\thumbs\<blake3>.jpg` |
-| Sharpness scores | `%LOCALAPPDATA%\Storylight\sharpness\<hash>.txt` |
+| Per-frame analysis (sharpness, develop-state stats, rank inputs) | `%LOCALAPPDATA%\Storylight\analysis\<hash>.json` (the older `sharpness\<hash>.txt` is still read for frames measured before it) |
 | Catalog backups / breadcrumb / label defaults | `catalog.slcat.bak1..3`, `library-root.txt`, `label-defaults.json` in `%APPDATA%\Storylight` |
 
 Events are keyed by `volume serial | first filename | start epoch`, deliberately

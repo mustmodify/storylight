@@ -422,14 +422,21 @@ fn thumbnail_jpeg_inner(path: &str, max_px: u32) -> Result<Vec<u8>> {
     } else {
         anyhow::bail!("no thumbnail available for .{ext}");
     };
+    thumbnail_jpeg_from_rgb(path, rgb, max_px)
+}
 
-    let img = match orientation_of(p) {
-        3 => image::DynamicImage::ImageRgb8(image::imageops::rotate180(&rgb)),
-        6 => image::DynamicImage::ImageRgb8(image::imageops::rotate90(&rgb)),
-        8 => image::DynamicImage::ImageRgb8(image::imageops::rotate270(&rgb)),
-        _ => image::DynamicImage::ImageRgb8(rgb),
+/// The thumbnail JPEG for `path`, made from its already-decoded (unrotated)
+/// preview, so a caller that has the pixels for another reason doesn't decode
+/// the file again (#165). Shrinks first, then applies the EXIF orientation, so
+/// only the small image is rotated.
+pub fn thumbnail_jpeg_from_rgb(path: &str, rgb: image::RgbImage, max_px: u32) -> Result<Vec<u8>> {
+    let img = image::DynamicImage::ImageRgb8(rgb).thumbnail(max_px, max_px);
+    let img = match orientation_of(Path::new(path)) {
+        3 => img.rotate180(),
+        6 => img.rotate90(),
+        8 => img.rotate270(),
+        _ => img,
     };
-    let img = img.thumbnail(max_px, max_px);
     let mut out = Vec::new();
     img.write_to(&mut std::io::Cursor::new(&mut out), image::ImageFormat::Jpeg)?;
     Ok(out)
@@ -662,13 +669,25 @@ pub fn thumbnail_cached(path: &str, max_px: u32) -> Result<Vec<u8>> {
     }
     let bytes = thumbnail_jpeg(path, max_px)?;
     if let Some(k) = &key {
-        let dir = thumb_cache_dir();
-        let _ = fs::create_dir_all(&dir);
-        // Write-then-rename so a parallel reader can never see a half-written
-        // file (rename over an existing file is atomic on Windows).
-        let _ = write_atomic(&dir.join(format!("{k}.jpg")), &bytes);
+        store_thumb(k, &bytes);
     }
     Ok(bytes)
+}
+
+/// Store thumbnail bytes made elsewhere (see [`thumbnail_jpeg_from_rgb`]) under
+/// `path`'s cache key, so the grid and the fingerprint find them.
+pub fn thumbnail_cache_put(path: &str, max_px: u32, bytes: &[u8]) {
+    if let Some(k) = thumb_cache_key(path, max_px) {
+        store_thumb(&k, bytes);
+    }
+}
+
+fn store_thumb(key: &str, bytes: &[u8]) {
+    let dir = thumb_cache_dir();
+    let _ = fs::create_dir_all(&dir);
+    // Write-then-rename so a parallel reader can never see a half-written
+    // file (rename over an existing file is atomic on Windows).
+    let _ = write_atomic(&dir.join(format!("{key}.jpg")), bytes);
 }
 
 // ------------------------------------------------------------------- import

@@ -1,0 +1,249 @@
+//! One preview decode per frame (#165).
+//!
+//! The thumbnail, sharpness, the develop-state stats and the rank's tone/colour
+//! inputs all start from the same embedded preview. On a CR3 that is a ~45 MP
+//! JPEG, and decoding it is most of the cost of each measurement. So the first
+//! of the sharpness or stats passes (or the post-import pass) to reach a frame
+//! decodes it once and stores all of them: the thumbnail in the shared
+//! thumbnail cache, everything else in a small per-frame record here. The
+//! passes that come after find what they need on disk.
+//!
+//! The grouping scan is not one of them: it decodes for the thumbnail alone
+//! (443 ms on a CR3, against 884 ms to measure everything), because the user is
+//! waiting for its piles.
+//!
+//! Records are keyed by canonical path + mtime + size, like the other caches,
+//! so an edited or replaced file is measured afresh.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+
+use crate::{ImageStats, Sharpness};
+
+/// The thumbnail size the grid, the fingerprint and the rank share.
+pub(crate) const THUMB_PX: u32 = 320;
+
+/// What a caller needs. A decode, when one is needed, measures everything
+/// anyway; this only decides whether a decode is needed.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Want {
+    pub sharp: bool,
+    pub stats: bool,
+    pub tone: bool,
+}
+
+/// A frame's stored measurements. Any of them can be missing: the file failed
+/// to decode, or no pass has wanted that one yet.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub(crate) struct Measured {
+    #[serde(default)]
+    pub sharp: Option<Sharpness>,
+    #[serde(default)]
+    pub stats: Option<ImageStats>,
+    /// Exposure, contrast, colour: the rank's 0..1 sub-scores from the thumbnail.
+    #[serde(default)]
+    pub tone: Option<(f32, f32, f32)>,
+}
+
+fn cache_dir() -> PathBuf {
+    let base = std::env::var("LOCALAPPDATA")
+        .or_else(|_| std::env::var("APPDATA"))
+        .unwrap_or_else(|_| ".".into());
+    PathBuf::from(base).join("Storylight").join("analysis")
+}
+
+fn stamp(p: &Path) -> Option<(u64, u64)> {
+    let md = fs::metadata(p).ok()?;
+    let mtime = md.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?;
+    Some((mtime.as_secs(), md.len()))
+}
+
+fn key(spelling: &str, mtime: u64, len: u64) -> String {
+    let mut h = blake3::Hasher::new();
+    h.update(spelling.as_bytes());
+    h.update(&mtime.to_le_bytes());
+    h.update(&len.to_le_bytes());
+    h.finalize().to_hex().to_string()
+}
+
+/// The sharpness the old per-pass cache stored, if any. It hashed the caller's
+/// spelling lowercased, and the collection pass spelled paths walkdir's way
+/// (`e:/shoot\img.cr3`), so try that and the canonical one. Reading it here
+/// means frames measured before this record existed aren't decoded again.
+fn old_sharpness(spellings: &[&str], mtime: u64, len: u64) -> Option<Sharpness> {
+    let dir = cache_dir().with_file_name("sharpness");
+    spellings.iter().find_map(|s| {
+        let text = fs::read_to_string(dir.join(format!("{}.txt", key(&s.to_ascii_lowercase(), mtime, len)))).ok()?;
+        let mut it = text.split_whitespace();
+        Some(Sharpness { overall: it.next()?.parse().ok()?, best_region: it.next()?.parse().ok()? })
+    })
+}
+
+/// Frames being measured right now, so two passes reaching the same cold frame
+/// (the sharpness and stats passes run side by side) decode it once: the second
+/// waits, then reads the first one's record.
+static BUSY: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+static DONE: std::sync::Condvar = std::sync::Condvar::new();
+
+struct Claim(String);
+
+impl Claim {
+    fn take(k: &str) -> Claim {
+        let mut busy = BUSY.lock().unwrap_or_else(|e| e.into_inner());
+        while busy.iter().any(|b| b == k) {
+            busy = DONE.wait(busy).unwrap_or_else(|e| e.into_inner());
+        }
+        busy.push(k.to_string());
+        Claim(k.to_string())
+    }
+}
+
+impl Drop for Claim {
+    fn drop(&mut self) {
+        let mut busy = BUSY.lock().unwrap_or_else(|e| e.into_inner());
+        busy.retain(|b| *b != self.0);
+        DONE.notify_all();
+    }
+}
+
+/// The stored measurements for `path`, decoding its preview only when
+/// something in `want` is missing. A decode measures everything and stores the
+/// thumbnail too. `path` may be any spelling.
+pub(crate) fn measure(path: &Path, want: Want) -> Measured {
+    let spelled = path.to_string_lossy();
+    let canon = storylight_ingest::pathkey::from_path(path);
+    let Some((mtime, len)) = stamp(path) else { return Measured::default() };
+    let k = key(&canon, mtime, len);
+    let _claim = Claim::take(&k);
+    let file = cache_dir().join(format!("{k}.json"));
+    let mut m: Measured = fs::read(&file).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+    let before = m.clone();
+
+    if want.sharp && m.sharp.is_none() {
+        m.sharp = old_sharpness(&[&spelled, &canon], mtime, len);
+    }
+    // Tone comes from the thumbnail, so a cached thumbnail answers it without
+    // touching the file.
+    let mut thumb = if want.tone && m.tone.is_none() { storylight_ingest::thumbnail_cache_try(&canon, THUMB_PX) } else { None };
+
+    let decode = (want.sharp && m.sharp.is_none())
+        || (want.stats && m.stats.is_none())
+        || (want.tone && m.tone.is_none() && thumb.is_none());
+    if decode {
+        #[cfg(test)]
+        tests::DECODED.lock().unwrap().push(canon.clone());
+        if let Some(rgb) = crate::guarded_decode(&canon, crate::preview_full_rgb_inner) {
+            // Luma and stats first: the thumbnail takes the full image by value.
+            if m.sharp.is_none() {
+                m.sharp = crate::sharpness_of(&crate::luma_for_sharpness(&crate::full_luma(&canon, &rgb)));
+            }
+            if m.stats.is_none() {
+                m.stats = crate::stats_of(&crate::rgb_for_stats(&rgb));
+            }
+            thumb = thumb.or_else(|| storylight_ingest::thumbnail_cache_try(&canon, THUMB_PX));
+            if thumb.is_none() {
+                if let Ok(b) = storylight_ingest::thumbnail_jpeg_from_rgb(&canon, rgb, THUMB_PX) {
+                    storylight_ingest::thumbnail_cache_put(&canon, THUMB_PX, &b);
+                    thumb = Some(b);
+                }
+            }
+        }
+    }
+    if m.tone.is_none() {
+        m.tone = thumb.as_deref().and_then(crate::tone_of);
+    }
+
+    if m != before {
+        let _ = fs::create_dir_all(cache_dir());
+        if let Ok(bytes) = serde_json::to_vec(&m) {
+            let _ = storylight_ingest::write_atomic(&file, &bytes);
+        }
+    }
+    m
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+
+    /// Every frame `measure` decoded, by canonical path.
+    pub(crate) static DECODED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+    fn decodes_of(p: &Path) -> usize {
+        let canon = storylight_ingest::pathkey::from_path(p);
+        DECODED.lock().unwrap().iter().filter(|d| **d == canon).count()
+    }
+
+    /// A textured JPEG in its own folder, with the caches pointed at a
+    /// throwaway folder too (never the app's).
+    fn frame(name: &str) -> PathBuf {
+        static ONCE: std::sync::Once = std::sync::Once::new();
+        let root = std::env::temp_dir().join(format!("sl-analysis-test-{}", std::process::id()));
+        ONCE.call_once(|| std::env::set_var("LOCALAPPDATA", root.join("cache")));
+        let dir = root.join(name);
+        fs::create_dir_all(&dir).unwrap();
+        let img = image::RgbImage::from_fn(1200, 800, |x, y| {
+            let check = if (x / 40 + y / 40) % 2 == 0 { 200 } else { 40 };
+            image::Rgb([check, (x % 256) as u8, (y % 256) as u8])
+        });
+        let p = dir.join(format!("{name}.jpg"));
+        img.save(&p).unwrap();
+        p
+    }
+
+    const ALL: Want = Want { sharp: true, stats: true, tone: true };
+
+    #[test]
+    fn one_decode_gives_the_same_numbers_as_the_separate_passes() {
+        let p = frame("same-numbers");
+        let s = p.to_string_lossy();
+        let m = measure(&p, ALL);
+        assert_eq!(decodes_of(&p), 1);
+        assert_eq!(m.sharp, crate::assess_sharpness(&s), "sharpness thresholds are calibrated: must match exactly");
+        assert_eq!(m.stats, crate::analyze_image(&s));
+        let thumb = storylight_ingest::thumbnail_cache_try(&s, THUMB_PX).expect("the decode stores the thumbnail");
+        assert_eq!(m.tone, crate::tone_of(&thumb));
+    }
+
+    #[test]
+    fn a_measured_frame_is_read_not_decoded() {
+        let p = frame("read-back");
+        let first = measure(&p, ALL);
+        let again = measure(&p, ALL);
+        assert_eq!(decodes_of(&p), 1, "the second pass must read the record");
+        assert_eq!(first, again);
+    }
+
+    #[test]
+    fn the_old_sharpness_cache_is_used_before_decoding() {
+        let p = frame("old-cache");
+        let (mtime, len) = stamp(&p).unwrap();
+        // The old cache keyed on walkdir's spelling (dir + '\' + name), lowercased.
+        let walkdir = format!("{}\\{}", p.parent().unwrap().to_string_lossy(), p.file_name().unwrap().to_string_lossy());
+        let dir = cache_dir().with_file_name("sharpness");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join(format!("{}.txt", key(&walkdir.to_ascii_lowercase(), mtime, len))), "11.5 222.25").unwrap();
+
+        let m = measure(Path::new(&walkdir), Want { sharp: true, ..Default::default() });
+        assert_eq!(m.sharp, Some(Sharpness { overall: 11.5, best_region: 222.25 }));
+        assert_eq!(decodes_of(&p), 0);
+    }
+
+    #[test]
+    fn passes_racing_for_one_cold_frame_decode_it_once() {
+        let p = frame("race");
+        let threads: Vec<_> = (0..4)
+            .map(|i| {
+                let p = p.clone();
+                let want = if i % 2 == 0 { Want { stats: true, ..Default::default() } } else { Want { sharp: true, tone: true, ..Default::default() } };
+                std::thread::spawn(move || measure(&p, want))
+            })
+            .collect();
+        for t in threads {
+            t.join().unwrap();
+        }
+        assert_eq!(decodes_of(&p), 1);
+    }
+}

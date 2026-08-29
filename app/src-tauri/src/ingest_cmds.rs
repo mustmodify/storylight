@@ -15,11 +15,16 @@ use crate::CatalogState;
 /// Scope tag for event-level names / merges / splits in the catalog.
 const SCOPE: &str = "event";
 
+/// Held while a merge / unmerge / split / forget reads and rewrites the event
+/// edits. Those commands are async (they rescan the card, too slow for the
+/// main thread), so two quick ones could otherwise interleave and lose one.
+static EVENT_EDITS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 fn err<E: std::fmt::Display>(e: E) -> String {
     e.to_string()
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn ingest_devices() -> Vec<ing::Device> {
     ing::list_devices()
 }
@@ -39,7 +44,7 @@ pub fn ingest_save_settings(
 
 /// Scan a card: group by time gap, then re-apply stored merges, names, and
 /// import records so the screen looks the way the user left it.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn ingest_scan(
     cat: tauri::State<'_, CatalogState>,
     root: String,
@@ -81,26 +86,28 @@ pub fn ingest_set_name(
     Ok(())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn ingest_merge(
     cat: tauri::State<'_, CatalogState>,
     root: String,
     volume_id: String,
     keys: Vec<String>,
 ) -> Result<Vec<ing::Group>, String> {
+    let _edit = EVENT_EDITS.lock().unwrap_or_else(|e| e.into_inner());
     let mut merges = cat.0.merges(SCOPE).map_err(err)?;
     ing::record_merge(&mut merges, &keys);
     cat.0.set_merges(SCOPE, &merges).map_err(err)?;
     ingest_scan(cat, root, volume_id)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn ingest_unmerge(
     cat: tauri::State<'_, CatalogState>,
     root: String,
     volume_id: String,
     key: String,
 ) -> Result<Vec<ing::Group>, String> {
+    let _edit = EVENT_EDITS.lock().unwrap_or_else(|e| e.into_inner());
     let mut merges = cat.0.merges(SCOPE).map_err(err)?;
     ing::forget_merge(&mut merges, &key);
     cat.0.set_merges(SCOPE, &merges).map_err(err)?;
@@ -109,7 +116,7 @@ pub fn ingest_unmerge(
 
 /// Split an event before `filename`, so one shoot that the hour rule welded
 /// together can be pulled apart without lowering the threshold everywhere.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn ingest_split(
     cat: tauri::State<'_, CatalogState>,
     root: String,
@@ -117,6 +124,7 @@ pub fn ingest_split(
     key: String,
     filename: String,
 ) -> Result<Vec<ing::Group>, String> {
+    let _edit = EVENT_EDITS.lock().unwrap_or_else(|e| e.into_inner());
     let mut merges = cat.0.merges(SCOPE).map_err(err)?;
     let mut splits = cat.0.splits(SCOPE).map_err(err)?;
     ing::record_split(&mut merges, &mut splits, &key, &filename);
@@ -126,13 +134,14 @@ pub fn ingest_split(
 }
 
 /// Undo manual merges/splits for one event.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn ingest_forget_edits(
     cat: tauri::State<'_, CatalogState>,
     root: String,
     volume_id: String,
     key: String,
 ) -> Result<Vec<ing::Group>, String> {
+    let _edit = EVENT_EDITS.lock().unwrap_or_else(|e| e.into_inner());
     let mut merges = cat.0.merges(SCOPE).map_err(err)?;
     let mut splits = cat.0.splits(SCOPE).map_err(err)?;
     ing::forget_edits(&mut merges, &mut splits, &key);
@@ -284,6 +293,33 @@ pub async fn ingest_import(
         // Sidecars that rode along with the files (an LR-managed folder, or a
         // re-import) seed flags/edits for photos we know nothing about yet.
         crate::library_cmds::seed_sidecars(&cat.0, &record.destination);
+        // While the copied bytes are still in the OS file cache, measure the
+        // new frames once each (thumbnail, sharpness, stats; #165), so the
+        // first open of this collection reads instead of decoding. A chore,
+        // not part of the import: the import is done when this starts.
+        let dir = record.destination.clone();
+        tauri::async_runtime::spawn(async move {
+            let label = crate::applog::base(&dir).to_string();
+            let t0 = std::time::Instant::now();
+            let n = crate::tasks::run_blocking(
+                crate::tasks::Spec {
+                    kind: "analysis",
+                    label: format!("Analyzing new photos {label}"),
+                    resource: crate::tasks::Resource::IndexCpu,
+                    class: crate::tasks::Class::Chore,
+                    total: 0,
+                },
+                move || Ok(storylight_library::analyse_folder(&dir)),
+            )
+            .await;
+            match n {
+                Ok(n) => crate::applog::proc(&format!(
+                    "post-import analysis DONE: {label} - {n} frames in {:.0} ms",
+                    t0.elapsed().as_secs_f64() * 1000.0
+                )),
+                Err(e) => crate::applog::warn("proc", &format!("post-import analysis failed: {e}")),
+            }
+        });
     }
 
     Ok(ImportResult { outcome, record })
@@ -291,7 +327,7 @@ pub async fn ingest_import(
 
 /// Permanently remove a group's frames from the card. Refuses unless a verified
 /// import of exactly this content exists — removable media has no Recycle Bin.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn ingest_delete_from_card(
     cat: tauri::State<'_, CatalogState>,
     key: String,

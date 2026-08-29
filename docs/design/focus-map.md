@@ -69,12 +69,16 @@ Three shades of one colour, a blink and nothing:
 
 ## 3. When it is computed
 
-- **Masks are computed on demand (JW: "30 AT MOST, usually more like 10").** At
-  ~50 ms per frame (the preview extract dominates; figure from the
-  sharpness-cache comment, not re-measured) spread over the index pool, 10 frames
-  is about 100 ms and 30 about 200 ms. Finished maps go in a file cache next to
-  today's sharpness cache. That means no schema change, and nothing to undo if
-  the design changes.
+- **Masks are computed on demand (JW: "30 AT MOST, usually more like 10").**
+  Measured 2026-08-23 (`crates/library/examples/analysis_bench.rs`, release
+  build, CR3s from one shoot): decoding a frame's embedded preview alone takes
+  ~0.45 s, and sharpness on top of it ~0.54 s in all. The ~50 ms figure this
+  section first used came from an old code comment and was about 10× low. So
+  10 frames is ~5 s of CPU and 30 is ~16 s, divided across the index pool's
+  threads. Worth a progress indication, and worth reusing the preview decode
+  the analysis records already pay for. Finished maps go in a file cache next to
+  the per-frame analysis records (`crates/library/src/analysis.rs`). That means
+  no schema change, and nothing to undo if the design changes.
 - **Sharpness someone is waiting for comes before chores; the passive scan is
   a chore (JW).** An on-demand mask is an action, so it must not queue behind
   the grouping scan or the background sharpness pass (README, the four
