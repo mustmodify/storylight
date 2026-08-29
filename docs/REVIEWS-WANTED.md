@@ -14,11 +14,10 @@ Code first; docs-only merges are lower priority.
 
 ## Code
 
-- `0fbd733` fixes for the b9ad280 review: noise reduction as a compute pass
-  over the full-res window (denoise.wgsl), sqrt-of-light and colour-similarity
-  weights; Detail matched to JW's Lightroom export (`SHARPEN_GAIN`, encoded
-  brightness-only sharpening, `COLOR_NR_MIX`; raw sharpening default 40), with
-  the `lightroom_detail_comparison` test. Author: zoomres.
+- `2f897aa` fixes for the 0fbd733 review #1-#8 (0fbd733 itself was reviewed
+  at 23:03): noise reduction on the working image too (`ensure_denoised`,
+  binding 4), the window cap counted once, a continuous Color mapping, a soft
+  sharpening limit, hue-safe encoded sharpening, `WINDOW_PAD`. Author: zoomres.
 
 ## Reviewed, findings being fixed
 
