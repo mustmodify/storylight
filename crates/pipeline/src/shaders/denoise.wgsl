@@ -127,7 +127,8 @@ fn denoise_cs(@builtin(global_invocation_id) gid: vec3<u32>) {
         // Lightroom's 25, rings 3 and then 5 photosites apart fade in, for
         // wider blotches. Odd spacings: every second photosite lines up with
         // the Bayer pattern.
-        let (w3, w5) = (np.amounts.z, np.amounts.w);
+        let w3 = np.amounts.z;
+        let w5 = np.amounts.w;
         var avg = colour_average(p, ch, sc, 1);
         if (w3 > 0.0) {
             avg = avg + w3 * colour_average(p, ch, sc, 3);

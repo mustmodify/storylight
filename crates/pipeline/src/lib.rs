@@ -2103,13 +2103,6 @@ impl Viewport {
         );
         let upload_ms = t.elapsed().as_secs_f32() * 1000.0;
 
-        let mip_store_view = |level: u32| {
-            texture.create_view(&wgpu::TextureViewDescriptor {
-                base_mip_level: level,
-                mip_level_count: Some(1),
-                ..Default::default()
-            })
-        };
         // Mip chain — identical to the raw path; mip 0 is the uploaded RGB.
         let t = Instant::now();
         build_mips(&self.device, &self.mipgen, &texture, w, h, mip_levels, &self.queue);
@@ -3392,6 +3385,41 @@ mod tests {
             (grain.0 / grain.1.max(1) as f64).sqrt() as f32,
             (speck.0 / speck.1.max(1) as f64).sqrt() as f32,
         ]
+    }
+
+    /// The Color slider does something at every step: the mix and the wider
+    /// rings never fall as it rises, and none of them jumps (review of
+    /// 0fbd733 #2: dead from 26 to 43, then jumping at 44 and 82).
+    #[test]
+    fn the_color_slider_is_continuous() {
+        let mut last = DenoisePass::shape([0.0, 0.0]);
+        for step in 1..=100 {
+            let s = DenoisePass::shape([0.0, step as f32 / 100.0]);
+            for k in 1..4 {
+                assert!(s[k] >= last[k], "{k} fell at {step}: {last:?} -> {s:?}");
+                assert!(s[k] - last[k] <= 0.05, "{k} jumped at {step}: {last:?} -> {s:?}");
+            }
+            assert!(s[1..4] != last[1..4], "nothing changed at {step}");
+            last = s;
+        }
+    }
+
+    /// A higher Amount still sharpens more, rather than pinning at a clamp
+    /// into a hard halo (review of 0fbd733 #4).
+    #[test]
+    fn a_high_amount_keeps_getting_stronger() {
+        let Some((device, queue)) = gpu_device() else {
+            eprintln!("skipping: no DX12 adapter");
+            return;
+        };
+        let (w, h) = (32u32, 4u32);
+        // A strong edge into the midtones: the light side has room to get
+        // lighter on screen, and from Amount 100 the ratio passes ×2.
+        let step: Vec<f32> = (0..w * h).map(|i| if i % w < 16 { 0.02 } else { 0.12 }).collect();
+        let px = [1.0 / w as f32, 1.0 / h as f32];
+        let light = |lr: f32| render_grey(&device, &queue, &step, w, h, [lr * SHARPEN_GAIN, px[0], px[1], 0.0])[(w + 16) as usize];
+        let (a, b, c) = (light(0.7), light(1.0), light(1.5));
+        assert!(a < b && b < c, "Amount 70 < 100 < 150 on the light side of an edge: {a} {b} {c}");
     }
 
     /// How long one denoise rebuild takes on the largest window it can get
