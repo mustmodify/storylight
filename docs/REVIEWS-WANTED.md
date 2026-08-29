@@ -14,19 +14,19 @@ Code first; docs-only merges are lower priority.
 
 ## Code
 
-- `5d89ac0` fixes for the 57f7e51 review: one scan per folder visit, setProfile
-  stats line, undecodable only on real failures, stricter sync-command scan,
-  five reads made async; #5/#6 kept as limits (DECISIONS). Author: render-prep.
-- `1d3b97f` `task/progress` on the bus at each 20 % step, TODO #133. Author: zoom-ui.
-- `b496acd` `pathkey::DirPrefix` type (TODO #107; a compile_fail doctest pins it). Author: zoom-ui.
-- `374ea76` capture sharpening (TODO #78 part 1): `sharpen_ratio` in display.wgsl,
-  DevelopEdit sharpen_* + `is_raw`, the Sharpening section and its per-photo
-  default in develop.js. Author: zoomres.
+(none waiting)
 
 ## Reviewed, findings being fixed
 
 Reviews are done. Each finding has an owner, but the fix hasn't landed yet. The owner
 deletes its line when the fix merges.
+
+- `374ea76` (zoomres), owner zoomres:
+  - **MED, older than this commit:** `looks_like_raw` accepts any TIFF, so `open_image` sends a `.tif` down the raw path.
+  - **MED:** Masking's edge measure (`blur + 0.02` on linear raw) depends on exposure.
+  - The previous photo's sharpen default can be saved onto the next photo during its decode.
+  - The default 25 is written in both Rust and JS, with no test that they agree.
+  - Not now: `crs:Sharpness` isn't read or written.
 
 
 
