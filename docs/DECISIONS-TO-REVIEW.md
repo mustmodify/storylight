@@ -313,3 +313,29 @@ JW asked to "finish 165". These are my calls.
   matrix and that decode isn't cached, so the next open picks up Adobe
   Standard. (The reviewer: a cold start can take ~70 s; UX first.) Reverse:
   `dcp::adobe_standard_direct` in `decode_raw`.
+
+## 2026-08-29 - grouping becomes a real message, send and forget (render-prep)
+
+JW: "is that using messaging?" (of the grouping-complete marker), then "do
+adversarial pros and cons and make a decision, but don't consider how much
+work it is", then, correcting my first design: "no replies. Send and forget.
+Later you may get a response."
+
+- **Decision: grouping is driven by published messages, never awaited**
+  (TODO #168): the UI publishes `grouping/ensure`; one owner per folder does
+  the work and later publishes progress, partials and `grouping/done`. For:
+  one owner per folder makes duplicate scans impossible by construction (the
+  race the reviewer found in 57f7e51); the marker's rules live in the one
+  owner every path goes through; `grouping/done` makes a skipped or finished
+  grouping visible to the stack view, MCP and the chores, which start on it;
+  it is the messaging JW asked for; the owner is testable without the app; the
+  job no longer belongs to the screen that asked. Against, and how each is
+  met: a lost message could leave the screen waiting (a heartbeat at least every 2 s per job; after 10 s of silence the screen logs the timeout, checks the task registry directly, and re-publishes if the job is gone; JW asked for exactly this; and re-entering publishes
+  `grouping/ensure` again, which merges or re-sends `grouping/done`); two
+  grouping paths during a transition (`library_scan_progress` is deleted in
+  the same change); progress is keyed by folder, not by visit, so a visit that returns mid-job hears the running job (a per-visit id stranded it; reviewer);
+  a reset arriving mid-job (queued behind it, per folder, in arrival order);
+  zoom-ui is rewriting the same code (built after wt/pileorder). My first
+  version used request/reply with an awaited reply; JW rejected that.
+  Reverse: keep `library_scan_progress` as the only grouping path and close
+  #168.

@@ -149,6 +149,15 @@ tasks. Capping threads would not have fixed that; isolation does.
   marker is written only on completion, so a scan that is abandoned, fails or
   crashes leaves the previous marker, which no longer matches, and the next visit scans again. Grouping also counts as complete only while every photo in the folder is in a pile, so a photo left in none (its pile undone or dissolved) is grouped on the next visit. Pile edits don't
   touch it: a photo dragged out of a pile stays out until the folder changes.
+  **For code that groups a folder** (all in app/src-tauri/src/library_cmds.rs):
+  read with `completed_grouping(cat, path, sig)` (Some = skip the scan); write
+  only through `mark_grouping_complete(cat, path, sig, stored)`, with `sig`
+  taken by `lib::folder_signature` *before* clustering and `stored` from
+  `persist_and_read`. A new way to group a folder must do both, as
+  `library_scan_progress` and `scan_now` do. To force a folder to be grouped
+  again (a new clustering parameter, a migration), delete its
+  `grouped:<pathkey::canon(folder)>` meta row; never write that row directly.
+  Tests: `grouping_marker_tests` in library_cmds.rs.
   A **generation token** (`scanId`) rides every progress/partial event and
   result; the UI ignores anything from a generation it has left. Stale results
   are suppressed at the paint, never at the work.

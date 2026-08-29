@@ -205,6 +205,11 @@ branch lands. That nearly happened with v13 on 2026-08-23.
 - **Performance claims need a number and a mechanism.** "It adds a step" is not
   a cost. Measure before optimising: #27, a supposed N+1 query, measured
   2.83 ms and was closed as not worth doing.
+- **The size of a well-understood process is not a cost** (JW, 2026-08-29).
+  A big migration, a rewrite of many call sites, or a wide mechanical refactor
+  is routine work, so don't weigh it against a design or steer toward the
+  smaller change because of it. Compare designs on what they are. Size counts
+  only when JW says it does.
 - **If you don't know what JW meant, ask.** "Crop works, more needed" did not
   say what "more" was. Asking costs a sentence; guessing costs a feature he
   didn't want. Which decisions are yours and which are his:
@@ -269,8 +274,20 @@ So:
   other synchronous command, and on a listed one that is no longer
   synchronous. Adding to the list needs a reason a reviewer can check.
 - **The window thread receives requests and passes them on.** It never does
-  the work and never *waits* for it. Replies come back as messages (JW's
-  "messaging means real messaging").
+  the work and never *waits* for it.
+- **Messaging means send and forget** (JW, 2026-08-29: "no replies. Send and
+  forget. Later you may get a response."). The sender publishes and awaits
+  nothing; the receiver does the work and any result arrives later as its own
+  message, correlated by an id. No awaited request/reply for new work; the
+  older `Bus.request` paths predate this. The receiver owns dedupe and
+  ordering, and a repeated message is harmless.
+- **A result someone waits to see gets a liveness check** (JW: "an
+  under-the-wire check or a heartbeat / timeout / log the timeout"): the
+  receiver publishes at least every couple of seconds while it works; the
+  waiter logs a timeout after a few seconds of silence, checks directly
+  whether the work is still alive (e.g. `tasks_list`), re-sends if it isn't,
+  and after repeated timeouts tells the user and logs an error. TODO #168 is
+  the worked example.
 - **GPU work can run on another thread.** With the window thread deliberately
   blocked (not pumping messages), these ran from another thread with 0 hangs
   over three runs: present, swapchain resize, the histogram readback, an
