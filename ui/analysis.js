@@ -84,6 +84,12 @@ function paintAnalysis(report) {
       analysisSetCollapsed(head.dataset.anToggle, sec.classList.toggle("collapsed"));
     };
   });
+  // A sharpness measurement shows where the frame is sharp (ui/sharpness.js).
+  panel.querySelectorAll('.an-row[data-row^="sharp"]').forEach((row) => {
+    row.classList.add("an-clickable");
+    row.title = (row.title ? `${row.title}\n` : "") + "Click to show where it is sharp (S)";
+    row.onclick = () => toggleSharpness();
+  });
 }
 
 function analysisEmpty(message) {
@@ -108,7 +114,7 @@ function renderAnalysis() {
   setWindowTitle(fname, frames.length > 1 ? `${index + 1} of ${frames.length}` : "", collection && collection.name);
   if (path !== analysisPath) {
     analysisPath = path;
-    $("analysis-photo").innerHTML = `<img alt="${esc(fname)}" src="${esc(thumbSrc(path, ANALYSIS_PHOTO_PX))}">`;
+    $("analysis-photo").innerHTML = `<img alt="${esc(fname)}" data-path="${esc(path)}" src="${esc(thumbSrc(path, ANALYSIS_PHOTO_PX))}">`;
     $("analysis-panel").innerHTML = `<div class="dev-note">Measuring&hellip;</div>`;
   }
   const ask = ++analysisAsk;

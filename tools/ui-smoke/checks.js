@@ -1143,7 +1143,7 @@
       await new Promise((r) => setTimeout(r, 30));
       ok("it asks for the report of the photo Develop has open", asked(n0).join() === "E:/Photography/a.cr3", asked(n0).join());
       ok("...shows the photo on the left", /E%3A%2FPhotography%2Fa\.cr3/.test(document.querySelector("#analysis-photo img").src));
-      ok("...draws the report's sections generically, in its order", sections().join() === "light,library", sections().join());
+      ok("...draws the report's sections generically, in its order", sections().join() === "light,detail,library", sections().join());
       ok("a row reads name | value unit | grade", cell("blown_largest", ".an-name") === "Largest blown region" && cell("blown_largest", ".an-val") === "2.5 % of frame" && cell("blown_largest", ".an-grade") === "2.1");
       ok("an ungraded value shows a dash for its grade", cell("near_white", ".an-grade") === "\u2014");
       ok("a value that could not be measured shows a dash", cell("lens", ".an-val") === "\u2014");
@@ -1285,6 +1285,69 @@
     } catch (e) {
       results.push({ name: "red notice (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
+
+    // --- Show Sharpness (ui/sharpness.js) -------------------------------------
+    try {
+      const press = (key) => document.body.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true }));
+      const dev = (n0) => window.__SL_CALLS.slice(n0).filter((c) => c.cmd === "develop_sharpness").map((c) => c.args);
+      if (sharpnessShown) setSharpnessShown(false);
+      ok("S is in the keymap, and in the Settings editor's list", (KEYMAP.sharpness || []).includes("s") && !!KEYMAP_LABELS.sharpness);
+
+      let n0 = window.__SL_CALLS.length;
+      press("s");
+      ok("S shows sharpness on any screen", sharpnessShown && document.body.classList.contains("show-sharpness"));
+      ok("...and tells Develop's shader", dev(n0).some((a) => a.shown === true), JSON.stringify(dev(n0)));
+      press("S");
+      ok("S again hides it, and removes every layer", !sharpnessShown && !document.querySelector(".sharp-layer"));
+      ok("...and tells Develop's shader to stop", dev(n0).some((a) => a.shown === false));
+
+      const input = document.createElement("input");
+      document.body.appendChild(input);
+      input.dispatchEvent(new KeyboardEvent("keydown", { key: "s", bubbles: true }));
+      ok("typing S in a text box doesn't toggle it", !sharpnessShown);
+      input.remove();
+
+      // Analysis: clicking a sharpness measurement shows the map on its photo.
+      developContext = { collection: { name: "Shoot" }, key: "k", title: "Pile", frames: [{ path: "E:/Photography/a.cr3" }], index: 0 };
+      showView("analysis");
+      await new Promise((r) => setTimeout(r, 30));
+      const row = document.querySelector('#analysis-panel [data-row="sharp_best"]');
+      ok("a sharpness row in Analysis is clickable", row && row.classList.contains("an-clickable"));
+      n0 = window.__SL_CALLS.length;
+      row && row.click();
+      ok("clicking it shows sharpness", sharpnessShown);
+      await new Promise((r) => setTimeout(r, 200));
+      // A hidden page gets no intersection callbacks; paint it as they would.
+      if (document.hidden && !document.querySelector("#analysis-photo .sharp-layer")) {
+        await paintSharpOver(document.querySelector("#analysis-photo img"));
+      }
+      const asked = window.__SL_CALLS.slice(n0).filter((c) => c.cmd === "sharpness_overlay").map((c) => c.args.path);
+      const layers = document.querySelectorAll("#analysis-photo .sharp-layer");
+      ok("the map of the photo on screen is asked for", asked.join() === "E:/Photography/a.cr3", asked.join());
+      ok("...and drawn as two layers over it", layers.length === 2, String(layers.length));
+
+      // The raster is stored sideways; the upright mask is 3 x 4 cells.
+      const m = sharpMasks(CANNED.sharpness_overlay);
+      const im = new Image();
+      await new Promise((r) => { im.onload = r; im.onerror = r; im.src = m.strength; });
+      ok("a sideways map is turned upright", im.width === 3 * SHARP_SCALE && im.height === 4 * SHARP_SCALE, `${im.width}x${im.height}`);
+      const c = document.createElement("canvas");
+      c.width = im.width; c.height = im.height;
+      const cx = c.getContext("2d");
+      cx.drawImage(im, 0, 0);
+      // Stored (0, 0) under orientation 6 lands top right once upright.
+      const alphaAt = (x, y) => cx.getImageData(x * SHARP_SCALE + 1, y * SHARP_SCALE + 1, 1, 1).data[3];
+      ok("...with each cell where it belongs", alphaAt(2, 0) === 204 && alphaAt(0, 0) === 0, `${alphaAt(2, 0)} ${alphaAt(0, 0)}`);
+
+      n0 = window.__SL_CALLS.length;
+      row && row.click();
+      ok("clicking again hides it", !sharpnessShown && !document.querySelector(".sharp-layer"));
+    } catch (e) {
+      results.push({ name: "show sharpness (threw)", pass: false, detail: String((e && e.stack) || e) });
+    } finally {
+      if (typeof sharpnessShown !== "undefined" && sharpnessShown) setSharpnessShown(false);
+    }
+
     window.__SL_DONE = true;
     render();
   })();

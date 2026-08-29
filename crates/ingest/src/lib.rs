@@ -547,7 +547,7 @@ fn oriented_preview_rgb(path: &str) -> Result<image::RgbImage> {
 
 /// EXIF orientation, read from headers only. Embedded thumbnails are stored
 /// unrotated, so the import grid has to apply this itself.
-fn orientation_of(p: &Path) -> u32 {
+pub fn orientation_of(p: &Path) -> u32 {
     let ext = ext_of(p).unwrap_or_default();
     if RAW_EXTS.contains(&ext.as_str()) {
         let Ok(file) = fs::File::open(p) else { return 1 };

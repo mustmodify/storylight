@@ -1838,6 +1838,37 @@ pub(crate) fn stored_facts(cat: &storylight_catalog::Catalog, path: &str) -> lib
 /// Analysis view; crates/library/src/presenter.rs). Reads the stored
 /// measurements and decodes the frame's preview at most once, only when one is
 /// missing, so it runs on the blocking pool.
+/// A frame's sharpness map ready to draw (TODO #164): one value per cell, in the
+/// frame's stored orientation, with the EXIF orientation that turns it
+/// upright. `strength` holds the shades (tack strongest), `cant_tell` the
+/// cells that blink. Measured on demand, cached; `None` when the preview
+/// can't be decoded.
+#[derive(serde::Serialize)]
+pub struct SharpnessOverlay {
+    cols: u32,
+    rows: u32,
+    orientation: u32,
+    strength: Vec<u8>,
+    cant_tell: Vec<u8>,
+}
+
+#[tauri::command]
+pub async fn sharpness_overlay(path: String) -> Result<Option<SharpnessOverlay>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let map = lib::sharpness_map::sharpness_map_cached(&path)?;
+        let (strength, cant_tell) = map.rasters(&Default::default());
+        Some(SharpnessOverlay {
+            cols: map.cols,
+            rows: map.rows,
+            orientation: ing::orientation_of(Path::new(&path)),
+            strength: strength.data,
+            cant_tell: cant_tell.data,
+        })
+    })
+    .await
+    .map_err(err)
+}
+
 #[tauri::command]
 pub async fn photo_analysis(cat: tauri::State<'_, CatalogState>, path: String) -> Result<lib::presenter::Report, String> {
     let catalog = cat.0.clone();

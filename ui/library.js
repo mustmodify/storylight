@@ -195,6 +195,7 @@ const KEYMAP = {
   edit: ["Enter", "e"],
   back: ["Escape"],
   cover: ["c"],
+  sharpness: ["s"],
 };
 invoke("keymap_get")
   .then((json) => {
@@ -239,6 +240,7 @@ const KEYMAP_LABELS = {
   edit: "Open in Develop",
   back: "Back",
   cover: "Set as collection cover",
+  sharpness: "Show sharpness (any screen)",
 };
 
 /// How a stored key reads on screen. The table holds DOM `KeyboardEvent.key`
@@ -3149,6 +3151,7 @@ async function loadDevelopPhoto(path) {
       `Image: ${res.width}×${res.height} (half-res preview)\nDecode: ${res.decode_ms.toFixed(0)} ms`;
     refreshHistogram();
     prefetchNeighbors(); // decode-ahead prev/next so stepping is instant (#128)
+    if (typeof developSharpnessRefresh === "function") developSharpnessRefresh();
   } catch (e) {
     // Overtaken by a newer open: that one owns the screen and the stats line,
     // even when it is this same photo (A, B, A; a profile switch mid-open).

@@ -1,6 +1,9 @@
-# Focus map — where a frame is sharp, and how sharp
+# Sharpness map — where a frame is sharp, and how sharp
 
-Status: **design, not started** (2026-08-23). TODO #164.
+Status: **step 1 in progress** (2026-08-29): the measure and sample images, in
+`crates/library/src/sharpness_map.rs`. TODO #164. Called the focus map until
+JW renamed it (2026-08-29): it measures sharpness, and soft can be missed
+focus, motion or shake.
 
 A per-frame map of which parts of the image are sharp, shown as a coloured
 overlay in Develop, in a pile (the drawer) and on the collection grid, plus
@@ -66,6 +69,40 @@ Three shades of one colour, a blink and nothing:
   lands, on a **face**. "Sharp background, soft face" is a missed shot that a
   plain percentage would rate highly. That is the signal `rank_stack` lacked
   in the #52 run, where it disagreed with JW's eye in 4 of 5 piles.
+
+### 2a. The measure (2026-08-29, after the first sample images)
+
+The first version kept the whole-frame measure per cell (variance of the
+Laplacian on a 1000 x 1000 squeeze) and called a cell "can't tell" below a
+fixed luma spread of 6. On ten real frames: smooth skin was can't-tell (a face
+is what most needs judging), a hazy sunset was 88% can't-tell, and no cell of
+any frame reached tack sharp. Variance of the Laplacian grows with the square
+of contrast, so a crisp but faint edge read as soft. Replaced (proposed):
+
+- **Measured at 4096 px on the long side, aspect kept**, in stored
+  orientation. At 1000 px "sharp" and "tack sharp" can't be told apart.
+- **Can it be judged:** at least 1% of the cell's pixels are edges stronger
+  than 4x the frame's own noise (Immerkær's estimator, from the frame's
+  flattest cells), with fewer than 20% blown out; edge pixels touching a blown
+  one don't count.
+- **How sharp (steepness):** per edge pixel, the largest step to a neighbour
+  over twice the 9 x 9 local standard deviation; per cell, the 90th
+  percentile. About 1 for a crisp edge, falling as blur spreads it; contrast
+  cancels.
+- Shades: tack at steepness >= 0.6 (fixed), sharp >= 0.75 of the frame's peak,
+  good >= 0.5 of it. Starting values, to be set by eye.
+
+### 2b. Names: Map, Mask, Raster (JW, 2026-08-29)
+
+- **A Map is a measurement** (`SharpnessMap`, later blown or noise maps): it
+  can be shown, never edited through.
+- **A Mask is an edit selection** (gradient, colour range, subject): shown and
+  applied.
+- **Both hand over a `Raster`** (`crates/library/src/raster.rs`): one 8-bit
+  channel over the frame in its stored orientation, the space Develop's
+  working image is in. One overlay path draws any of them: a texture in
+  Develop's shader (the viewport is a native window above the page, so CSS
+  can't draw there; TODO #147(b)), a CSS `mask-image` everywhere else.
 
 ## 3. When it is computed
 
@@ -159,8 +196,12 @@ makes full resolution available anyway.
 
 ## 6a. Where it shows and how it is drawn
 
-- **Screens (JW, 2026-08-29):** the collection grid, the pile (stack) drawer,
-  and Develop under a new **Analysis** tab. The button is **Show Sharpness**.
+- **Screens (JW, 2026-08-29):** the collection grid, the pile (stack)
+  drawer, Develop, and the **Analysis** screen (the fifth main menu item:
+  Welcome, Import, Library, Develop, Analysis), where clicking the sharpness
+  measurement shows the map. **`S` toggles it on any screen that can show it**,
+  bound through the keymap (Settings, catalog meta `keymap`). The button is
+  **Show Sharpness**. A checkbox for it is open; JW wants to discuss where.
 - **Blown out is can't-tell too (JW).** A cell where enough of the preview is
   clipped blinks like a flat one: a blown highlight against a dark edge reads
   as strong detail and would otherwise paint as tack sharp. (proposed) The

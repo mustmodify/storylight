@@ -179,6 +179,18 @@
     /* analysis: the photo on the left, every measurement in the right panel
        (the same docked-panel rules as develop, a little wider for three columns) */
     #view-analysis { grid-template-columns: minmax(0, 1fr) minmax(0, 380px); }
+    /* Show Sharpness (ui/sharpness.js): the map's two layers over a photo. */
+    :root { --sharp-hue: #39ff14; }
+    .sharp-layer {
+      position: absolute; pointer-events: none; z-index: 2;
+      mask-repeat: no-repeat; mask-position: center;
+      -webkit-mask-repeat: no-repeat; -webkit-mask-position: center;
+    }
+    .sharp-shades { background: var(--sharp-hue); }
+    .an-row.an-clickable { cursor: pointer; }
+    .an-row.an-clickable:hover .an-name { color: var(--text); }
+    .sharp-cant { background: #fff; animation: sharp-blink 1.2s steps(1) infinite; }
+    @keyframes sharp-blink { 0%, 49% { opacity: 0.45; } 50%, 100% { opacity: 0; } }
     #analysis-photo {
       background: #101012; min-width: 0; display: flex; align-items: center; justify-content: center;
       overflow: hidden; color: var(--dim);
@@ -1375,5 +1387,6 @@
   <script src="./library.js"></script>
   <script src="./develop.js"></script>
   <script src="./analysis.js"></script>
+  <script src="./sharpness.js"></script>
 </body>
 </html>

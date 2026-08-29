@@ -432,6 +432,17 @@ Later you may get a response."
 
 ## 2026-08-29 - focus map drawing (focusmap session, TODO #164)
 
+- **The sharpness measure per cell is edge steepness over local contrast, at
+  4096 px, judged against the frame's own noise** (replacing variance of the
+  Laplacian at 1000 px with a fixed detail floor, which made skin and hazy
+  sunsets can't-tell and nothing tack sharp). Mine; numbers in
+  docs/design/focus-map.md §2a. Reverse: a different measure if the sample
+  images still read wrong.
+- **Maps and rasters stay in the frame's stored orientation**; whatever shows
+  an upright picture rotates them. Mine, so Develop's shader can apply its
+  orientation and crop unchanged. Reverse: store upright and un-rotate in the
+  shader.
+
 - **The overlay is a pair of CSS mask images, not SVG.** JW picked it by a
   blind scroll test (SVG lost; canvas and mask tied); I broke the tie for the
   mask because its colour is one CSS variable. Numbers in

@@ -1049,8 +1049,8 @@ fn mip_count_for(w: u32, h: u32) -> u32 {
 }
 
 /// Floats in the display/histogram `Params` uniform (`pipeline_common.wgsl`):
-/// fifteen vec4s.
-const PARAMS_FLOATS: usize = 60;
+/// sixteen vec4s.
+const PARAMS_FLOATS: usize = 64;
 
 /// How far past the visible area a full-resolution window reaches on each
 /// side, as a fraction of that area: room to pan before it is rebuilt.
@@ -1271,6 +1271,18 @@ fn display_pipeline(device: &wgpu::Device, format: wgpu::TextureFormat) -> (wgpu
                 },
                 count: None,
             },
+            // The sharpness map (`Viewport::set_sharpness_map`), or a 1×1
+            // stand-in.
+            wgpu::BindGroupLayoutEntry {
+                binding: 5,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                    multisampled: false,
+                },
+                count: None,
+            },
         ],
     });
 
@@ -1335,6 +1347,14 @@ pub struct Viewport {
     denoise_refused: bool,
     /// Bound in the detail slot when there is no full-resolution window.
     no_detail: wgpu::TextureView,
+    /// The open photo's sharpness map (TODO #164), one texel per cell in the
+    /// stored orientation: r = shade strength, g = can't tell. A 1×1 empty
+    /// texture when there is none.
+    sharp_map: wgpu::TextureView,
+    /// Whether the map is drawn, and whether the blinking can't-tell cells
+    /// are in their visible half (the page drives the blink).
+    pub sharp_shown: bool,
+    pub sharp_blink: bool,
     /// Progressive open (#128): the camera's embedded preview, shown instantly
     /// while the full raw decode runs behind it, then dropped once the real
     /// render replaces it. Already oriented, so it displays with no transform.
@@ -1480,6 +1500,7 @@ impl Viewport {
                 view_formats: &[],
             })
             .create_view(&Default::default());
+        let sharp_map = Self::sharp_texture(&device, &queue, 1, 1, &[0, 0]);
 
         Ok(Self {
             lost,
@@ -1502,6 +1523,9 @@ impl Viewport {
             detail_refused: None,
             denoise_refused: false,
             no_detail,
+            sharp_map,
+            sharp_shown: false,
+            sharp_blink: false,
             preview_bind_group: None,
             preview_dims: None,
             show_preview: false,
@@ -1608,8 +1632,42 @@ impl Viewport {
                 wgpu::BindGroupEntry { binding: 2, resource: self.params_buf.as_entire_binding() },
                 wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(detail) },
                 wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::TextureView(pixels) },
+                wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::TextureView(&self.sharp_map) },
             ],
         })
+    }
+
+    fn sharp_texture(device: &wgpu::Device, queue: &wgpu::Queue, w: u32, h: u32, rg: &[u8]) -> wgpu::TextureView {
+        let tex = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("sharpness-map"),
+            size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rg8Unorm,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        queue.write_texture(
+            tex.as_image_copy(),
+            rg,
+            wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(w * 2), rows_per_image: Some(h) },
+            wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+        );
+        tex.create_view(&Default::default())
+    }
+
+    /// Set (or, with `None`, clear) the open photo's sharpness map: `cols` x
+    /// `rows` cells, two bytes each (shade strength, can't tell), row-major
+    /// in the photo's stored orientation, the space the working image is in.
+    pub fn set_sharpness_map(&mut self, map: Option<(u32, u32, Vec<u8>)>) {
+        self.sharp_map = match map {
+            Some((w, h, rg)) if w > 0 && h > 0 && rg.len() == (w * h * 2) as usize => {
+                Self::sharp_texture(&self.device, &self.queue, w, h, &rg)
+            }
+            _ => Self::sharp_texture(&self.device, &self.queue, 1, 1, &[0, 0]),
+        };
+        self.rebind();
     }
 
     /// Rebuild the display bind group from what is held now: the image, its
@@ -2472,6 +2530,8 @@ impl Viewport {
             detail[0], detail[1], detail[2], detail[3],
             // sharpen: amount, radius in texture coordinates (u, v), masking
             sharpen_amount, radius_u, radius_v, p.sharpen_masking,
+            // sharp_map: shown, blink half visible
+            self.sharp_shown as i32 as f32, self.sharp_blink as i32 as f32, 0.0, 0.0,
         ];
         self.queue.write_buffer(&self.params_buf, 0, bytemuck::cast_slice(&data));
     }
@@ -2973,6 +3033,7 @@ mod tests {
                 wgpu::BindGroupEntry { binding: 2, resource: params.as_entire_binding() },
                 wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(&no_detail) },
                 wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::TextureView(&img_view) },
+                wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::TextureView(&no_detail) },
             ],
         });
 

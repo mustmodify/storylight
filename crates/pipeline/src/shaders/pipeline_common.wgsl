@@ -51,6 +51,9 @@ struct Params {
     // Display only: capture sharpening. x: amount (0..1.5), yz: radius in
     // texture coordinates (u, v), w: masking (0..1).
     sharpen: vec4<f32>,
+    // Display only: the sharpness map overlay (display.wgsl's `sharp_map`).
+    // x: shown, y: the blinking can't-tell cells are in their visible half.
+    sharp_map: vec4<f32>,
 };
 
 @group(0) @binding(0) var img: texture_2d<f32>;

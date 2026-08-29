@@ -71,6 +71,10 @@ pub trait Target {
     fn histogram(&mut self) -> anyhow::Result<Self::Hist>;
     /// Why the target can no longer draw (a lost GPU device), if it can't.
     fn lost(&self) -> Option<String>;
+    /// The open photo's sharpness map (cols, rows, two bytes a cell), or none.
+    fn sharp_map(&mut self, map: Option<(u32, u32, Vec<u8>)>);
+    /// Whether the sharpness map shows, and the blink's visible half.
+    fn sharp_flags(&mut self, shown: bool, blink: bool);
 }
 
 impl Target for Viewport {
@@ -119,6 +123,13 @@ impl Target for Viewport {
     fn lost(&self) -> Option<String> {
         Viewport::lost(self)
     }
+    fn sharp_map(&mut self, map: Option<(u32, u32, Vec<u8>)>) {
+        self.set_sharpness_map(map)
+    }
+    fn sharp_flags(&mut self, shown: bool, blink: bool) {
+        self.sharp_shown = shown;
+        self.sharp_blink = blink;
+    }
 }
 
 /// An open's GPU half, as the render thread reports it back.
@@ -159,6 +170,11 @@ pub enum Msg<T: Target> {
     /// A slider edit; answered with the render's milliseconds.
     Params { edit: DevelopEdit, reply: Reply<f32> },
     CropTool { active: bool, guide: Option<u32> },
+    /// The open photo's sharpness map. Dropped when `gen` is no longer
+    /// [`OPEN_GEN`]: it was measured for a photo that has since been replaced.
+    SharpMap { gen: u64, map: (u32, u32, Vec<u8>) },
+    /// Show or hide the sharpness map, and the blink's visible half.
+    SharpFlags { shown: bool, blink: bool },
     Panes(Vec<Pane>),
     Histogram(Reply<T::Hist>),
     Quit,
@@ -608,6 +624,7 @@ fn apply_batch<T, P>(
                         // mirrors the crop tool and zoom reset on the reply.
                         t.apply(&edit);
                         t.open_reset();
+                        t.sharp_map(None); // the last photo's; this one's is asked for after
                         CROP_TOOL_ACTIVE.store(false, Relaxed);
                         s.loaded_gen = s.loaded_gen.max(gen);
                         p.loads.push((reply, stats, queue_ms, t0));
@@ -639,6 +656,21 @@ fn apply_batch<T, P>(
                 }
                 if let Some(t) = target.as_mut() {
                     t.crop_tool(active, guide);
+                    p.dirty = true;
+                }
+            }
+            Msg::SharpMap { gen, map } => {
+                if OPEN_GEN.load(SeqCst) != gen {
+                    continue;
+                }
+                if let Some(t) = target.as_mut() {
+                    t.sharp_map(Some(map));
+                    p.dirty = true;
+                }
+            }
+            Msg::SharpFlags { shown, blink } => {
+                if let Some(t) = target.as_mut() {
+                    t.sharp_flags(shown, blink);
                     p.dirty = true;
                 }
             }
@@ -738,6 +770,14 @@ mod tests {
         }
         fn open_reset(&mut self) {
             self.log.push("open_reset");
+        }
+        fn sharp_map(&mut self, map: Option<(u32, u32, Vec<u8>)>) {
+            if let Some((w, h, _)) = map {
+                self.log.push(format!("sharp map {w}x{h}"));
+            }
+        }
+        fn sharp_flags(&mut self, shown: bool, blink: bool) {
+            self.log.push(format!("sharp {shown} {blink}"));
         }
         fn panes(&mut self, panes: Vec<Pane>) {
             self.log.push(format!("panes {}", panes.len()));

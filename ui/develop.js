@@ -329,6 +329,7 @@ async function setProfile(name) {
     // its histogram and decode-ahead; do them here.
     refreshHistogram();
     if (typeof prefetchNeighbors === "function") prefetchNeighbors();
+    if (typeof developSharpnessRefresh === "function") developSharpnessRefresh();
   } catch (e) {
     if (e === OPEN_SUPERSEDED) return;
     slog(`could not switch profile: ${e}`, "warn");

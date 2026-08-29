@@ -29,6 +29,28 @@
 // noise reduction is on, else the working image itself.
 @group(0) @binding(4) var shown_img: texture_2d<f32>;
 
+// The sharpness map (TODO #164): one texel per cell over the photo in its
+// stored orientation, so it is read at `suv` like the image. r: shade strength
+// (tack sharp strongest), g: can't tell. 1×1 and empty when there is none.
+@group(0) @binding(5) var sharp_map: texture_2d<f32>;
+
+// The sharpness map over the finished pixel: one hue at the cell's strength,
+// and the can't-tell cells in white during the visible half of the blink.
+// Cells are drawn as blocks (textureLoad), one measurement each.
+fn sharpness_overlay(c: vec3<f32>, suv: vec2<f32>) -> vec3<f32> {
+    if (params.sharp_map.x < 0.5) {
+        return c;
+    }
+    let dim = vec2<i32>(textureDimensions(sharp_map));
+    let cell = clamp(vec2<i32>(suv * vec2<f32>(dim)), vec2<i32>(0), dim - vec2<i32>(1));
+    let m = textureLoad(sharp_map, cell, 0).rg;
+    var out = mix(c, vec3<f32>(0.224, 1.0, 0.078), m.r);
+    if (params.sharp_map.y > 0.5) {
+        out = mix(out, vec3<f32>(1.0), m.g * 0.45);
+    }
+    return out;
+}
+
 // The un-graded pixel at `suv`: from the full-resolution window where this
 // draw has one and it covers `suv`, else from the working image — each
 // denoised, when noise reduction is on. Everything that needs neighbours
@@ -376,6 +398,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     if (cropping) {
         c = crop_guides(c, t, crop);
     }
+    c = sharpness_overlay(c, suv);
     c = zoom_outline(c, t, params.outline);
     return vec4<f32>(c, 1.0);
 }

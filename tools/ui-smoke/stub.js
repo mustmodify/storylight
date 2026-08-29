@@ -49,6 +49,13 @@ const CANNED = {
     is_raw: true,
   },
   set_params: { latency_ms: 1 },
+  // A 4 x 3 sharpness map, stored sideways (orientation 6): one tack-sharp
+  // cell, one can't-tell.
+  sharpness_overlay: {
+    cols: 4, rows: 3, orientation: 6,
+    strength: [204, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+    cant_tell: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 255],
+  },
   photo_shot_info: [["Aperture", "f/4.5"], ["Shutter", "1/5 s"], ["ISO", "100"]],
   // A small report in the shape of presenter.rs's Report.
   photo_analysis: {
@@ -62,6 +69,11 @@ const CANNED = {
             { id: "blown_largest", name: "Largest blown region", value: 2.5, unit: "% of frame", grade: 2.1, note: "on the preview" },
             { id: "near_white", name: "Near-white pixels", value: 6, unit: "% of frame", grade: null, note: null },
           ] },
+        ],
+      },
+      {
+        id: "detail", title: "Detail", subsections: [], rows: [
+          { id: "sharp_best", name: "Sharpest region", value: 512, unit: null, grade: 3.4, note: null },
         ],
       },
       {

@@ -1,10 +1,10 @@
-//! Draws the focus map (TODO #164) over each frame's embedded preview and
+//! Draws the sharpness map (TODO #164) over each frame's embedded preview and
 //! saves it as a PNG, to judge by eye before any UI (docs/design/focus-map.md
 //! §7). One hue at three strengths: tack sharp strongest, then sharp, then
 //! good; can't-tell (flat or blown out) is striped, since a still can't blink;
 //! soft is left clear.
 //!
-//!   cargo run -p storylight-library --example focus_masks -- <out-dir> [--smooth] <file>...
+//!   cargo run -p storylight-library --example sharpness_masks -- <out-dir> [--smooth] <file>...
 //!
 //! `--smooth` also writes each frame with the cells blended into each other,
 //! next to the blocky version.
@@ -12,7 +12,7 @@
 use std::path::Path;
 
 use image::{Rgb, RgbImage};
-use storylight_library::focus::{focus_map, Shade, ShadeCuts};
+use storylight_library::sharpness_map::{sharpness_map, Shade, ShadeCuts};
 
 const HUE: [f32; 3] = [57.0, 255.0, 20.0];
 const STRIPE: [f32; 3] = [255.0, 255.0, 255.0];
@@ -29,6 +29,16 @@ fn preview_rgb(p: &Path) -> Option<RgbImage> {
     };
     let h = (img.height() as f64 * WIDTH as f64 / img.width() as f64).round() as u32;
     Some(image::imageops::resize(&img, WIDTH, h, image::imageops::FilterType::Triangle))
+}
+
+/// Upright for viewing; the map and the preview are both in stored orientation.
+fn upright(img: RgbImage, orientation: u32) -> RgbImage {
+    match orientation {
+        3 => image::imageops::rotate180(&img),
+        6 => image::imageops::rotate90(&img),
+        8 => image::imageops::rotate270(&img),
+        _ => img,
+    }
 }
 
 /// Strength of the hue for a shade, or None for can't-tell.
@@ -88,7 +98,7 @@ fn main() {
     let smooth = args.iter().any(|a| a == "--smooth");
     args.retain(|a| a != "--smooth");
     let Some((out_dir, files)) = args.split_first() else {
-        eprintln!("usage: focus_masks <out-dir> [--smooth] <file>...");
+        eprintln!("usage: sharpness_masks <out-dir> [--smooth] <file>...");
         std::process::exit(2);
     };
     std::fs::create_dir_all(out_dir).expect("out dir");
@@ -97,7 +107,7 @@ fn main() {
         let p = Path::new(f);
         let stem = p.file_stem().and_then(|s| s.to_str()).unwrap_or("frame");
         let t = std::time::Instant::now();
-        let (Some(map), Some(base)) = (focus_map(f), preview_rgb(p)) else {
+        let (Some(map), Some(base)) = (sharpness_map(f), preview_rgb(p)) else {
             eprintln!("{f}: no preview");
             continue;
         };
@@ -105,9 +115,10 @@ fn main() {
         let shades = map.shades(&cuts);
         let count = |s: Shade| shades.iter().filter(|&&x| x == s).count() * 100 / shades.len();
         println!(
-            "{stem}: {}x{} cells, peak {:.0}, tack {}% sharp {}% good {}% soft {}% can't-tell {}% ({ms} ms)",
+            "{stem}: {}x{} cells, noise {:.1}, peak {:.2}, tack {}% sharp {}% good {}% soft {}% can't-tell {}% ({ms} ms)",
             map.cols,
             map.rows,
+            map.noise,
             map.peak(&cuts),
             count(Shade::Tack),
             count(Shade::Sharp),
@@ -115,10 +126,15 @@ fn main() {
             count(Shade::Soft),
             count(Shade::Null),
         );
+        let mut st: Vec<f32> = (0..shades.len()).filter(|&i| shades[i] != Shade::Null).map(|i| map.steep[i]).collect();
+        st.sort_by(|a, b| a.total_cmp(b));
+        let pc = |q: f32| st.get(((st.len().max(1) - 1) as f32 * q) as usize).copied().unwrap_or(0.0);
+        println!("    judged steepness p10 {:.2} p50 {:.2} p90 {:.2} max {:.2}", pc(0.1), pc(0.5), pc(0.9), pc(1.0));
         let out = Path::new(out_dir);
-        draw(&base, map.cols, map.rows, &shades, false).save(out.join(format!("{stem}-focus.png"))).expect("save");
+        let o = storylight_ingest::orientation_of(p);
+        upright(draw(&base, map.cols, map.rows, &shades, false), o).save(out.join(format!("{stem}-sharpness.png"))).expect("save");
         if smooth {
-            draw(&base, map.cols, map.rows, &shades, true).save(out.join(format!("{stem}-focus-smooth.png"))).expect("save");
+            upright(draw(&base, map.cols, map.rows, &shades, true), o).save(out.join(format!("{stem}-sharpness-smooth.png"))).expect("save");
         }
     }
 }

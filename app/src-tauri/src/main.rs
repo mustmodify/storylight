@@ -959,6 +959,31 @@ fn set_crop_tool(state: tauri::State<'_, AppState>, active: bool, guide: Option<
     state.render.send(render::Msg::CropTool { active, guide });
 }
 
+/// Show Sharpness in Develop (TODO #164): the open photo's sharpness map over
+/// it, drawn by the display shader. With `path`, the map is measured (or read
+/// from its cache) off the window thread and sent to the render thread, which
+/// drops it if another photo has opened meanwhile. `shown` and `blink` (the
+/// can't-tell cells' visible half; the page drives the blink) are view state,
+/// never an edit.
+#[tauri::command]
+async fn develop_sharpness(app: tauri::AppHandle, path: Option<String>, shown: bool, blink: bool) -> Result<(), String> {
+    app.state::<AppState>().render.send(render::Msg::SharpFlags { shown, blink });
+    let Some(path) = path else { return Ok(()) };
+    let gen = OPEN_GEN.load(std::sync::atomic::Ordering::SeqCst);
+    let map = tauri::async_runtime::spawn_blocking(move || {
+        let map = storylight_library::sharpness_map::sharpness_map_cached(&path)?;
+        let (strength, cant_tell) = map.rasters(&Default::default());
+        let rg: Vec<u8> = strength.data.iter().zip(&cant_tell.data).flat_map(|(&s, &c)| [s, c]).collect();
+        Some((map.cols, map.rows, rg))
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+    if let Some(map) = map {
+        app.state::<AppState>().render.send(render::Msg::SharpMap { gen, map });
+    }
+    Ok(())
+}
+
 /// One pane of the zoom trail, as the UI lays it out (see `storylight_pipeline::Pane`).
 #[derive(serde::Deserialize)]
 struct PaneArg {
@@ -1661,6 +1686,7 @@ fn main() {
             clear_decode_cache,
             set_params,
             set_crop_tool,
+            develop_sharpness,
             set_zoom_panes,
             list_profiles,
             photo_shot_info,
@@ -1714,6 +1740,7 @@ fn main() {
             library_cmds::library_exif,
             library_cmds::library_image_stats,
             library_cmds::photo_analysis,
+            library_cmds::sharpness_overlay,
             library_cmds::library_undecodable,
             library_cmds::library_recycle_file,
             library_cmds::library_new_pile,

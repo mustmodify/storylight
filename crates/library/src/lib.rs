@@ -7,7 +7,8 @@
 //! and the user may optionally name.
 
 mod analysis;
-pub mod focus;
+pub mod raster;
+pub mod sharpness_map;
 mod blown;
 pub use blown::{blown_probe, BlownArea};
 pub mod rubric;
@@ -981,12 +982,10 @@ fn preview_luma_inner(p: &Path) -> Option<image::GrayImage> {
     Some(luma_for_sharpness(&preview_gray(p)?))
 }
 
-/// A frame's preview as full-size luma, and whether it is taller than wide,
-/// for the focus map (which keeps the frame's own shape for its grid).
-pub(crate) fn preview_luma_full(path: &str) -> Option<(image::GrayImage, bool)> {
-    let g = guarded_decode(path, preview_gray)?;
-    let portrait = g.height() > g.width();
-    Some((g, portrait))
+/// A frame's preview as full-size luma, in the orientation it is stored in,
+/// for the sharpness map.
+pub(crate) fn preview_luma_full(path: &str) -> Option<image::GrayImage> {
+    guarded_decode(path, preview_gray)
 }
 
 /// The camera's embedded preview (or the image itself) as full-size luma.

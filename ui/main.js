@@ -382,6 +382,8 @@ function showView(name) {
   else if (name === "import") setWindowTitle("Import");
   // The analysis view draws the open photo's report each time it is shown.
   if (name === "analysis" && typeof renderAnalysis === "function") renderAnalysis();
+  // Show Sharpness carries across screens; Develop draws its own (ui/sharpness.js).
+  if (name === "develop" && typeof developSharpnessRefresh === "function") developSharpnessRefresh();
 }
 
 function activeViewName() {
