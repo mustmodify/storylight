@@ -735,6 +735,7 @@ pub fn import_group<F: FnMut(ImportProgress), P: FnMut()>(
 ) -> Result<ImportOutcome> {
     fs::create_dir_all(dest_dir)
         .with_context(|| format!("cannot create {}", dest_dir.display()))?;
+    sweep_stale_temps(dest_dir);
 
     let bytes_total: u64 = shots.iter().map(|s| s.size).sum();
     let mut bytes_done = 0u64;
@@ -922,6 +923,34 @@ fn copy_to_temp(src: &Path, dest: &Path) -> Result<(PathBuf, blake3::Hash)> {
             Err(e)
         }
     }
+}
+
+/// Remove staged copies an earlier import left in `dir` when it died before
+/// publishing them (see [`copy_to_temp`]). Only names of exactly that shape
+/// (`<media file>.tmp.<pid>.<n>`) from another process are touched: never a
+/// photo, and never a copy this process is writing.
+fn sweep_stale_temps(dir: &Path) {
+    let Ok(entries) = fs::read_dir(dir) else { return };
+    let me = std::process::id().to_string();
+    for e in entries.filter_map(|e| e.ok()) {
+        let name = e.file_name().to_string_lossy().into_owned();
+        if is_stale_temp(&name, &me) && e.file_type().map(|t| t.is_file()).unwrap_or(false) {
+            let _ = fs::remove_file(e.path());
+        }
+    }
+}
+
+fn is_stale_temp(name: &str, my_pid: &str) -> bool {
+    let mut parts = name.rsplitn(4, '.');
+    let (Some(seq), Some(pid), Some(tmp), Some(file)) = (parts.next(), parts.next(), parts.next(), parts.next()) else {
+        return false;
+    };
+    let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    tmp == "tmp"
+        && digits(seq)
+        && digits(pid)
+        && pid != my_pid
+        && ext_of(Path::new(file)).map(|x| is_media(&x)).unwrap_or(false)
 }
 
 /// Atomically publish a temp produced by [`copy_to_temp`] onto `dest`. On any
@@ -1354,5 +1383,36 @@ mod copy_atomicity_tests {
 
         fs::remove_dir_all(&src_dir).ok();
         fs::remove_dir_all(&dest_dir).ok();
+    }
+}
+
+#[cfg(test)]
+mod stale_temp_tests {
+    use super::*;
+
+    /// Only an earlier process's staged copy of a photo is swept; a photo, a
+    /// look-alike name, or this process's own copy in flight never is.
+    #[test]
+    fn only_another_runs_staged_copies_are_stale() {
+        assert!(is_stale_temp("_T1A8297.CR3.tmp.4242.17", "1"));
+        assert!(is_stale_temp("IMG_0001.jpg.tmp.4242.0", "1"));
+        assert!(!is_stale_temp("_T1A8297.CR3.tmp.4242.17", "4242"), "this process's own copy");
+        assert!(!is_stale_temp("_T1A8297.CR3", "1"), "a photo");
+        assert!(!is_stale_temp("notes.txt.tmp.4242.1", "1"), "not a staged photo");
+        assert!(!is_stale_temp("_T1A8297.CR3.tmp.x.1", "1"));
+        assert!(!is_stale_temp("_T1A8297.CR3.bak.4242.1", "1"));
+        assert!(!is_stale_temp(".tmp.1.2", "1"));
+    }
+
+    #[test]
+    fn an_import_sweeps_a_dead_runs_temp_and_leaves_the_photos() {
+        let dir = std::env::temp_dir().join(format!("sl-sweep-{}-{}", std::process::id(), SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("_T1A0001.CR3"), b"photo").unwrap();
+        fs::write(dir.join("_T1A0002.CR3.tmp.999999.3"), b"half").unwrap();
+        sweep_stale_temps(&dir);
+        assert!(dir.join("_T1A0001.CR3").exists());
+        assert!(!dir.join("_T1A0002.CR3.tmp.999999.3").exists());
+        fs::remove_dir_all(&dir).ok();
     }
 }

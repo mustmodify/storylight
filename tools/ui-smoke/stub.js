@@ -108,7 +108,17 @@ window.__TAURI__ = {
       });
     },
   },
-  dialog: { open: () => Promise.resolve(null) },
+  // confirm mirrors the real plugin's API (a Promise of a boolean). A check
+  // sets __SL_CONFIRM_ANSWER (true/false, or "throw") and reads
+  // __SL_CONFIRMS for what was asked.
+  dialog: {
+    open: () => Promise.resolve(null),
+    confirm: (message, opts) => {
+      (window.__SL_CONFIRMS || (window.__SL_CONFIRMS = [])).push({ message, opts });
+      const a = window.__SL_CONFIRM_ANSWER;
+      return a === "throw" ? Promise.reject("dialog.confirm not allowed") : Promise.resolve(a === true);
+    },
+  },
 };
 window.__SL_LISTENERS = {};
 window.__SL_EMIT = (topic, payload) =>

@@ -194,7 +194,38 @@ pub struct ImportResult {
     pub record: ing::ImportRecord,
 }
 
+/// Group keys with an import (or extra copy) running. A second import of the
+/// same group while one runs would copy the same files to the same place
+/// twice and interleave its progress with the first's ('imports restarting').
+static IMPORTING: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+/// What a second import of a running group is refused with (ui/main.js
+/// matches it).
+pub const ALREADY_IMPORTING: &str = "This event is already importing.";
+
+/// Holds a key in [`IMPORTING`] until dropped (the import finished, failed or
+/// panicked).
+struct ImportingKey(String);
+
+impl ImportingKey {
+    fn take(key: &str) -> Option<ImportingKey> {
+        let mut k = IMPORTING.lock().unwrap_or_else(|e| e.into_inner());
+        if k.iter().any(|x| x == key) {
+            return None;
+        }
+        k.push(key.to_string());
+        Some(ImportingKey(key.to_string()))
+    }
+}
+
+impl Drop for ImportingKey {
+    fn drop(&mut self) {
+        IMPORTING.lock().unwrap_or_else(|e| e.into_inner()).retain(|x| x != &self.0);
+    }
+}
+
 /// Copy a group into the library, verifying every file, then record it.
+/// Refuses while the same group is already importing.
 /// `extra_copy` targets a second destination without touching the import record's
 /// primary destination (the "Make Another Copy" path).
 #[tauri::command]
@@ -209,6 +240,9 @@ pub async fn ingest_import(
     override_dest: Option<String>,
     extra_copy: bool,
 ) -> Result<ImportResult, String> {
+    let Some(_running) = ImportingKey::take(&key) else {
+        return Err(ALREADY_IMPORTING.into());
+    };
     // Deliberately two reads (before/after the long copy) so a name typed
     // during the copy isn't clobbered by stale state.
     let settings = cat.0.settings();
@@ -220,6 +254,23 @@ pub async fn ingest_import(
         None => ing::destination_for(&settings, &name, &start),
     };
     let verify = settings.verify_after_copy;
+
+    // Recorded as started (not verified) before anything is copied, so an
+    // import that dies part-way (the app closed, the machine slept, a crash)
+    // still shows as "imported, NOT verified" with Finish import, instead of
+    // looking never imported while half its files sit in the folder.
+    if !extra_copy {
+        let prev = cat.0.import_get(&key).map_err(err)?;
+        let started = ing::ImportRecord {
+            destination: dest.to_string_lossy().into_owned(),
+            imported_at: chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string(),
+            file_count: prev.as_ref().map(|r| r.file_count).unwrap_or(0),
+            verified: false,
+            content_hash: content_hash.clone(),
+            copies: prev.map(|r| r.copies).unwrap_or_default(),
+        };
+        cat.0.import_put(&key, &started).map_err(err)?;
+    }
 
     let app2 = app.clone();
     let key2 = key.clone();
@@ -335,6 +386,10 @@ pub fn ingest_delete_from_card(
     content_hash: String,
     shots: Vec<ing::Shot>,
 ) -> Result<usize, String> {
+    // Not while this group is still copying: the record may be about to change.
+    let Some(_running) = ImportingKey::take(&key) else {
+        return Err("This event is still importing.".into());
+    };
     let rec = cat
         .0
         .import_get(&key)
@@ -362,4 +417,27 @@ pub fn ingest_reveal(path: String) -> Result<(), String> {
         .spawn()
         .map(|_| ())
         .map_err(err)
+}
+
+#[cfg(test)]
+mod importing_tests {
+    use super::*;
+
+    /// One import per group at a time; the key frees when the import ends,
+    /// however it ends.
+    #[test]
+    fn a_group_imports_once_at_a_time() {
+        let a = ImportingKey::take("smoke|a|1").expect("free");
+        assert!(ImportingKey::take("smoke|a|1").is_none(), "a second import of the same group is refused");
+        let b = ImportingKey::take("smoke|b|1");
+        assert!(b.is_some(), "another group isn't held up");
+        drop(a);
+        assert!(ImportingKey::take("smoke|a|1").is_some(), "free again once the first ends");
+        let r = std::panic::catch_unwind(|| {
+            let _k = ImportingKey::take("smoke|c|1").unwrap();
+            panic!("import panicked");
+        });
+        assert!(r.is_err());
+        assert!(ImportingKey::take("smoke|c|1").is_some(), "a panicking import frees its key");
+    }
 }

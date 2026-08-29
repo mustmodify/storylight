@@ -132,9 +132,12 @@ function openDecodeMenu(badge) {
     // Destructive and outside the app's own library discipline, so it asks —
     // and it recycles rather than hard-deletes, which is what makes a wrong
     // answer here recoverable.
-    if (!confirm(`Send ${file} to the Recycle Bin?
+    if (
+      !(await askUser(`Send ${file} to the Recycle Bin?
 
-This can be undone from the Recycle Bin.`)) return;
+This can be undone from the Recycle Bin.`, { okLabel: "Recycle", cancelLabel: "Keep" }))
+    )
+      return;
     try {
       await invoke("library_recycle_file", { path: full });
       delete undecodable[String(full).toLowerCase()];

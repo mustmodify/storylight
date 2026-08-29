@@ -406,3 +406,18 @@ Later you may get a response."
   not on the first visit to Develop. It takes about 1 s of a background
   thread at startup; in exchange the first visit to Develop doesn't wait for
   it. Reverse: create it on the first visit (still on the render thread).
+
+## 2026-08-29 - import fixes (render-prep, for JW via the reviewer)
+
+- **An import that didn't finish shows "This import didn't finish…" with
+  Finish import, and no Delete from card.** Finish import runs the normal
+  import into the same folder: files already there with the same bytes are
+  skipped, missing or bad ones are copied, every file is checked. It is the
+  way to get Roadside Flowers verified. Delete from card stays hidden until
+  then (it refused anyway). Reverse: a different wording, or a separate
+  "check only" action.
+- **An import is recorded as started (not verified) before it copies**, so
+  one that dies part-way shows as unfinished instead of never imported.
+- **Questions before a destructive step use a real OK/Cancel dialog with
+  named buttons** ("Delete from card" / "Keep them", "Recycle" / "Keep"),
+  and anything going wrong answers Cancel. Reverse: different labels.

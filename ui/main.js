@@ -3,6 +3,26 @@ const { invoke } = window.__TAURI__.core;
 const { open } = window.__TAURI__.dialog;
 const { listen } = window.__TAURI__.event;
 
+/// Ask a yes/no question; resolves true only for an explicit OK. Shared with
+/// library.js. Any failure answers no: a question that guards something
+/// destructive must never default to yes.
+async function askUser(message, { title = "Storylight", kind = "warning", okLabel, cancelLabel } = {}) {
+  try {
+    return (await window.__TAURI__.dialog.confirm(message, { title, kind, okLabel, cancelLabel })) === true;
+  } catch (e) {
+    invoke("log_ui", { level: "error", msg: `askUser failed, answering no: ${e}` }).catch(() => {});
+    return false;
+  }
+}
+// The dialog plugin replaces window.confirm with an async function that
+// calls a command the plugin no longer has: it returns a Promise (truthy, so
+// `if (!confirm(..)) return` went ahead without asking) that then rejects.
+// Anything still calling it gets a logged "no"; use askUser.
+window.confirm = (message) => {
+  invoke("log_ui", { level: "error", msg: `window.confirm called (answering no; use askUser): ${String(message).slice(0, 80)}` }).catch(() => {});
+  return false;
+};
+
 const $ = (id) => document.getElementById(id);
 // "1 photo" / "2 photos". Shared with library.js (classic scripts, one global
 // scope). Keeps counts from reading "1 photos".
@@ -629,7 +649,17 @@ function groupHtml(g) {
       <input type="checkbox" data-act="select" ${selected.has(g.key) ? "checked" : ""}> merge</label>`;
 
   let actions;
-  if (imported) {
+  if (imported && !imported.verified) {
+    // The import broke off (closed, crashed, a copy failed): the folder may
+    // be missing photos or hold incomplete ones. Finishing copies only what is
+    // missing or wrong and checks every file; nothing is duplicated.
+    actions = `
+      <div class="import-unfinished" style="flex-basis:100%;color:var(--bad)">This import didn't finish. Some photos may be missing or incomplete in the folder.</div>
+      <button class="btn primary" data-act="finish">Finish import</button>
+      <button class="btn" data-act="open">Open collection</button>
+      ${more} ${mergeBox}
+      <span class="dest">${esc(imported.destination)}</span>`;
+  } else if (imported) {
     actions = `
       <button class="btn" data-act="open">Open collection</button>
       <button class="btn" data-act="copy">Make another copy</button>
@@ -667,6 +697,13 @@ function wireGroup(g) {
   const root = document.querySelector(`.event[data-key="${CSS.escape(g.key)}"]`);
   if (!root) return;
   const act = (name) => root.querySelector(`[data-act="${name}"]`);
+  // Importing: a re-render (coming back to this screen, a rescan) must show
+  // the running import, not a fresh Import button to click again.
+  if (importing.has(g.key)) {
+    root.querySelectorAll("button, input").forEach((b) => (b.disabled = true));
+    const p = importing.get(g.key);
+    if (p) paintProgress(root, p);
+  }
 
   act("rename").onclick = () => beginRename(g, root);
 
@@ -686,6 +723,8 @@ function wireGroup(g) {
 
   const imp = act("import");
   if (imp) imp.onclick = () => runImport(g, root, false);
+  const fin = act("finish");
+  if (fin) fin.onclick = () => runImport(g, root, false, g.imported.destination);
 
   const forget = act("forget");
   if (forget)
@@ -712,10 +751,11 @@ ${g.imported.destination}`);
         showView("library");
       } catch (e) {
         // A moved or renamed folder is recoverable — offer to relink it.
-        const relink = confirm(
+        const relink = await askUser(
           `${e}
 
-Has this collection moved? Choose its new folder to relink it.`
+Has this collection moved? Choose its new folder to relink it.`,
+          { kind: "info", okLabel: "Choose folder", cancelLabel: "Not now" }
         );
         if (!relink) return;
         const dir = await open({ directory: true, title: "Locate this collection" });
@@ -821,10 +861,18 @@ function updateMergeBar() {
 
 // ------------------------------------------------------------------ import
 
+/// Groups with an import running, by key -> its latest progress (null before
+/// the first). Outlives render(), which rebuilds every group's DOM.
+const importing = new Map();
+
 listen("ingest://progress", (e) => {
   const p = e.payload;
+  if (importing.has(p.key)) importing.set(p.key, p);
   const root = document.querySelector(`.event[data-key="${CSS.escape(p.key)}"]`);
-  if (!root) return;
+  if (root) paintProgress(root, p);
+});
+
+function paintProgress(root, p) {
   const copyBar = root.querySelector('[data-bar="copy"] > div');
   const verifyBar = root.querySelector('[data-bar="verify"] > div');
   const note = root.querySelector(".progress-note");
@@ -843,14 +891,17 @@ listen("ingest://progress", (e) => {
       p.bytes_done
     )} / verified ${fmtBytes(p.bytes_verified)} of ${fmtBytes(p.bytes_total)}`;
   }
-});
+}
 
-async function runImport(g, root, extraCopy) {
-  let dest = null;
+/// `finishInto`: finish an import that broke off, into the folder it was
+/// going to (the group's name may have changed since).
+async function runImport(g, root, extraCopy, finishInto = null) {
+  if (importing.has(g.key)) return; // already running; its progress is showing
+  let dest = finishInto;
   if (extraCopy) {
     dest = await open({ directory: true, title: "Choose a folder for the extra copy" });
     if (!dest) return;
-  } else {
+  } else if (!finishInto) {
     if (!settings.library_root.trim()) {
       alert("Choose a library folder first (the cog, top right).");
       return openSettings();
@@ -861,9 +912,18 @@ async function runImport(g, root, extraCopy) {
     }
   }
 
-  root.querySelectorAll("button").forEach((b) => (b.disabled = true));
+  importing.set(g.key, null);
+  root.querySelectorAll("button, input").forEach((b) => (b.disabled = true));
+  // The screen may have been re-rendered while this ran: report into the
+  // group as it is on screen now.
+  const live = () => ({
+    root: document.querySelector(`.event[data-key="${CSS.escape(g.key)}"]`),
+    group: groups.find((x) => x.key === g.key) || g,
+  });
+  let res = null;
+  let failed = null;
   try {
-    const res = await invoke("ingest_import", {
+    res = await invoke("ingest_import", {
       key: g.key,
       name: g.name || "",
       start: g.start,
@@ -872,12 +932,22 @@ async function runImport(g, root, extraCopy) {
       overrideDest: dest,
       extraCopy,
     });
-    g.imported = res.record;
-    g.changed_since_import = false;
-    showDone(g, root, res.outcome, extraCopy);
   } catch (e) {
-    root.querySelector(".progress-note").textContent = `Import failed: ${e}`;
-    root.querySelectorAll("button").forEach((b) => (b.disabled = false));
+    failed = e;
+  } finally {
+    importing.delete(g.key);
+  }
+  const { root: now, group } = live();
+  if (res) {
+    g.imported = group.imported = res.record;
+    g.changed_since_import = group.changed_since_import = false;
+    if (now) showDone(group, now, res.outcome, extraCopy);
+  } else if (now) {
+    now.querySelectorAll(".progress-block").forEach((b) => (b.style.display = "none"));
+    const note = now.querySelector(".progress-note");
+    note.style.display = "block";
+    note.textContent = `Import failed: ${failed}`;
+    now.querySelectorAll("button, input").forEach((b) => (b.disabled = false));
   }
 }
 
@@ -918,10 +988,11 @@ async function confirmDelete(g) {
     alert("Storylight only deletes originals after a verified import.");
     return;
   }
-  const ok = confirm(
+  const ok = await askUser(
     `Permanently delete ${g.count} photos from the card?\n\n` +
       `They are copied and verified at:\n${g.imported.destination}\n\n` +
-      `Cards have no Recycle Bin — this cannot be undone.`
+      `Cards have no Recycle Bin — this cannot be undone.`,
+    { title: "Delete from card", okLabel: "Delete from card", cancelLabel: "Keep them" }
   );
   if (!ok) return;
   try {

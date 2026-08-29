@@ -15,6 +15,8 @@ mod render;
 mod tasks;
 #[cfg(test)]
 mod sync_commands;
+#[cfg(test)]
+mod ui_dialogs;
 mod uistate;
 
 use std::path::PathBuf;

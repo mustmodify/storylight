@@ -849,6 +849,101 @@
       results.push({ name: "Detail defaults (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
+    // --- one import per group, even across a re-render ---------------------
+    try {
+      const realImport = CANNED.ingest_import;
+      Object.defineProperty(CANNED, "ingest_import", {
+        configurable: true,
+        enumerable: true,
+        get: () => new Promise(() => {}), // still copying
+      });
+      const savedGroups = groups;
+      settings = { ...(settings || {}), library_root: "E:/Photography" };
+      const shot = { path: "D:/DCIM/100CANON/_T1A0001.CR3", filename: "_T1A0001.CR3", captured: "2026-10-05 10:00:00", epoch: 1, size: 10, is_raw: true };
+      const g = { key: "smoke|imp|1", name: "Smoke", start: shot.captured, end: shot.captured, count: 1, total_bytes: 10, shots: [shot], content_hash: "h", imported: null, changed_since_import: false };
+      groups = [g];
+      window.render();
+      const imports = () => window.__SL_CALLS.filter((c) => c.cmd === "ingest_import").length;
+      const n0 = imports();
+      const btn = () => document.querySelector(`.event[data-key="smoke|imp|1"] [data-act="import"]`);
+      btn().click();
+      await new Promise((r) => setTimeout(r, 10));
+      window.render(); // leaving and coming back to the screen, a rescan
+      ok("a re-rendered group that is importing keeps Import disabled", btn() && btn().disabled === true, String(btn() && btn().disabled));
+      window.__SL_EMIT("ingest://progress", { key: g.key, phase: "copy", done: 0, total: 1, current: "_T1A0001.CR3", bytes_done: 5, bytes_verified: 0, bytes_total: 10 });
+      window.render();
+      const note = document.querySelector(`.event[data-key="smoke|imp|1"] .progress-note`);
+      ok("...and shows the running import's progress", note && /Copying 1 of 1/.test(note.textContent), note && note.textContent);
+      btn().click();
+      await runImport(g, document.querySelector(`.event[data-key="smoke|imp|1"]`), false);
+      ok("...and a second import of it is never sent", imports() - n0 === 1, String(imports() - n0));
+      Object.defineProperty(CANNED, "ingest_import", { configurable: true, enumerable: true, writable: true, value: realImport });
+      groups = savedGroups;
+      window.render();
+    } catch (e) {
+      results.push({ name: "one import per group (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
+    // --- an import that broke off says so, and finishes into its folder ----
+    try {
+      const savedGroups = groups;
+      const shot = { path: "D:/DCIM/101CANON/_T1A8297.CR3", filename: "_T1A8297.CR3", captured: "2026-09-07 10:00:00", epoch: 1, size: 10, is_raw: true };
+      const g = {
+        key: "smoke|unfinished|1", name: "Roadside Flowers", start: shot.captured, end: shot.captured, count: 1, total_bytes: 10,
+        shots: [shot], content_hash: "h", changed_since_import: false,
+        imported: { destination: "E:/Photography/2026/Roadside Flowers", imported_at: "", file_count: 96, verified: false, content_hash: "h", copies: [] },
+      };
+      groups = [g];
+      window.render();
+      const el = document.querySelector(`.event[data-key="smoke|unfinished|1"]`);
+      ok("an unverified import says it didn't finish", /didn't finish/.test(el.textContent), el.textContent.slice(0, 200));
+      ok("...offers Finish import, not Delete from card", !!el.querySelector('[data-act="finish"]') && !el.querySelector('[data-act="delete"]'));
+      const n0 = window.__SL_CALLS.length;
+      el.querySelector('[data-act="finish"]').click();
+      await new Promise((r) => setTimeout(r, 20));
+      const call = window.__SL_CALLS.slice(n0).find((c) => c.cmd === "ingest_import");
+      ok(
+        "...which imports into the same folder (only what's missing gets copied)",
+        !!call && call.args.overrideDest === "E:/Photography/2026/Roadside Flowers" && call.args.extraCopy === false,
+        JSON.stringify(call && call.args)
+      );
+      groups = savedGroups;
+      window.render();
+    } catch (e) {
+      results.push({ name: "unfinished import (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
+    // --- questions that guard deletes really ask, and default to no --------
+    try {
+      ok("window.confirm answers no (the plugin's version said yes without asking)", window.confirm("x") === false);
+      const g = {
+        key: "smoke-del",
+        count: 3,
+        content_hash: "h",
+        shots: [],
+        imported: { verified: true, destination: "E:/Photography/x", copies: [] },
+      };
+      const deletes = () => window.__SL_CALLS.filter((c) => c.cmd === "ingest_delete_from_card").length;
+      const realAlert = window.alert;
+      window.alert = () => {};
+      for (const [answer, want, label] of [
+        [false, 0, "Cancel"],
+        ["throw", 0, "a failing dialog"],
+        [true, 1, "OK"],
+      ]) {
+        window.__SL_CONFIRM_ANSWER = answer;
+        window.__SL_CONFIRMS = [];
+        const before = deletes();
+        await confirmDelete(g);
+        ok(`Delete from card asks first (${label})`, window.__SL_CONFIRMS.length === 1, JSON.stringify(window.__SL_CONFIRMS));
+        ok(`...and ${want ? "deletes" : "deletes nothing"} on ${label}`, deletes() - before === want, String(deletes() - before));
+      }
+      window.alert = realAlert;
+      window.__SL_CONFIRM_ANSWER = undefined;
+    } catch (e) {
+      results.push({ name: "confirm dialogs (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
     // --- a slow open says so (review of 83d23dd #4) --------------------------
     try {
       showView("develop");

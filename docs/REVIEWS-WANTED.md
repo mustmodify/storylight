@@ -14,6 +14,8 @@ Code first; docs-only merges are lower priority.
 
 ## Code
 
+- import fixes (this commit; the reviewer's three bugs for JW): one import per group key (backend ImportingKey + UI `importing` map kept across render; delete refused while importing); confirm() replaced by askUser over the plugin's dialog.confirm (window.confirm answered yes via a truthy Promise; now overridden to answer no), with a test that the UI calls no bare confirm and every dialog API it uses is allowed; imports recorded as started before copying, an unverified import shows "didn't finish" + Finish import (same folder), stale `.tmp.<pid>.<n>` copies swept. Not tried in the app. Author: render-prep.
+
 - `9684529` a dissolved pile's photos keep its place without tying (e7dcb26 review note). Author: zoom-ui.
 
 ## Reviewed, findings being fixed
