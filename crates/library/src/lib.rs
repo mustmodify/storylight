@@ -8,6 +8,8 @@
 
 mod analysis;
 mod blown;
+pub use blown::{blown_probe, BlownArea};
+pub mod rubric;
 pub mod presenter;
 pub mod sheet;
 
@@ -1200,7 +1202,7 @@ pub fn image_stats_under(
             .filter_map(|p| {
                 wait_for_scans();
                 let key = storylight_ingest::pathkey::key_from_path(p);
-                let want = analysis::Want { stats: true, ..Default::default() };
+                let want = analysis::Want { stats: true, blown: true, ..Default::default() };
                 analysis::measure(p, want).stats.map(|s| (key, s))
             })
             .collect()
@@ -1221,7 +1223,7 @@ pub fn analyse_folder(dir: &str) -> usize {
         .filter(|e| e.file_type().is_file() && is_media(e.path()))
         .map(|e| e.into_path())
         .collect();
-    let want = analysis::Want { sharp: true, stats: true, tone: true, ..Default::default() };
+    let want = analysis::Want { sharp: true, stats: true, tone: true, blown: true };
     chore_pool().install(|| {
         paths.par_iter().for_each(|p| {
             wait_for_scans();
@@ -1237,7 +1239,7 @@ pub fn analyse_folder(dir: &str) -> usize {
 /// and the rank's tone inputs, from the analysis record (decoding only a frame
 /// nothing has measured yet).
 fn quality_inputs(path: &Path) -> analysis::Measured {
-    analysis::measure(path, analysis::Want { sharp: true, tone: true, ..Default::default() })
+    analysis::measure(path, analysis::Want { sharp: true, tone: true, blown: true, ..Default::default() })
 }
 
 /// One thing that might be wrong with a frame. Quality is the umbrella;
@@ -1284,17 +1286,8 @@ pub struct FrameQuality {
 /// soft, not merely worst-in-batch. Caveat: absolute VoL rises with sensor
 /// noise, so high-ISO frames can read too sharp; recalibrate with more labels.
 pub fn sharpness_score(best_region: f64) -> f32 {
-    if best_region >= 700.0 {
-        4.0
-    } else if best_region >= 420.0 {
-        3.0
-    } else if best_region >= 250.0 {
-        2.0
-    } else if best_region >= 140.0 {
-        1.0
-    } else {
-        0.0
-    }
+    use rubric::Rubric;
+    rubric::sharpness::SharpnessBuckets.judge(best_region).get()
 }
 
 // ------------------------------------------------------------ best-of-stack rank
@@ -1399,6 +1392,13 @@ fn tone_of(thumb_jpeg: &[u8]) -> Option<(f32, f32, f32)> {
 fn rank_parts(m: &analysis::Measured) -> (f32, f32, f32, f32, f32) {
     let sharp = m.sharp.map(|s| sharp_subscore(s.best_region)).unwrap_or(0.5);
     let (exposure, contrast, color) = m.tone.unwrap_or((0.6, 0.5, 0.4));
+    // A blown area is an exposure failure, so the exposure sub-score can't be
+    // better than the blown-area score on the same 0..1 scale. It never raises
+    // the sub-score, and a frame whose blown area isn't measured is unchanged.
+    let exposure = match m.blown.as_ref().map(rubric::blown::score_area) {
+        Some(s) => exposure.min(s.get() / 4.0),
+        None => exposure,
+    };
     let rank = ((RANK_W_SHARP * sharp
         + RANK_W_EXPOSURE * exposure
         + RANK_W_CONTRAST * contrast
@@ -1463,7 +1463,23 @@ fn issues_of(m: &analysis::Measured) -> Vec<Issue> {
             });
         }
     }
-    // Future: exposure, clipped highlights, closed eyes, composition …
+    // Blown highlights: only when the area was measured; a frame without the
+    // measurement is not penalised.
+    if let Some(a) = m.blown.as_ref() {
+        let score = rubric::blown::score_area(a).get();
+        if score < 4.0 {
+            issues.push(Issue {
+                kind: "blown".into(),
+                score,
+                detail: format!(
+                    "{:.1}% of the frame is blown, the largest patch {:.1}%",
+                    a.blown * 100.0,
+                    a.largest_blown * 100.0
+                ),
+            });
+        }
+    }
+    // Future: closed eyes, composition …
     issues
 }
 

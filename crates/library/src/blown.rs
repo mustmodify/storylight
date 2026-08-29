@@ -58,6 +58,24 @@ pub(crate) fn blown_of(rgb: &image::RgbImage) -> Option<BlownArea> {
     })
 }
 
+
+/// For the `blown_probe` example: decode `path`'s preview and measure it,
+/// returning the area with the milliseconds the decode took, the resize to
+/// the 512 px stats image took (shared with the stats pass), and `blown_of` took. Not used by the app.
+#[doc(hidden)]
+pub fn blown_probe(path: &str) -> Option<(BlownArea, f64, f64, f64)> {
+    let canon = storylight_ingest::pathkey::from_path(std::path::Path::new(path));
+    let t0 = std::time::Instant::now();
+    let rgb = crate::guarded_decode(&canon, crate::preview_full_rgb_inner)?;
+    let decode_ms = t0.elapsed().as_secs_f64() * 1000.0;
+    let t1 = std::time::Instant::now();
+    let small = crate::rgb_for_stats(&rgb);
+    let resize_ms = t1.elapsed().as_secs_f64() * 1000.0;
+    let t2 = std::time::Instant::now();
+    let area = blown_of(&small)?;
+    Some((area, decode_ms, resize_ms, t2.elapsed().as_secs_f64() * 1000.0))
+}
+
 /// Size in pixels of the largest 4-connected run of `true` in a `w` x `h` mask.
 fn largest_region(mask: &[bool], w: usize, h: usize) -> usize {
     let mut seen = vec![false; mask.len()];

@@ -429,3 +429,89 @@ Later you may get a response."
 - **Questions before a destructive step use a real OK/Cancel dialog with
   named buttons** ("Delete from card" / "Keep them", "Recycle" / "Keep"),
   and anything going wrong answers Cancel. Reverse: different labels.
+
+## 2026-08-29 - the Analysis view and blown area (analysis builder, for JW)
+
+- **DECIDED by JW (2026-08-29: "it should count toward the score, obv."): blown
+  area counts.** `issues_of` adds a "blown" issue (the worse of two rubrics, the
+  largest region and the total share) so it can lower acceptability, which
+  `render_frames`' `min_score` gates on; and `rank_parts` caps the exposure
+  sub-score at the blown score on the same 0..1 scale (`min`, never raises, no
+  weights; the existing exposure term only sees 1% of hi-clip in a 320 px
+  thumbnail). A frame whose record lacks the measurement is not penalised until
+  it is measured. Note the designed (unbuilt) auto-reject of an F frame in
+  docs/design/best-of-stack.md: a blown F must not auto-reject a frame, so if
+  that is ever built it needs to look at the "soft" issue only. Reverse: drop
+  the `issues_of` block and the `rank_parts` cap.
+- **Rubrics** (`crates/library/src/rubric`): a rubric takes a `Quantity` (value +
+  unit) and returns a `Score` 0..4; no measurement inside, no scoring inside
+  measurement; a wrong unit gives `None`, never a conversion; no weights. The
+  presenter's grades all come from rubrics. Migrated with a proof test: the
+  sharpness buckets (identical to the old `sharpness_score` over a sweep and at
+  every edge). Left, as migration candidates: the exposure penalty and the
+  contrast and colour formulas inside `tone_of` (measurement and scoring mixed),
+  `sharp_subscore`, and the MCP `grade()` letter function (same bands as
+  `Score::letter`).
+- **Blown means luma >= 251**, the line `clip_high` already uses, not "any
+  channel": a saturated red or blue has a low luma and is not blown white.
+  Near-white is luma >= 235. Reverse: a per-channel definition (per-channel
+  clipping is on the candidate list, TODO #170).
+- **The blown grade curve is a first pass, not fitted:** largest region 4 at
+  <= 0.1% of the frame and 0 at >= 5%; blown pixels 4 at <= 0.2% and 0 at
+  >= 10%, log scale between. Reverse: label some frames and fit it.
+- **Blown area is measured on the camera's embedded preview, not the raw**, and
+  says so in every row's tooltip. A preview is tone-mapped, so blown in the
+  preview is not always unrecoverable in the raw (raw clipping is TODO #170).
+- **Stored in the existing record, no `ANALYSIS_VERSION` bump,** and asked for by
+  the standard chores (quality/rank, stats, post-import), so a frame measured
+  before this is decoded once more when a chore first reaches it (cost: see the
+  blown-area numbers below). Nothing runs at startup. Reverse: make only the
+  Analysis view ask for it.
+- **The Analysis view's photo is a 1024 px thumbnail**, which is a second
+  thumbnail size (320 px is the grid's), so the first view of a frame costs one
+  more decode for the 1024 px JPEG. Reverse: show the 320 px one, scaled up.
+- **Stepping with the arrow keys in Analysis moves Develop's context** (the same
+  pile and index) without opening the frame in the GPU viewport; Develop opens
+  it when you go back. Reverse: keep a separate index for Analysis.
+
+### Blown area: the real numbers and the thresholds (2026-08-29)
+
+Measured with `cargo run --release --example blown_probe` on all 1797 frames of
+Witchy Photo Shoot with Jo (the camera's embedded preview, 512 px stats image):
+
+| Frame | what it is | blown % | largest patch % | near-white % |
+|---|---|---|---|---|
+| _T1A9103 | dappled sun on the dress | 0.81 | 0.315 | 2.10 |
+| _T1A9133 | dappled sun on the dress | 0.20 | 0.086 | 1.78 |
+| _T1A9283 | dappled sun on the dress | 0.50 | 0.035 | 2.10 |
+| _T1A9553 | dappled sun on the dress | 0.16 | 0.031 | 0.90 |
+| _T1A0031 | shaded cauldron (should be clean) | 0.92 | 0.156 | 3.20 |
+| _T1A9913 | shaded cauldron (should be clean) | 0.26 | 0.060 | 1.55 |
+
+Whole shoot: blown % median 0.65, p90 1.77, p95 2.07, p99 3.68, max 7.05; largest
+patch % median 0.107, p90 0.347, p95 0.456, p99 0.685, max 4.5 (241 frames over
+0.3%, 60 over 0.5%, 8 over 1%).
+
+**The measure does not separate the dappled dress frames from the shaded ones.**
+The cauldron frame _T1A0031 has more blown area (0.92%, largest 0.156%) than
+three of the four dress frames, because it has sky showing through the trees.
+Only _T1A9103 stands out (largest patch 0.315%). Thresholds that keep both
+cauldron frames an A (largest patch good end 0.25%, total share good end 2%)
+penalise only _T1A9103 of the four (largest-patch score 3.6, a B), and the
+other three dress frames score 4. To catch those, the number is not enough:
+the patches on the dress are small and under the clip in the preview, so it
+would take a measure of the dress area itself (needs a subject), the raw's
+clipping, or a per-channel/local measure (TODO #170). Chosen thresholds:
+largest region 4 at <= 0.25% of the frame, 0 at >= 2.5%; total blown share
+4 at <= 2%, 0 at >= 10%; log scale between. About 16% of this shoot's frames
+(those over 0.25%) get some penalty; the worst, 4.5%, is an F.
+
+**Cost.** Per frame on this machine (release): decode of the embedded preview
+251 ms, resize to the 512 px stats image 322 ms (shared with the stats pass,
+which makes it anyway), and the blown measure itself 1.2 ms. So a chore that
+already decodes a frame pays +1.2 ms for it. A frame whose record lacks the
+field needs the decode again: about 0.57 s of CPU each (decode + resize), so a
+first pass over an 1800-frame collection is about 17 minutes of CPU, about
+9 minutes at two chore threads (not measured, estimated), done once, in the
+background, paused during grouping scans, when the collection is first opened
+after this change. Nothing runs at startup.

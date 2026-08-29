@@ -963,7 +963,7 @@ fn get_frame_analysis(cat: &Catalog, collection_id: &str, filenames: &[String]) 
         out.push_str(&format!("{name}\n{}\n", report.to_text()));
     }
     out.push_str(
-        "Grades are 0 (worst) to 4 (best); '-' means nothing grades that value or it could not be measured. Pixel measures are on the camera's embedded preview, not the raw. Blown area is graded here only: it does not change get_frame_metrics' acceptability or the rank.\n",
+        "Grades are 0 (worst) to 4 (best); '-' means nothing grades that value or it could not be measured. Pixel measures are on the camera's embedded preview, not the raw. Blown area counts toward get_frame_metrics' acceptability (as the issue 'blown') and the rank's exposure once a frame has been measured for it.\n",
     );
     Ok(text_reply(out))
 }

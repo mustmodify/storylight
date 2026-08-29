@@ -14,8 +14,8 @@
 //! also `None` (a frame that won't decode has a report full of dashes, not an
 //! error).
 //!
-//! Grades given here are the presenter's own reading. Blown area is graded here
-//! only; it does not feed `frame_issues`, the acceptability score or the rank.
+//! Every grade comes from a rubric (`crate::rubric`); the presenter only picks
+//! which rubric scores which value.
 //!
 //! Not built, so not shown: by-zone light, "percentage sharp" (waits on the
 //! focus map, TODO #164), subject sections (person, building: they wait on an
@@ -27,6 +27,9 @@ use serde::Serialize;
 
 use crate::analysis::{self, Measured, Want};
 use crate::blown::BlownArea;
+use crate::rubric::blown::{BlownShare, LargestBlownRegion};
+use crate::rubric::sharpness::SharpnessBuckets;
+use crate::rubric::{AlreadyScored, Quantity, Rubric, Score, SubScoreRubric};
 use crate::Issue;
 
 /// What the view draws.
@@ -115,7 +118,7 @@ impl FrameFacts {
             stored,
             sub: any.then_some((parts.0, parts.1, parts.2, parts.3)),
             rank: any.then_some(parts.4),
-            issues: m.sharp.is_some().then(|| crate::issues_of(&m)),
+            issues: (m.sharp.is_some() || m.blown.is_some()).then(|| crate::issues_of(&m)),
             tags: m.stats.as_ref().map(crate::tags_from_stats).unwrap_or_default(),
             subjects: Vec::new(),
             measured: m,
@@ -235,13 +238,10 @@ fn round(v: f64, places: i32) -> f64 {
     (v * k).round() / k
 }
 
-/// 4 when `x` is at or under `good`, 0 when at or over `bad`, in between on a
-/// log scale (a patch twice as big is about as much worse at 0.2% as at 2%).
-/// The two ends are first-pass picks, not calibrated against labelled frames.
-fn grade_falling(x: f32, good: f32, bad: f32) -> f32 {
-    let (x, good, bad) = (x.max(good) as f64, good as f64, bad as f64);
-    let t = ((x / good).ln() / (bad / good).ln()).clamp(0.0, 1.0);
-    (4.0 * (1.0 - t)) as f32
+/// A row's grade: what `rubric` scores the value, `None` when there is no value.
+/// Every grade in the report comes through here.
+fn graded<R: Rubric>(rubric: &R, value: Option<f64>) -> Option<f32> {
+    rubric.score(Quantity::new(value?, rubric.unit())).map(Score::get)
 }
 
 fn section(id: &str, title: &str, rows: Vec<Row>, subsections: Vec<Section>) -> Section {
@@ -279,7 +279,7 @@ impl SectionPresenter for Light {
                     "Exposure score",
                     exposure.map(|e| round(e as f64, 2)),
                     "0-1",
-                    exposure.map(|e| e * 4.0),
+                    graded(&SubScoreRubric, exposure.map(f64::from)),
                     "The rank's exposure sub-score: penalises clipping and a mean far from midtone. Measured on the 320 px thumbnail of the embedded preview.",
                 ),
                 row(
@@ -287,7 +287,7 @@ impl SectionPresenter for Light {
                     "Contrast score",
                     contrast.map(|c| round(c as f64, 2)),
                     "0-1",
-                    contrast.map(|c| c * 4.0),
+                    graded(&SubScoreRubric, contrast.map(f64::from)),
                     "The rank's contrast sub-score: the 5th to 95th percentile brightness spread.",
                 ),
             ],
@@ -303,7 +303,7 @@ impl SectionPresenter for Light {
                     "Largest blown region",
                     pct(b.map(|b| b.largest_blown)),
                     "% of frame",
-                    b.map(|b| grade_falling(b.largest_blown, 0.001, 0.05)),
+                    graded(&LargestBlownRegion, b.map(|b| b.largest_blown as f64)),
                     "The biggest connected patch of pure white (brightness 251 or more), on a 512 px copy of the camera's embedded preview, not the raw. One large patch counts more than the same area as scattered sparkle.",
                 ),
                 row(
@@ -311,7 +311,7 @@ impl SectionPresenter for Light {
                     "Blown pixels",
                     pct(b.map(|b| b.blown)),
                     "% of frame",
-                    b.map(|b| grade_falling(b.blown, 0.002, 0.10)),
+                    graded(&BlownShare, b.map(|b| b.blown as f64)),
                     "Pixels at pure white (brightness 251 or more), the same line the blown-highlights tag uses (which needs 5% of the frame). Camera's embedded preview, not the raw.",
                 ),
                 row(
@@ -373,7 +373,7 @@ impl SectionPresenter for Detail {
                     "Sharpest region",
                     sh.map(|s| round(s.best_region, 1)),
                     "variance of Laplacian",
-                    sh.map(|s| crate::sharpness_score(s.best_region)),
+                    graded(&SharpnessBuckets, sh.map(|s| s.best_region)),
                     "The second-sharpest tile of a 6 by 4 grid on the 1000 px preview: the in-focus part. Graded in whole steps against frames JW labelled.",
                 ),
                 row("sharp_overall", "Whole-frame sharpness", sh.map(|s| round(s.overall, 1)), "variance of Laplacian", None, "The same measure over the whole frame."),
@@ -382,7 +382,7 @@ impl SectionPresenter for Detail {
                     "Sharpness score",
                     sub.map(|s| round(s as f64, 2)),
                     "0-1",
-                    sub.map(|s| s * 4.0),
+                    graded(&SubScoreRubric, sub.map(f64::from)),
                     "The rank's continuous sharpness sub-score (a log ramp over the sharpest region).",
                 ),
             ],
@@ -430,7 +430,7 @@ impl SectionPresenter for Colour {
                     "Colour score",
                     colour.map(|c| round(c as f64, 2)),
                     "0-1",
-                    colour.map(|c| c * 4.0),
+                    graded(&SubScoreRubric, colour.map(f64::from)),
                     "The rank's colourfulness sub-score (Hasler-Susstrunk). A mild reward with a low weight.",
                 ),
             ],
@@ -551,18 +551,18 @@ impl SectionPresenter for QualitySummary {
     fn present(&self, f: &FrameFacts) -> Section {
         let accept = f.issues.as_ref().map(|i| i.iter().map(|i| i.score).fold(4.0_f32, f32::min));
         let mut rows = vec![
-            row("rank", "Rank score", f.rank.map(|r| round(r as f64, 2)), "0-4", f.rank, "The weighted best-of-stack score that orders a burst."),
+            row("rank", "Rank score", f.rank.map(|r| round(r as f64, 2)), "0-4", graded(&AlreadyScored, f.rank.map(f64::from)), "The weighted best-of-stack score that orders a burst."),
             row(
                 "acceptability",
                 "Acceptability",
                 accept.map(|a| round(a as f64, 2)),
                 "0-4",
-                accept,
-                "The weakest link: the lowest issue score, or 4 when no issue is found. Today only softness is an issue; blown area is not counted here.",
+                graded(&AlreadyScored, accept.map(f64::from)),
+                "The weakest link: the lowest issue score, or 4 when no issue is found. Softness and blown area are the issues today; a frame whose blown area is not measured yet is not penalised for it.",
             ),
         ];
         for i in f.issues.iter().flatten() {
-            rows.push(text_row(&format!("issue_{}", i.kind), &format!("Issue: {}", i.kind), Some(i.detail.clone()), Some(i.score), ""));
+            rows.push(text_row(&format!("issue_{}", i.kind), &format!("Issue: {}", i.kind), Some(i.detail.clone()), graded(&AlreadyScored, Some(i.score as f64)), ""));
         }
         let tags = f.measured.stats.as_ref().map(|_| if f.tags.is_empty() { "none".to_string() } else { f.tags.join(", ") });
         rows.push(text_row(
@@ -657,13 +657,21 @@ mod tests {
     }
 
     #[test]
-    fn blown_area_does_not_change_acceptability_or_rank() {
-        let without = report(measured());
-        let mut m = measured();
-        m.blown = Some(BlownArea { blown: 0.9, near_white: 0.95, largest_blown: 0.8, largest_near_white: 0.9 });
-        let with = report(m);
-        let q = |r: &Report| (find(&r.sections[5], "rank").cloned(), find(&r.sections[5], "acceptability").cloned());
-        assert_eq!(q(&without), q(&with));
+    fn blown_area_counts_toward_acceptability_and_rank_only_once_measured() {
+        let q = |r: &Report| (find(&r.sections[5], "rank").unwrap().value.clone(), find(&r.sections[5], "acceptability").unwrap().value.clone());
+        let mut unmeasured = measured();
+        unmeasured.blown = None;
+        let mut clean = measured();
+        clean.blown = Some(BlownArea::default());
+        let mut blown = measured();
+        blown.blown = Some(BlownArea { blown: 0.2, near_white: 0.3, largest_blown: 0.15, largest_near_white: 0.2 });
+        let (none, clean, bad) = (q(&report(unmeasured)), q(&report(clean)), q(&report(blown.clone())));
+        assert_eq!(none, clean, "a frame not measured yet is not penalised: same as a clean one");
+        let num = |v: &Option<Value>| match v { Some(Value::Num(n)) => *n, _ => panic!("{v:?}") };
+        assert!(num(&bad.0) < num(&clean.0), "rank drops: {bad:?} vs {clean:?}");
+        assert_eq!(num(&bad.1), 0.0, "acceptability is the weakest issue: a big blown patch is an F");
+        let r = report(blown);
+        assert!(r.sections[5].rows.iter().any(|row| row.id == "issue_blown"), "the issue is named");
     }
 
     /// A section for a subject nothing detects yet: it is left out until a

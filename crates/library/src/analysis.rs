@@ -32,8 +32,9 @@ pub(crate) struct Want {
     pub sharp: bool,
     pub stats: bool,
     pub tone: bool,
-    /// The blown-area measure ([`crate::blown`]). Only the Analysis view asks
-    /// for it; the chores don't, so they never re-decode a frame for it.
+    /// The blown-area measure ([`crate::blown`]). The standard chores ask for it
+    /// with the rest, so a frame measured before it existed is decoded once more
+    /// the first time a chore reaches it.
     pub blown: bool,
 }
 
@@ -64,9 +65,10 @@ pub(crate) struct Measured {
     /// Exposure, contrast, colour: the rank's 0..1 sub-scores from the thumbnail.
     #[serde(default)]
     pub tone: Option<(f32, f32, f32)>,
-    /// How much is blown out and in how big a piece. Measured when the Analysis
-    /// view asks, so a record written without it is not out of date: it is
-    /// filled in by the next decode that wants it.
+    /// How much is blown out and in how big a piece. `ANALYSIS_VERSION` was not
+    /// bumped for it: a record written without it is not out of date, it is
+    /// filled in by the next decode that wants it, and a frame without it is not
+    /// penalised for it.
     #[serde(default)]
     pub blown: Option<crate::blown::BlownArea>,
 }
@@ -316,29 +318,46 @@ pub(crate) mod tests {
         assert_eq!(decodes_of(&p), 1);
     }
 
-    /// A record written before blown area existed is complete for every chore
-    /// (none of them wants it) and is filled in, with one more decode, only
-    /// when the Analysis view asks.
+    /// A record written before blown area existed is filled in, with one more
+    /// decode, by the first pass that wants it; a pass that doesn't want it
+    /// never forces one.
     #[test]
-    fn blown_area_is_measured_on_request_and_never_forces_a_redecode_otherwise() {
+    fn blown_area_is_measured_when_wanted_and_a_pass_that_does_not_want_it_never_redecodes() {
         let p = frame("blown-on-request");
         // A white block over a quarter of the frame, on mid grey.
         let img = image::RgbImage::from_fn(1200, 800, |x, y| if x < 600 && y < 400 { image::Rgb([255, 255, 255]) } else { image::Rgb([90, 90, 90]) });
         img.save(&p).unwrap();
         let first = measure(&p, ALL);
-        assert!(first.blown.is_none(), "the chores don't measure it");
+        assert!(first.blown.is_none(), "this pass did not ask for it");
         assert_eq!(decodes_of(&p), 1);
         measure(&p, ALL);
-        assert_eq!(decodes_of(&p), 1, "no pass but the view wants it, so no re-decode");
+        assert_eq!(decodes_of(&p), 1, "nothing asked for it, so no re-decode");
 
         let with = measure(&p, Want { blown: true, ..ALL });
         assert_eq!(decodes_of(&p), 2);
         let b = with.blown.expect("blown measured");
         assert!((b.largest_blown - 0.25).abs() < 0.01, "{b:?}");
-        assert_eq!((with.sharp, with.stats, with.tone), (first.sharp, first.stats, first.tone), "the rest is untouched");
+        // serde_json's float round trip can move the last digit of an f64, so
+        // sharpness (read back from the stored record) is compared to 1e-9.
+        let (a, b) = (with.sharp.unwrap(), first.sharp.unwrap());
+        assert!((a.overall - b.overall).abs() < 1e-9 && (a.best_region - b.best_region).abs() < 1e-9, "sharpness is untouched");
+        assert_eq!((with.stats, with.tone), (first.stats, first.tone), "the rest is untouched");
 
         measure(&p, Want { blown: true, ..ALL });
         assert_eq!(decodes_of(&p), 2, "stored after the first ask");
+    }
+
+    /// The standard background chore (`analyse_folder`) measures blown area in
+    /// the decode it already makes, and costs no second one.
+    #[test]
+    fn the_standard_chore_measures_blown_area_in_its_one_decode() {
+        let p = frame("chore-blown");
+        let dir = p.parent().unwrap().to_string_lossy().into_owned();
+        assert_eq!(crate::analyse_folder(&dir), 1);
+        assert_eq!(decodes_of(&p), 1);
+        let m = measure(&p, Want { blown: true, ..ALL });
+        assert!(m.blown.is_some(), "the chore stored it");
+        assert_eq!(decodes_of(&p), 1, "and nothing decoded again");
     }
 
     #[test]
