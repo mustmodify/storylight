@@ -317,18 +317,18 @@ fn area(r: [u32; 4]) -> u64 {
 
 /// The full-resolution window to build for `need` (0..1 over the working
 /// image): `DETAIL_MARGIN` to spare on each side, shrunk so the window fits
-/// `DETAIL_MAX_PX`. None if even `DETAIL_MIN_MARGIN` won't fit.
-fn detail_rect(need: [f32; 4], extent: [u32; 2]) -> Option<[u32; 4]> {
+/// `cap` photosites. None if even `DETAIL_MIN_MARGIN` won't fit.
+fn detail_rect(need: [f32; 4], extent: [u32; 2], cap: u64) -> Option<[u32; 4]> {
     let needed = sensor_rect(need, extent, 0.0)?;
     // A margin m on each side grows the area by (1 + 2m)²; 0.95 leaves room
     // for sensor_rect's rounding and its two photosites of padding.
-    let fits = (((DETAIL_MAX_PX as f64 / area(needed) as f64).sqrt() - 1.0) / 2.0 * 0.95) as f32;
+    let fits = (((cap as f64 / area(needed) as f64).sqrt() - 1.0) / 2.0 * 0.95) as f32;
     let margin = fits.min(DETAIL_MARGIN);
     if margin < DETAIL_MIN_MARGIN {
         return None;
     }
     let rect = sensor_rect(need, extent, margin)?;
-    (area(rect) <= DETAIL_MAX_PX).then_some(rect)
+    (area(rect) <= cap).then_some(rect)
 }
 
 /// A `w`×`h` Rgba16Float texture for a full-resolution window, or None if the
@@ -507,6 +507,117 @@ struct DemosaicUniform {
     look_dims: [u32; 4],
     curve: [u32; 4],     // point count, offset, has_look, unused
     window: [u32; 4],    // demosaic_full_cs: sensor window origin + size
+}
+
+/// Uniform for the noise-reduction pass — must match `DenoiseParams` in
+/// denoise.wgsl.
+#[repr(C)]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+struct DenoiseUniform {
+    amounts: [f32; 4], // luminance, colour (0..1)
+    dims: [u32; 4],    // window size in photosites
+}
+
+/// Noise reduction for the full-resolution window (denoise.wgsl): reads the
+/// demosaiced window, writes the denoised one the display shader samples.
+struct DenoisePass {
+    pipeline: wgpu::ComputePipeline,
+    bind_layout: wgpu::BindGroupLayout,
+    params_buf: wgpu::Buffer,
+}
+
+impl DenoisePass {
+    fn new(device: &wgpu::Device) -> Self {
+        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("denoise"),
+            source: wgpu::ShaderSource::Wgsl(include_str!("shaders/denoise.wgsl").into()),
+        });
+        let bind_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("denoise-bind"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::COMPUTE,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::COMPUTE,
+                    ty: wgpu::BindingType::StorageTexture {
+                        access: wgpu::StorageTextureAccess::WriteOnly,
+                        format: wgpu::TextureFormat::Rgba16Float,
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: wgpu::ShaderStages::COMPUTE,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
+            ],
+        });
+        let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("denoise-layout"),
+            bind_group_layouts: &[&bind_layout],
+            push_constant_ranges: &[],
+        });
+        let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: Some("denoise-pipeline"),
+            layout: Some(&layout),
+            module: &shader,
+            entry_point: Some("denoise_cs"),
+            compilation_options: Default::default(),
+            cache: None,
+        });
+        let params_buf = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("denoise-params"),
+            size: std::mem::size_of::<DenoiseUniform>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        Self { pipeline, bind_layout, params_buf }
+    }
+
+    /// Denoise `src` into `dst` (same size) with `amounts` (luminance, colour).
+    /// Submitted, not waited on.
+    fn run(&self, device: &wgpu::Device, queue: &wgpu::Queue, src: &wgpu::Texture, dst: &wgpu::Texture, amounts: [f32; 2]) {
+        let (w, h) = (src.width(), src.height());
+        let u = DenoiseUniform { amounts: [amounts[0], amounts[1], 0.0, 0.0], dims: [w, h, 0, 0] };
+        queue.write_buffer(&self.params_buf, 0, bytemuck::bytes_of(&u));
+        let src_view = src.create_view(&Default::default());
+        let dst_view = dst.create_view(&Default::default());
+        let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("denoise-bind"),
+            layout: &self.bind_layout,
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&src_view) },
+                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&dst_view) },
+                wgpu::BindGroupEntry { binding: 2, resource: self.params_buf.as_entire_binding() },
+            ],
+        });
+        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("denoise") });
+        {
+            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("denoise"),
+                timestamp_writes: None,
+            });
+            pass.set_pipeline(&self.pipeline);
+            pass.set_bind_group(0, &bind, &[]);
+            pass.dispatch_workgroups(w.div_ceil(16), h.div_ceil(16), 1);
+        }
+        queue.submit([encoder.finish()]);
+    }
 }
 
 struct DemosaicPass {
@@ -852,8 +963,8 @@ fn mip_count_for(w: u32, h: u32) -> u32 {
 }
 
 /// Floats in the display/histogram `Params` uniform (`pipeline_common.wgsl`):
-/// sixteen vec4s.
-const PARAMS_FLOATS: usize = 64;
+/// fifteen vec4s.
+const PARAMS_FLOATS: usize = 60;
 
 /// How far past the visible area a full-resolution window reaches on each
 /// side, as a fraction of that area: room to pan before it is rebuilt.
@@ -973,8 +1084,14 @@ struct ImagePlane {
 /// photo bigger than the half-resolution working image. `rect` is in
 /// photosites over the 2·width × 2·height extent the working image covers.
 struct Detail {
-    #[allow(dead_code)] // owned here; the display bind group reads it
+    /// What the display shader samples: the window, denoised when noise
+    /// reduction is on.
     texture: wgpu::Texture,
+    /// With noise reduction on, the window before it, kept so a noise slider
+    /// re-runs only the denoise pass, into `texture`, reusing both.
+    raw: Option<wgpu::Texture>,
+    /// The noise reduction (luminance, colour) `texture` was made with.
+    noise: [f32; 2],
     rect: [u32; 4],
 }
 
@@ -1081,6 +1198,7 @@ pub struct Viewport {
     sampler: wgpu::Sampler,
     params_buf: wgpu::Buffer,
     demosaic: DemosaicPass,
+    denoise: DenoisePass,
     mipgen: MipGenPass,
     histogram: HistogramPass,
     bind_group: Option<wgpu::BindGroup>,
@@ -1200,6 +1318,7 @@ impl Viewport {
         });
 
         let demosaic = DemosaicPass::new(&device);
+        let denoise = DenoisePass::new(&device);
         let mipgen = MipGenPass::new(&device);
         let histogram = HistogramPass::new(&device);
         let no_detail = device
@@ -1225,6 +1344,7 @@ impl Viewport {
             sampler,
             params_buf,
             demosaic,
+            denoise,
             mipgen,
             histogram,
             bind_group: None,
@@ -1348,31 +1468,59 @@ impl Viewport {
         let working = img.view.clone();
         let extent = [img.width * 2, img.height * 2];
         let needed = sensor_rect(need, extent, 0.0)?;
-        let rect = match &self.detail {
-            Some(d) if reuse_window(d.rect, needed) => d.rect,
-            _ => {
-                if self.drop_detail() {
-                    // wgpu frees a dropped texture only once it has retired the
-                    // submissions that used it. A non-blocking poll retires the
-                    // finished ones, so the old window is usually gone before
-                    // the new one is made. Not a wait: this is the window
-                    // thread (CONTRIBUTING 6b), and if the last frame is still
-                    // on the GPU the old window outlives it by that frame.
-                    let _ = self.device.poll(wgpu::PollType::Poll);
-                }
-                let rect = detail_rect(need, extent)?;
-                if self.detail_refused.is_some_and(|px| area(rect) >= px) {
-                    return None;
-                }
-                let Some(texture) = self.demosaic_window(&bayer, uniform, rect) else {
-                    self.detail_refused = Some(area(rect));
-                    return None;
-                };
-                let view = texture.create_view(&Default::default());
-                self.bind_group = Some(self.display_bind(&working, &view));
-                self.detail = Some(Detail { texture, rect });
-                rect
+        let noise = [self.params.noise_luminance, self.params.noise_color];
+        let denoised = noise != [0.0, 0.0];
+        // The same window, with noise reduction still on (or still off): keep
+        // it, re-running only the denoise pass, into the same texture, if a
+        // noise slider moved. Anything else rebuilds.
+        let reuse = self
+            .detail
+            .as_ref()
+            .is_some_and(|d| reuse_window(d.rect, needed) && d.raw.is_some() == denoised);
+        let rect = if reuse {
+            let d = self.detail.as_mut().expect("checked above");
+            if let (Some(raw), true) = (&d.raw, d.noise != noise) {
+                self.denoise.run(&self.device, &self.queue, raw, &d.texture, noise);
+                d.noise = noise;
             }
+            d.rect
+        } else {
+            if self.drop_detail() {
+                // wgpu frees a dropped texture only once it has retired the
+                // submissions that used it. A non-blocking poll retires the
+                // finished ones, so the old window is usually gone before the
+                // new one is made. Not a wait: this is the window thread
+                // (CONTRIBUTING 6b), and if the last frame is still on the GPU
+                // the old window outlives it by that frame.
+                let _ = self.device.poll(wgpu::PollType::Poll);
+            }
+            // With noise reduction the window is held twice (before and
+            // after), so each copy gets half the budget.
+            let layers = if denoised { 2 } else { 1 };
+            let rect = detail_rect(need, extent, DETAIL_MAX_PX / layers)?;
+            if self.detail_refused.is_some_and(|px| area(rect) * layers >= px) {
+                return None;
+            }
+            let refuse = |v: &mut Self| {
+                v.detail_refused = Some(area(rect) * layers);
+                None
+            };
+            let Some(raw) = self.demosaic_window(&bayer, uniform, rect) else {
+                return refuse(self);
+            };
+            let (texture, raw) = if denoised {
+                let Some(out) = allocate_window(&self.device, rect[2], rect[3]) else {
+                    return refuse(self);
+                };
+                self.denoise.run(&self.device, &self.queue, &raw, &out, noise);
+                (out, Some(raw))
+            } else {
+                (raw, None)
+            };
+            let view = texture.create_view(&Default::default());
+            self.bind_group = Some(self.display_bind(&working, &view));
+            self.detail = Some(Detail { texture, raw, noise, rect });
+            rect
         };
         let [ew, eh] = extent.map(|e| e as f32);
         Some([rect[0] as f32 / ew, rect[1] as f32 / eh, rect[2] as f32 / ew, rect[3] as f32 / eh])
@@ -2086,9 +2234,8 @@ impl Viewport {
         let (view, outline, label, band, detail) = (u.view, u.outline, u.label, u.band, u.detail);
         let p = &self.params;
         // One photosite (one pixel, for a non-raw) in texture coordinates,
-        // which span the working image. Sharpening's radius and noise
-        // reduction's neighbourhoods are in photosites, so they mean the same
-        // at every zoom.
+        // which span the working image. Sharpening's radius is in photosites,
+        // so it means the same at every zoom.
         let (site_u, site_v) = match &self.image {
             Some(img) => {
                 let per_texel = if img.raw { 2.0 } else { 1.0 };
@@ -2097,12 +2244,8 @@ impl Viewport {
             None => (0.0, 0.0),
         };
         let (radius_u, radius_v) = (p.sharpen_radius * site_u, p.sharpen_radius * site_v);
-        // The embedded preview is the camera's finished JPEG: no detail work.
-        let (sharpen_amount, noise_luminance, noise_color) = if preview {
-            (0.0, 0.0, 0.0)
-        } else {
-            (p.sharpen_amount, p.noise_luminance, p.noise_color)
-        };
+        // The embedded preview is the camera's finished JPEG: no sharpening.
+        let sharpen_amount = if preview { 0.0 } else { p.sharpen_amount };
         // vig_grain.w is the preview flag: 1.0 makes the display shader blit the
         // (already-encoded) preview texture straight through, skipping grading.
         let preview_flag = if preview { 1.0 } else { 0.0 };
@@ -2155,8 +2298,6 @@ impl Viewport {
             detail[0], detail[1], detail[2], detail[3],
             // sharpen: amount, radius in texture coordinates (u, v), masking
             sharpen_amount, radius_u, radius_v, p.sharpen_masking,
-            // noise: luminance, colour, one photosite in texture coordinates
-            noise_luminance, noise_color, site_u, site_v,
         ];
         self.queue.write_buffer(&self.params_buf, 0, bytemuck::cast_slice(&data));
     }
@@ -2575,26 +2716,10 @@ mod tests {
         sharpen: [f32; 4],
         flags: i32,
     ) -> Vec<[f32; 3]> {
-        render_rgb_noise(device, queue, rgb, w, h, sharpen, flags, [0.0; 2])
+        render_rgb_ev(device, queue, rgb, w, h, sharpen, flags, 0.0)
     }
 
-    /// [`render_rgb_flags`] with noise reduction (luminance, colour, 0..1);
-    /// one photosite is one pixel of `rgb`.
-    #[allow(clippy::too_many_arguments)]
-    fn render_rgb_noise(
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
-        rgb: &[[f32; 3]],
-        w: u32,
-        h: u32,
-        sharpen: [f32; 4],
-        flags: i32,
-        noise: [f32; 2],
-    ) -> Vec<[f32; 3]> {
-        render_rgb_ev(device, queue, rgb, w, h, sharpen, flags, noise, 0.0)
-    }
-
-    /// [`render_rgb_noise`] with Exposure at `ev` stops.
+    /// [`render_rgb_flags`] with Exposure at `ev` stops.
     #[allow(clippy::too_many_arguments)]
     fn render_rgb_ev(
         device: &wgpu::Device,
@@ -2604,7 +2729,6 @@ mod tests {
         h: u32,
         sharpen: [f32; 4],
         flags: i32,
-        noise: [f32; 2],
         ev: f32,
     ) -> Vec<[f32; 3]> {
         let format = wgpu::TextureFormat::Rgba16Float;
@@ -2658,7 +2782,6 @@ mod tests {
         p[32..36].copy_from_slice(&[1.0, 0.0, w as f32 / h as f32, flags as f32]); // geom: no straighten
         p[36..40].copy_from_slice(&[0.0, 0.0, 1.0, 1.0]); // view: whole frame
         p[56..60].copy_from_slice(&sharpen);
-        p[60..64].copy_from_slice(&[noise[0], noise[1], 1.0 / w as f32, 1.0 / h as f32]);
         let params = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("test-params"),
             size: (PARAMS_FLOATS * 4) as u64,
@@ -2811,8 +2934,8 @@ mod tests {
                 [base * (1.0 + 0.16 * speckle(i, 0)); 3]
             })
             .collect();
-        let plain = render_rgb_noise(&device, &queue, &rgb, w, h, [0.0; 4], 0, [0.0, 0.0]);
-        let smooth = render_rgb_noise(&device, &queue, &rgb, w, h, [0.0; 4], 0, [1.0, 0.0]);
+        let plain = rgb.clone();
+        let smooth = run_denoise(&device, &queue, &rgb, w, h, [1.0, 0.0]);
         // Flat areas, three or more pixels from the edge and the border.
         let flat = |img: &[[f32; 3]]| -> Vec<f32> {
             (3..h - 3)
@@ -2840,8 +2963,8 @@ mod tests {
         // Grey 0.3 with ±15% independent speckle on each channel.
         let speckled: Vec<[f32; 3]> =
             (0..w * h).map(|i| [0, 1, 2].map(|c| 0.3 * (1.0 + 0.3 * speckle(i, c)))).collect();
-        let plain = render_rgb_noise(&device, &queue, &speckled, w, h, [0.0; 4], 0, [0.0, 0.0]);
-        let even = render_rgb_noise(&device, &queue, &speckled, w, h, [0.0; 4], 0, [0.0, 1.0]);
+        let plain = speckled.clone();
+        let even = run_denoise(&device, &queue, &speckled, w, h, [0.0, 1.0]);
         let inner = |img: &[[f32; 3]], f: &dyn Fn([f32; 3]) -> f32| -> Vec<f32> {
             (6..h - 6).flat_map(|y| (6..w - 6).map(move |x| (x, y))).map(|(x, y)| f(img[(y * w + x) as usize])).collect()
         };
@@ -2856,9 +2979,159 @@ mod tests {
         // Red on the left, green on the right: the red side stays red.
         let halves: Vec<[f32; 3]> =
             (0..w * h).map(|i| if i % w < 16 { [0.4, 0.1, 0.1] } else { [0.1, 0.4, 0.1] }).collect();
-        let out = render_rgb_noise(&device, &queue, &halves, w, h, [0.0; 4], 0, [0.0, 1.0]);
+        let out = run_denoise(&device, &queue, &halves, w, h, [0.0, 1.0]);
         let edge = out[(8 * w + 15) as usize];
         assert!(edge[0] / edge[1] > 2.5, "no green bleeding into the red: {edge:?}");
+
+        // The same with the two sides equally bright, so only colour tells them
+        // apart (review of b9ad280 #6).
+        let g = (0.165 - 0.2126 * 0.1 - 0.0722 * 0.1) / 0.7152; // green with red's brightness
+        let even_halves: Vec<[f32; 3]> =
+            (0..w * h).map(|i| if i % w < 16 { [0.4, 0.1, 0.1] } else { [0.1, g, 0.1] }).collect();
+        let out = run_denoise(&device, &queue, &even_halves, w, h, [0.0, 1.0]);
+        let edge = out[(8 * w + 15) as usize];
+        assert!(edge[0] / edge[1] > 2.5, "no bleeding between equally bright colours: {edge:?}");
+    }
+
+    /// Specks at or below black, in the deep shadows, are smoothed like any
+    /// other grain rather than read as infinitely far from their surroundings
+    /// (review of b9ad280 #2).
+    #[test]
+    fn luminance_noise_reduction_smooths_specks_at_black() {
+        let Some((device, queue)) = gpu_device() else {
+            eprintln!("skipping: no DX12 adapter");
+            return;
+        };
+        let (w, h) = (16u32, 16u32);
+        // 0.003 with every seventh photosite a speck at zero or just below.
+        let shadow: Vec<[f32; 3]> =
+            (0..w * h).map(|i| if i % 7 == 0 { [-0.001 * (i % 2) as f32; 3] } else { [0.003; 3] }).collect();
+        let out = run_denoise(&device, &queue, &shadow, w, h, [1.0, 0.0]);
+        let inner = |img: &[[f32; 3]]| -> Vec<f32> {
+            (3..h - 3).flat_map(|y| (3..w - 3).map(move |x| (x, y))).map(|(x, y)| img[(y * w + x) as usize][1]).collect()
+        };
+        let (before, after) = (spread(&inner(&shadow)), spread(&inner(&out)));
+        assert!(after < before * 0.5, "shadow specks smoothed: {before} -> {after}");
+    }
+
+    /// Noise reduction then sharpening, as the display does it zoomed in:
+    /// sharpening reads the denoised pixels for the centre and for its
+    /// neighbours, so it ends with less grain than it started with, not grain
+    /// put back inverted (review of b9ad280 #1).
+    #[test]
+    fn sharpening_a_denoised_window_does_not_bring_the_grain_back() {
+        let Some((device, queue)) = gpu_device() else {
+            eprintln!("skipping: no DX12 adapter");
+            return;
+        };
+        let (w, h) = (32u32, 16u32);
+        // ±6% grain at 0.2: about an R5 at ISO 800 in the mid-shadows.
+        let grain: Vec<[f32; 3]> = (0..w * h).map(|i| [0.2 * (1.0 + 0.12 * speckle(i, 0)); 3]).collect();
+        let px = [1.0 / w as f32, 1.0 / h as f32];
+        let inner = |img: &[[f32; 3]]| -> Vec<f32> {
+            (3..h - 3).flat_map(|y| (3..w - 3).map(move |x| (x, y))).map(|(x, y)| img[(y * w + x) as usize][1]).collect()
+        };
+        let plain = spread(&inner(&render_rgb_flags(&device, &queue, &grain, w, h, [0.0; 4], 0)));
+        let denoised = run_denoise(&device, &queue, &grain, w, h, [1.0, 0.25]);
+        let both = spread(&inner(&render_rgb_flags(&device, &queue, &denoised, w, h, [0.4, px[0], px[1], 0.0], 0)));
+        assert!(both < plain * 0.8, "denoised then sharpened has less grain than the original: {plain} -> {both}");
+    }
+
+    /// How long one denoise rebuild takes on the largest window it can get
+    /// (half of DETAIL_MAX_PX, since the window is held twice). It runs on the
+    /// window thread when a noise slider moves, so it has to stay short.
+    /// `cargo test -p storylight-pipeline --lib denoise_pass_timing -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn denoise_pass_timing() {
+        let Some((device, queue)) = gpu_device() else {
+            eprintln!("skipping: no DX12 adapter");
+            return;
+        };
+        let (w, h) = (4240u32, 2830u32); // 12 MP
+        let make = |usage| {
+            device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("timing"),
+                size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::Rgba16Float,
+                usage,
+                view_formats: &[],
+            })
+        };
+        let src = make(wgpu::TextureUsages::TEXTURE_BINDING);
+        let dst = make(wgpu::TextureUsages::STORAGE_BINDING);
+        let pass = DenoisePass::new(&device);
+        for amounts in [[0.0, 0.25], [1.0, 0.25], [1.0, 1.0]] {
+            pass.run(&device, &queue, &src, &dst, amounts); // warm up
+            device.poll(wgpu::PollType::Wait).unwrap();
+            let t = Instant::now();
+            for _ in 0..5 {
+                pass.run(&device, &queue, &src, &dst, amounts);
+            }
+            device.poll(wgpu::PollType::Wait).unwrap();
+            eprintln!("denoise {amounts:?} on {w}x{h}: {:.1} ms per rebuild", t.elapsed().as_secs_f32() * 1000.0 / 5.0);
+        }
+    }
+
+    /// Run the noise-reduction pass over a `w`×`h` linear RGB image (one
+    /// photosite per pixel) and read the result back.
+    fn run_denoise(device: &wgpu::Device, queue: &wgpu::Queue, rgb: &[[f32; 3]], w: u32, h: u32, amounts: [f32; 2]) -> Vec<[f32; 3]> {
+        let make = |usage| {
+            device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("test-denoise"),
+                size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::Rgba16Float,
+                usage,
+                view_formats: &[],
+            })
+        };
+        let src = make(wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST);
+        let dst = make(wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::COPY_SRC);
+        let pixels: Vec<half::f16> =
+            rgb.iter().flat_map(|&[r, g, b]| [r, g, b, 1.0]).map(half::f16::from_f32).collect();
+        queue.write_texture(
+            src.as_image_copy(),
+            bytemuck::cast_slice(&pixels),
+            wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(w * 8), rows_per_image: Some(h) },
+            wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+        );
+        DenoisePass::new(device).run(device, queue, &src, &dst, amounts);
+        let row_bytes = w * 8;
+        let padded = (row_bytes + 255) & !255;
+        let readback = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("test-denoise-readback"),
+            size: (padded * h) as u64,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let mut encoder = device.create_command_encoder(&Default::default());
+        encoder.copy_texture_to_buffer(
+            dst.as_image_copy(),
+            wgpu::TexelCopyBufferInfo {
+                buffer: &readback,
+                layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(padded), rows_per_image: Some(h) },
+            },
+            wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+        );
+        queue.submit([encoder.finish()]);
+        let slice = readback.slice(..);
+        slice.map_async(wgpu::MapMode::Read, |r| r.expect("map readback"));
+        device.poll(wgpu::PollType::Wait).expect("poll");
+        let mapped = slice.get_mapped_range();
+        let mut out = Vec::with_capacity((w * h) as usize);
+        for y in 0..h {
+            let row = &mapped[(y * padded) as usize..(y * padded + row_bytes) as usize];
+            for px in bytemuck::cast_slice::<u8, half::f16>(row).chunks_exact(4) {
+                out.push([px[0].to_f32(), px[1].to_f32(), px[2].to_f32()]);
+            }
+        }
+        out
     }
 
     #[test]
@@ -2901,9 +3174,9 @@ mod tests {
         // still an edge under Masking, and is sharpened by the same proportion.
         let dark: Vec<[f32; 3]> = strong.iter().map(|v| [v * 0.01; 3]).collect();
         let push = 100f32.log2();
-        let dark_plain = render_rgb_ev(&device, &queue, &dark, w, h, [0.0; 4], 0, [0.0; 2], push);
+        let dark_plain = render_rgb_ev(&device, &queue, &dark, w, h, [0.0; 4], 0, push);
         let dark_masked =
-            render_rgb_ev(&device, &queue, &dark, w, h, [1.0, one_px[0], one_px[1], 1.0], 0, [0.0; 2], push);
+            render_rgb_ev(&device, &queue, &dark, w, h, [1.0, one_px[0], one_px[1], 1.0], 0, push);
         let gain = dark_masked[(w + 16) as usize][1] / dark_plain[(w + 16) as usize][1];
         assert!(gain > 1.1, "a pushed frame's edge is sharpened under Masking: x{gain}");
     }
@@ -2923,11 +3196,11 @@ mod tests {
         let inner = |img: &[[f32; 3]]| -> Vec<f32> {
             (3..h - 3).flat_map(|y| (3..w - 3).map(move |x| (x, y))).map(|(x, y)| img[(y * w + x) as usize][1]).collect()
         };
-        let plain = spread(&inner(&render_rgb_noise(&device, &queue, &grain, w, h, [0.0; 4], 0, [0.0; 2])));
+        let plain = spread(&inner(&render_rgb_flags(&device, &queue, &grain, w, h, [0.0; 4], 0)));
         let unmasked =
-            spread(&inner(&render_rgb_noise(&device, &queue, &grain, w, h, [1.0, px[0], px[1], 0.0], 0, [0.0; 2])));
+            spread(&inner(&render_rgb_flags(&device, &queue, &grain, w, h, [1.0, px[0], px[1], 0.0], 0)));
         let masked =
-            spread(&inner(&render_rgb_noise(&device, &queue, &grain, w, h, [1.0, px[0], px[1], 1.0], 0, [0.0; 2])));
+            spread(&inner(&render_rgb_flags(&device, &queue, &grain, w, h, [1.0, px[0], px[1], 1.0], 0)));
         assert!(unmasked > plain * 1.3, "without Masking the grain is sharpened: {plain} -> {unmasked}");
         assert!(masked < plain * 1.1, "with Masking it is left alone: {plain} -> {masked}");
     }
@@ -3356,7 +3629,7 @@ mod tests {
     fn the_full_resolution_window_follows_the_zoom() {
         let extent = [8192, 5464];
         let at = |x: f32, y: f32, size: f32| sensor_rect([x, y, size, size], extent, 0.0).unwrap();
-        let window = detail_rect([0.25, 0.25, 0.5, 0.5], extent).unwrap();
+        let window = detail_rect([0.25, 0.25, 0.5, 0.5], extent, DETAIL_MAX_PX).unwrap();
         assert!(reuse_window(window, at(0.25, 0.25, 0.5)), "the view it was built for");
         assert!(reuse_window(window, at(0.2, 0.22, 0.5)), "a small pan");
         assert!(!reuse_window(window, at(0.4, 0.4, 0.5)), "panned out of it");
@@ -3371,18 +3644,18 @@ mod tests {
     fn a_big_window_shrinks_its_margin_to_fit_the_cap() {
         let extent = [8192, 5464]; // an R5: 44.8 MP
         let small = [0.25, 0.25, 0.25, 0.25];
-        assert_eq!(detail_rect(small, extent), sensor_rect(small, extent, DETAIL_MARGIN), "full margin");
+        assert_eq!(detail_rect(small, extent, DETAIL_MAX_PX), sensor_rect(small, extent, DETAIL_MARGIN), "full margin");
 
         // About 20.7 MP needed: the full margin would pass the cap.
         let big = [0.1, 0.1, 0.68, 0.68];
         assert!(area(sensor_rect(big, extent, DETAIL_MARGIN).unwrap()) > DETAIL_MAX_PX);
-        let window = detail_rect(big, extent).expect("fits with a smaller margin");
+        let window = detail_rect(big, extent, DETAIL_MAX_PX).expect("fits with a smaller margin");
         assert!(area(window) <= DETAIL_MAX_PX);
         let panned = sensor_rect([0.105, 0.105, 0.68, 0.68], extent, 0.0).unwrap();
         assert!(reuse_window(window, panned), "a small pan reuses it, not a rebuild per frame");
 
         // About 23.5 MP needed: no room for even the minimum margin.
-        assert_eq!(detail_rect([0.1, 0.1, 0.725, 0.725], extent), None);
+        assert_eq!(detail_rect([0.1, 0.1, 0.725, 0.725], extent, DETAIL_MAX_PX), None);
     }
 
     /// A window the GPU refuses is None — the pane shows the working image —
