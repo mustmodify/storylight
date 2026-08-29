@@ -14,14 +14,7 @@ Code first; docs-only merges are lower priority.
 
 ## Code
 
-- `e7dcb26` fixes for the 47e99c8 review (47e99c8 itself reviewed at 23:50): edits after a reorder stay in place, grow keeps a Keep, no position ties, no-op drops send nothing, held orders per collection; a racing test temp folder fixed. Author: zoom-ui.
-- fixes for the 83d23dd review #1-#5 (83d23dd itself reviewed at 00:01; this commit): an open overtaken during its load doesn't apply its edit or paint; mojibake restored (render.rs, Cargo.toml); a GPU error marks the viewport lost (handler installed inside Viewport::new, before configure) and a replacement within 30 s of the last waits out the back-off; 'Still opening…' at 10 s; a 2 s idle check catches a driver reset; Quit builds nothing. Not tried in the app; drag/open timings vs ef1883b still wanted. Author: render-prep.
-
-- fixes for the 9078f98 review #1-#4 (9078f98 itself reviewed at 23:22; this commit): a reply after the 60 s give-up is logged (tombstones) and the rejection says "no reply yet"; bus_request refuses a non-UUID id instead of replacing it; log/publish catch rejections. Author: render-prep.
-- `8394f13` fixes for the 2f897aa review (2f897aa itself reviewed at 23:22):
-  photosite-scaled working-image pass (`DenoiseUniform::site`), saturated
-  colours sharpened both ways by scaling, refused copies remembered, and the
-  real-Viewport wiring test (#6). Author: zoomres.
+(none waiting)
 
 ## Reviewed, findings being fixed
 
@@ -35,6 +28,23 @@ deletes its line when the fix merges.
 `0d74819` and `43fcbdf` (render-prep, the default look, TODO #167) were reviewed, and the findings are fixed in `43fcbdf`. Notes left:
 - The shot's light weight comes from rawler's camera matrices, not the DCP's own ColorMatrix pair.
 - `adobe_standard_direct` relies on Adobe's file naming, which may differ for non-Canon makes. A miss only makes the first open provisional.
+
+`9078f98` + `c5ae2ef` (render-prep, no waiting on the bus) were reviewed: no findings left.
+
+`c6e3b72`, `83d23dd` and `e0648f6` (render-prep, the render thread) were reviewed, and the findings are fixed in `e0648f6`. Notes left:
+- A microseconds-wide gap between the post-load `OPEN_GEN` check and the paint.
+- Untested in the app: the real wgpu error and device-lost callbacks, the WM_SIZE redraw, and a panicking drop.
+- Drag and open timings against `ef1883b` are still to be measured.
+
+`b9ad280`, `0fbd733`, `2f897aa` and `8394f13` (zoomres, noise reduction) were reviewed, and the findings are fixed. Notes left:
+- The colour rings on a raw's working copy are rounded to whole texels (2/4/4 photosites, not 1/3/5).
+- A big JPEG costs ~55 ms of GPU time per NR drag frame.
+- The histogram shows the image before NR.
+
+`47e99c8` + `e7dcb26` (zoom-ui, pile order) were reviewed, and the findings are fixed. Notes left:
+- A dissolved pile's photos all share one position, so ties build up until the next full reorder.
+- The drop-zone hit test is untested.
+- There is no keyboard way to reorder.
 
 ## Docs only
 
