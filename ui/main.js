@@ -592,6 +592,15 @@ function render() {
   groups.forEach(wireGroup);
 }
 
+/// An import of `g` broke off: it never finished (no finish time: the app
+/// closed or crashed mid-copy), or it finished without some of the event's
+/// files (a copy failed). A finished, complete import that just wasn't
+/// verified (verify-after-copy off) is not unfinished.
+function importUnfinished(g) {
+  const r = g.imported;
+  return !!r && !r.verified && (!r.imported_at || r.file_count < g.count);
+}
+
 function groupHtml(g) {
   const title = g.name || prettyDate(g.start);
   const imported = g.imported;
@@ -649,7 +658,7 @@ function groupHtml(g) {
       <input type="checkbox" data-act="select" ${selected.has(g.key) ? "checked" : ""}> merge</label>`;
 
   let actions;
-  if (imported && !imported.verified) {
+  if (importUnfinished(g)) {
     // The import broke off (closed, crashed, a copy failed): the folder may
     // be missing photos or hold incomplete ones. Finishing copies only what is
     // missing or wrong and checks every file; nothing is duplicated.
@@ -864,10 +873,18 @@ function updateMergeBar() {
 /// Groups with an import running, by key -> its latest progress (null before
 /// the first). Outlives render(), which rebuilds every group's DOM.
 const importing = new Map();
+/// Of those, the ones this page didn't start (they were running before a
+/// reload): nothing awaits their result, so their "done" rescans the card.
+const resumed = new Set();
 
 listen("ingest://progress", (e) => {
   const p = e.payload;
   if (importing.has(p.key)) importing.set(p.key, p);
+  if (p.phase === "done" && resumed.delete(p.key)) {
+    importing.delete(p.key);
+    // The record is written just after "done"; give it a moment.
+    setTimeout(() => Promise.resolve().then(scan).catch(() => {}), 500);
+  }
   const root = document.querySelector(`.event[data-key="${CSS.escape(p.key)}"]`);
   if (root) paintProgress(root, p);
 });
@@ -942,6 +959,18 @@ async function runImport(g, root, extraCopy, finishInto = null) {
     g.imported = group.imported = res.record;
     g.changed_since_import = group.changed_since_import = false;
     if (now) showDone(group, now, res.outcome, extraCopy);
+  } else if (String(failed).includes("already importing")) {
+    // Started before a reload of this page: the backend is still copying.
+    // Keep the event busy; its progress events repaint it, and its "done"
+    // rescans (see the ingest://progress listener).
+    importing.set(g.key, null);
+    resumed.add(g.key);
+    if (now) {
+      now.querySelectorAll("button, input").forEach((b) => (b.disabled = true));
+      const note = now.querySelector(".progress-note");
+      note.style.display = "block";
+      note.textContent = "Already importing — its progress will show here.";
+    }
   } else if (now) {
     now.querySelectorAll(".progress-block").forEach((b) => (b.style.display = "none"));
     const note = now.querySelector(".progress-note");

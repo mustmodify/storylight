@@ -888,15 +888,28 @@
     try {
       const savedGroups = groups;
       const shot = { path: "D:/DCIM/101CANON/_T1A8297.CR3", filename: "_T1A8297.CR3", captured: "2026-09-07 10:00:00", epoch: 1, size: 10, is_raw: true };
-      const g = {
-        key: "smoke|unfinished|1", name: "Roadside Flowers", start: shot.captured, end: shot.captured, count: 1, total_bytes: 10,
+      const ev = (key, count, rec) => ({
+        key, name: "Roadside Flowers", start: shot.captured, end: shot.captured, count, total_bytes: 10,
         shots: [shot], content_hash: "h", changed_since_import: false,
-        imported: { destination: "E:/Photography/2026/Roadside Flowers", imported_at: "", file_count: 96, verified: false, content_hash: "h", copies: [] },
-      };
-      groups = [g];
+        imported: { destination: "E:/Photography/2026/Roadside Flowers", content_hash: "h", copies: [], ...rec },
+      });
+      // Roadside Flowers: it finished, but with 96 of 207 files (copies failed).
+      const g = ev("smoke|unfinished|1", 207, { imported_at: "2026-09-07 12:00:00", file_count: 96, verified: false });
+      // Died mid-copy: never got a finish time.
+      const died = ev("smoke|died|1", 3, { imported_at: "", file_count: 0, verified: false });
+      // Verify-after-copy off: complete, just not verified (review of 29978b2 #1).
+      const unverified = ev("smoke|noverify|1", 3, { imported_at: "2026-10-05 12:00:00", file_count: 3, verified: false });
+      groups = [g, died, unverified];
       window.render();
-      const el = document.querySelector(`.event[data-key="smoke|unfinished|1"]`);
-      ok("an unverified import says it didn't finish", /didn't finish/.test(el.textContent), el.textContent.slice(0, 200));
+      const at = (k) => document.querySelector(`.event[data-key="${k}"]`);
+      ok("an import that died mid-copy says it didn't finish", /didn't finish/.test(at("smoke|died|1").textContent));
+      ok(
+        "...but a complete import with verify-after-copy off doesn't",
+        !/didn't finish/.test(at("smoke|noverify|1").textContent) && !at("smoke|noverify|1").querySelector('[data-act="finish"]'),
+        at("smoke|noverify|1").textContent.slice(0, 200)
+      );
+      const el = at("smoke|unfinished|1");
+      ok("an import missing some of its files says it didn't finish", /didn't finish/.test(el.textContent), el.textContent.slice(0, 200));
       ok("...offers Finish import, not Delete from card", !!el.querySelector('[data-act="finish"]') && !el.querySelector('[data-act="delete"]'));
       const n0 = window.__SL_CALLS.length;
       el.querySelector('[data-act="finish"]').click();
@@ -911,6 +924,32 @@
       window.render();
     } catch (e) {
       results.push({ name: "unfinished import (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
+    // --- after a reload mid-import, a click finds it already importing -----
+    try {
+      const real = CANNED.ingest_import;
+      Object.defineProperty(CANNED, "ingest_import", {
+        configurable: true,
+        enumerable: true,
+        get: () => Promise.reject("This event is already importing."),
+      });
+      const savedGroups = groups;
+      const shot = { path: "D:/DCIM/100CANON/_T1A0009.CR3", filename: "_T1A0009.CR3", captured: "2026-10-05 11:00:00", epoch: 9, size: 10, is_raw: true };
+      groups = [{ key: "smoke|resumed|1", name: "Resumed", start: shot.captured, end: shot.captured, count: 1, total_bytes: 10, shots: [shot], content_hash: "h", imported: null, changed_since_import: false }];
+      window.render();
+      const sel = `.event[data-key="smoke|resumed|1"]`;
+      document.querySelector(`${sel} [data-act="import"]`).click();
+      await new Promise((r) => setTimeout(r, 20));
+      ok("an import already running (started before a reload) keeps Import disabled", document.querySelector(`${sel} [data-act="import"]`).disabled === true);
+      ok("...and says it is already importing, not that it failed", /Already importing/.test(document.querySelector(`${sel} .progress-note`).textContent), document.querySelector(`${sel} .progress-note`).textContent);
+      window.render();
+      ok("...through a re-render too", document.querySelector(`${sel} [data-act="import"]`).disabled === true);
+      Object.defineProperty(CANNED, "ingest_import", { configurable: true, enumerable: true, writable: true, value: real });
+      groups = savedGroups;
+      window.render();
+    } catch (e) {
+      results.push({ name: "already importing (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
     // --- questions that guard deletes really ask, and default to no --------

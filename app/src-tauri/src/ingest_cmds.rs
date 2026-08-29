@@ -200,7 +200,7 @@ pub struct ImportResult {
 static IMPORTING: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
 
 /// What a second import of a running group is refused with (ui/main.js
-/// matches it).
+/// matches "already importing").
 pub const ALREADY_IMPORTING: &str = "This event is already importing.";
 
 /// Holds a key in [`IMPORTING`] until dropped (the import finished, failed or
@@ -263,7 +263,8 @@ pub async fn ingest_import(
         let prev = cat.0.import_get(&key).map_err(err)?;
         let started = ing::ImportRecord {
             destination: dest.to_string_lossy().into_owned(),
-            imported_at: chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string(),
+            // Empty until it finishes: that is what marks it unfinished.
+            imported_at: String::new(),
             file_count: prev.as_ref().map(|r| r.file_count).unwrap_or(0),
             verified: false,
             content_hash: content_hash.clone(),

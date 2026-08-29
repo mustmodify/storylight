@@ -145,6 +145,8 @@ pub struct Group {
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct ImportRecord {
     pub destination: String,
+    /// When the import finished. Empty while one is copying, so an import
+    /// that died part-way is still empty and the UI says it didn't finish.
     pub imported_at: String,
     pub file_count: usize,
     pub verified: bool,
@@ -927,18 +929,29 @@ fn copy_to_temp(src: &Path, dest: &Path) -> Result<(PathBuf, blake3::Hash)> {
 
 /// Remove staged copies an earlier import left in `dir` when it died before
 /// publishing them (see [`copy_to_temp`]). Only names of exactly that shape
-/// (`<media file>.tmp.<pid>.<n>`) from another process are touched: never a
-/// photo, and never a copy this process is writing.
+/// (`<media file>.tmp.<pid>.<n>`) from another process, untouched for
+/// [`STALE_TEMP_AGE`], are removed: never a photo, never a copy this process
+/// is writing, and not one another running build is still writing.
 fn sweep_stale_temps(dir: &Path) {
     let Ok(entries) = fs::read_dir(dir) else { return };
     let me = std::process::id().to_string();
     for e in entries.filter_map(|e| e.ok()) {
         let name = e.file_name().to_string_lossy().into_owned();
-        if is_stale_temp(&name, &me) && e.file_type().map(|t| t.is_file()).unwrap_or(false) {
+        let old = e
+            .metadata()
+            .ok()
+            .filter(|m| m.is_file())
+            .and_then(|m| m.modified().ok())
+            .and_then(|t| t.elapsed().ok())
+            .is_some_and(|age| age >= STALE_TEMP_AGE);
+        if old && is_stale_temp(&name, &me) {
             let _ = fs::remove_file(e.path());
         }
     }
 }
+
+/// A staged copy this long untouched belongs to no running import.
+const STALE_TEMP_AGE: std::time::Duration = std::time::Duration::from_secs(3600);
 
 fn is_stale_temp(name: &str, my_pid: &str) -> bool {
     let mut parts = name.rsplitn(4, '.');
@@ -1409,10 +1422,21 @@ mod stale_temp_tests {
         let dir = std::env::temp_dir().join(format!("sl-sweep-{}-{}", std::process::id(), SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
         fs::create_dir_all(&dir).unwrap();
         fs::write(dir.join("_T1A0001.CR3"), b"photo").unwrap();
-        fs::write(dir.join("_T1A0002.CR3.tmp.999999.3"), b"half").unwrap();
+        let old = dir.join("_T1A0002.CR3.tmp.999999.3");
+        fs::write(&old, b"half").unwrap();
+        fs::File::options()
+            .write(true)
+            .open(&old)
+            .unwrap()
+            .set_modified(SystemTime::now() - STALE_TEMP_AGE - std::time::Duration::from_secs(60))
+            .unwrap();
+        // Another build may be writing this one right now.
+        let fresh = dir.join("_T1A0003.CR3.tmp.999998.1");
+        fs::write(&fresh, b"in flight").unwrap();
         sweep_stale_temps(&dir);
         assert!(dir.join("_T1A0001.CR3").exists());
-        assert!(!dir.join("_T1A0002.CR3.tmp.999999.3").exists());
+        assert!(!old.exists(), "a dead run's old temp is swept");
+        assert!(fresh.exists(), "a recent temp is left alone");
         fs::remove_dir_all(&dir).ok();
     }
 }
