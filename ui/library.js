@@ -51,7 +51,7 @@ function decodeExcuse(path) {
   return lines;
 }
 
-// Kept in step with RAW_EXTS in crates/ingest/src/lib.rs.
+// Exactly ingest's RAW_EXTS (crates/ingest/src/lib.rs); main.rs test library_js_raw_exts_match_ingest checks it.
 const RAW_EXTS = ["cr2","cr3","nef","nrw","arw","srf","sr2","raf","orf","rw2","dng","pef","srw","3fr","iiq"];
 
 /// Is this file one we know we can't open?

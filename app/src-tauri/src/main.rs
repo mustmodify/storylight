@@ -1967,6 +1967,19 @@ mod tests {
         assert_eq!(develop_js_const("RAW_COLOR_NR_DEFAULT"), super::DEFAULT_RAW_COLOR_NR);
     }
 
+    /// The UI's copy of the raw extensions (`ui/library.js`; Develop's
+    /// sharpening default and the can't-open message use it) must list
+    /// exactly ingest's `RAW_EXTS`.
+    #[test]
+    fn library_js_raw_exts_match_ingest() {
+        const JS: &str = include_str!("../../../ui/library.js");
+        let decl = "const RAW_EXTS = [";
+        let at = JS.find(decl).expect("library.js declares RAW_EXTS") + decl.len();
+        let list = &JS[at..][..JS[at..].find(']').expect("array ends")];
+        let js: Vec<&str> = list.split(',').map(|s| s.trim().trim_matches('"')).filter(|s| !s.is_empty()).collect();
+        assert_eq!(js, storylight_ingest::RAW_EXTS);
+    }
+
     /// The THIRD copy (#102): the front end names these fields too, and that
     /// copy was the one nothing checked.
     ///
