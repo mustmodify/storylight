@@ -157,6 +157,34 @@ At 1000 px "tack sharp" means "not visibly soft at screen size", not "sharp at
 the decode. Measure on a real R5 file before choosing. The raw upgrade (§4)
 makes full resolution available anyway.
 
+## 6a. Where it shows and how it is drawn
+
+- **Screens (JW, 2026-08-29):** the collection grid, the pile (stack) drawer,
+  and Develop under a new **Analysis** tab. The button is **Show Sharpness**.
+- **Blown out is can't-tell too (JW).** A cell where enough of the preview is
+  clipped blinks like a flat one: a blown highlight against a dark edge reads
+  as strong detail and would otherwise paint as tack sharp. (proposed) The
+  test is the share of the cell's pixels at or above luma 251 (`clip_high`'s line) in the preview; true
+  clipping from the raw is the §4 upgrade.
+- **Drawn as two mask images per frame (JW chose by blind test, 2026-08-29).**
+  The map becomes two 64×42 alpha images: one for the shades (opacity is the
+  strength), one for can't-tell. Each is an element over the thumbnail with
+  that image as its CSS `mask-image` and `background: var(--focus-hue)`. The
+  colour is one CSS variable, so recolouring every map, or one frame whose
+  photo already contains the hue, redraws nothing; the blink is one shared
+  opacity animation on the can't-tell layer.
+  - Measured (synthetic maps, Chrome 152, main-thread build time): SVG with
+    one rectangle per run of equal shades needs ~340 rectangles per map and
+    ~0.74 ms per tile; a canvas ~0.13 ms; the mask image ~0.18 ms. A ~33-tile
+    screen costs ~25 / ~4 / ~6 ms. JW then scrolled 700 tiles of each, blind:
+    SVG was the slow one to redraw after a fast scroll and during a brisk
+    one; canvas and mask could not be told apart. Mask won on colour.
+  - Overlays are built for tiles near the screen, not for the whole grid.
+  - **Peak and shading are computed in Rust** with the map and sent ready to
+    draw: in the browser the shading (mostly the sort for the peak) cost
+    ~0.5 ms per tile, more than drawing.
+  - Reverse: if per-photo recolouring is dropped, canvas is equally good.
+
 ## 7. First step
 
 Before any UI: extend the sharpness pass to emit the grid and render masks

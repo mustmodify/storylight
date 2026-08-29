@@ -7,6 +7,7 @@
 //! and the user may optionally name.
 
 mod analysis;
+pub mod focus;
 pub mod sheet;
 
 use std::collections::BTreeMap;
@@ -973,6 +974,19 @@ fn preview_luma(path: &str) -> Option<image::GrayImage> {
 }
 
 fn preview_luma_inner(p: &Path) -> Option<image::GrayImage> {
+    Some(luma_for_sharpness(&preview_gray(p)?))
+}
+
+/// A frame's preview as full-size luma, and whether it is taller than wide,
+/// for the focus map (which keeps the frame's own shape for its grid).
+pub(crate) fn preview_luma_full(path: &str) -> Option<(image::GrayImage, bool)> {
+    let g = guarded_decode(path, preview_gray)?;
+    let portrait = g.height() > g.width();
+    Some((g, portrait))
+}
+
+/// The camera's embedded preview (or the image itself) as full-size luma.
+fn preview_gray(p: &Path) -> Option<image::GrayImage> {
     let ext = p
         .extension()
         .and_then(|e| e.to_str())
@@ -987,13 +1001,13 @@ fn preview_luma_inner(p: &Path) -> Option<image::GrayImage> {
     } else {
         image::open(p).ok()?.to_luma8()
     };
-    Some(luma_for_sharpness(&gray))
+    Some(gray)
 }
 
 /// The full-size luma squeezed to the fixed 1000 x 1000 grid that
 /// [`sharpness_score`]'s thresholds were fitted on. Changing this changes every
 /// score.
-fn luma_for_sharpness(gray: &image::GrayImage) -> image::GrayImage {
+pub(crate) fn luma_for_sharpness(gray: &image::GrayImage) -> image::GrayImage {
     image::imageops::resize(gray, 1000, 1000, image::imageops::FilterType::Triangle)
 }
 

@@ -429,3 +429,17 @@ Later you may get a response."
 - **Questions before a destructive step use a real OK/Cancel dialog with
   named buttons** ("Delete from card" / "Keep them", "Recycle" / "Keep"),
   and anything going wrong answers Cancel. Reverse: different labels.
+
+## 2026-08-29 - focus map drawing (focusmap session, TODO #164)
+
+- **The overlay is a pair of CSS mask images, not SVG.** JW picked it by a
+  blind scroll test (SVG lost; canvas and mask tied); I broke the tie for the
+  mask because its colour is one CSS variable. Numbers in
+  docs/design/focus-map.md §6a. Reverse: canvas, if per-photo colour changes
+  are dropped.
+- **Clipped cells are can't-tell** when enough of a cell's preview pixels sit
+  at or above luma 251, the `clip_high` line (JW asked for blown-out to blink; the test and its threshold
+  are mine). Reverse: a different share, or the raw's clipping once §4 lands.
+- **Peak and shading are worked out in Rust**, not in the page (measured:
+  shading cost more than drawing). Reverse: if cut-offs need live sliders
+  faster than a round trip, move it back.
