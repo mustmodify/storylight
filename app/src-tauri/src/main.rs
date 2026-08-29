@@ -1270,7 +1270,7 @@ fn claude_code_setup() -> Result<String, String> {
 /// Persisted key-binding overrides, as a JSON object of {action: [keys]} —
 /// only entries that differ from `KEYMAP`'s built-in defaults (ui/library.js
 /// merges this over them at startup). `None` when nothing has been rebound.
-#[tauri::command]
+#[tauri::command(async)]
 fn keymap_get(cat: tauri::State<'_, CatalogState>) -> Result<Option<String>, String> {
     cat.0.meta_get("keymap").map_err(|e| e.to_string())
 }
@@ -1288,7 +1288,7 @@ fn keymap_set(cat: tauri::State<'_, CatalogState>, json: String) -> Result<(), S
 /// Deliberately opaque here: what "where you were" means is a UI question and
 /// will grow (scroll position, the open pile, a filter), and none of that is
 /// worth a schema change — it is a single `meta` row, like the keymap above.
-#[tauri::command]
+#[tauri::command(async)]
 fn ui_location_get(cat: tauri::State<'_, CatalogState>) -> Result<Option<String>, String> {
     cat.0.meta_get("ui_location").map_err(|e| e.to_string())
 }

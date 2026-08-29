@@ -716,9 +716,15 @@ async function enterCollection(c, focusFrame) {
     // the slow part of a first open on a big folder: say so on the bar (#113).
     showScanPhase("sidecars");
     const opened = await invoke("library_open", { path: c.path });
-    // Moved on: skip the painting, but carry on to the scan and the chores
-    // after it, which continue in the background (@docs/async.md).
-    if (here() && opened && opened.length) {
+    // Moved on before the scan started: start nothing more for this visit.
+    // The piles are stored; the scan and the chores after it run, in order,
+    // on the next visit. Starting them now would run a full-priority scan of
+    // a collection nobody is looking at ahead of the one they are, hold every
+    // analysis chore behind it, and race a second scan of the same folder if
+    // the user comes back. A scan that HAS started still
+    // carries on in the background (@docs/async.md).
+    if (!here()) return;
+    if (opened && opened.length) {
       groupings = opened;
       groupingsCache.set(c.path, opened);
       renderCollection();
@@ -756,7 +762,8 @@ async function enterCollection(c, focusFrame) {
     const flags = await flagsP;
     if (here()) flagMap = flags;
     const result = await scanP;
-    inflightScans.delete(c.path);
+    // Only this visit's own entry: a later visit may have replaced it.
+    if (inflightScans.get(c.path) === gen) inflightScans.delete(c.path);
     afterGrouping(c.path);
     groupingsCache.set(c.path, result);
     if (!here()) return; // user moved on
@@ -773,7 +780,7 @@ async function enterCollection(c, focusFrame) {
       }
     }
   } catch (e) {
-    inflightScans.delete(c.path);
+    if (inflightScans.get(c.path) === gen) inflightScans.delete(c.path);
     afterGrouping(c.path);
     if (!here()) return;
     scanActive = false;

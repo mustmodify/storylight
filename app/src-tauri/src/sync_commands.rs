@@ -30,14 +30,10 @@ const ALLOWED: &[(&str, &str)] = &[
     ("set_crop_tool", "viewport: TODO #166(a)"),
     ("set_zoom_panes", "viewport: TODO #166(a)"),
     ("histogram", "viewport: TODO #166(a); ~96 ms on the window thread"),
-    // Small catalog reads whose callers don't guard against a late reply yet:
-    // async, an old reply could overwrite a newer one. TODO #166(d).
-    ("ingest_settings", "catalog read, unguarded caller: TODO #166(d)"),
-    ("ingest_destination", "catalog read, unguarded caller: TODO #166(d)"),
-    ("library_flags", "catalog read: TODO #166(d)"),
-    ("library_dims", "catalog read: TODO #166(d)"),
-    ("keymap_get", "catalog read: TODO #166(d)"),
-    ("ui_location_get", "catalog read: TODO #166(d)"),
+    // A read whose replies must arrive in order: renaming an event re-asks for
+    // the same row's folder, and async, an older reply could land last and
+    // show the old folder. TODO #166(d): a per-row stale guard, then async.
+    ("ingest_destination", "same-row replies must stay in order: TODO #166(d)"),
     // Writes whose order matters (the last edit must win); they need a
     // sequenced queue before going async. TODO #166(d).
     ("develop_save", "catalog write, order matters: TODO #166(d)"),
@@ -51,18 +47,30 @@ const ALLOWED: &[(&str, &str)] = &[
     ("log_ui", "appends one line to the log, in order: TODO #166(d)"),
 ];
 
-/// Every `#[tauri::command]` in `src` that is a plain `fn`, by name.
+/// Every `#[tauri::command]` / `#[tauri::command(...)]` that is a plain `fn`
+/// without `async` among its attribute's arguments, by name.
 fn sync_commands(sources: &[String]) -> Vec<String> {
     let mut found = Vec::new();
     for text in sources {
         let lines: Vec<&str> = text.lines().collect();
         for (i, l) in lines.iter().enumerate() {
-            if l.trim() != "#[tauri::command]" {
+            let l = l.trim();
+            let Some(attr) = l.strip_prefix("#[tauri::command") else { continue };
+            let Some(close) = attr.find(']') else { continue };
+            // `#[tauri::command(async)]`, or `(rename_all = "..", async)`.
+            if attr[..close].contains("async") {
                 continue;
             }
-            // The fn line, past any further attributes or doc comments.
-            let Some(f) = lines[i + 1..].iter().map(|s| s.trim()).find(|s| !s.starts_with('#') && !s.starts_with("//")) else {
-                continue;
+            // The fn: the rest of this line, or the next line that isn't an
+            // attribute or a comment.
+            let rest = attr[close + 1..].trim();
+            let f = if rest.contains("fn ") {
+                rest
+            } else {
+                let Some(f) = lines[i + 1..].iter().map(|s| s.trim()).find(|s| !s.starts_with('#') && !s.starts_with("//")) else {
+                    continue;
+                };
+                f
             };
             if f.contains("async fn") {
                 continue;
@@ -80,15 +88,21 @@ fn sync_commands(sources: &[String]) -> Vec<String> {
 mod tests {
     use super::*;
 
+    /// Every `.rs` file under `src`, subfolders included.
     fn sources() -> Vec<String> {
-        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-        std::fs::read_dir(&dir)
-            .unwrap()
-            .filter_map(|e| e.ok())
-            .map(|e| e.path())
-            .filter(|p| p.extension().is_some_and(|x| x == "rs"))
-            .map(|p| std::fs::read_to_string(p).unwrap())
-            .collect()
+        fn walk(dir: &std::path::Path, out: &mut Vec<String>) {
+            for e in std::fs::read_dir(dir).unwrap().filter_map(|e| e.ok()) {
+                let p = e.path();
+                if p.is_dir() {
+                    walk(&p, out);
+                } else if p.extension().is_some_and(|x| x == "rs") {
+                    out.push(std::fs::read_to_string(&p).unwrap());
+                }
+            }
+        }
+        let mut out = Vec::new();
+        walk(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src"), &mut out);
+        out
     }
 
     #[test]
@@ -114,7 +128,9 @@ mod tests {
 
     #[test]
     fn the_scan_sees_sync_and_skips_async() {
-        let src = "#[tauri::command]\n/// doc\nfn a(x: u8) {}\n#[tauri::command]\nasync fn b() {}\n#[tauri::command(async)]\nfn c() {}\n#[tauri::command]\npub fn d() {}\n";
-        assert_eq!(sync_commands(&[src.to_string()]), vec!["a", "d"]);
+        // One line, so this fixture's own text never starts a line with the
+        // attribute and the scan of the real sources doesn't count it.
+        let src = "#[tauri::command]\n/// doc\nfn a(x: u8) {}\n#[tauri::command]\nasync fn b() {}\n#[tauri::command(async)]\nfn c() {}\n#[tauri::command]\npub fn d() {}\n#[tauri::command(rename_all = \"snake_case\")]\nfn e() {}\n#[tauri::command(rename_all = \"snake_case\", async)]\nfn f() {}\n#[tauri::command] pub fn g() {}\n";
+        assert_eq!(sync_commands(&[src.to_string()]), vec!["a", "d", "e", "g"]);
     }
 }
