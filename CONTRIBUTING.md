@@ -330,9 +330,10 @@ So:
   DPI change, a focus change, or a monitor or GPU switch. One machine (RTX
   2060, DX12). Re-run `thread_probe` before relying on more than the above.
 
-Not done yet: today the viewport commands still run on the window thread
-behind one lock, and `open_image` hops there with `on_main`. The planned fix
-is a render thread that owns the viewport and takes messages (TODO #166).
+The Develop viewport follows these rules: one render thread owns it, and every
+command that draws sends that thread a message (@app/src-tauri/src/render.rs).
+Nothing else touches the `Viewport`, and window calls from that thread are
+posted. If you add something that draws, add a message, not a lock.
 
 ## 7. Tool and environment traps
 

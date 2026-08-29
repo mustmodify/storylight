@@ -759,6 +759,31 @@
       results.push({ name: "Detail defaults (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
+    // --- a rebuilt viewport gets its photo back (TODO #166(a)) --------------
+    try {
+      showView("develop");
+      await loadDevelopPhoto("E:/rebuilt.cr3");
+      const n0 = window.__SL_CALLS.length;
+      window.__SL_EMIT("viewport://reset", null);
+      await new Promise((r) => setTimeout(r, 20));
+      const reopen = window.__SL_CALLS.slice(n0).find((c) => c.cmd === "open_image");
+      ok("viewport://reset reopens the photo on screen", !!reopen && reopen.args.path === "E:/rebuilt.cr3", JSON.stringify(reopen && reopen.args));
+      // The same photo failing again straight away: a message, not a loop.
+      await new Promise((r) => setTimeout(r, 20));
+      const n2 = window.__SL_CALLS.length;
+      window.__SL_EMIT("viewport://reset", null);
+      await new Promise((r) => setTimeout(r, 20));
+      ok("...but a photo that fails twice isn't reopened again (no loop)", !window.__SL_CALLS.slice(n2).some((c) => c.cmd === "open_image"));
+      ok("...it says so instead", /Couldn't display/.test(statsEl.textContent), statsEl.textContent);
+      showView("library");
+      const n1 = window.__SL_CALLS.length;
+      window.__SL_EMIT("viewport://reset", null);
+      await new Promise((r) => setTimeout(r, 20));
+      ok("...but not when Develop isn't showing", !window.__SL_CALLS.slice(n1).some((c) => c.cmd === "open_image"));
+    } catch (e) {
+      results.push({ name: "viewport reset (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
     // --- requests settle on their reply message; nothing waits (TODO #169) --
     try {
       const n0 = window.__SL_CALLS.length;

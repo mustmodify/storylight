@@ -13,6 +13,11 @@ const ALLOWED: &[(&str, &str)] = &[
     ("bus_request", "queues a request in the order the UI sent it (P then X); nothing waits for the reply"),
     ("library_pause_background", "publishes pause/resume in order; reordered, a scan could stay paused"),
     ("set_viewport_cursor", "one atomic store"),
+    // The viewport: each sends one message to the render thread (render.rs),
+    // in the order the UI sent them, and returns; the thread does the drawing.
+    ("set_viewport_rect", "sends to the render thread in order (the last rectangle must win)"),
+    ("set_crop_tool", "two atomic stores + a send to the render thread, in order"),
+    ("set_zoom_panes", "sends to the render thread in order (the last zoom must win)"),
     // Trivial.
     ("set_window_title", "Tauri forwards the title to the window"),
     ("tasks_list", "copies a small in-memory list"),
@@ -22,14 +27,6 @@ const ALLOWED: &[(&str, &str)] = &[
     ("ui_screen_report", "stores a string in memory"),
     ("prefetch_decode", "checks the cache and spawns decode threads; the decodes run off this thread"),
     ("clear_decode_cache", "empties a three-entry cache"),
-    // The viewport. They share one lock on the main thread today; TODO #166(a)
-    // moves them to a render thread.
-    ("set_viewport_rect", "viewport: TODO #166(a)"),
-    ("open_preview", "viewport: TODO #166(a)"),
-    ("set_params", "viewport: TODO #166(a)"),
-    ("set_crop_tool", "viewport: TODO #166(a)"),
-    ("set_zoom_panes", "viewport: TODO #166(a)"),
-    ("histogram", "viewport: TODO #166(a); ~96 ms on the window thread"),
     // A read whose replies must arrive in order: renaming an event re-asks for
     // the same row's folder, and async, an older reply could land last and
     // show the old folder. TODO #166(d): a per-row stale guard, then async.

@@ -40,9 +40,16 @@ real window and would otherwise float over the page); it re-attaches on return.
 
 This is the crux and is documented in depth in @docs/architecture/pipeline.md.
 In the shell: `main` creates a Win32 child window (`create_viewport_child`) and
-stores its HWND in `AppState`. `set_viewport_rect` positions it to match the UI's
-`<div id="viewport">` (converting CSS px by the window scale factor) and raises
-it to `HWND_TOP`. The `Viewport` lives behind a `Mutex` in `AppState`.
+starts the render thread for it (@app/src-tauri/src/render.rs), which creates
+the `Viewport` and is the only code that touches it. The viewport commands send
+it messages: `set_viewport_rect`, `set_crop_tool` and `set_zoom_panes` are sent
+and forgotten; `set_params`, `histogram` and `open_image`'s GPU half await a
+reply without parking a thread, and give up with a logged error after 10 s. The
+thread positions the child window to match the UI's `<div id="viewport">`
+(converting CSS px by the window's DPI) and raises it to `HWND_TOP`, posting
+the move (`SWP_ASYNCWINDOWPOS`) rather than sending it. It draws once per
+batch of queued messages, applying only the latest slider edit, rectangle and
+zoom in a batch, and reads the histogram only when nothing else is queued.
 
 ## The command surface
 
@@ -55,7 +62,8 @@ Everything the UI can ask Rust to do is a `#[tauri::command]` registered in
 - **library_** and **home_** (@app/src-tauri/src/library_cmds.rs) — collections,
   grouping scan, piles, new/add collection, flags, quality, EXIF, home data,
   recents, background pause.
-- **viewport / develop** (@app/src-tauri/src/main.rs) — `set_viewport_rect`,
+- **viewport / develop** (@app/src-tauri/src/main.rs, drawing in
+  @app/src-tauri/src/render.rs) — `set_viewport_rect`,
   `open_preview`/`open_image`, decode-ahead (`prefetch_decode`), `set_params`,
   `set_crop_tool`, `histogram`, `develop_save`.
 - **app plumbing** (@app/src-tauri/src/main.rs) — window title/cursor, logging,

@@ -11,7 +11,7 @@ tauri-build = { version = "2", features = [] }
 tauri = { version = "2", features = [] }
 tauri-plugin-dialog = "2"
 # One GUI instance at a time: a second launch focuses the running window and
-# exits, instead of a second orphaned process. Only engages on the GUI path —
+# exits, instead of a second orphaned process. Only engages on the GUI path â€”
 # `--mcp` returns before the Tauri builder, so MCP subprocesses are unaffected.
 tauri-plugin-single-instance = "2"
 serde = { version = "1", features = ["derive"] }
@@ -29,13 +29,14 @@ chrono = "0.4"
 base64 = "0.22"
 # Only the sync primitives (the thumb-generation semaphore); tokio itself is
 # already in the tree via tauri.
-tokio = { version = "1", features = ["sync"] }
+tokio = { version = "1", features = ["sync", "time"] }
 
 [dependencies.windows]
 version = "0.61"
 features = [
     "Win32_Foundation",
     "Win32_UI_WindowsAndMessaging",
+    "Win32_UI_HiDpi",
     "Win32_Graphics_Gdi",
     "Win32_System_LibraryLoader",
     "Win32_System_Pipes",

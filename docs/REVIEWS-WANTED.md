@@ -14,6 +14,8 @@ Code first; docs-only merges are lower priority.
 
 ## Code
 
+- the render thread, TODO #166(a) (this commit; app/src-tauri/src/render.rs, main.rs viewport commands, library.js viewport://reset): one thread owns the Viewport; commands are messages (sent and forgotten, or a oneshot with a 10 s logged timeout); latest-wins batching; histogram on an empty queue; posted window moves; panic -> batch fails, viewport rebuilt, photo reopened once per 30 s. Against the reviewer's checklist (1)-(7) + (a)-(c). Not tried in the app; drag/open timings vs ef1883b wanted. Author: render-prep.
+
 - `7529be9` fixes for the 921155d review #1-#4 (921155d itself reviewed at 23:30): photos_edited no longer fires on collection_id/filename; kept piles win duplicate memberships (counted in meta); collection_for_photo matches the photo's folder; drafts take only photos with no entry. Gates rebuilding main's exe (v14 migrates the live catalog). Author: zoom-ui.
 - fixes for the 9078f98 review #1-#4 (9078f98 itself reviewed at 23:22; this commit): a reply after the 60 s give-up is logged (tombstones) and the rejection says "no reply yet"; bus_request refuses a non-UUID id instead of replacing it; log/publish catch rejections. Author: render-prep.
 - `8394f13` fixes for the 2f897aa review (2f897aa itself reviewed at 23:22):

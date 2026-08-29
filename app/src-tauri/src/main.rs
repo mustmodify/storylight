@@ -11,6 +11,7 @@ mod mcp;
 mod mutations;
 mod ingest_cmds;
 mod library_cmds;
+mod render;
 mod tasks;
 #[cfg(test)]
 mod sync_commands;
@@ -27,14 +28,13 @@ use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, GetClientRect, MoveWindow, RegisterClassW, SetWindowPos,
-    CS_DBLCLKS, CS_HREDRAW, CS_VREDRAW, HWND_TOP, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW,
+    CreateWindowExW, DefWindowProcW, GetClientRect, RegisterClassW, CS_DBLCLKS, CS_HREDRAW, CS_VREDRAW,
     WINDOW_EX_STYLE, WNDCLASSW, WS_CHILD, WS_CLIPSIBLINGS, WS_VISIBLE,
 };
 
+/// The Develop viewport's render thread: the only way to draw (see render.rs).
 struct AppState {
-    viewport_hwnd: isize,
-    viewport: Mutex<Option<Viewport>>,
+    render: render::Render<Viewport>,
 }
 
 /// Decode-ahead cache (#128): the CPU-decoded raws for frames near the one on
@@ -211,10 +211,6 @@ fn drain_sidecars(
     }
     written
 }
-
-// The Viewport holds wgpu resources that are Send; the HWND is just an integer.
-unsafe impl Send for AppState {}
-unsafe impl Sync for AppState {}
 
 /// The viewport is a native Win32 child window (see module doc), so its mouse
 /// input never reaches the WebView2 DOM — a JS `mouseup` listener for the
@@ -472,59 +468,12 @@ struct RenderResult {
     latency_ms: f32,
 }
 
+/// Where the viewport sits, in CSS pixels; a zero size hides it. Sent to the
+/// render thread and forgotten: it moves the native window, sizes the
+/// swapchain and redraws there (and logs any failure).
 #[tauri::command]
-fn set_viewport_rect(
-    window: tauri::Window,
-    state: tauri::State<'_, AppState>,
-    x: f64,
-    y: f64,
-    w: f64,
-    h: f64,
-) -> Result<(), String> {
-    let scale = window.scale_factor().map_err(|e| e.to_string())?;
-    let (px, py, pw, ph) = (
-        (x * scale).round() as i32,
-        (y * scale).round() as i32,
-        ((w * scale).round() as i32).max(1),
-        ((h * scale).round() as i32).max(1),
-    );
-
-    let hwnd = HWND(state.viewport_hwnd as *mut _);
-    unsafe {
-        let _ = MoveWindow(hwnd, px, py, pw, ph, true);
-        // WebView2 hosts its own child HWND covering the client area. Ours must
-        // sit above it in sibling z-order or the page paints over the GPU surface.
-        let _ = SetWindowPos(
-            hwnd,
-            Some(HWND_TOP),
-            0,
-            0,
-            0,
-            0,
-            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW,
-        );
-    }
-
-    let mut vp = state.viewport.lock().unwrap();
-    match vp.as_mut() {
-        Some(v) => {
-            v.resize(pw as u32, ph as u32);
-            v.render().map_err(|e| e.to_string())?;
-        }
-        None => {
-            let t = std::time::Instant::now();
-            let mut v =
-                Viewport::new(state.viewport_hwnd, pw as u32, ph as u32).map_err(|e| e.to_string())?;
-            applog::sys(&format!("GPU adapter: {}", v.adapter_info));
-            if v.is_software {
-                applog::warn("perf", "GPU is a software/CPU adapter — the develop pipeline will be slow");
-            }
-            applog::perf("viewport init (wgpu device + swapchain)", t.elapsed().as_secs_f64() * 1000.0, 800.0);
-            v.render().map_err(|e| e.to_string())?;
-            *vp = Some(v);
-        }
-    }
-    Ok(())
+fn set_viewport_rect(state: tauri::State<'_, AppState>, x: f64, y: f64, w: f64, h: f64) {
+    state.render.send(render::Msg::Rect { x, y, w, h });
 }
 
 /// Progressive open, phase 1 (#128): paint the camera's embedded preview into
@@ -533,18 +482,19 @@ fn set_viewport_rect(
 /// (via `clear`) so the preview shows with default params; `open_image` sees the
 /// preview is up and skips its own blanking clear, keeping it visible until the
 /// full render replaces it. Best-effort — the caller ignores failure and just
-/// gets the normal (blank-then-decode) open.
+/// gets the normal (blank-then-decode) open. The preview is read on the
+/// blocking pool and handed to the render thread.
 #[tauri::command]
-fn open_preview(state: tauri::State<'_, AppState>, path: String) -> Result<(), String> {
+async fn open_preview(app: tauri::AppHandle, path: String) -> Result<(), String> {
     let t = std::time::Instant::now();
-    let mut vp = state.viewport.lock().unwrap();
-    let v = vp.as_mut().ok_or("viewport not ready")?;
-    let (rgba, w, h) = storylight_ingest::preview_rgba8(&path).map_err(|e| e.to_string())?;
-    v.clear(); // drop the previous photo + its edits before showing the new preview
-    v.load_preview(&rgba, w, h);
-    v.render().map_err(|e| e.to_string())?;
+    let p = path.clone();
+    let (rgba, w, h) = tauri::async_runtime::spawn_blocking(move || storylight_ingest::preview_rgba8(&p))
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())?;
+    app.state::<AppState>().render.send(render::Msg::Preview { rgba, w, h });
     applog::perf(
-        &format!("open_preview {} ({w}×{h})", applog::base(&path)),
+        &format!("open_preview {} ({w}×{h}) read", applog::base(&path)),
         t.elapsed().as_secs_f64() * 1000.0,
         400.0,
     );
@@ -560,23 +510,6 @@ static OPEN_GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::ne
 /// (`OPEN_SUPERSEDED` in ui/library.js): the newer open owns the screen, even
 /// when it is the same photo (A, B, A, or a profile switch mid-open).
 const SUPERSEDED: &str = "superseded";
-
-/// Run `f` on the main thread and wait for its answer. The viewport's commands
-/// share one lock on the main thread today, so `open_image` joins them there.
-/// This blocks the window for the GPU half of an open (~106 ms); a render
-/// thread that owns the viewport removes that (TODO #166, CONTRIBUTING §6b).
-async fn on_main<T: Send + 'static>(
-    app: &tauri::AppHandle,
-    f: impl FnOnce(&tauri::AppHandle) -> T + Send + 'static,
-) -> Result<T, String> {
-    let (tx, rx) = tokio::sync::oneshot::channel();
-    let a = app.clone();
-    app.run_on_main_thread(move || {
-        let _ = tx.send(f(&a));
-    })
-    .map_err(|e| e.to_string())?;
-    rx.await.map_err(|e| e.to_string())
-}
 
 /// The decode-ahead copy of `path`. If `prefetch_decode` is still decoding it,
 /// wait for that rather than decoding the same file a second time (#165).
@@ -609,8 +542,8 @@ fn decode_ahead_wait(
 /// Open a photo in Develop. Async, so the ~800 ms raw decode runs on the
 /// blocking pool, not the main thread: a plain sync command runs on the main
 /// thread in Tauri v2, which froze the window and every other command for the
-/// whole decode (#165). The viewport work (clear, GPU upload, render) still
-/// hops to the main thread through [`on_main`].
+/// whole decode (#165). The viewport work (clear, GPU upload, render) is a
+/// message to the render thread, which owns the viewport (render.rs).
 #[tauri::command]
 async fn open_image(
     app: tauri::AppHandle,
@@ -625,19 +558,8 @@ async fn open_image(
     // photo does not sit on screen while the new one loads — UNLESS the embedded
     // preview is already showing this photo (open_preview ran first), in which
     // case keep it up as the "loading" visual until the full render is ready.
-    let t = std::time::Instant::now();
-    on_main(&app, |app| -> Result<(), String> {
-        let state = app.state::<AppState>();
-        let mut vp = state.viewport.lock().unwrap();
-        let v = vp.as_mut().ok_or("viewport not ready")?;
-        if !v.showing_preview() {
-            v.clear();
-            v.render().map_err(|e| e.to_string())?;
-        }
-        Ok(())
-    })
-    .await??;
-    let present_ms = t.elapsed().as_millis();
+    // Sent and forgotten: the decode needn't wait for the blank frame.
+    app.state::<AppState>().render.send(render::Msg::Blank);
 
     // Off the main thread: the stored edit, then the decode.
     //
@@ -655,6 +577,11 @@ async fn open_image(
     let cache = app.state::<DecodeCacheState>().0.clone();
     let p = path.clone();
     let (edit, decoded, from_cache) = tauri::async_runtime::spawn_blocking(move || -> Result<_, String> {
+        // Overtaken while waiting for a blocking-pool thread: don't start a
+        // decode nobody will see.
+        if OPEN_GEN.load(SeqCst) != my_gen {
+            return Err(SUPERSEDED.into());
+        }
         let edit: Option<DevelopEdit> = cat.develop_get(&p).ok().flatten().and_then(|(json, _version)| {
             match serde_json::from_str::<DevelopEdit>(&json) {
                 Ok(e) => Some(e),
@@ -700,47 +627,25 @@ async fn open_image(
         return Err(SUPERSEDED.into());
     }
 
-    // Back on the main thread: upload, apply the stored edit, first paint.
-    let p = path.clone();
-    let edit_for_view = edit.clone();
+    // The render thread: upload, apply the stored edit, first paint. The
+    // stored edit was read above (the profile had to be known before the
+    // decode). No stored edit means the defaults, which also clears the
+    // previous photo's geometry, or opening an uncropped frame after a cropped
+    // one keeps the old rectangle. The thread also closes the crop tool and
+    // zooms out (view state, not edit); the UI mirrors both on this reply
+    // (noteProfile).
     let is_raw = decoded.is_some();
-    let (stats, lock_ms, gpu_ms) = on_main(&app, move |app| -> Result<_, String> {
-        if OPEN_GEN.load(SeqCst) != my_gen {
-            return Err(SUPERSEDED.into());
-        }
-        let state = app.state::<AppState>();
-        let t = std::time::Instant::now();
-        let mut vp = state.viewport.lock().unwrap();
-        let lock_ms = t.elapsed().as_millis();
-        let v = vp.as_mut().ok_or("viewport not ready")?;
-        let t = std::time::Instant::now();
-        let load_result = match &decoded {
-            Some(d) => v.load_decoded(d),
-            None => v.load_rgb_image(&PathBuf::from(&p)),
-        };
-        let stats = load_result.map_err(|e| {
-            applog::warn("open", &format!("open_image {} failed: {e:#}", applog::base(&p)));
-            e.to_string()
-        })?;
-        // The stored edit was read above (the profile had to be known before
-        // the decode); apply it before the first visible paint so the photo
-        // opens looking the way it was left. No stored edit: clear the previous
-        // photo's geometry too, or opening an uncropped frame after a cropped
-        // one keeps the old rectangle.
-        apply_edit(v, &edit_for_view.unwrap_or_default());
-        // A new photo always opens with the crop tool closed — it is view
-        // state, not an edit, and leaving it armed would show guides over a
-        // photo nobody asked to crop. The UI mirrors this on every open_image
-        // reply (noteProfile).
-        v.params.crop_overlay = false;
-        CROP_TOOL_ACTIVE.store(false, std::sync::atomic::Ordering::Relaxed);
-        // Zoom is view state too: a new photo opens whole. The UI drops its
-        // trail on the same reply (noteProfile).
-        v.panes.clear();
-        v.render().map_err(|e| e.to_string())?;
-        Ok((stats, lock_ms, t.elapsed().as_millis()))
-    })
-    .await??;
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    app.state::<AppState>().render.send(render::Msg::Load {
+        gen: my_gen,
+        path: path.clone(),
+        decoded,
+        edit: edit.clone().unwrap_or_default(),
+        sent: std::time::Instant::now(),
+        reply: tx,
+    });
+    let render::Loaded { stats, queue_ms, gpu_ms } =
+        render::await_reply(&format!("open_image {}", applog::base(&path)), rx).await?;
     if from_cache {
         applog::proc(&format!("open_image {} — decode-ahead hit", applog::base(&path)));
     }
@@ -756,11 +661,11 @@ async fn open_image(
     if ms > 1300.0 {
         // The sub-timings above localise it; historically the untimed gap here
         // was the per-open DCP scan (now indexed once), NOT shader compile.
-        let rest_ms = (ms as u128).saturating_sub(present_ms + decode_ms + lock_ms + gpu_ms);
+        let rest_ms = (ms as u128).saturating_sub(decode_ms + queue_ms + gpu_ms);
         applog::warn(
             "perf",
             &format!(
-                "open_image {} SLOW breakdown: first-present {present_ms}ms · decode phase {decode_ms}ms · viewport-lock {lock_ms}ms · gpu load {gpu_ms}ms (decode {:.0} · profile {:.0} · demosaic {:.0} · mipgen {:.0}) · rest {rest_ms}ms",
+                "open_image {} SLOW breakdown: decode phase {decode_ms}ms · render-thread queue {queue_ms}ms · gpu load {gpu_ms}ms (decode {:.0} · profile {:.0} · demosaic {:.0} · mipgen {:.0}) · rest {rest_ms}ms",
                 applog::base(&path), stats.decode_ms, stats.profile_ms, stats.demosaic_ms, stats.mipgen_ms
             ),
         );
@@ -997,14 +902,15 @@ fn apply_edit(v: &mut Viewport, edit: &DevelopEdit) {
     v.params.flip_v = edit.flip_v;
 }
 
+/// A slider edit, rendered on the render thread. Answers once the frame is
+/// drawn, with how long the render thread spent on it; the UI keeps one in
+/// flight and sends the latest when it returns (`pushDevelop`).
 #[tauri::command]
-fn set_params(state: tauri::State<'_, AppState>, edit: DevelopEdit) -> Result<RenderResult, String> {
-    let start = std::time::Instant::now();
-    let mut vp = state.viewport.lock().unwrap();
-    let v = vp.as_mut().ok_or("viewport not ready")?;
-    apply_edit(v, &edit);
-    v.render().map_err(|e| e.to_string())?;
-    Ok(RenderResult { latency_ms: start.elapsed().as_secs_f32() * 1000.0 })
+async fn set_params(app: tauri::AppHandle, edit: DevelopEdit) -> Result<RenderResult, String> {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    app.state::<AppState>().render.send(render::Msg::Params { edit, reply: tx });
+    let latency_ms = render::await_reply("set_params", rx).await?;
+    Ok(RenderResult { latency_ms })
 }
 
 /// Set the OS window title.
@@ -1028,20 +934,14 @@ fn set_window_title(window: tauri::Window, title: String) {
 /// `guide` picks the composition overlay: 0 thirds, 1 golden ratio, 2
 /// diagonals, 3 off. A preference about the tool, not an edit to the photo, so
 /// it rides here rather than in `DevelopEdit`.
+/// Sent to the render thread and forgotten.
 #[tauri::command]
-fn set_crop_tool(state: tauri::State<'_, AppState>, active: bool, guide: Option<u32>) -> Result<(), String> {
-    let mut vp = state.viewport.lock().unwrap();
-    let v = vp.as_mut().ok_or("viewport not ready")?;
-    v.params.crop_overlay = active;
+fn set_crop_tool(state: tauri::State<'_, AppState>, active: bool, guide: Option<u32>) {
     CROP_TOOL_ACTIVE.store(active, std::sync::atomic::Ordering::Relaxed);
     if !active {
         VIEWPORT_CURSOR.store(0, std::sync::atomic::Ordering::Relaxed);
     }
-    if let Some(g) = guide {
-        v.params.crop_guide = g.min(3);
-    }
-    v.render().map_err(|e| e.to_string())?;
-    Ok(())
+    state.render.send(render::Msg::CropTool { active, guide });
 }
 
 /// One pane of the zoom trail, as the UI lays it out (see `storylight_pipeline::Pane`).
@@ -1061,12 +961,10 @@ struct PaneArg {
 /// strip, the deepest zoom on the easel. An empty list is the plain whole-photo view. View
 /// state like the crop tool — never an edit, never in undo or the sidecar. The
 /// layout lives in `develop.js` (which also hit-tests clicks against it); this
-/// only draws what it is handed.
+/// only draws what it is handed. Sent to the render thread and forgotten.
 #[tauri::command]
-fn set_zoom_panes(state: tauri::State<'_, AppState>, panes: Vec<PaneArg>) -> Result<(), String> {
-    let mut vp = state.viewport.lock().unwrap();
-    let v = vp.as_mut().ok_or("viewport not ready")?;
-    v.panes = panes
+fn set_zoom_panes(state: tauri::State<'_, AppState>, panes: Vec<PaneArg>) {
+    let panes = panes
         .into_iter()
         .map(|p| storylight_pipeline::Pane {
             rect: p.rect,
@@ -1076,8 +974,7 @@ fn set_zoom_panes(state: tauri::State<'_, AppState>, panes: Vec<PaneArg>) -> Res
             label_px: p.label_px,
         })
         .collect();
-    v.render().map_err(|e| e.to_string())?;
-    Ok(())
+    state.render.send(render::Msg::Panes(panes));
 }
 
 #[derive(Serialize)]
@@ -1090,13 +987,14 @@ struct HistogramResult {
 
 /// 256-bucket RGB+luma histogram of the image as currently graded (the same
 /// pipeline `set_params`/`open_image` render, minus vignette/grain). Callers
-/// should throttle this — it blocks on a GPU readback — rather than call it
-/// on every slider-drag tick the way `set_params` is.
+/// should throttle this — it is a GPU readback (~96 ms) on the render thread,
+/// which reads it only when nothing else is queued — rather than call it on
+/// every slider-drag tick the way `set_params` is.
 #[tauri::command]
-fn histogram(state: tauri::State<'_, AppState>) -> Result<HistogramResult, String> {
-    let mut vp = state.viewport.lock().unwrap();
-    let v = vp.as_mut().ok_or("viewport not ready")?;
-    let h = v.histogram().map_err(|e| e.to_string())?;
+async fn histogram(app: tauri::AppHandle) -> Result<HistogramResult, String> {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    app.state::<AppState>().render.send(render::Msg::Histogram(tx));
+    let h = render::await_reply("histogram", rx).await?;
     Ok(HistogramResult { r: h.r.to_vec(), g: h.g.to_vec(), b: h.b.to_vec(), luma: h.luma.to_vec() })
 }
 
@@ -1730,10 +1628,7 @@ fn main() {
                 let window = app.get_webview_window("main").expect("main window");
                 let parent = HWND(window.hwnd()?.0);
                 let child = create_viewport_child(parent)?;
-                app.manage(AppState {
-                    viewport_hwnd: child.0 as isize,
-                    viewport: Mutex::new(None),
-                });
+                app.manage(AppState { render: render::spawn_viewport(child.0 as isize, app.handle().clone()) });
                 app.manage(DecodeCacheState(std::sync::Arc::new(Mutex::new(DecodeCache::new()))));
                 Ok(())
             })();
@@ -1813,6 +1708,13 @@ fn main() {
         .build(tauri::generate_context!())
         .expect("error while building Storylight")
         .run(|app, event| {
+            // Stop the render thread: sent, not waited on, so a busy GPU never
+            // holds up the exit.
+            if let tauri::RunEvent::Exit = event {
+                if let Some(s) = app.try_state::<AppState>() {
+                    s.render.send(render::Msg::Quit);
+                }
+            }
             // Flush pending sidecars, then rotate the catalog backup, on
             // clean exit (bak1 newest … bak3).
             if let tauri::RunEvent::Exit = event {

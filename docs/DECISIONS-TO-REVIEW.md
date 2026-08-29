@@ -392,3 +392,17 @@ Later you may get a response."
   version used request/reply with an awaited reply; JW rejected that.
   Reverse: keep `library_scan_progress` as the only grouping path and close
   #168.
+
+## 2026-08-29 - the render thread (TODO #166(a), render-prep)
+
+- **A photo that crashes the render thread twice in 30 s is not reopened a
+  third time.** After a crash the viewport is rebuilt and the photo reopened
+  once; if the same photo crashes it again within 30 s, Develop shows
+  "Couldn't display this photo." and logs an error, instead of looping
+  (rebuilding the GPU device each time). Proposed by the reviewer; the 30 s and
+  the wording are mine. Reverse: a different gap, or a visible notice on the
+  first rebuild too.
+- **The GPU viewport is created when the app starts, on the render thread**,
+  not on the first visit to Develop. It takes about 1 s of a background
+  thread at startup; in exchange the first visit to Develop doesn't wait for
+  it. Reverse: create it on the first visit (still on the render thread).

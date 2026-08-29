@@ -3131,6 +3131,25 @@ window.addEventListener("mouseup", (e) => {
 // the back button from its own window procedure instead (viewport_wndproc in
 // main.rs); this is the JS half of that path.
 listen("viewport://mouse-back", () => goBack());
+// The render thread replaced the viewport after a panic (render.rs): the new
+// one is empty, so put the photo on screen back, with its saved edit. Once
+// per photo per half minute: a photo that panics every time it loads would
+// otherwise reopen, panic and rebuild the GPU device forever.
+let lastViewportReopen = { path: null, at: 0 };
+const VIEWPORT_REOPEN_GAP_MS = 30000;
+listen("viewport://reset", () => {
+  if (!currentDevelopPath || !views.develop.classList.contains("active")) return;
+  const path = currentDevelopPath;
+  const now = Date.now();
+  if (lastViewportReopen.path === path && now - lastViewportReopen.at < VIEWPORT_REOPEN_GAP_MS) {
+    slog(`viewport rebuilt again for ${path}; not reopening it (it keeps failing)`, "error");
+    statsEl.textContent = "Couldn't display this photo.";
+    return;
+  }
+  lastViewportReopen = { path, at: now };
+  slog(`viewport rebuilt after a render error; reopening ${path}`, "warn");
+  loadDevelopPhoto(path);
+});
 
 // Click on the collection (outside the open stack drawer) closes the drawer.
 // Uses pointerdown, capture-phase, scoped to the collection body: a drag OUT of
