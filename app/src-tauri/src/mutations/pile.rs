@@ -45,6 +45,10 @@ pub struct PileEdit {
     pub after: Vec<PileSnap>,
     /// Per touched uuid, the message that had last changed it before this one.
     pub prev_msg: BTreeMap<String, Option<String>>,
+    /// Photos the edit took in that grouping hadn't handled yet (no entry).
+    /// Undo returns them to that state, so the next scan groups them.
+    #[serde(default)]
+    pub ungrouped: Vec<String>,
 }
 
 impl PileEdit {
@@ -109,7 +113,7 @@ pub fn handle_reset(
             tx.set_last_change(&key(&p.uuid), FIELD, &msg.id)?;
         }
         let kept = before.iter().filter(|p| !p.draft).count();
-        let edit = PileEdit { collection: collection.clone(), before, after, prev_msg };
+        let edit = PileEdit { collection: collection.clone(), before, after, prev_msg, ungrouped: Vec::new() };
         tx.history_push(&NewHistory {
             scope: history::LIBRARY.into(),
             msg_id: msg.id.clone(),
@@ -151,6 +155,7 @@ pub fn update(
             }
         }
         let before = snaps(tx, &touched)?;
+        let ungrouped = tx.without_entry(coll, images.unwrap_or(&[]))?;
         let result = tx.update_pile(uuid, images, actor, Some(&collection))?;
         if let Some(u) = &result {
             if !touched.contains(u) {
@@ -166,7 +171,7 @@ pub fn update(
             prev_msg.insert(u.clone(), tx.last_change(&key(u), FIELD)?);
             tx.set_last_change(&key(u), FIELD, msg_id)?;
         }
-        let edit = PileEdit { collection: collection.clone(), before, after, prev_msg };
+        let edit = PileEdit { collection: collection.clone(), before, after, prev_msg, ungrouped };
         tx.history_push(&NewHistory {
             scope: history::LIBRARY.into(),
             msg_id: msg_id.into(),

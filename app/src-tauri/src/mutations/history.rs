@@ -171,6 +171,9 @@ pub fn step(cat: &Catalog, scope: &str, redo: bool, actor: Actor) -> anyhow::Res
                 let remove: Vec<String> =
                     expect.iter().filter(|p| !target.iter().any(|t| t.uuid == p.uuid)).map(|p| p.uuid.clone()).collect();
                 tx.restore_piles(coll, target, &remove)?;
+                if !redo {
+                    tx.clear_entries(coll, &edit.ungrouped)?;
+                }
                 for u in &uuids {
                     match (redo, edit.prev_msg.get(u).cloned().flatten()) {
                         (true, _) => tx.set_last_change(&pile::key(u), pile::FIELD, &e.msg_id)?,
@@ -360,6 +363,35 @@ mod tests {
     fn edit(c: &Catalog, id: &str, uuid: Option<&str>, images: Option<&[&str]>) -> Option<String> {
         let images = images.map(files);
         pile::update(c, id, COLL, uuid, images.as_deref(), Actor::User).unwrap()
+    }
+
+    /// A stack made from the partial results of a first scan takes photos
+    /// grouping hasn't handled. Undoing it returns them to that state (no
+    /// entry), not to loose, so the next scan still groups them; redo stacks
+    /// them again (review of the v14 entries tree).
+    #[test]
+    fn undoing_a_mid_scan_stack_leaves_its_photos_for_the_scan() {
+        let c = cat("pile-midscan");
+        c.collection_add(COLL, "Shoot", "import").unwrap();
+        let new = edit(&c, "m1", None, Some(&["a.cr3", "b.cr3"])).unwrap();
+        assert!(c.entered_files(COLL).unwrap().contains("a.cr3"), "stacked: placed");
+
+        assert!(matches!(step(&c, LIBRARY, false, Actor::User).unwrap(), Outcome::Applied { .. }));
+        assert!(c.piles_of(COLL).unwrap().is_empty());
+        assert!(c.entered_files(COLL).unwrap().is_empty(), "back to not grouped, so the scan groups them");
+
+        assert!(matches!(step(&c, LIBRARY, true, Actor::User).unwrap(), Outcome::Applied { .. }));
+        assert_eq!(state(&c), [(new, files(&["a.cr3", "b.cr3"]), false)]);
+    }
+
+    /// Dissolving a pile leaves its photos loose: placed, so grouping leaves
+    /// them apart (JW, 2026-08-29).
+    #[test]
+    fn a_dissolve_leaves_its_photos_loose() {
+        let (c, x, _y) = two_piles("pile-dissolve-loose");
+        edit(&c, "m1", Some(&x), None);
+        let placed = c.entered_files(COLL).unwrap();
+        assert!(["a.cr3", "b.cr3", "c.cr3"].iter().all(|f| placed.contains(*f)), "still placed: {placed:?}");
     }
 
     #[test]

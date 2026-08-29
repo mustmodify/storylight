@@ -150,12 +150,7 @@ pub fn migrate_from_ledger(cat: &Catalog, ledger_path: &Path) -> Result<Option<M
                 params![coll, pile.name],
             )?;
             let pid = tx.last_insert_rowid();
-            for f in &pile.files {
-                tx.execute(
-                    "INSERT OR IGNORE INTO pile_members(pile_id,filename) VALUES(?1,?2)",
-                    params![pid, f],
-                )?;
-            }
+            crate::set_members(&tx, pid, &pile.files)?;
             stats.piles += 1;
         }
 

@@ -63,14 +63,30 @@ catalog ─┬─ collection (a folder on disk = one imported shoot)
   extra copies as JSON).
 - `names`, `merges`, `splits` — scoped `event` (import screen) or `grouping`
   (library); merge sets and split lists migrate verbatim as opaque keys.
-- `piles`, `pile_members` — **all** piles now, by filename, creation-ordered
-  (Home shows newest first). Each pile carries a `draft` flag (schema v7):
-  `draft=1` is a clustering suggestion (a re-cluster may replace it), `draft=0` a
-  user-kept pile (never overwritten). Membership is **exclusive** — a filename is
-  in at most one pile — so `update_pile` (the one write behind merge/carve/drag/
-  dissolve) sets a pile's members and pulls them from any other pile, deleting an
-  emptied one; an image in no pile is *unpiled*. Opening a collection reads these
-  (no re-cluster); a scan clusters only ungrouped images and appends drafts.
+- `piles` — **all** piles, creation-ordered (Home shows newest first). Each
+  carries a `draft` flag (schema v7): `draft=1` is a clustering suggestion (a
+  re-cluster may replace it), `draft=0` a user-kept pile (never overwritten).
+- `entries` (schema v14) — **the catalog as a tree** (JW, 2026-08-29: every
+  element is first-class, with a position, and can have children). One row per
+  pile and per photo: `parent_kind`/`parent_id` (a collection or a pile),
+  `child_kind`/`child_id` (a pile or a photo), and `position` among the
+  parent's children. A polymorphic link table over the existing tables, so each
+  kind keeps its own columns. It is the one record of pile membership (it
+  replaced `pile_members`), and membership is **exclusive** by construction: a
+  photo has one entry, so `update_pile` (the one write behind merge/carve/drag/
+  dissolve) setting a pile's members takes them out of any other pile, and an
+  emptied pile is deleted. A photo has three states:
+  - **in a pile** — an entry under the pile;
+  - **loose** — an entry under the collection: a single the scan left alone, or
+    a photo the user dissolved or dragged out. Grouping leaves it be;
+  - **no entry** — not grouped yet. The incremental scan clusters only these,
+    and until then the photo shows at the end of its collection
+    (`photos.collection_id`, JW's fallback against limbo).
+
+  `position` NULL means never placed (shown by capture time). Triggers keep the
+  tree whole: a new pile gets an entry under its collection, a deleted pile's
+  photos become loose, a deleted photo or collection takes its entries with it.
+  Grouping-complete is "every media file has an entry" (docs/async.md).
 - `recents` — kind (`collection`/`photo`) + path + viewed_at, capped on write.
 - `develop_edits` — per-photo `DevelopEdit` JSON (UI units; new sliders are
   additive via `serde(default)`), `params_version`, `xmp_dirty`.
@@ -154,9 +170,9 @@ shoot. So:
 - **Grouping key** = `collection path | first filename` — a display/reconcile
   handle, recomputed from a pile's earliest frame.
 - **A persisted pile has a `uuid`** (schema v4), the stable id `update_pile`
-  addresses. Its membership is the *set of filenames* in `pile_members`
-  (exclusive across the collection), so it is robust to re-clustering; the key
-  above is derived for display, not identity.
+  addresses. Its membership is its photos' entries (exclusive across the
+  collection), so it is robust to re-clustering; the key above is derived for
+  display, not identity.
 - **Flags and develop edits are keyed by absolute path**, so they survive
   re-clustering and follow the photo between piles. Since schema v3 the path
   keys `photos.path`, `develop_edits.path` and `recents.path` are stored

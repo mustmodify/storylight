@@ -503,12 +503,7 @@ impl CatalogTx<'_> {
                 params![coll, p.name],
             )?;
             let pile_id = self.tx.last_insert_rowid();
-            for f in &p.files {
-                self.tx.execute(
-                    "INSERT OR IGNORE INTO pile_members(pile_id, filename) VALUES(?1, ?2)",
-                    params![pile_id, f],
-                )?;
-            }
+            set_members(&self.tx, pile_id, &p.files)?;
         }
         Ok(())
     }
@@ -547,7 +542,6 @@ impl CatalogTx<'_> {
                     .with_context(|| format!("pile {u} not found"))?;
                 self.tx.execute("UPDATE piles SET draft=?2 WHERE id=?1", params![id, actor.draft()])?;
                 self.set_members(id, files)?;
-                self.claim_from_others(coll, id, files)?;
                 self.delete_emptied(coll, id)?;
                 Ok(Some(u.to_string()))
             }
@@ -564,7 +558,6 @@ impl CatalogTx<'_> {
                 )?;
                 let id = self.tx.last_insert_rowid();
                 self.set_members(id, files)?;
-                self.claim_from_others(coll, id, files)?;
                 self.delete_emptied(coll, id)?;
                 Ok(Some(self.tx.query_row("SELECT uuid FROM piles WHERE id=?1", [id], |r| r.get(0))?))
             }
@@ -573,27 +566,38 @@ impl CatalogTx<'_> {
     }
 
     fn set_members(&self, pile_id: i64, files: &[String]) -> Result<()> {
-        self.tx.execute("DELETE FROM pile_members WHERE pile_id=?1", [pile_id])?;
-        for f in files {
-            self.tx.execute(
-                "INSERT OR IGNORE INTO pile_members(pile_id, filename) VALUES(?1, ?2)",
-                params![pile_id, f],
-            )?;
-        }
-        Ok(())
+        set_members(&self.tx, pile_id, files)
     }
 
-    /// Remove `files` from every pile of collection `coll` except `keep` — the
-    /// exclusive-membership half: an image just placed in one pile leaves the
-    /// others.
-    fn claim_from_others(&self, coll: i64, keep: i64, files: &[String]) -> Result<()> {
+
+    /// Which of `files` (in collection `coll`) have no entry: grouping hasn't
+    /// handled them yet.
+    pub fn without_entry(&self, coll: i64, files: &[String]) -> Result<Vec<String>> {
+        let mut out = Vec::new();
         for f in files {
-            self.tx.execute(
-                "DELETE FROM pile_members
-                 WHERE filename=?1 AND pile_id != ?2
-                   AND pile_id IN (SELECT id FROM piles WHERE collection_id=?3)",
-                params![f, keep, coll],
-            )?;
+            let entered = match photo_id_if_any(&self.tx, coll, f)? {
+                Some(id) => self
+                    .tx
+                    .query_row("SELECT 1 FROM entries WHERE child_kind='photo' AND child_id=?1", [id], |_| Ok(()))
+                    .optional()?
+                    .is_some(),
+                None => false,
+            };
+            if !entered {
+                out.push(f.clone());
+            }
+        }
+        Ok(out)
+    }
+
+    /// Take `files` (in collection `coll`) back to having no entry, so the
+    /// next grouping scan groups them: how an undo returns photos a pile edit
+    /// took before grouping had handled them.
+    pub fn clear_entries(&self, coll: i64, files: &[String]) -> Result<()> {
+        for f in files {
+            if let Some(id) = photo_id_if_any(&self.tx, coll, f)? {
+                self.tx.execute("DELETE FROM entries WHERE child_kind='photo' AND child_id=?1", [id])?;
+            }
         }
         Ok(())
     }
@@ -669,12 +673,24 @@ impl CatalogTx<'_> {
 
     /// The pile in a collection that holds `member`, as (uuid, name).
     pub fn pile_by_member(&self, collection_path: &str, member: &str) -> Result<Option<(String, Option<String>)>> {
+        let Some(coll) = self
+            .tx
+            .query_row(
+                "SELECT id FROM collections WHERE path=?1",
+                [pathkey::canon_keep_case(collection_path)],
+                |r| r.get::<_, i64>(0),
+            )
+            .optional()?
+        else {
+            return Ok(None);
+        };
+        let Some(photo) = photo_id_if_any(&self.tx, coll, member)? else { return Ok(None) };
         Ok(self
             .tx
             .query_row(
-                "SELECT p.uuid, p.name FROM piles p JOIN pile_members m ON m.pile_id = p.id
-                 WHERE p.collection_id IN (SELECT id FROM collections WHERE path=?1) AND m.filename=?2",
-                params![pathkey::canon_keep_case(collection_path), member],
+                "SELECT p.uuid, p.name FROM entries e JOIN piles p ON p.id = e.parent_id
+                 WHERE e.child_kind='photo' AND e.child_id=?1 AND e.parent_kind='pile'",
+                [photo],
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )
             .optional()?)
@@ -696,8 +712,7 @@ impl CatalogTx<'_> {
             })
             .optional()?;
         let Some((id, name, draft)) = head else { return Ok(None) };
-        let mut st = self.tx.prepare("SELECT filename FROM pile_members WHERE pile_id=?1 ORDER BY rowid")?;
-        let files = st.query_map([id], |r| r.get::<_, String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
+        let files = members_of(&self.tx, id)?;
         Ok(Some(PileSnap { uuid: uuid.to_string(), name, draft: draft != 0, files }))
     }
 
@@ -712,13 +727,18 @@ impl CatalogTx<'_> {
     /// the piles a membership write can take frames from.
     pub fn piles_holding(&self, coll: i64, files: &[String]) -> Result<Vec<String>> {
         let mut out: Vec<String> = Vec::new();
-        let mut st = self.tx.prepare(
-            "SELECT p.uuid FROM pile_members m JOIN piles p ON p.id = m.pile_id
-             WHERE p.collection_id=?1 AND m.filename=?2",
-        )?;
         for f in files {
-            for u in st.query_map(params![coll, f], |r| r.get::<_, String>(0))? {
-                let u = u?;
+            let Some(photo) = photo_id_if_any(&self.tx, coll, f)? else { continue };
+            let u: Option<String> = self
+                .tx
+                .query_row(
+                    "SELECT p.uuid FROM entries e JOIN piles p ON p.id = e.parent_id
+                     WHERE e.child_kind='photo' AND e.child_id=?1 AND e.parent_kind='pile'",
+                    [photo],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            if let Some(u) = u {
                 if !out.contains(&u) {
                     out.push(u);
                 }
@@ -755,26 +775,15 @@ impl CatalogTx<'_> {
                 }
             };
             self.set_members(id, &s.files)?;
-            self.claim_from_others(coll, id, &s.files)?;
         }
         // Piles emptied by the restore (not ones the snapshot itself holds).
-        self.tx.execute(
-            "DELETE FROM piles WHERE collection_id=?1 AND id NOT IN (SELECT DISTINCT pile_id FROM pile_members)",
-            [coll],
-        )?;
-        Ok(())
+        delete_emptied_piles(&self.tx, coll, None)
     }
 
     /// Delete piles of `coll` (except `keep`) that have no members left — a
     /// source fully absorbed by a merge or drag-out.
     fn delete_emptied(&self, coll: i64, keep: i64) -> Result<()> {
-        self.tx.execute(
-            "DELETE FROM piles
-             WHERE collection_id=?1 AND id != ?2
-               AND id NOT IN (SELECT DISTINCT pile_id FROM pile_members)",
-            params![coll, keep],
-        )?;
-        Ok(())
+        delete_emptied_piles(&self.tx, coll, Some(keep))
     }
 
     /// Record one image's loaded metadata (the Load pass). Creates the photo row
@@ -798,6 +807,7 @@ impl CatalogTx<'_> {
                 "INSERT INTO photos(path, collection_id, filename, captured_at)
                  VALUES(?1, ?2, ?3, ?4)
                  ON CONFLICT(path) DO UPDATE SET
+                   collection_id=COALESCE(photos.collection_id, excluded.collection_id),
                    captured_at=COALESCE({}, excluded.captured_at)",
                 exif_captured_at("photos.exif")
             ),
@@ -1472,13 +1482,9 @@ impl Catalog {
         let heads: Vec<(i64, String, Option<String>, i64)> = st
             .query_map([coll], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
             .collect::<rusqlite::Result<Vec<_>>>()?;
-        let mut mem =
-            conn.prepare("SELECT filename FROM pile_members WHERE pile_id=?1 ORDER BY rowid")?;
         let mut out = Vec::with_capacity(heads.len());
         for (id, uuid, name, draft) in heads {
-            let files = mem
-                .query_map([id], |r| r.get::<_, String>(0))?
-                .collect::<rusqlite::Result<Vec<_>>>()?;
+            let files = members_of(&conn, id)?;
             out.push(StoredPile { uuid, name, draft: draft != 0, files });
         }
         Ok(out)
@@ -1496,6 +1502,42 @@ impl Catalog {
     pub fn add_draft_piles(&self, collection_path: &str, piles: &[NewDraftPile]) -> Result<()> {
         let collection_path = pathkey::canon_keep_case(collection_path);
         self.transaction(|tx| tx.add_draft_piles(&collection_path, piles))
+    }
+
+    /// Record photos the grouping scan handled but left out of every pile as
+    /// loose photos of the collection, so they count as grouped. A photo that
+    /// already has an entry keeps it. One transaction.
+    pub fn place_loose(&self, collection_path: &str, files: &[String]) -> Result<()> {
+        let collection_path = pathkey::canon_keep_case(collection_path);
+        self.transaction(|tx| {
+            let coll = tx.collection_id(&collection_path)?;
+            for f in files {
+                let id = photo_id(&tx.tx, coll, f)?;
+                tx.tx.execute(
+                    "INSERT OR IGNORE INTO entries(parent_kind, parent_id, child_kind, child_id)
+                     VALUES('collection', ?1, 'photo', ?2)",
+                    params![coll, id],
+                )?;
+            }
+            Ok(())
+        })
+    }
+
+    /// The collection's photos that have an entry, lowercased filenames: the
+    /// ones grouping has handled (in a pile, or loose). The incremental scan
+    /// groups only the others.
+    pub fn entered_files(&self, collection_path: &str) -> Result<std::collections::HashSet<String>> {
+        let conn = self.reader();
+        let mut st = conn.prepare(
+            "SELECT lower(ph.filename) FROM photos ph
+             JOIN collections c ON c.id = ph.collection_id
+             JOIN entries e ON e.child_kind = 'photo' AND e.child_id = ph.id
+             WHERE c.path = ?1",
+        )?;
+        let v = st
+            .query_map([pathkey::canon_keep_case(collection_path)], |r| r.get::<_, String>(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        Ok(v)
     }
 
     /// Apply a membership patch by pile uuid: `Some(files)` replaces a pile's
@@ -1743,9 +1785,9 @@ impl Catalog {
     pub fn pile_counts(&self, collection_uuid: &str) -> Result<(usize, usize)> {
         let (stacks, singles): (i64, i64) = self.reader().query_row(
             "SELECT COALESCE(SUM(n > 1), 0), COALESCE(SUM(n = 1), 0) FROM ( \
-               SELECT COUNT(m.filename) AS n FROM piles p \
+               SELECT COUNT(e.child_id) AS n FROM piles p \
                JOIN collections c ON c.id = p.collection_id \
-               LEFT JOIN pile_members m ON m.pile_id = p.id \
+               LEFT JOIN entries e ON e.parent_kind = 'pile' AND e.parent_id = p.id \
                WHERE c.uuid = ?1 GROUP BY p.id)",
             [collection_uuid],
             |r| Ok((r.get(0)?, r.get(1)?)),
@@ -1951,13 +1993,9 @@ impl Catalog {
                 Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, Option<String>>(2)?))
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
-        let mut mem =
-            conn.prepare("SELECT filename FROM pile_members WHERE pile_id=?1 ORDER BY rowid")?;
         let mut out = Vec::with_capacity(heads.len());
         for (id, uuid, name) in heads {
-            let files = mem
-                .query_map([id], |r| r.get::<_, String>(0))?
-                .collect::<rusqlite::Result<Vec<_>>>()?;
+            let files = members_of(&conn, id)?;
             out.push((uuid, name, files));
         }
         Ok(out)
@@ -1984,11 +2022,7 @@ impl Catalog {
             )
             .optional()?;
         let Some((name, coll_path, coll_name, pile_id)) = head else { return Ok(None) };
-        let mut st =
-            conn.prepare("SELECT filename FROM pile_members WHERE pile_id=?1 ORDER BY rowid")?;
-        let files = st
-            .query_map([pile_id], |r| r.get::<_, String>(0))?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
+        let files = members_of(&conn, pile_id)?;
         Ok(Some(PileDetail {
             id: pile_id,
             uuid: pile_uuid.to_string(),
@@ -2021,14 +2055,9 @@ impl Catalog {
                 Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, Option<String>>(2)?))
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
-        let mut mem = conn.prepare(
-            "SELECT filename FROM pile_members WHERE pile_id=?1 ORDER BY rowid",
-        )?;
         let mut out = Vec::with_capacity(heads.len());
         for (id, coll, name) in heads {
-            let files = mem
-                .query_map([id], |r| r.get::<_, String>(0))?
-                .collect::<rusqlite::Result<Vec<_>>>()?;
+            let files = members_of(&conn, id)?;
             out.push(ing::GroupingPile { collection: coll, files, name });
         }
         Ok(out)
@@ -2062,12 +2091,7 @@ impl Catalog {
             params![coll, name.filter(|n| !n.trim().is_empty())],
         )?;
         let pile_id = tx.last_insert_rowid();
-        for f in files {
-            tx.execute(
-                "INSERT OR IGNORE INTO pile_members(pile_id, filename) VALUES(?1, ?2)",
-                params![pile_id, f],
-            )?;
-        }
+        set_members(&tx, pile_id, files)?;
         tx.commit()?;
         Ok(())
     }
@@ -2091,19 +2115,16 @@ impl Catalog {
     }
 
     fn detach_files_tx(tx: &rusqlite::Transaction, coll: i64, files: &[String]) -> Result<()> {
+        // Detached photos stay in the collection as loose photos.
         for f in files {
+            let Some(photo) = photo_id_if_any(tx, coll, f)? else { continue };
             tx.execute(
-                "DELETE FROM pile_members WHERE filename=?1 AND pile_id IN
-                   (SELECT id FROM piles WHERE collection_id=?2)",
-                params![f, coll],
+                "UPDATE entries SET parent_kind='collection', parent_id=?2, position=NULL
+                 WHERE child_kind='photo' AND child_id=?1 AND parent_kind='pile'",
+                params![photo, coll],
             )?;
         }
-        tx.execute(
-            "DELETE FROM piles WHERE collection_id=?1 AND id NOT IN
-               (SELECT DISTINCT pile_id FROM pile_members)",
-            [coll],
-        )?;
-        Ok(())
+        delete_emptied_piles(tx, coll, None)
     }
 
     /// Delete every pile of the collection containing any of `files`.
@@ -2112,12 +2133,19 @@ impl Catalog {
         // UI handed them, and every stored path is canonical (see pathkey).
         let collection_path = &pathkey::canon_keep_case(collection_path);
         let conn = self.writer();
+        let Some(coll) = conn
+            .query_row("SELECT id FROM collections WHERE path=?1", [collection_path], |r| r.get::<_, i64>(0))
+            .optional()?
+        else {
+            return Ok(());
+        };
         for f in files {
+            let Some(photo) = photo_id_if_any(&conn, coll, f)? else { continue };
             conn.execute(
-                "DELETE FROM piles WHERE collection_id IN
-                   (SELECT id FROM collections WHERE path=?1)
-                 AND id IN (SELECT pile_id FROM pile_members WHERE filename=?2)",
-                params![collection_path, f],
+                "DELETE FROM piles WHERE id IN
+                   (SELECT parent_id FROM entries
+                    WHERE child_kind='photo' AND child_id=?1 AND parent_kind='pile')",
+                [photo],
             )?;
         }
         Ok(())
@@ -2158,11 +2186,24 @@ impl Catalog {
             "DELETE FROM splits WHERE scope=?1 AND substr(lower(key), 1, length(?2)) = ?2",
             params![scope, prefix.as_str()],
         )?;
-        tx.execute(
-            "DELETE FROM piles WHERE collection_id IN
-               (SELECT id FROM collections WHERE path=?1)",
-            [pathkey::canon_keep_case(collection_path)],
-        )?;
+        // Regrouping from scratch: no piles, and no photo counts as placed, so
+        // the next scan groups every photo again.
+        let coll: Option<i64> = tx
+            .query_row(
+                "SELECT id FROM collections WHERE path=?1",
+                [pathkey::canon_keep_case(collection_path)],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if let Some(coll) = coll {
+            tx.execute("DELETE FROM piles WHERE collection_id=?1", [coll])?;
+            tx.execute(
+                "DELETE FROM entries WHERE child_kind='photo'
+                   AND child_id IN (SELECT id FROM photos WHERE collection_id=?1)",
+                [coll],
+            )?;
+            tx.execute("DELETE FROM entries WHERE parent_kind='collection' AND parent_id=?1", [coll])?;
+        }
         tx.commit()?;
         Ok(())
     }
@@ -2180,11 +2221,19 @@ impl Catalog {
         // Canonical form at the boundary: callers pass whatever the OS or the
         // UI handed them, and every stored path is canonical (see pathkey).
         let collection_path = &pathkey::canon_keep_case(collection_path);
-        self.writer().execute(
-            "UPDATE piles SET name=?3 WHERE collection_id IN
-               (SELECT id FROM collections WHERE path=?1)
-             AND id IN (SELECT pile_id FROM pile_members WHERE filename=?2)",
-            params![collection_path, member, name],
+        let conn = self.writer();
+        let Some(coll) = conn
+            .query_row("SELECT id FROM collections WHERE path=?1", [collection_path], |r| r.get::<_, i64>(0))
+            .optional()?
+        else {
+            return Ok(());
+        };
+        let Some(photo) = photo_id_if_any(&conn, coll, member)? else { return Ok(()) };
+        conn.execute(
+            "UPDATE piles SET name=?2 WHERE id IN
+               (SELECT parent_id FROM entries
+                WHERE child_kind='photo' AND child_id=?1 AND parent_kind='pile')",
+            params![photo, name],
         )?;
         Ok(())
     }
@@ -2674,6 +2723,93 @@ pub struct PhotoSummary {
     pub indexed: usize,
     /// Earliest and latest EXIF capture time, unix seconds.
     pub captured: Option<(i64, i64)>,
+}
+
+// ------------------------------------------------------- the entries tree (v14)
+//
+// Pile membership is `entries` rows: a photo under a pile, positioned. These
+// are the only writers of photo entries outside the migration.
+
+/// The photo row for `filename` in collection `coll`, created if the catalog
+/// has never seen it. `filename` keeps the case the caller gave (the scan's
+/// own spelling), which is what pile members are compared by.
+fn photo_id(conn: &rusqlite::Connection, coll: i64, filename: &str) -> Result<i64> {
+    let coll_path: String = conn.query_row("SELECT path FROM collections WHERE id=?1", [coll], |r| r.get(0))?;
+    let key = pathkey::canon(&pathkey::join(&coll_path, filename));
+    conn.execute(
+        "INSERT INTO photos(path, collection_id, filename) VALUES(?1, ?2, ?3)
+         ON CONFLICT(path) DO UPDATE SET
+           collection_id=COALESCE(photos.collection_id, excluded.collection_id),
+           filename=excluded.filename",
+        params![key, coll, filename],
+    )?;
+    Ok(conn.query_row("SELECT id FROM photos WHERE path=?1", [&key], |r| r.get(0))?)
+}
+
+/// The photo row for `filename` in collection `coll`, if there is one.
+fn photo_id_if_any(conn: &rusqlite::Connection, coll: i64, filename: &str) -> Result<Option<i64>> {
+    let coll_path: String = conn.query_row("SELECT path FROM collections WHERE id=?1", [coll], |r| r.get(0))?;
+    let key = pathkey::canon(&pathkey::join(&coll_path, filename));
+    Ok(conn.query_row("SELECT id FROM photos WHERE path=?1", [&key], |r| r.get(0)).optional()?)
+}
+
+/// Make `files` exactly the members of `pile_id`, in that order. A photo has
+/// one entry, so moving it here takes it out of any other pile (exclusive
+/// membership). A former member not in `files` stays in the collection as a
+/// loose photo: removing it was deliberate, so grouping leaves it be.
+pub(crate) fn set_members(conn: &rusqlite::Connection, pile_id: i64, files: &[String]) -> Result<()> {
+    let coll: i64 = conn.query_row("SELECT collection_id FROM piles WHERE id=?1", [pile_id], |r| r.get(0))?;
+    let mut ids = Vec::with_capacity(files.len());
+    for f in files {
+        ids.push(photo_id(conn, coll, f)?);
+    }
+    // Members leaving: loose under the collection.
+    let keep: std::collections::HashSet<i64> = ids.iter().copied().collect();
+    let current: Vec<i64> = {
+        let mut st = conn.prepare(
+            "SELECT child_id FROM entries WHERE parent_kind='pile' AND parent_id=?1 AND child_kind='photo'",
+        )?;
+        let v = st.query_map([pile_id], |r| r.get(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
+        v
+    };
+    for old in current.into_iter().filter(|id| !keep.contains(id)) {
+        conn.execute(
+            "UPDATE entries SET parent_kind='collection', parent_id=?2, position=NULL
+             WHERE child_kind='photo' AND child_id=?1",
+            params![old, coll],
+        )?;
+    }
+    for (pos, id) in ids.iter().enumerate() {
+        conn.execute(
+            "INSERT INTO entries(parent_kind, parent_id, child_kind, child_id, position)
+             VALUES('pile', ?1, 'photo', ?2, ?3)
+             ON CONFLICT(child_kind, child_id) DO UPDATE SET
+               parent_kind='pile', parent_id=excluded.parent_id, position=excluded.position",
+            params![pile_id, id, pos as i64],
+        )?;
+    }
+    Ok(())
+}
+
+/// A pile's member filenames, in their order.
+fn members_of(conn: &rusqlite::Connection, pile_id: i64) -> Result<Vec<String>> {
+    let mut st = conn.prepare_cached(
+        "SELECT ph.filename FROM entries e JOIN photos ph ON ph.id = e.child_id
+         WHERE e.parent_kind='pile' AND e.parent_id=?1 AND e.child_kind='photo'
+         ORDER BY e.position, e.rowid",
+    )?;
+    let v = st.query_map([pile_id], |r| r.get::<_, String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(v)
+}
+
+/// Delete the piles of `coll` (other than `keep`) with no members left.
+fn delete_emptied_piles(conn: &rusqlite::Connection, coll: i64, keep: Option<i64>) -> Result<()> {
+    conn.execute(
+        "DELETE FROM piles WHERE collection_id=?1 AND id IS NOT ?2
+           AND id NOT IN (SELECT parent_id FROM entries WHERE parent_kind='pile')",
+        params![coll, keep],
+    )?;
+    Ok(())
 }
 
 /// The exclusive upper bound of a prefix range: the prefix with its final char

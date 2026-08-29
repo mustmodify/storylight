@@ -141,22 +141,30 @@ tasks. Capping threads would not have fixed that; isolation does.
   a full-priority scan of a collection nobody is looking at ahead of the
   visible one, and could race a second scan of the same folder
   (docs/DECISIONS-TO-REVIEW.md, render-prep).
-  **Grouping is complete when the folder hasn't changed** (JW, 2026-08-29):
-  after a scan has finished and stored its piles, the folder's
-  `lib::folder_signature` (each photo's name, size and modified time, hashed)
-  is saved as the catalog `meta` row `grouped:<folder>`. A visit whose folder
-  still matches runs no scan at all and replies with the stored piles. The
-  marker is written only on completion, so a scan that is abandoned, fails or
-  crashes leaves the previous marker, which no longer matches, and the next visit scans again. Grouping also counts as complete only while every photo in the folder is in a pile, so a photo left in none (its pile undone or dissolved) is grouped on the next visit. Pile edits don't
-  touch it: a photo dragged out of a pile stays out until the folder changes.
-  **For code that groups a folder** (all in app/src-tauri/src/library_cmds.rs):
-  read with `completed_grouping(cat, path, sig)` (Some = skip the scan); write
-  only through `mark_grouping_complete(cat, path, sig, stored)`, with `sig`
-  taken by `lib::folder_signature` *before* clustering and `stored` from
-  `persist_and_read`. A new way to group a folder must do both, as
-  `library_scan_progress` and `scan_now` do. To force a folder to be grouped
-  again (a new clustering parameter, a migration), delete its
-  `grouped:<pathkey::canon(folder)>` meta row; never write that row directly.
+  **Grouping is complete when every photo has an entry** (JW, 2026-08-29;
+  schema v14, the entries tree, docs/architecture/data.md). A grouping scan
+  writes an entry for every file it handled: in a draft pile, or loose in the
+  collection (a single, or a file it couldn't read). A photo with no entry
+  hasn't been grouped. A visit where every media file in the folder has an
+  entry runs no scan and replies with the stored piles; otherwise the
+  incremental scan clusters only the photos without one. Entries are written
+  only when a scan finishes, so a scan that is abandoned, fails or crashes
+  leaves its photos without, and the next visit scans again. Only the files
+  listed when the scan **started** get entries, so a photo that arrives
+  mid-scan (an import still copying) is left for the next visit. Pile edits
+  are entries too: a photo dissolved or dragged out of a pile stays loose, so
+  grouping leaves it apart; undoing a stack made before grouping had its
+  photos returns them to no entry, so they're grouped. A pile the user makes
+  from the partial results takes in the rest of its cluster when the scan
+  finishes (`grow_piles_made_mid_scan`); piles from before the scan never grow.
+  Reset to drafts deletes the collection's entries, so everything is grouped
+  again.
+  **For code that groups a folder** (app/src-tauri/src/library_cmds.rs): read
+  with `completed_grouping(cat, path)` (Some = skip the scan), list the files
+  to group with `media_files(path, &cat.entered_files(path))` *before*
+  clustering, and save through `persist_and_read(cat, path, groupings,
+  &attempted, incremental)`, as `library_scan_progress` and `scan_now` do. To
+  have a folder grouped again, clear its entries (`Catalog::reset_collection_structure`).
   Tests: `grouping_marker_tests` in library_cmds.rs.
   A **generation token** (`scanId`) rides every progress/partial event and
   result; the UI ignores anything from a generation it has left. Stale results
