@@ -759,19 +759,26 @@
       results.push({ name: "decode cache on leaving (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
-    // --- leaving mid-open still groups and ranks (review of 5f1558f #3) ------
+    // --- leave while piles load, then come back: one scan (reviews of 5f1558f
+    // #3 and 57f7e51 #1) ------------------------------------------------------
+    // An abandoned visit starts no scan of its own, so coming back can't race a
+    // second scan of the same folder; the visit you come back to runs it, and
+    // its chores after it.
     try {
       const saved = { openCollection, groupings };
       let release;
       CANNED.library_open = new Promise((r) => (release = r));
       const n0 = window.__SL_CALLS.length;
-      const entered = enterCollection({ path: "E:/P/Left", name: "Left", count: 3 });
+      const first = enterCollection({ path: "E:/P/Left", name: "Left", count: 3 });
       await new Promise((r) => setTimeout(r, 30));
       openCollection = { path: "E:/P/Elsewhere", name: "Elsewhere" }; // the user moved on
+      const again = enterCollection({ path: "E:/P/Left", name: "Left", count: 3 }); // ...and came back
+      await new Promise((r) => setTimeout(r, 30));
       release([]);
-      await entered;
+      await Promise.all([first, again]);
       const asked = window.__SL_CALLS.slice(n0).filter((c) => c.args && c.args.path === "E:/P/Left").map((c) => c.cmd);
-      ok("leaving while piles load still runs the grouping scan", asked.includes("library_scan_progress"), asked.join(","));
+      const scans = asked.filter((c) => c === "library_scan_progress").length;
+      ok("leave while piles load, come back: exactly one grouping scan", scans === 1, asked.join(","));
       ok("...and the chores after it", asked.includes("library_quality") && asked.includes("library_image_stats"), asked.join(","));
       delete CANNED.library_open;
       openCollection = saved.openCollection;

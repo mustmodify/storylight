@@ -29,9 +29,10 @@ pub fn ingest_devices() -> Vec<ing::Device> {
     ing::list_devices()
 }
 
-#[tauri::command]
-pub fn ingest_settings(cat: tauri::State<'_, CatalogState>) -> ing::Settings {
-    cat.0.settings()
+#[tauri::command(async)]
+pub fn ingest_settings(cat: tauri::State<'_, CatalogState>) -> Result<ing::Settings, String> {
+    // A Result because Tauri wants one from an async command that borrows State.
+    Ok(cat.0.settings())
 }
 
 #[tauri::command]

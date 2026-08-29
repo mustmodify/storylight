@@ -162,7 +162,10 @@ pub(crate) fn measure(path: &Path, want: Want) -> Measured {
         #[cfg(test)]
         tests::DECODED.lock().unwrap().push(canon.clone());
         let decoded = crate::guarded_decode(&canon, crate::preview_full_rgb_inner);
-        m.undecodable = decoded.is_none();
+        // Marked only when the file itself is readable and unchanged: a file
+        // still being copied (its size or mtime moves) or locked by another
+        // program (it won't open) is tried again next pass.
+        m.undecodable = decoded.is_none() && fs::File::open(path).is_ok() && stamp(path) == Some((mtime, len));
         if let Some(rgb) = decoded {
             // Luma and stats first: the thumbnail takes the full image by value.
             if m.sharp.is_none() {

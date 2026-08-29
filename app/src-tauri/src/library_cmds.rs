@@ -716,7 +716,7 @@ fn count_media(dir: &str) -> usize {
 
 /// All pick/reject flags for photos under a collection folder, keyed by
 /// lowercased absolute path. `1` = pick, `-1` = reject.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn library_flags(
     cat: tauri::State<'_, CatalogState>,
     dir: String,
@@ -729,7 +729,7 @@ pub fn library_flags(
 /// beside `library_flags` when a collection opens and uses it instead of
 /// probing thumbnails for their aspect. Absent for anything the EXIF pass has
 /// not reached; callers keep a fallback.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn library_dims(
     cat: tauri::State<'_, CatalogState>,
     dir: String,

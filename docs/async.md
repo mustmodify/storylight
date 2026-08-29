@@ -135,6 +135,12 @@ tasks. Capping threads would not have fixed that; isolation does.
 - **Background work is never cancelled by navigation.** Leaving a collection
   mid-scan lets the scan finish and bank its fingerprint cache (each frame's
   signature is written to disk as it completes), so the next visit is instant.
+  One exception, because nothing has started yet: a visit left while its
+  stored piles are still loading (`library_open`) starts no scan and no chores
+  of its own; the next visit runs them, in order. Starting them anyway would run
+  a full-priority scan of a collection nobody is looking at ahead of the
+  visible one, and could race a second scan of the same folder
+  (docs/DECISIONS-TO-REVIEW.md, render-prep).
   A **generation token** (`scanId`) rides every progress/partial event and
   result; the UI ignores anything from a generation it has left. Stale results
   are suppressed at the paint, never at the work.

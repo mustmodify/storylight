@@ -224,3 +224,19 @@ JW asked to "finish 165". These are my calls.
   store; it is already off the main thread). The import screen's card
   thumbnails are still not reused (the post-import pass makes the library's
   own).
+- **Leaving a collection before its grouping scan has started doesn't start
+  it.** If you leave while its stored piles are still loading, that visit
+  starts no scan and no chores; your next visit runs them, in order. A scan
+  that has already started still carries on in the background, as your
+  async rule says. Why: starting it anyway ran a full-priority scan of a
+  collection you'd left ahead of the one you were looking at, held every
+  analysis chore behind it, and could race a second scan of the same folder
+  if you came back (reviewer, 57f7e51 #1/#2). Reverse: in `enterCollection`
+  (ui/library.js), carry on after `library_open` even when `!here()`, but then
+  the scan needs a low-priority mode and a per-folder dedupe in the backend.
+- **Two known limits left in the decode-ahead cache** (reviewer, 57f7e51
+  #5/#6): a decoder that *hangs* (rather than crashing) still hangs the open
+  that retries it after the 10 s wait; and a decode-ahead overtaken by leaving
+  Develop isn't kept, so returning to that exact frame within a second or two
+  decodes it again. Both are rare and cost time, not correctness; TODO #166's
+  render thread is where decodes get a real owner. Reverse: n/a.

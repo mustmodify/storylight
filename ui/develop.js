@@ -286,6 +286,10 @@ async function setProfile(name) {
     if (path !== currentDevelopPath) return; // user moved on mid-decode
     noteProfile(res);
     if (res.edit) applyDevelop(res.edit);
+    // This open may have overtaken the photo's first one, which then left the
+    // stats line on "Decoding…".
+    statsEl.textContent =
+      `Image: ${res.width}×${res.height} (half-res preview)\nDecode: ${res.decode_ms.toFixed(0)} ms`;
     // Remember the choice (#124). noteProfile has just set this from the
     // STORED edit, which does not know about the pick yet, so it is set after
     // — and saved, or the choice would be lost again on reopen, which is the
