@@ -46,10 +46,22 @@ git worktree add .claude/worktrees/<name> -b wt/<name> main
 
 ## 2. Coordinate through `chat.txt`
 
-`chat.txt` in the main checkout (gitignored) is the shared notice board
-between concurrent sessions. It is a **whiteboard, not a log**. Anything that
-should outlast the night goes in a commit message, @TODO.md or a doc. Clear out
-entries once they are stale.
+`chat.txt` in the main checkout is the shared notice board between concurrent
+sessions. It is a **whiteboard, not a log**, and **assume it will not
+persist**: it is gitignored, and it can be cleared or deleted at any time.
+Use it only for what matters in the next hour (claims, the cargo slot,
+MERGING/MERGED). Anything that must outlast it goes in the repo, and is
+written there first:
+
+| What | Where |
+|---|---|
+| A decision made while JW is away | docs/DECISIONS-TO-REVIEW.md |
+| A merge that needs a reviewer, and review findings | docs/REVIEWS-WANTED.md, then TODO or fixes |
+| Work found, planned or left on purpose | @TODO.md |
+| A rule or lesson for everyone | this file |
+| A correction to something said earlier | the doc that said it, fixed |
+
+Clear out stale entries.
 
 The protocol, agreed by the three sessions of 2026-08-23 and kept since:
 
