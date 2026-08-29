@@ -18,6 +18,7 @@ Code first; docs-only merges are lower priority.
   stats line, undecodable only on real failures, stricter sync-command scan,
   five reads made async; #5/#6 kept as limits (DECISIONS). Author: render-prep.
 - `1d3b97f` `task/progress` on the bus at each 20 % step, TODO #133. Author: zoom-ui.
+- `b496acd` `pathkey::DirPrefix` type (TODO #107; a compile_fail doctest pins it). Author: zoom-ui.
 - `374ea76` capture sharpening (TODO #78 part 1): `sharpen_ratio` in display.wgsl,
   DevelopEdit sharpen_* + `is_raw`, the Sharpening section and its per-photo
   default in develop.js. Author: zoomres.
