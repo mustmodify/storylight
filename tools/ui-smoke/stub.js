@@ -46,6 +46,7 @@ const CANNED = {
     edit: null,
     profile: "Camera",
     profiles: ["Camera", "Adobe Standard"],
+    is_raw: true,
   },
   set_params: { latency_ms: 1 },
   photo_shot_info: [["Aperture", "f/4.5"], ["Shutter", "1/5 s"], ["ISO", "100"]],

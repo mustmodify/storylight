@@ -717,6 +717,33 @@
       results.push({ name: "superseded open (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
+    // --- sharpening's default is per photo (TODO #78) ------------------------
+    // Lightroom's 25 for a raw, 0 for a JPEG: the same rule main.rs's
+    // DEFAULT_RAW_SHARPEN has already rendered with, so the slider must agree.
+    try {
+      const real = CANNED.open_image;
+      const tabBefore = developTab;
+      setDevelopTab("detail"); // only the open group's sliders are built
+      const amount = () => developState.sharpen_amount;
+      const readout = () => document.querySelector('[data-out="sharpen_amount"]')?.textContent;
+      CANNED.open_image = { ...real, is_raw: false, edit: null };
+      await loadDevelopPhoto("E:/phone.jpg");
+      ok("a JPEG opens with no sharpening", amount() === 0 && readout() === "0", `${amount()} / ${readout()}`);
+      CANNED.open_image = { ...real, is_raw: true, edit: null };
+      await loadDevelopPhoto("E:/a.cr3");
+      ok("a raw opens with Lightroom's 25", amount() === 25 && readout() === "25", `${amount()} / ${readout()}`);
+      CANNED.open_image = { ...real, is_raw: true, edit: { sharpen_amount: 60 } };
+      await loadDevelopPhoto("E:/b.cr3");
+      ok("a stored sharpening amount wins", amount() === 60, String(amount()));
+      CANNED.open_image = { ...real, is_raw: false, edit: { exposure: 1 } };
+      await loadDevelopPhoto("E:/phone2.jpg");
+      ok("a JPEG's stored edit without sharpening reads as 0", amount() === 0, String(amount()));
+      CANNED.open_image = real;
+      setDevelopTab(tabBefore);
+    } catch (e) {
+      results.push({ name: "sharpening default (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
     // --- every way out of Develop frees the decode-ahead cache ---------------
     try {
       showView("develop");
