@@ -582,8 +582,9 @@ const SHARPEN_GAIN: f32 = 5.5;
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
 struct DenoiseUniform {
-    amounts: [f32; 4], // luminance, colour (0..1)
+    amounts: [f32; 4], // luminance, colour mix, ring-3 and ring-5 weights
     dims: [u32; 4],    // image size in texels
+    site: [f32; 4],    // photosites per texel (1, or 2 for a raw's working image)
 }
 
 /// Noise reduction for the full-resolution window (denoise.wgsl): reads the
@@ -3443,6 +3444,30 @@ mod tests {
         let light = |lr: f32| render_grey(&device, &queue, &step, w, h, [lr * SHARPEN_GAIN, px[0], px[1], 0.0])[(w + 16) as usize];
         let (a, b, c) = (light(0.7), light(1.0), light(1.5));
         assert!(a < b && b < c, "Amount 70 < 100 < 150 on the light side of an edge: {a} {b} {c}");
+    }
+
+    /// A saturated colour is sharpened both ways: the dark side of a red edge
+    /// darkens even though its green and blue are already near 0, and its hue
+    /// holds (review of 2f897aa #2).
+    #[test]
+    fn a_saturated_edge_is_sharpened_both_ways() {
+        let Some((device, queue)) = gpu_device() else {
+            eprintln!("skipping: no DX12 adapter");
+            return;
+        };
+        let (w, h) = (32u32, 4u32);
+        let reds: Vec<[f32; 3]> =
+            (0..w * h).map(|i| if i % w < 16 { [0.06, 0.002, 0.002] } else { [0.3, 0.01, 0.01] }).collect();
+        let px = [1.0 / w as f32, 1.0 / h as f32];
+        let plain = render_rgb_flags(&device, &queue, &reds, w, h, [0.0; 4], 0);
+        let sharp = render_rgb_flags(&device, &queue, &reds, w, h, [0.4 * SHARPEN_GAIN, px[0], px[1], 0.0], 0);
+        let (p, s) = (plain[(w + 15) as usize], sharp[(w + 15) as usize]);
+        assert!(s[0] < p[0] * 0.95, "the dark red side darkens: {p:?} -> {s:?}");
+        // Hue as the encoded values on screen, which is where sharpening
+        // scales the colour (decoding to linear bends ratios near black).
+        let enc = |v: f32| if v <= 0.003_130_8 { 12.92 * v } else { 1.055 * v.powf(1.0 / 2.4) - 0.055 };
+        let hue = |c: [f32; 3]| enc(c[1]) / enc(c[0]).max(1e-6);
+        assert!((hue(s) - hue(p)).abs() < 0.01, "and stays the same red: {p:?} -> {s:?}");
     }
 
     /// A hidden window and a real `Viewport` on it, as the app makes them

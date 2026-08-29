@@ -104,9 +104,11 @@ every one of sharpening's and Masking's taps are the same denoised pixels:
   grain are set in photosites, so noise reduction looks the same either side
   of the window threshold. The Texture/Clarity/Dehaze pyramid stays the
   original.
-Each is rebuilt only when a noise slider moves or its image changes (about
-14 ms for a 12 MP window on an RTX 2060), into the same texture; a copy the
-GPU refuses leaves that image shown without noise reduction.
+Each is rebuilt only when a noise slider moves or its image changes, into
+the same texture: on an RTX 2060 about 14 ms of GPU time for 12 MP, 27-35 ms
+for the largest (24 MP) window (`denoise_pass_timing`), submitted without
+waiting. A copy the GPU refuses leaves that image shown without noise
+reduction, and isn't retried until a new photo (or window).
 Luminance is a 5×5 bilateral filter on brightness one photosite apart,
 weighted by difference in sqrt(brightness): these are the sensor's values,
 and shot noise grows with the square root of the light, so grain is about
