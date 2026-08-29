@@ -14,7 +14,7 @@ Code first; docs-only merges are lower priority.
 
 ## Code
 
-- grouping-complete marker (this merge; see the commit adding `completed_grouping`): JW's 'finished_grouping_set'. Author: reviewer draft, finished by render-prep.
+- grouping marker fixes for the f262c40 review (this commit; see `a_photo_in_no_pile_is_grouped_again`). Author: render-prep.
 - `b9ad280` noise reduction (Luminance / Color, `denoise` in display.wgsl) and
   Masking judged on displayed brightness (Sobel over encoded luma after
   Exposure); per-file Detail defaults generalised (`per_file`, `rawDef`).

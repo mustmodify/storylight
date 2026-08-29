@@ -147,7 +147,7 @@ tasks. Capping threads would not have fixed that; isolation does.
   is saved as the catalog `meta` row `grouped:<folder>`. A visit whose folder
   still matches runs no scan at all and replies with the stored piles. The
   marker is written only on completion, so a scan that is abandoned, fails or
-  crashes leaves it unset, and the next visit scans again. Pile edits don't
+  crashes leaves the previous marker, which no longer matches, and the next visit scans again. Grouping also counts as complete only while every photo in the folder is in a pile, so a photo left in none (its pile undone or dissolved) is grouped on the next visit. Pile edits don't
   touch it: a photo dragged out of a pile stays out until the folder changes.
   A **generation token** (`scanId`) rides every progress/partial event and
   result; the UI ignores anything from a generation it has left. Stale results

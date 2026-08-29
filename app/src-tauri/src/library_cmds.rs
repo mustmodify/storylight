@@ -437,6 +437,8 @@ pub(crate) fn scan_now(
     // has no generation token — it doesn't stream partials to suppress).
     crate::bus_bridge::publish("scan/start", serde_json::json!({ "path": path, "name": name }));
     let deco = fetch_decoration(cat, &path)?;
+    // Taken before the scan, as in library_scan_progress.
+    let sig = lib::folder_signature(&path);
     let groupings = match lib::scan_collection(&path, params.unwrap_or_default()) {
         Ok(g) => g,
         Err(e) => {
@@ -449,7 +451,8 @@ pub(crate) fn scan_now(
         }
     };
     let decorated = apply_stored(groupings, &path, &deco);
-    let (result, _) = persist_and_read(cat, &path, decorated, false);
+    let (result, stored) = persist_and_read(cat, &path, decorated, false);
+    mark_grouping_complete(cat, &path, sig.as_deref(), stored);
     crate::bus_bridge::publish(
         "scan/done",
         serde_json::json!({ "path": path, "name": name, "piles": result.len() }),
@@ -731,14 +734,24 @@ fn grouped_marker_key(path: &str) -> String {
 }
 
 /// The stored piles, when grouping is complete for `path`: its marker matches
-/// `sig` (the folder as it is now) and there are piles to show. None means
-/// scan. Blocking.
+/// `sig` (the folder as it is now) and every photo in the folder is in a pile.
+/// None means scan. The second test is what keeps a photo that left every
+/// pile after the scan (a pile undone or dissolved) from staying ungrouped for
+/// good; a photo dragged out of a pile lands in another, so it stays out.
+/// Blocking.
 fn completed_grouping(cat: &storylight_catalog::Catalog, path: &str, sig: Option<&str>) -> Option<Vec<lib::Grouping>> {
     let sig = sig?;
     if cat.meta_get(&grouped_marker_key(path)).ok().flatten().as_deref() != Some(sig) {
         return None;
     }
-    read_piles(cat, path).ok().filter(|g| !g.is_empty())
+    let piles = read_piles(cat, path).ok().filter(|g| !g.is_empty())?;
+    let piled: std::collections::HashSet<String> =
+        piles.iter().flat_map(|g| g.frames.iter()).map(|f| f.filename.to_lowercase()).collect();
+    let all_piled = std::fs::read_dir(path).ok()?.filter_map(|e| e.ok()).all(|e| {
+        let p = e.path();
+        !(p.is_file() && ing::is_media_path(&p)) || piled.contains(&e.file_name().to_string_lossy().to_lowercase())
+    });
+    all_piled.then_some(piles)
 }
 
 /// Mark grouping complete for `path` at `sig`, the signature taken before the
@@ -1513,8 +1526,17 @@ fn recycle(path: &std::path::Path) -> Result<(), String> {
 mod grouping_marker_tests {
     use super::*;
 
-    /// A folder of two small textured JPEGs, its catalog, and the folder path.
-    fn setup(name: &str) -> (storylight_catalog::Catalog, std::path::PathBuf, String) {
+    /// Removes a test's folder when it goes out of scope (declared before the
+    /// catalog, so the catalog's file is closed first).
+    struct TempRoot(std::path::PathBuf);
+    impl Drop for TempRoot {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// A folder of two small textured JPEGs and its catalog.
+    fn setup(name: &str) -> (TempRoot, storylight_catalog::Catalog, std::path::PathBuf, String) {
         let root = std::env::temp_dir().join(format!("sl-groupdone-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let dir = root.join("shoot");
@@ -1527,15 +1549,15 @@ mod grouping_marker_tests {
         let (cat, _) = storylight_catalog::Catalog::open_at(&root.join("catalog.slcat"), None, None).unwrap();
         let path = dir.to_string_lossy().into_owned();
         cat.collection_add(&path, "shoot", "registered").unwrap();
-        (cat, dir, path)
+        (TempRoot(root), cat, dir, path)
     }
 
     /// JW, 2026-08-29: mark grouping complete once a scan has finished and
     /// stored its piles; a complete folder isn't scanned again until its
-    /// photos change; a scan that doesn't finish leaves no mark.
+    /// photos change.
     #[test]
     fn a_finished_grouping_is_not_scanned_again_until_the_photos_change() {
-        let (cat, dir, path) = setup("finished");
+        let (_root, cat, dir, path) = setup("finished");
         let sig = lib::folder_signature(&path);
         assert!(completed_grouping(&cat, &path, sig.as_deref()).is_none(), "never grouped: scan");
 
@@ -1553,13 +1575,33 @@ mod grouping_marker_tests {
         assert!(completed_grouping(&cat, &path, now.as_deref()).is_none(), "a photo added: scan");
     }
 
+    /// A photo in no pile (its pile undone or dissolved after the scan) means
+    /// grouping isn't complete, even though the folder still matches its
+    /// marker, so the next open groups it (review of f262c40 #1).
     #[test]
-    fn a_scan_whose_piles_were_not_stored_leaves_no_mark() {
-        let (cat, _dir, path) = setup("unstored");
+    fn a_photo_in_no_pile_is_grouped_again() {
+        let (_root, cat, _dir, path) = setup("unpiled");
         let sig = lib::folder_signature(&path);
-        let groupings = lib::scan_collection(&path, lib::GroupingParams::default()).unwrap();
-        let _ = persist_and_read(&cat, &path, groupings, false);
+        let mut groupings = lib::scan_collection(&path, lib::GroupingParams::default()).unwrap();
+        // Store the piles with b.jpg in none of them.
+        for g in &mut groupings {
+            g.frames.retain(|f| f.filename != "b.jpg");
+        }
+        groupings.retain(|g| !g.frames.is_empty());
+        let (_, stored) = persist_and_read(&cat, &path, groupings, false);
+        mark_grouping_complete(&cat, &path, sig.as_deref(), stored);
+        assert_eq!(cat.meta_get(&grouped_marker_key(&path)).unwrap().as_deref(), sig.as_deref(), "marked");
+        assert!(completed_grouping(&cat, &path, sig.as_deref()).is_none(), "b.jpg is in no pile: scan");
+    }
+
+    /// `mark_grouping_complete` writes nothing for piles that weren't stored.
+    /// (Making `persist_draft_piles` itself fail needs a broken catalog, so this
+    /// pins only the marker's half.)
+    #[test]
+    fn unstored_piles_leave_no_mark() {
+        let (_root, cat, _dir, path) = setup("unstored");
+        let sig = lib::folder_signature(&path);
         mark_grouping_complete(&cat, &path, sig.as_deref(), false);
-        assert!(completed_grouping(&cat, &path, sig.as_deref()).is_none());
+        assert_eq!(cat.meta_get(&grouped_marker_key(&path)).unwrap(), None);
     }
 }

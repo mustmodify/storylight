@@ -23,7 +23,9 @@ This is a queue, not a log.
   piles. A match skips the scan; anything else scans as before. Reviewer's
   choices, not JW's: size and modified time count as a change, not just names;
   pile edits don't clear the marker, so a photo you drag out of a pile is no
-  longer re-clustered on the next open; no schema change (a `meta` row). This
+  longer re-clustered on the next open (it lands in another pile); no schema
+  change (a `meta` row). render-prep added: complete also needs every photo
+  in a pile, so one left in none (a pile undone or dissolved) is regrouped. This
   also settles most of the "leaving before the scan starts" entry below: that
   case now only matters for a folder with new photos. Reverse: delete the
   marker check at the top of `library_scan_progress`.
