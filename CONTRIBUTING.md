@@ -93,10 +93,11 @@ The protocol, agreed by the three sessions of 2026-08-23 and kept since:
      commands no cargo process exists, so only a fresh claim says you aren't
      done.
    - **Taking over a lapsed claim** needs no build running: no `cargo` or
-     `rustc` process except rust-analyzer's own (its `cargo check` runs for
-     as long as an editor is open; `Get-CimInstance Win32_Process -Filter
-     "Name='cargo.exe'"` shows each one's `CommandLine` and
-     `ParentProcessId`). Say whose claim you replace:
+     `rustc` process except rust-analyzer's own (its `cargo check`, and the
+     `rustc` processes that spawns, run whenever an editor is open). To tell
+     them apart, `Get-CimInstance Win32_Process -Filter "Name='cargo.exe' OR
+     Name='rustc.exe'"` lists each one's `CommandLine` and `ParentProcessId`;
+     follow the parents up until you reach rust-analyzer or a shell. Say whose claim you replace:
      `TAKING CARGO SLOT (<session>'s <time> claim lapsed)`.
    - A build that is running is never interrupted, claim or no claim.
 

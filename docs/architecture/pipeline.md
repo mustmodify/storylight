@@ -134,13 +134,16 @@ run the real-file parity test, which agrees within one f16 ulp).
 
 Zoomed in, the half-resolution working image would be stretched: at the
 deepest zoom one of its pixels covered several screen pixels, and the photo
-looked soft however sharp it was. So for a 2×2 Bayer sensor (`is_bayer_2x2`;
-X-Trans, four-colour and monochrome raws stay on the working image) the
+looked soft however sharp it was. So for a 2×2 Bayer sensor (`is_bayer_2x2`)
+the
 **Bayer plane stays on the GPU** with the image (`ImagePlane::sensor`, ~93 MB
 for 45 MP), and any pane that enlarges the working image past 1:1 gets its
 visible area demosaiced at **full resolution** by a second entry point,
 `demosaic_full_cs` (Malvar-He-Cutler 5×5 interpolation, then the same `develop`
-colour chain as the half-res pass).
+colour chain as the half-res pass). X-Trans, four-colour and monochrome raws get
+no full-resolution window; note that their working image is no better, since
+the half-res pass also assumes a 2×2 Bayer quad (they are not demosaiced
+correctly at any zoom yet).
 
 - `render` works out each pane's magnification (screen px per working px) and,
   through `FrameGeometry` (a mirror of the display shader's crop / straighten /
@@ -148,10 +151,16 @@ colour chain as the half-res pass).
 - `ensure_detail` keeps one window (`Detail`) covering every enlarged pane,
   built with `DETAIL_MARGIN` (12.5% per side) to spare. It is reused while it
   covers the view and is at most four times its area (`reuse_window`), so a pan
-  reuses it and each zoom in rebuilds a smaller one. The old window is freed
-  before the new one is allocated, a window is capped at `DETAIL_MAX_PX`
-  (24 MP, ~192 MB), and the allocation runs in a wgpu error scope: past the cap
-  or if the GPU refuses, the pane shows the working image instead. It is
+  reuses it and each zoom in rebuilds a smaller one. The old window is dropped
+  and a non-blocking poll retires it before the new one is allocated, so the
+  two usually don't coexist (if the last frame is still on the GPU, the old
+  one outlives it by that frame). A window is capped at `DETAIL_MAX_PX`
+  (24 MP, ~192 MB): near the cap its margin shrinks to fit (`detail_rect`),
+  and if not even `DETAIL_MIN_MARGIN` (3%) fits, the pane shows the working
+  image rather than a window every pan would rebuild. The allocation runs in a
+  wgpu error scope (`allocate_window`); a refused size is remembered for the
+  image (`detail_refused`) and not retried, and the pane shows the working
+  image. It is
   dropped when nothing on screen enlarges the working image — usually fit
   view, but fit itself can enlarge (a crop, a small raw, a 5K display).
 - The display shader's `sample_raw` reads the pixel from that window where
@@ -165,6 +174,8 @@ colour chain as the half-res pass).
   edges and an offset window), `full_and_half_resolution_agree_on_flat_colour`
   (zooming changes detail, not the picture), `a_pane_window_maps_to_the_image_area_it_shows`,
   `the_full_resolution_window_follows_the_zoom`,
+  `a_big_window_shrinks_its_margin_to_fit_the_cap`,
+  `a_refused_window_is_none_not_a_panic`,
   `only_a_bayer_mosaic_is_demosaiced_at_full_resolution`,
   `display_pipeline_matches_its_bind_layout`. Not tested: `sample_raw`'s rect
   mapping in a real render, or the window being built on the window thread

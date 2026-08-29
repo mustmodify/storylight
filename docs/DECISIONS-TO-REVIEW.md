@@ -160,16 +160,23 @@ the deepest zoom). Built TODO #146 step 2. All of these are zoomres's choices.
   re-upload; the alternative is keeping it on the CPU side and uploading on
   first zoom (~100 ms). X-Trans, four-colour and monochrome raws don't keep it
   and get no full-resolution zoom (Malvar-He-Cutler is Bayer-only; reviewer's
-  969ecaa #5). Reverse: `ImagePlane::sensor`, `is_bayer_2x2`.
+  969ecaa #5). Their half-res working image assumes a Bayer quad too, so they
+  are wrong at every zoom; not fixed here. Reverse: `ImagePlane::sensor`,
+  `is_bayer_2x2`.
 - **The window reaches 12.5% past the visible area on each side, is capped at
   24 MP (~192 MB), and is rebuilt smaller on each zoom in.** Why: a rebuild is
   one compute dispatch, so a small margin costs little time and saves memory.
   Its size follows the easel: on a 45 MP R5 and a large easel it can reach the
   cap just past 1:1, then about a quarter of that per level deeper (~48 MB,
-  then ~12 MB). Past the cap the margin goes, and past that the pane shows the
-  working image (it is close to 1:1 there anyway). The old window is freed
-  before a new one is allocated, and a refused allocation falls back to the
-  working image instead of crashing (reviewer's 969ecaa #2/#3). Reverse: `DETAIL_MARGIN`, `DETAIL_MAX_PX`, `reuse_window`.
+  then ~12 MB). Near the cap the margin shrinks to fit, down to 3%; below that
+  the pane shows the working image (it is close to 1:1 there anyway), because
+  a window with no room to pan would be rebuilt every frame. The old window is
+  dropped and retired with a non-blocking poll before a new one is allocated
+  (usually freed by then; not a blocking wait, which would stall the window
+  thread). A refused allocation falls back to the working image instead of
+  crashing, and that size is not retried for the image (reviewer's 969ecaa
+  #2/#3 and zoomfix #1-#3). Reverse: `DETAIL_MARGIN`, `DETAIL_MIN_MARGIN`,
+  `DETAIL_MAX_PX`, `reuse_window`, `detail_refused`.
 - **Max zoom stays at 8× (ui-lhf's entry above), but its "why" has changed:**
   8× of the half-res image is 4× of the sensor, so each photosite is now 4×4
   screen pixels of real data rather than a stretched average. Whether to go

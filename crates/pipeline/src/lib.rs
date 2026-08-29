@@ -300,6 +300,49 @@ fn area(r: [u32; 4]) -> u64 {
     r[2] as u64 * r[3] as u64
 }
 
+/// The full-resolution window to build for `need` (0..1 over the working
+/// image): `DETAIL_MARGIN` to spare on each side, shrunk so the window fits
+/// `DETAIL_MAX_PX`. None if even `DETAIL_MIN_MARGIN` won't fit.
+fn detail_rect(need: [f32; 4], extent: [u32; 2]) -> Option<[u32; 4]> {
+    let needed = sensor_rect(need, extent, 0.0)?;
+    // A margin m on each side grows the area by (1 + 2m)²; 0.95 leaves room
+    // for sensor_rect's rounding and its two photosites of padding.
+    let fits = (((DETAIL_MAX_PX as f64 / area(needed) as f64).sqrt() - 1.0) / 2.0 * 0.95) as f32;
+    let margin = fits.min(DETAIL_MARGIN);
+    if margin < DETAIL_MIN_MARGIN {
+        return None;
+    }
+    let rect = sensor_rect(need, extent, margin)?;
+    (area(rect) <= DETAIL_MAX_PX).then_some(rect)
+}
+
+/// A `w`×`h` Rgba16Float texture for a full-resolution window, or None if the
+/// GPU refuses it (out of memory, or past its size limits) — instead of
+/// wgpu's default of panicking on an uncaptured error. The scopes are checked
+/// before the texture is used anywhere: an invalid texture in a bind group
+/// would raise a second error, outside them.
+fn allocate_window(device: &wgpu::Device, w: u32, h: u32) -> Option<wgpu::Texture> {
+    device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
+    device.push_error_scope(wgpu::ErrorFilter::Validation);
+    let texture = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("detail-image"),
+        size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Rgba16Float,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::STORAGE_BINDING,
+        view_formats: &[],
+    });
+    let invalid = pollster::block_on(device.pop_error_scope());
+    let out_of_memory = pollster::block_on(device.pop_error_scope());
+    if let Some(e) = invalid.or(out_of_memory) {
+        eprintln!("full-resolution window {w}x{h} not allocated, showing the working image: {e}");
+        return None;
+    }
+    Some(texture)
+}
+
 /// Whether the current full-resolution window `have` can serve `need`: it
 /// covers it, and is no more than four times its area. Zooming in a level
 /// quarters the area needed, so this rebuilds a smaller window on each zoom
@@ -782,10 +825,14 @@ const PARAMS_FLOATS: usize = 56;
 const DETAIL_MARGIN: f32 = 0.125;
 
 /// The most photosites a full-resolution window may hold: 24 MP, ~192 MB as
-/// Rgba16Float. A pane that needs more (a big display barely past 1:1 on a
-/// 45 MP raw) drops the margin, and past that shows the working image, which
-/// at that magnification is close to 1:1 anyway.
+/// Rgba16Float. Near it the margin shrinks to fit (`detail_rect`).
 const DETAIL_MAX_PX: u64 = 24_000_000;
+
+/// The least margin a window is built with. With less, a pan of a few
+/// photosites would leave it and rebuild it every frame; a pane that can't
+/// have this much under the cap (a big display barely past 1:1 on a 45 MP
+/// raw) shows the working image, which is close to 1:1 there anyway.
+const DETAIL_MIN_MARGIN: f32 = 0.03;
 
 /// One rectangle of the viewport and the part of the photo it shows — the zoom
 /// trail's building block. With no panes the viewport is one pane showing the
@@ -999,6 +1046,10 @@ pub struct Viewport {
     histogram_bind_group: Option<wgpu::BindGroup>,
     image: Option<ImagePlane>,
     detail: Option<Detail>,
+    /// The area (photosites) of a full-resolution window the GPU refused for
+    /// this image. Windows at least this big are not tried again until a new
+    /// image loads; smaller ones (zoomed further in) still are.
+    detail_refused: Option<u64>,
     /// Bound in the detail slot when there is no full-resolution window.
     no_detail: wgpu::TextureView,
     /// Progressive open (#128): the camera's embedded preview, shown instantly
@@ -1139,6 +1190,7 @@ impl Viewport {
             histogram_bind_group: None,
             image: None,
             detail: None,
+            detail_refused: None,
             no_detail,
             preview_bind_group: None,
             preview_dims: None,
@@ -1168,6 +1220,7 @@ impl Viewport {
     pub fn clear(&mut self) {
         self.image = None;
         self.detail = None;
+        self.detail_refused = None;
         self.bind_group = None;
         self.histogram_bind_group = None;
         self.preview_bind_group = None;
@@ -1236,11 +1289,11 @@ impl Viewport {
     /// same units for the display shader.
     ///
     /// The current window is kept while it covers `need` and is not more than
-    /// four times bigger than it (`reuse_window`); otherwise it is freed first,
-    /// so two windows never hold memory at once, and a new one is built around
-    /// `need` with `DETAIL_MARGIN` to spare. None — show the working image —
-    /// for a non-Bayer or non-raw image, an empty area, an area past
-    /// `DETAIL_MAX_PX`, or an allocation the GPU refuses.
+    /// four times bigger than it (`reuse_window`); otherwise it is freed first
+    /// and a new one is built (`detail_rect`). None — show the working image —
+    /// for a non-Bayer or non-raw image, an empty area, a window that would not
+    /// fit `DETAIL_MAX_PX` with room to pan, or an allocation the GPU refuses
+    /// (remembered in `detail_refused`, so it is not retried every frame).
     fn ensure_detail(&mut self, need: [f32; 4]) -> Option<[f32; 4]> {
         let img = self.image.as_ref()?;
         let (bayer, uniform) = img.sensor.clone()?;
@@ -1250,13 +1303,23 @@ impl Viewport {
         let rect = match &self.detail {
             Some(d) if reuse_window(d.rect, needed) => d.rect,
             _ => {
-                self.drop_detail();
-                if area(needed) > DETAIL_MAX_PX {
+                if self.drop_detail() {
+                    // wgpu frees a dropped texture only once it has retired the
+                    // submissions that used it. A non-blocking poll retires the
+                    // finished ones, so the old window is usually gone before
+                    // the new one is made. Not a wait: this is the window
+                    // thread (CONTRIBUTING 6b), and if the last frame is still
+                    // on the GPU the old window outlives it by that frame.
+                    let _ = self.device.poll(wgpu::PollType::Poll);
+                }
+                let rect = detail_rect(need, extent)?;
+                if self.detail_refused.is_some_and(|px| area(rect) >= px) {
                     return None;
                 }
-                let roomy = sensor_rect(need, extent, DETAIL_MARGIN)?;
-                let rect = if area(roomy) <= DETAIL_MAX_PX { roomy } else { needed };
-                let texture = self.demosaic_window(&bayer, uniform, rect)?;
+                let Some(texture) = self.demosaic_window(&bayer, uniform, rect) else {
+                    self.detail_refused = Some(area(rect));
+                    return None;
+                };
                 let view = texture.create_view(&Default::default());
                 self.bind_group = Some(self.display_bind(&working, &view));
                 self.detail = Some(Detail { texture, rect });
@@ -1268,14 +1331,16 @@ impl Viewport {
     }
 
     /// Drop the full-resolution window, if any, and rebind the working image
-    /// alone. Called once nothing on screen is enlarged past the working image.
-    fn drop_detail(&mut self) {
+    /// alone. True if there was one. Called once nothing on screen is enlarged
+    /// past the working image, and before a new window is built.
+    fn drop_detail(&mut self) -> bool {
         if self.detail.take().is_none() {
-            return;
+            return false;
         }
         if let Some(img) = &self.image {
             self.bind_group = Some(self.display_bind(&img.view, &self.no_detail));
         }
+        true
     }
 
     /// Demosaic `rect` (photosites: origin + size) of the Bayer plane at full
@@ -1284,26 +1349,7 @@ impl Viewport {
     /// allocate the texture; the caller shows the working image instead,
     /// rather than wgpu's default of panicking on an uncaptured error.
     fn demosaic_window(&self, bayer: &wgpu::Texture, uniform: DemosaicUniform, rect: [u32; 4]) -> Option<wgpu::Texture> {
-        self.device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
-        self.device.push_error_scope(wgpu::ErrorFilter::Validation);
-        let texture = self.device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("detail-image"),
-            size: wgpu::Extent3d { width: rect[2], height: rect[3], depth_or_array_layers: 1 },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::Rgba16Float,
-            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::STORAGE_BINDING,
-            view_formats: &[],
-        });
-        // Checked before the texture is used anywhere: an invalid texture in a
-        // bind group would raise a second error, outside these scopes.
-        let invalid = pollster::block_on(self.device.pop_error_scope());
-        let out_of_memory = pollster::block_on(self.device.pop_error_scope());
-        if let Some(e) = invalid.or(out_of_memory) {
-            eprintln!("full-resolution window {rect:?} not allocated, showing the working image: {e}");
-            return None;
-        }
+        let texture = allocate_window(&self.device, rect[2], rect[3])?;
         let u = DemosaicUniform { window: rect, ..uniform };
         self.queue.write_buffer(&self.demosaic.params_buf, 0, bytemuck::bytes_of(&u));
         let bayer_view = bayer.create_view(&Default::default());
@@ -1610,6 +1656,7 @@ impl Viewport {
             sensor: d.bayer_2x2.then(|| (bayer_tex, d.uniform)),
         });
         self.detail = None;
+        self.detail_refused = None;
         // The full render is ready — retire the embedded preview and free its
         // (up to ~45 MP) texture. The next render paints the real image.
         self.show_preview = false;
@@ -1755,6 +1802,7 @@ impl Viewport {
         }));
         self.image = Some(ImagePlane { texture, view, width: w, height: h, orientation, sensor: None });
         self.detail = None;
+        self.detail_refused = None;
         self.show_preview = false;
         self.preview_bind_group = None;
         self.preview_dims = None;
@@ -2823,14 +2871,46 @@ mod tests {
     fn the_full_resolution_window_follows_the_zoom() {
         let extent = [8192, 5464];
         let at = |x: f32, y: f32, size: f32| sensor_rect([x, y, size, size], extent, 0.0).unwrap();
-        let window = sensor_rect([0.25, 0.25, 0.5, 0.5], extent, DETAIL_MARGIN).unwrap();
+        let window = detail_rect([0.25, 0.25, 0.5, 0.5], extent).unwrap();
         assert!(reuse_window(window, at(0.25, 0.25, 0.5)), "the view it was built for");
         assert!(reuse_window(window, at(0.2, 0.22, 0.5)), "a small pan");
         assert!(!reuse_window(window, at(0.4, 0.4, 0.5)), "panned out of it");
         assert!(!reuse_window(window, at(0.375, 0.375, 0.25)), "zoomed in a level: rebuild smaller");
         assert!(!reuse_window(window, at(0.0, 0.0, 1.0)), "zoomed out past it");
-        // Never more than the cap, margin or not.
+    }
+
+    /// Near the cap the margin shrinks to fit rather than vanishing, so a pan
+    /// still reuses the window; when not even DETAIL_MIN_MARGIN fits, no
+    /// window at all (the working image is near 1:1 there).
+    #[test]
+    fn a_big_window_shrinks_its_margin_to_fit_the_cap() {
+        let extent = [8192, 5464]; // an R5: 44.8 MP
+        let small = [0.25, 0.25, 0.25, 0.25];
+        assert_eq!(detail_rect(small, extent), sensor_rect(small, extent, DETAIL_MARGIN), "full margin");
+
+        // About 20.7 MP needed: the full margin would pass the cap.
+        let big = [0.1, 0.1, 0.68, 0.68];
+        assert!(area(sensor_rect(big, extent, DETAIL_MARGIN).unwrap()) > DETAIL_MAX_PX);
+        let window = detail_rect(big, extent).expect("fits with a smaller margin");
         assert!(area(window) <= DETAIL_MAX_PX);
+        let panned = sensor_rect([0.105, 0.105, 0.68, 0.68], extent, 0.0).unwrap();
+        assert!(reuse_window(window, panned), "a small pan reuses it, not a rebuild per frame");
+
+        // About 23.5 MP needed: no room for even the minimum margin.
+        assert_eq!(detail_rect([0.1, 0.1, 0.725, 0.725], extent), None);
+    }
+
+    /// A window the GPU refuses is None — the pane shows the working image —
+    /// rather than wgpu's default panic on an uncaptured error.
+    #[test]
+    fn a_refused_window_is_none_not_a_panic() {
+        let Some((device, _queue)) = gpu_device() else {
+            eprintln!("skipping: no DX12 adapter");
+            return;
+        };
+        assert!(allocate_window(&device, 64, 64).is_some());
+        let too_wide = device.limits().max_texture_dimension_2d + 1;
+        assert!(allocate_window(&device, too_wide, 4).is_none());
     }
 
     /// Only a 2×2 Bayer sensor gets the full-resolution pass.
