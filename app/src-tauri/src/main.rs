@@ -1713,6 +1713,7 @@ fn main() {
             library_cmds::library_quality,
             library_cmds::library_exif,
             library_cmds::library_image_stats,
+            library_cmds::photo_analysis,
             library_cmds::library_undecodable,
             library_cmds::library_recycle_file,
             library_cmds::library_new_pile,

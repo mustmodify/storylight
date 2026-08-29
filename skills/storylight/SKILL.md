@@ -43,6 +43,7 @@ the Storylight repo.
 | `get_crop` | **loupe**: a 100% crop of one frame at x/y, to check focus by eye | embedded JPEG, ~1 s |
 | `rank_stack` | order a pile by sharpness + tone, mark the winner or a tie | ~1-1.5 s per frame cold; fast warm |
 | `get_frame_metrics` | quality of named frames + a grade histogram of them | decodes (cached) |
+| `get_frame_analysis` | every measurement of named frames, grouped (light, blown-out area, detail, colour, shot, library, quality) with grades; why a frame scores as it does | decodes once if not stored |
 | `search_by_tag` | find frames by tag (`night`, `underexposed`, `blown-highlights`, `telephoto`...) | fast |
 | `list_capture_times` | diagnose a wrong date (EXIF vs file time) | fast |
 | `render_frames` | export oriented, web-sized JPEGs; `min_score` skips soft frames | decodes; seconds per frame on a cold raw |

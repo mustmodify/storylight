@@ -1120,6 +1120,73 @@
       results.push({ name: "leave mid-open (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
+    // --- the Analysis view ---------------------------------------------------
+    try {
+      const saved = developContext;
+      const sections = () => [...document.querySelectorAll("#analysis-panel [data-section]")].map((s) => s.dataset.section);
+      const rowOf = (id) => document.querySelector(`#analysis-panel [data-row="${id}"]`);
+      const cell = (id, cls) => rowOf(id).querySelector(cls).textContent.trim();
+      const asked = (n0) => window.__SL_CALLS.slice(n0).filter((c) => c.cmd === "photo_analysis").map((c) => c.args.path);
+      ok("Analysis has its own tab beside Develop", !!document.getElementById("tab-analysis") && !!views.analysis);
+
+      developContext = null;
+      let n0 = window.__SL_CALLS.length;
+      showView("analysis");
+      ok("with no photo open it says so and asks for nothing", asked(n0).length === 0 && /Open a photo/.test(document.getElementById("analysis-photo").textContent));
+
+      developContext = {
+        collection: { name: "Shoot" }, key: "k", title: "Pile",
+        frames: [{ path: "E:/Photography/a.cr3" }, { path: "E:/Photography/b.cr3" }], index: 0,
+      };
+      n0 = window.__SL_CALLS.length;
+      showView("analysis");
+      await new Promise((r) => setTimeout(r, 30));
+      ok("it asks for the report of the photo Develop has open", asked(n0).join() === "E:/Photography/a.cr3", asked(n0).join());
+      ok("...shows the photo on the left", /E%3A%2FPhotography%2Fa\.cr3/.test(document.querySelector("#analysis-photo img").src));
+      ok("...draws the report's sections generically, in its order", sections().join() === "light,library", sections().join());
+      ok("a row reads name | value unit | grade", cell("blown_largest", ".an-name") === "Largest blown region" && cell("blown_largest", ".an-val") === "2.5 % of frame" && cell("blown_largest", ".an-grade") === "2.1");
+      ok("an ungraded value shows a dash for its grade", cell("near_white", ".an-grade") === "\u2014");
+      ok("a value that could not be measured shows a dash", cell("lens", ".an-val") === "\u2014");
+      ok("a text value is shown as it is", cell("flag", ".an-val") === "pick");
+      ok("a row's note is its tooltip", rowOf("blown_largest").title === "on the preview");
+
+      document.querySelector('[data-an-toggle="light"]').click();
+      ok("a section collapses on its header", document.querySelector('[data-section="light"]').classList.contains("collapsed"));
+      document.querySelector('[data-an-toggle="light"]').click();
+
+      n0 = window.__SL_CALLS.length;
+      document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }));
+      await new Promise((r) => setTimeout(r, 30));
+      ok("the right arrow steps to the next frame of the same pile", asked(n0).join() === "E:/Photography/b.cr3" && developContext.index === 1, asked(n0).join());
+
+      // A late answer for a frame the user has stepped past is dropped.
+      let release;
+      const pending = new Promise((r) => (release = r));
+      CANNED.photo_analysis_saved = CANNED.photo_analysis;
+      CANNED.photo_analysis = pending;
+      renderAnalysis(); // asks for b, held
+      CANNED.photo_analysis = CANNED.photo_analysis_saved;
+      developContext.index = 0;
+      renderAnalysis(); // asks for a, answers at once
+      await new Promise((r) => setTimeout(r, 30));
+      const painted = document.getElementById("analysis-panel").innerHTML;
+      release({ path: "b", status: "STALE", sections: [] });
+      await new Promise((r) => setTimeout(r, 30));
+      ok("a late answer for the previous photo does not overwrite the panel", document.getElementById("analysis-panel").innerHTML === painted && !/STALE/.test(painted));
+
+      // Going back to Develop opens the photo the context now points at.
+      developContext.index = 1;
+      n0 = window.__SL_CALLS.length;
+      tabs.develop.click();
+      await new Promise((r) => setTimeout(r, 30));
+      ok("returning to Develop opens the frame Analysis stepped to",
+        window.__SL_CALLS.slice(n0).some((c) => c.cmd === "open_image" && c.args.path === "E:/Photography/b.cr3"));
+      developContext = saved;
+      showView("library");
+    } catch (e) {
+      results.push({ name: "analysis view (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
     // --- the Technical card (async: it waits on photo_shot_info) ---------
     try {
       const card = document.getElementById("tech-card");

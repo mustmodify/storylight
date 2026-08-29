@@ -32,6 +32,9 @@ pub(crate) struct Want {
     pub sharp: bool,
     pub stats: bool,
     pub tone: bool,
+    /// The blown-area measure ([`crate::blown`]). Only the Analysis view asks
+    /// for it; the chores don't, so they never re-decode a frame for it.
+    pub blown: bool,
 }
 
 /// Bump when `sharpness_of`, `stats_of`, `tone_of` or what feeds them changes,
@@ -61,11 +64,16 @@ pub(crate) struct Measured {
     /// Exposure, contrast, colour: the rank's 0..1 sub-scores from the thumbnail.
     #[serde(default)]
     pub tone: Option<(f32, f32, f32)>,
+    /// How much is blown out and in how big a piece. Measured when the Analysis
+    /// view asks, so a record written without it is not out of date: it is
+    /// filled in by the next decode that wants it.
+    #[serde(default)]
+    pub blown: Option<crate::blown::BlownArea>,
 }
 
 impl Default for Measured {
     fn default() -> Self {
-        Measured { v: ANALYSIS_VERSION, undecodable: false, sharp: None, stats: None, tone: None }
+        Measured { v: ANALYSIS_VERSION, undecodable: false, sharp: None, stats: None, tone: None, blown: None }
     }
 }
 
@@ -157,6 +165,7 @@ pub(crate) fn measure(path: &Path, want: Want) -> Measured {
     let decode = !m.undecodable
         && ((want.sharp && m.sharp.is_none())
             || (want.stats && m.stats.is_none())
+            || (want.blown && m.blown.is_none())
             || (want.tone && m.tone.is_none() && thumb.is_none()));
     if decode {
         #[cfg(test)]
@@ -171,8 +180,14 @@ pub(crate) fn measure(path: &Path, want: Want) -> Measured {
             if m.sharp.is_none() {
                 m.sharp = crate::sharpness_of(&crate::luma_for_sharpness(&crate::full_luma(&canon, &rgb)));
             }
-            if m.stats.is_none() {
-                m.stats = crate::stats_of(&crate::rgb_for_stats(&rgb));
+            if m.stats.is_none() || (want.blown && m.blown.is_none()) {
+                let small = crate::rgb_for_stats(&rgb);
+                if m.stats.is_none() {
+                    m.stats = crate::stats_of(&small);
+                }
+                if want.blown && m.blown.is_none() {
+                    m.blown = crate::blown::blown_of(&small);
+                }
             }
             thumb = thumb.or_else(|| storylight_ingest::thumbnail_cache_try(&canon, THUMB_PX));
             if thumb.is_none() {
@@ -225,7 +240,7 @@ pub(crate) mod tests {
         p
     }
 
-    const ALL: Want = Want { sharp: true, stats: true, tone: true };
+    const ALL: Want = Want { sharp: true, stats: true, tone: true, blown: false };
 
     #[test]
     fn one_decode_gives_the_same_numbers_as_the_separate_passes() {
@@ -299,6 +314,38 @@ pub(crate) mod tests {
         drop(scan);
         assert_eq!(chore.join().unwrap(), 1);
         assert_eq!(decodes_of(&p), 1);
+    }
+
+    /// A record written before blown area existed is complete for every chore
+    /// (none of them wants it) and is filled in, with one more decode, only
+    /// when the Analysis view asks.
+    #[test]
+    fn blown_area_is_measured_on_request_and_never_forces_a_redecode_otherwise() {
+        let p = frame("blown-on-request");
+        // A white block over a quarter of the frame, on mid grey.
+        let img = image::RgbImage::from_fn(1200, 800, |x, y| if x < 600 && y < 400 { image::Rgb([255, 255, 255]) } else { image::Rgb([90, 90, 90]) });
+        img.save(&p).unwrap();
+        let first = measure(&p, ALL);
+        assert!(first.blown.is_none(), "the chores don't measure it");
+        assert_eq!(decodes_of(&p), 1);
+        measure(&p, ALL);
+        assert_eq!(decodes_of(&p), 1, "no pass but the view wants it, so no re-decode");
+
+        let with = measure(&p, Want { blown: true, ..ALL });
+        assert_eq!(decodes_of(&p), 2);
+        let b = with.blown.expect("blown measured");
+        assert!((b.largest_blown - 0.25).abs() < 0.01, "{b:?}");
+        assert_eq!((with.sharp, with.stats, with.tone), (first.sharp, first.stats, first.tone), "the rest is untouched");
+
+        measure(&p, Want { blown: true, ..ALL });
+        assert_eq!(decodes_of(&p), 2, "stored after the first ask");
+    }
+
+    #[test]
+    fn a_stored_record_without_the_blown_field_still_reads() {
+        let old = r#"{"v":1,"undecodable":false,"sharp":null,"stats":null,"tone":null}"#;
+        let m: Measured = serde_json::from_str(old).unwrap();
+        assert!(m.blown.is_none());
     }
 
     #[test]

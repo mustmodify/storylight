@@ -34,8 +34,8 @@ pub struct McpCtx {
     pub screen: uistate::Shared,
 }
 
-const SCREENS: [&str; 6] =
-    ["welcome", "import", "collections", "collection", "stack", "develop"];
+const SCREENS: [&str; 7] =
+    ["welcome", "import", "collections", "collection", "stack", "develop", "analysis"];
 
 /// The answer to `current_screen_type`, as a sentence. Never fails: "the app
 /// isn't running" is a normal answer, not an error. Because the answer comes
@@ -943,6 +943,31 @@ fn get_frame_metrics(cat: &Catalog, collection_id: &str, filenames: &[String]) -
     Ok(text_reply(out))
 }
 
+/// Everything measured or derived about named frames, grouped as the Analysis
+/// view shows it (storylight_library::presenter): name | value (unit) | grade
+/// per row. The same report the app draws, as text.
+fn get_frame_analysis(cat: &Catalog, collection_id: &str, filenames: &[String]) -> Result<Value, String> {
+    let dir = collection_dir(cat, collection_id)?;
+    if filenames.is_empty() {
+        return Err("filenames is required (one or more frame filenames in the collection).".into());
+    }
+    let mut out = String::new();
+    for name in filenames {
+        let Some(path) = frame_file(&dir, name) else {
+            out.push_str(&format!("{name}: not found in this collection.\n\n"));
+            continue;
+        };
+        let path_str = path.to_string_lossy().into_owned();
+        let stored = crate::library_cmds::stored_facts(cat, &path_str);
+        let report = storylight_library::presenter::photo_report(&path_str, stored);
+        out.push_str(&format!("{name}\n{}\n", report.to_text()));
+    }
+    out.push_str(
+        "Grades are 0 (worst) to 4 (best); '-' means nothing grades that value or it could not be measured. Pixel measures are on the camera's embedded preview, not the raw. Blown area is graded here only: it does not change get_frame_metrics' acceptability or the rank.\n",
+    );
+    Ok(text_reply(out))
+}
+
 /// Enumerate a collection's frames with flag + camera-fact tags, optionally
 /// filtered by flag. Catalog-only (no decode), so it stays fast on a big shoot;
 /// per-frame quality is `get_frame_metrics` / `rank_stack`.
@@ -1274,7 +1299,7 @@ fn respond(msg: &Value, ctx: &McpCtx) -> Option<Value> {
             static HEAVY: std::sync::Mutex<()> = std::sync::Mutex::new(());
             let _heavy = matches!(
                 name,
-                Some("get_sheet" | "get_crop" | "rank_stack" | "get_frame_metrics" | "render_frames")
+                Some("get_sheet" | "get_crop" | "rank_stack" | "get_frame_metrics" | "get_frame_analysis" | "render_frames")
             )
             .then(|| HEAVY.lock().unwrap_or_else(|p| p.into_inner()));
 
@@ -1345,6 +1370,17 @@ fn respond(msg: &Value, ctx: &McpCtx) -> Option<Value> {
                             Err("filenames is required (one or more frame filenames).".into())
                         } else {
                             get_frame_metrics(&ctx.catalog, id, &names)
+                        }
+                    }
+                    None => Err("collection_id is required (see list_collections).".into()),
+                },
+                Some("get_frame_analysis") => match text("collection_id") {
+                    Some(id) => {
+                        let names = strings("filenames");
+                        if names.is_empty() {
+                            Err("filenames is required (one or more frame filenames).".into())
+                        } else {
+                            get_frame_analysis(&ctx.catalog, id, &names)
                         }
                     }
                     None => Err("collection_id is required (see list_collections).".into()),
@@ -1661,6 +1697,47 @@ mod tests {
         let r = respond(&msg, ctx).unwrap();
         let res = &r["result"];
         (res["content"][0]["text"].as_str().unwrap_or("").to_string(), res["isError"] == json!(true))
+    }
+
+    /// `get_frame_analysis` returns the grouped report for a real frame: the
+    /// blown-area rows measure the patch in it, the catalog's flag shows, and a
+    /// missing file is named rather than failing the call.
+    #[test]
+    fn get_frame_analysis_reports_the_blown_patch_and_the_flag() {
+        let root = std::env::temp_dir().join(format!("sl-mcp-analysis-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let coll = root.join("shoot");
+        std::fs::create_dir_all(&coll).unwrap();
+        // The analysis cache goes to a throwaway folder, never the app's.
+        std::env::set_var("LOCALAPPDATA", root.join("cache"));
+        // A white block over a quarter of the frame, on mid grey.
+        image::RgbImage::from_fn(800, 600, |x, y| if x < 400 && y < 300 { image::Rgb([255, 255, 255]) } else { image::Rgb([90, 90, 90]) })
+            .save(coll.join("a.png"))
+            .unwrap();
+        let cat = Arc::new(Catalog::open_at(&root.join("t.slcat"), None, None).unwrap().0);
+        cat.collection_add(&pathkey::canon_keep_case(&coll.to_string_lossy()), "Shoot", "registered").unwrap();
+        let (cid, ..) = cat.collections_with_ids().unwrap().into_iter().next().unwrap();
+        let ctx = McpCtx { catalog: cat.clone(), screen: Default::default() };
+
+        let (t, e) = call(&ctx, "get_frame_analysis", json!({"collection_id": cid, "filenames": ["a.png", "gone.png"]}));
+        assert!(!e, "{t}");
+        let largest: f64 = t
+            .lines()
+            .find_map(|l| l.trim().strip_prefix("Largest blown region: "))
+            .and_then(|r| r.split_whitespace().next())
+            .and_then(|n| n.parse().ok())
+            .unwrap_or_else(|| panic!("no largest-blown row: {t}"));
+        assert!((largest - 25.0).abs() < 1.0, "a quarter of the frame is white, got {largest}: {t}");
+        for section in ["Light", "Detail", "Colour", "Shot", "In your library", "Quality summary"] {
+            assert!(t.contains(section), "missing {section}: {t}");
+        }
+        assert!(t.contains("gone.png: not found"), "{t}");
+        assert!(t.contains("Flag: unflagged"), "{t}");
+        let (_, e) = call(&ctx, "get_frame_analysis", json!({"collection_id": cid, "filenames": []}));
+        assert!(e, "no filenames is a tool error");
+
+        drop(ctx);
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     /// TODO #55b: create -> merge + rename -> dissolve through the MCP tools,

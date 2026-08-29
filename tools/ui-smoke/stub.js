@@ -50,6 +50,28 @@ const CANNED = {
   },
   set_params: { latency_ms: 1 },
   photo_shot_info: [["Aperture", "f/4.5"], ["Shutter", "1/5 s"], ["ISO", "100"]],
+  // A small report in the shape of presenter.rs's Report.
+  photo_analysis: {
+    path: "E:/Photography/a.cr3",
+    status: null,
+    sections: [
+      {
+        id: "light", title: "Light", rows: [],
+        subsections: [
+          { id: "light-blown", title: "Blown out", subsections: [], rows: [
+            { id: "blown_largest", name: "Largest blown region", value: 2.5, unit: "% of frame", grade: 2.1, note: "on the preview" },
+            { id: "near_white", name: "Near-white pixels", value: 6, unit: "% of frame", grade: null, note: null },
+          ] },
+        ],
+      },
+      {
+        id: "library", title: "In your library", subsections: [], rows: [
+          { id: "flag", name: "Flag", value: "pick", unit: null, grade: null, note: null },
+          { id: "lens", name: "Lens", value: null, unit: null, grade: null, note: null },
+        ],
+      },
+    ],
+  },
   histogram: { r: new Array(256).fill(0), g: new Array(256).fill(0), b: new Array(256).fill(0), luma: new Array(256).fill(0) },
   settings_get: {
     library_root: "E:/Photography",

@@ -1821,3 +1821,30 @@ mod grouping_marker_tests {
         assert_eq!(shown.len(), 2, "two loose photos, shown as two singles");
     }
 }
+/// What the catalog holds about one photo, in the shape the analysis report
+/// wants. A path with no catalog row gives the empty record.
+pub(crate) fn stored_facts(cat: &storylight_catalog::Catalog, path: &str) -> lib::presenter::Stored {
+    let Ok(Some(rec)) = cat.photo_record(path) else { return Default::default() };
+    lib::presenter::Stored {
+        flag: rec.flag,
+        label: rec.label,
+        captured_at: rec.captured_at,
+        exif: rec.exif_json.and_then(|j| serde_json::from_str(&j).ok()),
+        decode_error: rec.decode_error,
+    }
+}
+
+/// Everything measured or derived about one frame, grouped into sections (the
+/// Analysis view; crates/library/src/presenter.rs). Reads the stored
+/// measurements and decodes the frame's preview at most once, only when one is
+/// missing, so it runs on the blocking pool.
+#[tauri::command]
+pub async fn photo_analysis(cat: tauri::State<'_, CatalogState>, path: String) -> Result<lib::presenter::Report, String> {
+    let catalog = cat.0.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let stored = stored_facts(&catalog, &path);
+        lib::presenter::photo_report(&path, stored)
+    })
+    .await
+    .map_err(err)
+}

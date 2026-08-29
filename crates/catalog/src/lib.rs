@@ -206,6 +206,17 @@ pub struct ExifRow {
     pub height: Option<u32>,
 }
 
+/// One photo's catalog row, minus its edits ([`Catalog::photo_record`]).
+#[derive(Debug, Clone, PartialEq)]
+pub struct PhotoRecord {
+    pub flag: i8,
+    pub label: Option<String>,
+    pub captured_at: Option<i64>,
+    /// The `photos.exif` JSON blob (camera facts), as stored.
+    pub exif_json: Option<String>,
+    pub decode_error: Option<String>,
+}
+
 /// What the image-stats pass writes for one image (v11): the develop-state
 /// analysis JSON blob. Non-content, like ExifRow.
 #[derive(Debug, Clone)]
@@ -2461,6 +2472,30 @@ impl Catalog {
             )
             .optional()?
             .unwrap_or((0, None)))
+    }
+
+    /// What the catalog holds about one photo besides its edits: the flag, the
+    /// colour label's name, the capture time, the stored camera-facts blob and
+    /// any decode error. `None` for a path the catalog has no row for.
+    pub fn photo_record(&self, path: &str) -> Result<Option<PhotoRecord>> {
+        Ok(self
+            .reader()
+            .query_row(
+                "SELECT p.flag, l.name, p.captured_at, p.exif, p.decode_error
+                 FROM photos p LEFT JOIN labels l ON l.slot = p.label_slot
+                 WHERE p.path = ?1",
+                [pathkey::canon(path)],
+                |r| {
+                    Ok(PhotoRecord {
+                        flag: r.get(0)?,
+                        label: r.get(1)?,
+                        captured_at: r.get(2)?,
+                        exif_json: r.get(3)?,
+                        decode_error: r.get::<_, Option<String>>(4)?.filter(|e| !e.is_empty()),
+                    })
+                },
+            )
+            .optional()?)
     }
 
     // ------------------------------------------------------------- sidecars

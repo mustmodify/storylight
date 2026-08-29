@@ -7,6 +7,8 @@
 //! and the user may optionally name.
 
 mod analysis;
+mod blown;
+pub mod presenter;
 pub mod sheet;
 
 use std::collections::BTreeMap;
@@ -1219,7 +1221,7 @@ pub fn analyse_folder(dir: &str) -> usize {
         .filter(|e| e.file_type().is_file() && is_media(e.path()))
         .map(|e| e.into_path())
         .collect();
-    let want = analysis::Want { sharp: true, stats: true, tone: true };
+    let want = analysis::Want { sharp: true, stats: true, tone: true, ..Default::default() };
     chore_pool().install(|| {
         paths.par_iter().for_each(|p| {
             wait_for_scans();

@@ -1,7 +1,7 @@
 [
   {
     "name": "current_screen_type",
-    "description": "Report which screen the running Storylight app is currently showing: 'welcome' (Home), 'import', 'collections' (the library root list), 'collection' (one collection open), 'stack' (a pile drawer open over a collection), or 'develop'. Returns 'unknown' with the reason when the app is not running or has not reported yet.",
+    "description": "Report which screen the running Storylight app is currently showing: 'welcome' (Home), 'import', 'collections' (the library root list), 'collection' (one collection open), 'stack' (a pile drawer open over a collection), 'develop', or 'analysis' (the measurements of the open photo). Returns 'unknown' with the reason when the app is not running or has not reported yet.",
     "inputSchema": {
       "type": "object",
       "properties": {},
@@ -179,6 +179,31 @@
   {
     "name": "get_frame_metrics",
     "description": "Report the quality metrics for one or more named frames in a collection: the acceptability score (0-4, the weakest-issue 'is it usable?' number) with its issue breakdown (e.g. 'soft'), plus the ranking sub-scores (sharpness, exposure, contrast, colourfulness) and the composite rank_score. Use it to check whether a specific frame is sharp/usable before adding it to a selection. Decodes each frame (cached). With several frames the reply opens with a grade histogram of their acceptability, useful for choosing render_frames' min_score.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "collection_id": {
+          "type": "string",
+          "description": "The collection's id from list_collections (a uuid)."
+        },
+        "filenames": {
+          "type": "array",
+          "description": "Frame filenames within the collection (e.g. '_T1A7392.CR3').",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "required": [
+        "collection_id",
+        "filenames"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "get_frame_analysis",
+    "description": "Everything Storylight measures or derives about one or more named frames, grouped the way the app's Analysis view shows it: Light (overall light, blown out - pixels, near-white, and the largest connected blown region - crushed and dark), Detail (sharpness), Colour, Shot (camera, lens, ISO, shutter, aperture, size), In your library (flag, colour label, decode error) and a Quality summary (rank, acceptability, issues, develop and camera-fact tags). One line per value: name, value with unit, and a 0-4 grade or '-' where nothing grades it. Pixel measures are from the camera's embedded preview, not the raw. The blown-area numbers are graded here only; they do not feed get_frame_metrics' acceptability or rank. Use it to see WHY a frame scores as it does, or to check for blown highlights that the 5% blown-highlights tag misses. Decodes a frame once if its measurements are not yet stored (cached after).",
     "inputSchema": {
       "type": "object",
       "properties": {

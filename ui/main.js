@@ -348,12 +348,14 @@ const views = {
   import: $("view-import"),
   library: $("view-library"),
   develop: $("view-develop"),
+  analysis: $("view-analysis"),
 };
 const tabs = {
   home: $("tab-home"),
   import: $("tab-import"),
   library: $("tab-library"),
   develop: $("tab-develop"),
+  analysis: $("tab-analysis"),
 };
 
 function showView(name) {
@@ -378,6 +380,8 @@ function showView(name) {
   // these two have nothing more specific to say.
   if (name === "home") setWindowTitle();
   else if (name === "import") setWindowTitle("Import");
+  // The analysis view draws the open photo's report each time it is shown.
+  if (name === "analysis" && typeof renderAnalysis === "function") renderAnalysis();
 }
 
 function activeViewName() {
@@ -437,6 +441,7 @@ setInterval(() => {
 
 tabs.import.onclick = () => showView("import");
 tabs.develop.onclick = () => showView("develop");
+tabs.analysis.onclick = () => showView("analysis");
 tabs.home.onclick = () => showHome();
 
 // ------------------------------------------------------------------ helpers
