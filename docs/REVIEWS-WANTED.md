@@ -14,19 +14,16 @@ Code first; docs-only merges are lower priority.
 
 ## Code
 
-(none waiting)
+- `626776a` fixes for the 374ea76 review #1 #2 #3 #6: `decodes_as_raw` (raw
+  extension AND header; TIFFs no longer take the raw path), a purely relative
+  Masking edge, the sharpening default set at navigation, one
+  `RAW_SHARPEN_DEFAULT` pinned to `DEFAULT_RAW_SHARPEN`. Author: zoomres.
 
 ## Reviewed, findings being fixed
 
 Reviews are done. Each finding has an owner, but the fix hasn't landed yet. The owner
 deletes its line when the fix merges.
 
-- `374ea76` (zoomres), owner zoomres:
-  - **MED, older than this commit:** `looks_like_raw` accepts any TIFF, so `open_image` sends a `.tif` down the raw path.
-  - **MED:** Masking's edge measure (`blur + 0.02` on linear raw) depends on exposure.
-  - The previous photo's sharpen default can be saved onto the next photo during its decode.
-  - The default 25 is written in both Rust and JS, with no test that they agree.
-  - Not now: `crs:Sharpness` isn't read or written.
 
 
 
