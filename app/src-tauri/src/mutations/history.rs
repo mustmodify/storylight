@@ -444,6 +444,11 @@ mod tests {
 
         edit(&c, "m2", Some(&x), None); // dissolve x
         assert_eq!(pos(Element::Photo("a.cr3".into())), Some(x_at), "a dissolved photo stays where its pile was");
+        assert_eq!(
+            [pos(Element::Photo("b.cr3".into())), pos(Element::Photo("c.cr3".into()))],
+            [Some(x_at + 1), Some(x_at + 2)],
+            "...its pile-mates just after it, in the pile's order (no ties)"
+        );
 
         let z = edit(&c, "m3", None, Some(&["a.cr3", "b.cr3"])).unwrap();
         assert_eq!(pos(Element::Pile(z)), Some(x_at), "a pile stacked from those photos stays there too");

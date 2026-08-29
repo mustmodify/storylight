@@ -2908,15 +2908,28 @@ fn top_position_of_photo(conn: &rusqlite::Connection, photo: i64) -> Result<Opti
 }
 
 /// Before a pile is deleted, its photos become loose where it was, so a
-/// dissolve leaves them in its place rather than at the end of the grid.
+/// dissolve leaves them in its place rather than at the end of the grid: in
+/// the pile's own order, one apart from the pile's slot up, so no two tie
+/// (the pile's neighbours are [`ORDER_GAP`] away).
 fn loosen_pile(conn: &rusqlite::Connection, pile_id: i64) -> Result<()> {
     let pos = pile_position(conn, pile_id)?;
-    conn.execute(
-        "UPDATE entries SET parent_kind='collection',
-           parent_id=(SELECT collection_id FROM piles WHERE id=?1), position=?2
-         WHERE parent_kind='pile' AND parent_id=?1",
-        params![pile_id, pos],
-    )?;
+    let members: Vec<i64> = {
+        let mut st = conn.prepare(
+            "SELECT child_id FROM entries WHERE parent_kind='pile' AND parent_id=?1 AND child_kind='photo'
+             ORDER BY position, rowid",
+        )?;
+        let v = st.query_map([pile_id], |r| r.get(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
+        v
+    };
+    for (i, photo) in members.iter().enumerate() {
+        let at = pos.map(|p| p + (i as i64).min(ORDER_GAP - 1));
+        conn.execute(
+            "UPDATE entries SET parent_kind='collection',
+               parent_id=(SELECT collection_id FROM piles WHERE id=?1), position=?3
+             WHERE child_kind='photo' AND child_id=?2",
+            params![pile_id, photo, at],
+        )?;
+    }
     Ok(())
 }
 
