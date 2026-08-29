@@ -14,7 +14,7 @@ Code first; docs-only merges are lower priority.
 
 ## Code
 
-- `0d74819` (one commit) Develop's default look: Adobe Standard by default, DCP slot by the shot's light, Lightroom's default tone measured from JW's export (base_tone.rs, display_encode), sRGB encode. TODO #167. Author: render-prep.
+- `43fcbdf` fixes for the 0d74819 review (#1-#6): base look only without a profile curve, default profile without waiting for the index, linear toe, calibrations blended, colour GPU test. Author: render-prep.
 
 ## Reviewed, findings being fixed
 
