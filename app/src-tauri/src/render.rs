@@ -1,12 +1,12 @@
-//! The render thread (TODO #166(a)). One thread owns the Develop viewport â€”
-//! the wgpu device, the swapchain and every texture â€” and everything that
+//! The render thread (TODO #166(a)). One thread owns the Develop viewport —
+//! the wgpu device, the swapchain and every texture — and everything that
 //! draws into it reaches it as a message on one channel. Nothing else touches
 //! the [`Viewport`], so there is no lock on it and the window thread never
-//! waits for the GPU (CONTRIBUTING Â§6b).
+//! waits for the GPU (CONTRIBUTING §6b).
 //!
 //! Sending never blocks (the channel is unbounded). Messages the UI needs no
-//! answer to â€” the viewport's rectangle, the crop tool, the zoom panes, the
-//! blanking clear before a decode â€” are sent and forgotten. Those whose answer
+//! answer to — the viewport's rectangle, the crop tool, the zoom panes, the
+//! blanking clear before a decode — are sent and forgotten. Those whose answer
 //! JS shows (`set_params`'s latency, `histogram`, an open's load stats) carry
 //! a oneshot the async command awaits with [`await_reply`]: that parks no
 //! thread, logs a slow answer after [`REPLY_SLOW`] and gives up after
@@ -21,10 +21,11 @@
 //! Nothing ends the thread but Quit. A panic while handling a batch is caught
 //! and logged: everyone waiting on that batch gets an error, not silence, and
 //! the viewport is replaced with a fresh one (the old one may be half-way
-//! through a load). A lost GPU device (a driver reset) replaces it too, and
-//! GPU errors are logged rather than panicking. Making a viewport is guarded
-//! the same way; if it fails, the next message tries again, backing off from
-//! 1 s to 30 s. Whenever a viewport is made after such trouble, the UI is told
+//! through a load). A lost GPU device (a driver reset) or a GPU error
+//! replaces it too, noticed within 2 s even while nothing is drawn. Making a
+//! viewport is guarded the same way; if it fails, or a replacement comes
+//! within 30 s of the last one, the next try waits, backing off from 1 s to
+//! 30 s. Whenever a viewport is made after such trouble, the UI is told
 //! (`viewport://reset`) and reopens the photo it shows.
 //!
 //! Window moves from this thread go through `SetWindowPos` with
@@ -182,7 +183,7 @@ pub const TIMED_OUT: &str = "render timed out";
 /// Wait for the render thread's answer without parking a thread. Logs a
 /// warning after [`REPLY_SLOW`] and keeps waiting; gives up after
 /// [`REPLY_GIVE_UP`] with an error in the log, so a wedged GPU shows up there
-/// rather than as a command that never returns (CONTRIBUTING Â§6b).
+/// rather than as a command that never returns (CONTRIBUTING §6b).
 pub async fn await_reply<R>(what: &str, rx: oneshot::Receiver<Result<R, String>>) -> Result<R, String> {
     await_reply_within(what, rx, REPLY_SLOW, REPLY_GIVE_UP).await
 }
@@ -220,10 +221,9 @@ pub fn spawn_viewport(hwnd: isize, app: tauri::AppHandle) -> Render<Viewport> {
     spawn(move |w, h| {
         let t = Instant::now();
         let v = Viewport::new(hwnd, w, h)?;
-        v.on_gpu_error(|e| applog::error("render", &format!("GPU error: {e}")));
         applog::sys(&format!("GPU adapter: {}", v.adapter_info));
         if v.is_software {
-            applog::warn("perf", "GPU is a software/CPU adapter â€” the develop pipeline will be slow");
+            applog::warn("perf", "GPU is a software/CPU adapter — the develop pipeline will be slow");
         }
         applog::perf("viewport init (wgpu device + swapchain)", t.elapsed().as_secs_f64() * 1000.0, 800.0);
         Ok(v)
@@ -289,10 +289,18 @@ fn place_window(hwnd: isize, x: f64, y: f64, w: f64, h: f64) -> (u32, u32) {
     (pw as u32, ph as u32)
 }
 
-/// The first wait before trying again to make a target that failed; it
-/// doubles on each failure up to [`MAKE_BACKOFF_MAX`].
+/// The first wait before trying again to make a target that failed, or to
+/// replace one again soon after the last replacement; it doubles each time up
+/// to [`MAKE_BACKOFF_MAX`].
 const MAKE_BACKOFF_MIN: Duration = Duration::from_secs(1);
 const MAKE_BACKOFF_MAX: Duration = Duration::from_secs(30);
+/// A replacement this soon after the previous one waits out the back-off
+/// instead of happening at once: something keeps breaking new viewports (a
+/// persistent GPU error), and remaking one costs ~1 s of GPU work each time.
+const REPLACED_RECENTLY: Duration = Duration::from_secs(30);
+/// How often an idle thread checks for a lost device (a driver reset while
+/// nothing was being drawn) and retries a failed make.
+const IDLE_CHECK: Duration = Duration::from_secs(2);
 
 /// The thing drawn into, and how to get a new one. Making it, and dropping a
 /// broken one, can panic too (a driver in trouble); both are caught here, so
@@ -305,6 +313,7 @@ struct Keeper<T, M, R> {
     size: (u32, u32),
     next_try: Instant,
     backoff: Duration,
+    last_replace: Option<Instant>,
     /// There was trouble since the UI last had a target: tell it (`reset`)
     /// once a new one is made.
     tell: bool,
@@ -324,9 +333,14 @@ where
         let (w, h) = self.size;
         let made = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| (self.make)(w, h)));
         match made {
+            // Broken from the start (an error while configuring it).
+            Ok(Ok(t)) if t.lost().is_some() => {
+                let why = t.lost().unwrap_or_default();
+                drop_guarded(t);
+                self.failed(&why);
+            }
             Ok(Ok(t)) => {
                 self.target = Some(t);
-                self.backoff = MAKE_BACKOFF_MIN;
                 if std::mem::take(&mut self.tell) {
                     let reset = &mut self.reset;
                     if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| reset())).is_err() {
@@ -347,17 +361,40 @@ where
     }
 
     /// Throw the target away (it may be half-way through a change after a
-    /// panic, or its device is gone) and make a fresh one straight away.
+    /// panic, or its device is gone or erroring) and make a fresh one: at
+    /// once, unless the last replacement was recent, in which case after the
+    /// back-off.
     fn replace(&mut self) {
         if let Some(old) = self.target.take() {
             // The old device and textures go before the new ones are made.
-            if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(old))).is_err() {
-                applog::error("render", "dropping the broken viewport panicked");
-            }
+            drop_guarded(old);
         }
         self.tell = true;
-        self.next_try = Instant::now();
+        let now = Instant::now();
+        if self.last_replace.is_some_and(|t| now.duration_since(t) < REPLACED_RECENTLY) {
+            applog::warn("render", &format!("viewport replaced again within {REPLACED_RECENTLY:?}; next try in {:?}", self.backoff));
+            self.next_try = now + self.backoff;
+            self.backoff = (self.backoff * 2).min(MAKE_BACKOFF_MAX);
+        } else {
+            self.backoff = MAKE_BACKOFF_MIN;
+            self.next_try = now;
+        }
+        self.last_replace = Some(now);
         self.ensure();
+    }
+
+    /// Replace the target if it can no longer draw.
+    fn check(&mut self) {
+        if let Some(why) = self.target.as_ref().and_then(|t| t.lost()) {
+            applog::error("render", &format!("{why}; replacing the viewport"));
+            self.replace();
+        }
+    }
+}
+
+fn drop_guarded<T>(t: T) {
+    if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(t))).is_err() {
+        applog::error("render", "dropping a broken viewport panicked");
     }
 }
 
@@ -398,6 +435,7 @@ where
         size: (1, 1),
         next_try: Instant::now(),
         backoff: MAKE_BACKOFF_MIN,
+        last_replace: None,
         tell: false,
     };
     k.ensure();
@@ -406,20 +444,28 @@ where
     loop {
         let first = match carry.take() {
             Some(m) => m,
-            None => match rx.recv() {
+            None => match rx.recv_timeout(IDLE_CHECK) {
                 Ok(m) => m,
-                Err(_) => return,
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    // Nothing to draw: still notice a driver reset, and retry
+                    // a failed make, so the UI is told without waiting for
+                    // someone to touch a slider.
+                    k.check();
+                    k.ensure();
+                    continue;
+                }
+                Err(mpsc::RecvTimeoutError::Disconnected) => return,
             },
         };
         let mut batch = vec![first];
         while let Ok(m) = rx.try_recv() {
             batch.push(m);
         }
-        if let Some(why) = k.target.as_ref().and_then(|t| t.lost()) {
-            applog::error("render", &format!("GPU device lost ({why}); replacing the viewport"));
-            k.replace();
+        // Shutting down: don't build a device on the way out.
+        if !batch.iter().any(|m| matches!(m, Msg::Quit)) {
+            k.check();
+            k.ensure();
         }
-        k.ensure();
         let mut quit = false;
         let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             apply_batch(batch, &mut k.target, &mut place, &mut k.size, &mut s, &mut quit)
@@ -547,6 +593,15 @@ fn apply_batch<T, P>(
                 let queue_ms = sent.elapsed().as_millis();
                 let t0 = Instant::now();
                 match t.load(decoded.as_deref(), &path) {
+                    // Overtaken while loading: a newer open, or the command
+                    // gave up waiting (a load that slow is why it gives up).
+                    // The UI has moved on without this photo's edit, so it
+                    // must not paint it.
+                    Ok(_) if OPEN_GEN.load(SeqCst) != gen => {
+                        t.clear();
+                        p.dirty = true;
+                        let _ = reply.send(Err(SUPERSEDED.into()));
+                    }
                     Ok(stats) => {
                         // The stored edit before the first visible paint, so
                         // the photo opens looking the way it was left. The UI
@@ -668,6 +723,10 @@ mod tests {
             if path == "panic" {
                 panic!("load panicked");
             }
+            if path == "overtaken" {
+                // A newer open, or the command giving up, while this loads.
+                OPEN_GEN.fetch_add(1, SeqCst);
+            }
             self.log.push(format!("load {path}"));
             Ok(7)
         }
@@ -718,6 +777,12 @@ mod tests {
                     Some("panic") => {
                         l.push("make panicked");
                         panic!("make panicked");
+                    }
+                    Some("broken") => {
+                        // Made, but already erroring (a failed configure).
+                        l.push(format!("make broken {w}x{h}"));
+                        lost2.store(true, SeqCst);
+                        return Ok(Fake { log: l.clone(), render_ms, lost: lost2.clone() });
                     }
                     _ => {}
                 }
@@ -829,6 +894,78 @@ mod tests {
         assert!(wait(params(&r, 1.0)).is_ok());
         let l = log.take();
         assert_eq!(l[..2], ["make 10x10", "reset"], "{l:?}");
+    }
+
+    /// An open overtaken while its load runs (a newer open, or the command
+    /// giving up at 60 s) doesn't apply its stored edit or paint: the UI has
+    /// moved on without it.
+    #[test]
+    fn a_load_overtaken_while_loading_does_not_paint() {
+        let _g = gen_lock();
+        let (r, log) = start(0);
+        rect(&r, 10.0, 10.0);
+        let gen = OPEN_GEN.load(SeqCst);
+        let (tx, load) = oneshot::channel();
+        r.send(Msg::Load { gen, path: "overtaken".into(), decoded: None, edit: edit(5.0), sent: Instant::now(), reply: tx });
+        assert_eq!(wait(load).err().as_deref(), Some(SUPERSEDED), "review of d3cb479 #1");
+        let l = log.take();
+        let i = l.iter().position(|s| s == "load overtaken").unwrap();
+        assert!(!l[i..].contains(&"apply 5".to_string()), "its stored edit is not applied: {l:?}");
+        assert!(l[i..].contains(&"clear".to_string()), "{l:?}");
+    }
+
+    /// A target that is broken from the start is not used: it counts as a
+    /// failed make (review of 83d23dd #3).
+    #[test]
+    fn a_target_broken_from_the_start_is_not_used() {
+        let ((r, log), _) = start_with(0, &["broken"]);
+        assert!(wait(params(&r, 1.0)).is_err());
+        after_backoff();
+        assert!(wait(params(&r, 1.0)).is_ok());
+        let l = log.take();
+        assert_eq!(l[..3], ["make broken 1x1", "make 1x1", "reset"], "{l:?}");
+    }
+
+    /// Something that breaks every new viewport (a persistent GPU error)
+    /// doesn't remake one per frame: a second replacement soon after the
+    /// first waits out the back-off (review of 83d23dd #3).
+    #[test]
+    fn replacing_again_soon_waits() {
+        let ((r, log), lost) = start_with(0, &[]);
+        rect(&r, 10.0, 10.0);
+        assert!(wait(params(&r, 1.0)).is_ok());
+        lost.store(true, SeqCst);
+        assert!(wait(params(&r, 2.0)).is_ok(), "the first replacement is at once");
+        lost.store(true, SeqCst);
+        assert!(wait(params(&r, 3.0)).is_err(), "the second waits");
+        after_backoff();
+        assert!(wait(params(&r, 4.0)).is_ok());
+        let makes = log.take().iter().filter(|s| s.starts_with("make")).count();
+        assert_eq!(makes, 3, "start + two replacements");
+    }
+
+    /// A driver reset while nothing is being drawn is noticed without a
+    /// message, and the UI told (review of 83d23dd #5).
+    #[test]
+    fn an_idle_lost_device_is_noticed() {
+        let ((r, log), lost) = start_with(0, &[]);
+        rect(&r, 10.0, 10.0);
+        assert!(wait(params(&r, 1.0)).is_ok());
+        log.take();
+        lost.store(true, SeqCst);
+        std::thread::sleep(IDLE_CHECK + Duration::from_millis(500));
+        let l = log.take();
+        assert_eq!(l[..2], ["make 10x10", "reset"], "{l:?}");
+    }
+
+    /// Quit never builds a device on the way out (review of 83d23dd #5).
+    #[test]
+    fn quit_builds_nothing() {
+        let ((r, log), _) = start_with(0, &["fail"]);
+        after_backoff(); // a make would be due now
+        r.send(Msg::Quit);
+        std::thread::sleep(IDLE_CHECK + Duration::from_millis(500));
+        assert_eq!(log.take(), ["make failed"]);
     }
 
     /// A lost device (a driver reset) is replaced before the next message is
@@ -1003,7 +1140,7 @@ mod tests {
     }
 
     /// The cost of going through the thread instead of calling directly:
-    /// message there, render, answer back. Printed for the record (Â§6b:
+    /// message there, render, answer back. Printed for the record (§6b:
     /// measured, not assumed); asserted only loosely.
     #[test]
     fn round_trip_cost() {
@@ -1016,7 +1153,7 @@ mod tests {
             let _ = wait(params(&r, i as f32));
         }
         let us = t.elapsed().as_secs_f64() * 1e6 / n as f64;
-        eprintln!("render thread round trip: {us:.1} Âµs per message (fake render, no GPU)");
+        eprintln!("render thread round trip: {us:.1} µs per message (fake render, no GPU)");
         assert!(us < 2000.0);
     }
 }

@@ -3131,6 +3131,11 @@ async function loadDevelopPhoto(path) {
   currentDevelopPath = path;
   resetDevelop(); // also resets zoom: every photo starts on a full easel
   statsEl.textContent = "Decoding…";
+  // An open is about a second. Past this, say it is still going rather than
+  // look stuck; the app gives up at a minute (render.rs REPLY_GIVE_UP).
+  const slow = setTimeout(() => {
+    if (path === currentDevelopPath && statsEl.textContent === "Decoding…") statsEl.textContent = "Still opening…";
+  }, OPEN_SLOW_MS);
   try {
     const res = await invoke("open_image", { path });
     if (path !== currentDevelopPath) return; // user moved on while this was decoding
@@ -3146,8 +3151,12 @@ async function loadDevelopPhoto(path) {
     // even when it is this same photo (A, B, A; a profile switch mid-open).
     if (e === OPEN_SUPERSEDED) return;
     if (path === currentDevelopPath) statsEl.textContent = `Open failed: ${e}`;
+  } finally {
+    clearTimeout(slow);
   }
 }
+
+const OPEN_SLOW_MS = 10000;
 
 /// What `open_image` rejects with when a newer open overtook it (SUPERSEDED
 /// in main.rs). Not a failure; callers drop it silently.

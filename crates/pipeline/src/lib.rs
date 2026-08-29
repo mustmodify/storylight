@@ -1352,7 +1352,8 @@ pub struct Viewport {
     /// True when wgpu fell back to a CPU/software adapter — a slow path worth a
     /// warning in the logs.
     pub is_software: bool,
-    /// Set by the device-lost callback: see [`Viewport::lost`].
+    /// Set by the device-lost and uncaptured-error callbacks: see
+    /// [`Viewport::lost`].
     lost: std::sync::Arc<std::sync::Mutex<Option<String>>>,
 }
 
@@ -1402,6 +1403,25 @@ impl Viewport {
             .using_resolution(adapter.limits()),
             ..Default::default()
         }))?;
+
+        // Trouble from here on is recorded, not panicked on: a lost device (a
+        // driver reset) or an uncaptured error (a failed configure, a
+        // validation error) leaves this viewport unable to draw, and the owner
+        // replaces it (`lost`). The first reason is kept.
+        let lost: std::sync::Arc<std::sync::Mutex<Option<String>>> = Default::default();
+        let note = {
+            let lost = lost.clone();
+            move |why: String| {
+                if let Ok(mut l) = lost.lock() {
+                    l.get_or_insert(why);
+                }
+            }
+        };
+        {
+            let note = note.clone();
+            device.on_uncaptured_error(Box::new(move |e| note(format!("GPU error: {e}"))));
+        }
+        device.set_device_lost_callback(move |reason, msg| note(format!("device lost ({reason:?}): {msg}")));
 
         let caps = surface.get_capabilities(&adapter);
         let format = caps
@@ -1461,16 +1481,6 @@ impl Viewport {
             })
             .create_view(&Default::default());
 
-        let lost = std::sync::Arc::new(std::sync::Mutex::new(None));
-        {
-            let lost = lost.clone();
-            device.set_device_lost_callback(move |reason, msg| {
-                if let Ok(mut l) = lost.lock() {
-                    *l = Some(format!("{reason:?}: {msg}"));
-                }
-            });
-        }
-
         Ok(Self {
             lost,
             surface,
@@ -1502,15 +1512,9 @@ impl Viewport {
         })
     }
 
-    /// Where GPU errors go: each error wgpu would otherwise panic on (a failed
-    /// configure, a validation error). Runs on whatever thread wgpu reports
-    /// from.
-    pub fn on_gpu_error(&self, on_error: impl Fn(String) + Send + Sync + 'static) {
-        self.device.on_uncaptured_error(Box::new(move |e| on_error(e.to_string())));
-    }
-
-    /// Why the GPU device was lost (a driver reset, the GPU removed), if it
-    /// was. A lost viewport draws nothing and must be replaced.
+    /// Why this viewport can no longer draw, if it can't: its GPU device was
+    /// lost (a driver reset, the GPU removed) or hit an error wgpu would
+    /// otherwise panic on. It must be replaced.
     pub fn lost(&self) -> Option<String> {
         self.lost.lock().ok().and_then(|l| l.clone())
     }

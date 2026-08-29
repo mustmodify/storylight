@@ -11,7 +11,7 @@ tauri-build = { version = "2", features = [] }
 tauri = { version = "2", features = [] }
 tauri-plugin-dialog = "2"
 # One GUI instance at a time: a second launch focuses the running window and
-# exits, instead of a second orphaned process. Only engages on the GUI path â€”
+# exits, instead of a second orphaned process. Only engages on the GUI path —
 # `--mcp` returns before the Tauri builder, so MCP subprocesses are unaffected.
 tauri-plugin-single-instance = "2"
 serde = { version = "1", features = ["derive"] }

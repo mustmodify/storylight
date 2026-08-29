@@ -849,6 +849,29 @@
       results.push({ name: "Detail defaults (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
+    // --- a slow open says so (review of 83d23dd #4) --------------------------
+    try {
+      showView("develop");
+      const real = CANNED.open_image;
+      Object.defineProperty(CANNED, "open_image", {
+        configurable: true,
+        enumerable: true,
+        get: () => new Promise(() => {}), // never replies
+      });
+      const realTimeout = window.setTimeout;
+      window.setTimeout = (fn, ms, ...a) => realTimeout(fn, Math.min(ms || 0, 20), ...a);
+      loadDevelopPhoto("E:/slow-open.cr3"); // not awaited: it never finishes
+      window.setTimeout = realTimeout;
+      await new Promise((r) => setTimeout(r, 60));
+      ok("an open still going after a while says 'Still opening'", /Still opening/.test(statsEl.textContent), statsEl.textContent);
+      Object.defineProperty(CANNED, "open_image", { configurable: true, enumerable: true, writable: true, value: real });
+      await loadDevelopPhoto("E:/after-slow.cr3");
+      ok("...and a normal open doesn't", !/Still opening/.test(statsEl.textContent), statsEl.textContent);
+      showView("library");
+    } catch (e) {
+      results.push({ name: "slow open (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
     // --- a rebuilt viewport gets its photo back (TODO #166(a)) --------------
     try {
       showView("develop");

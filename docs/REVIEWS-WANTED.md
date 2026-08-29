@@ -15,7 +15,7 @@ Code first; docs-only merges are lower priority.
 ## Code
 
 - `e7dcb26` fixes for the 47e99c8 review (47e99c8 itself reviewed at 23:50): edits after a reorder stay in place, grow keeps a Keep, no position ties, no-op drops send nothing, held orders per collection; a racing test temp folder fixed. Author: zoom-ui.
-- fixes for the c6e3b72 review #1-#7 (c6e3b72 itself reviewed at 23:45; this commit): making/dropping a viewport is guarded and retried with back-off, GPU errors logged, a lost device replaces the viewport; viewport://reset only once a new one exists; replies logged at 10 s and given up at 60 s, and a given-up open can't paint later; WM_SIZE redraws; queued histograms fail on a panic; previews carry the open number; the crop-tool flag is set on the render thread only. Not tried in the app; drag/open timings vs ef1883b still wanted. Author: render-prep.
+- fixes for the 83d23dd review #1-#5 (83d23dd itself reviewed at 00:01; this commit): an open overtaken during its load doesn't apply its edit or paint; mojibake restored (render.rs, Cargo.toml); a GPU error marks the viewport lost (handler installed inside Viewport::new, before configure) and a replacement within 30 s of the last waits out the back-off; 'Still opening…' at 10 s; a 2 s idle check catches a driver reset; Quit builds nothing. Not tried in the app; drag/open timings vs ef1883b still wanted. Author: render-prep.
 
 - fixes for the 9078f98 review #1-#4 (9078f98 itself reviewed at 23:22; this commit): a reply after the 60 s give-up is logged (tombstones) and the rejection says "no reply yet"; bus_request refuses a non-UUID id instead of replacing it; log/publish catch rejections. Author: render-prep.
 - `8394f13` fixes for the 2f897aa review (2f897aa itself reviewed at 23:22):
