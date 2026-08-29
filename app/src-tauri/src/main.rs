@@ -112,7 +112,9 @@ fn decode_for_cache(
     let _inflight = Inflight { cache: cache.clone(), path: path.to_string() };
     let d = std::sync::Arc::new(decode_guarded(path, None)?);
     let mut c = cache.lock().unwrap_or_else(|e| e.into_inner());
-    if c.epoch == epoch {
+    // A provisional decode (the profile index wasn't ready) isn't kept: the
+    // next open should pick up the real default profile.
+    if c.epoch == epoch && !d.is_provisional() {
         c.insert(path.to_string(), d.clone());
     }
     Ok(d)
@@ -899,9 +901,10 @@ pub(crate) struct DevelopEdit {
     /// 0..3, clockwise.
     rotate_quarters: i32,
     /// The colour profile this photo was last developed with (#124), e.g.
-    /// "Camera" or an Adobe `.dcp` name. `None` means "whatever the camera's
-    /// own measured profile is", which is also what every edit stored before
-    /// this field existed deserializes to.
+    /// "Camera neutral" or an Adobe `.dcp` name. `None` means the default
+    /// profile (Adobe Standard when installed, else the camera's own matrix;
+    /// `storylight_pipeline::color::DEFAULT_PROFILE`), which is also what every
+    /// edit stored before this field existed deserializes to.
     ///
     /// It rides in the develop-edit blob rather than a `photos` column because
     /// that is additive (no migration) and reaches the XMP sidecar for free —

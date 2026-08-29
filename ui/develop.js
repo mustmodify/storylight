@@ -345,8 +345,9 @@ function noteProfile(res) {
   // The profile REMEMBERED for this photo (#124), which is not the same as the
   // one it just rendered with: `currentProfile` is always set, while this is
   // null until the user has picked one deliberately. Keeping null meaningful
-  // is the point — it means "whatever the camera's own measured profile is",
-  // so a photo nobody chose a profile for still benefits if that default ever
+  // is the point — it means "the default profile" (Adobe Standard when it is
+  // installed, else the camera's own matrix), so a photo nobody chose a
+  // profile for still benefits if that default ever
   // improves. Read from the stored edit on every open so it can never carry
   // the previous photo's choice onto this one.
   developState.profile = res?.edit?.profile ?? null;

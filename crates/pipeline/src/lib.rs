@@ -453,9 +453,29 @@ pub struct DecodedRaw {
     profile_name: String,
     profiles_available: Vec<String>,
     profiles_pending: bool,
+    /// Rendered with the camera's matrix only because the profile index wasn't
+    /// ready and the default profile couldn't be found without it.
+    provisional: bool,
+    /// Gets the default look (base_tone.rs): the profile has no tone curve of
+    /// its own.
+    base_look: bool,
     camera_model: String,
     decode_ms: f32,
     profile_ms: f32,
+}
+
+/// Whether a raw developed through prof gets the default look: only when the
+/// profile has no tone curve of its own (that one is applied in the demosaic).
+fn gets_base_look(prof: &color::ColorProfile) -> bool {
+    prof.look.as_ref().map_or(true, |l| l.tone_curve.is_none())
+}
+
+impl DecodedRaw {
+    /// Not one to cache: a later decode, once the profile index is ready, may
+    /// use a different profile.
+    pub fn is_provisional(&self) -> bool {
+        self.provisional
+    }
 }
 
 /// The picker's list: the camera's own profile first, then every DCP for the
@@ -939,6 +959,9 @@ struct ImagePlane {
     /// Decoded from a raw: the working image is half resolution, two
     /// photosites per texel. False for a JPEG/TIFF/PNG, one pixel per texel.
     raw: bool,
+    /// Shown with the default look (base_tone.rs): a raw whose profile has no
+    /// tone curve of its own. A JPEG was finished by whatever made it.
+    base_look: bool,
 }
 
 /// Part of the sensor demosaiced at full resolution, for panes that show the
@@ -1466,10 +1489,11 @@ impl Viewport {
         let model = format!("{} {}", raw.clean_make, raw.clean_model);
         let camera_by_name = profile == Some(color::CAMERA_NEUTRAL);
         let wanted = profile.filter(|n| *n != color::CAMERA_NEUTRAL);
-        // Only a named DCP needs the index for its pixels; the default does
-        // not, so it takes whatever the index has *now* and never waits for
-        // the startup scan (see `dcp::for_camera_if_ready`). The picker learns
-        // the rest later via `profiles_pending`.
+        // Only a named DCP waits for the index. The default takes whatever the
+        // index has *now*, and before the startup scan finishes it reads the
+        // camera's Adobe Standard directly (one file), so no open waits for the
+        // scan (see `dcp::for_camera_if_ready`). The picker learns the rest
+        // later via `profiles_pending`.
         let (available, profiles_pending) = if wanted.is_some() {
             (dcp::for_camera(&model), false)
         } else {
@@ -1478,14 +1502,28 @@ impl Viewport {
                 None => (Default::default(), true),
             }
         };
-        // A DCP's daylight or tungsten calibration, whichever is nearer the
-        // shot's light (Dcp::slot_for).
         let name = wanted.or((!camera_by_name).then_some(color::DEFAULT_PROFILE));
+        let path_for = |n: &str| {
+            available.get(n).cloned().or_else(|| {
+                (profiles_pending && n == color::DEFAULT_PROFILE).then(|| dcp::adobe_standard_direct(&model)).flatten()
+            })
+        };
+        // Blended between the DCP's tungsten and daylight calibrations for the
+        // shot's light, as the DNG spec does.
         let chosen = name.and_then(|n| {
-            let d = dcp::read(available.get(n)?).ok()?;
-            color::ColorProfile::from_dcp(&d, d.slot_for(color::daylight_weight(&raw)))
+            let d = dcp::read(&path_for(n)?).ok()?;
+            color::ColorProfile::from_dcp_for_light(&d, color::daylight_weight(&raw))
         });
+        // The camera's matrix only because the profile couldn't be found yet:
+        // the next open, once the index is ready, may well differ, so this
+        // decode is not one to keep (`DecodedRaw::is_provisional`).
+        let provisional = chosen.is_none() && name.is_some() && profiles_pending;
         let prof = chosen.unwrap_or_else(|| color::camera_neutral(&raw));
+        // The look's tone: Lightroom's default (base_tone.rs) unless the
+        // profile carries a tone curve of its own, which the demosaic already
+        // applies. Camera Standard and the other camera-matching profiles do;
+        // Adobe Standard and the camera's matrix don't.
+        let base_look = gets_base_look(&prof);
         let profile_names = profile_names(available);
         let profile_ms = t_profile.elapsed().as_secs_f32() * 1000.0;
         let (look_data, _) = pack_look(&prof);
@@ -1510,6 +1548,8 @@ impl Viewport {
             profile_name: prof.name.clone(),
             profiles_available: profile_names,
             profiles_pending,
+            provisional,
+            base_look,
             camera_model: model,
             decode_ms,
             profile_ms,
@@ -1679,6 +1719,7 @@ impl Viewport {
             orientation,
             sensor: d.bayer_2x2.then(|| (bayer_tex, d.uniform)),
             raw: true,
+            base_look: d.base_look,
         });
         self.detail = None;
         self.detail_refused = None;
@@ -1825,7 +1866,7 @@ impl Viewport {
                 wgpu::BindGroupEntry { binding: 3, resource: self.histogram.buckets_buf.as_entire_binding() },
             ],
         }));
-        self.image = Some(ImagePlane { texture, view, width: w, height: h, orientation, sensor: None, raw: false });
+        self.image = Some(ImagePlane { texture, view, width: w, height: h, orientation, sensor: None, raw: false, base_look: false });
         self.detail = None;
         self.detail_refused = None;
         self.show_preview = false;
@@ -2071,7 +2112,7 @@ impl Viewport {
                     | ((p.flip_v as i32) << 1)
                     | ((p.crop_overlay as i32) << 2)
                     | (((p.crop_guide & 3) as i32) << 3)
-                    | ((self.is_raw() as i32) << 5),
+                    | ((self.image.as_ref().is_some_and(|i| i.base_look) as i32) << 5),
             )
         };
         let data: [f32; PARAMS_FLOATS] = [
@@ -2509,6 +2550,20 @@ mod tests {
         sharpen: [f32; 4],
         flags: i32,
     ) -> Vec<f32> {
+        let rgb: Vec<[f32; 3]> = grey.iter().map(|&g| [g; 3]).collect();
+        render_rgb_flags(device, queue, &rgb, w, h, sharpen, flags).into_iter().map(|p| p[0]).collect()
+    }
+
+    /// The same over a colour image: linear RGB in, linear RGB out.
+    fn render_rgb_flags(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        rgb: &[[f32; 3]],
+        w: u32,
+        h: u32,
+        sharpen: [f32; 4],
+        flags: i32,
+    ) -> Vec<[f32; 3]> {
         let format = wgpu::TextureFormat::Rgba16Float;
         let (layout, pipeline) = display_pipeline(device, format);
         let texture = |label, usage| {
@@ -2525,7 +2580,7 @@ mod tests {
         };
         let img = texture("test-img", wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST);
         let pixels: Vec<half::f16> =
-            grey.iter().flat_map(|&g| [g, g, g, 1.0]).map(half::f16::from_f32).collect();
+            rgb.iter().flat_map(|&[r, g, b]| [r, g, b, 1.0]).map(half::f16::from_f32).collect();
         queue.write_texture(
             img.as_image_copy(),
             bytemuck::cast_slice(&pixels),
@@ -2621,11 +2676,30 @@ mod tests {
         for y in 0..h {
             let row = &mapped[(y * padded) as usize..(y * padded + row_bytes) as usize];
             for px in bytemuck::cast_slice::<u8, half::f16>(row).chunks_exact(4) {
-                let v = px[0].to_f32();
-                out.push(if v <= 0.040_45 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) });
+                let dec = |v: f32| if v <= 0.040_45 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) };
+                out.push([dec(px[0].to_f32()), dec(px[1].to_f32()), dec(px[2].to_f32())]);
             }
         }
         out
+    }
+
+    /// A profile with its own tone curve (Camera Standard and the other
+    /// camera-matching DCPs) must not get the default look on top: two
+    /// S-curves (review of 0d74819 #1).
+    #[test]
+    fn only_profiles_without_their_own_curve_get_the_default_look() {
+        let neutral = color::ColorProfile::passthrough();
+        assert!(gets_base_look(&neutral), "the camera's matrix has no curve");
+        let mut with_curve = dcp::Dcp {
+            illuminant: [Some(21), None],
+            forward_matrix: [Some([[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]), None],
+            ..Default::default()
+        };
+        let plain = color::ColorProfile::from_dcp(&with_curve, 0).expect("profile");
+        assert!(gets_base_look(&plain), "a DCP without a curve, like Adobe Standard");
+        with_curve.tone_curve = Some(vec![[0.0, 0.0], [0.5, 0.6], [1.0, 1.0]]);
+        let curved = color::ColorProfile::from_dcp(&with_curve, 0).expect("profile");
+        assert!(!gets_base_look(&curved), "a DCP with its own curve");
     }
 
     /// The shader's default look for a raw (geom.w bit 5) is the CPU's
@@ -2649,6 +2723,18 @@ mod tests {
         }
         // The point of it: a stop above white still has room.
         assert!(toned[values.len() - 2] < 1.0 && toned[values.len() - 3] < toned[values.len() - 2]);
+
+        // Colour too: the hue-keeping middle channel and the ProPhoto round
+        // trip, which a grey never exercises.
+        let colours = [[0.30, 0.12, 0.05], [0.05, 0.20, 0.08], [0.6, 0.9, 1.6], [0.02, 0.03, 0.12]];
+        let got = render_rgb_flags(&device, &queue, &colours, colours.len() as u32, 1, [0.0; 4], 1 << 5);
+        for (c, g) in colours.iter().zip(&got) {
+            let want = base_tone::apply(*c);
+            for k in 0..3 {
+                let (a, b) = (base_tone::srgb_encode(g[k]), base_tone::srgb_encode(want[k]));
+                assert!((a - b).abs() < 1.5 / 255.0, "{c:?} channel {k}: gpu {a} cpu {b}");
+            }
+        }
     }
 
     /// Sharpening puts a dark and a light band either side of an edge, leaves

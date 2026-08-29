@@ -123,9 +123,15 @@ the file: the profile is baked into the working image at load.
 
 A raw opens with **Adobe Standard** when it is installed for the camera
 (`color::DEFAULT_PROFILE`; Lightroom's own default), else the camera's matrix,
-which is also what "Camera neutral" asks for by name. A DCP carries a tungsten
-and a daylight calibration; `Dcp::slot_for` picks the one nearer the shot's
-light from `color::daylight_weight` (the nearer one, not the DNG spec's blend).
+which is also what "Camera neutral" asks for by name. The default never waits
+for the startup scan of every profile: before the index is ready it reads the
+camera's Adobe Standard directly from where Adobe installs it
+(`dcp::adobe_standard_direct`), and if even that fails the photo renders with
+the camera's matrix and that decode is marked provisional, so the decode-ahead
+cache doesn't keep it. A DCP carries a tungsten and a daylight calibration;
+`ColorProfile::from_dcp_for_light` blends the two (matrices and hue/saturation
+maps, linear in mireds) for the shot's light from `color::daylight_weight`, as
+the DNG spec does.
 
 ## The default look (display encode)
 
@@ -137,14 +143,25 @@ rendering, measured**: a curve from scene-linear to display-linear luminance
 that lifts the midtones about a stop and rolls roughly 1.3 stops of highlight
 headroom smoothly into white instead of clipping it (a bright sky stays blue).
 It runs after every edit, in linear ProPhoto with the hue kept (the DNG SDK's
-`RefBaselineRGBTone`), then the sRGB encode. Raws only (`geom.w` bit 5): a JPEG
-is decoded with the sRGB curve and round-trips exactly.
+`RefBaselineRGBTone`), then the sRGB encode. Only for a raw whose profile has no
+tone curve of its own (`geom.w` bit 5, `gets_base_look`): Adobe Standard and
+the camera's matrix get it; Camera Standard and the other camera-matching
+DCPs carry their own curve, which the demosaic already applies. A JPEG is
+decoded with the sRGB curve and round-trips exactly. Below 2^-8 the curve is a
+straight line through black (the export's data there was noise).
+
+Every raw changes look with this, including photos already edited under the
+old one: one brightened to make up for the dull look will now be about a stop
+too bright. The Highlights/Shadows/Whites/Blacks weights were tuned under the
+plain gamma and haven't been re-tuned. The profile's `BaselineExposureOffset`
+and `DefaultBlackRender` are read (`Dcp`) but not applied: the measured curve
+already holds the R5's baseline, and another camera needs its own measurement.
 
 The curve is @crates/pipeline/src/base_tone.rs, fitted by
 `examples/lr_calibrate.rs` from a Lightroom export of one R5 frame, matched
 percentile by percentile against our linear Adobe Standard render (so no pixel
 has to line up); it includes the R5's baseline exposure. On that frame: mean
-brightness today 83, the new look 105, Lightroom 101 (0-255); saturation 0.346
+brightness today 83, the new look 104, Lightroom 101 (0-255); saturation 0.357
 against Lightroom's 0.356, a little lower in the brightest areas. Adobe's older
 default curve (DNG SDK `acr3_default`, @crates/pipeline/src/acr3_curve.rs) is
 kept for comparison: it measured further from Lightroom than this one.

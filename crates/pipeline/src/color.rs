@@ -107,6 +107,16 @@ impl ColorProfile {
         })
     }
 
+    /// Build from a parsed Adobe profile for the shot's light: its two
+    /// calibrations blended ([`crate::dcp::Dcp::blended_for`]), or the nearer
+    /// one when they can't be blended.
+    pub fn from_dcp_for_light(d: &crate::dcp::Dcp, daylight_weight: f32) -> Option<Self> {
+        match d.blended_for(daylight_weight) {
+            Some(b) => Self::from_dcp(&b, 0),
+            None => Self::from_dcp(d, d.slot_for(daylight_weight)),
+        }
+    }
+
     /// Apply to one white-balanced camera pixel. The CPU demosaic uses this;
     /// the GPU shader does the same arithmetic in `demosaic.wgsl`. Keeping one
     /// definition is what stops the two paths drifting apart.

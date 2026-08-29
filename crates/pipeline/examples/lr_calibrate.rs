@@ -112,7 +112,7 @@ fn main() -> Result<()> {
     let raw = rawler::decode_file(std::path::Path::new(&raw_path))?;
     let model = format!("{} {}", raw.clean_make, raw.clean_model);
     let d = dcp::read(dcp::for_camera(&model).get("Adobe Standard").expect("Adobe Standard"))?;
-    let profile = ColorProfile::from_dcp(&d, d.slot_for(storylight_pipeline::color::daylight_weight(&raw))).expect("forward matrix");
+    let profile = ColorProfile::from_dcp_for_light(&d, storylight_pipeline::color::daylight_weight(&raw)).expect("forward matrix");
     let (lin, w, h) = demosaic_half_with(&raw, &profile)?;
     let ours: Vec<[f32; 3]> = lin.chunks_exact(3).map(|c| [c[0], c[1], c[2]]).collect();
 

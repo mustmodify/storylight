@@ -14,14 +14,18 @@
 //! with the hue kept ([`crate::acr3_curve::rgb_tone`]), after every edit and
 //! before the sRGB encode. Raws only: a JPEG was finished by whatever made it.
 //!
+//! Below 2^-8 the export's data is JPEG quantisation and noise, so the table
+//! there is a straight line through black that meets the measured curve at
+//! 2^-8 (the shadows keep their detail and black stays black).
+//!
 //! Re-measure for another camera, or if Lightroom's default changes. One frame
 //! of one camera is the evidence; see TODO #167.
 
 /// Output linear luminance at 64 inputs spaced evenly in stops, from 2^-12 to
 /// 2^2 (`BASE_TONE_MIN_STOP` .. `BASE_TONE_MAX_STOP`).
 pub const BASE_TONE: [f32; 64] = [
-    0.002147, 0.002278, 0.002386, 0.002464, 0.002539, 0.002616, 0.002671, 0.002692, 0.002698, 0.002704,
-    0.002709, 0.002715, 0.002720, 0.002726, 0.002741, 0.002798, 0.002923, 0.003125, 0.003422, 0.003861,
+    0.000214, 0.000249, 0.000291, 0.000340, 0.000396, 0.000462, 0.000539, 0.000629, 0.000733, 0.000856,
+    0.000998, 0.001164, 0.001358, 0.001584, 0.001848, 0.002156, 0.002515, 0.002933, 0.003422, 0.003861,
     0.004484, 0.005304, 0.006372, 0.007762, 0.009512, 0.011702, 0.014433, 0.017840, 0.022138, 0.027537,
     0.034285, 0.042662, 0.053073, 0.065994, 0.081802, 0.101080, 0.124627, 0.153431, 0.188982, 0.232158,
     0.282568, 0.339440, 0.401598, 0.466713, 0.531595, 0.594311, 0.653865, 0.709232, 0.759152, 0.802658,
@@ -110,6 +114,17 @@ mod tests {
         assert!(w > 0.9 && w < 0.97, "{w}");
         // ...and the stop above white still has somewhere to go.
         assert!(base_tone(2.0) > w);
+    }
+
+    /// No plateau and no lifted black in the deep shadows: the curve is
+    /// linear through black below 2^-8, so every stop down halves the output.
+    #[test]
+    fn the_deep_shadows_keep_their_detail() {
+        for s in [-14.0f32, -12.0, -10.5, -9.0] {
+            let (a, b) = (base_tone(s.exp2()), base_tone((s + 1.0).exp2()));
+            assert!((b / a - 2.0).abs() < 0.02, "stop {s}: {a} -> {b}");
+        }
+        assert!(srgb_encode(base_tone(1e-6)) < 1.0 / 255.0, "black stays black");
     }
 
     #[test]

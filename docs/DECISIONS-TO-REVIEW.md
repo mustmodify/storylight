@@ -254,8 +254,21 @@ JW asked to "finish 165". These are my calls.
   highlights Lightroom keeps). Reverse: in `display_encode`
   (pipeline_common.wgsl) drop the `base_tone` step, and set
   `color::DEFAULT_PROFILE` aside in `decode_raw`.
-- **A DCP's daylight or tungsten calibration is chosen by the shot's light.**
-  The app always used the first slot, which for Adobe Standard on the R5 is
-  tungsten, so daylight photos with an Adobe profile got the tungsten
-  colour transform. Now the nearer calibration; the DNG spec blends the two,
-  which is left for later. Reverse: `Dcp::slot_for` returning 0.
+- **A DCP's two calibrations (tungsten, daylight) are blended for the shot's
+  light**, as the DNG spec does (matrices and hue/saturation maps, linear in
+  mireds). The app used to take the first, tungsten, for every shot. Reverse:
+  `ColorProfile::from_dcp_for_light` calling `from_dcp(d, 0)`.
+- **"Camera neutral" keeps the default look.** It has no tone curve of its own,
+  like Adobe Standard, and Lightroom gives any curve-less profile its default
+  tone. Profiles that carry their own curve (Camera Standard, Landscape...) get
+  only that curve. Reverse: `gets_base_look` in crates/pipeline/src/lib.rs.
+- **The default profile never waits for the profile index.** Before the
+  startup scan finishes, the camera's Adobe Standard is read straight from
+  where Adobe installs it; if that fails, the photo shows with the camera's
+  matrix and that decode isn't cached, so the next open picks up Adobe
+  Standard. (The reviewer: a cold start can take ~70 s; UX first.) Reverse:
+  `dcp::adobe_standard_direct` in `decode_raw`.
+- **Photos you already edited change look too.** There's no "process version"
+  keeping old edits on the old look; one you brightened to make up for the
+  dull render will now look about a stop too bright. Your call whether that
+  needs a migration (few photos have Storylight edits so far).

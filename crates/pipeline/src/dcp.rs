@@ -218,14 +218,67 @@ pub struct Dcp {
     pub default_black_render: Option<u32>,
 }
 
+/// Colour temperature of an EXIF light source code, for the illuminants DCPs
+/// are calibrated under.
+fn illuminant_cct(code: u16) -> Option<f32> {
+    Some(match code {
+        17 | 3 => 2856.0, // Standard A, tungsten
+        20 => 5503.0,     // D55
+        21 => 6504.0,     // D65
+        22 => 7504.0,     // D75
+        23 => 5003.0,     // D50
+        1 => 5500.0,      // daylight
+        _ => return None,
+    })
+}
+
 impl Dcp {
+    /// This profile with its two calibrations blended for the shot's light,
+    /// as the DNG spec does: the forward and colour matrices and the
+    /// hue/saturation maps, interpolated linearly in mireds between the two
+    /// calibration illuminants, so slot 0 of the result is the blend.
+    /// `daylight_weight` is [`crate::color::daylight_weight`] (0 at Standard
+    /// A, 1 at D65). None when the profile has no usable pair.
+    pub fn blended_for(&self, daylight_weight: f32) -> Option<Dcp> {
+        let mired = |k: f32| 1.0e6 / k;
+        // The shot's light, back from the weight.
+        let shot = mired(2856.0) + daylight_weight.clamp(0.0, 1.0) * (mired(6504.0) - mired(2856.0));
+        let (c0, c1) = (illuminant_cct(self.illuminant[0]?)?, illuminant_cct(self.illuminant[1]?)?);
+        let (m0, m1) = (mired(c0), mired(c1));
+        if (m0 - m1).abs() < 1.0 {
+            return None;
+        }
+        // Weight of slot 1, clamped to the calibrated range.
+        let t = ((shot - m0) / (m1 - m0)).clamp(0.0, 1.0);
+        let mix_m = |a: Option<[[f32; 3]; 3]>, b: Option<[[f32; 3]; 3]>| match (a, b) {
+            (Some(a), Some(b)) => Some(std::array::from_fn(|i| std::array::from_fn(|j| a[i][j] * (1.0 - t) + b[i][j] * t))),
+            (a, b) => if t < 0.5 { a.or(b) } else { b.or(a) },
+        };
+        let mix_t = |a: &Option<Table>, b: &Option<Table>| match (a, b) {
+            (Some(a), Some(b)) if a.dims == b.dims => Some(Table {
+                dims: a.dims,
+                data: a.data.iter().zip(&b.data).map(|(x, y)| x * (1.0 - t) + y * t).collect(),
+            }),
+            (a, b) => if t < 0.5 { a.clone().or(b.clone()) } else { b.clone().or(a.clone()) },
+        };
+        let fm = mix_m(self.forward_matrix[0], self.forward_matrix[1]);
+        let cm = mix_m(self.color_matrix[0], self.color_matrix[1]);
+        let hsm = mix_t(&self.hue_sat_map[0], &self.hue_sat_map[1]);
+        let nearer = if t < 0.5 { self.illuminant[0] } else { self.illuminant[1] };
+        Some(Dcp {
+            forward_matrix: [fm, fm],
+            color_matrix: [cm, cm],
+            hue_sat_map: [hsm.clone(), hsm],
+            illuminant: [nearer, nearer],
+            ..self.clone()
+        })
+    }
+
     /// The illuminant slot nearer the shot's light, given its daylight weight
     /// (0 = tungsten, 1 = daylight; [`crate::color::daylight_weight`]). Slot
     /// order varies by profile, so it is read from the calibration
-    /// illuminants rather than assumed. The nearer slot, not a blend: the DNG
-    /// spec blends both the matrices and the hue/saturation maps, which is
-    /// more than this needs to stop rendering daylight through the tungsten
-    /// calibration.
+    /// illuminants rather than assumed. The fallback when [`Dcp::blended_for`]
+    /// can't blend.
     pub fn slot_for(&self, daylight_weight: f32) -> usize {
         // EXIF light sources: 17 Standard A and 3 Tungsten are the warm end.
         let warm = |s: usize| matches!(self.illuminant[s], Some(17) | Some(3));
@@ -519,6 +572,20 @@ pub fn for_camera(model: &str) -> HashMap<String, PathBuf> {
     index().get(&want).cloned().unwrap_or_default()
 }
 
+/// The camera's Adobe Standard profile found directly, by the path Adobe
+/// installs it at (`<search path>/Adobe Standard/<model> Adobe Standard.dcp`),
+/// without the index: one file read, so the default profile never waits for
+/// the startup scan of every profile (up to ~70 s cold). Checked against the
+/// camera model recorded inside the file, as [`for_camera`] matches.
+pub fn adobe_standard_direct(model: &str) -> Option<PathBuf> {
+    let want = model.trim().to_ascii_lowercase();
+    search_paths().into_iter().find_map(|dir| {
+        let p = dir.join("Adobe Standard").join(format!("{} Adobe Standard.dcp", model.trim()));
+        let d = read(&p).ok()?;
+        (d.camera_model.trim().to_ascii_lowercase() == want).then_some(p)
+    })
+}
+
 /// Like [`for_camera`], but never waits: `None` while the index is still being
 /// built. A photo open uses this when no DCP profile was asked for — the pixels
 /// come from the camera's own matrix then, and the index only fills the picker,
@@ -711,6 +778,32 @@ fn save_cache(cache: &Path, entries: &[(PathBuf, Entry)]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A tungsten/daylight pair blends smoothly with the light, so two shots
+    /// either side of the halfway point don't jump in colour (review of
+    /// 0d74819 #4).
+    #[test]
+    fn calibrations_blend_with_the_light() {
+        let m = |v: f32| [[v, 0.0, 0.0], [0.0, v, 0.0], [0.0, 0.0, v]];
+        let table = |v: f32| Some(Table { dims: [1, 1, 1], data: vec![v, v, v] });
+        let d = Dcp {
+            illuminant: [Some(17), Some(21)],
+            forward_matrix: [Some(m(1.0)), Some(m(2.0))],
+            hue_sat_map: [table(0.0), table(10.0)],
+            ..Default::default()
+        };
+        let at = |w: f32| {
+            let b = d.blended_for(w).expect("a pair blends");
+            (b.forward_matrix[0].unwrap()[0][0], b.hue_sat_map[0].as_ref().unwrap().data[0])
+        };
+        assert_eq!(at(0.0), (1.0, 0.0), "tungsten is the tungsten calibration");
+        assert_eq!(at(1.0), (2.0, 10.0), "daylight is the daylight one");
+        let (f, h) = at(0.5);
+        assert!(f > 1.0 && f < 2.0 && h > 0.0 && h < 10.0, "in between: {f} {h}");
+        // Continuous across the old hard switch at 0.5.
+        let (a, b) = (at(0.49).0, at(0.51).0);
+        assert!((b - a).abs() < 0.05, "{a} -> {b}");
+    }
 
     /// Finds a real Adobe profile if Lightroom is installed, so the tests below
     /// can skip cleanly on a machine without one rather than fail.
