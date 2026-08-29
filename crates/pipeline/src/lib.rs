@@ -206,6 +206,109 @@ impl Default for PipelineParams {
     }
 }
 
+/// The display shader's mapping from frame space (what a pane's `window` is
+/// in) to the working image's texture coordinates: crop, straighten, flips,
+/// then the orientation swizzle. Mirrors `fs_main` in display.wgsl, so Rust
+/// can tell which part of the image a pane shows.
+struct FrameGeometry {
+    crop: EffectiveCrop,
+    cos: f32,
+    sin: f32,
+    aspect: f32,
+    cropping: bool,
+    flip_h: bool,
+    flip_v: bool,
+    orientation: u32,
+}
+
+impl FrameGeometry {
+    /// `aspect` is the image's display aspect and `orientation` the composed
+    /// one, exactly as `render` hands them to the shader.
+    fn new(p: &PipelineParams, aspect: f32, orientation: u32) -> Self {
+        let th = p.straighten.to_radians();
+        FrameGeometry {
+            crop: p.effective_crop(aspect),
+            cos: th.cos(),
+            sin: th.sin(),
+            aspect: aspect.max(1e-6),
+            cropping: p.crop_overlay,
+            flip_h: p.flip_h,
+            flip_v: p.flip_v,
+            orientation,
+        }
+    }
+
+    fn to_image(&self, t: [f32; 2]) -> [f32; 2] {
+        let c = &self.crop;
+        let centre = [c.x + c.w * 0.5, c.y + c.h * 0.5];
+        let d = if self.cropping {
+            [t[0] - centre[0], t[1] - centre[1]]
+        } else {
+            [(t[0] - 0.5) * c.w, (t[1] - 0.5) * c.h]
+        };
+        let q = [d[0] * self.aspect, d[1]];
+        let q = [q[0] * self.cos - q[1] * self.sin, q[0] * self.sin + q[1] * self.cos];
+        let mut uv = [centre[0] + q[0] / self.aspect, centre[1] + q[1]];
+        if self.flip_h {
+            uv[0] = 1.0 - uv[0];
+        }
+        if self.flip_v {
+            uv[1] = 1.0 - uv[1];
+        }
+        let [x, y] = uv;
+        match self.orientation {
+            2 => [1.0 - x, y],
+            3 => [1.0 - x, 1.0 - y],
+            4 => [x, 1.0 - y],
+            5 => [y, x],
+            6 => [y, 1.0 - x],
+            7 => [1.0 - y, 1.0 - x],
+            8 => [1.0 - y, x],
+            _ => [x, y],
+        }
+    }
+
+    /// The part of the working image (origin + size, 0..1) a frame-space
+    /// window shows: the bounding box of its corners, which for a straightened
+    /// photo includes the slivers the rotation brings in at the sides.
+    fn image_rect(&self, win: [f32; 4]) -> [f32; 4] {
+        let [x, y, w, h] = win;
+        let corners = [[x, y], [x + w, y], [x, y + h], [x + w, y + h]].map(|t| self.to_image(t));
+        let lo = |i: usize| corners.iter().map(|c| c[i]).fold(f32::INFINITY, f32::min).clamp(0.0, 1.0);
+        let hi = |i: usize| corners.iter().map(|c| c[i]).fold(f32::NEG_INFINITY, f32::max).clamp(0.0, 1.0);
+        [lo(0), lo(1), hi(0) - lo(0), hi(1) - lo(1)]
+    }
+}
+
+/// `r` (origin + size, 0..1) in photosites over `extent`, grown by `margin`
+/// of its size on each side plus two photosites for the bilinear tap at its
+/// edge, and clipped to the sensor. None when nothing is left.
+fn sensor_rect(r: [f32; 4], extent: [u32; 2], margin: f32) -> Option<[u32; 4]> {
+    if r[2] <= 0.0 || r[3] <= 0.0 {
+        return None;
+    }
+    let [ew, eh] = extent.map(|e| e as f32);
+    let (mx, my) = (r[2] * ew * margin + 2.0, r[3] * eh * margin + 2.0);
+    let x0 = (r[0] * ew - mx).floor().max(0.0);
+    let y0 = (r[1] * eh - my).floor().max(0.0);
+    let x1 = ((r[0] + r[2]) * ew + mx).ceil().min(ew);
+    let y1 = ((r[1] + r[3]) * eh + my).ceil().min(eh);
+    (x1 > x0 && y1 > y0).then(|| [x0 as u32, y0 as u32, (x1 - x0) as u32, (y1 - y0) as u32])
+}
+
+fn contains(outer: [u32; 4], inner: [u32; 4]) -> bool {
+    outer[0] <= inner[0]
+        && outer[1] <= inner[1]
+        && outer[0] + outer[2] >= inner[0] + inner[2]
+        && outer[1] + outer[3] >= inner[1] + inner[3]
+}
+
+fn union_rect(a: [f32; 4], b: [f32; 4]) -> [f32; 4] {
+    let (x0, y0) = (a[0].min(b[0]), a[1].min(b[1]));
+    let (x1, y1) = ((a[0] + a[2]).max(b[0] + b[2]), (a[1] + a[3]).max(b[1] + b[3]));
+    [x0, y0, x1 - x0, y1 - y0]
+}
+
 pub struct RenderStats {
     pub cpu_encode_ms: f32,
 }
@@ -278,7 +381,7 @@ pub fn profile_names(available: std::collections::HashMap<String, std::path::Pat
 }
 
 /// Uniform for the demosaic compute pass — must match `DemosaicParams` in
-/// demosaic.wgsl (fifteen 16-byte rows, 240 bytes total).
+/// demosaic.wgsl (sixteen 16-byte rows, 256 bytes total).
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
 struct DemosaicUniform {
@@ -291,10 +394,13 @@ struct DemosaicUniform {
     hsm_dims: [u32; 4],  // hue, sat, value, offset into the look buffer
     look_dims: [u32; 4],
     curve: [u32; 4],     // point count, offset, has_look, unused
+    window: [u32; 4],    // demosaic_full_cs: sensor window origin + size
 }
 
 struct DemosaicPass {
     pipeline: wgpu::ComputePipeline,
+    /// `demosaic_full_cs`: a window of the sensor at full resolution.
+    full_pipeline: wgpu::ComputePipeline,
     bind_layout: wgpu::BindGroupLayout,
     params_buf: wgpu::Buffer,
     /// Hue/sat map, look table and tone curve, packed end to end. Grown on
@@ -430,6 +536,14 @@ impl DemosaicPass {
             compilation_options: Default::default(),
             cache: None,
         });
+        let full_pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: Some("demosaic-full-pipeline"),
+            layout: Some(&layout),
+            module: &shader,
+            entry_point: Some("demosaic_full_cs"),
+            compilation_options: Default::default(),
+            cache: None,
+        });
 
         let params_buf = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("demosaic-params"),
@@ -446,7 +560,7 @@ impl DemosaicPass {
             usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        Self { pipeline, bind_layout, params_buf, look_buf, look_len: 1 }
+        Self { pipeline, full_pipeline, bind_layout, params_buf, look_buf, look_len: 1 }
     }
 }
 
@@ -626,8 +740,12 @@ fn mip_count_for(w: u32, h: u32) -> u32 {
 }
 
 /// Floats in the display/histogram `Params` uniform (`pipeline_common.wgsl`):
-/// thirteen vec4s.
-const PARAMS_FLOATS: usize = 52;
+/// fourteen vec4s.
+const PARAMS_FLOATS: usize = 56;
+
+/// How far past the visible area a full-resolution window reaches on each
+/// side, as a fraction of that area: room to pan before it is rebuilt.
+const DETAIL_MARGIN: f32 = 0.125;
 
 /// One rectangle of the viewport and the part of the photo it shows — the zoom
 /// trail's building block. With no panes the viewport is one pane showing the
@@ -689,23 +807,140 @@ struct PaneUniform {
     label: [f32; 4],
     /// The label band, in framebuffer px.
     band: [f32; 4],
+    /// Where the full-resolution window sits on the working image (origin +
+    /// size, 0..1); size zero = this draw uses the working image alone.
+    detail: [f32; 4],
 }
 
 impl PaneUniform {
-    const WHOLE: PaneUniform =
-        PaneUniform { view: [0.0, 0.0, 1.0, 1.0], outline: [0.0; 4], label: [0.0; 4], band: [0.0; 4] };
+    const WHOLE: PaneUniform = PaneUniform {
+        view: [0.0, 0.0, 1.0, 1.0],
+        outline: [0.0; 4],
+        label: [0.0; 4],
+        band: [0.0; 4],
+        detail: [0.0; 4],
+    };
 }
 
 struct ImagePlane {
     /// Never read directly — the display bind group holds the live reference —
-    /// but kept as the explicit owner, and a full-res pass will want it.
+    /// but kept as the explicit owner.
     #[allow(dead_code)]
     texture: wgpu::Texture,
+    /// Every mip of `texture`, for rebuilding the display bind group when the
+    /// full-resolution window changes.
+    view: wgpu::TextureView,
     width: u32,
     height: u32,
     /// EXIF-style orientation code; 6 and 8 mean the displayed image is rotated
     /// a quarter turn, so its display aspect is the inverse of the stored one.
     orientation: u32,
+    /// A raw's Bayer plane and the uniform that develops it, kept on the GPU
+    /// so a zoomed-in view can be demosaiced at full resolution. None for a
+    /// non-raw, which is already full resolution.
+    sensor: Option<(wgpu::Texture, DemosaicUniform)>,
+}
+
+/// Part of the sensor demosaiced at full resolution, for panes that show the
+/// photo bigger than the half-resolution working image. `rect` is in
+/// photosites over the 2·width × 2·height extent the working image covers.
+struct Detail {
+    #[allow(dead_code)] // owned here; the display bind group reads it
+    texture: wgpu::Texture,
+    rect: [u32; 4],
+}
+
+/// The display shader, its bind group layout and its render pipeline. Free of
+/// any window so a test can build exactly what `Viewport::new` builds.
+fn display_pipeline(device: &wgpu::Device, format: wgpu::TextureFormat) -> (wgpu::BindGroupLayout, wgpu::RenderPipeline) {
+    // pipeline_common.wgsl holds the shared colour-grading math; it's
+    // concatenated onto both this and histogram.wgsl's compute shader so
+    // the two can never drift apart (see HistogramPass::new).
+    let display_source = format!(
+        "{}\n{}",
+        include_str!("shaders/pipeline_common.wgsl"),
+        include_str!("shaders/display.wgsl"),
+    );
+    let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some("display"),
+        source: wgpu::ShaderSource::Wgsl(display_source.into()),
+    });
+
+    let bind_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: Some("display-bind"),
+        entries: &[
+            wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                    multisampled: false,
+                },
+                count: None,
+            },
+            wgpu::BindGroupLayoutEntry {
+                binding: 1,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                count: None,
+            },
+            wgpu::BindGroupLayoutEntry {
+                binding: 2,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+                count: None,
+            },
+            // The full-resolution window (`Detail`), or a 1×1 stand-in.
+            wgpu::BindGroupLayoutEntry {
+                binding: 3,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                    multisampled: false,
+                },
+                count: None,
+            },
+        ],
+    });
+
+    let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: Some("display-layout"),
+        bind_group_layouts: &[&bind_layout],
+        push_constant_ranges: &[],
+    });
+
+    let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("display-pipeline"),
+        layout: Some(&layout),
+        vertex: wgpu::VertexState {
+            module: &shader,
+            entry_point: Some("vs_main"),
+            buffers: &[],
+            compilation_options: Default::default(),
+        },
+        fragment: Some(wgpu::FragmentState {
+            module: &shader,
+            entry_point: Some("fs_main"),
+            targets: &[Some(wgpu::ColorTargetState {
+                format,
+                blend: None,
+                write_mask: wgpu::ColorWrites::ALL,
+            })],
+            compilation_options: Default::default(),
+        }),
+        primitive: wgpu::PrimitiveState::default(),
+        depth_stencil: None,
+        multisample: wgpu::MultisampleState::default(),
+        multiview: None,
+        cache: None,
+    });
+    (bind_layout, pipeline)
 }
 
 pub struct Viewport {
@@ -723,6 +958,9 @@ pub struct Viewport {
     bind_group: Option<wgpu::BindGroup>,
     histogram_bind_group: Option<wgpu::BindGroup>,
     image: Option<ImagePlane>,
+    detail: Option<Detail>,
+    /// Bound in the detail slot when there is no full-resolution window.
+    no_detail: wgpu::TextureView,
     /// Progressive open (#128): the camera's embedded preview, shown instantly
     /// while the full raw decode runs behind it, then dropped once the real
     /// render replaces it. Already oriented, so it displays with no transform.
@@ -808,82 +1046,7 @@ impl Viewport {
         };
         surface.configure(&device, &config);
 
-        // pipeline_common.wgsl holds the shared colour-grading math; it's
-        // concatenated onto both this and histogram.wgsl's compute shader so
-        // the two can never drift apart (see HistogramPass::new).
-        let display_source = format!(
-            "{}\n{}",
-            include_str!("shaders/pipeline_common.wgsl"),
-            include_str!("shaders/display.wgsl"),
-        );
-        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("display"),
-            source: wgpu::ShaderSource::Wgsl(display_source.into()),
-        });
-
-        let bind_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("display-bind"),
-            entries: &[
-                wgpu::BindGroupLayoutEntry {
-                    binding: 0,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Texture {
-                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                        view_dimension: wgpu::TextureViewDimension::D2,
-                        multisampled: false,
-                    },
-                    count: None,
-                },
-                wgpu::BindGroupLayoutEntry {
-                    binding: 1,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
-                    count: None,
-                },
-                wgpu::BindGroupLayoutEntry {
-                    binding: 2,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Buffer {
-                        ty: wgpu::BufferBindingType::Uniform,
-                        has_dynamic_offset: false,
-                        min_binding_size: None,
-                    },
-                    count: None,
-                },
-            ],
-        });
-
-        let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("display-layout"),
-            bind_group_layouts: &[&bind_layout],
-            push_constant_ranges: &[],
-        });
-
-        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("display-pipeline"),
-            layout: Some(&layout),
-            vertex: wgpu::VertexState {
-                module: &shader,
-                entry_point: Some("vs_main"),
-                buffers: &[],
-                compilation_options: Default::default(),
-            },
-            fragment: Some(wgpu::FragmentState {
-                module: &shader,
-                entry_point: Some("fs_main"),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format,
-                    blend: None,
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-                compilation_options: Default::default(),
-            }),
-            primitive: wgpu::PrimitiveState::default(),
-            depth_stencil: None,
-            multisample: wgpu::MultisampleState::default(),
-            multiview: None,
-            cache: None,
-        });
+        let (bind_layout, pipeline) = display_pipeline(&device, format);
 
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("display-sampler"),
@@ -907,6 +1070,18 @@ impl Viewport {
         let demosaic = DemosaicPass::new(&device);
         let mipgen = MipGenPass::new(&device);
         let histogram = HistogramPass::new(&device);
+        let no_detail = device
+            .create_texture(&wgpu::TextureDescriptor {
+                label: Some("no-detail"),
+                size: wgpu::Extent3d { width: 1, height: 1, depth_or_array_layers: 1 },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::Rgba16Float,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+            })
+            .create_view(&Default::default());
 
         Ok(Self {
             surface,
@@ -923,6 +1098,8 @@ impl Viewport {
             bind_group: None,
             histogram_bind_group: None,
             image: None,
+            detail: None,
+            no_detail,
             preview_bind_group: None,
             preview_dims: None,
             show_preview: false,
@@ -950,6 +1127,7 @@ impl Viewport {
     /// Also resets edits, since they belong to the image that just left.
     pub fn clear(&mut self) {
         self.image = None;
+        self.detail = None;
         self.bind_group = None;
         self.histogram_bind_group = None;
         self.preview_bind_group = None;
@@ -993,17 +1171,105 @@ impl Viewport {
             wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
         );
         let view = texture.create_view(&Default::default());
-        self.preview_bind_group = Some(self.device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("preview-bind"),
-            layout: &self.bind_layout,
-            entries: &[
-                wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&view) },
-                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&self.sampler) },
-                wgpu::BindGroupEntry { binding: 2, resource: self.params_buf.as_entire_binding() },
-            ],
-        }));
+        self.preview_bind_group = Some(self.display_bind(&view, &self.no_detail));
         self.preview_dims = Some((w, h));
         self.show_preview = true;
+    }
+
+    /// The display shader's bind group: the image, its sampler, the params
+    /// and the full-resolution window (`no_detail` when there is none).
+    fn display_bind(&self, image: &wgpu::TextureView, detail: &wgpu::TextureView) -> wgpu::BindGroup {
+        self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("display-bind"),
+            layout: &self.bind_layout,
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(image) },
+                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&self.sampler) },
+                wgpu::BindGroupEntry { binding: 2, resource: self.params_buf.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(detail) },
+            ],
+        })
+    }
+
+    /// Make sure the sensor area under `need` (0..1 over the working image)
+    /// is demosaiced at full resolution, and return the window's rect in the
+    /// same units for the display shader. A window that already covers `need`
+    /// is kept; otherwise a new one is built around it with `DETAIL_MARGIN` to
+    /// spare, so a pan rebuilds it only now and then. None for a non-raw or
+    /// an empty area.
+    fn ensure_detail(&mut self, need: [f32; 4]) -> Option<[f32; 4]> {
+        let img = self.image.as_ref()?;
+        let (bayer, uniform) = img.sensor.as_ref()?;
+        let extent = [img.width * 2, img.height * 2];
+        let needed = sensor_rect(need, extent, 0.0)?;
+        let rect = match &self.detail {
+            Some(d) if contains(d.rect, needed) => d.rect,
+            _ => {
+                let rect = sensor_rect(need, extent, DETAIL_MARGIN)?;
+                let texture = self.demosaic_window(bayer, *uniform, rect);
+                let view = texture.create_view(&Default::default());
+                self.bind_group = Some(self.display_bind(&img.view, &view));
+                self.detail = Some(Detail { texture, rect });
+                rect
+            }
+        };
+        let [ew, eh] = extent.map(|e| e as f32);
+        Some([rect[0] as f32 / ew, rect[1] as f32 / eh, rect[2] as f32 / ew, rect[3] as f32 / eh])
+    }
+
+    /// Drop the full-resolution window, if any, and rebind the working image
+    /// alone. Called once nothing on screen is enlarged past the working image.
+    fn drop_detail(&mut self) {
+        if self.detail.take().is_none() {
+            return;
+        }
+        if let Some(img) = &self.image {
+            self.bind_group = Some(self.display_bind(&img.view, &self.no_detail));
+        }
+    }
+
+    /// Demosaic `rect` (photosites: origin + size) of the Bayer plane at full
+    /// resolution into a new texture. Submitted, not waited on: the queue runs
+    /// it before the render pass that samples it.
+    fn demosaic_window(&self, bayer: &wgpu::Texture, uniform: DemosaicUniform, rect: [u32; 4]) -> wgpu::Texture {
+        let texture = self.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("detail-image"),
+            size: wgpu::Extent3d { width: rect[2], height: rect[3], depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba16Float,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::STORAGE_BINDING,
+            view_formats: &[],
+        });
+        let u = DemosaicUniform { window: rect, ..uniform };
+        self.queue.write_buffer(&self.demosaic.params_buf, 0, bytemuck::bytes_of(&u));
+        let bayer_view = bayer.create_view(&Default::default());
+        let out_view = texture.create_view(&Default::default());
+        let bind = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("demosaic-full-bind"),
+            layout: &self.demosaic.bind_layout,
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&bayer_view) },
+                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&out_view) },
+                wgpu::BindGroupEntry { binding: 2, resource: self.demosaic.params_buf.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 3, resource: self.demosaic.look_buf.as_entire_binding() },
+            ],
+        });
+        let mut encoder = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("demosaic-full") });
+        {
+            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("demosaic-full"),
+                timestamp_writes: None,
+            });
+            pass.set_pipeline(&self.demosaic.full_pipeline);
+            pass.set_bind_group(0, &bind, &[]);
+            pass.dispatch_workgroups(rect[2].div_ceil(16), rect[3].div_ceil(16), 1);
+        }
+        self.queue.submit([encoder.finish()]);
+        texture
     }
 
     /// Decode a raw file, upload the Bayer plane, and demosaic it on the GPU
@@ -1132,8 +1398,9 @@ impl Viewport {
         self.demosaic.upload_look(&self.device, &self.queue, &d.look_data);
         self.queue.write_buffer(&self.demosaic.params_buf, 0, bytemuck::bytes_of(&d.uniform));
 
-        // Transient full-resolution Bayer texture; dropped after submit (wgpu
-        // defers the actual destruction until the GPU is done with it).
+        // The full-resolution Bayer plane. It stays on the GPU with the image
+        // (~93 MB for 45 MP) so a zoomed-in view can demosaic its window at
+        // full resolution without decoding the file again.
         let t = Instant::now();
         let bayer_tex = self.device.create_texture(&wgpu::TextureDescriptor {
             label: Some("bayer-plane"),
@@ -1209,7 +1476,6 @@ impl Viewport {
             pass.dispatch_workgroups(w.div_ceil(16), h.div_ceil(16), 1);
         }
         self.queue.submit([encoder.finish()]);
-        drop(bayer_tex);
         self.device
             .poll(wgpu::PollType::Wait)
             .map_err(|e| anyhow!("gpu poll failed: {e:?}"))?;
@@ -1259,15 +1525,7 @@ impl Viewport {
         // Full view spans every mip — the display shader samples any LOD
         // from it via `textureSampleLevel`.
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-        self.bind_group = Some(self.device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("display-bind"),
-            layout: &self.bind_layout,
-            entries: &[
-                wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&view) },
-                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&self.sampler) },
-                wgpu::BindGroupEntry { binding: 2, resource: self.params_buf.as_entire_binding() },
-            ],
-        }));
+        self.bind_group = Some(self.display_bind(&view, &self.no_detail));
         self.histogram_bind_group = Some(self.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("histogram-bind"),
             layout: &self.histogram.bind_layout,
@@ -1278,7 +1536,15 @@ impl Viewport {
                 wgpu::BindGroupEntry { binding: 3, resource: self.histogram.buckets_buf.as_entire_binding() },
             ],
         }));
-        self.image = Some(ImagePlane { texture, width: w, height: h, orientation });
+        self.image = Some(ImagePlane {
+            texture,
+            view,
+            width: w,
+            height: h,
+            orientation,
+            sensor: Some((bayer_tex, d.uniform)),
+        });
+        self.detail = None;
         // The full render is ready — retire the embedded preview and free its
         // (up to ~45 MP) texture. The next render paints the real image.
         self.show_preview = false;
@@ -1411,15 +1677,7 @@ impl Viewport {
         let mipgen_ms = t.elapsed().as_secs_f32() * 1000.0;
 
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-        self.bind_group = Some(self.device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("display-bind"),
-            layout: &self.bind_layout,
-            entries: &[
-                wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&view) },
-                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&self.sampler) },
-                wgpu::BindGroupEntry { binding: 2, resource: self.params_buf.as_entire_binding() },
-            ],
-        }));
+        self.bind_group = Some(self.display_bind(&view, &self.no_detail));
         self.histogram_bind_group = Some(self.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("histogram-bind"),
             layout: &self.histogram.bind_layout,
@@ -1430,7 +1688,8 @@ impl Viewport {
                 wgpu::BindGroupEntry { binding: 3, resource: self.histogram.buckets_buf.as_entire_binding() },
             ],
         }));
-        self.image = Some(ImagePlane { texture, width: w, height: h, orientation });
+        self.image = Some(ImagePlane { texture, view, width: w, height: h, orientation, sensor: None });
+        self.detail = None;
         self.show_preview = false;
         self.preview_bind_group = None;
         self.preview_dims = None;
@@ -1513,9 +1772,21 @@ impl Viewport {
         // panes is three tiny submits — the shader is the cost, not this.
         let (vw, vh) = (self.config.width as f32, self.config.height as f32);
         let panes = if self.panes.is_empty() { vec![Pane::FULL] } else { self.panes.clone() };
+        // The output frame's width in working-image pixels, to tell how much a
+        // pane enlarges the working image.
+        let frame_px = if previewing || self.params.crop_overlay {
+            dw
+        } else {
+            dw * self.params.effective_crop(img_aspect).w
+        };
+        let has_sensor = !previewing && self.image.as_ref().is_some_and(|i| i.sensor.is_some());
+        let geometry = FrameGeometry::new(&self.params, img_aspect, orient as u32);
         // Each pane is one draw for its picture and, if labelled, one for the
         // label band under it: (viewport px, letterbox scale, uniform).
         let mut draws: Vec<([f32; 4], (f32, f32), PaneUniform)> = Vec::new();
+        // Indices into `draws` of pictures shown bigger than the working
+        // image, and the part of it (0..1) each one shows.
+        let mut enlarged: Vec<(usize, [f32; 4])> = Vec::new();
         for pane in &panes {
             let [rx, ry, rw, rh] = pane.rect;
             let (px, py) = ((rx * vw).round().max(0.0), (ry * vh).round().max(0.0));
@@ -1539,6 +1810,13 @@ impl Viewport {
                 (win_aspect / pane_aspect, 1.0)
             };
             let outline = pane.outline.unwrap_or([0.0; 4]);
+            // Screen pixels per working-image pixel across this pane. Past 1
+            // the half-resolution image is being stretched, and the
+            // full-resolution window takes over.
+            let magnification = pw * scale.0 / (win[2] * frame_px).max(1e-6);
+            if has_sensor && magnification > 1.0 {
+                enlarged.push((draws.len(), geometry.image_rect(win)));
+            }
             draws.push(([px, py, pw, ih], scale, PaneUniform { view: win, outline, ..PaneUniform::WHOLE }));
             if let (Some(text), true) = (&pane.label, band >= 1.0) {
                 let [a, b] = encode_label(text);
@@ -1553,6 +1831,17 @@ impl Viewport {
                 ));
             }
         }
+        if enlarged.is_empty() {
+            self.drop_detail();
+        } else {
+            let need = enlarged.iter().map(|(_, r)| *r).reduce(union_rect).unwrap_or([0.0; 4]);
+            if let Some(rect) = self.ensure_detail(need) {
+                for (i, _) in &enlarged {
+                    draws[*i].2.detail = rect;
+                }
+            }
+        }
+
         let mut cleared = false;
         for ([px, py, pw, ph], (sx, sy), u) in &draws {
             let (px, py, pw, ph, sx, sy) = (*px, *py, *pw, *ph, *sx, *sy);
@@ -1610,7 +1899,7 @@ impl Viewport {
     /// `u` is the zoom trail's per-draw part (window, outline, label band); the
     /// histogram passes `PaneUniform::WHOLE`.
     fn write_params(&self, orient: f32, sx: f32, sy: f32, preview: bool, aspect: f32, u: &PaneUniform) {
-        let (view, outline, label, band) = (u.view, u.outline, u.label, u.band);
+        let (view, outline, label, band, detail) = (u.view, u.outline, u.label, u.band, u.detail);
         let p = &self.params;
         // vig_grain.w is the preview flag: 1.0 makes the display shader blit the
         // (already-encoded) preview texture straight through, skipping grading.
@@ -1658,6 +1947,8 @@ impl Viewport {
             label[0], label[1], label[2], label[3],
             // band: the label band in framebuffer px
             band[0], band[1], band[2], band[3],
+            // detail: the full-resolution window on the working image
+            detail[0], detail[1], detail[2], detail[3],
         ];
         self.queue.write_buffer(&self.params_buf, 0, bytemuck::cast_slice(&data));
     }
@@ -2028,6 +2319,21 @@ mod tests {
         assert!(err.is_none(), "display.wgsl failed to compile: {err:?}");
     }
 
+    /// The display pipeline as `Viewport::new` builds it: every binding the
+    /// shader declares must be in the layout with the matching type, or
+    /// Develop fails to start.
+    #[test]
+    fn display_pipeline_matches_its_bind_layout() {
+        let Some((device, _queue)) = gpu_device() else {
+            eprintln!("no GPU adapter; skipping");
+            return;
+        };
+        device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let _ = display_pipeline(&device, wgpu::TextureFormat::Bgra8Unorm);
+        let err = pollster::block_on(device.pop_error_scope());
+        assert!(err.is_none(), "display pipeline failed validation: {err:?}");
+    }
+
     /// Label glyph packing: six 4-bit codes per float, 15 marks the end, and
     /// anything the font lacks becomes a space.
     #[test]
@@ -2065,7 +2371,28 @@ mod tests {
         uniform: DemosaicUniform,
         look: &[f32],
     ) -> Vec<f32> {
-        let (w, h) = (uniform.cfa_dims[2], uniform.cfa_dims[3]);
+        run_gpu_pass(device, queue, data, full_w, full_h, uniform, look, false)
+    }
+
+    /// As `run_gpu_demosaic`, choosing the entry point: `full` runs
+    /// `demosaic_full_cs` over `uniform.window` (r, g, b, a per photosite of
+    /// the window).
+    #[allow(clippy::too_many_arguments)]
+    fn run_gpu_pass(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        data: &[u16],
+        full_w: u32,
+        full_h: u32,
+        uniform: DemosaicUniform,
+        look: &[f32],
+        full: bool,
+    ) -> Vec<f32> {
+        let (w, h) = if full {
+            (uniform.window[2], uniform.window[3])
+        } else {
+            (uniform.cfa_dims[2], uniform.cfa_dims[3])
+        };
         let mut pass = DemosaicPass::new(device);
         pass.upload_look(device, queue, look);
         queue.write_buffer(&pass.params_buf, 0, bytemuck::bytes_of(&uniform));
@@ -2141,7 +2468,7 @@ mod tests {
                 label: Some("test-demosaic"),
                 timestamp_writes: None,
             });
-            cp.set_pipeline(&pass.pipeline);
+            cp.set_pipeline(if full { &pass.full_pipeline } else { &pass.pipeline });
             cp.set_bind_group(0, &bind, &[]);
             cp.dispatch_workgroups(w.div_ceil(16), h.div_ceil(16), 1);
         }
@@ -2248,6 +2575,181 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// CPU mirror of `demosaic_full_cs` with a passthrough profile:
+    /// Malvar-He-Cutler over `rect`, edges reflected, then white balance and
+    /// highlight reconstruction. One [r, g, b] per photosite, row by row.
+    fn demosaic_window(data: &[u16], full_w: u32, u: &DemosaicUniform, rect: [u32; 4]) -> Vec<[f32; 3]> {
+        let size = [u.cfa_dims[2] as i32 * 2, u.cfa_dims[3] as i32 * 2];
+        let reflect = |v: i32, s: i32| {
+            let a = v.abs();
+            if a >= s { 2 * (s - 1) - a } else { a }
+        };
+        let site = |x: i32, y: i32| {
+            let (x, y) = (reflect(x, size[0]) as u32, reflect(y, size[1]) as u32);
+            ((data[(y * full_w + x) as usize] as f32 - u.black_range[0]) * u.black_range[1]).max(0.0)
+        };
+        let r_off = (u.cfa_dims[0] & 1, u.cfa_dims[0] >> 1);
+        let b_off = (u.cfa_dims[1] & 1, u.cfa_dims[1] >> 1);
+        let mut out = Vec::new();
+        for y in rect[1] as i32..(rect[1] + rect[3]) as i32 {
+            for x in rect[0] as i32..(rect[0] + rect[2]) as i32 {
+                let par = ((x & 1) as u32, (y & 1) as u32);
+                let c = site(x, y);
+                let h1 = site(x - 1, y) + site(x + 1, y);
+                let v1 = site(x, y - 1) + site(x, y + 1);
+                let h2 = site(x - 2, y) + site(x + 2, y);
+                let v2 = site(x, y - 2) + site(x, y + 2);
+                let d4 = site(x - 1, y - 1) + site(x + 1, y - 1) + site(x - 1, y + 1) + site(x + 1, y + 1);
+                let rgb = if par == r_off || par == b_off {
+                    let g = (4.0 * c + 2.0 * (h1 + v1) - (h2 + v2)) / 8.0;
+                    let o = (6.0 * c + 2.0 * d4 - 1.5 * (h2 + v2)) / 8.0;
+                    if par == r_off { [c, g, o] } else { [o, g, c] }
+                } else {
+                    let row = (5.0 * c + 4.0 * h1 - h2 - d4 + 0.5 * v2) / 8.0;
+                    let col = (5.0 * c + 4.0 * v1 - v2 - d4 + 0.5 * h2) / 8.0;
+                    if (par.0 ^ 1, par.1) == r_off { [row, c, col] } else { [col, c, row] }
+                }
+                .map(|v| v.max(0.0));
+                let wb = [rgb[0] * u.wb[0], rgb[1] * u.wb[1], rgb[2] * u.wb[2]];
+                out.push(reconstruct_highlights(wb, rgb));
+            }
+        }
+        out
+    }
+
+    fn passthrough_uniform(pat: &str, black: f32, range: f32, wb: [f32; 3], half: (u32, u32)) -> DemosaicUniform {
+        let (r_off, b_off) = cfa_quad_offsets(&rawler::CFA::new(pat));
+        DemosaicUniform {
+            wb: [wb[0], wb[1], wb[2], 0.0],
+            black_range: [black, 1.0 / range, 0.0, 0.0],
+            cfa_dims: [r_off.0 | (r_off.1 << 1), b_off.0 | (b_off.1 << 1), half.0, half.1],
+            cam_to_srgb: color::ColorProfile::passthrough().to_uniform_rows(),
+            ..<DemosaicUniform as bytemuck::Zeroable>::zeroed()
+        }
+    }
+
+    /// The full-resolution pass must match its CPU mirror for every CFA
+    /// layout, over the whole sensor (so every edge reflection is exercised)
+    /// and over an offset window (so the window origin is honoured).
+    #[test]
+    fn gpu_full_demosaic_matches_cpu_math() {
+        let Some((device, queue)) = gpu_device() else {
+            eprintln!("skipping: no DX12 adapter");
+            return;
+        };
+        let (full_w, full_h) = (10u32, 8u32);
+        // Below black, mid-range and above white, in no particular order.
+        let data: Vec<u16> = (0..full_w * full_h).map(|i| (i * 137 % 5000) as u16).collect();
+        for pat in ["RGGB", "BGGR", "GRBG", "GBRG"] {
+            for rect in [[0, 0, full_w, full_h], [3, 1, 5, 6]] {
+                let u = DemosaicUniform {
+                    window: rect,
+                    ..passthrough_uniform(pat, 100.0, 3900.0, [2.1, 1.0, 1.4], (full_w / 2, full_h / 2))
+                };
+                let gpu = run_gpu_pass(&device, &queue, &data, full_w, full_h, u, &[], true);
+                let cpu = demosaic_window(&data, full_w, &u, rect);
+                for (i, expect) in cpu.iter().enumerate() {
+                    for c in 0..3 {
+                        let got = gpu[i * 4 + c];
+                        // f16 storage: about three decimal digits.
+                        assert!(
+                            (got - expect[c]).abs() <= 0.002 + 0.001 * expect[c].abs(),
+                            "{pat} {rect:?} site {i} ch{c}: gpu {got} vs cpu {}",
+                            expect[c]
+                        );
+                    }
+                    assert_eq!(gpu[i * 4 + 3], 1.0, "{pat} alpha at site {i}");
+                }
+            }
+        }
+    }
+
+    /// Zooming in must not change the picture, only its detail: on a mosaic
+    /// with one flat level per colour, every full-resolution pixel equals the
+    /// half-resolution pixel of its quad.
+    #[test]
+    fn full_and_half_resolution_agree_on_flat_colour() {
+        let Some((device, queue)) = gpu_device() else {
+            eprintln!("skipping: no DX12 adapter");
+            return;
+        };
+        let (full_w, full_h) = (12u32, 8u32);
+        for pat in ["RGGB", "GBRG"] {
+            let cfa = rawler::CFA::new(pat);
+            let level = [1000u16, 2000, 600]; // R, G, B
+            let data: Vec<u16> = (0..full_h as usize)
+                .flat_map(|y| (0..full_w as usize).map(move |x| (x, y)))
+                .map(|(x, y)| level[cfa.color_at(y, x).min(2)])
+                .collect();
+            let half = passthrough_uniform(pat, 0.0, 4000.0, [2.0, 1.0, 1.5], (full_w / 2, full_h / 2));
+            let full = DemosaicUniform { window: [0, 0, full_w, full_h], ..half };
+            let h = run_gpu_demosaic(&device, &queue, &data, full_w, full_h, half, &[]);
+            let f = run_gpu_pass(&device, &queue, &data, full_w, full_h, full, &[], true);
+            for y in 0..full_h {
+                for x in 0..full_w {
+                    let fi = ((y * full_w + x) * 4) as usize;
+                    let hi = (((y / 2) * (full_w / 2) + x / 2) * 4) as usize;
+                    for c in 0..3 {
+                        assert!(
+                            (f[fi + c] - h[hi + c]).abs() <= 0.002,
+                            "{pat} ({x},{y}) ch{c}: full {} vs half {}",
+                            f[fi + c],
+                            h[hi + c]
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    fn close(a: [f32; 4], b: [f32; 4]) -> bool {
+        a.iter().zip(b).all(|(x, y)| (x - y).abs() < 1e-4)
+    }
+
+    /// Which part of the image a zoomed pane shows, through the same mapping
+    /// the display shader uses: plain, rotated by EXIF, and cropped.
+    #[test]
+    fn a_pane_window_maps_to_the_image_area_it_shows() {
+        let p = PipelineParams::default();
+        let plain = FrameGeometry::new(&p, 1.5, 1);
+        assert!(close(plain.image_rect([0.25, 0.25, 0.5, 0.5]), [0.25, 0.25, 0.5, 0.5]));
+
+        // Orientation 6 (90° CW): display x runs down the stored image, and
+        // display y runs back along it.
+        let turned = FrameGeometry::new(&p, 1.0 / 1.5, 6);
+        let r = turned.image_rect([0.1, 0.2, 0.3, 0.4]);
+        assert!(close(r, [0.2, 0.6, 0.4, 0.3]), "{r:?}");
+
+        // Cropped to the right half: the whole frame is that half.
+        let cropped = PipelineParams { crop_x: 0.5, crop_w: 0.5, ..PipelineParams::default() };
+        let r = FrameGeometry::new(&cropped, 1.5, 1).image_rect([0.0, 0.0, 1.0, 1.0]);
+        assert!(close(r, [0.5, 0.0, 0.5, 1.0]), "{r:?}");
+
+        // A straightened photo shows a little more than the window's own
+        // rectangle, never less.
+        let tilted = PipelineParams { straighten: 10.0, ..PipelineParams::default() };
+        let r = FrameGeometry::new(&tilted, 1.5, 1).image_rect([0.4, 0.4, 0.2, 0.2]);
+        assert!(r[2] > 0.2 * 0.5 && r[0] < 0.5 && r[0] + r[2] > 0.5, "{r:?}");
+    }
+
+    #[test]
+    fn the_full_resolution_window_has_room_to_pan() {
+        let extent = [8000, 6000];
+        // Eighths, so every product below is exact in f32.
+        let visible = [0.5, 0.5, 0.125, 0.125];
+        let exact = sensor_rect(visible, extent, 0.0).unwrap();
+        assert_eq!(exact, [3998, 2998, 1004, 754]);
+        let roomy = sensor_rect(visible, extent, DETAIL_MARGIN).unwrap();
+        assert!(contains(roomy, exact));
+        // A small pan stays inside the window built with a margin.
+        let panned = sensor_rect([0.5078125, 0.5078125, 0.125, 0.125], extent, 0.0).unwrap();
+        assert!(contains(roomy, panned) && !contains(exact, panned));
+        // Clipped to the sensor at its edges; nothing left is None.
+        let edge = sensor_rect([0.875, 0.0, 0.25, 0.125], extent, 0.0).unwrap();
+        assert_eq!(edge[0] + edge[2], 8000);
+        assert_eq!(sensor_rect([1.0, 0.0, 0.0, 0.0], extent, 0.0), None);
     }
 
     /// The GPU shader must reconstruct blown highlights exactly like the CPU: a

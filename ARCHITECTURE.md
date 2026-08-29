@@ -181,9 +181,9 @@ The old JSON ledger migrates automatically on first run.
   third-party raw/thumbnail decode after `rawler` was found to *panic*, not
   return `Err`, on an in-camera HDR-merged DNG) — all verified against real
   user data, not just tests, after a real incident (@docs/concerns.md).
-- **Scaffolding / placeholder:** the demosaic is a WGSL compute pass but still
-  simple-quad and half-resolution (quality interpolation and 1:1 zoom are
-  ahead); the catalog is new and lightly travelled; Texture/Clarity/Dehaze
+- **Scaffolding / placeholder:** the demosaic is a WGSL compute pass, simple-quad
+  at half resolution for the whole image and Malvar-He-Cutler at full
+  resolution for a zoomed-in view (RCD-grade interpolation is ahead); the catalog is new and lightly travelled; Texture/Clarity/Dehaze
   work now (a real GPU blur pyramid, not faked) but are approximations of
   their reference algorithms (local-contrast ratio instead of a true Local
   Laplacian filter; Encrisp's dark-channel-prior dehaze uses a coarse/sharp

@@ -1,9 +1,15 @@
-// Half-resolution Bayer demosaic: each 2×2 sensor quad becomes one linear
-// sRGB pixel (R, mean of the two Gs, B) — black-level subtracted,
-// white-balanced, and put through the camera's colour profile.
+// Bayer demosaic, two entry points sharing one colour chain (`develop`):
 //
-// Mirrors `demosaic_half` in lib.rs, which shares the same maths through
-// `ColorProfile::apply`; the parity tests at the bottom of lib.rs enforce it.
+// - `demosaic_half_cs`, the whole image at half resolution: each 2×2 sensor
+//   quad becomes one linear sRGB pixel (R, mean of the two Gs, B). Mirrors
+//   `demosaic_half` in lib.rs.
+// - `demosaic_full_cs`, a window of the sensor at full resolution, one output
+//   pixel per photosite, interpolated with Malvar-He-Cutler (5×5 linear
+//   kernels). Used for the part of the photo a zoomed-in pane shows. Mirrors
+//   `demosaic_window` in lib.rs's tests.
+//
+// Both are black-level subtracted, white-balanced and put through the camera's
+// colour profile; the parity tests at the bottom of lib.rs enforce the mirrors.
 //
 // Two profile paths. Without a look (rawler's own camera matrix) it is one
 // matrix multiply. With one (an Adobe .dcp) it is Adobe's full chain: matrix to
@@ -35,6 +41,9 @@ struct DemosaicParams {
     look_dims: vec4<u32>,
     // x = tone-curve point count, y = its offset, z = 1 when a look is present.
     curve: vec4<u32>,
+    // demosaic_full_cs only: the sensor window to develop, origin + size in
+    // photosites.
+    window: vec4<u32>,
 };
 
 @group(0) @binding(0) var bayer: texture_2d<u32>;
@@ -215,13 +224,73 @@ fn demosaic_half_cs(@builtin(global_invocation_id) gid: vec3<u32>) {
         }
     }
     let g = gsum * 0.5;
+    textureStore(out_img, vec2<i32>(gid.xy), vec4<f32>(develop(vec3<f32>(r, g, b)), 1.0));
+}
 
-    // White balance, highlight reconstruction, then the profile. Deliberately NO
-    // clamp: the target is rgba16float and every consumer clamps for itself
-    // (display.wgsl, histogram.wgsl). Clamping here would permanently zero the
-    // green channel of out-of-gamut saturated colour, pin the dark-channel term
-    // in dehaze_adaptive to 0, and make the histogram under-report clipping.
-    let wb_cam = vec3<f32>(r, g, b) * dp.wb.xyz;
+// One photosite, normalized and floored at zero like `norm_at`. Coordinates
+// past the edge reflect back in (-1 -> 1, size -> size - 2), which keeps the
+// CFA colour of the site the kernel expected. The size is the even extent the
+// half-res pass covers, so both passes see the same picture.
+fn site(p: vec2<i32>) -> f32 {
+    let size = vec2<i32>(i32(dp.cfa_dims.z) * 2, i32(dp.cfa_dims.w) * 2);
+    var q = abs(p);
+    q = select(q, 2 * (size - vec2<i32>(1)) - q, q >= size);
+    let v = textureLoad(bayer, q, 0).x;
+    return max((f32(v) - dp.black_range.x) * dp.black_range.y, 0.0);
+}
+
+// Full-resolution demosaic of `dp.window`, Malvar-He-Cutler: each missing
+// colour is bilinear plus a correction from the site's own channel, as 5×5
+// kernels (weights in eighths). Sharper than bilinear with little zippering,
+// and one pass with no intermediate texture.
+@compute @workgroup_size(16, 16, 1)
+fn demosaic_full_cs(@builtin(global_invocation_id) gid: vec3<u32>) {
+    if (gid.x >= dp.window.z || gid.y >= dp.window.w) {
+        return;
+    }
+    let p = vec2<i32>(i32(dp.window.x + gid.x), i32(dp.window.y + gid.y));
+    let par = vec2<u32>(u32(p.x) & 1u, u32(p.y) & 1u);
+    let r_off = vec2<u32>(dp.cfa_dims.x & 1u, dp.cfa_dims.x >> 1u);
+    let b_off = vec2<u32>(dp.cfa_dims.y & 1u, dp.cfa_dims.y >> 1u);
+
+    let c = site(p);
+    let h1 = site(p + vec2<i32>(-1, 0)) + site(p + vec2<i32>(1, 0));
+    let v1 = site(p + vec2<i32>(0, -1)) + site(p + vec2<i32>(0, 1));
+    let h2 = site(p + vec2<i32>(-2, 0)) + site(p + vec2<i32>(2, 0));
+    let v2 = site(p + vec2<i32>(0, -2)) + site(p + vec2<i32>(0, 2));
+    let d4 = site(p + vec2<i32>(-1, -1)) + site(p + vec2<i32>(1, -1))
+           + site(p + vec2<i32>(-1, 1)) + site(p + vec2<i32>(1, 1));
+
+    var rgb: vec3<f32>;
+    if (all(par == r_off) || all(par == b_off)) {
+        // Red or blue site: green from the four axial greens, the opposite
+        // colour from the four diagonals.
+        let g = (4.0 * c + 2.0 * (h1 + v1) - (h2 + v2)) / 8.0;
+        let o = (6.0 * c + 2.0 * d4 - 1.5 * (h2 + v2)) / 8.0;
+        rgb = select(vec3<f32>(o, g, c), vec3<f32>(c, g, o), all(par == r_off));
+    } else {
+        // Green site: one colour sits left and right of it, the other above
+        // and below.
+        let along_row = (5.0 * c + 4.0 * h1 - h2 - d4 + 0.5 * v2) / 8.0;
+        let along_col = (5.0 * c + 4.0 * v1 - v2 - d4 + 0.5 * h2) / 8.0;
+        let row_is_red = all(vec2<u32>(par.x ^ 1u, par.y) == r_off);
+        rgb = select(vec3<f32>(along_col, c, along_row), vec3<f32>(along_row, c, along_col), row_is_red);
+    }
+    textureStore(out_img, vec2<i32>(gid.xy), vec4<f32>(develop(max(rgb, vec3<f32>(0.0))), 1.0));
+}
+
+// Normalized camera RGB (black subtracted, white = 1) to linear sRGB.
+//
+// White balance, highlight reconstruction, then the profile. Deliberately NO
+// clamp: the target is rgba16float and every consumer clamps for itself
+// (display.wgsl, histogram.wgsl). Clamping here would permanently zero the
+// green channel of out-of-gamut saturated colour, pin the dark-channel term
+// in dehaze_adaptive to 0, and make the histogram under-report clipping.
+fn develop(raw: vec3<f32>) -> vec3<f32> {
+    let r = raw.r;
+    let g = raw.g;
+    let b = raw.b;
+    let wb_cam = raw * dp.wb.xyz;
     // Highlight reconstruction — mirrors `reconstruct_highlights` in lib.rs
     // exactly (the GPU/CPU parity tests enforce it). Lift each *clipped* channel
     // toward the pixel's brightest channel, keyed on the pre-WB raw value: a
@@ -246,5 +315,5 @@ fn demosaic_half_cs(@builtin(global_invocation_id) gid: vec3<u32>) {
         pp = apply_table(dp.look_dims, pp);
         srgb = mul3(dp.pp_to_srgb0, dp.pp_to_srgb1, dp.pp_to_srgb2, pp);
     }
-    textureStore(out_img, vec2<i32>(gid.xy), vec4<f32>(srgb, 1.0));
+    return srgb;
 }

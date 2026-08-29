@@ -44,6 +44,10 @@ struct Params {
     label: vec4<f32>,
     // The label band, in framebuffer px (x, y, w, h).
     band: vec4<f32>,
+    // Display only: where the full-resolution window (display.wgsl's
+    // `detail_img`) sits on the working image, origin + size in 0..1. Size
+    // zero = this draw has none.
+    detail: vec4<f32>,
 };
 
 @group(0) @binding(0) var img: texture_2d<f32>;

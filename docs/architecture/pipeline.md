@@ -53,10 +53,11 @@ maps through the crop rect, the straighten rotation and the flips, then the EXIF
 swizzle. It is display-shader-only (the histogram re-derives the crop mask
 itself, `inside_crop` in histogram.wgsl).
 
-Parameters travel as **nine `vec4`s in a 144-byte uniform** (`Params` in
+Parameters travel as **fourteen `vec4`s in a 224-byte uniform** (`Params` in
 @crates/pipeline/src/shaders/pipeline_common.wgsl — the seven Basic/effects
-vec4s plus `crop` (the effective rect) and `geom` (straighten cos/sin, aspect,
-flip/guide flags)); the Rust side (`PipelineParams`) packs them and the
+vec4s, `crop` (the effective rect), `geom` (straighten cos/sin, aspect,
+flip/guide flags), and five per-pane rows for zoom: `view`, `outline`,
+`label`, `band` and `detail`); the Rust side (`PipelineParams`) packs them and the
 UI (@ui/develop.js) sends only the fields it changed. Anything needing a
 per-mask parameter set will need a storage buffer rather than more uniform
 (@docs/design/masking.md §5).
@@ -109,7 +110,7 @@ saturation, so a DCP rendered matrix-only is flatter than no profile at all.
 
 It runs **in the demosaic**, not the display shader, so the blur pyramid and the
 histogram both see corrected colour. That is also why changing profile re-decodes
-the file: the Bayer texture is dropped after load.
+the file: the profile is baked into the working image at load.
 
 The tables reach the GPU as a read-only storage buffer, indexed by hand rather
 than sampled — hardware filter weights carry few fractional bits and vary by
@@ -123,12 +124,36 @@ Read @docs/design/color-profiles.md before touching any of this: it records
 three traps that shipped-looking-plausible in the first attempt, including that
 `RawImage::xyz_to_cam` is vestigial in rawler 0.6.0 and returns all-NaN.
 
-The quad-collapse is still simple (not AMaZE/RCD-grade interpolation) and
-half-resolution only — fine at fit-view, revisit for 1:1 zoom; a
-`demosaic_full_cs` entry point can share the module and bind layout. Parity
-with the CPU reference is enforced by tests (`cargo test -p
-storylight-pipeline`; set `STORYLIGHT_TEST_RAW` to also run the real-file
-parity test, which agrees within one f16 ulp).
+The quad-collapse is simple (not AMaZE/RCD-grade interpolation) and is the
+whole-image working texture: what fit view, the context panes, the histogram
+and the blur pyramid all read. Parity with the CPU reference is enforced by
+tests (`cargo test -p storylight-pipeline`; set `STORYLIGHT_TEST_RAW` to also
+run the real-file parity test, which agrees within one f16 ulp).
+
+## Full resolution on demand (zoom)
+
+Zoomed in, the half-resolution working image would be stretched: at the
+deepest zoom one of its pixels covered several screen pixels, and the photo
+looked soft however sharp it was. So the **Bayer plane stays on the GPU** with
+the image (`ImagePlane::sensor`, ~93 MB for 45 MP), and any pane that enlarges
+the working image past 1:1 gets its visible area demosaiced at **full
+resolution** by a second entry point, `demosaic_full_cs` (Malvar-He-Cutler 5×5
+interpolation, then the same `develop` colour chain as the half-res pass).
+
+- `render` works out each pane's magnification (screen px per working px) and,
+  through `FrameGeometry` (a mirror of the display shader's crop / straighten /
+  flip / orientation mapping), which part of the image it shows.
+- `ensure_detail` keeps one window (`Detail`) covering every enlarged pane,
+  built with `DETAIL_MARGIN` (12.5% per side) to spare, so panning rebuilds it
+  only when the view leaves it. Back at fit it is dropped.
+- The display shader's `sample_raw` reads the pixel from that window where
+  `params.detail` covers it, else from the working image. Texture, Clarity,
+  Dehaze and Encrisp keep reading the working image's pyramid at fixed LODs,
+  so their radii are in image space and the look matches at every zoom.
+- Tests: `gpu_full_demosaic_matches_cpu_math` (GPU vs a CPU mirror, every CFA,
+  edges and an offset window), `full_and_half_resolution_agree_on_flat_colour`
+  (zooming changes detail, not the picture), `a_pane_window_maps_to_the_image_area_it_shows`,
+  `display_pipeline_matches_its_bind_layout`.
 
 The CPU `demosaic_half` remains `pub` because `slcli` reuses it for
 contact-sheet tiles; its math and the shader's must stay in lockstep.
@@ -147,5 +172,6 @@ restored before first paint, mirrored to XMP; see @docs/architecture/data.md.)
   @docs/design/masking.md). No geometry-parameter hash exists yet;
   @docs/design/masking.md recommendation 6 wants one before AI-mask embeddings
   are cached.
-- 1:1 / zoom **and pan** — it renders at fit-view proxy resolution only, so
-  panning is engine work (@TODO.md #146), not a UI knob.
+- Capture sharpening and a base tone curve. The raw shows exactly as
+  demosaiced, through a plain 2.2 gamma, so next to the camera's own JPEG
+  (sharpened, with an S-curve) it looks softer and flatter even at 1:1.

@@ -12,6 +12,32 @@
 // `textureSampleLevel` at a nonzero LOD -- a real blur made of neighbouring
 // pixels, not a per-pixel approximation. Sharpening/noise reduction still
 // need their own pass and are absent.
+//
+// Zoomed in past the half-resolution working image, the pixel itself comes
+// from a full-resolution window instead (`sample_raw`).
+
+// Part of the sensor demosaiced at full resolution (Rust's `Detail`), for a
+// pane that shows the photo bigger than the half-resolution working image.
+// `params.detail` says where it sits; a 1×1 stand-in is bound when there is
+// none.
+@group(0) @binding(3) var detail_img: texture_2d<f32>;
+
+// The un-graded pixel at `suv`: from the full-resolution window where this draw
+// has one and it covers `suv`, else from the working image. Everything that
+// needs neighbours (Texture, Clarity, Dehaze) still reads the working image's
+// pyramid, so those look the same at every zoom.
+fn sample_raw(suv: vec2<f32>) -> vec3<f32> {
+    let working = textureSample(img, samp, suv).rgb;
+    let r = params.detail;
+    if (r.z <= 0.0 || r.w <= 0.0) {
+        return working;
+    }
+    let local = (suv - r.xy) / r.zw;
+    if (any(local < vec2<f32>(0.0)) || any(local > vec2<f32>(1.0))) {
+        return working;
+    }
+    return textureSampleLevel(detail_img, samp, local, 0.0).rgb;
+}
 
 struct VsOut {
     @builtin(position) pos: vec4<f32>,
@@ -252,7 +278,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         return vec4<f32>(textureSample(img, samp, suv).rgb, 1.0);
     }
 
-    let raw = textureSample(img, samp, suv).rgb;
+    let raw = sample_raw(suv);
     var c = graded_color(raw, suv);
     // Vignette shades the OUTPUT frame, not the original rectangle: crop into a
     // corner and the shading follows the new edges, which is what a vignette is
