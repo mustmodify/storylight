@@ -14,6 +14,9 @@ Code first; docs-only merges are lower priority.
 
 ## Code
 
+- `5d89ac0` fixes for the 57f7e51 review: one scan per folder visit, setProfile
+  stats line, undecodable only on real failures, stricter sync-command scan,
+  five reads made async; #5/#6 kept as limits (DECISIONS). Author: render-prep.
 - `1d3b97f` `task/progress` on the bus at each 20 % step, TODO #133. Author: zoom-ui.
 
 ## Reviewed, findings being fixed
@@ -21,16 +24,6 @@ Code first; docs-only merges are lower priority.
 Reviews are done. Each finding has an owner, but the fix hasn't landed yet. The owner
 deletes its line when the fix merges.
 
-- `57f7e51` (render-prep), owner render-prep. Its fixes for 5f1558f are confirmed. New findings:
-  - **MED-HIGH:** two scans of the same folder can run at once. The user leaves during `library_open` and comes back, and `inflightScans.set` runs only after that await.
-  - **MED:** abandoned scans run at full priority, ahead of the visible collection's scan.
-  - `setProfile` leaves "Decoding…" in the stats line.
-  - `undecodable` is set on an I/O error.
-  - A decoder that hangs isn't covered by the deadline.
-  - A stale prefetch blocks an open after a clear.
-  - The ignored raw test compares the embedded thumbnail against the full preview.
-  - The `sync_commands.rs` scan misses attribute variants and subdirectories.
-  - Stale allowlist reasons for `library_flags`/`library_dims`.
 
 
 `969ecaa`, `f34166d` and `a6e7ad5` (zoomres) were reviewed, and their findings are fixed in `f34166d` and `a6e7ad5`. The open notes are a window rebuild every ~150–200 photosites of drag (this belongs to #166), and an 8K 1:1 view falling back to the working image.
