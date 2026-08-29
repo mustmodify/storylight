@@ -14,7 +14,7 @@ Code first; docs-only merges are lower priority.
 
 ## Code
 
-(none waiting)
+- `1d3b97f` `task/progress` on the bus at each 20 % step, TODO #133. Author: zoom-ui.
 
 ## Reviewed, findings being fixed
 
