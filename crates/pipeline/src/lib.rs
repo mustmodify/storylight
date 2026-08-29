@@ -43,8 +43,8 @@ use raw_window_handle::{
 /// -100..100 or -1..1); the shader does the scaling. Texture/Clarity/Dehaze
 /// are the local-contrast ops: they read the working image's GPU mip chain
 /// (built once per `load_image`) as a real neighbour-pixel blur, not a
-/// per-pixel fake. Sharpening reads the pixel's neighbours directly
-/// (`sharpen` in display.wgsl); noise reduction is still absent.
+/// per-pixel fake. Noise reduction and sharpening read the pixel's neighbours
+/// directly (`denoise` and `sharpen_ratio` in display.wgsl).
 #[derive(Clone, Copy, Debug)]
 pub struct PipelineParams {
     pub exposure_ev: f32, // EV, roughly -5..5
@@ -78,6 +78,9 @@ pub struct PipelineParams {
     pub sharpen_amount: f32,  // 0..1.5 (Lightroom's 0..150)
     pub sharpen_radius: f32,  // photosites, 0.5..3
     pub sharpen_masking: f32, // 0..1: 0 sharpens everywhere, 1 only strong edges
+    // Noise reduction (Lightroom's Luminance / Color, scaled down)
+    pub noise_luminance: f32, // 0..1: edge-preserving smoothing of brightness
+    pub noise_color: f32,     // 0..1: smoothing of colour, brightness kept
     // ---- Geometry (crop / straighten / flip) ----------------------------
     // The crop is an origin+size rect in **display space** — the image after
     // EXIF orientation, so (0,0,1,1) is always the whole picture the user sees
@@ -202,6 +205,8 @@ impl Default for PipelineParams {
             sharpen_amount: 0.0,
             sharpen_radius: 1.0,
             sharpen_masking: 0.0,
+            noise_luminance: 0.0,
+            noise_color: 0.0,
             crop_x: 0.0,
             crop_y: 0.0,
             crop_w: 1.0,
@@ -847,8 +852,8 @@ fn mip_count_for(w: u32, h: u32) -> u32 {
 }
 
 /// Floats in the display/histogram `Params` uniform (`pipeline_common.wgsl`):
-/// fifteen vec4s.
-const PARAMS_FLOATS: usize = 60;
+/// sixteen vec4s.
+const PARAMS_FLOATS: usize = 64;
 
 /// How far past the visible area a full-resolution window reaches on each
 /// side, as a fraction of that area: room to pan before it is rebuilt.
@@ -2080,20 +2085,24 @@ impl Viewport {
     fn write_params(&self, orient: f32, sx: f32, sy: f32, preview: bool, aspect: f32, u: &PaneUniform) {
         let (view, outline, label, band, detail) = (u.view, u.outline, u.label, u.band, u.detail);
         let p = &self.params;
-        // Sharpening's radius is in photosites (pixels, for a non-raw), so it
-        // means the same at every zoom; the shader steps in texture
-        // coordinates, which span the working image, so convert here.
-        let (radius_u, radius_v) = match &self.image {
+        // One photosite (one pixel, for a non-raw) in texture coordinates,
+        // which span the working image. Sharpening's radius and noise
+        // reduction's neighbourhoods are in photosites, so they mean the same
+        // at every zoom.
+        let (site_u, site_v) = match &self.image {
             Some(img) => {
                 let per_texel = if img.raw { 2.0 } else { 1.0 };
-                (
-                    p.sharpen_radius / (img.width as f32 * per_texel),
-                    p.sharpen_radius / (img.height as f32 * per_texel),
-                )
+                (1.0 / (img.width as f32 * per_texel), 1.0 / (img.height as f32 * per_texel))
             }
             None => (0.0, 0.0),
         };
-        let sharpen_amount = if preview { 0.0 } else { p.sharpen_amount };
+        let (radius_u, radius_v) = (p.sharpen_radius * site_u, p.sharpen_radius * site_v);
+        // The embedded preview is the camera's finished JPEG: no detail work.
+        let (sharpen_amount, noise_luminance, noise_color) = if preview {
+            (0.0, 0.0, 0.0)
+        } else {
+            (p.sharpen_amount, p.noise_luminance, p.noise_color)
+        };
         // vig_grain.w is the preview flag: 1.0 makes the display shader blit the
         // (already-encoded) preview texture straight through, skipping grading.
         let preview_flag = if preview { 1.0 } else { 0.0 };
@@ -2146,6 +2155,8 @@ impl Viewport {
             detail[0], detail[1], detail[2], detail[3],
             // sharpen: amount, radius in texture coordinates (u, v), masking
             sharpen_amount, radius_u, radius_v, p.sharpen_masking,
+            // noise: luminance, colour, one photosite in texture coordinates
+            noise_luminance, noise_color, site_u, site_v,
         ];
         self.queue.write_buffer(&self.params_buf, 0, bytemuck::cast_slice(&data));
     }
@@ -2564,6 +2575,22 @@ mod tests {
         sharpen: [f32; 4],
         flags: i32,
     ) -> Vec<[f32; 3]> {
+        render_rgb_noise(device, queue, rgb, w, h, sharpen, flags, [0.0; 2])
+    }
+
+    /// [`render_rgb_flags`] with noise reduction (luminance, colour, 0..1);
+    /// one photosite is one pixel of `rgb`.
+    #[allow(clippy::too_many_arguments)]
+    fn render_rgb_noise(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        rgb: &[[f32; 3]],
+        w: u32,
+        h: u32,
+        sharpen: [f32; 4],
+        flags: i32,
+        noise: [f32; 2],
+    ) -> Vec<[f32; 3]> {
         let format = wgpu::TextureFormat::Rgba16Float;
         let (layout, pipeline) = display_pipeline(device, format);
         let texture = |label, usage| {
@@ -2614,6 +2641,7 @@ mod tests {
         p[32..36].copy_from_slice(&[1.0, 0.0, w as f32 / h as f32, flags as f32]); // geom: no straighten
         p[36..40].copy_from_slice(&[0.0, 0.0, 1.0, 1.0]); // view: whole frame
         p[56..60].copy_from_slice(&sharpen);
+        p[60..64].copy_from_slice(&[noise[0], noise[1], 1.0 / w as f32, 1.0 / h as f32]);
         let params = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("test-params"),
             size: (PARAMS_FLOATS * 4) as u64,
@@ -2740,6 +2768,82 @@ mod tests {
     /// Sharpening puts a dark and a light band either side of an edge, leaves
     /// flat areas alone, and with Masking spares a faint step (texture, noise)
     /// while still sharpening a strong one.
+    /// A fixed pseudo-random value in -0.5..0.5 for pixel `i` and channel `c`.
+    fn speckle(i: u32, c: u32) -> f32 {
+        ((i * 7919 + c * 104_729) % 97) as f32 / 96.0 - 0.5
+    }
+
+    fn spread(values: &[f32]) -> f32 {
+        let mean = values.iter().sum::<f32>() / values.len() as f32;
+        (values.iter().map(|v| (v - mean).powi(2)).sum::<f32>() / values.len() as f32).sqrt()
+    }
+
+    /// Luminance noise reduction smooths grain in flat areas and leaves a real
+    /// edge sharp.
+    #[test]
+    fn luminance_noise_reduction_smooths_grain_but_keeps_edges() {
+        let Some((device, queue)) = gpu_device() else {
+            eprintln!("skipping: no DX12 adapter");
+            return;
+        };
+        let (w, h) = (32u32, 16u32);
+        // 0.1 on the left, 0.4 on the right (two stops apart), each with ±8% grain.
+        let rgb: Vec<[f32; 3]> = (0..w * h)
+            .map(|i| {
+                let base = if i % w < 16 { 0.1 } else { 0.4 };
+                [base * (1.0 + 0.16 * speckle(i, 0)); 3]
+            })
+            .collect();
+        let plain = render_rgb_noise(&device, &queue, &rgb, w, h, [0.0; 4], 0, [0.0, 0.0]);
+        let smooth = render_rgb_noise(&device, &queue, &rgb, w, h, [0.0; 4], 0, [1.0, 0.0]);
+        // Flat areas, three or more pixels from the edge and the border.
+        let flat = |img: &[[f32; 3]]| -> Vec<f32> {
+            (3..h - 3)
+                .flat_map(|y| (3..12).chain(20..29).map(move |x| (x, y)))
+                .map(|(x, y)| img[(y * w + x) as usize][1] / if x < 16 { 0.1 } else { 0.4 })
+                .collect()
+        };
+        let (before, after) = (spread(&flat(&plain)), spread(&flat(&smooth)));
+        assert!(after < before * 0.5, "grain halved or better: {before} -> {after}");
+        // The edge: the columns either side still hold their own level.
+        let column = |img: &[[f32; 3]], x: u32| (3..h - 3).map(|y| img[(y * w + x) as usize][1]).sum::<f32>() / (h - 6) as f32;
+        assert!(column(&smooth, 15) < 0.12, "dark side stays dark: {}", column(&smooth, 15));
+        assert!(column(&smooth, 16) > 0.36, "light side stays light: {}", column(&smooth, 16));
+    }
+
+    /// Colour noise reduction evens out colour speckle without touching
+    /// brightness, and doesn't bleed one colour across an edge into another.
+    #[test]
+    fn color_noise_reduction_evens_colour_without_bleeding() {
+        let Some((device, queue)) = gpu_device() else {
+            eprintln!("skipping: no DX12 adapter");
+            return;
+        };
+        let (w, h) = (32u32, 16u32);
+        // Grey 0.3 with ±15% independent speckle on each channel.
+        let speckled: Vec<[f32; 3]> =
+            (0..w * h).map(|i| [0, 1, 2].map(|c| 0.3 * (1.0 + 0.3 * speckle(i, c)))).collect();
+        let plain = render_rgb_noise(&device, &queue, &speckled, w, h, [0.0; 4], 0, [0.0, 0.0]);
+        let even = render_rgb_noise(&device, &queue, &speckled, w, h, [0.0; 4], 0, [0.0, 1.0]);
+        let inner = |img: &[[f32; 3]], f: &dyn Fn([f32; 3]) -> f32| -> Vec<f32> {
+            (6..h - 6).flat_map(|y| (6..w - 6).map(move |x| (x, y))).map(|(x, y)| f(img[(y * w + x) as usize])).collect()
+        };
+        let red_green = |p: [f32; 3]| p[0] / p[1];
+        let (before, after) = (spread(&inner(&plain, &red_green)), spread(&inner(&even, &red_green)));
+        assert!(after < before * 0.5, "colour speckle halved or better: {before} -> {after}");
+        let luma = |p: [f32; 3]| 0.2126 * p[0] + 0.7152 * p[1] + 0.0722 * p[2];
+        let mean = |v: Vec<f32>| v.iter().sum::<f32>() / v.len() as f32;
+        let (l0, l1) = (mean(inner(&plain, &luma)), mean(inner(&even, &luma)));
+        assert!((l1 - l0).abs() < 0.02 * l0, "brightness kept: {l0} -> {l1}");
+
+        // Red on the left, green on the right: the red side stays red.
+        let halves: Vec<[f32; 3]> =
+            (0..w * h).map(|i| if i % w < 16 { [0.4, 0.1, 0.1] } else { [0.1, 0.4, 0.1] }).collect();
+        let out = render_rgb_noise(&device, &queue, &halves, w, h, [0.0; 4], 0, [0.0, 1.0]);
+        let edge = out[(8 * w + 15) as usize];
+        assert!(edge[0] / edge[1] > 2.5, "no green bleeding into the red: {edge:?}");
+    }
+
     #[test]
     fn sharpening_crisps_edges_and_masking_spares_faint_ones() {
         let Some((device, queue)) = gpu_device() else {

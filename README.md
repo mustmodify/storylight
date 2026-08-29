@@ -285,8 +285,10 @@ Be honest with yourself about these; they're where the dragons are.
   Laplacian filter (can overshoot slightly at hard edges), and Encrisp's dehaze
   uses a coarse/sharp mip blend rather than a proper guided filter. Capture
   sharpening (Amount / Radius / Masking, 25 by default on a raw) is a simple
-  unsharp mask in the display shader, not yet calibrated against Lightroom's;
-  noise reduction doesn't exist yet.
+  unsharp mask in the display shader, not yet calibrated against Lightroom's.
+  Noise reduction (Luminance, default 0; Color, 25 by default on a raw) is a
+  5×5 edge-preserving filter there too — useful at ISO 800, nowhere near an
+  AI denoise (#80).
   Crop/straighten/flip are built; masks and HDR merge are specced, not built.
   See @TODO.md.
 - **Grouping uses a hand-rolled image descriptor**, not the CLIP embedding the

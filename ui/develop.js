@@ -40,10 +40,12 @@ let developTab = "light"; // where you actually start editing; overridden below
 /// forgotten looks exactly like an edit that was lost.
 let bypassTab = null;
 
-/// Lightroom's default sharpening Amount for a raw. Must equal
-/// DEFAULT_RAW_SHARPEN in main.rs, which renders with it
-/// (`develop_js_raw_sharpening_default_matches` checks).
+/// Lightroom's defaults for a raw: sharpening Amount and colour noise
+/// reduction. Must equal DEFAULT_RAW_SHARPEN and DEFAULT_RAW_COLOR_NR in
+/// main.rs, which renders with them (`develop_js_raw_sharpening_default_matches`
+/// checks). A JPEG/TIFF/PNG gets 0 for both.
 const RAW_SHARPEN_DEFAULT = 25;
+const RAW_COLOR_NR_DEFAULT = 25;
 
 const DEVELOP_SECTIONS = [
   {
@@ -88,13 +90,22 @@ const DEVELOP_SECTIONS = [
     ],
   },
   {
-    // Lightroom's Detail-panel sharpening, in its units. Amount's default is
-    // set per photo in noteProfile: 25 for a raw, 0 for a JPEG.
+    // Lightroom's Detail panel, in its units. A row with `rawDef` has that
+    // default on a raw and 0 on a JPEG, set per photo (setRawDefaults).
+    tab: "detail",
+    title: "Noise reduction",
+    note: "Like sharpening, judge it zoomed in.",
+    rows: [
+      { k: "noise_luminance", label: "Luminance", tip: "smooths grain, keeps edges", min: 0, max: 100, def: 0 },
+      { k: "noise_color", label: "Color", tip: "evens out coloured speckle, keeps brightness", min: 0, max: 100, def: RAW_COLOR_NR_DEFAULT, rawDef: RAW_COLOR_NR_DEFAULT },
+    ],
+  },
+  {
     tab: "detail",
     title: "Sharpening",
-    note: "Judge sharpening zoomed in — at fit view it barely shows. Noise reduction is still to come (TODO #78).",
+    note: "Judge sharpening zoomed in — at fit view it barely shows.",
     rows: [
-      { k: "sharpen_amount", label: "Amount", tip: "how much edges are crisped", min: 0, max: 150, def: RAW_SHARPEN_DEFAULT },
+      { k: "sharpen_amount", label: "Amount", tip: "how much edges are crisped", min: 0, max: 150, def: RAW_SHARPEN_DEFAULT, rawDef: RAW_SHARPEN_DEFAULT },
       { k: "sharpen_radius", label: "Radius", tip: "how wide an edge it works on, in pixels", min: 0.5, max: 3, step: 0.1, def: 1, fmt: (v) => v.toFixed(1) },
       { k: "sharpen_masking", label: "Masking", tip: "0 sharpens everything; higher keeps it to edges, off skin, sky and noise", min: 0, max: 100, def: 0 },
     ],
@@ -156,15 +167,19 @@ const DEVELOP_EXTRA_DEFAULTS = {
   flip_v: false,
 };
 
-/// The one slider whose default depends on the photo: set from the extension
-/// as the photo changes (resetDevelop), then from the open reply (noteProfile).
-const SHARPEN_AMOUNT_ROW = DEVELOP_SECTIONS.flatMap((s) => s.rows).find((r) => r.k === "sharpen_amount");
+/// The sliders whose default depends on the photo (`rawDef`: that on a raw, 0
+/// otherwise). Set from the extension as the photo changes (resetDevelop),
+/// then from the open reply (noteProfile).
+const RAW_DEFAULT_ROWS = DEVELOP_SECTIONS.flatMap((s) => s.rows).filter((r) => r.rawDef != null);
 
-/// Sharpening Amount for a photo with none stored, by its extension: raws get
-/// RAW_SHARPEN_DEFAULT, anything else (already sharpened when it was made) 0.
-function sharpenDefaultFor(path) {
+function setRawDefaults(isRaw) {
+  RAW_DEFAULT_ROWS.forEach((r) => (r.def = isRaw ? r.rawDef : 0));
+}
+
+/// A raw, by its extension — before the open reply can say for sure.
+function isRawPath(path) {
   const ext = String(path || "").split(".").pop().toLowerCase();
-  return RAW_EXTS.includes(ext) ? RAW_SHARPEN_DEFAULT : 0;
+  return RAW_EXTS.includes(ext);
 }
 
 const developState = {};
@@ -351,20 +366,20 @@ function noteProfile(res) {
   // improves. Read from the stored edit on every open so it can never carry
   // the previous photo's choice onto this one.
   developState.profile = res?.edit?.profile ?? null;
-  // Sharpening's default is per photo: Lightroom's 25 for a raw, 0 for a
-  // JPEG/TIFF/PNG, which was sharpened when it was made — the same rule as
-  // DEFAULT_RAW_SHARPEN in main.rs, which already rendered with it. Setting
-  // `def` makes reset, the group dots and applyDevelop's "not in the stored
-  // edit" all use it. With no stored edit the slider was reset before the
-  // reply arrived, so show the right default now.
-  SHARPEN_AMOUNT_ROW.def = res?.is_raw === false ? 0 : RAW_SHARPEN_DEFAULT;
+  // The Detail defaults are per photo: Lightroom's for a raw, 0 for a
+  // JPEG/TIFF/PNG — the same rule as `per_file` in main.rs, which already
+  // rendered with it. resetDevelop guessed from the extension; the reply is
+  // the authority. With no stored edit the sliders were reset before the reply
+  // arrived, so show the right defaults now.
+  setRawDefaults(res?.is_raw !== false);
   if (!res?.edit) {
-    const r = SHARPEN_AMOUNT_ROW;
-    developState[r.k] = r.def;
-    const sl = document.querySelector(`[data-slider="${r.k}"]`);
-    if (sl) sl.value = valueToPos(r, r.def);
-    const out = document.querySelector(`[data-out="${r.k}"]`);
-    if (out) out.textContent = String(r.def);
+    RAW_DEFAULT_ROWS.forEach((r) => {
+      developState[r.k] = r.def;
+      const sl = document.querySelector(`[data-slider="${r.k}"]`);
+      if (sl) sl.value = valueToPos(r, r.def);
+      const out = document.querySelector(`[data-out="${r.k}"]`);
+      if (out) out.textContent = String(r.def);
+    });
     updateTabDots();
   }
   if (res?.display_aspect > 0) baseDisplayAspect = res.display_aspect;
@@ -1708,11 +1723,11 @@ window.addEventListener("keydown", (e) => {
 /// could be forgotten.
 function resetDevelop() {
   switchDevelopHistory(currentDevelopPath);
-  // The new photo's sharpening default, before anything can save: a slider
-  // moved during the decode would otherwise store the previous photo's
-  // default (a JPEG's 0) onto this one. From the extension here; the open
-  // reply confirms it (noteProfile).
-  SHARPEN_AMOUNT_ROW.def = sharpenDefaultFor(currentDevelopPath);
+  // The new photo's Detail defaults, before anything can save: a slider moved
+  // during the decode would otherwise store the previous photo's defaults (a
+  // JPEG's 0) onto this one. From the extension here; the open reply confirms
+  // them (noteProfile).
+  setRawDefaults(isRawPath(currentDevelopPath));
   applyDevelop(null);
   // Every photo starts on a full easel (JW). Reset HERE, as the photo changes,
   // not only when its decode replies: in between, anything that re-sends the

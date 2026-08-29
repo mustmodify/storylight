@@ -437,8 +437,8 @@ struct OpenResult {
     /// picker by calling `list_profiles` with `camera_model`.
     profiles_pending: bool,
     camera_model: String,
-    /// Decoded from a raw. The UI's sharpening default depends on it (25 for
-    /// a raw, 0 otherwise; `DEFAULT_RAW_SHARPEN`).
+    /// Decoded from a raw. The UI's sharpening and colour noise reduction
+    /// defaults depend on it (25 for a raw, 0 otherwise; `per_file`).
     is_raw: bool,
 }
 
@@ -884,6 +884,13 @@ pub(crate) struct DevelopEdit {
     sharpen_radius: Option<f32>,
     /// 0..100: 0 sharpens everywhere, 100 only the strongest edges.
     sharpen_masking: f32,
+    // ---- Noise reduction (Lightroom's units) ----------------------------
+    /// 0..100, edge-preserving smoothing of brightness. 0 by default, as in
+    /// Lightroom.
+    noise_luminance: f32,
+    /// 0..100, smoothing of colour speckle. `None` means the default for the
+    /// file: 25 for a raw, as Lightroom applies, 0 for a JPEG/TIFF/PNG.
+    noise_color: Option<f32>,
     // ---- Geometry -------------------------------------------------------
     // The crop travels as four **insets** — the fraction trimmed off each edge
     // of the display-oriented frame — rather than an origin+size rect, because
@@ -919,12 +926,26 @@ pub(crate) struct DevelopEdit {
 /// Amount slider's default for a raw (`is_raw` in the open reply).
 const DEFAULT_RAW_SHARPEN: f32 = 25.0;
 
-/// The sharpening Amount (Lightroom's 0..150) an edit means for a file: its
-/// own if it has one, else `DEFAULT_RAW_SHARPEN` for a raw and 0 for anything
-/// else.
+/// Colour noise reduction a raw gets when its edit doesn't say: Lightroom's
+/// default for raws. `ui/develop.js` shows the same number
+/// (`RAW_COLOR_NR_DEFAULT`).
+const DEFAULT_RAW_COLOR_NR: f32 = 25.0;
+
+/// A Detail value an edit means for a file: its own if it has one, else
+/// `raw_default` for a raw and 0 for anything else — which was sharpened and
+/// noise-reduced by whatever made it.
+fn per_file(value: Option<f32>, raw_default: f32, is_raw: bool) -> f32 {
+    value.unwrap_or(if is_raw { raw_default } else { 0.0 })
+}
+
+/// The sharpening Amount (Lightroom's 0..150) an edit means for a file.
 fn sharpen_amount_for(edit: &DevelopEdit, is_raw: bool) -> f32 {
-    let default = if is_raw { DEFAULT_RAW_SHARPEN } else { 0.0 };
-    edit.sharpen_amount.unwrap_or(default).clamp(0.0, 150.0)
+    per_file(edit.sharpen_amount, DEFAULT_RAW_SHARPEN, is_raw).clamp(0.0, 150.0)
+}
+
+/// The colour noise reduction (0..100) an edit means for a file.
+fn noise_color_for(edit: &DevelopEdit, is_raw: bool) -> f32 {
+    per_file(edit.noise_color, DEFAULT_RAW_COLOR_NR, is_raw).clamp(0.0, 100.0)
 }
 
 /// Map a UI-unit edit onto the viewport's pipeline params. Shared by the
@@ -958,6 +979,8 @@ fn apply_edit(v: &mut Viewport, edit: &DevelopEdit) {
     v.params.sharpen_amount = sharpen_amount_for(edit, v.is_raw()) / 100.0;
     v.params.sharpen_radius = edit.sharpen_radius.unwrap_or(1.0).clamp(0.5, 3.0);
     v.params.sharpen_masking = edit.sharpen_masking.clamp(0.0, 100.0) / 100.0;
+    v.params.noise_luminance = edit.noise_luminance.clamp(0.0, 100.0) / 100.0;
+    v.params.noise_color = noise_color_for(edit, v.is_raw()) / 100.0;
     // Insets -> origin+size, clamped so a nonsense pair (left+right >= 1) can
     // never produce a zero or negative extent the shader would divide by.
     let l = edit.crop_left.clamp(0.0, 0.9);
@@ -1914,16 +1937,34 @@ mod tests {
         assert_eq!(sharpen_amount_for(&old, true), DEFAULT_RAW_SHARPEN);
     }
 
-    /// The UI shows the same default the backend renders with: develop.js's
-    /// `RAW_SHARPEN_DEFAULT` must equal `DEFAULT_RAW_SHARPEN`, or a raw would
-    /// open showing one Amount and rendering another.
+    /// Colour noise reduction follows the same rule as sharpening: the edit's
+    /// own value, else 25 for a raw and 0 for anything else.
+    #[test]
+    fn colour_noise_reduction_defaults_to_25_on_a_raw_and_0_otherwise() {
+        use super::{noise_color_for, DEFAULT_RAW_COLOR_NR};
+        let untouched = DevelopEdit::default();
+        assert_eq!(noise_color_for(&untouched, true), DEFAULT_RAW_COLOR_NR);
+        assert_eq!(noise_color_for(&untouched, false), 0.0);
+        let off: DevelopEdit = serde_json::from_str(r#"{"noise_color": 0}"#).unwrap();
+        assert_eq!(noise_color_for(&off, true), 0.0, "an explicit 0 is not 'unset'");
+        let old: DevelopEdit = serde_json::from_str(r#"{"exposure": 0.5}"#).unwrap();
+        assert_eq!(noise_color_for(&old, true), DEFAULT_RAW_COLOR_NR);
+    }
+
+    /// The number `const <name> = <n>;` declares in develop.js.
+    fn develop_js_const(name: &str) -> f32 {
+        const JS: &str = include_str!("../../../ui/develop.js");
+        let decl = format!("const {name} = ");
+        let at = JS.find(&decl).unwrap_or_else(|| panic!("develop.js declares {name}")) + decl.len();
+        JS[at..][..JS[at..].find(';').expect("declaration ends")].trim().parse().expect("a number")
+    }
+
+    /// The UI shows the same defaults the backend renders with, or a raw would
+    /// open showing one value and rendering another.
     #[test]
     fn develop_js_raw_sharpening_default_matches() {
-        const JS: &str = include_str!("../../../ui/develop.js");
-        let decl = "const RAW_SHARPEN_DEFAULT = ";
-        let at = JS.find(decl).expect("develop.js declares RAW_SHARPEN_DEFAULT") + decl.len();
-        let value: f32 = JS[at..][..JS[at..].find(';').expect("declaration ends")].trim().parse().expect("a number");
-        assert_eq!(value, super::DEFAULT_RAW_SHARPEN);
+        assert_eq!(develop_js_const("RAW_SHARPEN_DEFAULT"), super::DEFAULT_RAW_SHARPEN);
+        assert_eq!(develop_js_const("RAW_COLOR_NR_DEFAULT"), super::DEFAULT_RAW_COLOR_NR);
     }
 
     /// The THIRD copy (#102): the front end names these fields too, and that

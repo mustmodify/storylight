@@ -53,11 +53,11 @@ maps through the crop rect, the straighten rotation and the flips, then the EXIF
 swizzle. It is display-shader-only (the histogram re-derives the crop mask
 itself, `inside_crop` in histogram.wgsl).
 
-Parameters travel as **fifteen `vec4`s in a 240-byte uniform** (`Params` in
+Parameters travel as **sixteen `vec4`s in a 256-byte uniform** (`Params` in
 @crates/pipeline/src/shaders/pipeline_common.wgsl — the seven Basic/effects
 vec4s, `crop` (the effective rect), `geom` (straighten cos/sin, aspect,
 flip/guide flags), five per-pane rows for zoom: `view`, `outline`,
-`label`, `band` and `detail`, and `sharpen`); the Rust side (`PipelineParams`) packs them and the
+`label`, `band` and `detail`, then `sharpen` and `noise`); the Rust side (`PipelineParams`) packs them and the
 UI (@ui/develop.js) sends only the fields it changed. Anything needing a
 per-mask parameter set will need a storage buffer rather than more uniform
 (@docs/design/masking.md §5).
@@ -79,7 +79,23 @@ every zoom and sharpens the full-resolution window when zoomed in. Masking
 holds it off flat areas by a relative edge strength. Applied as a ratio to the
 graded colour, clamped to 0.5..2 against halos. Not calibrated against
 Lightroom's yet: "25" here is our 25, not necessarily theirs. The histogram
-ignores it, like vignette and grain. **Noise reduction is still absent.**
+ignores it, like vignette and grain.
+
+**Noise reduction** (`denoise` in display.wgsl; Luminance / Color,
+`params.noise`, whose zw is one photosite in texture coordinates) runs first,
+on the un-graded pixel, and sharpening works on its result, so it crisps the
+picture rather than the noise just removed. Luminance is a 5×5 bilateral
+filter on brightness one photosite apart, weighted by log-brightness
+difference (up to half a stop at full strength): independent of exposure,
+strongest in the shadows where noise is largest next to the signal, and
+leaving an edge many noise widths high alone. Color averages each
+neighbour's colour (rgb / luma, so brightness is untouched) over 5×5 taps up
+to three photosites apart, weighted so colour doesn't cross a brightness
+edge. Display-only like sharpening, and cheap enough per fragment (50 taps);
+it is a filter, not the AI denoise of #80. Masking still measures its edges
+on the un-denoised neighbours, so in deep shadows it can read noise as edges
+(the reviewer's 2026-08-23 note); with colour noise reduction on by default
+that matters less, but it is not fixed.
 
 ## Orientation
 
@@ -244,7 +260,6 @@ contact-sheet tiles; its math and the shader's must stay in lockstep.
 (Edits *do* persist now — per photo in the catalog, saved on slider release,
 restored before first paint, mirrored to XMP; see @docs/architecture/data.md.)
 
-- Noise reduction — the remaining neighbour-pixel op (see above).
 - Crop, rotate, straighten and flip **are built** (2026-08-23, @TODO.md
   #143/#144; `set_crop_tool`, `PipelineParams::straighten`/`effective_crop`),
   and the overlay fork #142 is settled: overlays draw in the wgpu layer, pointer

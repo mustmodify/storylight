@@ -272,8 +272,9 @@ mouse Back to zoom out, and every pane shows its piece's size in output pixels
 in a band underneath (drawn by the shader's 5×7 font). A pane that enlarges
 the half-res working image shows a **full-resolution** demosaic of its area
 instead (2026-08-23, untried in the app; @docs/architecture/pipeline.md "Full
-resolution on demand"). Params are now fifteen vec4s (the last four are the
-size label, its band, the full-resolution window and sharpening). A collapsed **Crop & rotate** section adds straighten, a crop tool
+resolution on demand"). Params are now sixteen vec4s (the last five are the
+size label, its band, the full-resolution window, sharpening and noise
+reduction). A collapsed **Crop & rotate** section adds straighten, a crop tool
 with aspect locks and composition guides, quarter-turns and flips; the crop
 rect lives in display space and Rust shrinks it so a straightened frame stays
 inside the image (`PipelineParams::effective_crop`). The panel (`ui/develop.js`)
@@ -294,11 +295,13 @@ compensation, white balance, then the rest. Kept in `localStorage`
 (`sl.techCard.order`), not the catalog — a display preference of this machine. The colour-profile picker sits in Color because it
 changes the picture the sliders act on. Labels use plain language with the
 Lightroom term as a tooltip ("Effects" -> "Vignette & grain"). Detail holds
-Texture / Clarity / Dehaze / Encrisp and **Sharpening** (Amount / Radius /
-Masking in Lightroom's units, 2026-08-23, untried in the app): Amount defaults
-to 25 on a raw and 0 on a JPEG/TIFF/PNG (`DEFAULT_RAW_SHARPEN`, and
-`SHARPEN_AMOUNT_ROW.def` set per photo from `is_raw` in the open reply). Noise
-reduction is not built (#78).
+Texture / Clarity / Dehaze / Encrisp, **Noise reduction** (Luminance / Color,
+2026-08-29) and **Sharpening** (Amount / Radius / Masking, 2026-08-23), in
+Lightroom's units and untried in the app. Sharpening Amount and colour noise
+reduction default to 25 on a raw and 0 on a JPEG/TIFF/PNG: `per_file` in
+main.rs, and in develop.js the rows with `rawDef`, whose defaults
+`setRawDefaults` sets per photo (from the extension as the photo changes,
+then from `is_raw` in the open reply).
 Edits persist per photo: saved to the catalog on slider release (debounced),
 applied before the first paint on reopen, and mirrored to the photo's XMP
 sidecar ~2 s later. Ctrl+Z / Ctrl+Shift+Z (or Ctrl+Y) undo/redo one slider
@@ -368,8 +371,8 @@ of here — this list is what's built but incomplete or approximate.
   than the camera's JPEG.
 - Develop has the full Basic panel including Texture/Clarity/Dehaze (a GPU mip
   pyramid built per image load, sampled as local contrast — see
-  `crates/pipeline/src/shaders/mipgen.wgsl`) and capture sharpening. The
-  tone-curve *graph* (only the region sliders exist), HSL, and noise reduction
+  `crates/pipeline/src/shaders/mipgen.wgsl`), noise reduction and capture
+  sharpening. The tone-curve *graph* (only the region sliders exist) and HSL
   still need their own passes.
 - **Flags only half pay off**: picks/rejects persist and a session-only filter
   (Picks only / Hide rejects) exists, but there is no auto-advance culling mode

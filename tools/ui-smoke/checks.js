@@ -717,21 +717,25 @@
       results.push({ name: "superseded open (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
-    // --- sharpening's default is per photo (TODO #78) ------------------------
-    // Lightroom's 25 for a raw, 0 for a JPEG: the same rule main.rs's
-    // DEFAULT_RAW_SHARPEN has already rendered with, so the slider must agree.
+    // --- the Detail defaults are per photo (TODO #78) ------------------------
+    // Lightroom's 25 sharpening and 25 colour noise reduction for a raw, 0 for
+    // a JPEG: the same rule main.rs's per_file has already rendered with, so
+    // the sliders must agree.
     try {
       const real = CANNED.open_image;
       const tabBefore = developTab;
       setDevelopTab("detail"); // only the open group's sliders are built
       const amount = () => developState.sharpen_amount;
+      const colorNr = () => developState.noise_color;
       const readout = () => document.querySelector('[data-out="sharpen_amount"]')?.textContent;
       CANNED.open_image = { ...real, is_raw: false, edit: null };
       await loadDevelopPhoto("E:/phone.jpg");
       ok("a JPEG opens with no sharpening", amount() === 0 && readout() === "0", `${amount()} / ${readout()}`);
+      ok("...and no colour noise reduction", colorNr() === 0, String(colorNr()));
       CANNED.open_image = { ...real, is_raw: true, edit: null };
       await loadDevelopPhoto("E:/a.cr3");
       ok("a raw opens with Lightroom's 25", amount() === 25 && readout() === "25", `${amount()} / ${readout()}`);
+      ok("...and Lightroom's 25 colour noise reduction", colorNr() === 25, String(colorNr()));
       CANNED.open_image = { ...real, is_raw: true, edit: { sharpen_amount: 60 } };
       await loadDevelopPhoto("E:/b.cr3");
       ok("a stored sharpening amount wins", amount() === 60, String(amount()));
@@ -746,12 +750,12 @@
         get: () => new Promise(() => {}), // never replies
       });
       loadDevelopPhoto("E:/slow.cr3"); // not awaited: we look during the decode
-      ok("a raw shows 25 before its decode replies", amount() === 25, String(amount()));
+      ok("a raw shows 25 before its decode replies", amount() === 25 && colorNr() === 25, `${amount()} / ${colorNr()}`);
       Object.defineProperty(CANNED, "open_image", { configurable: true, enumerable: true, writable: true, value: real });
       CANNED.open_image = real;
       setDevelopTab(tabBefore);
     } catch (e) {
-      results.push({ name: "sharpening default (threw)", pass: false, detail: String((e && e.stack) || e) });
+      results.push({ name: "Detail defaults (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
     // --- every way out of Develop frees the decode-ahead cache ---------------
