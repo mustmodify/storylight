@@ -269,9 +269,11 @@ uniform (the last two are the zoom trail's `view` window and outline).
 **context** panes in a 20% strip (top for landscape, left for portrait), each
 outlining the next level. Drag the easel to pan, click a context pane or press
 mouse Back to zoom out, and every pane shows its piece's size in output pixels
-in a band underneath (drawn by the shader's 5×7 font). Still on the half-res
-image, so deep zoom is soft (@TODO.md #146). Params are now thirteen vec4s
-(the last two are the size label and its band). A collapsed **Crop & rotate** section adds straighten, a crop tool
+in a band underneath (drawn by the shader's 5×7 font). A pane that enlarges
+the half-res working image shows a **full-resolution** demosaic of its area
+instead (2026-08-23, untried in the app; @docs/architecture/pipeline.md "Full
+resolution on demand"). Params are now fourteen vec4s (the last three are the
+size label, its band, and the full-resolution window). A collapsed **Crop & rotate** section adds straighten, a crop tool
 with aspect locks and composition guides, quarter-turns and flips; the crop
 rect lives in display space and Rust shrinks it so a straightened frame stays
 inside the image (`PipelineParams::effective_crop`). The panel (`ui/develop.js`)
@@ -356,9 +358,11 @@ of here — this list is what's built but incomplete or approximate.
   machine, but haven't seen real-world mileage. The LR-import interop test
   (rating/flag/develop values appearing in Lightroom Classic) hasn't been run
   against a real LR install yet. Color labels exist in schema only — no UI.
-- **Demosaic is simple-quad, half-res only**: the WGSL compute pass landed
-  (~950 ms CPU → a few ms GPU), but it is still a 2×2 quad collapse, not
-  AMaZE/RCD-grade interpolation, and there is no full-res path for 1:1 zoom.
+- **Demosaic is simple**: the whole image is a 2×2 quad collapse at half
+  resolution (~950 ms CPU → a few ms GPU); zoomed in, the visible area is
+  demosaiced at full resolution with Malvar-He-Cutler. Neither is
+  AMaZE/RCD-grade, and there is no capture sharpening or base tone curve yet,
+  so a raw looks softer and flatter than the camera's JPEG.
 - Develop has the full Basic panel including Texture/Clarity/Dehaze (a GPU mip
   pyramid built per image load, sampled as local contrast — see
   `crates/pipeline/src/shaders/mipgen.wgsl`). The tone-curve *graph* (only the

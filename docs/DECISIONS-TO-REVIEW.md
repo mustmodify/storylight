@@ -140,3 +140,31 @@ This is a queue, not a log.
   profiles (~20 s then, 0.05 s otherwise). Reverse: show the camera's embedded
   preview until the list lands (`for_camera_if_ready` + `profiles_pending`),
   so nothing wrong-coloured is ever drawn.
+
+## 2026-08-23 — Full-resolution zoom session ("zoomres")
+
+JW: Develop zoomed in "looks terrible. fix plz" (a sharp R5 frame looked soft at
+the deepest zoom). Built TODO #146 step 2. All of these are zoomres's choices.
+
+- **Malvar-He-Cutler for the full-resolution window, not RCD.** Why: one
+  compute pass, 5×5 linear kernels, no intermediate textures, and clearly
+  sharper than bilinear; RCD is several passes and a bigger job. #76 (RCD)
+  stays open as the quality upgrade. Reverse: `demosaic_full_cs` in
+  demosaic.wgsl and its mirror `demosaic_window` in lib.rs's tests.
+- **Full resolution takes over as soon as a pane enlarges the working image
+  (magnification > 1), not only at "1:1".** Why: any enlargement of the
+  half-res image is where softness starts. Reverse: the `magnification > 1.0`
+  test in `Viewport::render`.
+- **The Bayer plane stays on the GPU for every open raw (~93 MB VRAM), not only
+  once zoomed.** Why: zooming in then needs no re-decode or re-upload; the
+  alternative is keeping it on the CPU side and uploading on first zoom
+  (~100 ms). Reverse: `ImagePlane::sensor`.
+- **The window reaches 12.5% past the visible area on each side.** Why: a
+  rebuild is one compute dispatch, so a small margin costs little time and
+  saves memory. On a 45 MP R5 the window is about 145 MB at 2× (the easel shows
+  about a quarter of the photo), 36 MB at 4× and 9 MB at 8×; nothing at fit.
+  Reverse: `DETAIL_MARGIN`.
+- **Max zoom stays at 8× (ui-lhf's entry above), but its "why" has changed:**
+  8× of the half-res image is 4× of the sensor, so each photosite is now 4×4
+  screen pixels of real data rather than a stretched average. Whether to go
+  deeper is JW's call.
