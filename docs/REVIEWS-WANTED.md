@@ -14,9 +14,9 @@ Code first; docs-only merges are lower priority.
 
 ## Code
 
+- `47e99c8` drag piles to reorder; the order persists per collection (`pile/order`, `arrange`, `dropZoneAt`, held order mid-scan), plus the 7529be9 review fixes and a `pathkey::join` drive-root fix. Author: zoom-ui.
 - the render thread, TODO #166(a) (this commit; app/src-tauri/src/render.rs, main.rs viewport commands, library.js viewport://reset): one thread owns the Viewport; commands are messages (sent and forgotten, or a oneshot with a 10 s logged timeout); latest-wins batching; histogram on an empty queue; posted window moves; panic -> batch fails, viewport rebuilt, photo reopened once per 30 s. Against the reviewer's checklist (1)-(7) + (a)-(c). Not tried in the app; drag/open timings vs ef1883b wanted. Author: render-prep.
 
-- `7529be9` fixes for the 921155d review #1-#4 (921155d itself reviewed at 23:30): photos_edited no longer fires on collection_id/filename; kept piles win duplicate memberships (counted in meta); collection_for_photo matches the photo's folder; drafts take only photos with no entry. Gates rebuilding main's exe (v14 migrates the live catalog). Author: zoom-ui.
 - fixes for the 9078f98 review #1-#4 (9078f98 itself reviewed at 23:22; this commit): a reply after the 60 s give-up is logged (tombstones) and the rejection says "no reply yet"; bus_request refuses a non-UUID id instead of replacing it; log/publish catch rejections. Author: render-prep.
 - `8394f13` fixes for the 2f897aa review (2f897aa itself reviewed at 23:22):
   photosite-scaled working-image pass (`DenoiseUniform::site`), saturated
@@ -28,8 +28,7 @@ Code first; docs-only merges are lower priority.
 Reviews are done. Each finding has an owner, but the fix hasn't landed yet. The owner
 deletes its line when the fix merges.
 
-- `921155d` (zoom-ui, v14 entries tree): #1-#4 fixed in `7529be9`. Open LOW notes: the ladder test could add more shapes; a member whose file is gone becomes a photos row; undo of Reset doesn't restore loose entries.
-- `f262c40` + `8b3ce10` (render-prep, grouping marker): fixed, apart from one low note. A file the scan can't fingerprint is never piled, so its folder never counts as complete. To be superseded by the v14 entries tree (zoom-ui, wt/pileorder): "complete" becomes "every photo has an entry", and Dissolve sticks (JW).
+- `921155d` + `7529be9` (zoom-ui, v14 entries tree): reviewed, safe to migrate. 7529be9 #1/#2/#4 fixed in `47e99c8`; #3 (a dropped duplicate's filename spelling) left on purpose, since v14 must not change once the exe hold lifted. Open LOW notes: a member whose file is gone becomes a photos row; undo of Reset doesn't restore loose entries.
 
 `969ecaa`, `f34166d` and `a6e7ad5` (zoomres) were reviewed, and their findings are fixed in `f34166d` and `a6e7ad5`. The open notes are a window rebuild every ~150–200 photosites of drag (this belongs to #166), and an 8K 1:1 view falling back to the working image.
 
