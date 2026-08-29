@@ -160,6 +160,28 @@ fn v3_converts_every_stored_path_and_keeps_the_rows() {
     let photos: i64 = conn.query_row("SELECT count(*) FROM photos", [], |r| r.get(0)).unwrap();
     assert_eq!(photos, 2);
 
+    // v14: the pile's member is an entry under it; the photo in no pile has no
+    // entry (not grouped yet, so the next scan groups it); the pile itself sits
+    // under its collection; pile_members is gone.
+    let entries: Vec<(String, i64, String, i64, Option<i64>)> = {
+        let mut st = conn
+            .prepare("SELECT parent_kind, parent_id, child_kind, child_id, position FROM entries ORDER BY child_kind, child_id")
+            .unwrap();
+        let v = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))).unwrap();
+        v.collect::<rusqlite::Result<_>>().unwrap()
+    };
+    assert_eq!(
+        entries,
+        [
+            ("pile".to_string(), 1, "photo".to_string(), 1, Some(0)),
+            ("collection".to_string(), 1, "pile".to_string(), 1, None),
+        ]
+    );
+    let gone: i64 = conn
+        .query_row("SELECT count(*) FROM sqlite_master WHERE name='pile_members'", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(gone, 0, "pile_members is replaced by entries");
+
     // Keys are lowercased; a location keeps its case.
     let p: String =
         conn.query_row("SELECT path FROM photos WHERE id=1", [], |r| r.get(0)).unwrap();

@@ -14,6 +14,7 @@ Code first; docs-only merges are lower priority.
 
 ## Code
 
+- `921155d` schema v14 `entries` tree replacing `pile_members`; grouping is complete when every photo has an entry (the signature marker retired, JW); mid-scan piles grow; undo restores "no entry". **It migrates the live catalog on the next launch**, so please review it before main's exe is rebuilt. Author: zoom-ui.
 - no waiting on the bus, TODO #169 (this commit; ui/bus.js Bus.request, crates/bus deliver): Bus.request settles on the reply message, bus_await deleted, replies never dropped. Author: render-prep.
 - `2f897aa` fixes for the 0fbd733 review #1-#8 (0fbd733 itself was reviewed
   at 23:03): noise reduction on the working image too (`ensure_denoised`,

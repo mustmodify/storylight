@@ -40,7 +40,7 @@ const ALL_TABLES: &[&str] = &[
     "merges",
     "splits",
     "piles",
-    "pile_members",
+    "entries",
     "recents",
     "develop_edits",
 ];

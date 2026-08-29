@@ -27,22 +27,48 @@ This is a queue, not a log.
   that wasn't true, messaging is VERY fast and blocking is VERY bad."* In
   CONTRIBUTING 6b: a speed argument against messaging needs measured numbers
   for both ways.
-- **Grouping is complete when the folder hasn't changed** (JW, 2026-08-29,
-  relayed by the reviewer session): *"create an entry in the db like
-  'finished_grouping_set' and create a hash key… Only set that value once it's
-  complete. That way you can still abort and it'll try again next time."*
-  **Drafted by the reviewer session, finished by render-prep:** the `meta` row `grouped:<folder>` holds
-  `lib::folder_signature` (a hash of each photo's name, size and modified
-  time), taken before the scan and written only after the scan has stored its
-  piles. A match skips the scan; anything else scans as before. Reviewer's
-  choices, not JW's: size and modified time count as a change, not just names;
-  pile edits don't clear the marker, so a photo you drag out of a pile is no
-  longer re-clustered on the next open (it lands in another pile); no schema
-  change (a `meta` row). render-prep added: complete also needs every photo
-  in a pile, so one left in none (a pile undone or dissolved) is regrouped. This
-  also settles most of the "leaving before the scan starts" entry below: that
-  case now only matters for a folder with new photos. Reverse: delete the
-  marker check at the top of `library_scan_progress`.
+- **Grouping is complete when every photo has an entry** (JW, 2026-08-29).
+  JW's first ask: *"create an entry in the db like 'finished_grouping_set' and
+  create a hash key… Only set that value once it's complete. That way you can
+  still abort and it'll try again next time."* That was built as a folder
+  signature in `meta` (reviewer session, render-prep). With the v14 entries
+  tree (below), JW chose to **retire the signature**: a grouping scan writes an
+  entry for every file it handled, so "every media file has an entry" answers
+  the same question, and the marker could never disagree with the tree. An
+  abort still retries: entries are written only when a scan finishes. Reverse:
+  restore `lib::folder_signature` and the `grouped:` meta row (git history,
+  8b3ce10).
+
+- **The catalog is a tree of positioned elements** (JW, 2026-08-29, TODO
+  #131/#140): *"all elements of a catalog are first class elements with
+  position. They can have children that are first class citizens of that set.
+  Acts as tree."* JW leaned to a polymorphic link table over one big node
+  table; built as schema v14 `entries` (docs/architecture/data.md), replacing
+  `pile_members`. JW's rules and answers, in order:
+  - *"if images get put in limbo"* — every photo keeps `collection_id`, and a
+    photo with no entry shows at the end of its collection.
+  - Regroup from scratch (Reset) clears the order; an unfinished grouping keeps
+    it; a finished one keeps it.
+  - *"dissolving a pile won't be an issue"* — a dissolved or dragged-out photo
+    is a loose entry, so grouping leaves it apart (the reviewer's proposal:
+    a photo with **no** entry is "not grouped yet", one with a loose entry was
+    placed).
+  - Reordering a photo grouping hasn't handled yet: *"I would keep the order
+    info in the UI until you're done. Losing a position or three isn't as big a
+    deal as having to create entries we aren't ready for."* No entry is made
+    early.
+  - A stack made from the partial results of a running scan **takes in the rest
+    of its cluster** when the scan finishes (JW picked this over keeping the
+    leftovers as a separate pile). Piles from before the scan never grow.
+  Agents' choices, not JW's: undoing a stack made before grouping had its
+  photos returns them to no entry, so they're grouped (reviewer); once a
+  mid-scan stack has grown, undoing it reports "changed since", like undo after
+  a regroup; the scan gives an entry to every file it listed at its start,
+  including one it couldn't read, and to none that arrived mid-scan; the v14
+  migration gives unpiled photos no entry, so they're grouped once more after
+  the upgrade (separated singles may cluster that one time). Reverse: the
+  migration copies `pile_members` into `entries`; going back means a v15 that
+  does the opposite.
 
 - **Import is an action, not a chore** (JW, relayed by the docs session): *"If I
   ask for an import, it's user-initiated. Better do it slowly but not as a

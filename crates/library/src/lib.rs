@@ -434,34 +434,6 @@ impl ScanBuffer {
     }
 }
 
-/// A fingerprint of a folder's media files as the grouping scan sees them:
-/// each file's name, size and modified time, hashed. Equal signatures mean no
-/// photo was added, removed, renamed or rewritten. A directory listing only
-/// (no file is opened), so it costs milliseconds even on a big folder. None if
-/// the folder can't be listed.
-pub fn folder_signature(dir: &str) -> Option<String> {
-    let mut rows: Vec<String> = std::fs::read_dir(dir)
-        .ok()?
-        .filter_map(|e| e.ok())
-        .filter(|e| e.file_type().map(|t| t.is_file()).unwrap_or(false) && is_media(&e.path()))
-        .map(|e| {
-            let m = e.metadata().ok();
-            let len = m.as_ref().map_or(0, |m| m.len());
-            let mtime = m
-                .and_then(|m| m.modified().ok())
-                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-                .map_or(0, |d| d.as_secs());
-            format!("{}\t{len}\t{mtime}\n", e.file_name().to_string_lossy().to_lowercase())
-        })
-        .collect();
-    rows.sort();
-    let mut h = blake3::Hasher::new();
-    for r in &rows {
-        h.update(r.as_bytes());
-    }
-    Some(h.finalize().to_hex().to_string())
-}
-
 /// As `scan_collection`, but bumps `progress` once per frame fingerprinted so a
 /// caller can show a determinate progress bar while the slow first pass runs.
 pub fn scan_collection_progress(
@@ -497,8 +469,9 @@ pub fn scan_collection_into(
     }
     let _running = ScanRunning::start();
 
-    // Incremental cluster: skip images already in a pile, so only the ungrouped
-    // ones are fingerprinted and clustered. An empty `skip` is a full scan.
+    // Incremental cluster: skip images grouping has already handled (`skip`
+    // holds lowercased filenames), so only the ungrouped ones are fingerprinted
+    // and clustered. An empty `skip` is a full scan.
     let paths: Vec<PathBuf> = walkdir::WalkDir::new(&root)
         .max_depth(1)
         .into_iter()
@@ -507,7 +480,7 @@ pub fn scan_collection_into(
         .filter(|e| {
             e.path()
                 .file_name()
-                .map(|f| !skip.contains(f.to_string_lossy().as_ref()))
+                .map(|f| !skip.contains(&f.to_string_lossy().to_ascii_lowercase()))
                 .unwrap_or(false)
         })
         .map(|e| e.into_path())
@@ -1459,43 +1432,6 @@ mod rank_tests {
         assert!(a < b && b < c, "monotone in sharpness: {a} {b} {c}");
         assert_eq!(sharp_subscore(1.0), 0.0, "clamps to the floor");
         assert_eq!(sharp_subscore(5000.0), 1.0, "clamps to the ceiling");
-    }
-}
-
-#[cfg(test)]
-mod signature_tests {
-    use super::folder_signature;
-
-    /// The grouping-complete marker is this signature: it must move when a
-    /// photo is added, removed or rewritten, and stay put otherwise.
-    #[test]
-    fn a_folder_signature_changes_only_when_its_photos_do() {
-        let dir = std::env::temp_dir().join(format!("sl-folder-sig-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let d = dir.to_str().unwrap();
-        std::fs::write(dir.join("a.jpg"), b"one").unwrap();
-        std::fs::write(dir.join("b.cr3"), b"two").unwrap();
-        let first = folder_signature(d).expect("listable");
-        assert_eq!(folder_signature(d).unwrap(), first, "unchanged");
-
-        std::fs::write(dir.join("notes.txt"), b"not a photo").unwrap();
-        std::fs::write(dir.join("a.jpg.xmp"), b"a sidecar").unwrap();
-        assert_eq!(folder_signature(d).unwrap(), first, "non-photos don't count");
-
-        std::fs::write(dir.join("c.jpg"), b"three").unwrap();
-        let added = folder_signature(d).unwrap();
-        assert_ne!(added, first, "a photo added");
-
-        std::fs::write(dir.join("c.jpg"), b"three, rewritten longer").unwrap();
-        let rewritten = folder_signature(d).unwrap();
-        assert_ne!(rewritten, added, "a photo rewritten");
-
-        std::fs::remove_file(dir.join("c.jpg")).unwrap();
-        assert_eq!(folder_signature(d).unwrap(), first, "removed again: back to the first");
-
-        assert_eq!(folder_signature(dir.join("missing").to_str().unwrap()), None);
-        let _ = std::fs::remove_dir_all(&dir);
     }
 }
 

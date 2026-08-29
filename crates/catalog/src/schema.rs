@@ -27,7 +27,7 @@ use anyhow::{bail, Context, Result};
 use rusqlite::{Connection, OptionalExtension, Transaction};
 
 /// The schema this build writes and understands.
-pub const CURRENT_VERSION: i64 = 13;
+pub const CURRENT_VERSION: i64 = 14;
 
 /// Bring `conn` up to [`CURRENT_VERSION`], or explain why it cannot.
 pub fn migrate(conn: &mut Connection, db_path: &std::path::Path) -> Result<()> {
@@ -108,6 +108,7 @@ fn apply(tx: &Transaction, version: i64) -> Result<()> {
         11 => v11_image_stats(tx),
         12 => v12_dimensions(tx),
         13 => v13_history(tx),
+        14 => v14_entries(tx),
         other => bail!("no migration defined for schema v{other}"),
     }
 }
@@ -635,6 +636,128 @@ fn v13_history(tx: &Transaction) -> Result<()> {
           PRIMARY KEY (path, field)) WITHOUT ROWID;
         "#,
     )?;
+    Ok(())
+}
+
+/// v14 — the catalog as a tree of positioned elements (TODO #131/#140; JW
+/// 2026-08-29 chose a polymorphic tree over the existing tables).
+///
+/// `entries` holds one row per pile and per photo: its parent (a collection
+/// or a pile) and its `position` among that parent's children. It replaces
+/// `pile_members` as the one record of pile membership, so "which pile" and
+/// "where" can't disagree. `position` NULL means never placed: shown by
+/// capture time. A photo with **no** entry hasn't been grouped yet: the
+/// incremental scan clusters only those, and until then it shows at the end
+/// of its collection (`photos.collection_id`, JW's fallback against limbo).
+///
+/// Triggers keep the tree whole: a new pile gets an entry under its
+/// collection; a deleted pile's photos stay as loose entries under the
+/// collection; a deleted photo or collection takes its entries with it.
+fn v14_entries(tx: &Transaction) -> Result<()> {
+    use storylight_ingest::pathkey;
+
+    tx.execute_batch(
+        r#"
+        CREATE TABLE IF NOT EXISTS entries (
+          parent_kind TEXT NOT NULL CHECK (parent_kind IN ('collection','pile')),
+          parent_id INTEGER NOT NULL,
+          child_kind TEXT NOT NULL CHECK (child_kind IN ('pile','photo')),
+          child_id INTEGER NOT NULL,
+          position INTEGER,
+          created_at INTEGER NOT NULL DEFAULT (unixepoch()),
+          updated_at INTEGER NOT NULL DEFAULT (unixepoch()),
+          UNIQUE (child_kind, child_id));
+        CREATE INDEX IF NOT EXISTS entries_parent ON entries(parent_kind, parent_id, position);
+
+        CREATE TRIGGER IF NOT EXISTS entries_stamp_update AFTER UPDATE ON entries
+          WHEN NEW.updated_at IS OLD.updated_at
+          BEGIN UPDATE entries SET updated_at = unixepoch() WHERE rowid = NEW.rowid; END;
+
+        CREATE TRIGGER IF NOT EXISTS piles_entry_insert AFTER INSERT ON piles
+          BEGIN INSERT OR IGNORE INTO entries(parent_kind, parent_id, child_kind, child_id)
+                VALUES('collection', NEW.collection_id, 'pile', NEW.id); END;
+
+        CREATE TRIGGER IF NOT EXISTS piles_entry_delete AFTER DELETE ON piles
+          BEGIN
+            DELETE FROM entries WHERE child_kind='pile' AND child_id=OLD.id;
+            UPDATE entries SET parent_kind='collection', parent_id=OLD.collection_id, position=NULL
+              WHERE parent_kind='pile' AND parent_id=OLD.id;
+          END;
+
+        CREATE TRIGGER IF NOT EXISTS photos_entry_delete AFTER DELETE ON photos
+          BEGIN DELETE FROM entries WHERE child_kind='photo' AND child_id=OLD.id; END;
+
+        CREATE TRIGGER IF NOT EXISTS collections_entry_delete AFTER DELETE ON collections
+          BEGIN DELETE FROM entries WHERE parent_kind='collection' AND parent_id=OLD.id; END;
+        "#,
+    )?;
+
+    // Every photo row knows its collection: the fallback for a photo whose
+    // entry is ever missing. Direct children of the folder only.
+    let colls: Vec<(i64, String)> = {
+        let mut st = tx.prepare("SELECT id, path FROM collections")?;
+        let v = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<Vec<_>>>()?;
+        v
+    };
+    for (id, path) in &colls {
+        let prefix = pathkey::dir_prefix(path);
+        tx.execute(
+            "UPDATE photos SET collection_id=?1
+             WHERE collection_id IS NULL
+               AND substr(path, 1, length(?2)) = ?2
+               AND instr(substr(path, length(?2) + 1), '/') = 0",
+            rusqlite::params![id, prefix.as_str()],
+        )?;
+    }
+
+    // Piles: one entry each under their collection, unplaced.
+    tx.execute(
+        "INSERT OR IGNORE INTO entries(parent_kind, parent_id, child_kind, child_id)
+         SELECT 'collection', collection_id, 'pile', id FROM piles",
+        [],
+    )?;
+
+    // Members: each becomes a photo row (if it had none) with an entry under
+    // its pile, positioned in the old member order.
+    let members: Vec<(i64, i64, String, String)> = {
+        let mut st = tx.prepare(
+            "SELECT m.pile_id, p.collection_id, c.path, m.filename FROM pile_members m
+             JOIN piles p ON p.id = m.pile_id JOIN collections c ON c.id = p.collection_id
+             ORDER BY m.pile_id, m.rowid",
+        )?;
+        let v = st
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        v
+    };
+    let mut last_pile = None;
+    let mut pos = 0i64;
+    for (pile, coll, coll_path, filename) in members {
+        if last_pile != Some(pile) {
+            last_pile = Some(pile);
+            pos = 0;
+        }
+        tx.execute(
+            "INSERT INTO photos(path, collection_id, filename) VALUES(?1, ?2, ?3)
+             ON CONFLICT(path) DO UPDATE SET
+               collection_id=COALESCE(photos.collection_id, excluded.collection_id),
+               filename=excluded.filename",
+            rusqlite::params![pathkey::canon(&pathkey::join(&coll_path, &filename)), coll, filename],
+        )?;
+        let photo: i64 = tx.query_row(
+            "SELECT id FROM photos WHERE path=?1",
+            [pathkey::canon(&pathkey::join(&coll_path, &filename))],
+            |r| r.get(0),
+        )?;
+        tx.execute(
+            "INSERT INTO entries(parent_kind, parent_id, child_kind, child_id, position)
+             VALUES('pile', ?1, 'photo', ?2, ?3)
+             ON CONFLICT(child_kind, child_id) DO NOTHING",
+            rusqlite::params![pile, photo, pos],
+        )?;
+        pos += 1;
+    }
+    tx.execute_batch("DROP TABLE IF EXISTS pile_members;")?;
     Ok(())
 }
 
