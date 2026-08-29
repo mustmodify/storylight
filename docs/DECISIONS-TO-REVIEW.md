@@ -268,7 +268,3 @@ JW asked to "finish 165". These are my calls.
   matrix and that decode isn't cached, so the next open picks up Adobe
   Standard. (The reviewer: a cold start can take ~70 s; UX first.) Reverse:
   `dcp::adobe_standard_direct` in `decode_raw`.
-- **Photos you already edited change look too.** There's no "process version"
-  keeping old edits on the old look; one you brightened to make up for the
-  dull render will now look about a stop too bright. Your call whether that
-  needs a migration (few photos have Storylight edits so far).

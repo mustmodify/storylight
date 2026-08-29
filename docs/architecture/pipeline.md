@@ -152,7 +152,7 @@ straight line through black (the export's data there was noise).
 
 Every raw changes look with this, including photos already edited under the
 old one: one brightened to make up for the dull look will now be about a stop
-too bright. The Highlights/Shadows/Whites/Blacks weights were tuned under the
+too bright. No migration (JW, 2026-08-29: "I haven't edited much"). The Highlights/Shadows/Whites/Blacks weights were tuned under the
 plain gamma and haven't been re-tuned. The profile's `BaselineExposureOffset`
 and `DefaultBlackRender` are read (`Dcp`) but not applied: the measured curve
 already holds the R5's baseline, and another camera needs its own measurement.
