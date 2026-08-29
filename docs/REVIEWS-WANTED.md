@@ -19,6 +19,7 @@ Code first; docs-only merges are lower priority.
   Masking judged on displayed brightness (Sobel over encoded luma after
   Exposure); per-file Detail defaults generalised (`per_file`, `rawDef`).
   TODO #78. Author: zoomres.
+- `7c5fa1c` test pinning `ui/library.js` `RAW_EXTS` to ingest's list. Author: zoom-ui.
 
 ## Reviewed, findings being fixed
 
@@ -27,9 +28,8 @@ deletes its line when the fix merges.
 
 `969ecaa`, `f34166d` and `a6e7ad5` (zoomres) were reviewed, and their findings are fixed in `f34166d` and `a6e7ad5`. The open notes are a window rebuild every ~150–200 photosites of drag (this belongs to #166), and an 8K 1:1 view falling back to the working image.
 
-`374ea76` and `626776a` (zoomres, sharpening) were reviewed, and the findings are fixed in `626776a`. Two notes are left for TODO #78:
+`374ea76` and `626776a` (zoomres, sharpening) were reviewed, and the findings are fixed in `626776a`. One note is left for TODO #78:
 - The purely relative Masking edge (`max(blur, 1e-4)`) treats deep-shadow noise as edges, so Masking no longer spares it. Judge it on a real dark frame.
-- `ui/library.js` `RAW_EXTS` is an unpinned JS copy of ingest's list.
 
 `0d74819` and `43fcbdf` (render-prep, the default look, TODO #167) were reviewed, and the findings are fixed in `43fcbdf`. Notes left:
 - The shot's light weight comes from rawler's camera matrices, not the DCP's own ColorMatrix pair.
