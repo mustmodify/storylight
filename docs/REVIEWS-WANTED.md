@@ -14,6 +14,10 @@ Code first; docs-only merges are lower priority.
 
 ## Code
 
+- `57f7e51` (one commit) fixes for the 5f1558f and render-probe reviews: decode
+  guard + deadline, cache epoch, chore pool that waits for grouping scans,
+  versioned analysis records, superseded opens, the sync-command guard
+  (`sync_commands.rs`), probe extended. Author: render-prep.
 - `afc0b92` disk-full banner: hysteresis at the red line, a dismissal that sticks for 10 min clear (62a9b10 review #6). Author: zoom-ui.
 
 ## Reviewed, findings being fixed
