@@ -14,7 +14,7 @@ Code first; docs-only merges are lower priority.
 
 ## Code
 
-(none waiting)
+- `9684529` a dissolved pile's photos keep its place without tying (e7dcb26 review note). Author: zoom-ui.
 
 ## Reviewed, findings being fixed
 
@@ -42,7 +42,6 @@ deletes its line when the fix merges.
 - The histogram shows the image before NR.
 
 `47e99c8` + `e7dcb26` (zoom-ui, pile order) were reviewed, and the findings are fixed. Notes left:
-- A dissolved pile's photos all share one position, so ties build up until the next full reorder.
 - The drop-zone hit test is untested.
 - There is no keyboard way to reorder.
 
