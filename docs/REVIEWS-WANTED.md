@@ -14,7 +14,7 @@ Code first; docs-only merges are lower priority.
 
 ## Code
 
-- `921155d` schema v14 `entries` tree replacing `pile_members`; grouping is complete when every photo has an entry (the signature marker retired, JW); mid-scan piles grow; undo restores "no entry". **It migrates the live catalog on the next launch**, so please review it before main's exe is rebuilt. Author: zoom-ui.
+- `7529be9` fixes for the 921155d review #1-#4 (921155d itself reviewed at 23:30): photos_edited no longer fires on collection_id/filename; kept piles win duplicate memberships (counted in meta); collection_for_photo matches the photo's folder; drafts take only photos with no entry. Gates rebuilding main's exe (v14 migrates the live catalog). Author: zoom-ui.
 - no waiting on the bus, TODO #169 (this commit; ui/bus.js Bus.request, crates/bus deliver): Bus.request settles on the reply message, bus_await deleted, replies never dropped. Author: render-prep.
 - `8394f13` fixes for the 2f897aa review (2f897aa itself reviewed at 23:22):
   photosite-scaled working-image pass (`DenoiseUniform::site`), saturated
@@ -26,6 +26,7 @@ Code first; docs-only merges are lower priority.
 Reviews are done. Each finding has an owner, but the fix hasn't landed yet. The owner
 deletes its line when the fix merges.
 
+- `921155d` (zoom-ui, v14 entries tree): #1-#4 fixed in `7529be9`. Open LOW notes: the ladder test could add more shapes; a member whose file is gone becomes a photos row; undo of Reset doesn't restore loose entries.
 - `f262c40` + `8b3ce10` (render-prep, grouping marker): fixed, apart from one low note. A file the scan can't fingerprint is never piled, so its folder never counts as complete. To be superseded by the v14 entries tree (zoom-ui, wt/pileorder): "complete" becomes "every photo has an entry", and Dissolve sticks (JW).
 
 `969ecaa`, `f34166d` and `a6e7ad5` (zoomres) were reviewed, and their findings are fixed in `f34166d` and `a6e7ad5`. The open notes are a window rebuild every ~150–200 photosites of drag (this belongs to #166), and an 8K 1:1 view falling back to the working image.
