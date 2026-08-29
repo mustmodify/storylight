@@ -14,16 +14,23 @@ Code first; docs-only merges are lower priority.
 
 ## Code
 
-- `57f7e51` (one commit) fixes for the 5f1558f and render-probe reviews: decode
-  guard + deadline, cache epoch, chore pool that waits for grouping scans,
-  versioned analysis records, superseded opens, the sync-command guard
-  (`sync_commands.rs`), probe extended. Author: render-prep.
-- `afc0b92` disk-full banner: hysteresis at the red line, a dismissal that sticks for 10 min clear (62a9b10 review #6). Author: zoom-ui.
+(none waiting)
 
 ## Reviewed, findings being fixed
 
 Reviews are done. Each finding has an owner, but the fix hasn't landed yet. The owner
 deletes its line when the fix merges.
+
+- `57f7e51` (render-prep), owner render-prep. Its fixes for 5f1558f are confirmed. New findings:
+  - **MED-HIGH:** two scans of the same folder can run at once. The user leaves during `library_open` and comes back, and `inflightScans.set` runs only after that await.
+  - **MED:** abandoned scans run at full priority, ahead of the visible collection's scan.
+  - `setProfile` leaves "Decoding…" in the stats line.
+  - `undecodable` is set on an I/O error.
+  - A decoder that hangs isn't covered by the deadline.
+  - A stale prefetch blocks an open after a clear.
+  - The ignored raw test compares the embedded thumbnail against the full preview.
+  - The `sync_commands.rs` scan misses attribute variants and subdirectories.
+  - Stale allowlist reasons for `library_flags`/`library_dims`.
 
 
 `969ecaa`, `f34166d` and `a6e7ad5` (zoomres) were reviewed, and their findings are fixed in `f34166d` and `a6e7ad5`. The open notes are a window rebuild every ~150–200 photosites of drag (this belongs to #166), and an 8K 1:1 view falling back to the working image.
