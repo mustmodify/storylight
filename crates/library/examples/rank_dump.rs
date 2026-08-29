@@ -15,19 +15,7 @@ fn main() {
         .nth(1)
         .expect("usage: rank_dump <dir-of-frames>");
 
-    let is_media = |p: &std::path::Path| {
-        p.is_file()
-            && p.extension()
-                .and_then(|x| x.to_str())
-                .map(|x| {
-                    matches!(
-                        x.to_ascii_lowercase().as_str(),
-                        "cr3" | "cr2" | "nef" | "arw" | "raf" | "rw2" | "dng"
-                            | "jpg" | "jpeg" | "png" | "tif" | "tiff"
-                    )
-                })
-                .unwrap_or(false)
-    };
+    let is_media = |p: &std::path::Path| p.is_file() && lib::is_media_path(p);
 
     let mut rows: Vec<Row> = std::fs::read_dir(&dir)
         .expect("read_dir")

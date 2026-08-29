@@ -25,7 +25,7 @@ use std::path::Path;
 
 use chrono::{Local, NaiveDateTime, TimeZone};
 
-use crate::{ext_of, PanicQuiet, RAW_EXTS};
+use crate::{ext_of, is_raw_path, PanicQuiet};
 
 /// What the two clocks say about one file.
 #[derive(Debug, Clone, serde::Serialize)]
@@ -78,8 +78,7 @@ pub fn mtime_of(p: &Path) -> Option<i64> {
 /// the two comparable. A photo imported across a timezone change will be off
 /// by the offset; that is a known limit of the format, not of this code.
 pub fn capture_time(p: &Path) -> Option<i64> {
-    let is_raw = ext_of(p).map(|e| RAW_EXTS.contains(&e.as_str())).unwrap_or(false);
-    if is_raw {
+    if is_raw_path(p) {
         capture_time_rawler(p).or_else(|| capture_time_exif(p))
     } else {
         capture_time_exif(p).or_else(|| capture_time_rawler(p))
@@ -187,8 +186,7 @@ pub struct ExifFacts {
 /// Raws only; `catch_unwind`-guarded because rawler 0.6 can *panic* on an
 /// unusual file.
 fn raw_metadata(p: &Path) -> Option<(rawler::decoders::RawMetadata, Option<(u32, u32)>)> {
-    let ext = ext_of(p).unwrap_or_default();
-    if !RAW_EXTS.contains(&ext.as_str()) {
+    if !is_raw_path(p) {
         return None;
     }
     // A zeroed or truncated header can make rawler attempt a multi-GB

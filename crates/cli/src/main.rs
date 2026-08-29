@@ -15,11 +15,7 @@ use image::{imageops, Rgb, RgbImage};
 use imageproc::drawing::{draw_text_mut, text_size};
 use serde::Serialize;
 
-const RAW_EXTS: &[&str] = &[
-    "cr2", "cr3", "nef", "nrw", "arw", "srf", "sr2", "raf", "orf", "rw2", "dng", "pef", "srw",
-    "3fr", "iiq",
-];
-const IMG_EXTS: &[&str] = &["jpg", "jpeg", "png", "tif", "tiff"];
+use storylight_ingest::{is_raw_path, IMG_EXTS, RAW_EXTS};
 
 #[derive(Parser)]
 #[command(name = "slcli", about = "Storylight command-line tools", version)]
@@ -276,13 +272,6 @@ fn read_lr_catalog(catalog: &Path) -> Result<HashMap<String, LrEntry>> {
 
 fn normalize_path(p: &str) -> String {
     p.replace('\\', "/").to_ascii_lowercase()
-}
-
-fn is_raw_path(p: &Path) -> bool {
-    p.extension()
-        .and_then(|e| e.to_str())
-        .map(|e| RAW_EXTS.contains(&e.to_ascii_lowercase().as_str()))
-        .unwrap_or(false)
 }
 
 /// Tag exposure brackets in a time-sorted list.

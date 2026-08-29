@@ -70,6 +70,12 @@ pub fn is_media_path(p: &std::path::Path) -> bool {
         })
         .unwrap_or(false)
 }
+
+/// Is this a raw file, by its extension? (Whether the bytes really are a raw is
+/// [`looks_like_raw`].)
+pub fn is_raw_path(p: &std::path::Path) -> bool {
+    ext_of(p).is_some_and(|e| RAW_EXTS.contains(&e.as_str()))
+}
 pub const VIDEO_EXTS: &[&str] = &["mp4", "mov", "avi"];
 
 fn is_media(ext: &str) -> bool {

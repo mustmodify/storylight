@@ -4891,6 +4891,7 @@ dependencies = [
  "rusqlite",
  "serde",
  "serde_json",
+ "storylight-ingest",
  "storylight-pipeline",
  "walkdir",
 ]

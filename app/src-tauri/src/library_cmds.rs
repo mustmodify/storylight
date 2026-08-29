@@ -784,15 +784,9 @@ pub struct CollCard {
     pub portrait: Option<bool>,
 }
 
-fn is_media_path(p: &Path) -> bool {
-    p.is_file()
-        && p.extension()
-            .and_then(|e| e.to_str())
-            .map(|e| {
-                let e = e.to_ascii_lowercase();
-                ing::RAW_EXTS.contains(&e.as_str()) || ing::IMG_EXTS.contains(&e.as_str())
-            })
-            .unwrap_or(false)
+/// A photo file that exists ([`ing::is_media_path`] checks the name only).
+fn is_media_file(p: &Path) -> bool {
+    p.is_file() && ing::is_media_path(p)
 }
 
 /// One nominee frame per stack (scene), up to `k`, spread across the shoot.
@@ -804,7 +798,7 @@ fn scene_samples(dir: &str, k: usize, gap_secs: i64) -> Vec<String> {
         Ok(rd) => rd
             .filter_map(|e| e.ok())
             .map(|e| e.path())
-            .filter(|p| is_media_path(p))
+            .filter(|p| is_media_file(p))
             .filter_map(|p| {
                 let m = std::fs::metadata(&p).ok()?;
                 let epoch = chrono::DateTime::<chrono::Local>::from(m.modified().ok()?).timestamp();
@@ -881,17 +875,7 @@ fn sample_frames(dir: &str, k: usize) -> Vec<String> {
         Ok(rd) => rd
             .filter_map(|e| e.ok())
             .map(|e| e.path())
-            .filter(|p| {
-                p.is_file()
-                    && p.extension()
-                        .and_then(|e| e.to_str())
-                        .map(|e| {
-                            let e = e.to_ascii_lowercase();
-                            ing::RAW_EXTS.contains(&e.as_str())
-                                || ing::IMG_EXTS.contains(&e.as_str())
-                        })
-                        .unwrap_or(false)
-            })
+            .filter(|p| is_media_file(p))
             .collect(),
         Err(_) => Vec::new(),
     };
@@ -1047,7 +1031,7 @@ pub fn collection_image_counts(cat: tauri::State<'_, CatalogState>) -> Result<Ve
         .into_iter()
         .map(|(path, ..)| {
             let n = std::fs::read_dir(&path)
-                .map(|rd| rd.filter_map(|e| e.ok()).filter(|e| is_media_path(&e.path())).count() as u32)
+                .map(|rd| rd.filter_map(|e| e.ok()).filter(|e| is_media_file(&e.path())).count() as u32)
                 .unwrap_or(0);
             (ing::pathkey::canon(&path), n)
         })
