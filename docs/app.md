@@ -395,7 +395,13 @@ It **counts toward the score** (JW, 2026-08-29): the blown-area rubrics
 (so acceptability is the weakest of soft and blown) and cap the rank's exposure
 sub-score. A frame without the measurement is not penalised. Every grade the
 Analysis view shows comes from a rubric (`crates/library/src/rubric`): a rubric
-takes a value with its unit and returns a 0-4 score, and holds no measurement.
+takes a value with its unit and returns a 0-4 score, and holds no measurement. The
+exposure, contrast, colour and sharpness-ramp sub-scores (`rubric/tone.rs`,
+`rubric/sharpness.rs`) and the A-F letter (`Score::letter`, also used by the MCP
+tools) live there too; `tone::measure` returns the raw numbers (clipped shares,
+mean and spread of brightness, colourfulness).  The analysis record still stores
+the scored tone sub-scores, so changing a tone rubric needs an `ANALYSIS_VERSION`
+bump.
 
 ## State on disk
 

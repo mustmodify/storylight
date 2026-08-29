@@ -21,6 +21,7 @@ use serde_json::{json, Value};
 
 use storylight_catalog::{Actor, Catalog, SeqId};
 use storylight_ingest::pathkey;
+use storylight_library::rubric::Score;
 
 use crate::uistate;
 
@@ -306,24 +307,6 @@ fn text_reply(body: String) -> Value {
     json!({ "content": [{ "type": "text", "text": body }] })
 }
 
-/// One-letter grade for a 0..4 score, on the health-monitor band boundaries
-/// (Red <0.7 <= Orange <1.5 <= Yellow <2.5 <= Green <3.5 <= Teal): F/D/C/B/A.
-/// Matches `Score::band` families (README "Scores"); shown next to the number so
-/// a reader gets the grade without re-deriving the table.
-fn grade(score: f32) -> char {
-    if score >= 3.5 {
-        'A'
-    } else if score >= 2.5 {
-        'B'
-    } else if score >= 1.5 {
-        'C'
-    } else if score >= 0.7 {
-        'D'
-    } else {
-        'F'
-    }
-}
-
 /// A text histogram of scores by grade (A..F, the README's bands), with the
 /// range and median — what an assistant needs to choose a sensible `min_score`
 /// rather than guess one. Empty input reads as such.
@@ -343,12 +326,12 @@ fn grade_histogram(label: &str, scores: &[f32]) -> String {
     );
     let widest = ['A', 'B', 'C', 'D', 'F']
         .iter()
-        .map(|g| sorted.iter().filter(|&&s| grade(s) == *g).count())
+        .map(|g| sorted.iter().filter(|&&s| Score::new(s).letter() == *g).count())
         .max()
         .unwrap_or(0)
         .max(1);
     for (g, range) in [('A', "3.5+   "), ('B', "2.5-3.5"), ('C', "1.5-2.5"), ('D', "0.7-1.5"), ('F', "<0.7   ")] {
-        let n = sorted.iter().filter(|&&s| grade(s) == g).count();
+        let n = sorted.iter().filter(|&&s| Score::new(s).letter() == g).count();
         let bar = "#".repeat((n * 30).div_ceil(widest));
         out.push_str(&format!("  {g} {range} | {n:>4} {bar}\n"));
     }
@@ -869,13 +852,13 @@ fn rank_stack(cat: &Catalog, stack_id: &str, limit: usize) -> Result<Value, Stri
             tag,
             r.name,
             r.rank,
-            grade(r.rank),
+            Score::new(r.rank).letter(),
             r.sharp,
             r.exp,
             r.con,
             r.col,
             r.accept,
-            grade(r.accept),
+            Score::new(r.accept).letter(),
             flag_word(r.flag),
         ));
     }
@@ -914,9 +897,9 @@ fn get_frame_metrics(cat: &Catalog, collection_id: &str, filenames: &[String]) -
         out.push_str(&format!(
             "  acceptability {:.1} ({})   rank {:.2} ({})   flag: {}\n",
             accept,
-            grade(accept),
+            Score::new(accept).letter(),
             rank,
-            grade(rank),
+            Score::new(rank).letter(),
             flag_word(flag)
         ));
         out.push_str(&format!(
@@ -1170,7 +1153,7 @@ fn render_frames(
                  Tell the user; render these without min_score only if they still want them:\n"
             ));
             for (n, s, why) in &held_back {
-                out_txt.push_str(&format!("{n} | {s:.1} ({}) | {why}\n", grade(*s)));
+                out_txt.push_str(&format!("{n} | {s:.1} ({}) | {why}\n", Score::new(*s).letter()));
             }
         }
         out_txt.push('\n');
@@ -1797,5 +1780,54 @@ mod tests {
 
         drop(ctx);
         let _ = std::fs::remove_dir_all(&root);
+    }
+}
+
+#[cfg(test)]
+mod letter_proof {
+    use storylight_library::rubric::Score;
+
+    /// The `grade()` this module used before it took `Score::letter`, copied
+    /// here so the replacement is proven identical.
+    fn old_grade(score: f32) -> char {
+        if score >= 3.5 {
+            'A'
+        } else if score >= 2.5 {
+            'B'
+        } else if score >= 1.5 {
+            'C'
+        } else if score >= 0.7 {
+            'D'
+        } else {
+            'F'
+        }
+    }
+
+    #[test]
+    fn score_letter_is_identical_to_the_old_grade() {
+        let mut n = 0u32;
+        let mut v = -1.0f32;
+        while v <= 5.0 {
+            assert_eq!(Score::new(v).letter(), old_grade(v), "at {v}");
+            v += 0.001;
+            n += 1;
+        }
+        // Every neighbouring float around each band edge, and the odd values.
+        for edge in [0.7f32, 1.5, 2.5, 3.5, 4.0] {
+            let mut x = edge;
+            for _ in 0..50 {
+                x = f32::from_bits(x.to_bits() - 1);
+            }
+            for _ in 0..101 {
+                assert_eq!(Score::new(x).letter(), old_grade(x), "at {x}");
+                x = f32::from_bits(x.to_bits() + 1);
+                n += 1;
+            }
+        }
+        for odd in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, f32::MAX, f32::MIN, -0.0] {
+            assert_eq!(Score::new(odd).letter(), old_grade(odd), "at {odd}");
+            n += 1;
+        }
+        eprintln!("letter: {n} inputs identical");
     }
 }

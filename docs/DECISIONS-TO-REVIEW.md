@@ -471,12 +471,23 @@ Later you may get a response."
 - **Rubrics** (`crates/library/src/rubric`): a rubric takes a `Quantity` (value +
   unit) and returns a `Score` 0..4; no measurement inside, no scoring inside
   measurement; a wrong unit gives `None`, never a conversion; no weights. The
-  presenter's grades all come from rubrics. Migrated with a proof test: the
-  sharpness buckets (identical to the old `sharpness_score` over a sweep and at
-  every edge). Left, as migration candidates: the exposure penalty and the
-  contrast and colour formulas inside `tone_of` (measurement and scoring mixed),
-  `sharp_subscore`, and the MCP `grade()` letter function (same bands as
-  `Score::letter`).
+  presenter's grades all come from rubrics. Migrated, each with the old function
+  copied into a test module and proven bit-identical over a sweep and at every
+  edge: the sharpness buckets, `sharp_subscore` (now `SharpnessRamp`),
+  `tone_of` (measurement `tone::measure` returns the raw numbers; `rubric::tone`
+  holds the exposure, contrast and colour formulas), and the MCP `grade()` (now
+  `Score::letter`). The analysis record still stores the scored tone
+  sub-scores, so `ANALYSIS_VERSION` is unchanged; the price is that changing a
+  tone rubric later needs a bump (a re-decode of every frame). Storing the raw
+  `ToneMeasure` instead would let a rubric change take effect on read, at the
+  cost of one bump now. Not rubrics, left on purpose: `tags_from_stats` (categorical search
+  tags, not 0-4 scores), the wording bands in `issues_of` (text keyed on a score),
+  the rank weights, the weakest-link minimum and neutral fallbacks in
+  `rank_parts` (aggregation, no weights added), `metrics::Score::band` and
+  `ui/score.js` (colours; the same 0.7 / 1.5 / 2.5 / 3.5 edges, spelled again),
+  and `metrics::Score::grade`, which rounds to the nearest whole point and so
+  disagrees with `Score::letter` for 0.5 to 0.7 (D against F), which changing
+  would alter its behaviour.
 - **Blown means luma >= 251**, the line `clip_high` already uses, not "any
   channel": a saturated red or blue has a low luma and is not blown white.
   Near-white is luma >= 235. Reverse: a per-channel definition (per-channel

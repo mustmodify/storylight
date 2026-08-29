@@ -1,9 +1,9 @@
 //! Rubrics: a value goes in, a score comes out.
 //!
-//! A rubric holds the judgement and nothing else. Measurement code (`analysis`,
+//! A rubric holds the judgement and nothing else. Measurement code (`analysis`, `tone`,
 //! `blown`, `sharpness_of`) produces numbers and contains no scoring; a rubric
 //! contains no measurement. The presenter's graded rows, `frame_issues` and the
-//! rank's exposure sub-score get their scores from here.
+//! rank's exposure, contrast, colour and sharpness sub-scores get their scores from here.
 //!
 //! # Scores
 //!
@@ -23,6 +23,7 @@
 
 pub mod blown;
 pub mod sharpness;
+pub mod tone;
 
 use serde::Serialize;
 
@@ -41,6 +42,12 @@ impl Score {
 
     pub fn get(self) -> f32 {
         self.0
+    }
+
+    /// The score as a 0..1 value (the score over four, exact): the form the rank
+    /// and the analysis record keep their sub-scores in.
+    pub fn unit_interval(self) -> f32 {
+        self.0 / 4.0
     }
 
     /// The report-card letter: A from 3.5, B from 2.5, C from 1.5, D from 0.7,
@@ -65,6 +72,12 @@ pub enum Unit {
     LaplacianVariance,
     /// A 0..1 sub-score from the rank (exposure, contrast, colour, sharpness).
     SubScore,
+    /// Mean brightness of the frame, 0..255 (8-bit levels).
+    MeanBrightness,
+    /// Brightness spread (95th percentile minus 5th) in 8-bit levels, 0..255.
+    BrightnessSpread,
+    /// Hasler-Susstrunk colourfulness index, about 0 (grey) to 100+ (vivid).
+    Colourfulness,
     /// A value already on the 0..4 scale (a stored score being shown).
     Score,
 }

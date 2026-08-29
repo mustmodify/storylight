@@ -85,7 +85,9 @@ pub(crate) struct FrameFacts {
     /// The develop tags derived from the stats ("warm-cast", "flat" ...).
     pub tags: Vec<String>,
     /// What an object detector found ("person", "building"). Empty until one
-    /// exists.
+    /// exists. Only a test's section reads it today; a subject section's
+    /// `applies` will.
+    #[allow(dead_code)]
     pub subjects: Vec<String>,
     /// What the catalog holds about the frame.
     pub stored: Stored,
@@ -140,7 +142,19 @@ pub(crate) trait SectionPresenter {
     /// Whether this frame has anything for the section (a person section
     /// applies only to a frame with a person in it).
     fn applies(&self, facts: &FrameFacts) -> bool;
-    fn present(&self, facts: &FrameFacts) -> Section;
+    /// The section's rows and subsections; [`build_report`] puts the
+    /// presenter's own id and title on top.
+    fn present(&self, facts: &FrameFacts) -> Body;
+}
+
+/// What a presenter fills in: the section's own rows and its subsections.
+pub(crate) struct Body {
+    pub rows: Vec<Row>,
+    pub subsections: Vec<Section>,
+}
+
+fn body(rows: Vec<Row>, subsections: Vec<Section>) -> Body {
+    Body { rows, subsections }
 }
 
 /// The sections, in the order they are shown.
@@ -157,7 +171,14 @@ pub(crate) fn build_report(path: &str, facts: &FrameFacts, presenters: &[Box<dyn
     Report {
         path: path.to_string(),
         status,
-        sections: presenters.iter().filter(|p| p.applies(facts)).map(|p| p.present(facts)).collect(),
+        sections: presenters
+            .iter()
+            .filter(|p| p.applies(facts))
+            .map(|p| {
+                let b = p.present(facts);
+                section(p.id(), p.title(), b.rows, b.subsections)
+            })
+            .collect(),
     }
 }
 
@@ -262,7 +283,7 @@ impl SectionPresenter for Light {
     fn applies(&self, _: &FrameFacts) -> bool {
         true
     }
-    fn present(&self, f: &FrameFacts) -> Section {
+    fn present(&self, f: &FrameFacts) -> Body {
         let s = f.measured.stats.as_ref();
         let b: Option<&BlownArea> = f.measured.blown.as_ref();
         let exposure = f.sub.map(|p| p.1);
@@ -345,7 +366,7 @@ impl SectionPresenter for Light {
             vec![],
         );
 
-        section("light", "Light", vec![], vec![overall, blown, crushed])
+        body(vec![], vec![overall, blown, crushed])
     }
 }
 
@@ -361,12 +382,10 @@ impl SectionPresenter for Detail {
     fn applies(&self, _: &FrameFacts) -> bool {
         true
     }
-    fn present(&self, f: &FrameFacts) -> Section {
+    fn present(&self, f: &FrameFacts) -> Body {
         let sh = f.measured.sharp;
         let sub = f.sub.map(|p| p.0);
-        section(
-            "detail",
-            "Detail",
+        body(
             vec![
                 row(
                     "sharp_best",
@@ -403,7 +422,7 @@ impl SectionPresenter for Colour {
     fn applies(&self, _: &FrameFacts) -> bool {
         true
     }
-    fn present(&self, f: &FrameFacts) -> Section {
+    fn present(&self, f: &FrameFacts) -> Body {
         let s = f.measured.stats.as_ref();
         let colour = f.sub.map(|p| p.3);
         let cast = s.map(|_| {
@@ -416,9 +435,7 @@ impl SectionPresenter for Colour {
             }
             .to_string()
         });
-        section(
-            "colour",
-            "Colour",
+        body(
             vec![
                 row("chroma", "Saturation", pct(s.map(|s| s.chroma_mean)), "% mean", None, "Mean saturation across the frame. Camera's embedded preview."),
                 row("r_mean", "Mean red", s.map(|s| round(s.r_mean as f64, 1)), "of 255", None, PREVIEW),
@@ -454,7 +471,7 @@ impl SectionPresenter for Shot {
     fn applies(&self, _: &FrameFacts) -> bool {
         true
     }
-    fn present(&self, f: &FrameFacts) -> Section {
+    fn present(&self, f: &FrameFacts) -> Body {
         let e = f.stored.exif.as_ref();
         let note = "Read from the file's header when the collection was indexed.";
         let camera = e.and_then(|e| match (e.make.as_deref(), e.model.as_deref()) {
@@ -470,9 +487,7 @@ impl SectionPresenter for Shot {
             use chrono::TimeZone;
             chrono::Local.timestamp_opt(s, 0).single().map(|t| t.format("%Y-%m-%d %H:%M:%S").to_string())
         });
-        section(
-            "shot",
-            "Shot",
+        body(
             vec![
                 text_row("camera", "Camera", camera, None, note),
                 text_row("lens", "Lens", e.and_then(|e| e.lens.clone()), None, note),
@@ -511,15 +526,13 @@ impl SectionPresenter for Library {
     fn applies(&self, _: &FrameFacts) -> bool {
         true
     }
-    fn present(&self, f: &FrameFacts) -> Section {
+    fn present(&self, f: &FrameFacts) -> Body {
         let flag = match f.stored.flag {
             1 => "pick",
             -1 => "reject",
             _ => "unflagged",
         };
-        section(
-            "library",
-            "In your library",
+        body(
             vec![
                 text_row("flag", "Flag", Some(flag.to_string()), None, "Your pick or reject."),
                 text_row("label", "Colour label", Some(f.stored.label.clone().unwrap_or_else(|| "none".into())), None, "The name of the colour label."),
@@ -548,7 +561,7 @@ impl SectionPresenter for QualitySummary {
     fn applies(&self, _: &FrameFacts) -> bool {
         true
     }
-    fn present(&self, f: &FrameFacts) -> Section {
+    fn present(&self, f: &FrameFacts) -> Body {
         let accept = f.issues.as_ref().map(|i| i.iter().map(|i| i.score).fold(4.0_f32, f32::min));
         let mut rows = vec![
             row("rank", "Rank score", f.rank.map(|r| round(r as f64, 2)), "0-4", graded(&AlreadyScored, f.rank.map(f64::from)), "The weighted best-of-stack score that orders a burst."),
@@ -572,7 +585,7 @@ impl SectionPresenter for QualitySummary {
             None,
             "Derived from the stats (underexposed, blown-highlights, flat, warm-cast ...), as shown in search. Blown-highlights needs 5% of the frame at pure white.",
         ));
-        section("quality", "Quality summary", rows, vec![])
+        body(rows, vec![])
     }
 }
 
@@ -687,8 +700,8 @@ mod tests {
         fn applies(&self, f: &FrameFacts) -> bool {
             f.subjects.iter().any(|s| s == "person")
         }
-        fn present(&self, _: &FrameFacts) -> Section {
-            section("person", "Person", vec![row("eyes", "Eyes open", Some(1.0), "of 1", None, "")], vec![])
+        fn present(&self, _: &FrameFacts) -> Body {
+            body(vec![row("eyes", "Eyes open", Some(1.0), "of 1", None, "")], vec![])
         }
     }
 
