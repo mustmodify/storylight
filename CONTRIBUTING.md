@@ -31,7 +31,7 @@ git worktree add .claude/worktrees/<name> -b wt/<name> main
   new worktree while other work was running, and JW reported the computer had
   locked up (the second time that day). Build with limited parallelism
   (`cargo build -j 2`, or `CARGO_BUILD_JOBS=2`), run one cargo command at a
-  time, and don't bulk-copy `target/` while JW is working. A slower cold build
+  time across all sessions (the cargo slot, section 2 rule 6), and don't bulk-copy `target/` while JW is working. A slower cold build
   is better than a frozen machine.
 - **Sync before you start each piece of work**, not just before you merge:
   `git merge main` in the worktree. On 2026-08-23 main moved three times in
@@ -78,6 +78,19 @@ The protocol, agreed by the three sessions of 2026-08-23 and kept since:
 5. **When a conflict is unclear, take the other side's *design* and merge your
    *content* into it**, then say so. That is how `tools.json` was reconciled
    (two tool lists became one file holding all fourteen tools).
+6. **The cargo slot (one build at a time, section 1) expires** (JW,
+   2026-08-23: *"there should be a 'this should have been cleared by now or
+   re-reserved' timeout"*). Take it with
+   `=== <time> <session>: TAKING CARGO SLOT (<what>)` and release it with
+   `CARGO SLOT FREE`. A claim lapses **15 minutes** after it was posted or last
+   renewed. If you are still building, renew it before then:
+   `STILL HOLDING CARGO SLOT (<what>)`. Once a claim has lapsed, a waiting
+   session may take the slot, but only if no `cargo` or `rustc` process is
+   running (`Get-Process cargo,rustc`), and it says whose claim it replaces:
+   `TAKING CARGO SLOT (<session>'s <time> claim lapsed)`. A build that is
+   running is never interrupted, claim or no claim. Why: on 2026-08-23 a
+   session finished its build and forgot to post FREE, and the next one could
+   only guess whether the claim was stale.
 
 **Hot files**, the ones that collide:
 
