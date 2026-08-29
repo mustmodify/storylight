@@ -506,20 +506,25 @@
   });
 
   section("pile order request", () => {
-    const savedColl = openCollection, savedGroupings = groupings, savedScan = scanActive, savedHeld = heldOrder;
+    const savedColl = openCollection, savedGroupings = groupings, savedScan = scanActive;
     try {
       openCollection = { path: "E:/Photography/2026/Shoot", name: "Shoot" };
       const G = (key, file, uuid) => ({ key, uuid, count: 1, frames: [{ filename: file, path: `E:/x/${file}` }] });
       const list = [G("a", "a.cr3", "u-a"), G("b", "b.cr3", null)];
 
+      groupings = list;
       scanActive = true;
       const n = sent("pile/order").length;
       reorderTo([list[1], list[0]]);
-      ok("while grouping runs, a reorder is held, not sent", sent("pile/order").length === n && heldOrder && heldOrder.held[0][0] === "b.cr3",
-        JSON.stringify(heldOrder));
+      const held = heldOrders.get(heldKey(openCollection.path));
+      ok("while grouping runs, a reorder is held, not sent", sent("pile/order").length === n && held && held[0][0] === "b.cr3",
+        JSON.stringify(held));
 
       scanActive = false;
-      heldOrder = null;
+      heldOrders.clear();
+      groupings = list;
+      reorderTo([list[0], list[1]]);
+      ok("dropping a pile where it was sends nothing", sent("pile/order").length === n);
       reorderTo([list[1], list[0]]);
       const s = sent("pile/order");
       const last = s.length > n ? s[s.length - 1].args.payload : null;
@@ -530,7 +535,7 @@
       openCollection = savedColl;
       groupings = savedGroupings;
       scanActive = savedScan;
-      heldOrder = savedHeld;
+      heldOrders.clear();
     }
   });
 

@@ -664,9 +664,10 @@ function reorderGroupings(list, movedKeys, targetKey, after) {
 
 /// While grouping is still running, a reorder lives only here (JW: "keep the
 /// order info in the UI until you're done" — no entry is made for a photo
-/// grouping hasn't handled): `{ path, held }`, `held` being each grouping's
-/// filenames in the order the user left them.
-let heldOrder = null;
+/// grouping hasn't handled): per collection path (lowercased), each
+/// grouping's filenames in the order the user left them.
+const heldOrders = new Map();
+const heldKey = (path) => String(path || "").replace(/\\/g, "/").toLowerCase();
 
 /// Re-impose a held order on a fresh list of groupings (a partial, or the
 /// scan's result): the ones that share a photo with a held grouping take the
@@ -689,11 +690,12 @@ function applyHeldOrder(list, held) {
 async function reorderTo(next) {
   if (!openCollection) return;
   const path = openCollection.path;
+  if (next.length === groupings.length && next.every((g, i) => g.key === groupings[i].key)) return; // dropped where it was
   groupings = next;
   groupingsCache.set(path, groupings);
   renderCollectionLive();
   if (scanActive) {
-    heldOrder = { path, held: next.map((g) => g.frames.map((f) => f.filename)) };
+    heldOrders.set(heldKey(path), next.map((g) => g.frames.map((f) => f.filename)));
     return;
   }
   await sendOrder(path, next);
@@ -845,9 +847,10 @@ async function enterCollection(c, focusFrame) {
     if (inflightScans.get(c.path) === gen) inflightScans.delete(c.path);
     afterGrouping(c.path);
     let ready = result;
-    if (heldOrder && samePath(heldOrder.path, c.path)) {
-      ready = applyHeldOrder(result, heldOrder.held);
-      heldOrder = null;
+    const held = heldOrders.get(heldKey(c.path));
+    if (held) {
+      ready = applyHeldOrder(result, held);
+      heldOrders.delete(heldKey(c.path));
       sendOrder(c.path, ready);
     }
     groupingsCache.set(c.path, ready);
@@ -952,10 +955,8 @@ listen("library://scan-partial", (ev) => {
   const p = ev.payload || {};
   if (p.scanId !== scanGen || !scanActive) return;
   if (!Array.isArray(p.groupings) || !p.groupings.length) return;
-  groupings =
-    heldOrder && openCollection && samePath(heldOrder.path, openCollection.path)
-      ? applyHeldOrder(p.groupings, heldOrder.held)
-      : p.groupings;
+  const held = openCollection && heldOrders.get(heldKey(openCollection.path));
+  groupings = held ? applyHeldOrder(p.groupings, held) : p.groupings;
   if (openCollection) groupingsCache.set(openCollection.path, groupings); // for instant re-entry
   if (document.querySelector(".stack-loupe")) {
     // Don't yank a loupe out from under the user mid-cull; catch up on close.

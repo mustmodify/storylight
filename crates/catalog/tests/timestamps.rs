@@ -10,7 +10,7 @@ use rusqlite::Connection;
 use storylight_catalog::{schema, Catalog};
 
 fn tmpdir(name: &str) -> std::path::PathBuf {
-    let d = std::env::temp_dir().join(format!("storylight-stamp-test-{name}"));
+    let d = std::env::temp_dir().join(format!("storylight-stamp-test-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&d);
     std::fs::create_dir_all(&d).unwrap();
     d
@@ -333,7 +333,7 @@ fn placing_a_photo_never_counts_as_editing_it() {
 /// 7529be9 #2, #4).
 #[test]
 fn a_bookkeeping_row_is_never_newer_than_a_sidecar() {
-    let db = tmpdir("bookkeeping").join("catalog.slcat");
+    let db = tmpdir("bookkeeping-row").join("catalog.slcat");
     let (cat, _) = Catalog::open_at(&db, None, None).unwrap();
     cat.collection_add("E:/", "E", "registered").unwrap();
     cat.load_images(&[storylight_catalog::LoadedImage { path: "E:/root.cr3".into(), captured_at: Some(1) }]).unwrap();

@@ -325,7 +325,6 @@ fn grow_piles_made_mid_scan(
         if candidates.is_empty() {
             continue;
         }
-        let actor = if p.draft { storylight_catalog::Actor::Algorithm } else { storylight_catalog::Actor::User };
         // Re-read inside the write: the user may have changed this pile, or
         // placed one of these photos, since the list above was read. Only
         // photos still without an entry join, added to the pile as it is now.
@@ -336,6 +335,8 @@ fn grow_piles_made_mid_scan(
             if extra.is_empty() {
                 return Ok(());
             }
+            // Kept or draft as it is NOW: the user may have kept it meanwhile.
+            let actor = if now.draft { storylight_catalog::Actor::Algorithm } else { storylight_catalog::Actor::User };
             let mut files = now.files;
             for f in extra {
                 if !files.iter().any(|m| m.eq_ignore_ascii_case(&f)) {
@@ -1781,6 +1782,26 @@ mod grouping_marker_tests {
         ];
         let out = arrange(gs, &positions, &Default::default());
         assert_eq!(order(&out), ["c.jpg", "a.jpg", "d.jpg", "b.jpg"], "b was never placed: after the placed ones");
+    }
+
+    /// Growing a pile made mid-scan keeps the user's Keep: the draft flag is
+    /// read inside the write, not before it (review of 47e99c8 #1).
+    #[test]
+    fn growing_a_pile_keeps_a_keep_made_meanwhile() {
+        let (_root, cat, _dir, path) = setup("grow-keep");
+        let canon = storylight_catalog::pathkey::canon_keep_case(&path);
+        let algo = storylight_catalog::Actor::Algorithm;
+        let user = storylight_catalog::Actor::User;
+        let p = cat
+            .transaction(|tx| tx.update_pile(None, Some(&["a.jpg".to_string()]), algo, Some(&canon)))
+            .unwrap()
+            .unwrap();
+        // The user keeps it: same members, now kept.
+        cat.transaction(|tx| tx.update_pile(Some(&p), Some(&["a.jpg".to_string()]), user, None)).unwrap();
+        grow_piles_made_mid_scan(&cat, &path, &Default::default(), &[vec!["a.jpg".into(), "b.jpg".into()]]);
+        let pile = cat.piles_of(&path).unwrap().into_iter().find(|x| x.uuid == p).unwrap();
+        assert_eq!(pile.files, ["a.jpg", "b.jpg"], "it grew");
+        assert!(!pile.draft, "and is still kept");
     }
 
     /// A dissolved pile's photos are loose, so they stay apart: grouping is

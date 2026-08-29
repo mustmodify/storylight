@@ -543,6 +543,11 @@ impl CatalogTx<'_> {
         match (uuid, images) {
             // Delete: its members become unpiled.
             (Some(u), None) => {
+                if let Some(id) =
+                    self.tx.query_row("SELECT id FROM piles WHERE uuid=?1", [u], |r| r.get::<_, i64>(0)).optional()?
+                {
+                    loosen_pile(&self.tx, id)?;
+                }
                 self.tx.execute("DELETE FROM piles WHERE uuid=?1", [u])?;
                 Ok(None)
             }
@@ -630,8 +635,17 @@ impl CatalogTx<'_> {
     /// Place `order`'s elements in that order, spaced so a later insert has
     /// room. Elements not listed keep their position.
     pub fn set_order(&self, coll: i64, order: &[Element]) -> Result<()> {
-        let items: Vec<(Element, Option<i64>)> =
+        let mut items: Vec<(Element, Option<i64>)> =
             order.iter().enumerate().map(|(i, el)| (el.clone(), Some((i as i64 + 1) * ORDER_GAP))).collect();
+        // Placed elements the list left out follow it in their own order, so
+        // no two positions tie.
+        let mut rest: Vec<(i64, Element)> = positions_in(&self.tx, coll)?
+            .into_iter()
+            .filter_map(|(el, p)| p.filter(|_| !order.contains(&el)).map(|p| (p, el)))
+            .collect();
+        rest.sort();
+        let n = items.len() as i64;
+        items.extend(rest.into_iter().enumerate().map(|(i, (_, el))| (el, Some((n + i as i64 + 1) * ORDER_GAP))));
         set_positions_in(&self.tx, coll, &items)
     }
 
@@ -787,6 +801,15 @@ impl CatalogTx<'_> {
     /// This is how an undo or redo of a pile edit is applied.
     pub fn restore_piles(&self, coll: i64, snaps: &[PileSnap], remove: &[String]) -> Result<()> {
         for u in remove {
+            if let Some(id) = self
+                .tx
+                .query_row("SELECT id FROM piles WHERE uuid=?1 AND collection_id=?2", params![u, coll], |r| {
+                    r.get::<_, i64>(0)
+                })
+                .optional()?
+            {
+                loosen_pile(&self.tx, id)?;
+            }
             self.tx.execute("DELETE FROM piles WHERE uuid=?1 AND collection_id=?2", params![u, coll])?;
         }
         for s in snaps {
@@ -2163,10 +2186,11 @@ impl Catalog {
         // Detached photos stay in the collection as loose photos.
         for f in files {
             let Some(photo) = photo_id_if_any(tx, coll, f)? else { continue };
+            let pos = top_position_of_photo(tx, photo)?;
             tx.execute(
-                "UPDATE entries SET parent_kind='collection', parent_id=?2, position=NULL
+                "UPDATE entries SET parent_kind='collection', parent_id=?2, position=?3
                  WHERE child_kind='photo' AND child_id=?1 AND parent_kind='pile'",
-                params![photo, coll],
+                params![photo, coll, pos],
             )?;
         }
         delete_emptied_piles(tx, coll, None)
@@ -2186,12 +2210,17 @@ impl Catalog {
         };
         for f in files {
             let Some(photo) = photo_id_if_any(&conn, coll, f)? else { continue };
-            conn.execute(
-                "DELETE FROM piles WHERE id IN
-                   (SELECT parent_id FROM entries
-                    WHERE child_kind='photo' AND child_id=?1 AND parent_kind='pile')",
-                [photo],
-            )?;
+            let pile: Option<i64> = conn
+                .query_row(
+                    "SELECT parent_id FROM entries WHERE child_kind='photo' AND child_id=?1 AND parent_kind='pile'",
+                    [photo],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            if let Some(pile) = pile {
+                loosen_pile(&conn, pile)?;
+                conn.execute("DELETE FROM piles WHERE id=?1", [pile])?;
+            }
         }
         Ok(())
     }
@@ -2808,6 +2837,17 @@ pub(crate) fn set_members(conn: &rusqlite::Connection, pile_id: i64, files: &[St
     for f in files {
         ids.push(photo_id(conn, coll, f)?);
     }
+    // A pile with no place yet takes the earliest place its photos had, so a
+    // pile made where the user dropped stays there (not at the end).
+    let own = pile_position(conn, pile_id)?;
+    let mut hint: Option<i64> = None;
+    if own.is_none() {
+        for id in &ids {
+            if let Some(p) = top_position_of_photo(conn, *id)? {
+                hint = Some(hint.map_or(p, |h| h.min(p)));
+            }
+        }
+    }
     // Members leaving: loose under the collection.
     let keep: std::collections::HashSet<i64> = ids.iter().copied().collect();
     let current: Vec<i64> = {
@@ -2819,9 +2859,9 @@ pub(crate) fn set_members(conn: &rusqlite::Connection, pile_id: i64, files: &[St
     };
     for old in current.into_iter().filter(|id| !keep.contains(id)) {
         conn.execute(
-            "UPDATE entries SET parent_kind='collection', parent_id=?2, position=NULL
+            "UPDATE entries SET parent_kind='collection', parent_id=?2, position=?3
              WHERE child_kind='photo' AND child_id=?1",
-            params![old, coll],
+            params![old, coll, own],
         )?;
     }
     for (pos, id) in ids.iter().enumerate() {
@@ -2833,6 +2873,50 @@ pub(crate) fn set_members(conn: &rusqlite::Connection, pile_id: i64, files: &[St
             params![pile_id, id, pos as i64],
         )?;
     }
+    if let Some(p) = hint {
+        conn.execute(
+            "UPDATE entries SET position=?2 WHERE child_kind='pile' AND child_id=?1 AND position IS NULL",
+            params![pile_id, p],
+        )?;
+    }
+    Ok(())
+}
+
+/// Where a pile sits among its collection's elements (`None` = unplaced).
+fn pile_position(conn: &rusqlite::Connection, pile_id: i64) -> Result<Option<i64>> {
+    Ok(conn
+        .query_row("SELECT position FROM entries WHERE child_kind='pile' AND child_id=?1", [pile_id], |r| r.get(0))
+        .optional()?
+        .flatten())
+}
+
+/// Where a photo sits among its collection's elements: its own position when
+/// loose, its pile's when in one.
+fn top_position_of_photo(conn: &rusqlite::Connection, photo: i64) -> Result<Option<i64>> {
+    let row: Option<(String, i64, Option<i64>)> = conn
+        .query_row(
+            "SELECT parent_kind, parent_id, position FROM entries WHERE child_kind='photo' AND child_id=?1",
+            [photo],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .optional()?;
+    match row {
+        Some((k, pile, _)) if k == "pile" => pile_position(conn, pile),
+        Some((_, _, pos)) => Ok(pos),
+        None => Ok(None),
+    }
+}
+
+/// Before a pile is deleted, its photos become loose where it was, so a
+/// dissolve leaves them in its place rather than at the end of the grid.
+fn loosen_pile(conn: &rusqlite::Connection, pile_id: i64) -> Result<()> {
+    let pos = pile_position(conn, pile_id)?;
+    conn.execute(
+        "UPDATE entries SET parent_kind='collection',
+           parent_id=(SELECT collection_id FROM piles WHERE id=?1), position=?2
+         WHERE parent_kind='pile' AND parent_id=?1",
+        params![pile_id, pos],
+    )?;
     Ok(())
 }
 

@@ -431,6 +431,25 @@ mod tests {
         assert_eq!(positions(), placed);
     }
 
+    /// After a reorder, what the user does in place stays in place (review of
+    /// 47e99c8 #2): a dissolved pile's photos take its position, and a pile
+    /// stacked from loose photos takes theirs, rather than going to the end.
+    #[test]
+    fn edits_after_a_reorder_stay_where_they_happen() {
+        use storylight_catalog::Element;
+        let (c, x, y) = two_piles("pile-order-inplace");
+        order::set(&c, "m1", COLL, &[Element::Pile(y.clone()), Element::Pile(x.clone())], Actor::User).unwrap();
+        let pos = |el: Element| c.positions_of(COLL).unwrap().into_iter().find(|(e, _)| *e == el).and_then(|(_, p)| p);
+        let x_at = pos(Element::Pile(x.clone())).unwrap();
+
+        edit(&c, "m2", Some(&x), None); // dissolve x
+        assert_eq!(pos(Element::Photo("a.cr3".into())), Some(x_at), "a dissolved photo stays where its pile was");
+
+        let z = edit(&c, "m3", None, Some(&["a.cr3", "b.cr3"])).unwrap();
+        assert_eq!(pos(Element::Pile(z)), Some(x_at), "a pile stacked from those photos stays there too");
+        assert!(pos(Element::Pile(y)).unwrap() < x_at, "and the order around it is unchanged");
+    }
+
     /// Dissolving a pile leaves its photos loose: placed, so grouping leaves
     /// them apart (JW, 2026-08-29).
     #[test]
