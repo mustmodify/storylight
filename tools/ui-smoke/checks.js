@@ -698,6 +698,61 @@
       results.push({ name: "step sequence (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
+    // --- an overtaken open is not a failure (review of 5f1558f #5) -----------
+    // A, B, A: the first open of A is superseded by the second, and the screen
+    // belongs to that one. It used to say "Open failed: superseded".
+    try {
+      const real = CANNED.open_image;
+      Object.defineProperty(CANNED, "open_image", {
+        configurable: true,
+        enumerable: true,
+        get: () => Promise.reject(OPEN_SUPERSEDED),
+      });
+      const stats = document.getElementById("stats");
+      stats.textContent = "";
+      await loadDevelopPhoto(currentDevelopPath || "E:/a.cr3");
+      ok("an overtaken open says nothing", !/Open failed/.test(stats.textContent), stats.textContent);
+      Object.defineProperty(CANNED, "open_image", { configurable: true, enumerable: true, writable: true, value: real });
+    } catch (e) {
+      results.push({ name: "superseded open (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
+    // --- every way out of Develop frees the decode-ahead cache ---------------
+    try {
+      showView("develop");
+      let n0 = window.__SL_CALLS.length;
+      showView("import"); // a header tab, not a back link
+      ok("leaving Develop by a tab frees the decode-ahead cache",
+        window.__SL_CALLS.slice(n0).some((c) => c.cmd === "clear_decode_cache"));
+      n0 = window.__SL_CALLS.length;
+      showView("library");
+      ok("...and moving between other views doesn't",
+        !window.__SL_CALLS.slice(n0).some((c) => c.cmd === "clear_decode_cache"));
+    } catch (e) {
+      results.push({ name: "decode cache on leaving (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
+    // --- leaving mid-open still groups and ranks (review of 5f1558f #3) ------
+    try {
+      const saved = { openCollection, groupings };
+      let release;
+      CANNED.library_open = new Promise((r) => (release = r));
+      const n0 = window.__SL_CALLS.length;
+      const entered = enterCollection({ path: "E:/P/Left", name: "Left", count: 3 });
+      await new Promise((r) => setTimeout(r, 30));
+      openCollection = { path: "E:/P/Elsewhere", name: "Elsewhere" }; // the user moved on
+      release([]);
+      await entered;
+      const asked = window.__SL_CALLS.slice(n0).filter((c) => c.args && c.args.path === "E:/P/Left").map((c) => c.cmd);
+      ok("leaving while piles load still runs the grouping scan", asked.includes("library_scan_progress"), asked.join(","));
+      ok("...and the chores after it", asked.includes("library_quality") && asked.includes("library_image_stats"), asked.join(","));
+      delete CANNED.library_open;
+      openCollection = saved.openCollection;
+      groupings = saved.groupings;
+    } catch (e) {
+      results.push({ name: "leave mid-open (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
     // --- the Technical card (async: it waits on photo_shot_info) ---------
     try {
       const card = document.getElementById("tech-card");

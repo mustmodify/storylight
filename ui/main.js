@@ -338,6 +338,12 @@ const tabs = {
 
 function showView(name) {
   slog(`view → ${name}`);
+  // Leaving Develop by any route (back link, Esc, a header tab) frees the
+  // decode-ahead Bayer planes (up to ~280 MB) rather than keeping them while
+  // browsing.
+  if (name !== "develop" && views.develop.classList.contains("active")) {
+    invoke("clear_decode_cache").catch(() => {});
+  }
   for (const [k, el] of Object.entries(views)) el.classList.toggle("active", k === name);
   for (const [k, el] of Object.entries(tabs)) el.classList.toggle("active", k === name);
   // The GPU viewport is a native window: hide it when we leave Develop,

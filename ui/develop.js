@@ -279,7 +279,12 @@ async function setProfile(name) {
     developState.profile = name;
     saveDevelop();
     slog(`colour profile: ${name}`);
+    // This open may have overtaken the photo's first one, which then skipped
+    // its histogram and decode-ahead; do them here.
+    refreshHistogram();
+    if (typeof prefetchNeighbors === "function") prefetchNeighbors();
   } catch (e) {
+    if (e === OPEN_SUPERSEDED) return;
     slog(`could not switch profile: ${e}`, "warn");
   } finally {
     const s2 = $("profile-select");

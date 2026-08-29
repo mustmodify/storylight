@@ -251,7 +251,10 @@ fn sig_cache_dir() -> PathBuf {
 /// off disk with no image work at all.
 fn cached_signature(path: &str, mtime_secs: u64, size: u64) -> Signature {
     let mut h = blake3::Hasher::new();
-    h.update(path.to_ascii_lowercase().as_bytes());
+    // Canonical, so any spelling of the path finds the same signature. For the
+    // canonical spelling the one caller passes, this is the same bytes as a
+    // plain lowercase, so no stored signature is lost.
+    h.update(storylight_ingest::pathkey::canon(path).as_bytes());
     h.update(&mtime_secs.to_le_bytes());
     h.update(&size.to_le_bytes());
     let key = h.finalize().to_hex().to_string();
@@ -318,6 +321,68 @@ fn index_pool() -> &'static rayon::ThreadPool {
             .expect("index pool")
     })
 }
+
+/// The pool for the analysis chores (sharpness, stats, the post-import pass),
+/// apart from [`index_pool`] so they can't hold up a grouping scan: rayon
+/// workers finish their own queue before taking a new job, so a long chore on
+/// the shared pool would keep a just-opened collection on "Grouping 0/N"
+/// until the chore was nearly done. These threads run at the lowest OS
+/// priority, and each frame first waits while any grouping scan is running
+/// ([`wait_for_scans`]).
+fn chore_pool() -> &'static rayon::ThreadPool {
+    use std::sync::OnceLock;
+    static POOL: OnceLock<rayon::ThreadPool> = OnceLock::new();
+    POOL.get_or_init(|| {
+        let cores = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4);
+        let n = (cores / 2).saturating_sub(1).max(1);
+        rayon::ThreadPoolBuilder::new()
+            .num_threads(n)
+            .thread_name(|i| format!("sl-chore-{i}"))
+            .start_handler(|_| lowest_current_thread_priority())
+            .build()
+            .expect("chore pool")
+    })
+}
+
+/// How many grouping scans are running. The user is waiting for those piles,
+/// so the analysis chores pause between frames while this is above zero.
+static SCANS_RUNNING: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+struct ScanRunning;
+
+impl ScanRunning {
+    fn start() -> ScanRunning {
+        SCANS_RUNNING.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        ScanRunning
+    }
+}
+
+impl Drop for ScanRunning {
+    fn drop(&mut self) {
+        SCANS_RUNNING.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+/// Park a chore-pool worker while a grouping scan runs. Only ever called on
+/// [`chore_pool`] threads: parking an [`index_pool`] worker would hold up the
+/// very scan it waits for.
+fn wait_for_scans() {
+    while SCANS_RUNNING.load(std::sync::atomic::Ordering::SeqCst) > 0 {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+}
+
+#[cfg(windows)]
+fn lowest_current_thread_priority() {
+    use windows::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_LOWEST};
+    // SAFETY: as in lower_current_thread_priority.
+    unsafe {
+        let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_LOWEST);
+    }
+}
+
+#[cfg(not(windows))]
+fn lowest_current_thread_priority() {}
 
 /// Drop the calling thread to below-normal OS priority (principle 4/2 — a chore
 /// yields to actions and stays a good neighbour). Applied to every index-pool
@@ -402,6 +467,7 @@ pub fn scan_collection_into(
     if !root.is_dir() {
         anyhow::bail!("collection folder is missing: {dir}");
     }
+    let _running = ScanRunning::start();
 
     // Incremental cluster: skip images already in a pile, so only the ungrouped
     // ones are fingerprinted and clustered. An empty `skip` is a full scan.
@@ -1126,9 +1192,10 @@ pub fn image_stats_under(
     if todo.is_empty() {
         return Vec::new();
     }
-    index_pool().install(|| {
+    chore_pool().install(|| {
         todo.par_iter()
             .filter_map(|p| {
+                wait_for_scans();
                 let key = storylight_ingest::pathkey::key_from_path(p);
                 let want = analysis::Want { stats: true, ..Default::default() };
                 analysis::measure(p, want).stats.map(|s| (key, s))
@@ -1141,7 +1208,8 @@ pub fn image_stats_under(
 /// (thumbnail, sharpness, stats, rank inputs; #165), skipping frames already
 /// measured. Run right after an import, while the copied bytes are still in the
 /// OS file cache, so opening the collection afterwards finds everything stored.
-/// Below-normal index pool. Returns how many frames it looked at.
+/// On the chore pool, pausing while any grouping scan runs. Returns how many
+/// frames it looked at.
 pub fn analyse_folder(dir: &str) -> usize {
     let paths: Vec<PathBuf> = walkdir::WalkDir::new(dir)
         .max_depth(1)
@@ -1151,8 +1219,9 @@ pub fn analyse_folder(dir: &str) -> usize {
         .map(|e| e.into_path())
         .collect();
     let want = analysis::Want { sharp: true, stats: true, tone: true };
-    index_pool().install(|| {
+    chore_pool().install(|| {
         paths.par_iter().for_each(|p| {
+            wait_for_scans();
             analysis::measure(p, want);
         })
     });
@@ -1400,8 +1469,8 @@ pub fn collection_quality(dir: &str) -> std::collections::BTreeMap<String, Frame
     collection_quality_progress(dir, &std::sync::atomic::AtomicUsize::new(0))
 }
 
-/// As `collection_quality`, but bumps `progress` per frame scored, and runs on
-/// the dedicated index pool so it never contends with foreground decode.
+/// As `collection_quality`, but bumps `progress` per frame scored. Runs on the
+/// chore pool, pausing while any grouping scan runs.
 pub fn collection_quality_progress(
     dir: &str,
     progress: &std::sync::atomic::AtomicUsize,
@@ -1416,10 +1485,11 @@ pub fn collection_quality_progress(
         .map(|e| e.into_path())
         .collect();
 
-    index_pool().install(|| {
+    chore_pool().install(|| {
         paths
             .par_iter()
             .filter_map(|p| {
+                wait_for_scans();
                 let name = p.file_name()?.to_string_lossy().into_owned();
                 let m = quality_inputs(p);
                 let issues = issues_of(&m);

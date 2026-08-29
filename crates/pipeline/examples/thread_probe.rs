@@ -24,7 +24,7 @@ use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, MoveWindow, PeekMessageW, RegisterClassW,
-    SetWindowPos, ShowWindow, TranslateMessage, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOZORDER, CS_HREDRAW, CS_VREDRAW, MSG, PM_REMOVE, SW_SHOWNOACTIVATE, WINDOW_EX_STYLE,
+    SetWindowPos, ShowWindow, TranslateMessage, HWND_TOP, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SW_MINIMIZE, SW_RESTORE, CS_HREDRAW, CS_VREDRAW, MSG, PM_REMOVE, SW_SHOWNOACTIVATE, WINDOW_EX_STYLE,
     WNDCLASSW, WS_CHILD, WS_CLIPSIBLINGS, WS_OVERLAPPEDWINDOW, WS_VISIBLE,
 };
 
@@ -126,6 +126,12 @@ enum Cmd {
     /// SetWindowPos(SWP_ASYNCWINDOWPOS) from the render thread: posted, not sent.
     AsyncMoveResize(i32, i32),
     Load,
+    /// Drop the viewport and create a new one (device + swapchain) on the
+    /// render thread, then load and render.
+    NewViewport,
+    /// The app's set_viewport_rect call, SetWindowPos(HWND_TOP, SWP_SHOWWINDOW),
+    /// from the render thread, then render. `true` adds SWP_ASYNCWINDOWPOS.
+    ShowTop(bool),
     Quit,
 }
 
@@ -223,6 +229,20 @@ fn main() -> anyhow::Result<()> {
                     v.load_decoded(&d2)?;
                     v.render()?;
                 }
+                Cmd::NewViewport => {
+                    drop(v);
+                    v = Viewport::new(hwnd, 1280, 800)?;
+                    v.load_decoded(&d2)?;
+                    v.render()?;
+                }
+                Cmd::ShowTop(post) => {
+                    let mut flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW;
+                    if post {
+                        flags |= SWP_ASYNCWINDOWPOS;
+                    }
+                    unsafe { SetWindowPos(HWND(hwnd as *mut _), Some(HWND_TOP), 0, 0, 0, 0, flags)? };
+                    v.render()?;
+                }
                 Cmd::Quit => break,
             }
             let _ = done_tx.send(ms(t));
@@ -309,6 +329,22 @@ fn main() -> anyhow::Result<()> {
     run_blocking("open GPU half", 4, &|_| Cmd::Load);
     run_blocking("resize (no move)", 60, &|i| Cmd::Resize(SIZES[i % 2].0 as u32, SIZES[i % 2].1 as u32));
     run_blocking("async move(render thr) + resize", 60, &|i| Cmd::AsyncMoveResize(SIZES[i % 2].0, SIZES[i % 2].1));
+    run_blocking("new viewport (device+swapchain)", 3, &|_| Cmd::NewViewport);
+    run_blocking("show/top, posted (render thr)", 30, &|_| Cmd::ShowTop(true));
+    // The window minimised and restored by its own thread, between blocked runs.
+    unsafe {
+        let _ = ShowWindow(top, SW_MINIMIZE);
+    }
+    pump();
+    run_blocking("render while minimised", 30, &|i| Cmd::Render(i));
+    run_blocking("resize while minimised", 10, &|i| Cmd::Resize(SIZES[i % 2].0 as u32, SIZES[i % 2].1 as u32));
+    unsafe {
+        let _ = ShowWindow(top, SW_RESTORE);
+    }
+    pump();
+    run_blocking("render after restore", 30, &|i| Cmd::Render(i));
+    // Expected to hang: sent (not posted) window calls from the render thread.
+    run_blocking("show/top, sent (render thr)", 6, &|_| Cmd::ShowTop(false));
     run_blocking("move(render thr) + resize", 6, &|i| Cmd::MoveResize(SIZES[i % 2].0, SIZES[i % 2].1));
 
     cmd_tx.send(Cmd::Quit).unwrap();

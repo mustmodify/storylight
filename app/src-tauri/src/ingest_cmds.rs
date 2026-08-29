@@ -354,7 +354,7 @@ pub fn ingest_delete_from_card(
     ing::delete_from_card(&shots).map_err(err)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn ingest_reveal(path: String) -> Result<(), String> {
     std::process::Command::new("explorer")
         .arg(path.replace('/', "\\"))

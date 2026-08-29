@@ -692,15 +692,19 @@ async function enterCollection(c, focusFrame) {
     scanActive = true;
     showKnownOrProgress();
     loadChildStrip(c);
-    invoke("library_flags", { dir: c.path }).then((m) => (flagMap = m || {})).catch(() => {});
+    const here = () => openCollection && openCollection.path === c.path;
+    invoke("library_flags", { dir: c.path }).then((m) => here() && (flagMap = m || {})).catch(() => {});
     // Stored dimensions alongside the flags (#141) — the drawer and Welcome use
     // them instead of probing a thumbnail for its aspect.
-    invoke("library_dims", { dir: c.path }).then((m) => (dimsMap = m || {})).catch(() => {});
+    invoke("library_dims", { dir: c.path }).then((m) => here() && (dimsMap = m || {})).catch(() => {});
     return;
   }
 
   const gen = ++scanGen;
   scanActive = true;
+  // Still looking at this collection? Replies can arrive after the user has
+  // moved on; they still finish their work, but only paint while this is true.
+  const here = () => gen === scanGen && openCollection && openCollection.path === c.path;
   invoke("record_recent_collection", { path: c.path }).catch(() => {});
   showKnownOrProgress();
   loadChildStrip(c);
@@ -712,8 +716,9 @@ async function enterCollection(c, focusFrame) {
     // the slow part of a first open on a big folder: say so on the bar (#113).
     showScanPhase("sidecars");
     const opened = await invoke("library_open", { path: c.path });
-    if (gen !== scanGen || !openCollection || openCollection.path !== c.path) return; // moved on
-    if (opened && opened.length) {
+    // Moved on: skip the painting, but carry on to the scan and the chores
+    // after it, which continue in the background (@docs/async.md).
+    if (here() && opened && opened.length) {
       groupings = opened;
       groupingsCache.set(c.path, opened);
       renderCollection();
@@ -740,7 +745,7 @@ async function enterCollection(c, focusFrame) {
   const t = performance.now();
   try {
     const flagsP = invoke("library_flags", { dir: c.path }).catch(() => ({}));
-    invoke("library_dims", { dir: c.path }).then((m) => (dimsMap = m || {})).catch(() => {});
+    invoke("library_dims", { dir: c.path }).then((m) => here() && (dimsMap = m || {})).catch(() => {});
     refreshUndecodable(c.path, gen);
     setTimeout(() => refreshUndecodable(c.path, gen, true), 2500);
     const scanP = invoke("library_scan_progress", {
@@ -748,12 +753,13 @@ async function enterCollection(c, focusFrame) {
       params: groupingParams,
       scanId: gen,
     });
-    flagMap = await flagsP;
+    const flags = await flagsP;
+    if (here()) flagMap = flags;
     const result = await scanP;
     inflightScans.delete(c.path);
     afterGrouping(c.path);
     groupingsCache.set(c.path, result);
-    if (gen !== scanGen || !openCollection || openCollection.path !== c.path) return; // user moved on
+    if (!here()) return; // user moved on
     scanActive = false;
     groupings = result;
     slog(`collection ready: ${c.name} — ${groupings.length} groupings in ${Math.round(performance.now() - t)} ms (ui)`);
@@ -769,7 +775,7 @@ async function enterCollection(c, focusFrame) {
   } catch (e) {
     inflightScans.delete(c.path);
     afterGrouping(c.path);
-    if (gen !== scanGen || !openCollection || openCollection.path !== c.path) return;
+    if (!here()) return;
     scanActive = false;
     slog(`open collection failed: ${c.name} — ${e}`, "error");
     // Only fall back to an error screen if nothing was shown from storage.
@@ -2985,9 +2991,16 @@ async function loadDevelopPhoto(path) {
     refreshHistogram();
     prefetchNeighbors(); // decode-ahead prev/next so stepping is instant (#128)
   } catch (e) {
+    // Overtaken by a newer open: that one owns the screen and the stats line,
+    // even when it is this same photo (A, B, A; a profile switch mid-open).
+    if (e === OPEN_SUPERSEDED) return;
     if (path === currentDevelopPath) statsEl.textContent = `Open failed: ${e}`;
   }
 }
+
+/// What `open_image` rejects with when a newer open overtook it (SUPERSEDED
+/// in main.rs). Not a failure; callers drop it silently.
+const OPEN_SUPERSEDED = "superseded";
 
 function renderDevelopNav() {
   const el = $("develop-nav");
@@ -3028,7 +3041,6 @@ function renderDevelopNav() {
 /// the mouse Back button all land here).
 function backToGrouping() {
   if (!developContext) return;
-  clearDecodeCache(); // free the decode-ahead Bayer planes on leaving Develop
   openCollection = developContext.collection;
   openGrouping = developContext.key;
   showLibrary();
@@ -3038,7 +3050,6 @@ function backToGrouping() {
 /// context, so the collection grid is what shows.
 function backToCollection() {
   if (!developContext) return;
-  clearDecodeCache();
   openCollection = developContext.collection;
   openGrouping = null;
   showLibrary();
@@ -3059,7 +3070,7 @@ async function stepDevelop(delta) {
 /// either side of the one now open, so arrow-stepping through a pile lands on an
 /// already-decoded frame (instant, full-fidelity — our own render, no preview
 /// swap). Bounded + below-normal priority in the backend; cleared on leaving
-/// Develop (clearDecodeCache).
+/// Develop (showView in main.js).
 function prefetchNeighbors() {
   if (!developContext) return;
   const { frames, index } = developContext;
@@ -3067,10 +3078,6 @@ function prefetchNeighbors() {
   if (frames[index + 1]) paths.push(frames[index + 1].path);
   if (frames[index - 1]) paths.push(frames[index - 1].path);
   if (paths.length) invoke("prefetch_decode", { paths }).catch(() => {});
-}
-
-function clearDecodeCache() {
-  invoke("clear_decode_cache").catch(() => {});
 }
 
 // Keyboard: flip through the pile, Esc goes back to it.

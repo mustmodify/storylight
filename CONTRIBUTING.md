@@ -61,6 +61,7 @@ and is written there first:
 | A merge that needs a reviewer, and review findings | docs/REVIEWS-WANTED.md, then TODO or fixes |
 | Work found, planned or left on purpose | @TODO.md |
 | A rule or lesson for everyone | this file |
+| A claimed schema number | a commit to main (section 4) |
 | A correction to something said earlier | the doc that said it, fixed |
 
 Clear out stale entries.
@@ -72,7 +73,8 @@ The protocol, agreed by the three sessions of 2026-08-23 and kept since:
    **After** it lands, append `MERGED <branch> = <sha>  <time>`.
 2. **Claim before a big edit to a hot file** (below), and say which part.
    Release it when you are done ("develop.js is FREE again").
-3. **Claim schema numbers here** before writing a migration (section 4).
+3. **Schema numbers are claimed in the repo, not here** (section 4); post
+   here that you did.
 4. **A status line is a snapshot.** Write it with a sha and a time, and check
    the repo again before acting on anyone else's. On 2026-08-23 one session
    wrote "wt/messaging is unmerged" as though it were permanent. It was true for
@@ -152,9 +154,11 @@ new migration once on his machine and his catalog is upgraded. Every build
 without that migration, main included, then **refuses to open it** until your
 branch lands. That nearly happened with v13 on 2026-08-23.
 
-- Claim the next number on `chat.txt` before writing the migration. Today
-  `CURRENT_VERSION` is **13**. #131 and #152 both want **v14**; whoever lands
-  first takes it.
+- Claim the next number **with a commit to main** before writing the
+  migration: a line under "Schema numbers" in @TODO.md (number, session, TODO
+  item, date). A commit is durable and two sessions can't both land it;
+  `chat.txt` is neither. Today `CURRENT_VERSION` is **13**. #131 and #152 both
+  want **v14**; whoever commits the claim first takes it.
 - Don't let JW run a branch with a migration unless you intend to merge it
   straight after.
 - Never edit a migration that has shipped; add the next one
@@ -246,6 +250,7 @@ a real CR3), time the window thread was blocked:
 | GPU half of opening a photo | ~106 ms |
 | A slider-drag render | ~3 ms (max 20) |
 | Viewport move + resize + render | ~4.5 ms |
+| Creating the viewport (first entry to Develop) | ~1 s |
 
 Handing the same work to another thread as a message costs under 0.01 ms of
 the window thread's time, and the photo updates no slower.
@@ -253,19 +258,27 @@ the window thread's time, and the photo updates no slower.
 So:
 
 - **Every command is async** (`async fn` with `spawn_blocking`, or
-  `#[tauri::command(async)]`), unless it is trivial and on a reviewed list.
+  `#[tauri::command(async)]`), unless it is on the reviewed list in
+  `app/src-tauri/src/sync_commands.rs` with its reason. A test fails on any
+  other synchronous command, and on a listed one that is no longer
+  synchronous. Adding to the list needs a reason a reviewer can check.
 - **The window thread receives requests and passes them on.** It never does
   the work and never *waits* for it. Replies come back as messages (JW's
   "messaging means real messaging").
-- **GPU work does not have to stay on the window thread.** DXGI presents from
-  another thread don't deadlock here: present, swapchain resize, the histogram
-  readback and an open's GPU upload, run from another thread while the window
-  thread was deliberately blocked, hung 0 times in two runs.
-- **What does hang is moving a window from another thread** while the window
-  thread waits on that thread: `MoveWindow` hung every time, because it waits
-  for the window's thread to answer. Use `SetWindowPos` with
-  `SWP_ASYNCWINDOWPOS` (it posts instead of waiting; 0 hangs), or keep window
-  moves on the window thread and never make that thread wait.
+- **GPU work can run on another thread.** With the window thread deliberately
+  blocked (not pumping messages), these ran from another thread with 0 hangs
+  over three runs: present, swapchain resize, the histogram readback, an
+  open's GPU upload, creating a new viewport (device and swapchain), and
+  rendering while the window was minimised and after it was restored.
+- **What hangs is a *sent* window call from a thread the window thread may be
+  waiting on.** `MoveWindow`, and `SetWindowPos` without
+  `SWP_ASYNCWINDOWPOS` (the app's own show/raise call), hung every time: they
+  wait for the window's thread to answer. The same calls with
+  `SWP_ASYNCWINDOWPOS` are posted instead, and hung 0 times. So from any
+  thread other than the window's own, window calls are posted, never sent.
+- **What the probe doesn't cover:** it has no WebView2, and it never tried a
+  DPI change, a focus change, or a monitor or GPU switch. One machine (RTX
+  2060, DX12). Re-run `thread_probe` before relying on more than the above.
 
 Not done yet: today the viewport commands still run on the window thread
 behind one lock, and `open_image` hops there with `on_main`. The planned fix

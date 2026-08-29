@@ -12,6 +12,8 @@ mod mutations;
 mod ingest_cmds;
 mod library_cmds;
 mod tasks;
+#[cfg(test)]
+mod sync_commands;
 mod uistate;
 
 use std::path::PathBuf;
@@ -43,6 +45,9 @@ struct AppState {
 struct DecodeCache {
     entries: Vec<(String, std::sync::Arc<storylight_pipeline::DecodedRaw>)>,
     inflight: std::collections::HashSet<String>,
+    /// Bumped by every clear. A decode started before a clear finishes after
+    /// it, and must not refill the cache the clear just emptied.
+    epoch: u64,
 }
 
 /// current ± 1 (prev / current / next) — enough for stepping, small enough to
@@ -51,7 +56,7 @@ const DECODE_CACHE_MAX: usize = 3;
 
 impl DecodeCache {
     fn new() -> Self {
-        Self { entries: Vec::new(), inflight: std::collections::HashSet::new() }
+        Self { entries: Vec::new(), inflight: std::collections::HashSet::new(), epoch: 0 }
     }
     /// Take the cached decode for `path` (marking it most-recent), if present.
     fn get(&mut self, path: &str) -> Option<std::sync::Arc<storylight_pipeline::DecodedRaw>> {
@@ -70,10 +75,59 @@ impl DecodeCache {
     }
     fn clear(&mut self) {
         self.entries.clear();
+        self.epoch += 1;
     }
 }
 
 struct DecodeCacheState(std::sync::Arc<Mutex<DecodeCache>>);
+
+/// Removes a path from the decode-ahead `inflight` set when the decode ends,
+/// however it ends, panics included, so no path is left "in flight" for
+/// `decode_ahead_wait` to wait on forever.
+struct Inflight {
+    cache: std::sync::Arc<Mutex<DecodeCache>>,
+    path: String,
+}
+
+impl Drop for Inflight {
+    fn drop(&mut self) {
+        let mut c = self.cache.lock().unwrap_or_else(|e| e.into_inner());
+        c.inflight.remove(&self.path);
+    }
+}
+
+/// Decode a raw for the decode-ahead cache: marked in flight for the
+/// duration, a decoder panic caught (one bad file fails only itself; README
+/// "Lessons learned"), and the result cached unless the cache was cleared
+/// meanwhile. Blocking; call off the main thread.
+fn decode_for_cache(
+    cache: &std::sync::Arc<Mutex<DecodeCache>>,
+    path: &str,
+) -> Result<std::sync::Arc<storylight_pipeline::DecodedRaw>, String> {
+    let epoch = {
+        let mut c = cache.lock().unwrap_or_else(|e| e.into_inner());
+        c.inflight.insert(path.to_string());
+        c.epoch
+    };
+    let _inflight = Inflight { cache: cache.clone(), path: path.to_string() };
+    let d = std::sync::Arc::new(decode_guarded(path, None)?);
+    let mut c = cache.lock().unwrap_or_else(|e| e.into_inner());
+    if c.epoch == epoch {
+        c.insert(path.to_string(), d.clone());
+    }
+    Ok(d)
+}
+
+/// `Viewport::decode_raw` with a decoder panic turned into an error.
+fn decode_guarded(path: &str, profile: Option<&str>) -> Result<storylight_pipeline::DecodedRaw, String> {
+    let _quiet = storylight_ingest::PanicQuiet::new();
+    let p = PathBuf::from(path);
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| Viewport::decode_raw(&p, profile))) {
+        Ok(Ok(d)) => Ok(d),
+        Ok(Err(e)) => Err(format!("{e:#}")),
+        Err(_) => Err("the raw decoder crashed on this file".into()),
+    }
+}
 
 /// The SQLite catalog, managed once at setup. Commands take
 /// `tauri::State<'_, CatalogState>` and go through `.0`'s typed accessors;
@@ -490,6 +544,11 @@ fn open_preview(state: tauri::State<'_, AppState>, path: String) -> Result<(), S
 /// leaves the viewport alone.
 static OPEN_GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
+/// What an overtaken `open_image` rejects with. The UI ignores exactly this
+/// (`OPEN_SUPERSEDED` in ui/library.js): the newer open owns the screen, even
+/// when it is the same photo (A, B, A, or a profile switch mid-open).
+const SUPERSEDED: &str = "superseded";
+
 /// Run `f` on the main thread and wait for its answer. The viewport's commands
 /// share one lock on the main thread today, so `open_image` joins them there.
 /// This blocks the window for the GPU half of an open (~106 ms); a render
@@ -509,12 +568,19 @@ async fn on_main<T: Send + 'static>(
 
 /// The decode-ahead copy of `path`. If `prefetch_decode` is still decoding it,
 /// wait for that rather than decoding the same file a second time (#165).
-/// Blocking; call on a blocking-pool thread.
+/// Gives up after `DECODE_AHEAD_WAIT`, so a decode stuck inside the decoder
+/// costs one extra decode, not a frozen open. Blocking; call on a
+/// blocking-pool thread.
 fn decode_ahead_wait(
     cache: &Mutex<DecodeCache>,
     path: &str,
 ) -> Option<std::sync::Arc<storylight_pipeline::DecodedRaw>> {
+    const DECODE_AHEAD_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
+    let start = std::time::Instant::now();
     loop {
+        if start.elapsed() > DECODE_AHEAD_WAIT {
+            return None;
+        }
         {
             let mut c = cache.lock().unwrap();
             if let Some(d) = c.get(path) {
@@ -597,35 +663,29 @@ async fn open_image(
             return Ok((edit, None, false));
         }
         // Decode-ahead (#128) holds default-profile decodes only, so a chosen
-        // profile always decodes fresh.
-        if profile.is_none() {
+        // profile always decodes fresh. A default-profile decode is kept for
+        // stepping back to this frame, like a prefetched neighbour.
+        let decoded = if profile.is_none() {
             if let Some(d) = decode_ahead_wait(&cache, &p) {
                 return Ok((edit, Some(d), true));
             }
-            cache.lock().unwrap().inflight.insert(p.clone());
-        }
-        let decoded = Viewport::decode_raw(&PathBuf::from(&p), profile.as_deref());
-        if profile.is_none() {
-            cache.lock().unwrap().inflight.remove(&p);
-        }
-        // Log the full error chain here — the command only returns a string to
-        // JS (shown as "Open failed"), so without this the reason never reaches
-        // the log.
-        let d = std::sync::Arc::new(decoded.map_err(|e| {
-            applog::warn("open", &format!("open_image {} failed: {e:#}", applog::base(&p)));
-            e.to_string()
-        })?);
-        // Kept for stepping back to this frame, like a prefetched neighbour.
-        if profile.is_none() {
-            cache.lock().unwrap().insert(p.clone(), d.clone());
-        }
+            decode_for_cache(&cache, &p)
+        } else {
+            decode_guarded(&p, profile.as_deref()).map(std::sync::Arc::new)
+        };
+        // Log the reason here — the command only returns a string to JS (shown
+        // as "Open failed"), so without this it never reaches the log.
+        let d = decoded.map_err(|e| {
+            applog::warn("open", &format!("open_image {} failed: {e}", applog::base(&p)));
+            e
+        })?;
         Ok((edit, Some(d), false))
     })
     .await
     .map_err(|e| e.to_string())??;
     let decode_ms = t.elapsed().as_millis();
     if OPEN_GEN.load(SeqCst) != my_gen {
-        return Err("superseded by a newer open".into());
+        return Err(SUPERSEDED.into());
     }
 
     // Back on the main thread: upload, apply the stored edit, first paint.
@@ -633,7 +693,7 @@ async fn open_image(
     let edit_for_view = edit.clone();
     let (stats, lock_ms, gpu_ms) = on_main(&app, move |app| -> Result<_, String> {
         if OPEN_GEN.load(SeqCst) != my_gen {
-            return Err("superseded by a newer open".into());
+            return Err(SUPERSEDED.into());
         }
         let state = app.state::<AppState>();
         let t = std::time::Instant::now();
@@ -738,19 +798,22 @@ fn prefetch_decode(decode_cache: tauri::State<'_, DecodeCacheState>, paths: Vec<
             }
             c.inflight.insert(path.clone());
         }
+        // Marked in flight here, before the thread starts, so a second request
+        // for the same frame doesn't start a second decode; `decode_for_cache`
+        // clears the mark however the decode ends.
         let cache = decode_cache.0.clone();
-        let _ = std::thread::Builder::new()
+        let p = path.clone();
+        let spawned = std::thread::Builder::new()
             .name("sl-decode-ahead".into())
             .spawn(move || {
                 storylight_pipeline::lower_current_thread_priority();
-                let decoded = Viewport::decode_raw(&PathBuf::from(&path), None);
-                let mut c = cache.lock().unwrap();
-                c.inflight.remove(&path);
-                match decoded {
-                    Ok(d) => c.insert(path, std::sync::Arc::new(d)),
-                    Err(e) => applog::warn("perf", &format!("decode-ahead failed for {}: {e}", applog::base(&path))),
+                if let Err(e) = decode_for_cache(&cache, &p) {
+                    applog::warn("perf", &format!("decode-ahead failed for {}: {e}", applog::base(&p)));
                 }
             });
+        if spawned.is_err() {
+            decode_cache.0.lock().unwrap().inflight.remove(&path);
+        }
     }
 }
 
@@ -1120,7 +1183,7 @@ struct ClaudeStatus {
 }
 
 /// What the Advanced panel needs to label its button.
-#[tauri::command]
+#[tauri::command(async)]
 fn claude_code_status() -> ClaudeStatus {
     let cfg = claude_config_path();
     let installed = cfg.as_ref().map(|p| p.is_file()).unwrap_or(false);
@@ -1699,6 +1762,45 @@ fn main() {
                 }
             }
         });
+}
+
+#[cfg(test)]
+mod decode_cache_tests {
+    use super::*;
+
+    fn cache() -> std::sync::Arc<Mutex<DecodeCache>> {
+        std::sync::Arc::new(Mutex::new(DecodeCache::new()))
+    }
+
+    /// A decode that panics must not leave its frame "in flight": an open of
+    /// that frame would wait on it forever (review of 5f1558f).
+    #[test]
+    fn a_panicking_decode_is_no_longer_in_flight() {
+        let c = cache();
+        let c2 = c.clone();
+        let _ = std::panic::catch_unwind(move || {
+            c2.lock().unwrap().inflight.insert("x.cr3".into());
+            let _guard = Inflight { cache: c2.clone(), path: "x.cr3".into() };
+            panic!("decoder crashed");
+        });
+        assert!(!c.lock().unwrap().inflight.contains("x.cr3"));
+        assert!(decode_ahead_wait(&c, "x.cr3").is_none(), "nothing to wait for");
+    }
+
+    /// An unreadable raw fails as an error, not a hang, and clears its mark.
+    #[test]
+    fn a_bad_raw_fails_cleanly() {
+        let p = std::env::temp_dir().join(format!("sl-bad-raw-{}.cr3", std::process::id()));
+        std::fs::write(&p, vec![0u8; 4096]).unwrap();
+        let path = p.to_string_lossy().into_owned();
+        let c = cache();
+        assert!(decode_for_cache(&c, &path).is_err());
+        let guard = c.lock().unwrap();
+        assert!(!guard.inflight.contains(&path));
+        assert!(guard.entries.is_empty());
+        drop(guard);
+        let _ = std::fs::remove_file(&p);
+    }
 }
 
 #[cfg(test)]

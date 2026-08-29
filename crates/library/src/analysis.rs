@@ -34,10 +34,26 @@ pub(crate) struct Want {
     pub tone: bool,
 }
 
+/// Bump when `sharpness_of`, `stats_of`, `tone_of` or what feeds them changes,
+/// so records measured the old way are measured again rather than trusted.
+const ANALYSIS_VERSION: u32 = 1;
+
+fn current_version() -> u32 {
+    ANALYSIS_VERSION
+}
+
 /// A frame's stored measurements. Any of them can be missing: the file failed
 /// to decode, or no pass has wanted that one yet.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub(crate) struct Measured {
+    /// [`ANALYSIS_VERSION`] when written. A record from another version is
+    /// ignored.
+    #[serde(default = "current_version")]
+    pub v: u32,
+    /// The preview couldn't be decoded. Not retried until the file changes
+    /// (its mtime or size is in the record's key).
+    #[serde(default)]
+    pub undecodable: bool,
     #[serde(default)]
     pub sharp: Option<Sharpness>,
     #[serde(default)]
@@ -45,6 +61,12 @@ pub(crate) struct Measured {
     /// Exposure, contrast, colour: the rank's 0..1 sub-scores from the thumbnail.
     #[serde(default)]
     pub tone: Option<(f32, f32, f32)>,
+}
+
+impl Default for Measured {
+    fn default() -> Self {
+        Measured { v: ANALYSIS_VERSION, undecodable: false, sharp: None, stats: None, tone: None }
+    }
 }
 
 fn cache_dir() -> PathBuf {
@@ -118,7 +140,11 @@ pub(crate) fn measure(path: &Path, want: Want) -> Measured {
     let k = key(&canon, mtime, len);
     let _claim = Claim::take(&k);
     let file = cache_dir().join(format!("{k}.json"));
-    let mut m: Measured = fs::read(&file).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+    let mut m: Measured = fs::read(&file)
+        .ok()
+        .and_then(|b| serde_json::from_slice::<Measured>(&b).ok())
+        .filter(|r| r.v == ANALYSIS_VERSION)
+        .unwrap_or_default();
     let before = m.clone();
 
     if want.sharp && m.sharp.is_none() {
@@ -128,13 +154,16 @@ pub(crate) fn measure(path: &Path, want: Want) -> Measured {
     // touching the file.
     let mut thumb = if want.tone && m.tone.is_none() { storylight_ingest::thumbnail_cache_try(&canon, THUMB_PX) } else { None };
 
-    let decode = (want.sharp && m.sharp.is_none())
-        || (want.stats && m.stats.is_none())
-        || (want.tone && m.tone.is_none() && thumb.is_none());
+    let decode = !m.undecodable
+        && ((want.sharp && m.sharp.is_none())
+            || (want.stats && m.stats.is_none())
+            || (want.tone && m.tone.is_none() && thumb.is_none()));
     if decode {
         #[cfg(test)]
         tests::DECODED.lock().unwrap().push(canon.clone());
-        if let Some(rgb) = crate::guarded_decode(&canon, crate::preview_full_rgb_inner) {
+        let decoded = crate::guarded_decode(&canon, crate::preview_full_rgb_inner);
+        m.undecodable = decoded.is_none();
+        if let Some(rgb) = decoded {
             // Luma and stats first: the thumbnail takes the full image by value.
             if m.sharp.is_none() {
                 m.sharp = crate::sharpness_of(&crate::luma_for_sharpness(&crate::full_luma(&canon, &rgb)));
@@ -203,8 +232,70 @@ pub(crate) mod tests {
         assert_eq!(decodes_of(&p), 1);
         assert_eq!(m.sharp, crate::assess_sharpness(&s), "sharpness thresholds are calibrated: must match exactly");
         assert_eq!(m.stats, crate::analyze_image(&s));
-        let thumb = storylight_ingest::thumbnail_cache_try(&s, THUMB_PX).expect("the decode stores the thumbnail");
-        assert_eq!(m.tone, crate::tone_of(&thumb));
+        // Tone against the thumbnail the grid's own path makes, not the one
+        // measure stored.
+        let grid_thumb = storylight_ingest::thumbnail_jpeg(&s, THUMB_PX).unwrap();
+        assert_eq!(m.tone, crate::tone_of(&grid_thumb));
+        assert!(storylight_ingest::thumbnail_cache_try(&s, THUMB_PX).is_some(), "the decode stores the thumbnail");
+    }
+
+    /// The same, on a real raw: the raw branch of `full_luma` and the raw
+    /// preview decode. Set STORYLIGHT_TEST_RAW to a CR3 (or other raw) and run
+    /// with `--ignored`. Ignored by default: no raw is checked into the repo.
+    #[test]
+    #[ignore]
+    fn one_decode_matches_the_separate_passes_on_a_real_raw() {
+        let Ok(src) = std::env::var("STORYLIGHT_TEST_RAW") else {
+            panic!("set STORYLIGHT_TEST_RAW to a raw file");
+        };
+        let p = frame("real-raw").with_file_name(Path::new(&src).file_name().unwrap());
+        fs::copy(&src, &p).unwrap();
+        let s = p.to_string_lossy();
+        let m = measure(&p, ALL);
+        assert!(m.sharp.is_some() && m.stats.is_some() && m.tone.is_some(), "{m:?}");
+        assert_eq!(m.sharp, crate::assess_sharpness(&s));
+        assert_eq!(m.stats, crate::analyze_image(&s));
+        assert_eq!(m.tone, crate::tone_of(&storylight_ingest::thumbnail_jpeg(&s, THUMB_PX).unwrap()));
+    }
+
+    #[test]
+    fn an_undecodable_frame_is_not_retried_until_it_changes() {
+        let p = frame("undecodable").with_extension("cr3");
+        fs::write(&p, vec![0u8; 4096]).unwrap();
+        let m = measure(&p, ALL);
+        assert!(m.undecodable && m.sharp.is_none());
+        measure(&p, ALL);
+        assert_eq!(decodes_of(&p), 1, "the second pass must trust the undecodable mark");
+    }
+
+    #[test]
+    fn a_record_from_another_version_is_measured_again() {
+        let p = frame("old-version");
+        let first = measure(&p, ALL);
+        let (mtime, len) = stamp(&p).unwrap();
+        let file = cache_dir().join(format!("{}.json", key(&storylight_ingest::pathkey::from_path(&p), mtime, len)));
+        let mut stale = first.clone();
+        stale.v = ANALYSIS_VERSION + 1;
+        stale.sharp = Some(Sharpness { overall: 1.0, best_region: 1.0 });
+        fs::write(&file, serde_json::to_vec(&stale).unwrap()).unwrap();
+        let again = measure(&p, ALL);
+        assert_eq!(decodes_of(&p), 2);
+        assert_eq!(again, first);
+    }
+
+    /// The analysis chores pause while a grouping scan runs (review of
+    /// 5f1558f: on the shared pool they kept the scan waiting).
+    #[test]
+    fn chores_wait_for_a_grouping_scan() {
+        let p = frame("waits-for-scan");
+        let dir = p.parent().unwrap().to_string_lossy().into_owned();
+        let scan = crate::ScanRunning::start();
+        let chore = std::thread::spawn(move || crate::analyse_folder(&dir));
+        std::thread::sleep(std::time::Duration::from_millis(400));
+        assert_eq!(decodes_of(&p), 0, "measured while a scan was running");
+        drop(scan);
+        assert_eq!(chore.join().unwrap(), 1);
+        assert_eq!(decodes_of(&p), 1);
     }
 
     #[test]
