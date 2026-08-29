@@ -490,10 +490,10 @@ fn open_preview(state: tauri::State<'_, AppState>, path: String) -> Result<(), S
 /// leaves the viewport alone.
 static OPEN_GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
-/// Run `f` on the main thread and wait for its answer. Everything that touches
-/// the viewport (GPU and HWND) stays on the main thread: DXGI can deadlock when
-/// one thread presents to a window whose own thread is blocked, and here that
-/// thread would be blocked on the viewport lock.
+/// Run `f` on the main thread and wait for its answer. The viewport's commands
+/// share one lock on the main thread today, so `open_image` joins them there.
+/// This blocks the window for the GPU half of an open (~106 ms); a render
+/// thread that owns the viewport removes that (TODO #166, CONTRIBUTING §6b).
 async fn on_main<T: Send + 'static>(
     app: &tauri::AppHandle,
     f: impl FnOnce(&tauri::AppHandle) -> T + Send + 'static,

@@ -196,14 +196,12 @@ JW asked to "finish 165". These are my calls.
   inputs, thumbnails) while its bytes are still in the OS cache. It's a chore,
   so it waits at red, and the import itself is finished before it starts.
   Reverse: delete the spawn at the end of `ingest_import` (ingest_cmds.rs).
-- **`open_image` runs its decode off the main thread, but the GPU work stays
-  on it.** Moving the whole command off would also move DXGI presents off the
-  window's thread, and the main thread can block on the viewport lock, which
-  is the known recipe for a DXGI deadlock. So only the decode moved (about
-  800 ms of every open). `set_params`, `histogram`, zoom, crop tool and
-  viewport rect stay sync on the main thread: they are milliseconds, and the
-  fire-and-forget ones rely on running in order. Reverse: make `open_image`
-  sync again (git history has the old body).
+- **`open_image` runs its decode off the main thread; its GPU half still runs
+  there** (~106 ms), alongside `set_params`, `histogram` (~96 ms), zoom, crop
+  tool and viewport rect. This is an interim step, not a design: the reason I
+  gave for it (a DXGI deadlock) was tested and is false, and JW's rule is no
+  synchronous work on the window thread (CONTRIBUTING §6b). The fix is the
+  render thread in TODO #166.
 - **The event-edit commands (merge, unmerge, split, forget) run async under one
   lock.** They rescan the card, which is too slow for the main thread. The lock
   keeps two quick edits from interleaving, which the main thread used to

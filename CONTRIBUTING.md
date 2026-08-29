@@ -188,11 +188,49 @@ So, whenever you add or change a chore that touches image files:
   heavy analysis. Nothing someone is waiting for sits behind a chore.
 - **Every decode of a third-party file gets the poison-file guards**
   (`looks_like_raw` and `catch_unwind`; see README "Lessons learned").
-- **Nothing heavy on the UI thread.** A plain `#[tauri::command]` runs there.
-  Use `async fn` with `spawn_blocking`, or `#[tauri::command(async)]`. Viewport
-  (GPU/HWND) work is the exception: keep it on the main thread and move only
-  the CPU part off (see `on_main` in main.rs), because a present from another
-  thread while the main thread waits on the viewport lock can deadlock DXGI.
+- **No synchronous work on the window's thread (JW's rule).** See §6b.
+
+## 6b. Never do synchronous work on the window's thread
+
+JW has asked for this for weeks, and sessions kept adding synchronous
+commands anyway, because a plain `#[tauri::command] fn` is the easy default
+and nothing flags it. In Tauri v2 that plain command runs **on the window's
+own thread**. While it runs, the window can't repaint, resize or take a
+click, and every other command queues behind it.
+
+Measured 2026-08-23 (`crates/pipeline/examples/thread_probe.rs`, RTX 2060,
+a real CR3), time the window thread was blocked:
+
+| What | Blocked |
+|---|---|
+| Histogram readback (after every slider drag settles) | ~96 ms, up to ~220 ms |
+| GPU half of opening a photo | ~106 ms |
+| A slider-drag render | ~3 ms (max 20) |
+| Viewport move + resize + render | ~4.5 ms |
+
+Handing the same work to another thread as a message costs under 0.01 ms of
+the window thread's time, and the photo updates no slower.
+
+So:
+
+- **Every command is async** (`async fn` with `spawn_blocking`, or
+  `#[tauri::command(async)]`), unless it is trivial and on a reviewed list.
+- **The window thread receives requests and passes them on.** It never does
+  the work and never *waits* for it. Replies come back as messages (JW's
+  "messaging means real messaging").
+- **GPU work does not have to stay on the window thread.** DXGI presents from
+  another thread don't deadlock here: present, swapchain resize, the histogram
+  readback and an open's GPU upload, run from another thread while the window
+  thread was deliberately blocked, hung 0 times in two runs.
+- **What does hang is moving a window from another thread** while the window
+  thread waits on that thread: `MoveWindow` hung every time, because it waits
+  for the window's thread to answer. Use `SetWindowPos` with
+  `SWP_ASYNCWINDOWPOS` (it posts instead of waiting; 0 hangs), or keep window
+  moves on the window thread and never make that thread wait.
+
+Not done yet: today the viewport commands still run on the window thread
+behind one lock, and `open_image` hops there with `on_main`. The planned fix
+is a render thread that owns the viewport and takes messages (TODO #166).
 
 ## 7. Tool and environment traps
 
