@@ -305,7 +305,7 @@ Later you may get a response."
   met: a lost message could leave the screen waiting (a heartbeat at least every 2 s per job; after 10 s of silence the screen logs the timeout, checks the task registry directly, and re-publishes if the job is gone; JW asked for exactly this; and re-entering publishes
   `grouping/ensure` again, which merges or re-sends `grouping/done`); two
   grouping paths during a transition (`library_scan_progress` is deleted in
-  the same change); progress is keyed by scan id (the message carries it);
+  the same change); progress is keyed by folder, not by visit, so a visit that returns mid-job hears the running job (a per-visit id stranded it; reviewer);
   a reset arriving mid-job (queued behind it, per folder, in arrival order);
   zoom-ui is rewriting the same code (built after wt/pileorder). My first
   version used request/reply with an awaited reply; JW rejected that.
