@@ -15,7 +15,10 @@ Code first; docs-only merges are lower priority.
 ## Code
 
 - grouping-complete marker (this merge; see the commit adding `completed_grouping`): JW's 'finished_grouping_set'. Author: reviewer draft, finished by render-prep.
-(none waiting)
+- `b9ad280` noise reduction (Luminance / Color, `denoise` in display.wgsl) and
+  Masking judged on displayed brightness (Sobel over encoded luma after
+  Exposure); per-file Detail defaults generalised (`per_file`, `rawDef`).
+  TODO #78. Author: zoomres.
 
 ## Reviewed, findings being fixed
 
