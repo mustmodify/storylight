@@ -27,6 +27,12 @@ target/debug/storylight-mcp.exe call dev_list_todo
 target/debug/storylight-mcp.exe call dev_add_todo '{"text":"..."}'
 ```
 
+**Until the store exists** (it is created, and the old list imported into it,
+by the first `dev_` call to an app built from 2026-08-29 or later with dev
+mode on), the import source @docs/old/TODO-2026-08-29.md is still the list:
+an edit there is imported. Once `dev_list_todo` answers, edit todos only with
+the tools; the file is ignored from then on.
+
 The data is in `storylight-dev.sqlite` in the repo's `.git` folder
 (`C:\Users\jw\storylight\.git\` on JW's machine), not in the photo catalog. The
 last version of this file, full text, is @docs/old/TODO-2026-08-29.md (frozen;
