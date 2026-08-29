@@ -12,6 +12,7 @@ pub use blown::{blown_probe, BlownArea};
 pub mod rubric;
 pub mod presenter;
 pub mod sheet;
+pub mod tone;
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -1308,89 +1309,20 @@ const RANK_W_EXPOSURE: f32 = 0.20;
 const RANK_W_CONTRAST: f32 = 0.12;
 const RANK_W_COLOR: f32 = 0.08;
 
-/// Continuous sharpness sub-score (0..1) for ranking: a smooth log ramp over the
-/// same best-region VoL that `sharpness_score` buckets, so two "sharp enough"
-/// frames still separate. (The badge keeps the calibrated buckets.)
-fn sharp_subscore(best_region: f64) -> f32 {
-    let lo = 90.0_f64.ln();
-    let hi = 800.0_f64.ln();
-    (((best_region.max(1.0).ln() - lo) / (hi - lo)).clamp(0.0, 1.0)) as f32
-}
-
 /// Exposure, contrast and colourfulness sub-scores (each 0..1) from the 320 px
-/// thumbnail's JPEG bytes. Global statistics only — no model. Stored in the
-/// analysis record, so this runs once per frame.
+/// thumbnail's JPEG bytes: [`tone::measure`] reads the numbers and
+/// [`rubric::tone::sub_scores`] judges them. The analysis record stores the
+/// scored values, so this runs once per frame.
 fn tone_of(thumb_jpeg: &[u8]) -> Option<(f32, f32, f32)> {
-    let rgb = image::load_from_memory(thumb_jpeg).ok()?.to_rgb8();
-    let n = (rgb.width() * rgb.height()) as f64;
-    if n < 16.0 {
-        return None;
-    }
-
-    let mut hist = [0u32; 256];
-    // Colourfulness (Hasler–Süsstrunk): rg = R-G, yb = 0.5(R+G)-B.
-    let (mut s_rg, mut s_rg2, mut s_yb, mut s_yb2) = (0f64, 0f64, 0f64, 0f64);
-    for px in rgb.pixels() {
-        let (r, g, b) = (px.0[0] as f64, px.0[1] as f64, px.0[2] as f64);
-        let lum = (0.2126 * r + 0.7152 * g + 0.0722 * b).round().clamp(0.0, 255.0) as usize;
-        hist[lum] += 1;
-        let rg = r - g;
-        let yb = 0.5 * (r + g) - b;
-        s_rg += rg;
-        s_rg2 += rg * rg;
-        s_yb += yb;
-        s_yb2 += yb * yb;
-    }
-
-    // Exposure: penalise heavy clipping (highlights weigh more) and a mean far
-    // from a broad midtone band — low-/high-key are legitimate, so a soft penalty.
-    let frac = |lo: usize, hi: usize| {
-        (lo..=hi).map(|i| hist[i]).sum::<u32>() as f64 / n
-    };
-    let hi_clip = frac(250, 255);
-    let lo_clip = frac(0, 4);
-    let mean = (0..256).map(|i| i as f64 * hist[i] as f64).sum::<f64>() / n;
-    let pen_hi = ((hi_clip - 0.01) * 5.0).clamp(0.0, 1.0);
-    let pen_lo = ((lo_clip - 0.02) * 4.0).clamp(0.0, 1.0);
-    let bri_pen = if mean < 70.0 {
-        (70.0 - mean) / 140.0
-    } else if mean > 190.0 {
-        (mean - 190.0) / 130.0
-    } else {
-        0.0
-    };
-    let exposure = (1.0 - 0.7 * pen_hi - 0.5 * pen_lo - 0.4 * bri_pen).clamp(0.0, 1.0) as f32;
-
-    // Contrast: 5th–95th percentile luma spread; reward a healthy range, capped.
-    let pct = |q: f64| -> f64 {
-        let target = (q * n) as u32;
-        let mut acc = 0u32;
-        for i in 0..256 {
-            acc += hist[i];
-            if acc >= target {
-                return i as f64;
-            }
-        }
-        255.0
-    };
-    let spread = (pct(0.95) - pct(0.05)).max(0.0);
-    let contrast = (((spread - 30.0) / 130.0).clamp(0.0, 1.0)) as f32;
-
-    // Colourfulness; mild reward, low weight so it can't out-vote a technically
-    // better but muted frame.
-    let std = |s: f64, s2: f64| ((s2 / n - (s / n).powi(2)).max(0.0)).sqrt();
-    let mean_c = ((s_rg / n).powi(2) + (s_yb / n).powi(2)).sqrt();
-    let std_c = (std(s_rg, s_rg2).powi(2) + std(s_yb, s_yb2).powi(2)).sqrt();
-    let color = (((std_c + 0.3 * mean_c) / 80.0).clamp(0.0, 1.0)) as f32;
-
-    Some((exposure, contrast, color))
+    tone::measure(thumb_jpeg).map(|t| rubric::tone::sub_scores(&t))
 }
 
 /// The ranking sub-scores (sharp, exposure, contrast, colour — each 0..1) and
 /// the combined best-of-stack `rank_score` (0.0..4.0). Missing signals fall
 /// back to a neutral value so a frame is never unfairly zeroed by a decode miss.
 fn rank_parts(m: &analysis::Measured) -> (f32, f32, f32, f32, f32) {
-    let sharp = m.sharp.map(|s| sharp_subscore(s.best_region)).unwrap_or(0.5);
+    use rubric::Rubric;
+    let sharp = m.sharp.map(|s| rubric::sharpness::SharpnessRamp.judge(s.best_region).unit_interval()).unwrap_or(0.5);
     let (exposure, contrast, color) = m.tone.unwrap_or((0.6, 0.5, 0.4));
     // A blown area is an exposure failure, so the exposure sub-score can't be
     // better than the blown-area score on the same 0..1 scale. It never raises
@@ -1425,15 +1357,6 @@ mod rank_tests {
         // sum to 1 for the score to span exactly 0.0..4.0.
         let sum = RANK_W_SHARP + RANK_W_EXPOSURE + RANK_W_CONTRAST + RANK_W_COLOR;
         assert!((sum - 1.0).abs() < 1e-6, "weights must sum to 1; got {sum}");
-    }
-
-    #[test]
-    fn sharp_subscore_monotone_and_bounded() {
-        let (a, b, c) = (sharp_subscore(50.0), sharp_subscore(300.0), sharp_subscore(900.0));
-        assert!(a >= 0.0 && c <= 1.0, "bounded to 0..1: {a}..{c}");
-        assert!(a < b && b < c, "monotone in sharpness: {a} {b} {c}");
-        assert_eq!(sharp_subscore(1.0), 0.0, "clamps to the floor");
-        assert_eq!(sharp_subscore(5000.0), 1.0, "clamps to the ceiling");
     }
 }
 

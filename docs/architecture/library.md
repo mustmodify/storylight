@@ -91,6 +91,18 @@ fitted to hand-labelled frames (@crates/library/examples/quality_check.rs), and
 cached on disk. Known confound: sensor noise inflates VoL, so high-ISO frames
 can read too sharp. Needs recalibration across more labelled collections.
 
+Measurement and judgement are separate. `analysis::measure` and the functions it
+calls (`sharpness_of`, `stats_of`, `tone::measure`, `blown`) produce numbers and
+score nothing. Every 0-4 score comes from a **rubric** in
+@crates/library/src/rubric/ (`sharpness.rs` the badge buckets and the rank's
+log ramp, `tone.rs` exposure, contrast and colour, `blown.rs` blown area): a
+rubric takes a value with its unit, refuses another unit, and returns a `Score`
+(0.0 to 4.0) whose `Score::letter` is the one set of A-F bands (the MCP tools use
+it too). Weights, the weakest-link minimum and the rank's neutral fallbacks are
+not rubrics and stay in `lib.rs`. The analysis record keeps the *scored* tone
+sub-scores (`Measured.tone`), so a change to a tone rubric needs
+`ANALYSIS_VERSION` bumped to reach frames already measured.
+
 ## "New collection" moves files — safely
 
 `library_new_collection` (@app/src-tauri/src/library_cmds.rs) is the only
