@@ -14,7 +14,7 @@ Code first; docs-only merges are lower priority.
 
 ## Code
 
-- `43fcbdf` fixes for the 0d74819 review (#1-#6): base look only without a profile curve, default profile without waiting for the index, linear toe, calibrations blended, colour GPU test. Author: render-prep.
+(none waiting)
 
 ## Reviewed, findings being fixed
 
@@ -26,6 +26,10 @@ deletes its line when the fix merges.
 `374ea76` and `626776a` (zoomres, sharpening) were reviewed, and the findings are fixed in `626776a`. Two notes are left for TODO #78:
 - The purely relative Masking edge (`max(blur, 1e-4)`) treats deep-shadow noise as edges, so Masking no longer spares it. Judge it on a real dark frame.
 - `ui/library.js` `RAW_EXTS` is an unpinned JS copy of ingest's list.
+
+`0d74819` and `43fcbdf` (render-prep, the default look, TODO #167) were reviewed, and the findings are fixed in `43fcbdf`. Notes left:
+- The shot's light weight comes from rawler's camera matrices, not the DCP's own ColorMatrix pair.
+- `adobe_standard_direct` relies on Adobe's file naming, which may differ for non-Canon makes. A miss only makes the first open provisional.
 
 ## Docs only
 
