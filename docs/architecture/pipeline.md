@@ -86,24 +86,32 @@ isn't sharpened along with it. The histogram ignores it, like vignette and
 grain.
 
 **Noise reduction** (denoise.wgsl, a compute pass; Luminance / Color) runs
-over the full-resolution window, not per fragment: `ensure_detail`
-demosaics the window, the pass writes a denoised copy, and the display
-shader's `sample_raw` reads that copy — so the centre pixel and every one of
-sharpening's and Masking's taps are the same denoised pixels. It is rebuilt
-only when a noise slider or the window changes (about 14 ms on the largest
-window, 12 MP, on an RTX 2060), and with it on the window is held twice
-(before and after), so each copy gets half of `DETAIL_MAX_PX`. Below 1:1
-there is no window and no noise reduction: the grain is smaller than a
-screen pixel there, as in Lightroom, which says to judge noise at 1:1.
+over what the display samples, not per fragment, so the centre pixel and
+every one of sharpening's and Masking's taps are the same denoised pixels:
+- **the full-resolution window**: `ensure_detail` demosaics it and
+  `denoise_window` writes a denoised copy, which `sample_raw` reads. The
+  window's size cap counts it once, so the window starts at the same zoom
+  with noise reduction on or off; with it on the window is held twice, up to
+  ~2 × 192 MB;
+- **the working image**: `ensure_denoised` writes a denoised copy with its
+  own mips (binding 4, `shown_img`), which is what every zoom below the
+  window shows, and every zoom of a JPEG/TIFF/PNG or a non-Bayer raw, which
+  have no window. On a raw it works on half-resolution pixels (two
+  photosites a texel). The Texture/Clarity/Dehaze pyramid stays the original.
+Each is rebuilt only when a noise slider moves or its image changes (about
+14 ms for a 12 MP window on an RTX 2060), into the same texture; a copy the
+GPU refuses leaves that image shown without noise reduction.
 Luminance is a 5×5 bilateral filter on brightness one photosite apart,
 weighted by difference in sqrt(brightness): these are the sensor's values,
 and shot noise grows with the square root of the light, so grain is about
 the same size at every level, specks at black included (a floor of 0.002
 keeps them finite). Color averages each neighbour's colour (rgb over
 brightness, so brightness is untouched) over 5×5 neighbours one photosite
-apart, plus a wider ring past 25, weighted by brightness and colour
-similarity so colour doesn't cross an edge. It is a filter, not the AI
-denoise of #80.
+apart, with rings 3 and then 5 apart fading in continuously past 25
+(`DenoisePass::shape`), weighted by brightness and colour similarity so
+colour doesn't cross an edge. A window keeps `WINDOW_PAD` (16 photosites)
+beyond the visible area, so no tap is clamped at its edge. It is a filter,
+not the AI denoise of #80.
 
 **Calibrated against Lightroom** (`lightroom_detail_comparison`, an ignored
 test): the same 2400×2400 photosites of JW's R5 frame `_T1A8902` (ISO 800)

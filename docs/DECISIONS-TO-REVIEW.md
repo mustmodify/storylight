@@ -214,8 +214,8 @@ the deepest zoom). Built TODO #146 step 2. All of these are zoomres's choices.
   deeper is JW's call.
 - **Sharpening and noise reduction default to Lightroom's raw settings:
   Sharpening 40 (Radius 1, Masking 0), Luminance 0, Color 25.** Why: all 3,000
-  of JW's sidecars scanned carry exactly these (an earlier 25 for sharpening
-  was a mistake). A JPEG/TIFF/PNG gets 0 for both. Reverse:
+  of JW's sidecars scanned carry exactly these. A JPEG/TIFF/PNG gets 0 for
+  both. Reverse:
   `DEFAULT_RAW_SHARPEN` / `DEFAULT_RAW_COLOR_NR` (main.rs) and their develop.js
   twins.
 - **They are matched to Lightroom by measurement, on one frame.** Against JW's
@@ -228,11 +228,24 @@ the deepest zoom). Built TODO #146 step 2. All of these are zoomres's choices.
   brightness) also sharpened colour noise (speckle 0.0054 vs Lightroom's
   0.0033); this matches Lightroom's 0.0033. Reverse: the `sharpen` lines after
   `display_encode` in display.wgsl.
-- **Noise reduction shows only from 1:1**, in the full-resolution window, and
-  not below it. Why: it's a pass over that window (so sharpening reads the
-  same denoised pixels; review of b9ad280 #1), and below 1:1 grain is smaller
-  than a screen pixel — Lightroom also says to judge noise at 1:1. Reverse:
-  run the same pass over the working image too (93 MB more for an R5).
+- **Noise reduction is a pass over what the display shows**: the
+  full-resolution window and a denoised copy of the working image, so it
+  applies at every zoom and to JPEGs and non-Bayer raws too (review of
+  0fbd733 #1, #3). Cost: up to ~2 × 192 MB for the window and ~125 MB for the
+  working copy on an R5, while noise reduction is on (Color 25 is the raw
+  default, so usually). Reverse: drop `ensure_denoised` (and lose noise
+  reduction below the window).
+- **Every photo's sharpening looks different from before 2026-08-29,
+  including edits you saved.** An untouched raw went from our old 25 to
+  Lightroom's 40, and every Amount now passes through `SHARPEN_GAIN` (5.5),
+  about 8.8 times the old strength at the default. Deliberate: the old
+  numbers didn't mean what Lightroom's do. Calibrated at 1:1 on one frame;
+  fit view is uncalibrated. Reverse: no migration exists; an edit can be
+  reset to its defaults.
+- **Sharpening has a soft limit** (±2 stops, easing in from about one) in
+  place of a hard clamp at ×0.5..×2, so Amounts above ~70 keep getting
+  stronger instead of pinning into hard halos. Reverse: `sharpen_ratio`'s
+  last two lines.
 - **Masking judges edges on Exposure + a 2.2 gamma, not the full display
   encode** (reviewer's b9ad280 #5). Why: JW asked that shadow grain not count
   as edges, which needs brightness as seen; the default look's curve and the

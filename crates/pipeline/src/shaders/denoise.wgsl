@@ -23,9 +23,9 @@
 
 struct DenoiseParams {
     // x: luminance (0..1), y: how much of the averaged colour replaces the
-    // pixel's own (0..1), z: photosites between colour taps, w: how far apart
-    // two colours (as ratios to brightness) can be and still count as the same
-    // surface. Rust maps the Color slider onto y, z and w (`DenoisePass::shape`).
+    // pixel's own (0..1), z and w: the weights of two wider rings of colour
+    // taps, 3 and 5 photosites apart, beside the dense one. Rust maps the
+    // Color slider onto y, z and w, continuously (`DenoisePass::shape`).
     amounts: vec4<f32>,
     // xy: the window's size in photosites
     dims: vec4<u32>,
@@ -70,10 +70,10 @@ fn chroma(c: vec3<f32>) -> vec3<f32> {
 
 // The colour of the 5×5 neighbours `step` photosites apart around `p`,
 // weighted by distance and by how alike they are: within about twice the
-// grain in brightness and the colour tolerance (`np.amounts.w`) apart is still
-// the same surface; speckle sits inside that, a red/green edge far outside it.
+// grain in brightness and a colour ratio about 0.5 apart is still the same
+// surface; speckle sits inside that, a red/green edge far outside it.
 fn colour_average(p: vec2<i32>, ch: vec3<f32>, sc: f32, step: i32) -> vec3<f32> {
-    let tol = np.amounts.w;
+    let tol = 0.5;
     var csum = vec3<f32>(0.0);
     var wsum = 0.0;
     for (var j = -2; j <= 2; j = j + 1) {
@@ -124,13 +124,18 @@ fn denoise_cs(@builtin(global_invocation_id) gid: vec3<u32>) {
     let col_amt = np.amounts.y;
     if (col_amt > 0.0) {
         // Neighbours one photosite apart always, for fine speckle; past
-        // Lightroom's 25 also a ring spread wider, for blotches, averaged in.
+        // Lightroom's 25, rings 3 and then 5 photosites apart fade in, for
+        // wider blotches. Odd spacings: every second photosite lines up with
+        // the Bayer pattern.
+        let (w3, w5) = (np.amounts.z, np.amounts.w);
         var avg = colour_average(p, ch, sc, 1);
-        let wide = i32(round(np.amounts.z));
-        if (wide > 1) {
-            avg = 0.5 * (avg + colour_average(p, ch, sc, wide));
+        if (w3 > 0.0) {
+            avg = avg + w3 * colour_average(p, ch, sc, 3);
         }
-        ch = mix(ch, avg, col_amt);
+        if (w5 > 0.0) {
+            avg = avg + w5 * colour_average(p, ch, sc, 5);
+        }
+        ch = mix(ch, avg / (1.0 + w3 + w5), col_amt);
     }
 
     let out = ch * (max(l_out, 0.0) + FLOOR) - vec3<f32>(FLOOR);

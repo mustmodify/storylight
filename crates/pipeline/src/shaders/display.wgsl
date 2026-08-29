@@ -14,9 +14,10 @@
 // reads the pixel's own neighbours.
 //
 // Zoomed in past the half-resolution working image, the pixel itself comes
-// from a full-resolution window instead (`sample_raw`), which is where noise
-// reduction happens: a compute pass (denoise.wgsl) over that window, so the
-// centre pixel and sharpening's neighbours are the same denoised pixels.
+// from a full-resolution window instead (`sample_raw`). Noise reduction is a
+// compute pass (denoise.wgsl) over both the window and the working image, so
+// the centre pixel and sharpening's neighbours are the same denoised pixels
+// at every zoom.
 
 // Part of the sensor demosaiced at full resolution (Rust's `Detail`), for a
 // pane that shows the photo bigger than the half-resolution working image.
@@ -24,13 +25,17 @@
 // none.
 @group(0) @binding(3) var detail_img: texture_2d<f32>;
 
-// The un-graded pixel at `suv`: from the full-resolution window (denoised, if
-// noise reduction is on) where this draw has one and it covers `suv`, else
-// from the working image. Everything that
-// needs neighbours (Texture, Clarity, Dehaze) still reads the working image's
-// pyramid, so those look the same at every zoom.
+// The working image's pixels as shown: its denoised copy (with mips) when
+// noise reduction is on, else the working image itself.
+@group(0) @binding(4) var shown_img: texture_2d<f32>;
+
+// The un-graded pixel at `suv`: from the full-resolution window where this
+// draw has one and it covers `suv`, else from the working image — each
+// denoised, when noise reduction is on. Everything that needs neighbours
+// (Texture, Clarity, Dehaze) still reads the working image's own pyramid, so
+// those look the same at every zoom.
 fn sample_raw(suv: vec2<f32>) -> vec3<f32> {
-    let working = textureSample(img, samp, suv).rgb;
+    let working = textureSample(shown_img, samp, suv).rgb;
     let r = params.detail;
     if (r.z <= 0.0 || r.w <= 0.0) {
         return working;
@@ -88,8 +93,11 @@ fn sharpen_ratio(suv: vec2<f32>, raw: vec3<f32>) -> f32 {
     let mask = select(smoothstep(t * 0.5, t, edge), 1.0, t <= 0.0);
 
     let sharpened = l + amount * (l - blur) * mask;
-    // Clamped so one hot pixel can't turn into a halo.
-    return clamp(max(sharpened, 0.0) / max(l, 1e-4), 0.5, 2.0);
+    // A soft limit, in stops: close to the ratio itself up to about a stop,
+    // easing towards ±2 stops beyond, so a high Amount keeps getting
+    // stronger without an edge or a hot pixel pinning into a hard halo.
+    let stops = log2(max(sharpened, 1e-6) / max(l, 1e-6));
+    return exp2(stops / sqrt(1.0 + stops * stops * 0.25));
 }
 
 struct VsOut {
@@ -348,8 +356,14 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     // values you see: the same amount added to each channel there, so colour
     // differences, colour noise included, aren't sharpened along with it. The
     // ratio is linear light, about its 1/2.2 power once encoded.
+    // Kept within what every channel can take, rather than clipping each
+    // channel on its own, which would shift the hue of a near-white colour.
     if (sharpen != 1.0) {
-        c = clamp(c + vec3<f32>(luma(c) * (pow(sharpen, 1.0 / 2.2) - 1.0)), vec3<f32>(0.0), vec3<f32>(1.0));
+        c = clamp(c, vec3<f32>(0.0), vec3<f32>(1.0));
+        let lo = min(c.r, min(c.g, c.b));
+        let hi = max(c.r, max(c.g, c.b));
+        let delta = clamp(luma(c) * (pow(sharpen, 1.0 / 2.2) - 1.0), -lo, 1.0 - hi);
+        c = c + vec3<f32>(delta);
     }
     if (cropping) {
         c = crop_guides(c, t, crop);
