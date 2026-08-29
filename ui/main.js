@@ -1056,6 +1056,7 @@ function openSettings() {
   $("xmp-sidecars").checked = settings.store_lightroom_sidecars !== false;
   updateTmplPreview();
   refreshClaudeStatus();
+  loadDevSettings();
   // Bindings save the moment they are pressed (they are not part of the Save
   // button's transaction), so this only has to paint the current state.
   // Defined in library.js, which loads after this file.
@@ -1122,6 +1123,45 @@ $("claude-setup").onclick = async () => {
     btn.disabled = false;
   }
 };
+// ------------------------------------------------- Advanced: developer mode
+
+/// The dev settings as last read, or null when they could not be read, in
+/// which case Save leaves them alone rather than overwrite them with blanks.
+let devSettings = null;
+
+async function loadDevSettings() {
+  devSettings = null;
+  try {
+    paintDevSettings(await invoke("dev_settings_get"));
+  } catch (e) {
+    $("dev-paths").textContent = `Could not read the developer settings: ${e}`;
+  }
+}
+
+/// Fill the fields from a SettingsView; an empty field shows the folder it
+/// resolves to as its placeholder.
+function paintDevSettings(view) {
+  const s = view.settings;
+  devSettings = s;
+  $("dev-mode").checked = !!s.dev_mode;
+  $("dev-repo").value = s.repo || "";
+  $("dev-wt-root").value = s.worktree_root || "";
+  $("dev-max-builds").value = s.max_builds || 1;
+  $("dev-repo").placeholder = view.paths ? view.paths.repo : "the checkout this app was built in";
+  $("dev-wt-root").placeholder = view.paths ? view.paths.worktree_root : "beside the checkout, named <checkout>-wt";
+  $("dev-paths").textContent = view.problem || `Dev data is kept in ${view.paths.db}`;
+}
+
+function devSettingsFromForm() {
+  const n = Math.round(Number($("dev-max-builds").value)) || 1;
+  return {
+    dev_mode: $("dev-mode").checked,
+    repo: $("dev-repo").value.trim(),
+    worktree_root: $("dev-wt-root").value.trim(),
+    max_builds: Math.min(3, Math.max(1, n)),
+  };
+}
+
 function updateTmplPreview() {
   const root = $("lib-root").value || "<library>";
   const rel = $("tmpl")
@@ -1162,6 +1202,13 @@ $("settings-save").onclick = async () => {
     store_lightroom_sidecars: $("xmp-sidecars").checked,
   };
   await invoke("ingest_save_settings", { settings });
+  if (devSettings) {
+    try {
+      paintDevSettings(await invoke("dev_settings_save", { settings: devSettingsFromForm() }));
+    } catch (e) {
+      slog(`developer settings not saved: ${e}`, "warn");
+    }
+  }
   $("settings").close();
   if (settings.gap_secs !== prevGap) await scan();
   else render();

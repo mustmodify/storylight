@@ -24,6 +24,9 @@ storylight-catalog = { path = "../../crates/catalog" }
 storylight-bus = { path = "../../crates/bus" }
 storylight-metrics = { path = "../../crates/metrics" }
 chrono = "0.4"
+# The dev-mode store (devtools.rs), a small SQLite file of its own. Same
+# version and features as storylight-catalog's, so nothing new is compiled.
+rusqlite = { version = "0.32", features = ["bundled"] }
 # For the MCP surface only: image content in a JSON-RPC reply must be
 # base64. The UI itself still uses no data: URIs (thumbnails go over thumb://).
 base64 = "0.22"

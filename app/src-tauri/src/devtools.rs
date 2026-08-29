@@ -1,0 +1,1562 @@
+//! Dev mode: the `dev_` MCP tools the Claude sessions building Storylight use
+//! to share work — todos, claims on them, status updates and the build lease.
+//!
+//! Off by default. The setting lives in the catalog's `meta` table (like the
+//! keymap) and shows in Settings > Advanced; while it is off, `tools/list`
+//! hides every `dev_` tool and a call to one is refused. The data itself is
+//! not in the photo catalog: it is a small SQLite file of its own,
+//! `storylight-dev.sqlite` in the repo's shared git directory
+//! (`<repo>\.git\`), so catalog migrations and backups never carry it, every
+//! worktree of the repo reaches the same file, and `git clean` can't delete it.
+//!
+//! The rules the tools enforce are JW's (2026-08-29): a claim is its own
+//! resource whose state goes `active` -> `done` | `released` and nowhere else;
+//! an agent holds at most 2 active claims; no claim on `main`; a claim names an
+//! existing git worktree under the worktree root whose checked-out branch is
+//! the claimed branch; at most 3 claims on one branch, ever. The build lease is
+//! advisory (the app runs no builds): at most `max_builds` leases hold at once,
+//! the rest wait first-in first-out, and a lease lapses at its estimate.
+
+use std::path::{Path, PathBuf};
+
+use rusqlite::{params, Connection, OptionalExtension};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+
+use storylight_catalog::Catalog;
+
+const META_KEY: &str = "dev_settings";
+/// The hard cap on `max_builds` (JW: default 1, never more than 3).
+pub const MAX_BUILDS_CAP: u32 = 3;
+const MAX_ACTIVE_CLAIMS_PER_AGENT: i64 = 2;
+const MAX_CLAIMS_PER_BRANCH: i64 = 3;
+const DB_FILE: &str = "storylight-dev.sqlite";
+
+/// The dev-mode settings, stored as one JSON row in the catalog's `meta`.
+/// Empty paths mean "work it out" (see [`resolve`]).
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(default)]
+pub struct DevSettings {
+    pub dev_mode: bool,
+    /// The Storylight git checkout (any worktree of it will do). Empty: the
+    /// checkout this exe was built in.
+    pub repo: String,
+    /// Where worktrees must live. Empty: `<main checkout>-wt` beside it, which
+    /// on JW's machine is `C:\Users\jw\storylight-wt`.
+    pub worktree_root: String,
+    /// How many build leases may hold at once: 1..=3.
+    pub max_builds: u32,
+}
+
+impl Default for DevSettings {
+    fn default() -> Self {
+        Self { dev_mode: false, repo: String::new(), worktree_root: String::new(), max_builds: 1 }
+    }
+}
+
+pub fn settings(cat: &Catalog) -> DevSettings {
+    let mut s: DevSettings = cat
+        .meta_get(META_KEY)
+        .ok()
+        .flatten()
+        .and_then(|j| serde_json::from_str(&j).ok())
+        .unwrap_or_default();
+    s.max_builds = s.max_builds.clamp(1, MAX_BUILDS_CAP);
+    s
+}
+
+pub fn save_settings(cat: &Catalog, s: &DevSettings) -> Result<(), String> {
+    let mut s = s.clone();
+    s.max_builds = s.max_builds.clamp(1, MAX_BUILDS_CAP);
+    s.repo = s.repo.trim().to_string();
+    s.worktree_root = s.worktree_root.trim().to_string();
+    let j = serde_json::to_string(&s).map_err(|e| e.to_string())?;
+    cat.meta_set(META_KEY, &j).map_err(|e| e.to_string())
+}
+
+pub fn enabled(cat: &Catalog) -> bool {
+    settings(cat).dev_mode
+}
+
+/// Where everything is, once the settings' empty fields are worked out.
+#[derive(Clone, Debug, Serialize)]
+pub struct Paths {
+    /// A directory git can run in for this repo.
+    pub repo: PathBuf,
+    /// The repo's shared `.git` directory (the same from every worktree).
+    pub git_dir: PathBuf,
+    pub worktree_root: PathBuf,
+    pub db: PathBuf,
+}
+
+/// Run git in `dir` with no console window (the app is a GUI process).
+fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
+    let mut cmd = std::process::Command::new("git");
+    cmd.arg("-C").arg(dir).args(args);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    let out = cmd.output().map_err(|e| format!("could not run git: {e}"))?;
+    if !out.status.success() {
+        return Err(format!(
+            "git {} failed in {}: {}",
+            args.join(" "),
+            dir.display(),
+            String::from_utf8_lossy(&out.stderr).trim()
+        ));
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+/// The checkout this exe was built in: the nearest ancestor of the exe holding
+/// a `.git` (a directory in the main checkout, a file in a worktree).
+fn exe_checkout() -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    exe.ancestors().skip(1).find(|d| d.join(".git").exists()).map(Path::to_path_buf)
+}
+
+pub fn resolve(s: &DevSettings) -> Result<Paths, String> {
+    let repo = if s.repo.is_empty() {
+        exe_checkout().ok_or(
+            "Dev mode has no repo: this exe is not inside a git checkout. Set the repo folder in Settings > Advanced.",
+        )?
+    } else {
+        PathBuf::from(&s.repo)
+    };
+    if !repo.is_dir() {
+        return Err(format!("The dev-mode repo folder {} does not exist. Fix it in Settings > Advanced.", repo.display()));
+    }
+    let git_dir = PathBuf::from(
+        git(&repo, &["rev-parse", "--path-format=absolute", "--git-common-dir"])?.trim(),
+    );
+    let worktree_root = if s.worktree_root.is_empty() {
+        // `<main checkout>-wt`, beside the main checkout.
+        let main = git_dir.parent().ok_or("the repo's git directory has no parent")?;
+        let name = main.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        main.with_file_name(format!("{name}-wt"))
+    } else {
+        PathBuf::from(&s.worktree_root)
+    };
+    let db = git_dir.join(DB_FILE);
+    Ok(Paths { repo, git_dir, worktree_root, db })
+}
+
+// ------------------------------------------------------------------ clock
+
+#[cfg(test)]
+thread_local! {
+    /// Seconds added to the clock, so a test can let a lease lapse.
+    static SHIFT: std::cell::Cell<i64> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+pub fn advance_clock(secs: i64) {
+    SHIFT.with(|s| s.set(s.get() + secs));
+}
+
+fn now() -> i64 {
+    let real = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    #[cfg(test)]
+    let real = real + SHIFT.with(|s| s.get());
+    real
+}
+
+fn hhmm(secs: i64) -> String {
+    use chrono::TimeZone;
+    chrono::Local
+        .timestamp_opt(secs, 0)
+        .single()
+        .map(|t| t.format("%Y-%m-%d %H:%M").to_string())
+        .unwrap_or_else(|| "-".into())
+}
+
+// ------------------------------------------------------------------ store
+
+const SCHEMA: &str = "
+CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS todos (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    text       TEXT NOT NULL,
+    section    TEXT NOT NULL DEFAULT '',
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    dropped_at INTEGER
+);
+CREATE TABLE IF NOT EXISTS sections (name TEXT PRIMARY KEY, note TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS claims (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    todo_id       INTEGER NOT NULL REFERENCES todos(id),
+    agent         TEXT NOT NULL,
+    worktree_path TEXT NOT NULL,
+    branch        TEXT NOT NULL,
+    state         TEXT NOT NULL CHECK (state IN ('active','done','released')),
+    created_at    INTEGER NOT NULL,
+    ended_at      INTEGER
+);
+CREATE INDEX IF NOT EXISTS claims_todo ON claims(todo_id);
+CREATE TABLE IF NOT EXISTS status (
+    id    INTEGER PRIMARY KEY AUTOINCREMENT,
+    agent TEXT NOT NULL,
+    text  TEXT NOT NULL,
+    at    INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS leases (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    agent         TEXT NOT NULL,
+    worktree_path TEXT NOT NULL,
+    command       TEXT NOT NULL,
+    estimate_min  INTEGER NOT NULL,
+    state         TEXT NOT NULL CHECK (state IN ('waiting','holding','released','expired')),
+    created_at    INTEGER NOT NULL,
+    started_at    INTEGER,
+    expires_at    INTEGER,
+    ended_at      INTEGER
+);
+CREATE TABLE IF NOT EXISTS schema_claims (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    number     INTEGER NOT NULL,
+    agent      TEXT NOT NULL,
+    todo_id    INTEGER,
+    state      TEXT NOT NULL CHECK (state IN ('claimed','landed','released')),
+    claimed_at INTEGER NOT NULL,
+    ended_at   INTEGER
+);
+CREATE UNIQUE INDEX IF NOT EXISTS schema_claims_live ON schema_claims(number) WHERE state IN ('claimed','landed');
+";
+
+/// The final TODO.md, imported once into an empty store (ids kept, so
+/// "#164" in docs and commits still names the same item).
+const TODO_MD: &str = include_str!("../../../docs/old/TODO-2026-08-29.md");
+
+/// Open (creating if needed) the dev store, importing the old TODO.md the
+/// first time. Opened per call: every connected session's relay has its own
+/// thread, and SQLite's own locking (WAL + busy timeout) serialises writers.
+pub fn open(db: &Path) -> Result<Connection, String> {
+    let conn = Connection::open(db).map_err(|e| format!("could not open {}: {e}", db.display()))?;
+    conn.busy_timeout(std::time::Duration::from_secs(5)).map_err(|e| e.to_string())?;
+    conn.pragma_update(None, "journal_mode", "WAL").map_err(|e| e.to_string())?;
+    conn.execute_batch(SCHEMA).map_err(|e| e.to_string())?;
+    let imported: Option<String> = conn
+        .query_row("SELECT value FROM meta WHERE key='todo_md_imported'", [], |r| r.get(0))
+        .optional()
+        .map_err(|e| e.to_string())?;
+    if imported.is_none() {
+        import_todo_md(&conn, TODO_MD)?;
+    }
+    Ok(conn)
+}
+
+/// One numbered item of the old TODO.md.
+#[derive(Debug, PartialEq)]
+pub struct MdItem {
+    pub id: i64,
+    pub section: String,
+    pub text: String,
+    pub done: bool,
+}
+
+/// What the old TODO.md held: the numbered items from "The numbered backlog"
+/// on; the unnumbered "Product decisions" bullets (text, done), which get new
+/// ids; and the notes some sections open with (section, note).
+pub struct ParsedMd {
+    pub items: Vec<MdItem>,
+    pub decisions: Vec<(String, bool)>,
+    pub notes: Vec<(String, String)>,
+}
+
+pub fn parse_todo_md(md: &str) -> ParsedMd {
+    let mut items: Vec<MdItem> = Vec::new();
+    let mut decisions: Vec<(String, bool)> = Vec::new();
+    let mut notes: Vec<(String, String)> = Vec::new();
+    let mut section = String::new();
+    let mut in_backlog = false;
+    let mut in_decisions = false;
+    // An item runs on through indented and blank lines.
+    let mut open: Option<MdItem> = None;
+    let mut open_decision: Option<String> = None;
+    let close = |open: &mut Option<MdItem>, items: &mut Vec<MdItem>| {
+        if let Some(mut it) = open.take() {
+            it.text = it.text.trim_end().to_string();
+            items.push(it);
+        }
+    };
+    for line in md.lines() {
+        let indented = line.starts_with(' ');
+        if let Some(it) = open.as_mut() {
+            if indented || line.trim().is_empty() {
+                it.text.push('\n');
+                it.text.push_str(line.trim_start());
+                continue;
+            }
+        }
+        close(&mut open, &mut items);
+        if let Some(d) = open_decision.as_mut() {
+            if indented {
+                d.push(' ');
+                d.push_str(line.trim());
+                continue;
+            }
+        }
+        if let Some(d) = open_decision.take() {
+            let done = d.starts_with("~~");
+            decisions.push((d, done));
+        }
+        if let Some(h) = line.strip_prefix("## ").or_else(|| line.strip_prefix("### ")) {
+            if line.starts_with("## ") {
+                in_backlog = h.starts_with("The numbered backlog") || (in_backlog && !h.starts_with("Product decisions"));
+                in_decisions = h.starts_with("Product decisions");
+            }
+            section = h.trim().to_string();
+            continue;
+        }
+        if in_backlog {
+            let digits: String = line.chars().take_while(|c| c.is_ascii_digit()).collect();
+            if !digits.is_empty() {
+                if let Some(rest) = line[digits.len()..].strip_prefix(". ") {
+                    open = Some(MdItem {
+                        id: digits.parse().unwrap_or(0),
+                        section: section.clone(),
+                        text: rest.to_string(),
+                        done: rest.starts_with("~~"),
+                    });
+                }
+            } else if let Some(q) = line.strip_prefix('>') {
+                // A section's opening note, a blockquote.
+                let q = q.strip_prefix(' ').unwrap_or(q);
+                match notes.last_mut() {
+                    Some((s, n)) if *s == section => {
+                        n.push('\n');
+                        n.push_str(q);
+                    }
+                    _ => notes.push((section.clone(), q.to_string())),
+                }
+            }
+        } else if in_decisions {
+            if let Some(rest) = line.strip_prefix("- ") {
+                open_decision = Some(rest.trim().to_string());
+            }
+        }
+    }
+    close(&mut open, &mut items);
+    if let Some(d) = open_decision.take() {
+        let done = d.starts_with("~~");
+        decisions.push((d, done));
+    }
+    ParsedMd { items, decisions, notes }
+}
+
+/// The claim an imported finished item carries, so its status reads "done"
+/// like any other. It names no branch or worktree, so it never counts toward
+/// the per-branch limit.
+const IMPORT_AGENT: &str = "TODO.md import";
+
+fn import_todo_md(conn: &Connection, md: &str) -> Result<(), String> {
+    let ParsedMd { items, decisions, notes } = parse_todo_md(md);
+    let t = now();
+    let tx = immediate(conn)?;
+    for (section, note) in &notes {
+        tx.execute(
+            "INSERT OR REPLACE INTO sections(name, note) VALUES (?1, ?2)",
+            params![section, note.trim()],
+        )
+        .map_err(|e| e.to_string())?;
+    }
+    let mark_done = |id: i64| {
+        tx.execute(
+            "INSERT INTO claims(todo_id, agent, worktree_path, branch, state, created_at, ended_at)
+             VALUES (?1, ?2, '', '', 'done', ?3, ?3)",
+            params![id, IMPORT_AGENT, t],
+        )
+    };
+    for it in &items {
+        tx.execute(
+            "INSERT INTO todos(id, text, section, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?4)",
+            params![it.id, it.text, it.section, t],
+        )
+        .map_err(|e| format!("importing #{}: {e}", it.id))?;
+        if it.done {
+            mark_done(it.id).map_err(|e| e.to_string())?;
+        }
+    }
+    for (text, done) in &decisions {
+        tx.execute(
+            "INSERT INTO todos(text, section, created_at, updated_at) VALUES (?1, 'Product decisions, not engineering', ?2, ?2)",
+            params![text, t],
+        )
+        .map_err(|e| e.to_string())?;
+        if *done {
+            mark_done(tx.last_insert_rowid()).map_err(|e| e.to_string())?;
+        }
+    }
+    tx.execute(
+        "INSERT INTO meta(key, value) VALUES ('todo_md_imported', ?1)",
+        [format!("{} items + {} decisions at {}", items.len(), decisions.len(), hhmm(t))],
+    )
+    .map_err(|e| e.to_string())?;
+    tx.commit().map_err(|e| e.to_string())
+}
+
+// ------------------------------------------------------------------ todos
+
+/// A todo's status, derived from its claims (JW): dropped, done (a claim
+/// finished done), claimed (an active claim), else open.
+fn todo_status(conn: &Connection, id: i64, dropped: bool) -> Result<String, String> {
+    if dropped {
+        return Ok("dropped".into());
+    }
+    let done: i64 = conn
+        .query_row("SELECT COUNT(*) FROM claims WHERE todo_id=?1 AND state='done'", [id], |r| r.get(0))
+        .map_err(|e| e.to_string())?;
+    if done > 0 {
+        return Ok("done".into());
+    }
+    let active: Option<(i64, String)> = conn
+        .query_row(
+            "SELECT id, agent FROM claims WHERE todo_id=?1 AND state='active' ORDER BY id LIMIT 1",
+            [id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()
+        .map_err(|e| e.to_string())?;
+    Ok(match active {
+        Some((cid, agent)) => format!("claimed by {agent} (claim {cid})"),
+        None => "open".into(),
+    })
+}
+
+/// A write transaction that takes the write lock at once, so a check and the
+/// write it guards can't interleave with another session's.
+fn immediate(conn: &Connection) -> Result<rusqlite::Transaction<'_>, String> {
+    rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate).map_err(|e| e.to_string())
+}
+
+/// The first line of a todo, without markdown emphasis, cut to `max` chars.
+fn title(text: &str, max: usize) -> String {
+    let first = text.lines().next().unwrap_or("").replace("**", "");
+    if first.chars().count() > max {
+        format!("{}...", first.chars().take(max).collect::<String>())
+    } else {
+        first
+    }
+}
+
+fn add_todo(conn: &Connection, text: &str, section: &str) -> Result<Value, String> {
+    let text = text.trim();
+    if text.is_empty() {
+        return Err("text is required: the todo, first line a short title, then any detail.".into());
+    }
+    let t = now();
+    conn.execute(
+        "INSERT INTO todos(text, section, created_at, updated_at) VALUES (?1, ?2, ?3, ?3)",
+        params![text, section.trim(), t],
+    )
+    .map_err(|e| e.to_string())?;
+    let id = conn.last_insert_rowid();
+    Ok(reply(format!(
+        "Added todo #{id}: {}. Refer to it as #{id} in commits and docs; claim it with dev_create_claim.",
+        title(text, 80)
+    )))
+}
+
+struct TodoRow {
+    id: i64,
+    text: String,
+    section: String,
+    dropped: bool,
+}
+
+fn list_todo(conn: &Connection, args: &Args) -> Result<Value, String> {
+    if let Some(id) = args.int("id") {
+        return get_todo(conn, id);
+    }
+    let want = args.text("status").unwrap_or("active").trim().to_ascii_lowercase();
+    if !["active", "open", "claimed", "done", "dropped", "all"].contains(&want.as_str()) {
+        return Err("status must be one of active (open + claimed, the default), open, claimed, done, dropped, all.".into());
+    }
+    let query = args.text("query").map(|q| q.to_lowercase());
+    let markdown = args.text("format").map(|f| f.eq_ignore_ascii_case("markdown")).unwrap_or(false);
+    let limit = args.int("limit").unwrap_or(if markdown { 100_000 } else { 200 }).max(1) as usize;
+    let offset = args.int("offset").unwrap_or(0).max(0) as usize;
+
+    let mut stmt = conn
+        .prepare("SELECT id, text, section, dropped_at IS NOT NULL FROM todos ORDER BY id")
+        .map_err(|e| e.to_string())?;
+    let rows: Vec<TodoRow> = stmt
+        .query_map([], |r| Ok(TodoRow { id: r.get(0)?, text: r.get(1)?, section: r.get(2)?, dropped: r.get(3)? }))
+        .map_err(|e| e.to_string())?
+        .collect::<Result<_, _>>()
+        .map_err(|e| e.to_string())?;
+    let mut hits: Vec<(TodoRow, String)> = Vec::new();
+    for row in rows {
+        let status = todo_status(conn, row.id, row.dropped)?;
+        let kind = status.split_whitespace().next().unwrap_or("").to_string();
+        let keep = match want.as_str() {
+            "all" => true,
+            "active" => kind == "open" || kind == "claimed",
+            w => kind == w,
+        };
+        let matches = query
+            .as_deref()
+            .map(|q| row.text.to_lowercase().contains(q) || row.section.to_lowercase().contains(q))
+            .unwrap_or(true);
+        if keep && matches {
+            hits.push((row, status));
+        }
+    }
+    let total = hits.len();
+    let page: Vec<&(TodoRow, String)> = hits.iter().skip(offset).take(limit).collect();
+
+    if markdown {
+        // The export: the whole text, grouped by section, in id order within it.
+        let mut out = format!(
+            "# Todos\n\nExported from Storylight's dev store {} ({total} item(s), status: {want}). \
+             The live list is the dev store (dev_list_todo); this is a copy.\n",
+            hhmm(now())
+        );
+        let mut sections: Vec<&str> = Vec::new();
+        for (r, _) in &page {
+            if !sections.contains(&r.section.as_str()) {
+                sections.push(&r.section);
+            }
+        }
+        for s in sections {
+            out.push_str(&format!("\n## {}\n\n", if s.is_empty() { "Unsorted" } else { s }));
+            if let Some(note) = section_note(conn, s)? {
+                out.push_str(&format!("> {}\n\n", note.replace('\n', "\n> ")));
+            }
+            for (r, status) in page.iter().filter(|(r, _)| r.section == s) {
+                let tag = if status == "open" { String::new() } else { format!("[{status}] ") };
+                out.push_str(&format!("{}. {tag}{}\n\n", r.id, r.text.replace('\n', "\n   ")));
+            }
+        }
+        return Ok(reply(out));
+    }
+
+    let mut out = format!("{total} todo(s), status {want}{}:\n\nid | status | title | section\n",
+        query.as_deref().map(|q| format!(", matching '{q}'")).unwrap_or_default());
+    for (r, status) in &page {
+        out.push_str(&format!("#{} | {status} | {} | {}\n", r.id, title(&r.text, 90), r.section));
+    }
+    if offset + page.len() < total {
+        out.push_str(&format!("... {} more: call again with offset {}.\n", total - offset - page.len(), offset + page.len()));
+    }
+    out.push_str("\nOne todo's full text and claims: dev_list_todo {id}. Export all: {status:'all', format:'markdown'}.\n");
+    Ok(reply(out))
+}
+
+fn section_note(conn: &Connection, section: &str) -> Result<Option<String>, String> {
+    conn.query_row("SELECT note FROM sections WHERE name=?1", [section], |r| r.get(0))
+        .optional()
+        .map_err(|e| e.to_string())
+}
+
+fn get_todo(conn: &Connection, id: i64) -> Result<Value, String> {
+    let row: Option<TodoRow> = conn
+        .query_row("SELECT id, text, section, dropped_at IS NOT NULL FROM todos WHERE id=?1", [id], |r| {
+            Ok(TodoRow { id: r.get(0)?, text: r.get(1)?, section: r.get(2)?, dropped: r.get(3)? })
+        })
+        .optional()
+        .map_err(|e| e.to_string())?;
+    let Some(row) = row else {
+        return Err(format!("No todo #{id}. Use dev_list_todo."));
+    };
+    let status = todo_status(conn, id, row.dropped)?;
+    let mut out = format!("#{} | {status} | section: {}\n\n{}\n", row.id, row.section, row.text);
+    if let Some(note) = section_note(conn, &row.section)? {
+        out.push_str(&format!("\nThe section's note:\n{note}\n"));
+    }
+    let mut stmt = conn
+        .prepare("SELECT id, agent, branch, worktree_path, state, created_at, ended_at FROM claims WHERE todo_id=?1 ORDER BY id")
+        .map_err(|e| e.to_string())?;
+    let claims: Vec<String> = stmt
+        .query_map([id], |r| {
+            Ok(format!(
+                "claim {} | {} | {} | {} | {} | {} - {}",
+                r.get::<_, i64>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, String>(3)?,
+                r.get::<_, String>(4)?,
+                hhmm(r.get(5)?),
+                r.get::<_, Option<i64>>(6)?.map(hhmm).unwrap_or_default()
+            ))
+        })
+        .map_err(|e| e.to_string())?
+        .collect::<Result<_, _>>()
+        .map_err(|e| e.to_string())?;
+    if !claims.is_empty() {
+        out.push_str("\nClaims (id | agent | branch | worktree | state | from - to):\n");
+        out.push_str(&claims.join("\n"));
+        out.push('\n');
+    }
+    Ok(reply(out))
+}
+
+fn update_todo(conn: &Connection, args: &Args) -> Result<Value, String> {
+    let id = args.int("id").ok_or("id is required: the todo's number (dev_list_todo).")?;
+    let exists: bool = conn
+        .query_row("SELECT COUNT(*) FROM todos WHERE id=?1", [id], |r| r.get::<_, i64>(0))
+        .map_err(|e| e.to_string())?
+        > 0;
+    if !exists {
+        return Err(format!("No todo #{id}. Use dev_list_todo."));
+    }
+    let text = args.text("text").map(str::trim);
+    let section = args.text("section").map(str::trim);
+    let drop = args.bool("drop");
+    if text.is_none() && section.is_none() && drop.is_none() {
+        return Err("Nothing to change: pass text (replaces the whole text), section, and/or drop (true drops the item, false restores it). Status comes from claims, not from here.".into());
+    }
+    if text == Some("") {
+        return Err("text can't be empty. To drop the item pass drop: true.".into());
+    }
+    let t = now();
+    let mut did = Vec::new();
+    if let Some(x) = text {
+        conn.execute("UPDATE todos SET text=?2, updated_at=?3 WHERE id=?1", params![id, x, t])
+            .map_err(|e| e.to_string())?;
+        did.push("text replaced".to_string());
+    }
+    if let Some(s) = section {
+        conn.execute("UPDATE todos SET section=?2, updated_at=?3 WHERE id=?1", params![id, s, t])
+            .map_err(|e| e.to_string())?;
+        did.push(format!("section '{s}'"));
+    }
+    match drop {
+        Some(true) => {
+            conn.execute("UPDATE todos SET dropped_at=?2, updated_at=?2 WHERE id=?1", params![id, t])
+                .map_err(|e| e.to_string())?;
+            did.push("dropped".into());
+        }
+        Some(false) => {
+            conn.execute("UPDATE todos SET dropped_at=NULL, updated_at=?2 WHERE id=?1", params![id, t])
+                .map_err(|e| e.to_string())?;
+            did.push("restored".into());
+        }
+        None => {}
+    }
+    Ok(reply(format!("Todo #{id}: {}. Status now: {}.", did.join(", "), todo_status(conn, id, drop == Some(true) || is_dropped(conn, id)?)?)))
+}
+
+fn is_dropped(conn: &Connection, id: i64) -> Result<bool, String> {
+    conn.query_row("SELECT dropped_at IS NOT NULL FROM todos WHERE id=?1", [id], |r| r.get(0))
+        .map_err(|e| e.to_string())
+}
+
+// ------------------------------------------------------------------ claims
+
+/// Paths compare the way Windows does: separators and case don't matter.
+fn norm(p: &str) -> String {
+    p.trim().replace('\\', "/").trim_end_matches('/').to_lowercase()
+}
+
+/// The repo's worktrees: (path, checked-out branch or None when detached).
+fn worktrees(repo: &Path) -> Result<Vec<(String, Option<String>)>, String> {
+    let out = git(repo, &["worktree", "list", "--porcelain"])?;
+    let mut list = Vec::new();
+    let mut cur: Option<(String, Option<String>)> = None;
+    for line in out.lines() {
+        if let Some(p) = line.strip_prefix("worktree ") {
+            if let Some(c) = cur.take() {
+                list.push(c);
+            }
+            cur = Some((p.to_string(), None));
+        } else if let Some(b) = line.strip_prefix("branch ") {
+            if let Some(c) = cur.as_mut() {
+                c.1 = Some(b.strip_prefix("refs/heads/").unwrap_or(b).to_string());
+            }
+        }
+    }
+    if let Some(c) = cur.take() {
+        list.push(c);
+    }
+    Ok(list)
+}
+
+fn create_claim(conn: &Connection, paths: &Paths, args: &Args) -> Result<Value, String> {
+    let todo_id = args.int("todo_id").ok_or("todo_id is required (dev_list_todo).")?;
+    let agent = args.req("agent", "your session's name, as you sign chat.txt")?;
+    let wt = args.req("worktree_path", "your worktree's folder, e.g. C:\\Users\\jw\\storylight-wt\\<name>")?;
+    let branch = args.req("branch", "the branch checked out in that worktree, e.g. wt/<name>")?;
+
+    if branch == "main" || branch == "refs/heads/main" {
+        return Err("Refused: no claim on main. Make a worktree on its own branch: git worktree add <root>\\<name> -b wt/<name> main, then claim with that branch.".into());
+    }
+    let root = norm(&paths.worktree_root.to_string_lossy());
+    if !norm(wt).starts_with(&format!("{root}/")) {
+        return Err(format!(
+            "Refused: {wt} is not under the worktree root {}. Worktrees live there, named after the branch minus wt/ (CONTRIBUTING section 1).",
+            paths.worktree_root.display()
+        ));
+    }
+    let list = worktrees(&paths.repo)?;
+    let Some((_, checked_out)) = list.iter().find(|(p, _)| norm(p) == norm(wt)) else {
+        return Err(format!(
+            "Refused: {wt} is not a git worktree of {} (git worktree list --porcelain doesn't list it). Create it with git worktree add.",
+            paths.repo.display()
+        ));
+    };
+    if !Path::new(wt).is_dir() {
+        return Err(format!("Refused: {wt} is listed by git but the folder is gone (git worktree prune clears it)."));
+    }
+    if checked_out.as_deref() != Some(branch) {
+        return Err(format!(
+            "Refused: {wt} has {} checked out, not {branch}.",
+            checked_out.as_deref().map(|b| format!("branch {b}")).unwrap_or_else(|| "a detached HEAD".into())
+        ));
+    }
+
+    // The counts and the insert are one transaction, so two sessions racing for
+    // the last place can't both get it.
+    let tx = immediate(conn)?;
+    let todo: Option<bool> = tx
+        .query_row("SELECT dropped_at IS NOT NULL FROM todos WHERE id=?1", [todo_id], |r| r.get(0))
+        .optional()
+        .map_err(|e| e.to_string())?;
+    let Some(dropped) = todo else {
+        return Err(format!("No todo #{todo_id}. Use dev_list_todo, or add one with dev_add_todo."));
+    };
+    let status = todo_status(&tx, todo_id, dropped)?;
+    if status == "dropped" {
+        return Err(format!("Refused: todo #{todo_id} was dropped. Restore it first (dev_update_todo drop:false) if it is wanted again."));
+    }
+    if status == "done" {
+        return Err(format!("Refused: todo #{todo_id} is done. If there is more to do, add a new todo (dev_add_todo) that refers to #{todo_id}."));
+    }
+    if status.starts_with("claimed") {
+        return Err(format!("Refused: todo #{todo_id} is already {status}. One active claim per todo; talk to that agent, or pick another."));
+    }
+    let active: i64 = tx
+        .query_row("SELECT COUNT(*) FROM claims WHERE agent=?1 AND state='active'", [agent], |r| r.get(0))
+        .map_err(|e| e.to_string())?;
+    if active >= MAX_ACTIVE_CLAIMS_PER_AGENT {
+        let ids = ids_where(&tx, "SELECT id FROM claims WHERE agent=?1 AND state='active' ORDER BY id", agent)?;
+        return Err(format!(
+            "Refused: {agent} already has {active} active claims (claims {ids}); the limit is {MAX_ACTIVE_CLAIMS_PER_AGENT}. Finish or release one first (dev_update_claim state done|released)."
+        ));
+    }
+    let on_branch: i64 = tx
+        .query_row("SELECT COUNT(*) FROM claims WHERE branch=?1", [branch], |r| r.get(0))
+        .map_err(|e| e.to_string())?;
+    if on_branch >= MAX_CLAIMS_PER_BRANCH {
+        return Err(format!(
+            "Refused: branch {branch} already has {on_branch} claims (every state counts; the limit is {MAX_CLAIMS_PER_BRANCH}). Land it, delete the branch, and start new work on a fresh worktree + branch."
+        ));
+    }
+    let t = now();
+    tx.execute(
+        "INSERT INTO claims(todo_id, agent, worktree_path, branch, state, created_at) VALUES (?1, ?2, ?3, ?4, 'active', ?5)",
+        params![todo_id, agent, wt, branch, t],
+    )
+    .map_err(|e| e.to_string())?;
+    let id = tx.last_insert_rowid();
+    tx.commit().map_err(|e| e.to_string())?;
+    Ok(reply(format!(
+        "Claim {id}: {agent} has todo #{todo_id} on {branch} ({wt}), state active. When finished: dev_update_claim {{id:{id}, agent, state:'done'}}; to give it up: state 'released'."
+    )))
+}
+
+fn ids_where(conn: &Connection, sql: &str, p: &str) -> Result<String, String> {
+    let mut stmt = conn.prepare(sql).map_err(|e| e.to_string())?;
+    let ids: Vec<String> = stmt
+        .query_map([p], |r| r.get::<_, i64>(0))
+        .map_err(|e| e.to_string())?
+        .filter_map(Result::ok)
+        .map(|i| i.to_string())
+        .collect();
+    Ok(ids.join(", "))
+}
+
+fn update_claim(conn: &Connection, args: &Args) -> Result<Value, String> {
+    let id = args.int("id").ok_or("id is required: the claim id (dev_list_claim).")?;
+    let agent = args.req("agent", "the agent that made the claim")?;
+    let state = args.req("state", "done or released")?;
+    let row: Option<(String, String, i64)> = conn
+        .query_row("SELECT agent, state, todo_id FROM claims WHERE id=?1", [id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+        .optional()
+        .map_err(|e| e.to_string())?;
+    let Some((owner, cur, todo_id)) = row else {
+        return Err(format!("No claim {id}. Use dev_list_claim."));
+    };
+    if owner != agent {
+        return Err(format!("Refused: claim {id} belongs to {owner}; only the claiming agent can update it."));
+    }
+    let allowed: &[&str] = if cur == "active" { &["done", "released"] } else { &[] };
+    if !allowed.contains(&state) {
+        return Err(format!(
+            "Refused: claim {id} is {cur}; {cur} -> {state} is not allowed. Allowed from {cur}: {}. done and released are final; to resume work, create a new claim.",
+            if allowed.is_empty() { "nothing (final)".to_string() } else { allowed.join(", ") }
+        ));
+    }
+    let n = conn
+        .execute("UPDATE claims SET state=?2, ended_at=?3 WHERE id=?1 AND state='active'", params![id, state, now()])
+        .map_err(|e| e.to_string())?;
+    if n == 0 {
+        return Err(format!("Claim {id} changed while this update ran; read it again with dev_list_claim."));
+    }
+    let dropped = is_dropped(conn, todo_id)?;
+    Ok(reply(format!("Claim {id}: active -> {state}. Todo #{todo_id} is now {}.", todo_status(conn, todo_id, dropped)?)))
+}
+
+fn list_claim(conn: &Connection, args: &Args) -> Result<Value, String> {
+    let state = args.text("state").unwrap_or("active").to_ascii_lowercase();
+    if !["active", "done", "released", "all"].contains(&state.as_str()) {
+        return Err("state must be active (the default), done, released or all.".into());
+    }
+    let agent = args.text("agent");
+    let limit = args.int("limit").unwrap_or(50).max(1);
+    let mut stmt = conn
+        .prepare(
+            "SELECT c.id, c.todo_id, c.agent, c.branch, c.worktree_path, c.state, c.created_at, t.text
+             FROM claims c JOIN todos t ON t.id = c.todo_id
+             WHERE (?1 = 'all' OR c.state = ?1) AND (?2 IS NULL OR c.agent = ?2) AND c.agent != ?4
+             ORDER BY c.id DESC LIMIT ?3",
+        )
+        .map_err(|e| e.to_string())?;
+    let rows: Vec<String> = stmt
+        .query_map(params![state, agent, limit, IMPORT_AGENT], |r| {
+            Ok(format!(
+                "{} | #{} {} | {} | {} | {} | {} | {}",
+                r.get::<_, i64>(0)?,
+                r.get::<_, i64>(1)?,
+                title(&r.get::<_, String>(7)?, 50),
+                r.get::<_, String>(2)?,
+                r.get::<_, String>(3)?,
+                r.get::<_, String>(4)?,
+                r.get::<_, String>(5)?,
+                hhmm(r.get(6)?)
+            ))
+        })
+        .map_err(|e| e.to_string())?
+        .collect::<Result<_, _>>()
+        .map_err(|e| e.to_string())?;
+    if rows.is_empty() {
+        return Ok(reply(format!("No {state} claims{}.", agent.map(|a| format!(" by {a}")).unwrap_or_default())));
+    }
+    Ok(reply(format!(
+        "{} {state} claim(s), newest first:\n\nclaim | todo | agent | branch | worktree | state | since\n{}\n",
+        rows.len(),
+        rows.join("\n")
+    )))
+}
+
+// ------------------------------------------------------------------ status
+
+fn add_status(conn: &Connection, args: &Args) -> Result<Value, String> {
+    let agent = args.req("agent", "your session's name")?;
+    let text = args.req("text", "what you are doing, have done, or are waiting on")?;
+    conn.execute("INSERT INTO status(agent, text, at) VALUES (?1, ?2, ?3)", params![agent, text, now()])
+        .map_err(|e| e.to_string())?;
+    Ok(reply(format!("Status {} posted for {agent}.", conn.last_insert_rowid())))
+}
+
+fn list_status(conn: &Connection, args: &Args) -> Result<Value, String> {
+    let minutes = args.int("minutes").unwrap_or(60).max(1);
+    let limit = args.int("limit").unwrap_or(10).max(1);
+    let agent = args.text("agent");
+    let since = now() - minutes * 60;
+    let mut stmt = conn
+        .prepare(
+            "SELECT id, agent, text, at FROM status WHERE at >= ?1 AND (?2 IS NULL OR agent = ?2)
+             ORDER BY id DESC LIMIT ?3",
+        )
+        .map_err(|e| e.to_string())?;
+    let rows: Vec<String> = stmt
+        .query_map(params![since, agent, limit], |r| {
+            Ok(format!("{} | {} | {} | {}", r.get::<_, i64>(0)?, hhmm(r.get(3)?), r.get::<_, String>(1)?, r.get::<_, String>(2)?))
+        })
+        .map_err(|e| e.to_string())?
+        .collect::<Result<_, _>>()
+        .map_err(|e| e.to_string())?;
+    let scope = format!("in the last {minutes} min, at most {limit}");
+    if rows.is_empty() {
+        return Ok(reply(format!("No status updates {scope}. Widen with minutes / limit.")));
+    }
+    Ok(reply(format!(
+        "{} status update(s) {scope}, newest first:\n\nid | at | agent | text\n{}\n",
+        rows.len(),
+        rows.join("\n")
+    )))
+}
+
+// ------------------------------------------------------------------ build lease
+
+/// Bring the leases up to `now`: holding leases past their estimate expire,
+/// then waiting ones are promoted, first come first served, into free places.
+fn tick(conn: &Connection, max: u32) -> Result<(), String> {
+    let t = now();
+    conn.execute(
+        "UPDATE leases SET state='expired', ended_at=expires_at WHERE state='holding' AND expires_at <= ?1",
+        [t],
+    )
+    .map_err(|e| e.to_string())?;
+    loop {
+        let holding: i64 = conn
+            .query_row("SELECT COUNT(*) FROM leases WHERE state='holding'", [], |r| r.get(0))
+            .map_err(|e| e.to_string())?;
+        if holding >= max as i64 {
+            return Ok(());
+        }
+        let next: Option<(i64, i64)> = conn
+            .query_row("SELECT id, estimate_min FROM leases WHERE state='waiting' ORDER BY id LIMIT 1", [], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })
+            .optional()
+            .map_err(|e| e.to_string())?;
+        let Some((id, est)) = next else { return Ok(()) };
+        conn.execute(
+            "UPDATE leases SET state='holding', started_at=?2, expires_at=?3 WHERE id=?1",
+            params![id, t, t + est * 60],
+        )
+        .map_err(|e| e.to_string())?;
+    }
+}
+
+fn estimate(args: &Args) -> Result<Option<i64>, String> {
+    match args.int("estimate_min") {
+        None => Ok(None),
+        Some(m) if (1..=240).contains(&m) => Ok(Some(m)),
+        Some(m) => Err(format!("estimate_min {m} is out of range: 1 to 240 minutes. Estimate generously; renew with dev_update_build_lease.")),
+    }
+}
+
+fn lease_line(conn: &Connection, id: i64) -> Result<String, String> {
+    let (agent, state, cmd, started, expires, wt): (String, String, String, Option<i64>, Option<i64>, String) = conn
+        .query_row(
+            "SELECT agent, state, command, started_at, expires_at, worktree_path FROM leases WHERE id=?1",
+            [id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)),
+        )
+        .map_err(|e| e.to_string())?;
+    let when = match state.as_str() {
+        "holding" => format!(
+            "since {}, expires {} (in {} min)",
+            started.map(hhmm).unwrap_or_default(),
+            expires.map(hhmm).unwrap_or_default(),
+            expires.map(|e| ((e - now()) as f64 / 60.0).ceil() as i64).unwrap_or(0)
+        ),
+        "waiting" => {
+            let ahead: i64 = conn
+                .query_row("SELECT COUNT(*) FROM leases WHERE state='waiting' AND id < ?1", [id], |r| r.get(0))
+                .map_err(|e| e.to_string())?;
+            format!("position {} in the queue", ahead + 1)
+        }
+        _ => String::new(),
+    };
+    Ok(format!("{id} | {agent} | {state} | {when} | {cmd} | {wt}"))
+}
+
+fn create_lease(conn: &Connection, max: u32, args: &Args) -> Result<Value, String> {
+    let agent = args.req("agent", "your session's name")?;
+    let wt = args.req("worktree_path", "the folder the build runs in")?;
+    let cmd = args.req("command", "the cargo command you will run, e.g. cargo test -j 2 -p storylight")?;
+    let est = estimate(args)?.ok_or("estimate_min is required: how long the command will take, generously (a cold -j 2 build is ~13 min before tests).")?;
+    let tx = immediate(conn)?;
+    tick(&tx, max)?;
+    let live: Option<(i64, String)> = tx
+        .query_row(
+            "SELECT id, state FROM leases WHERE agent=?1 AND state IN ('holding','waiting') ORDER BY id LIMIT 1",
+            [agent],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()
+        .map_err(|e| e.to_string())?;
+    if let Some((id, state)) = live {
+        return Err(format!(
+            "Refused: {agent} already has lease {id} ({state}). Renew it with dev_update_build_lease {{id:{id}, agent, estimate_min}}, or release it first."
+        ));
+    }
+    tx.execute(
+        "INSERT INTO leases(agent, worktree_path, command, estimate_min, state, created_at) VALUES (?1, ?2, ?3, ?4, 'waiting', ?5)",
+        params![agent, wt, cmd, est, now()],
+    )
+    .map_err(|e| e.to_string())?;
+    let id = tx.last_insert_rowid();
+    tick(&tx, max)?;
+    let line = lease_line(&tx, id)?;
+    let state: String = tx.query_row("SELECT state FROM leases WHERE id=?1", [id], |r| r.get(0)).map_err(|e| e.to_string())?;
+    tx.commit().map_err(|e| e.to_string())?;
+    let next = if state == "holding" {
+        format!("You hold the build lease: run your command now. Renew before it lapses (dev_update_build_lease {{id:{id}, agent, estimate_min}}) and release it when done (state:'released').")
+    } else {
+        "Every place is taken (max concurrent builds). Poll dev_list_build_lease; your lease starts holding by itself when it reaches the front and a place frees up. Don't build until it says holding.".to_string()
+    };
+    Ok(reply(format!("lease | agent | state | when | command | worktree\n{line}\n\n{next}")))
+}
+
+fn update_lease(conn: &Connection, max: u32, args: &Args) -> Result<Value, String> {
+    let id = args.int("id").ok_or("id is required: the lease id (dev_list_build_lease).")?;
+    let agent = args.req("agent", "the agent that took the lease")?;
+    let est = estimate(args)?;
+    let state = args.text("state").map(str::trim);
+    if est.is_none() && state.is_none() {
+        return Err("Pass state:'released' to give the lease up, and/or estimate_min to renew it (it then expires that many minutes from now).".into());
+    }
+    let tx = immediate(conn)?;
+    tick(&tx, max)?;
+    let row: Option<(String, String)> = tx
+        .query_row("SELECT agent, state FROM leases WHERE id=?1", [id], |r| Ok((r.get(0)?, r.get(1)?)))
+        .optional()
+        .map_err(|e| e.to_string())?;
+    let Some((owner, cur)) = row else {
+        return Err(format!("No lease {id}. Use dev_list_build_lease."));
+    };
+    if owner != agent {
+        return Err(format!("Refused: lease {id} belongs to {owner}; only the agent that took it can update it."));
+    }
+    if cur == "expired" || cur == "released" {
+        return Err(format!(
+            "Refused: lease {id} is {cur}, which is final. Create a new lease (dev_create_build_lease); it joins the queue like anyone else's."
+        ));
+    }
+    let t = now();
+    match state {
+        None => {}
+        Some("released") => {
+            tx.execute("UPDATE leases SET state='released', ended_at=?2 WHERE id=?1", params![id, t])
+                .map_err(|e| e.to_string())?;
+        }
+        Some(s) => {
+            return Err(format!("Refused: {cur} -> {s} is not allowed. Allowed from {cur}: released (holding and waiting move on by themselves)."));
+        }
+    }
+    if let (Some(m), None) = (est, state) {
+        if cur == "holding" {
+            tx.execute("UPDATE leases SET estimate_min=?2, expires_at=?3 WHERE id=?1", params![id, m, t + m * 60])
+                .map_err(|e| e.to_string())?;
+        } else {
+            tx.execute("UPDATE leases SET estimate_min=?2 WHERE id=?1", params![id, m])
+                .map_err(|e| e.to_string())?;
+        }
+    }
+    tick(&tx, max)?;
+    let line = lease_line(&tx, id)?;
+    tx.commit().map_err(|e| e.to_string())?;
+    Ok(reply(format!("lease | agent | state | when | command | worktree\n{line}")))
+}
+
+fn list_lease(conn: &Connection, max: u32, args: &Args) -> Result<Value, String> {
+    tick(conn, max)?;
+    let all = args.bool("all").unwrap_or(false);
+    let sql = if all {
+        "SELECT id FROM leases ORDER BY id DESC LIMIT 50"
+    } else {
+        "SELECT id FROM leases WHERE state IN ('holding','waiting') ORDER BY state='waiting', id"
+    };
+    let mut stmt = conn.prepare(sql).map_err(|e| e.to_string())?;
+    let ids: Vec<i64> = stmt
+        .query_map([], |r| r.get(0))
+        .map_err(|e| e.to_string())?
+        .collect::<Result<_, _>>()
+        .map_err(|e| e.to_string())?;
+    let holding: i64 = conn
+        .query_row("SELECT COUNT(*) FROM leases WHERE state='holding'", [], |r| r.get(0))
+        .map_err(|e| e.to_string())?;
+    let mut out = format!("Build leases: {holding} of {max} place(s) taken (max concurrent builds, Settings > Advanced).\n");
+    if ids.is_empty() {
+        out.push_str(if all { "No leases yet.\n" } else { "Nobody holds or waits: dev_create_build_lease starts holding at once.\n" });
+        return Ok(reply(out));
+    }
+    out.push_str("\nlease | agent | state | when | command | worktree\n");
+    for id in ids {
+        out.push_str(&lease_line(conn, id)?);
+        out.push('\n');
+    }
+    Ok(reply(out))
+}
+
+// ------------------------------------------------------------------ schema numbers
+
+fn create_schema_claim(conn: &Connection, args: &Args) -> Result<Value, String> {
+    let number = args.int("number").ok_or("number is required: the catalog schema version you will migrate to.")?;
+    let agent = args.req("agent", "your session's name")?;
+    let todo_id = args.int("todo_id");
+    let shipped = storylight_catalog::schema::CURRENT_VERSION;
+    if number <= shipped {
+        return Err(format!("Refused: schema v{number} has shipped (this app is at v{shipped}). Claim v{} or later.", shipped + 1));
+    }
+    let taken: Option<(String, String)> = conn
+        .query_row(
+            "SELECT agent, state FROM schema_claims WHERE number=?1 AND state IN ('claimed','landed')",
+            [number],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()
+        .map_err(|e| e.to_string())?;
+    if let Some((who, st)) = taken {
+        return Err(format!("Refused: schema v{number} is already {st} by {who}. Take the next free number (dev_list_schema_claim)."));
+    }
+    // The unique index on live numbers makes a race lose here, not twice.
+    conn.execute(
+        "INSERT INTO schema_claims(number, agent, todo_id, state, claimed_at) VALUES (?1, ?2, ?3, 'claimed', ?4)",
+        params![number, agent, todo_id, now()],
+    )
+    .map_err(|e| format!("Refused: schema v{number} was just claimed by someone else ({e}). Use dev_list_schema_claim."))?;
+    Ok(reply(format!(
+        "Schema v{number} claimed by {agent}. When the migration lands on main: dev_update_schema_claim {{number:{number}, agent, state:'landed'}}; if you give it up: 'released'."
+    )))
+}
+
+fn update_schema_claim(conn: &Connection, args: &Args) -> Result<Value, String> {
+    let number = args.int("number").ok_or("number is required.")?;
+    let agent = args.req("agent", "the agent that claimed it")?;
+    let state = args.req("state", "landed or released")?;
+    let row: Option<(i64, String)> = conn
+        .query_row(
+            "SELECT id, agent FROM schema_claims WHERE number=?1 AND state='claimed'",
+            [number],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()
+        .map_err(|e| e.to_string())?;
+    let Some((id, owner)) = row else {
+        return Err(format!("No open claim on schema v{number} (claimed is the only state that changes). Use dev_list_schema_claim."));
+    };
+    if owner != agent {
+        return Err(format!("Refused: schema v{number} is claimed by {owner}; only that agent can update it."));
+    }
+    if state != "landed" && state != "released" {
+        return Err(format!("Refused: claimed -> {state} is not allowed. Allowed from claimed: landed, released. Both are final."));
+    }
+    conn.execute("UPDATE schema_claims SET state=?2, ended_at=?3 WHERE id=?1", params![id, state, now()])
+        .map_err(|e| e.to_string())?;
+    Ok(reply(format!("Schema v{number}: claimed -> {state}.")))
+}
+
+fn list_schema_claim(conn: &Connection) -> Result<Value, String> {
+    let mut stmt = conn
+        .prepare("SELECT number, agent, todo_id, state, claimed_at FROM schema_claims ORDER BY number DESC, id DESC LIMIT 30")
+        .map_err(|e| e.to_string())?;
+    let rows: Vec<String> = stmt
+        .query_map([], |r| {
+            Ok(format!(
+                "v{} | {} | {} | {} | {}",
+                r.get::<_, i64>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, Option<i64>>(2)?.map(|t| format!("#{t}")).unwrap_or_else(|| "-".into()),
+                r.get::<_, String>(3)?,
+                hhmm(r.get(4)?)
+            ))
+        })
+        .map_err(|e| e.to_string())?
+        .collect::<Result<_, _>>()
+        .map_err(|e| e.to_string())?;
+    let mut out = format!(
+        "This app's catalog schema is v{}; the next free number is the lowest above it not claimed or landed below.\n",
+        storylight_catalog::schema::CURRENT_VERSION
+    );
+    if rows.is_empty() {
+        out.push_str("No schema claims yet.\n");
+    } else {
+        out.push_str(&format!("\nnumber | agent | todo | state | claimed\n{}\n", rows.join("\n")));
+    }
+    Ok(reply(out))
+}
+
+// ------------------------------------------------------------------ dispatch
+
+fn reply(body: String) -> Value {
+    json!({ "content": [{ "type": "text", "text": body }] })
+}
+
+/// The arguments of one tool call.
+pub struct Args<'a>(pub Option<&'a Value>);
+
+impl<'a> Args<'a> {
+    fn get(&self, k: &str) -> Option<&'a Value> {
+        self.0.and_then(|a| a.get(k)).filter(|v| !v.is_null())
+    }
+    fn text(&self, k: &str) -> Option<&'a str> {
+        self.get(k).and_then(Value::as_str)
+    }
+    fn int(&self, k: &str) -> Option<i64> {
+        self.get(k).and_then(|v| v.as_i64().or_else(|| v.as_str().and_then(|s| s.trim().trim_start_matches('#').parse().ok())))
+    }
+    fn bool(&self, k: &str) -> Option<bool> {
+        self.get(k).and_then(Value::as_bool)
+    }
+    /// A required, non-empty string, or an error saying what it is.
+    fn req(&self, k: &str, what: &str) -> Result<&'a str, String> {
+        match self.text(k).map(str::trim) {
+            Some(s) if !s.is_empty() => Ok(s),
+            _ => Err(format!("{k} is required: {what}.")),
+        }
+    }
+}
+
+/// Whether a tool is one of the dev-mode tools.
+pub fn is_dev_tool(name: &str) -> bool {
+    name.starts_with("dev_")
+}
+
+/// Answer one `dev_` tool call.
+pub fn call(cat: &Catalog, name: &str, args: Option<&Value>) -> Result<Value, String> {
+    let s = settings(cat);
+    if !s.dev_mode {
+        return Err(format!(
+            "{name} is a dev-mode tool and dev mode is off. Turn it on in Storylight's Settings > Advanced (Developer mode), then restart this Claude session to see the dev_ tools."
+        ));
+    }
+    let paths = resolve(&s)?;
+    let conn = open(&paths.db)?;
+    let args = Args(args);
+    match name {
+        "dev_add_todo" => add_todo(&conn, args.text("text").unwrap_or(""), args.text("section").unwrap_or("")),
+        "dev_list_todo" => list_todo(&conn, &args),
+        "dev_update_todo" => update_todo(&conn, &args),
+        "dev_create_claim" => create_claim(&conn, &paths, &args),
+        "dev_update_claim" => update_claim(&conn, &args),
+        "dev_list_claim" => list_claim(&conn, &args),
+        "dev_add_status" => add_status(&conn, &args),
+        "dev_list_status" => list_status(&conn, &args),
+        "dev_create_build_lease" => create_lease(&conn, s.max_builds, &args),
+        "dev_update_build_lease" => update_lease(&conn, s.max_builds, &args),
+        "dev_list_build_lease" => list_lease(&conn, s.max_builds, &args),
+        "dev_create_schema_claim" => create_schema_claim(&conn, &args),
+        "dev_update_schema_claim" => update_schema_claim(&conn, &args),
+        "dev_list_schema_claim" => list_schema_claim(&conn),
+        _ => Err(format!("Unknown dev tool {name}. tools/list shows the dev_ tools while dev mode is on.")),
+    }
+}
+
+/// The settings screen's view: the stored settings and what they resolve to.
+#[derive(Serialize)]
+pub struct SettingsView {
+    pub settings: DevSettings,
+    pub paths: Option<Paths>,
+    pub problem: Option<String>,
+}
+
+pub fn view(cat: &Catalog) -> SettingsView {
+    let s = settings(cat);
+    match resolve(&s) {
+        Ok(p) => SettingsView { settings: s, paths: Some(p), problem: None },
+        Err(e) => SettingsView { settings: s, paths: None, problem: Some(e) },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::mcp::{respond, McpCtx};
+    use std::sync::Arc;
+
+    /// A scratch world for one test: a git repo with a `main` commit, a
+    /// worktree root beside it, and a catalog with dev mode set up to use them.
+    /// The folder is named after the test plus the process id (CONTRIBUTING 7).
+    struct World {
+        root: PathBuf,
+        repo: PathBuf,
+        wt_root: PathBuf,
+        ctx: McpCtx,
+    }
+
+    fn sh(dir: &Path, args: &[&str]) {
+        let out = std::process::Command::new("git")
+            .arg("-C")
+            .arg(dir)
+            .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+            .args(args)
+            .output()
+            .expect("git runs");
+        assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+    }
+
+    impl World {
+        fn new(name: &str) -> World {
+            let root = std::env::temp_dir().join(format!("sl-dev-{name}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&root);
+            let repo = root.join("repo");
+            let wt_root = root.join("wt");
+            std::fs::create_dir_all(&repo).unwrap();
+            std::fs::create_dir_all(&wt_root).unwrap();
+            sh(&repo, &["init", "-q", "-b", "main"]);
+            sh(&repo, &["commit", "-q", "--allow-empty", "-m", "init"]);
+            let (cat, _) = Catalog::open_at(&root.join("t.slcat"), None, None).unwrap();
+            let ctx = McpCtx { catalog: Arc::new(cat), screen: Default::default() };
+            let w = World { root, repo, wt_root, ctx };
+            w.set(true, 1);
+            w
+        }
+        fn set(&self, dev_mode: bool, max_builds: u32) {
+            save_settings(
+                &self.ctx.catalog,
+                &DevSettings {
+                    dev_mode,
+                    repo: self.repo.to_string_lossy().into_owned(),
+                    worktree_root: self.wt_root.to_string_lossy().into_owned(),
+                    max_builds,
+                },
+            )
+            .unwrap();
+        }
+        /// A worktree `<wt_root>/<name>` on a new branch `wt/<name>`.
+        fn worktree(&self, name: &str) -> String {
+            let p = self.wt_root.join(name);
+            sh(&self.repo, &["worktree", "add", "-q", &p.to_string_lossy(), "-b", &format!("wt/{name}"), "main"]);
+            p.to_string_lossy().into_owned()
+        }
+        /// Call a tool as the relay does: (reply text, is it a tool error).
+        fn call(&self, name: &str, args: Value) -> (String, bool) {
+            let msg = json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":name,"arguments":args}});
+            let r = respond(&msg, &self.ctx).unwrap();
+            assert!(r.get("error").is_none(), "{name} got a protocol error: {r}");
+            let res = &r["result"];
+            (res["content"][0]["text"].as_str().unwrap_or("").to_string(), res["isError"] == json!(true))
+        }
+        fn ok(&self, name: &str, args: Value) -> String {
+            let (t, e) = self.call(name, args);
+            assert!(!e, "{name} failed: {t}");
+            t
+        }
+        fn refused(&self, name: &str, args: Value, says: &str) {
+            let (t, e) = self.call(name, args);
+            assert!(e, "{name} should be refused ({says}) but said: {t}");
+            assert!(t.contains(says), "{name}'s refusal should say {says:?}: {t}");
+        }
+        fn listed(&self) -> Vec<String> {
+            let r = respond(&json!({"jsonrpc":"2.0","id":1,"method":"tools/list"}), &self.ctx).unwrap();
+            r["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap().to_string()).collect()
+        }
+        fn new_todo(&self, text: &str) -> i64 {
+            let t = self.ok("dev_add_todo", json!({"text": text}));
+            t.split('#').nth(1).and_then(|s| s.split(':').next()).and_then(|n| n.parse().ok()).unwrap_or_else(|| panic!("no id in {t}"))
+        }
+        fn claim(&self, todo: i64, agent: &str, wt: &str, branch: &str) -> (String, bool) {
+            self.call("dev_create_claim", json!({"todo_id": todo, "agent": agent, "worktree_path": wt, "branch": branch}))
+        }
+    }
+
+    impl Drop for World {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.root);
+        }
+    }
+
+    fn claim_id(reply: &str) -> i64 {
+        reply.strip_prefix("Claim ").and_then(|s| s.split(':').next()).and_then(|n| n.parse().ok()).unwrap_or_else(|| panic!("no claim id in {reply}"))
+    }
+
+    fn lease_id(reply: &str) -> i64 {
+        reply.lines().nth(1).and_then(|l| l.split(" | ").next()).and_then(|n| n.trim().parse().ok()).unwrap_or_else(|| panic!("no lease id in {reply}"))
+    }
+
+    fn lease_state(w: &World, id: i64) -> String {
+        let t = w.ok("dev_list_build_lease", json!({"all": true}));
+        t.lines()
+            .find(|l| l.starts_with(&format!("{id} | ")))
+            .and_then(|l| l.split(" | ").nth(2))
+            .map(str::to_string)
+            .unwrap_or_else(|| panic!("lease {id} not listed: {t}"))
+    }
+
+    #[test]
+    fn dev_tools_are_hidden_and_refused_while_dev_mode_is_off() {
+        let w = World::new("hidden");
+        w.set(false, 1);
+        assert!(w.listed().iter().all(|n| !n.starts_with("dev_")), "dev mode off lists no dev_ tool");
+        assert!(w.listed().iter().any(|n| n == "list_collections"));
+        w.refused("dev_list_todo", json!({}), "dev mode is off");
+        assert!(!w.root.join("repo/.git").join(DB_FILE).exists(), "nothing is created while off");
+
+        w.set(true, 1);
+        let names = w.listed();
+        for t in ["dev_add_todo", "dev_list_todo", "dev_update_todo", "dev_create_claim", "dev_update_claim",
+                  "dev_add_status", "dev_list_status", "dev_create_build_lease", "dev_update_build_lease", "dev_list_build_lease"] {
+            assert!(names.iter().any(|n| n == t), "{t} is listed in dev mode");
+        }
+        // Every dev tool is dispatched: with no arguments it may complain, but
+        // never with the protocol's "Unknown tool" (World::call asserts that).
+        for n in names.iter().filter(|n| n.starts_with("dev_")) {
+            let (t, _) = w.call(n, json!({}));
+            assert!(!t.contains("Unknown dev tool"), "{n}: {t}");
+        }
+        assert!(w.root.join("repo/.git").join(DB_FILE).exists(), "the store lives in the repo's .git");
+    }
+
+    #[test]
+    fn todos_keep_the_old_numbers_and_take_their_status_from_claims() {
+        let w = World::new("todos");
+        let t = w.ok("dev_list_todo", json!({"id": 164}));
+        assert!(t.contains("Focus map") && t.contains("| open |"), "{t}");
+        let t = w.ok("dev_list_todo", json!({"id": 42}));
+        assert!(t.contains("| done |"), "a struck-through TODO.md item imports as done: {t}");
+        let id = w.new_todo("A new thing\n\nwith detail");
+        assert!(id > 170, "new todos continue after the imported numbers, got {id}");
+
+        let wt = w.worktree("alpha");
+        let c = claim_id(&w.ok("dev_create_claim", json!({"todo_id": id, "agent": "a1", "worktree_path": wt, "branch": "wt/alpha"})));
+        assert!(w.ok("dev_list_todo", json!({"id": id})).contains("claimed by a1"));
+        assert!(w.ok("dev_list_todo", json!({"status": "claimed"})).contains(&format!("#{id} |")));
+        w.refused("dev_create_claim", json!({"todo_id": id, "agent": "a2", "worktree_path": wt, "branch": "wt/alpha"}), "already claimed");
+        w.ok("dev_update_claim", json!({"id": c, "agent": "a1", "state": "done"}));
+        assert!(w.ok("dev_list_todo", json!({"id": id})).contains("| done |"));
+        assert!(!w.ok("dev_list_todo", json!({})).contains(&format!("#{id} |")), "done drops out of the default list");
+
+        let d = w.new_todo("Not wanted");
+        w.ok("dev_update_todo", json!({"id": d, "drop": true}));
+        assert!(w.ok("dev_list_todo", json!({"status": "dropped"})).contains(&format!("#{d} |")));
+        w.ok("dev_update_todo", json!({"id": d, "text": "Wanted after all", "drop": false}));
+        assert!(w.ok("dev_list_todo", json!({"id": d})).contains("Wanted after all"));
+
+        let md = w.ok("dev_list_todo", json!({"status": "all", "format": "markdown"}));
+        assert!(md.starts_with("# Todos") && md.contains("164. ") && md.contains(&format!("{id}. [done] A new thing")), "the export");
+    }
+
+    #[test]
+    fn claim_states_move_only_active_to_done_or_released_and_only_by_their_agent() {
+        let w = World::new("transitions");
+        let wt = w.worktree("beta");
+        let a = w.new_todo("one");
+        let c = claim_id(&w.claim(a, "agent-b", &wt, "wt/beta").0);
+        w.refused("dev_update_claim", json!({"id": c, "agent": "someone-else", "state": "done"}), "only the claiming agent");
+        w.refused("dev_update_claim", json!({"id": c, "agent": "agent-b", "state": "active"}), "Allowed from active: done, released");
+        w.ok("dev_update_claim", json!({"id": c, "agent": "agent-b", "state": "released"}));
+        assert!(w.ok("dev_list_todo", json!({"id": a})).contains("| open |"), "a released claim leaves the todo open");
+        w.refused("dev_update_claim", json!({"id": c, "agent": "agent-b", "state": "done"}), "final");
+        // Resuming is a new claim.
+        let c2 = claim_id(&w.claim(a, "agent-b", &wt, "wt/beta").0);
+        assert_ne!(c, c2);
+        w.ok("dev_update_claim", json!({"id": c2, "agent": "agent-b", "state": "done"}));
+        w.refused("dev_update_claim", json!({"id": c2, "agent": "agent-b", "state": "released"}), "Allowed from done: nothing");
+    }
+
+    #[test]
+    fn claims_are_refused_on_main_off_a_worktree_or_over_the_limits() {
+        let w = World::new("claimrules");
+        let t: Vec<i64> = (0..6).map(|i| w.new_todo(&format!("todo {i}"))).collect();
+        let g = w.worktree("gamma");
+        let h = w.worktree("delta");
+
+        w.refused("dev_create_claim", json!({"todo_id": t[0], "agent": "x", "worktree_path": w.repo.to_string_lossy(), "branch": "main"}), "no claim on main");
+        // A folder under the root that is not a worktree.
+        let plain = w.wt_root.join("plain");
+        std::fs::create_dir_all(&plain).unwrap();
+        w.refused("dev_create_claim", json!({"todo_id": t[0], "agent": "x", "worktree_path": plain.to_string_lossy(), "branch": "wt/plain"}), "not a git worktree");
+        // A worktree outside the root.
+        let outside = w.root.join("elsewhere");
+        sh(&w.repo, &["worktree", "add", "-q", &outside.to_string_lossy(), "-b", "wt/elsewhere", "main"]);
+        w.refused("dev_create_claim", json!({"todo_id": t[0], "agent": "x", "worktree_path": outside.to_string_lossy(), "branch": "wt/elsewhere"}), "not under the worktree root");
+        // The worktree has another branch checked out.
+        w.refused("dev_create_claim", json!({"todo_id": t[0], "agent": "x", "worktree_path": g, "branch": "wt/delta"}), "not wt/delta");
+        // The path compares like Windows does: separators and case.
+        let (r, e) = w.claim(t[0], "x", &g.replace('\\', "/").to_uppercase(), "wt/gamma");
+        assert!(!e, "{r}");
+
+        // Two active claims per agent.
+        w.claim(t[1], "x", &g, "wt/gamma");
+        w.refused("dev_create_claim", json!({"todo_id": t[2], "agent": "x", "worktree_path": h, "branch": "wt/delta"}), "already has 2 active claims");
+        let (_, e) = w.claim(t[2], "y", &h, "wt/delta");
+        assert!(!e, "another agent is not limited by x's claims");
+
+        // Three claims per branch, whatever their state.
+        let ids = w.ok("dev_list_claim", json!({"agent": "x"}));
+        let first = ids.lines().filter_map(|l| l.split(" | ").next()?.trim().parse::<i64>().ok()).min().unwrap();
+        w.ok("dev_update_claim", json!({"id": first, "agent": "x", "state": "done"}));
+        let (r, e) = w.claim(t[3], "x", &g, "wt/gamma");
+        assert!(!e, "third claim on wt/gamma: {r}");
+        w.refused("dev_create_claim", json!({"todo_id": t[4], "agent": "z", "worktree_path": g, "branch": "wt/gamma"}), "already has 3 claims");
+    }
+
+    #[test]
+    fn build_leases_queue_first_come_first_served_and_lapse_at_their_estimate() {
+        let w = World::new("leases");
+        let lease = |agent: &str, est: i64| {
+            w.ok("dev_create_build_lease", json!({"agent": agent, "worktree_path": "C:/wt/x", "command": "cargo test -j 2", "estimate_min": est}))
+        };
+        let a = lease("a", 10);
+        assert!(a.contains("| holding |"), "a free place holds at once: {a}");
+        let a = lease_id(&a);
+        let b = lease_id(&lease("b", 20));
+        let c = lease_id(&lease("c", 5));
+        assert_eq!(lease_state(&w, b), "waiting");
+        assert!(w.ok("dev_list_build_lease", json!({})).contains("position 2 in the queue"), "c is second in line");
+        w.refused("dev_create_build_lease", json!({"agent": "b", "worktree_path": "x", "command": "y", "estimate_min": 3}), "already has lease");
+
+        // a gives it up: b, the first in line, holds; c still waits.
+        w.ok("dev_update_build_lease", json!({"id": a, "agent": "a", "state": "released"}));
+        assert_eq!(lease_state(&w, b), "holding");
+        assert_eq!(lease_state(&w, c), "waiting");
+        w.refused("dev_update_build_lease", json!({"id": a, "agent": "a", "estimate_min": 5}), "final");
+        w.refused("dev_update_build_lease", json!({"id": b, "agent": "c", "state": "released"}), "belongs to b");
+
+        // b renews to 30 min; 25 min on it still holds; at 31 it has lapsed and c holds.
+        w.ok("dev_update_build_lease", json!({"id": b, "agent": "b", "estimate_min": 30}));
+        advance_clock(25 * 60);
+        assert_eq!(lease_state(&w, b), "holding");
+        advance_clock(6 * 60);
+        assert_eq!(lease_state(&w, b), "expired");
+        assert_eq!(lease_state(&w, c), "holding");
+
+        // The counter: two places let a second lease hold beside c.
+        w.set(true, 2);
+        let d = lease("d", 10);
+        assert!(d.contains("| holding |"), "{d}");
+        let e = lease_id(&lease("e", 10));
+        assert_eq!(lease_state(&w, e), "waiting", "two places, both taken");
+        // The cap is 3, however high the setting is asked to go.
+        w.set(true, 9);
+        assert_eq!(settings(&w.ctx.catalog).max_builds, MAX_BUILDS_CAP);
+        assert_eq!(lease_state(&w, e), "holding");
+        let f = lease_id(&lease("f", 10));
+        assert_eq!(lease_state(&w, f), "waiting", "never more than 3 hold");
+    }
+
+    #[test]
+    fn status_lists_the_last_hour_or_the_last_ten_whichever_is_fewer() {
+        let w = World::new("status");
+        for i in 0..12 {
+            w.ok("dev_add_status", json!({"agent": "s", "text": format!("update {i}")}));
+        }
+        let t = w.ok("dev_list_status", json!({}));
+        assert!(t.starts_with("10 status update(s)"), "12 in the hour, capped at 10: {t}");
+        assert!(t.contains("update 11") && !t.contains("update 1\n"), "newest first: {t}");
+        advance_clock(2 * 3600);
+        w.ok("dev_add_status", json!({"agent": "s", "text": "later"}));
+        let t = w.ok("dev_list_status", json!({}));
+        assert!(t.starts_with("1 status update(s)"), "only one in the last hour: {t}");
+        let t = w.ok("dev_list_status", json!({"minutes": 600, "limit": 100}));
+        assert!(t.starts_with("13 status update(s)"), "widened: {t}");
+        assert!(w.ok("dev_list_status", json!({"agent": "nobody"})).starts_with("No status"));
+    }
+
+    #[test]
+    fn a_schema_number_is_claimed_once() {
+        let w = World::new("schema");
+        let next = storylight_catalog::schema::CURRENT_VERSION + 1;
+        w.refused("dev_create_schema_claim", json!({"number": next - 1, "agent": "a"}), "has shipped");
+        w.ok("dev_create_schema_claim", json!({"number": next, "agent": "a", "todo_id": 152}));
+        w.refused("dev_create_schema_claim", json!({"number": next, "agent": "b"}), "already claimed by a");
+        w.refused("dev_update_schema_claim", json!({"number": next, "agent": "b", "state": "released"}), "claimed by a");
+        w.ok("dev_update_schema_claim", json!({"number": next, "agent": "a", "state": "released"}));
+        w.ok("dev_create_schema_claim", json!({"number": next, "agent": "b"}));
+        assert!(w.ok("dev_list_schema_claim", json!({})).contains(&format!("v{next} | b |")));
+    }
+
+    #[test]
+    fn the_old_todo_md_imports_every_numbered_item_with_its_number() {
+        let ParsedMd { items, decisions, notes } = parse_todo_md(TODO_MD);
+        let mut ids: Vec<i64> = items.iter().map(|i| i.id).collect();
+        ids.sort();
+        let n = ids.len();
+        ids.dedup();
+        assert_eq!(ids.len(), n, "every number is unique");
+        assert!(n >= 129, "the backlog had 129 numbered items, got {n}");
+        let focus = items.iter().find(|i| i.id == 164).expect("#164");
+        assert!(focus.text.contains("Focus map") && !focus.done, "{focus:?}");
+        let analysis = items.iter().find(|i| i.id == 170).expect("#170");
+        assert!(analysis.text.contains("Composition"), "the item keeps its continuation lines");
+        assert!(items.iter().find(|i| i.id == 42).unwrap().done, "a struck-through item is done");
+        assert!(!ids.contains(&1), "the Sequencing list's 1. 2. 3. are not todos");
+        assert_eq!(decisions.len(), 3, "{decisions:?}");
+        let sections: Vec<&str> = notes.iter().map(|(s, _)| s.as_str()).collect();
+        assert!(sections.iter().any(|s| s.starts_with("Masking")), "a section's opening note is kept: {sections:?}");
+        assert!(notes.iter().any(|(_, n)| n.contains("26.6k lines")));
+    }
+}

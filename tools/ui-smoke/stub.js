@@ -91,6 +91,17 @@ const CANNED = {
   ui_location_get: null,
   startup_error: null,
   claude_code_status: { installed: false },
+  // devtools.rs's SettingsView: dev mode off (the default), paths resolved.
+  dev_settings_get: {
+    settings: { dev_mode: false, repo: "", worktree_root: "", max_builds: 1 },
+    paths: {
+      repo: "C:/Users/jw/storylight",
+      git_dir: "C:/Users/jw/storylight/.git",
+      worktree_root: "C:/Users/jw/storylight-wt",
+      db: "C:/Users/jw/storylight/.git/storylight-dev.sqlite",
+    },
+    problem: null,
+  },
 };
 
 window.__TAURI__ = {

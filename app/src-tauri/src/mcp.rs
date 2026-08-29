@@ -77,6 +77,18 @@ fn tools() -> Value {
     serde_json::from_str(TOOLS_JSON).expect("crates/mcp-proxy/tools.json is valid JSON")
 }
 
+/// The tools a session is offered: every tool, less the `dev_` ones while dev
+/// mode is off (crate::devtools).
+fn listed_tools(cat: &Catalog) -> Value {
+    let dev = crate::devtools::enabled(cat);
+    let all = tools().as_array().cloned().unwrap_or_default();
+    Value::Array(
+        all.into_iter()
+            .filter(|t| dev || !t["name"].as_str().is_some_and(crate::devtools::is_dev_tool))
+            .collect(),
+    )
+}
+
 /// The history of changes in a scope, newest first — the list a history panel
 /// would show (JW: available over MCP now, the panel later).
 fn list_history(cat: &Catalog, scope: &str, limit: usize) -> Result<Value, String> {
@@ -1254,7 +1266,7 @@ fn update_frame(
 
 /// Build the reply to one request, or `None` for a notification (which must
 /// never be answered — an id-less message gets no response at all).
-fn respond(msg: &Value, ctx: &McpCtx) -> Option<Value> {
+pub(crate) fn respond(msg: &Value, ctx: &McpCtx) -> Option<Value> {
     let id = msg.get("id").cloned();
     let method = msg.get("method").and_then(|m| m.as_str()).unwrap_or("");
     let is_notification = matches!(id, None | Some(Value::Null));
@@ -1278,7 +1290,7 @@ fn respond(msg: &Value, ctx: &McpCtx) -> Option<Value> {
                 "serverInfo": { "name": "storylight", "version": env!("CARGO_PKG_VERSION") }
             }))
         }
-        "tools/list" => ok(json!({ "tools": tools() })),
+        "tools/list" => ok(json!({ "tools": listed_tools(&ctx.catalog) })),
         "tools/call" => {
             let params = msg.get("params");
             let name = params.and_then(|p| p.get("name")).and_then(|n| n.as_str());
@@ -1531,6 +1543,7 @@ fn respond(msg: &Value, ctx: &McpCtx) -> Option<Value> {
                     Some(id) => delete_pile(&ctx.catalog, id),
                     None => Err("stack_id is required (see list_catalog_sheets).".into()),
                 },
+                Some(n) if crate::devtools::is_dev_tool(n) => crate::devtools::call(&ctx.catalog, n, args),
                 other => {
                     return err(-32602, format!("Unknown tool: {}", other.unwrap_or("<none>")))
                 }
