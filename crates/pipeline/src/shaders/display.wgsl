@@ -10,8 +10,8 @@
 // Texture/Clarity/Dehaze/Encrisp (in the shared pipeline) read the working
 // texture's mip chain (built by the mipgen compute pass after demosaic) via
 // `textureSampleLevel` at a nonzero LOD -- a real blur made of neighbouring
-// pixels, not a per-pixel approximation. Sharpening/noise reduction still
-// need their own pass and are absent.
+// pixels, not a per-pixel approximation. Capture sharpening reads the pixel's
+// own neighbours (`sharpen_ratio`); noise reduction is still absent.
 //
 // Zoomed in past the half-resolution working image, the pixel itself comes
 // from a full-resolution window instead (`sample_raw`).
@@ -37,6 +37,42 @@ fn sample_raw(suv: vec2<f32>) -> vec3<f32> {
         return working;
     }
     return textureSampleLevel(detail_img, samp, local, 0.0).rgb;
+}
+
+// Capture sharpening: an unsharp mask on luminance. The blur is a 3×3 binomial
+// kernel stretched to the radius, which is in photosites (`params.sharpen.yz`
+// holds it in texture coordinates), so it means the same at every zoom; its
+// taps go through `sample_raw`, so zoomed in it sharpens the full-resolution
+// pixels. Returned as a ratio for the graded colour, the way Texture is, so it
+// sharpens tone without shifting hue. Masking keeps it off flat areas (skin,
+// sky, noise): 0 sharpens everywhere, 1 only the strongest edges. At fit view
+// the taps fall closer than a screen pixel and it shows little — like
+// Lightroom, judge sharpening zoomed in.
+fn sharpen_ratio(suv: vec2<f32>, raw: vec3<f32>) -> f32 {
+    let amount = params.sharpen.x;
+    if (amount <= 0.0) {
+        return 1.0;
+    }
+    let du = vec2<f32>(params.sharpen.y, 0.0);
+    let dv = vec2<f32>(0.0, params.sharpen.z);
+    let l = luma(raw);
+    let e = luma(sample_raw(suv + du));
+    let w = luma(sample_raw(suv - du));
+    let s = luma(sample_raw(suv + dv));
+    let n = luma(sample_raw(suv - dv));
+    let corners = luma(sample_raw(suv + du + dv)) + luma(sample_raw(suv + du - dv))
+                + luma(sample_raw(suv - du + dv)) + luma(sample_raw(suv - du - dv));
+    let blur = (4.0 * l + 2.0 * (e + w + s + n) + corners) / 16.0;
+
+    // Edge strength relative to brightness, so the mask treats shadows and
+    // highlights alike.
+    let edge = (abs(e - w) + abs(s - n)) / (blur + 0.02);
+    let t = params.sharpen.w * 0.3;
+    let mask = select(smoothstep(t * 0.5, t, edge), 1.0, t <= 0.0);
+
+    let sharpened = l + amount * (l - blur) * mask;
+    // Clamped so one hot pixel can't turn into a halo.
+    return clamp(max(sharpened, 0.0) / max(l, 1e-4), 0.5, 2.0);
 }
 
 struct VsOut {
@@ -279,7 +315,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     }
 
     let raw = sample_raw(suv);
-    var c = graded_color(raw, suv);
+    var c = graded_color(raw, suv) * sharpen_ratio(suv, raw);
     // Vignette shades the OUTPUT frame, not the original rectangle: crop into a
     // corner and the shading follows the new edges, which is what a vignette is
     // for. `t` is that frame; `uv` was the whole picture.

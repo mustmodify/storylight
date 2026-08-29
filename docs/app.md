@@ -272,8 +272,8 @@ mouse Back to zoom out, and every pane shows its piece's size in output pixels
 in a band underneath (drawn by the shader's 5×7 font). A pane that enlarges
 the half-res working image shows a **full-resolution** demosaic of its area
 instead (2026-08-23, untried in the app; @docs/architecture/pipeline.md "Full
-resolution on demand"). Params are now fourteen vec4s (the last three are the
-size label, its band, and the full-resolution window). A collapsed **Crop & rotate** section adds straighten, a crop tool
+resolution on demand"). Params are now fifteen vec4s (the last four are the
+size label, its band, the full-resolution window and sharpening). A collapsed **Crop & rotate** section adds straighten, a crop tool
 with aspect locks and composition guides, quarter-turns and flips; the crop
 rect lives in display space and Rust shrinks it so a straightened frame stays
 inside the image (`PipelineParams::effective_crop`). The panel (`ui/develop.js`)
@@ -293,9 +293,12 @@ once); JW's default is ISO, aperture, shutter, focal length, lens, size, exposur
 compensation, white balance, then the rest. Kept in `localStorage`
 (`sl.techCard.order`), not the catalog — a display preference of this machine. The colour-profile picker sits in Color because it
 changes the picture the sliders act on. Labels use plain language with the
-Lightroom term as a tooltip ("Effects" -> "Vignette & grain"). Sharpening and
-noise reduction are **not** built — Detail currently holds Texture / Clarity /
-Dehaze / Encrisp, and says in a note that the rest needs its own pass (#78).
+Lightroom term as a tooltip ("Effects" -> "Vignette & grain"). Detail holds
+Texture / Clarity / Dehaze / Encrisp and **Sharpening** (Amount / Radius /
+Masking in Lightroom's units, 2026-08-23, untried in the app): Amount defaults
+to 25 on a raw and 0 on a JPEG/TIFF/PNG (`DEFAULT_RAW_SHARPEN`, and
+`SHARPEN_AMOUNT_ROW.def` set per photo from `is_raw` in the open reply). Noise
+reduction is not built (#78).
 Edits persist per photo: saved to the catalog on slider release (debounced),
 applied before the first paint on reopen, and mirrored to the photo's XMP
 sidecar ~2 s later. Ctrl+Z / Ctrl+Shift+Z (or Ctrl+Y) undo/redo one slider
@@ -361,13 +364,13 @@ of here — this list is what's built but incomplete or approximate.
 - **Demosaic is simple**: the whole image is a 2×2 quad collapse at half
   resolution (~950 ms CPU → a few ms GPU); zoomed in, the visible area is
   demosaiced at full resolution with Malvar-He-Cutler. Neither is
-  AMaZE/RCD-grade, and there is no capture sharpening or base tone curve yet,
-  so a raw looks softer and flatter than the camera's JPEG.
+  AMaZE/RCD-grade, and there is no base tone curve yet, so a raw looks flatter
+  than the camera's JPEG.
 - Develop has the full Basic panel including Texture/Clarity/Dehaze (a GPU mip
   pyramid built per image load, sampled as local contrast — see
-  `crates/pipeline/src/shaders/mipgen.wgsl`). The tone-curve *graph* (only the
-  region sliders exist), HSL, and Detail (sharpen/denoise) still need their own
-  passes.
+  `crates/pipeline/src/shaders/mipgen.wgsl`) and capture sharpening. The
+  tone-curve *graph* (only the region sliders exist), HSL, and noise reduction
+  still need their own passes.
 - **Flags only half pay off**: picks/rejects persist and a session-only filter
   (Picks only / Hide rejects) exists, but there is no auto-advance culling mode
   and no export — the cull → deliver loop is open at the deliver end.

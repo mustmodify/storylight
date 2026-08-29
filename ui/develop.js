@@ -23,7 +23,7 @@ const DEVELOP_TABS = [
   { id: "color", label: "Color", tip: "White balance and how strong the colours are" },
   { id: "shape", label: "Shape", tip: "Crop, rotate, straighten, flip" },
   { id: "light", label: "Light", tip: "Exposure, contrast and the tone curve" },
-  { id: "detail", label: "Detail", tip: "Texture, clarity, haze — and sharpening when it lands" },
+  { id: "detail", label: "Detail", tip: "Texture, clarity, haze and sharpening" },
   { id: "other", label: "Other", tip: "Vignette and grain" },
 ];
 const DEV_TAB_KEY = "sl.develop.tab";
@@ -75,12 +75,23 @@ const DEVELOP_SECTIONS = [
   {
     tab: "detail",
     title: "Presence",
-    note: "Sharpening and noise reduction will join this group — they need their own neighbour pass (TODO #78).",
     rows: [
       { k: "texture", label: "Texture", tip: "fine detail, edge-level punch", min: -100, max: 100, def: 0 },
       { k: "clarity", label: "Clarity", tip: "midtone punch", min: -100, max: 100, def: 0 },
       { k: "dehaze", label: "Dehaze", tip: "cut through (or add) haze — one setting for the whole photo", min: -100, max: 100, def: 0 },
       { k: "encrisp", label: "Encrisp", tip: "adaptive dehaze — reads haze density patch by patch instead of applying one setting everywhere", min: -100, max: 100, def: 0 },
+    ],
+  },
+  {
+    // Lightroom's Detail-panel sharpening, in its units. Amount's default is
+    // set per photo in noteProfile: 25 for a raw, 0 for a JPEG.
+    tab: "detail",
+    title: "Sharpening",
+    note: "Judge sharpening zoomed in — at fit view it barely shows. Noise reduction is still to come (TODO #78).",
+    rows: [
+      { k: "sharpen_amount", label: "Amount", tip: "how much edges are crisped", min: 0, max: 150, def: 25 },
+      { k: "sharpen_radius", label: "Radius", tip: "how wide an edge it works on, in pixels", min: 0.5, max: 3, step: 0.1, def: 1, fmt: (v) => v.toFixed(1) },
+      { k: "sharpen_masking", label: "Masking", tip: "0 sharpens everything; higher keeps it to edges, off skin, sky and noise", min: 0, max: 100, def: 0 },
     ],
   },
   {
@@ -139,6 +150,9 @@ const DEVELOP_EXTRA_DEFAULTS = {
   flip_h: false,
   flip_v: false,
 };
+
+/// The one slider whose default depends on the photo (see noteProfile).
+const SHARPEN_AMOUNT_ROW = DEVELOP_SECTIONS.flatMap((s) => s.rows).find((r) => r.k === "sharpen_amount");
 
 const developState = {};
 DEVELOP_SECTIONS.forEach((s) => s.rows.forEach((r) => (developState[r.k] = r.def)));
@@ -319,6 +333,22 @@ function noteProfile(res) {
   // improves. Read from the stored edit on every open so it can never carry
   // the previous photo's choice onto this one.
   developState.profile = res?.edit?.profile ?? null;
+  // Sharpening's default is per photo: Lightroom's 25 for a raw, 0 for a
+  // JPEG/TIFF/PNG, which was sharpened when it was made — the same rule as
+  // DEFAULT_RAW_SHARPEN in main.rs, which already rendered with it. Setting
+  // `def` makes reset, the group dots and applyDevelop's "not in the stored
+  // edit" all use it. With no stored edit the slider was reset before the
+  // reply arrived, so show the right default now.
+  SHARPEN_AMOUNT_ROW.def = res?.is_raw === false ? 0 : 25;
+  if (!res?.edit) {
+    const r = SHARPEN_AMOUNT_ROW;
+    developState[r.k] = r.def;
+    const sl = document.querySelector(`[data-slider="${r.k}"]`);
+    if (sl) sl.value = valueToPos(r, r.def);
+    const out = document.querySelector(`[data-out="${r.k}"]`);
+    if (out) out.textContent = String(r.def);
+    updateTabDots();
+  }
   if (res?.display_aspect > 0) baseDisplayAspect = res.display_aspect;
   fullDims = res?.full_width > 0 ? { w: res.full_width, h: res.full_height } : null;
   // open_image closes the crop tool on the Rust side (it is view state, not an

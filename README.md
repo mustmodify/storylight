@@ -283,8 +283,10 @@ Be honest with yourself about these; they're where the dragons are.
   algorithms.** They're real neighbour-pixel ops now (a GPU blur pyramid), but
   Clarity/Texture use a local-contrast ratio rather than a true Local
   Laplacian filter (can overshoot slightly at hard edges), and Encrisp's dehaze
-  uses a coarse/sharp mip blend rather than a proper guided filter. Sharpening
-  and denoise (Detail panel) still need their own pass and don't exist at all.
+  uses a coarse/sharp mip blend rather than a proper guided filter. Capture
+  sharpening (Amount / Radius / Masking, 25 by default on a raw) is a simple
+  unsharp mask in the display shader, not yet calibrated against Lightroom's;
+  noise reduction doesn't exist yet.
   Crop/straighten/flip are built; masks and HDR merge are specced, not built.
   See @TODO.md.
 - **Grouping uses a hand-rolled image descriptor**, not the CLIP embedding the

@@ -53,11 +53,11 @@ maps through the crop rect, the straighten rotation and the flips, then the EXIF
 swizzle. It is display-shader-only (the histogram re-derives the crop mask
 itself, `inside_crop` in histogram.wgsl).
 
-Parameters travel as **fourteen `vec4`s in a 224-byte uniform** (`Params` in
+Parameters travel as **fifteen `vec4`s in a 240-byte uniform** (`Params` in
 @crates/pipeline/src/shaders/pipeline_common.wgsl — the seven Basic/effects
 vec4s, `crop` (the effective rect), `geom` (straighten cos/sin, aspect,
-flip/guide flags), and five per-pane rows for zoom: `view`, `outline`,
-`label`, `band` and `detail`); the Rust side (`PipelineParams`) packs them and the
+flip/guide flags), five per-pane rows for zoom: `view`, `outline`,
+`label`, `band` and `detail`, and `sharpen`); the Rust side (`PipelineParams`) packs them and the
 UI (@ui/develop.js) sends only the fields it changed. Anything needing a
 per-mask parameter set will need a storage buffer rather than more uniform
 (@docs/design/masking.md §5).
@@ -68,9 +68,18 @@ the working image into a **mip chain** after demosaic (@crates/pipeline/src/shad
 and the display shader reads it with `textureSampleLevel` at a nonzero LOD as a
 genuine local-contrast reference — not a per-pixel fake. Encrisp is a second,
 spatially adaptive dehaze (dark-channel-prior-style) that estimates transmission
-per pixel from that same pyramid. **Sharpening and denoise are still absent** —
-they need their own neighbour pass, and the Detail panel is shown greyed rather
-than faked.
+per pixel from that same pyramid.
+
+**Capture sharpening** (`sharpen_ratio` in display.wgsl; Amount / Radius /
+Masking, `params.sharpen`) is display-only, after the grading: an unsharp mask
+on luminance whose blur is a 3×3 binomial kernel stretched to the radius. The
+radius is in photosites (Rust converts it to texture coordinates in
+`write_params`), and the taps go through `sample_raw`, so it means the same at
+every zoom and sharpens the full-resolution window when zoomed in. Masking
+holds it off flat areas by a relative edge strength. Applied as a ratio to the
+graded colour, clamped to 0.5..2 against halos. Not calibrated against
+Lightroom's yet: "25" here is our 25, not necessarily theirs. The histogram
+ignores it, like vignette and grain. **Noise reduction is still absent.**
 
 ## Orientation
 
@@ -189,7 +198,7 @@ contact-sheet tiles; its math and the shader's must stay in lockstep.
 (Edits *do* persist now — per photo in the catalog, saved on slider release,
 restored before first paint, mirrored to XMP; see @docs/architecture/data.md.)
 
-- Sharpening and denoise — the remaining neighbour-pixel ops (see above).
+- Noise reduction — the remaining neighbour-pixel op (see above).
 - Crop, rotate, straighten and flip **are built** (2026-08-23, @TODO.md
   #143/#144; `set_crop_tool`, `PipelineParams::straighten`/`effective_crop`),
   and the overlay fork #142 is settled: overlays draw in the wgpu layer, pointer
@@ -198,6 +207,5 @@ restored before first paint, mirrored to XMP; see @docs/architecture/data.md.)
   @docs/design/masking.md). No geometry-parameter hash exists yet;
   @docs/design/masking.md recommendation 6 wants one before AI-mask embeddings
   are cached.
-- Capture sharpening and a base tone curve. The raw shows exactly as
-  demosaiced, through a plain 2.2 gamma, so next to the camera's own JPEG
-  (sharpened, with an S-curve) it looks softer and flatter even at 1:1.
+- A base tone curve. The raw shows through a plain 2.2 gamma, so next to the
+  camera's own JPEG or Lightroom (both with an S-curve) it looks flatter.

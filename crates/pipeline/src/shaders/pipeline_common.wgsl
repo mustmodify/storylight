@@ -48,6 +48,9 @@ struct Params {
     // `detail_img`) sits on the working image, origin + size in 0..1. Size
     // zero = this draw has none.
     detail: vec4<f32>,
+    // Display only: capture sharpening. x: amount (0..1.5), yz: radius in
+    // texture coordinates (u, v), w: masking (0..1).
+    sharpen: vec4<f32>,
 };
 
 @group(0) @binding(0) var img: texture_2d<f32>;

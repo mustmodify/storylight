@@ -428,6 +428,9 @@ struct OpenResult {
     /// picker by calling `list_profiles` with `camera_model`.
     profiles_pending: bool,
     camera_model: String,
+    /// Decoded from a raw. The UI's sharpening default depends on it (25 for
+    /// a raw, 0 otherwise; `DEFAULT_RAW_SHARPEN`).
+    is_raw: bool,
 }
 
 /// The Info tab's Technical card: how the shot was taken (aperture, shutter,
@@ -691,6 +694,7 @@ async fn open_image(
     // Back on the main thread: upload, apply the stored edit, first paint.
     let p = path.clone();
     let edit_for_view = edit.clone();
+    let is_raw = decoded.is_some();
     let (stats, lock_ms, gpu_ms) = on_main(&app, move |app| -> Result<_, String> {
         if OPEN_GEN.load(SeqCst) != my_gen {
             return Err(SUPERSEDED.into());
@@ -780,6 +784,7 @@ async fn open_image(
         profiles: stats.profiles_available.clone(),
         profiles_pending: stats.profiles_pending,
         camera_model: stats.camera_model.clone(),
+        is_raw,
     })
 }
 
@@ -855,6 +860,15 @@ pub(crate) struct DevelopEdit {
     vignette_roundness: f32,
     grain_amount: f32,
     grain_size: f32,
+    // ---- Sharpening (Lightroom's units) ---------------------------------
+    /// 0..150. `None` — every edit stored before sharpening existed — means
+    /// the default for the file: 25 for a raw, as Lightroom applies, and 0 for
+    /// a JPEG/TIFF/PNG, which was sharpened by whatever made it.
+    sharpen_amount: Option<f32>,
+    /// Photosites, 0.5..3.0; `None` means 1.0.
+    sharpen_radius: Option<f32>,
+    /// 0..100: 0 sharpens everywhere, 100 only the strongest edges.
+    sharpen_masking: f32,
     // ---- Geometry -------------------------------------------------------
     // The crop travels as four **insets** — the fraction trimmed off each edge
     // of the display-oriented frame — rather than an origin+size rect, because
@@ -884,6 +898,11 @@ pub(crate) struct DevelopEdit {
     profile: Option<String>,
 }
 
+/// Capture sharpening a raw gets when its edit doesn't say: Lightroom's
+/// default Amount for raws. `ui/develop.js` shows the same number as the
+/// Amount slider's default for a raw (`is_raw` in the open reply).
+const DEFAULT_RAW_SHARPEN: f32 = 25.0;
+
 /// Map a UI-unit edit onto the viewport's pipeline params. Shared by the
 /// per-slider `set_params` and the stored-edit path in `open_image`.
 fn apply_edit(v: &mut Viewport, edit: &DevelopEdit) {
@@ -912,6 +931,10 @@ fn apply_edit(v: &mut Viewport, edit: &DevelopEdit) {
     v.params.vignette_roundness = n(edit.vignette_roundness);
     v.params.grain_amount = edit.grain_amount / 100.0;
     v.params.grain_size = edit.grain_size / 100.0;
+    let default_amount = if v.is_raw() { DEFAULT_RAW_SHARPEN } else { 0.0 };
+    v.params.sharpen_amount = edit.sharpen_amount.unwrap_or(default_amount).clamp(0.0, 150.0) / 100.0;
+    v.params.sharpen_radius = edit.sharpen_radius.unwrap_or(1.0).clamp(0.5, 3.0);
+    v.params.sharpen_masking = edit.sharpen_masking.clamp(0.0, 100.0) / 100.0;
     // Insets -> origin+size, clamped so a nonsense pair (left+right >= 1) can
     // never produce a zero or negative extent the shader would divide by.
     let l = edit.crop_left.clamp(0.0, 0.9);

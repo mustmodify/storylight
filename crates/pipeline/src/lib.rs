@@ -41,7 +41,8 @@ use raw_window_handle::{
 /// -100..100 or -1..1); the shader does the scaling. Texture/Clarity/Dehaze
 /// are the local-contrast ops: they read the working image's GPU mip chain
 /// (built once per `load_image`) as a real neighbour-pixel blur, not a
-/// per-pixel fake. Detail (sharpen/denoise) still needs its own pass.
+/// per-pixel fake. Sharpening reads the pixel's neighbours directly
+/// (`sharpen` in display.wgsl); noise reduction is still absent.
 #[derive(Clone, Copy, Debug)]
 pub struct PipelineParams {
     pub exposure_ev: f32, // EV, roughly -5..5
@@ -71,6 +72,10 @@ pub struct PipelineParams {
     // Grain
     pub grain_amount: f32, // 0..1
     pub grain_size: f32,   // 0..1
+    // Capture sharpening (Lightroom's Detail panel, in its units scaled down)
+    pub sharpen_amount: f32,  // 0..1.5 (Lightroom's 0..150)
+    pub sharpen_radius: f32,  // photosites, 0.5..3
+    pub sharpen_masking: f32, // 0..1: 0 sharpens everywhere, 1 only strong edges
     // ---- Geometry (crop / straighten / flip) ----------------------------
     // The crop is an origin+size rect in **display space** — the image after
     // EXIF orientation, so (0,0,1,1) is always the whole picture the user sees
@@ -192,6 +197,9 @@ impl Default for PipelineParams {
             vignette_roundness: 0.0,
             grain_amount: 0.0,
             grain_size: 0.25,
+            sharpen_amount: 0.0,
+            sharpen_radius: 1.0,
+            sharpen_masking: 0.0,
             crop_x: 0.0,
             crop_y: 0.0,
             crop_w: 1.0,
@@ -817,8 +825,8 @@ fn mip_count_for(w: u32, h: u32) -> u32 {
 }
 
 /// Floats in the display/histogram `Params` uniform (`pipeline_common.wgsl`):
-/// fourteen vec4s.
-const PARAMS_FLOATS: usize = 56;
+/// fifteen vec4s.
+const PARAMS_FLOATS: usize = 60;
 
 /// How far past the visible area a full-resolution window reaches on each
 /// side, as a fraction of that area: room to pan before it is rebuilt.
@@ -926,6 +934,9 @@ struct ImagePlane {
     /// so a zoomed-in view can be demosaiced at full resolution. None for a
     /// non-raw, which is already full resolution.
     sensor: Option<(wgpu::Texture, DemosaicUniform)>,
+    /// Decoded from a raw: the working image is half resolution, two
+    /// photosites per texel. False for a JPEG/TIFF/PNG, one pixel per texel.
+    raw: bool,
 }
 
 /// Part of the sensor demosaiced at full resolution, for panes that show the
@@ -1207,6 +1218,13 @@ impl Viewport {
     /// clear so the preview stays up during the decode.
     pub fn showing_preview(&self) -> bool {
         self.show_preview
+    }
+
+    /// True when the loaded image was decoded from a raw. A raw gets capture
+    /// sharpening by default; a JPEG/TIFF/PNG was finished (and usually
+    /// sharpened) by whatever made it, so it gets none.
+    pub fn is_raw(&self) -> bool {
+        self.image.as_ref().is_some_and(|i| i.raw)
     }
 
     pub fn resize(&mut self, width: u32, height: u32) {
@@ -1654,6 +1672,7 @@ impl Viewport {
             height: h,
             orientation,
             sensor: d.bayer_2x2.then(|| (bayer_tex, d.uniform)),
+            raw: true,
         });
         self.detail = None;
         self.detail_refused = None;
@@ -1800,7 +1819,7 @@ impl Viewport {
                 wgpu::BindGroupEntry { binding: 3, resource: self.histogram.buckets_buf.as_entire_binding() },
             ],
         }));
-        self.image = Some(ImagePlane { texture, view, width: w, height: h, orientation, sensor: None });
+        self.image = Some(ImagePlane { texture, view, width: w, height: h, orientation, sensor: None, raw: false });
         self.detail = None;
         self.detail_refused = None;
         self.show_preview = false;
@@ -2014,6 +2033,20 @@ impl Viewport {
     fn write_params(&self, orient: f32, sx: f32, sy: f32, preview: bool, aspect: f32, u: &PaneUniform) {
         let (view, outline, label, band, detail) = (u.view, u.outline, u.label, u.band, u.detail);
         let p = &self.params;
+        // Sharpening's radius is in photosites (pixels, for a non-raw), so it
+        // means the same at every zoom; the shader steps in texture
+        // coordinates, which span the working image, so convert here.
+        let (radius_u, radius_v) = match &self.image {
+            Some(img) => {
+                let per_texel = if img.raw { 2.0 } else { 1.0 };
+                (
+                    p.sharpen_radius / (img.width as f32 * per_texel),
+                    p.sharpen_radius / (img.height as f32 * per_texel),
+                )
+            }
+            None => (0.0, 0.0),
+        };
+        let sharpen_amount = if preview { 0.0 } else { p.sharpen_amount };
         // vig_grain.w is the preview flag: 1.0 makes the display shader blit the
         // (already-encoded) preview texture straight through, skipping grading.
         let preview_flag = if preview { 1.0 } else { 0.0 };
@@ -2062,6 +2095,8 @@ impl Viewport {
             band[0], band[1], band[2], band[3],
             // detail: the full-resolution window on the working image
             detail[0], detail[1], detail[2], detail[3],
+            // sharpen: amount, radius in texture coordinates (u, v), masking
+            sharpen_amount, radius_u, radius_v, p.sharpen_masking,
         ];
         self.queue.write_buffer(&self.params_buf, 0, bytemuck::cast_slice(&data));
     }
@@ -2445,6 +2480,168 @@ mod tests {
         let _ = display_pipeline(&device, wgpu::TextureFormat::Bgra8Unorm);
         let err = pollster::block_on(device.pop_error_scope());
         assert!(err.is_none(), "display pipeline failed validation: {err:?}");
+    }
+
+    /// Render the real display pipeline offscreen over a `w`×`h` grey image
+    /// (one value per pixel), at 1:1, with every edit neutral except
+    /// `sharpen` (amount, radius u, radius v, masking). Returns the linear
+    /// value of each output pixel (the shader's 2.2 encode undone).
+    fn render_grey(device: &wgpu::Device, queue: &wgpu::Queue, grey: &[f32], w: u32, h: u32, sharpen: [f32; 4]) -> Vec<f32> {
+        let format = wgpu::TextureFormat::Rgba16Float;
+        let (layout, pipeline) = display_pipeline(device, format);
+        let texture = |label, usage| {
+            device.create_texture(&wgpu::TextureDescriptor {
+                label: Some(label),
+                size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format,
+                usage,
+                view_formats: &[],
+            })
+        };
+        let img = texture("test-img", wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST);
+        let pixels: Vec<half::f16> =
+            grey.iter().flat_map(|&g| [g, g, g, 1.0]).map(half::f16::from_f32).collect();
+        queue.write_texture(
+            img.as_image_copy(),
+            bytemuck::cast_slice(&pixels),
+            wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(w * 8), rows_per_image: Some(h) },
+            wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+        );
+        let target = texture("test-target", wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC);
+        let no_detail = device
+            .create_texture(&wgpu::TextureDescriptor {
+                label: Some("test-no-detail"),
+                size: wgpu::Extent3d { width: 1, height: 1, depth_or_array_layers: 1 },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+            })
+            .create_view(&Default::default());
+        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            ..Default::default()
+        });
+
+        // Neutral Params, row by row as in pipeline_common.wgsl.
+        let mut p = [0.0f32; PARAMS_FLOATS];
+        p[2..4].copy_from_slice(&[1.0, 1.0]); // letterbox scale: fill
+        p[4] = 1.0; // orientation 1
+        p[28..32].copy_from_slice(&[0.0, 0.0, 1.0, 1.0]); // crop: whole frame
+        p[32..36].copy_from_slice(&[1.0, 0.0, w as f32 / h as f32, 0.0]); // geom: no straighten
+        p[36..40].copy_from_slice(&[0.0, 0.0, 1.0, 1.0]); // view: whole frame
+        p[56..60].copy_from_slice(&sharpen);
+        let params = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("test-params"),
+            size: (PARAMS_FLOATS * 4) as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        queue.write_buffer(&params, 0, bytemuck::cast_slice(&p));
+        let img_view = img.create_view(&Default::default());
+        let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("test-display-bind"),
+            layout: &layout,
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&img_view) },
+                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&sampler) },
+                wgpu::BindGroupEntry { binding: 2, resource: params.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(&no_detail) },
+            ],
+        });
+
+        let row_bytes = w * 8;
+        let padded = (row_bytes + 255) & !255;
+        let readback = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("test-readback"),
+            size: (padded * h) as u64,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let target_view = target.create_view(&Default::default());
+        let mut encoder = device.create_command_encoder(&Default::default());
+        {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("test-display"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &target_view,
+                    resolve_target: None,
+                    ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+            });
+            pass.set_pipeline(&pipeline);
+            pass.set_bind_group(0, &bind, &[]);
+            pass.draw(0..3, 0..1);
+        }
+        encoder.copy_texture_to_buffer(
+            target.as_image_copy(),
+            wgpu::TexelCopyBufferInfo {
+                buffer: &readback,
+                layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(padded), rows_per_image: Some(h) },
+            },
+            wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+        );
+        queue.submit([encoder.finish()]);
+        let slice = readback.slice(..);
+        slice.map_async(wgpu::MapMode::Read, |r| r.expect("map readback"));
+        device.poll(wgpu::PollType::Wait).expect("poll");
+        let mapped = slice.get_mapped_range();
+        let mut out = Vec::with_capacity((w * h) as usize);
+        for y in 0..h {
+            let row = &mapped[(y * padded) as usize..(y * padded + row_bytes) as usize];
+            for px in bytemuck::cast_slice::<u8, half::f16>(row).chunks_exact(4) {
+                out.push(px[0].to_f32().powf(2.2));
+            }
+        }
+        out
+    }
+
+    /// Sharpening puts a dark and a light band either side of an edge, leaves
+    /// flat areas alone, and with Masking spares a faint step (texture, noise)
+    /// while still sharpening a strong one.
+    #[test]
+    fn sharpening_crisps_edges_and_masking_spares_faint_ones() {
+        let Some((device, queue)) = gpu_device() else {
+            eprintln!("skipping: no DX12 adapter");
+            return;
+        };
+        let (w, h) = (32u32, 4u32);
+        // Columns 0-15 at 0.2, 16-31 at 0.6: a strong edge between 15 and 16.
+        let strong: Vec<f32> = (0..w * h).map(|i| if i % w < 16 { 0.2 } else { 0.6 }).collect();
+        let at = |img: &[f32], x: u32| img[(w + x) as usize]; // row 1
+        let one_px = [1.0 / w as f32, 1.0 / h as f32];
+
+        let plain = render_grey(&device, &queue, &strong, w, h, [0.0; 4]);
+        assert!((at(&plain, 15) - 0.2).abs() < 0.01 && (at(&plain, 16) - 0.6).abs() < 0.01, "amount 0 changes nothing");
+
+        let sharp = render_grey(&device, &queue, &strong, w, h, [1.0, one_px[0], one_px[1], 0.0]);
+        assert!(at(&sharp, 15) < 0.15, "dark side darker: {}", at(&sharp, 15));
+        assert!(at(&sharp, 16) > 0.65, "light side lighter: {}", at(&sharp, 16));
+        for x in [3, 28] {
+            assert!((at(&sharp, x) - at(&plain, x)).abs() < 0.01, "flat area at {x} untouched");
+        }
+
+        // A faint step (0.20 -> 0.21) beside the strong one, with Masking at 100.
+        let both: Vec<f32> = (0..w * h)
+            .map(|i| match i % w {
+                x if x < 8 => 0.2,
+                x if x < 16 => 0.21,
+                _ => 0.6,
+            })
+            .collect();
+        let plain = render_grey(&device, &queue, &both, w, h, [0.0; 4]);
+        let masked = render_grey(&device, &queue, &both, w, h, [1.0, one_px[0], one_px[1], 1.0]);
+        assert!((at(&masked, 8) - at(&plain, 8)).abs() < 0.003, "faint step spared: {} vs {}", at(&masked, 8), at(&plain, 8));
+        assert!(at(&masked, 16) > 0.65, "strong edge still sharpened: {}", at(&masked, 16));
     }
 
     /// Label glyph packing: six 4-bit codes per float, 15 marks the end, and
