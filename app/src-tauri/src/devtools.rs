@@ -1339,6 +1339,13 @@ mod tests {
         }
     }
 
+    /// A todo's status, from the first line of `dev_list_todo {id}` (the claim
+    /// lines below it name states too, so the whole text would not do).
+    fn status_of(w: &World, id: i64) -> String {
+        let t = w.ok("dev_list_todo", json!({"id": id}));
+        t.lines().next().and_then(|l| l.split(" | ").nth(1)).unwrap_or("").to_string()
+    }
+
     fn claim_id(reply: &str) -> i64 {
         reply.strip_prefix("Claim ").and_then(|s| s.split(':').next()).and_then(|n| n.parse().ok()).unwrap_or_else(|| panic!("no claim id in {reply}"))
     }
@@ -1384,19 +1391,19 @@ mod tests {
     fn todos_keep_the_old_numbers_and_take_their_status_from_claims() {
         let w = World::new("todos");
         let t = w.ok("dev_list_todo", json!({"id": 164}));
-        assert!(t.contains("Focus map") && t.contains("| open |"), "{t}");
-        let t = w.ok("dev_list_todo", json!({"id": 42}));
-        assert!(t.contains("| done |"), "a struck-through TODO.md item imports as done: {t}");
+        assert!(t.contains("Focus map"), "{t}");
+        assert_eq!(status_of(&w, 164), "open");
+        assert_eq!(status_of(&w, 42), "done", "a struck-through TODO.md item imports as done");
         let id = w.new_todo("A new thing\n\nwith detail");
         assert!(id > 170, "new todos continue after the imported numbers, got {id}");
 
         let wt = w.worktree("alpha");
         let c = claim_id(&w.ok("dev_create_claim", json!({"todo_id": id, "agent": "a1", "worktree_path": wt, "branch": "wt/alpha"})));
-        assert!(w.ok("dev_list_todo", json!({"id": id})).contains("claimed by a1"));
+        assert!(status_of(&w, id).starts_with("claimed by a1"));
         assert!(w.ok("dev_list_todo", json!({"status": "claimed"})).contains(&format!("#{id} |")));
         w.refused("dev_create_claim", json!({"todo_id": id, "agent": "a2", "worktree_path": wt, "branch": "wt/alpha"}), "already claimed");
         w.ok("dev_update_claim", json!({"id": c, "agent": "a1", "state": "done"}));
-        assert!(w.ok("dev_list_todo", json!({"id": id})).contains("| done |"));
+        assert_eq!(status_of(&w, id), "done");
         assert!(!w.ok("dev_list_todo", json!({})).contains(&format!("#{id} |")), "done drops out of the default list");
 
         let d = w.new_todo("Not wanted");
@@ -1418,7 +1425,7 @@ mod tests {
         w.refused("dev_update_claim", json!({"id": c, "agent": "someone-else", "state": "done"}), "only the claiming agent");
         w.refused("dev_update_claim", json!({"id": c, "agent": "agent-b", "state": "active"}), "Allowed from active: done, released");
         w.ok("dev_update_claim", json!({"id": c, "agent": "agent-b", "state": "released"}));
-        assert!(w.ok("dev_list_todo", json!({"id": a})).contains("| open |"), "a released claim leaves the todo open");
+        assert_eq!(status_of(&w, a), "open", "a released claim leaves the todo open");
         w.refused("dev_update_claim", json!({"id": c, "agent": "agent-b", "state": "done"}), "final");
         // Resuming is a new claim.
         let c2 = claim_id(&w.claim(a, "agent-b", &wt, "wt/beta").0);
