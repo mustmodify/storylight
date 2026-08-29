@@ -14,20 +14,18 @@ Code first; docs-only merges are lower priority.
 
 ## Code
 
-- `626776a` fixes for the 374ea76 review #1 #2 #3 #6: `decodes_as_raw` (raw
-  extension AND header; TIFFs no longer take the raw path), a purely relative
-  Masking edge, the sharpening default set at navigation, one
-  `RAW_SHARPEN_DEFAULT` pinned to `DEFAULT_RAW_SHARPEN`. Author: zoomres.
+(none waiting)
 
 ## Reviewed, findings being fixed
 
 Reviews are done. Each finding has an owner, but the fix hasn't landed yet. The owner
 deletes its line when the fix merges.
 
-
-
-
 `969ecaa`, `f34166d` and `a6e7ad5` (zoomres) were reviewed, and their findings are fixed in `f34166d` and `a6e7ad5`. The open notes are a window rebuild every ~150–200 photosites of drag (this belongs to #166), and an 8K 1:1 view falling back to the working image.
+
+`374ea76` and `626776a` (zoomres, sharpening) were reviewed, and the findings are fixed in `626776a`. Two notes are left for TODO #78:
+- The purely relative Masking edge (`max(blur, 1e-4)`) treats deep-shadow noise as edges, so Masking no longer spares it. Judge it on a real dark frame.
+- `ui/library.js` `RAW_EXTS` is an unpinned JS copy of ingest's list.
 
 ## Docs only
 
