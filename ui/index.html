@@ -1063,8 +1063,9 @@
        banner lives in #banners, so two can show at once without fighting over
        the one grid cell. In flow, not position:fixed, so no z-index tier. */
     #banners { grid-row: 2; min-width: 0; }
-    /* .red-notice: a waiting chore's resource has been red for 15 minutes, so
-       background work is on hold (tasks::red_notice, via health://tick). */
+    /* .red-notice: background work is on hold because the disk is nearly full,
+       or a waiting chore's resource has been red for 15 minutes
+       (tasks::red_notice, via health://tick). */
     .lr-warning, .red-notice {
       display: flex; gap: 10px; align-items: baseline;
       padding: 8px 14px; line-height: 1.45;
@@ -1198,7 +1199,7 @@
   </div>
   <div id="red-notice" class="red-notice" role="status" hidden>
     <span id="red-notice-text">FYI: machine has been low on resources for 15 minutes. I won't do needed background work until it's better.</span>
-    <button class="icon-btn" id="red-notice-close" title="Dismiss (it comes back if the machine goes low on resources again)">&times;</button>
+    <button class="icon-btn" id="red-notice-close" title="Dismiss (it comes back if the problem returns after clearing for 10 minutes)">&times;</button>
   </div>
   </div>
 

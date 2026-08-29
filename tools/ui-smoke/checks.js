@@ -768,7 +768,19 @@
       window.__SL_EMIT("health://tick", { score: 2.5, band: "green", redNotice: false });
       ok("red notice: hidden once the band leaves red", !shown());
       window.__SL_EMIT("health://tick", { score: 0.3, band: "red", redNotice: true });
-      ok("red notice: re-arms after it cleared, and shows again", shown());
+      ok("red notice: a brief clear doesn't undo the dismissal", !shown());
+      // Clear for 10 minutes (the clock is faked) re-arms it.
+      const realNow = Date.now;
+      try {
+        window.__SL_EMIT("health://tick", { score: 2.5, band: "green", redNotice: false });
+        const t = realNow();
+        Date.now = () => t + 10 * 60 * 1000;
+        window.__SL_EMIT("health://tick", { score: 2.5, band: "green", redNotice: false });
+      } finally {
+        Date.now = realNow;
+      }
+      window.__SL_EMIT("health://tick", { score: 0.3, band: "red", redNotice: true });
+      ok("red notice: re-arms after 10 minutes clear, and shows again", shown());
       window.__SL_EMIT("health://tick", { score: 2.5, band: "green", redNotice: false });
 
       // A nearly-full disk (JW 2026-08-23): same banner, JW's words.

@@ -193,19 +193,25 @@ listen("health://tick", (ev) => updateHealthPill(ev.payload));
 // The "background work is on hold" banner. Chores never run while the resource
 // they need is red (tasks::gate, JW 2026-08-23). When work is waiting, the tick
 // carries `redNotice: true` and `redReason`: "disk" (the disk is nearly full,
-// at once) or "busy" (low on resources for 15 minutes). Dismissable; it re-arms
-// once the notice clears or its reason changes, like the Lightroom banner below.
+// at once) or "busy" (low on resources for 15 minutes). Dismissable; a dismissal
+// lasts until the notice has stayed clear for RED_NOTICE_REARM_MS, or a
+// different reason comes up, so a brief clear doesn't bring it straight back.
 const RED_NOTICE_TEXT = {
   disk: "Disk is nearly full, can't continue.",
   busy: "FYI: machine has been low on resources for 15 minutes. I won't do needed background work until it's better.",
 };
+const RED_NOTICE_REARM_MS = 10 * 60 * 1000;
 let redNoticeDismissed = null; // the reason the user dismissed, if any
-function updateRedNotice(h) {
+let redNoticeClearSince = null; // when the notice last went clear, while dismissed
+function updateRedNotice(h, now = Date.now()) {
   const el = $("red-notice");
   if (!el) return;
   const on = !!(h && h.redNotice);
   const reason = on ? (h.redReason === "disk" ? "disk" : "busy") : null;
-  if (reason !== redNoticeDismissed) redNoticeDismissed = null;
+  if (reason) redNoticeClearSince = null;
+  else if (redNoticeClearSince === null) redNoticeClearSince = now;
+  const rearmed = !reason && now - redNoticeClearSince >= RED_NOTICE_REARM_MS;
+  if ((reason && reason !== redNoticeDismissed) || rearmed) redNoticeDismissed = null;
   const text = $("red-notice-text");
   if (text && reason) text.textContent = RED_NOTICE_TEXT[reason];
   el.hidden = !on || redNoticeDismissed !== null;

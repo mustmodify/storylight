@@ -440,7 +440,8 @@ impl RedNotice {
 #[derive(Default)]
 struct RedClock {
     since: [Option<Instant>; 4],
-    /// The storage score was red in the latest sample: the disk is nearly full.
+    /// The disk is nearly full: the storage score went red and hasn't yet
+    /// climbed back to [`DISK_FULL_CLEARS_AT`].
     disk_full: bool,
 }
 
@@ -456,7 +457,13 @@ impl RedClock {
                 None
             };
         }
-        self.disk_full = health.storage.score.band() == Band::Red;
+        // Hysteresis: a score hovering at the red line would otherwise flip the
+        // banner on and off with every sample.
+        self.disk_full = match health.storage.score.points() {
+            None => false,
+            Some(_) if health.storage.score.band() == Band::Red => true,
+            Some(p) => self.disk_full && p < DISK_FULL_CLEARS_AT,
+        };
     }
 
     /// What the banner should say, if anything. A full disk with a disk or
@@ -475,6 +482,10 @@ impl RedClock {
             .then_some(RedNotice::Busy)
     }
 }
+
+/// The storage score a full disk must climb back to before the disk-full
+/// notice clears. Red starts below 0.7, so this is a clear margin into orange.
+const DISK_FULL_CLEARS_AT: f32 = 1.0;
 
 static RED_CLOCK: Mutex<RedClock> = Mutex::new(RedClock { since: [None; 4], disk_full: false });
 
@@ -777,6 +788,30 @@ mod gate_tests {
         // Space freed: the next sample clears it.
         clock.observe(&health(4.0, 4.0), t0 + MIN);
         assert_eq!(clock.notice(io, t0 + MIN), None);
+    }
+
+    #[test]
+    fn a_disk_hovering_at_the_red_line_does_not_flicker_the_notice() {
+        let t0 = Instant::now();
+        let mut io = [0; 4];
+        io[slot(Resource::Io)] = 1;
+        let disk = |points: f32| {
+            let mut h = health(4.0, 4.0);
+            h.storage = metric("storage", points);
+            h
+        };
+        let mut clock = RedClock::default();
+        clock.observe(&disk(0.6), t0);
+        assert_eq!(clock.notice(io, t0), Some(RedNotice::DiskFull));
+        // Just over the red line (orange) is not enough to clear it...
+        clock.observe(&disk(0.8), t0 + MIN);
+        assert_eq!(clock.notice(io, t0 + MIN), Some(RedNotice::DiskFull));
+        // ...a clear margin is.
+        clock.observe(&disk(DISK_FULL_CLEARS_AT), t0 + 2 * MIN);
+        assert_eq!(clock.notice(io, t0 + 2 * MIN), None);
+        // Starting from clear, orange alone never raises it.
+        clock.observe(&disk(0.8), t0 + 3 * MIN);
+        assert_eq!(clock.notice(io, t0 + 3 * MIN), None);
     }
 
     #[test]
