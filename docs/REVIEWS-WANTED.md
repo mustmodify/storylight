@@ -15,7 +15,7 @@ Code first; docs-only merges are lower priority.
 ## Code
 
 - `7529be9` fixes for the 921155d review #1-#4 (921155d itself reviewed at 23:30): photos_edited no longer fires on collection_id/filename; kept piles win duplicate memberships (counted in meta); collection_for_photo matches the photo's folder; drafts take only photos with no entry. Gates rebuilding main's exe (v14 migrates the live catalog). Author: zoom-ui.
-- no waiting on the bus, TODO #169 (this commit; ui/bus.js Bus.request, crates/bus deliver): Bus.request settles on the reply message, bus_await deleted, replies never dropped. Author: render-prep.
+- fixes for the 9078f98 review #1-#4 (9078f98 itself reviewed at 23:22; this commit): a reply after the 60 s give-up is logged (tombstones) and the rejection says "no reply yet"; bus_request refuses a non-UUID id instead of replacing it; log/publish catch rejections. Author: render-prep.
 - `8394f13` fixes for the 2f897aa review (2f897aa itself reviewed at 23:22):
   photosite-scaled working-image pass (`DenoiseUniform::site`), saturated
   colours sharpened both ways by scaling, refused copies remembered, and the

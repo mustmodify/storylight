@@ -94,16 +94,50 @@ pub fn bus_publish(topic: String, payload: Option<Value>) {
 /// reply, carrying `reply_to` = this id, reaches the UI over the bridge like
 /// any backend message, and `Bus.request` settles on it.
 ///
-/// `id`, when given, becomes the request's id: the UI mints it so it is
-/// listening for the reply before the request exists, and a fast reply can't
-/// arrive first. Deliberately a *synchronous* command — Tauri runs those on
-/// one thread in the order the UI sent them, which is what keeps "P then X" on
-/// a frame arriving at the receiver as P then X. It only queues the request.
+/// `id` becomes the request's id: the UI mints it so it is listening for the
+/// reply before the request exists, and a fast reply can't arrive first. It
+/// must be a UUID, because it is stored as the change's message id (history,
+/// last_change), which never recurs; anything else is refused, so the UI
+/// fails at once rather than waiting on an id that will never be replied to.
+/// Deliberately a *synchronous* command — Tauri runs those on one thread in
+/// the order the UI sent them, which is what keeps "P then X" on a frame
+/// arriving at the receiver as P then X. It only queues the request.
 #[tauri::command]
-pub fn bus_request(topic: String, payload: Option<Value>, id: Option<String>) -> Result<String, String> {
-    let mut msg = Message::frontend(topic, payload.unwrap_or(Value::Null));
-    if let Some(id) = id.filter(|s| !s.is_empty() && s.len() <= 64) {
-        msg.id = id;
+pub fn bus_request(topic: String, payload: Option<Value>, id: String) -> Result<String, String> {
+    if !is_uuid(&id) {
+        return Err(format!("bus request {topic}: id {id:?} is not a UUID"));
     }
+    let mut msg = Message::frontend(topic, payload.unwrap_or(Value::Null));
+    msg.id = id;
     bus().request(msg).map_err(|e| e.to_string())
+}
+
+/// The 8-4-4-4-12 hex form `crypto.randomUUID()` produces.
+fn is_uuid(s: &str) -> bool {
+    let b = s.as_bytes();
+    b.len() == 36
+        && b.iter().enumerate().all(|(i, c)| match i {
+            8 | 13 | 18 | 23 => *c == b'-',
+            _ => c.is_ascii_hexdigit(),
+        })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_uuid_is_an_id() {
+        assert!(is_uuid("3f2b8c1e-9a4d-4e6f-8b2a-0c1d2e3f4a5b"));
+        assert!(!is_uuid(""));
+        assert!(!is_uuid("18f3a2b-4c5d6e7f8")); // the old fallback's shape
+        assert!(!is_uuid("3f2b8c1e-9a4d-4e6f-8b2a-0c1d2e3f4a5g"));
+        assert!(!is_uuid("3f2b8c1e9a4d-4e6f-8b2a-0c1d2e3f4a5b-"));
+    }
+
+    #[test]
+    fn a_bad_id_is_refused_not_replaced() {
+        let e = bus_request("nobody/listens".into(), None, "not-a-uuid".into()).unwrap_err();
+        assert!(e.contains("not a UUID"), "{e}");
+    }
 }

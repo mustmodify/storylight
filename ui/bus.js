@@ -34,23 +34,40 @@
   // A reply this late is logged; this late, the request fails visibly.
   const REPLY_SLOW_MS = 10000;
   const REPLY_GIVE_UP_MS = 60000;
+  // Requests given up on, by id -> { topic, sent }, so a reply that still
+  // arrives is logged rather than dropped unseen. The receiver may well have
+  // done the work; the change it announces refreshes the screen as usual.
+  const givenUp = new Map();
+  const GIVEN_UP_KEEP = 100;
 
+  // A random (v4) UUID. Rust refuses any other id: it becomes the change's
+  // message id. randomUUID exists only in a secure context, getRandomValues
+  // everywhere.
   function newId() {
-    if (window.crypto && typeof window.crypto.randomUUID === "function") return window.crypto.randomUUID();
-    return `${Date.now().toString(16)}-${Math.random().toString(16).slice(2)}`;
+    if (typeof crypto.randomUUID === "function") return crypto.randomUUID();
+    const b = crypto.getRandomValues(new Uint8Array(16));
+    b[6] = (b[6] & 0x0f) | 0x40;
+    b[8] = (b[8] & 0x3f) | 0x80;
+    const h = Array.from(b, (x) => x.toString(16).padStart(2, "0")).join("");
+    return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20)}`;
   }
 
   function log(level, msg) {
-    try {
-      invoke("log_ui", { level, msg });
-    } catch (_) {
-      /* logging must never throw */
-    }
+    // invoke rejects rather than throws; logging must never surface an error.
+    invoke("log_ui", { level, msg }).catch(() => {});
   }
 
   // Settle the request a reply answers, if this message is one.
   function settle(msg) {
-    const p = msg.reply_to && pending.get(msg.reply_to);
+    if (!msg.reply_to) return;
+    const late = givenUp.get(msg.reply_to);
+    if (late && (msg.topic === `${late.topic}/done` || msg.topic === `${late.topic}/failed`)) {
+      givenUp.delete(msg.reply_to);
+      const s = Math.round((Date.now() - late.sent) / 1000);
+      log("warn", `bus request ${late.topic} (${msg.reply_to}): late reply ${msg.topic} after ${s} s`);
+      return;
+    }
+    const p = pending.get(msg.reply_to);
     if (!p) return;
     if (msg.topic === `${p.topic}/done`) p.finish(true, msg.payload);
     else if (msg.topic === `${p.topic}/failed`) p.finish(false, (msg.payload && msg.payload.error) || "failed");
@@ -98,11 +115,8 @@
       // message without waiting on the round trip, and the backend bridge will
       // not echo a frontend-origin message back to us.
       dispatch({ topic: String(topic), payload, origin: "frontend" });
-      try {
-        invoke("bus_publish", { topic: String(topic), payload });
-      } catch (_) {
-        /* the UI must never throw on a publish */
-      }
+      // The UI must never surface an error from a publish.
+      invoke("bus_publish", { topic: String(topic), payload }).catch(() => {});
     },
 
     /// Send a request — work that must happen, done by the one receiver for
@@ -111,10 +125,12 @@
     /// waits for the answer: the returned promise settles when the receiver's
     /// reply message arrives, with its payload, or rejects with its error. The
     /// caller may ignore it if it only needs the send to happen. No reply in
-    /// 10 s is logged; none in 60 s rejects, and is logged as an error.
+    /// 10 s is logged; none in 60 s rejects with "no reply yet" (the work may
+    /// still finish, and a reply after that is logged).
     request(topic, payload = null) {
       const t = String(topic);
       const id = newId();
+      const sent = Date.now();
       // Listening before the request exists, so even an instant reply is heard.
       const settled = new Promise((resolve, reject) => {
         const slow = setTimeout(
@@ -123,8 +139,10 @@
         );
         const giveUp = setTimeout(() => {
           pending.delete(id);
+          givenUp.set(id, { topic: t, sent });
+          if (givenUp.size > GIVEN_UP_KEEP) givenUp.delete(givenUp.keys().next().value);
           log("error", `bus request ${t} (${id}): no reply after ${REPLY_GIVE_UP_MS / 1000} s; giving up`);
-          reject(`no reply to ${t} after ${REPLY_GIVE_UP_MS / 1000} s`);
+          reject(`no reply to ${t} yet after ${REPLY_GIVE_UP_MS / 1000} s; it may still finish`);
         }, REPLY_GIVE_UP_MS);
         pending.set(id, {
           topic: t,

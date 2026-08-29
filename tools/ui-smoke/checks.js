@@ -782,6 +782,23 @@
       );
       await new Promise((r) => setTimeout(r, 50));
       ok("a request with no reply yet stays pending (it isn't answered by a wait)", !settledEarly);
+
+      // The give-up, with the clock shortened: the rejection says "no reply
+      // yet", and a reply after it is logged, not dropped (review of 9078f98).
+      const realTimeout = window.setTimeout;
+      window.setTimeout = (fn, ms, ...a) => realTimeout(fn, Math.min(ms || 0, 20), ...a);
+      const n1 = window.__SL_CALLS.length;
+      let gaveUp = null;
+      const late = Bus.request("test/silent").catch((e) => (gaveUp = e));
+      window.setTimeout = realTimeout;
+      await late;
+      ok("giving up says 'no reply yet', not failure", /yet/.test(String(gaveUp)), String(gaveUp));
+      const lateReq = window.__SL_CALLS.slice(n1).find((c) => c.cmd === "bus_request");
+      ok("...and the id is a UUID", /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(lateReq && lateReq.args.id), lateReq && lateReq.args.id);
+      const n2 = window.__SL_CALLS.length;
+      window.__SL_EMIT("bus://message", { topic: "test/silent/done", reply_to: lateReq.args.id, payload: null, origin: "backend" });
+      const logged = window.__SL_CALLS.slice(n2).find((c) => c.cmd === "log_ui");
+      ok("a reply after the give-up is logged", !!logged && /late reply/.test(logged.args.msg), JSON.stringify(logged && logged.args));
       window.__SL_BUS_FAIL = {};
       window.__SL_BUS_SILENT = {};
     } catch (e) {
