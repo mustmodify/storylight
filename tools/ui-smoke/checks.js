@@ -711,6 +711,33 @@
       results.push({ name: "Settings over Develop (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
+    // --- Settings > Advanced: developer mode ---------------------------------
+    try {
+      if (settings == null) settings = { library_root: "", folder_template: "", gap_secs: 3600 };
+      const calls = (cmd) => window.__SL_CALLS.filter((c) => c.cmd === cmd);
+      const asked = calls("dev_settings_get").length;
+      openSettings();
+      await wait(0);
+      ok("Settings reads the developer settings when it opens", calls("dev_settings_get").length === asked + 1);
+      ok("developer mode shows off by default", document.getElementById("dev-mode").checked === false);
+      ok("an empty worktree folder shows where it resolves to",
+        document.getElementById("dev-wt-root").placeholder === "C:/Users/jw/storylight-wt",
+        document.getElementById("dev-wt-root").placeholder);
+      document.getElementById("dev-mode").checked = true;
+      document.getElementById("dev-max-builds").value = "7";
+      const saved = calls("dev_settings_save").length;
+      document.getElementById("settings-save").click();
+      for (let i = 0; i < 50 && calls("dev_settings_save").length === saved; i++) await wait(10);
+      const sent = calls("dev_settings_save").slice(-1)[0];
+      ok("Save sends developer mode on", sent && sent.args.settings.dev_mode === true, JSON.stringify(sent));
+      ok("Save caps builds at once at 3", sent && sent.args.settings.max_builds === 3, JSON.stringify(sent));
+      const dialog = document.getElementById("settings");
+      if (dialog.open) dialog.close();
+      suspendViewportForOverlay(false, "settings");
+    } catch (e) {
+      results.push({ name: "developer mode settings (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
     // --- the one preload-then-swap loader (review #40) --------------------
     try {
       const png1x1 = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";

@@ -1362,6 +1362,23 @@
         (<code>~/.claude.json</code>, backed up first) and <code>~/.claude/skills/storylight*</code>.
         Takes effect next time Claude Code starts.</div>
     </div>
+    <div class="field">
+      <div class="checkline">
+        <input type="checkbox" id="dev-mode" />
+        <label for="dev-mode" style="margin:0">Developer mode
+          <small>For building Storylight itself. Adds the <code>dev_</code> tools to the MCP server: the
+            repo's todo list, claims on todos, status updates and the build lease that the Claude sessions
+            working on this code share. A Claude session sees them if this was on when it started.</small>
+        </label>
+      </div>
+      <label for="dev-repo">Repo folder</label>
+      <input type="text" id="dev-repo" />
+      <label for="dev-wt-root" style="margin-top:6px">Worktree folder (claims must name a worktree inside it)</label>
+      <input type="text" id="dev-wt-root" />
+      <label for="dev-max-builds" style="margin-top:6px">Builds at once (the build lease)</label>
+      <input type="number" id="dev-max-builds" min="1" max="3" style="max-width:120px" />
+      <div class="dest" id="dev-paths" style="margin-top:6px"></div>
+    </div>
     <div class="dialog-actions">
       <button class="btn" id="settings-cancel">Cancel</button>
       <button class="primary" id="settings-save">Save</button>

@@ -239,6 +239,14 @@ let an assistant reorganise stacks through the same `pile/update` and
 history (or, given a photo, its Develop history) — every assistant write lists
 as "assistant" there. All hosted in the running app (`app/src-tauri/src/mcp.rs`).
 
+**Developer mode** (Settings > Advanced, off by default; 2026-08-29) adds `dev_`
+tools for the Claude sessions building Storylight: the repo's todo list (which
+replaced TODO.md, ids kept), claims on todos, status updates, the build lease
+and schema-number claims, with JW's rules enforced (CONTRIBUTING section 2).
+While it is off they are neither listed nor callable. Their data is a separate
+SQLite file, `storylight-dev.sqlite` in the repo's `.git` folder, never the
+photo catalog (`app/src-tauri/src/devtools.rs`). Not yet tried in the app.
+
 ### Develop (`crates/pipeline`, `ui/develop.js`)
 
 The Phase 0 walking skeleton, now proven: a native Win32 child window inside the
@@ -395,7 +403,13 @@ It **counts toward the score** (JW, 2026-08-29): the blown-area rubrics
 (so acceptability is the weakest of soft and blown) and cap the rank's exposure
 sub-score. A frame without the measurement is not penalised. Every grade the
 Analysis view shows comes from a rubric (`crates/library/src/rubric`): a rubric
-takes a value with its unit and returns a 0-4 score, and holds no measurement.
+takes a value with its unit and returns a 0-4 score, and holds no measurement. The
+exposure, contrast, colour and sharpness-ramp sub-scores (`rubric/tone.rs`,
+`rubric/sharpness.rs`) and the A-F letter (`Score::letter`, also used by the MCP
+tools) live there too; `tone::measure` returns the raw numbers (clipped shares,
+mean and spread of brightness, colourfulness).  The analysis record still stores
+the scored tone sub-scores, so changing a tone rubric needs an `ANALYSIS_VERSION`
+bump.
 
 ## State on disk
 

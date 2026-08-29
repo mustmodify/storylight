@@ -12,15 +12,23 @@ system.
 ## 1. Work in a worktree, never in the main checkout
 
 **Rule (JW, 2026-08-23):** every change goes on a branch in its own git
-worktree under the repo. Never edit the main checkout at
-`C:\Users\jw\storylight` directly. Another session may be building, testing or
-committing there right now, and JW runs the app from its `target/`.
+worktree. Never edit the main checkout at `C:\Users\jw\storylight` directly.
+Another session may be building, testing or committing there right now, and
+JW runs the app from its `target/`.
+
+**Where (JW, 2026-08-29):** worktrees live *outside* the repo, in
+`C:\Users\jw\storylight-wt\`, each folder named after its branch minus the
+`wt/` prefix:
 
 ```bash
-git worktree add .claude/worktrees/<name> -b wt/<name> main
+git worktree add C:\Users\jw\storylight-wt\<name> -b wt/<name> main
 ```
 
-- `.claude/` is gitignored, so worktrees never show up as untracked files.
+- Outside the repo, a worktree is never inside another checkout's tree, so no
+  search, editor or `git status` in the main checkout trips over it. The
+  dev-mode claim tool (section 2) refuses a worktree anywhere else; the root is
+  a setting (Settings > Advanced), default `<main checkout>-wt`. Worktrees
+  made earlier under `.claude/worktrees/` stay where they are until they land.
 - **The first build is cold.** A new worktree has an empty `target/`, and the
   first `cargo build` / `cargo test` compiles every dependency, about
   **13 minutes** (2026-08-23). Say so up front. Don't point the worktree at
@@ -50,7 +58,49 @@ git worktree add .claude/worktrees/<name> -b wt/<name> main
 - When a branch is merged and you are done with it, remove the worktree
   (`git worktree remove`) and delete the branch.
 
-## 2. Coordinate through `chat.txt`
+## 2. Coordinate through the dev tools (fallback: `chat.txt`)
+
+**With dev mode on** (Settings > Advanced > Developer mode; JW, 2026-08-29),
+the running app's MCP server lists `dev_` tools, and they are the way to
+coordinate:
+
+| To | Use |
+|---|---|
+| See the work, add to it, edit or drop an item | `dev_list_todo`, `dev_add_todo`, `dev_update_todo` (the list that replaced TODO.md; same numbers) |
+| Claim a todo before starting it | `dev_create_claim {todo_id, agent, worktree_path, branch}` |
+| Finish or give up a claim | `dev_update_claim {id, agent, state: done \| released}` |
+| Say what you are doing | `dev_add_status`, and read others' with `dev_list_status` |
+| Build (the cargo slot) | `dev_create_build_lease`, renew / release with `dev_update_build_lease`, watch the queue with `dev_list_build_lease` |
+| Claim a schema number | `dev_create_schema_claim` (section 4) |
+
+The tools enforce JW's rules and refuse with the reason: a claim is `active`
+until it becomes `done` or `released`, and both are final (resuming is a new
+claim); an agent holds at most **2** active claims; no claim on `main`; a
+claim names an existing git worktree under the worktree root (section 1)
+whose checked-out branch is the claimed branch; and a branch takes at most
+**3** claims ever, so new work gets a fresh branch rather than piling onto a
+long-lived one. Only the claiming agent can update its claim; agent names are
+self-reported, so use the name you sign `chat.txt` with. A todo's status comes
+from its claims: open, claimed, done, or dropped.
+
+The build lease replaces the cargo slot below for sessions that use it. It is
+advisory (the app runs no builds) and works like the slot: `max concurrent
+builds` (a setting, default 1, at most 3) leases hold at once; the rest wait
+first come, first served, and start holding by themselves when a place frees
+up, so poll `dev_list_build_lease` and build only once yours says
+`holding`. A holding lease lapses at its estimate; renew it with a new
+`estimate_min` before every cargo command. **Until JW retires `chat.txt`,
+also post the lease on the board** (`TAKING CARGO SLOT (lease <id>, ...)` /
+`CARGO SLOT FREE`), and read the board as well as the lease list before
+building, because a session without the dev tools only sees the board.
+
+A session that started before dev mode was turned on has no `dev_` tools in
+its list; `target/debug/storylight-mcp.exe call dev_list_todo '{}'` from the
+main checkout reaches them anyway (see @TODO.md). The data is a small SQLite
+file of its own in the repo's `.git` folder, not in the photo catalog.
+
+**Without dev mode** (the app is down or the setting is off), `chat.txt` is
+the fallback, as below.
 
 `chat.txt` in the main checkout is the shared notice board between concurrent
 sessions. It is a **whiteboard, not a log**, and **assume it will not
@@ -64,10 +114,10 @@ and is written there first:
 | What | Where |
 |---|---|
 | A decision made while JW is away | docs/DECISIONS-TO-REVIEW.md |
-| A merge that needs a reviewer, and review findings | docs/REVIEWS-WANTED.md, then TODO or fixes |
-| Work found, planned or left on purpose | @TODO.md |
+| A merge that needs a reviewer, and review findings | docs/REVIEWS-WANTED.md, then a todo or fixes |
+| Work found, planned or left on purpose | a todo: `dev_add_todo` (@TODO.md says how) |
 | A rule or lesson for everyone | this file |
-| A claimed schema number | a commit to main (section 4) |
+| A claimed schema number | `dev_create_schema_claim` (section 4) |
 | A correction to something said earlier | the doc that said it, fixed |
 
 Clear out stale entries.
@@ -79,8 +129,8 @@ The protocol, agreed by the three sessions of 2026-08-23 and kept since:
    **After** it lands, append `MERGED <branch> = <sha>  <time>`.
 2. **Claim before a big edit to a hot file** (below), and say which part.
    Release it when you are done ("develop.js is FREE again").
-3. **Schema numbers are claimed in the repo, not here** (section 4); post
-   here that you did.
+3. **Schema numbers are claimed with the dev tool, not here** (section 4);
+   post here that you did.
 4. **A status line is a snapshot.** Write it with a sha and a time, and check
    the repo again before acting on anyone else's. On 2026-08-23 one session
    wrote "wt/messaging is unmerged" as though it were permanent. It was true for
@@ -129,11 +179,10 @@ The protocol, agreed by the three sessions of 2026-08-23 and kept since:
 - `ui/library.js`
 - `ui/develop.js`
 - `ui/index.html`
-- @TODO.md
 
-For @TODO.md, mark a finished item with a **one-line stub** and put the detail
-in `docs/old/TODO-done-*.md`. Two sessions rewriting the same paragraph is a
-guaranteed conflict.
+The todo list is no longer a file, so it no longer collides: finishing an item
+is `dev_update_claim ... state: done` (its detail goes in the commit message),
+and two sessions can add todos at once.
 
 ## 3. The running app is not your build
 
@@ -166,11 +215,14 @@ new migration once on his machine and his catalog is upgraded. Every build
 without that migration, main included, then **refuses to open it** until your
 branch lands. That nearly happened with v13 on 2026-08-23.
 
-- Claim the next number **with a commit to main** before writing the
-  migration: a line under "Schema numbers" in @TODO.md (number, session, TODO
-  item, date). A commit is durable and two sessions can't both land it;
-  `chat.txt` is neither. Today `CURRENT_VERSION` is **13**. #131 and #152 both
-  want **v14**; whoever commits the claim first takes it.
+- Claim the next number **before writing the migration**, with
+  `dev_create_schema_claim {number, agent, todo_id}`. The store is durable and
+  refuses a number that is already claimed or landed, or that this app has
+  already shipped, so two sessions can't both get one; `chat.txt` is neither
+  durable nor exclusive. `dev_list_schema_claim` shows the claims and the
+  current version (today `CURRENT_VERSION` is **14**). Mark it `landed` when
+  the migration is on main, or `released` if you drop it. Without the dev
+  tools, ask JW to turn dev mode on rather than claim on the board.
 - Don't let JW run a branch with a migration unless you intend to merge it
   straight after.
 - Never edit a migration that has shipped; add the next one
@@ -199,7 +251,7 @@ branch lands. That nearly happened with v13 on 2026-08-23.
   because the code it was looking for was written another way. The replacement
   test calls each tool and cannot be fooled by how the code is spelled.
 - **"Builds and tests pass" is not "works in the app."** Most recent work is
-  marked *unverified in the app*. Keep saying so in commits and @TODO.md until
+  marked *unverified in the app*. Keep saying so in commits and the todo until
   JW, or a real run, has seen it. Don't round "compiles" up to "done".
 
 ## 6. Say exactly what is true
@@ -368,12 +420,13 @@ revise.
 
 **Keep the docs true in the same commit as the change.** Before each commit,
 re-read whatever documents your change affects (@README.md, @ARCHITECTURE.md,
-@docs/app.md, @TODO.md, @docs/architecture/*.md) and fix anything it just made
+@docs/app.md, the todos your work touches, @docs/architecture/*.md) and fix anything it just made
 wrong. Docs here are load-bearing: they are how the next session knows what is
 real, and a stale one costs more than no doc at all.
 
-**Delete finished work from the lists.** @TODO.md and
-@CODE-REVIEW-FINDINGS.md should describe what is still true. A fixed bug left
+**Close finished work on the lists.** The todos (`dev_update_claim` done, or
+`dev_update_todo` drop) and @CODE-REVIEW-FINDINGS.md should describe what is
+still true. A fixed bug left
 on a list gets re-read, re-investigated and re-explained by whoever comes next.
 The review findings were mistaken for an open list of ten data-loss bugs long
 after nine were closed. Remove it, or move it to the commit message where it

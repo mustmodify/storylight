@@ -14,7 +14,8 @@
 //!     answering here we stay connected and pick the pipe up the moment the app
 //!     appears, mid-session.
 //!   * `tools/list` *only while the app is down* — a static fallback copy of the
-//!     app's schemas, so the tools are visible and callable the instant the app
+//!     app's schemas (less the `dev_` tools, which the app lists only in dev
+//!     mode), so the tools are visible and callable the instant the app
 //!     comes up. When the app is up we forward the real list; and on the first
 //!     forward after a down spell we send `notifications/tools/list_changed`, which
 //!     Claude Code honors mid-session, so the fallback is replaced by the app's own
@@ -65,6 +66,22 @@ const APP_DOWN: &str = "Storylight is not running. Open the Storylight app and t
 /// and a `tools/list_changed` notification refreshes the client off this the first
 /// time the app answers.
 const TOOLS_FALLBACK: &str = include_str!("../tools.json");
+
+/// The fallback list, without the `dev_` tools: only the app knows whether
+/// dev mode is on, and it is off by default. When the app answers, the
+/// list_changed refresh brings them in if it is on.
+fn fallback_tools() -> Value {
+    let tools: Value = serde_json::from_str(TOOLS_FALLBACK).expect("tools.json is valid JSON");
+    Value::Array(
+        tools
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|t| !t["name"].as_str().unwrap_or("").starts_with("dev_"))
+            .cloned()
+            .collect(),
+    )
+}
 
 /// A duplex connection to the app's pipe: a buffered reader for line-framed replies
 /// and a second handle to write requests.
@@ -394,9 +411,7 @@ fn relay() {
                 Err(_) => match method {
                     "tools/list" => {
                         owes_refresh = true;
-                        let tools: Value = serde_json::from_str(TOOLS_FALLBACK)
-                            .expect("tools.json is valid JSON");
-                        reply(&mut out, &id, json!({ "tools": tools }));
+                        reply(&mut out, &id, json!({ "tools": fallback_tools() }));
                     }
                     // A tool call while down is tool output, not a protocol error,
                     // so the model reads the reason and can retry once the app is up.
@@ -432,6 +447,36 @@ mod tests {
         for t in tools.as_array().unwrap() {
             assert!(t["name"].is_string() && t["description"].is_string() && t["inputSchema"].is_object());
         }
+    }
+
+    /// JW's naming rule: lowercase letters, digits and underscores, at most 40
+    /// characters. Clients qualify a name as mcp__<server>__<tool> and some
+    /// (Codex) cap the whole at 64.
+    #[test]
+    fn every_tool_name_is_lowercase_snake_and_short() {
+        let tools: Value = serde_json::from_str(TOOLS_FALLBACK).unwrap();
+        let mut seen = std::collections::HashSet::new();
+        for t in tools.as_array().unwrap() {
+            let name = t["name"].as_str().unwrap();
+            assert!(
+                !name.is_empty() && name.bytes().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'_'),
+                "{name:?} must match ^[a-z0-9_]+$"
+            );
+            assert!(name.len() <= 40, "{name:?} is {} characters; the limit is 40", name.len());
+            assert!(seen.insert(name), "{name:?} is listed twice");
+        }
+    }
+
+    /// While the app is down the relay can't know whether dev mode is on, so
+    /// its fallback list leaves the dev_ tools out (dev mode is off by default).
+    #[test]
+    fn the_fallback_list_hides_dev_tools() {
+        let all: Value = serde_json::from_str(TOOLS_FALLBACK).unwrap();
+        assert!(all.as_array().unwrap().iter().any(|t| t["name"].as_str().unwrap().starts_with("dev_")));
+        let shown = fallback_tools();
+        let shown = shown.as_array().unwrap();
+        assert!(shown.iter().all(|t| !t["name"].as_str().unwrap().starts_with("dev_")));
+        assert!(shown.iter().any(|t| t["name"] == "list_collections"));
     }
 }
 

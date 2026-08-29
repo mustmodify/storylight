@@ -6,6 +6,7 @@
 
 mod applog;
 mod bus_bridge;
+mod devtools;
 mod health;
 mod mcp;
 mod mutations;
@@ -1262,6 +1263,24 @@ fn keymap_set(cat: tauri::State<'_, CatalogState>, json: String) -> Result<(), S
     cat.0.meta_set("keymap", &json).map_err(|e| e.to_string())
 }
 
+/// Dev mode's settings for Settings > Advanced, with the folders they resolve
+/// to (or why they don't). Runs git once, so off the window's thread.
+#[tauri::command(async)]
+fn dev_settings_get(cat: tauri::State<'_, CatalogState>) -> devtools::SettingsView {
+    devtools::view(&cat.0)
+}
+
+/// Save dev mode's settings and return the new view. `max_builds` is clamped
+/// to 1..=3. MCP sessions see the change on their next tools/list or call.
+#[tauri::command(async)]
+fn dev_settings_save(
+    cat: tauri::State<'_, CatalogState>,
+    settings: devtools::DevSettings,
+) -> Result<devtools::SettingsView, String> {
+    devtools::save_settings(&cat.0, &settings)?;
+    Ok(devtools::view(&cat.0))
+}
+
 /// Where the user was in the Library last time, as opaque JSON the front end
 /// defines (#112). Library state was in memory only, so a restart always
 /// dropped you at the root even if you had been three thousand frames deep in
@@ -1678,6 +1697,8 @@ fn main() {
             claude_code_setup,
             keymap_get,
             keymap_set,
+            dev_settings_get,
+            dev_settings_save,
             ui_location_get,
             ui_location_set,
             tasks_list,

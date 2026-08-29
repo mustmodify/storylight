@@ -27,6 +27,16 @@ Two places, both required:
    that pulls arguments with the `text` / `int` / `strings` closures. The test
    `every_listed_tool_is_dispatched` fails if a listed tool has no arm.
 
+**Names** are lowercase letters, digits and `_` only, at most 40 characters
+(JW, 2026-08-29: clients qualify a name as `mcp__<server>__<tool>`, and Codex
+caps that at 64). `every_tool_name_is_lowercase_snake_and_short` in the relay
+crate checks every entry.
+
+**Dev-mode tools** start with `dev_`. The app lists them only while
+Developer mode is on, the relay's while-the-app-is-down list never does, and
+their handlers live in @app/src-tauri/src/devtools.rs (one `tools/call` arm
+routes every `dev_` name there), with behavioural tests in the same file.
+
 A handler's `Err(String)` becomes tool output with `isError: true` — the model
 reads it and adapts — so write errors as instructions ("No stack with id X. Use
 list_catalog_sheets."), not codes.
