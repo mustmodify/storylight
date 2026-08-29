@@ -356,6 +356,47 @@ Refreshed once immediately on open, then debounced ~150 ms after slider
 changes settle — separately from `set_params`'s per-drag-tick render, since a
 GPU readback is too costly to do on every frame of a drag.
 
+### Analysis (`crates/library/src/presenter.rs`, `ui/analysis.js`)
+
+A header tab beside Develop that lists every value Storylight measures or
+derives about the open photo, graded or not, as `name | value (unit) | grade`
+in collapsible sections. The photo is the one Develop has open
+(`developContext`; the arrow keys step the same pile) shown as a plain 1024 px
+thumbnail, and the panel reuses Develop's card styling. Going back to Develop
+opens the frame Analysis stepped to.
+
+The report is built in Rust: `FrameFacts` gathers one frame once (the
+`analysis::measure` record, the rank sub-scores, the issues, the derived tags,
+and the catalog's flag, label, EXIF facts and decode error through
+`Catalog::photo_record`), and each `SectionPresenter` (`id`, `title`,
+`applies`, `present`) turns it into a `Section` of `Row`s. The UI draws the
+report without knowing any section, so a new section or row is a change to
+`presenter.rs` only. Sections today: Light (overall light, blown out, crushed
+and dark), Detail, Colour, Shot, In your library, Quality summary. The command
+is `photo_analysis(path)` (async); the same report is the MCP tool
+`get_frame_analysis`. A value nothing grades, or that could not be measured,
+shows a dash.
+
+Not built, so not shown: light by zone, "percentage sharp" (waits on the focus
+map, TODO #164), and subject sections such as person or building (they wait on
+an object detector; `FrameFacts.subjects` is empty until one exists).
+
+**Blown area** (`crates/library/src/blown.rs`): `ImageStats.clip_high` is one
+whole-frame fraction (luma >= 251) and only tags `blown-highlights` at 5%.
+`BlownArea` adds the near-white fraction (luma >= 235) and the largest
+4-connected blown and near-white regions, measured on the 512 px stats image of
+the camera's embedded preview (not the raw) in the same decode. It is an
+optional field of the analysis record; `ANALYSIS_VERSION` did not change, so a
+record without it is not out of date, it is filled in by the next chore that
+reaches the frame (the standard chores ask for it with sharpness and stats: one
+more decode, once per frame, when a collection first opens after this change).
+It **counts toward the score** (JW, 2026-08-29): the blown-area rubrics
+(`crates/library/src/rubric/blown.rs`) give a "blown" issue in `frame_issues`
+(so acceptability is the weakest of soft and blown) and cap the rank's exposure
+sub-score. A frame without the measurement is not penalised. Every grade the
+Analysis view shows comes from a rubric (`crates/library/src/rubric`): a rubric
+takes a value with its unit and returns a 0-4 score, and holds no measurement.
+
 ## State on disk
 
 | What | Where |

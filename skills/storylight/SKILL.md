@@ -25,7 +25,7 @@ the Storylight repo.
 - **Scores** are one 0-4 report-card scale: 4 A, 3 B, 2 C, 1 D, below 0.7 F.
   **3.0 / B is healthy** - don't treat anything under an A as a problem.
   - *acceptability* = "is this frame usable?" - its weakest issue (today:
-    sharpness). This is what `min_score` filters on. Its thresholds are fitted
+    sharpness and blown highlights). This is what `min_score` filters on. Its thresholds are fitted
     to detailed subjects: fog, haze, sky, and shallow depth of field or a blurred
     foreground can grade D/F while the subject is sharp. Judge with your eyes.
   - *rank_score* = "which of these usable frames is best?" - sharpness .60,
@@ -43,6 +43,7 @@ the Storylight repo.
 | `get_crop` | **loupe**: a 100% crop of one frame at x/y, to check focus by eye | embedded JPEG, ~1 s |
 | `rank_stack` | order a pile by sharpness + tone, mark the winner or a tie | ~1-1.5 s per frame cold; fast warm |
 | `get_frame_metrics` | quality of named frames + a grade histogram of them | decodes (cached) |
+| `get_frame_analysis` | every measurement of named frames, grouped (light, blown-out area, detail, colour, shot, library, quality) with grades; why a frame scores as it does | decodes once if not stored |
 | `search_by_tag` | find frames by tag (`night`, `underexposed`, `blown-highlights`, `telephoto`...) | fast |
 | `list_capture_times` | diagnose a wrong date (EXIF vs file time) | fast |
 | `render_frames` | export oriented, web-sized JPEGs; `min_score` skips soft frames | decodes; seconds per frame on a cold raw |
