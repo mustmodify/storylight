@@ -420,8 +420,9 @@
   });
 
   // --- changes go out as requests, not commands ----------------------------
-  // What the UI asks the backend to do when the user changes something. The
-  // stub answers bus_request with null, so these look at the send, not a reply.
+  // What the UI asks the backend to do when the user changes something. These
+  // look at the send; the stub's reply (a later `<topic>/done`) is covered by
+  // "requests settle on their reply message".
   const sent = (topic) =>
     window.__SL_CALLS.filter((c) => c.cmd === "bus_request" && c.args && c.args.topic === topic);
 
@@ -756,6 +757,35 @@
       setDevelopTab(tabBefore);
     } catch (e) {
       results.push({ name: "Detail defaults (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
+    // --- requests settle on their reply message; nothing waits (TODO #169) --
+    try {
+      const n0 = window.__SL_CALLS.length;
+      const done = await Bus.request("test/echo", { x: 1 });
+      const calls = window.__SL_CALLS.slice(n0);
+      const req = calls.find((c) => c.cmd === "bus_request");
+      ok("a request is sent with its own id", !!(req && req.args.id), JSON.stringify(req && req.args));
+      ok("...settles on its <topic>/done message", done === null);
+      ok("...and nothing calls bus_await", !calls.some((c) => c.cmd === "bus_await"));
+
+      window.__SL_BUS_FAIL = { "test/fail": "nope" };
+      let err = null;
+      await Bus.request("test/fail").catch((e) => (err = e));
+      ok("a /failed reply rejects with the receiver's error", err === "nope", String(err));
+
+      window.__SL_BUS_SILENT = { "test/silent": true };
+      let settledEarly = false;
+      Bus.request("test/silent").then(
+        () => (settledEarly = true),
+        () => (settledEarly = true)
+      );
+      await new Promise((r) => setTimeout(r, 50));
+      ok("a request with no reply yet stays pending (it isn't answered by a wait)", !settledEarly);
+      window.__SL_BUS_FAIL = {};
+      window.__SL_BUS_SILENT = {};
+    } catch (e) {
+      results.push({ name: "bus requests (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
     // --- every way out of Develop frees the decode-ahead cache ---------------

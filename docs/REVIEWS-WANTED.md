@@ -14,6 +14,7 @@ Code first; docs-only merges are lower priority.
 
 ## Code
 
+- no waiting on the bus, TODO #169 (this commit; ui/bus.js Bus.request, crates/bus deliver): Bus.request settles on the reply message, bus_await deleted, replies never dropped. Author: render-prep.
 - `2f897aa` fixes for the 0fbd733 review #1-#8 (0fbd733 itself was reviewed
   at 23:03): noise reduction on the working image too (`ensure_denoised`,
   binding 4), the window cap counted once, a continuous Color mapping, a soft

@@ -25,11 +25,43 @@
   // subsystems), so linear dispatch is free and keeps this readable.
   const subs = [];
 
+  // Requests whose reply hasn't arrived, by request id. Nothing in Rust waits
+  // for a reply: the receiver's `<topic>/done` or `<topic>/failed` arrives over
+  // the bridge like any message (reply_to = the id) and settles the request
+  // here. JW's order of preference, CONTRIBUTING 6b: direct message and
+  // forget, nothing waiting or locked.
+  const pending = new Map();
+  // A reply this late is logged; this late, the request fails visibly.
+  const REPLY_SLOW_MS = 10000;
+  const REPLY_GIVE_UP_MS = 60000;
+
+  function newId() {
+    if (window.crypto && typeof window.crypto.randomUUID === "function") return window.crypto.randomUUID();
+    return `${Date.now().toString(16)}-${Math.random().toString(16).slice(2)}`;
+  }
+
+  function log(level, msg) {
+    try {
+      invoke("log_ui", { level, msg });
+    } catch (_) {
+      /* logging must never throw */
+    }
+  }
+
+  // Settle the request a reply answers, if this message is one.
+  function settle(msg) {
+    const p = msg.reply_to && pending.get(msg.reply_to);
+    if (!p) return;
+    if (msg.topic === `${p.topic}/done`) p.finish(true, msg.payload);
+    else if (msg.topic === `${p.topic}/failed`) p.finish(false, (msg.payload && msg.payload.error) || "failed");
+  }
+
   // Deliver one message to every subscriber whose prefix matches its topic. A
   // throwing subscriber must not stop delivery to the others (mirrors the Rust
   // dispatcher's catch around each callback).
   function dispatch(msg) {
     if (!msg || typeof msg.topic !== "string") return;
+    settle(msg);
     for (const s of subs.slice()) {
       if (msg.topic.startsWith(s.prefix)) {
         try {
@@ -74,13 +106,42 @@
     },
 
     /// Send a request — work that must happen, done by the one receiver for
-    /// `topic` (e.g. "flag/set"). Resolves with the receiver's reply payload,
-    /// rejects with its error. The request is handed over before this returns
-    /// its promise, in call order, so P then X on one frame lands as X; the
-    /// caller may ignore the promise if it only needs the send to happen.
+    /// `topic` (e.g. "flag/set"). The request is handed over before this
+    /// returns, in call order, so P then X on one frame lands as X. Nothing
+    /// waits for the answer: the returned promise settles when the receiver's
+    /// reply message arrives, with its payload, or rejects with its error. The
+    /// caller may ignore it if it only needs the send to happen. No reply in
+    /// 10 s is logged; none in 60 s rejects, and is logged as an error.
     request(topic, payload = null) {
-      const sent = invoke("bus_request", { topic: String(topic), payload });
-      return sent.then((id) => invoke("bus_await", { id }));
+      const t = String(topic);
+      const id = newId();
+      // Listening before the request exists, so even an instant reply is heard.
+      const settled = new Promise((resolve, reject) => {
+        const slow = setTimeout(
+          () => log("warn", `bus request ${t} (${id}): no reply after ${REPLY_SLOW_MS / 1000} s`),
+          REPLY_SLOW_MS
+        );
+        const giveUp = setTimeout(() => {
+          pending.delete(id);
+          log("error", `bus request ${t} (${id}): no reply after ${REPLY_GIVE_UP_MS / 1000} s; giving up`);
+          reject(`no reply to ${t} after ${REPLY_GIVE_UP_MS / 1000} s`);
+        }, REPLY_GIVE_UP_MS);
+        pending.set(id, {
+          topic: t,
+          finish(ok, value) {
+            clearTimeout(slow);
+            clearTimeout(giveUp);
+            pending.delete(id);
+            if (ok) resolve(value);
+            else reject(value);
+          },
+        });
+      });
+      invoke("bus_request", { topic: t, payload, id }).catch((e) => {
+        const p = pending.get(id);
+        if (p) p.finish(false, e);
+      });
+      return settled;
     },
   };
 

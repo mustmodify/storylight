@@ -1773,7 +1773,6 @@ fn main() {
             tasks_list,
             bus_bridge::bus_publish,
             bus_bridge::bus_request,
-            bus_bridge::bus_await,
             ingest_cmds::ingest_devices,
             ingest_cmds::ingest_settings,
             ingest_cmds::ingest_save_settings,

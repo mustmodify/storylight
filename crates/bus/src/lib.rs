@@ -76,15 +76,17 @@
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
-use std::sync::mpsc::{channel, sync_channel, Receiver as ChanReceiver, Sender, SyncSender, TrySendError};
+use std::sync::atomic::AtomicUsize;
+use std::sync::mpsc::{channel, sync_channel, Receiver as ChanReceiver, Sender, SyncSender};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-/// How far the bounded dispatch channel can back up before `publish` starts
-/// dropping (and counting) the newest messages. Sized for a large safety margin
+/// How far the dispatch queue can back up before `publish` starts dropping
+/// (and counting) the newest broadcasts. Replies to requests are never dropped
+/// ([`deliver`]); the bound applies to broadcasts only. Sized for a large safety margin
 /// over milestone traffic — a message is a scan/task lifecycle event, never
 /// per-frame spam (see `tasks.rs`) — so in practice nothing is ever dropped. The
 /// bound exists only so a pathological publish storm cannot grow memory without
@@ -319,7 +321,7 @@ impl Drop for Subscription {
 
 /// The bus. Cheap to hold; all real state is shared with the dispatcher thread.
 pub struct Bus {
-    tx: SyncSender<Message>,
+    dispatch: Arc<Dispatch>,
     subs: Arc<Mutex<Vec<Arc<Sub>>>>,
     next_id: AtomicU64,
     health: Arc<Health>,
@@ -333,7 +335,9 @@ impl Bus {
     /// Build an isolated bus with its own dispatcher thread. The process uses
     /// the shared [`bus()`]; this is for tests that want a clean instance.
     pub fn new() -> Bus {
-        let (tx, rx) = sync_channel::<Message>(CHANNEL_BOUND);
+        let (tx, rx) = channel::<Message>();
+        let dispatch = Arc::new(Dispatch { tx, queued: AtomicUsize::new(0) });
+        let disp_queue = dispatch.clone();
         let subs: Arc<Mutex<Vec<Arc<Sub>>>> = Arc::new(Mutex::new(Vec::new()));
         // The dispatcher: block on the channel (idle = zero CPU), and for each
         // message snapshot the subscriber list, release the lock, then invoke
@@ -349,6 +353,7 @@ impl Bus {
             .name("storylight-bus".into())
             .spawn(move || {
                 while let Ok(msg) = rx.recv() {
+                    disp_queue.queued.fetch_sub(1, Relaxed);
                     // Snapshot the list, then release the lock *before* calling
                     // anyone. This is the whole trick: a callback is free to
                     // subscribe, unsubscribe, or publish, because none of those
@@ -389,7 +394,7 @@ impl Bus {
             })
             .expect("spawn storylight-bus dispatcher");
         Bus {
-            tx,
+            dispatch,
             subs,
             next_id: AtomicU64::new(1),
             health,
@@ -402,7 +407,7 @@ impl Bus {
     /// dispatch channel is momentarily full (a flood far past milestone
     /// traffic), the message is dropped and counted; see [`Bus::dropped`].
     pub fn publish(&self, msg: Message) {
-        broadcast(&self.tx, &self.health, msg);
+        broadcast(&self.dispatch, &self.health, msg);
     }
 
     /// Register the one receiver for request topic `topic`. `handler` runs on
@@ -425,7 +430,7 @@ impl Bus {
             assert!(!m.contains_key(&topic), "two receivers registered for request topic '{topic}'");
             m.insert(topic.clone(), inbox_tx);
         }
-        let tx = self.tx.clone();
+        let dispatch = self.dispatch.clone();
         let health = self.health.clone();
         let pending = self.pending.clone();
         let t = topic.clone();
@@ -451,7 +456,9 @@ impl Bus {
                     };
                     let mut msg = Message::backend(format!("{t}/{suffix}"), payload);
                     msg.reply_to = Some(req.id.clone());
-                    broadcast(&tx, &health, msg);
+                    // Never dropped: someone may be listening for exactly this
+                    // reply, and nothing follows it (CONTRIBUTING 6b).
+                    deliver(&dispatch, msg);
                 }
             })
             .expect("spawn storylight receiver");
@@ -532,14 +539,34 @@ impl Bus {
     }
 }
 
-/// Hand one message to the broadcast dispatcher, dropping and counting it if the
-/// channel is full. Shared by `publish` and the receiver threads' replies.
-fn broadcast(tx: &SyncSender<Message>, health: &Health, msg: Message) {
-    match tx.try_send(msg) {
-        Ok(()) => {}
-        Err(TrySendError::Full(_)) | Err(TrySendError::Disconnected(_)) => {
-            health.dropped.fetch_add(1, Relaxed);
-        }
+/// The dispatcher's queue. Unbounded underneath, so a reply can always be
+/// queued without waiting; `queued` is what keeps broadcasts bounded.
+struct Dispatch {
+    tx: Sender<Message>,
+    queued: AtomicUsize,
+}
+
+/// Hand one broadcast to the dispatcher, dropping and counting it when
+/// [`CHANNEL_BOUND`] messages are already waiting. Never blocks.
+fn broadcast(d: &Dispatch, health: &Health, msg: Message) {
+    if d.queued.load(Relaxed) >= CHANNEL_BOUND {
+        health.dropped.fetch_add(1, Relaxed);
+        return;
+    }
+    d.queued.fetch_add(1, Relaxed);
+    if d.tx.send(msg).is_err() {
+        d.queued.fetch_sub(1, Relaxed);
+        health.dropped.fetch_add(1, Relaxed);
+    }
+}
+
+/// Hand a reply to the dispatcher whatever the backlog: never dropped, never
+/// waits (the queue is unbounded; replies are one per request, so they can't
+/// flood it).
+fn deliver(d: &Dispatch, msg: Message) {
+    d.queued.fetch_add(1, Relaxed);
+    if d.tx.send(msg).is_err() {
+        d.queued.fetch_sub(1, Relaxed);
     }
 }
 
@@ -838,6 +865,40 @@ mod tests {
         let bus = Bus::new();
         let _a = bus.receive("dup/x", |_m| Ok(Value::Null));
         let _b = bus.receive("dup/x", |_m| Ok(Value::Null));
+    }
+
+    /// A reply is never dropped, even when the broadcast queue is flooded past
+    /// its bound (a broadcast in that state is dropped and counted): the sender
+    /// no longer waits on a private channel, so the broadcast reply is all it
+    /// gets (TODO #169).
+    #[test]
+    fn a_reply_survives_a_broadcast_flood() {
+        let bus = Bus::new();
+        // Stall the dispatcher on its first message so the queue fills.
+        let (gate_tx, gate_rx) = std::sync::mpsc::channel::<()>();
+        let gate_rx = Mutex::new(gate_rx);
+        let (done_tx, done_rx) = std::sync::mpsc::channel::<String>();
+        let done_tx = Mutex::new(done_tx);
+        let _sub = bus.subscribe(Filter::All, move |m| {
+            if m.topic == "flood/first" {
+                let _ = gate_rx.lock().unwrap().recv();
+            }
+            if m.topic == "work/x/done" {
+                let _ = done_tx.lock().unwrap().send(m.reply_to.clone().unwrap_or_default());
+            }
+        });
+        let _r = bus.receive("work/x", |_m| Ok(serde_json::json!(1)));
+        bus.publish(Message::backend("flood/first", Value::Null));
+        std::thread::sleep(Duration::from_millis(50));
+        for _ in 0..CHANNEL_BOUND + 100 {
+            bus.publish(Message::backend("flood/more", Value::Null));
+        }
+        assert!(bus.stats().dropped > 0, "the flood overflowed the broadcast bound");
+        let id = bus.request(Message::frontend("work/x", Value::Null)).unwrap();
+        std::thread::sleep(Duration::from_millis(100)); // the receiver answers
+        gate_tx.send(()).unwrap();
+        let got = done_rx.recv_timeout(Duration::from_secs(10)).expect("the reply arrived");
+        assert_eq!(got, id);
     }
 
     // Referenced so the shared helper doesn't warn when only some tests use it.

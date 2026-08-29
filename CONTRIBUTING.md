@@ -290,8 +290,10 @@ So:
      call, whose client is itself waiting), and never on the window thread.
   JW: "I'm ok with this but my preference is (a) send and forget (b) direct
   message and forget (c) anything resulting in waiting / blocking / locking."
-  The existing `Bus.request` in ui/bus.js still waits (`bus_await` parks a
-  thread for up to 30 s per request): TODO #169.
+  `Bus.request` in ui/bus.js is (b): it sends with its own id and its promise
+  settles when the receiver's reply message arrives; no Rust thread waits,
+  and replies are never dropped by the bus (TODO #169). A reply missing for
+  10 s is logged; for 60 s, the request fails and is logged as an error.
 - **"It's faster without messaging" must be measured, not assumed.** JW,
   2026-08-29: "the objection 'this will take less time if we do not use
   messaging' must be tested thoroughly. Much was done under that flag but

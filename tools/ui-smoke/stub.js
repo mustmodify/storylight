@@ -75,6 +75,25 @@ window.__TAURI__ = {
   core: {
     invoke(cmd, args) {
       window.__SL_CALLS.push({ cmd, args });
+      // A request's receiver answers later, as its own bus message, like the
+      // real one: `<topic>/done` (or `/failed`) with reply_to = the request id.
+      // A check can set __SL_BUS_FAIL[topic] = "why" or __SL_BUS_SILENT[topic]
+      // = true to exercise the failure and no-reply paths.
+      if (cmd === "bus_request" && args && args.id) {
+        const t = args.topic;
+        if (!(window.__SL_BUS_SILENT || {})[t]) {
+          const err = (window.__SL_BUS_FAIL || {})[t];
+          setTimeout(() =>
+            window.__SL_EMIT("bus://message", {
+              topic: `${t}/${err ? "failed" : "done"}`,
+              reply_to: args.id,
+              payload: err ? { error: err } : null,
+              origin: "backend",
+            })
+          );
+        }
+        return Promise.resolve(args.id);
+      }
       return Promise.resolve(
         Object.prototype.hasOwnProperty.call(CANNED, cmd) ? CANNED[cmd] : null
       );

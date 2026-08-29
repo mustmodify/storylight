@@ -10,7 +10,7 @@
 const ALLOWED: &[(&str, &str)] = &[
     // Order is the point, and the work is only a hand-off.
     ("bus_publish", "hands a message to the bus in the order the UI sent it"),
-    ("bus_request", "queues a request in the order the UI sent it (P then X); the reply is awaited by the async bus_await"),
+    ("bus_request", "queues a request in the order the UI sent it (P then X); nothing waits for the reply"),
     ("library_pause_background", "publishes pause/resume in order; reordered, a scan could stay paused"),
     ("set_viewport_cursor", "one atomic store"),
     // Trivial.
