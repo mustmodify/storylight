@@ -13,6 +13,21 @@ This is a queue, not a log.
 
 ## JW's own decisions, relayed by sessions (2026-08-23) — recorded, being built
 
+- **Grouping is complete when the folder hasn't changed** (JW, 2026-08-29,
+  relayed by the reviewer session): *"create an entry in the db like
+  'finished_grouping_set' and create a hash key… Only set that value once it's
+  complete. That way you can still abort and it'll try again next time."*
+  **Drafted by the reviewer session, finished by render-prep:** the `meta` row `grouped:<folder>` holds
+  `lib::folder_signature` (a hash of each photo's name, size and modified
+  time), taken before the scan and written only after the scan has stored its
+  piles. A match skips the scan; anything else scans as before. Reviewer's
+  choices, not JW's: size and modified time count as a change, not just names;
+  pile edits don't clear the marker, so a photo you drag out of a pile is no
+  longer re-clustered on the next open; no schema change (a `meta` row). This
+  also settles most of the "leaving before the scan starts" entry below: that
+  case now only matters for a folder with new photos. Reverse: delete the
+  marker check at the top of `library_scan_progress`.
+
 - **Import is an action, not a chore** (JW, relayed by the docs session): *"If I
   ask for an import, it's user-initiated. Better do it slowly but not as a
   chore."* So import is never held at red, but it is **paced** (it slows down)

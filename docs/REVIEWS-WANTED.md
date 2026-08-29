@@ -14,6 +14,7 @@ Code first; docs-only merges are lower priority.
 
 ## Code
 
+- grouping-complete marker (this merge; see the commit adding `completed_grouping`): JW's 'finished_grouping_set'. Author: reviewer draft, finished by render-prep.
 (none waiting)
 
 ## Reviewed, findings being fixed

@@ -141,6 +141,14 @@ tasks. Capping threads would not have fixed that; isolation does.
   a full-priority scan of a collection nobody is looking at ahead of the
   visible one, and could race a second scan of the same folder
   (docs/DECISIONS-TO-REVIEW.md, render-prep).
+  **Grouping is complete when the folder hasn't changed** (JW, 2026-08-29):
+  after a scan has finished and stored its piles, the folder's
+  `lib::folder_signature` (each photo's name, size and modified time, hashed)
+  is saved as the catalog `meta` row `grouped:<folder>`. A visit whose folder
+  still matches runs no scan at all and replies with the stored piles. The
+  marker is written only on completion, so a scan that is abandoned, fails or
+  crashes leaves it unset, and the next visit scans again. Pile edits don't
+  touch it: a photo dragged out of a pile stays out until the folder changes.
   A **generation token** (`scanId`) rides every progress/partial event and
   result; the UI ignores anything from a generation it has left. Stale results
   are suppressed at the paint, never at the work.
