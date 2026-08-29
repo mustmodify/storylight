@@ -438,7 +438,7 @@ struct OpenResult {
     profiles_pending: bool,
     camera_model: String,
     /// Decoded from a raw. The UI's sharpening and colour noise reduction
-    /// defaults depend on it (25 for a raw, 0 otherwise; `per_file`).
+    /// defaults depend on it (Lightroom's for a raw, 0 otherwise; `per_file`).
     is_raw: bool,
 }
 
@@ -877,7 +877,7 @@ pub(crate) struct DevelopEdit {
     grain_size: f32,
     // ---- Sharpening (Lightroom's units) ---------------------------------
     /// 0..150. `None` — every edit stored before sharpening existed — means
-    /// the default for the file: 25 for a raw, as Lightroom applies, and 0 for
+    /// the default for the file: 40 for a raw, as Lightroom applies, and 0 for
     /// a JPEG/TIFF/PNG, which was sharpened by whatever made it.
     sharpen_amount: Option<f32>,
     /// Photosites, 0.5..3.0; `None` means 1.0.
@@ -924,7 +924,7 @@ pub(crate) struct DevelopEdit {
 /// Capture sharpening a raw gets when its edit doesn't say: Lightroom's
 /// default Amount for raws. `ui/develop.js` shows the same number as the
 /// Amount slider's default for a raw (`is_raw` in the open reply).
-const DEFAULT_RAW_SHARPEN: f32 = 25.0;
+const DEFAULT_RAW_SHARPEN: f32 = 40.0;
 
 /// Colour noise reduction a raw gets when its edit doesn't say: Lightroom's
 /// default for raws. `ui/develop.js` shows the same number
@@ -1920,9 +1920,9 @@ mod tests {
     }
 
     /// What sharpening an edit means for a file: its own Amount if it has one,
-    /// else 25 for a raw and 0 for a JPEG/TIFF/PNG.
+    /// else 40 for a raw and 0 for a JPEG/TIFF/PNG.
     #[test]
-    fn sharpening_defaults_to_25_on_a_raw_and_0_otherwise() {
+    fn sharpening_defaults_to_40_on_a_raw_and_0_otherwise() {
         use super::{sharpen_amount_for, DEFAULT_RAW_SHARPEN};
         let untouched = DevelopEdit::default();
         assert_eq!(sharpen_amount_for(&untouched, true), DEFAULT_RAW_SHARPEN);

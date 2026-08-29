@@ -718,7 +718,7 @@
     }
 
     // --- the Detail defaults are per photo (TODO #78) ------------------------
-    // Lightroom's 25 sharpening and 25 colour noise reduction for a raw, 0 for
+    // Lightroom's 40 sharpening and 25 colour noise reduction for a raw, 0 for
     // a JPEG: the same rule main.rs's per_file has already rendered with, so
     // the sliders must agree.
     try {
@@ -734,7 +734,7 @@
       ok("...and no colour noise reduction", colorNr() === 0, String(colorNr()));
       CANNED.open_image = { ...real, is_raw: true, edit: null };
       await loadDevelopPhoto("E:/a.cr3");
-      ok("a raw opens with Lightroom's 25", amount() === 25 && readout() === "25", `${amount()} / ${readout()}`);
+      ok("a raw opens with Lightroom's 40", amount() === 40 && readout() === "40", `${amount()} / ${readout()}`);
       ok("...and Lightroom's 25 colour noise reduction", colorNr() === 25, String(colorNr()));
       CANNED.open_image = { ...real, is_raw: true, edit: { sharpen_amount: 60 } };
       await loadDevelopPhoto("E:/b.cr3");
@@ -750,7 +750,7 @@
         get: () => new Promise(() => {}), // never replies
       });
       loadDevelopPhoto("E:/slow.cr3"); // not awaited: we look during the decode
-      ok("a raw shows 25 before its decode replies", amount() === 25 && colorNr() === 25, `${amount()} / ${colorNr()}`);
+      ok("a raw shows 40 before its decode replies", amount() === 40 && colorNr() === 25, `${amount()} / ${colorNr()}`);
       Object.defineProperty(CANNED, "open_image", { configurable: true, enumerable: true, writable: true, value: real });
       CANNED.open_image = real;
       setDevelopTab(tabBefore);

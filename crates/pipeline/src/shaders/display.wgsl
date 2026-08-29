@@ -10,11 +10,13 @@
 // Texture/Clarity/Dehaze/Encrisp (in the shared pipeline) read the working
 // texture's mip chain (built by the mipgen compute pass after demosaic) via
 // `textureSampleLevel` at a nonzero LOD -- a real blur made of neighbouring
-// pixels, not a per-pixel approximation. Noise reduction (`denoise`) and
-// capture sharpening (`sharpen_ratio`) read the pixel's own neighbours.
+// pixels, not a per-pixel approximation. Capture sharpening (`sharpen_ratio`)
+// reads the pixel's own neighbours.
 //
 // Zoomed in past the half-resolution working image, the pixel itself comes
-// from a full-resolution window instead (`sample_raw`).
+// from a full-resolution window instead (`sample_raw`), which is where noise
+// reduction happens: a compute pass (denoise.wgsl) over that window, so the
+// centre pixel and sharpening's neighbours are the same denoised pixels.
 
 // Part of the sensor demosaiced at full resolution (Rust's `Detail`), for a
 // pane that shows the photo bigger than the half-resolution working image.
@@ -22,8 +24,9 @@
 // none.
 @group(0) @binding(3) var detail_img: texture_2d<f32>;
 
-// The un-graded pixel at `suv`: from the full-resolution window where this draw
-// has one and it covers `suv`, else from the working image. Everything that
+// The un-graded pixel at `suv`: from the full-resolution window (denoised, if
+// noise reduction is on) where this draw has one and it covers `suv`, else
+// from the working image. Everything that
 // needs neighbours (Texture, Clarity, Dehaze) still reads the working image's
 // pyramid, so those look the same at every zoom.
 fn sample_raw(suv: vec2<f32>) -> vec3<f32> {
@@ -39,79 +42,12 @@ fn sample_raw(suv: vec2<f32>) -> vec3<f32> {
     return textureSampleLevel(detail_img, samp, local, 0.0).rgb;
 }
 
-// Noise reduction, before grading and sharpening (Lightroom's Luminance and
-// Color sliders). Neighbourhoods are in photosites (`params.noise.zw` is one,
-// in texture coordinates) and every tap goes through `sample_raw`, so zoomed in
-// it works on the full-resolution pixels, and at fit view — where the noise is
-// below a screen pixel anyway — it barely shows.
-//
-// Luminance: a bilateral filter on brightness over 5×5 neighbours one
-// photosite apart. Neighbours are weighted by how close their brightness is in
-// log terms, so the strength doesn't depend on exposure, shadows (where noise
-// is large next to the signal) are smoothed most, and a real edge, many noise
-// widths high, keeps its weight near zero and stays sharp.
-//
-// Color: the colour of each neighbour (rgb / luma, so brightness is left
-// alone) averaged over 5×5 neighbours up to three photosites apart, weighted by
-// brightness similarity so a colour doesn't bleed across an edge.
-fn denoise(suv: vec2<f32>, raw: vec3<f32>) -> vec3<f32> {
-    let lum_amt = params.noise.x;
-    let col_amt = params.noise.y;
-    if (lum_amt <= 0.0 && col_amt <= 0.0) {
-        return raw;
-    }
-    let site = params.noise.zw;
-    let lc = max(luma(raw), 1e-5);
-    let log_c = log2(lc);
-
-    var l_out = lc;
-    if (lum_amt > 0.0) {
-        // How far apart (in stops) two brightnesses can be and still count as
-        // the same surface: up to half a stop at full strength.
-        let sigma = lum_amt * 0.5;
-        var sum = 0.0;
-        var wsum = 0.0;
-        for (var j = -2; j <= 2; j = j + 1) {
-            for (var i = -2; i <= 2; i = i + 1) {
-                let o = vec2<f32>(f32(i), f32(j));
-                let l = max(luma(sample_raw(suv + o * site)), 1e-5);
-                let d = log2(l) - log_c;
-                let w = exp(-dot(o, o) / 4.5 - d * d / (2.0 * sigma * sigma));
-                sum = sum + w * l;
-                wsum = wsum + w;
-            }
-        }
-        l_out = sum / wsum;
-    }
-
-    var chroma = raw / lc;
-    if (col_amt > 0.0) {
-        let spacing = 1.0 + 2.0 * col_amt; // photosites between taps
-        var csum = vec3<f32>(0.0);
-        var wsum = 0.0;
-        for (var j = -2; j <= 2; j = j + 1) {
-            for (var i = -2; i <= 2; i = i + 1) {
-                let o = vec2<f32>(f32(i), f32(j));
-                let s = sample_raw(suv + o * spacing * site);
-                let ls = max(luma(s), 1e-5);
-                let d = log2(ls) - log_c;
-                // A third of a stop apart is still the same surface.
-                let w = exp(-dot(o, o) / 8.0 - d * d / (2.0 * 0.33 * 0.33));
-                csum = csum + w * (s / ls);
-                wsum = wsum + w;
-            }
-        }
-        chroma = mix(chroma, csum / wsum, col_amt);
-    }
-    return chroma * l_out;
-}
-
 // Capture sharpening: an unsharp mask on luminance. The blur is a 3×3 binomial
 // kernel stretched to the radius, which is in photosites (`params.sharpen.yz`
 // holds it in texture coordinates), so it means the same at every zoom; its
 // taps go through `sample_raw`, so zoomed in it sharpens the full-resolution
-// pixels. Returned as a ratio for the graded colour, the way Texture is, so it
-// sharpens tone without shifting hue. Masking keeps it off flat areas (skin,
+// pixels. Returned as a brightness ratio, which fs_main applies to the graded
+// pixel's brightness only. Masking keeps it off flat areas (skin,
 // sky, shadow grain): 0 sharpens everywhere, 1 only clear edges. At fit view
 // the taps fall closer than a screen pixel and it shows little — like
 // Lightroom, judge sharpening zoomed in.
@@ -395,9 +331,12 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         return vec4<f32>(textureSample(img, samp, suv).rgb, 1.0);
     }
 
-    // Denoised first, so sharpening crisps the picture rather than its noise.
-    let raw = denoise(suv, sample_raw(suv));
-    var c = graded_color(raw, suv) * sharpen_ratio(suv, raw);
+    // Zoomed in, the window `sample_raw` reads is already denoised (the
+    // denoise pass), and sharpening's taps read the same pixels, so it crisps
+    // the picture rather than the grain.
+    let raw = sample_raw(suv);
+    var c = graded_color(raw, suv);
+    let sharpen = sharpen_ratio(suv, raw);
     // Vignette shades the OUTPUT frame, not the original rectangle: crop into a
     // corner and the shading follows the new edges, which is what a vignette is
     // for. `t` is that frame; `uv` was the whole picture.
@@ -405,6 +344,13 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     c = grain(c, in.pos.xy, params.vig_grain.y, params.vig_grain.z);
 
     c = display_encode(c);
+    // Sharpening changes brightness only, like Lightroom's, and in the encoded
+    // values you see: the same amount added to each channel there, so colour
+    // differences, colour noise included, aren't sharpened along with it. The
+    // ratio is linear light, about its 1/2.2 power once encoded.
+    if (sharpen != 1.0) {
+        c = clamp(c + vec3<f32>(luma(c) * (pow(sharpen, 1.0 / 2.2) - 1.0)), vec3<f32>(0.0), vec3<f32>(1.0));
+    }
     if (cropping) {
         c = crop_guides(c, t, crop);
     }

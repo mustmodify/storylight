@@ -44,7 +44,7 @@ let bypassTab = null;
 /// reduction. Must equal DEFAULT_RAW_SHARPEN and DEFAULT_RAW_COLOR_NR in
 /// main.rs, which renders with them (`develop_js_raw_sharpening_default_matches`
 /// checks). A JPEG/TIFF/PNG gets 0 for both.
-const RAW_SHARPEN_DEFAULT = 25;
+const RAW_SHARPEN_DEFAULT = 40;
 const RAW_COLOR_NR_DEFAULT = 25;
 
 const DEVELOP_SECTIONS = [

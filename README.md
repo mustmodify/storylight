@@ -284,11 +284,11 @@ Be honest with yourself about these; they're where the dragons are.
   Clarity/Texture use a local-contrast ratio rather than a true Local
   Laplacian filter (can overshoot slightly at hard edges), and Encrisp's dehaze
   uses a coarse/sharp mip blend rather than a proper guided filter. Capture
-  sharpening (Amount / Radius / Masking, 25 by default on a raw) is a simple
-  unsharp mask in the display shader, not yet calibrated against Lightroom's.
-  Noise reduction (Luminance, default 0; Color, 25 by default on a raw) is a
-  5×5 edge-preserving filter there too — useful at ISO 800, nowhere near an
-  AI denoise (#80).
+  sharpening (an unsharp mask) and noise reduction (5×5 edge-preserving
+  filters over the zoomed-in window) default to Lightroom's raw settings
+  (Sharpening 40, Luminance 0, Color 25) and were matched to a Lightroom export
+  of one R5 frame at ISO 800 — on that frame, within about 6% on edge
+  crispness, grain and colour speckle. Simple filters, not an AI denoise (#80).
   Crop/straighten/flip are built; masks and HDR merge are specced, not built.
   See @TODO.md.
 - **Grouping uses a hand-rolled image descriptor**, not the CLIP embedding the
