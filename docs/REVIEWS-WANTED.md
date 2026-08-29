@@ -18,6 +18,8 @@ Code first; docs-only merges are lower priority.
 
 - `9684529` a dissolved pile's photos keep its place without tying (e7dcb26 review note). Author: zoom-ui.
 
+- `b83e540`..`50456a3` dev mode: 14 `dev_` MCP tools (devtools.rs) over a separate SQLite in the repo's `.git`, JW's claim / lease / status rules, the TODO.md import (ids kept; first `dev_` call imports docs/old/TODO-2026-08-29.md), the Settings > Advanced fields, the tool-name test, the relay's fallback list without `dev_` tools. Worth a look: the immediate transactions around the limits, the git-worktree check (path normalisation), lease promotion in `tick`. Not tried in the app. Author: devmode.
+
 ## Reviewed, findings being fixed
 
 Reviews are done. Each finding has an owner, but the fix hasn't landed yet. The owner
