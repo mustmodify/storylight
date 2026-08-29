@@ -239,6 +239,14 @@ let an assistant reorganise stacks through the same `pile/update` and
 history (or, given a photo, its Develop history) — every assistant write lists
 as "assistant" there. All hosted in the running app (`app/src-tauri/src/mcp.rs`).
 
+**Developer mode** (Settings > Advanced, off by default; 2026-08-29) adds `dev_`
+tools for the Claude sessions building Storylight: the repo's todo list (which
+replaced TODO.md, ids kept), claims on todos, status updates, the build lease
+and schema-number claims, with JW's rules enforced (CONTRIBUTING section 2).
+While it is off they are neither listed nor callable. Their data is a separate
+SQLite file, `storylight-dev.sqlite` in the repo's `.git` folder, never the
+photo catalog (`app/src-tauri/src/devtools.rs`). Not yet tried in the app.
+
 ### Develop (`crates/pipeline`, `ui/develop.js`)
 
 The Phase 0 walking skeleton, now proven: a native Win32 child window inside the

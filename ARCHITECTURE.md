@@ -11,7 +11,7 @@ at a file you can open; follow them down as far as you need.
 - The headless CLI companion: @docs/slcli.md
 - Async / background work / memory model (and the Lightroom research behind it): @docs/async.md
 - Observed-but-deferred issues, with real data, for when there's appetite to revisit: @docs/concerns.md
-- What's not done yet, prioritized: @TODO.md
+- What's not done yet: the todo list in the dev store (`dev_list_todo`; @TODO.md says how)
 - Landed plans, kept only for their reasoning — **not needed on init, skip them**: @docs/old/README.md
 - Start here if you are new: @README.md
 - How to change the code safely alongside other sessions (worktrees, merges, `chat.txt`, verifying): @CONTRIBUTING.md

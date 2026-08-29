@@ -10,7 +10,8 @@
 //! and `docs/design/messaging.md` for the design.
 //!
 //! One file per mutation, all registered in [`init`] — the directory layout the
-//! mutations refactor settled on (TODO.md, "The directory system").
+//! mutations refactor settled on (docs/design/mutations-refactor.md, "The
+//! directory system").
 
 pub mod cover;
 pub mod develop;

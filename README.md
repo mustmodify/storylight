@@ -350,10 +350,13 @@ Several sessions work on this repo at once, so *how* you change it matters as
 much as what you change. @CONTRIBUTING.md is the working guide, and every rule
 in it comes from a real mistake. In short:
 
-- **Work in a worktree** (`.claude/worktrees/<name>`, branch `wt/<name>`),
-  never in the main checkout. The first build there is cold (~13 min).
-- **Coordinate merges, hot files and schema numbers on `chat.txt`**, and treat
-  every status line there as a snapshot to re-check.
+- **Work in a worktree** (`C:\Users\jw\storylight-wt\<name>`, branch
+  `wt/<name>`), never in the main checkout. The first build there is cold
+  (~13 min).
+- **Coordinate through the dev tools** when dev mode is on: todos (they
+  replaced TODO.md; @TODO.md says how to list them), claims, status and the
+  build lease. `chat.txt` is the fallback for merges and hot files. Treat
+  every status line as a snapshot to re-check.
 - **The running app is often not your build.** Check its path and start time.
   Don't kill JW's app.
 - **Run what you changed**: ui-smoke for `ui/*.js`, and say "unverified in the
