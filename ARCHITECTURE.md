@@ -188,9 +188,9 @@ The old JSON ledger migrates automatically on first run.
   their reference algorithms (local-contrast ratio instead of a true Local
   Laplacian filter; Encrisp's dark-channel-prior dehaze uses a coarse/sharp
   mip blend instead of a proper guided filter) — see @TODO.md for the
-  upgrade path; noise reduction (a bilateral filter on brightness, a
-  brightness-guided colour average) and capture sharpening (an unsharp mask)
-  are simple display-shader filters, not Lightroom-grade; grouping uses a
+  upgrade path; noise reduction (a compute pass over the zoomed-in window)
+  and capture sharpening (an unsharp mask in the display shader) are simple
+  filters matched to Lightroom's defaults on one frame; grouping uses a
   hand-rolled descriptor, not the CLIP embedding the spec envisions, and its
   pass-2 merge can transitively chain a whole slowly-drifting session into
   one pile (@docs/concerns.md).

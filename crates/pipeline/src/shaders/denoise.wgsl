@@ -16,12 +16,16 @@
 // an edge many grain widths high keeps its weight near zero and stays sharp.
 //
 // Color: each neighbour's colour (rgb over brightness, so brightness is left
-// alone) averaged over 5×5 neighbours up to three photosites apart, weighted
-// by brightness and colour similarity, so a colour doesn't bleed across an
-// edge — whether the two sides differ in brightness or only in colour.
+// alone) averaged over 5×5 neighbours spread several photosites apart (colour
+// noise comes in blotches wider than a photosite), weighted by brightness and
+// colour similarity, so a colour doesn't bleed across an edge — whether the
+// two sides differ in brightness or only in colour.
 
 struct DenoiseParams {
-    // x: luminance (0..1), y: colour (0..1)
+    // x: luminance (0..1), y: how much of the averaged colour replaces the
+    // pixel's own (0..1), z: photosites between colour taps, w: how far apart
+    // two colours (as ratios to brightness) can be and still count as the same
+    // surface. Rust maps the Color slider onto y, z and w (`DenoisePass::shape`).
     amounts: vec4<f32>,
     // xy: the window's size in photosites
     dims: vec4<u32>,
@@ -64,6 +68,29 @@ fn chroma(c: vec3<f32>) -> vec3<f32> {
     return (max(c, vec3<f32>(0.0)) + vec3<f32>(FLOOR)) / (max(lum(c), 0.0) + FLOOR);
 }
 
+// The colour of the 5×5 neighbours `step` photosites apart around `p`,
+// weighted by distance and by how alike they are: within about twice the
+// grain in brightness and the colour tolerance (`np.amounts.w`) apart is still
+// the same surface; speckle sits inside that, a red/green edge far outside it.
+fn colour_average(p: vec2<i32>, ch: vec3<f32>, sc: f32, step: i32) -> vec3<f32> {
+    let tol = np.amounts.w;
+    var csum = vec3<f32>(0.0);
+    var wsum = 0.0;
+    for (var j = -2; j <= 2; j = j + 1) {
+        for (var i = -2; i <= 2; i = i + 1) {
+            let o = vec2<f32>(f32(i), f32(j));
+            let s = at(p + vec2<i32>(i, j) * step);
+            let d = root(lum(s)) - sc;
+            let cs = chroma(s);
+            let dc = cs - ch;
+            let w = exp(-dot(o, o) / 8.0 - d * d / (2.0 * 4.0 * GRAIN * GRAIN) - dot(dc, dc) / (2.0 * tol * tol));
+            csum = csum + w * cs;
+            wsum = wsum + w;
+        }
+    }
+    return csum / wsum;
+}
+
 @compute @workgroup_size(16, 16, 1)
 fn denoise_cs(@builtin(global_invocation_id) gid: vec3<u32>) {
     if (gid.x >= np.dims.x || gid.y >= np.dims.y) {
@@ -96,25 +123,14 @@ fn denoise_cs(@builtin(global_invocation_id) gid: vec3<u32>) {
     var ch = chroma(c);
     let col_amt = np.amounts.y;
     if (col_amt > 0.0) {
-        let step = i32(round(1.0 + 2.0 * col_amt)); // photosites between taps
-        var csum = vec3<f32>(0.0);
-        var wsum = 0.0;
-        for (var j = -2; j <= 2; j = j + 1) {
-            for (var i = -2; i <= 2; i = i + 1) {
-                let o = vec2<f32>(f32(i), f32(j));
-                let s = at(p + vec2<i32>(i, j) * step);
-                let d = root(lum(s)) - sc;
-                let cs = chroma(s);
-                let dc = cs - ch;
-                // Within about twice the grain in brightness, and a colour
-                // ratio about 0.5 apart, is still the same surface; speckle
-                // sits well inside that, a red/green edge far outside it.
-                let w = exp(-dot(o, o) / 8.0 - d * d / (2.0 * 4.0 * GRAIN * GRAIN) - dot(dc, dc) / (2.0 * 0.5 * 0.5));
-                csum = csum + w * cs;
-                wsum = wsum + w;
-            }
+        // Neighbours one photosite apart always, for fine speckle; past
+        // Lightroom's 25 also a ring spread wider, for blotches, averaged in.
+        var avg = colour_average(p, ch, sc, 1);
+        let wide = i32(round(np.amounts.z));
+        if (wide > 1) {
+            avg = 0.5 * (avg + colour_average(p, ch, sc, wide));
         }
-        ch = mix(ch, csum / wsum, col_amt);
+        ch = mix(ch, avg, col_amt);
     }
 
     let out = ch * (max(l_out, 0.0) + FLOOR) - vec3<f32>(FLOOR);

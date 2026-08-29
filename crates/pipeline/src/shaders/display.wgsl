@@ -46,8 +46,8 @@ fn sample_raw(suv: vec2<f32>) -> vec3<f32> {
 // kernel stretched to the radius, which is in photosites (`params.sharpen.yz`
 // holds it in texture coordinates), so it means the same at every zoom; its
 // taps go through `sample_raw`, so zoomed in it sharpens the full-resolution
-// pixels. Returned as a ratio for the graded colour, the way Texture is, so it
-// sharpens tone without shifting hue. Masking keeps it off flat areas (skin,
+// pixels. Returned as a brightness ratio, which fs_main applies to the graded
+// pixel's brightness only. Masking keeps it off flat areas (skin,
 // sky, shadow grain): 0 sharpens everywhere, 1 only clear edges. At fit view
 // the taps fall closer than a screen pixel and it shows little — like
 // Lightroom, judge sharpening zoomed in.
@@ -335,7 +335,8 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     // denoise pass), and sharpening's taps read the same pixels, so it crisps
     // the picture rather than the grain.
     let raw = sample_raw(suv);
-    var c = graded_color(raw, suv) * sharpen_ratio(suv, raw);
+    var c = graded_color(raw, suv);
+    let sharpen = sharpen_ratio(suv, raw);
     // Vignette shades the OUTPUT frame, not the original rectangle: crop into a
     // corner and the shading follows the new edges, which is what a vignette is
     // for. `t` is that frame; `uv` was the whole picture.
@@ -343,6 +344,13 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     c = grain(c, in.pos.xy, params.vig_grain.y, params.vig_grain.z);
 
     c = display_encode(c);
+    // Sharpening changes brightness only, like Lightroom's, and in the encoded
+    // values you see: the same amount added to each channel there, so colour
+    // differences, colour noise included, aren't sharpened along with it. The
+    // ratio is linear light, about its 1/2.2 power once encoded.
+    if (sharpen != 1.0) {
+        c = clamp(c + vec3<f32>(luma(c) * (pow(sharpen, 1.0 / 2.2) - 1.0)), vec3<f32>(0.0), vec3<f32>(1.0));
+    }
     if (cropping) {
         c = crop_guides(c, t, crop);
     }

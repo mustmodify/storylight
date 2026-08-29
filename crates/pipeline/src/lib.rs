@@ -509,6 +509,31 @@ struct DemosaicUniform {
     window: [u32; 4],    // demosaic_full_cs: sensor window origin + size
 }
 
+/// How the Color slider (0..1) becomes the denoise pass's colour mix:
+/// `min(1, c · MIX)`. Calibrated against Lightroom on an R5 at ISO 800
+/// (`lightroom_detail_comparison`): Lightroom's 25 leaves fine colour speckle
+/// at 0.0033, our full mix over neighbours one photosite apart at 0.0036, so
+/// 25 is the full mix. Above it a second ring of taps, spread wider in odd
+/// steps (`color_nr_spacing`; every second photosite lines up with the Bayer
+/// pattern and does worse), is averaged in for blotches wider than a
+/// photosite.
+const COLOR_NR_MIX: f32 = 4.0;
+/// How far apart two colours (as ratios to brightness) can be and still count
+/// as one surface for colour noise reduction.
+const COLOR_NR_TOLERANCE: f32 = 0.5;
+
+/// Photosites between the wider ring's taps for the Color slider (0..1): none
+/// (1) up to Lightroom's 25, then 3, then 5 at 100.
+fn color_nr_spacing(c: f32) -> f32 {
+    1.0 + 2.0 * (((c - 0.25).max(0.0) / 0.75) * 2.0).round()
+}
+
+/// Our sharpening Amount for Lightroom's: the unsharp mask here (applied to
+/// encoded brightness, as Lightroom's is) needs 5.5 times Lightroom's number to
+/// match it. Measured on an R5 raw at Radius 1 (`lightroom_detail_comparison`)
+/// against Lightroom's 40 on edge crispness and on grain together.
+const SHARPEN_GAIN: f32 = 5.5;
+
 /// Uniform for the noise-reduction pass — must match `DenoiseParams` in
 /// denoise.wgsl.
 #[repr(C)]
@@ -589,11 +614,22 @@ impl DenoisePass {
         Self { pipeline, bind_layout, params_buf }
     }
 
+    /// The shader's (luminance, colour mix, colour tap spacing) for the
+    /// sliders (luminance, colour; 0..1, Lightroom's 0..100 scaled).
+    fn shape(amounts: [f32; 2]) -> [f32; 4] {
+        let c = amounts[1];
+        [amounts[0], (c * COLOR_NR_MIX).min(1.0), color_nr_spacing(c), COLOR_NR_TOLERANCE]
+    }
+
     /// Denoise `src` into `dst` (same size) with `amounts` (luminance, colour).
     /// Submitted, not waited on.
     fn run(&self, device: &wgpu::Device, queue: &wgpu::Queue, src: &wgpu::Texture, dst: &wgpu::Texture, amounts: [f32; 2]) {
+        self.run_shaped(device, queue, src, dst, Self::shape(amounts));
+    }
+
+    fn run_shaped(&self, device: &wgpu::Device, queue: &wgpu::Queue, src: &wgpu::Texture, dst: &wgpu::Texture, s: [f32; 4]) {
         let (w, h) = (src.width(), src.height());
-        let u = DenoiseUniform { amounts: [amounts[0], amounts[1], 0.0, 0.0], dims: [w, h, 0, 0] };
+        let u = DenoiseUniform { amounts: s, dims: [w, h, 0, 0] };
         queue.write_buffer(&self.params_buf, 0, bytemuck::bytes_of(&u));
         let src_view = src.create_view(&Default::default());
         let dst_view = dst.create_view(&Default::default());
@@ -2245,7 +2281,7 @@ impl Viewport {
         };
         let (radius_u, radius_v) = (p.sharpen_radius * site_u, p.sharpen_radius * site_v);
         // The embedded preview is the camera's finished JPEG: no sharpening.
-        let sharpen_amount = if preview { 0.0 } else { p.sharpen_amount };
+        let sharpen_amount = if preview { 0.0 } else { p.sharpen_amount * SHARPEN_GAIN };
         // vig_grain.w is the preview flag: 1.0 makes the display shader blit the
         // (already-encoded) preview texture straight through, skipping grading.
         let preview_flag = if preview { 1.0 } else { 0.0 };
@@ -3037,6 +3073,222 @@ mod tests {
         assert!(both < plain * 0.8, "denoised then sharpened has less grain than the original: {plain} -> {both}");
     }
 
+    /// Side by side with Lightroom: the same 2400×2400 photosites of a raw,
+    /// through our full-resolution window, noise reduction and display shader
+    /// (default look on), against a full-size Lightroom export of that raw
+    /// made with Lightroom's raw defaults (Sharpening 40, Radius 1, Detail 25,
+    /// Masking 0; Luminance 0, Color 25). Prints, for both, the edge
+    /// crispness in textured areas and the grain and colour speckle in flat
+    /// ones, for a sweep of our settings, so ours can be matched to theirs.
+    ///
+    /// STORYLIGHT_TEST_RAW=<raw> STORYLIGHT_LR_EXPORT=<jpg> cargo test -p
+    /// storylight-pipeline --lib lightroom_detail_comparison -- --ignored --nocapture
+    #[test]
+    #[ignore]
+    fn lightroom_detail_comparison() {
+        let (Ok(raw_path), Ok(lr_path)) = (std::env::var("STORYLIGHT_TEST_RAW"), std::env::var("STORYLIGHT_LR_EXPORT"))
+        else {
+            eprintln!("skipping: set STORYLIGHT_TEST_RAW and STORYLIGHT_LR_EXPORT");
+            return;
+        };
+        let Some((device, queue)) = gpu_device() else {
+            eprintln!("skipping: no DX12 adapter");
+            return;
+        };
+        let d = Viewport::decode_raw(Path::new(&raw_path), None).expect("decode the raw");
+        let lr = image::open(&lr_path).expect("open the export").into_rgb8();
+        let (lw, lh) = (lr.width() as usize, lr.height() as usize);
+        let lr: Vec<[f32; 3]> = lr.pixels().map(|p| p.0.map(|v| v as f32 / 255.0)).collect();
+
+        // The middle 2400×2400 photosites of the sensor.
+        let size = 2400u32;
+        let (ew, eh) = (d.w * 2, d.h * 2);
+        let rect = [(ew - size) / 2, (eh - size) / 2, size, size];
+        let window = run_gpu_pass(
+            &device,
+            &queue,
+            &d.bayer,
+            d.full_w,
+            d.full_h,
+            DemosaicUniform { window: rect, ..d.uniform },
+            &d.look_data,
+            true,
+        );
+        let window: Vec<[f32; 3]> = window.chunks_exact(4).map(|p| [p[0], p[1], p[2]]).collect();
+        let flags = if d.base_look { 1 << 5 } else { 0 };
+        let site = [1.0 / size as f32, 1.0 / size as f32];
+        let ours = |sharpen: f32, lum: f32, color: f32| -> Vec<[f32; 3]> {
+            let src = if lum > 0.0 || color > 0.0 {
+                run_denoise(&device, &queue, &window, size, size, [lum, color])
+            } else {
+                window.clone()
+            };
+            // As write_params sends it: the slider's amount times the gain.
+            let out = render_rgb_flags(&device, &queue, &src, size, size, [sharpen * SHARPEN_GAIN, site[0], site[1], 0.0], flags);
+            let enc = |v: f32| {
+                let v = v.clamp(0.0, 1.0);
+                if v <= 0.003_130_8 { 12.92 * v } else { 1.055 * v.powf(1.0 / 2.4) - 0.055 }
+            };
+            orient(&out.into_iter().map(|p| p.map(enc)).collect::<Vec<_>>(), size as usize, d.orientation)
+        };
+
+        // Where the window sits in the export: coarse to fine, on luma with
+        // each patch's mean removed (the two tones differ a little).
+        let base = ours(0.4, 0.0, 0.25);
+        let s = size as usize;
+        let (x, y) = locate(&base, s, &lr, lw, lh);
+        eprintln!("window found in the export at ({x}, {y}) of {lw}x{lh}");
+        let lr_crop: Vec<[f32; 3]> = (0..s).flat_map(|j| (0..s).map(move |i| (i, j))).map(|(i, j)| lr[(y + j) * lw + x + i]).collect();
+
+        let (flat, textured) = masks(&lr_crop, s);
+        let report = |name: &str, img: &[[f32; 3]]| {
+            let m = measure(img, s, &flat, &textured);
+            eprintln!("{name:<32} crispness {:.4}   grain {:.4}   colour speckle {:.4}", m[0], m[1], m[2]);
+        };
+        report("Lightroom (40 / 0 / 25)", &lr_crop);
+        // In Lightroom's units: the row to compare is 40 / 0 / 25.
+        for (sharpen, color) in [(0.4, 0.25), (0.0, 0.25), (0.25, 0.25), (0.6, 0.25), (0.4, 0.0), (0.4, 0.5), (0.4, 1.0)] {
+            report(
+                &format!("ours ({:.0} / 0 / {:.0})", sharpen * 100.0, color * 100.0),
+                &ours(sharpen, 0.0, color),
+            );
+        }
+    }
+
+    /// Turn a square `s`×`s` image from stored to display orientation (EXIF
+    /// 1, 3, 6 or 8).
+    fn orient(img: &[[f32; 3]], s: usize, orientation: u32) -> Vec<[f32; 3]> {
+        (0..s * s)
+            .map(|k| {
+                let (x, y) = (k % s, k / s);
+                let (sx, sy) = match orientation {
+                    3 => (s - 1 - x, s - 1 - y),
+                    6 => (y, s - 1 - x),
+                    8 => (s - 1 - y, x),
+                    _ => (x, y),
+                };
+                img[sy * s + sx]
+            })
+            .collect()
+    }
+
+    fn luma_of(p: [f32; 3]) -> f32 {
+        0.2126 * p[0] + 0.7152 * p[1] + 0.0722 * p[2]
+    }
+
+    /// Top-left of the `s`×`s` patch of `big` (`bw`×`bh`) that best matches
+    /// `small`: a search at 1/16 scale over the whole export, then refined at
+    /// 1/4 and at full scale.
+    fn locate(small: &[[f32; 3]], s: usize, big: &[[f32; 3]], bw: usize, bh: usize) -> (usize, usize) {
+        let shrink = |img: &[[f32; 3]], w: usize, h: usize, f: usize| -> (Vec<f32>, usize, usize) {
+            let (ow, oh) = (w / f, h / f);
+            let v = (0..ow * oh)
+                .map(|k| {
+                    let (x, y) = (k % ow * f, k / ow * f);
+                    (0..f).flat_map(|j| (0..f).map(move |i| (i, j))).map(|(i, j)| luma_of(img[(y + j) * w + x + i])).sum::<f32>() / (f * f) as f32
+                })
+                .collect();
+            (v, ow, oh)
+        };
+        let cost = |a: &[f32], aw: usize, b: &[f32], bw: usize, ox: usize, oy: usize| -> f32 {
+            let n = a.len() as f32;
+            let am = a.iter().sum::<f32>() / n;
+            let ah = a.len() / aw;
+            let bm = (0..ah).flat_map(|j| (0..aw).map(move |i| (i, j))).map(|(i, j)| b[(oy + j) * bw + ox + i]).sum::<f32>() / n;
+            (0..ah)
+                .flat_map(|j| (0..aw).map(move |i| (i, j)))
+                .map(|(i, j)| ((a[j * aw + i] - am) - (b[(oy + j) * bw + ox + i] - bm)).abs())
+                .sum()
+        };
+        let mut best = (0usize, 0usize);
+        let mut range: Option<(usize, usize, usize)> = None; // centre x, y and radius, in the next level's pixels
+        for f in [16usize, 4, 1] {
+            let (a, aw, _) = shrink(small, s, s, f);
+            let (b, bw2, bh2) = shrink(big, bw, bh, f);
+            let (xs, ys) = match range {
+                None => (0..=bw2 - aw, 0..=bh2 - aw),
+                Some((cx, cy, r)) => (cx.saturating_sub(r)..=(cx + r).min(bw2 - aw), cy.saturating_sub(r)..=(cy + r).min(bh2 - aw)),
+            };
+            let mut lowest = f32::INFINITY;
+            for oy in ys.clone() {
+                for ox in xs.clone() {
+                    let c = cost(&a, aw, &b, bw2, ox, oy);
+                    if c < lowest {
+                        lowest = c;
+                        best = (ox * f, oy * f);
+                    }
+                }
+            }
+            let next = if f == 16 { 4 } else { 1 };
+            range = Some((best.0 / next, best.1 / next, 2 * f / next));
+        }
+        best
+    }
+
+    /// Flat and textured areas of an `s`×`s` image, from the local gradient
+    /// of a lightly blurred luma: the quietest fifth and the busiest fifth.
+    fn masks(img: &[[f32; 3]], s: usize) -> (Vec<bool>, Vec<bool>) {
+        let l: Vec<f32> = img.iter().map(|&p| luma_of(p)).collect();
+        let blur = box_blur(&l, s, 3);
+        let mut grad = vec![0.0f32; s * s];
+        for y in 4..s - 4 {
+            for x in 4..s - 4 {
+                grad[y * s + x] = (blur[y * s + x + 2] - blur[y * s + x - 2]).abs() + (blur[(y + 2) * s + x] - blur[(y - 2) * s + x]).abs();
+            }
+        }
+        let mut sorted: Vec<f32> = (4..s - 4).flat_map(|y| (4..s - 4).map(move |x| (x, y))).map(|(x, y)| grad[y * s + x]).collect();
+        sorted.sort_by(|a, b| a.total_cmp(b));
+        let (lo, hi) = (sorted[sorted.len() / 5], sorted[sorted.len() * 4 / 5]);
+        let inside = |k: usize| (4..s - 4).contains(&(k % s)) && (4..s - 4).contains(&(k / s));
+        let flat = (0..s * s).map(|k| inside(k) && grad[k] <= lo && (0.15..0.85).contains(&blur[k])).collect();
+        let textured = (0..s * s).map(|k| inside(k) && grad[k] >= hi).collect();
+        (flat, textured)
+    }
+
+    fn box_blur(v: &[f32], s: usize, r: usize) -> Vec<f32> {
+        let mut out = vec![0.0; s * s];
+        for y in r..s - r {
+            for x in r..s - r {
+                let mut sum = 0.0;
+                for j in y - r..=y + r {
+                    for i in x - r..=x + r {
+                        sum += v[j * s + i];
+                    }
+                }
+                out[y * s + x] = sum / ((2 * r + 1) * (2 * r + 1)) as f32;
+            }
+        }
+        out
+    }
+
+    /// [crispness, grain, colour speckle] of an `s`×`s` sRGB image: mean
+    /// |Laplacian| of luma in the textured mask; the spread of luma, and of
+    /// (r-g, b-g), around their 3×3 average in the flat mask.
+    fn measure(img: &[[f32; 3]], s: usize, flat: &[bool], textured: &[bool]) -> [f32; 3] {
+        let l: Vec<f32> = img.iter().map(|&p| luma_of(p)).collect();
+        let rg: Vec<f32> = img.iter().map(|p| p[0] - p[1]).collect();
+        let bg: Vec<f32> = img.iter().map(|p| p[2] - p[1]).collect();
+        let (lb, rgb_, bgb) = (box_blur(&l, s, 1), box_blur(&rg, s, 1), box_blur(&bg, s, 1));
+        let mut crisp = (0.0f64, 0usize);
+        let mut grain = (0.0f64, 0usize);
+        let mut speck = (0.0f64, 0usize);
+        for k in 0..s * s {
+            if textured[k] {
+                let lap = 4.0 * l[k] - l[k - 1] - l[k + 1] - l[k - s] - l[k + s];
+                crisp = (crisp.0 + lap.abs() as f64, crisp.1 + 1);
+            }
+            if flat[k] {
+                grain = (grain.0 + ((l[k] - lb[k]) as f64).powi(2), grain.1 + 1);
+                speck = (speck.0 + ((rg[k] - rgb_[k]) as f64).powi(2) + ((bg[k] - bgb[k]) as f64).powi(2), speck.1 + 2);
+            }
+        }
+        [
+            (crisp.0 / crisp.1.max(1) as f64) as f32,
+            (grain.0 / grain.1.max(1) as f64).sqrt() as f32,
+            (speck.0 / speck.1.max(1) as f64).sqrt() as f32,
+        ]
+    }
+
     /// How long one denoise rebuild takes on the largest window it can get
     /// (half of DETAIL_MAX_PX, since the window is held twice). It runs on the
     /// window thread when a noise slider moves, so it has to stay short.
@@ -3079,6 +3331,11 @@ mod tests {
     /// Run the noise-reduction pass over a `w`×`h` linear RGB image (one
     /// photosite per pixel) and read the result back.
     fn run_denoise(device: &wgpu::Device, queue: &wgpu::Queue, rgb: &[[f32; 3]], w: u32, h: u32, amounts: [f32; 2]) -> Vec<[f32; 3]> {
+        run_denoise_shaped(device, queue, rgb, w, h, DenoisePass::shape(amounts))
+    }
+
+    /// [`run_denoise`] with the shader's own (luminance, colour mix, spacing).
+    fn run_denoise_shaped(device: &wgpu::Device, queue: &wgpu::Queue, rgb: &[[f32; 3]], w: u32, h: u32, shaped: [f32; 4]) -> Vec<[f32; 3]> {
         let make = |usage| {
             device.create_texture(&wgpu::TextureDescriptor {
                 label: Some("test-denoise"),
@@ -3101,7 +3358,7 @@ mod tests {
             wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(w * 8), rows_per_image: Some(h) },
             wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
         );
-        DenoisePass::new(device).run(device, queue, &src, &dst, amounts);
+        DenoisePass::new(device).run_shaped(device, queue, &src, &dst, shaped);
         let row_bytes = w * 8;
         let padded = (row_bytes + 255) & !255;
         let readback = device.create_buffer(&wgpu::BufferDescriptor {

@@ -198,6 +198,34 @@ the deepest zoom). Built TODO #146 step 2. All of these are zoomres's choices.
   8× of the half-res image is 4× of the sensor, so each photosite is now 4×4
   screen pixels of real data rather than a stretched average. Whether to go
   deeper is JW's call.
+- **Sharpening and noise reduction default to Lightroom's raw settings:
+  Sharpening 40 (Radius 1, Masking 0), Luminance 0, Color 25.** Why: all 3,000
+  of JW's sidecars scanned carry exactly these (an earlier 25 for sharpening
+  was a mistake). A JPEG/TIFF/PNG gets 0 for both. Reverse:
+  `DEFAULT_RAW_SHARPEN` / `DEFAULT_RAW_COLOR_NR` (main.rs) and their develop.js
+  twins.
+- **They are matched to Lightroom by measurement, on one frame.** Against JW's
+  full-size Lightroom export of `_T1A8902` (R5, ISO 800): edge crispness,
+  grain and colour speckle within about 6%. That needed sharpening 5.5 times
+  Lightroom's number (`SHARPEN_GAIN`) and the full colour average at 25
+  (`COLOR_NR_MIX`). One frame only; TODO #78 has the re-check on others.
+- **Sharpening changes encoded brightness only**, after the display encode,
+  the same amount on each channel. Why: sharpening each channel (or linear
+  brightness) also sharpened colour noise (speckle 0.0054 vs Lightroom's
+  0.0033); this matches Lightroom's 0.0033. Reverse: the `sharpen` lines after
+  `display_encode` in display.wgsl.
+- **Noise reduction shows only from 1:1**, in the full-resolution window, and
+  not below it. Why: it's a pass over that window (so sharpening reads the
+  same denoised pixels; review of b9ad280 #1), and below 1:1 grain is smaller
+  than a screen pixel — Lightroom also says to judge noise at 1:1. Reverse:
+  run the same pass over the working image too (93 MB more for an R5).
+- **Masking judges edges on Exposure + a 2.2 gamma, not the full display
+  encode** (reviewer's b9ad280 #5). Why: JW asked that shadow grain not count
+  as edges, which needs brightness as seen; the default look's curve and the
+  tone sliders would cost a full grade per tap (eight per pixel) for a small
+  change in where the threshold falls. This does make Masking depend on
+  Exposure again, deliberately, unlike 626776a. Reverse: `sharpen_ratio`'s
+  `enc` in display.wgsl.
 
 ## 2026-08-23 - image-load session ("finish165", was "load-fix")
 

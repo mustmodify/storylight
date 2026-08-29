@@ -53,11 +53,11 @@ maps through the crop rect, the straighten rotation and the flips, then the EXIF
 swizzle. It is display-shader-only (the histogram re-derives the crop mask
 itself, `inside_crop` in histogram.wgsl).
 
-Parameters travel as **sixteen `vec4`s in a 256-byte uniform** (`Params` in
+Parameters travel as **fifteen `vec4`s in a 240-byte uniform** (`Params` in
 @crates/pipeline/src/shaders/pipeline_common.wgsl — the seven Basic/effects
 vec4s, `crop` (the effective rect), `geom` (straighten cos/sin, aspect,
 flip/guide flags), five per-pane rows for zoom: `view`, `outline`,
-`label`, `band` and `detail`, then `sharpen` and `noise`); the Rust side (`PipelineParams`) packs them and the
+`label`, `band` and `detail`, then `sharpen`); the Rust side (`PipelineParams`) packs them and the
 UI (@ui/develop.js) sends only the fields it changed. Anything needing a
 per-mask parameter set will need a storage buffer rather than more uniform
 (@docs/design/masking.md §5).
@@ -71,31 +71,51 @@ spatially adaptive dehaze (dark-channel-prior-style) that estimates transmission
 per pixel from that same pyramid.
 
 **Capture sharpening** (`sharpen_ratio` in display.wgsl; Amount / Radius /
-Masking, `params.sharpen`) is display-only, after the grading: an unsharp mask
-on luminance whose blur is a 3×3 binomial kernel stretched to the radius. The
-radius is in photosites (Rust converts it to texture coordinates in
-`write_params`), and the taps go through `sample_raw`, so it means the same at
-every zoom and sharpens the full-resolution window when zoomed in. Masking
-holds it off flat areas by edge strength measured as you see it: a Sobel
-gradient over brightness after Exposure, gamma-encoded. So shadow grain,
-large next to tiny linear values but small on screen, is spared, and a frame
-pushed up from underexposure is judged like one exposed right. Applied as a ratio to the
-graded colour, clamped to 0.5..2 against halos. Not calibrated against
-Lightroom's yet: "25" here is our 25, not necessarily theirs. The histogram
-ignores it, like vignette and grain.
+Masking, `params.sharpen`) is display-only: an unsharp mask on luminance whose
+blur is a 3×3 binomial kernel stretched to the radius. The radius is in
+photosites (Rust converts it to texture coordinates in `write_params`), and
+the taps go through `sample_raw`, so it means the same at every zoom and
+sharpens the full-resolution window when zoomed in. Masking holds it off flat
+areas by edge strength measured as you see it: a Sobel gradient over
+brightness after Exposure, gamma-encoded. So shadow grain, large next to tiny
+linear values but small on screen, is spared, and a frame pushed up from
+underexposure is judged like one exposed right. The result changes
+brightness only and in the encoded values you see, the same amount added to
+each channel after `display_encode`, as Lightroom's does, so colour noise
+isn't sharpened along with it. The histogram ignores it, like vignette and
+grain.
 
-**Noise reduction** (`denoise` in display.wgsl; Luminance / Color,
-`params.noise`, whose zw is one photosite in texture coordinates) runs first,
-on the un-graded pixel, and sharpening works on its result, so it crisps the
-picture rather than the noise just removed. Luminance is a 5×5 bilateral
-filter on brightness one photosite apart, weighted by log-brightness
-difference (up to half a stop at full strength): independent of exposure,
-strongest in the shadows where noise is largest next to the signal, and
-leaving an edge many noise widths high alone. Color averages each
-neighbour's colour (rgb / luma, so brightness is untouched) over 5×5 taps up
-to three photosites apart, weighted so colour doesn't cross a brightness
-edge. Display-only like sharpening, and cheap enough per fragment (50 taps);
-it is a filter, not the AI denoise of #80.
+**Noise reduction** (denoise.wgsl, a compute pass; Luminance / Color) runs
+over the full-resolution window, not per fragment: `ensure_detail`
+demosaics the window, the pass writes a denoised copy, and the display
+shader's `sample_raw` reads that copy — so the centre pixel and every one of
+sharpening's and Masking's taps are the same denoised pixels. It is rebuilt
+only when a noise slider or the window changes (about 14 ms on the largest
+window, 12 MP, on an RTX 2060), and with it on the window is held twice
+(before and after), so each copy gets half of `DETAIL_MAX_PX`. Below 1:1
+there is no window and no noise reduction: the grain is smaller than a
+screen pixel there, as in Lightroom, which says to judge noise at 1:1.
+Luminance is a 5×5 bilateral filter on brightness one photosite apart,
+weighted by difference in sqrt(brightness): these are the sensor's values,
+and shot noise grows with the square root of the light, so grain is about
+the same size at every level, specks at black included (a floor of 0.002
+keeps them finite). Color averages each neighbour's colour (rgb over
+brightness, so brightness is untouched) over 5×5 neighbours one photosite
+apart, plus a wider ring past 25, weighted by brightness and colour
+similarity so colour doesn't cross an edge. It is a filter, not the AI
+denoise of #80.
+
+**Calibrated against Lightroom** (`lightroom_detail_comparison`, an ignored
+test): the same 2400×2400 photosites of JW's R5 frame `_T1A8902` (ISO 800)
+through our pipeline and in his full-size Lightroom export (4:4:4, near
+lossless), at Lightroom's raw defaults — Sharpening 40 / Radius 1 / Detail 25 /
+Masking 0, Luminance 0, Color 25, which every one of his sidecars has. Ours
+measured edge crispness 0.0794 against Lightroom's 0.0771, grain 0.0170
+against 0.0180, colour speckle 0.0033 against 0.0033. That took
+`SHARPEN_GAIN` (5.5: our unsharp mask needs that times Lightroom's number) and
+`COLOR_NR_MIX` (25 is the full colour mix). Lightroom's sharpening Detail
+slider and its noise Detail / Contrast / Smoothness have no counterpart, and
+Luminance hasn't been compared (Lightroom's default is 0).
 
 ## Orientation
 
