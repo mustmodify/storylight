@@ -6,6 +6,7 @@
 //! inside it (a burst, a pose, a setup), which the UI draws as a stack of prints
 //! and the user may optionally name.
 
+mod analysis;
 pub mod sheet;
 
 use std::collections::BTreeMap;
@@ -264,7 +265,10 @@ fn cached_signature(path: &str, mtime_secs: u64, size: u64) -> Signature {
             return Signature { dhash, color };
         }
     }
-    let sig = storylight_ingest::thumbnail_cached(path, 320)
+    // Thumbnail only, not the full analysis::measure: the user is waiting for
+    // these piles, and measuring everything doubles a cold frame's decode time
+    // (443 -> 884 ms on a CR3, #165). Sharpness and stats share one later decode.
+    let sig = storylight_ingest::thumbnail_cached(path, analysis::THUMB_PX)
         .ok()
         .and_then(|b| signature(&b))
         .unwrap_or_default();
@@ -828,14 +832,19 @@ pub fn describe_folder(dir: &str) -> Result<Collection> {
 /// tile of a grid, which is what tells "subject in focus, motion blur elsewhere"
 /// (recoverable) apart from a uniformly soft frame (not). `overall` is the whole-
 /// frame variance of Laplacian.
-#[derive(Clone, Copy, Debug, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Sharpness {
     pub overall: f64,
     pub best_region: f64,
 }
 
 pub fn assess_sharpness(path: &str) -> Option<Sharpness> {
-    let g = preview_luma(path)?;
+    sharpness_of(&preview_luma(path)?)
+}
+
+/// [`Sharpness`] of a preview already shrunk to the 1000 x 1000 luma the
+/// thresholds were fitted on ([`luma_for_sharpness`]).
+fn sharpness_of(g: &image::GrayImage) -> Option<Sharpness> {
     let (w, h) = (g.width() as i64, g.height() as i64);
     if w < 6 || h < 6 {
         return None;
@@ -911,7 +920,29 @@ fn preview_luma_inner(p: &Path) -> Option<image::GrayImage> {
     } else {
         image::open(p).ok()?.to_luma8()
     };
-    Some(image::imageops::resize(&gray, 1000, 1000, image::imageops::FilterType::Triangle))
+    Some(luma_for_sharpness(&gray))
+}
+
+/// The full-size luma squeezed to the fixed 1000 x 1000 grid that
+/// [`sharpness_score`]'s thresholds were fitted on. Changing this changes every
+/// score.
+fn luma_for_sharpness(gray: &image::GrayImage) -> image::GrayImage {
+    image::imageops::resize(gray, 1000, 1000, image::imageops::FilterType::Triangle)
+}
+
+/// The full-size luma of a decoded preview, made exactly as
+/// [`preview_luma_inner`] makes it, because the sharpness thresholds are fitted
+/// to its numbers. A raw's preview went through rawler's older `image`, whose
+/// `to_luma8` is plain Rec. 709 weights, the same as `imageops::grayscale`.
+/// Anything else went through this crate's `image` 0.25, whose `to_luma8`
+/// converts through the colour space and comes out slightly different.
+fn full_luma(path: &str, rgb: &image::RgbImage) -> image::GrayImage {
+    let ext = Path::new(path).extension().and_then(|e| e.to_str()).map(|e| e.to_ascii_lowercase()).unwrap_or_default();
+    if storylight_ingest::RAW_EXTS.contains(&ext.as_str()) {
+        image::imageops::grayscale(rgb)
+    } else {
+        image::DynamicImage::ImageRgb8(rgb.clone()).to_luma8()
+    }
 }
 
 /// Convenience for the eval harness / callers that just want one number.
@@ -927,7 +958,7 @@ pub fn sharpness(path: &str) -> Option<f64> {
 /// the preview (already tone-mapped + white-balanced by the camera), so they
 /// describe how the frame *looks as shot*, not the raw's full latitude — right
 /// for "does this read dark / flat / muted", coarse for absolute exposure.
-#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct ImageStats {
     pub luma_mean: f32,   // 0..255
     pub luma_std: f32,    // contrast
@@ -945,7 +976,11 @@ pub struct ImageStats {
 /// stats are global averages, so 512 px is plenty and fast). `None` if the
 /// preview can't be read.
 pub fn analyze_image(path: &str) -> Option<ImageStats> {
-    let rgb = preview_rgb(path)?;
+    stats_of(&preview_rgb(path)?)
+}
+
+/// [`ImageStats`] of a preview already shrunk to [`rgb_for_stats`]'s size.
+fn stats_of(rgb: &image::RgbImage) -> Option<ImageStats> {
     let n = (rgb.width() as u64 * rgb.height() as u64) as f64;
     if n < 1.0 {
         return None;
@@ -1048,12 +1083,33 @@ fn preview_rgb_inner(p: &Path) -> Option<image::RgbImage> {
     } else {
         image::open(p).ok()?.to_rgb8()
     };
-    Some(image::imageops::resize(&rgb, 512, 512, image::imageops::FilterType::Triangle))
+    Some(rgb_for_stats(&rgb))
+}
+
+fn rgb_for_stats(rgb: &image::RgbImage) -> image::RgbImage {
+    image::imageops::resize(rgb, 512, 512, image::imageops::FilterType::Triangle)
+}
+
+/// The embedded preview (or the image itself) at full size, unrotated: the one
+/// decode [`analysis::measure`] shares between the thumbnail, sharpness and
+/// stats. Unguarded; callers go through [`guarded_decode`].
+fn preview_full_rgb_inner(p: &Path) -> Option<image::RgbImage> {
+    let ext = p.extension().and_then(|e| e.to_str()).map(|e| e.to_ascii_lowercase()).unwrap_or_default();
+    if storylight_ingest::RAW_EXTS.contains(&ext.as_str()) {
+        // rawler's DynamicImage is from an older `image`, so bridge by raw bytes.
+        let t = rawler::analyze::extract_preview_pixels(p, Default::default()).ok()?.into_rgb8();
+        let (w, h) = (t.width(), t.height());
+        image::RgbImage::from_raw(w, h, t.into_raw())
+    } else {
+        Some(image::open(p).ok()?.into_rgb8())
+    }
 }
 
 /// Read image stats for the media files directly under `dir` not in `skip`
 /// (canonical paths already done), on the below-normal index pool. Mirrors
-/// [`read_exif_under`]; decodes each preview once. Returns `(canonical, stats)`.
+/// [`read_exif_under`]. Frames the sharpness pass or the post-import pass
+/// already measured are read from their analysis record; others are decoded
+/// once, measuring their sharpness too. Returns `(canonical, stats)`.
 pub fn image_stats_under(
     dir: &str,
     skip: &std::collections::HashSet<String>,
@@ -1074,45 +1130,42 @@ pub fn image_stats_under(
         todo.par_iter()
             .filter_map(|p| {
                 let key = storylight_ingest::pathkey::key_from_path(p);
-                analyze_image(&p.to_string_lossy()).map(|s| (key, s))
+                let want = analysis::Want { stats: true, ..Default::default() };
+                analysis::measure(p, want).stats.map(|s| (key, s))
             })
             .collect()
     })
 }
 
-// ------------------------------------------------------- sharpness cache/score
-
-fn sharpness_cache_dir() -> PathBuf {
-    let base = std::env::var("LOCALAPPDATA")
-        .or_else(|_| std::env::var("APPDATA"))
-        .unwrap_or_else(|_| ".".into());
-    PathBuf::from(base).join("Storylight").join("sharpness")
+/// Measure every media file directly under `dir` with one preview decode each
+/// (thumbnail, sharpness, stats, rank inputs; #165), skipping frames already
+/// measured. Run right after an import, while the copied bytes are still in the
+/// OS file cache, so opening the collection afterwards finds everything stored.
+/// Below-normal index pool. Returns how many frames it looked at.
+pub fn analyse_folder(dir: &str) -> usize {
+    let paths: Vec<PathBuf> = walkdir::WalkDir::new(dir)
+        .max_depth(1)
+        .into_iter()
+        .filter_map(|e| e.ok())
+        .filter(|e| e.file_type().is_file() && is_media(e.path()))
+        .map(|e| e.into_path())
+        .collect();
+    let want = analysis::Want { sharp: true, stats: true, tone: true };
+    index_pool().install(|| {
+        paths.par_iter().for_each(|p| {
+            analysis::measure(p, want);
+        })
+    });
+    paths.len()
 }
 
-/// Sharpness with an on-disk cache keyed by path+mtime+size, since computing it
-/// decodes the full preview (~50 ms/frame) — too slow to repeat every visit.
-fn sharpness_cached(path: &str) -> Option<Sharpness> {
-    let md = fs::metadata(path).ok()?;
-    let mtime = md.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?;
-    let mut h = blake3::Hasher::new();
-    h.update(path.to_ascii_lowercase().as_bytes());
-    h.update(&mtime.as_secs().to_le_bytes());
-    h.update(&md.len().to_le_bytes());
-    let key = h.finalize().to_hex().to_string();
-    let f = sharpness_cache_dir().join(format!("{key}.txt"));
+// ------------------------------------------------------------- sharpness score
 
-    if let Ok(s) = fs::read_to_string(&f) {
-        let mut it = s.split_whitespace();
-        if let (Some(o), Some(r)) = (it.next(), it.next()) {
-            if let (Ok(overall), Ok(best_region)) = (o.parse(), r.parse()) {
-                return Some(Sharpness { overall, best_region });
-            }
-        }
-    }
-    let s = assess_sharpness(path)?;
-    let _ = fs::create_dir_all(sharpness_cache_dir());
-    let _ = fs::write(&f, format!("{} {}", s.overall, s.best_region));
-    Some(s)
+/// What the quality pass and the MCP metrics read for a frame: its sharpness
+/// and the rank's tone inputs, from the analysis record (decoding only a frame
+/// nothing has measured yet).
+fn quality_inputs(path: &Path) -> analysis::Measured {
+    analysis::measure(path, analysis::Want { sharp: true, tone: true, ..Default::default() })
 }
 
 /// One thing that might be wrong with a frame. Quality is the umbrella;
@@ -1199,11 +1252,11 @@ fn sharp_subscore(best_region: f64) -> f32 {
     (((best_region.max(1.0).ln() - lo) / (hi - lo)).clamp(0.0, 1.0)) as f32
 }
 
-/// Exposure, contrast and colourfulness sub-scores (each 0..1) from a cheap 320px
-/// thumbnail (usually already cached). Global statistics only — no model.
-fn tone_color_subscores(path: &str) -> Option<(f32, f32, f32)> {
-    let bytes = storylight_ingest::thumbnail_cached(path, 320).ok()?;
-    let rgb = image::load_from_memory(&bytes).ok()?.to_rgb8();
+/// Exposure, contrast and colourfulness sub-scores (each 0..1) from the 320 px
+/// thumbnail's JPEG bytes. Global statistics only — no model. Stored in the
+/// analysis record, so this runs once per frame.
+fn tone_of(thumb_jpeg: &[u8]) -> Option<(f32, f32, f32)> {
+    let rgb = image::load_from_memory(thumb_jpeg).ok()?.to_rgb8();
     let n = (rgb.width() * rgb.height()) as f64;
     if n < 16.0 {
         return None;
@@ -1268,26 +1321,12 @@ fn tone_color_subscores(path: &str) -> Option<(f32, f32, f32)> {
     Some((exposure, contrast, color))
 }
 
-/// The best-of-stack ranking score (0.0..4.0). Missing signals fall back to a
-/// neutral value so a frame is never unfairly zeroed by a decode miss.
-pub fn rank_score_for(path: &str, best_region: Option<f64>) -> f32 {
-    let sharp = best_region.map(sharp_subscore).unwrap_or(0.5);
-    let (exposure, contrast, color) = tone_color_subscores(path).unwrap_or((0.6, 0.5, 0.4));
-    let s01 = RANK_W_SHARP * sharp
-        + RANK_W_EXPOSURE * exposure
-        + RANK_W_CONTRAST * contrast
-        + RANK_W_COLOR * color;
-    (s01 * 4.0).clamp(0.0, 4.0)
-}
-
-/// Debug/tuning: the ranking sub-scores (sharp, exposure, contrast, colour — each
-/// 0..1) plus the combined `rank_score` (0..4) for one frame. Powers the
-/// `rank_dump` example so the composite can be eyeballed and the weights tuned on
-/// a real shoot.
-pub fn rank_breakdown(path: &str) -> (f32, f32, f32, f32, f32) {
-    let best_region = sharpness_cached(path).map(|s| s.best_region);
-    let sharp = best_region.map(sharp_subscore).unwrap_or(0.5);
-    let (exposure, contrast, color) = tone_color_subscores(path).unwrap_or((0.6, 0.5, 0.4));
+/// The ranking sub-scores (sharp, exposure, contrast, colour — each 0..1) and
+/// the combined best-of-stack `rank_score` (0.0..4.0). Missing signals fall
+/// back to a neutral value so a frame is never unfairly zeroed by a decode miss.
+fn rank_parts(m: &analysis::Measured) -> (f32, f32, f32, f32, f32) {
+    let sharp = m.sharp.map(|s| sharp_subscore(s.best_region)).unwrap_or(0.5);
+    let (exposure, contrast, color) = m.tone.unwrap_or((0.6, 0.5, 0.4));
     let rank = ((RANK_W_SHARP * sharp
         + RANK_W_EXPOSURE * exposure
         + RANK_W_CONTRAST * contrast
@@ -1295,6 +1334,13 @@ pub fn rank_breakdown(path: &str) -> (f32, f32, f32, f32, f32) {
         * 4.0)
         .clamp(0.0, 4.0);
     (sharp, exposure, contrast, color, rank)
+}
+
+/// Debug/tuning: [`rank_parts`] for one frame. Powers the MCP metrics and the
+/// `rank_dump` example so the composite can be eyeballed and the weights tuned
+/// on a real shoot.
+pub fn rank_breakdown(path: &str) -> (f32, f32, f32, f32, f32) {
+    rank_parts(&quality_inputs(Path::new(path)))
 }
 
 #[cfg(test)]
@@ -1321,8 +1367,12 @@ mod rank_tests {
 
 /// All issues detected for one frame. Today: sharpness only.
 pub fn frame_issues(path: &str) -> Vec<Issue> {
+    issues_of(&quality_inputs(Path::new(path)))
+}
+
+fn issues_of(m: &analysis::Measured) -> Vec<Issue> {
     let mut issues = Vec::new();
-    if let Some(s) = sharpness_cached(path) {
+    if let Some(s) = m.sharp {
         let score = sharpness_score(s.best_region);
         // An issue is recorded only when it pulls the frame below a clean 4.0.
         if score < 4.0 {
@@ -1371,23 +1421,13 @@ pub fn collection_quality_progress(
             .par_iter()
             .filter_map(|p| {
                 let name = p.file_name()?.to_string_lossy().into_owned();
-                let path_str = p.to_string_lossy();
-                let issues = frame_issues(&path_str);
+                let m = quality_inputs(p);
+                let issues = issues_of(&m);
                 // Weakest link: the lowest issue score, or a clean 4.0 if none.
                 let score = issues.iter().map(|i| i.score).fold(4.0_f32, f32::min);
                 // Ranking score: a weighted composite, separate from the min-issue
-                // acceptability score (docs/design/best-of-stack.md). The sharpness
-                // read is a cache hit — frame_issues just populated it.
-                let best_region = sharpness_cached(&path_str).map(|s| s.best_region);
-                // The rank score's 320 px thumbnail is the SAME one the grid and
-                // the fingerprint already made, cached under the canonical path
-                // (`from_path`). walkdir's spelling (`…/shoot\img.cr3`) hashed to
-                // a different key, so this decoded every frame's embedded JPEG
-                // again and kept a second copy (#165). The sharpness cache keeps
-                // its existing key on purpose: changing it re-decodes every
-                // collection once.
-                let canon = storylight_ingest::pathkey::from_path(p);
-                let rank_score = rank_score_for(&canon, best_region);
+                // acceptability score (docs/design/best-of-stack.md).
+                let rank_score = rank_parts(&m).4;
                 progress.fetch_add(1, Relaxed);
                 Some((name, FrameQuality { score, rank_score, issues }))
             })

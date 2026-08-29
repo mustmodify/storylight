@@ -485,37 +485,84 @@ fn open_preview(state: tauri::State<'_, AppState>, path: String) -> Result<(), S
     Ok(())
 }
 
+/// Bumped by every `open_image`. A load whose number is no longer the latest
+/// was overtaken by a newer open (the user stepped on while it decoded), so it
+/// leaves the viewport alone.
+static OPEN_GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Run `f` on the main thread and wait for its answer. Everything that touches
+/// the viewport (GPU and HWND) stays on the main thread: DXGI can deadlock when
+/// one thread presents to a window whose own thread is blocked, and here that
+/// thread would be blocked on the viewport lock.
+async fn on_main<T: Send + 'static>(
+    app: &tauri::AppHandle,
+    f: impl FnOnce(&tauri::AppHandle) -> T + Send + 'static,
+) -> Result<T, String> {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let a = app.clone();
+    app.run_on_main_thread(move || {
+        let _ = tx.send(f(&a));
+    })
+    .map_err(|e| e.to_string())?;
+    rx.await.map_err(|e| e.to_string())
+}
+
+/// The decode-ahead copy of `path`. If `prefetch_decode` is still decoding it,
+/// wait for that rather than decoding the same file a second time (#165).
+/// Blocking; call on a blocking-pool thread.
+fn decode_ahead_wait(
+    cache: &Mutex<DecodeCache>,
+    path: &str,
+) -> Option<std::sync::Arc<storylight_pipeline::DecodedRaw>> {
+    loop {
+        {
+            let mut c = cache.lock().unwrap();
+            if let Some(d) = c.get(path) {
+                return Some(d);
+            }
+            if !c.inflight.contains(path) {
+                return None;
+            }
+        }
+        std::thread::sleep(std::time::Duration::from_millis(15));
+    }
+}
+
+/// Open a photo in Develop. Async, so the ~800 ms raw decode runs on the
+/// blocking pool, not the main thread: a plain sync command runs on the main
+/// thread in Tauri v2, which froze the window and every other command for the
+/// whole decode (#165). The viewport work (clear, GPU upload, render) still
+/// hops to the main thread through [`on_main`].
 #[tauri::command]
-fn open_image(
-    state: tauri::State<'_, AppState>,
-    cat: tauri::State<'_, CatalogState>,
-    decode_cache: tauri::State<'_, DecodeCacheState>,
+async fn open_image(
+    app: tauri::AppHandle,
     path: String,
     profile: Option<String>,
 ) -> Result<OpenResult, String> {
+    use std::sync::atomic::Ordering::SeqCst;
+    let my_gen = OPEN_GEN.fetch_add(1, SeqCst) + 1;
     let start = std::time::Instant::now();
-    // Phase timers (breadcrumbs): the sub-timings inside load_image_with only
-    // account for ~1 s, so when open_image itself blows way past budget (a 32 s
-    // first-open freeze was seen 2026-08-16) we need to know *which* phase ate the
-    // time — the viewport mutex, the first present, or the load (which includes
-    // one-time shader/pipeline compilation). Logged only when over budget.
-    let t = std::time::Instant::now();
-    let mut vp = state.viewport.lock().unwrap();
-    let lock_ms = t.elapsed().as_millis();
-    let v = vp.as_mut().ok_or("viewport not ready")?;
-    // Clear to background and present *before* the ~1 s decode, so the previous
+
+    // Clear to background and present *before* the decode, so the previous
     // photo does not sit on screen while the new one loads — UNLESS the embedded
     // preview is already showing this photo (open_preview ran first), in which
     // case keep it up as the "loading" visual until the full render is ready.
     let t = std::time::Instant::now();
-    if !v.showing_preview() {
-        v.clear();
-        v.render().map_err(|e| e.to_string())?;
-    }
+    on_main(&app, |app| -> Result<(), String> {
+        let state = app.state::<AppState>();
+        let mut vp = state.viewport.lock().unwrap();
+        let v = vp.as_mut().ok_or("viewport not ready")?;
+        if !v.showing_preview() {
+            v.clear();
+            v.render().map_err(|e| e.to_string())?;
+        }
+        Ok(())
+    })
+    .await??;
     let present_ms = t.elapsed().as_millis();
-    let t = std::time::Instant::now();
-    // Decode-ahead (#128): if this frame was prefetched, skip the ~800 ms decode
-    // and only pay the fast GPU upload. Only the default profile is prefetched,
+
+    // Off the main thread: the stored edit, then the decode.
+    //
     // The stored edit is read BEFORE the decode, not after, because of one
     // field: the colour profile (#124). A profile is applied inside the
     // demosaic, so "which profile" has to be settled before a single pixel is
@@ -525,64 +572,106 @@ fn open_image(
     // A parse failure is corruption, not "no edit" — logged so it doesn't
     // silently disappear when the next slider move overwrites the row
     // (develop_set backs up the raw value first).
-    let edit: Option<DevelopEdit> = cat.0.develop_get(&path).ok().flatten().and_then(|(json, _version)| {
-        match serde_json::from_str::<DevelopEdit>(&json) {
-            Ok(e) => Some(e),
-            Err(e) => {
-                applog::warn("xmp", &format!("stored develop edit for {path} is corrupt ({e}); ignoring for this open"));
-                None
+    let t = std::time::Instant::now();
+    let cat = app.state::<CatalogState>().0.clone();
+    let cache = app.state::<DecodeCacheState>().0.clone();
+    let p = path.clone();
+    let (edit, decoded, from_cache) = tauri::async_runtime::spawn_blocking(move || -> Result<_, String> {
+        let edit: Option<DevelopEdit> = cat.develop_get(&p).ok().flatten().and_then(|(json, _version)| {
+            match serde_json::from_str::<DevelopEdit>(&json) {
+                Ok(e) => Some(e),
+                Err(e) => {
+                    applog::warn("xmp", &format!("stored develop edit for {p} is corrupt ({e}); ignoring for this open"));
+                    None
+                }
             }
+        });
+        // An explicit `profile` argument wins (the picker asking for a change);
+        // otherwise fall back to the one this photo was last developed with.
+        let profile = profile.or_else(|| edit.as_ref().and_then(|e| e.profile.clone()));
+        // A raw goes through the Bayer decode + demosaic; anything else (a
+        // phone JPEG, an exported TIFF/PNG) is already a finished RGB image and
+        // takes the load_rgb_image path on the main thread — same working
+        // texture, same edit pipeline.
+        if !storylight_ingest::looks_like_raw(&PathBuf::from(&p)) {
+            return Ok((edit, None, false));
         }
-    });
-    // An explicit `profile` argument wins (the picker asking for a change);
-    // otherwise fall back to the one this photo was last developed with.
-    let profile = profile.or_else(|| edit.as_ref().and_then(|e| e.profile.clone()));
+        // Decode-ahead (#128) holds default-profile decodes only, so a chosen
+        // profile always decodes fresh.
+        if profile.is_none() {
+            if let Some(d) = decode_ahead_wait(&cache, &p) {
+                return Ok((edit, Some(d), true));
+            }
+            cache.lock().unwrap().inflight.insert(p.clone());
+        }
+        let decoded = Viewport::decode_raw(&PathBuf::from(&p), profile.as_deref());
+        if profile.is_none() {
+            cache.lock().unwrap().inflight.remove(&p);
+        }
+        // Log the full error chain here — the command only returns a string to
+        // JS (shown as "Open failed"), so without this the reason never reaches
+        // the log.
+        let d = std::sync::Arc::new(decoded.map_err(|e| {
+            applog::warn("open", &format!("open_image {} failed: {e:#}", applog::base(&p)));
+            e.to_string()
+        })?);
+        // Kept for stepping back to this frame, like a prefetched neighbour.
+        if profile.is_none() {
+            cache.lock().unwrap().insert(p.clone(), d.clone());
+        }
+        Ok((edit, Some(d), false))
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+    let decode_ms = t.elapsed().as_millis();
+    if OPEN_GEN.load(SeqCst) != my_gen {
+        return Err("superseded by a newer open".into());
+    }
 
-    // so a chosen profile always decodes fresh.
-    let cached = if profile.is_none() {
-        decode_cache.0.lock().unwrap().get(&path)
-    } else {
-        None
-    };
-    let from_cache = cached.is_some();
-    // A raw goes through the Bayer decode + demosaic; anything else (a phone
-    // JPEG, an exported TIFF/PNG) is already a finished RGB image and takes the
-    // load_rgb_image path — same working texture, same edit pipeline.
-    let is_raw = storylight_ingest::looks_like_raw(&PathBuf::from(&path));
-    let load_result = match &cached {
-        Some(d) => v.load_decoded(d),
-        None if is_raw => v.load_image_with(&PathBuf::from(&path), profile.as_deref()),
-        None => v.load_rgb_image(&PathBuf::from(&path)),
-    };
-    // Log the full error chain here — the command only returns a string to JS
-    // (shown as "Open failed"), so without this the reason never reaches the log.
-    let stats = load_result.map_err(|e| {
-        applog::warn("open", &format!("open_image {} failed: {e:#}", applog::base(&path)));
-        e.to_string()
-    })?;
-    let load_ms = t.elapsed().as_millis();
+    // Back on the main thread: upload, apply the stored edit, first paint.
+    let p = path.clone();
+    let edit_for_view = edit.clone();
+    let (stats, lock_ms, gpu_ms) = on_main(&app, move |app| -> Result<_, String> {
+        if OPEN_GEN.load(SeqCst) != my_gen {
+            return Err("superseded by a newer open".into());
+        }
+        let state = app.state::<AppState>();
+        let t = std::time::Instant::now();
+        let mut vp = state.viewport.lock().unwrap();
+        let lock_ms = t.elapsed().as_millis();
+        let v = vp.as_mut().ok_or("viewport not ready")?;
+        let t = std::time::Instant::now();
+        let load_result = match &decoded {
+            Some(d) => v.load_decoded(d),
+            None => v.load_rgb_image(&PathBuf::from(&p)),
+        };
+        let stats = load_result.map_err(|e| {
+            applog::warn("open", &format!("open_image {} failed: {e:#}", applog::base(&p)));
+            e.to_string()
+        })?;
+        // The stored edit was read above (the profile had to be known before
+        // the decode); apply it before the first visible paint so the photo
+        // opens looking the way it was left. No stored edit: clear the previous
+        // photo's geometry too, or opening an uncropped frame after a cropped
+        // one keeps the old rectangle.
+        apply_edit(v, &edit_for_view.unwrap_or_default());
+        // A new photo always opens with the crop tool closed — it is view
+        // state, not an edit, and leaving it armed would show guides over a
+        // photo nobody asked to crop. The UI mirrors this on every open_image
+        // reply (noteProfile).
+        v.params.crop_overlay = false;
+        CROP_TOOL_ACTIVE.store(false, std::sync::atomic::Ordering::Relaxed);
+        // Zoom is view state too: a new photo opens whole. The UI drops its
+        // trail on the same reply (noteProfile).
+        v.panes.clear();
+        v.render().map_err(|e| e.to_string())?;
+        Ok((stats, lock_ms, t.elapsed().as_millis()))
+    })
+    .await??;
     if from_cache {
         applog::proc(&format!("open_image {} — decode-ahead hit", applog::base(&path)));
     }
-    // The stored edit was read above (the profile had to be known before the
-    // decode); apply it before the first visible paint so the photo opens
-    // looking the way it was left.
-    if let Some(e) = &edit {
-        apply_edit(v, e);
-    } else {
-        // No stored edit: clear the previous photo's geometry too, or opening an
-        // uncropped frame after a cropped one keeps the old rectangle.
-        apply_edit(v, &DevelopEdit::default());
-    }
-    // A new photo always opens with the crop tool closed — it is view state, not
-    // an edit, and leaving it armed would show guides over a photo nobody asked
-    // to crop. The UI mirrors this on every open_image reply (noteProfile).
-    v.params.crop_overlay = false;
-    CROP_TOOL_ACTIVE.store(false, std::sync::atomic::Ordering::Relaxed);
-    // Zoom is view state too: a new photo opens whole. The UI drops its trail
-    // on the same reply (noteProfile).
-    v.panes.clear();
-    v.render().map_err(|e| e.to_string())?;
+
     let (width, height) = (stats.width, stats.height);
     let ms = start.elapsed().as_secs_f64() * 1000.0;
     applog::perf(&format!("raw decode {}", applog::base(&path)), stats.decode_ms as f64, 1200.0);
@@ -592,14 +681,13 @@ fn open_image(
     applog::perf("blur pyramid (mipgen)", stats.mipgen_ms as f64, 60.0);
     applog::perf(&format!("open_image {} ({width}×{height})", applog::base(&path)), ms, 1300.0);
     if ms > 1300.0 {
-        // load = decode + profile-resolve + GPU setup, all inside load_image_with.
-        // The sub-timings above localise it; historically the untimed gap here was
-        // the per-open DCP scan (now indexed once), NOT shader compile.
-        let rest_ms = (ms as u128).saturating_sub(lock_ms + present_ms + load_ms);
+        // The sub-timings above localise it; historically the untimed gap here
+        // was the per-open DCP scan (now indexed once), NOT shader compile.
+        let rest_ms = (ms as u128).saturating_sub(present_ms + decode_ms + lock_ms + gpu_ms);
         applog::warn(
             "perf",
             &format!(
-                "open_image {} SLOW breakdown: viewport-lock {lock_ms}ms · first-present {present_ms}ms · load {load_ms}ms (decode {:.0} · profile {:.0} · demosaic {:.0} · mipgen {:.0}) · rest {rest_ms}ms",
+                "open_image {} SLOW breakdown: first-present {present_ms}ms · decode phase {decode_ms}ms · viewport-lock {lock_ms}ms · gpu load {gpu_ms}ms (decode {:.0} · profile {:.0} · demosaic {:.0} · mipgen {:.0}) · rest {rest_ms}ms",
                 applog::base(&path), stats.decode_ms, stats.profile_ms, stats.demosaic_ms, stats.mipgen_ms
             ),
         );
@@ -915,7 +1003,7 @@ fn log_ui(level: String, msg: String) {
 /// entirely different library, or sitting idle, and the cloud Lightroom is a
 /// different binary. It answers "is that process alive", nothing more, which
 /// is why it drives a warning rather than blocking anything.
-#[tauri::command]
+#[tauri::command(async)]
 fn lightroom_running() -> bool {
     #[cfg(windows)]
     {
@@ -1062,7 +1150,7 @@ fn claude_code_status() -> ClaudeStatus {
 /// That file is the user's, is large, and holds state we don't own: it is
 /// backed up, edited as parsed JSON so unknown keys survive verbatim, and
 /// written temp-then-rename so an interrupted write can't truncate it.
-#[tauri::command]
+#[tauri::command(async)]
 fn claude_code_setup() -> Result<String, String> {
     let cfg = claude_config_path().ok_or("Could not locate your user profile.")?;
     if !cfg.is_file() {

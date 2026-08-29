@@ -180,13 +180,19 @@ So, whenever you add or change a chore that touches image files:
   the grid: what reads which bytes, at what size, in what order, on which
   thread, through the gate or not. Refactor at that point, not "later".
 - **Decode once, derive everything.** If a pass needs the pixels, add it to the
-  existing decode rather than writing a new one. Store results under the one
-  canonical path (`pathkey`), or the caches miss each other.
+  existing decode (`analysis::measure` in crates/library) rather than writing a
+  new one. Store results under the one canonical path (`pathkey`), or the
+  caches miss each other. Measure before folding work into a pass someone is
+  waiting for: that is why the grouping scan stays thumbnail-only.
 - **Cheap and needed first.** Header reads and what is on screen come before
   heavy analysis. Nothing someone is waiting for sits behind a chore.
 - **Every decode of a third-party file gets the poison-file guards**
   (`looks_like_raw` and `catch_unwind`; see README "Lessons learned").
 - **Nothing heavy on the UI thread.** A plain `#[tauri::command]` runs there.
+  Use `async fn` with `spawn_blocking`, or `#[tauri::command(async)]`. Viewport
+  (GPU/HWND) work is the exception: keep it on the main thread and move only
+  the CPU part off (see `on_main` in main.rs), because a present from another
+  thread while the main thread waits on the viewport lock can deadlock DXGI.
 
 ## 7. Tool and environment traps
 

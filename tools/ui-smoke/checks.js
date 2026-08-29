@@ -646,6 +646,38 @@
       results.push({ name: "per-collection sharpness (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
+    // --- the piles come before the chores (#165) ---------------------------
+    // Sharpness and stats used to start on entry and share the index pool with
+    // the grouping scan the user is waiting on.
+    try {
+      const saved = { openCollection, groupings };
+      let release;
+      CANNED.library_scan_progress = new Promise((r) => (release = r));
+      const n0 = window.__SL_CALLS.length;
+      const entered = enterCollection({ path: "E:/P/Order", name: "Order", count: 3 });
+      await new Promise((r) => setTimeout(r, 50));
+      const early = window.__SL_CALLS.slice(n0).map((c) => c.cmd);
+      ok("the grouping scan starts on entry", early.includes("library_scan_progress"), early.join(","));
+      ok(
+        "...sharpness and stats wait while it runs",
+        !early.includes("library_quality") && !early.includes("library_image_stats"),
+        early.join(",")
+      );
+      release([]);
+      await entered;
+      const after = window.__SL_CALLS.slice(n0).map((c) => c.cmd);
+      ok(
+        "...and start once it replies",
+        after.includes("library_quality") && after.includes("library_image_stats"),
+        after.join(",")
+      );
+      delete CANNED.library_scan_progress;
+      openCollection = saved.openCollection;
+      groupings = saved.groupings;
+    } catch (e) {
+      results.push({ name: "piles before chores (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
     // --- stepping runs the WHOLE open sequence (review #34) -----------------
     // The pasted copy in stepDevelop is what kept a dead `#filename` write alive
     // for nine days, silently skipping the histogram and decode-ahead.

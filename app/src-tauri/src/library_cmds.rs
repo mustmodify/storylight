@@ -138,7 +138,7 @@ pub(crate) fn describe_with_cover(
     Ok(lib::describe_collection(collection_path, &name, cover))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn library_describe(
     cat: tauri::State<'_, CatalogState>,
     path: String,
@@ -1036,9 +1036,12 @@ pub fn home_data(cat: tauri::State<'_, CatalogState>) -> HomeData {
 /// 10-bin histogram of these counts (top and bottom 5% trimmed) and sizes each
 /// tile by its bin. Paths are canonical, matching `CollCard.path`, so the
 /// frontend can look up a shown collection in the same population.
-#[tauri::command]
-pub fn collection_image_counts(cat: tauri::State<'_, CatalogState>) -> Vec<(String, u32)> {
-    cat.0
+#[tauri::command(async)]
+pub fn collection_image_counts(cat: tauri::State<'_, CatalogState>) -> Result<Vec<(String, u32)>, String> {
+    // Async (a folder read per collection; off the main thread), and Tauri
+    // wants a Result from an async command that borrows State.
+    Ok(cat
+        .0
         .collections()
         .unwrap_or_default()
         .into_iter()
@@ -1048,7 +1051,7 @@ pub fn collection_image_counts(cat: tauri::State<'_, CatalogState>) -> Vec<(Stri
                 .unwrap_or(0);
             (ing::pathkey::canon(&path), n)
         })
-        .collect()
+        .collect())
 }
 
 #[tauri::command]
@@ -1256,7 +1259,7 @@ pub fn library_dissolve_pile(
 }
 
 /// Register an existing folder as a library collection.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn library_add_collection(
     cat: tauri::State<'_, CatalogState>,
     path: String,
@@ -1286,7 +1289,7 @@ pub fn library_add_collection(
 ///   3. register the new collection and update piles, then SAVE the ledger,
 ///   4. only now remove the source originals; a failure here leaves a
 ///      duplicate, which is reported, not a lost photo.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn library_new_collection(
     cat: tauri::State<'_, CatalogState>,
     source_path: String,
@@ -1404,7 +1407,7 @@ fn cleanup(dest: &Path, files: &[String]) {
 /// `path` scopes it to one collection; omitted (Home, which shows tiles from
 /// many collections) returns the whole catalog. Keyed by full path, not
 /// filename — the same filename recurs across shoots.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn library_undecodable(
     cat: tauri::State<'_, CatalogState>,
     path: Option<String>,
@@ -1421,7 +1424,7 @@ pub fn library_undecodable(
 /// destroys an original it cannot replace, and "the decoder can't read it"
 /// is not the same as "the file is worthless" — a future rawler may read it
 /// fine. The Recycle Bin keeps that decision reversible.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn library_recycle_file(
     cat: tauri::State<'_, CatalogState>,
     path: String,
