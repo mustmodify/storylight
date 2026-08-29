@@ -2917,8 +2917,8 @@ mod tests {
             return;
         };
         let (w, h) = (32u32, 16u32);
-        // A deep shadow, 0.02 linear, with ±20% grain.
-        let grain: Vec<[f32; 3]> = (0..w * h).map(|i| [0.02 * (1.0 + 0.4 * speckle(i, 0)); 3]).collect();
+        // A deep shadow, 0.02 linear, with ±40% grain (high ISO).
+        let grain: Vec<[f32; 3]> = (0..w * h).map(|i| [0.02 * (1.0 + 0.8 * speckle(i, 0)); 3]).collect();
         let px = [1.0 / w as f32, 1.0 / h as f32];
         let inner = |img: &[[f32; 3]]| -> Vec<f32> {
             (3..h - 3).flat_map(|y| (3..w - 3).map(move |x| (x, y))).map(|(x, y)| img[(y * w + x) as usize][1]).collect()
