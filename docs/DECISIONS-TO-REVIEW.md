@@ -285,3 +285,25 @@ JW asked to "finish 165". These are my calls.
   matrix and that decode isn't cached, so the next open picks up Adobe
   Standard. (The reviewer: a cold start can take ~70 s; UX first.) Reverse:
   `dcp::adobe_standard_direct` in `decode_raw`.
+
+## 2026-08-29 - grouping becomes a real message (render-prep)
+
+JW: "is that using messaging?" (of the grouping-complete marker), then "do
+adversarial pros and cons and make a decision, but don't consider how much
+work it is".
+
+- **Decision: convert grouping to one bus request, `grouping/ensure`** (TODO
+  #168). For: one owner per folder makes duplicate scans impossible by
+  construction (the race the reviewer found in 57f7e51); the marker's rules
+  live in one receiver every path goes through; `grouping/complete` makes a
+  skipped or finished grouping visible to the stack view, MCP and the chores;
+  it matches how flags, piles, names, covers and undo already work; the
+  receiver is testable without the app; the job no longer belongs to the
+  screen that asked. Against: grouping takes minutes and bus replies time out
+  at 30 s; a lost reply could leave the screen waiting; two grouping paths
+  would coexist during a transition; progress/partials are keyed by scan id;
+  zoom-ui is rewriting the same code. Each "against" became a requirement in
+  #168 (no reply deadline for this topic; request id = scan id; re-entry
+  re-sends and rejoins; the direct command is deleted in the same change;
+  built after wt/pileorder). Reverse: keep `library_scan_progress` as the
+  only grouping path and close #168.
