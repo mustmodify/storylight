@@ -1,0 +1,327 @@
+//! Does the viewport's GPU work have to stay on the window's own thread?
+//!
+//! A measurement and deadlock probe, no product code. A visible top-level
+//! window with a child viewport HWND, like the app's, and a real raw.
+//!
+//! 1. Today's design: everything on the window thread. Times `render` (a
+//!    simulated slider drag with the heavy local-contrast sliders on),
+//!    `histogram`, resize + render, and the GPU half of an open.
+//! 2. A render thread owns the `Viewport` and the window thread only sends it
+//!    messages and keeps pumping. Times each round trip and how long the
+//!    window thread itself was busy.
+//! 3. The same render thread, but the window thread BLOCKS for each reply
+//!    without pumping (what happens if a main-thread command waits on a
+//!    render thread). A 5 s timeout reports a hang instead of freezing.
+//!
+//! Usage: cargo run --release -p storylight-pipeline --example thread_probe -- <raw>
+
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
+
+use storylight_pipeline::Viewport;
+use windows::core::w;
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::UI::WindowsAndMessaging::{
+    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, MoveWindow, PeekMessageW, RegisterClassW,
+    SetWindowPos, ShowWindow, TranslateMessage, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOZORDER, CS_HREDRAW, CS_VREDRAW, MSG, PM_REMOVE, SW_SHOWNOACTIVATE, WINDOW_EX_STYLE,
+    WNDCLASSW, WS_CHILD, WS_CLIPSIBLINGS, WS_OVERLAPPEDWINDOW, WS_VISIBLE,
+};
+
+extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    unsafe { DefWindowProcW(hwnd, msg, wp, lp) }
+}
+
+fn windows() -> anyhow::Result<(HWND, HWND)> {
+    unsafe {
+        let hinstance = GetModuleHandleW(None)?;
+        let class = WNDCLASSW {
+            style: CS_HREDRAW | CS_VREDRAW,
+            lpfnWndProc: Some(wndproc),
+            hInstance: hinstance.into(),
+            lpszClassName: w!("StorylightThreadProbe"),
+            ..Default::default()
+        };
+        RegisterClassW(&class);
+        let top = CreateWindowExW(
+            WINDOW_EX_STYLE::default(),
+            w!("StorylightThreadProbe"),
+            w!("thread_probe (closes itself)"),
+            WS_OVERLAPPEDWINDOW,
+            40,
+            40,
+            1400,
+            900,
+            None,
+            None,
+            Some(hinstance.into()),
+            None,
+        )?;
+        let child = CreateWindowExW(
+            WINDOW_EX_STYLE::default(),
+            w!("StorylightThreadProbe"),
+            w!(""),
+            WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS,
+            0,
+            0,
+            1280,
+            800,
+            Some(top),
+            None,
+            Some(hinstance.into()),
+            None,
+        )?;
+        let _ = ShowWindow(top, SW_SHOWNOACTIVATE);
+        Ok((top, child))
+    }
+}
+
+fn pump() {
+    unsafe {
+        let mut msg = MSG::default();
+        while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+            let _ = TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+    }
+}
+
+fn stats(name: &str, mut ms: Vec<f64>) {
+    if ms.is_empty() {
+        println!("  {name:<34} (none)");
+        return;
+    }
+    ms.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    let p = |q: f64| ms[((ms.len() - 1) as f64 * q).round() as usize];
+    println!(
+        "  {name:<34} n={:<4} p50 {:>7.2} ms  p95 {:>7.2} ms  max {:>7.2} ms",
+        ms.len(),
+        p(0.5),
+        p(0.95),
+        ms[ms.len() - 1]
+    );
+}
+
+fn ms(t: Instant) -> f64 {
+    t.elapsed().as_secs_f64() * 1000.0
+}
+
+/// The slider-drag frame: heavy local-contrast sliders on, exposure moving.
+fn drag_step(v: &mut Viewport, i: usize) {
+    v.params.clarity = 0.4;
+    v.params.texture = 0.3;
+    v.params.dehaze = 0.2;
+    v.params.exposure_ev = ((i % 40) as f32 - 20.0) / 20.0;
+}
+
+const SIZES: [(i32, i32); 2] = [(1280, 800), (1100, 700)];
+
+enum Cmd {
+    Render(usize),
+    Histogram,
+    /// Resize the swapchain and render (MoveWindow done by the window thread).
+    Resize(u32, u32),
+    /// MoveWindow from the render thread, then resize and render.
+    MoveResize(i32, i32),
+    /// SetWindowPos(SWP_ASYNCWINDOWPOS) from the render thread: posted, not sent.
+    AsyncMoveResize(i32, i32),
+    Load,
+    Quit,
+}
+
+fn main() -> anyhow::Result<()> {
+    let path = std::path::PathBuf::from(std::env::args().nth(1).expect("usage: thread_probe <raw>"));
+    let (top, child) = windows()?;
+    pump();
+
+    let t = Instant::now();
+    let decoded = std::sync::Arc::new(Viewport::decode_raw(&path, None)?);
+    println!("raw decode (CPU, any thread): {:.0} ms", ms(t));
+
+    // ---------------------------------------------------------------- 1
+    println!("\n1. Today: everything on the window thread");
+    {
+        let mut v = Viewport::new(child.0 as isize, 1280, 800)?;
+        println!("  adapter: {} (software: {})", v.adapter_info, v.is_software);
+        let mut load = Vec::new();
+        for _ in 0..4 {
+            let t = Instant::now();
+            v.load_decoded(&decoded)?;
+            v.render()?;
+            load.push(ms(t));
+            pump();
+        }
+        stats("open, GPU half (upload..render)", load);
+        let mut r = Vec::new();
+        for i in 0..300 {
+            drag_step(&mut v, i);
+            let t = Instant::now();
+            v.render()?;
+            r.push(ms(t));
+            pump();
+        }
+        stats("render (drag frame)", r);
+        let mut h = Vec::new();
+        for _ in 0..30 {
+            let t = Instant::now();
+            v.histogram()?;
+            h.push(ms(t));
+            pump();
+        }
+        stats("histogram", h);
+        let mut rs = Vec::new();
+        for i in 0..60 {
+            let (w, hh) = SIZES[i % 2];
+            let t = Instant::now();
+            unsafe { MoveWindow(child, 0, 0, w, hh, true)? };
+            v.resize(w as u32, hh as u32);
+            v.render()?;
+            rs.push(ms(t));
+            pump();
+        }
+        stats("move + resize + render", rs);
+    }
+    pump();
+
+    // ------------------------------------------------------- render thread
+    let (cmd_tx, cmd_rx) = mpsc::channel::<Cmd>();
+    let (done_tx, done_rx) = mpsc::channel::<f64>();
+    let hwnd = child.0 as isize;
+    let d2 = decoded.clone();
+    let worker = std::thread::spawn(move || -> anyhow::Result<()> {
+        let mut v = Viewport::new(hwnd, 1280, 800)?;
+        v.load_decoded(&d2)?;
+        v.render()?;
+        let _ = done_tx.send(0.0);
+        for c in cmd_rx {
+            let t = Instant::now();
+            match c {
+                Cmd::Render(i) => {
+                    drag_step(&mut v, i);
+                    v.render()?;
+                }
+                Cmd::Histogram => {
+                    v.histogram()?;
+                }
+                Cmd::Resize(w, h) => {
+                    v.resize(w, h);
+                    v.render()?;
+                }
+                Cmd::MoveResize(w, h) => {
+                    unsafe { MoveWindow(HWND(hwnd as *mut _), 0, 0, w, h, true)? };
+                    v.resize(w as u32, h as u32);
+                    v.render()?;
+                }
+                Cmd::AsyncMoveResize(w, h) => {
+                    unsafe {
+                        SetWindowPos(HWND(hwnd as *mut _), None, 0, 0, w, h, SWP_ASYNCWINDOWPOS | SWP_NOZORDER | SWP_NOACTIVATE)?
+                    };
+                    v.resize(w as u32, h as u32);
+                    v.render()?;
+                }
+                Cmd::Load => {
+                    v.load_decoded(&d2)?;
+                    v.render()?;
+                }
+                Cmd::Quit => break,
+            }
+            let _ = done_tx.send(ms(t));
+        }
+        Ok(())
+    });
+    // Wait for the render thread to set up, pumping meanwhile.
+    loop {
+        pump();
+        if done_rx.try_recv().is_ok() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+
+    // ---------------------------------------------------------------- 2
+    println!("\n2. Render thread; the window thread keeps pumping (messaging)");
+    let run_pumping = |name: &str, n: usize, mk: &dyn Fn(usize) -> Cmd, before: &dyn Fn(usize)| {
+        let (mut trip, mut busy, mut work) = (Vec::new(), Vec::new(), Vec::new());
+        for i in 0..n {
+            let t = Instant::now();
+            before(i);
+            cmd_tx.send(mk(i)).unwrap();
+            busy.push(ms(t));
+            loop {
+                pump();
+                if let Ok(w) = done_rx.try_recv() {
+                    work.push(w);
+                    break;
+                }
+                std::thread::yield_now();
+            }
+            trip.push(ms(t));
+        }
+        stats(&format!("{name}: round trip"), trip);
+        stats(&format!("{name}: render-thread work"), work);
+        stats(&format!("{name}: window thread busy"), busy);
+    };
+    run_pumping("open GPU half", 4, &|_| Cmd::Load, &|_| {});
+    run_pumping("render", 300, &|i| Cmd::Render(i), &|_| {});
+    run_pumping("histogram", 30, &|_| Cmd::Histogram, &|_| {});
+    run_pumping(
+        "move(win thr) + resize",
+        60,
+        &|i| Cmd::Resize(SIZES[i % 2].0 as u32, SIZES[i % 2].1 as u32),
+        &|i| unsafe {
+            let _ = MoveWindow(child, 0, 0, SIZES[i % 2].0, SIZES[i % 2].1, true);
+        },
+    );
+    run_pumping("move(render thr) + resize", 60, &|i| Cmd::MoveResize(SIZES[i % 2].0, SIZES[i % 2].1), &|_| {});
+
+    // ---------------------------------------------------------------- 3
+    println!("\n3. Render thread; the window thread BLOCKS for each reply (no pumping)");
+    let run_blocking = |name: &str, n: usize, mk: &dyn Fn(usize) -> Cmd| {
+        let mut trip = Vec::new();
+        let mut hung = 0;
+        for i in 0..n {
+            let t = Instant::now();
+            cmd_tx.send(mk(i)).unwrap();
+            match done_rx.recv_timeout(Duration::from_secs(5)) {
+                Ok(_) => trip.push(ms(t)),
+                Err(_) => {
+                    hung += 1;
+                    // Release it: pumping lets any message the render thread
+                    // sent us be handled, so it can finish.
+                    let t2 = Instant::now();
+                    loop {
+                        pump();
+                        if done_rx.try_recv().is_ok() || t2.elapsed() > Duration::from_secs(10) {
+                            break;
+                        }
+                    }
+                    if hung >= 2 {
+                        break;
+                    }
+                }
+            }
+        }
+        stats(&format!("{name}: round trip"), trip);
+        println!("  {name:<34} HUNG {hung} time(s) (5 s with the window thread blocked)");
+    };
+    run_blocking("render", 300, &|i| Cmd::Render(i));
+    run_blocking("histogram", 30, &|_| Cmd::Histogram);
+    run_blocking("open GPU half", 4, &|_| Cmd::Load);
+    run_blocking("resize (no move)", 60, &|i| Cmd::Resize(SIZES[i % 2].0 as u32, SIZES[i % 2].1 as u32));
+    run_blocking("async move(render thr) + resize", 60, &|i| Cmd::AsyncMoveResize(SIZES[i % 2].0, SIZES[i % 2].1));
+    run_blocking("move(render thr) + resize", 6, &|i| Cmd::MoveResize(SIZES[i % 2].0, SIZES[i % 2].1));
+
+    cmd_tx.send(Cmd::Quit).unwrap();
+    loop {
+        pump();
+        if worker.is_finished() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    worker.join().unwrap()?;
+    unsafe {
+        let _ = DestroyWindow(top);
+    }
+    Ok(())
+}
