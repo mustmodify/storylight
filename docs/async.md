@@ -216,7 +216,8 @@ pause pipe was a stopgap for.
   deadlock.
 - **Producers.** The grouping scan publishes its lifecycle (`scan/start`,
   `scan/paused`, `scan/resumed`, `scan/done`, `scan/failed`), the task registry
-  publishes `task/started` / `task/{done,error}`, and the library actions
+  publishes `task/started`, `task/progress` (at most four per task, one per
+  20 % step) and `task/{done,error}`, and the library actions
   publish their completion. **These are announcements after a direct call, not
   messaging** — the action itself is still a Tauri command that does the work.
   The exception, since 2026-08-23, is flags: `flag/set` is a *request* handled

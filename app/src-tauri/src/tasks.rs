@@ -51,6 +51,18 @@ pub struct TaskInfo {
     pub finished_ms: Option<u64>,
     /// Result note ("87 groupings in 12.3 s") or the error message.
     pub detail: String,
+    /// The last [`progress_step`] announced on the bus as `task/progress`.
+    #[serde(skip)]
+    announced_step: u8,
+}
+
+/// Coarse progress: how many fifths of `total` are done (0..=5), or 0 when
+/// there is no total. The bus hears each step once, not every item.
+fn progress_step(done: usize, total: usize) -> u8 {
+    if total == 0 {
+        return 0;
+    }
+    (done.min(total) * 5 / total) as u8
 }
 
 static APP: OnceLock<tauri::AppHandle> = OnceLock::new();
@@ -101,6 +113,7 @@ fn start(spec: &Spec) -> u64 {
             started_ms: now_ms(),
             finished_ms: None,
             detail: String::new(),
+            announced_step: 0,
         });
         // Cap history: drop the oldest finished tasks first, never a running one.
         while v.len() > KEEP {
@@ -123,11 +136,30 @@ fn start(spec: &Spec) -> u64 {
     id
 }
 
+/// Record a task's progress. The panel hears it paced (`tasks://changed`); the
+/// bus hears `task/progress` at most once per 20 % step (a jump past two steps
+/// announces the higher one), never at 100 %, since
+/// `task/done` says that.
 pub fn progress(id: u64, done: usize) {
+    let mut announce = None;
     if let Ok(mut v) = TASKS.lock() {
         if let Some(t) = v.iter_mut().find(|t| t.id == id) {
             t.done = done;
+            let step = progress_step(done, t.total);
+            if step > t.announced_step && step < 5 && t.state == "running" {
+                t.announced_step = step;
+                announce = Some(serde_json::json!({
+                    "id": id,
+                    "kind": t.kind,
+                    "done": done,
+                    "total": t.total,
+                    "percent": u32::from(step) * 20,
+                }));
+            }
         }
+    }
+    if let Some(payload) = announce {
+        crate::bus_bridge::publish("task/progress", payload);
     }
     emit(false);
 }
@@ -819,5 +851,54 @@ mod gate_tests {
         // Memory can gate even when the CPU is idle (a RAM-tight machine).
         let s = gate_score(&health(4.0, 0.5), Resource::IndexCpu);
         assert_eq!(s.band(), Band::Red, "low memory drags the CPU gate to red");
+    }
+}
+
+#[cfg(test)]
+mod progress_tests {
+    use super::*;
+    use std::sync::mpsc::channel;
+    use storylight_bus::{bus, Filter};
+
+    #[test]
+    fn progress_steps_are_fifths() {
+        assert_eq!(progress_step(0, 0), 0, "no total, no steps");
+        assert_eq!(progress_step(19, 100), 0);
+        assert_eq!(progress_step(20, 100), 1);
+        assert_eq!(progress_step(99, 100), 4);
+        assert_eq!(progress_step(100, 100), 5);
+        assert_eq!(progress_step(500, 100), 5, "overshoot clamps");
+        assert_eq!(progress_step(1, 3), 1);
+    }
+
+    #[test]
+    fn the_bus_hears_each_20_percent_once_and_not_100() {
+        let (tx, rx) = channel::<(u64, u64)>();
+        let _sub = bus().subscribe(Filter::exact("task/progress"), move |m| {
+            let id = m.payload["id"].as_u64().unwrap_or(0);
+            let _ = tx.send((id, m.payload["percent"].as_u64().unwrap_or(0)));
+        });
+        let task = Active::start(&Spec {
+            kind: "test",
+            label: "progress test".into(),
+            resource: Resource::Io,
+            class: Class::Chore,
+            total: 10,
+        });
+        let id = task.id();
+        for done in [1, 2, 2, 3, 5, 9, 10] {
+            progress(id, done);
+        }
+        task.finish("ok");
+        progress(id, 4); // after the end: ignored
+
+        // The dispatcher delivers off-thread; collect this task's messages.
+        let mut got = Vec::new();
+        while let Ok((who, pct)) = rx.recv_timeout(Duration::from_millis(300)) {
+            if who == id {
+                got.push(pct);
+            }
+        }
+        assert_eq!(got, vec![20, 40, 80], "one message per fifth crossed, none at 100");
     }
 }
