@@ -292,6 +292,15 @@ So:
   message and forget (c) anything resulting in waiting / blocking / locking."
   The existing `Bus.request` in ui/bus.js still waits (`bus_await` parks a
   thread for up to 30 s per request): TODO #169.
+- **"It's faster without messaging" must be measured, not assumed.** JW,
+  2026-08-29: "the objection 'this will take less time if we do not use
+  messaging' must be tested thoroughly. Much was done under that flag but
+  turned out that wasn't true, messaging is VERY fast and blocking is VERY
+  bad." Measured here: handing work to another thread as a message cost under
+  0.01 ms of the sender's time (thread_probe), while one blocking histogram
+  readback held the window ~96 ms. Before choosing (c) or a direct call for
+  speed, show the numbers for both, on this machine, in the commit or TODO;
+  "adds a hop" or "simpler" is not a measurement.
 - **The receiver owns dedupe and ordering**, and a repeated message is
   harmless. A receiver that merges repeats (one job per folder) must
   correlate its results by **subject** (the folder), or answer every id that

@@ -22,6 +22,11 @@ This is a queue, not a log.
   while waiting for a response."* In CONTRIBUTING 6b. Applied: grouping
   (TODO #168) sends its request as (b) and everything after it, heartbeats
   included, as (a); the waiting `Bus.request` in ui/bus.js is TODO #169.
+  And: *"the objection 'this will take less time if we do not use messaging'
+  must be tested thoroughly. Much was done under that flag but turned out
+  that wasn't true, messaging is VERY fast and blocking is VERY bad."* In
+  CONTRIBUTING 6b: a speed argument against messaging needs measured numbers
+  for both ways.
 - **Grouping is complete when the folder hasn't changed** (JW, 2026-08-29,
   relayed by the reviewer session): *"create an entry in the db like
   'finished_grouping_set' and create a hash key… Only set that value once it's
