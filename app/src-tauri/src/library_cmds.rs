@@ -94,7 +94,7 @@ pub fn library_child_collections(
         .filter_map(|(p, name, _source, cover)| {
             // One level down, and still on disk — a stale row for a folder
             // that has been deleted should not become an unopenable tile.
-            let rest = ing::pathkey::canon(&p).strip_prefix(&prefix)?.to_string();
+            let rest = ing::pathkey::canon(&p).strip_prefix(prefix.as_str())?.to_string();
             if rest.is_empty() || rest.contains('/') || !PathBuf::from(&p).is_dir() {
                 return None;
             }
@@ -195,7 +195,7 @@ fn apply_stored(mut groupings: Vec<lib::Grouping>, path: &str, d: &Decoration) -
     let prefix = storylight_catalog::dir_prefix(&path);
     // Splits first: a split can create the anchor a later merge refers to.
     for (key, filename) in &d.splits {
-        if key.starts_with(&prefix) {
+        if key.starts_with(prefix.as_str()) {
             groupings = lib::split_grouping(groupings, key, filename, path);
         }
     }

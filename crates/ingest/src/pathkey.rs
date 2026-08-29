@@ -87,18 +87,39 @@ pub fn key_from_path(p: &std::path::Path) -> String {
 /// The separator is the entire point — it is what stops `…/Concert` from
 /// matching `…/Concert2`. Every "everything under this folder" query must
 /// build its prefix here rather than appending a separator itself.
-pub fn dir_prefix(dir: &str) -> String {
+pub fn dir_prefix(dir: &str) -> DirPrefix {
     let c = canon(dir);
-    if c.ends_with('/') {
-        c
-    } else {
-        format!("{c}/")
+    DirPrefix(if c.ends_with('/') { c } else { format!("{c}/") })
+}
+
+/// A folder as a match prefix, made only by [`dir_prefix`]. Its own type, not a
+/// `String`, so it can't be passed to [`canon`] or the other path functions,
+/// which would strip the trailing separator and let `…/Concert` match
+/// `…/Concert2`. Use [`DirPrefix::as_str`] where the text itself is needed (a
+/// SQL parameter, `starts_with`).
+///
+/// ```compile_fail
+/// use storylight_ingest::pathkey::{canon, dir_prefix};
+/// canon(&dir_prefix("e:/photos/concert")); // a prefix can't be re-canonicalised
+/// ```
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DirPrefix(String);
+
+impl DirPrefix {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl std::fmt::Display for DirPrefix {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
     }
 }
 
 /// Whether `path` sits under `dir`, on a separator boundary.
 pub fn is_under(path: &str, dir: &str) -> bool {
-    canon(path).starts_with(&dir_prefix(dir))
+    canon(path).starts_with(dir_prefix(dir).as_str())
 }
 
 /// Native separators, for showing a path to a human. The only place the

@@ -1231,7 +1231,7 @@ impl Catalog {
                 // strips trailing separators — which would delete the very
                 // boundary that stops this from also re-rooting a sibling
                 // collection whose name starts the same way (finding #8).
-                params![&old_prefix, &new_prefix],
+                params![old_prefix.as_str(), new_prefix.as_str()],
             )?;
         }
         tx.commit()?;
@@ -1317,7 +1317,7 @@ impl Catalog {
                AND substr(lower(path), 1, length(?1)) = ?1",
         )?;
         let rows = st
-            .query_map([&prefix], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
+            .query_map([prefix.as_str()], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         Ok(rows.into_iter().map(|(p, e)| (pathkey::canon(&p), e)).collect())
     }
@@ -1339,7 +1339,7 @@ impl Catalog {
                     "SELECT path, flag FROM photos WHERE flag != 0 AND path >= ?1 AND path < ?2",
                 )?;
                 let v = st
-                    .query_map([&prefix, &upper], row)?
+                    .query_map([prefix.as_str(), upper.as_str()], row)?
                     .collect::<rusqlite::Result<Vec<_>>>()?;
                 v
             }
@@ -1377,7 +1377,7 @@ impl Catalog {
             // and dropped while it is still alive.
             Some(upper) => {
                 let mut st = conn.prepare(&format!("{COLS} AND path >= ?1 AND path < ?2"))?;
-                let v = st.query_map([&prefix, &upper], row)?.collect::<rusqlite::Result<Vec<_>>>()?;
+                let v = st.query_map([prefix.as_str(), upper.as_str()], row)?.collect::<rusqlite::Result<Vec<_>>>()?;
                 v
             }
             None => {
@@ -1411,7 +1411,7 @@ impl Catalog {
         let (p, l) = match prefix_upper(&prefix) {
             Some(upper) => conn.query_row(
                 &format!("{COLS} AND path >= ?1 AND path < ?2"),
-                [&prefix, &upper],
+                [prefix.as_str(), upper.as_str()],
                 row,
             )?,
             None => conn.query_row(COLS, [], row)?,
@@ -1539,7 +1539,7 @@ impl Catalog {
              WHERE substr(lower(path), 1, length(?1)) = ?1",
         )?;
         let rows = st
-            .query_map([&prefix], |r| {
+            .query_map([prefix.as_str()], |r| {
                 Ok(StoredImage { path: r.get(0)?, filename: r.get(1)?, captured_at: r.get(2)? })
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -1614,7 +1614,7 @@ impl Catalog {
                     "SELECT path FROM photos WHERE {col} IS NOT NULL AND path >= ?1 AND path < ?2"
                 ))?;
                 let v = st
-                    .query_map([&prefix, &upper], |r| r.get(0))?
+                    .query_map([prefix.as_str(), upper.as_str()], |r| r.get(0))?
                     .collect::<rusqlite::Result<Vec<_>>>()?;
                 v
             }
@@ -1650,7 +1650,7 @@ impl Catalog {
                     "SELECT path, exif, stats FROM photos \
                      WHERE (exif IS NOT NULL OR stats IS NOT NULL) AND path >= ?1 AND path < ?2 ORDER BY path",
                 )?;
-                let v = st.query_map([&prefix, &upper], row)?.collect::<rusqlite::Result<Vec<_>>>()?;
+                let v = st.query_map([prefix.as_str(), upper.as_str()], row)?.collect::<rusqlite::Result<Vec<_>>>()?;
                 v
             }
             None => {
@@ -1680,7 +1680,7 @@ impl Catalog {
                          WHERE path >= ?1 AND path < ?2 \
                            AND {real} IS NOT NULL AND captured_at IS NOT {real}"
                     ),
-                    [&prefix, &upper],
+                    [prefix.as_str(), upper.as_str()],
                 )?,
                 None => tx.tx.execute(
                     &format!(
@@ -1705,7 +1705,7 @@ impl Catalog {
             Some(upper) => conn.query_row(
                 "SELECT MIN(captured_at), MAX(captured_at) FROM photos \
                  WHERE captured_at IS NOT NULL AND path >= ?1 AND path < ?2",
-                [&prefix, &upper],
+                [prefix.as_str(), upper.as_str()],
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )?,
             None => conn.query_row(
@@ -1732,7 +1732,7 @@ impl Catalog {
                 "SELECT COUNT(*), COUNT(exif), MIN(captured_at), MAX(captured_at) FROM photos \
                  WHERE path >= ?1 AND path < ?2 AND instr(substr(path, ?3), '/') = 0",
                 // substr counts characters, not bytes.
-                params![&prefix, &upper, prefix.chars().count() as i64 + 1],
+                params![prefix.as_str(), &upper, prefix.as_str().chars().count() as i64 + 1],
                 |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
             )?;
         Ok(PhotoSummary { photos: photos as usize, indexed: indexed as usize, captured: lo.zip(hi) })
@@ -2147,7 +2147,7 @@ impl Catalog {
         };
         for (id, keys) in sets {
             let touches = serde_json::from_str::<Vec<String>>(&keys)
-                .map(|ks| ks.iter().any(|k| pathkey::canon(k).starts_with(&prefix)))
+                .map(|ks| ks.iter().any(|k| pathkey::canon(k).starts_with(prefix.as_str())))
                 .unwrap_or(false);
             if touches {
                 tx.execute("DELETE FROM merges WHERE id=?1", [id])?;
@@ -2156,7 +2156,7 @@ impl Catalog {
 
         tx.execute(
             "DELETE FROM splits WHERE scope=?1 AND substr(lower(key), 1, length(?2)) = ?2",
-            params![scope, &prefix],
+            params![scope, prefix.as_str()],
         )?;
         tx.execute(
             "DELETE FROM piles WHERE collection_id IN
@@ -2666,11 +2666,6 @@ impl Catalog {
     }
 }
 
-/// The exclusive upper bound of a prefix range: the prefix with its final char
-/// bumped by one, so `col >= prefix AND col < prefix_upper` matches exactly the
-/// rows whose value starts with `prefix`. `None` for an empty prefix (or the
-/// vanishingly rare char with no successor code point), where the caller falls
-/// back to an unscoped query.
 /// The catalog's count of one folder's photos — see [`Catalog::photo_summary_in`].
 #[derive(Debug, Default, Clone, PartialEq)]
 pub struct PhotoSummary {
@@ -2681,7 +2676,13 @@ pub struct PhotoSummary {
     pub captured: Option<(i64, i64)>,
 }
 
-fn prefix_upper(prefix: &str) -> Option<String> {
+/// The exclusive upper bound of a prefix range: the prefix with its final char
+/// (always the trailing `/`) bumped by one, so `col >= prefix AND col <
+/// prefix_upper` matches exactly the rows whose value starts with `prefix`.
+/// `None` only for a final char with no successor code point, where the caller
+/// falls back to an unscoped query.
+fn prefix_upper(prefix: &pathkey::DirPrefix) -> Option<String> {
+    let prefix = prefix.as_str();
     let last = prefix.chars().next_back()?;
     let next = char::from_u32(last as u32 + 1)?;
     let mut s = prefix[..prefix.len() - last.len_utf8()].to_string();
@@ -2699,12 +2700,14 @@ fn exif_captured_at(col: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::prefix_upper;
+    use super::{pathkey, prefix_upper};
 
     #[test]
     fn prefix_range_bounds_a_directory_subtree() {
-        let prefix = "e:/photography/2026/bridal veil falls/";
-        let upper = prefix_upper(prefix).unwrap();
+        let dir = pathkey::dir_prefix("E:/Photography/2026/Bridal Veil Falls");
+        let prefix = dir.as_str();
+        assert_eq!(prefix, "e:/photography/2026/bridal veil falls/");
+        let upper = prefix_upper(&dir).unwrap();
         // The trailing '/' (0x2F) bumps to '0' (0x30).
         assert_eq!(upper, "e:/photography/2026/bridal veil falls0");
         // A frame in the directory is inside [prefix, upper).
@@ -2720,7 +2723,8 @@ mod tests {
     }
 
     #[test]
-    fn prefix_upper_none_on_empty() {
-        assert_eq!(prefix_upper(""), None);
+    fn the_whole_catalog_prefix_still_has_a_range() {
+        // dir_prefix("") is "/", never empty, so it bounds to "0".
+        assert_eq!(prefix_upper(&pathkey::dir_prefix("")).as_deref(), Some("0"));
     }
 }
