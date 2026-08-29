@@ -104,6 +104,12 @@ The protocol, agreed by the three sessions of 2026-08-23 and kept since:
      follow the parents up until you reach rust-analyzer or a shell. Say whose claim you replace:
      `TAKING CARGO SLOT (<session>'s <time> claim lapsed)`.
    - A build that is running is never interrupted, claim or no claim.
+   - **The slot is a queue.** Before taking it, read the board back to the
+     last `CARGO SLOT FREE`, not just its last few lines: a `QUEUED` posted
+     there goes first, and a `FREE -> @<session>` hands the slot to that
+     session only. Post `QUEUED after <session>` and wait your turn. On
+     2026-08-23, three sessions in one hour each read only the tail, missed a
+     queued session and started a second build alongside the first.
 
    Why: on 2026-08-23 a session finished its build and forgot to post FREE,
    and the next one could only guess whether the claim was stale.
