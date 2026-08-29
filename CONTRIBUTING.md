@@ -205,6 +205,11 @@ branch lands. That nearly happened with v13 on 2026-08-23.
 - **Performance claims need a number and a mechanism.** "It adds a step" is not
   a cost. Measure before optimising: #27, a supposed N+1 query, measured
   2.83 ms and was closed as not worth doing.
+- **The size of a well-understood process is not a cost** (JW, 2026-08-29).
+  A big migration, a rewrite of many call sites, or a wide mechanical refactor
+  is routine work, so don't weigh it against a design or steer toward the
+  smaller change because of it. Compare designs on what they are. Size counts
+  only when JW says it does.
 - **If you don't know what JW meant, ask.** "Crop works, more needed" did not
   say what "more" was. Asking costs a sentence; guessing costs a feature he
   didn't want. Which decisions are yours and which are his:
