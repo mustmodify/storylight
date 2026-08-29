@@ -14,7 +14,7 @@ Code first; docs-only merges are lower priority.
 
 ## Code
 
-(none waiting)
+- `afc0b92` disk-full banner: hysteresis at the red line, a dismissal that sticks for 10 min clear (62a9b10 review #6). Author: zoom-ui.
 
 ## Reviewed, findings being fixed
 
@@ -35,7 +35,6 @@ deletes its line when the fix merges.
   - Schema-number claims live in chat.txt.
   - REVIEWS-WANTED entries should be ranges.
   - The signature cache key still uses `to_ascii_lowercase` instead of `canon`.
-- `62a9b10` (mcp-lhf), owner zoom-ui: the disk-full banner has no hysteresis, a dismissal doesn't stick, the index.html wording is stale, and ui-smoke has no check for it.
 
 `969ecaa`, `f34166d` and `a6e7ad5` (zoomres) were reviewed, and their findings are fixed in `f34166d` and `a6e7ad5`. The open notes are a window rebuild every ~150–200 photosites of drag (this belongs to #166), and an 8K 1:1 view falling back to the working image.
 
