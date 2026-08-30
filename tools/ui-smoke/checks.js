@@ -894,10 +894,11 @@
 
     // --- a change made while the next photo is still opening (audit DEV-1, #205) --
     // Opening B puts the panel at defaults until open_image replies with B's
-    // stored edit. A slider move, reset or double-click in that gap used to save
+    // stored edit. A slider move, reset or double-click in that gap would save
     // "defaults + that one change" as B's whole edit, wiping its crop and white
-    // balance. Nothing may be saved, or sent to history, for B until its own
-    // edit has been applied.
+    // balance. No save and no develop/set may be made for B until its own edit
+    // has been applied.
+    const CANNED_OPEN_REAL = CANNED.open_image;
     try {
       const real = CANNED.open_image;
       let reply;
@@ -930,9 +931,98 @@
       ok("after the open replies, a change is saved", forB("develop_save").length === nSave + 1);
       const saved = forB("develop_save").pop();
       ok("...and keeps the crop", saved && saved.args.edit.crop_left === 0.2);
-      Object.defineProperty(CANNED, "open_image", { configurable: true, enumerable: true, writable: true, value: real });
     } catch (e) {
       results.push({ name: "change during open (threw)", pass: false, detail: String((e && e.stack) || e) });
+    } finally {
+      Object.defineProperty(CANNED, "open_image", { configurable: true, enumerable: true, writable: true, value: CANNED_OPEN_REAL });
+    }
+
+    // --- the same gap, three more ways in (review of 450fed6) ---------------
+    // Each opens B with a reply held back, does something in the gap, then
+    // answers. open_image is put back in the finally.
+    const openHeld = () => {
+      const held = [];
+      Object.defineProperty(CANNED, "open_image", {
+        configurable: true,
+        enumerable: true,
+        get: () => new Promise((resolve, reject) => held.push({ resolve, reject })),
+      });
+      return held;
+    };
+    const restoreOpen = () =>
+      Object.defineProperty(CANNED, "open_image", { configurable: true, enumerable: true, writable: true, value: CANNED_OPEN_REAL });
+    const pathC = "E:/Photography/c-open-gap.cr3";
+    const storedC = { exposure: 0.4, crop_left: 0.25 };
+    const savesFor = (path) => window.__SL_CALLS.filter((c) => c.cmd === "develop_save" && c.args.path === path);
+    const setsFor = (path) =>
+      window.__SL_CALLS.filter((c) => c.cmd === "bus_request" && c.args.topic === "develop/set" && c.args.payload.path === path);
+
+    // A profile pick during the open overtakes the first open. Its reply carries
+    // the whole stored edit, so the photo is loaded and the pick is saved.
+    try {
+      const held = openHeld();
+      const opening = loadDevelopPhoto(pathC);
+      currentProfile = "Camera";
+      const picking = setProfile("Adobe Standard");
+      held[0].reject(OPEN_SUPERSEDED);
+      held[1].resolve({ ...CANNED_OPEN_REAL, edit: { ...storedC } });
+      await Promise.all([opening, picking]);
+      await wait(450);
+      const saved = savesFor(pathC).pop();
+      ok("a profile pick during the open is saved", !!saved && saved.args.edit.profile === "Adobe Standard", JSON.stringify(saved && saved.args.edit));
+      ok("...with the stored crop kept", !!saved && saved.args.edit.crop_left === 0.25);
+      developState.exposure = 0.6;
+      saveDevelop();
+      await wait(450);
+      ok("...and later changes on that photo are saved too", savesFor(pathC).pop().args.edit.exposure === 0.6);
+    } catch (e) {
+      results.push({ name: "profile pick during open (threw)", pass: false, detail: String((e && e.stack) || e) });
+    } finally {
+      restoreOpen();
+    }
+
+    // A slider drag that starts in the gap and ends after the reply: the undo
+    // entry's "before" must be the stored edit, not the defaults.
+    try {
+      const held = openHeld();
+      const opening = loadDevelopPhoto(pathC);
+      dragUndoSnapshot = { ...developState }; // the first "input" event, mid-open
+      developState.exposure = 0.9;
+      held[0].resolve({ ...CANNED_OPEN_REAL, edit: { ...storedC } });
+      await opening;
+      const nSets = setsFor(pathC).length;
+      developState.exposure = 1.1; // the drag continues and ends
+      commitUndoSnapshot(dragUndoSnapshot);
+      dragUndoSnapshot = null;
+      sendGesture();
+      const sentSet = setsFor(pathC).slice(nSets).pop();
+      ok("a drag across the reply still records a gesture", !!sentSet);
+      ok("...whose before is the stored edit, not the defaults", !!sentSet && sentSet.args.payload.before.crop_left === 0.25,
+        JSON.stringify(sentSet && sentSet.args.payload.before.crop_left));
+    } catch (e) {
+      results.push({ name: "drag across the reply (threw)", pass: false, detail: String((e && e.stack) || e) });
+    } finally {
+      restoreOpen();
+    }
+
+    // Undo during the open is held back, and a change from elsewhere (Claude,
+    // another window) waits for the reply instead of being overwritten by it.
+    try {
+      const held = openHeld();
+      const opening = loadDevelopPhoto(pathC);
+      const undos = () => window.__SL_CALLS.filter((c) => c.cmd === "bus_request" && c.args.topic === "history/undo").length;
+      const n = undos();
+      await stepDevelopHistory(false);
+      ok("Ctrl+Z during the open sends no undo", undos() === n);
+      window.__SL_EMIT("bus://message", { topic: "develop/changed", payload: { path: pathC, edit: { exposure: -0.5, crop_left: 0.25 } }, origin: "backend" });
+      ok("a change from elsewhere is not applied over the defaults", developState.exposure !== -0.5);
+      held[0].resolve({ ...CANNED_OPEN_REAL, edit: { exposure: 0.4, crop_left: 0.25 } });
+      await opening;
+      ok("...it is applied when the reply lands, newer than the reply's edit", developState.exposure === -0.5, String(developState.exposure));
+    } catch (e) {
+      results.push({ name: "undo during open (threw)", pass: false, detail: String((e && e.stack) || e) });
+    } finally {
+      restoreOpen();
     }
 
     // --- one import per group, even across a re-render ---------------------
