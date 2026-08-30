@@ -6,8 +6,9 @@
 //! writes, under `--out`:
 //!
 //! - `frames/<group>_<name>.jpg`: the frame with every detection drawn
-//!   (faces + 5 landmarks yellow, extra faces found only by tiling orange, RT-DETR persons cyan, YOLO persons
-//!   magenta, each with its confidence);
+//!   (faces + 5 landmarks yellow, faces only the tiled YuNet run found
+//!   orange, RT-DETR persons cyan, YOLO persons magenta, each with its
+//!   confidence);
 //! - `sheet_NN.jpg`: contact sheets of 12 annotated frames;
 //! - `results.csv`: frame, group, detector, provider, count, best confidence,
 //!   best box, and pre/run/post/total ms; plus a `decode` row per frame;
@@ -17,7 +18,12 @@
 //!
 //! cargo run --release -p storylight-vision --example person_trial -- \
 //!     [--list FILE] [--models DIR] [--out DIR] [--providers gpu,cpu]
-//!     [--yunet-tiled 1280,1920] [--limit N]
+//!     [--yunet-tiled 1280,1920] [--limit N] [--bench 30] [--strict-gpu]
+//!     [--face-thr 0.6] [--rtdetr-thr 0.4] [--yolo-thr 0.25]
+//!
+//! `--bench N` first times N back-to-back runs of every detector on the first
+//! frame; `--strict-gpu` refuses a DirectML session that would put any node
+//! on the CPU (it then falls back to the CPU and says why).
 //!
 //! The list file has one `group|path` per line (`#` comments).
 
