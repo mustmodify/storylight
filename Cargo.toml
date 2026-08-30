@@ -1,9 +1,7 @@
 [workspace]
 resolver = "2"
 members = ["crates/pipeline", "crates/cli", "crates/ingest", "crates/library", "crates/catalog", "crates/metrics", "crates/bus", "crates/mcp-proxy", "app/src-tauri", "crates/vision"]
-# crates/vision is left out of a bare `cargo build`/`cargo test`: it downloads and
-# statically links ONNX Runtime (person-detection trial). Build it with -p storylight-vision.
-default-members = ["crates/pipeline", "crates/cli", "crates/ingest", "crates/library", "crates/catalog", "crates/metrics", "crates/bus", "crates/mcp-proxy", "app/src-tauri"]
+default-members = ["crates/pipeline", "crates/cli", "crates/ingest", "crates/library", "crates/catalog", "crates/metrics", "crates/bus", "crates/mcp-proxy", "app/src-tauri", "crates/vision"]
 
 [workspace.dependencies]
 anyhow = "1"

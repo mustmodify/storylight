@@ -1,0 +1,773 @@
+//! People and faces in a frame: what the detectors found, and what is measured
+//! inside their boxes. Measurement only; the judgement is in
+//! `crate::rubric::{face, subject}`.
+//!
+//! Runs inside the analysis decode (`analysis::measure`, CONTRIBUTING 6a), on
+//! the preview that decode already has:
+//!
+//! 1. One shared downscale: the preview scaled to [`DETECT_LONG_SIDE`] px on its
+//!    long side and turned upright by its EXIF orientation. Both detectors read
+//!    it (each makes its own 640 px model input from it), the tiled face pass
+//!    cuts its tiles from it, and the person-box measures are made on it.
+//! 2. People: RT-DETRv2 r18vd (COCO `person`) at 640, scores from
+//!    [`PERSON_THRESHOLD`] ([`SMALL_PERSON_THRESHOLD`] for a small box). Faces: YuNet at 640, from [`FACE_THRESHOLD`]. When a
+//!    person is found but no face, YuNet runs again on 640 px tiles of the
+//!    downscale, and a face only that pass finds is kept from
+//!    [`TILED_FACE_THRESHOLD`] (the trial's rule; it was tuned on the frames it
+//!    was judged on, docs/design/person-detection-trial.md).
+//! 3. Face light is measured on the face box cut from the full-size preview,
+//!    scaled to at most [`FACE_CROP_PX`] px and turned upright, so a small face
+//!    is measured on its own pixels rather than on the shared downscale. Face
+//!    sharpness is the existing measure (`sharpness_of`'s whole-image variance
+//!    of the Laplacian) on the face box at the scale of the 1000 x 1000 grid the
+//!    frame's sharpness is measured on, so the two numbers are comparable.
+//!
+//! Boxes and landmarks are stored as fractions of the upright frame (0..1),
+//! which is how the Analysis view draws them over the photo.
+//!
+//! The models are found by [`models_dir`]; the sessions are opened once per
+//! process ([`Detectors`]). Without the models nothing is detected, the
+//! record's `subjects` stays empty, and [`availability`] says why.
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::Instant;
+
+use image::{imageops, RgbImage};
+use serde::{Deserialize, Serialize};
+use storylight_vision::provider::{OpenOptions, Want as Provider};
+use storylight_vision::rtdetr::RtDetr;
+use storylight_vision::yunet::YuNet;
+use storylight_vision::Detection;
+
+use crate::blown::BlownArea;
+
+/// The detection rules below (thresholds, sizes, the tiled pass). Part of the
+/// record's model id, so a change here re-measures rather than mixing old
+/// detections with new.
+pub const RULES_VERSION: u32 = 1;
+/// The shared downscale's long side, px.
+pub const DETECT_LONG_SIDE: u32 = 1280;
+/// RT-DETR `person` confidence kept. Over the 1797 Witchy frames, boxes from
+/// 0.30 to 0.45 were nearly all Em in dark clothes against dark woods; the
+/// false ones seen were small boxes on a prop in her hand (a spoon 0.32, a
+/// stick 0.46), which [`SMALL_PERSON`] handles. See docs/DECISIONS-TO-REVIEW.md
+/// (2026-08-29, people and faces in analysis).
+pub const PERSON_THRESHOLD: f32 = 0.4;
+/// A person box under this share of the frame is kept only from
+/// [`SMALL_PERSON_THRESHOLD`]: the false boxes seen were all small.
+pub const SMALL_PERSON: f32 = 0.01;
+pub const SMALL_PERSON_THRESHOLD: f32 = 0.6;
+/// YuNet confidence kept on the whole-frame run (the trial's 0.6; OpenCV's
+/// own default is 0.9, which drops faces in the hat brim's shadow).
+pub const FACE_THRESHOLD: f32 = 0.6;
+/// A face found only by the tiled pass is kept from this score (trial: the two
+/// real ones were 0.81 and 0.83, every false one at 1280 was 0.78 or less).
+pub const TILED_FACE_THRESHOLD: f32 = 0.8;
+/// The tiled pass's long side (640 px tiles of the shared downscale).
+pub const TILE_LONG_SIDE: u32 = 1280;
+/// The face crop's long side for the light measures, px.
+pub const FACE_CROP_PX: u32 = 256;
+/// The light measures use the central part of the face box, this share of its
+/// width and height, so hair and background at the box's edges stay out.
+pub const FACE_INNER: f32 = 0.7;
+/// The light spread is measured on this many blocks across and down the
+/// face's central part.
+pub const SPREAD_BLOCKS: u32 = 8;
+
+pub const RTDETR_FILE: &str = "rtdetr_v2_r18vd.onnx";
+pub const YUNET_FILE: &str = "face_detection_yunet_2023mar.onnx";
+
+/// A box as fractions of the upright frame: (x1, y1) top-left, (x2, y2)
+/// bottom-right, each 0..1.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Rect {
+    pub x1: f32,
+    pub y1: f32,
+    pub x2: f32,
+    pub y2: f32,
+}
+
+impl Rect {
+    pub fn width(&self) -> f32 {
+        (self.x2 - self.x1).max(0.0)
+    }
+    pub fn height(&self) -> f32 {
+        (self.y2 - self.y1).max(0.0)
+    }
+    /// Share of the frame, 0..1.
+    pub fn area(&self) -> f32 {
+        self.width() * self.height()
+    }
+    fn shrunk(&self, keep: f32) -> Rect {
+        let (dx, dy) = (self.width() * (1.0 - keep) / 2.0, self.height() * (1.0 - keep) / 2.0);
+        Rect { x1: self.x1 + dx, y1: self.y1 + dy, x2: self.x2 - dx, y2: self.y2 - dy }
+    }
+}
+
+/// One person RT-DETR found.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Person {
+    pub rect: Rect,
+    /// RT-DETR's confidence, 0..1.
+    pub score: f32,
+    /// Blown and near-white area inside the box, as fractions of the box (the
+    /// same lines as the whole-frame measure, `crate::blown`), on the shared
+    /// downscale. `None` for a box too small to measure.
+    pub blown: Option<BlownArea>,
+}
+
+/// One face YuNet found, and the light and sharpness measured inside it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Face {
+    pub rect: Rect,
+    /// YuNet's confidence, 0..1.
+    pub score: f32,
+    /// The subject's right eye, left eye, nose tip, right and left mouth
+    /// corner, as fractions of the upright frame.
+    pub landmarks: Option<[(f32, f32); 5]>,
+    /// Found only by the tiled pass.
+    pub tiled: bool,
+    /// The face box's size in the full-size preview, px (upright).
+    pub px: (u32, u32),
+    /// Mean brightness of the face's central part, 0..255 (Rec. 709 luma of the
+    /// preview's 8-bit values, like the frame's mean brightness).
+    pub luma: Option<f32>,
+    /// The face's central part against everything outside the face box, in
+    /// stops (log2 of the ratio of their mean linear brightness): below 0 is a
+    /// face darker than the rest of the frame.
+    pub vs_rest_ev: Option<f32>,
+    /// Spread of light across the face's central part, in stops: log2 of the
+    /// 90th over the 10th percentile of linear brightness among an 8 x 8 grid
+    /// of block means (so features like the eyes average out).
+    pub spread_ev: Option<f32>,
+    /// The viewer's left half against the right half (split at the nose, or the
+    /// box's middle without landmarks), in stops; above 0 is a brighter left.
+    pub left_right_ev: Option<f32>,
+    /// The top half against the bottom half (split at the nose), in stops;
+    /// below 0 is a darker top (a hat brim's shadow).
+    pub top_bottom_ev: Option<f32>,
+    /// Variance of the Laplacian inside the face box, at the 1000 x 1000
+    /// grid's scale (the frame's own sharpness measure).
+    pub sharp: Option<f64>,
+}
+
+/// What the detectors found in one frame. Stored in the analysis record.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Subjects {
+    /// Which models and rules produced this ([`Detectors::id`]). A record from
+    /// other models is measured again when the current ones are available.
+    pub models: String,
+    /// The execution provider the detectors ran on ("cpu", "directml").
+    pub provider: String,
+    /// The upright full-size preview's size, px.
+    pub preview_px: (u32, u32),
+    /// Most confident first.
+    pub persons: Vec<Person>,
+    /// Largest first.
+    pub faces: Vec<Face>,
+    /// The tiled face pass ran (a person was found and no face).
+    pub tiled: bool,
+}
+
+// ------------------------------------------------------------------ the models
+
+/// Where the model files are: `STORYLIGHT_MODELS` if set (and nothing else),
+/// else a `models` folder next to the exe or in any folder above it, the first
+/// that holds both files. A development build in `<repo>\target\debug` finds
+/// `<repo>\models`, which `crates/vision/fetch-models.ps1` fills.
+pub fn models_dir() -> Result<PathBuf, String> {
+    let has_both = |d: &Path| d.join(RTDETR_FILE).is_file() && d.join(YUNET_FILE).is_file();
+    if let Ok(v) = std::env::var("STORYLIGHT_MODELS") {
+        let d = PathBuf::from(v);
+        return if has_both(&d) {
+            Ok(d)
+        } else {
+            Err(format!("STORYLIGHT_MODELS is {} but it doesn't hold {RTDETR_FILE} and {YUNET_FILE}", d.display()))
+        };
+    }
+    let exe = std::env::current_exe().map_err(|e| format!("can't find the program's own folder: {e}"))?;
+    let mut looked = Vec::new();
+    for dir in exe.ancestors().skip(1) {
+        let d = dir.join("models");
+        if has_both(&d) {
+            return Ok(d);
+        }
+        looked.push(d.display().to_string());
+    }
+    Err(format!(
+        "the model files ({RTDETR_FILE}, {YUNET_FILE}) were not found in a models folder next to the program or above it (looked in {}); crates/vision/fetch-models.ps1 downloads them",
+        looked.first().cloned().unwrap_or_default()
+    ))
+}
+
+/// The provider to run on: the CPU unless `STORYLIGHT_VISION_PROVIDER` is
+/// `gpu` (DirectML, falling back to the CPU). The trial measured DirectML no
+/// faster in a real pass (docs/design/person-detection-trial.md).
+fn provider() -> Provider {
+    match std::env::var("STORYLIGHT_VISION_PROVIDER") {
+        Ok(v) if v.eq_ignore_ascii_case("gpu") || v.eq_ignore_ascii_case("directml") => Provider::Gpu,
+        _ => Provider::Cpu,
+    }
+}
+
+/// How many sessions of each model may exist, and the ONNX Runtime threads
+/// each uses (see [`Detectors`]). `STORYLIGHT_VISION_SESSIONS` and
+/// `STORYLIGHT_VISION_THREADS` override them, for measuring.
+fn pool_shape() -> (usize, usize) {
+    let env = |k: &str| std::env::var(k).ok().and_then(|v| v.parse::<usize>().ok()).filter(|n| *n > 0);
+    (env("STORYLIGHT_VISION_SESSIONS").unwrap_or(SESSIONS), env("STORYLIGHT_VISION_THREADS").unwrap_or(THREADS))
+}
+
+/// See [`Detectors`].
+const SESSIONS: usize = 1;
+const THREADS: usize = 4;
+
+/// One RT-DETR session and one YuNet session.
+struct Pair {
+    person: RtDetr,
+    face: YuNet,
+}
+
+/// The open detectors, shared by every chore thread. A run needs its session
+/// exclusively (`ort`'s `Session::run` takes `&mut`), so sessions are lent out
+/// from a small pool: up to `max` pairs, each opened the first time every
+/// existing one is busy, never per frame. See docs/DECISIONS-TO-REVIEW.md
+/// (2026-08-29, subjects) for the shapes measured.
+pub(crate) struct Detectors {
+    /// Model names + sha256 prefixes + [`RULES_VERSION`].
+    pub id: String,
+    pub provider: String,
+    dir: PathBuf,
+    want: Provider,
+    threads: usize,
+    max: usize,
+    free: Mutex<(Vec<Pair>, usize)>,
+    returned: Condvar,
+}
+
+fn sha256_prefix(p: &Path) -> Result<String, String> {
+    use sha2::Digest;
+    use std::io::Read;
+    let mut f = std::fs::File::open(p).map_err(|e| format!("can't read {}: {e}", p.display()))?;
+    let mut h = sha2::Sha256::new();
+    let mut buf = vec![0u8; 1 << 20];
+    loop {
+        let n = f.read(&mut buf).map_err(|e| format!("can't read {}: {e}", p.display()))?;
+        if n == 0 {
+            break;
+        }
+        h.update(&buf[..n]);
+    }
+    let hex: String = h.finalize().iter().map(|b| format!("{b:02x}")).collect();
+    Ok(hex[..12].to_string())
+}
+
+impl Detectors {
+    fn open(dir: &Path) -> Result<Detectors, String> {
+        let (max, threads) = pool_shape();
+        let want = provider();
+        let id = format!(
+            "rtdetr_v2_r18vd@{}+yunet_2023mar@{}+rules{RULES_VERSION}",
+            sha256_prefix(&dir.join(RTDETR_FILE))?,
+            sha256_prefix(&dir.join(YUNET_FILE))?
+        );
+        let first = Self::open_pair(dir, want, threads)?;
+        let provider = first.person.opened.active.label().to_string();
+        Ok(Detectors {
+            id,
+            provider,
+            dir: dir.to_path_buf(),
+            want,
+            threads,
+            max: max.max(1),
+            free: Mutex::new((vec![first], 1)),
+            returned: Condvar::new(),
+        })
+    }
+
+    fn open_pair(dir: &Path, want: Provider, threads: usize) -> Result<Pair, String> {
+        let opts = OpenOptions { intra_threads: threads, no_spin: true, ..Default::default() };
+        let person = RtDetr::open(&dir.join(RTDETR_FILE), want, opts, 640).map_err(|e| format!("{e}"))?;
+        let face = YuNet::open(&dir.join(YUNET_FILE), want, opts, 640).map_err(|e| format!("{e}"))?;
+        Ok(Pair { person, face })
+    }
+
+    /// Run `f` with a pair of sessions, waiting for one if all `max` are busy.
+    fn with<T>(&self, f: impl FnOnce(&mut Pair) -> T) -> Option<T> {
+        let mut pair = {
+            let mut g = self.free.lock().unwrap_or_else(|e| e.into_inner());
+            loop {
+                if let Some(p) = g.0.pop() {
+                    break p;
+                }
+                if g.1 < self.max {
+                    g.1 += 1;
+                    drop(g);
+                    match Self::open_pair(&self.dir, self.want, self.threads) {
+                        Ok(p) => break p,
+                        Err(_) => {
+                            let mut g2 = self.free.lock().unwrap_or_else(|e| e.into_inner());
+                            g2.1 -= 1;
+                            g = g2;
+                            // Fall through to waiting for one of the open pairs.
+                            if g.1 == 0 {
+                                return None;
+                            }
+                            g = self.returned.wait(g).unwrap_or_else(|e| e.into_inner());
+                            continue;
+                        }
+                    }
+                }
+                g = self.returned.wait(g).unwrap_or_else(|e| e.into_inner());
+            }
+        };
+        let out = f(&mut pair);
+        self.free.lock().unwrap_or_else(|e| e.into_inner()).0.push(pair);
+        self.returned.notify_one();
+        Some(out)
+    }
+
+    /// How many session pairs are open (for the probe).
+    fn opened(&self) -> usize {
+        self.free.lock().unwrap_or_else(|e| e.into_inner()).1
+    }
+}
+
+/// Opened detectors by models folder. An open that failed is remembered too,
+/// so a broken model file is not reopened for every frame.
+static OPEN: Mutex<Option<HashMap<PathBuf, Result<Arc<Detectors>, String>>>> = Mutex::new(None);
+
+pub(crate) fn detectors() -> Result<Arc<Detectors>, String> {
+    let dir = models_dir()?;
+    let mut g = OPEN.lock().unwrap_or_else(|e| e.into_inner());
+    let map = g.get_or_insert_with(HashMap::new);
+    if let Some(r) = map.get(&dir) {
+        return r.clone();
+    }
+    // Opening the first sessions also checks the files are models ONNX Runtime
+    // can load, and hashes them for the id. Once per folder per process.
+    let r = std::panic::catch_unwind(|| Detectors::open(&dir))
+        .unwrap_or_else(|_| Err("opening the models panicked".into()))
+        .map(Arc::new);
+    map.insert(dir, r.clone());
+    r
+}
+
+/// The id a fresh detection would carry, or why there are no detectors.
+pub fn availability() -> Result<String, String> {
+    detectors().map(|d| d.id.clone())
+}
+
+// ------------------------------------------------------------- the measuring
+
+/// Milliseconds per stage, for the probe.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct StageMs {
+    pub downscale: f64,
+    pub orient: f64,
+    pub person: f64,
+    pub face: f64,
+    pub tiles: f64,
+    pub measure: f64,
+    pub wait: f64,
+}
+
+fn ms(t: Instant) -> f64 {
+    t.elapsed().as_secs_f64() * 1000.0
+}
+
+/// Rotate `img` upright for EXIF orientation `o` (1, 3, 6, 8; the rare 5/7
+/// transposes are left as stored, matching the thumbnail path).
+fn upright(img: RgbImage, o: u32) -> RgbImage {
+    match o {
+        3 => imageops::rotate180(&img),
+        6 => imageops::rotate90(&img),
+        8 => imageops::rotate270(&img),
+        _ => img,
+    }
+}
+
+/// `img` shrunk by the whole factor `k`: each output pixel the mean of a k x k
+/// block (a ragged right or bottom edge is dropped, under k px). One pass over
+/// the source, summing rows into a buffer.
+fn box_down(img: &RgbImage, k: u32) -> RgbImage {
+    let (w, h) = (img.width() / k, img.height() / k);
+    let mut out = RgbImage::new(w.max(1), h.max(1));
+    if w == 0 || h == 0 {
+        return out;
+    }
+    let src = img.as_raw();
+    let stride = img.width() as usize * 3;
+    let mut acc = vec![0u32; w as usize * 3];
+    let n = k * k;
+    for oy in 0..h {
+        acc.iter_mut().for_each(|a| *a = 0);
+        for dy in 0..k {
+            let row = &src[(oy * k + dy) as usize * stride..][..stride];
+            for ox in 0..w as usize {
+                let px = &row[ox * k as usize * 3..][..k as usize * 3];
+                let a = &mut acc[ox * 3..ox * 3 + 3];
+                for c in px.chunks_exact(3) {
+                    a[0] += c[0] as u32;
+                    a[1] += c[1] as u32;
+                    a[2] += c[2] as u32;
+                }
+            }
+        }
+        let dst = &mut out.as_mut()[oy as usize * w as usize * 3..][..w as usize * 3];
+        for (d, a) in dst.iter_mut().zip(&acc) {
+            *d = ((*a + n / 2) / n) as u8;
+        }
+    }
+    out
+}
+
+/// An upright fraction (u, v) back to the stored (unrotated) image's
+/// fractions, for orientation `o`.
+fn to_stored(u: f32, v: f32, o: u32) -> (f32, f32) {
+    match o {
+        3 => (1.0 - u, 1.0 - v),
+        6 => (v, 1.0 - u),
+        8 => (1.0 - v, u),
+        _ => (u, v),
+    }
+}
+
+fn rect_to_stored(r: &Rect, o: u32) -> Rect {
+    let (a, b) = (to_stored(r.x1, r.y1, o), to_stored(r.x2, r.y2, o));
+    Rect { x1: a.0.min(b.0), y1: a.1.min(b.1), x2: a.0.max(b.0), y2: a.1.max(b.1) }
+}
+
+/// The pixel rectangle (x, y, w, h) of `r` in a `w` x `h` image, at least 1 px.
+fn px_rect(r: &Rect, w: u32, h: u32) -> (u32, u32, u32, u32) {
+    let x1 = ((r.x1.clamp(0.0, 1.0) * w as f32).floor() as u32).min(w.saturating_sub(1));
+    let y1 = ((r.y1.clamp(0.0, 1.0) * h as f32).floor() as u32).min(h.saturating_sub(1));
+    let x2 = ((r.x2.clamp(0.0, 1.0) * w as f32).ceil() as u32).clamp(x1 + 1, w);
+    let y2 = ((r.y2.clamp(0.0, 1.0) * h as f32).ceil() as u32).clamp(y1 + 1, h);
+    (x1, y1, x2 - x1, y2 - y1)
+}
+
+fn luma8(p: &image::Rgb<u8>) -> f32 {
+    let [r, g, b] = p.0;
+    0.2126 * r as f32 + 0.7152 * g as f32 + 0.0722 * b as f32
+}
+
+/// An 8-bit sRGB level as linear light, 0..1.
+fn linear(v: f32) -> f32 {
+    let c = (v / 255.0).clamp(0.0, 1.0);
+    if c <= 0.04045 {
+        c / 12.92
+    } else {
+        ((c + 0.055) / 1.055).powf(2.4)
+    }
+}
+
+/// log2(a / b), each floored so black doesn't give infinity.
+fn stops(a: f32, b: f32) -> f32 {
+    const FLOOR: f32 = 1e-4;
+    (a.max(FLOOR) / b.max(FLOOR)).log2()
+}
+
+/// The person-box and face measures of one frame, from its decoded (stored,
+/// unrotated) preview. `None` when there are no detectors or a model run
+/// fails.
+pub(crate) fn measure(path: &str, rgb: &RgbImage) -> Option<Subjects> {
+    measure_timed(path, rgb).0
+}
+
+pub(crate) fn measure_timed(path: &str, rgb: &RgbImage) -> (Option<Subjects>, StageMs) {
+    let mut t_ms = StageMs::default();
+    let Ok(det) = detectors() else { return (None, t_ms) };
+    let o = storylight_ingest::orientation_of(Path::new(path));
+
+    let t = Instant::now();
+    let long = rgb.width().max(rgb.height()).max(1);
+    let s = (DETECT_LONG_SIDE as f32 / long as f32).min(1.0);
+    let (sw, sh) = (((rgb.width() as f32 * s).round() as u32).max(1), ((rgb.height() as f32 * s).round() as u32).max(1));
+    // From a 45 MP preview a Triangle resize took ~315 ms (more than the
+    // decode) and `thumbnail` ~117 ms; an integer box average to just above
+    // the size, then Triangle the rest of the way, is cheaper (see `box_down`).
+    let k = (long / DETECT_LONG_SIDE).max(1);
+    let small = if k > 1 { imageops::resize(&box_down(rgb, k), sw, sh, imageops::FilterType::Triangle) } else { imageops::resize(rgb, sw, sh, imageops::FilterType::Triangle) };
+    t_ms.downscale = ms(t);
+    let t = Instant::now();
+    let small = upright(small, o);
+    t_ms.orient = ms(t);
+    let (uw, uh) = (small.width() as f32, small.height() as f32);
+
+    let t_wait = Instant::now();
+    let found = det.with(|pair| -> anyhow::Result<(Vec<Detection>, Vec<Detection>, Vec<Detection>, StageMs)> {
+        let mut st = StageMs::default();
+        let mut p = pair.person.detect(&small, PERSON_THRESHOLD)?;
+        p.dets.retain(|d| d.score >= SMALL_PERSON_THRESHOLD || d.bbox.area() / (uw * uh) >= SMALL_PERSON);
+        st.person = p.timing.total_ms();
+        let f = pair.face.detect(&small, FACE_THRESHOLD)?;
+        st.face = f.timing.total_ms();
+        let tiles = if !p.dets.is_empty() && f.dets.is_empty() {
+            let t = pair.face.detect_tiles(&small, FACE_THRESHOLD, TILE_LONG_SIDE)?;
+            st.tiles = t.timing.total_ms();
+            t.dets.into_iter().filter(|d| d.score >= TILED_FACE_THRESHOLD).collect()
+        } else {
+            Vec::new()
+        };
+        Ok((p.dets, f.dets, tiles, st))
+    });
+    let Some(Ok((persons, faces, tiled_faces, st))) = found else { return (None, t_ms) };
+    t_ms.wait = (ms(t_wait) - st.person - st.face - st.tiles).max(0.0);
+    t_ms.person = st.person;
+    t_ms.face = st.face;
+    t_ms.tiles = st.tiles;
+
+    let t = Instant::now();
+    let frac = |d: &Detection| Rect { x1: d.bbox.x1 / uw, y1: d.bbox.y1 / uh, x2: d.bbox.x2 / uw, y2: d.bbox.y2 / uh };
+    let mut persons: Vec<Person> = persons
+        .iter()
+        .map(|d| {
+            let rect = frac(d);
+            let (x, y, w, h) = px_rect(&rect, small.width(), small.height());
+            let blown = (w >= 4 && h >= 4).then(|| imageops::crop_imm(&small, x, y, w, h).to_image()).and_then(|c| crate::blown::blown_of(&c));
+            Person { rect, score: d.score, blown }
+        })
+        .collect();
+    persons.sort_by(|a, b| b.score.total_cmp(&a.score).then(b.rect.area().total_cmp(&a.rect.area())));
+
+    let tiled = !persons.is_empty() && faces.is_empty();
+    // The downscale's linear brightness, once, for every face's "rest of the
+    // frame".
+    let small_lin = Lin::of(&small);
+    let (pw, ph) = if matches!(o, 6 | 8) { (rgb.height(), rgb.width()) } else { (rgb.width(), rgb.height()) };
+    let mut out_faces: Vec<Face> = faces
+        .iter()
+        .map(|d| (d, false))
+        .chain(tiled_faces.iter().map(|d| (d, true)))
+        .map(|(d, tiled)| {
+            let rect = frac(d);
+            let landmarks = d.landmarks.map(|lm| lm.map(|(x, y)| (x / uw, y / uh)));
+            let mut face = Face {
+                rect,
+                score: d.score,
+                landmarks,
+                tiled,
+                px: ((rect.width() * pw as f32).round() as u32, (rect.height() * ph as f32).round() as u32),
+                luma: None,
+                vs_rest_ev: None,
+                spread_ev: None,
+                left_right_ev: None,
+                top_bottom_ev: None,
+                sharp: None,
+            };
+            measure_face(&mut face, rgb, &small_lin, o);
+            face
+        })
+        .collect();
+    out_faces.sort_by(|a, b| b.rect.area().total_cmp(&a.rect.area()));
+    t_ms.measure = ms(t);
+
+    let subjects = Subjects {
+        models: det.id.clone(),
+        provider: det.provider.clone(),
+        preview_px: (pw, ph),
+        persons,
+        faces: out_faces,
+        tiled,
+    };
+    (Some(subjects), t_ms)
+}
+
+/// Fill in a face's light and sharpness. `rgb` is the full-size stored
+/// preview, `small` the upright shared downscale, `o` the orientation.
+/// An image's linear brightness per pixel, with its total.
+struct Lin {
+    w: u32,
+    h: u32,
+    px: Vec<f32>,
+    total: f64,
+}
+
+impl Lin {
+    fn of(img: &RgbImage) -> Lin {
+        let px: Vec<f32> = img.pixels().map(|p| linear(luma8(p))).collect();
+        let total = px.iter().map(|v| *v as f64).sum();
+        Lin { w: img.width(), h: img.height(), px, total }
+    }
+}
+
+fn measure_face(face: &mut Face, rgb: &RgbImage, small: &Lin, o: u32) {
+    let stored = rect_to_stored(&face.rect, o);
+    let (x, y, w, h) = px_rect(&stored, rgb.width(), rgb.height());
+    if w < 8 || h < 8 {
+        return;
+    }
+    let crop = imageops::crop_imm(rgb, x, y, w, h).to_image();
+
+    // Sharpness: the face box at the 1000 x 1000 grid's scale.
+    let (gw, gh) = (
+        ((w as f64 * 1000.0 / rgb.width() as f64).round() as u32).max(1),
+        ((h as f64 * 1000.0 / rgb.height() as f64).round() as u32).max(1),
+    );
+    let gray = imageops::grayscale(&crop);
+    face.sharp = crate::sharpness_of(&imageops::resize(&gray, gw, gh, imageops::FilterType::Triangle)).map(|s| s.overall);
+
+    // Light: the crop at most FACE_CROP_PX, upright, its central part.
+    let s = (FACE_CROP_PX as f32 / w.max(h) as f32).min(1.0);
+    let lit = imageops::resize(&crop, ((w as f32 * s).round() as u32).max(1), ((h as f32 * s).round() as u32).max(1), imageops::FilterType::Triangle);
+    let lit = upright(lit, o);
+    let (cw, ch) = (lit.width(), lit.height());
+    let inner = Rect { x1: 0.0, y1: 0.0, x2: 1.0, y2: 1.0 }.shrunk(FACE_INNER);
+    let (ix, iy, iw, ih) = px_rect(&inner, cw, ch);
+    if iw < 4 || ih < 4 {
+        return;
+    }
+    // The nose, as a fraction of the face box; the box's middle without it.
+    let (nx, ny) = face
+        .landmarks
+        .map(|lm| ((lm[2].0 - face.rect.x1) / face.rect.width().max(1e-6), (lm[2].1 - face.rect.y1) / face.rect.height().max(1e-6)))
+        .unwrap_or((0.5, 0.5));
+    let (split_x, split_y) = ((nx.clamp(0.0, 1.0) * cw as f32) as u32, (ny.clamp(0.0, 1.0) * ch as f32) as u32);
+    // Light spread is judged on SPREAD_BLOCKS x SPREAD_BLOCKS block means, so
+    // the eyes, brows and nostrils (small, dark) average out and what is left
+    // is how the light falls across the face.
+    let nb = SPREAD_BLOCKS.min(iw).min(ih) as usize;
+    let mut blocks = vec![(0f64, 0u32); nb * nb];
+    let (mut n, mut sum8, mut sum_lin) = (0usize, 0f64, 0f64);
+    let (mut l, mut r, mut tp, mut bt) = ((0f64, 0u32), (0f64, 0u32), (0f64, 0u32), (0f64, 0u32));
+    for yy in iy..iy + ih {
+        for xx in ix..ix + iw {
+            let v = luma8(lit.get_pixel(xx, yy));
+            let li = linear(v);
+            n += 1;
+            sum8 += v as f64;
+            sum_lin += li as f64;
+            let b = &mut blocks[((yy - iy) as usize * nb / ih as usize) * nb + (xx - ix) as usize * nb / iw as usize];
+            b.0 += li as f64;
+            b.1 += 1;
+            let side = if xx < split_x { &mut l } else { &mut r };
+            side.0 += li as f64;
+            side.1 += 1;
+            let half = if yy < split_y { &mut tp } else { &mut bt };
+            half.0 += li as f64;
+            half.1 += 1;
+        }
+    }
+    let mean_lin = sum_lin / n as f64;
+    face.luma = Some((sum8 / n as f64) as f32);
+    let mut means: Vec<f32> = blocks.iter().filter(|b| b.1 > 0).map(|b| (b.0 / b.1 as f64) as f32).collect();
+    means.sort_by(|a, b| a.total_cmp(b));
+    let pct = |p: f32| means[((means.len() - 1) as f32 * p).round() as usize];
+    face.spread_ev = Some(stops(pct(0.9), pct(0.1)));
+    // A half with under a tenth of the central part (a profile's far side) is
+    // too small to compare.
+    let min_half = (n / 10).max(1) as u32;
+    let mean = |s: (f64, u32)| (s.0 / s.1 as f64) as f32;
+    if l.1 >= min_half && r.1 >= min_half {
+        face.left_right_ev = Some(stops(mean(l), mean(r)));
+    }
+    if tp.1 >= min_half && bt.1 >= min_half {
+        face.top_bottom_ev = Some(stops(mean(tp), mean(bt)));
+    }
+
+    // The rest of the frame: every pixel of the downscale outside the face box.
+    let (fx, fy, fw, fh) = px_rect(&face.rect, small.w, small.h);
+    let mut inside = 0f64;
+    for yy in fy..fy + fh {
+        let row = &small.px[(yy * small.w + fx) as usize..][..fw as usize];
+        inside += row.iter().map(|v| *v as f64).sum::<f64>();
+    }
+    let rn = (small.w as u64 * small.h as u64).saturating_sub(fw as u64 * fh as u64);
+    let rest = small.total - inside;
+    if rn as f64 >= 0.05 * (small.w as f64 * small.h as f64) {
+        face.vs_rest_ev = Some(stops(mean_lin as f32, (rest / rn as f64) as f32));
+    }
+}
+
+/// For the `subjects_probe` example: decode `path`'s preview through the
+/// analysis decode's guards and measure its subjects, with the decode's and
+/// each stage's milliseconds. Not used by the app.
+#[doc(hidden)]
+pub fn subjects_probe(path: &str) -> Option<(Option<Subjects>, f64, StageMs)> {
+    let canon = storylight_ingest::pathkey::from_path(Path::new(path));
+    let t = Instant::now();
+    let rgb = crate::guarded_decode(&canon, crate::preview_full_rgb_inner)?;
+    let decode_ms = ms(t);
+    let (s, st) = measure_timed(&canon, &rgb);
+    Some((s, decode_ms, st))
+}
+
+/// For the probe: how many session pairs the detectors have open.
+#[doc(hidden)]
+pub fn sessions_open() -> usize {
+    detectors().map(|d| d.opened()).unwrap_or(0)
+}
+
+/// The search tags the detections give: `person` (one or more people),
+/// `people` (two or more), `face` (one or more faces), `no-people` (the
+/// detectors ran and found nobody).
+pub fn tags_of(s: &Subjects) -> Vec<String> {
+    let mut t = Vec::new();
+    match s.persons.len() {
+        0 => t.push("no-people"),
+        1 => t.push("person"),
+        _ => {
+            t.push("person");
+            t.push("people");
+        }
+    }
+    if !s.faces.is_empty() {
+        t.push("face");
+    }
+    t.into_iter().map(str::to_string).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn orientation_maps_round_trip_through_the_rotations() {
+        // A point near the stored image's top-left corner, for each rotation:
+        // rotating the image then mapping back must land on the same point.
+        let img = RgbImage::from_fn(40, 20, |x, y| image::Rgb([x as u8, y as u8, 0]));
+        for o in [1, 3, 6, 8] {
+            let up = upright(img.clone(), o);
+            for (x, y) in [(3u32, 2u32), (37, 15), (20, 10)] {
+                // Find where pixel (x, y) went.
+                let (ux, uy) = up.enumerate_pixels().find(|(_, _, p)| p.0[0] == x as u8 && p.0[1] == y as u8).map(|(a, b, _)| (a, b)).unwrap();
+                let (u, v) = ((ux as f32 + 0.5) / up.width() as f32, (uy as f32 + 0.5) / up.height() as f32);
+                let (sx, sy) = to_stored(u, v, o);
+                assert!((sx * 40.0 - (x as f32 + 0.5)).abs() < 1e-3 && (sy * 20.0 - (y as f32 + 0.5)).abs() < 1e-3, "o={o} ({x},{y}) -> ({sx},{sy})");
+            }
+        }
+    }
+
+    #[test]
+    fn box_down_averages_each_block() {
+        // 5 x 2, k = 2: two blocks, the fifth column dropped.
+        let img = RgbImage::from_fn(5, 2, |x, y| image::Rgb([(x * 10 + y) as u8, 100, if x == 4 { 255 } else { 0 }]));
+        let d = box_down(&img, 2);
+        assert_eq!((d.width(), d.height()), (2, 1));
+        // Block 0: x 0,1 y 0,1 -> (0+1+10+11)/4 = 5.5 -> 6.
+        assert_eq!(d.get_pixel(0, 0).0, [6, 100, 0]);
+        assert_eq!(d.get_pixel(1, 0).0, [26, 100, 0]);
+    }
+
+    #[test]
+    fn tags_name_people_faces_and_nobody() {
+        let p = Person { rect: Rect { x1: 0.0, y1: 0.0, x2: 0.5, y2: 0.5 }, score: 0.9, blown: None };
+        let mut s = Subjects { models: "m".into(), provider: "cpu".into(), preview_px: (10, 10), persons: vec![], faces: vec![], tiled: false };
+        assert_eq!(tags_of(&s), ["no-people"]);
+        s.persons.push(p.clone());
+        assert_eq!(tags_of(&s), ["person"]);
+        s.persons.push(p);
+        assert_eq!(tags_of(&s), ["person", "people"]);
+    }
+
+    #[test]
+    fn stops_compare_linear_light() {
+        assert!((stops(0.5, 0.25) - 1.0).abs() < 1e-6);
+        assert!(stops(0.0, 0.5) < -10.0, "black is many stops down, not infinity");
+        // 8-bit 118 is about 18% grey: two stops under 72%.
+        assert!((linear(118.0) - 0.18).abs() < 0.01, "{}", linear(118.0));
+    }
+}

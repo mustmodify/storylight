@@ -70,7 +70,10 @@ Each crate is a subsystem with its own architecture note:
 | `bus` | the message bus — a broadcast/subscribe transport (alive messages only) that any subsystem and the JS UI subscribe to; a leaf, like `metrics` | @docs/async.md "The message bus" |
 | `cli` | `slcli` — the same core, driven headlessly (contact sheets, culling) | @docs/slcli.md |
 | `mcp-proxy` | `storylight-mcp` — dependency-free relay that pumps MCP JSON-RPC between Claude Code and the running app's named pipe; opens no catalog. Owns `tools.json` (the one copy of the tool definitions) and a one-shot `list` / `call` command line | @README.md "MCP surface conventions" |
-| `vision` | person and face detection through ONNX Runtime (YuNet, RT-DETRv2, YOLO11n; DirectML or CPU chosen at session creation), and, for the masking trial, ADE20K semantic segmentation and BiRefNet foreground masks with guided-filter / colour-key edge refinement. A **trial**: nothing depends on it, it is outside `default-members` (build with `-p storylight-vision`), and its models are downloaded, not in git (@crates/vision/MODELS.md) | @docs/design/person-detection-trial.md, @docs/design/masking-trial.md |
+<<<<<<< HEAD
+=======
+| `vision` | person and face detection through ONNX Runtime (YuNet, RT-DETRv2, YOLO11n; DirectML or CPU chosen at session creation). A dependency of `library` (its `subjects` module runs RT-DETRv2 + YuNet on the CPU inside the analysis decode); ONNX Runtime is downloaded at build time and linked statically; the models are downloaded, not in git (@crates/vision/MODELS.md). Also the masking trial's ADE20K semantic segmentation, BiRefNet foreground masks and guided-filter / colour-key edge refinement (`segment`, `refine`, `tile`, `ade20k`; compiled in, called only by the `mask_trial` example) | @docs/design/person-detection-trial.md, @docs/design/masking-trial.md |
+>>>>>>> main
 | the shell | Tauri app: views, the viewport seam, the `#[tauri::command]` surface | @docs/architecture/shell.md |
 
 Three cross-cutting rules live in `crates/ingest` and `crates/catalog` and are

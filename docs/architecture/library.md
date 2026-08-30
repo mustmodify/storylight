@@ -92,16 +92,32 @@ cached on disk. Known confound: sensor noise inflates VoL, so high-ISO frames
 can read too sharp. Needs recalibration across more labelled collections.
 
 Measurement and judgement are separate. `analysis::measure` and the functions it
-calls (`sharpness_of`, `stats_of`, `tone::measure`, `blown`) produce numbers and
-score nothing. Every 0-4 score comes from a **rubric** in
+calls (`sharpness_of`, `stats_of`, `tone::measure`, `blown`, `subjects`) produce
+numbers and score nothing. Every 0-4 score comes from a **rubric** in
 @crates/library/src/rubric/ (`sharpness.rs` the badge buckets and the rank's
-log ramp, `tone.rs` exposure, contrast and colour, `blown.rs` blown area): a
+log ramp, `tone.rs` exposure, contrast and colour, `blown.rs` blown area,
+`subject.rs` blown area on the main person, `face.rs` the main face's light and
+sharpness): a
 rubric takes a value with its unit, refuses another unit, and returns a `Score`
 (0.0 to 4.0) whose `Score::letter` is the one set of A-F bands (the MCP tools use
 it too). Weights, the weakest-link minimum and the rank's neutral fallbacks are
 not rubrics and stay in `lib.rs`. The analysis record keeps the *scored* tone
 sub-scores (`Measured.tone`), so a change to a tone rubric needs
 `ANALYSIS_VERSION` bumped to reach frames already measured.
+
+**People and faces** (@crates/library/src/subjects.rs, the models through
+@crates/vision): in the same decode, the preview is shrunk once to 1280 px
+upright, RT-DETRv2 finds people and YuNet faces (a tiled YuNet pass when a
+person is found and no face), and the person's blown area, the face's light
+(brightness, against the rest of the frame, spread, left/right, top/bottom, in
+stops) and sharpness are measured inside the boxes. Stored as
+`Measured.subjects` (optional, no version bump) with the models' sha256 and the
+rules version, so a model change measures again. The sessions are opened once
+per process and shared by the chore threads (one RT-DETR + one YuNet session,
+4 ONNX Runtime threads each, lent under a mutex). Without the models
+(`subjects::models_dir`: `STORYLIGHT_MODELS`, else a `models` folder next to or
+above the exe) nothing is detected, no pass decodes for it, and the Analysis
+view says why.
 
 ## "New collection" moves files — safely
 

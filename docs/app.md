@@ -384,14 +384,44 @@ and the catalog's flag, label, EXIF facts and decode error through
 `applies`, `present`) turns it into a `Section` of `Row`s. The UI draws the
 report without knowing any section, so a new section or row is a change to
 `presenter.rs` only. Sections today: Light (overall light, blown out, crushed
-and dark), Detail, Colour, Shot, In your library, Quality summary. The command
+and dark), Detail, Colour, People and faces, Person and Face (only when one
+was detected), Shot, In your library, Quality summary. The command
 is `photo_analysis(path)` (async); the same report is the MCP tool
 `get_frame_analysis`. A value nothing grades, or that could not be measured,
 shows a dash.
 
 Not built, so not shown: light by zone, "percentage sharp" (waits on the focus
-map, TODO #164), and subject sections such as person or building (they wait on
-an object detector; `FrameFacts.subjects` is empty until one exists).
+map, TODO #164), and subjects other than people (buildings, animals).
+
+**People and faces** (`crates/library/src/subjects.rs`, models through
+`crates/vision`; JW's ruling 2026-08-29 on the trial in
+@docs/design/person-detection-trial.md). In the analysis decode the preview is
+shrunk once to 1280 px and turned upright; RT-DETRv2 r18 (people, confidence
+0.4, 0.6 for a box under 1% of the frame) and YuNet (faces, 0.6) run on it on
+the CPU, and a tiled YuNet pass (640 px tiles of the 1280 px copy, faces kept
+from 0.8) runs only when a person is found and no face. Measured inside the
+boxes: each person's blown and near-white area (as a share of the box); each
+face's brightness (0-255), its light against the rest of the frame, the spread
+of light across it, left against right and top against bottom (all in stops),
+its sharpness (the frame's Laplacian measure at the 1000 px grid's scale) and
+its five landmarks. Stored as the record's optional `subjects` field with the
+models' sha256 and a rules version (no `ANALYSIS_VERSION` bump; a record
+without it, or from other models, is decoded once more when a chore reaches
+it). The rubrics (`rubric/subject.rs`, `rubric/face.rs`) judge the most
+confident person and the largest confident face (0.75, at least 4% of the
+frame's height) and give the issues `subject-blown`, `face-dark`,
+`face-bright`, `face-darker-than-background`, `face-uneven-light` (all also
+cap the rank's exposure sub-score, like blown) and `face-soft`
+(acceptability only). A frame with nobody, or a person and no judged face, or
+not measured, is not penalised. Tags `person`, `people` (2+), `face` and
+`no-people` come from the record for `search_by_tag`. The view's "Show people
+and faces" tick box draws the boxes and landmarks over the photo (the report's
+`overlay`). The models are found by `subjects::models_dir`: `STORYLIGHT_MODELS`,
+else a `models` folder next to the exe or any folder above it (a dev build in
+`<repo>\target\debug` finds `<repo>\models`, filled by
+`crates\vision\fetch-models.ps1`). Without them the People and faces section
+says "detector not available" and why, and no pass decodes for them. How a
+release finds them (bundled small tier, download) is not decided.
 
 **Blown area** (`crates/library/src/blown.rs`): `ImageStats.clip_high` is one
 whole-frame fraction (luma >= 251) and only tags `blown-highlights` at 5%.
@@ -422,7 +452,7 @@ bump.
 | Everything persistent (names, merges, splits, imports, flags, piles, recents, settings, develop edits, **per-photo camera info (EXIF) + develop-state analysis**) | `%APPDATA%\Storylight\catalog.slcat` (WAL SQLite; see docs/architecture/data.md) |
 | Flags + develop edits, mirrored for interop/recovery | `IMG_1234.xmp` sidecars next to each raw |
 | Thumbnail cache | `%LOCALAPPDATA%\Storylight\thumbs\<blake3>.jpg` |
-| Per-frame analysis (sharpness, develop-state stats, rank inputs) | `%LOCALAPPDATA%\Storylight\analysis\<hash>.json` (the older `sharpness\<hash>.txt` is still read for frames measured before it) |
+| Per-frame analysis (sharpness, develop-state stats, rank inputs, blown area, people and faces) | `%LOCALAPPDATA%\Storylight\analysis\<hash>.json` (the older `sharpness\<hash>.txt` is still read for frames measured before it) |
 | Catalog backups / breadcrumb / label defaults | `catalog.slcat.bak1..3`, `library-root.txt`, `label-defaults.json` in `%APPDATA%\Storylight` |
 
 Events are keyed by `volume serial | first filename | start epoch`, deliberately

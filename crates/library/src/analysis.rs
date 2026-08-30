@@ -36,6 +36,12 @@ pub(crate) struct Want {
     /// with the rest, so a frame measured before it existed is decoded once more
     /// the first time a chore reaches it.
     pub blown: bool,
+    /// People and faces ([`crate::subjects`]), when the detectors are
+    /// available. The standard chores ask for it like blown; a frame with no
+    /// record of it, or one made by other models, is decoded once more the
+    /// first time a chore reaches it. Without the models it never forces a
+    /// decode.
+    pub subjects: bool,
 }
 
 /// Bump when `sharpness_of`, `stats_of`, `tone_of` or what feeds them changes,
@@ -71,11 +77,17 @@ pub(crate) struct Measured {
     /// penalised for it.
     #[serde(default)]
     pub blown: Option<crate::blown::BlownArea>,
+    /// What the person and face detectors found, and the measures inside their
+    /// boxes. Like `blown`, added without bumping `ANALYSIS_VERSION`: a record
+    /// without it is filled in by the next decode that wants it, and a frame
+    /// without it is not penalised.
+    #[serde(default)]
+    pub subjects: Option<crate::subjects::Subjects>,
 }
 
 impl Default for Measured {
     fn default() -> Self {
-        Measured { v: ANALYSIS_VERSION, undecodable: false, sharp: None, stats: None, tone: None, blown: None }
+        Measured { v: ANALYSIS_VERSION, undecodable: false, sharp: None, stats: None, tone: None, blown: None, subjects: None }
     }
 }
 
@@ -140,6 +152,16 @@ impl Drop for Claim {
     }
 }
 
+/// The stored record for `path` as it is on disk, without decoding or waiting
+/// for a pass measuring it. `None` when there is none (or it is from another
+/// version).
+pub(crate) fn stored(path: &Path) -> Option<Measured> {
+    let canon = storylight_ingest::pathkey::from_path(path);
+    let (mtime, len) = stamp(path)?;
+    let b = fs::read(cache_dir().join(format!("{}.json", key(&canon, mtime, len)))).ok()?;
+    serde_json::from_slice::<Measured>(&b).ok().filter(|r| r.v == ANALYSIS_VERSION)
+}
+
 /// The stored measurements for `path`, decoding its preview only when
 /// something in `want` is missing. A decode measures everything and stores the
 /// thumbnail too. `path` may be any spelling.
@@ -164,10 +186,15 @@ pub(crate) fn measure(path: &Path, want: Want) -> Measured {
     // touching the file.
     let mut thumb = if want.tone && m.tone.is_none() { storylight_ingest::thumbnail_cache_try(&canon, THUMB_PX) } else { None };
 
+    // Subjects need measuring when the detectors are available and the record
+    // has none, or has some from other models.
+    let subjects_id = if want.subjects { crate::subjects::availability().ok() } else { None };
+    let need_subjects = subjects_id.as_ref().is_some_and(|id| m.subjects.as_ref().map_or(true, |s| &s.models != id));
     let decode = !m.undecodable
         && ((want.sharp && m.sharp.is_none())
             || (want.stats && m.stats.is_none())
             || (want.blown && m.blown.is_none())
+            || need_subjects
             || (want.tone && m.tone.is_none() && thumb.is_none()));
     if decode {
         #[cfg(test)]
@@ -189,6 +216,11 @@ pub(crate) fn measure(path: &Path, want: Want) -> Measured {
                 }
                 if want.blown && m.blown.is_none() {
                     m.blown = crate::blown::blown_of(&small);
+                }
+            }
+            if need_subjects {
+                if let Some(s) = crate::subjects::measure(&canon, &rgb) {
+                    m.subjects = Some(s);
                 }
             }
             thumb = thumb.or_else(|| storylight_ingest::thumbnail_cache_try(&canon, THUMB_PX));
@@ -230,7 +262,11 @@ pub(crate) mod tests {
     fn frame(name: &str) -> PathBuf {
         static ONCE: std::sync::Once = std::sync::Once::new();
         let root = std::env::temp_dir().join(format!("sl-analysis-test-{}", std::process::id()));
-        ONCE.call_once(|| std::env::set_var("LOCALAPPDATA", root.join("cache")));
+        ONCE.call_once(|| {
+            std::env::set_var("LOCALAPPDATA", root.join("cache"));
+            // No detector in these tests: a folder without the models.
+            std::env::set_var("STORYLIGHT_MODELS", root.join("no-models"));
+        });
         let dir = root.join(name);
         fs::create_dir_all(&dir).unwrap();
         let img = image::RgbImage::from_fn(1200, 800, |x, y| {
@@ -242,7 +278,7 @@ pub(crate) mod tests {
         p
     }
 
-    const ALL: Want = Want { sharp: true, stats: true, tone: true, blown: false };
+    const ALL: Want = Want { sharp: true, stats: true, tone: true, blown: false, subjects: false };
 
     #[test]
     fn one_decode_gives_the_same_numbers_as_the_separate_passes() {
@@ -365,6 +401,69 @@ pub(crate) mod tests {
         let old = r#"{"v":1,"undecodable":false,"sharp":null,"stats":null,"tone":null}"#;
         let m: Measured = serde_json::from_str(old).unwrap();
         assert!(m.blown.is_none());
+    }
+
+    #[test]
+    fn a_stored_record_without_the_subjects_field_still_reads() {
+        let old = r#"{"v":1,"undecodable":false,"sharp":null,"stats":null,"tone":null,"blown":null}"#;
+        let m: Measured = serde_json::from_str(old).unwrap();
+        assert!(m.subjects.is_none());
+    }
+
+    /// These tests run without the models (`frame` points STORYLIGHT_MODELS at
+    /// an empty folder): asking for subjects must then cost no decode, store
+    /// nothing, and say why.
+    #[test]
+    fn without_the_models_wanting_subjects_never_forces_a_decode() {
+        let p = frame("no-models");
+        let want = Want { subjects: true, ..ALL };
+        let first = measure(&p, want);
+        assert_eq!(decodes_of(&p), 1, "the first pass decodes for the rest");
+        assert!(first.subjects.is_none());
+        let again = measure(&p, want);
+        assert_eq!(decodes_of(&p), 1, "a missing detector must not make every pass decode again");
+        assert_eq!(again, first);
+        let why = crate::subjects::availability().unwrap_err();
+        assert!(why.contains("STORYLIGHT_MODELS") && why.contains(crate::subjects::RTDETR_FILE), "{why}");
+        assert!(crate::subject_tags(&p.to_string_lossy()).is_empty());
+    }
+
+    /// The detectors on a real photo of a person, through the analysis decode.
+    /// Ignored by default: it needs the models (crates/vision/fetch-models.ps1)
+    /// and a photo. Run alone:
+    ///   STORYLIGHT_TEST_MODELS=<repo>\models [STORYLIGHT_TEST_PERSON=<a raw with a person>]
+    ///   cargo test -p storylight-library real_models -- --ignored
+    #[test]
+    #[ignore]
+    fn real_models_find_the_person_and_a_model_change_measures_again() {
+        let models = std::env::var("STORYLIGHT_TEST_MODELS").expect("set STORYLIGHT_TEST_MODELS to the models folder");
+        let src = std::env::var("STORYLIGHT_TEST_PERSON").unwrap_or_else(|_| "E:/Photography/2026/Witchy Photo Shoot with Jo/_T1A9103.CR3".into());
+        let p = frame("real-models").with_file_name(Path::new(&src).file_name().unwrap());
+        fs::copy(&src, &p).unwrap();
+        std::env::set_var("STORYLIGHT_MODELS", &models);
+        let id = crate::subjects::availability().expect("the models open");
+        let want = Want { subjects: true, ..ALL };
+        let m = measure(&p, want);
+        let s = m.subjects.as_ref().expect("measured");
+        assert_eq!(s.models, id);
+        assert!(!s.persons.is_empty() && !s.faces.is_empty(), "{s:?}");
+        let f = &s.faces[0];
+        assert!(f.luma.is_some() && f.vs_rest_ev.is_some() && f.spread_ev.is_some() && f.sharp.is_some(), "{f:?}");
+        assert!(s.persons[0].blown.is_some());
+        assert_eq!(decodes_of(&p), 1);
+        measure(&p, want);
+        assert_eq!(decodes_of(&p), 1, "stored, so read back");
+        assert!(crate::subject_tags(&p.to_string_lossy()).contains(&"person".to_string()));
+
+        // A record from other models is measured again, not mixed.
+        let (mtime, len) = stamp(&p).unwrap();
+        let file = cache_dir().join(format!("{}.json", key(&storylight_ingest::pathkey::from_path(&p), mtime, len)));
+        let mut old = m.clone();
+        old.subjects.as_mut().unwrap().models = "rtdetr_v2_r18vd@000000000000+yunet_2023mar@000000000000+rules0".into();
+        fs::write(&file, serde_json::to_vec(&old).unwrap()).unwrap();
+        let again = measure(&p, want);
+        assert_eq!(decodes_of(&p), 2);
+        assert_eq!(again.subjects.unwrap().models, id);
     }
 
     #[test]

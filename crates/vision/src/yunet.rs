@@ -112,20 +112,44 @@ impl YuNet {
     /// to register when the whole frame is squeezed into one input.
     pub fn detect_tiled(&mut self, img: &RgbImage, score_threshold: f32, long_side: u32) -> Result<Found> {
         let mut all = self.detect(img, score_threshold)?;
+        let tiles = self.detect_tiles(img, score_threshold, long_side)?;
+        all.dets.extend(tiles.dets);
+        let t = Instant::now();
+        all.dets = nms(all.dets, NMS_IOU);
+        all.timing = Timing {
+            pre_ms: all.timing.pre_ms + tiles.timing.pre_ms,
+            run_ms: all.timing.run_ms + tiles.timing.run_ms,
+            post_ms: all.timing.post_ms + tiles.timing.post_ms + ms_since(t),
+        };
+        Ok(all)
+    }
+
+    /// The tiles of [`YuNet::detect_tiled`] alone, without the whole-frame
+    /// run: for a caller that has already run [`YuNet::detect`] on the frame.
+    /// Merged by NMS among themselves.
+    pub fn detect_tiles(&mut self, img: &RgbImage, score_threshold: f32, long_side: u32) -> Result<Found> {
+        let mut all = Found { dets: Vec::new(), timing: Timing::default() };
         let mut timing = all.timing;
         let t = Instant::now();
         let s = long_side as f32 / img.width().max(img.height()) as f32;
-        let big = image::imageops::resize(
-            img,
-            ((img.width() as f32 * s).round() as u32).max(1),
-            ((img.height() as f32 * s).round() as u32).max(1),
-            image::imageops::FilterType::Triangle,
-        );
+        // An image already at `long_side` is cut as it is.
+        let resized;
+        let big = if img.width().max(img.height()) == long_side {
+            img
+        } else {
+            resized = image::imageops::resize(
+                img,
+                ((img.width() as f32 * s).round() as u32).max(1),
+                ((img.height() as f32 * s).round() as u32).max(1),
+                image::imageops::FilterType::Triangle,
+            );
+            &resized
+        };
         timing.pre_ms += ms_since(t);
         let side = self.size;
         for (x, y) in tile_origins(big.width(), big.height(), side, side / 4) {
             let t = Instant::now();
-            let crop = image::imageops::crop_imm(&big, x, y, side.min(big.width() - x), side.min(big.height() - y)).to_image();
+            let crop = image::imageops::crop_imm(big, x, y, side.min(big.width() - x), side.min(big.height() - y)).to_image();
             let mut canvas = RgbImage::new(side, side);
             image::imageops::replace(&mut canvas, &crop, 0, 0);
             timing.pre_ms += ms_since(t);

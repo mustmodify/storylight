@@ -12,11 +12,56 @@
 //
 // A grade is on the 0 (worst) .. 4 (best) scale; a dash means nothing grades the
 // value (or it could not be measured).
+//
+// "Show people and faces" draws the report's `overlay` (the detected boxes and
+// face landmarks, as fractions of the upright frame) over the photo. The tick
+// box appears only when something was detected, and is remembered.
 
 const ANALYSIS_COLLAPSED_KEY = "sl.analysis.collapsed";
 const ANALYSIS_PHOTO_PX = 1024;
 let analysisAsk = 0; // which photo a late answer belongs to
 let analysisPath = null; // the photo the view is showing
+const ANALYSIS_BOXES_KEY = "sl.analysis.boxes";
+let analysisOverlay = null; // the shown report's detected boxes, or null
+
+function analysisBoxesOn() {
+  try { return localStorage.getItem(ANALYSIS_BOXES_KEY) === "1"; } catch (_) { return false; }
+}
+
+function setAnalysisBoxes(on) {
+  try { localStorage.setItem(ANALYSIS_BOXES_KEY, on ? "1" : "0"); } catch (_) {}
+  drawAnalysisBoxes();
+}
+
+/// Draw (or remove) the people and face boxes over the photo. The layer sits
+/// exactly over the <img>'s box, so percentages of it are fractions of the
+/// photo; it is redrawn when the image loads and when the window resizes.
+function drawAnalysisBoxes() {
+  const host = $("analysis-photo");
+  const old = host.querySelector(".an-boxes");
+  if (old) old.remove();
+  const o = analysisOverlay;
+  const img = host.querySelector("img");
+  if (!o || !img || !analysisBoxesOn() || !(o.persons.length || o.faces.length)) return;
+  const layer = document.createElement("div");
+  layer.className = "an-boxes";
+  layer.style.left = `${img.offsetLeft}px`;
+  layer.style.top = `${img.offsetTop}px`;
+  layer.style.width = `${img.offsetWidth}px`;
+  layer.style.height = `${img.offsetHeight}px`;
+  const pc = (v) => `${(v * 100).toFixed(2)}%`;
+  const box = (b, kind) =>
+    `<div class="an-box an-box-${kind}${b.tiled ? " an-box-tiled" : ""}" data-box="${esc(b.label)}" ` +
+    `style="left:${pc(b.x1)};top:${pc(b.y1)};width:${pc(b.x2 - b.x1)};height:${pc(b.y2 - b.y1)}">` +
+    `<span>${esc(b.label)} ${b.score.toFixed(2)}</span></div>` +
+    b.landmarks.map(([x, y]) => `<i class="an-mark" style="left:${pc(x)};top:${pc(y)}"></i>`).join("");
+  layer.innerHTML = o.persons.map((b) => box(b, "person")).join("") + o.faces.map((b) => box(b, "face")).join("");
+  host.appendChild(layer);
+}
+
+window.addEventListener("resize", () => {
+  if (views.analysis && views.analysis.classList.contains("active")) drawAnalysisBoxes();
+});
 
 function analysisCollapsedSet() {
   try {
@@ -74,10 +119,18 @@ function analysisSectionHtml(s, collapsed) {
 function paintAnalysis(report) {
   const panel = $("analysis-panel");
   const collapsed = analysisCollapsedSet();
+  analysisOverlay = report.overlay || null;
+  const boxes = analysisOverlay && (analysisOverlay.persons.length || analysisOverlay.faces.length);
   panel.innerHTML =
     (report.status ? `<div class="an-status">${esc(report.status)}</div>` : "") +
+    (boxes
+      ? `<label class="an-tools"><input type="checkbox" id="analysis-boxes"${analysisBoxesOn() ? " checked" : ""}> Show people and faces</label>`
+      : "") +
     `<div class="an-head"><span>Measure</span><span>Value</span><span>Grade</span></div>` +
     report.sections.map((s) => analysisSectionHtml(s, collapsed)).join("");
+  const tick = $("analysis-boxes");
+  if (tick) tick.onchange = () => setAnalysisBoxes(tick.checked);
+  drawAnalysisBoxes();
   panel.querySelectorAll("[data-an-toggle]").forEach((head) => {
     head.onclick = () => {
       const sec = head.parentElement;
@@ -88,6 +141,7 @@ function paintAnalysis(report) {
 
 function analysisEmpty(message) {
   analysisPath = null;
+  analysisOverlay = null;
   analysisAsk++;
   $("analysis-photo").innerHTML = `<div class="empty">${esc(message)}</div>`;
   $("analysis-panel").innerHTML = "";
@@ -108,7 +162,9 @@ function renderAnalysis() {
   setWindowTitle(fname, frames.length > 1 ? `${index + 1} of ${frames.length}` : "", collection && collection.name);
   if (path !== analysisPath) {
     analysisPath = path;
+    analysisOverlay = null;
     $("analysis-photo").innerHTML = `<img alt="${esc(fname)}" src="${esc(thumbSrc(path, ANALYSIS_PHOTO_PX))}">`;
+    $("analysis-photo").querySelector("img").onload = drawAnalysisBoxes;
     $("analysis-panel").innerHTML = `<div class="dev-note">Measuring&hellip;</div>`;
   }
   const ask = ++analysisAsk;

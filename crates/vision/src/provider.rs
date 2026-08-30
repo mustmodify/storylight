@@ -85,6 +85,13 @@ pub struct OpenOptions {
     /// Runtime's `session.disable_cpu_ep_fallback`), so a partly-CPU graph
     /// shows up as a fallback with the reason instead of running slowly.
     pub strict_gpu: bool,
+    /// ONNX Runtime's intra-op thread count; 0 keeps its default (one per
+    /// physical core). 1 runs every operator on the calling thread, so the
+    /// model runs at that thread's OS priority and no extra threads exist.
+    pub intra_threads: usize,
+    /// Turn off ONNX Runtime's spin-waiting between operators (its threads
+    /// otherwise spin a little while idle, burning CPU another program could use).
+    pub no_spin: bool,
 }
 
 static INIT: Once = Once::new();
@@ -135,6 +142,12 @@ fn build(model: &Path, active: Active, opts: OpenOptions) -> Result<Session> {
     let mut b = Session::builder().map_err(err)?;
     for (name, size) in opts.dims {
         b = b.with_dimension_override(*name, *size).map_err(err)?;
+    }
+    if opts.intra_threads > 0 {
+        b = b.with_intra_threads(opts.intra_threads).map_err(err)?;
+    }
+    if opts.no_spin {
+        b = b.with_intra_op_spinning(false).map_err(err)?.with_inter_op_spinning(false).map_err(err)?;
     }
     if active == Active::DirectMl {
         let mut dml = ep::DirectML::default().with_performance_preference(ep::directml::PerformancePreference::HighPerformance);

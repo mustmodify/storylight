@@ -15,9 +15,10 @@ The **recommendation at the end is an AI recommendation for JW to rule on**
 
 ## What was built
 
-All in `crates/vision` (still outside the workspace's `default-members`;
-nothing depends on it; build with `-p storylight-vision`), added beside the
-person-detection code:
+All in `crates/vision`, added beside the person-detection code. Since
+wt/subjects (2026-08-30) the crate is a dependency of `storylight-library`,
+so these modules compile into the app, but nothing in the app calls them;
+only the `mask_trial` example does:
 
 - `ade20k.rs`: the ADE20K-150 label list (every semantic model here outputs
   it) and six groups: **sky** (sky), **foliage** (tree, grass, plant, field,

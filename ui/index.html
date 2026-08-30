@@ -181,9 +181,20 @@
     #view-analysis { grid-template-columns: minmax(0, 1fr) minmax(0, 380px); }
     #analysis-photo {
       background: #101012; min-width: 0; display: flex; align-items: center; justify-content: center;
-      overflow: hidden; color: var(--dim);
+      overflow: hidden; color: var(--dim); position: relative;
     }
     #analysis-photo img { max-width: 100%; max-height: 100%; object-fit: contain; display: block; }
+    /* "Show people and faces" (ui/analysis.js): boxes over the photo */
+    .an-boxes { position: absolute; pointer-events: none; z-index: 3; }
+    .an-box { position: absolute; box-sizing: border-box; border: 1.5px solid #39c6ff; }
+    .an-box span {
+      position: absolute; left: -1px; top: -16px; font-size: 10px; line-height: 14px; padding: 0 3px;
+      background: rgba(0, 0, 0, 0.6); color: #fff; white-space: nowrap;
+    }
+    .an-box-face { border-color: #ffd600; }
+    .an-box-face.an-box-tiled { border-color: #ff8000; border-style: dashed; }
+    .an-mark { position: absolute; width: 5px; height: 5px; margin: -2.5px 0 0 -2.5px; border-radius: 50%; background: #ffd600; }
+    .an-tools { display: flex; align-items: center; gap: 6px; font-size: 11.5px; color: var(--dim); padding: 2px 10px 6px; cursor: pointer; }
     .an-row {
       display: grid; grid-template-columns: minmax(0, 1fr) auto 30px; gap: 8px;
       align-items: baseline; font-size: 11.5px; padding: 2px 0;

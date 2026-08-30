@@ -20,6 +20,8 @@ Code first; docs-only merges are lower priority.
 
 - `b83e540`..`50456a3` dev mode: 14 `dev_` MCP tools (devtools.rs) over a separate SQLite in the repo's `.git`, JW's claim / lease / status rules, the TODO.md import (ids kept; first `dev_` call imports docs/old/TODO-2026-08-29.md), the Settings > Advanced fields, the tool-name test, the relay's fallback list without `dev_` tools. Worth a look: the immediate transactions around the limits, the git-worktree check (path normalisation), lease promotion in `tick`. Not tried in the app. Author: devmode.
 
+- wt/subjects: people and faces in the analysis decode (crates/library/src/subjects.rs, rubric/{subject,face}.rs, presenter sections, `Want.subjects`, search tags, the Analysis "Show people and faces" overlay; crates/vision becomes a library dependency). Worth a look: the session pool in `Detectors::with` (an open failing while others wait), the orientation mapping between the upright downscale and the stored full-size preview (`to_stored`, `measure_face`), `box_down`, and that a missing detector never forces a decode. Not tried in the app. Author: subjects.
+
 - wt/devfollowup: sccache on (repo `.cargo/config.toml`), and waiting build leases end `timed_out` after 60 min without a check-in (devtools.rs `tick`/`promote` replay in time order, `caller`/`check_in`, the `leases` table upgrade). Worth a look: the replay loop in `tick` and the table rebuild in `upgrade_leases` on a store JW's app already made. Not tried in the app. Author: devfollowup.
 
 ## Reviewed, findings being fixed

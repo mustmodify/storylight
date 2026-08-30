@@ -7,6 +7,7 @@
 //! and the user may optionally name.
 
 mod analysis;
+pub mod subjects;
 mod blown;
 pub use blown::{blown_probe, BlownArea};
 pub mod rubric;
@@ -1203,7 +1204,7 @@ pub fn image_stats_under(
             .filter_map(|p| {
                 wait_for_scans();
                 let key = storylight_ingest::pathkey::key_from_path(p);
-                let want = analysis::Want { stats: true, blown: true, ..Default::default() };
+                let want = analysis::Want { stats: true, blown: true, subjects: true, ..Default::default() };
                 analysis::measure(p, want).stats.map(|s| (key, s))
             })
             .collect()
@@ -1224,7 +1225,7 @@ pub fn analyse_folder(dir: &str) -> usize {
         .filter(|e| e.file_type().is_file() && is_media(e.path()))
         .map(|e| e.into_path())
         .collect();
-    let want = analysis::Want { sharp: true, stats: true, tone: true, blown: true };
+    let want = analysis::Want { sharp: true, stats: true, tone: true, blown: true, subjects: true };
     chore_pool().install(|| {
         paths.par_iter().for_each(|p| {
             wait_for_scans();
@@ -1240,7 +1241,7 @@ pub fn analyse_folder(dir: &str) -> usize {
 /// and the rank's tone inputs, from the analysis record (decoding only a frame
 /// nothing has measured yet).
 fn quality_inputs(path: &Path) -> analysis::Measured {
-    analysis::measure(path, analysis::Want { sharp: true, tone: true, blown: true, ..Default::default() })
+    analysis::measure(path, analysis::Want { sharp: true, tone: true, blown: true, subjects: true, ..Default::default() })
 }
 
 /// One thing that might be wrong with a frame. Quality is the umbrella;
@@ -1331,6 +1332,14 @@ fn rank_parts(m: &analysis::Measured) -> (f32, f32, f32, f32, f32) {
         Some(s) => exposure.min(s.get() / 4.0),
         None => exposure,
     };
+    // The same for the light on the main person and face (blown on the
+    // person, a face too dark or bright, darker than the background, unevenly
+    // lit): each is an exposure failure. A frame with no person, or not yet
+    // measured for them, is unchanged.
+    let exposure = match m.subjects.as_ref().and_then(subject_light_score) {
+        Some(s) => exposure.min(s.get() / 4.0),
+        None => exposure,
+    };
     let rank = ((RANK_W_SHARP * sharp
         + RANK_W_EXPOSURE * exposure
         + RANK_W_CONTRAST * contrast
@@ -1360,7 +1369,8 @@ mod rank_tests {
     }
 }
 
-/// All issues detected for one frame. Today: sharpness only.
+/// All issues detected for one frame: softness, blown area, and the light and
+/// sharpness of the main person and face.
 pub fn frame_issues(path: &str) -> Vec<Issue> {
     issues_of(&quality_inputs(Path::new(path)))
 }
@@ -1402,8 +1412,85 @@ fn issues_of(m: &analysis::Measured) -> Vec<Issue> {
             });
         }
     }
+    if let Some(s) = m.subjects.as_ref() {
+        issues.extend(subject_issues(s));
+    }
     // Future: closed eyes, composition …
     issues
+}
+
+/// The worst light grade on the judged person and face (subject blown, face
+/// brightness, face against the rest, uneven light), or `None` when there is
+/// nothing to judge.
+fn subject_light_score(s: &subjects::Subjects) -> Option<rubric::Score> {
+    let person = rubric::subject::judged(s).and_then(rubric::subject::score_person);
+    let face = rubric::face::judged(s).map(rubric::face::score_face).and_then(|f| f.light_min());
+    [person, face].into_iter().flatten().reduce(|a, b| if b < a { b } else { a })
+}
+
+/// The issues on the judged person and face (`rubric::subject::judged`,
+/// `rubric::face::judged`). A frame without a person, or with a person and no
+/// face big enough to judge, gets none for what it lacks.
+fn subject_issues(s: &subjects::Subjects) -> Vec<Issue> {
+    let mut out = Vec::new();
+    let mut push = |kind: &str, score: rubric::Score, detail: String| {
+        if score.get() < 4.0 {
+            out.push(Issue { kind: kind.into(), score: score.get(), detail });
+        }
+    };
+    if let Some(p) = rubric::subject::judged(s) {
+        if let (Some(score), Some(b)) = (rubric::subject::score_person(p), p.blown) {
+            push(
+                "subject-blown",
+                score,
+                format!("{:.1}% of the person is blown, the largest patch {:.1}% of them", b.blown * 100.0, b.largest_blown * 100.0),
+            );
+        }
+    }
+    if let Some(f) = rubric::face::judged(s) {
+        let g = rubric::face::score_face(f);
+        if let (Some(score), Some(l)) = (g.brightness, f.luma) {
+            let dark = (l as f64) < rubric::face::DARK_GOOD;
+            push(if dark { "face-dark" } else { "face-bright" }, score, format!("the face's brightness is {l:.0} of 255"));
+        }
+        if let (Some(score), Some(ev)) = (g.against_rest, f.vs_rest_ev) {
+            push("face-darker-than-background", score, format!("the face is {:.1} stops darker than the rest of the frame", -ev));
+        }
+        if let Some(score) = g.uneven {
+            push(
+                "face-uneven-light",
+                score,
+                format!(
+                    "light across the face spans {:.1} stops; left vs right {:+.1}",
+                    f.spread_ev.unwrap_or(0.0),
+                    f.left_right_ev.unwrap_or(0.0)
+                ),
+            );
+        }
+        if let (Some(score), Some(v)) = (g.sharp, f.sharp) {
+            push("face-soft", score, format!("the face's sharpness is {v:.0} (variance of Laplacian)"));
+        }
+    }
+    out
+}
+
+/// For the `first_pass_bench` example: a frame's stored record (no decode),
+/// as (subjects, sharpness, whole-frame blown area, issues, rank score). Not
+/// used by the app.
+#[doc(hidden)]
+pub fn stored_record_probe(path: &str) -> Option<(Option<subjects::Subjects>, Option<Sharpness>, Option<BlownArea>, Vec<Issue>, f32)> {
+    let m = analysis::stored(Path::new(path))?;
+    let issues = issues_of(&m);
+    let rank = rank_parts(&m).4;
+    Some((m.subjects, m.sharp, m.blown, issues, rank))
+}
+
+/// The search tags the person and face detectors give a frame (`person`,
+/// `people`, `face`, `no-people`; [`subjects::tags_of`]), read from its stored
+/// analysis record without decoding. Empty when it hasn't been measured for
+/// them, or the detectors aren't available.
+pub fn subject_tags(path: &str) -> Vec<String> {
+    analysis::stored(Path::new(path)).and_then(|m| m.subjects).map(|s| subjects::tags_of(&s)).unwrap_or_default()
 }
 
 /// Overall quality for every frame in a collection: the worst issue wins.

@@ -3,11 +3,12 @@ name = "storylight-vision"
 version = "0.1.0"
 edition = "2021"
 license = "GPL-3.0-or-later"
-description = "Person and face detection, and segmentation masks, through ONNX Runtime (trials: docs/design/person-detection-trial.md, docs/design/masking-trial.md)"
+description = "Person and face detection, and segmentation masks for the masking trial, through ONNX Runtime (docs/design/person-detection-trial.md, docs/design/masking-trial.md)"
 
-# Not a dependency of the app, and left out of the workspace's default-members:
-# ONNX Runtime is downloaded (~31 MB, from cdn.pyke.io) and linked statically
-# the first time this crate builds. Build it with `-p storylight-vision`.
+# A dependency of storylight-library (crate::subjects), so of the app. ONNX
+# Runtime is downloaded (~31 MB, from cdn.pyke.io, cached in
+# %LOCALAPPDATA%\ort.pyke.io) and linked statically the first time this crate
+# builds.
 
 [dependencies]
 anyhow = { workspace = true }
