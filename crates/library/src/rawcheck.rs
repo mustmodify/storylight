@@ -272,9 +272,8 @@ pub struct RawCheckReport {
 /// left for the standard chores. Lowest priority: it decodes one frame at a
 /// time on its own lowest-priority thread ([`crate::raw_check_pool`]), and
 /// before each waits while a grouping scan or any other analysis chore is
-/// running. `progress`
-/// counts frames checked; `on_round` is called after each round that
-/// decoded something, once its results are stored.
+/// running. `progress` counts frames checked; `on_round` is called after each
+/// round that decoded something, once its results are stored.
 pub fn raw_check_collection(
     dir: &str,
     piles: &[Vec<(String, Option<f64>)>],
