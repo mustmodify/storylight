@@ -28,6 +28,14 @@ the Storylight repo.
     sharpness and blown highlights). This is what `min_score` filters on. Its thresholds are fitted
     to detailed subjects: fog, haze, sky, and shallow depth of field or a blurred
     foreground can grade D/F while the subject is sharp. Judge with your eyes.
+    Blown highlights are judged on the raw once it has been checked (every colour
+    channel clipped on the sensor), otherwise on the camera's JPEG preview, which
+    clips first: a preview-blown frame can still have a stop left in the raw. Raw
+    checks run in the background for frames the preview flags (the worst frame of
+    each pile and exposure first; its siblings get an inference that names its
+    source frame), and for any frame opened in Develop. `get_frame_analysis` says
+    which one a frame is judged on; until its raw is checked, a blown grade may be
+    too harsh.
   - *rank_score* = "which of these usable frames is best?" - sharpness .60,
     exposure .20, contrast .12, colour .08. Only for ordering a burst. With a
     judged face, the sharpness is the face's, and closed eyes cap it (a blink

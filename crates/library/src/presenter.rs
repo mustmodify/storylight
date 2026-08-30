@@ -43,6 +43,7 @@ use serde::Serialize;
 
 use crate::analysis::{self, Measured, Want};
 use crate::blown::BlownArea;
+use crate::rawcheck::BlownSource;
 use crate::rubric::blown::{BlownShare, LargestBlownRegion};
 use crate::rubric::face::{EyesOpen, FaceAgainstRest, FaceBrightness, FaceSharpness, FaceSharpnessRank, FaceSides, FaceSpread};
 use crate::rubric::subject::{SubjectBlownShare, SubjectLargestBlown};
@@ -166,7 +167,7 @@ impl FrameFacts {
             stored,
             sub: any.then_some((parts.0, parts.1, parts.2, parts.3)),
             rank: any.then_some(parts.4),
-            issues: (m.sharp.is_some() || m.blown.is_some() || m.subjects.is_some()).then(|| crate::issues_of(&m)),
+            issues: (m.sharp.is_some() || m.blown.is_some() || m.raw_blown.is_some() || m.subjects.is_some()).then(|| crate::issues_of(&m)),
             detector,
             measured: m,
         }
@@ -370,7 +371,12 @@ impl SectionPresenter for Light {
     }
     fn present(&self, f: &FrameFacts) -> Body {
         let s = f.measured.stats.as_ref();
-        let b: Option<&BlownArea> = f.measured.blown.as_ref();
+        let preview: Option<&BlownArea> = f.measured.blown.as_ref();
+        // What the frame is judged on: the raw's area when there is one, else
+        // the preview's (`rawcheck::blown_for_scoring`).
+        let judged = crate::rawcheck::blown_for_scoring(&f.measured);
+        let b: Option<&BlownArea> = judged.as_ref().map(|j| &j.0);
+        let source = judged.as_ref().map(|j| &j.1);
         let exposure = f.sub.map(|p| p.1);
 
         let overall = section(
@@ -399,52 +405,13 @@ impl SectionPresenter for Light {
                     exposure.map(|e| round(e as f64, 2)),
                     "0-1",
                     graded(&SubScoreRubric, exposure.map(f64::from)),
-                    "The rank's exposure sub-score: the Tone section's exposure grade (over four), capped by the blown-area grade and by the light on the judged person and face.",
+                    "The rank's exposure sub-score: the Tone section's exposure grade (over four), capped by the blown-area grade (Blown out, below: the raw's when there is one, else the preview's) and by the light on the judged person and face.",
                 ),
             ],
             vec![],
         );
 
-        let blown = section(
-            "light-blown",
-            "Blown out",
-            vec![
-                row(
-                    "blown_largest",
-                    "Largest blown region",
-                    pct(b.map(|b| b.largest_blown)),
-                    "% of frame",
-                    graded(&LargestBlownRegion, b.map(|b| b.largest_blown as f64)),
-                    "The biggest connected patch of pure white (brightness 251 or more), on a 512 px copy of the camera's embedded preview, not the raw. One large patch counts more than the same area as scattered sparkle.",
-                ),
-                row(
-                    "blown",
-                    "Blown pixels",
-                    pct(b.map(|b| b.blown)),
-                    "% of frame",
-                    graded(&BlownShare, b.map(|b| b.blown as f64)),
-                    "Pixels at pure white (brightness 251 or more), the same line the blown-highlights tag uses (which needs 5% of the frame). Camera's embedded preview, not the raw.",
-                ),
-                row(
-                    "near_white_largest",
-                    "Largest near-white region",
-                    pct(b.map(|b| b.largest_near_white)),
-                    "% of frame",
-                    None,
-                    "The biggest connected patch at brightness 235 or more: a looser band, so a patch just under the clip shows. Camera's embedded preview, not the raw.",
-                ),
-                row(
-                    "near_white",
-                    "Near-white pixels",
-                    pct(b.map(|b| b.near_white)),
-                    "% of frame",
-                    None,
-                    "Pixels at brightness 235 or more. Camera's embedded preview, not the raw.",
-                ),
-                row("bright_frac", "Bright area", pct(s.map(|s| s.bright_frac)), "% of frame", None, "Pixels above three-quarter brightness (high-key sense). Camera's embedded preview."),
-            ],
-            vec![],
-        );
+        let blown = section("light-blown", "Blown out", blown_rows(f, b, source, preview, s), vec![]);
 
         let crushed = section(
             "light-crushed",
@@ -458,6 +425,72 @@ impl SectionPresenter for Light {
 
         body(vec![], vec![overall, blown, crushed])
     }
+}
+
+/// The Blown out rows: what the frame is judged on and where it came from,
+/// then the raw's own counts per channel when it was measured, then the
+/// preview's numbers.
+fn blown_rows(f: &FrameFacts, b: Option<&BlownArea>, source: Option<&BlownSource>, preview: Option<&BlownArea>, s: Option<&crate::ImageStats>) -> Vec<Row> {
+    let (tag, how) = match source {
+        Some(BlownSource::Raw) => (
+            " (raw)".to_string(),
+            "Counted on this frame's raw sensor data: the share of the image where every colour channel (red, both greens, blue) is at the sensor's white level, so nothing is left to recover.".to_string(),
+        ),
+        Some(BlownSource::RawInferred { from }) => (
+            format!(" (inferred from {from})"),
+            format!("Not measured on this frame. {from}, in the same pile at the same exposure with at least as much blown in its preview, is clean in its raw; these are its numbers, and this frame has no more."),
+        ),
+        Some(BlownSource::Preview { likely_clipped_from }) => (
+            " (preview)".to_string(),
+            match likely_clipped_from {
+                Some(from) => format!("Pure white (brightness 251 or more) on a 512 px copy of the camera's embedded preview. Its raw is not checked yet; {from}, in the same pile at the same exposure, is clipped in its raw, so this one likely is too."),
+                None => "Pure white (brightness 251 or more) on a 512 px copy of the camera's embedded preview: no raw measure (a preview the camera shows clean is taken as clean in the raw and not checked; a JPEG or TIFF has no raw).".to_string(),
+            },
+        ),
+        None => (String::new(), "Not measured yet.".to_string()),
+    };
+    let mut rows = vec![
+        text_row(
+            "blown_source",
+            "Judged on",
+            source.map(|s| s.describe()),
+            None,
+            "Which measure the blown grades, the issue and the rank use: the raw's when there is one (measured on this frame, or inferred from a sibling and named), otherwise the camera's preview.",
+        ),
+        row(
+            "blown_largest",
+            &format!("Largest blown region{tag}"),
+            pct(b.map(|b| b.largest_blown)),
+            "% of frame",
+            graded(&LargestBlownRegion, b.map(|b| b.largest_blown as f64)),
+            &format!("The biggest connected blown patch. One large patch counts more than the same area as scattered sparkle. {how}"),
+        ),
+        row("blown", &format!("Blown pixels{tag}"), pct(b.map(|b| b.blown)), "% of frame", graded(&BlownShare, b.map(|b| b.blown as f64)), &how),
+    ];
+    if let Some(crate::rawcheck::RawBlown::Measured { clip: c }) = &f.measured.raw_blown {
+        let raw = "Counted on this frame's raw sensor data (photosites at 99.5% of the white level or more). Not graded: only every channel clipped is graded as blown.";
+        rows.push(row("raw_any", "Any channel clipped (raw)", pct(Some(c.any)), "% of frame", None, &format!("{raw} One channel clipped, usually green, still has detail in the other two, and highlight recovery rebuilds it.")));
+        rows.push(row("raw_any_largest", "Largest region, any channel clipped (raw)", pct(Some(c.largest_any)), "% of frame", None, raw));
+        for (id, name, v) in [("raw_r", "Red clipped (raw)", c.r), ("raw_g1", "Green 1 clipped (raw)", c.g1), ("raw_g2", "Green 2 clipped (raw)", c.g2), ("raw_b", "Blue clipped (raw)", c.b)] {
+            rows.push(row(id, name, pct(Some(v)), "% of channel", None, raw));
+        }
+    }
+    let p_note = "Camera's embedded preview, not the raw.";
+    if !matches!(source, Some(BlownSource::Preview { .. }) | None) {
+        rows.push(row("preview_blown_largest", "Largest blown region (preview)", pct(preview.map(|b| b.largest_blown)), "% of frame", None, &format!("Brightness 251 or more on a 512 px copy of the preview. Not graded: this frame is judged on the raw. {p_note}")));
+        rows.push(row("preview_blown", "Blown pixels (preview)", pct(preview.map(|b| b.blown)), "% of frame", None, &format!("Not graded: this frame is judged on the raw. {p_note}")));
+    }
+    rows.push(row(
+        "near_white_largest",
+        "Largest near-white region (preview)",
+        pct(preview.map(|b| b.largest_near_white)),
+        "% of frame",
+        None,
+        &format!("The biggest connected patch at brightness 235 or more: a looser band, so a patch just under the clip shows. {p_note}"),
+    ));
+    rows.push(row("near_white", "Near-white pixels (preview)", pct(preview.map(|b| b.near_white)), "% of frame", None, &format!("Pixels at brightness 235 or more. {p_note}")));
+    rows.push(row("bright_frac", "Bright area", pct(s.map(|s| s.bright_frac)), "% of frame", None, "Pixels above three-quarter brightness (high-key sense). Camera's embedded preview."));
+    rows
 }
 
 /// The tone measurements (`crate::tone`) the rank's exposure, contrast and
@@ -1117,7 +1150,7 @@ mod tests {
         let g = |largest: f32| {
             let mut m = measured();
             m.blown = Some(BlownArea { largest_blown: largest, ..Default::default() });
-            sec(&report(m), "light").subsections[1].rows[0].grade.unwrap()
+            find(sec(&report(m), "light"), "blown_largest").unwrap().grade.unwrap()
         };
         assert_eq!(g(0.0), 4.0);
         assert!(g(0.005) > g(0.02) && g(0.02) > g(0.04));
@@ -1140,6 +1173,46 @@ mod tests {
         assert_eq!(num(&bad.1), 0.0, "acceptability is the weakest issue: a big blown patch is an F");
         let r = report(blown);
         assert!(sec(&r, "quality").rows.iter().any(|row| row.id == "issue_blown"), "the issue is named");
+    }
+
+    /// With a raw count, the Blown out rows and the grades come from the raw,
+    /// say so, and keep the preview's numbers ungraded beside them.
+    #[test]
+    fn the_raw_is_shown_and_graded_when_present_and_the_preview_is_kept_ungraded() {
+        let mut m = measured();
+        m.blown = Some(BlownArea { blown: 0.2, near_white: 0.3, largest_blown: 0.15, largest_near_white: 0.2 });
+        let preview_only = report(m.clone());
+        let clip = crate::RawClip { r: 0.01, g1: 0.02, g2: 0.02, b: 0.005, all: 0.004, any: 0.03, largest_all: 0.001, largest_any: 0.01 };
+        m.raw_blown = Some(crate::rawcheck::RawBlown::Measured { clip });
+        let r = report(m);
+        let light = sec(&r, "light");
+        let largest = find(light, "blown_largest").unwrap();
+        assert_eq!(largest.name, "Largest blown region (raw)");
+        assert_eq!(largest.value, Some(Value::Num(0.1)));
+        assert_eq!(largest.grade, Some(4.0));
+        assert!(matches!(&find(light, "blown_source").unwrap().value, Some(Value::Text(t)) if t.starts_with("raw (measured")));
+        let p = find(light, "preview_blown_largest").unwrap();
+        assert_eq!((p.value.clone(), p.grade), (Some(Value::Num(15.0)), None));
+        for id in ["raw_r", "raw_g1", "raw_g2", "raw_b", "raw_any", "raw_any_largest"] {
+            assert!(find(light, id).unwrap().value.is_some(), "{id}");
+        }
+        let acc = |r: &Report| find(sec(r, "quality"), "acceptability").unwrap().value.clone();
+        assert_eq!(acc(&preview_only), Some(Value::Num(0.0)), "the preview alone says F");
+        assert_ne!(acc(&r), Some(Value::Num(0.0)), "the raw has headroom: no longer an F");
+        assert!(!sec(&r, "quality").rows.iter().any(|row| row.id == "issue_blown"));
+    }
+
+    #[test]
+    fn an_inferred_raw_value_is_named_as_inferred_with_its_source_frame() {
+        let mut m = measured();
+        m.raw_blown = Some(crate::rawcheck::RawBlown::InferredClean { from: "_T1A0007.CR3".into(), clip: crate::RawClip::default() });
+        let r = report(m);
+        let light = sec(&r, "light");
+        let largest = find(light, "blown_largest").unwrap();
+        assert_eq!(largest.name, "Largest blown region (inferred from _T1A0007.CR3)");
+        assert!(largest.note.as_deref().unwrap().starts_with("The biggest") && largest.note.as_deref().unwrap().contains("Not measured on this frame"));
+        assert!(find(light, "raw_r").is_none(), "no per-channel counts: this frame's raw was not counted");
+        assert!(matches!(&find(light, "blown_source").unwrap().value, Some(Value::Text(t)) if t.contains("inferred from _T1A0007.CR3")));
     }
 
     fn person(score: f32, blown: f32) -> crate::subjects::Person {
@@ -1296,7 +1369,7 @@ mod tests {
     #[test]
     fn the_text_form_lists_every_row_with_its_value_unit_and_grade() {
         let t = report(measured()).to_text();
-        assert!(t.contains("Largest blown region: 2 % of frame  (grade "), "{t}");
+        assert!(t.contains("Largest blown region (preview): 2 % of frame  (grade "), "{t}");
         assert!(t.contains("Mean brightness (512 px): 120 of 255  (grade -)"), "{t}");
         assert!(t.contains("Light") && t.contains("Blown out") && t.contains("Quality summary"));
     }
@@ -1304,8 +1377,7 @@ mod tests {
     #[test]
     fn the_report_serialises_with_numbers_and_text_as_plain_values() {
         let j = serde_json::to_value(report(measured())).unwrap();
-        let light = &j["sections"][1]["subsections"][1]["rows"][0];
-        assert_eq!(light["id"], "blown_largest");
+        let light = j["sections"][1]["subsections"][1]["rows"].as_array().unwrap().iter().find(|r| r["id"] == "blown_largest").unwrap();
         assert!(light["value"].is_number());
         assert_eq!(j["sections"][1]["id"], "light");
         assert_eq!(j["sections"][0]["id"], "tags");

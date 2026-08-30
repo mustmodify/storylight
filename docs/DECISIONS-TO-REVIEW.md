@@ -472,7 +472,8 @@ Later you may get a response."
   >= 10%, log scale between. Reverse: label some frames and fit it.
 - **Blown area is measured on the camera's embedded preview, not the raw**, and
   says so in every row's tooltip. A preview is tone-mapped, so blown in the
-  preview is not always unrecoverable in the raw (raw clipping is TODO #170).
+  preview is not always unrecoverable in the raw (raw clipping: built
+  2026-08-30, "blown area from the raw" below; the raw is used when present).
 - **Stored in the existing record, no `ANALYSIS_VERSION` bump,** and asked for by
   the standard chores (quality/rank, stats, post-import), so a frame measured
   before this is decoded once more when a chore first reaches it (cost: see the
@@ -1046,3 +1047,85 @@ what would reverse it:
   eye reading in the first landing, so this needs no re-measure.
 - **Unverified in the app**: no real pile has been ranked through the app;
   the rule is tested on synthetic piles and the trial data only.
+
+## 2026-08-30 - blown area from the raw (rawblown session, for JW)
+
+Fixes the reviewer's 14:05 finding #1 (a preview-blown frame scored as unusable
+while its raw had headroom) and #4 (the Exposure score row's note now names
+the blown cap). Code: crates/library/src/rawclip.rs (the count),
+rawcheck.rs (which measure is used, the plan, the chore), the Develop tap in
+app/src-tauri/src/library_cmds.rs (`offer_raw_clip`).
+
+**JW's rulings (2026-08-30), as built:**
+
+- "Use raw if present otherwise jpg": `rawcheck::blown_for_scoring` gives the
+  issue, the rank's exposure cap and the Analysis rows the raw's numbers when
+  the record has them, else the preview's. The Analysis view ("Judged on" row,
+  "(raw)" / "(inferred from X)" / "(preview)" in the row names),
+  `get_frame_analysis` and the `blown` issue text (so `get_frame_metrics`) say
+  which.
+- Only frames the preview flags (blown grade under 4) get a raw check; a
+  preview-clean frame is taken as raw-clean. **Verified on Witchy (below): 0 of
+  200 preview-clean frames is clipped in the raw.**
+- Piles: per pile, the frame worst in its preview is checked first; clean
+  clears its siblings, clipped marks similar siblings likely clipped and they
+  are checked later. Never across exposures. Inferred values are stored as
+  inferred with their source frame and shown as such, never as measured.
+- Develop: every raw `decode_raw` produces is counted (tens of ms) on another
+  thread and stored as measured, without the open or the render waiting.
+- The background check is the lowest chore: it waits for grouping scans and
+  every other analysis chore, and starts only when a collection's quality pass
+  finishes (opening it), never in bulk at startup.
+
+**Refinements I made (reversible):**
+
+- **Blown in the raw = every channel clipped** (R, both G, B at 99.5% of the
+  white level, per 2x2 quad), not any channel. Any-channel clipping is usually
+  green alone, which the pipeline's highlight reconstruction rebuilds from the
+  other two (crates/pipeline/src/lib.rs `reconstruct_highlights`, the same
+  neutral-versus-coloured split find_blown.rs draws). On Witchy, any-channel
+  would flag 13 of 200 preview-clean frames (breaking the "the JPEG clips
+  first" assumption JW's ruling rests on) and keep 84 of 324 flagged frames
+  flagged; all-channel flags 0 and 9. Both are counted and shown (the "Any
+  channel clipped (raw)" and per-channel rows, ungraded). Reverse: score
+  `RawClip::any` in `RawClip::as_area`.
+- **Same exposure = EV at ISO 100 within a third of a stop** (from the
+  catalog's EXIF shutter, aperture, ISO); a frame without EXIF is never
+  inferred. Reverse: `SAME_EXPOSURE_STOPS`.
+- **Clean is inferred only with a 2x margin**: the source must still grade
+  clean with twice its raw blown area, and have at least as much blown in its
+  preview as the sibling, in total and in its largest patch. Without the
+  margin, 2 of 231 inferred-clean frames were clipped in their own raw
+  (_T1A0710/0711 from _T1A0703, grades 3.66 and 3.42, a B); with it, 0 of 215,
+  for 109 decodes instead of 93. Reverse: `CLEAN_MARGIN` = 1.
+- **"Similar" for likely clipped = a preview grade at most 0.5 better** than
+  the clipped source's. Reverse: `SIMILAR_GRADE`.
+- **The check decodes one frame at a time** on its own lowest-priority
+  thread, not on the 5-thread chore pool: concurrent rawler decodes were
+  slower in total on this machine (numbers below). Reverse: `raw_check_pool`.
+- A file with no countable raw (JPEG, TIFF, DNG/linear, non-Bayer, or one
+  rawler refuses) is stored as `unavailable` and keeps its preview measure.
+- The view re-reads scores on `quality/stale`, published after each round.
+
+**Measured (2026-08-30, release, i5-11600KF 6 cores / 12 threads, R5 CR3 on a
+SATA SSD, Lightroom open; the second run overlapped other sessions' cargo
+builds):** sensor-plane decode alone (`rawler::decode_file`) median 1144 ms,
+p90 1212 ms, one thread, cold; the clip count median 21 ms, p90 23 ms. Wall
+time per frame: 1 thread 1.19 s (clean run) / 1.64 s (with builds running),
+2 threads 1.20 s, 3 threads 1.13 s (6 frames), 5 threads (the chore pool's
+size here) 2.46 s and 3.14 s, and 5.11 s on the same frames already in the OS
+file cache, so it is CPU or memory contention, not the disk. Witchy: 1797
+frames, 324 flagged by the preview, 86 piles. At the chore's one thread
+(1.2 to 1.6 s per frame): (a) every frame 36 to 49 min, (b) the 324 flagged
+6.4 to 8.9 min, (c) flagged with the pile plan 109 decodes, 2.2 to 3.0 min
+(the first round, one per pile and exposure, 51 frames, about 1 min). JW's
+earlier estimate of ~12 min assumed 0.8 s and 2 threads over every frame.
+
+**What the raw changes on Witchy** (all 324 flagged frames counted): preview
+grades A 116, B 180, C 13, D 10, F 5; raw (all channels) A 320, B 3, D 1. The
+one D is _T1A0246 (preview 4.7% blown, an F; raw 1.5%, largest patch 1.3%).
+Median grade gain 0.76, p90 1.44.
+
+Not done: the Analysis view does not refresh itself when a raw count arrives
+for the frame on screen (`analysis/raw-blown` is published; nothing listens
+yet). Unverified in the app (main's exe not rebuilt by this session).

@@ -1218,7 +1218,10 @@ pub fn record_recent_photo(cat: tauri::State<'_, CatalogState>, path: String) {
 /// is judged in its burst (the catalog's piles and capture times), which
 /// tells a blink from lowered lids held across the burst.
 #[tauri::command]
-pub async fn library_quality(cat: tauri::State<'_, CatalogState>, path: String) -> Result<std::collections::BTreeMap<String, lib::FrameQuality>, String> {
+pub async fn library_quality(
+    cat: tauri::State<'_, CatalogState>,
+    path: String,
+) -> Result<std::collections::BTreeMap<String, lib::FrameQuality>, String> {
     let catalog = cat.0.clone();
     let label = crate::applog::base(&path).to_string();
     let path_pub = path.clone();
@@ -1262,7 +1265,142 @@ pub async fn library_quality(cat: tauri::State<'_, CatalogState>, path: String) 
     // covers without polling. (docs/design/best-of-stack.md — bus-triggered
     // ranking.)
     crate::bus_bridge::publish("quality/ranked", serde_json::json!({ "collection": path_pub }));
+    // The scores are in; check the raws of the frames the preview flagged as
+    // blown, the lowest chore of all (it yields to scans and every other
+    // chore). Not awaited.
+    spawn_raw_check(catalog, path_pub);
     Ok(scored)
+}
+
+/// Collections whose raw check is running: one at a time per collection, so
+/// the re-score its own message causes doesn't start a second.
+static RAW_CHECKS: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+/// Releases a collection's place in [`RAW_CHECKS`] however the check ends.
+struct RawCheckRunning(String);
+
+impl Drop for RawCheckRunning {
+    fn drop(&mut self) {
+        RAW_CHECKS.lock().unwrap_or_else(|e| e.into_inner()).retain(|p| *p != self.0);
+    }
+}
+
+/// Start the raw check of `path` (`lib::raw_check_collection`) as a chore, unless
+/// one is already running for it. Its piles and each frame's exposure come from
+/// the catalog. After each round that decoded something it publishes
+/// `quality/stale` `{ collection }`: the view re-reads the scores
+/// (`library_quality`), which now judge those frames on their raw.
+fn spawn_raw_check(catalog: std::sync::Arc<storylight_catalog::Catalog>, path: String) {
+    let key = pathkey_of(&path);
+    {
+        let mut running = RAW_CHECKS.lock().unwrap_or_else(|e| e.into_inner());
+        if running.contains(&key) {
+            return;
+        }
+        running.push(key.clone());
+    }
+    let guard = RawCheckRunning(key);
+    tauri::async_runtime::spawn(async move {
+        let _guard = guard;
+        let label = crate::applog::base(&path).to_string();
+        let dir = path.clone();
+        let t0 = std::time::Instant::now();
+        let outcome = crate::tasks::run_blocking(
+            crate::tasks::Spec {
+                kind: "rawcheck",
+                label: format!("Checking raws for blown highlights {label}"),
+                resource: crate::tasks::Resource::IndexCpu,
+                class: crate::tasks::Class::Chore,
+                total: 0,
+            },
+            move || {
+                let ev: std::collections::HashMap<String, f64> = catalog
+                    .analysis_under(&dir)
+                    .unwrap_or_default()
+                    .into_iter()
+                    .filter_map(|(p, exif, _)| {
+                        let facts: ing::capture::ExifFacts = serde_json::from_str(exif.as_deref()?).ok()?;
+                        Some((ing::pathkey::key_from_path(Path::new(&p)), lib::rawcheck::ev100(&facts)?))
+                    })
+                    .collect();
+                let root = PathBuf::from(&dir);
+                let piles: Vec<Vec<(String, Option<f64>)>> = catalog
+                    .piles_of(&dir)
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(|pile| {
+                        pile.files
+                            .into_iter()
+                            .map(|f| {
+                                let ev = ev.get(&ing::pathkey::key_from_path(&root.join(&f))).copied();
+                                (f, ev)
+                            })
+                            .collect()
+                    })
+                    .collect();
+                let progress = std::sync::atomic::AtomicUsize::new(0);
+                let collection = dir.clone();
+                let report = lib::raw_check_collection(&dir, &piles, &progress, &|| {
+                    crate::bus_bridge::publish("quality/stale", serde_json::json!({ "collection": collection }));
+                });
+                Ok(report)
+            },
+        )
+        .await;
+        match outcome {
+            Ok(r) => crate::applog::proc(&format!(
+                "raw check DONE: {label} - {} flagged by the preview, {} raws checked, {} inferred clean, {} likely clipped, in {:.0} s",
+                r.flagged,
+                r.checked,
+                r.inferred_clean,
+                r.likely_clipped,
+                t0.elapsed().as_secs_f64()
+            )),
+            Err(e) => crate::applog::warn("proc", &format!("raw check of {label} failed: {e}")),
+        }
+    });
+}
+
+/// Develop's raw decodes, offered for their clip count. Counting a decoded
+/// plane takes tens of milliseconds, against the ~800 ms decode the raw check
+/// would otherwise spend on the frame, so every frame opened in Develop (or
+/// decoded ahead) gets its raw blown area for nothing.
+///
+/// Send and forget: the plane goes to one below-normal counting thread over a
+/// channel holding one waiting plane, and is dropped when that is full (a
+/// burst of arrow keys), so no decode, open or render thread ever waits for it
+/// and at most two extra planes are held. A dropped frame is no loss: the raw
+/// check decodes it itself if the preview flagged it.
+pub fn offer_raw_clip(path: &str, decoded: &std::sync::Arc<storylight_pipeline::DecodedRaw>) {
+    use std::sync::mpsc::{sync_channel, SyncSender};
+    type Offer = (String, std::sync::Arc<storylight_pipeline::DecodedRaw>);
+    static TX: std::sync::OnceLock<Option<SyncSender<Offer>>> = std::sync::OnceLock::new();
+    let tx = TX.get_or_init(|| {
+        let (tx, rx) = sync_channel::<Offer>(1);
+        std::thread::Builder::new()
+            .name("sl-raw-clip".into())
+            .spawn(move || {
+                storylight_pipeline::lower_current_thread_priority();
+                for (path, d) in rx {
+                    if lib::rawcheck::has_own_raw_count(&path) {
+                        continue;
+                    }
+                    let Some((plane, w, h, crop, white, pattern)) = d.clip_inputs() else { continue };
+                    let clip = lib::count_clipped(plane, w, h, crop, white, pattern);
+                    drop(d);
+                    if let Some(clip) = clip {
+                        if lib::store_raw_clip(&path, clip) {
+                            crate::bus_bridge::publish("analysis/raw-blown", serde_json::json!({ "path": path }));
+                        }
+                    }
+                }
+            })
+            .ok()
+            .map(|_| tx)
+    });
+    if let Some(tx) = tx {
+        let _ = tx.try_send((path.to_string(), decoded.clone()));
+    }
 }
 
 /// EXIF pass (#EXIF-in-DB): read each frame's camera facts (make/model/serial/
