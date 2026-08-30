@@ -1030,7 +1030,7 @@ what would reverse it:
   models don't give (the reason for this change). Reverse: return
   `EyesCall::Closed` for `Burst::Held` in `eyes_call`.
 - **Head tilt only when there is no burst.** Head pitch alone doesn't
-  separate them (both span about -15 to +16 degrees; the camera's height
+  separate them (looking down read -11 to +24 degrees, closed -18 to +16; the camera's height
   moves everything). Used as the tiebreak JW named: alone, a head bowed 8+
   degrees with lowered lids looks down (the trial's 3 such faces, 9.7-15);
   in a burst a blink is a blink whatever the head does. One closed face, bowed
