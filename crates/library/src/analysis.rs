@@ -609,7 +609,7 @@ pub(crate) mod tests {
         let s = m.subjects.as_ref().expect("measured");
         assert!(!s.persons_searched && s.persons.is_empty());
         assert!(!s.faces.is_empty(), "{s:?}");
-        assert!(s.faces[0].sharp.is_some() && s.faces[0].eyes.is_some(), "{:?}", s.faces[0]);
+        assert!(s.faces[0].sharp.is_some() && s.faces[0].eyes.as_ref().is_some_and(|e| e.pitch.is_some()), "{:?}", s.faces[0]);
         let tags = crate::tags::FrameTags::stored(&p.to_string_lossy(), None, None).people;
         assert_eq!(tags, ["face"]);
     }

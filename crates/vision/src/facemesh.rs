@@ -270,6 +270,7 @@ mod tests {
         let t = face_crop(&img, 200.0, 200.0, 200.0, std::f32::consts::FRAC_PI_2);
         assert_eq!(t.get_pixel(SIDE - 10, SIDE / 2 - 30).0[2], 255, "turned: the crop's right is the image's bottom");
         assert_eq!(t.get_pixel(10, SIDE / 2 + 30).0[2], 0, "and its left is the image's top");
+        assert_eq!(t.get_pixel(SIDE / 2 - 30, 10).0, [255, 0, 0], "and its top is the image's right, not mirrored");
     }
 
     #[test]
