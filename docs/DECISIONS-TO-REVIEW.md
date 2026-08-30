@@ -831,3 +831,51 @@ building it (analysistags', reversible):
   next `measure`, so nothing is decoded again; until a chore or Analysis
   reaches a frame, search still misses its people tags. Reverse: not
   advisable; `record_file` in crates/library/src/analysis.rs is the one place.
+
+## 2026-08-30 - faces in the rank, eyes, person model optional (facerank session, for JW)
+
+JW's rulings (2026-08-30): face sharpness counts in the RANK, with eyes open
+and blown; weights aren't due, so pick the least-weighting design; keep
+RT-DETR removable; find a GPL-compatible eye model, trial it, integrate only
+if reliable. Built on wt/facerank; the trial is
+@docs/design/eye-state-trial.md. AI calls, each with what would reverse it:
+
+- **Eye model: MediaPipe Face Mesh V2 + Blendshape V2 (Apache-2.0, Google's
+  own training data), converted to ONNX locally** (`export-face-mesh.py`,
+  checked against TFLite). Rejected: classifiers on CEW / MRL Eye (dataset
+  terms unclear), 300-W / InsightFace landmark models (non-commercial).
+  Reverse: remove `facemesh_v2.onnx` / `blendshapes_v2.onnx` from `models/`;
+  everything else keeps working without them.
+- **Integrated, because it never called an open eye closed**: 0 of 20 open
+  eyes in 48 hand-labelled faces (52 drawn, 4 not faces), 11 of 17 closed
+  found (11 of 12 where the mesh could follow the face). **Looking down is NOT
+  separated from closed**: 8 of 11 faces looking down with the lids lowered
+  read as closed, and nothing the models give (look-down, lid opening, a
+  second aligned pass) separates them. So the rubric reads lids, and the
+  `eyes-closed` issue says "lids lowered to look down read the same". For JW:
+  is a lowered-lid look a fault in a burst (it often is a chosen pose)? If not,
+  the eyes term needs a gaze model; there isn't a licence-clean one I found.
+- **Rank: no new weight.** With a judged face, the face's sharpness REPLACES
+  the whole frame's in the 0.60 sharpness slot (log ramp 5..800,
+  `FaceSharpnessRank`; the acceptability ramp's 5..30 would score both test
+  shoots' faces 4 and separate nothing), and the eyes' grade CAPS that
+  sub-score (as blown caps exposure): a blink costs up to 2.4 points. Blown is
+  unchanged (it already caps exposure). Reverse: `rank_parts` in
+  crates/library/src/lib.rs, one block each.
+- **Eyes thresholds**: judged only when Face Mesh is 0.5+ sure of the face;
+  4 up to blink 0.5, 0 from 0.7 (open eyes read 0.01-0.48, lowered or closed
+  lids 0.48-0.81). One eye closed counts (the more-closed eye decides).
+- **RT-DETR optional** (`subjects::ModelSet`): YuNet is the only required
+  model; RT-DETR and the eye pair each switch on what they add. Without
+  RT-DETR: no people listed, no `person`/`people`/`no-people` tags (a frame
+  isn't "nobody" when nobody looked), no subject-blown, nothing penalised; face
+  features, rank and eyes unchanged. `STORYLIGHT_PERSON_DETECTOR=off` runs that
+  configuration with the file present. The tiled face pass's trigger without
+  RT-DETR is "no face found at all" (`TileTrigger::NoFace`); its measured
+  cost/recall is below.
+- **Eye pass limits**: faces 64 px or taller in the full preview, the 6
+  largest per frame, one ONNX Runtime thread per eye model (on the chore
+  thread).
+- **`RULES_VERSION` 1 -> 2**: every stored detection is re-measured once (one
+  more decode per frame the first time a chore reaches it; Witchy measured
+  ~420 s for that kind of pass), so eyes and the new id appear everywhere.
