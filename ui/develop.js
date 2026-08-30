@@ -412,7 +412,7 @@ function geometryExtrasHtml() {
   ).join("");
   return `
     <div class="geo-row">
-      <button id="crop-tool" class="geo-btn wide" title="Show the crop rectangle and drag it on the photo (R)">Crop</button>
+      <button id="crop-tool" class="geo-btn wide${cropToolOn ? " on" : ""}" title="Show the crop rectangle and drag it on the photo (R)">Crop</button>
       <select id="crop-aspect" title="Lock the crop to a shape">${opts}</select>
     </div>
     <div class="geo-row">
@@ -1448,6 +1448,11 @@ function renderGroupActions() {
   $("group-bypass").onclick = toggleBypass;
 }
 
+/// Sections the user has opened or closed, by index into DEVELOP_SECTIONS. The
+/// panel is rebuilt on every group switch, so the choice lives here rather than
+/// on the DOM; a section never toggled falls back to its own default.
+const sectionCollapsed = new Map();
+
 function buildDevelopPanel() {
   const host = $("develop-controls");
   if (!host) return;
@@ -1474,19 +1479,22 @@ function buildDevelopPanel() {
     const rows = s.rows
       .map((r) => {
         const fmt = r.fmt || ((v) => `${v > 0 && r.min < 0 ? "+" : ""}${Math.round(v)}`);
+        // The photo's value, not the default: the panel is rebuilt on every group
+        // switch and the picture is already rendered with developState.
+        const cur = developState[r.k] != null ? developState[r.k] : r.def;
         return `
           <div class="control ${r.soon ? "soon" : ""}" data-k="${r.k}" title="${esc(r.tip || r.label)}">
             <label>
               <span>${esc(r.label)}</span>
-              <output data-out="${r.k}">${fmt(r.def)}</output>
+              <output data-out="${r.k}">${fmt(cur)}</output>
             </label>
             <input type="range" data-slider="${r.k}"
-                   min="0" max="1" step="0.0002" value="${valueToPos(r, r.def)}">
+                   min="0" max="1" step="0.0002" value="${valueToPos(r, cur)}">
           </div>`;
       })
       .join("");
     return `
-      <section class="dev-section ${s.collapsed ? "collapsed" : ""}" data-si="${si}">
+      <section class="dev-section ${(sectionCollapsed.has(si) ? sectionCollapsed.get(si) : s.collapsed) ? "collapsed" : ""}" data-si="${si}">
         <div class="dev-section-head" data-toggle="${si}">
           <span>${esc(s.title)}</span>
           <button class="dev-reset" data-reset="${si}" title="Reset this section">reset</button>
@@ -1539,7 +1547,8 @@ function buildDevelopPanel() {
   host.querySelectorAll("[data-toggle]").forEach((h) => {
     h.addEventListener("click", (e) => {
       if (e.target.matches("[data-reset]")) return;
-      h.closest(".dev-section").classList.toggle("collapsed");
+      const sec = h.closest(".dev-section");
+      sectionCollapsed.set(Number(sec.dataset.si), sec.classList.toggle("collapsed"));
     });
   });
   host.querySelectorAll("[data-reset]").forEach((b) => {

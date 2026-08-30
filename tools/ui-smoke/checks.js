@@ -53,6 +53,41 @@
     ok("leaving Info shows the actions again", !document.getElementById("group-actions").hidden);
   });
 
+  // --- switching groups must not forget the photo (#206) ------------------
+  section("tab switch keeps the photo's values", () => {
+    applyDevelop({ exposure: 1, saturation: 40 });
+    setDevelopTab("color");
+    setDevelopTab("light");
+    const out = document.querySelector('[data-out="exposure"]');
+    const sl = document.querySelector('[data-slider="exposure"]');
+    const row = DEVELOP_SECTIONS.flatMap((s) => s.rows).find((r) => r.k === "exposure");
+    ok("Exposure still reads +1 after Color -> Light", out && out.textContent === row.fmt(1), out && out.textContent);
+    ok("...and the thumb sits at +1, not centre", sl && Math.abs(parseFloat(sl.value) - valueToPos(row, 1)) < 1e-3, sl && sl.value);
+    setDevelopTab("color");
+    const sat = document.querySelector('[data-out="saturation"]');
+    ok("Saturation (opened from another group) reads its value too", sat && sat.textContent.includes("40"), sat && sat.textContent);
+
+    // The crop tool's button keeps its on state across a switch.
+    const wasOn = cropToolOn;
+    cropToolOn = true;
+    setDevelopTab("shape");
+    ok("the Crop button is on while the crop tool is on", document.getElementById("crop-tool").classList.contains("on"));
+    cropToolOn = wasOn;
+
+    // Expand/collapse choices survive a switch.
+    setDevelopTab("light");
+    const heads = () => [...document.querySelectorAll("#develop-controls .dev-section")];
+    const before = heads().map((s) => s.classList.contains("collapsed"));
+    heads()[0].querySelector(".dev-section-head").click();
+    const flipped = heads().map((s) => s.classList.contains("collapsed"));
+    setDevelopTab("color");
+    setDevelopTab("light");
+    const after = heads().map((s) => s.classList.contains("collapsed"));
+    ok("a section you toggled stays toggled after a switch", JSON.stringify(after) === JSON.stringify(flipped), `${before} -> ${flipped} -> ${after}`);
+    heads()[0].querySelector(".dev-section-head").click(); // put it back
+    applyDevelop(null);
+  });
+
   // --- the dots ---------------------------------------------------------
   section("dots", () => {
     applyDevelop(null); // everything at defaults
