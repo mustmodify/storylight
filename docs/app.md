@@ -403,7 +403,9 @@ tags shows a dash. `FrameTags::of` is the one derivation: `search_by_tag`,
 `list_frames` and `list_capture_times` reach it through `FrameTags::stored`
 (the MCP server's `tags_for`), and the report calls it with the same stored
 inputs, so the report and search can't disagree about a frame (tested in
-mcp.rs). The tags appear nowhere else in the report. Clicking a tag to search
+mcp.rs). The analysis record is keyed by the path's lowercased canonical key,
+so search's catalog spelling and the chores' on-disk spelling find the same
+record. The tags appear nowhere else in the report. Clicking a tag to search
 by it is not built.
 
 Not built, so not shown: light by zone, "percentage sharp" (waits on the focus

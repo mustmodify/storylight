@@ -12,8 +12,11 @@
 //! (443 ms on a CR3, against 884 ms to measure everything), because the user is
 //! waiting for its piles.
 //!
-//! Records are keyed by canonical path + mtime + size, like the other caches,
-//! so an edited or replaced file is measured afresh.
+//! Records are keyed by the path's canonical key (`pathkey::key_from_path`,
+//! lowercased, as the catalog keys photos) + mtime + size, so any spelling of
+//! the path finds the record, and an edited or replaced file is measured
+//! afresh. A record written under the path's case-kept spelling, as records
+//! were before, is still read, and moved to the key by the next `measure`.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -112,6 +115,21 @@ fn key(spelling: &str, mtime: u64, len: u64) -> String {
     h.finalize().to_hex().to_string()
 }
 
+/// Where `path`'s record lives.
+fn record_file(path: &Path, mtime: u64, len: u64) -> PathBuf {
+    cache_dir().join(format!("{}.json", key(&storylight_ingest::pathkey::key_from_path(path), mtime, len)))
+}
+
+/// Where a record for this spelling of `path` was written before records were
+/// keyed case-insensitively.
+fn old_record_file(path: &Path, mtime: u64, len: u64) -> PathBuf {
+    cache_dir().join(format!("{}.json", key(&storylight_ingest::pathkey::from_path(path), mtime, len)))
+}
+
+fn read_record(file: &Path) -> Option<Measured> {
+    serde_json::from_slice::<Measured>(&fs::read(file).ok()?).ok().filter(|r| r.v == ANALYSIS_VERSION)
+}
+
 /// The sharpness the old per-pass cache stored, if any. It hashed the caller's
 /// spelling lowercased, and the collection pass spelled paths walkdir's way
 /// (`e:/shoot\img.cr3`), so try that and the canonical one. Reading it here
@@ -156,10 +174,8 @@ impl Drop for Claim {
 /// for a pass measuring it. `None` when there is none (or it is from another
 /// version).
 pub(crate) fn stored(path: &Path) -> Option<Measured> {
-    let canon = storylight_ingest::pathkey::from_path(path);
     let (mtime, len) = stamp(path)?;
-    let b = fs::read(cache_dir().join(format!("{}.json", key(&canon, mtime, len)))).ok()?;
-    serde_json::from_slice::<Measured>(&b).ok().filter(|r| r.v == ANALYSIS_VERSION)
+    read_record(&record_file(path, mtime, len)).or_else(|| read_record(&old_record_file(path, mtime, len)))
 }
 
 /// Store `s` as the frame's detections in its record, as a detector run would,
@@ -167,7 +183,6 @@ pub(crate) fn stored(path: &Path) -> Option<Measured> {
 /// pass keeps it). For tests that need a frame with people in it without the
 /// models. `false` when the file can't be read.
 pub(crate) fn put_subjects(path: &Path, mut s: crate::subjects::Subjects) -> bool {
-    let canon = storylight_ingest::pathkey::from_path(path);
     let Some((mtime, len)) = stamp(path) else { return false };
     if let Ok(id) = crate::subjects::availability() {
         s.models = id;
@@ -176,7 +191,7 @@ pub(crate) fn put_subjects(path: &Path, mut s: crate::subjects::Subjects) -> boo
     m.subjects = Some(s);
     let _ = fs::create_dir_all(cache_dir());
     let Ok(bytes) = serde_json::to_vec(&m) else { return false };
-    storylight_ingest::write_atomic(&cache_dir().join(format!("{}.json", key(&canon, mtime, len))), &bytes).is_ok()
+    storylight_ingest::write_atomic(&record_file(path, mtime, len), &bytes).is_ok()
 }
 
 /// The stored measurements for `path`, decoding its preview only when
@@ -186,14 +201,15 @@ pub(crate) fn measure(path: &Path, want: Want) -> Measured {
     let spelled = path.to_string_lossy();
     let canon = storylight_ingest::pathkey::from_path(path);
     let Some((mtime, len)) = stamp(path) else { return Measured::default() };
-    let k = key(&canon, mtime, len);
-    let _claim = Claim::take(&k);
-    let file = cache_dir().join(format!("{k}.json"));
-    let mut m: Measured = fs::read(&file)
-        .ok()
-        .and_then(|b| serde_json::from_slice::<Measured>(&b).ok())
-        .filter(|r| r.v == ANALYSIS_VERSION)
-        .unwrap_or_default();
+    let file = record_file(path, mtime, len);
+    let _claim = Claim::take(&file.to_string_lossy());
+    let (mut m, moved) = match read_record(&file) {
+        Some(m) => (m, false),
+        None => match read_record(&old_record_file(path, mtime, len)) {
+            Some(m) => (m, true),
+            None => (Measured::default(), false),
+        },
+    };
     let before = m.clone();
 
     if want.sharp && m.sharp.is_none() {
@@ -253,7 +269,7 @@ pub(crate) fn measure(path: &Path, want: Want) -> Measured {
         m.tone = thumb.as_deref().and_then(crate::tone_of);
     }
 
-    if m != before {
+    if m != before || moved {
         let _ = fs::create_dir_all(cache_dir());
         if let Ok(bytes) = serde_json::to_vec(&m) {
             let _ = storylight_ingest::write_atomic(&file, &bytes);
@@ -341,12 +357,33 @@ pub(crate) mod tests {
         assert_eq!(decodes_of(&p), 1, "the second pass must trust the undecodable mark");
     }
 
+    /// Search reaches a record through the catalog's lowercased key, the
+    /// chores through the path as spelled on disk: both find the same record.
+    /// One written under the old case-kept key is read, and moved to the key.
+    #[test]
+    fn a_record_is_found_by_any_case_of_the_path_and_an_old_one_is_moved() {
+        let p = frame("Case-Spelled");
+        let lower = PathBuf::from(storylight_ingest::pathkey::key_from_path(&p));
+        assert_ne!(lower, p, "the test path has capitals");
+        let first = measure(&p, ALL);
+        assert_eq!(stored(&lower), Some(first.clone()), "the lowercased spelling finds it");
+        measure(&lower, ALL);
+        assert_eq!(decodes_of(&p) + decodes_of(&lower), 1, "and doesn't decode again");
+
+        let (mtime, len) = stamp(&p).unwrap();
+        fs::rename(record_file(&p, mtime, len), old_record_file(&p, mtime, len)).unwrap();
+        assert_eq!(stored(&p), Some(first.clone()), "an old record is read by its own spelling");
+        assert_eq!(measure(&p, ALL), first);
+        assert_eq!(decodes_of(&p) + decodes_of(&lower), 1, "read, not decoded");
+        assert_eq!(read_record(&record_file(&p, mtime, len)), Some(first), "and moved to the key");
+    }
+
     #[test]
     fn a_record_from_another_version_is_measured_again() {
         let p = frame("old-version");
         let first = measure(&p, ALL);
         let (mtime, len) = stamp(&p).unwrap();
-        let file = cache_dir().join(format!("{}.json", key(&storylight_ingest::pathkey::from_path(&p), mtime, len)));
+        let file = record_file(&p, mtime, len);
         let mut stale = first.clone();
         stale.v = ANALYSIS_VERSION + 1;
         stale.sharp = Some(Sharpness { overall: 1.0, best_region: 1.0 });
@@ -474,7 +511,7 @@ pub(crate) mod tests {
 
         // A record from other models is measured again, not mixed.
         let (mtime, len) = stamp(&p).unwrap();
-        let file = cache_dir().join(format!("{}.json", key(&storylight_ingest::pathkey::from_path(&p), mtime, len)));
+        let file = record_file(&p, mtime, len);
         let mut old = m.clone();
         old.subjects.as_mut().unwrap().models = "rtdetr_v2_r18vd@000000000000+yunet_2023mar@000000000000+rules0".into();
         fs::write(&file, serde_json::to_vec(&old).unwrap()).unwrap();

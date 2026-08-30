@@ -798,3 +798,12 @@ building it (analysistags', reversible):
   applied; the row's tooltip says which inputs it needs.
 - **Tags are chips** in the view (`.an-chip`), and plain `a, b` text in
   `get_frame_analysis`.
+- **Analysis records are now keyed case-insensitively** (the catalog's
+  lowercased key), a fix the agreement test forced: search looked records up by
+  the catalog's lowercased path while the chores wrote them under the path's
+  own case, so `search_by_tag person/people/face/no-people` found nothing for
+  any path with a capital letter (every real one, `E:/Photography/...`) since
+  the subjects merge. A record under the old key is still read and moved by the
+  next `measure`, so nothing is decoded again; until a chore or Analysis
+  reaches a frame, search still misses its people tags. Reverse: not
+  advisable; `record_file` in crates/library/src/analysis.rs is the one place.
