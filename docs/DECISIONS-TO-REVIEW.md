@@ -555,6 +555,96 @@ AI recommendations from the trial in @docs/design/person-detection-trial.md
   `models/`. How the app gets them (bundled vs first-use download) is still
   JW's call.
 
+## 2026-08-29 - people and faces in analysis (subjects session, for JW)
+
+**JW's ruling (2026-08-29):** adopt the trial's recommendation: RT-DETRv2 r18
+(people) and YuNet (faces) on the CPU, inside the existing analysis decode,
+stored as an optional field without an `ANALYSIS_VERSION` bump, recorded with
+the models that produced it; face and subject problems are named issues that
+count toward acceptability and may cap the rank's exposure like blown; no
+weights; no penalty for unmeasured or nobody. Not YOLO. Built as
+@crates/library/src/subjects.rs + `rubric/{subject,face}.rs`; described in
+@docs/app.md (Analysis). Calls made by the subjects session, each with what
+would reverse it:
+
+- **Person threshold 0.4, and 0.6 for a box under 1% of the frame.** Over all
+  1797 Witchy frames (run at 0.3 to see the band), the best person in the
+  0.30-0.45 band was nearly always Em in dark clothes against dark woods
+  (checked by eye on 12 frames: 9 real); the false ones were small boxes on a
+  prop in her hand (a spoon 0.32 at 0.7% of the frame, the stirring stick 0.46
+  at 0.24%). Gertrude's best person was never under 0.64. Reverse: a shoot
+  where small real people (a far crowd) matter; lower `SMALL_PERSON_THRESHOLD`.
+- **The judged face is the largest with confidence >= 0.75 and height >= 4%
+  of the frame**, not simply the largest: on `_T1A0229` the largest "face"
+  was YuNet on a hand (0.67). Cost: a real but unsure face (`_T1A9853`, 0.60,
+  under a brim) is shown, not graded.
+- **Thresholds** (each in the rubric's doc comment with its percentile):
+  face brightness 4 from 55 to 215 of 255, 0 at 25 / 245; **the dark end is
+  deliberately low so a well-exposed dark skin tone is never "too dark"**
+  (being too dark for the setting is the against-the-rest rubric's job);
+  face against the rest of the frame 4 down to -1.5 stops, 0 at -3.5; left vs
+  right 4 to 1.5 stops, 0 at 3.0; light spread (8 x 8 block means, p90/p10)
+  4 to 3.5 stops, 0 at 7.0; face sharpness 4 from 30, 0 at 5 (log); person
+  blown, largest region 4 to 1% of the person, 0 at 6%; total 4 to 3%, 0 at
+  15%. Fitted to the largest face/most confident person of every frame of
+  Witchy (1688 faces) and Gertrude (283), extremes checked by eye. Not fitted
+  to labels. The face-sharpness one is the least sure: it depends on light and
+  ISO (Witchy median face 430, Gertrude 79).
+- **Results with these** (issues per frame, any grade under 4 / under a B):
+  Witchy 1797: subject-blown 118 / 15, face-uneven-light 134 / 13,
+  face-dark 5 / 1, face-bright 7 / 1, face-darker-than-background 6 / 1,
+  face-soft 6 / 3. Gertrude 285: face-soft 91 / 51 (the frame's own "soft"
+  already flags 277), face-darker-than-background 13 / 1, face-uneven-light
+  32 / 1, subject-blown 8 / 7, face-dark 2 / 2. Named frames: `_T1A9609`
+  (face in shade against bright sky) face -3.6 stops, F; `_T1A9709` face 236
+  of 255 in direct sun, face-bright 1.2; `_T1A9210` / `_T1A9622` (white dress
+  in full sun) 2.8% / 3.1% of the person in one blown patch, subject-blown
+  1.3 / 1.5; `_T1A9218` half-shadowed face, left vs right -2.2 stops, 2.2.
+- **JW's dappled-dress frames are NOT separated by the blown measure.** In the
+  person box, blown (>= 251) / largest region: `_T1A9103` 1.6% / 0.7%,
+  `_T1A9133` 0.3% / 0.1%, `_T1A9283` 0.2% / 0.1%, `_T1A9553` 0.2% / 0.06%,
+  against the shaded `_T1A0031` 0.4% / 0.15% and `_T1A9913` 0.9% / 0.5%;
+  near-white (>= 235) 3.7%, 2.3%, 0.7%, 1.3% against 2.0%, 2.7%. The sun
+  patches on those four dresses are bright but not clipped in the camera's
+  JPEG, and the box also holds sky and background, so neither line moves. The
+  box measure does catch a dress in full sun (above). What might: a person
+  mask instead of a box (the masking trial), or a "dappled" measure (local
+  light contrast on the subject) rather than clipping. For JW: is the dapple
+  itself the problem, or only clipping?
+- **One shared session pair, 4 ONNX Runtime threads, lent under a mutex**,
+  opened once per process (the first frame that needs it: found, sha256-hashed
+  and opened in ~420 ms). Measured on 60 Witchy frames with 5 chore threads:
+  1 pair x 4 threads 17.3 s wall, peak 1.33 GB; 1 x 6 15.3 s, 1.40 GB; 2 x 2
+  17.8 s, 1.58 GB; one pair per thread (5 x 1) 18.9 s, 2.25 GB. 4 rather than
+  6 so detection leaves two cores free. Its threads run at normal priority (ONNX
+  Runtime creates them; the chore threads are lowest); 1 thread per session
+  would keep everything at lowest priority but cost 0.9 GB more and run
+  slower. Reverse: `SESSIONS` / `THREADS` in subjects.rs.
+- **Cost.** Per frame, release, 5 chore threads: shared downscale 86 ms
+  (integer box average + Triangle; a Triangle resize from 45 MP took 315 ms),
+  RT-DETR 205 ms, YuNet 19 ms, tiled pass ~50 ms on the 8% of frames that
+  need it, box measures 27 ms; ~345 ms of CPU on top of the decode. Whole
+  folder through `analyse_folder` (the real chore): Witchy 1797 frames, before
+  subjects 403 s; a collection already measured, reached for subjects 423 s
+  (one more decode per frame, once); a new import's first pass 617 s (and
+  786 s in a second run with JW's machine busier), against 403 s. Gertrude
+  285 frames, first pass 109-130 s.
+- **Models found by `subjects::models_dir`**: `STORYLIGHT_MODELS`, else a
+  `models` folder next to the exe or above it; a dev build finds the repo's
+  `models\` (`crates\vision\fetch-models.ps1`). Nothing is bundled and no
+  installer change was made (small/large tiers undecided). Missing models: no
+  detection, no decode for it, "detector not available" and why in Analysis.
+- **Build and size.** ONNX Runtime is linked into the app: debug
+  `storylight.exe` 59.1 MB against main's 37.0 MB (main's exe from a002671;
+  +22 MB, ~all ONNX Runtime). A cold build of the crate was 9.4 min in the
+  trial (incl. the 31 MB download, cached after); in this worktree with
+  sccache the cold `cargo test --no-run -p storylight-library -p
+  storylight-vision` took 4.5 min. crates/vision is now in `default-members`.
+- **Open for JW:** the dapple question above; whether the rank's sharpness
+  sub-score should also take the face's sharpness (today face-soft counts
+  toward acceptability only); whether to judge every sizeable face in a group
+  (today only the largest); release-time model delivery.
+
 ## 2026-08-29 - dev mode session ("devmode")
 
 JW's rulings (dev mode off by default, the `dev_` tools and their rules, the

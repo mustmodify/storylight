@@ -417,6 +417,13 @@ cargo build -p storylight
 target/debug/storylight.exe
 ```
 
+The first build downloads ONNX Runtime (~31 MB, from cdn.pyke.io, cached in
+`%LOCALAPPDATA%\ort.pyke.io`) and links it into the exe, for person and face
+detection. The detection models are not in git: fetch them once with
+`powershell -File crates\vision\fetch-models.ps1` (into the repo's `models\`,
+~81 MB, each sha256 checked). Without them the app works and the Analysis view
+says the detector isn't available.
+
 There is no separate front-end build — the UI is embedded at compile time, so a
 UI-only change still needs `cargo build`, and a rebuild fails while the app is
 running (kill it first). The headless CLI:
