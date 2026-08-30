@@ -1413,12 +1413,14 @@ pub fn delete_verified_from_card(shots: &[Shot], dest_dir: &Path, card_roots: &[
 }
 
 /// Push a finished copy to the drive and give it the original's timestamp.
-/// Both can fail (a drive that errors, a share that refuses timestamps), and
-/// either failure makes the copy a failure: a flush error swallowed here would
-/// let the read-back verify against the cache and call the photo safe.
+/// A flush that fails makes the copy a failure: swallowed, the read-back would
+/// verify against the cache and call a photo safe that never reached the media.
+/// A timestamp that cannot be set is ignored, silently (JW's ruling: the copy
+/// still counts as copied and verified): the photo's content is what matters.
 fn flush_and_stamp(writer: &fs::File, mtime: SystemTime) -> std::io::Result<()> {
     writer.sync_all()?;
-    writer.set_modified(mtime)
+    let _ = writer.set_modified(mtime);
+    Ok(())
 }
 
 // -------------------------------------------------------------------- ledger
@@ -2297,11 +2299,11 @@ mod card_delete_tests {
         fs::remove_dir_all(&dest).ok();
     }
 
-    /// A flush or timestamp that fails makes the copy fail. A read-only handle
-    /// cannot be flushed or stamped, so it stands in for a drive that errors.
+    /// A flush that fails makes the copy fail. A read-only handle cannot be
+    /// flushed, so it stands in for a drive that errors.
     #[cfg(windows)]
     #[test]
-    fn a_failed_flush_or_stamp_is_an_error() {
+    fn a_failed_flush_is_an_error() {
         let d = scratch("flush");
         let p = d.join("f.bin");
         fs::write(&p, b"x").unwrap();
@@ -2309,6 +2311,24 @@ mod card_delete_tests {
         assert!(flush_and_stamp(&ro, SystemTime::now()).is_err());
         let rw = fs::OpenOptions::new().write(true).open(&p).unwrap();
         assert!(flush_and_stamp(&rw, SystemTime::now()).is_ok());
+        fs::remove_dir_all(&d).ok();
+    }
+
+    /// A timestamp that cannot be set is ignored: the copy still succeeds.
+    /// A handle opened for data writes only (no right to change attributes)
+    /// flushes fine but cannot be stamped.
+    #[cfg(windows)]
+    #[test]
+    fn a_failed_stamp_is_ignored() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let d = scratch("stamp");
+        let p = d.join("f.bin");
+        fs::write(&p, b"x").unwrap();
+        let data_only = fs::OpenOptions::new().access_mode(0x2).open(&p).unwrap(); // FILE_WRITE_DATA
+        let stamp = SystemTime::now() - std::time::Duration::from_secs(86_400);
+        assert!(data_only.set_modified(stamp).is_err(), "the test handle really cannot be stamped");
+        assert!(data_only.sync_all().is_ok(), "...and can be flushed");
+        assert!(flush_and_stamp(&data_only, stamp).is_ok(), "a stamp failure must not fail the copy");
         fs::remove_dir_all(&d).ok();
     }
 }

@@ -21,13 +21,17 @@ This is a queue, not a log.
   Reverse: restore the entry in `app/src-tauri/src/sync_commands.rs` and move
   the card probe out of the command.
 
-- **A failed timestamp on a copy fails the frame** (audit-fixer session,
-  2026-08-30). **DECIDED: keep it** (JW, relayed by the Code Reviewer session,
-  2026-08-30; not heard directly by the session that records this). His words,
-  as relayed: *"If it fails, presumably it will fail for all. Ignore."* The
-  alternative that was weighed (a failed flush stays fatal, a failed timestamp
-  only warns) is not adopted. No code change: `flush_and_stamp` in
-  `crates/ingest/src/lib.rs`. Delete this entry once reviewed.
+- **A failed timestamp on a copy is ignored; a failed flush stays fatal**
+  (audit-fixer session, 2026-08-30). **DECIDED** (JW, 2026-08-30, relayed by
+  the Code Reviewer session; not heard directly by the session that records
+  this). His words, as relayed: *"If you fail a datestamp, just succeed, no
+  warning, no failure."* And on the principle: *"A visible failure DOES beat a
+  quietly unverified import. I just don't care about verifying timestamps. Nor
+  do I care what byte sequence the file is written to. Nor do I care whether
+  the file is encrypted. Some things matter, some don't."* So: the photo's
+  content must be written and flushed or the frame fails; its timestamp is not
+  checked. Code: `flush_and_stamp` in `crates/ingest/src/lib.rs`. Delete this
+  entry once reviewed.
 - **Delete from card no longer compares the record's content hash** (same
   session). Why: it is a hash of the card's filenames, so after a partial
   delete it never matches again and the rest could not be finished. The
