@@ -155,7 +155,7 @@ pub fn ingest_forget_edits(
 /// Point an import record at a folder that has moved. The delete-from-card
 /// guard refuses while the recorded destination is missing, so without this a
 /// moved collection is stuck.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn ingest_relink(
     cat: tauri::State<'_, CatalogState>,
     key: String,
@@ -165,10 +165,13 @@ pub fn ingest_relink(
     if !p.is_dir() {
         return Err(format!("Not a folder: {new_path}"));
     }
-    // A folder on a card's own drive is not a place photos are kept: pointing
+    // A folder on this event's own card is not a place photos are kept: pointing
     // the record there would make the card's files look like their own copies.
-    if ing::on_card_volume(&p, &ing::card_dcim_roots()) {
-        return Err(format!("{new_path} is on the same drive as a card; choose a folder on your library drive."));
+    // (Any other drive is fine, even one that holds an old DCIM folder.)
+    if let Some(card) = ing::card_dcim_for_volume(key.split('|').next().unwrap_or_default()) {
+        if ing::on_card_volume(&p, &[card]) {
+            return Err(format!("{new_path} is on the card this event came from; choose a folder on your library drive."));
+        }
     }
     let mut rec = cat
         .0
@@ -417,20 +420,10 @@ pub async fn ingest_delete_from_card(
             rec.destination
         ));
     }
-    // The card this event was imported from, found by the volume id in its key.
-    // If it is not attached (or a different card is), there is nothing to delete.
-    let volume_id = key.split('|').next().unwrap_or_default();
-    let Some(card) = ing::card_dcim_for_volume(volume_id) else {
-        return Err("The card this event came from is not attached. Insert it and rescan.".into());
-    };
-    let roots = vec![card];
-    if ing::on_card_volume(&dest, &roots) {
-        return Err(format!(
-            "The imported folder {} is on the same drive as a card. A copy on the card is not a copy; refusing to delete.",
-            rec.destination
-        ));
-    }
     let total = shots.len();
+    // The probing (a lookup of every lettered drive, a canonicalize) runs inside
+    // the task, off the async workers; a refusal comes back as `refused`.
+    let volume_id = key.split('|').next().unwrap_or_default().to_string();
     let report = crate::tasks::run_blocking(
         crate::tasks::Spec {
             kind: "delete-from-card",
@@ -439,7 +432,23 @@ pub async fn ingest_delete_from_card(
             class: crate::tasks::Class::Action,
             total,
         },
-        move || Ok(ing::delete_verified_from_card(&shots, &dest, &roots)),
+        move || {
+            // The card this event was imported from, found by the volume id in
+            // its key. If it is not attached (or a different card is), there is
+            // nothing to delete.
+            let refuse = |why: String| Ok(ing::CardDelete { refused: Some(why), ..Default::default() });
+            let Some(card) = ing::card_dcim_for_volume(&volume_id) else {
+                return refuse("The card this event came from is not attached. Insert it and rescan.".into());
+            };
+            let roots = vec![card];
+            if ing::on_card_volume(&dest, &roots) {
+                return refuse(format!(
+                    "The imported folder {} is on the same drive as the card. A copy on the card is not a copy; refusing to delete.",
+                    dest.display()
+                ));
+            }
+            Ok(ing::delete_verified_from_card(&shots, &dest, &roots))
+        },
     )
     .await?;
     if let Some(why) = report.refused.clone() {

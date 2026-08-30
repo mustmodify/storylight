@@ -46,8 +46,8 @@ id is the start of the event's key, and a frame counts only if its path lies
 under that drive's `DCIM` folder, so a stale list, a second backup holding the
 same file, or another card at the same drive letter is left alone. Nothing is
 attempted when the imported folder cannot be resolved, is on the card, contains
-the card, or is on the card's drive (relinking an import to such a folder is
-refused too). A folder that was emptied or relinked to the wrong place, or a
+the card, or is on the card's drive (relinking an import to a folder on that
+card is refused too; any other drive, even one with an old DCIM folder, is fine). A folder that was emptied or relinked to the wrong place, or a
 second card with the same file numbers, deletes nothing. The record's content
 hash is not compared: it is a hash of the card's filenames and changes once any
 frame is gone, which would make a half-finished delete impossible to complete.
