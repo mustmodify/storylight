@@ -1575,7 +1575,7 @@ let saveTimer = null;
 /// its edit; a save or history entry made in that gap would store "defaults +
 /// that one change" as the photo's whole edit, wiping its crop and white
 /// balance (audit DEV-1). While false, no develop_save and no develop/set is
-/// made for the photo, and undo/redo wait.
+/// made for the photo, and undo/redo are refused.
 let developEditLoaded = false;
 /// A change to the photo that arrived (develop/changed) before its edit loaded.
 /// It is newer than what the open reply read, so it wins over the reply's edit.
@@ -1598,10 +1598,14 @@ function markEditLoaded() {
 /// Put an open reply's stored edit (or one that arrived while it was in
 /// flight) on screen and mark the photo loaded.
 function applyOpenedEdit(res) {
+  const heldBack = pendingDevelopEdit != null;
   const edit = pendingDevelopEdit ?? res.edit;
   pendingDevelopEdit = null;
   if (edit) applyDevelop(edit);
   markEditLoaded();
+  // The backend drew res.edit. A held-back edit is newer, so the picture is
+  // out of date until it is rendered.
+  if (heldBack) pushDevelop();
 }
 
 function saveDevelop() {

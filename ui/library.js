@@ -3161,7 +3161,10 @@ async function loadDevelopPhoto(path) {
     // Overtaken by a newer open: that one owns the screen and the stats line,
     // even when it is this same photo (A, B, A; a profile switch mid-open).
     if (e === OPEN_SUPERSEDED) return;
-    if (path === currentDevelopPath) statsEl.textContent = `Open failed: ${e}`;
+    if (path === currentDevelopPath) {
+      pendingDevelopEdit = null; // this open is over; nothing will apply it
+      statsEl.textContent = `Open failed: ${e}`;
+    }
   } finally {
     clearTimeout(slow);
   }
