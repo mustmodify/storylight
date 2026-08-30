@@ -554,3 +554,62 @@ AI recommendations from the trial in @docs/design/person-detection-trial.md
   checks each sha256 from @crates/vision/MODELS.md into the gitignored
   `models/`. How the app gets them (bundled vs first-use download) is still
   JW's call.
+
+## 2026-08-29 - dev mode session ("devmode")
+
+JW's rulings (dev mode off by default, the `dev_` tools and their rules, the
+todo store replacing TODO.md, worktrees in `C:\Users\jw\storylight-wt`) are in
+CONTRIBUTING 1-2. These are the calls I made inside them:
+
+- **sccache is installed but NOT switched on.** Measured on this machine,
+  `cargo test -j 2 --no-run -p storylight -p storylight-mcp`: empty cache
+  662 s; same worktree, fresh `target/`, warm cache 300 s (88% hits); **a
+  fresh worktree, warm cache: 629 s, 0 hits.** sccache 0.18 puts rustc's
+  working directory in every key, and cargo runs rustc from the workspace
+  root, so nothing crosses worktrees, which was the point (its
+  `SCCACHE_BASEDIRS` only applies to C/C++). Turning it on would add a
+  server and a 10 GiB-capped cache for the rare same-worktree rebuild. (A
+  no-sccache cold build in my worktree earlier took 1234 s, under other
+  load, so cold times on this machine vary by ~2x.) Reverse: add
+  `[build] rustc-wrapper = "sccache"` to a repo `.cargo/config.toml`, worth it
+  if a later sccache can normalise the cwd. Installed: `sccache 0.18.0`
+  (`--no-default-features`, local disk only) and `cargo-sweep 0.8.0`, both
+  `cargo install --locked` into `C:\Users\jw\.cargo\bin`; no env or config
+  set. Its cache from the measurement (1 GiB) is at
+  `C:\Users\jw\AppData\Local\Mozilla\sccache\cache`; delete it freely.
+- **cargo-sweep** runs at the end of `scripts/build.ps1` after a successful
+  build: `cargo sweep --time 14` (env `SWEEP_DAYS` to change), which deletes
+  this checkout's build products unused for 14 days. Reverse: delete those
+  lines.
+- **The dev store is `storylight-dev.sqlite` in the repo's shared `.git`
+  folder** (`C:\Users\jw\storylight\.git\`), found with `git rev-parse
+  --git-common-dir`. Why: the data is about the repo, every worktree reaches
+  the same file, `git clean` never touches `.git`, it is outside `%APPDATA%`
+  so an agent-launched app or a shell sees the same file as JW's app, and it
+  is not the photo catalog (whose migrations and backups stay separate). Not
+  backed up: nothing backs up `.git` either; the export is
+  `dev_list_todo {status:'all', format:'markdown'}`. Reverse: change `DB_FILE`
+  / `resolve` in devtools.rs and move the file.
+- **The repo and the worktree root default from the exe**: the repo is the
+  checkout the exe was built in, the root is `<main checkout>-wt`. Both are
+  settings (Settings > Advanced) for when that guess is wrong.
+- **One active claim per todo.** Not in JW's rules; a second agent claiming a
+  claimed todo is refused and told who has it. Reverse: drop the check in
+  `create_claim`.
+- **One live build lease per agent**, and a promoted waiting lease gets its
+  full estimate from the moment it starts holding. A waiter that has gone away
+  still gets promoted and holds a place until its estimate runs out.
+- **Schema-number claims are their own small resource**
+  (`dev_create/update/list_schema_claim`), not a todo kind: a unique index
+  makes "two sessions can't both claim v15" a database guarantee, which is
+  what the commit-to-main rule bought before, and a number below the app's
+  `CURRENT_VERSION` is refused.
+- **Imported done items** carry a `done` claim by `TODO.md import` (no branch,
+  no worktree), so their status derives like any other's. TODO.md's section
+  notes are kept per section; its "Product decisions" bullets became todos
+  171-173; the "Planned mutations refactor" prose moved to
+  `docs/design/mutations-refactor.md`.
+- **No list_changed on toggle.** The app can't push a notification today (the
+  relay reads one reply per request), so a session sees the dev tools only if
+  dev mode was on when it started, as JW allowed. The relay's
+  while-the-app-is-down list leaves the `dev_` tools out.

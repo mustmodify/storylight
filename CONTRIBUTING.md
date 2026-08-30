@@ -33,7 +33,12 @@ git worktree add C:\Users\jw\storylight-wt\<name> -b wt/<name> main
   first `cargo build` / `cargo test` compiles every dependency, about
   **13 minutes** (2026-08-23). Say so up front. Don't point the worktree at
   the main `target/`, because JW's running exe locks files in it. A docs-only
-  change needs no build.
+  change needs no build. A shared compiler cache doesn't shorten it: sccache
+  was measured on 2026-08-29 and gets **0 hits in a new worktree** (it keys on
+  rustc's working directory, which is the worktree), so it is installed but
+  not switched on (docs/DECISIONS-TO-REVIEW.md).
+- **Prune `target/`**: `cargo sweep --time 14` (installed) deletes build
+  products unused for 14 days; `scripts/build.ps1` runs it after a build.
 - **Our own tooling obeys principle 2 too.** JW is using this machine while we
   build. On 2026-08-23 a session copied the main `target/` (gigabytes) into a
   new worktree while other work was running, and JW reported the computer had
