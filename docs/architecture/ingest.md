@@ -10,8 +10,8 @@ The `ingest` crate owns getting photos off a card and into the library.
 
 Storylight treats a source card as **read-only during import** — every piece of
 state (names, merges, splits, import records) lives app-side in the catalog, not
-on the card. The one exception is `delete_from_card` (see below): a user-invoked
-action that runs only after a verified import of exactly that content. That
+on the card. The one exception is `ingest_delete_from_card` (see below): a
+user-invoked action that runs only after a verified import of that event. That
 deliberate, confirmed delete aside, Storylight never modifies a card — and never
 as a side effect of anything else.
 
@@ -38,14 +38,24 @@ size is **not** assumed good: both sides are hashed before it counts, and a
 different photo with the same name is never overwritten (the new one gets
 `IMG_0001-2.CR3`), because the `verified` flag must never over-claim.
 
-Deleting from the card refuses unless a verified import of *exactly this
-content* exists, and then removes only the frames whose identical copy (same
-size and blake3, under its own name or a numbered one) is found in the imported
-folder at that moment, so a folder that was emptied, relinked to the wrong
-place, or a second card with the same file numbers deletes nothing. The rest
-are reported as kept. Removable media has no Recycle Bin. The check is the
-crate's `delete_verified_from_card`, called by `ingest_delete_from_card`
-(@app/src-tauri/src/ingest_cmds.rs); there is no delete that skips it.
+Deleting from the card refuses unless a verified import of the event exists,
+and then removes only the frames that are **on the card** and whose identical
+copy (same size and blake3, under its own name or a numbered one) is found in
+the imported folder at that moment. The card is the attached drive whose volume
+id is the start of the event's key, and a frame counts only if its path lies
+under that drive's `DCIM` folder, so a stale list, a second backup holding the
+same file, or another card at the same drive letter is left alone. Nothing is
+attempted when the imported folder cannot be resolved, is on the card, contains
+the card, or is on the card's drive (relinking an import to such a folder is
+refused too). A folder that was emptied or relinked to the wrong place, or a
+second card with the same file numbers, deletes nothing. The record's content
+hash is not compared: it is a hash of the card's filenames and changes once any
+frame is gone, which would make a half-finished delete impossible to complete.
+The rest are reported as kept (no copy), skipped (not on the card) or failed.
+Removable media has no Recycle Bin. The check is the crate's
+`delete_verified_from_card`, called by `ingest_delete_from_card`
+(@app/src-tauri/src/ingest_cmds.rs), which runs it as a task; there is no
+delete that skips it.
 
 `copy_verified` (public) is the reusable form of this discipline; the library's
 "new collection" move uses it too (@docs/architecture/library.md).
