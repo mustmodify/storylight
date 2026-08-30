@@ -1,7 +1,7 @@
 [workspace]
 resolver = "2"
-members = ["crates/pipeline", "crates/cli", "crates/ingest", "crates/library", "crates/catalog", "crates/metrics", "crates/bus", "crates/mcp-proxy", "app/src-tauri", "crates/vision"]
-default-members = ["crates/pipeline", "crates/cli", "crates/ingest", "crates/library", "crates/catalog", "crates/metrics", "crates/bus", "crates/mcp-proxy", "app/src-tauri", "crates/vision"]
+members = ["crates/pipeline", "crates/cli", "crates/ingest", "crates/library", "crates/catalog", "crates/metrics", "crates/grade", "crates/bus", "crates/mcp-proxy", "app/src-tauri", "crates/vision"]
+default-members = ["crates/pipeline", "crates/cli", "crates/ingest", "crates/library", "crates/catalog", "crates/metrics", "crates/grade", "crates/bus", "crates/mcp-proxy", "app/src-tauri", "crates/vision"]
 
 [workspace.dependencies]
 anyhow = "1"

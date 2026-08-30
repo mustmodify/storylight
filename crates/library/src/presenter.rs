@@ -27,6 +27,13 @@
 //! section that appear only when one was detected. The report also carries
 //! the boxes ([`Report::overlay`]) for the view to draw over the photo.
 //!
+//! Tone: the five numbers the rank's exposure, contrast and colour are judged
+//! from (`crate::tone`), each beside the grade it feeds. Each value is shown
+//! once: the rank's contrast and colour sub-scores are those grades, so they
+//! have no rows of their own. Light keeps the 512 px develop-state measures the
+//! tags read, named as such, and the rank's exposure, which caps the tone
+//! grade by blown area and the light on the person.
+//!
 //! Not built, so not shown: by-zone light, "percentage sharp" (waits on the
 //! focus map, TODO #164), other subjects (buildings, animals).
 
@@ -41,7 +48,8 @@ use crate::rubric::face::{FaceAgainstRest, FaceBrightness, FaceSharpness, FaceSi
 use crate::rubric::subject::{SubjectBlownShare, SubjectLargestBlown};
 use crate::subjects::{Rect, Subjects};
 use crate::rubric::sharpness::SharpnessBuckets;
-use crate::rubric::{AlreadyScored, Quantity, Rubric, Score, SubScoreRubric};
+use crate::rubric::tone::{Colour as ColourRubric, Contrast as ContrastRubric, Exposure};
+use crate::rubric::{AlreadyScored, Quantity, Rubric, Score, SubScoreRubric, Unit};
 use crate::Issue;
 
 /// What the view draws.
@@ -151,7 +159,7 @@ pub struct Stored {
 
 impl FrameFacts {
     pub(crate) fn from_measured(m: Measured, stored: Stored, detector: Result<String, String>) -> FrameFacts {
-        let any = m.sharp.is_some() || m.tone.is_some();
+        let any = m.sharp.is_some() || m.tone_scores().is_some();
         let parts = crate::rank_parts(&m);
         FrameFacts {
             tags: crate::tags::FrameTags::of(stored.exif.as_ref(), stored.stats.as_ref(), m.subjects.as_ref()),
@@ -200,6 +208,7 @@ pub(crate) fn presenters() -> Vec<Box<dyn SectionPresenter>> {
     vec![
         Box::new(Tags),
         Box::new(Light),
+        Box::new(Tone),
         Box::new(Detail),
         Box::new(Colour),
         Box::new(SubjectsSummary),
@@ -363,29 +372,34 @@ impl SectionPresenter for Light {
         let s = f.measured.stats.as_ref();
         let b: Option<&BlownArea> = f.measured.blown.as_ref();
         let exposure = f.sub.map(|p| p.1);
-        let contrast = f.sub.map(|p| p.2);
 
         let overall = section(
             "light-overall",
             "Overall light",
             vec![
-                row("luma_mean", "Mean brightness", s.map(|s| round(s.luma_mean as f64, 1)), "of 255", None, PREVIEW),
-                row("luma_std", "Contrast (spread of brightness)", s.map(|s| round(s.luma_std as f64, 1)), "of 255", None, PREVIEW),
+                row(
+                    "luma_mean",
+                    "Mean brightness (512 px)",
+                    s.map(|s| round(s.luma_mean as f64, 1)),
+                    "of 255",
+                    None,
+                    "The develop-state measure on a 512 px copy of the camera's embedded preview, which the underexposed and overexposed tags read. The exposure grade reads the Tone section's mean brightness, measured on the 320 px thumbnail.",
+                ),
+                row(
+                    "luma_std",
+                    "Brightness deviation (512 px)",
+                    s.map(|s| round(s.luma_std as f64, 1)),
+                    "of 255",
+                    None,
+                    "Standard deviation of brightness on the 512 px copy, which the flat and high-contrast tags read. The contrast grade reads the Tone section's brightness spread.",
+                ),
                 row(
                     "exposure_score",
-                    "Exposure score",
+                    "Exposure score (rank)",
                     exposure.map(|e| round(e as f64, 2)),
                     "0-1",
                     graded(&SubScoreRubric, exposure.map(f64::from)),
-                    "The rank's exposure sub-score: penalises clipping and a mean far from midtone. Measured on the 320 px thumbnail of the embedded preview.",
-                ),
-                row(
-                    "contrast_score",
-                    "Contrast score",
-                    contrast.map(|c| round(c as f64, 2)),
-                    "0-1",
-                    graded(&SubScoreRubric, contrast.map(f64::from)),
-                    "The rank's contrast sub-score: the 5th to 95th percentile brightness spread.",
+                    "The rank's exposure sub-score: the Tone section's exposure grade (over four), capped by the blown-area grade and by the light on the judged person and face.",
                 ),
             ],
             vec![],
@@ -446,6 +460,79 @@ impl SectionPresenter for Light {
     }
 }
 
+/// The tone measurements (`crate::tone`) the rank's exposure, contrast and
+/// colour sub-scores are judged from, each with the grade it feeds. The grades
+/// are judged from the stored measurement on every read (`crate::rubric::tone`).
+struct Tone;
+
+impl SectionPresenter for Tone {
+    fn id(&self) -> &'static str {
+        "tone"
+    }
+    fn title(&self) -> &'static str {
+        "Tone"
+    }
+    fn applies(&self, _: &FrameFacts) -> bool {
+        true
+    }
+    fn present(&self, f: &FrameFacts) -> Body {
+        let t = f.measured.tone_measure.as_ref();
+        let exposure = t
+            .and_then(|t| {
+                Exposure.score(
+                    Quantity::new(t.hi_clip, Unit::FrameFraction),
+                    Quantity::new(t.lo_clip, Unit::FrameFraction),
+                    Quantity::new(t.mean, Unit::MeanBrightness),
+                )
+            })
+            .map(Score::get);
+        const THUMB: &str = "On the 320 px thumbnail of the camera's embedded preview, not the raw.";
+        let rows = vec![
+            row(
+                "tone_hi_clip",
+                "Clipped highlights",
+                t.map(|t| round(t.hi_clip * 100.0, 2)),
+                "% of frame",
+                exposure,
+                &format!("Pixels at brightness 250 or more. {THUMB} Feeds the exposure grade, judged with clipped shadows and mean brightness: more than 1% starts to cost."),
+            ),
+            row(
+                "tone_lo_clip",
+                "Clipped shadows",
+                t.map(|t| round(t.lo_clip * 100.0, 2)),
+                "% of frame",
+                exposure,
+                &format!("Pixels at brightness 4 or less. {THUMB} Feeds the exposure grade: more than 2% starts to cost."),
+            ),
+            row(
+                "tone_mean",
+                "Mean brightness",
+                t.map(|t| round(t.mean, 1)),
+                "of 255",
+                exposure,
+                &format!("{THUMB} Feeds the exposure grade: below 70 or above 190 starts to cost, softly, so low-key and high-key frames are not ruled out."),
+            ),
+            row(
+                "tone_spread",
+                "Brightness spread",
+                t.map(|t| round(t.spread, 0)),
+                "of 255",
+                graded(&ContrastRubric, t.map(|t| t.spread)),
+                &format!("Brightness at the 95th percentile minus the 5th. {THUMB} The contrast grade: 0 at a spread of 30 or less, 4 at 160 or more."),
+            ),
+            row(
+                "tone_colourfulness",
+                "Colourfulness",
+                t.map(|t| round(t.colourfulness, 1)),
+                "index",
+                graded(&ColourRubric, t.map(|t| t.colourfulness)),
+                &format!("Hasler-Susstrunk colourfulness: about 0 for grey, 100 or more for vivid. {THUMB} The colour grade: 4 at 80 or more; a mild reward with a low weight in the rank."),
+            ),
+        ];
+        body(rows, vec![])
+    }
+}
+
 struct Detail;
 
 impl SectionPresenter for Detail {
@@ -500,7 +587,6 @@ impl SectionPresenter for Colour {
     }
     fn present(&self, f: &FrameFacts) -> Body {
         let s = f.measured.stats.as_ref();
-        let colour = f.sub.map(|p| p.3);
         let cast = s.map(|s| {
             let tags = crate::tags_from_stats(s);
             if tags.iter().any(|t| t == "warm-cast") {
@@ -519,14 +605,6 @@ impl SectionPresenter for Colour {
                 row("g_mean", "Mean green", s.map(|s| round(s.g_mean as f64, 1)), "of 255", None, PREVIEW),
                 row("b_mean", "Mean blue", s.map(|s| round(s.b_mean as f64, 1)), "of 255", None, PREVIEW),
                 text_row("cast", "Colour cast", cast, None, "Warm or cool when mean red and blue differ by more than 25 of 255."),
-                row(
-                    "colour_score",
-                    "Colour score",
-                    colour.map(|c| round(c as f64, 2)),
-                    "0-1",
-                    graded(&SubScoreRubric, colour.map(f64::from)),
-                    "The rank's colourfulness sub-score (Hasler-Susstrunk). A mild reward with a low weight.",
-                ),
             ],
             vec![],
         )
@@ -921,7 +999,7 @@ mod tests {
         Measured {
             sharp: Some(Sharpness { overall: 50.0, best_region: 500.0 }),
             stats: Some(ImageStats { luma_mean: 120.0, luma_std: 50.0, clip_high: 0.01, bright_frac: 0.2, r_mean: 140.0, g_mean: 120.0, b_mean: 100.0, ..Default::default() }),
-            tone: Some((0.8, 0.5, 0.4)),
+            tone_measure: Some(crate::tone::ToneMeasure { hi_clip: 0.02, lo_clip: 0.005, mean: 118.4, spread: 150.0, colourfulness: 40.0 }),
             blown: Some(BlownArea { blown: 0.03, near_white: 0.06, largest_blown: 0.02, largest_near_white: 0.04 }),
             ..Default::default()
         }
@@ -943,7 +1021,7 @@ mod tests {
     fn the_report_has_every_section_and_every_row_has_a_name_and_a_unit_or_text() {
         let r = report(measured());
         let ids: Vec<_> = r.sections.iter().map(|s| s.id.as_str()).collect();
-        assert_eq!(ids, ["tags", "light", "detail", "colour", "subjects", "shot", "library", "quality"]);
+        assert_eq!(ids, ["tags", "light", "tone", "detail", "colour", "subjects", "shot", "library", "quality"]);
         for s in &r.sections {
             for row in all_rows(s) {
                 assert!(!row.name.is_empty() && !row.id.is_empty());
@@ -966,7 +1044,7 @@ mod tests {
     #[test]
     fn a_missing_measurement_is_a_dash_not_a_crash() {
         let r = report(Measured::default());
-        assert_eq!(r.sections.len(), 8);
+        assert_eq!(r.sections.len(), 9);
         for s in r.sections.iter().filter(|s| s.id != "library") {
             for row in all_rows(s).into_iter().filter(|r| r.id != "detector") {
                 assert!(row.value.is_none() && row.grade.is_none(), "{} should be a dash", row.id);
@@ -1140,7 +1218,7 @@ mod tests {
     fn the_text_form_lists_every_row_with_its_value_unit_and_grade() {
         let t = report(measured()).to_text();
         assert!(t.contains("Largest blown region: 2 % of frame  (grade "), "{t}");
-        assert!(t.contains("Mean brightness: 120 of 255  (grade -)"), "{t}");
+        assert!(t.contains("Mean brightness (512 px): 120 of 255  (grade -)"), "{t}");
         assert!(t.contains("Light") && t.contains("Blown out") && t.contains("Quality summary"));
     }
 
@@ -1176,5 +1254,68 @@ mod tests {
                 assert!(!row.id.contains("tags") && !row.name.to_lowercase().contains("tags"), "{} repeats tags in {}", row.id, s.id);
             }
         }
+    }
+
+    /// The Tone section lists each tone measurement with its unit and, beside
+    /// it, the grade the rubric judges from it.
+    #[test]
+    fn the_tone_section_lists_each_measurement_with_its_unit_and_the_grade_it_feeds() {
+        let r = report(measured());
+        let order = ids(&r);
+        assert_eq!(order.iter().position(|s| *s == "tone"), Some(order.iter().position(|s| *s == "light").unwrap() + 1), "{order:?}");
+        let tone = sec(&r, "tone");
+        let ids: Vec<_> = tone.rows.iter().map(|r| r.id.as_str()).collect();
+        assert_eq!(ids, ["tone_hi_clip", "tone_lo_clip", "tone_mean", "tone_spread", "tone_colourfulness"]);
+        let get = |id: &str| find(tone, id).unwrap().clone();
+        let num = |r: &Row| match &r.value {
+            Some(Value::Num(n)) => *n,
+            v => panic!("{v:?}"),
+        };
+        assert_eq!((num(&get("tone_hi_clip")), get("tone_hi_clip").unit.as_deref()), (2.0, Some("% of frame")));
+        assert_eq!((num(&get("tone_lo_clip")), get("tone_lo_clip").unit.as_deref()), (0.5, Some("% of frame")));
+        assert_eq!((num(&get("tone_mean")), get("tone_mean").unit.as_deref()), (118.4, Some("of 255")));
+        assert_eq!((num(&get("tone_spread")), get("tone_spread").unit.as_deref()), (150.0, Some("of 255")));
+        assert_eq!((num(&get("tone_colourfulness")), get("tone_colourfulness").unit.as_deref()), (40.0, Some("index")));
+
+        let exposure = crate::rubric::tone::Exposure.judge(0.02, 0.005, 118.4).get();
+        for id in ["tone_hi_clip", "tone_lo_clip", "tone_mean"] {
+            assert_eq!(get(id).grade, Some(exposure), "{id} feeds the exposure grade");
+        }
+        assert_eq!(get("tone_spread").grade, Some(ContrastRubric.judge(150.0).get()));
+        assert_eq!(get("tone_colourfulness").grade, Some(2.0), "colourfulness 40 of the 80 that earns a 4");
+        // The rank's sub-scores are those same grades over four.
+        let sub = FrameFacts::from_measured(measured(), Stored::default(), no_models()).sub.unwrap();
+        assert_eq!((sub.2 * 4.0, sub.3 * 4.0), (get("tone_spread").grade.unwrap(), get("tone_colourfulness").grade.unwrap()));
+    }
+
+    /// Each value is shown once: the contrast and colour sub-scores are the
+    /// Tone grades, so they have no rows of their own, and no two rows in the
+    /// light, tone, detail and colour sections share a name.
+    #[test]
+    fn no_tone_value_is_shown_twice() {
+        let r = report(measured());
+        for gone in ["contrast_score", "colour_score"] {
+            assert!(r.sections.iter().all(|s| find(s, gone).is_none()), "{gone} repeats a Tone grade");
+        }
+        let mut names = std::collections::HashSet::new();
+        for s in r.sections.iter().filter(|s| ["light", "tone", "detail", "colour"].contains(&s.id.as_str())) {
+            for row in all_rows(s) {
+                assert!(names.insert(row.name.clone()), "{} appears twice", row.name);
+            }
+        }
+    }
+
+    /// A record from before the measurement was stored has no Tone numbers to
+    /// show yet (dashes), but the rank still reads its stored scores.
+    #[test]
+    fn an_old_record_shows_dashes_for_tone_and_still_ranks_from_its_scores() {
+        let mut m = measured();
+        m.tone_measure = None;
+        m.tone = Some((0.75, 0.5, 0.25));
+        // No blown area, so nothing caps the exposure sub-score.
+        m.blown = None;
+        let r = report(m);
+        assert!(sec(&r, "tone").rows.iter().all(|row| row.value.is_none() && row.grade.is_none()));
+        assert_eq!(find(sec(&r, "light"), "exposure_score").unwrap().value, Some(Value::Num(0.75)));
     }
 }

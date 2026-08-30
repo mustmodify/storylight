@@ -7,8 +7,11 @@
 //! `crate::rubric::tone`. What counts as clipped (the histogram bins 250..=255
 //! and 0..=4) is part of what is measured, so it lives here.
 
-/// The raw tone numbers of one thumbnail.
-#[derive(Clone, Copy, Debug, PartialEq)]
+/// The raw tone numbers of one thumbnail. The analysis record stores these
+/// (`analysis::Measured::tone_measure`), and the rank's sub-scores are judged
+/// from them on every read, so a rubric change reaches every frame without a
+/// decode.
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ToneMeasure {
     /// Share of pixels (0..1) with brightness 250 or more.
     pub hi_clip: f64,

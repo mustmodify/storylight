@@ -43,7 +43,7 @@ the Storylight repo.
 | `get_crop` | **loupe**: a 100% crop of one frame at x/y, to check focus by eye | embedded JPEG, ~1 s |
 | `rank_stack` | order a pile by sharpness + tone, mark the winner or a tie | ~1-1.5 s per frame cold; fast warm |
 | `get_frame_metrics` | quality of named frames + a grade histogram of them | decodes (cached) |
-| `get_frame_analysis` | every measurement of named frames, grouped (tags, light, blown-out area, detail, colour, people and faces, person, face, shot, library, quality) with grades; its Tags lines are exactly what `search_by_tag` finds the frame by, per kind; why a frame scores as it does (a dark or unevenly lit face, sun blown out on the subject) | decodes once if not stored |
+| `get_frame_analysis` | every measurement of named frames, grouped (tags, light, blown-out area, tone (the five numbers the rank's exposure, contrast and colour are judged from, each with its grade), detail, colour, people and faces, person, face, shot, library, quality) with grades; its Tags lines are exactly what `search_by_tag` finds the frame by, per kind; why a frame scores as it does (a dark or unevenly lit face, sun blown out on the subject) | decodes once if not stored |
 | `search_by_tag` | find frames by tag (`night`, `underexposed`, `blown-highlights`, `telephoto`, `person`, `people`, `face`, `no-people`...) | fast |
 | `list_capture_times` | diagnose a wrong date (EXIF vs file time) | fast |
 | `render_frames` | export oriented, web-sized JPEGs; `min_score` skips soft frames | decodes; seconds per frame on a cold raw |

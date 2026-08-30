@@ -1,0 +1,11 @@
+[package]
+name = "storylight-grade"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-or-later"
+
+# The report-card letter read off a 0..4 score: the one rule the photo rubrics
+# (crates/library) and the system-health metrics (crates/metrics) share. It sits
+# below both and depends on nothing, so metrics stays a leaf without the
+# library's image stack and the library never pulls in sysinfo.
+[dependencies]

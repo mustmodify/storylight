@@ -5108,6 +5108,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "storylight-grade"
+version = "0.1.0"
+
+[[package]]
 name = "storylight-ingest"
 version = "0.1.0"
 dependencies = [
@@ -5138,6 +5142,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "storylight-grade",
  "storylight-ingest",
  "storylight-vision",
  "walkdir",
@@ -5156,6 +5161,7 @@ name = "storylight-metrics"
 version = "0.1.0"
 dependencies = [
  "serde",
+ "storylight-grade",
  "sysinfo",
  "windows 0.61.3",
 ]
