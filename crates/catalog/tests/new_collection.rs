@@ -2,10 +2,10 @@
 //! the catalog keyed by their path has to move with them, in one transaction;
 //! and the source's stored draft piles must survive being read back for a scan.
 
-use storylight_catalog::{Actor, Catalog, NewDraftPile, SeqId};
+use storylight_catalog::{Actor, Catalog, NewDraftPile, NewHistory, SeqId};
 
 fn tmp(name: &str) -> std::path::PathBuf {
-    let d = std::env::temp_dir().join(format!("storylight-newcoll-test-{name}"));
+    let d = std::env::temp_dir().join(format!("storylight-newcoll-test-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&d);
     std::fs::create_dir_all(&d).unwrap();
     d.join("catalog.slcat")
@@ -76,4 +76,58 @@ fn a_scan_reads_only_kept_piles_as_authoritative() {
     let kept = cat.kept_piles_for(SRC).unwrap();
     assert_eq!(kept.len(), 1, "drafts are the clustering's suggestion, not stored state to re-apply");
     assert_eq!(kept[0].files, files(&["c.cr3", "d.cr3"]));
+}
+
+#[test]
+fn adopting_rekeys_the_undo_bookkeeping() {
+    let cat = seeded("undo");
+    let old = format!("{SRC}/a.cr3");
+    let new = format!("{DST}/a.cr3");
+    cat.transaction(|tx| {
+        tx.set_last_change(&old, "flag", "m1")?;
+        tx.history_push(&NewHistory {
+            scope: "library".into(),
+            msg_id: "m1".into(),
+            topic: "flag/set".into(),
+            actor: "user".into(),
+            label: "Pick".into(),
+            changes: format!(r#"[{{"path":"{old}","before":0,"after":1}}]"#),
+        })?;
+        tx.history_push(&NewHistory {
+            scope: format!("image:{old}"),
+            msg_id: "m2".into(),
+            topic: "develop/set".into(),
+            actor: "user".into(),
+            label: "Exposure".into(),
+            changes: "{}".into(),
+        })?;
+        Ok(())
+    })
+    .unwrap();
+
+    cat.collection_adopt_files(SRC, DST, "Moved", &files(&["a.cr3"])).unwrap();
+
+    cat.transaction(|tx| {
+        assert_eq!(tx.last_change(&new, "flag")?.as_deref(), Some("m1"), "the conflict check follows the photo");
+        assert_eq!(tx.last_change(&old, "flag")?, None);
+        Ok(())
+    })
+    .unwrap();
+    let lib = cat.history_list("library", 10).unwrap();
+    assert!(lib[0].changes.contains(&new) && !lib[0].changes.contains(&old), "{}", lib[0].changes);
+    assert_eq!(cat.history_list(&format!("image:{new}"), 10).unwrap().len(), 1, "Develop history moved scope");
+    assert!(cat.history_list(&format!("image:{old}"), 10).unwrap().is_empty());
+}
+
+#[test]
+fn adopting_does_not_restamp_the_edit_time_or_leave_a_stale_cover() {
+    let cat = seeded("stamp");
+    let old = format!("{SRC}/a.cr3");
+    cat.transaction(|tx| tx.set_cover(SRC, Some(&old))).unwrap();
+    let before = cat.photo_edited_at(&old).unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    cat.collection_adopt_files(SRC, DST, "Moved", &files(&["a.cr3"])).unwrap();
+    let after = cat.photo_edited_at(&format!("{DST}/a.cr3")).unwrap();
+    assert_eq!(before, after, "a move is not an edit: a pending sidecar change must still win its freshness check");
+    assert_eq!(cat.transaction(|tx| tx.cover_of(SRC)).unwrap(), None, "the source's cover was a moved photo");
 }

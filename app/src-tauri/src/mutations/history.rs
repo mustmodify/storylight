@@ -109,7 +109,9 @@ pub fn step(cat: &Catalog, scope: &str, redo: bool, actor: Actor) -> anyhow::Res
                 for r in &recorded {
                     let now = tx.last_change(&r.change.path, flag::FIELD)?;
                     let expect = if redo { r.prev_msg.as_deref() } else { Some(e.msg_id.as_str()) };
-                    if now.as_deref() != expect {
+                    // A photo that is no longer there (moved, removed) cannot be
+                    // flagged: writing would create a row for a file that does not exist.
+                    if now.as_deref() != expect || !tx.photo_exists(&r.change.path)? {
                         stale.push(r.change.path.clone());
                     }
                 }
@@ -284,7 +286,7 @@ mod tests {
     use storylight_catalog::Catalog;
 
     fn cat(name: &str) -> Catalog {
-        let d = std::env::temp_dir().join(format!("storylight-history-test-{name}"));
+        let d = std::env::temp_dir().join(format!("storylight-history-test-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         Catalog::open_at(&d.join("catalog.slcat"), None, None).unwrap().0
@@ -301,6 +303,43 @@ mod tests {
 
     const A: &str = "C:/shoot/a.cr3";
     const B: &str = "C:/shoot/b.cr3";
+
+    #[test]
+    fn undo_after_the_photo_moved_does_not_leave_a_row_at_the_old_path() {
+        let c = cat("moved");
+        let (old, new) = ("C:/shoot/a.cr3", "C:/moved/a.cr3");
+        c.collection_add("C:/shoot", "Shoot", "registered").unwrap();
+        set(&c, "m1", &[old], 1);
+        c.collection_adopt_files("C:/shoot", "C:/moved", "Moved", &["a.cr3".to_string()]).unwrap();
+        let out = step(&c, LIBRARY, false, Actor::User).unwrap();
+        assert!(!c.photo_exists(old).unwrap(), "undo must not recreate the old path: {out:?}");
+        match out {
+            Outcome::Applied { .. } => assert_eq!(flag_of(&c, new), 0, "the moved photo is the one unflagged"),
+            _ => assert_eq!(flag_of(&c, new), 1),
+        }
+    }
+
+    #[test]
+    fn undo_of_a_flag_whose_photo_is_gone_is_a_conflict_not_a_new_row() {
+        let c = cat("gone");
+        let path = "c:/shoot/never-a-row.cr3";
+        c.transaction(|tx| {
+            tx.set_last_change(path, flag::FIELD, "m1")?;
+            tx.history_push(&storylight_catalog::NewHistory {
+                scope: LIBRARY.into(),
+                msg_id: "m1".into(),
+                topic: flag::TOPIC.into(),
+                actor: "user".into(),
+                label: "Pick".into(),
+                changes: format!(r#"[{{"path":"{path}","before":0,"after":1,"prev_msg":null}}]"#),
+            })?;
+            Ok(())
+        })
+        .unwrap();
+        let out = step(&c, LIBRARY, false, Actor::User).unwrap();
+        assert!(matches!(out, Outcome::Conflict { .. }), "{out:?}");
+        assert!(!c.photo_exists(path).unwrap(), "undo must not create a row for a photo that is not there");
+    }
 
     #[test]
     fn undo_then_redo_round_trips() {

@@ -11,6 +11,17 @@ This is a queue, not a log.
 
 ---
 
+## Decided by a session, for JW to review
+
+- **The frame menu says "Move N photos to a new collection…"** (audit-fixer
+  session, 2026-08-30; was "New collection from N photos…"). Why: the files
+  leave the source folder, with their sidecars; the old wording never said so.
+  Reverse: change the label in `ui/library.js` (the `act: "collection"` item).
+- **A second move out of a collection that is already being moved from is
+  refused, not queued** (same session). Why: JW's rule against waiting and
+  locking; a refusal returns at once with a message. Reverse: queue it in
+  `try_lock_source` (`app/src-tauri/src/library_cmds.rs`).
+
 ## JW's own decisions, relayed by sessions (2026-08-23) — recorded, being built
 
 - **How work is sent, in JW's order of preference** (JW, 2026-08-29, relayed

@@ -1033,7 +1033,7 @@
 
     // --- after frames move to a new collection, the source is READ, not scanned --
     // A scan re-clusters the folder and, applied over its stored draft stacks,
-    // breaks all of them into loose photos for good (audit LIB-4).
+    // would break all of them into loose photos for good.
     try {
       const calls = (cmd) => window.__SL_CALLS.filter((c) => c.cmd === cmd).length;
       const realOpen = CANNED.library_open;

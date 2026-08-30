@@ -402,6 +402,16 @@ impl CatalogTx<'_> {
             .unwrap_or(0))
     }
 
+    /// Is there a photo row at `path`? Undo checks it, so that reversing a flag
+    /// never creates a row (and a phantom frame) for a photo that is not there.
+    pub fn photo_exists(&self, path: &str) -> Result<bool> {
+        Ok(self
+            .tx
+            .query_row("SELECT 1 FROM photos WHERE path=?1", [pathkey::canon(path)], |r| r.get::<_, i64>(0))
+            .optional()?
+            .is_some())
+    }
+
     /// Record that message `msg_id` is the last thing to change `field`
     /// (`"flag"`, later `"develop"`) on this photo — the undo conflict check.
     pub fn set_last_change(&self, path: &str, field: &str, msg_id: &str) -> Result<()> {
@@ -2114,11 +2124,27 @@ impl Catalog {
         self.piles_query(None)
     }
 
+    /// When the photo's flag/label last changed (the sidecar freshness stamp).
+    pub fn photo_edited_at(&self, path: &str) -> Result<f64> {
+        Ok(self
+            .reader()
+            .query_row("SELECT edited_at FROM photos WHERE path=?1", [pathkey::canon(path)], |r| r.get(0))?)
+    }
+
+    /// Is there a photo row at `path`? (Undo uses it to refuse to create one.)
+    pub fn photo_exists(&self, path: &str) -> Result<bool> {
+        Ok(self
+            .reader()
+            .query_row("SELECT 1 FROM photos WHERE path=?1", [pathkey::canon(path)], |r| r.get::<_, i64>(0))
+            .optional()?
+            .is_some())
+    }
+
     /// The KEPT piles of one collection (user-curated: named, merged, split,
     /// carved), which a scan applies over a fresh clustering. Draft piles are
     /// the previous clustering's suggestion; applying them as authoritative
     /// makes a re-scan reproduce them instead of re-clustering, and writes no
-    /// drafts, which deletes the old ones (audit LIB-4).
+    /// drafts, which deletes the old ones.
     pub fn kept_piles_for(&self, collection: &str) -> Result<Vec<ing::GroupingPile>> {
         let all = self.piles_query_where(Some(collection), true)?;
         Ok(all)
@@ -2159,17 +2185,44 @@ impl Catalog {
         for f in files {
             let old = pathkey::canon(&pathkey::join(&source_path, f));
             let new = pathkey::canon(&pathkey::join(&dest_path, f));
-            let photo: Option<i64> =
-                tx.query_row("SELECT id FROM photos WHERE path=?1", [&old], |r| r.get(0)).optional()?;
-            if let Some(id) = photo {
+            let photo: Option<(i64, f64)> = tx
+                .query_row("SELECT id, edited_at FROM photos WHERE path=?1", [&old], |r| Ok((r.get(0)?, r.get(1)?)))
+                .optional()?;
+            if let Some((id, edited_at)) = photo {
                 tx.execute(
                     "UPDATE photos SET path=?2, collection_id=?3, filename=?4 WHERE id=?1",
                     params![id, new, dest_id, f],
                 )?;
+                // A move is not an edit. The photos_edited trigger stamps "now" on
+                // any path change; put the old stamp back (its column list does not
+                // include edited_at, so this does not fire it again), or a pending
+                // Lightroom change in the sidecar we carried would lose its
+                // freshness check and be overwritten.
+                tx.execute("UPDATE photos SET edited_at=?2 WHERE id=?1", params![id, edited_at])?;
                 tx.execute("DELETE FROM entries WHERE child_kind='photo' AND child_id=?1", [id])?;
             }
             tx.execute("UPDATE develop_edits SET path=?2 WHERE path=?1", params![old, new])?;
             tx.execute("UPDATE recents SET path=?2 WHERE kind='photo' AND path=?1", params![old, new])?;
+            // Undo bookkeeping follows the photo: the conflict check, the library
+            // history entries that name its path, and its Develop history scope.
+            // Left behind, an undo would write to the old path.
+            tx.execute("UPDATE OR IGNORE last_change SET path=?2 WHERE path=?1", params![old, new])?;
+            tx.execute(
+                "UPDATE history SET scope=?2, changes=replace(changes, ?3, ?4) WHERE scope=?1",
+                params![format!("image:{old}"), format!("image:{new}"), old, new],
+            )?;
+            tx.execute(
+                "UPDATE history SET changes=replace(changes, ?1, ?2) WHERE instr(changes, ?1) > 0",
+                params![old, new],
+            )?;
+            // The source's cover must not name a photo that is no longer there.
+            if let Some(src) = src_id {
+                tx.execute(
+                    "UPDATE collections SET cover_path=NULL
+                     WHERE id=?1 AND lower(replace(cover_path, char(92), '/'))=?2",
+                    params![src, old],
+                )?;
+            }
         }
         tx.commit()?;
         Ok(dest_id)
