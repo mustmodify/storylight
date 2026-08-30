@@ -472,10 +472,18 @@ confident person and the largest confident face (0.75, at least 4% of the
 frame's height) and give the issues `subject-blown`, `face-dark`,
 `face-bright`, `face-darker-than-background`, `face-uneven-light` (all also
 cap the rank's exposure sub-score, like blown), `face-soft` and
-`eyes-closed` (the more-closed eye's blink 0.5 or more, judged only when Face
-Mesh is 0.5 sure of the face; lids lowered to look down read the same). In the
+`eyes-closed` (the more-closed eye's blink over 0.5, judged only when Face
+Mesh is 0.5 sure of the face). In the
 rank, the judged face's sharpness replaces the whole frame's
-(`rubric::face::FaceSharpnessRank`) and the eyes' grade caps it. A frame with
+(`rubric::face::FaceSharpnessRank`) and the eyes' grade caps it. Lowered lids
+are told apart by the burst (`rubric::face::burst_at`): the collection's
+quality pass (`library_quality`) and MCP `rank_stack` judge each pile's frames
+with their capture times, and lids lowered for 3 frames in a row or more
+(each within a second of the last) are a held pose, not penalised, while a
+shorter run beside open eyes is a blink. A frame in no pile or with no
+neighbours, and every single-frame view (Analysis, `get_frame_metrics`,
+`frame_issues`), is judged alone: lowered lids on a head bowed 8 degrees or
+more (`Eyes.pitch`) look down, otherwise they are closed. A frame with
 nobody, or a person and no judged face, or not measured, or measured without
 the person or eye models, is not penalised. Tags `person`, `people` (2+),
 `face` and `no-people` come from the record for `search_by_tag`, and show in

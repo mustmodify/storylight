@@ -999,3 +999,50 @@ JW's rulings on the above (2026-08-30, relayed by the coordinator):
   tilt"**: a blink is brief, a deliberate downward look holds; head pitch as
   the tiebreaker. Built as a second change after this one landed (its own
   entry below).
+
+## 2026-08-30 - eyes judged in the burst, head tilt as the tiebreak (facerank session, for JW)
+
+JW's ruling (2026-08-30): tell lowered lids from closed eyes, "use burst and
+head tilt": a blink is brief, a deliberate downward look holds. Built on
+wt/facerank after the face rank landed; the trial and its numbers are
+@docs/design/eye-state-trial.md, "Burst and head tilt". AI calls, each with
+what would reverse it:
+
+- **A run, not a majority.** The brief said "lowered lids in a minority of
+  the burst = blink, across most = pose". Tried as written (a window of
+  frames, the lowered share): precision 0.80, recall 0.47, and two
+  looking-down faces still penalised, because a held look and the open frames
+  after it share any window. Built instead: lowered lids on 3 or more frames
+  in a row (each within 1 s of the last) are held, a pose; fewer, beside open
+  eyes, a blink. Same idea (brief vs held), better on the labels. Reverse:
+  `rubric::face::burst_at`.
+- **Constants** (`rubric/face.rs`): `BURST_GAP_S` 1, `HELD_RUN` 3,
+  `HEAD_DOWN_DEG` 8, fitted on the 52 labelled faces and their neighbours.
+  Before (per frame): 19 called closed, 11 closed + 8 looking down,
+  precision 0.58, recall 0.65. After: 8 called, all closed, precision 1.00,
+  recall 0.47; no open eye or looking-down face penalised. Small sample; the
+  constants are tentative.
+- **Eyes closed on purpose and held count as a pose too.** Two of the closed
+  faces no longer penalised are 8-9 frame closed-eye poses in the witch shoot
+  (checked by eye). JW's rule says a held look costs nothing; a held
+  closed-eye pose is the same thing to the rule. If JW wants held closed eyes
+  penalised, that needs a way to tell them from a held look down, which the
+  models don't give (the reason for this change). Reverse: return
+  `EyesCall::Closed` for `Burst::Held` in `eyes_call`.
+- **Head tilt only when there is no burst.** Head pitch alone doesn't
+  separate them (both span about -15 to +16 degrees; the camera's height
+  moves everything). Used as the tiebreak JW named: alone, a head bowed 8+
+  degrees with lowered lids looks down (the trial's 3 such faces, 9.7-15);
+  in a burst a blink is a blink whatever the head does. One closed face, bowed
+  16 degrees and alone, is now called looking down. Reverse: `eyes_call`.
+- **Where:** the burst needs neighbours, so it is judged where piles are
+  known, from stored records only (no decode): the collection quality pass
+  (`library_quality` now reads the catalog's piles and capture times, and
+  `collection_quality_in_piles` orders piles and crowns winners from it) and
+  MCP `rank_stack` (`rank_pile`). Single-frame views (Analysis,
+  `get_frame_metrics`, the render gate) judge the frame alone with the tilt;
+  the Analysis tooltip says so. A frame without a capture time yet (the Load
+  pass hasn't reached it) is judged alone. Head pitch was stored with the
+  eye reading in the first landing, so this needs no re-measure.
+- **Unverified in the app**: no real pile has been ranked through the app;
+  the rule is tested on synthetic piles and the trial data only.

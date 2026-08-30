@@ -92,8 +92,13 @@ face rank; JW said weights aren't due yet):
   caps exposure: a blink takes up to 2.4 points off the rank, so it sinks
   below its open-eyed neighbours, while a burst where every frame has the lids
   down is capped alike and still ordered by its other terms. No eye reading
-  (no eye models, face under 64 px, mesh unsure) changes nothing. Lids lowered
-  to look down read like closed eyes (docs/design/eye-state-trial.md).
+  (no eye models, face under 64 px, mesh unsure) changes nothing. Lowered lids
+  are weighed in the burst (JW, 2026-08-30: "use burst and head tilt"):
+  lowered on 3 or more frames in a row of the pile, each within a second of
+  the last, they are a held pose and cost nothing; a shorter run beside open
+  eyes is a blink and is capped. A frame with no burst neighbours is capped
+  unless the head is bowed 8 degrees or more (looking down)
+  (docs/design/eye-state-trial.md, "Burst and head tilt").
 - **Blown** is unchanged: the whole-frame and subject blown areas and the
   face's light still cap the exposure sub-score.
 

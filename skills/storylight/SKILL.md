@@ -31,7 +31,9 @@ the Storylight repo.
   - *rank_score* = "which of these usable frames is best?" - sharpness .60,
     exposure .20, contrast .12, colour .08. Only for ordering a burst. With a
     judged face, the sharpness is the face's, and closed eyes cap it (a blink
-    sinks the frame); lids lowered to look down read as closed too.
+    sinks the frame). Lids lowered across 3+ frames of a burst (a held look
+    down, or eyes closed on purpose) are a pose and cost nothing; a lone frame
+    with lowered lids on a bowed head reads as looking down.
 
 ## The tools
 
