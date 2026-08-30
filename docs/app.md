@@ -295,8 +295,10 @@ uniform (the last two are the zoom trail's `view` window and outline).
 **Zoom (2026-08-23, untried in the app):** double-click the photo to zoom
 2× there, up to 8×. The zoomed view is the **easel**; the zoomed-out levels are
 **context** panes in a 20% strip (top for landscape, left for portrait), each
-outlining the next level. Drag the easel to pan, click a context pane or press
-mouse Back to zoom out, and every pane shows its piece's size in output pixels
+outlining the next level. Drag the easel to pan. Click a context pane to make
+it the current one: the deeper panes go and the easel shows what it outlines;
+click the current one to re-centre the easel there (JW, 2026-08-30). Mouse
+Back zooms out one level, and every pane shows its piece's size in output pixels
 in a band underneath (drawn by the shader's 5×7 font). A pane that enlarges
 the half-res working image shows a **full-resolution** demosaic of its area
 instead (2026-08-23, untried in the app; @docs/architecture/pipeline.md "Full

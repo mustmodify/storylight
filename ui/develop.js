@@ -766,8 +766,10 @@ function onViewportPointer(e) {
 // area the next level shows. The rest of the viewport is the **easel**: the
 // deepest zoom, the area you are working in right now (JW's word, 2026-08-23 —
 // the darkroom easel is where the print is made). Drag the easel to pan
-// (context panes follow so their outline always contains it); click a context
-// pane to go back to that level. View state like the crop tool: never an edit.
+// (context panes follow so their outline always contains it). Click a context
+// pane to make it the current one: the deeper panes go and the easel shows what
+// it outlines; click the current pane to re-centre the easel there. Mouse Back
+// zooms out one level. View state like the crop tool: never an edit.
 //
 // The layout lives here, not in Rust, because this is also where clicks are
 // hit-tested against it; Rust (`set_zoom_panes`) only draws the panes handed
@@ -1015,8 +1017,19 @@ function onZoomPointer(e) {
       const c = zoomCentres[zoomCentres.length - 1];
       zoomPan = { x: e.x, y: e.y, cx: c.cx, cy: c.cy, perPxX: hit.perPxX, perPxY: hit.perPxY };
     } else {
-      // A context pane: back to the level it shows.
-      zoomCentres.length = hit.pane.level;
+      // A context pane becomes the current one (JW): the deeper panes go, and
+      // the easel shows the area it outlines, where it was. Clicking the
+      // current pane re-centres the easel on the point clicked.
+      const k = hit.pane.level;
+      if (k + 1 === zoomCentres.length) {
+        const c = zoomCentres[k];
+        c.cx = hit.fx;
+        c.cy = hit.fy;
+        zoomWindow(k + 1); // clamp the new centre
+        zoomFollowParents();
+      } else {
+        zoomCentres.length = k + 1;
+      }
       zoomPoppedAt = performance.now();
       sendZoomPanes();
     }
