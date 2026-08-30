@@ -126,7 +126,13 @@ stops) and sharpness are measured inside the boxes. Stored as
 `Measured.subjects` (optional, no version bump) with the models' sha256 and the
 rules version, so a model change measures again. The sessions are opened once
 per process and shared by the chore threads (one RT-DETR + one YuNet session,
-4 ONNX Runtime threads each, lent under a mutex). Without the models
+4 ONNX Runtime threads each at the lowest priority, lent under a mutex; a pair
+whose run panics is dropped and a fresh one opened). Only chores detect: the
+collection quality pass asks for subjects, while actions (`rank_breakdown`,
+`frame_issues`, so MCP `rank_stack`, `get_frame_metrics` and the
+`render_frames` gate) read the detections already stored. A detection that
+fails is recorded as `Measured.subjects_failed` with the models' id and not
+retried by the same models. Without the models
 (`subjects::models_dir`: `STORYLIGHT_MODELS`, else a `models` folder next to or
 above the exe) nothing is detected, no pass decodes for it, and the Analysis
 view says why.

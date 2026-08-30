@@ -389,7 +389,16 @@ impl Detectors {
     }
 
     fn open_pair(set: &ModelSet, want: Provider, threads: usize) -> Result<Pair, String> {
-        let opts = OpenOptions { intra_threads: threads, no_spin: true, ..Default::default() };
+        // ONNX Runtime's own threads start at the lowest priority, like the
+        // chore threads that call it, so a detection never competes with an
+        // action (CONTRIBUTING principles 2 and 4). Every session, the eye
+        // models' included, is opened with these options.
+        let opts = OpenOptions {
+            intra_threads: threads,
+            no_spin: true,
+            on_thread_start: Some(crate::lowest_current_thread_priority),
+            ..Default::default()
+        };
         let dir = &set.dir;
         let e = |e: anyhow::Error| format!("{e}");
         let face = YuNet::open(&dir.join(YUNET_FILE), want, opts, 640).map_err(e)?;
@@ -406,6 +415,9 @@ impl Detectors {
     }
 
     /// Run `f` with a pair of sessions, waiting for one if all `max` are busy.
+    /// None when no pair can be opened, or when `f` panics: that pair is
+    /// dropped rather than lent out again, and its slot freed, so a later
+    /// caller opens a fresh one instead of waiting for it forever.
     fn with<T>(&self, f: impl FnOnce(&mut Pair) -> T) -> Option<T> {
         let mut pair = {
             let mut g = self.free.lock().unwrap_or_else(|e| e.into_inner());
@@ -434,10 +446,17 @@ impl Detectors {
                 g = self.returned.wait(g).unwrap_or_else(|e| e.into_inner());
             }
         };
-        let out = f(&mut pair);
-        self.free.lock().unwrap_or_else(|e| e.into_inner()).0.push(pair);
+        let out = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(&mut pair)));
+        {
+            let mut g = self.free.lock().unwrap_or_else(|e| e.into_inner());
+            if out.is_ok() {
+                g.0.push(pair);
+            } else {
+                g.1 -= 1;
+            }
+        }
         self.returned.notify_one();
-        Some(out)
+        out.ok()
     }
 
     /// How many session pairs are open (for the probe).
