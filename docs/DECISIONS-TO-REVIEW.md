@@ -778,3 +778,23 @@ at 100% in `C:\Users\jw\storylight\trial-out\mask\crops\`; JW to rule):
   (dynamic exports were wrong at the other orientation and the export script
   now refuses them); `preview_rgb_full` added to crates/ingest for 100%
   crops (guarded like `preview_rgba8`; nothing in the app calls it).
+
+## 2026-08-30 - tags in the Analysis view (analysistags session, for JW)
+
+JW asked: *"Make sure tags appear in the analysis screen."* Calls made
+building it (analysistags', reversible):
+
+- **Tags is the first section**, above Light, so a frame's tags are the first
+  thing read. Reverse: move `Box::new(Tags)` in `presenters()`
+  (crates/library/src/presenter.rs).
+- **Develop-state tags come from the catalog's stored stats, not the analysis
+  record's**, because search reads the catalog's. A frame the image-stats pass
+  hasn't reached shows a dash for that kind even when the Colour and Light
+  rows have numbers. The two are the same measure of the same preview once the
+  pass has run. Reverse: pass `m.stats` instead of `stored.stats` to
+  `FrameTags::of` in `FrameFacts::from_measured` (search and report could then
+  disagree until the pass runs).
+- **A kind with no tags is a dash**, whether nothing was measured or nothing
+  applied; the row's tooltip says which inputs it needs.
+- **Tags are chips** in the view (`.an-chip`), and plain `a, b` text in
+  `get_frame_analysis`.

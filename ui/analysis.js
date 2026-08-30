@@ -10,6 +10,9 @@
 // and steps through the same frames. The Develop viewport is not involved; the
 // photo on the left is a plain image of the cached thumbnail.
 //
+// A row's value is a number with its unit, text, or a list of tags (the Tags
+// section's rows), drawn as chips.
+//
 // A grade is on the 0 (worst) .. 4 (best) scale; a dash means nothing grades the
 // value (or it could not be measured).
 //
@@ -85,9 +88,13 @@ function analysisFrame() {
   return developContext.frames[developContext.index] || null;
 }
 
+/// A value is a number (with its unit), text, or a list of tags (each a chip).
 function analysisRowHtml(r) {
   const num = typeof r.value === "number";
-  const value = r.value == null ? "&mdash;" : esc(num ? String(r.value) : r.value);
+  const value =
+    r.value == null ? "&mdash;"
+    : Array.isArray(r.value) ? r.value.map((t) => `<span class="an-chip">${esc(t)}</span>`).join("")
+    : esc(num ? String(r.value) : r.value);
   const unit = num && r.unit ? ` <span class="an-unit">${esc(r.unit)}</span>` : "";
   const grade = r.grade == null ? "&mdash;" : r.grade.toFixed(1);
   return (

@@ -1170,12 +1170,16 @@
       await new Promise((r) => setTimeout(r, 30));
       ok("it asks for the report of the photo Develop has open", asked(n0).join() === "E:/Photography/a.cr3", asked(n0).join());
       ok("...shows the photo on the left", /E%3A%2FPhotography%2Fa\.cr3/.test(document.querySelector("#analysis-photo img").src));
-      ok("...draws the report's sections generically, in its order", sections().join() === "light,library", sections().join());
+      ok("...draws the report's sections generically, in its order", sections().join() === "tags,light,library", sections().join());
       ok("a row reads name | value unit | grade", cell("blown_largest", ".an-name") === "Largest blown region" && cell("blown_largest", ".an-val") === "2.5 % of frame" && cell("blown_largest", ".an-grade") === "2.1");
       ok("an ungraded value shows a dash for its grade", cell("near_white", ".an-grade") === "\u2014");
       ok("a value that could not be measured shows a dash", cell("lens", ".an-val") === "\u2014");
       ok("a text value is shown as it is", cell("flag", ".an-val") === "pick");
       ok("a row's note is its tooltip", rowOf("blown_largest").title === "on the preview");
+      const chips = [...rowOf("tags_people").querySelectorAll(".an-val .an-chip")].map((c) => c.textContent);
+      ok("a tag list is drawn as one chip per tag, in order, escaped", chips.join("|") === "person|people|<b>" && !rowOf("tags_people").querySelector(".an-val b"), chips.join("|"));
+      ok("a kind with no tags still shows, with a dash", cell("tags_camera", ".an-name") === "Camera facts" && cell("tags_camera", ".an-val") === "—");
+      ok("a tag kind's note is its tooltip", rowOf("tags_people").title === "From the detectors");
 
       document.querySelector('[data-an-toggle="light"]').click();
       ok("a section collapses on its header", document.querySelector('[data-section="light"]').classList.contains("collapsed"));

@@ -383,12 +383,26 @@ and the catalog's flag, label, EXIF facts and decode error through
 `Catalog::photo_record`), and each `SectionPresenter` (`id`, `title`,
 `applies`, `present`) turns it into a `Section` of `Row`s. The UI draws the
 report without knowing any section, so a new section or row is a change to
-`presenter.rs` only. Sections today: Light (overall light, blown out, crushed
-and dark), Detail, Colour, People and faces, Person and Face (only when one
-was detected), Shot, In your library, Quality summary. The command
+`presenter.rs` only. Sections today: Tags, Light (overall light, blown out,
+crushed and dark), Detail, Colour, People and faces, Person and Face (only
+when one was detected), Shot, In your library, Quality summary. The command
 is `photo_analysis(path)` (async); the same report is the MCP tool
 `get_frame_analysis`. A value nothing grades, or that could not be measured,
-shows a dash.
+shows a dash. A row's value is a number with a unit, text, or a list of tags
+(`Value::Tags`, a JSON array), which the view draws as chips.
+
+**Tags** (`crates/library/src/tags.rs`), first in the report: every search
+tag the frame has, one row per kind, each row's tooltip saying where the kind
+comes from: Camera facts (`tags_from_exif` on the catalog's stored EXIF),
+Develop state (`tags_from_stats` on the catalog's stored image stats, not the
+analysis record's, because that is what search reads) and People and faces
+(`subjects::tags_of` on the analysis record's detections). A kind with no
+tags shows a dash. `FrameTags::of` is the one derivation: `search_by_tag`,
+`list_frames` and `list_capture_times` reach it through `FrameTags::stored`
+(the MCP server's `tags_for`), and the report calls it with the same stored
+inputs, so the report and search can't disagree about a frame (tested in
+mcp.rs). The tags appear nowhere else in the report. Clicking a tag to search
+by it is not built.
 
 Not built, so not shown: light by zone, "percentage sharp" (waits on the focus
 map, TODO #164), and subjects other than people (buildings, animals).
@@ -414,7 +428,8 @@ frame's height) and give the issues `subject-blown`, `face-dark`,
 cap the rank's exposure sub-score, like blown) and `face-soft`
 (acceptability only). A frame with nobody, or a person and no judged face, or
 not measured, is not penalised. Tags `person`, `people` (2+), `face` and
-`no-people` come from the record for `search_by_tag`. The view's "Show people
+`no-people` come from the record for `search_by_tag`, and show in the report's
+Tags section. The view's "Show people
 and faces" tick box draws the boxes and landmarks over the photo (the report's
 `overlay`). The models are found by `subjects::models_dir`: `STORYLIGHT_MODELS`,
 else a `models` folder next to the exe or any folder above it (a dev build in

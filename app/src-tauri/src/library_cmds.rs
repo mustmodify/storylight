@@ -1830,6 +1830,7 @@ pub(crate) fn stored_facts(cat: &storylight_catalog::Catalog, path: &str) -> lib
         label: rec.label,
         captured_at: rec.captured_at,
         exif: rec.exif_json.and_then(|j| serde_json::from_str(&j).ok()),
+        stats: rec.stats_json.and_then(|j| serde_json::from_str(&j).ok()),
         decode_error: rec.decode_error,
     }
 }

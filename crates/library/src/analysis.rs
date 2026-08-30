@@ -162,6 +162,23 @@ pub(crate) fn stored(path: &Path) -> Option<Measured> {
     serde_json::from_slice::<Measured>(&b).ok().filter(|r| r.v == ANALYSIS_VERSION)
 }
 
+/// Store `s` as the frame's detections in its record, as a detector run would,
+/// marked as made by the current models when they are available (so a later
+/// pass keeps it). For tests that need a frame with people in it without the
+/// models. `false` when the file can't be read.
+pub(crate) fn put_subjects(path: &Path, mut s: crate::subjects::Subjects) -> bool {
+    let canon = storylight_ingest::pathkey::from_path(path);
+    let Some((mtime, len)) = stamp(path) else { return false };
+    if let Ok(id) = crate::subjects::availability() {
+        s.models = id;
+    }
+    let mut m = stored(path).unwrap_or_default();
+    m.subjects = Some(s);
+    let _ = fs::create_dir_all(cache_dir());
+    let Ok(bytes) = serde_json::to_vec(&m) else { return false };
+    storylight_ingest::write_atomic(&cache_dir().join(format!("{}.json", key(&canon, mtime, len))), &bytes).is_ok()
+}
+
 /// The stored measurements for `path`, decoding its preview only when
 /// something in `want` is missing. A decode measures everything and stores the
 /// thumbnail too. `path` may be any spelling.
@@ -425,7 +442,7 @@ pub(crate) mod tests {
         assert_eq!(again, first);
         let why = crate::subjects::availability().unwrap_err();
         assert!(why.contains("STORYLIGHT_MODELS") && why.contains(crate::subjects::RTDETR_FILE), "{why}");
-        assert!(crate::subject_tags(&p.to_string_lossy()).is_empty());
+        assert!(crate::tags::FrameTags::stored(&p.to_string_lossy(), None, None).people.is_empty());
     }
 
     /// The detectors on a real photo of a person, through the analysis decode.
@@ -453,7 +470,7 @@ pub(crate) mod tests {
         assert_eq!(decodes_of(&p), 1);
         measure(&p, want);
         assert_eq!(decodes_of(&p), 1, "stored, so read back");
-        assert!(crate::subject_tags(&p.to_string_lossy()).contains(&"person".to_string()));
+        assert!(crate::tags::FrameTags::stored(&p.to_string_lossy(), None, None).people.contains(&"person".to_string()));
 
         // A record from other models is measured again, not mixed.
         let (mtime, len) = stamp(&p).unwrap();

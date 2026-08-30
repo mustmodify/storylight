@@ -13,6 +13,7 @@ pub use blown::{blown_probe, BlownArea};
 pub mod rubric;
 pub mod presenter;
 pub mod sheet;
+pub mod tags;
 pub mod tone;
 
 use std::collections::BTreeMap;
@@ -1485,12 +1486,12 @@ pub fn stored_record_probe(path: &str) -> Option<(Option<subjects::Subjects>, Op
     Some((m.subjects, m.sharp, m.blown, issues, rank))
 }
 
-/// The search tags the person and face detectors give a frame (`person`,
-/// `people`, `face`, `no-people`; [`subjects::tags_of`]), read from its stored
-/// analysis record without decoding. Empty when it hasn't been measured for
-/// them, or the detectors aren't available.
-pub fn subject_tags(path: &str) -> Vec<String> {
-    analysis::stored(Path::new(path)).and_then(|m| m.subjects).map(|s| subjects::tags_of(&s)).unwrap_or_default()
+/// For tests outside this crate: store `s` as the frame's people and face
+/// detections, as a detector run would ([`analysis`]'s record). Not used by
+/// the app.
+#[doc(hidden)]
+pub fn put_subjects_probe(path: &str, s: subjects::Subjects) -> bool {
+    analysis::put_subjects(Path::new(path), s)
 }
 
 /// Overall quality for every frame in a collection: the worst issue wins.

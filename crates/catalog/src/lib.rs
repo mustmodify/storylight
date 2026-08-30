@@ -214,6 +214,9 @@ pub struct PhotoRecord {
     pub captured_at: Option<i64>,
     /// The `photos.exif` JSON blob (camera facts), as stored.
     pub exif_json: Option<String>,
+    /// The `photos.stats` JSON blob (the image-stats pass's develop-state
+    /// measures), as stored.
+    pub stats_json: Option<String>,
     pub decode_error: Option<String>,
 }
 
@@ -2481,7 +2484,7 @@ impl Catalog {
         Ok(self
             .reader()
             .query_row(
-                "SELECT p.flag, l.name, p.captured_at, p.exif, p.decode_error
+                "SELECT p.flag, l.name, p.captured_at, p.exif, p.decode_error, p.stats
                  FROM photos p LEFT JOIN labels l ON l.slot = p.label_slot
                  WHERE p.path = ?1",
                 [pathkey::canon(path)],
@@ -2492,6 +2495,7 @@ impl Catalog {
                         captured_at: r.get(2)?,
                         exif_json: r.get(3)?,
                         decode_error: r.get::<_, Option<String>>(4)?.filter(|e| !e.is_empty()),
+                        stats_json: r.get(5)?,
                     })
                 },
             )

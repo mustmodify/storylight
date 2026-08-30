@@ -17,6 +17,11 @@
 //! Every grade comes from a rubric (`crate::rubric`); the presenter only picks
 //! which rubric scores which value.
 //!
+//! Tags: one section listing every search tag the frame has, a row per kind
+//! (camera facts, develop state, people and faces), from the same function and
+//! the same stored inputs as `search_by_tag` ([`crate::tags::FrameTags`]), so
+//! the report and search agree. A kind with no tags shows a dash.
+//!
 //! People and faces: a "People and faces" section on every frame (whether the
 //! detectors are available, and what they found), plus a Person and a Face
 //! section that appear only when one was detected. The report also carries
@@ -101,6 +106,8 @@ pub struct Row {
 pub enum Value {
     Num(f64),
     Text(String),
+    /// A list of tags; the view draws each as a chip.
+    Tags(Vec<String>),
 }
 
 /// One frame's facts, gathered once and read by every section.
@@ -114,15 +121,13 @@ pub(crate) struct FrameFacts {
     /// What `frame_issues` finds; the acceptability score is the lowest of
     /// them, or 4.0 for none. `None` when sharpness is unmeasured.
     pub issues: Option<Vec<Issue>>,
-    /// The develop tags derived from the stats ("warm-cast", "flat" ...).
-    pub tags: Vec<String>,
+    /// The frame's search tags by kind, from the stored inputs search reads.
+    pub tags: crate::tags::FrameTags,
     /// Whether the person and face detectors are available now: the id of the
     /// models a fresh detection would carry, or why not.
     pub detector: Result<String, String>,
     /// What the catalog holds about the frame.
     pub stored: Stored,
-    /// The camera-fact tags derived from the stored EXIF ("wide", "low-light").
-    pub camera_tags: Vec<String>,
 }
 
 /// The catalog's side of a frame, which the library crate doesn't read itself:
@@ -137,6 +142,9 @@ pub struct Stored {
     /// EXIF capture time, unix seconds.
     pub captured_at: Option<i64>,
     pub exif: Option<storylight_ingest::capture::ExifFacts>,
+    /// The image-stats pass's develop-state measures, as the catalog stores
+    /// them (what develop-state search tags are derived from).
+    pub stats: Option<crate::ImageStats>,
     /// Why the decoder refused the file, when it did.
     pub decode_error: Option<String>,
 }
@@ -146,12 +154,11 @@ impl FrameFacts {
         let any = m.sharp.is_some() || m.tone.is_some();
         let parts = crate::rank_parts(&m);
         FrameFacts {
-            camera_tags: stored.exif.as_ref().map(storylight_ingest::capture::tags_from_exif).unwrap_or_default(),
+            tags: crate::tags::FrameTags::of(stored.exif.as_ref(), stored.stats.as_ref(), m.subjects.as_ref()),
             stored,
             sub: any.then_some((parts.0, parts.1, parts.2, parts.3)),
             rank: any.then_some(parts.4),
             issues: (m.sharp.is_some() || m.blown.is_some() || m.subjects.is_some()).then(|| crate::issues_of(&m)),
-            tags: m.stats.as_ref().map(crate::tags_from_stats).unwrap_or_default(),
             detector,
             measured: m,
         }
@@ -191,6 +198,7 @@ fn body(rows: Vec<Row>, subsections: Vec<Section>) -> Body {
 /// The sections, in the order they are shown.
 pub(crate) fn presenters() -> Vec<Box<dyn SectionPresenter>> {
     vec![
+        Box::new(Tags),
         Box::new(Light),
         Box::new(Detail),
         Box::new(Colour),
@@ -260,6 +268,7 @@ impl Report {
                 let value = match &r.value {
                     Some(Value::Num(n)) => format!("{n}"),
                     Some(Value::Text(t)) => t.clone(),
+                    Some(Value::Tags(t)) => t.join(", "),
                     None => "-".into(),
                 };
                 let unit = match (&r.value, &r.unit) {
@@ -492,10 +501,11 @@ impl SectionPresenter for Colour {
     fn present(&self, f: &FrameFacts) -> Body {
         let s = f.measured.stats.as_ref();
         let colour = f.sub.map(|p| p.3);
-        let cast = s.map(|_| {
-            if f.tags.iter().any(|t| t == "warm-cast") {
+        let cast = s.map(|s| {
+            let tags = crate::tags_from_stats(s);
+            if tags.iter().any(|t| t == "warm-cast") {
                 "warm"
-            } else if f.tags.iter().any(|t| t == "cool-cast") {
+            } else if tags.iter().any(|t| t == "cool-cast") {
                 "cool"
             } else {
                 "neutral"
@@ -571,13 +581,6 @@ impl SectionPresenter for SubjectsSummary {
                 row("people", "People found", s.map(|s| s.persons.len() as f64), "people", None, note),
                 row("faces", "Faces found", s.map(|s| s.faces.len() as f64), "faces", None, note),
                 text_row("tiled", "Tiled face pass", s.map(|s| yes_no(s.tiled)), None, "Runs only when a person is found and no face: the frame cut into 640 px tiles of a 1280 px copy, for faces too small for one whole-frame pass."),
-                text_row(
-                    "subject_tags",
-                    "Search tags",
-                    s.map(|s| crate::subjects::tags_of(s).join(", ")),
-                    None,
-                    "person (one or more people), people (two or more), face (a face found), no-people (the detectors found nobody), as search_by_tag finds them.",
-                ),
                 text_row("models", "Models", s.map(|s| s.models.clone()), None, "The model files (sha256 prefix) and detection rules that produced these detections. A change re-measures the frame."),
             ],
             vec![],
@@ -793,13 +796,6 @@ impl SectionPresenter for Shot {
                 row("megapixels", "Megapixels", dims.map(|(w, h)| round(w as f64 * h as f64 / 1e6, 1)), "MP", None, "Width times height."),
                 text_row("orientation", "Orientation", orientation, None, "Portrait when taller than wide."),
                 text_row("captured", "Captured", captured, None, "EXIF capture time, local."),
-                text_row(
-                    "camera_tags",
-                    "Camera-fact tags",
-                    e.map(|_| if f.camera_tags.is_empty() { "none".to_string() } else { f.camera_tags.join(", ") }),
-                    None,
-                    "Derived from the stored camera facts: wide/tall, wide-angle/telephoto, low-light, long-exposure/action, daylight/night.",
-                ),
             ],
             vec![],
         )
@@ -870,14 +866,40 @@ impl SectionPresenter for QualitySummary {
         for i in f.issues.iter().flatten() {
             rows.push(text_row(&format!("issue_{}", i.kind), &format!("Issue: {}", i.kind), Some(i.detail.clone()), graded(&AlreadyScored, Some(i.score as f64)), ""));
         }
-        let tags = f.measured.stats.as_ref().map(|_| if f.tags.is_empty() { "none".to_string() } else { f.tags.join(", ") });
-        rows.push(text_row(
-            "tags",
-            "Develop tags",
-            tags,
-            None,
-            "Derived from the stats (underexposed, blown-highlights, flat, warm-cast ...), as shown in search. Blown-highlights needs 5% of the frame at pure white.",
-        ));
+        body(rows, vec![])
+    }
+}
+
+/// Every search tag the frame has, a row per kind, each with where it comes
+/// from. On every frame, and every kind on it: a kind with no tags is a dash,
+/// so it is plain the kind exists.
+struct Tags;
+
+impl SectionPresenter for Tags {
+    fn id(&self) -> &'static str {
+        "tags"
+    }
+    fn title(&self) -> &'static str {
+        "Tags"
+    }
+    fn applies(&self, _: &FrameFacts) -> bool {
+        true
+    }
+    fn present(&self, f: &FrameFacts) -> Body {
+        let rows = crate::tags::KINDS
+            .iter()
+            .map(|k| {
+                let tags = f.tags.of_kind(k);
+                Row {
+                    id: format!("tags_{}", k.id),
+                    name: k.title.into(),
+                    value: (!tags.is_empty()).then(|| Value::Tags(tags.to_vec())),
+                    unit: None,
+                    grade: None,
+                    note: Some(k.note.into()),
+                }
+            })
+            .collect();
         body(rows, vec![])
     }
 }
@@ -921,18 +943,19 @@ mod tests {
     fn the_report_has_every_section_and_every_row_has_a_name_and_a_unit_or_text() {
         let r = report(measured());
         let ids: Vec<_> = r.sections.iter().map(|s| s.id.as_str()).collect();
-        assert_eq!(ids, ["light", "detail", "colour", "subjects", "shot", "library", "quality"]);
+        assert_eq!(ids, ["tags", "light", "detail", "colour", "subjects", "shot", "library", "quality"]);
         for s in &r.sections {
             for row in all_rows(s) {
                 assert!(!row.name.is_empty() && !row.id.is_empty());
                 match &row.value {
                     Some(Value::Num(_)) => assert!(row.unit.is_some(), "{} has a number but no unit", row.id),
                     Some(Value::Text(t)) => assert!(!t.is_empty()),
+                    Some(Value::Tags(t)) => assert!(!t.is_empty(), "{} has an empty tag list: a dash is None", row.id),
                     None => {}
                 }
             }
         }
-        let light = &r.sections[0];
+        let light = sec(&r, "light");
         let largest = find(light, "blown_largest").unwrap();
         assert_eq!(largest.value, Some(Value::Num(2.0)));
         assert!(largest.note.as_deref().unwrap().contains("embedded preview"));
@@ -943,9 +966,9 @@ mod tests {
     #[test]
     fn a_missing_measurement_is_a_dash_not_a_crash() {
         let r = report(Measured::default());
-        assert_eq!(r.sections.len(), 7);
+        assert_eq!(r.sections.len(), 8);
         for s in r.sections.iter().filter(|s| s.id != "library") {
-            for row in all_rows(s).into_iter().filter(|r| (r.id != "tags" || r.value.is_some()) && r.id != "detector") {
+            for row in all_rows(s).into_iter().filter(|r| r.id != "detector") {
                 assert!(row.value.is_none() && row.grade.is_none(), "{} should be a dash", row.id);
             }
         }
@@ -963,7 +986,7 @@ mod tests {
         let g = |largest: f32| {
             let mut m = measured();
             m.blown = Some(BlownArea { largest_blown: largest, ..Default::default() });
-            report(m).sections[0].subsections[1].rows[0].grade.unwrap()
+            sec(&report(m), "light").subsections[1].rows[0].grade.unwrap()
         };
         assert_eq!(g(0.0), 4.0);
         assert!(g(0.005) > g(0.02) && g(0.02) > g(0.04));
@@ -1031,7 +1054,7 @@ mod tests {
         let nobody = report(with_subjects(vec![], vec![]));
         assert!(!ids(&nobody).contains(&"person") && !ids(&nobody).contains(&"face"));
         assert_eq!(find(sec(&nobody, "subjects"), "people").unwrap().value, Some(Value::Num(0.0)));
-        assert_eq!(find(sec(&nobody, "subjects"), "subject_tags").unwrap().value, Some(Value::Text("no-people".into())));
+        assert_eq!(find(sec(&nobody, "tags"), "tags_people").unwrap().value, Some(Value::Tags(vec!["no-people".into()])));
 
         let body_only = report(with_subjects(vec![person(0.9, 0.0)], vec![]));
         assert!(ids(&body_only).contains(&"person") && !ids(&body_only).contains(&"face"), "{:?}", ids(&body_only));
@@ -1050,7 +1073,7 @@ mod tests {
         }
         assert_eq!(find(f, "face1_luma").unwrap().unit.as_deref(), Some("of 255"));
         assert_eq!(find(f, "face1_vs_rest").unwrap().unit.as_deref(), Some("stops"));
-        assert_eq!(find(sec(&both, "subjects"), "subject_tags").unwrap().value, Some(Value::Text("person, people, face".into())));
+        assert_eq!(find(sec(&both, "tags"), "tags_people").unwrap().value, Some(Value::Tags(vec!["person".into(), "people".into(), "face".into()])));
         let o = both.overlay.as_ref().unwrap();
         assert_eq!((o.persons.len(), o.faces.len(), o.faces[0].landmarks.len()), (2, 1, 5));
         assert_eq!(o.faces[0].label, "Face 1");
@@ -1107,8 +1130,8 @@ mod tests {
         assert_eq!(get("shot", "iso").value, Some(Value::Num(3200.0)));
         assert_eq!(get("shot", "orientation").value, Some(Value::Text("landscape".into())));
         assert_eq!(get("shot", "megapixels").value, Some(Value::Num(44.8)));
-        let tags = get("shot", "camera_tags").value;
-        assert!(matches!(&tags, Some(Value::Text(t)) if t.contains("low-light") && t.contains("wide-angle") && t.contains("action")), "{tags:?}");
+        let tags = get("tags", "tags_camera").value;
+        assert_eq!(tags, Some(Value::Tags(["wide", "wide-angle", "low-light", "action"].map(String::from).to_vec())));
         assert_eq!(get("library", "flag").value, Some(Value::Text("pick".into())));
         assert_eq!(get("library", "label").value, Some(Value::Text("Keeper".into())));
     }
@@ -1124,10 +1147,34 @@ mod tests {
     #[test]
     fn the_report_serialises_with_numbers_and_text_as_plain_values() {
         let j = serde_json::to_value(report(measured())).unwrap();
-        let light = &j["sections"][0]["subsections"][1]["rows"][0];
+        let light = &j["sections"][1]["subsections"][1]["rows"][0];
         assert_eq!(light["id"], "blown_largest");
         assert!(light["value"].is_number());
-        let tags = j["sections"][6]["rows"].as_array().unwrap().iter().find(|r| r["id"] == "tags").unwrap();
-        assert!(tags["value"].is_string());
+        assert_eq!(j["sections"][1]["id"], "light");
+        assert_eq!(j["sections"][0]["id"], "tags");
+        let develop = j["sections"][0]["rows"].as_array().unwrap().iter().find(|r| r["id"] == "tags_develop").unwrap();
+        assert!(develop["value"].is_null(), "no stored stats in the catalog, so no develop tags: {develop}");
+        let stored = Stored { stats: measured().stats, ..Default::default() };
+        let j = serde_json::to_value(build_report("x", &FrameFacts::from_measured(measured(), stored, no_models()), &presenters())).unwrap();
+        let develop = j["sections"][0]["rows"].as_array().unwrap().iter().find(|r| r["id"] == "tags_develop").unwrap();
+        assert_eq!(develop["value"], serde_json::json!(["muted", "warm-cast"]), "a tag list is a plain array");
+    }
+
+    /// The Tags section lists every kind, each tag once in the report, and a
+    /// kind with nothing is a dash rather than missing.
+    #[test]
+    fn the_tags_section_lists_every_kind_and_no_other_section_repeats_a_tag() {
+        let r = report(with_subjects(vec![person(0.9, 0.0)], vec![]));
+        let t = sec(&r, "tags");
+        let kinds: Vec<_> = t.rows.iter().map(|r| r.id.as_str()).collect();
+        assert_eq!(kinds, ["tags_camera", "tags_develop", "tags_people"]);
+        assert!(t.rows.iter().all(|r| r.note.as_deref().is_some_and(|n| n.starts_with("From "))), "each kind says where it comes from");
+        assert_eq!(find(t, "tags_camera").unwrap().value, None, "no EXIF stored: a dash");
+        assert_eq!(find(t, "tags_people").unwrap().value, Some(Value::Tags(vec!["person".into()])));
+        for s in r.sections.iter().filter(|s| s.id != "tags") {
+            for row in all_rows(s) {
+                assert!(!row.id.contains("tags") && !row.name.to_lowercase().contains("tags"), "{} repeats tags in {}", row.id, s.id);
+            }
+        }
     }
 }

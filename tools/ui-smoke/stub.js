@@ -56,6 +56,12 @@ const CANNED = {
     status: null,
     sections: [
       {
+        id: "tags", title: "Tags", subsections: [], rows: [
+          { id: "tags_camera", name: "Camera facts", value: null, unit: null, grade: null, note: "From the camera facts" },
+          { id: "tags_people", name: "People and faces", value: ["person", "people", "<b>"], unit: null, grade: null, note: "From the detectors" },
+        ],
+      },
+      {
         id: "light", title: "Light", rows: [],
         subsections: [
           { id: "light-blown", title: "Blown out", subsections: [], rows: [

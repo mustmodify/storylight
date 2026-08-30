@@ -556,22 +556,12 @@ fn list_capture_times(cat: &Catalog, collection_id: &str, limit: usize) -> Resul
 
 /// All tags for one photo: camera-fact tags from the catalog's EXIF blob,
 /// develop-state tags from its stats blob, and subject tags (person, people,
-/// face, no-people) from the frame's analysis record (read, never decoded). One
-/// place, so search and the info listing agree.
+/// face, no-people) from the frame's analysis record (read, never decoded).
+/// [`storylight_library::tags::FrameTags`] is the one derivation, shared with
+/// the Analysis report's Tags section, so search, the listings and the report
+/// agree.
 fn tags_for(path: &str, exif: Option<&str>, stats: Option<&str>) -> Vec<String> {
-    let mut tags = Vec::new();
-    if let Some(j) = exif {
-        if let Ok(f) = serde_json::from_str::<storylight_ingest::capture::ExifFacts>(j) {
-            tags.extend(storylight_ingest::capture::tags_from_exif(&f));
-        }
-    }
-    if let Some(j) = stats {
-        if let Ok(s) = serde_json::from_str::<storylight_library::ImageStats>(j) {
-            tags.extend(storylight_library::tags_from_stats(&s));
-        }
-    }
-    tags.extend(storylight_library::subject_tags(path));
-    tags
+    storylight_library::tags::FrameTags::stored(path, exif, stats).all()
 }
 
 /// Find photos carrying a tag ([`tags_for`]: camera-fact, develop-state or
@@ -1740,8 +1730,54 @@ mod tests {
         let (_, e) = call(&ctx, "get_frame_analysis", json!({"collection_id": cid, "filenames": []}));
         assert!(e, "no filenames is a tool error");
 
+        // Run here, not as its own #[test]: it needs the analysis cache pointed
+        // at this test's folder, and LOCALAPPDATA is process-global.
+        analysis_and_search_agree_on_a_frames_tags(&ctx, &coll, &cid);
+
         drop(ctx);
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A frame with people and develop tags: the Analysis report's Tags section
+    /// lists exactly the tags search gives it, kind by kind, and search finds
+    /// the frame by each of them and by no tag the report doesn't show.
+    fn analysis_and_search_agree_on_a_frames_tags(ctx: &McpCtx, coll: &std::path::Path, cid: &str) {
+        use storylight_library::presenter::Value as Shown;
+        use storylight_library::subjects::{Person, Rect, Subjects};
+        let cat = &ctx.catalog;
+        let ps = coll.join("a.png").to_string_lossy().into_owned();
+        // Dark and flat: underexposed + flat.
+        let stats = storylight_library::ImageStats { luma_mean: 40.0, luma_std: 30.0, chroma_mean: 0.2, ..Default::default() };
+        cat.set_stats_rows(&[storylight_catalog::StatsRow { path: ps.clone(), stats_json: serde_json::to_string(&stats).unwrap() }])
+            .unwrap();
+        let person = |x: f32| Person { rect: Rect { x1: x, y1: 0.1, x2: x + 0.2, y2: 0.9 }, score: 0.9, blown: None };
+        let two = Subjects { models: "test".into(), provider: "cpu".into(), preview_px: (800, 600), persons: vec![person(0.1), person(0.5)], faces: vec![], tiled: false };
+        assert!(storylight_library::put_subjects_probe(&ps, two), "stored the people");
+
+        let report = storylight_library::presenter::photo_report(&ps, crate::library_cmds::stored_facts(cat, &ps));
+        let section = report.sections.iter().find(|s| s.id == "tags").expect("a Tags section");
+        let kind = |id: &str| match section.rows.iter().find(|r| r.id == id).map(|r| &r.value) {
+            Some(Some(Shown::Tags(t))) => t.clone(),
+            Some(None) => vec![],
+            other => panic!("{id}: {other:?}"),
+        };
+        assert_eq!(kind("tags_people"), ["person", "people"]);
+        assert_eq!(kind("tags_develop"), ["underexposed", "flat"]);
+        assert!(kind("tags_camera").is_empty(), "no EXIF stored, so a dash");
+        let shown: Vec<String> = ["tags_camera", "tags_develop", "tags_people"].iter().flat_map(|k| kind(k)).collect();
+
+        let (p, exif, stats) = cat.analysis_under(&coll.to_string_lossy()).unwrap().into_iter().next().expect("the frame's row");
+        assert_eq!(shown, tags_for(&p, exif.as_deref(), stats.as_deref()), "the report and search's tags_for agree");
+        for tag in &shown {
+            let (t, e) = call(ctx, "search_by_tag", json!({"collection_id": cid, "tag": tag}));
+            assert!(!e && t.starts_with("1 photo(s)") && t.contains("a.png"), "search by {tag}: {t}");
+        }
+        for tag in ["face", "no-people", "overexposed", "wide"] {
+            let (t, _) = call(ctx, "search_by_tag", json!({"collection_id": cid, "tag": tag}));
+            assert!(t.starts_with("0 photo(s)"), "{tag} isn't in the report, so search mustn't find it: {t}");
+        }
+        let (t, _) = call(ctx, "get_frame_analysis", json!({"collection_id": cid, "filenames": ["a.png"]}));
+        assert!(t.contains("People and faces: person, people  (grade -)") && t.contains("Develop state: underexposed, flat"), "{t}");
     }
 
     /// TODO #55b: create -> merge + rename -> dissolve through the MCP tools,
