@@ -32,8 +32,7 @@ use std::time::Instant;
 use ab_glyph::{FontVec, PxScale};
 use anyhow::{Context, Result};
 use image::{imageops, Rgb, RgbImage};
-use imageproc::drawing::{draw_filled_rect_mut, draw_text_mut};
-use imageproc::rect::Rect as DrawRect;
+use imageproc::drawing::draw_text_mut;
 use storylight_vision::ade20k::{group_of_class, GROUPS};
 use storylight_vision::provider::{self, OpenOptions, Opened, Want};
 use storylight_vision::refine::{resize_bilinear, Guide, Guided};
@@ -206,7 +205,8 @@ impl Models {
 
     fn active(&self, i: usize, landscape: bool) -> &'static str {
         let l = &self.loaded[i];
-        let o = l.fg.as_ref().map(|f| &f.opened).or_else(|| if landscape { l.land.as_ref() } else { l.port.as_ref() }.map(|s| &s.opened));
+        let sem = if landscape { l.land.as_ref() } else { l.port.as_ref() };
+        let o = l.fg.as_ref().map(|f| &f.opened).or(sem.map(|s| &s.opened));
         o.map(|o| o.active.label()).unwrap_or("?")
     }
 }
@@ -363,7 +363,7 @@ fn tint(photo: &RgbImage, m: &Map, colour: [f32; 3], strength: f32) -> RgbImage 
 
 /// The whole frame with every group the variant gives coloured where it is
 /// the most likely group and above 0.5.
-fn overview(small: &RgbImage, v: &Variant, guide: &Guide, full: &RgbImage) -> RgbImage {
+fn overview(small: &RgbImage, v: &Variant, guide: &Guide) -> RgbImage {
     let (w, h) = small.dimensions();
     // Read each group at the small size: refined ones through the working size.
     let maps: Vec<Option<Map>> = v
@@ -376,7 +376,6 @@ fn overview(small: &RgbImage, v: &Variant, guide: &Guide, full: &RgbImage) -> Rg
             })
         })
         .collect();
-    let _ = full;
     RgbImage::from_fn(w, h, |x, y| {
         let p = small.get_pixel(x, y).0;
         let mut best: Option<(usize, f32)> = None;
@@ -430,7 +429,6 @@ fn write_sheets(tiles: &[(String, RgbImage)], out: &Path, name: &str, font: &Fon
         let p = out.join(format!("sheet_{name}_{:02}.jpg", n + 1));
         save_jpeg(&sheet, &p)?;
         paths.push(p);
-        let _ = DrawRect::at(0, 0);
     }
     Ok(paths)
 }
@@ -635,7 +633,7 @@ fn main() -> Result<()> {
             let results = run_all(&mut models, &work);
             let mut variants: Vec<Variant> = Vec::new();
             let mut line = Vec::new();
-            for (vi, (vname, r)) in results.into_iter().enumerate() {
+            for (vname, r) in results {
                 let spec_index = models.loaded.iter().position(|l| vname.starts_with(l.spec.id)).unwrap_or(0);
                 let active = models.active(spec_index, landscape);
                 let masks = match r {
@@ -700,7 +698,6 @@ fn main() -> Result<()> {
                     tm.post_ms
                 )?;
                 line.push(format!("{vname} {:.0}", tm.total_ms()));
-                let _ = vi;
             }
             println!("[{}/{}] {} {group} {name} decode {dms:.0} ms, shrink {sms:.0}; {}", fi + 1, frames.len(), want_label(want), line.join(", "));
             if !first {
@@ -718,7 +715,7 @@ fn main() -> Result<()> {
             // Overviews.
             let small = fit_long(&full, 1024);
             for v in &variants {
-                let img = overview(&small, v, &guide, &full);
+                let img = overview(&small, v, &guide);
                 save_jpeg(&img, &frames_dir.join(format!("{group}_{name}_{}.jpg", v.name.replace('+', "-"))))?;
                 sheets.entry(v.name.clone()).or_default().push((format!("{group} {name}"), img));
             }
