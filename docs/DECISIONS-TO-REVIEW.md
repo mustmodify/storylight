@@ -472,7 +472,8 @@ Later you may get a response."
   >= 10%, log scale between. Reverse: label some frames and fit it.
 - **Blown area is measured on the camera's embedded preview, not the raw**, and
   says so in every row's tooltip. A preview is tone-mapped, so blown in the
-  preview is not always unrecoverable in the raw (raw clipping is TODO #170).
+  preview is not always unrecoverable in the raw (raw clipping: built
+  2026-08-30, "blown area from the raw" below; the raw is used when present).
 - **Stored in the existing record, no `ANALYSIS_VERSION` bump,** and asked for by
   the standard chores (quality/rank, stats, post-import), so a frame measured
   before this is decoded once more when a chore first reaches it (cost: see the
@@ -923,3 +924,161 @@ Decided while building it (tonestore's, reversible):
   which boxes are stored. It is versioned (`RULES_VERSION` in the models id, so
   a change re-detects), and storing every box down to a floor instead is a
   bigger change, so it is reported, not changed.
+
+## 2026-08-30 - faces in the rank, eyes, person model optional (facerank session, for JW)
+
+JW's rulings (2026-08-30): face sharpness counts in the RANK, with eyes open
+and blown; weights aren't due, so pick the least-weighting design; keep
+RT-DETR removable; find a GPL-compatible eye model, trial it, integrate only
+if reliable. Built on wt/facerank; the trial is
+@docs/design/eye-state-trial.md. AI calls, each with what would reverse it:
+
+- **Eye model: MediaPipe Face Mesh V2 + Blendshape V2 (Apache-2.0, Google's
+  own training data), converted to ONNX locally** (`export-face-mesh.py`,
+  checked against TFLite). Rejected: classifiers on CEW / MRL Eye (dataset
+  terms unclear), 300-W / InsightFace landmark models (non-commercial).
+  Reverse: remove `facemesh_v2.onnx` / `blendshapes_v2.onnx` from `models/`;
+  everything else keeps working without them.
+- **Integrated, because it never called an open eye closed**: 0 of 20 open
+  eyes in 48 hand-labelled faces (52 drawn, 4 not faces), 11 of 17 closed
+  found (11 of 12 where the mesh could follow the face). **Looking down is NOT
+  separated from closed**: 8 of 11 faces looking down with the lids lowered
+  read as closed, and nothing the models give (look-down, lid opening, a
+  second aligned pass) separates them. So the rubric reads lids, and the
+  `eyes-closed` issue says "lids lowered to look down read the same". JW
+  answered (below): tell them apart by burst and head tilt, built as a second
+  change on the same branch.
+- **Rank: no new weight.** With a judged face, the face's sharpness REPLACES
+  the whole frame's in the 0.60 sharpness slot (log ramp 5..800,
+  `FaceSharpnessRank`; the acceptability ramp's 5..30 would score both test
+  shoots' faces 4 and separate nothing), and the eyes' grade CAPS that
+  sub-score (as blown caps exposure): a blink costs up to 2.4 points. Blown is
+  unchanged (it already caps exposure). Reverse: `rank_parts` in
+  crates/library/src/lib.rs, one block each.
+- **Eyes thresholds**: judged only when Face Mesh is 0.5+ sure of the face;
+  4 up to blink 0.5, 0 from 0.7 (open eyes read 0.01-0.48, lowered or closed
+  lids 0.48-0.81). One eye closed counts (the more-closed eye decides).
+- **RT-DETR optional** (`subjects::ModelSet`): YuNet is the only required
+  model; RT-DETR and the eye pair each switch on what they add. Without
+  RT-DETR: no people listed, no `person`/`people`/`no-people` tags (a frame
+  isn't "nobody" when nobody looked), no subject-blown, nothing penalised; face
+  features, rank and eyes unchanged. `STORYLIGHT_PERSON_DETECTOR=off` runs that
+  configuration with the file present. The tiled face pass's trigger without
+  RT-DETR is "no face found at all" (`TileTrigger::NoFace`). Measured
+  (release `subjects_probe`, 2 workers, models + rules2): on the 55
+  person-trial frames the faces found were identical with and without RT-DETR
+  (Witchy 30: 27 frames with a face, the same tiled face; Gertrude 10, beer
+  choir 10: the same 46 and 58 faces). On all 207 Roadside Flowers frames
+  (no people) the no-face trigger tiled 203 of them and found 0 faces; a tiled
+  frame costs median 47 ms (p90 65). Even so, the whole detection costs less
+  without RT-DETR: median 160 ms a frame against 324 ms with it (RT-DETR
+  alone is ~205 ms), 46 s against 69 s for the shoot.
+- **Eye pass limits**: faces 64 px or taller in the full preview, the 6
+  largest per frame, one ONNX Runtime thread per eye model (on the chore
+  thread, at the lowest priority like every session). Measured cost (release
+  `subjects_probe`, 1 worker so no waiting for the session pair): median
+  21 ms a frame on the Witchy trial frames (one face each), 61 ms on the beer
+  choir (5-6 faces each), 91-99 ms on Gertrude (up to 6 read), so about 15 ms
+  a face for crop + Face Mesh + blendshapes. A frame with no face costs
+  nothing. With 2 workers sharing the one session pair the stage also counts
+  the wait for the pair (up to ~190 ms with RT-DETR on).
+- **Head pitch is stored with the eye reading** (`Eyes.pitch`, degrees from
+  Face Mesh's forehead-to-chin depth) so the burst / head-tilt rule (JW,
+  below) can read it without a second re-measure.
+- **`RULES_VERSION` 1 -> 2**: every stored detection is re-measured once (one
+  more decode per frame the first time the quality chore reaches it; Witchy
+  measured ~420 s for that kind of pass), so eyes and the new id appear
+  everywhere.
+
+JW's rulings on the above (2026-08-30, relayed by the coordinator):
+
+- **`RULES_VERSION` 2: yes**, turn it on and re-check existing photos (one
+  re-measure per frame, once).
+- **The no-face tiling trigger without RT-DETR: accepted** ("I guess that's
+  fine").
+- **Lowered lids vs closed eyes: tell them apart, "use burst and head
+  tilt"**: a blink is brief, a deliberate downward look holds; head pitch as
+  the tiebreaker. Built as a second change after this one landed (its own
+  entry below).
+
+## 2026-08-30 - blown area from the raw (rawblown session, for JW)
+
+Fixes the reviewer's 14:05 finding #1 (a preview-blown frame scored as unusable
+while its raw had headroom) and #4 (the Exposure score row's note now names
+the blown cap). Code: crates/library/src/rawclip.rs (the count),
+rawcheck.rs (which measure is used, the plan, the chore), the Develop tap in
+app/src-tauri/src/library_cmds.rs (`offer_raw_clip`).
+
+**JW's rulings (2026-08-30), as built:**
+
+- "Use raw if present otherwise jpg": `rawcheck::blown_for_scoring` gives the
+  issue, the rank's exposure cap and the Analysis rows the raw's numbers when
+  the record has them, else the preview's. The Analysis view ("Judged on" row,
+  "(raw)" / "(inferred from X)" / "(preview)" in the row names),
+  `get_frame_analysis` and the `blown` issue text (so `get_frame_metrics`) say
+  which.
+- Only frames the preview flags (blown grade under 4) get a raw check; a
+  preview-clean frame is taken as raw-clean. **Verified on Witchy (below): 0 of
+  200 preview-clean frames is clipped in the raw.**
+- Piles: per pile, the frame worst in its preview is checked first; clean
+  clears its siblings, clipped marks similar siblings likely clipped and they
+  are checked later. Never across exposures. Inferred values are stored as
+  inferred with their source frame and shown as such, never as measured.
+- Develop: every raw `decode_raw` produces is counted (tens of ms) on another
+  thread and stored as measured, without the open or the render waiting.
+- The background check is the lowest chore: it waits for grouping scans and
+  every other analysis chore, and starts only when a collection's quality pass
+  finishes (opening it), never in bulk at startup.
+
+**Refinements I made (reversible):**
+
+- **Blown in the raw = every channel clipped** (R, both G, B at 99.5% of the
+  white level, per 2x2 quad), not any channel. Any-channel clipping is usually
+  green alone, which the pipeline's highlight reconstruction rebuilds from the
+  other two (crates/pipeline/src/lib.rs `reconstruct_highlights`, the same
+  neutral-versus-coloured split find_blown.rs draws). On Witchy, any-channel
+  would flag 13 of 200 preview-clean frames (breaking the "the JPEG clips
+  first" assumption JW's ruling rests on) and keep 84 of 324 flagged frames
+  flagged; all-channel flags 0 and 9. Both are counted and shown (the "Any
+  channel clipped (raw)" and per-channel rows, ungraded). Reverse: score
+  `RawClip::any` in `RawClip::as_area`.
+- **Same exposure = EV at ISO 100 within a third of a stop** (from the
+  catalog's EXIF shutter, aperture, ISO); a frame without EXIF is never
+  inferred. Reverse: `SAME_EXPOSURE_STOPS`.
+- **Clean is inferred only with a 2x margin**: the source must still grade
+  clean with twice its raw blown area, and have at least as much blown in its
+  preview as the sibling, in total and in its largest patch. Without the
+  margin, 2 of 231 inferred-clean frames were clipped in their own raw
+  (_T1A0710/0711 from _T1A0703, grades 3.66 and 3.42, a B); with it, 0 of 215,
+  for 109 decodes instead of 93. Reverse: `CLEAN_MARGIN` = 1.
+- **"Similar" for likely clipped = a preview grade at most 0.5 better** than
+  the clipped source's. Reverse: `SIMILAR_GRADE`.
+- **The check decodes one frame at a time** on its own lowest-priority
+  thread, not on the 5-thread chore pool: concurrent rawler decodes were
+  slower in total on this machine (numbers below). Reverse: `raw_check_pool`.
+- A file with no countable raw (JPEG, TIFF, DNG/linear, non-Bayer, or one
+  rawler refuses) is stored as `unavailable` and keeps its preview measure.
+- The view re-reads scores on `quality/stale`, published after each round.
+
+**Measured (2026-08-30, release, i5-11600KF 6 cores / 12 threads, R5 CR3 on a
+SATA SSD, Lightroom open; the second run overlapped other sessions' cargo
+builds):** sensor-plane decode alone (`rawler::decode_file`) median 1144 ms,
+p90 1212 ms, one thread, cold; the clip count median 21 ms, p90 23 ms. Wall
+time per frame: 1 thread 1.19 s (clean run) / 1.64 s (with builds running),
+2 threads 1.20 s, 3 threads 1.13 s (6 frames), 5 threads (the chore pool's
+size here) 2.46 s and 3.14 s, and 5.11 s on the same frames already in the OS
+file cache, so it is CPU or memory contention, not the disk. Witchy: 1797
+frames, 324 flagged by the preview, 86 piles. At the chore's one thread
+(1.2 to 1.6 s per frame): (a) every frame 36 to 49 min, (b) the 324 flagged
+6.4 to 8.9 min, (c) flagged with the pile plan 109 decodes, 2.2 to 3.0 min
+(the first round, one per pile and exposure, 51 frames, about 1 min). JW's
+earlier estimate of ~12 min assumed 0.8 s and 2 threads over every frame.
+
+**What the raw changes on Witchy** (all 324 flagged frames counted): preview
+grades A 116, B 180, C 13, D 10, F 5; raw (all channels) A 320, B 3, D 1. The
+one D is _T1A0246 (preview 4.7% blown, an F; raw 1.5%, largest patch 1.3%).
+Median grade gain 0.76, p90 1.44.
+
+Not done: the Analysis view does not refresh itself when a raw count arrives
+for the frame on screen (`analysis/raw-blown` is published; nothing listens
+yet). Unverified in the app (main's exe not rebuilt by this session).

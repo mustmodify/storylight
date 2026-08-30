@@ -448,10 +448,18 @@ map, TODO #164), and subjects other than people (buildings, animals).
 **People and faces** (`crates/library/src/subjects.rs`, models through
 `crates/vision`; JW's ruling 2026-08-29 on the trial in
 @docs/design/person-detection-trial.md). In the analysis decode the preview is
-shrunk once to 1280 px and turned upright; RT-DETRv2 r18 (people, confidence
-0.4, 0.6 for a box under 1% of the frame) and YuNet (faces, 0.6) run on it on
-the CPU, and a tiled YuNet pass (640 px tiles of the 1280 px copy, faces kept
-from 0.8) runs only when a person is found and no face. Measured inside the
+shrunk once to 1280 px and turned upright; YuNet (faces, 0.6) and, when its
+model is installed, RT-DETRv2 r18 (people, confidence 0.4, 0.6 for a box
+under 1% of the frame) run on it on the CPU. A tiled YuNet pass (640 px tiles
+of the 1280 px copy, faces kept from 0.8) runs when a person is found and no
+face, or, without the person model, whenever no face is found
+(`subjects::TileTrigger`). When the eye models are installed, each face 64 px
+or taller (the 6 largest) gets MediaPipe Face Mesh V2 on a 256 px crop turned
+so the eyes are level, then Blendshape V2: blink and look-down per eye, the
+lid opening, and the mesh's confidence (@docs/design/eye-state-trial.md).
+Which models run is `subjects::ModelSet`: YuNet is required, RT-DETR and the
+eye pair are optional, each adding only what it measures
+(`STORYLIGHT_PERSON_DETECTOR=off` leaves RT-DETR out even when installed). Measured inside the
 boxes: each person's blown and near-white area (as a share of the box); each
 face's brightness (0-255), its light against the rest of the frame, the spread
 of light across it, left against right and top against bottom (all in stops),
@@ -463,14 +471,20 @@ it). The rubrics (`rubric/subject.rs`, `rubric/face.rs`) judge the most
 confident person and the largest confident face (0.75, at least 4% of the
 frame's height) and give the issues `subject-blown`, `face-dark`,
 `face-bright`, `face-darker-than-background`, `face-uneven-light` (all also
-cap the rank's exposure sub-score, like blown) and `face-soft`
-(acceptability only). A frame with nobody, or a person and no judged face, or
-not measured, is not penalised. Tags `person`, `people` (2+), `face` and
-`no-people` come from the record for `search_by_tag`, and show in the report's
-Tags section. The view's "Show people
+cap the rank's exposure sub-score, like blown), `face-soft` and
+`eyes-closed` (the more-closed eye's blink 0.5 or more, judged only when Face
+Mesh is 0.5 sure of the face; lids lowered to look down read the same). In the
+rank, the judged face's sharpness replaces the whole frame's
+(`rubric::face::FaceSharpnessRank`) and the eyes' grade caps it. A frame with
+nobody, or a person and no judged face, or not measured, or measured without
+the person or eye models, is not penalised. Tags `person`, `people` (2+),
+`face` and `no-people` come from the record for `search_by_tag`, and show in
+the report's Tags section; without the person model a frame gets only `face`
+(no people tags, not `no-people`). The view's "Show people
 and faces" tick box draws the boxes and landmarks over the photo (the report's
 `overlay`). The models are found by `subjects::models_dir`: `STORYLIGHT_MODELS`,
-else a `models` folder next to the exe or any folder above it (a dev build in
+else a `models` folder next to the exe or any folder above it that holds
+YuNet (a dev build in
 `<repo>\target\debug` finds `<repo>\models`, filled by
 `crates\vision\fetch-models.ps1`). Without them the People and faces section
 says "detector not available" and why, and no pass decodes for them. How a
@@ -488,7 +502,52 @@ more decode, once per frame, when a collection first opens after this change).
 It **counts toward the score** (JW, 2026-08-29): the blown-area rubrics
 (`crates/library/src/rubric/blown.rs`) give a "blown" issue in `frame_issues`
 (so acceptability is the weakest of soft and blown) and cap the rank's exposure
-sub-score. A frame without the measurement is not penalised. Every grade the
+sub-score. A frame without the measurement is not penalised.
+
+**Blown area in the raw** (`crates/library/src/rawclip.rs`, `rawcheck.rs`; JW,
+2026-08-30: "use raw if present otherwise jpg"). The camera's JPEG clips before
+the sensor, so the preview's blown area can condemn a frame that still has
+headroom in the raw. `rawclip::count_clipped` counts the photosites at 99.5% of
+the white level or more on the raw's sensor plane (`rawler::decode_file`, no
+demosaic, over the crop area), per CFA channel (R, G1, G2, B) and per 2x2 quad:
+**all** (every channel clipped: white with nothing to recover, what the rubric
+scores as blown) and **any** (at least one, usually green: reported, not
+scored, because highlight reconstruction rebuilds it from the other two), with
+the largest connected region of each on a 512 x 512 cell grid. Stored in the
+analysis record as the optional `raw_blown` (no `ANALYSIS_VERSION` bump):
+`measured` (this frame's own count), `inferred_clean` (from a named sibling),
+`likely_clipped` (from a named sibling; still judged on its preview) or
+`unavailable` (a JPEG, TIFF, DNG or other non-Bayer raw, or one rawler refuses:
+the preview is used, no error). `rawcheck::blown_for_scoring` picks what the
+issue, the rank's exposure cap and the Analysis rows use: the raw's when there
+is one, else the preview's, with its source, which the view's "Judged on" row,
+the row names ("(raw)", "(inferred from X)", "(preview)") and the issue text
+show. The raw numbers come from two places:
+
+- **The raw check chore** (`raw_check_collection`, started by `library_quality`
+  after it scores a collection, one per collection at a time, the
+  `rawcheck` task): only frames the preview flags (blown grade under 4); a
+  preview-clean frame is taken as raw-clean and never decoded. Per pile
+  (from the catalog) and per run at the same exposure (EV at ISO 100 from the
+  stored EXIF, within a third of a stop, so a bracket's frames are never mixed;
+  a frame without EXIF is on its own), the worst preview is checked first. A
+  clean raw makes every sibling with no more blown in its preview (total and
+  largest patch) `inferred_clean`; a clipped one makes siblings whose preview
+  grade is within 0.5 of it `likely_clipped`, and those are checked last.
+  Lowest priority: it decodes one frame at a time on its own one-thread,
+  lowest-priority pool (`raw_check_pool`; several rawler decodes at once were
+  slower in total on this machine, see DECISIONS 2026-08-30) and waits before
+  each while a grouping scan or any other analysis chore runs
+  (`wait_for_other_work`). After each round it publishes
+  `quality/stale`, and library.js re-reads the open collection's scores.
+- **Develop**: every raw `decode_raw` produces (an open or a decode-ahead) is
+  offered to `library_cmds::offer_raw_clip`, which counts it on its own
+  below-normal thread and stores it as `measured` (tens of ms against the
+  ~1.1 s decode). Send and forget over a one-slot channel: when it is busy the
+  frame is dropped (the chore checks it later if it needs to), so no open or
+  render waits.
+
+Every grade the
 Analysis view shows comes from a rubric (`crates/library/src/rubric`): a rubric
 takes a value with its unit and returns a 0-4 score, and holds no measurement. The
 exposure, contrast, colour and sharpness-ramp sub-scores (`rubric/tone.rs`,
@@ -514,7 +573,7 @@ or made at that moment (a file locked by another program).
 | Everything persistent (names, merges, splits, imports, flags, piles, recents, settings, develop edits, **per-photo camera info (EXIF) + develop-state analysis**) | `%APPDATA%\Storylight\catalog.slcat` (WAL SQLite; see docs/architecture/data.md) |
 | Flags + develop edits, mirrored for interop/recovery | `IMG_1234.xmp` sidecars next to each raw |
 | Thumbnail cache | `%LOCALAPPDATA%\Storylight\thumbs\<blake3>.jpg` |
-| Per-frame analysis (sharpness, develop-state stats, tone measurements, blown area, people and faces: measurements only, scored on read) | `%LOCALAPPDATA%\Storylight\analysis\<hash>.json` (the older `sharpness\<hash>.txt` is still read for frames measured before it) |
+| Per-frame analysis (sharpness, develop-state stats, tone measurements, blown area in the preview and the raw, people and faces: measurements only, scored on read) | `%LOCALAPPDATA%\Storylight\analysis\<hash>.json` (the older `sharpness\<hash>.txt` is still read for frames measured before it) |
 | Catalog backups / breadcrumb / label defaults | `catalog.slcat.bak1..3`, `library-root.txt`, `label-defaults.json` in `%APPDATA%\Storylight` |
 
 Events are keyed by `volume serial | first filename | start epoch`, deliberately

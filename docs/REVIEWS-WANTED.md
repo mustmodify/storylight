@@ -15,7 +15,7 @@ Code first; docs-only merges are lower priority.
 
 ## Code
 
-(none waiting)
+- `2bceff6`..the commit adding this line (wt/facerank, facerank builder sessions): the judged face's sharpness replaces the frame's in the rank; an eyes grade (MediaPipe Face Mesh + Blendshapes, new `crates/vision/src/facemesh.rs`) caps it, issue `eyes-closed`; RT-DETR optional (`ModelSet`, `TileTrigger`, `persons_searched`); head pitch stored; `RULES_VERSION` 2 (one re-measure per frame). Look hardest at `subjects.rs` (`measure_timed` eye pass, `open_pair`), `rank_parts`, the face crop in `facemesh.rs`. Not tried in the app.
 
 ## Reviewed, findings being fixed
 

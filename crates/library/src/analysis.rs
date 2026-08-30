@@ -105,6 +105,12 @@ pub(crate) struct Measured {
     /// Other models (a new id) try again.
     #[serde(default)]
     pub subjects_failed: Option<String>,
+    /// The blown area in the raw ([`crate::rawcheck`]): counted on this
+    /// frame's sensor data, inferred from a sibling, or unavailable. Written by
+    /// the raw check chore and by Develop's decode, never by `measure`. Like
+    /// `blown`, added without bumping `ANALYSIS_VERSION`.
+    #[serde(default)]
+    pub raw_blown: Option<crate::rawcheck::RawBlown>,
 }
 
 impl Default for Measured {
@@ -119,6 +125,7 @@ impl Default for Measured {
             blown: None,
             subjects: None,
             subjects_failed: None,
+            raw_blown: None,
         }
     }
 }
@@ -230,6 +237,26 @@ pub(crate) fn put_subjects(path: &Path, mut s: crate::subjects::Subjects) -> boo
     let _ = fs::create_dir_all(cache_dir());
     let Ok(bytes) = serde_json::to_vec(&m) else { return false };
     storylight_ingest::write_atomic(&record_file(path, mtime, len), &bytes).is_ok()
+}
+
+/// Set the frame's raw verdict to `raw` (`None` clears an inferred one). A
+/// verdict from the frame's own raw (measured, or unavailable) is replaced
+/// only by another of those: an inference never overwrites a measurement.
+/// `false` when the file can't be read.
+pub(crate) fn put_raw_blown(path: &Path, raw: Option<crate::rawcheck::RawBlown>) -> bool {
+    use crate::rawcheck::RawBlown;
+    let Some((mtime, len)) = stamp(path) else { return false };
+    let file = record_file(path, mtime, len);
+    let _claim = Claim::take(&file.to_string_lossy());
+    let mut m = read_record(&file).or_else(|| read_record(&old_record_file(path, mtime, len))).unwrap_or_default();
+    let own = |r: &Option<RawBlown>| matches!(r, Some(RawBlown::Measured { .. } | RawBlown::Unavailable));
+    if (own(&m.raw_blown) && !own(&raw)) || m.raw_blown == raw {
+        return true;
+    }
+    m.raw_blown = raw;
+    let _ = fs::create_dir_all(cache_dir());
+    let Ok(bytes) = serde_json::to_vec(&m) else { return false };
+    storylight_ingest::write_atomic(&file, &bytes).is_ok()
 }
 
 /// Whether `m` lacks detections by the models `id`: none stored, or some from
@@ -345,7 +372,7 @@ pub(crate) mod tests {
 
     /// A textured JPEG in its own folder, with the caches pointed at a
     /// throwaway folder too (never the app's).
-    fn frame(name: &str) -> PathBuf {
+    pub(crate) fn frame(name: &str) -> PathBuf {
         static ONCE: std::sync::Once = std::sync::Once::new();
         let root = std::env::temp_dir().join(format!("sl-analysis-test-{}", std::process::id()));
         ONCE.call_once(|| {
@@ -542,7 +569,7 @@ pub(crate) mod tests {
         assert_eq!(decodes_of(&p), 1, "a missing detector must not make every pass decode again");
         assert_eq!(again, first);
         let why = crate::subjects::availability().unwrap_err();
-        assert!(why.contains("STORYLIGHT_MODELS") && why.contains(crate::subjects::RTDETR_FILE), "{why}");
+        assert!(why.contains("STORYLIGHT_MODELS") && why.contains(crate::subjects::YUNET_FILE), "{why}");
         assert!(crate::tags::FrameTags::stored(&p.to_string_lossy(), None, None).people.is_empty());
     }
 
@@ -582,6 +609,36 @@ pub(crate) mod tests {
         let again = measure(&p, want);
         assert_eq!(decodes_of(&p), 2);
         assert_eq!(again.subjects.unwrap().models, id);
+    }
+
+    /// The face model alone, on a real photo: faces (and, with the eye models
+    /// beside it, eyes) are measured, people are not looked for and not
+    /// tagged. Ignored by default like the test above; run alone:
+    ///   STORYLIGHT_TEST_MODELS=<repo>\models cargo test -p storylight-library real_face_model_alone -- --ignored
+    #[test]
+    #[ignore]
+    fn real_face_model_alone_measures_faces_and_eyes_without_people() {
+        let models = PathBuf::from(std::env::var("STORYLIGHT_TEST_MODELS").expect("set STORYLIGHT_TEST_MODELS to the models folder"));
+        let src = std::env::var("STORYLIGHT_TEST_PERSON").unwrap_or_else(|_| "E:/Photography/2026/Witchy Photo Shoot with Jo/_T1A9103.CR3".into());
+        let p = frame("real-face-alone").with_file_name(Path::new(&src).file_name().unwrap());
+        fs::copy(&src, &p).unwrap();
+        let only = p.parent().unwrap().join("models-face-only");
+        fs::create_dir_all(&only).unwrap();
+        for f in [crate::subjects::YUNET_FILE, crate::subjects::FACEMESH_FILE, crate::subjects::BLENDSHAPES_FILE] {
+            fs::copy(models.join(f), only.join(f)).unwrap();
+        }
+        std::env::set_var("STORYLIGHT_MODELS", &only);
+        let set = crate::subjects::model_set().expect("the face model alone opens");
+        assert!(!set.person && set.eyes, "{set:?}");
+        let id = crate::subjects::availability().unwrap();
+        assert!(!id.contains("rtdetr"), "{id}");
+        let m = measure(&p, Want { subjects: true, ..ALL });
+        let s = m.subjects.as_ref().expect("measured");
+        assert!(!s.persons_searched && s.persons.is_empty());
+        assert!(!s.faces.is_empty(), "{s:?}");
+        assert!(s.faces[0].sharp.is_some() && s.faces[0].eyes.as_ref().is_some_and(|e| e.pitch.is_some()), "{:?}", s.faces[0]);
+        let tags = crate::tags::FrameTags::stored(&p.to_string_lossy(), None, None).people;
+        assert_eq!(tags, ["face"]);
     }
 
     /// Rewrite `p`'s record as one written before the tone measurement was

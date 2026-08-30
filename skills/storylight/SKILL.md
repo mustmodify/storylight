@@ -28,8 +28,18 @@ the Storylight repo.
     sharpness and blown highlights). This is what `min_score` filters on. Its thresholds are fitted
     to detailed subjects: fog, haze, sky, and shallow depth of field or a blurred
     foreground can grade D/F while the subject is sharp. Judge with your eyes.
+    Blown highlights are judged on the raw once it has been checked (every colour
+    channel clipped on the sensor), otherwise on the camera's JPEG preview, which
+    clips first: a preview-blown frame can still have a stop left in the raw. Raw
+    checks run in the background for frames the preview flags (the worst frame of
+    each pile and exposure first; its siblings get an inference that names its
+    source frame), and for any frame opened in Develop. `get_frame_analysis` says
+    which one a frame is judged on; until its raw is checked, a blown grade may be
+    too harsh.
   - *rank_score* = "which of these usable frames is best?" - sharpness .60,
-    exposure .20, contrast .12, colour .08. Only for ordering a burst.
+    exposure .20, contrast .12, colour .08. Only for ordering a burst. With a
+    judged face, the sharpness is the face's, and closed eyes cap it (a blink
+    sinks the frame); lids lowered to look down read as closed too.
 
 ## The tools
 
@@ -68,10 +78,11 @@ Tags only exist after the collection has been opened in the app once.
 2. **Cull bursts.** `rank_stack` per pile orders frames by sharpness and tone
    and marks near-ties (within 0.05 - noise) as `[tied for top]`. For
    landscapes and still subjects its winner is a good default. **For people
-   and events, expression and gesture decide** - the score can't see them
-   (no faces model yet), and in a real cull its winner disagreed with a
-   photographer's eye in 4 of 5 piles; use it to break ties between moments
-   you already like. It is slow cold (~1-1.5 s per frame; a 40-frame pile can
+   and events, expression and gesture decide** - the score sees the main
+   face's sharpness and whether its eyes look closed (issue `eyes-closed`),
+   not expression or the moment; before faces counted, its winner disagreed
+   with a photographer's eye in 4 of 5 piles. Use it to break ties between
+   moments you already like, and to drop blinks. It is slow cold (~1-1.5 s per frame; a 40-frame pile can
    take a minute), so rank the piles you care about, not all of them.
 3. **Check finalists.** `get_frame_metrics` on the chosen filenames. Its
    acceptability grade is sharpness-only and **misreads two kinds of photo**:

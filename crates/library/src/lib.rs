@@ -10,6 +10,10 @@ mod analysis;
 pub mod subjects;
 mod blown;
 pub use blown::{blown_probe, BlownArea};
+mod rawclip;
+pub use rawclip::{count_clipped, raw_clip_probe, RawClip};
+pub mod rawcheck;
+pub use rawcheck::{raw_check_collection, store_raw_clip, PlanFrame, RawCheckReport};
 pub mod rubric;
 pub mod presenter;
 pub mod sheet;
@@ -351,6 +355,25 @@ fn chore_pool() -> &'static rayon::ThreadPool {
     })
 }
 
+/// The raw check's pool ([`rawcheck`]): one thread at the lowest OS priority.
+/// rawler decodes a CR3's tiles in parallel on the calling pool, and on this
+/// machine (6 cores, 12 threads) several raw decodes at once were slower in
+/// total than one at a time: 20 cold R5 frames took 1.64 s each on one
+/// thread, 1.20 s on two and 3.14 s on five (2026-08-30, the `raw_clip_probe`
+/// example). One thread is also the gentlest neighbour.
+fn raw_check_pool() -> &'static rayon::ThreadPool {
+    use std::sync::OnceLock;
+    static POOL: OnceLock<rayon::ThreadPool> = OnceLock::new();
+    POOL.get_or_init(|| {
+        rayon::ThreadPoolBuilder::new()
+            .num_threads(1)
+            .thread_name(|_| "sl-raw-check".into())
+            .start_handler(|_| lowest_current_thread_priority())
+            .build()
+            .expect("raw check pool")
+    })
+}
+
 /// How many grouping scans are running. The user is waiting for those piles,
 /// so the analysis chores pause between frames while this is above zero.
 static SCANS_RUNNING: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
@@ -375,6 +398,35 @@ impl Drop for ScanRunning {
 /// very scan it waits for.
 fn wait_for_scans() {
     while SCANS_RUNNING.load(std::sync::atomic::Ordering::SeqCst) > 0 {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+}
+
+/// How many analysis chores (the post-import pass, the stats and quality
+/// passes) are running. The raw check ([`rawcheck`]) is the lowest of the
+/// chores and waits for these too.
+static CHORES_RUNNING: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+struct ChoreRunning;
+
+impl ChoreRunning {
+    fn start() -> ChoreRunning {
+        CHORES_RUNNING.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        ChoreRunning
+    }
+}
+
+impl Drop for ChoreRunning {
+    fn drop(&mut self) {
+        CHORES_RUNNING.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+/// Wait while a grouping scan or any other analysis chore runs: for the raw
+/// check, which yields to all of them. Called off the chore pool, between
+/// batches: a pool thread parked here would hold up the chore it waits for.
+fn wait_for_other_work() {
+    while SCANS_RUNNING.load(std::sync::atomic::Ordering::SeqCst) > 0 || CHORES_RUNNING.load(std::sync::atomic::Ordering::SeqCst) > 0 {
         std::thread::sleep(std::time::Duration::from_millis(50));
     }
 }
@@ -1200,6 +1252,7 @@ pub fn image_stats_under(
     if todo.is_empty() {
         return Vec::new();
     }
+    let _chore = ChoreRunning::start();
     chore_pool().install(|| {
         todo.par_iter()
             .filter_map(|p| {
@@ -1227,6 +1280,7 @@ pub fn analyse_folder(dir: &str) -> usize {
         .map(|e| e.into_path())
         .collect();
     let want = analysis::Want { sharp: true, stats: true, tone: true, blown: true, subjects: true };
+    let _chore = ChoreRunning::start();
     chore_pool().install(|| {
         paths.par_iter().for_each(|p| {
             wait_for_scans();
@@ -1320,12 +1374,33 @@ const RANK_W_COLOR: f32 = 0.08;
 /// ([`analysis::Measured::tone_scores`]).
 fn rank_parts(m: &analysis::Measured) -> (f32, f32, f32, f32, f32) {
     use rubric::Rubric;
-    let sharp = m.sharp.map(|s| rubric::sharpness::SharpnessRamp.judge(s.best_region).unit_interval()).unwrap_or(0.5);
+    let face = m.subjects.as_ref().and_then(rubric::face::judged);
+    // With a judged face, the sharpness that ranks the frame is the face's
+    // (`FaceSharpnessRank`): in a burst of a person, the frame to keep is the
+    // one with the face in focus, not the one with the sharpest background. It
+    // replaces the whole-frame value rather than adding a term, so no weight
+    // changes. A frame without a judged face, or whose face sharpness wasn't
+    // measured, ranks on the whole frame as before.
+    let sharp = face
+        .and_then(|f| f.sharp)
+        .map(|v| rubric::face::FaceSharpnessRank.judge(v).unit_interval())
+        .or_else(|| m.sharp.map(|s| rubric::sharpness::SharpnessRamp.judge(s.best_region).unit_interval()))
+        .unwrap_or(0.5);
+    // Closed eyes spoil the face the way blown highlights spoil the exposure,
+    // so the eyes' grade caps the sharpness sub-score (on the same 0..1 scale)
+    // as blown caps exposure: never raised, and a face without a trusted eye
+    // reading (no eye models, a face the mesh couldn't follow) is unchanged.
+    let sharp = match face.and_then(rubric::face::eyes_score) {
+        Some(s) => sharp.min(s.unit_interval()),
+        None => sharp,
+    };
     let (exposure, contrast, color) = m.tone_scores().unwrap_or((0.6, 0.5, 0.4));
     // A blown area is an exposure failure, so the exposure sub-score can't be
     // better than the blown-area score on the same 0..1 scale. It never raises
     // the sub-score, and a frame whose blown area isn't measured is unchanged.
-    let exposure = match m.blown.as_ref().map(rubric::blown::score_area) {
+    // The raw's blown area when there is one, else the preview's
+    // (`rawcheck::blown_for_scoring`).
+    let exposure = match rawcheck::blown_for_scoring(m).map(|(a, _)| rubric::blown::score_area(&a)) {
         Some(s) => exposure.min(s.get() / 4.0),
         None => exposure,
     };
@@ -1364,6 +1439,91 @@ mod rank_tests {
         let sum = RANK_W_SHARP + RANK_W_EXPOSURE + RANK_W_CONTRAST + RANK_W_COLOR;
         assert!((sum - 1.0).abs() < 1e-6, "weights must sum to 1; got {sum}");
     }
+
+    fn frame(best_region: f64) -> analysis::Measured {
+        analysis::Measured { sharp: Some(Sharpness { overall: best_region / 2.0, best_region }), tone: Some((0.8, 0.6, 0.5)), ..Default::default() }
+    }
+
+    fn face(sharp: f64, eyes: Option<subjects::Eyes>) -> subjects::Face {
+        subjects::Face {
+            rect: subjects::Rect { x1: 0.4, y1: 0.2, x2: 0.5, y2: 0.35 },
+            score: 0.9,
+            landmarks: None,
+            tiled: false,
+            px: (800, 800),
+            luma: Some(140.0),
+            vs_rest_ev: Some(0.0),
+            spread_ev: Some(2.0),
+            left_right_ev: Some(0.0),
+            top_bottom_ev: Some(0.0),
+            sharp: Some(sharp),
+            eyes,
+        }
+    }
+
+    fn with_face(mut m: analysis::Measured, f: subjects::Face, persons_searched: bool) -> analysis::Measured {
+        m.subjects = Some(subjects::Subjects {
+            models: "test".into(),
+            provider: "cpu".into(),
+            preview_px: (8192, 5464),
+            persons: vec![],
+            faces: vec![f],
+            tiled: false,
+            persons_searched,
+        });
+        m
+    }
+
+    fn eyes(blink: f32) -> Option<subjects::Eyes> {
+        Some(subjects::Eyes { mesh_face: 1.0, blink: [blink, blink], look_down: [0.0; 2], aspect: [0.3; 2], pitch: None })
+    }
+
+    /// The burst JW described: frame A has the sharper background, frame B the
+    /// face in focus. On the whole frame A wins; with the face judged, B does.
+    #[test]
+    fn face_sharpness_changes_the_burst_winner() {
+        let (a, b) = (frame(900.0), frame(400.0));
+        assert!(rank_parts(&a).4 > rank_parts(&b).4, "whole frame: A's background wins");
+        let (a, b) = (with_face(a, face(20.0, None), true), with_face(b, face(500.0, None), true));
+        assert!(rank_parts(&b).4 > rank_parts(&a).4, "face judged: B's sharp face wins ({} vs {})", rank_parts(&b).4, rank_parts(&a).4);
+    }
+
+    #[test]
+    fn closed_eyes_sink_a_frame_below_its_open_eyed_twin() {
+        let open = with_face(frame(500.0), face(500.0, eyes(0.1)), true);
+        let shut = with_face(frame(500.0), face(500.0, eyes(0.9)), true);
+        let unread = with_face(frame(500.0), face(500.0, None), true);
+        assert_eq!(rank_parts(&open).4, rank_parts(&unread).4, "open eyes cost nothing");
+        assert!(rank_parts(&shut).4 < rank_parts(&open).4 - 1.0, "{} vs {}", rank_parts(&shut).4, rank_parts(&open).4);
+        assert_eq!(rank_parts(&shut).0, 0.0, "the face sub-score is capped at the eyes' grade");
+        assert!(issues_of(&shut).iter().any(|i| i.kind == "eyes-closed"));
+        assert!(!issues_of(&open).iter().any(|i| i.kind == "eyes-closed"));
+    }
+
+    /// Without a judged face the rank is exactly the old whole-frame one.
+    #[test]
+    fn no_face_ranks_as_before() {
+        use rubric::Rubric;
+        let m = frame(500.0);
+        let old = (RANK_W_SHARP * rubric::sharpness::SharpnessRamp.judge(500.0).unit_interval() + RANK_W_EXPOSURE * 0.8 + RANK_W_CONTRAST * 0.6 + RANK_W_COLOR * 0.5) * 4.0;
+        assert_eq!(rank_parts(&m).4, old);
+        // A face too small to judge changes nothing either.
+        let mut tiny = face(5.0, eyes(0.9));
+        tiny.rect = subjects::Rect { x1: 0.4, y1: 0.2, x2: 0.41, y2: 0.21 };
+        assert_eq!(rank_parts(&with_face(frame(500.0), tiny, true)).4, old);
+    }
+
+    /// A record made without the person model (no persons, not searched) ranks
+    /// and is judged on its face exactly like one made with it that found no
+    /// person: absent person data costs nothing.
+    #[test]
+    fn no_person_model_costs_nothing() {
+        let with = with_face(frame(500.0), face(300.0, eyes(0.1)), true);
+        let without = with_face(frame(500.0), face(300.0, eyes(0.1)), false);
+        assert_eq!(rank_parts(&with).4, rank_parts(&without).4);
+        let kinds = |m: &analysis::Measured| issues_of(m).into_iter().map(|i| i.kind).collect::<Vec<_>>();
+        assert_eq!(kinds(&with), kinds(&without));
+    }
 }
 
 /// All issues detected for one frame: softness, blown area, and the light and
@@ -1394,17 +1554,19 @@ fn issues_of(m: &analysis::Measured) -> Vec<Issue> {
         }
     }
     // Blown highlights: only when the area was measured; a frame without the
-    // measurement is not penalised.
-    if let Some(a) = m.blown.as_ref() {
-        let score = rubric::blown::score_area(a).get();
+    // measurement is not penalised. The raw's area when there is one, else
+    // the preview's, and the detail says which.
+    if let Some((a, source)) = rawcheck::blown_for_scoring(m) {
+        let score = rubric::blown::score_area(&a).get();
         if score < 4.0 {
             issues.push(Issue {
                 kind: "blown".into(),
                 score,
                 detail: format!(
-                    "{:.1}% of the frame is blown, the largest patch {:.1}%",
+                    "{:.1}% of the frame is blown, the largest patch {:.1}%; measured on the {}",
                     a.blown * 100.0,
-                    a.largest_blown * 100.0
+                    a.largest_blown * 100.0,
+                    source.short()
                 ),
             });
         }
@@ -1467,6 +1629,9 @@ fn subject_issues(s: &subjects::Subjects) -> Vec<Issue> {
         if let (Some(score), Some(v)) = (g.sharp, f.sharp) {
             push("face-soft", score, format!("the face's sharpness is {v:.0} (variance of Laplacian)"));
         }
+        if let (Some(score), Some(b)) = (rubric::face::eyes_score(f), f.eyes.as_ref().and_then(rubric::face::blink_of)) {
+            push("eyes-closed", score, format!("the eyes look closed (blink {b:.2} of 1); lids lowered to look down read the same"));
+        }
     }
     out
 }
@@ -1511,6 +1676,7 @@ pub fn collection_quality_progress(
         .map(|e| e.into_path())
         .collect();
 
+    let _chore = ChoreRunning::start();
     chore_pool().install(|| {
         paths
             .par_iter()

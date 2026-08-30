@@ -13,7 +13,7 @@
 //! (docs/DECISIONS-TO-REVIEW.md, 2026-08-29 people and faces in analysis).
 
 use super::{Quantity, Rubric, Score, Unit};
-use crate::subjects::{Face, Subjects};
+use crate::subjects::{Eyes, Face, Subjects};
 
 /// Linear from 4 at `good` to 0 at `bad` (either direction), flat outside.
 fn ramp(x: f64, good: f64, bad: f64) -> Score {
@@ -70,6 +70,28 @@ pub const SPREAD_BAD: f64 = 7.0;
 /// soft wholesale; tentative.
 pub const SHARP_GOOD: f64 = 30.0;
 pub const SHARP_BAD: f64 = 5.0;
+
+/// The rank's face sharpness sub-score (`crate::rank_parts`): a log ramp from 0
+/// at [`SHARP_BAD`] (the plainly blurred faces) to 4 at [`RANK_SHARP_TOP`], the
+/// whole-frame rank ramp's top (`rubric::sharpness::SharpnessRamp`), so it
+/// keeps separating faces that are all sharp enough to pass [`FaceSharpness`]
+/// (Witchy's median face is 430, Gertrude's 79; [`SHARP_GOOD`]'s 30 would
+/// flatten both shoots to 4).
+pub const RANK_SHARP_TOP: f64 = 800.0;
+
+/// An eye reading is judged only when Face Mesh was at least this sure its crop
+/// held a face. In the eye trial (docs/design/eye-state-trial.md) every crop
+/// under it was a face turned or tilted too far for the mesh, half hidden, or
+/// not a face, and its blink values were noise (0.74 and 0.98 on two non-faces).
+pub const MIN_MESH_FACE: f32 = 0.5;
+
+/// Eyes: 4 while the more-closed eye's `eyeBlink` is at most `BLINK_OPEN`, 0
+/// from `BLINK_SHUT`, linear between. In the trial's 48 hand-labelled faces
+/// the open eyes read 0.01-0.48 and every face read 0.5 or more had its lids
+/// down: 11 of 17 closed, and 8 of 11 looking down with the lids lowered
+/// (the two read alike, 0.48-0.81; see [`EyesOpen`]).
+pub const BLINK_OPEN: f64 = 0.5;
+pub const BLINK_SHUT: f64 = 0.7;
 
 pub struct FaceBrightness;
 
@@ -147,6 +169,53 @@ impl Rubric for FaceSharpness {
     }
 }
 
+/// [`FaceSharpness`] stretched for ranking: see [`RANK_SHARP_TOP`].
+pub struct FaceSharpnessRank;
+
+impl Rubric for FaceSharpnessRank {
+    fn id(&self) -> &'static str {
+        "face-sharpness-rank"
+    }
+    fn unit(&self) -> Unit {
+        Unit::LaplacianVariance
+    }
+    fn judge(&self, v: f64) -> Score {
+        let (lo, hi) = (SHARP_BAD.ln(), RANK_SHARP_TOP.ln());
+        let t = ((v.max(1.0).ln() - lo) / (hi - lo)).clamp(0.0, 1.0);
+        Score::new((4.0 * t) as f32)
+    }
+}
+
+/// Whether the eyes are open, from the more-closed eye's blink coefficient.
+/// It reads lids, not gaze: a look down far enough to lower the lids reads
+/// like closed eyes (the blendshapes' look-down values are as high on closed
+/// eyes as on lowered ones, so they can't tell them apart), and so does a
+/// squint. A face the mesh couldn't follow gets no reading ([`eyes_score`]).
+pub struct EyesOpen;
+
+impl Rubric for EyesOpen {
+    fn id(&self) -> &'static str {
+        "eyes-open"
+    }
+    fn unit(&self) -> Unit {
+        Unit::BlinkCoefficient
+    }
+    fn judge(&self, v: f64) -> Score {
+        ramp(v.max(BLINK_OPEN), BLINK_OPEN, BLINK_SHUT)
+    }
+}
+
+/// The more-closed eye's blink coefficient, when the reading can be trusted
+/// (Face Mesh at least [`MIN_MESH_FACE`] sure of the face).
+pub fn blink_of(e: &Eyes) -> Option<f32> {
+    (e.mesh_face >= MIN_MESH_FACE).then(|| e.blink[0].max(e.blink[1]))
+}
+
+/// The eyes' grade for a face, `None` without a trusted reading.
+pub fn eyes_score(f: &Face) -> Option<Score> {
+    f.eyes.as_ref().and_then(blink_of).and_then(|b| EyesOpen.score(Quantity::new(b as f64, Unit::BlinkCoefficient)))
+}
+
 /// The face the frame is judged on: the largest with a confidence of at least
 /// [`MIN_FACE_SCORE`], if it is at least [`MIN_FACE_HEIGHT`] of the frame's
 /// height.
@@ -211,7 +280,41 @@ mod tests {
             left_right_ev: Some(0.2),
             top_bottom_ev: Some(0.0),
             sharp: Some(200.0),
+            eyes: None,
         }
+    }
+
+    fn eyes(blink: [f32; 2], mesh_face: f32) -> Option<Eyes> {
+        Some(Eyes { mesh_face, blink, look_down: [0.0; 2], aspect: [0.3; 2], pitch: None })
+    }
+
+    #[test]
+    fn open_eyes_score_four_and_closed_ones_zero_judged_on_the_more_closed_eye() {
+        let mut f = face();
+        assert_eq!(eyes_score(&f), None, "no reading, no grade");
+        f.eyes = eyes([0.05, 0.48], 1.0);
+        assert_eq!(eyes_score(&f), Some(Score::MAX));
+        f.eyes = eyes([0.05, 0.8], 1.0);
+        assert_eq!(eyes_score(&f), Some(Score::MIN), "one closed eye is a closed-eye frame");
+        f.eyes = eyes([0.6, 0.6], 1.0);
+        let mid = eyes_score(&f).unwrap().get();
+        assert!(mid > 0.0 && mid < 4.0, "{mid}");
+    }
+
+    #[test]
+    fn a_reading_the_mesh_was_unsure_of_is_not_judged() {
+        let mut f = face();
+        f.eyes = eyes([0.98, 0.98], MIN_MESH_FACE - 0.01);
+        assert_eq!(eyes_score(&f), None);
+        assert_eq!(EyesOpen.score(Quantity::new(0.9, Unit::SubScore)), None, "a sub-score is not a blink coefficient");
+    }
+
+    #[test]
+    fn the_rank_face_ramp_keeps_separating_faces_the_acceptability_ramp_calls_sharp() {
+        let r = |v: f64| FaceSharpnessRank.judge(v).get();
+        assert_eq!(FaceSharpness.judge(100.0), FaceSharpness.judge(400.0), "both 4 for acceptability");
+        assert!(r(100.0) < r(400.0) && r(400.0) < 4.0);
+        assert_eq!((r(SHARP_BAD), r(RANK_SHARP_TOP)), (0.0, 4.0));
     }
 
     #[test]
@@ -252,7 +355,7 @@ mod tests {
 
     #[test]
     fn a_small_face_is_not_judged() {
-        let mut s = Subjects { models: "m".into(), provider: "cpu".into(), preview_px: (100, 100), persons: vec![], faces: vec![face()], tiled: false };
+        let mut s = Subjects { models: "m".into(), provider: "cpu".into(), preview_px: (100, 100), persons: vec![], faces: vec![face()], tiled: false, persons_searched: true };
         assert!(judged(&s).is_some());
         s.faces[0].rect = Rect { x1: 0.4, y1: 0.2, x2: 0.41, y2: 0.2 + MIN_FACE_HEIGHT * 0.5 };
         assert!(judged(&s).is_none());
@@ -263,7 +366,7 @@ mod tests {
     #[test]
     fn an_unsure_face_is_passed_over_for_a_confident_one() {
         let hand = Face { score: MIN_FACE_SCORE - 0.08, rect: Rect { x1: 0.1, y1: 0.1, x2: 0.5, y2: 0.6 }, ..face() };
-        let s = Subjects { models: "m".into(), provider: "cpu".into(), preview_px: (100, 100), persons: vec![], faces: vec![hand, face()], tiled: false };
+        let s = Subjects { models: "m".into(), provider: "cpu".into(), preview_px: (100, 100), persons: vec![], faces: vec![hand, face()], tiled: false, persons_searched: true };
         assert_eq!(judged(&s).unwrap().score, 0.9);
     }
 
