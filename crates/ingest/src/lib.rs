@@ -1318,9 +1318,20 @@ pub fn delete_verified_from_card(shots: &[Shot], dest_dir: &Path) -> CardDelete 
     let listing: HashSet<String> = fs::read_dir(dest_dir)
         .map(|d| d.filter_map(|e| e.ok()).map(|e| e.file_name().to_string_lossy().to_lowercase()).collect())
         .unwrap_or_default();
+    // A path inside the imported folder is the library's own copy, not the
+    // card's: it would "verify" against itself and be deleted. Never.
+    let dest_canon = fs::canonicalize(dest_dir).ok();
+    let in_dest = |p: &Path| match (fs::canonicalize(p).ok(), dest_canon.as_ref()) {
+        (Some(p), Some(d)) => p.starts_with(d),
+        _ => false,
+    };
     let mut out = CardDelete::default();
     for s in shots {
         let src = Path::new(&s.path);
+        if in_dest(src) {
+            out.missing.push(s.filename.clone());
+            continue;
+        }
         let mut src_hash = None;
         let has_copy = (1..=MAX_SLOT).any(|n| {
             let name = slot_name(&s.filename, n);
@@ -2100,6 +2111,23 @@ mod card_delete_tests {
         assert_eq!(delete_verified_from_card(&[a.clone()], &dest.join("gone")).deleted, 0, "folder missing");
         assert!(Path::new(&a.path).exists());
         fs::remove_dir_all(&card).ok();
+        fs::remove_dir_all(&dest).ok();
+    }
+
+    /// A path that is not on the card at all, the library's own copy, would
+    /// "verify" against itself. It must never be deleted.
+    #[test]
+    fn a_path_inside_the_imported_folder_is_never_deleted() {
+        let dest = scratch("self");
+        let copy = shot(&dest, "IMG_0001.CR3", b"the only copy");
+        let r = delete_verified_from_card(&[copy.clone()], &dest);
+        assert_eq!(r.deleted, 0, "{r:?}");
+        assert_eq!(r.missing, vec!["IMG_0001.CR3".to_string()]);
+        assert_eq!(fs::read(&copy.path).unwrap(), b"the only copy");
+        // Also by a different spelling of the same path.
+        let alt = Shot { path: format!("{}/./IMG_0001.CR3", dest.to_string_lossy()), ..copy.clone() };
+        assert_eq!(delete_verified_from_card(&[alt], &dest).deleted, 0);
+        assert!(Path::new(&copy.path).exists());
         fs::remove_dir_all(&dest).ok();
     }
 
