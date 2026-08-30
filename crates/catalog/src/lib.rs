@@ -402,6 +402,19 @@ impl CatalogTx<'_> {
             .unwrap_or(0))
     }
 
+    /// The members (bare filenames) of collection `coll` that have no photo
+    /// row, i.e. are no longer there. Restoring a pile that names one would
+    /// create a row, and a phantom frame, for a file that is gone.
+    pub fn members_missing<'a>(&self, coll: i64, files: impl IntoIterator<Item = &'a String>) -> Result<Vec<String>> {
+        let mut missing = Vec::new();
+        for f in files {
+            if photo_id_if_any(&self.tx, coll, f)?.is_none() {
+                missing.push(f.clone());
+            }
+        }
+        Ok(missing)
+    }
+
     /// Is there a photo row at `path`? Undo checks it, so that reversing a flag
     /// never creates a row (and a phantom frame) for a photo that is not there.
     pub fn photo_exists(&self, path: &str) -> Result<bool> {
@@ -2141,10 +2154,9 @@ impl Catalog {
     }
 
     /// The KEPT piles of one collection (user-curated: named, merged, split,
-    /// carved), which a scan applies over a fresh clustering. Draft piles are
-    /// the previous clustering's suggestion; applying them as authoritative
-    /// makes a re-scan reproduce them instead of re-clustering, and writes no
-    /// drafts, which deletes the old ones.
+    /// carved), which a scan applies over a fresh clustering. Drafts are left
+    /// out on purpose: they are the previous clustering's suggestion, and the
+    /// scan re-derives and re-saves them.
     pub fn kept_piles_for(&self, collection: &str) -> Result<Vec<ing::GroupingPile>> {
         let all = self.piles_query_where(Some(collection), true)?;
         Ok(all)
@@ -2185,7 +2197,7 @@ impl Catalog {
         for f in files {
             let old = pathkey::canon(&pathkey::join(&source_path, f));
             let new = pathkey::canon(&pathkey::join(&dest_path, f));
-            let photo: Option<(i64, f64)> = tx
+            let photo: Option<(i64, Option<f64>)> = tx
                 .query_row("SELECT id, edited_at FROM photos WHERE path=?1", [&old], |r| Ok((r.get(0)?, r.get(1)?)))
                 .optional()?;
             if let Some((id, edited_at)) = photo {
@@ -2198,7 +2210,9 @@ impl Catalog {
                 // include edited_at, so this does not fire it again), or a pending
                 // Lightroom change in the sidecar we carried would lose its
                 // freshness check and be overwritten.
-                tx.execute("UPDATE photos SET edited_at=?2 WHERE id=?1", params![id, edited_at])?;
+                if let Some(edited_at) = edited_at {
+                    tx.execute("UPDATE photos SET edited_at=?2 WHERE id=?1", params![id, edited_at])?;
+                }
                 tx.execute("DELETE FROM entries WHERE child_kind='photo' AND child_id=?1", [id])?;
             }
             tx.execute("UPDATE develop_edits SET path=?2 WHERE path=?1", params![old, new])?;
@@ -2207,13 +2221,16 @@ impl Catalog {
             // history entries that name its path, and its Develop history scope.
             // Left behind, an undo would write to the old path.
             tx.execute("UPDATE OR IGNORE last_change SET path=?2 WHERE path=?1", params![old, new])?;
+            // Matched as whole JSON strings (quoted), so `img_1.tif` never touches
+            // `img_1.tiff`; and the Develop scope by its exact name.
+            let (q_old, q_new) = (format!("\"{old}\""), format!("\"{new}\""));
             tx.execute(
                 "UPDATE history SET scope=?2, changes=replace(changes, ?3, ?4) WHERE scope=?1",
-                params![format!("image:{old}"), format!("image:{new}"), old, new],
+                params![format!("image:{old}"), format!("image:{new}"), q_old, q_new],
             )?;
             tx.execute(
-                "UPDATE history SET changes=replace(changes, ?1, ?2) WHERE instr(changes, ?1) > 0",
-                params![old, new],
+                "UPDATE history SET changes=replace(changes, ?1, ?2) WHERE scope='library' AND instr(changes, ?1) > 0",
+                params![q_old, q_new],
             )?;
             // The source's cover must not name a photo that is no longer there.
             if let Some(src) = src_id {
