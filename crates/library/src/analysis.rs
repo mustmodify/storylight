@@ -240,7 +240,7 @@ pub(crate) fn measure(path: &Path, want: Want) -> Measured {
     }
     // Tone comes from the thumbnail, so a cached thumbnail answers it without
     // touching the file. A record holding only the old scores is measured too.
-    let need_tone = want.tone && m.tone_measure.is_none() && m.tone.is_none(); // BREAK-FIRST
+    let need_tone = want.tone && m.tone_measure.is_none();
     let mut thumb = if need_tone { storylight_ingest::thumbnail_cache_try(&canon, THUMB_PX) } else { None };
 
     // Subjects need measuring when the detectors are available and the record

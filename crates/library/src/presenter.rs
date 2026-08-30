@@ -208,7 +208,7 @@ pub(crate) fn presenters() -> Vec<Box<dyn SectionPresenter>> {
     vec![
         Box::new(Tags),
         Box::new(Light),
-        // BREAK-FIRST Box::new(Tone),
+        Box::new(Tone),
         Box::new(Detail),
         Box::new(Colour),
         Box::new(SubjectsSummary),
