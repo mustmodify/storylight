@@ -33,10 +33,24 @@ git worktree add C:\Users\jw\storylight-wt\<name> -b wt/<name> main
   first `cargo build` / `cargo test` compiles every dependency, about
   **13 minutes** (2026-08-23). Say so up front. Don't point the worktree at
   the main `target/`, because JW's running exe locks files in it. A docs-only
-  change needs no build. A shared compiler cache doesn't shorten it: sccache
-  was measured on 2026-08-29 and gets **0 hits in a new worktree** (it keys on
-  rustc's working directory, which is the worktree), so it is installed but
-  not switched on (docs/DECISIONS-TO-REVIEW.md).
+  change needs no build.
+- **sccache is on** (JW, 2026-08-29): the repo's `.cargo/config.toml` sets it
+  as the rustc wrapper, so every checkout and worktree uses it. Measured
+  `cargo test -j 2 -p storylight -p storylight-mcp`-sized builds: a rebuild
+  in the same worktree with a fresh `target/` took 300 s against 662 s cold
+  (88% hits). Across worktrees the two measurements disagree: one fresh
+  worktree got 0 hits (629 s, 2026-08-29 devmode), the next got 312 hits of
+  461 (68%, 529 s including the tests, devfollowup), and why is not known.
+  So plan for a new worktree's first build to be cold, and be glad if it
+  isn't. One server per user serves every build; the first build starts it. **If cargo stops with "could not execute process
+  `sccache rustc -vV` (never executed) ... program not found"**, sccache is
+  not installed: `cargo install --locked sccache --no-default-features`
+  (into `~\.cargo\bin`). To build once without it, set `RUSTC_WRAPPER` to an
+  empty string. The cache is `%LOCALAPPDATA%\Mozilla\sccache\cache`, capped
+  at sccache's default 10 GiB (oldest entries go first); set
+  `SCCACHE_CACHE_SIZE` before the server starts to change it. Don't set
+  `CARGO_INCREMENTAL=0`: workspace crates stay incremental (sccache passes
+  them through), only dependencies come from the cache.
 - **Prune `target/`**: `cargo sweep --time 14` (installed) deletes build
   products unused for 14 days; `scripts/build.ps1` runs it after a build.
 - **Our own tooling obeys principle 2 too.** JW is using this machine while we
@@ -92,9 +106,15 @@ The build lease replaces the cargo slot below for sessions that use it. It is
 advisory (the app runs no builds) and works like the slot: `max concurrent
 builds` (a setting, default 1, at most 3) leases hold at once; the rest wait
 first come, first served, and start holding by themselves when a place frees
-up, so poll `dev_list_build_lease` and build only once yours says
-`holding`. A holding lease lapses at its estimate; renew it with a new
-`estimate_min` before every cargo command. **Until JW retires `chat.txt`,
+up, so poll `dev_list_build_lease {agent: <you>}` and build only once yours
+says `holding`. A holding lease lapses at its estimate (`expired`); renew it
+with a new `estimate_min` before every cargo command. A waiting lease whose
+agent hasn't checked in for **an hour** (JW, 2026-08-29) ends `timed_out`
+and is never promoted; checking in is any `dev_` call that names you as its
+`agent` (polling the queue with `agent`, renewing, a status, a claim);
+`dev_list_status` and `dev_list_claim` only filter by `agent`, so they don't
+count. `expired`,
+`timed_out` and `released` are final; queue again with a new lease. **Until JW retires `chat.txt`,
 also post the lease on the board** (`TAKING CARGO SLOT (lease <id>, ...)` /
 `CARGO SLOT FREE`), and read the board as well as the lease list before
 building, because a session without the dev tools only sees the board.

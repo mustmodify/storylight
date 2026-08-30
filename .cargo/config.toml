@@ -1,0 +1,12 @@
+# Cargo settings for every checkout and worktree of this repo.
+#
+# sccache caches rustc's output (JW, 2026-08-29: on, committed, so no session
+# forgets it). A fresh target/ in the same worktree refills in about half the
+# time; a new worktree's first build may or may not get hits (CONTRIBUTING
+# section 1 has the numbers). One sccache server per user serves every build;
+# the first rustc call starts it. Missing sccache stops the
+# build with "could not execute process `sccache ...`": install it with
+#   cargo install --locked sccache --no-default-features
+# (CONTRIBUTING section 1).
+[build]
+rustc-wrapper = "sccache"

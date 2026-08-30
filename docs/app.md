@@ -6,6 +6,8 @@ where the sharp edges are. Written for whoever — human or model — picks this
 next.
 
 **Run it:** `cargo build -p storylight` then `target/debug/storylight.exe`.
+The repo's `.cargo/config.toml` builds through sccache, so it must be installed
+(`cargo install --locked sccache --no-default-features`; CONTRIBUTING 1).
 There is no `tauri dev` step; the UI is plain HTML/JS in `ui/`, embedded into
 the binary at compile time, so **a UI-only change still needs a rebuild**, and a
 rebuild fails with "Access is denied" while the app is running — kill it first.
@@ -242,7 +244,9 @@ as "assistant" there. All hosted in the running app (`app/src-tauri/src/mcp.rs`)
 **Developer mode** (Settings > Advanced, off by default; 2026-08-29) adds `dev_`
 tools for the Claude sessions building Storylight: the repo's todo list (which
 replaced TODO.md, ids kept), claims on todos, status updates, the build lease
-and schema-number claims, with JW's rules enforced (CONTRIBUTING section 2).
+and schema-number claims, with JW's rules enforced (CONTRIBUTING section 2;
+a waiting build lease whose agent goes an hour without a `dev_` call naming it ends
+`timed_out`).
 While it is off they are neither listed nor callable. Their data is a separate
 SQLite file, `storylight-dev.sqlite` in the repo's `.git` folder, never the
 photo catalog (`app/src-tauri/src/devtools.rs`). Not yet tried in the app.
