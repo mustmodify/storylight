@@ -1033,6 +1033,7 @@ enum Slot {
 
 fn slot_status(src: &Path, size: u64, src_hash: &mut Option<blake3::Hash>, dest: &Path) -> Slot {
     let len = match fs::metadata(dest) {
+        Ok(m) if !m.is_file() => return Slot::Diff, // a folder or the like: not ours to clear
         Ok(m) => m.len(),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Slot::Free,
         Err(e) => return Slot::Unreadable(format!("{}: {e}", dest.display())),
@@ -1202,20 +1203,42 @@ fn commit_temp(tmp: &Path, dest: &Path) -> Result<()> {
 
 #[cfg(windows)]
 fn publish_no_replace(tmp: &Path, dest: &Path) -> std::io::Result<()> {
-    use std::os::windows::ffi::OsStrExt;
     #[link(name = "kernel32")]
     extern "system" {
         fn MoveFileExW(from: *const u16, to: *const u16, flags: u32) -> i32;
     }
     const MOVEFILE_WRITE_THROUGH: u32 = 0x8;
-    let wide = |p: &Path| p.as_os_str().encode_wide().chain(std::iter::once(0)).collect::<Vec<u16>>();
-    let (from, to) = (wide(tmp), wide(dest));
+    let (from, to) = (extended_wide(tmp), extended_wide(dest));
     // SAFETY: both buffers are NUL-terminated UTF-16 that outlive the call.
     if unsafe { MoveFileExW(from.as_ptr(), to.as_ptr(), MOVEFILE_WRITE_THROUGH) } != 0 {
         Ok(())
     } else {
         Err(std::io::Error::last_os_error())
     }
+}
+
+/// `p` as NUL-terminated UTF-16 in the extended-length form (`\\?\C:\...`,
+/// `\\?\UNC\server\share\...`), which lifts the 260-character limit. std's
+/// own file calls add this prefix themselves; a raw Win32 call does not.
+/// Relative paths and ones already prefixed are left as they are.
+#[cfg(windows)]
+fn extended_wide(p: &Path) -> Vec<u16> {
+    use std::os::windows::ffi::OsStrExt;
+    let mut w: Vec<u16> = p.as_os_str().encode_wide().map(|c| if c == b'/' as u16 { b'\\' as u16 } else { c }).collect();
+    let starts = |w: &[u16], s: &str| w.len() >= s.len() && w.iter().zip(s.encode_utf16()).all(|(a, b)| *a == b);
+    if starts(&w, r"\\?\") || starts(&w, r"\\.\") {
+        // already extended or a device path
+    } else if starts(&w, r"\\") {
+        let mut v: Vec<u16> = r"\\?\UNC\".encode_utf16().collect();
+        v.extend_from_slice(&w[2..]);
+        w = v;
+    } else if w.len() >= 3 && w[1] == b':' as u16 && w[2] == b'\\' as u16 {
+        let mut v: Vec<u16> = r"\\?\".encode_utf16().collect();
+        v.extend_from_slice(&w);
+        w = v;
+    }
+    w.push(0);
+    w
 }
 
 #[cfg(not(windows))]
@@ -1798,7 +1821,7 @@ mod same_name_tests {
     /// The leftover of an aborted older import (0 bytes, or the first
     /// part of this very file) is repaired in place.
     #[test]
-    fn an_aborted_stub_is_repaired_not_numbered_around() {
+    fn an_aborted_stub_is_repaired_in_place() {
         for stub in [&b""[..], &b"full pho"[..]] {
             let src = scratch("stub-src");
             let dest = scratch("stub-dest");
@@ -1901,6 +1924,9 @@ mod same_name_tests {
         });
         let got = rx.recv_timeout(std::time::Duration::from_secs(20)).expect("the import must end");
         assert_eq!(got.unwrap(), (false, 1), "one failed frame, not verified");
+        // It failed because the stub could not be cleared, not for another reason.
+        let again = import_group("k", &[shot(&src, "IMG_0001.CR3", b"full photo bytes")], &dest, true, |_| {}, || {}).unwrap();
+        assert!(again.failures[0].contains("cannot clear"), "{:?}", again.failures);
         drop(_hold);
         fs::remove_dir_all(&src).ok();
         fs::remove_dir_all(&dest).ok();
@@ -1922,6 +1948,44 @@ mod same_name_tests {
         assert_eq!(names(&dest), vec!["IMG_0001-2.CR3", "IMG_0001-2.JPG", "IMG_0001.CR3"]);
         assert_eq!(fs::read(dest.join("IMG_0001.CR3")).unwrap(), b"A raw");
         assert_eq!(fs::read(dest.join("IMG_0001-2.JPG")).unwrap(), b"B jpeg");
+        fs::remove_dir_all(&src).ok();
+        fs::remove_dir_all(&dest).ok();
+    }
+
+    /// A destination deeper than MAX_PATH imports like any other: the publish
+    /// step must address it the way std's own calls do.
+    #[cfg(windows)]
+    #[test]
+    fn a_destination_path_over_260_characters_imports() {
+        let src = scratch("long-src");
+        let mut dest = scratch("long-dest");
+        for i in 0..9 {
+            dest.push(format!("a-folder-name-of-some-length-{i:02}"));
+        }
+        assert!(dest.to_string_lossy().len() > 260, "{}", dest.to_string_lossy().len());
+        let incoming = shot(&src, "IMG_0001.CR3", b"long path photo");
+        let out = import_group("k", &[incoming], &dest, true, |_| {}, || {}).unwrap();
+        assert!(out.verified, "{:?}", out.failures);
+        assert_eq!(fs::read(dest.join("IMG_0001.CR3")).unwrap(), b"long path photo");
+        fs::remove_dir_all(&src).ok();
+        let mut root = dest.clone();
+        for _ in 0..9 {
+            root.pop();
+        }
+        fs::remove_dir_all(&root).ok();
+    }
+
+    /// A folder sitting at a photo's name is a taken name, not a stub to clear.
+    #[test]
+    fn a_folder_at_the_photos_name_is_walked_past() {
+        let src = scratch("dirname-src");
+        let dest = scratch("dirname-dest");
+        fs::create_dir(dest.join("IMG_0001.CR3")).unwrap();
+        let incoming = shot(&src, "IMG_0001.CR3", b"photo");
+        let out = import_group("k", &[incoming], &dest, true, |_| {}, || {}).unwrap();
+        assert!(out.verified, "{:?}", out.failures);
+        assert!(dest.join("IMG_0001.CR3").is_dir(), "the folder is untouched");
+        assert_eq!(fs::read(dest.join("IMG_0001-2.CR3")).unwrap(), b"photo");
         fs::remove_dir_all(&src).ok();
         fs::remove_dir_all(&dest).ok();
     }
