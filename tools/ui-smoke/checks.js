@@ -937,7 +937,7 @@
       Object.defineProperty(CANNED, "open_image", { configurable: true, enumerable: true, writable: true, value: CANNED_OPEN_REAL });
     }
 
-    // --- the same gap, three more ways in (review of 450fed6) ---------------
+    // --- the same gap, three more ways in -------------------------------------
     // Each opens B with a reply held back, does something in the gap, then
     // answers. open_image is put back in the finally.
     const openHeld = () => {
@@ -1016,9 +1016,15 @@
       ok("Ctrl+Z during the open sends no undo", undos() === n);
       window.__SL_EMIT("bus://message", { topic: "develop/changed", payload: { path: pathC, edit: { exposure: -0.5, crop_left: 0.25 } }, origin: "backend" });
       ok("a change from elsewhere is not applied over the defaults", developState.exposure !== -0.5);
+      const renders = () => window.__SL_CALLS.filter((c) => c.cmd === "set_params");
+      const r0 = renders().length;
       held[0].resolve({ ...CANNED_OPEN_REAL, edit: { exposure: 0.4, crop_left: 0.25 } });
       await opening;
       ok("...it is applied when the reply lands, newer than the reply's edit", developState.exposure === -0.5, String(developState.exposure));
+      await wait(20);
+      const rendered = renders().slice(r0).pop();
+      ok("...and the picture is re-rendered with it, since the backend drew the older edit",
+        !!rendered && rendered.args.edit.exposure === -0.5, JSON.stringify(rendered && rendered.args.edit.exposure));
     } catch (e) {
       results.push({ name: "undo during open (threw)", pass: false, detail: String((e && e.stack) || e) });
     } finally {
