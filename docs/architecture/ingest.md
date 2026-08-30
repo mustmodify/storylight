@@ -29,17 +29,23 @@ why this is deliberately not the minute-scale threshold used for library scenes.
 
 `import_group` copies each file with a streaming 1 MB loop that **preserves
 mtime** (a plain copy stamps today's date on every file — this bit us once),
-hashes the source as it streams, then re-reads the destination and compares
-blake3. Copy and verify interleave per file (the bytes are still in cache right
-after the write). A file already present at the right size is **not** assumed
-good: with verify on, both sides are hashed before it counts — because the
-`verified` flag is what gates deleting originals, so it must never over-claim.
+hashes the source as it streams, flushes the copy to the drive (a flush or
+timestamp error fails that frame), then re-reads it and compares blake3. That
+re-read is served by the operating system's file cache, so it proves the bytes
+written are the bytes streamed, not that they reached the media; the flush
+error is what catches a drive that failed. A file already present at the right
+size is **not** assumed good: both sides are hashed before it counts, and a
+different photo with the same name is never overwritten (the new one gets
+`IMG_0001-2.CR3`), because the `verified` flag must never over-claim.
 
 Deleting from the card refuses unless a verified import of *exactly this
-content* exists and the destination folder is still present. Removable media has
-no Recycle Bin. The guard lives in the command `ingest_delete_from_card`
-(@app/src-tauri/src/ingest_cmds.rs); the crate's `delete_from_card` just removes
-the files it is given, so never call it without that check.
+content* exists, and then removes only the frames whose identical copy (same
+size and blake3, under its own name or a numbered one) is found in the imported
+folder at that moment, so a folder that was emptied, relinked to the wrong
+place, or a second card with the same file numbers deletes nothing. The rest
+are reported as kept. Removable media has no Recycle Bin. The check is the
+crate's `delete_verified_from_card`, called by `ingest_delete_from_card`
+(@app/src-tauri/src/ingest_cmds.rs); there is no delete that skips it.
 
 `copy_verified` (public) is the reusable form of this discipline; the library's
 "new collection" move uses it too (@docs/architecture/library.md).

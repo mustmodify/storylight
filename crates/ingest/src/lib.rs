@@ -949,10 +949,9 @@ fn copy_to_temp(src: &Path, dest: &Path) -> Result<(PathBuf, blake3::Hash)> {
             writer.write_all(&buf[..n])?;
         }
         writer.flush()?;
-        // Durability before the rename would make the bytes visible at the real name.
-        writer.sync_all().ok();
-        // Preserve capture time — a plain copy stamps today's date on every file.
-        writer.set_modified(mtime).ok();
+        // Durability before the publish makes the bytes visible at the real
+        // name, and the original's capture time (a plain copy stamps today's).
+        flush_and_stamp(&writer, mtime)?;
         Ok(hasher.finalize())
     };
 
@@ -1292,17 +1291,60 @@ fn hash_file(p: &Path) -> Result<blake3::Hash> {
     Ok(hasher.finalize())
 }
 
-/// Permanently delete a group's files from the source card. Removable media has
-/// no Recycle Bin, so this is irreversible — callers must confirm and must only
-/// offer it for a verified import.
-pub fn delete_from_card(shots: &[Shot]) -> Result<usize> {
-    let mut removed = 0;
+/// What a delete from the card did.
+#[derive(Debug, Default, Serialize, Deserialize, Clone, PartialEq, Eq)]
+pub struct CardDelete {
+    /// Card files removed.
+    pub deleted: usize,
+    /// Filenames kept because no identical copy was found in the destination.
+    pub missing: Vec<String>,
+    /// Filenames with a verified copy whose card file could not be removed.
+    pub failed: Vec<String>,
+}
+
+/// Remove from the card the photos that have an identical copy in `dest_dir`
+/// and keep the rest. Removable media has no Recycle Bin, so this is
+/// irreversible, and the only thing that makes it safe is the copy: each card
+/// file is deleted only after a file with the same size and the same blake3 is
+/// found in the destination, under its own name or a numbered one
+/// (`IMG_0001-2.CR3`, from a name clash at import). Nothing else counts: a
+/// folder that exists, a name that matches, a record that says "verified". So
+/// a destination emptied or relinked to the wrong folder, or a second card with
+/// the same file numbers, deletes nothing. `missing` names the photos kept
+/// for want of a copy; `failed`, the ones that have a copy but could not be
+/// removed from the card.
+pub fn delete_verified_from_card(shots: &[Shot], dest_dir: &Path) -> CardDelete {
+    use std::collections::HashSet;
+    let listing: HashSet<String> = fs::read_dir(dest_dir)
+        .map(|d| d.filter_map(|e| e.ok()).map(|e| e.file_name().to_string_lossy().to_lowercase()).collect())
+        .unwrap_or_default();
+    let mut out = CardDelete::default();
     for s in shots {
-        if fs::remove_file(&s.path).is_ok() {
-            removed += 1;
+        let src = Path::new(&s.path);
+        let mut src_hash = None;
+        let has_copy = (1..=MAX_SLOT).any(|n| {
+            let name = slot_name(&s.filename, n);
+            listing.contains(&name.to_lowercase())
+                && matches!(slot_status(src, s.size, &mut src_hash, &dest_dir.join(&name)), Slot::Match)
+        });
+        if !has_copy {
+            out.missing.push(s.filename.clone());
+        } else if fs::remove_file(src).is_ok() {
+            out.deleted += 1;
+        } else {
+            out.failed.push(s.filename.clone());
         }
     }
-    Ok(removed)
+    out
+}
+
+/// Push a finished copy to the drive and give it the original's timestamp.
+/// Both can fail (a drive that errors, a share that refuses timestamps), and
+/// either failure makes the copy a failure: a flush error swallowed here would
+/// let the read-back verify against the cache and call the photo safe.
+fn flush_and_stamp(writer: &fs::File, mtime: SystemTime) -> std::io::Result<()> {
+    writer.sync_all()?;
+    writer.set_modified(mtime)
 }
 
 // -------------------------------------------------------------------- ledger
@@ -1988,6 +2030,109 @@ mod same_name_tests {
         assert_eq!(fs::read(dest.join("IMG_0001-2.CR3")).unwrap(), b"photo");
         fs::remove_dir_all(&src).ok();
         fs::remove_dir_all(&dest).ok();
+    }
+}
+
+#[cfg(test)]
+mod card_delete_tests {
+    use super::*;
+
+    fn scratch(tag: &str) -> PathBuf {
+        let nanos = SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let d = std::env::temp_dir().join(format!("sl-carddel-{tag}-{}-{nanos}", std::process::id()));
+        fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    fn shot(dir: &Path, name: &str, bytes: &[u8]) -> Shot {
+        let p = dir.join(name);
+        fs::write(&p, bytes).unwrap();
+        Shot {
+            path: p.to_string_lossy().into_owned(),
+            filename: name.to_string(),
+            captured: String::new(),
+            epoch: 0,
+            size: bytes.len() as u64,
+            is_raw: true,
+        }
+    }
+
+    #[test]
+    fn only_photos_with_an_identical_copy_are_deleted() {
+        let card = scratch("card");
+        let dest = scratch("dest");
+        let a = shot(&card, "IMG_0001.CR3", b"first photo");
+        let b = shot(&card, "IMG_0002.CR3", b"second photo");
+        let c = shot(&card, "IMG_0003.CR3", b"third photo");
+        fs::write(dest.join("IMG_0001.CR3"), b"first photo").unwrap();
+        // Imported under a numbered name since two photos shared a name.
+        fs::write(dest.join("IMG_0002-2.CR3"), b"second photo").unwrap();
+        // Never imported.
+        let r = delete_verified_from_card(&[a.clone(), b.clone(), c.clone()], &dest);
+        assert_eq!(r.deleted, 2);
+        assert_eq!(r.missing, vec!["IMG_0003.CR3".to_string()]);
+        assert!(!Path::new(&a.path).exists() && !Path::new(&b.path).exists(), "copied photos left the card");
+        assert!(Path::new(&c.path).exists(), "the photo with no copy stays on the card");
+        fs::remove_dir_all(&card).ok();
+        fs::remove_dir_all(&dest).ok();
+    }
+
+    #[test]
+    fn a_second_card_with_the_same_names_loses_nothing() {
+        let card = scratch("card2");
+        let dest = scratch("dest2");
+        fs::write(dest.join("IMG_0001.CR3"), b"the first card's photo").unwrap();
+        let other = shot(&card, "IMG_0001.CR3", b"a different card's photo");
+        let r = delete_verified_from_card(&[other.clone()], &dest);
+        assert_eq!(r.deleted, 0);
+        assert_eq!(r.missing, vec!["IMG_0001.CR3".to_string()]);
+        assert!(Path::new(&other.path).exists());
+        fs::remove_dir_all(&card).ok();
+        fs::remove_dir_all(&dest).ok();
+    }
+
+    #[test]
+    fn an_empty_or_missing_destination_deletes_nothing() {
+        let card = scratch("card3");
+        let dest = scratch("dest3");
+        let a = shot(&card, "IMG_0001.CR3", b"photo");
+        assert_eq!(delete_verified_from_card(&[a.clone()], &dest).deleted, 0, "relinked to an empty folder");
+        assert_eq!(delete_verified_from_card(&[a.clone()], &dest.join("gone")).deleted, 0, "folder missing");
+        assert!(Path::new(&a.path).exists());
+        fs::remove_dir_all(&card).ok();
+        fs::remove_dir_all(&dest).ok();
+    }
+
+    /// A file that cannot be removed is reported, not counted as deleted.
+    #[cfg(windows)]
+    #[test]
+    fn a_card_file_that_cannot_be_removed_is_reported() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let card = scratch("card4");
+        let dest = scratch("dest4");
+        let a = shot(&card, "IMG_0001.CR3", b"photo");
+        fs::write(dest.join("IMG_0001.CR3"), b"photo").unwrap();
+        let _hold = fs::OpenOptions::new().read(true).share_mode(1).open(&a.path).unwrap();
+        let r = delete_verified_from_card(&[a.clone()], &dest);
+        assert_eq!((r.deleted, r.failed.clone()), (0, vec!["IMG_0001.CR3".to_string()]), "{r:?}");
+        drop(_hold);
+        fs::remove_dir_all(&card).ok();
+        fs::remove_dir_all(&dest).ok();
+    }
+
+    /// A flush or timestamp that fails makes the copy fail. A read-only handle
+    /// cannot be flushed or stamped, so it stands in for a drive that errors.
+    #[cfg(windows)]
+    #[test]
+    fn a_failed_flush_or_stamp_is_an_error() {
+        let d = scratch("flush");
+        let p = d.join("f.bin");
+        fs::write(&p, b"x").unwrap();
+        let ro = fs::File::open(&p).unwrap();
+        assert!(flush_and_stamp(&ro, SystemTime::now()).is_err());
+        let rw = fs::OpenOptions::new().write(true).open(&p).unwrap();
+        assert!(flush_and_stamp(&rw, SystemTime::now()).is_ok());
+        fs::remove_dir_all(&d).ok();
     }
 }
 
