@@ -944,9 +944,9 @@ if reliable. Built on wt/facerank; the trial is
   separated from closed**: 8 of 11 faces looking down with the lids lowered
   read as closed, and nothing the models give (look-down, lid opening, a
   second aligned pass) separates them. So the rubric reads lids, and the
-  `eyes-closed` issue says "lids lowered to look down read the same". For JW:
-  is a lowered-lid look a fault in a burst (it often is a chosen pose)? If not,
-  the eyes term needs a gaze model; there isn't a licence-clean one I found.
+  `eyes-closed` issue says "lids lowered to look down read the same". JW
+  answered (below): tell them apart by burst and head tilt, built as a second
+  change on the same branch.
 - **Rank: no new weight.** With a judged face, the face's sharpness REPLACES
   the whole frame's in the 0.60 sharpness slot (log ramp 5..800,
   `FaceSharpnessRank`; the acceptability ramp's 5..30 would score both test
@@ -963,11 +963,39 @@ if reliable. Built on wt/facerank; the trial is
   isn't "nobody" when nobody looked), no subject-blown, nothing penalised; face
   features, rank and eyes unchanged. `STORYLIGHT_PERSON_DETECTOR=off` runs that
   configuration with the file present. The tiled face pass's trigger without
-  RT-DETR is "no face found at all" (`TileTrigger::NoFace`); its measured
-  cost/recall is below.
+  RT-DETR is "no face found at all" (`TileTrigger::NoFace`). Measured
+  (release `subjects_probe`, 2 workers, models + rules2): on the 55
+  person-trial frames the faces found were identical with and without RT-DETR
+  (Witchy 30: 27 frames with a face, the same tiled face; Gertrude 10, beer
+  choir 10: the same 46 and 58 faces). On all 207 Roadside Flowers frames
+  (no people) the no-face trigger tiled 203 of them and found 0 faces; a tiled
+  frame costs median 47 ms (p90 65). Even so, the whole detection costs less
+  without RT-DETR: median 160 ms a frame against 324 ms with it (RT-DETR
+  alone is ~205 ms), 46 s against 69 s for the shoot.
 - **Eye pass limits**: faces 64 px or taller in the full preview, the 6
   largest per frame, one ONNX Runtime thread per eye model (on the chore
-  thread).
+  thread, at the lowest priority like every session). Measured cost (release
+  `subjects_probe`, 1 worker so no waiting for the session pair): median
+  21 ms a frame on the Witchy trial frames (one face each), 61 ms on the beer
+  choir (5-6 faces each), 91-99 ms on Gertrude (up to 6 read), so about 15 ms
+  a face for crop + Face Mesh + blendshapes. A frame with no face costs
+  nothing. With 2 workers sharing the one session pair the stage also counts
+  the wait for the pair (up to ~190 ms with RT-DETR on).
+- **Head pitch is stored with the eye reading** (`Eyes.pitch`, degrees from
+  Face Mesh's forehead-to-chin depth) so the burst / head-tilt rule (JW,
+  below) can read it without a second re-measure.
 - **`RULES_VERSION` 1 -> 2**: every stored detection is re-measured once (one
-  more decode per frame the first time a chore reaches it; Witchy measured
-  ~420 s for that kind of pass), so eyes and the new id appear everywhere.
+  more decode per frame the first time the quality chore reaches it; Witchy
+  measured ~420 s for that kind of pass), so eyes and the new id appear
+  everywhere.
+
+JW's rulings on the above (2026-08-30, relayed by the coordinator):
+
+- **`RULES_VERSION` 2: yes**, turn it on and re-check existing photos (one
+  re-measure per frame, once).
+- **The no-face tiling trigger without RT-DETR: accepted** ("I guess that's
+  fine").
+- **Lowered lids vs closed eyes: tell them apart, "use burst and head
+  tilt"**: a blink is brief, a deliberate downward look holds; head pitch as
+  the tiebreaker. Built as a second change after this one landed (its own
+  entry below).

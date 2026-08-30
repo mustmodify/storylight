@@ -89,7 +89,10 @@ down, every frame is capped alike, so the order among them is unchanged
 (the cap lowers the face sub-score, not the whole rank; see best-of-stack).
 
 **Cost** (Python, idle priority, one thread per model): Face Mesh median
-13.5 ms, blendshapes 2 ms per face. The app's numbers are in DECISIONS.
+13.5 ms, blendshapes 2 ms per face. In the app (release `subjects_probe`,
+one worker): median 21 ms a frame on the Witchy trial frames (one face), 61 ms
+on the oak chorus (5-6 faces), 91-99 ms on Gertrude (up to the 6 largest
+read), about 15 ms a face including the crop; details in DECISIONS.
 
 Annotated crops (not in git): `C:\Users\jw\storylight\trial-out\eyes\`:
 `verdict_1.jpg` .. `verdict_4.jpg` (each labelled face: crop, eye strip with
