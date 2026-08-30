@@ -1227,6 +1227,7 @@ pub async fn library_quality(
     let path_pub = path.clone();
     crate::applog::proc(&format!("sharpness pass START: {label}"));
     let t0 = std::time::Instant::now();
+    let piles_from = catalog.clone();
     let scored = crate::tasks::run_blocking(
         crate::tasks::Spec {
             kind: "sharpness",
@@ -1239,9 +1240,9 @@ pub async fn library_quality(
             // The piles with their frames' capture times; a catalog that
             // can't be read judges every frame alone.
             let times: std::collections::HashMap<String, Option<i64>> =
-                catalog.images_of(&path).unwrap_or_default().into_iter().map(|i| (i.path, i.captured_at)).collect();
+                piles_from.images_of(&path).unwrap_or_default().into_iter().map(|i| (i.path, i.captured_at)).collect();
             let time_of = |f: &str| times.get(&ing::pathkey::canon(&format!("{path}/{f}"))).copied().flatten();
-            let piles: Vec<Vec<lib::PileFrame>> = catalog
+            let piles: Vec<Vec<lib::PileFrame>> = piles_from
                 .piles_of(&path)
                 .unwrap_or_default()
                 .into_iter()
