@@ -39,8 +39,9 @@ fn main() {
     }
     let dir = rest.first().expect("usage: subjects_probe [--workers N] [--every K] [--out f.csv] <dir> [prefix ...]").clone();
     let names: Vec<String> = rest[1..].to_vec();
+    let t_open = Instant::now();
     match lib::subjects::availability() {
-        Ok(id) => eprintln!("detectors: {id}"),
+        Ok(id) => eprintln!("detectors: {id} (found, hashed and first sessions opened in {:.0} ms)", t_open.elapsed().as_secs_f64() * 1000.0),
         Err(why) => {
             eprintln!("detectors not available: {why}");
             std::process::exit(2);

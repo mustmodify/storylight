@@ -1474,6 +1474,17 @@ fn subject_issues(s: &subjects::Subjects) -> Vec<Issue> {
     out
 }
 
+/// For the `first_pass_bench` example: a frame's stored record (no decode),
+/// as (subjects, sharpness, whole-frame blown area, issues, rank score). Not
+/// used by the app.
+#[doc(hidden)]
+pub fn stored_record_probe(path: &str) -> Option<(Option<subjects::Subjects>, Option<Sharpness>, Option<BlownArea>, Vec<Issue>, f32)> {
+    let m = analysis::stored(Path::new(path))?;
+    let issues = issues_of(&m);
+    let rank = rank_parts(&m).4;
+    Some((m.subjects, m.sharp, m.blown, issues, rank))
+}
+
 /// The search tags the person and face detectors give a frame (`person`,
 /// `people`, `face`, `no-people`; [`subjects::tags_of`]), read from its stored
 /// analysis record without decoding. Empty when it hasn't been measured for

@@ -1201,6 +1201,40 @@
       await new Promise((r) => setTimeout(r, 30));
       ok("a late answer for the previous photo does not overwrite the panel", document.getElementById("analysis-panel").innerHTML === painted && !/STALE/.test(painted));
 
+      // "Show people and faces": the report's overlay drawn over the photo.
+      const boxes = () => [...document.querySelectorAll("#analysis-photo .an-boxes .an-box")].map((b) => b.dataset.box);
+      const tick = () => document.getElementById("analysis-boxes");
+      try { localStorage.removeItem(ANALYSIS_BOXES_KEY); } catch (_) {}
+      ok("with nothing detected there is no people-and-faces toggle", !tick() && boxes().length === 0);
+      const plain = CANNED.photo_analysis;
+      CANNED.photo_analysis = Object.assign({}, plain, {
+        overlay: {
+          persons: [{ x1: 0.2, y1: 0.1, x2: 0.6, y2: 0.95, score: 0.93, label: "Person 1", landmarks: [], tiled: false }],
+          faces: [{ x1: 0.35, y1: 0.15, x2: 0.45, y2: 0.3, score: 0.88, label: "Face 1", tiled: false,
+            landmarks: [[0.38, 0.2], [0.42, 0.2], [0.4, 0.23], [0.38, 0.26], [0.42, 0.26]] }],
+        },
+      });
+      renderAnalysis();
+      await new Promise((r) => setTimeout(r, 30));
+      ok("a frame with people offers the toggle, off at first", !!tick() && !tick().checked && boxes().length === 0);
+      tick().checked = true;
+      tick().dispatchEvent(new Event("change"));
+      ok("ticking it draws every person and face box over the photo", boxes().join() === "Person 1,Face 1", boxes().join());
+      ok("...with the face's five landmarks", document.querySelectorAll("#analysis-photo .an-boxes .an-mark").length === 5);
+      const faceBox = document.querySelector('#analysis-photo .an-box[data-box="Face 1"]');
+      ok("...placed by the overlay's fractions of the photo", faceBox && parseFloat(faceBox.style.left) === 35 && parseFloat(faceBox.style.width) === 10, faceBox && faceBox.style.cssText);
+      renderAnalysis();
+      await new Promise((r) => setTimeout(r, 30));
+      ok("the choice is remembered for the next report", !!tick() && tick().checked && boxes().length === 2);
+      tick().checked = false;
+      tick().dispatchEvent(new Event("change"));
+      ok("unticking it removes the boxes", boxes().length === 0);
+      CANNED.photo_analysis = plain;
+      renderAnalysis();
+      await new Promise((r) => setTimeout(r, 30));
+      ok("a frame with nobody detected draws no boxes and no toggle", !tick() && boxes().length === 0);
+      try { localStorage.removeItem(ANALYSIS_BOXES_KEY); } catch (_) {}
+
       // Going back to Develop opens the photo the context now points at.
       developContext.index = 1;
       n0 = window.__SL_CALLS.length;

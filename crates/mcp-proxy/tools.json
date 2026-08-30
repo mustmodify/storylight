@@ -132,7 +132,7 @@
   },
   {
     "name": "search_by_tag",
-    "description": "Find photos carrying a tag, derived from what Storylight's index passes read — no model needed. CAMERA-FACT tags (from EXIF): 'wide'/'tall' (orientation), 'wide-angle'/'telephoto' (focal length), 'low-light' (high ISO), 'long-exposure'/'action' (shutter), 'daylight'/'night' (capture hour). DEVELOP-STATE tags (measured from the preview, i.e. how the frame looks as shot): 'underexposed'/'overexposed', 'blown-highlights'/'crushed-blacks', 'flat'/'high-contrast', 'low-key'/'high-key', 'muted'/'vivid', 'warm-cast'/'cool-cast'. Pass a collection_id to scope to one shoot, or omit it for the whole catalog. Read-only. Tags exist only for collections opened in the app at least once (the passes run in the background on open).",
+    "description": "Find photos carrying a tag, derived from what Storylight's index passes read — no model needed. CAMERA-FACT tags (from EXIF): 'wide'/'tall' (orientation), 'wide-angle'/'telephoto' (focal length), 'low-light' (high ISO), 'long-exposure'/'action' (shutter), 'daylight'/'night' (capture hour). DEVELOP-STATE tags (measured from the preview, i.e. how the frame looks as shot): 'underexposed'/'overexposed', 'blown-highlights'/'crushed-blacks', 'flat'/'high-contrast', 'low-key'/'high-key', 'muted'/'vivid', 'warm-cast'/'cool-cast'. SUBJECT tags (from the person and face detectors, once a frame has been measured with them): 'person' (one or more people), 'people' (two or more), 'face' (a face found), 'no-people' (the detectors ran and found nobody). Pass a collection_id to scope to one shoot, or omit it for the whole catalog. Read-only. Tags exist only for collections opened in the app at least once (the passes run in the background on open).",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -146,7 +146,7 @@
         },
         "tag": {
           "type": "string",
-          "description": "Camera-fact: wide, tall, wide-angle, telephoto, low-light, long-exposure, action, daylight, night. Develop-state: underexposed, overexposed, blown-highlights, crushed-blacks, flat, high-contrast, low-key, high-key, muted, vivid, warm-cast, cool-cast."
+          "description": "Camera-fact: wide, tall, wide-angle, telephoto, low-light, long-exposure, action, daylight, night. Develop-state: underexposed, overexposed, blown-highlights, crushed-blacks, flat, high-contrast, low-key, high-key, muted, vivid, warm-cast, cool-cast. Subject: person, people, face, no-people."
         }
       },
       "required": [
@@ -203,7 +203,7 @@
   },
   {
     "name": "get_frame_analysis",
-    "description": "Everything Storylight measures or derives about one or more named frames, grouped the way the app's Analysis view shows it: Light (overall light, blown out - pixels, near-white, and the largest connected blown region - crushed and dark), Detail (sharpness), Colour, Shot (camera, lens, ISO, shutter, aperture, size), In your library (flag, colour label, decode error) and a Quality summary (rank, acceptability, issues, develop and camera-fact tags). One line per value: name, value with unit, and a 0-4 grade or '-' where nothing grades it. Pixel measures are from the camera's embedded preview, not the raw. Blown area counts toward get_frame_metrics' acceptability (as the issue 'blown') and the rank's exposure. Use it to see WHY a frame scores as it does, or to check for blown highlights that the 5% blown-highlights tag misses. Decodes a frame once if its measurements are not yet stored (cached after).",
+    "description": "Everything Storylight measures or derives about one or more named frames, grouped the way the app's Analysis view shows it: Light (overall light, blown out - pixels, near-white, and the largest connected blown region - crushed and dark), Detail (sharpness), Colour, People and faces (whether the detectors are available, how many people and faces they found, the subject tags), Person and Face (only when one was detected: each person's confidence, box and blown area inside the box; each face's confidence, size, brightness, brightness against the rest of the frame, light spread, left vs right and top vs bottom in stops, sharpness and landmarks), Shot (camera, lens, ISO, shutter, aperture, size), In your library (flag, colour label, decode error) and a Quality summary (rank, acceptability, issues, develop and camera-fact tags). One line per value: name, value with unit, and a 0-4 grade or '-' where nothing grades it. Pixel measures are from the camera's embedded preview, not the raw. Blown area counts toward get_frame_metrics' acceptability (as the issue 'blown') and the rank's exposure, and so do the main person's and face's light (issues 'subject-blown', 'face-dark', 'face-bright', 'face-darker-than-background', 'face-uneven-light'; 'face-soft' counts toward acceptability only). Use it to see WHY a frame scores as it does, or to check for blown highlights that the 5% blown-highlights tag misses. Decodes a frame once if its measurements are not yet stored (cached after).",
     "inputSchema": {
       "type": "object",
       "properties": {

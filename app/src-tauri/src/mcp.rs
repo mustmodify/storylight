@@ -515,7 +515,10 @@ fn list_capture_times(cat: &Catalog, collection_id: &str, limit: usize) -> Resul
         .analysis_under(&dir)
         .unwrap_or_default()
         .into_iter()
-        .map(|(p, exif, stats)| (p, tags_for(exif.as_deref(), stats.as_deref())))
+        .map(|(p, exif, stats)| {
+            let t = tags_for(&p, exif.as_deref(), stats.as_deref());
+            (p, t)
+        })
         .collect();
 
     let mut out = format!(
@@ -551,10 +554,11 @@ fn list_capture_times(cat: &Catalog, collection_id: &str, limit: usize) -> Resul
     Ok(text_reply(out))
 }
 
-/// All tags for one photo, from its stored analysis blobs — camera-fact tags
-/// from the EXIF blob and develop-state tags from the stats blob. One place, so
-/// search and the info listing agree.
-fn tags_for(exif: Option<&str>, stats: Option<&str>) -> Vec<String> {
+/// All tags for one photo: camera-fact tags from the catalog's EXIF blob,
+/// develop-state tags from its stats blob, and subject tags (person, people,
+/// face, no-people) from the frame's analysis record (read, never decoded). One
+/// place, so search and the info listing agree.
+fn tags_for(path: &str, exif: Option<&str>, stats: Option<&str>) -> Vec<String> {
     let mut tags = Vec::new();
     if let Some(j) = exif {
         if let Ok(f) = serde_json::from_str::<storylight_ingest::capture::ExifFacts>(j) {
@@ -566,12 +570,13 @@ fn tags_for(exif: Option<&str>, stats: Option<&str>) -> Vec<String> {
             tags.extend(storylight_library::tags_from_stats(&s));
         }
     }
+    tags.extend(storylight_library::subject_tags(path));
     tags
 }
 
-/// Find photos carrying a camera-fact tag (wide / tall / low-light / night),
-/// derived from the EXIF the index pass stored. Scoped to one collection if
-/// given, else the whole catalog. Read-only.
+/// Find photos carrying a tag ([`tags_for`]: camera-fact, develop-state or
+/// subject). Scoped to one collection if given, else the whole catalog.
+/// Read-only.
 fn search_by_tag(
     cat: &Catalog,
     collection_id: Option<&str>,
@@ -594,7 +599,7 @@ fn search_by_tag(
     let mut matches: Vec<(String, Vec<String>)> = rows
         .into_iter()
         .filter_map(|(p, exif, stats)| {
-            let tags = tags_for(exif.as_deref(), stats.as_deref());
+            let tags = tags_for(&p, exif.as_deref(), stats.as_deref());
             tags.iter().any(|t| *t == want).then_some((p, tags))
         })
         .collect();
@@ -633,7 +638,7 @@ fn search_by_tag(
             out.push_str(&format!("... and {} more\n", total - limit));
         }
     } else {
-        out.push_str("\n(The known camera-fact tags are: wide, tall, wide-angle, telephoto, low-light, long-exposure, action, daylight, night.)\n");
+        out.push_str("\n(The known tags. Camera-fact: wide, tall, wide-angle, telephoto, low-light, long-exposure, action, daylight, night. Develop-state: underexposed, overexposed, blown-highlights, crushed-blacks, flat, high-contrast, low-key, high-key, muted, vivid, warm-cast, cool-cast. Subject, once the person and face detectors have measured the frame: person, people, face, no-people.)\n");
     }
     Ok(text_reply(out))
 }
@@ -984,7 +989,10 @@ fn list_frames(
         .analysis_under(&dir)
         .unwrap_or_default()
         .into_iter()
-        .map(|(p, exif, stats)| (p, tags_for(exif.as_deref(), stats.as_deref())))
+        .map(|(p, exif, stats)| {
+            let t = tags_for(&p, exif.as_deref(), stats.as_deref());
+            (p, t)
+        })
         .collect();
 
     let mut rows: Vec<(String, i8, String)> = Vec::new();
@@ -1350,7 +1358,7 @@ pub(crate) fn respond(msg: &Value, ctx: &McpCtx) -> Option<Value> {
                         tag,
                         int("limit").unwrap_or(50).clamp(1, 500) as usize,
                     ),
-                    None => Err("tag is required (camera-fact: wide/tall/wide-angle/telephoto/low-light/long-exposure/action/daylight/night; develop-state: underexposed/overexposed/blown-highlights/crushed-blacks/flat/high-contrast/low-key/high-key/muted/vivid/warm-cast/cool-cast).".into()),
+                    None => Err("tag is required (camera-fact: wide/tall/wide-angle/telephoto/low-light/long-exposure/action/daylight/night; develop-state: underexposed/overexposed/blown-highlights/crushed-blacks/flat/high-contrast/low-key/high-key/muted/vivid/warm-cast/cool-cast; subject: person/people/face/no-people).".into()),
                 },
                 Some("rank_stack") => match text("stack_id") {
                     Some(id) => {

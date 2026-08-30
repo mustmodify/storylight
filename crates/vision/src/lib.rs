@@ -1,8 +1,9 @@
 //! Finding people and faces in photos, through ONNX Runtime.
 //!
-//! A trial crate (docs/design/person-detection-trial.md): three off-the-shelf
-//! detectors behind one session layer, so their results and speed can be
-//! compared on real frames before any feature is built on them.
+//! Three off-the-shelf detectors behind one session layer. The trial
+//! (docs/design/person-detection-trial.md) compared them on real frames; the
+//! app uses RT-DETRv2 and YuNet on the CPU, from the analysis decode
+//! (`storylight_library::subjects`). YOLO stays for comparison only.
 //!
 //! - [`yunet`]: OpenCV's YuNet face detector (box + five landmarks).
 //! - [`rtdetr`]: RT-DETRv2 (COCO), the `person` class.
@@ -14,7 +15,8 @@
 //! repo root.
 //!
 //! All model access goes through [`provider::open`], which picks the
-//! execution provider (DirectML, else CPU).
+//! execution provider (DirectML, else CPU; the caller asks for the CPU only
+//! with [`provider::Want::Cpu`]).
 
 pub mod geom;
 pub mod provider;

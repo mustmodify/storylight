@@ -1,7 +1,11 @@
 # Person detection: the trial
 
-**Status:** a trial, run 2026-08-29 by the persontrial session. Nothing in the
-app uses it yet. JW wants person detection (more than a dappled-light
+**Status:** a trial, run 2026-08-29 by the persontrial session. **JW adopted
+its recommendation the same day**: RT-DETRv2 + YuNet on the CPU now run inside
+the analysis decode (@crates/library/src/subjects.rs, rubrics in
+`crates/library/src/rubric/{subject,face}.rs`; numbers, costs and the
+thresholds chosen in @docs/DECISIONS-TO-REVIEW.md, "2026-08-29 - people and
+faces in analysis"). The sections below are the trial as it was run. JW wants person detection (more than a dappled-light
 measure, TODO #80 / #135); before building on it, this checks whether
 off-the-shelf models find his subject in his real photos, and how fast they
 run on this machine (RTX 2060, 6 cores / 12 threads, Windows 11).
@@ -11,9 +15,9 @@ The **recommendation at the end is an AI recommendation for JW to rule on**
 
 ## What was built
 
-- `crates/vision` (new; **not** a dependency of the app, and **not** in the
-  workspace's `default-members`, so a bare `cargo build` / `cargo test` skips
-  it; build it with `-p storylight-vision`).
+- `crates/vision` (new; at the time of the trial not a dependency of the app
+  and outside `default-members`; it is now a dependency of `storylight-library`
+  and in the default build).
   - `provider.rs`: every model is opened through ONNX Runtime (the `ort`
     crate, 2.0.0-rc.13, ONNX Runtime 1.28 prebuilt by pyke, statically
     linked). The execution provider is chosen when the session is created:

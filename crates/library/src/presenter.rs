@@ -641,8 +641,8 @@ impl SectionPresenter for PersonSection {
     }
 }
 
-/// Each face found, largest first. The first is the one the frame is judged
-/// on, if it is big enough (`rubric::face::judged`).
+/// Each face found, largest first. The frame is judged on the largest
+/// confident one, if it is big enough (`rubric::face::judged`).
 struct FaceSection;
 
 impl SectionPresenter for FaceSection {
@@ -657,7 +657,7 @@ impl SectionPresenter for FaceSection {
     }
     fn present(&self, f: &FrameFacts) -> Body {
         let s = f.measured.subjects.as_ref().expect("applies checked it");
-        let judged = crate::rubric::face::judged(s).is_some();
+        let judged = crate::rubric::face::judged(s).and_then(|j| s.faces.iter().position(|f| std::ptr::eq(f, j)));
         let light = "The face's central 70% (hair and background at the box's edges left out), cut from the full-size embedded preview and scaled to at most 256 px.";
         let names = ["right eye", "left eye", "nose", "right mouth corner", "left mouth corner"];
         let best = f.measured.sharp.map(|s| s.best_region);
@@ -671,8 +671,8 @@ impl SectionPresenter for FaceSection {
                 let id = |k: &str| format!("face{n}_{k}");
                 let ev = |v: Option<f32>| v.map(|v| round(v as f64, 2));
                 let title = match (i, judged) {
-                    (0, true) => "Face 1 (judged)".to_string(),
-                    (0, false) => "Face 1 (too small to judge)".to_string(),
+                    (i, Some(j)) if i == j => format!("Face {n} (judged)"),
+                    (0, None) => "Face 1 (not judged: too small or too unsure)".to_string(),
                     _ => format!("Face {n}"),
                 };
                 section(
@@ -682,7 +682,7 @@ impl SectionPresenter for FaceSection {
                         row(&id("score"), "Confidence", Some(round(face.score as f64, 2)), "0-1", None, "YuNet's confidence that this is a face."),
                         text_row(&id("tiled"), "Found by the tiled pass", Some(yes_no(face.tiled)), None, "Only the tiled pass found it (kept from confidence 0.8)."),
                         row(&id("share"), "Share of frame", pct(Some(face.rect.area())), "% of frame", None, "The face box's area."),
-                        row(&id("height"), "Height", pct(Some(face.rect.height())), "% of frame height", None, "Faces under 4% of the frame's height are shown but not judged."),
+                        row(&id("height"), "Height", pct(Some(face.rect.height())), "% of frame height", None, "The frame is judged on its largest face with a confidence of 0.75 or more, if it is at least 4% of the frame's height."),
                         text_row(&id("px"), "Size in the preview", Some(format!("{} x {} px", face.px.0, face.px.1)), None, "The face box in the full-size embedded preview."),
                         text_row(&id("box"), "Box", Some(rect_text(&face.rect)), None, "Edges as a share of the upright frame's width and height."),
                         row(&id("luma"), "Face brightness", face.luma.map(|v| round(v as f64, 1)), "of 255", graded(&FaceBrightness, face.luma.map(f64::from)), light),
@@ -700,7 +700,7 @@ impl SectionPresenter for FaceSection {
                             ev(face.spread_ev),
                             "stops",
                             graded(&FaceSpread, face.spread_ev.map(f64::from)),
-                            "The 90th over the 10th percentile of linear light on the face's central part, in stops: hard shadows (a hat brim, a sun patch) spread it.",
+                            "The 90th over the 10th percentile of linear light across the face's central part, cut into 8 by 8 blocks so the eyes and brows average out, in stops: hard shadows (a hat brim, a sun patch) spread it.",
                         ),
                         row(
                             &id("left_right"),

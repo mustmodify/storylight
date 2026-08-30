@@ -10,7 +10,7 @@
 //!    it (each makes its own 640 px model input from it), the tiled face pass
 //!    cuts its tiles from it, and the person-box measures are made on it.
 //! 2. People: RT-DETRv2 r18vd (COCO `person`) at 640, scores from
-//!    [`PERSON_THRESHOLD`]. Faces: YuNet at 640, from [`FACE_THRESHOLD`]. When a
+//!    [`PERSON_THRESHOLD`] ([`SMALL_PERSON_THRESHOLD`] for a small box). Faces: YuNet at 640, from [`FACE_THRESHOLD`]. When a
 //!    person is found but no face, YuNet runs again on 640 px tiles of the
 //!    downscale, and a face only that pass finds is kept from
 //!    [`TILED_FACE_THRESHOLD`] (the trial's rule; it was tuned on the frames it
@@ -49,10 +49,16 @@ use crate::blown::BlownArea;
 pub const RULES_VERSION: u32 = 1;
 /// The shared downscale's long side, px.
 pub const DETECT_LONG_SIDE: u32 = 1280;
-/// RT-DETR `person` confidence kept. The trial's 30 subject frames had real
-/// people from 0.49 up and its two non-person boxes at 0.43 and 0.44 (a stick, a
-/// box around her and a prop); see the decision note in docs/DECISIONS-TO-REVIEW.md.
-pub const PERSON_THRESHOLD: f32 = 0.45;
+/// RT-DETR `person` confidence kept. Over the 1797 Witchy frames, boxes from
+/// 0.30 to 0.45 were nearly all Em in dark clothes against dark woods; the
+/// false ones seen were small boxes on a prop in her hand (a spoon 0.32, a
+/// stick 0.46), which [`SMALL_PERSON`] handles. See docs/DECISIONS-TO-REVIEW.md
+/// (2026-08-29, people and faces in analysis).
+pub const PERSON_THRESHOLD: f32 = 0.4;
+/// A person box under this share of the frame is kept only from
+/// [`SMALL_PERSON_THRESHOLD`]: the false boxes seen were all small.
+pub const SMALL_PERSON: f32 = 0.01;
+pub const SMALL_PERSON_THRESHOLD: f32 = 0.6;
 /// YuNet confidence kept on the whole-frame run (the trial's 0.6; OpenCV's
 /// own default is 0.9, which drops faces in the hat brim's shadow).
 pub const FACE_THRESHOLD: f32 = 0.6;
@@ -66,6 +72,9 @@ pub const FACE_CROP_PX: u32 = 256;
 /// The light measures use the central part of the face box, this share of its
 /// width and height, so hair and background at the box's edges stay out.
 pub const FACE_INNER: f32 = 0.7;
+/// The light spread is measured on this many blocks across and down the
+/// face's central part.
+pub const SPREAD_BLOCKS: u32 = 8;
 
 pub const RTDETR_FILE: &str = "rtdetr_v2_r18vd.onnx";
 pub const YUNET_FILE: &str = "face_detection_yunet_2023mar.onnx";
@@ -130,7 +139,8 @@ pub struct Face {
     /// face darker than the rest of the frame.
     pub vs_rest_ev: Option<f32>,
     /// Spread of light across the face's central part, in stops: log2 of the
-    /// 90th over the 10th percentile of linear brightness.
+    /// 90th over the 10th percentile of linear brightness among an 8 x 8 grid
+    /// of block means (so features like the eyes average out).
     pub spread_ev: Option<f32>,
     /// The viewer's left half against the right half (split at the nose, or the
     /// box's middle without landmarks), in stops; above 0 is a brighter left.
@@ -379,6 +389,41 @@ fn upright(img: RgbImage, o: u32) -> RgbImage {
     }
 }
 
+/// `img` shrunk by the whole factor `k`: each output pixel the mean of a k x k
+/// block (a ragged right or bottom edge is dropped, under k px). One pass over
+/// the source, summing rows into a buffer.
+fn box_down(img: &RgbImage, k: u32) -> RgbImage {
+    let (w, h) = (img.width() / k, img.height() / k);
+    let mut out = RgbImage::new(w.max(1), h.max(1));
+    if w == 0 || h == 0 {
+        return out;
+    }
+    let src = img.as_raw();
+    let stride = img.width() as usize * 3;
+    let mut acc = vec![0u32; w as usize * 3];
+    let n = k * k;
+    for oy in 0..h {
+        acc.iter_mut().for_each(|a| *a = 0);
+        for dy in 0..k {
+            let row = &src[(oy * k + dy) as usize * stride..][..stride];
+            for ox in 0..w as usize {
+                let px = &row[ox * k as usize * 3..][..k as usize * 3];
+                let a = &mut acc[ox * 3..ox * 3 + 3];
+                for c in px.chunks_exact(3) {
+                    a[0] += c[0] as u32;
+                    a[1] += c[1] as u32;
+                    a[2] += c[2] as u32;
+                }
+            }
+        }
+        let dst = &mut out.as_mut()[oy as usize * w as usize * 3..][..w as usize * 3];
+        for (d, a) in dst.iter_mut().zip(&acc) {
+            *d = ((*a + n / 2) / n) as u8;
+        }
+    }
+    out
+}
+
 /// An upright fraction (u, v) back to the stored (unrotated) image's
 /// fractions, for orientation `o`.
 fn to_stored(u: f32, v: f32, o: u32) -> (f32, f32) {
@@ -441,7 +486,11 @@ pub(crate) fn measure_timed(path: &str, rgb: &RgbImage) -> (Option<Subjects>, St
     let long = rgb.width().max(rgb.height()).max(1);
     let s = (DETECT_LONG_SIDE as f32 / long as f32).min(1.0);
     let (sw, sh) = (((rgb.width() as f32 * s).round() as u32).max(1), ((rgb.height() as f32 * s).round() as u32).max(1));
-    let small = imageops::resize(rgb, sw, sh, imageops::FilterType::Triangle);
+    // From a 45 MP preview a Triangle resize took ~315 ms (more than the
+    // decode) and `thumbnail` ~117 ms; an integer box average to just above
+    // the size, then Triangle the rest of the way, is cheaper (see `box_down`).
+    let k = (long / DETECT_LONG_SIDE).max(1);
+    let small = if k > 1 { imageops::resize(&box_down(rgb, k), sw, sh, imageops::FilterType::Triangle) } else { imageops::resize(rgb, sw, sh, imageops::FilterType::Triangle) };
     t_ms.downscale = ms(t);
     let t = Instant::now();
     let small = upright(small, o);
@@ -451,7 +500,8 @@ pub(crate) fn measure_timed(path: &str, rgb: &RgbImage) -> (Option<Subjects>, St
     let t_wait = Instant::now();
     let found = det.with(|pair| -> anyhow::Result<(Vec<Detection>, Vec<Detection>, Vec<Detection>, StageMs)> {
         let mut st = StageMs::default();
-        let p = pair.person.detect(&small, PERSON_THRESHOLD)?;
+        let mut p = pair.person.detect(&small, PERSON_THRESHOLD)?;
+        p.dets.retain(|d| d.score >= SMALL_PERSON_THRESHOLD || d.bbox.area() / (uw * uh) >= SMALL_PERSON);
         st.person = p.timing.total_ms();
         let f = pair.face.detect(&small, FACE_THRESHOLD)?;
         st.face = f.timing.total_ms();
@@ -484,6 +534,9 @@ pub(crate) fn measure_timed(path: &str, rgb: &RgbImage) -> (Option<Subjects>, St
     persons.sort_by(|a, b| b.score.total_cmp(&a.score).then(b.rect.area().total_cmp(&a.rect.area())));
 
     let tiled = !persons.is_empty() && faces.is_empty();
+    // The downscale's linear brightness, once, for every face's "rest of the
+    // frame".
+    let small_lin = Lin::of(&small);
     let (pw, ph) = if matches!(o, 6 | 8) { (rgb.height(), rgb.width()) } else { (rgb.width(), rgb.height()) };
     let mut out_faces: Vec<Face> = faces
         .iter()
@@ -505,7 +558,7 @@ pub(crate) fn measure_timed(path: &str, rgb: &RgbImage) -> (Option<Subjects>, St
                 top_bottom_ev: None,
                 sharp: None,
             };
-            measure_face(&mut face, rgb, &small, o);
+            measure_face(&mut face, rgb, &small_lin, o);
             face
         })
         .collect();
@@ -525,7 +578,23 @@ pub(crate) fn measure_timed(path: &str, rgb: &RgbImage) -> (Option<Subjects>, St
 
 /// Fill in a face's light and sharpness. `rgb` is the full-size stored
 /// preview, `small` the upright shared downscale, `o` the orientation.
-fn measure_face(face: &mut Face, rgb: &RgbImage, small: &RgbImage, o: u32) {
+/// An image's linear brightness per pixel, with its total.
+struct Lin {
+    w: u32,
+    h: u32,
+    px: Vec<f32>,
+    total: f64,
+}
+
+impl Lin {
+    fn of(img: &RgbImage) -> Lin {
+        let px: Vec<f32> = img.pixels().map(|p| linear(luma8(p))).collect();
+        let total = px.iter().map(|v| *v as f64).sum();
+        Lin { w: img.width(), h: img.height(), px, total }
+    }
+}
+
+fn measure_face(face: &mut Face, rgb: &RgbImage, small: &Lin, o: u32) {
     let stored = rect_to_stored(&face.rect, o);
     let (x, y, w, h) = px_rect(&stored, rgb.width(), rgb.height());
     if w < 8 || h < 8 {
@@ -557,14 +626,23 @@ fn measure_face(face: &mut Face, rgb: &RgbImage, small: &RgbImage, o: u32) {
         .map(|lm| ((lm[2].0 - face.rect.x1) / face.rect.width().max(1e-6), (lm[2].1 - face.rect.y1) / face.rect.height().max(1e-6)))
         .unwrap_or((0.5, 0.5));
     let (split_x, split_y) = ((nx.clamp(0.0, 1.0) * cw as f32) as u32, (ny.clamp(0.0, 1.0) * ch as f32) as u32);
-    let mut lin: Vec<f32> = Vec::with_capacity((iw * ih) as usize);
-    let (mut sum8, mut l, mut r, mut tp, mut bt) = (0f64, (0f64, 0u32), (0f64, 0u32), (0f64, 0u32), (0f64, 0u32));
+    // Light spread is judged on SPREAD_BLOCKS x SPREAD_BLOCKS block means, so
+    // the eyes, brows and nostrils (small, dark) average out and what is left
+    // is how the light falls across the face.
+    let nb = SPREAD_BLOCKS.min(iw).min(ih) as usize;
+    let mut blocks = vec![(0f64, 0u32); nb * nb];
+    let (mut n, mut sum8, mut sum_lin) = (0usize, 0f64, 0f64);
+    let (mut l, mut r, mut tp, mut bt) = ((0f64, 0u32), (0f64, 0u32), (0f64, 0u32), (0f64, 0u32));
     for yy in iy..iy + ih {
         for xx in ix..ix + iw {
             let v = luma8(lit.get_pixel(xx, yy));
             let li = linear(v);
+            n += 1;
             sum8 += v as f64;
-            lin.push(li);
+            sum_lin += li as f64;
+            let b = &mut blocks[((yy - iy) as usize * nb / ih as usize) * nb + (xx - ix) as usize * nb / iw as usize];
+            b.0 += li as f64;
+            b.1 += 1;
             let side = if xx < split_x { &mut l } else { &mut r };
             side.0 += li as f64;
             side.1 += 1;
@@ -573,11 +651,11 @@ fn measure_face(face: &mut Face, rgb: &RgbImage, small: &RgbImage, o: u32) {
             half.1 += 1;
         }
     }
-    let n = lin.len();
-    let mean_lin = lin.iter().map(|v| *v as f64).sum::<f64>() / n as f64;
+    let mean_lin = sum_lin / n as f64;
     face.luma = Some((sum8 / n as f64) as f32);
-    lin.sort_by(|a, b| a.total_cmp(b));
-    let pct = |p: f32| lin[((n - 1) as f32 * p).round() as usize];
+    let mut means: Vec<f32> = blocks.iter().filter(|b| b.1 > 0).map(|b| (b.0 / b.1 as f64) as f32).collect();
+    means.sort_by(|a, b| a.total_cmp(b));
+    let pct = |p: f32| means[((means.len() - 1) as f32 * p).round() as usize];
     face.spread_ev = Some(stops(pct(0.9), pct(0.1)));
     // A half with under a tenth of the central part (a profile's far side) is
     // too small to compare.
@@ -591,16 +669,15 @@ fn measure_face(face: &mut Face, rgb: &RgbImage, small: &RgbImage, o: u32) {
     }
 
     // The rest of the frame: every pixel of the downscale outside the face box.
-    let (fx, fy, fw, fh) = px_rect(&face.rect, small.width(), small.height());
-    let (mut rest, mut rn) = (0f64, 0u64);
-    for (xx, yy, p) in small.enumerate_pixels() {
-        if xx >= fx && xx < fx + fw && yy >= fy && yy < fy + fh {
-            continue;
-        }
-        rest += linear(luma8(p)) as f64;
-        rn += 1;
+    let (fx, fy, fw, fh) = px_rect(&face.rect, small.w, small.h);
+    let mut inside = 0f64;
+    for yy in fy..fy + fh {
+        let row = &small.px[(yy * small.w + fx) as usize..][..fw as usize];
+        inside += row.iter().map(|v| *v as f64).sum::<f64>();
     }
-    if rn as f64 >= 0.05 * (small.width() as f64 * small.height() as f64) {
+    let rn = (small.w as u64 * small.h as u64).saturating_sub(fw as u64 * fh as u64);
+    let rest = small.total - inside;
+    if rn as f64 >= 0.05 * (small.w as f64 * small.h as f64) {
         face.vs_rest_ev = Some(stops(mean_lin as f32, (rest / rn as f64) as f32));
     }
 }
@@ -662,6 +739,17 @@ mod tests {
                 assert!((sx * 40.0 - (x as f32 + 0.5)).abs() < 1e-3 && (sy * 20.0 - (y as f32 + 0.5)).abs() < 1e-3, "o={o} ({x},{y}) -> ({sx},{sy})");
             }
         }
+    }
+
+    #[test]
+    fn box_down_averages_each_block() {
+        // 5 x 2, k = 2: two blocks, the fifth column dropped.
+        let img = RgbImage::from_fn(5, 2, |x, y| image::Rgb([(x * 10 + y) as u8, 100, if x == 4 { 255 } else { 0 }]));
+        let d = box_down(&img, 2);
+        assert_eq!((d.width(), d.height()), (2, 1));
+        // Block 0: x 0,1 y 0,1 -> (0+1+10+11)/4 = 5.5 -> 6.
+        assert_eq!(d.get_pixel(0, 0).0, [6, 100, 0]);
+        assert_eq!(d.get_pixel(1, 0).0, [26, 100, 0]);
     }
 
     #[test]

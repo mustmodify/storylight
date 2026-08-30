@@ -21,11 +21,14 @@ fn falling(x: f64, good: f64, bad: f64) -> Score {
 }
 
 /// The largest connected blown region inside the person's box, as a share of
-/// the box.
+/// the box. Over the 1797 Witchy frames the most confident person's 95th
+/// percentile is 0.9% and the 99th 1.8%; a white dress in full sun measured
+/// 2.6% to 3.1% (`_T1A9210`, `_T1A9214`, `_T1A9622`), which this makes a C or D.
 pub const LARGEST_GOOD: f64 = 0.01;
-pub const LARGEST_BAD: f64 = 0.10;
-/// All blown pixels inside the box, as a share of the box.
-pub const SHARE_GOOD: f64 = 0.02;
+pub const LARGEST_BAD: f64 = 0.06;
+/// All blown pixels inside the box, as a share of the box (Witchy 95th
+/// percentile 3.0%; the sunlit dresses 5% to 9%).
+pub const SHARE_GOOD: f64 = 0.03;
 pub const SHARE_BAD: f64 = 0.15;
 
 pub struct SubjectLargestBlown;
@@ -98,6 +101,13 @@ mod tests {
     fn a_bigger_share_of_the_person_scores_lower() {
         let s = |v: f64| SubjectLargestBlown.judge(v).get();
         assert!(s(LARGEST_GOOD) == 4.0 && s(0.03) > s(0.06) && s(LARGEST_BAD) == 0.0);
+    }
+
+    #[test]
+    fn the_worse_of_the_two_counts() {
+        // Sparkle all over the person with no big patch: the share decides.
+        let sparkle = score_person(&person(0.08, 0.005)).unwrap();
+        assert!((sparkle.get() - SubjectBlownShare.judge(0.08).get()).abs() < 1e-4 && sparkle.get() < 4.0, "{sparkle:?}");
     }
 
     #[test]

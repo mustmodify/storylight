@@ -1,14 +1,16 @@
 //! How well the main face is lit and how sharp it is, from the numbers
 //! `crate::subjects` measures inside the face box.
 //!
-//! The face judged is the largest one, if it is big enough to judge
+//! The face judged is the largest confident one, if it is big enough to judge
 //! ([`judged`]); a smaller face (a crowd, a distant figure) is measured and
 //! shown but not graded into the frame's issues. A frame with a person and no
 //! face found gets no face grade at all.
 //!
-//! The ends are fitted to the numbers of the Witchy shoot and the Gertrude
-//! Award Ceremony (docs/DECISIONS-TO-REVIEW.md, 2026-08-29 subjects): see each
-//! constant.
+//! The ends are fitted to the largest face of every frame of the Witchy shoot
+//! (1688 faces, outdoors in dappled sun) and the Gertrude Award Ceremony (283,
+//! indoors), with the extremes checked by eye on annotated frames; each
+//! constant says where it sits. First-pass, not fitted to labels
+//! (docs/DECISIONS-TO-REVIEW.md, 2026-08-29 people and faces in analysis).
 
 use super::{Quantity, Rubric, Score, Unit};
 use crate::subjects::{Face, Subjects};
@@ -19,34 +21,55 @@ fn ramp(x: f64, good: f64, bad: f64) -> Score {
     Score::new((4.0 * (1.0 - t)) as f32)
 }
 
-/// The smallest face judged, as a share of the frame's height.
+/// The smallest face judged, as a share of the frame's height (the largest
+/// face was under it in 5% of Witchy frames, none of Gertrude's).
 pub const MIN_FACE_HEIGHT: f32 = 0.04;
+/// The least confident face judged. YuNet's false faces seen (a hand on the
+/// cauldron, 0.67 and 0.72) sat under it; 92% of Witchy's largest faces are
+/// above it.
+pub const MIN_FACE_SCORE: f32 = 0.75;
 
 /// Face brightness (0..255): 4 between `DARK_GOOD` and `BRIGHT_GOOD`, 0 at
-/// `DARK_BAD` and below or `BRIGHT_BAD` and above.
-pub const DARK_GOOD: f64 = 70.0;
-pub const DARK_BAD: f64 = 30.0;
+/// `DARK_BAD` and below or `BRIGHT_BAD` and above. The dark end is low on
+/// purpose: a well-exposed dark skin tone reads well under mid-grey, so
+/// darkness alone must not count against a face; "too dark for its setting" is
+/// [`FaceAgainstRest`]'s job. 55 is Witchy's 1st and Gertrude's 1st
+/// percentile; the faces under 40 seen were plainly underexposed (a face in
+/// deep shade at 26, a dark stage at 13). 215 is above Witchy's 99th
+/// percentile (210); the brightest face, 236, was blown by direct sun.
+pub const DARK_GOOD: f64 = 55.0;
+pub const DARK_BAD: f64 = 25.0;
 pub const BRIGHT_GOOD: f64 = 215.0;
 pub const BRIGHT_BAD: f64 = 245.0;
 
 /// Face against the rest of the frame, stops: 4 down to `DARKER_GOOD` darker,
 /// 0 at `DARKER_BAD` darker. A face brighter than the rest isn't judged here.
+/// Witchy's 1st percentile is -1.2, Gertrude's 5th -1.5; the face in shade
+/// against bright sky JW described measured -3.6 (`_T1A9609`), and -2.0 was
+/// plainly a shaded face against a bright background (`_T1A9194`).
 pub const DARKER_GOOD: f64 = -1.5;
 pub const DARKER_BAD: f64 = -3.5;
 
 /// Left against right half, stops either way: 4 up to `SIDE_GOOD`, 0 from
-/// `SIDE_BAD`.
-pub const SIDE_GOOD: f64 = 1.0;
-pub const SIDE_BAD: f64 = 2.5;
+/// `SIDE_BAD`. Witchy's 5th to 95th percentile is -1.6 to 0.9 (side light is
+/// normal in a forest); the two half-shadowed faces seen measured -2.2 and -2.4.
+pub const SIDE_GOOD: f64 = 1.5;
+pub const SIDE_BAD: f64 = 3.0;
 
-/// Spread inside the face (90th over 10th percentile), stops.
-pub const SPREAD_GOOD: f64 = 3.0;
-pub const SPREAD_BAD: f64 = 5.5;
+/// Spread inside the face (90th over 10th percentile of 8 x 8 block means),
+/// stops. Witchy's 95th percentile is 3.7, Gertrude's 4.1; the hat-brim
+/// shadow and sun-patch faces seen measured 6.6 to 7.2.
+pub const SPREAD_GOOD: f64 = 3.5;
+pub const SPREAD_BAD: f64 = 7.0;
 
 /// Face sharpness, variance of the Laplacian at the 1000 px grid's scale: 4 at
 /// `SHARP_GOOD` and above, 0 at `SHARP_BAD` and below, on a log scale between.
-pub const SHARP_GOOD: f64 = 60.0;
-pub const SHARP_BAD: f64 = 8.0;
+/// It depends on the light and ISO: Witchy's median face is 430, Gertrude's
+/// (indoors) 79. The two plainly blurred faces seen measured 6.6 and 9.4, an
+/// out-of-focus background face 4.0. Set low so an indoor shoot isn't marked
+/// soft wholesale; tentative.
+pub const SHARP_GOOD: f64 = 30.0;
+pub const SHARP_BAD: f64 = 5.0;
 
 pub struct FaceBrightness;
 
@@ -124,10 +147,11 @@ impl Rubric for FaceSharpness {
     }
 }
 
-/// The face the frame is judged on: the largest, if it is at least
-/// [`MIN_FACE_HEIGHT`] of the frame's height.
+/// The face the frame is judged on: the largest with a confidence of at least
+/// [`MIN_FACE_SCORE`], if it is at least [`MIN_FACE_HEIGHT`] of the frame's
+/// height.
 pub fn judged(s: &Subjects) -> Option<&Face> {
-    s.faces.first().filter(|f| f.rect.height() >= MIN_FACE_HEIGHT)
+    s.faces.iter().find(|f| f.score >= MIN_FACE_SCORE).filter(|f| f.rect.height() >= MIN_FACE_HEIGHT)
 }
 
 /// One face's grades, each `None` when its value wasn't measured.
@@ -232,6 +256,15 @@ mod tests {
         assert!(judged(&s).is_some());
         s.faces[0].rect = Rect { x1: 0.4, y1: 0.2, x2: 0.41, y2: 0.2 + MIN_FACE_HEIGHT * 0.5 };
         assert!(judged(&s).is_none());
+    }
+
+    /// A big unsure "face" (YuNet on a hand) is passed over for the largest
+    /// confident one.
+    #[test]
+    fn an_unsure_face_is_passed_over_for_a_confident_one() {
+        let hand = Face { score: MIN_FACE_SCORE - 0.08, rect: Rect { x1: 0.1, y1: 0.1, x2: 0.5, y2: 0.6 }, ..face() };
+        let s = Subjects { models: "m".into(), provider: "cpu".into(), preview_px: (100, 100), persons: vec![], faces: vec![hand, face()], tiled: false };
+        assert_eq!(judged(&s).unwrap().score, 0.9);
     }
 
     #[test]
