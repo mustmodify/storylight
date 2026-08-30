@@ -92,6 +92,32 @@ pub struct OpenOptions {
     /// Turn off ONNX Runtime's spin-waiting between operators (its threads
     /// otherwise spin a little while idle, burning CPU another program could use).
     pub no_spin: bool,
+    /// Run first on every thread ONNX Runtime starts for the session, before
+    /// it does any work: how a caller puts the session's threads at its own
+    /// priority (a chore's are the lowest). None leaves ONNX Runtime's threads
+    /// at normal priority.
+    pub on_thread_start: Option<fn()>,
+}
+
+/// Starts ONNX Runtime's session threads as plain OS threads that run the
+/// caller's hook first.
+struct HookedThreads(fn());
+
+impl ort::environment::ThreadManager for HookedThreads {
+    type Thread = std::thread::JoinHandle<()>;
+
+    fn create(&self, work: impl FnOnce() + Send + 'static) -> ort::Result<Self::Thread> {
+        let hook = self.0;
+        Ok(std::thread::spawn(move || {
+            hook();
+            work();
+        }))
+    }
+
+    fn join(thread: Self::Thread) -> ort::Result<()> {
+        let _ = thread.join();
+        Ok(())
+    }
 }
 
 static INIT: Once = Once::new();
@@ -148,6 +174,9 @@ fn build(model: &Path, active: Active, opts: OpenOptions) -> Result<Session> {
     }
     if opts.no_spin {
         b = b.with_intra_op_spinning(false).map_err(err)?.with_inter_op_spinning(false).map_err(err)?;
+    }
+    if let Some(hook) = opts.on_thread_start {
+        b = b.with_independent_thread_pool().map_err(err)?.with_thread_manager(HookedThreads(hook)).map_err(err)?;
     }
     if active == Active::DirectMl {
         let mut dml = ep::DirectML::default().with_performance_preference(ep::directml::PerformancePreference::HighPerformance);

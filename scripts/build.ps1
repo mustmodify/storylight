@@ -1,11 +1,12 @@
 # Dev build helper.
 #
-# Storylight's MCP server now lives in the running app, reached by the thin
-# `storylight-mcp` relay. The relay is a stateless byte-pump, so it is always safe
-# to hard-stop (nothing to corrupt) — and, having no window, there is nothing to
-# close by hand; a stale one would only lock its own storylight-mcp.exe. The GUI
-# app locks storylight.exe. This stops both so `cargo build` is never blocked by
-# an "Access is denied" on a running exe.
+# A running exe can't be overwritten, so before building this stops the ones
+# built here, and only those: processes whose file is under this checkout's
+# target\. Other checkouts' apps and relays (another session's, JW's) are left
+# alone. The app is asked to close its window, which runs its exit handler (the
+# sidecar drain, CONTRIBUTING 3); if it is still open after 15 s the build stops
+# and says so instead of killing it. The `storylight-mcp` relay is a stateless
+# byte-pump with no window, so it is stopped outright (nothing to corrupt).
 #
 # After a successful build it prunes this checkout's target/ with cargo-sweep:
 # build products not used for $SweepDays days are deleted, so a target/ that
@@ -21,9 +22,27 @@ param([Parameter(ValueFromRemainingArguments = $true)] $CargoArgs)
 
 $SweepDays = if ($env:SWEEP_DAYS) { [int]$env:SWEEP_DAYS } else { 14 }
 
-foreach ($p in Get-Process storylight, storylight-mcp -ErrorAction SilentlyContinue) {
-    Write-Host "stopping $($p.ProcessName) (pid $($p.Id))"
-    try { Stop-Process -Id $p.Id -Force -ErrorAction Stop } catch {}
+$Target = Join-Path (Split-Path -Parent $PSScriptRoot) 'target'
+$Target = [System.IO.Path]::GetFullPath($Target).TrimEnd('\') + '\'
+function Built-Here($proc) {
+    $path = $null
+    try { $path = $proc.Path } catch {}
+    return $path -and $path.StartsWith($Target, [System.StringComparison]::OrdinalIgnoreCase)
+}
+
+foreach ($p in Get-Process storylight -ErrorAction SilentlyContinue) {
+    if (-not (Built-Here $p)) { continue }
+    Write-Host "asking $($p.ProcessName) (pid $($p.Id)) to close"
+    [void]$p.CloseMainWindow()
+    if (-not $p.WaitForExit(15000)) {
+        Write-Host "Storylight (pid $($p.Id), $($p.Path)) is still open. Close it, then build again."
+        exit 1
+    }
+}
+foreach ($p in Get-Process storylight-mcp -ErrorAction SilentlyContinue) {
+    if (-not (Built-Here $p)) { continue }
+    Write-Host "stopping the MCP relay (pid $($p.Id))"
+    try { Stop-Process -Id $p.Id -ErrorAction Stop } catch {}
 }
 Start-Sleep -Milliseconds 300  # let the file locks release before cargo touches the exe
 
