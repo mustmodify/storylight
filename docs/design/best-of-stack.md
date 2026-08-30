@@ -67,12 +67,41 @@ colour to 0.08; the same soft frame now drops to ~1.9, well clear of the ~2.5
 winner. Weights still sum to 1.0 (unit-tested), and live in one `const` block to
 retune (later, per expert-spread #119, could be learned).
 
+### Faces in the rank (built 2026-08-30, facerank session)
+
+JW (2026-08-30): the rank of a frame with a judged face must reflect the
+face's sharpness, whether the eyes are open, and blown pixels. Built with no
+new weight (an AI proposal recorded in docs/DECISIONS-TO-REVIEW.md, 2026-08-30
+face rank; JW said weights aren't due yet):
+
+- **Face sharpness replaces whole-frame sharpness** in the 0.60 sharpness
+  slot when the frame has a judged face (`rubric::face::judged`: the largest
+  face with confidence 0.75+, at least 4% of the frame's height) with its
+  sharpness measured. Graded by `rubric::face::FaceSharpnessRank`, a log ramp
+  from 0 at 5 (the plainly blurred faces) to 4 at 800 (the whole-frame ramp's
+  top), wider than the acceptability rubric's 5-30 so faces that all pass
+  still separate. A frame without a judged face ranks on the whole frame
+  exactly as before.
+- **Closed eyes cap that sub-score** at the eyes' grade
+  (`rubric::face::EyesOpen`, 4 to a blink of 0.5, 0 from 0.7), the way blown
+  caps exposure: a blink takes up to 2.4 points off the rank, so it sinks
+  below its open-eyed neighbours, while a burst where every frame has the lids
+  down is capped alike and still ordered by its other terms. No eye reading
+  (no eye models, face under 64 px, mesh unsure) changes nothing. Lids lowered
+  to look down read like closed eyes (docs/design/eye-state-trial.md).
+- **Blown** is unchanged: the whole-frame and subject blown areas and the
+  face's light still cap the exposure sub-score.
+
+The person detector (RT-DETR) plays no part in any of this: everything above
+works with YuNet alone (`subjects::ModelSet`).
+
 ### Deferred — need a model (documented, not built this session)
 
 The Issue model is already a **composite**, so these slot in as new issues/terms
 without reshaping anything:
 
-- **Faces + eyes-open + subject sharpness.** The single highest-value signal for
+- **Faces + eyes-open + subject sharpness.** (Built 2026-08-30, above; this
+  paragraph is the original plan.) The single highest-value signal for
   people shots ("eyes open if there are people"), and the one that most changes a
   ranking. Needs a face/landmark detector — ties to **#80** (ONNX Runtime +
   DirectML) and the embeddings stack (SPEC §L-5.9b). Until then, people-heavy
@@ -124,13 +153,11 @@ confidence, gaze, maybe expression). 100 MB – 2 GB.
 - Surfaced as a one-time "Download the better face model (NNN MB)?" — progressive
   disclosure; never silent, never required.
 
-**How faces enter the rank score.** A conditional term, not a fixed weight: when a
-face is detected, an `eyes` / `subject` sub-score joins the composite and takes a
-**high** weight (blinks/soft-eyes should sink an otherwise-clean frame), with the
-global terms renormalized; when no face is present, the current weights stand
-unchanged. Also feeds the Issue model (an `"eyes-closed"` / `"subject-soft"`
-Issue), so the acceptability badge benefits too. **Current v1 weights are
-unchanged** (no face term yet) — the slot is designed, not yet wired.
+**How faces enter the rank score.** As built (2026-08-30, "Faces in the rank"
+above): the judged face's sharpness takes the sharpness slot and closed eyes
+cap it, with the weights unchanged; the issues `face-soft` and `eyes-closed`
+feed acceptability. The weighted conditional term this plan first sketched
+was not needed.
 
 **Shared with Auto / Fix it.** This is the same face detector
 @docs/design/auto-and-fix-it.md needs (the `face`/`faces` tags, bounding boxes,
