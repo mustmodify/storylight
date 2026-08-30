@@ -1000,6 +1000,7 @@ JW's rulings on the above (2026-08-30, relayed by the coordinator):
   tilt"**: a blink is brief, a deliberate downward look holds; head pitch as
   the tiebreaker. Built as a second change after this one landed (its own
   entry below).
+
 ## 2026-08-30 - blown area from the raw (rawblown session, for JW)
 
 Fixes the reviewer's 14:05 finding #1 (a preview-blown frame scored as unusable
