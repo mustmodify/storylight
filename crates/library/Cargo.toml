@@ -17,6 +17,11 @@ imageproc = "0.25"
 ab_glyph = "0.2"
 rawler = "0.6"
 storylight-ingest = { path = "../ingest" }
+# Person and face detection in the analysis decode (crate::subjects). Pulls in
+# ONNX Runtime, statically linked; the model files are not in git (MODELS.md).
+storylight-vision = { path = "../vision" }
+# The models' sha256, recorded with every detection (the hashes MODELS.md lists).
+sha2 = "0.10"
 
 # Windows-only: drop the index/sharpness thread pool to below-normal OS priority
 # so a background chore never out-competes an interactive action. Same 0.61 the

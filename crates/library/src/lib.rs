@@ -7,6 +7,7 @@
 //! and the user may optionally name.
 
 mod analysis;
+pub mod subjects;
 mod blown;
 pub use blown::{blown_probe, BlownArea};
 pub mod rubric;
@@ -1203,7 +1204,7 @@ pub fn image_stats_under(
             .filter_map(|p| {
                 wait_for_scans();
                 let key = storylight_ingest::pathkey::key_from_path(p);
-                let want = analysis::Want { stats: true, blown: true, ..Default::default() };
+                let want = analysis::Want { stats: true, blown: true, subjects: true, ..Default::default() };
                 analysis::measure(p, want).stats.map(|s| (key, s))
             })
             .collect()
@@ -1224,7 +1225,7 @@ pub fn analyse_folder(dir: &str) -> usize {
         .filter(|e| e.file_type().is_file() && is_media(e.path()))
         .map(|e| e.into_path())
         .collect();
-    let want = analysis::Want { sharp: true, stats: true, tone: true, blown: true };
+    let want = analysis::Want { sharp: true, stats: true, tone: true, blown: true, subjects: true };
     chore_pool().install(|| {
         paths.par_iter().for_each(|p| {
             wait_for_scans();
@@ -1240,7 +1241,7 @@ pub fn analyse_folder(dir: &str) -> usize {
 /// and the rank's tone inputs, from the analysis record (decoding only a frame
 /// nothing has measured yet).
 fn quality_inputs(path: &Path) -> analysis::Measured {
-    analysis::measure(path, analysis::Want { sharp: true, tone: true, blown: true, ..Default::default() })
+    analysis::measure(path, analysis::Want { sharp: true, tone: true, blown: true, subjects: true, ..Default::default() })
 }
 
 /// One thing that might be wrong with a frame. Quality is the umbrella;

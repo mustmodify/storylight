@@ -36,6 +36,12 @@ pub(crate) struct Want {
     /// with the rest, so a frame measured before it existed is decoded once more
     /// the first time a chore reaches it.
     pub blown: bool,
+    /// People and faces ([`crate::subjects`]), when the detectors are
+    /// available. The standard chores ask for it like blown; a frame with no
+    /// record of it, or one made by other models, is decoded once more the
+    /// first time a chore reaches it. Without the models it never forces a
+    /// decode.
+    pub subjects: bool,
 }
 
 /// Bump when `sharpness_of`, `stats_of`, `tone_of` or what feeds them changes,
@@ -71,11 +77,17 @@ pub(crate) struct Measured {
     /// penalised for it.
     #[serde(default)]
     pub blown: Option<crate::blown::BlownArea>,
+    /// What the person and face detectors found, and the measures inside their
+    /// boxes. Like `blown`, added without bumping `ANALYSIS_VERSION`: a record
+    /// without it is filled in by the next decode that wants it, and a frame
+    /// without it is not penalised.
+    #[serde(default)]
+    pub subjects: Option<crate::subjects::Subjects>,
 }
 
 impl Default for Measured {
     fn default() -> Self {
-        Measured { v: ANALYSIS_VERSION, undecodable: false, sharp: None, stats: None, tone: None, blown: None }
+        Measured { v: ANALYSIS_VERSION, undecodable: false, sharp: None, stats: None, tone: None, blown: None, subjects: None }
     }
 }
 
@@ -164,10 +176,15 @@ pub(crate) fn measure(path: &Path, want: Want) -> Measured {
     // touching the file.
     let mut thumb = if want.tone && m.tone.is_none() { storylight_ingest::thumbnail_cache_try(&canon, THUMB_PX) } else { None };
 
+    // Subjects need measuring when the detectors are available and the record
+    // has none, or has some from other models.
+    let subjects_id = if want.subjects { crate::subjects::availability().ok() } else { None };
+    let need_subjects = subjects_id.as_ref().is_some_and(|id| m.subjects.as_ref().map_or(true, |s| &s.models != id));
     let decode = !m.undecodable
         && ((want.sharp && m.sharp.is_none())
             || (want.stats && m.stats.is_none())
             || (want.blown && m.blown.is_none())
+            || need_subjects
             || (want.tone && m.tone.is_none() && thumb.is_none()));
     if decode {
         #[cfg(test)]
@@ -189,6 +206,11 @@ pub(crate) fn measure(path: &Path, want: Want) -> Measured {
                 }
                 if want.blown && m.blown.is_none() {
                     m.blown = crate::blown::blown_of(&small);
+                }
+            }
+            if need_subjects {
+                if let Some(s) = crate::subjects::measure(&canon, &rgb) {
+                    m.subjects = Some(s);
                 }
             }
             thumb = thumb.or_else(|| storylight_ingest::thumbnail_cache_try(&canon, THUMB_PX));
@@ -230,7 +252,11 @@ pub(crate) mod tests {
     fn frame(name: &str) -> PathBuf {
         static ONCE: std::sync::Once = std::sync::Once::new();
         let root = std::env::temp_dir().join(format!("sl-analysis-test-{}", std::process::id()));
-        ONCE.call_once(|| std::env::set_var("LOCALAPPDATA", root.join("cache")));
+        ONCE.call_once(|| {
+            std::env::set_var("LOCALAPPDATA", root.join("cache"));
+            // No detector in these tests: a folder without the models.
+            std::env::set_var("STORYLIGHT_MODELS", root.join("no-models"));
+        });
         let dir = root.join(name);
         fs::create_dir_all(&dir).unwrap();
         let img = image::RgbImage::from_fn(1200, 800, |x, y| {
@@ -242,7 +268,7 @@ pub(crate) mod tests {
         p
     }
 
-    const ALL: Want = Want { sharp: true, stats: true, tone: true, blown: false };
+    const ALL: Want = Want { sharp: true, stats: true, tone: true, blown: false, subjects: false };
 
     #[test]
     fn one_decode_gives_the_same_numbers_as_the_separate_passes() {

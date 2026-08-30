@@ -129,7 +129,7 @@ impl FrameFacts {
 
     /// Decode (at most once) and read everything about `path`.
     pub(crate) fn gather(path: &Path, stored: Stored) -> FrameFacts {
-        let want = Want { sharp: true, stats: true, tone: true, blown: true };
+        let want = Want { sharp: true, stats: true, tone: true, blown: true, subjects: true };
         FrameFacts::from_measured(analysis::measure(path, want), stored)
     }
 }
