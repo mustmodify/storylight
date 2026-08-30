@@ -81,7 +81,7 @@ fn parse_args() -> Result<Args> {
         gff_radius: 8,
         gff_eps: 1e-4,
         key_radius: 128,
-        key_sigma: 0.1,
+        key_sigma: 0.2,
     };
     let mut it = std::env::args().skip(1);
     while let Some(k) = it.next() {
