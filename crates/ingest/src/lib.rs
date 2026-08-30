@@ -780,37 +780,53 @@ pub fn import_group<F: FnMut(ImportProgress), P: FnMut()>(
         pace();
 
         let src = Path::new(&shot.path);
-        let dest = dest_dir.join(&shot.filename);
-        let already = dest.exists()
-            && fs::metadata(&dest).map(|m| m.len()).unwrap_or(0) == shot.size;
-
-        // A file already present at the right size is not proof it is correct.
-        // If verification is on, hash both sides before claiming it is done —
-        // otherwise a resumed import would report "verified" for bytes nobody
-        // ever checked, and that flag is what gates deleting the originals.
-        if already {
-            if !verify {
-                skipped += 1;
-                bytes_done += shot.size;
-                bytes_verified += shot.size;
+        // Never rename over a different photo that already has this name (an
+        // earlier event of the same name, a second DCIM folder with the same
+        // counter). Walk IMG_0001.CR3, IMG_0001-2.CR3, ...: the first slot that
+        // is free gets the copy; the first that already holds these exact bytes
+        // means it was imported before (a resumed import). Only a hash match
+        // counts, whether or not we are verifying: size alone proves nothing.
+        let mut src_hash: Option<blake3::Hash> = None;
+        let mut dest = dest_dir.join(&shot.filename);
+        let mut already = false;
+        let mut unreadable = None;
+        for n in 1u32.. {
+            if n > 1 {
+                dest = dest_dir.join(numbered_name(&shot.filename, n));
+            }
+            if !dest.exists() {
+                break;
+            }
+            if fs::metadata(&dest).map(|m| m.len()).unwrap_or(0) != shot.size {
                 continue;
             }
-            emit("verify", i, bytes_done, bytes_verified, &shot.filename, &mut on_progress);
-            match (hash_file(src), hash_file(&dest)) {
-                (Ok(a), Ok(b)) if a == b => {
-                    skipped += 1;
-                    bytes_done += shot.size;
-                    bytes_verified += shot.size;
-                    continue;
-                }
-                (Ok(_), Ok(_)) => { /* differs — fall through and re-copy */ }
-                (Err(e), _) | (_, Err(e)) => {
-                    all_verified = false;
-                    failures.push(format!("{}: {e}", shot.filename));
-                    bytes_done += shot.size;
-                    continue;
+            // Hash the source only when there is something to compare it to.
+            if src_hash.is_none() {
+                match hash_file(src) {
+                    Ok(h) => src_hash = Some(h),
+                    Err(e) => {
+                        unreadable = Some(e);
+                        break;
+                    }
                 }
             }
+            if hash_file(&dest).ok() == src_hash {
+                already = true;
+                break;
+            }
+        }
+        if let Some(e) = unreadable {
+            all_verified = false;
+            failures.push(format!("{}: {e}", shot.filename));
+            bytes_done += shot.size;
+            continue;
+        }
+
+        if already {
+            skipped += 1;
+            bytes_done += shot.size;
+            bytes_verified += shot.size;
+            continue;
         }
 
         match copy_to_temp(src, &dest) {
@@ -977,6 +993,14 @@ fn is_stale_temp(name: &str, my_pid: &str) -> bool {
         && digits(pid)
         && pid != my_pid
         && ext_of(Path::new(file)).map(|x| is_media(&x)).unwrap_or(false)
+}
+
+/// `IMG_0001.CR3` -> `IMG_0001-2.CR3` for n = 2, 3, ...
+fn numbered_name(filename: &str, n: u32) -> String {
+    match filename.rsplit_once('.') {
+        Some((stem, ext)) if !stem.is_empty() => format!("{stem}-{n}.{ext}"),
+        _ => format!("{filename}-{n}"),
+    }
 }
 
 /// Atomically publish a temp produced by [`copy_to_temp`] onto `dest`. On any
@@ -1409,6 +1433,93 @@ mod copy_atomicity_tests {
 
         fs::remove_dir_all(&src_dir).ok();
         fs::remove_dir_all(&dest_dir).ok();
+    }
+}
+
+#[cfg(test)]
+mod same_name_tests {
+    use super::*;
+
+    fn scratch(tag: &str) -> std::path::PathBuf {
+        let nanos = SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let d = std::env::temp_dir().join(format!("sl-samename-{tag}-{}-{nanos}", std::process::id()));
+        fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    fn shot(dir: &Path, name: &str, bytes: &[u8]) -> Shot {
+        let p = dir.join(name);
+        fs::create_dir_all(p.parent().unwrap()).unwrap();
+        fs::write(&p, bytes).unwrap();
+        Shot {
+            path: p.to_string_lossy().into_owned(),
+            filename: "IMG_0001.CR3".into(),
+            captured: String::new(),
+            epoch: 0,
+            size: bytes.len() as u64,
+            is_raw: true,
+        }
+    }
+
+    /// Audit IMP-1: a different photo already at the destination under the same
+    /// name (an earlier event of the same name, a second DCIM folder) must
+    /// survive; the incoming one gets its own name and the import still counts
+    /// as verified because every byte was checked.
+    #[test]
+    fn a_different_photo_with_the_same_name_is_never_overwritten() {
+        let src = scratch("src");
+        let dest = scratch("dest");
+        fs::write(dest.join("IMG_0001.CR3"), b"february original").unwrap();
+        let incoming = shot(&src, "100CANON/IMG_0001.CR3", b"november photo, other size");
+
+        let out = import_group("k", &[incoming], &dest, true, |_| {}, || {}).unwrap();
+
+        assert_eq!(fs::read(dest.join("IMG_0001.CR3")).unwrap(), b"february original", "original untouched");
+        assert_eq!(out.copied, 1, "the new photo was copied");
+        assert!(out.failures.is_empty(), "{:?}", out.failures);
+        assert_eq!(fs::read(dest.join("IMG_0001-2.CR3")).unwrap(), b"november photo, other size");
+        fs::remove_dir_all(&src).ok();
+        fs::remove_dir_all(&dest).ok();
+    }
+
+    /// Two files of one name in one import (100CANON and 101CANON) both land.
+    #[test]
+    fn two_cards_folders_with_one_name_both_land() {
+        let src = scratch("src2");
+        let dest = scratch("dest2");
+        let a = shot(&src, "100CANON/IMG_0001.CR3", b"first");
+        let b = shot(&src, "101CANON/IMG_0001.CR3", b"second!");
+        let out = import_group("k", &[a, b], &dest, true, |_| {}, || {}).unwrap();
+        assert_eq!(out.copied, 2);
+        assert!(out.verified);
+        let mut got: Vec<Vec<u8>> = fs::read_dir(&dest).unwrap().map(|e| fs::read(e.unwrap().path()).unwrap()).collect();
+        got.sort();
+        assert_eq!(got, vec![b"first".to_vec(), b"second!".to_vec()]);
+
+        // Re-running is idempotent: both are found by content, nothing new written.
+        let a = shot(&src, "100CANON/IMG_0001.CR3", b"first");
+        let b = shot(&src, "101CANON/IMG_0001.CR3", b"second!");
+        let again = import_group("k", &[a, b], &dest, true, |_| {}, || {}).unwrap();
+        assert_eq!((again.copied, again.skipped), (0, 2));
+        assert_eq!(fs::read_dir(&dest).unwrap().count(), 2, "no third file");
+        fs::remove_dir_all(&src).ok();
+        fs::remove_dir_all(&dest).ok();
+    }
+
+    /// Without verification, a same-size same-name file with other bytes is not
+    /// a copy of this photo: it must not be skipped as 'already imported'.
+    #[test]
+    fn unverified_same_size_different_bytes_is_not_skipped() {
+        let src = scratch("src3");
+        let dest = scratch("dest3");
+        fs::write(dest.join("IMG_0001.CR3"), b"AAAA").unwrap();
+        let incoming = shot(&src, "IMG_0001.CR3", b"BBBB");
+        let out = import_group("k", &[incoming], &dest, false, |_| {}, || {}).unwrap();
+        assert_eq!((out.copied, out.skipped), (1, 0));
+        assert_eq!(fs::read(dest.join("IMG_0001.CR3")).unwrap(), b"AAAA");
+        assert_eq!(fs::read(dest.join("IMG_0001-2.CR3")).unwrap(), b"BBBB");
+        fs::remove_dir_all(&src).ok();
+        fs::remove_dir_all(&dest).ok();
     }
 }
 
