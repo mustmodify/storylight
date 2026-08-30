@@ -2,10 +2,11 @@
 //!
 //! All persistent state lives in the SQLite catalog
 //! (`%APPDATA%\Storylight\catalog.slcat`, see `storylight-catalog`).
-//! Nothing here ever writes to a source card except `delete_from_card`, which
-//! the UI only offers after a verified import.
+//! Nothing here ever writes to a source card except `ingest_delete_from_card`,
+//! which the UI only offers after a verified import and which removes only
+//! the photos whose identical copy is found in the imported folder.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use storylight_ingest as ing;
 use tauri::Emitter;
@@ -379,14 +380,16 @@ pub async fn ingest_import(
 }
 
 /// Permanently remove a group's frames from the card. Refuses unless a verified
-/// import of exactly this content exists — removable media has no Recycle Bin.
+/// import of exactly this content exists — removable media has no Recycle Bin —
+/// and then removes only the frames whose identical copy is found in the
+/// imported folder, reporting the rest.
 #[tauri::command(async)]
 pub fn ingest_delete_from_card(
     cat: tauri::State<'_, CatalogState>,
     key: String,
     content_hash: String,
     shots: Vec<ing::Shot>,
-) -> Result<usize, String> {
+) -> Result<ing::CardDelete, String> {
     // Not while this group is still copying: the record may be about to change.
     let Some(_running) = ImportingKey::take(&key) else {
         return Err("This event is still importing.".into());
@@ -408,7 +411,7 @@ pub fn ingest_delete_from_card(
             rec.destination
         ));
     }
-    ing::delete_from_card(&shots).map_err(err)
+    Ok(ing::delete_verified_from_card(&shots, Path::new(&rec.destination)))
 }
 
 #[tauri::command(async)]

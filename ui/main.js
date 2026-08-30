@@ -1030,12 +1030,12 @@ async function confirmDelete(g) {
   );
   if (!ok) return;
   try {
-    const n = await invoke("ingest_delete_from_card", {
+    const r = await invoke("ingest_delete_from_card", {
       key: g.key,
       contentHash: g.content_hash,
       shots: g.shots,
     });
-    alert(`Deleted ${n} files from the card.`);
+    alert(deleteSummary(r));
     await loadDevices();
   } catch (e) {
     alert(`Not deleted: ${e}`);
@@ -1043,6 +1043,17 @@ async function confirmDelete(g) {
 }
 
 // ------------------------------------------------------------------ settings
+
+/// What a delete from the card did, in words: how many went, and which were
+/// kept because no identical copy was found, or could not be removed.
+function deleteSummary(r) {
+  const list = (names) => names.slice(0, 5).join(", ") + (names.length > 5 ? `, and ${names.length - 5} more` : "");
+  let msg = `Deleted ${r.deleted} files from the card.`;
+  if (r.missing.length)
+    msg += `\n\nKept ${r.missing.length} on the card, because no identical copy was found in the imported folder: ${list(r.missing)}.`;
+  if (r.failed.length) msg += `\n\nCould not remove ${r.failed.length} from the card: ${list(r.failed)}.`;
+  return msg;
+}
 
 async function loadSettings() {
   settings = await invoke("ingest_settings");

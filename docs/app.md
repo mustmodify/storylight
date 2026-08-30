@@ -129,13 +129,18 @@ On a real card, 90 s gave 77 events where an hour gave 11.)
   parsing EXIF for thousands of files.
 - Import copies with a 1 MB streaming loop, **preserves mtime** (a plain copy
   stamps today's date on every file — this bit us once already), hashes the
-  source as it streams, then re-reads the destination and compares blake3.
-- A file already present at the right size is **not** assumed good: if
-  verification is on, both sides are hashed before it counts. That flag gates
-  deleting originals, so it must never over-claim.
-- `delete_from_card` refuses unless a verified import of *exactly this content*
-  exists and the destination folder is still there. Removable media has no
-  Recycle Bin.
+  source as it streams, flushes the copy (a flush or timestamp error fails the
+  frame), then re-reads it and compares blake3. The re-read comes from the OS
+  cache: it proves the bytes written match the bytes streamed, not that they
+  reached the media.
+- A file already present is **not** assumed good: both sides are hashed before
+  it counts, and a different photo of the same name gets a numbered name rather
+  than being overwritten. That flag gates deleting originals, so it must never
+  over-claim.
+- Delete from card refuses unless a verified import of *exactly this content*
+  exists, and then removes only the frames whose identical copy (same size and
+  blake3, possibly under a numbered name) is in the imported folder right now;
+  the rest are kept and reported. Removable media has no Recycle Bin.
 - **Storylight never writes to a source card.** All state lives app-side.
 
 ### Library (`crates/library`, `app/src-tauri/src/library_cmds.rs`)

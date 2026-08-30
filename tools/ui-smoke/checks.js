@@ -1186,6 +1186,19 @@
       results.push({ name: "confirm dialogs (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
+    // --- the delete summary names what stayed on the card ------------------------
+    try {
+      const all = deleteSummary({ deleted: 3, missing: [], failed: [] });
+      ok("a clean delete just says how many", /Deleted 3 files/.test(all) && !/Kept|Could not/.test(all), all);
+      const part = deleteSummary({ deleted: 1, missing: ["IMG_0002.CR3"], failed: ["IMG_0003.CR3"] });
+      ok("...frames with no copy are named as kept", /Kept 1 on the card.*IMG_0002\.CR3/s.test(part), part);
+      ok("...frames that would not delete are named", /Could not remove 1.*IMG_0003\.CR3/s.test(part), part);
+      const many = deleteSummary({ deleted: 0, missing: ["a", "b", "c", "d", "e", "f", "g"], failed: [] });
+      ok("...a long list is cut short", /and 2 more/.test(many), many);
+    } catch (e) {
+      results.push({ name: "delete summary (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
     // --- a slow open says so (review of 83d23dd #4) --------------------------
     try {
       showView("develop");
