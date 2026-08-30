@@ -1619,6 +1619,8 @@ pub fn library_new_collection(
     if !src.is_dir() {
         return Err(format!("Source collection is missing: {source_path}"));
     }
+    let _moving = try_lock_source(&source_path)
+        .ok_or("Photos are already being moved out of this collection; wait for that to finish.")?;
 
     // (1) Every entry must be a plain filename that exists in the source folder.
     // A path-bearing entry ("../other/x", "C:\\...") could read or write outside
@@ -1717,7 +1719,8 @@ fn move_to_new_collection(
 
     // (1) Copy + verify all, before deleting anything. Refuse same-name clobber.
     let mut copied: Vec<String> = Vec::new();
-    let mut sidecars: Vec<String> = Vec::new();
+    // (photo, its sidecar) for the sidecars that were copied.
+    let mut sidecars: Vec<(String, String)> = Vec::new();
     for f in files {
         for n in std::iter::once(Some(f.clone())).chain(std::iter::once(sidecar_of(f))).flatten() {
             let to = dest.join(&n);
@@ -1731,7 +1734,7 @@ fn move_to_new_collection(
             }
             copied.push(n.clone());
             if n != *f {
-                sidecars.push(n);
+                sidecars.push((f.clone(), n));
             }
         }
     }
@@ -1746,16 +1749,46 @@ fn move_to_new_collection(
     // (3) Remove the now-verified source originals and their sidecars. A
     // failure here is a duplicate, not a loss, so report it rather than aborting.
     let mut orphaned = Vec::new();
+    let mut removed: std::collections::HashSet<&str> = std::collections::HashSet::new();
     for f in files {
         if std::fs::remove_file(src.join(f)).is_err() {
             orphaned.push(f.clone());
+        } else {
+            removed.insert(f.as_str());
         }
     }
-    for n in &sidecars {
-        let _ = std::fs::remove_file(src.join(n));
+    // A sidecar belongs to its photo: it leaves only when the photo has.
+    for (owner, n) in &sidecars {
+        if removed.contains(owner.as_str()) && std::fs::remove_file(src.join(n)).is_err() {
+            orphaned.push(n.clone());
+        }
     }
 
     Ok((dest_str, orphaned))
+}
+
+/// One move out of a collection at a time. Two overlapping moves would each
+/// copy their photos in full, and the second would register bare copies and
+/// then fail to remove originals the first had already taken.
+struct SourceMove(String);
+
+static MOVING_FROM: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+fn try_lock_source(path: &str) -> Option<SourceMove> {
+    let key = storylight_catalog::canon(path);
+    let mut held = MOVING_FROM.lock().unwrap_or_else(|e| e.into_inner());
+    if held.contains(&key) {
+        return None;
+    }
+    held.push(key.clone());
+    Some(SourceMove(key))
+}
+
+impl Drop for SourceMove {
+    fn drop(&mut self) {
+        let mut held = MOVING_FROM.lock().unwrap_or_else(|e| e.into_inner());
+        held.retain(|k| *k != self.0);
+    }
 }
 
 /// Remove partial destination files after an aborted new-collection copy.
@@ -2157,5 +2190,65 @@ mod new_collection_tests {
         move_to_new_collection(&cat, &src, &dest, &["IMG_0001.JPG".to_string()], "Moved").unwrap();
         assert_eq!(names(&dest), vec!["IMG_0001.JPG"]);
         assert!(src.join("img_0001.xmp").exists(), "the raw's sidecar stays with the raw");
+    }
+    #[test]
+    fn two_moves_out_of_one_collection_cannot_overlap() {
+        let (_root, _cat, src, _dest) = setup("lock");
+        let path = src.to_string_lossy().into_owned();
+        let first = try_lock_source(&path).expect("the first move starts");
+        assert!(try_lock_source(&path.to_uppercase()).is_none(), "a second move waits for the first");
+        drop(first);
+        assert!(try_lock_source(&path).is_some(), "and may start once the first is over");
+    }
+
+    /// An original that cannot be removed (a viewer has it open) keeps its
+    /// sidecar: the sidecar belongs to the photo that is still there.
+    #[cfg(windows)]
+    #[test]
+    fn a_sidecar_is_removed_only_with_its_photo() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let (_root, cat, src, dest) = setup("owner");
+        // Readable, but not deletable.
+        let _hold = std::fs::OpenOptions::new().read(true).share_mode(1).open(src.join("IMG_0001.CR3")).unwrap();
+        let (_, orphaned) = move_to_new_collection(&cat, &src, &dest, &two(), "Moved").unwrap();
+        assert_eq!(orphaned, vec!["IMG_0001.CR3".to_string()]);
+        assert!(src.join("img_0001.xmp").exists(), "the sidecar of the photo that stayed stays");
+        assert!(!src.join("IMG_0002.xmp").exists(), "the other photo left, and so did its sidecar");
+    }
+
+    /// After frames move out of a stack, the scan that follows keeps what is left
+    /// of the stack as a stack. Applying the stored drafts as authoritative piles
+    /// instead made the scan persist none, which deleted every draft and left
+    /// the folder grouped as loose photos.
+    #[test]
+    fn a_scan_after_a_move_keeps_the_rest_of_the_stack() {
+        let root = std::env::temp_dir().join(format!("sl-scandrafts-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let dir = root.join("shoot");
+        let dest = root.join("moved");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::create_dir_all(&dest).unwrap();
+        let twin = image::RgbImage::from_fn(64, 48, |x, y| image::Rgb([(x * 4) as u8, (y * 5) as u8, 20]));
+        let other = image::RgbImage::from_fn(64, 48, |x, y| image::Rgb([(255 - x * 3) as u8, (x + y) as u8, 200]));
+        for f in ["a.jpg", "b.jpg", "c.jpg"] {
+            twin.save(dir.join(f)).unwrap();
+        }
+        other.save(dir.join("d.jpg")).unwrap();
+        let (cat, _) = Catalog::open_at(&root.join("catalog.slcat"), None, None).unwrap();
+        // As the UI passes it: forward slashes.
+        let path = dir.to_string_lossy().replace('\\', "/");
+        cat.collection_add(&path, "shoot", "registered").unwrap();
+        let drafts = |c: &Catalog| -> Vec<Vec<String>> {
+            c.piles_of(&path).unwrap().into_iter().filter(|p| p.draft).map(|p| p.files).collect()
+        };
+
+        scan_now(&cat, &path, None).unwrap();
+        assert_eq!(drafts(&cat).iter().map(|d| d.len()).max(), Some(3), "the twins form one stack of three: {:?}", drafts(&cat));
+
+        move_to_new_collection(&cat, &dir, &dest, &["c.jpg".to_string()], "Moved").unwrap();
+        scan_now(&cat, &path, None).unwrap();
+        let after = drafts(&cat);
+        assert_eq!(after.iter().map(|d| d.len()).max(), Some(2), "a and b are still a stack: {after:?}");
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

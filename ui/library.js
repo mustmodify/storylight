@@ -2582,19 +2582,21 @@ function showFrameMenu(x, y, g) {
     hideFrameMenu();
     const name = prompt(`Name the new collection (${n} photos):`, "");
     if (!name || !name.trim()) return;
+    const path = openCollection.path; // the user may leave while the move runs
     try {
       const c = await invoke("library_new_collection", {
-        sourcePath: openCollection.path,
+        sourcePath: path,
         files,
         name: name.trim(),
       });
       clearFrameSelection();
-      // The frames left this collection; refresh it, then reveal the new one.
-      const path = openCollection.path;
-      groupings = await readAfterMove(path);
-      openGrouping = null;
-      renderCollection();
-      alert(`Created “${c.name}” with ${c.count} photos.`);
+      // The frames left this collection; refresh it if it is still the one open.
+      if (openCollection && openCollection.path === path) {
+        groupings = await readAfterMove(path);
+        openGrouping = null;
+        renderCollection();
+      }
+      alert(`Moved ${c.count} photos to “${c.name}”.`);
     } catch (e) {
       alert(`Could not create collection: ${e}`);
     }
