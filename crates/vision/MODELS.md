@@ -18,3 +18,37 @@ ONNX files. The RT-DETR authors publish PyTorch `.pth` weights only (their
 release assets live in github.com/lyuwenyu/storage, tags v0.1/v0.2; no
 `.onnx` there as of 2026-08-29), so the RT-DETR file is the onnx-community
 conversion of the Hugging Face port of those weights.
+
+## Masking trial (2026-08-29)
+
+For @docs/design/masking-trial.md. Licences read from each source's own
+LICENSE file or model card on 2026-08-29. Downloaded by `fetch-models.ps1`:
+
+| File (as saved) | What | Source URL | Bytes | sha256 | Licence |
+|---|---|---|---|---|---|
+| `birefnet_lite.onnx` | BiRefNet_lite (Swin-T), foreground at 1024 x 1024, fp32 | https://huggingface.co/onnx-community/BiRefNet_lite-ONNX/resolve/main/onnx/model.onnx (repo revision de15b22b) | 224,005,088 | `5600024376f572a557870a5eb0afb1e5961636bef4e1e22132025467d0f03333` | MIT (model card; github.com/ZhengPeng7/BiRefNet `LICENSE`, MIT, copyright 2024 ZhengPeng; weights `ZhengPeng7/BiRefNet_lite`, MIT) |
+| `birefnet.onnx` | BiRefNet (Swin-L), foreground at 1024 x 1024, fp32 | https://huggingface.co/onnx-community/BiRefNet-ONNX/resolve/main/onnx/model.onnx (revision 534d3c82) | 972,666,916 | `58f621f00f5d756097615970a88a791584600dcf7c45b18a0a6267535a1ebd3c` | MIT (as above; weights `ZhengPeng7/BiRefNet`, MIT) |
+| `efficientvit_seg_b1_ade20k.pt` | EfficientViT-Seg B1, ADE20K-150, PyTorch weights | https://huggingface.co/han-cai/efficientvit-seg/resolve/main/efficientvit_seg_b1_ade20k.pt | 19,339,726 | `59cca6a7ff4d1a6494b7f12072c6a68fee40ef401e971f26af01a2e0f3c8f5e7` | Apache-2.0 (the author's model repo card; code github.com/mit-han-lab/efficientvit `LICENSE`, Apache-2.0) |
+| `efficientvit_seg_l2_ade20k.pt` | EfficientViT-Seg L2, ADE20K-150, PyTorch weights | https://huggingface.co/han-cai/efficientvit-seg/resolve/main/efficientvit_seg_l2_ade20k.pt | 206,163,333 | `4f1e3606ae3b461de582a7183275854f1d839027e386046e9187d086ddc389b9` | Apache-2.0 (as above) |
+
+Made locally by `export-seg-models.py` (next to this file), which converts
+the PyTorch weights to ONNX and checks each file against PyTorch with ONNX
+Runtime (max difference 1e-4 to 3e-4 for EfficientViT, 5e-6 for
+Mask2Former). The Mask2Former weights come through `transformers` from
+https://huggingface.co/facebook/mask2former-swin-large-ade-semantic
+(revision aa25c924, `model.safetensors`, 866,052,064 bytes, sha256
+`b143c144341c15b4f20165cc6d2c9305fb1b66792f68a6e0e06d2b20dc063b14`; licence
+MIT: github.com/facebookresearch/Mask2Former `LICENSE`, copyright 2022 Meta;
+the Hugging Face card says "other" and was written by Hugging Face, not the
+authors). The hashes below are of this machine's exports; whether a re-export
+is byte-identical was not checked, so `fetch-models.ps1` does not fetch these.
+
+| File | What | Bytes | sha256 |
+|---|---|---|---|
+| `efficientvit_seg_b1_ade20k_512x768.onnx` / `_768x512.onnx` | B1, landscape / portrait input (h x w), logits at 1/8 | 19,312,501 each | `55e80a37036985a8573e6909a6f25c04028934fba8b764134a3d8ebd7e838030` / `f55ad3f8de6ab359111448fca0cb669147f60cac44c1ade28f1064003f81bb9d` |
+| `efficientvit_seg_l2_ade20k_512x768.onnx` / `_768x512.onnx` | L2, same | 206,128,654 each | `b0dcdff291f4a87866ad09799a41e663a112994d70e187a5d5eb5a16a44ec51b` / `9b52a59527b313c06aeab3d429c5335b4aaa158079b0c05db5403250697358b5` |
+| `mask2former_swin_large_ade_512x768.onnx` / `_768x512.onnx` | Mask2Former Swin-L ADE20K semantic, per-class probabilities at 1/4 | 913,196,807 each | `90d23fde821fbe0fa5226b43d9d0ca6f68e8a4d5bc324982e73a81a4ffca6cfb` / `407b65918f9c2fb6d2ca50de9344d01cbbe86a83e174f8d153f14c78162d865d` |
+
+Excluded on licence: MaskFormer ADE20K exports (`onnx-community/maskformer-*-ade`;
+github.com/facebookresearch/MaskFormer `LICENSE` is CC BY-NC 4.0), SegFormer
+(NVIDIA's non-commercial licence), Sapiens (CC BY-NC 4.0).
