@@ -403,8 +403,8 @@ and the catalog's flag, label, EXIF facts and decode error through
 `applies`, `present`) turns it into a `Section` of `Row`s. The UI draws the
 report without knowing any section, so a new section or row is a change to
 `presenter.rs` only. Sections today: Tags, Light (overall light, blown out,
-crushed and dark), Detail, Colour, People and faces, Person and Face (only
-when one was detected), Shot, In your library, Quality summary. The command
+crushed and dark), Tone, Detail, Colour, People and faces, Person and Face
+(only when one was detected), Shot, In your library, Quality summary. The command
 is `photo_analysis(path)` (async); the same report is the MCP tool
 `get_frame_analysis`. A value nothing grades, or that could not be measured,
 shows a dash. A row's value is a number with a unit, text, or a list of tags
@@ -424,6 +424,23 @@ mcp.rs). The analysis record is keyed by the path's lowercased canonical key,
 so search's catalog spelling and the chores' on-disk spelling find the same
 record. The tags appear nowhere else in the report. Clicking a tag to search
 by it is not built.
+
+**Tone** (JW, 2026-08-30: he wants to see the tone measurements): the five
+numbers `tone::measure` takes from the 320 px thumbnail, each with its unit
+and, beside it, the grade the rubric (`rubric/tone.rs`) judges from it:
+clipped highlights and clipped shadows (% of frame, brightness 250+ and 4 or
+less) and mean brightness (of 255) all show the exposure grade they are
+judged together for; brightness spread (95th minus 5th percentile, of 255)
+shows the contrast grade; colourfulness (Hasler-Susstrunk index) the colour
+grade. Each value is shown once: the rank's contrast and colour sub-scores are
+those grades over four, so they have no rows of their own any more. Light
+keeps the rank's exposure ("Exposure score (rank)": the Tone exposure grade
+capped by blown area and the light on the person) and the develop-state
+measures the tags read, which come from a different decode (the 512 px stats
+image), named "Mean brightness (512 px)" and "Brightness deviation (512 px)"
+so they aren't mistaken for the Tone rows. A record measured before the
+measurement was stored shows dashes in Tone until a pass fills it (opening
+Analysis on the frame does).
 
 Not built, so not shown: light by zone, "percentage sharp" (waits on the focus
 map, TODO #164), and subjects other than people (buildings, animals).
@@ -489,11 +506,20 @@ sub-score. A frame without the measurement is not penalised. Every grade the
 Analysis view shows comes from a rubric (`crates/library/src/rubric`): a rubric
 takes a value with its unit and returns a 0-4 score, and holds no measurement. The
 exposure, contrast, colour and sharpness-ramp sub-scores (`rubric/tone.rs`,
-`rubric/sharpness.rs`) and the A-F letter (`Score::letter`, also used by the MCP
-tools) live there too; `tone::measure` returns the raw numbers (clipped shares,
-mean and spread of brightness, colourfulness).  The analysis record still stores
-the scored tone sub-scores, so changing a tone rubric needs an `ANALYSIS_VERSION`
-bump.
+`rubric/sharpness.rs`) live there too; the A-F letter (`Score::letter`, also
+used by the MCP tools) reads the one shared rule in `crates/grade`, which the
+system-health metrics use as well. `tone::measure` returns the raw numbers
+(clipped shares, mean and spread of brightness, colourfulness), and the
+analysis record stores **those**, not scores (JW, 2026-08-30): the field
+`tone_measure`, judged through `rubric/tone.rs` on every read
+(`Measured::tone_scores`), so a rubric change applies to every frame at once
+with no decode. `ANALYSIS_VERSION` did not change. A record written before
+keeps its stored `tone` scores, and they are read until a pass that wants tone
+(the standard chores, the rank, the Analysis view) reaches the frame, which
+measures the cached 320 px thumbnail, stores the measurement and drops the old
+scores; only a frame with no cached thumbnail is decoded for it, once. The old
+scores stay readable as a fallback for a frame whose thumbnail can't be read
+or made at that moment (a file locked by another program).
 
 ## State on disk
 
@@ -502,7 +528,7 @@ bump.
 | Everything persistent (names, merges, splits, imports, flags, piles, recents, settings, develop edits, **per-photo camera info (EXIF) + develop-state analysis**) | `%APPDATA%\Storylight\catalog.slcat` (WAL SQLite; see docs/architecture/data.md) |
 | Flags + develop edits, mirrored for interop/recovery | `IMG_1234.xmp` sidecars next to each raw |
 | Thumbnail cache | `%LOCALAPPDATA%\Storylight\thumbs\<blake3>.jpg` |
-| Per-frame analysis (sharpness, develop-state stats, rank inputs, blown area, people and faces) | `%LOCALAPPDATA%\Storylight\analysis\<hash>.json` (the older `sharpness\<hash>.txt` is still read for frames measured before it) |
+| Per-frame analysis (sharpness, develop-state stats, tone measurements, blown area, people and faces: measurements only, scored on read) | `%LOCALAPPDATA%\Storylight\analysis\<hash>.json` (the older `sharpness\<hash>.txt` is still read for frames measured before it) |
 | Catalog backups / breadcrumb / label defaults | `catalog.slcat.bak1..3`, `library-root.txt`, `label-defaults.json` in `%APPDATA%\Storylight` |
 
 Events are keyed by `volume serial | first filename | start epoch`, deliberately

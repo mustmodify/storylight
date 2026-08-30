@@ -1311,17 +1311,11 @@ const RANK_W_EXPOSURE: f32 = 0.20;
 const RANK_W_CONTRAST: f32 = 0.12;
 const RANK_W_COLOR: f32 = 0.08;
 
-/// Exposure, contrast and colourfulness sub-scores (each 0..1) from the 320 px
-/// thumbnail's JPEG bytes: [`tone::measure`] reads the numbers and
-/// [`rubric::tone::sub_scores`] judges them. The analysis record stores the
-/// scored values, so this runs once per frame.
-fn tone_of(thumb_jpeg: &[u8]) -> Option<(f32, f32, f32)> {
-    tone::measure(thumb_jpeg).map(|t| rubric::tone::sub_scores(&t))
-}
-
 /// The ranking sub-scores (sharp, exposure, contrast, colour — each 0..1) and
 /// the combined best-of-stack `rank_score` (0.0..4.0). Missing signals fall
 /// back to a neutral value so a frame is never unfairly zeroed by a decode miss.
+/// Exposure, contrast and colour are judged from the stored tone measurement
+/// ([`analysis::Measured::tone_scores`]).
 fn rank_parts(m: &analysis::Measured) -> (f32, f32, f32, f32, f32) {
     use rubric::Rubric;
     let face = m.subjects.as_ref().and_then(rubric::face::judged);
@@ -1344,7 +1338,7 @@ fn rank_parts(m: &analysis::Measured) -> (f32, f32, f32, f32, f32) {
         Some(s) => sharp.min(s.unit_interval()),
         None => sharp,
     };
-    let (exposure, contrast, color) = m.tone.unwrap_or((0.6, 0.5, 0.4));
+    let (exposure, contrast, color) = m.tone_scores().unwrap_or((0.6, 0.5, 0.4));
     // A blown area is an exposure failure, so the exposure sub-score can't be
     // better than the blown-area score on the same 0..1 scale. It never raises
     // the sub-score, and a frame whose blown area isn't measured is unchanged.

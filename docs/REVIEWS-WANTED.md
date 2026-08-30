@@ -6,6 +6,7 @@ it is gitignored and can be cleared or deleted at any time, so a review
 request that lives only there is lost.
 
 **Author:** after merging code, add a line: sha, what, author session.
+A reviewer session should read docs/guides/adversarial-reviewer.md first.
 **Reviewer:** read the change. Then delete its line here, in the same commit
 that records any findings (as TODO items, or fixes). If there are no
 findings, say so in that commit's message.
