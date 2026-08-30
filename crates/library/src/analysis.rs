@@ -1,7 +1,8 @@
 //! One preview decode per frame (#165).
 //!
-//! The thumbnail, sharpness, the develop-state stats and the rank's tone/colour
-//! inputs all start from the same embedded preview. On a CR3 that is a ~45 MP
+//! The thumbnail, sharpness, the tone measurement (the develop-state stats,
+//! which the rank's exposure, contrast and colour read too), the blown area and
+//! the subjects all start from the same embedded preview. On a CR3 that is a ~45 MP
 //! JPEG, and decoding it is most of the cost of each measurement. So the first
 //! of the sharpness or stats passes (or the post-import pass) to reach a frame
 //! decodes it once and stores all of them: the thumbnail in the shared
@@ -33,8 +34,10 @@ pub(crate) const THUMB_PX: u32 = 320;
 #[derive(Clone, Copy, Default)]
 pub(crate) struct Want {
     pub sharp: bool,
+    /// The tone measurement ([`ImageStats`]): the develop-state tags and the
+    /// rank's exposure, contrast and colour. Read from the cached thumbnail,
+    /// so it forces a decode only for a frame with no thumbnail cached.
     pub stats: bool,
-    pub tone: bool,
     /// The blown-area measure ([`crate::blown`]). The standard chores ask for it
     /// with the rest, so a frame measured before it existed is decoded once more
     /// the first time a chore reaches it.
@@ -47,10 +50,12 @@ pub(crate) struct Want {
     pub subjects: bool,
 }
 
-/// Bump when `sharpness_of`, `stats_of`, `tone::measure` or what feeds them
-/// changes, so records measured the old way are measured again rather than
-/// trusted. A change to a rubric needs no bump: the record holds measurements,
-/// and scores are judged from them on every read.
+/// Bump when `sharpness_of` or what feeds it changes, so records measured the
+/// old way are measured again rather than trusted. Bumping it discards the
+/// whole record (sharpness, blown area, subjects), so a measurement with its
+/// own version is versioned on its own instead: the tone measurement carries
+/// `crate::tone::STATS_VERSION`. A change to a rubric needs no bump: the record
+/// holds measurements, and scores are judged from them on every read.
 const ANALYSIS_VERSION: u32 = 1;
 
 fn current_version() -> u32 {
@@ -71,23 +76,23 @@ pub(crate) struct Measured {
     pub undecodable: bool,
     #[serde(default)]
     pub sharp: Option<Sharpness>,
+    /// The tone measurement of the 320 px thumbnail ([`ImageStats`]): the
+    /// one brightness, contrast and colour measurement the develop-state tags,
+    /// the rank's exposure, contrast and colour sub-scores (judged by
+    /// `crate::rubric::tone` on every read) and the Analysis view read. One
+    /// that is not current (`ImageStats::is_current`: measured another way,
+    /// such as on the 512 px stats image records held before) is measured
+    /// again by the next pass that wants stats, from the cached thumbnail
+    /// (decoding the preview only when no thumbnail is cached), and is kept
+    /// until then.
     #[serde(default)]
     pub stats: Option<ImageStats>,
     /// Exposure, contrast, colour: the rank's 0..1 sub-scores, as records
-    /// written before `tone_measure` existed stored them. Never written now; read
-    /// (through [`Measured::tone_scores`]) only while `tone_measure` is missing,
-    /// and dropped when the measurement is stored.
+    /// written before the measurement was stored kept them. Never written now;
+    /// read (through [`Measured::tone_scores`]) only while `stats` is missing
+    /// or not current, and dropped when a current measurement is stored.
     #[serde(default)]
     pub tone: Option<(f32, f32, f32)>,
-    /// The 320 px thumbnail's tone numbers ([`crate::tone::ToneMeasure`]). The
-    /// sub-scores are judged from them by `crate::rubric::tone` on every read,
-    /// so a rubric change reaches every frame with no decode. Like `blown`,
-    /// added without bumping `ANALYSIS_VERSION`: a record without it keeps
-    /// its stored `tone` scores until a pass that wants tone reaches it, which
-    /// measures the cached thumbnail (decoding the preview only when no
-    /// thumbnail is cached) and stores it.
-    #[serde(default)]
-    pub tone_measure: Option<crate::tone::ToneMeasure>,
     /// How much is blown out and in how big a piece. `ANALYSIS_VERSION` was not
     /// bumped for it: a record written without it is not out of date, it is
     /// filled in by the next decode that wants it, and a frame without it is not
@@ -104,16 +109,21 @@ pub(crate) struct Measured {
 
 impl Default for Measured {
     fn default() -> Self {
-        Measured { v: ANALYSIS_VERSION, undecodable: false, sharp: None, stats: None, tone: None, tone_measure: None, blown: None, subjects: None }
+        Measured { v: ANALYSIS_VERSION, undecodable: false, sharp: None, stats: None, tone: None, blown: None, subjects: None }
     }
 }
 
 impl Measured {
     /// The rank's exposure, contrast and colour sub-scores (each 0..1): judged
-    /// by `crate::rubric::tone` from the stored measurement, or, for a record
-    /// that has no measurement yet, the scores it stored.
+    /// by `crate::rubric::tone` from the stored measurement when it is current,
+    /// or, for a record that has none yet, the scores it stored.
     pub fn tone_scores(&self) -> Option<(f32, f32, f32)> {
-        self.tone_measure.as_ref().map(crate::rubric::tone::sub_scores).or(self.tone)
+        self.current_stats().map(crate::rubric::tone::sub_scores).or(self.tone)
+    }
+
+    /// The tone measurement, when it was measured the current way.
+    pub fn current_stats(&self) -> Option<&ImageStats> {
+        self.stats.as_ref().filter(|s| s.is_current())
     }
 }
 
@@ -238,10 +248,11 @@ pub(crate) fn measure(path: &Path, want: Want) -> Measured {
     if want.sharp && m.sharp.is_none() {
         m.sharp = old_sharpness(&[&spelled, &canon], mtime, len);
     }
-    // Tone comes from the thumbnail, so a cached thumbnail answers it without
-    // touching the file. A record holding only the old scores is measured too.
-    let need_tone = want.tone && m.tone_measure.is_none();
-    let mut thumb = if need_tone { storylight_ingest::thumbnail_cache_try(&canon, THUMB_PX) } else { None };
+    // The tone measurement comes from the thumbnail, so a cached thumbnail
+    // answers it without touching the file. One measured another way is
+    // measured again.
+    let need_stats = want.stats && m.current_stats().is_none();
+    let mut thumb = if need_stats { storylight_ingest::thumbnail_cache_try(&canon, THUMB_PX) } else { None };
 
     // Subjects need measuring when the detectors are available and the record
     // has none, or has some from other models.
@@ -249,10 +260,9 @@ pub(crate) fn measure(path: &Path, want: Want) -> Measured {
     let need_subjects = subjects_id.as_ref().is_some_and(|id| m.subjects.as_ref().map_or(true, |s| &s.models != id));
     let decode = !m.undecodable
         && ((want.sharp && m.sharp.is_none())
-            || (want.stats && m.stats.is_none())
             || (want.blown && m.blown.is_none())
             || need_subjects
-            || (need_tone && thumb.is_none()));
+            || (need_stats && thumb.is_none()));
     if decode {
         #[cfg(test)]
         tests::DECODED.lock().unwrap().push(canon.clone());
@@ -262,18 +272,12 @@ pub(crate) fn measure(path: &Path, want: Want) -> Measured {
         // program (it won't open) is tried again next pass.
         m.undecodable = decoded.is_none() && fs::File::open(path).is_ok() && stamp(path) == Some((mtime, len));
         if let Some(rgb) = decoded {
-            // Luma and stats first: the thumbnail takes the full image by value.
+            // Luma and blown first: the thumbnail takes the full image by value.
             if m.sharp.is_none() {
                 m.sharp = crate::sharpness_of(&crate::luma_for_sharpness(&crate::full_luma(&canon, &rgb)));
             }
-            if m.stats.is_none() || (want.blown && m.blown.is_none()) {
-                let small = crate::rgb_for_stats(&rgb);
-                if m.stats.is_none() {
-                    m.stats = crate::stats_of(&small);
-                }
-                if want.blown && m.blown.is_none() {
-                    m.blown = crate::blown::blown_of(&small);
-                }
+            if want.blown && m.blown.is_none() {
+                m.blown = crate::blown::blown_of(&crate::rgb_for_blown(&rgb));
             }
             if need_subjects {
                 if let Some(s) = crate::subjects::measure(&canon, &rgb) {
@@ -289,9 +293,9 @@ pub(crate) fn measure(path: &Path, want: Want) -> Measured {
             }
         }
     }
-    if m.tone_measure.is_none() {
+    if m.current_stats().is_none() {
         if let Some(t) = thumb.as_deref().and_then(crate::tone::measure) {
-            m.tone_measure = Some(t);
+            m.stats = Some(t);
             m.tone = None;
         }
     }
@@ -338,7 +342,7 @@ pub(crate) mod tests {
         p
     }
 
-    const ALL: Want = Want { sharp: true, stats: true, tone: true, blown: false, subjects: false };
+    const ALL: Want = Want { sharp: true, stats: true, blown: false, subjects: false };
 
     #[test]
     fn one_decode_gives_the_same_numbers_as_the_separate_passes() {
@@ -347,11 +351,10 @@ pub(crate) mod tests {
         let m = measure(&p, ALL);
         assert_eq!(decodes_of(&p), 1);
         assert_eq!(m.sharp, crate::assess_sharpness(&s), "sharpness thresholds are calibrated: must match exactly");
+        // Against the thumbnail the grid's own path makes, not the one measure
+        // stored.
         assert_eq!(m.stats, crate::analyze_image(&s));
-        // Tone against the thumbnail the grid's own path makes, not the one
-        // measure stored.
-        let grid_thumb = storylight_ingest::thumbnail_jpeg(&s, THUMB_PX).unwrap();
-        assert_eq!(m.tone_measure, crate::tone::measure(&grid_thumb));
+        assert!(m.current_stats().is_some(), "{m:?}");
         assert!(storylight_ingest::thumbnail_cache_try(&s, THUMB_PX).is_some(), "the decode stores the thumbnail");
     }
 
@@ -368,10 +371,9 @@ pub(crate) mod tests {
         fs::copy(&src, &p).unwrap();
         let s = p.to_string_lossy();
         let m = measure(&p, ALL);
-        assert!(m.sharp.is_some() && m.stats.is_some() && m.tone_measure.is_some(), "{m:?}");
+        assert!(m.sharp.is_some() && m.current_stats().is_some(), "{m:?}");
         assert_eq!(m.sharp, crate::assess_sharpness(&s));
         assert_eq!(m.stats, crate::analyze_image(&s));
-        assert_eq!(m.tone_measure, crate::tone::measure(&storylight_ingest::thumbnail_jpeg(&s, THUMB_PX).unwrap()));
     }
 
     #[test]
@@ -457,7 +459,7 @@ pub(crate) mod tests {
         // Read back from the stored record: serde_json's float_roundtrip
         // feature makes every f64 come back exactly.
         assert_eq!(with.sharp, first.sharp, "sharpness is untouched");
-        assert_eq!((with.stats, with.tone_measure), (first.stats, first.tone_measure), "the rest is untouched");
+        assert_eq!(with.stats, first.stats, "the rest is untouched");
 
         measure(&p, Want { blown: true, ..ALL });
         assert_eq!(decodes_of(&p), 2, "stored after the first ask");
@@ -547,19 +549,21 @@ pub(crate) mod tests {
     }
 
     /// Rewrite `p`'s record as one written before the tone measurement was
-    /// stored: the scored sub-scores in `tone`, no `tone_measure`.
-    fn make_old_style(p: &Path, scores: (f32, f32, f32)) -> Measured {
+    /// the one measurement: `stats` measured on the 512 px stats image (no
+    /// version, no spread or colourfulness) and the scored sub-scores in
+    /// `tone`, as JW's records hold them.
+    fn make_old_style(p: &Path, scores: (f32, f32, f32)) {
         let (mtime, len) = stamp(p).unwrap();
-        let mut m = stored(p).unwrap_or_default();
-        m.tone_measure = None;
-        m.tone = Some(scores);
-        // Written as the old code wrote it: no tone_measure key at all.
-        let mut j = serde_json::to_value(&m).unwrap();
-        j.as_object_mut().unwrap().remove("tone_measure");
+        let mut j = serde_json::to_value(stored(p).unwrap_or_default()).unwrap();
+        let o = j.as_object_mut().unwrap();
+        o.insert("stats".into(), serde_json::from_str(OLD_STATS).unwrap());
+        o.insert("tone".into(), serde_json::json!([scores.0, scores.1, scores.2]));
         fs::create_dir_all(cache_dir()).unwrap();
         fs::write(record_file(p, mtime, len), serde_json::to_vec(&j).unwrap()).unwrap();
-        m
     }
+
+    /// The 512 px stats as records stored them before.
+    const OLD_STATS: &str = r#"{"luma_mean":61.5,"luma_std":41.0,"clip_low":0.0,"clip_high":0.0,"dark_frac":0.5,"bright_frac":0.1,"chroma_mean":0.2,"r_mean":70.0,"g_mean":60.0,"b_mean":50.0}"#;
 
     /// The record holds the measurement, not the scores; the scores are judged
     /// from it on every read.
@@ -567,71 +571,67 @@ pub(crate) mod tests {
     fn tone_is_stored_as_the_measurement_and_scored_on_read() {
         let p = frame("tone-measure");
         let m = measure(&p, ALL);
-        let t = m.tone_measure.expect("measured");
+        let t = *m.current_stats().expect("measured");
         assert_eq!(m.tone, None, "no scores are written");
         let (mtime, len) = stamp(&p).unwrap();
         let on_disk: serde_json::Value = serde_json::from_slice(&fs::read(record_file(&p, mtime, len)).unwrap()).unwrap();
-        assert!(on_disk["tone_measure"]["colourfulness"].is_number(), "{on_disk}");
-        assert!(on_disk["tone"].is_null(), "{on_disk}");
+        assert!(on_disk["stats"]["colourfulness"].is_number() && on_disk["stats"]["v"] == crate::tone::STATS_VERSION, "{on_disk}");
+        assert!(on_disk["tone"].is_null() && on_disk.get("tone_measure").is_none(), "{on_disk}");
         let want = crate::rubric::tone::sub_scores(&t);
         let got = stored(&p).unwrap().tone_scores().unwrap();
         assert_eq!((got.0.to_bits(), got.1.to_bits(), got.2.to_bits()), (want.0.to_bits(), want.1.to_bits(), want.2.to_bits()));
     }
 
-    /// A record from before the measurement was stored keeps working from its
-    /// scores; the first pass that wants tone measures the cached thumbnail
-    /// (no decode), stores the measurement, and the scores read from it are the
-    /// old ones, bit for bit.
+    /// A record from before (512 px stats, old scores) keeps working from its
+    /// scores; the first pass that wants stats measures the cached thumbnail
+    /// (no decode) and stores the one measurement in place of both.
     #[test]
     fn an_old_record_gets_the_measurement_from_the_cached_thumbnail_without_a_decode() {
         let p = frame("tone-old-cached");
         let first = measure(&p, ALL);
-        let old_scores = crate::rubric::tone::sub_scores(&first.tone_measure.unwrap());
-        make_old_style(&p, old_scores);
+        make_old_style(&p, (0.25, 0.5, 0.75));
         assert_eq!(decodes_of(&p), 1);
 
-        let not_tone = measure(&p, Want { stats: true, ..Default::default() });
-        assert_eq!(not_tone.tone_measure, None, "a pass that doesn't want tone leaves the record alone");
-        assert_eq!(not_tone.tone_scores(), Some(old_scores), "and the old scores still read");
+        let old = stored(&p).unwrap();
+        assert!(old.stats.is_some() && old.current_stats().is_none(), "{old:?}");
+        assert_eq!(old.tone_scores(), Some((0.25, 0.5, 0.75)), "the old scores read until it is measured");
+
+        let not_stats = measure(&p, Want { sharp: true, ..Default::default() });
+        assert_eq!(not_stats.stats, old.stats, "a pass that doesn't want stats leaves the record alone");
 
         let filled = measure(&p, ALL);
         assert_eq!(decodes_of(&p), 1, "the cached thumbnail answers it: no decode");
-        assert_eq!(filled.tone_measure, first.tone_measure);
+        assert_eq!(filled.stats, first.stats);
         assert_eq!(filled.tone, None, "the old scores are dropped once the measurement is stored");
-        let new = stored(&p).unwrap().tone_scores().unwrap();
-        assert_eq!((new.0.to_bits(), new.1.to_bits(), new.2.to_bits()), (old_scores.0.to_bits(), old_scores.1.to_bits(), old_scores.2.to_bits()));
+        assert_eq!(stored(&p).unwrap(), filled);
         measure(&p, ALL);
         assert_eq!(decodes_of(&p), 1);
     }
 
-    /// With no cached thumbnail, filling the measurement costs one decode,
-    /// once.
+    /// With no cached thumbnail, measuring it costs one decode, once.
     #[test]
     fn an_old_record_without_a_cached_thumbnail_is_decoded_once() {
         let p = frame("tone-old-uncached");
         // An old record for a frame whose thumbnail was never cached.
         make_old_style(&p, (0.5, 0.5, 0.5));
-        let want = Want { tone: true, ..Default::default() };
+        let want = Want { stats: true, ..Default::default() };
         let m = measure(&p, want);
         assert_eq!(decodes_of(&p), 1);
-        assert!(m.tone_measure.is_some() && m.tone.is_none(), "{m:?}");
+        assert!(m.current_stats().is_some() && m.tone.is_none(), "{m:?}");
         measure(&p, want);
         assert_eq!(decodes_of(&p), 1, "measured once, then read");
     }
 
-    /// The proof that storing the measurement changes no score: on synthetic
-    /// frames, the scores the old code stored (scored, then written to the
-    /// record and read back) and the scores judged from the stored measurement
-    /// (written and read back) are bit-identical.
+    /// A score judged when the frame is measured and the score judged from the
+    /// stored measurement after it is read back are bit-identical.
     #[test]
-    fn scores_from_the_stored_measurement_equal_the_old_stored_scores_bit_for_bit() {
+    fn scores_from_the_stored_measurement_equal_the_ones_judged_at_measure_time() {
         fn noise(x: u32, y: u32, k: u32) -> u8 {
             let mut h = x.wrapping_mul(374761393) ^ y.wrapping_mul(668265263) ^ k.wrapping_mul(2246822519);
             h = (h ^ (h >> 13)).wrapping_mul(1274126177);
             ((h ^ (h >> 16)) & 0xff) as u8
         }
         let round_trip = |m: &Measured| serde_json::from_slice::<Measured>(&serde_json::to_vec(m).unwrap()).unwrap();
-        let mut n = 0;
         for k in 0..60u32 {
             let rgb = image::RgbImage::from_fn(320, 213, |x, y| {
                 let base = (k * 17 % 256) as u8;
@@ -642,92 +642,104 @@ pub(crate) mod tests {
             let mut jpeg = Vec::new();
             image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, 85).encode_image(&rgb).unwrap();
             let t = crate::tone::measure(&jpeg).unwrap();
-            let old = round_trip(&Measured { tone: Some(crate::rubric::tone::sub_scores(&t)), ..Default::default() }).tone_scores().unwrap();
-            let new = round_trip(&Measured { tone_measure: Some(t), ..Default::default() }).tone_scores().unwrap();
-            assert_eq!((old.0.to_bits(), old.1.to_bits(), old.2.to_bits()), (new.0.to_bits(), new.1.to_bits(), new.2.to_bits()), "frame {k}: {t:?}");
-            n += 1;
-        }
-        eprintln!("{n} synthetic frames: identical");
-    }
-
-    /// The stored measurement must come back exactly, or a score judged from
-    /// it could differ from the one judged at measure time.
-    #[test]
-    fn a_stored_measurement_reads_back_exactly() {
-        let mut x: u64 = 0x9E3779B97F4A7C15;
-        let mut next = || {
-            x ^= x << 13;
-            x ^= x >> 7;
-            x ^= x << 17;
-            (x >> 11) as f64 / (1u64 << 53) as f64
-        };
-        for _ in 0..50_000 {
-            let t = crate::tone::ToneMeasure { hi_clip: next(), lo_clip: next(), mean: next() * 255.0, spread: (next() * 255.0).round(), colourfulness: next() * 150.0 };
-            let back: crate::tone::ToneMeasure = serde_json::from_slice(&serde_json::to_vec(&t).unwrap()).unwrap();
+            let at_measure = crate::rubric::tone::sub_scores(&t);
+            let back = round_trip(&Measured { stats: Some(t), ..Default::default() });
+            let read = back.tone_scores().unwrap();
+            assert_eq!(back.stats, Some(t), "frame {k}");
             assert_eq!(
-                [back.hi_clip, back.lo_clip, back.mean, back.spread, back.colourfulness].map(f64::to_bits),
-                [t.hi_clip, t.lo_clip, t.mean, t.spread, t.colourfulness].map(f64::to_bits),
-                "{t:?}"
+                (at_measure.0.to_bits(), at_measure.1.to_bits(), at_measure.2.to_bits()),
+                (read.0.to_bits(), read.1.to_bits(), read.2.to_bits()),
+                "frame {k}: {t:?}"
             );
         }
     }
 
-    /// The proof on real frames, read-only: for each frame under
-    /// STORYLIGHT_TEST_DIR whose analysis record holds the old scores and whose
-    /// thumbnail is cached, measure the cached thumbnail, store-and-read the
-    /// measurement through JSON, judge it, and compare with the stored scores
-    /// bit for bit. Also times what filling the measurement costs. Writes
-    /// nothing. Run alone, against the app's caches:
-    ///   STORYLIGHT_TEST_DIR=<folder> cargo test -p storylight-library --release real_records -- --ignored --nocapture
+    #[test]
+    fn a_stored_record_without_a_current_measurement_still_reads_its_scores() {
+        let old = r#"{"v":1,"undecodable":false,"sharp":null,"stats":null,"tone":[0.25,0.5,0.75],"blown":null}"#;
+        let m: Measured = serde_json::from_str(old).unwrap();
+        assert_eq!((m.stats, m.tone_scores()), (None, Some((0.25, 0.5, 0.75))));
+        // A record holding `tone_measure` (written by 1b8c0d1, never by a
+        // released build) reads; the field is ignored and the stats are
+        // measured again from the thumbnail.
+        let t = r#"{"v":1,"stats":null,"tone":null,"tone_measure":{"hi_clip":0.0,"lo_clip":0.0,"mean":1.0,"spread":2.0,"colourfulness":3.0}}"#;
+        let m: Measured = serde_json::from_str(t).unwrap();
+        assert_eq!(m.tone_scores(), None);
+    }
+
+    /// What moving to the one measurement changes on real frames, read-only.
+    /// For each frame under STORYLIGHT_TEST_DIR with an analysis record and a
+    /// cached thumbnail: the record as it is (512 px stats, stored or judged
+    /// scores) against the record with the thumbnail's measurement in their
+    /// place. Writes one tab-separated line per frame to STORYLIGHT_TEST_OUT
+    /// (path, then old and new: develop tags, exposure / contrast / colour
+    /// letters of the Tone grades and of the rank's capped sub-scores, rank
+    /// score, mean brightness, brightness deviation) for the pile comparison
+    /// (scripts outside the repo join it with the catalog's piles), and prints
+    /// a summary. Writes nothing to the caches. Run alone, against the app's
+    /// caches:
+    ///   STORYLIGHT_TEST_DIR=<folder> STORYLIGHT_TEST_OUT=<file.tsv> cargo test -p storylight-library --release one_measurement_shift -- --ignored --nocapture
     #[test]
     #[ignore]
-    fn real_records_score_identically_from_the_measurement() {
+    fn one_measurement_shift_on_real_records() {
+        use std::fmt::Write as _;
         let dir = std::env::var("STORYLIGHT_TEST_DIR").expect("set STORYLIGHT_TEST_DIR to a shoot folder");
-        let (mut frames, mut old_scored, mut cached, mut same, mut differ) = (0, 0, 0, 0, 0);
-        let (mut read_s, mut measure_s) = (0f64, 0f64);
+        let out_path = std::env::var("STORYLIGHT_TEST_OUT").expect("set STORYLIGHT_TEST_OUT to a .tsv to write");
+        let letter = |x: f32| crate::rubric::Score::new(x * 4.0).letter();
+        let letters = |t: (f32, f32, f32)| format!("{}{}{}", letter(t.0), letter(t.1), letter(t.2));
+        let (mut frames, mut compared, mut no_thumb, mut no_record) = (0, 0, 0, 0);
+        let mut ms = 0f64;
+        let mut out = String::new();
         for e in walkdir::WalkDir::new(&dir).max_depth(1).into_iter().filter_map(|e| e.ok()) {
             let p = e.path();
             if !e.file_type().is_file() || !crate::is_media(p) {
                 continue;
             }
             frames += 1;
-            let Some(rec) = stored(p) else { continue };
-            let Some(old) = rec.tone else { continue };
-            old_scored += 1;
+            let Some(old) = stored(p) else {
+                no_record += 1;
+                continue;
+            };
             let canon = storylight_ingest::pathkey::from_path(p);
             let t0 = std::time::Instant::now();
-            let Some(thumb) = storylight_ingest::thumbnail_cache_try(&canon, THUMB_PX) else { continue };
-            read_s += t0.elapsed().as_secs_f64();
-            cached += 1;
-            let t1 = std::time::Instant::now();
-            let t = crate::tone::measure(&thumb).expect("a cached thumbnail measures");
-            measure_s += t1.elapsed().as_secs_f64();
-            let back: Measured = serde_json::from_slice(&serde_json::to_vec(&Measured { tone_measure: Some(t), ..rec.clone() }).unwrap()).unwrap();
-            let new = back.tone_scores().unwrap();
-            if (new.0.to_bits(), new.1.to_bits(), new.2.to_bits()) == (old.0.to_bits(), old.1.to_bits(), old.2.to_bits()) {
-                same += 1;
-            } else {
-                differ += 1;
-                eprintln!("DIFFERS {}: stored {old:?}, from measurement {new:?}", p.display());
-            }
+            let Some(thumb) = storylight_ingest::thumbnail_cache_try(&canon, THUMB_PX) else {
+                no_thumb += 1;
+                continue;
+            };
+            let Some(t) = crate::tone::measure(&thumb) else { continue };
+            ms += t0.elapsed().as_secs_f64() * 1000.0;
+            compared += 1;
+            let new = Measured { stats: Some(t), tone: None, ..old.clone() };
+            let (o_rank, n_rank) = (crate::rank_parts(&old), crate::rank_parts(&new));
+            let tags = |s: Option<&ImageStats>| s.map(crate::tags_from_stats).unwrap_or_default().join(",");
+            let num = |s: Option<&ImageStats>, f: fn(&ImageStats) -> f64| s.map_or(String::new(), |s| format!("{:.2}", f(s)));
+            let (os, ns) = (old.stats.as_ref(), new.stats.as_ref());
+            writeln!(
+                out,
+                "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{:.6}\t{:.6}\t{}\t{}\t{}\t{}",
+                storylight_ingest::pathkey::key_from_path(p),
+                tags(os),
+                tags(ns),
+                old.tone_scores().map(letters).unwrap_or_default(),
+                new.tone_scores().map(letters).unwrap_or_default(),
+                letters((o_rank.1, o_rank.2, o_rank.3)),
+                letters((n_rank.1, n_rank.2, n_rank.3)),
+                o_rank.4,
+                n_rank.4,
+                num(os, |s| s.luma_mean),
+                num(ns, |s| s.luma_mean),
+                num(os, |s| s.luma_std),
+                num(ns, |s| s.luma_std),
+            )
+            .unwrap();
         }
-        let per = |s: f64| if cached > 0 { s * 1000.0 / cached as f64 } else { 0.0 };
+        fs::write(&out_path, out).unwrap();
         eprintln!(
-            "{frames} frames, {old_scored} with old stored scores, {cached} with a cached thumbnail; {same} identical, {differ} differ. \
-             Thumbnail read {:.2} ms/frame, measure {:.2} ms/frame; total {:.1} s",
-            per(read_s),
-            per(measure_s),
-            read_s + measure_s
+            "{frames} frames: {compared} compared, {no_record} without a record, {no_thumb} without a cached thumbnail. \
+             Thumbnail read + measure {:.2} ms/frame. Lines in {out_path}",
+            if compared > 0 { ms / compared as f64 } else { 0.0 }
         );
-        assert_eq!(differ, 0);
-        assert!(same > 0, "nothing was compared");
-    }
-
-    #[test]
-    fn a_stored_record_without_the_tone_measurement_still_reads_its_scores() {
-        let old = r#"{"v":1,"undecodable":false,"sharp":null,"stats":null,"tone":[0.25,0.5,0.75],"blown":null}"#;
-        let m: Measured = serde_json::from_str(old).unwrap();
-        assert_eq!((m.tone_measure, m.tone_scores()), (None, Some((0.25, 0.5, 0.75))));
+        assert!(compared > 0, "nothing was compared");
     }
 
     #[test]
@@ -760,7 +772,7 @@ pub(crate) mod tests {
         let threads: Vec<_> = (0..4)
             .map(|i| {
                 let p = p.clone();
-                let want = if i % 2 == 0 { Want { stats: true, ..Default::default() } } else { Want { sharp: true, tone: true, ..Default::default() } };
+                let want = if i % 2 == 0 { Want { stats: true, ..Default::default() } } else { Want { sharp: true, stats: true, ..Default::default() } };
                 std::thread::spawn(move || measure(&p, want))
             })
             .collect();

@@ -1,21 +1,22 @@
 //! How much of a frame is blown out, and in how big a piece.
 //!
-//! `ImageStats::clip_high` is one number for the whole frame: the fraction of
-//! pixels at or above luma 251. It can't tell one large blown patch (a sun-lit
-//! dress) from sparkle scattered through leaves, and it only tags a frame at 5%,
-//! which most frames with a visibly blown patch never reach. This adds the
+//! `ImageStats::clip_high` (the tone measurement, on the 320 px thumbnail) is
+//! one number for the whole frame: the fraction of pixels at or above luma
+//! 251. It can't tell one large blown patch (a sun-lit dress) from sparkle
+//! scattered through leaves, and it only tags a frame at 5%, which most frames
+//! with a visibly blown patch never reach. This adds the
 //! piece: the largest connected blown region, plus a looser near-white band so a
 //! patch just under the clip still shows.
 //!
-//! Measured on the 512 x 512 stats image of the camera's embedded preview (the
-//! one [`crate::rgb_for_stats`] makes), in the same decode as the other stats.
+//! Measured on a 512 x 512 copy of the camera's embedded preview (the one
+//! [`crate::rgb_for_blown`] makes), in the analysis decode.
 //! It describes the preview the camera rendered, not the raw's latitude.
 
 use serde::{Deserialize, Serialize};
 
-/// Luma at or above this is blown. The same line `ImageStats::clip_high` uses
-/// (Rec. 709 luma, not a single channel), so a saturated red or blue, which has
-/// a low luma, is not counted as blown white.
+/// Luma at or above this is blown. `ImageStats::clip_high` uses the same line,
+/// computed the same way (Rec. 709 luma, not a single channel), so a saturated
+/// red or blue, which has a low luma, is not counted as blown white.
 pub(crate) const BLOWN_LUMA: f64 = 251.0;
 /// Luma at or above this is near-white: the looser band.
 pub(crate) const NEAR_WHITE_LUMA: f64 = 235.0;
@@ -61,7 +62,7 @@ pub(crate) fn blown_of(rgb: &image::RgbImage) -> Option<BlownArea> {
 
 /// For the `blown_probe` example: decode `path`'s preview and measure it,
 /// returning the area with the milliseconds the decode took, the resize to
-/// the 512 px stats image took (shared with the stats pass), and `blown_of` took. Not used by the app.
+/// the 512 px copy took, and `blown_of` took. Not used by the app.
 #[doc(hidden)]
 pub fn blown_probe(path: &str) -> Option<(BlownArea, f64, f64, f64)> {
     let canon = storylight_ingest::pathkey::from_path(std::path::Path::new(path));
@@ -69,7 +70,7 @@ pub fn blown_probe(path: &str) -> Option<(BlownArea, f64, f64, f64)> {
     let rgb = crate::guarded_decode(&canon, crate::preview_full_rgb_inner)?;
     let decode_ms = t0.elapsed().as_secs_f64() * 1000.0;
     let t1 = std::time::Instant::now();
-    let small = crate::rgb_for_stats(&rgb);
+    let small = crate::rgb_for_blown(&rgb);
     let resize_ms = t1.elapsed().as_secs_f64() * 1000.0;
     let t2 = std::time::Instant::now();
     let area = blown_of(&small)?;

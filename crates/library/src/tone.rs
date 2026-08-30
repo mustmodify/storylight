@@ -1,52 +1,110 @@
-//! What a frame's tone looks like, as numbers: the clipped shares, the mean and
-//! spread of brightness, and the colourfulness index, read from the 320 px
-//! thumbnail's JPEG bytes. Global statistics only, no model.
+//! What a frame's tone looks like, as numbers: brightness, contrast, clipping,
+//! colour, read from the 320 px thumbnail (the one the grid shows). Global
+//! statistics only, no model. This is the one brightness and contrast
+//! measurement in the app: the develop-state tags (`crate::tags_from_stats`),
+//! the rank's exposure, contrast and colour sub-scores (`crate::rubric::tone`)
+//! and the Analysis view all read it.
 //!
 //! This is measurement and nothing else. How good those numbers are (how much
 //! clipping is too much, what mean brightness is healthy) is judged by
-//! `crate::rubric::tone`. What counts as clipped (the histogram bins 250..=255
-//! and 0..=4) is part of what is measured, so it lives here.
+//! `crate::rubric::tone`, and what they say about the frame's develop state by
+//! `crate::tags_from_stats`. What counts as clipped (Rec. 709 luma at 251 or
+//! more, or at 4 or less) is part of what is measured, so it lives here; the
+//! blown-area measure (`crate::blown`) uses the same white line.
 
-/// The raw tone numbers of one thumbnail. The analysis record stores these
-/// (`analysis::Measured::tone_measure`), and the rank's sub-scores are judged
-/// from them on every read, so a rubric change reaches every frame without a
-/// decode.
-#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
-pub struct ToneMeasure {
-    /// Share of pixels (0..1) with brightness 250 or more.
-    pub hi_clip: f64,
-    /// Share of pixels (0..1) with brightness 4 or less.
-    pub lo_clip: f64,
-    /// Mean brightness, 0..255.
-    pub mean: f64,
-    /// Brightness at the 95th percentile minus the 5th, in 0..255 steps.
-    pub spread: f64,
+use serde::{Deserialize, Serialize};
+
+/// The version of how [`ImageStats`] is measured. Stored inside every
+/// measurement, so a measurement made another way (an older version, or none
+/// at all: 0) is measured again, from the cached thumbnail, by the next pass
+/// that wants it. Bump when [`measure_rgb`], the image it reads, or a field's
+/// definition changes.
+pub const STATS_VERSION: u32 = 1;
+
+/// A frame's tone, measured once from its 320 px thumbnail. The analysis
+/// record (`analysis::Measured::stats`) and the catalog (`stats_json`) store
+/// it; every score and tag is judged from it on read.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct ImageStats {
+    /// [`STATS_VERSION`] when measured; 0 for a measurement from before the
+    /// field existed (the 512 px stats image), which is not current.
+    #[serde(default)]
+    pub v: u32,
+    /// Mean brightness (Rec. 709 luma), 0..255.
+    pub luma_mean: f64,
+    /// Standard deviation of brightness, 0..255 steps.
+    pub luma_std: f64,
+    /// Brightness at the 95th percentile minus the 5th, in whole 0..255 steps.
+    #[serde(default)]
+    pub luma_spread: f64,
+    /// Share of pixels (0..1) at brightness 4 or less.
+    pub clip_low: f64,
+    /// Share of pixels (0..1) at brightness 251 or more.
+    pub clip_high: f64,
+    /// Share of pixels below quarter brightness (64): the low-key sense.
+    pub dark_frac: f64,
+    /// Share of pixels above three-quarter brightness (192): the high-key sense.
+    pub bright_frac: f64,
+    /// Mean saturation, 0..1: each pixel's largest channel minus its smallest,
+    /// over 255.
+    pub chroma_mean: f64,
     /// Hasler-Susstrunk colourfulness: the spread of the red-green and
     /// yellow-blue opponent channels plus 0.3 of their mean offset, on a
     /// 0..255 channel scale (about 0 for grey, 100+ for vivid).
+    #[serde(default)]
     pub colourfulness: f64,
+    pub r_mean: f64,
+    pub g_mean: f64,
+    pub b_mean: f64,
 }
 
-/// Measure the tone of a JPEG thumbnail, or `None` when it won't decode or has
-/// fewer than 16 pixels.
-pub fn measure(thumb_jpeg: &[u8]) -> Option<ToneMeasure> {
+impl ImageStats {
+    /// Measured the current way, so it can be trusted and judged.
+    pub fn is_current(&self) -> bool {
+        self.v == STATS_VERSION
+    }
+}
+
+/// Whether a stored measurement (as the catalog holds it, JSON) is current.
+/// `false` for anything that doesn't parse.
+pub fn stats_json_is_current(json: &str) -> bool {
+    serde_json::from_str::<ImageStats>(json).is_ok_and(|s| s.is_current())
+}
+
+/// Measure a JPEG thumbnail, or `None` when it won't decode or has fewer than
+/// 16 pixels.
+pub fn measure(thumb_jpeg: &[u8]) -> Option<ImageStats> {
     let rgb = image::load_from_memory(thumb_jpeg).ok()?.to_rgb8();
     measure_rgb(&rgb)
 }
 
-pub(crate) fn measure_rgb(rgb: &image::RgbImage) -> Option<ToneMeasure> {
-    let n = (rgb.width() * rgb.height()) as f64;
+pub(crate) fn measure_rgb(rgb: &image::RgbImage) -> Option<ImageStats> {
+    let n = (rgb.width() as u64 * rgb.height() as u64) as f64;
     if n < 16.0 {
         return None;
     }
 
-    let mut hist = [0u32; 256];
+    // Whole-step histogram, for the percentiles.
+    let mut hist = [0u64; 256];
+    let (mut sum_l, mut sum_l2) = (0f64, 0f64);
+    let (mut clo, mut chi, mut dk, mut br) = (0u64, 0u64, 0u64, 0u64);
+    let (mut sr, mut sg, mut sb, mut sc) = (0f64, 0f64, 0f64, 0f64);
     // Colourfulness (Hasler-Susstrunk): rg = R-G, yb = 0.5(R+G)-B.
     let (mut s_rg, mut s_rg2, mut s_yb, mut s_yb2) = (0f64, 0f64, 0f64, 0f64);
     for px in rgb.pixels() {
         let (r, g, b) = (px.0[0] as f64, px.0[1] as f64, px.0[2] as f64);
-        let lum = (0.2126 * r + 0.7152 * g + 0.0722 * b).round().clamp(0.0, 255.0) as usize;
-        hist[lum] += 1;
+        let l = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+        hist[l.round().clamp(0.0, 255.0) as usize] += 1;
+        sum_l += l;
+        sum_l2 += l * l;
+        clo += (l <= 4.0) as u64;
+        chi += (l >= crate::blown::BLOWN_LUMA) as u64;
+        dk += (l < 64.0) as u64;
+        br += (l > 192.0) as u64;
+        sr += r;
+        sg += g;
+        sb += b;
+        sc += (r.max(g).max(b) - r.min(g).min(b)) / 255.0;
         let rg = r - g;
         let yb = 0.5 * (r + g) - b;
         s_rg += rg;
@@ -55,28 +113,135 @@ pub(crate) fn measure_rgb(rgb: &image::RgbImage) -> Option<ToneMeasure> {
         s_yb2 += yb * yb;
     }
 
-    let frac = |lo: usize, hi: usize| (lo..=hi).map(|i| hist[i]).sum::<u32>() as f64 / n;
-    let hi_clip = frac(250, 255);
-    let lo_clip = frac(0, 4);
-    let mean = (0..256).map(|i| i as f64 * hist[i] as f64).sum::<f64>() / n;
-
+    let luma_mean = sum_l / n;
     let pct = |q: f64| -> f64 {
-        let target = (q * n) as u32;
-        let mut acc = 0u32;
-        for i in 0..256 {
-            acc += hist[i];
+        let target = (q * n) as u64;
+        let mut acc = 0u64;
+        for (i, &c) in hist.iter().enumerate() {
+            acc += c;
             if acc >= target {
                 return i as f64;
             }
         }
         255.0
     };
-    let spread = (pct(0.95) - pct(0.05)).max(0.0);
-
     let std = |s: f64, s2: f64| ((s2 / n - (s / n).powi(2)).max(0.0)).sqrt();
     let mean_c = ((s_rg / n).powi(2) + (s_yb / n).powi(2)).sqrt();
     let std_c = (std(s_rg, s_rg2).powi(2) + std(s_yb, s_yb2).powi(2)).sqrt();
-    let colourfulness = std_c + 0.3 * mean_c;
 
-    Some(ToneMeasure { hi_clip, lo_clip, mean, spread, colourfulness })
+    Some(ImageStats {
+        v: STATS_VERSION,
+        luma_mean,
+        luma_std: std(sum_l, sum_l2),
+        luma_spread: (pct(0.95) - pct(0.05)).max(0.0),
+        clip_low: clo as f64 / n,
+        clip_high: chi as f64 / n,
+        dark_frac: dk as f64 / n,
+        bright_frac: br as f64 / n,
+        chroma_mean: sc / n,
+        colourfulness: std_c + 0.3 * mean_c,
+        r_mean: sr / n,
+        g_mean: sg / n,
+        b_mean: sb / n,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn img(w: u32, h: u32, f: impl Fn(u32, u32) -> [u8; 3]) -> image::RgbImage {
+        image::RgbImage::from_fn(w, h, |x, y| image::Rgb(f(x, y)))
+    }
+
+    /// Each field against a value worked out by hand.
+    #[test]
+    fn each_field_measures_what_it_says() {
+        // Left quarter black, next quarter white, right half mid grey (128).
+        let s = measure_rgb(&img(80, 40, |x, _| match x {
+            0..=19 => [0, 0, 0],
+            20..=39 => [255, 255, 255],
+            _ => [128, 128, 128],
+        }))
+        .unwrap();
+        assert_eq!(s.v, STATS_VERSION);
+        let l255 = 0.2126 * 255.0 + 0.7152 * 255.0 + 0.0722 * 255.0;
+        let l128 = 0.2126 * 128.0 + 0.7152 * 128.0 + 0.0722 * 128.0;
+        let mean = 0.25 * l255 + 0.5 * l128;
+        assert!((s.luma_mean - mean).abs() < 1e-9, "{s:?}");
+        let var = 0.25 * l255 * l255 + 0.5 * l128 * l128 - mean * mean;
+        assert!((s.luma_std - var.sqrt()).abs() < 1e-9, "{s:?}");
+        assert_eq!((s.clip_low, s.clip_high, s.dark_frac, s.bright_frac), (0.25, 0.25, 0.25, 0.25));
+        assert_eq!(s.luma_spread, 255.0, "5th percentile black, 95th white");
+        assert_eq!((s.chroma_mean, s.colourfulness), (0.0, 0.0), "grey has no colour");
+        assert!((s.r_mean - (0.25 * 255.0 + 0.5 * 128.0)).abs() < 1e-9);
+
+        // Saturated red and blue: colourful, not blown, though a channel is 255.
+        let rb = measure_rgb(&img(64, 48, |x, _| if x % 2 == 0 { [255, 0, 0] } else { [0, 0, 255] })).unwrap();
+        assert_eq!((rb.clip_high, rb.chroma_mean), (0.0, 1.0));
+        assert!(rb.colourfulness > 100.0, "{rb:?}");
+    }
+
+    /// The white line is the blown-area measure's (251), on the exact luma,
+    /// computed the same way, so the two count the same pixels as blown.
+    #[test]
+    fn the_clip_lines_are_the_blown_measures_and_4() {
+        let at = |v: u8| measure_rgb(&img(8, 8, |_, _| [v, v, v])).unwrap();
+        for v in [249u8, 250, 251, 252, 255] {
+            let blown = crate::blown::blown_of(&img(8, 8, |_, _| [v, v, v])).unwrap().blown as f64;
+            assert_eq!(at(v).clip_high, blown, "grey {v}");
+        }
+        assert_eq!((at(250).clip_high, at(252).clip_high), (0.0, 1.0));
+        assert_eq!((at(4).clip_low, at(5).clip_low), (1.0, 0.0));
+        assert_eq!(measure_rgb(&img(3, 3, |_, _| [9, 9, 9])), None, "too small");
+        assert_eq!(measure(b"not a jpeg"), None);
+    }
+
+    /// A measurement from before `v` and the fields only the thumbnail
+    /// measures existed (the 512 px stats image, as the catalog stored it) still
+    /// reads, and is not current.
+    #[test]
+    fn an_old_measurement_reads_and_is_not_current() {
+        let old = r#"{"luma_mean":120.5,"luma_std":50.0,"clip_low":0.0,"clip_high":0.01,"dark_frac":0.1,"bright_frac":0.2,"chroma_mean":0.2,"r_mean":130.0,"g_mean":120.0,"b_mean":110.0}"#;
+        let s: ImageStats = serde_json::from_str(old).unwrap();
+        assert_eq!((s.v, s.luma_mean, s.luma_spread), (0, 120.5, 0.0));
+        assert!(!s.is_current() && !stats_json_is_current(old) && !stats_json_is_current("nonsense"));
+        let new = measure_rgb(&img(8, 8, |_, _| [9, 9, 9])).unwrap();
+        assert!(stats_json_is_current(&serde_json::to_string(&new).unwrap()));
+    }
+
+    /// The stored measurement must come back exactly, or a score judged from
+    /// it could differ from the one judged at measure time.
+    #[test]
+    fn a_stored_measurement_reads_back_exactly() {
+        let mut x: u64 = 0x9E3779B97F4A7C15;
+        let mut next = || {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            (x >> 11) as f64 / (1u64 << 53) as f64
+        };
+        for _ in 0..20_000 {
+            let s = ImageStats {
+                v: STATS_VERSION,
+                luma_mean: next() * 255.0,
+                luma_std: next() * 128.0,
+                luma_spread: (next() * 255.0).round(),
+                clip_low: next(),
+                clip_high: next(),
+                dark_frac: next(),
+                bright_frac: next(),
+                chroma_mean: next(),
+                colourfulness: next() * 150.0,
+                r_mean: next() * 255.0,
+                g_mean: next() * 255.0,
+                b_mean: next() * 255.0,
+            };
+            let back: ImageStats = serde_json::from_slice(&serde_json::to_vec(&s).unwrap()).unwrap();
+            assert_eq!(serde_json::to_string(&back).unwrap(), serde_json::to_string(&s).unwrap());
+            assert_eq!(back.luma_mean.to_bits(), s.luma_mean.to_bits());
+            assert_eq!(back.clip_high.to_bits(), s.clip_high.to_bits());
+            assert_eq!(back.colourfulness.to_bits(), s.colourfulness.to_bits());
+        }
+    }
 }
