@@ -81,6 +81,16 @@ impl Mesh {
         let open: f32 = e.upper.iter().zip(&e.lower).map(|(u, l)| d(*u, *l)).sum::<f32>() / 3.0;
         open / width
     }
+
+    /// Head pitch against the camera, degrees: how far the line from the top
+    /// of the forehead (landmark 10) to the chin (152) leans out of the image
+    /// plane. Positive when the chin is further from the camera than the
+    /// forehead (the head tipped down, as when looking down), negative when it
+    /// is tipped back. From the mesh's relative depth, so a rough angle.
+    pub fn pitch_deg(&self) -> f32 {
+        let (top, chin) = (self.points[10], self.points[152]);
+        (chin[2] - top[2]).atan2(chin[1] - top[1]).to_degrees()
+    }
 }
 
 fn sigmoid(x: f32) -> f32 {
@@ -296,5 +306,19 @@ mod tests {
         }
         let m = Mesh { points, face: 1.0 };
         assert!((m.aspect(e) - 0.3).abs() < 1e-6);
+    }
+
+    #[test]
+    fn pitch_is_positive_when_the_chin_is_further_away() {
+        let mut points = vec![[0.0f32; 3]; 478];
+        points[10] = [128.0, 40.0, 0.0];
+        points[152] = [128.0, 140.0, 0.0];
+        let level = Mesh { points: points.clone(), face: 1.0 };
+        assert!(level.pitch_deg().abs() < 1e-4);
+        points[152][2] = 100.0;
+        let down = Mesh { points: points.clone(), face: 1.0 };
+        assert!((down.pitch_deg() - 45.0).abs() < 1e-3, "{}", down.pitch_deg());
+        points[152][2] = -100.0;
+        assert!((Mesh { points, face: 1.0 }.pitch_deg() + 45.0).abs() < 1e-3);
     }
 }

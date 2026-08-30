@@ -192,6 +192,11 @@ pub struct Eyes {
     /// Each eye's opening over its width from the mesh's lid points, the
     /// viewer's left eye first.
     pub aspect: [f32; 2],
+    /// Head pitch against the camera from the mesh, degrees, positive with the
+    /// head tipped down (`facemesh::Mesh::pitch_deg`). Absent in a record made
+    /// before it was measured.
+    #[serde(default)]
+    pub pitch: Option<f32>,
 }
 
 /// What the detectors found in one frame. Stored in the analysis record.
@@ -784,6 +789,7 @@ fn read_eyes(mesh: &mut FaceMesh, shapes: &mut Blendshapes, crop: &RgbImage) -> 
         blink: [bs[b::EYE_BLINK_LEFT], bs[b::EYE_BLINK_RIGHT]],
         look_down: [bs[b::EYE_LOOK_DOWN_LEFT], bs[b::EYE_LOOK_DOWN_RIGHT]],
         aspect: [m.aspect(&facemesh::EYE_VIEWER_LEFT), m.aspect(&facemesh::EYE_VIEWER_RIGHT)],
+        pitch: Some(m.pitch_deg()),
     })
 }
 

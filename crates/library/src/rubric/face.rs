@@ -285,7 +285,7 @@ mod tests {
     }
 
     fn eyes(blink: [f32; 2], mesh_face: f32) -> Option<Eyes> {
-        Some(Eyes { mesh_face, blink, look_down: [0.0; 2], aspect: [0.3; 2] })
+        Some(Eyes { mesh_face, blink, look_down: [0.0; 2], aspect: [0.3; 2], pitch: None })
     }
 
     #[test]

@@ -1419,7 +1419,7 @@ mod rank_tests {
     }
 
     fn eyes(blink: f32) -> Option<subjects::Eyes> {
-        Some(subjects::Eyes { mesh_face: 1.0, blink: [blink, blink], look_down: [0.0; 2], aspect: [0.3; 2] })
+        Some(subjects::Eyes { mesh_face: 1.0, blink: [blink, blink], look_down: [0.0; 2], aspect: [0.3; 2], pitch: None })
     }
 
     /// The burst JW described: frame A has the sharper background, frame B the

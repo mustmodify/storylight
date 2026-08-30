@@ -852,13 +852,14 @@ impl SectionPresenter for FaceSection {
                             &id("eye_detail"),
                             "Eye readings",
                             face.eyes.as_ref().map(|e| {
+                                let pitch = e.pitch.map(|p| format!(", head pitch {p:+.0} deg")).unwrap_or_default();
                                 format!(
-                                    "blink {:.2} / {:.2}, look down {:.2} / {:.2}, opening {:.2} / {:.2}, mesh confidence {:.2}",
+                                    "blink {:.2} / {:.2}, look down {:.2} / {:.2}, opening {:.2} / {:.2}, mesh confidence {:.2}{pitch}",
                                     e.blink[0], e.blink[1], e.look_down[0], e.look_down[1], e.aspect[0], e.aspect[1], e.mesh_face
                                 )
                             }),
                             None,
-                            "Blink and look-down are MediaPipe's eyeBlinkLeft / Right and eyeLookDownLeft / Right; opening is each eye's lid gap over its width, the viewer's left eye first; mesh confidence is how sure Face Mesh was the crop held a face.",
+                            "Blink and look-down are MediaPipe's eyeBlinkLeft / Right and eyeLookDownLeft / Right; opening is each eye's lid gap over its width, the viewer's left eye first; mesh confidence is how sure Face Mesh was the crop held a face; head pitch is the head's tilt against the camera from the mesh, positive tipped down (a rough angle).",
                         ),
                         text_row(
                             &id("landmarks"),
@@ -1182,7 +1183,7 @@ mod tests {
     #[test]
     fn a_face_only_record_shows_faces_and_eyes_and_no_people() {
         let mut f = face(140.0);
-        f.eyes = Some(crate::subjects::Eyes { mesh_face: 0.99, blink: [0.8, 0.75], look_down: [0.9, 0.9], aspect: [0.03, 0.04] });
+        f.eyes = Some(crate::subjects::Eyes { mesh_face: 0.99, blink: [0.8, 0.75], look_down: [0.9, 0.9], aspect: [0.03, 0.04], pitch: Some(2.0) });
         let mut m = with_subjects(vec![], vec![f]);
         m.subjects.as_mut().unwrap().persons_searched = false;
         let r = report(m);
@@ -1191,6 +1192,7 @@ mod tests {
         let face = sec(&r, "face");
         assert_eq!(find(face, "face1_eyes").unwrap().value, Some(Value::Num(0.8)));
         assert_eq!(find(face, "face1_eyes").unwrap().grade, Some(0.0));
+        assert!(matches!(&find(face, "face1_eye_detail").unwrap().value, Some(Value::Text(t)) if t.ends_with("head pitch +2 deg")));
         assert!(find(face, "face1_sharp_rank").unwrap().grade.is_some(), "the judged face's rank sharpness is graded");
         assert!(find(sec(&r, "quality"), "issue_eyes-closed").is_some());
         let det = find(sec(&r, "subjects"), "detector").unwrap().value.clone();
@@ -1257,9 +1259,12 @@ mod tests {
         assert!(dress.rows.iter().any(|r| r.id == "issue_subject-blown"));
         assert!(dress_acc < clean_acc && dress_rank < clean_rank);
         // A person with no face found: no face issue, and no penalty for it.
+        // It ranks on the whole frame's sharpness, as a frame with no
+        // detections does (a judged face ranks on its own sharpness instead).
         let (no_face_rank, no_face_acc, no_face) = q(with_subjects(vec![person(0.9, 0.0)], vec![]));
         assert!(!no_face.rows.iter().any(|r| r.id.starts_with("issue_face")));
-        assert_eq!((no_face_rank, no_face_acc), (clean_rank, clean_acc));
+        assert_eq!(no_face_acc, clean_acc);
+        assert_eq!(no_face_rank, q(measured()).0);
     }
 
     #[test]
