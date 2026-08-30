@@ -382,10 +382,32 @@ mod tests {
         assert_eq!(Score::from_points(2.0).grade(), Some('C'));
         assert_eq!(Score::from_points(3.0).grade(), Some('B'));
         assert_eq!(Score::from_points(4.0).grade(), Some('A'));
-        // A decimal rounds to its nearest letter: 3.7 reads as an A, 3.4 a B.
         assert_eq!(Score::from_points(3.7).grade(), Some('A'));
         assert_eq!(Score::from_points(3.4).grade(), Some('B'));
         assert_eq!(Score::Unknown.grade(), None);
+    }
+
+    /// The letter is the app's one shared rule (`storylight_grade::letter`),
+    /// the same the photo rubrics use: below 0.7 is an F, so 0.5 to 0.7 is not
+    /// rounded up to a D.
+    #[test]
+    fn the_letter_is_the_shared_report_card_rule() {
+        for p in [0.0_f32, 0.5, 0.6, 0.69, 0.7, 1.0, 1.49, 1.5, 2.49, 2.5, 3.49, 3.5, 4.0] {
+            assert_eq!(Score::from_points(p).grade(), Some(storylight_grade::letter(p)), "at {p}");
+        }
+        assert_eq!(Score::from_points(0.6).grade(), Some('F'));
+        // The colour band is the letter's colour, so the two never disagree.
+        for p in [0.0_f32, 0.6, 0.7, 1.4, 1.5, 2.4, 2.5, 3.4, 3.5, 4.0] {
+            let s = Score::from_points(p);
+            let want = match s.grade().unwrap() {
+                'A' => Band::Teal,
+                'B' => Band::Green,
+                'C' => Band::Yellow,
+                'D' => Band::Orange,
+                _ => Band::Red,
+            };
+            assert_eq!(s.band(), want, "at {p}");
+        }
     }
 
     #[test]

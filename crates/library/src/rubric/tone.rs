@@ -1,10 +1,12 @@
 //! How good a frame's tone is, from the numbers `crate::tone` measures: the
 //! exposure, contrast and colour sub-scores the rank uses.
 //!
-//! Each sub-score is 0..1 in the rank and is stored that way in the analysis
-//! record; here it is a [`Score`] (0..4, the sub-score times four, which is
-//! exact) and [`Score::unit_interval`] turns it back. The penalties, bands and
-//! constants below are the whole judgement; nothing here reads pixels.
+//! Each sub-score is 0..1 in the rank; here it is a [`Score`] (0..4, the
+//! sub-score times four, which is exact) and [`Score::unit_interval`] turns it
+//! back. The analysis record stores the measurement, not these scores, so they
+//! are judged here on every read and a change below reaches every frame at
+//! once. The penalties, bands and constants below are the whole judgement;
+//! nothing here reads pixels.
 //!
 //! First-pass, tuned by eye on real shoots (docs/design/best-of-stack.md), not
 //! fitted to labels.

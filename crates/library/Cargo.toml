@@ -17,6 +17,8 @@ imageproc = "0.25"
 ab_glyph = "0.2"
 rawler = "0.6"
 storylight-ingest = { path = "../ingest" }
+# The report-card letter of a score, shared with crates/metrics.
+storylight-grade = { path = "../grade" }
 # Person and face detection in the analysis decode (crate::subjects). Pulls in
 # ONNX Runtime, statically linked; the model files are not in git (MODELS.md).
 storylight-vision = { path = "../vision" }

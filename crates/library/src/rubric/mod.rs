@@ -47,7 +47,7 @@ impl Score {
     }
 
     /// The score as a 0..1 value (the score over four, exact): the form the rank
-    /// and the analysis record keep their sub-scores in.
+    /// keeps its sub-scores in.
     pub fn unit_interval(self) -> f32 {
         self.0 / 4.0
     }
