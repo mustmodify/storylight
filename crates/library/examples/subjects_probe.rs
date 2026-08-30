@@ -12,7 +12,8 @@
 //! process's peak memory. `--every K` takes every Kth frame. The models are
 //! found as the app finds them (`STORYLIGHT_MODELS`, else a models folder above
 //! the exe); `STORYLIGHT_VISION_SESSIONS` / `STORYLIGHT_VISION_THREADS` change
-//! the session pool for comparing shapes.
+//! the session pool for comparing shapes, and `STORYLIGHT_PERSON_DETECTOR=off`
+//! measures without the person model.
 
 use std::fmt::Write as _;
 use std::sync::Mutex;
@@ -62,7 +63,7 @@ fn main() {
     eprintln!("{} frames, {workers} workers", files.len());
 
     let rows = Mutex::new(Vec::<(String, String)>::new());
-    let stages = Mutex::new(Vec::<[f64; 8]>::new());
+    let stages = Mutex::new(Vec::<[f64; 9]>::new());
     let pool = rayon::ThreadPoolBuilder::new().num_threads(workers).build().unwrap();
     let wall = Instant::now();
     pool.install(|| {
@@ -72,9 +73,9 @@ fn main() {
                 rows.lock().unwrap().push((name, "undecodable".into()));
                 return;
             };
-            let total = st.downscale + st.orient + st.person + st.face + st.tiles + st.measure;
-            stages.lock().unwrap().push([decode, st.downscale, st.orient, st.person, st.face, st.tiles, st.measure, total]);
-            let mut line = format!("{decode:.0},{:.1},{:.1},{:.1},{:.1},{:.1},{:.1},{:.1},", st.downscale, st.orient, st.person, st.face, st.tiles, st.measure, st.wait);
+            let total = st.downscale + st.orient + st.person + st.face + st.tiles + st.measure + st.eyes;
+            stages.lock().unwrap().push([decode, st.downscale, st.orient, st.person, st.face, st.tiles, st.measure, st.eyes, total]);
+            let mut line = format!("{decode:.0},{:.1},{:.1},{:.1},{:.1},{:.1},{:.1},{:.1},{:.1},", st.downscale, st.orient, st.person, st.face, st.tiles, st.measure, st.eyes, st.wait);
             match s {
                 None => line.push_str("none"),
                 Some(s) => {
@@ -83,7 +84,11 @@ fn main() {
                     let f = s.faces.first();
                     let _ = write!(
                         line,
-                        "{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}",
+                        "{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}",
+                        s.persons_searched as u8,
+                        s.faces.iter().filter(|f| f.tiled).count(),
+                        f.and_then(|f| f.eyes.as_ref()).map(|e| format!("{:.2}/{:.2}", e.blink[0], e.blink[1])).unwrap_or_default(),
+                        f.and_then(|f| f.eyes.as_ref()).map(|e| format!("{:.2}", e.mesh_face)).unwrap_or_default(),
                         s.persons.len(),
                         s.faces.len(),
                         s.tiled as u8,
@@ -113,7 +118,7 @@ fn main() {
     let wall_s = wall.elapsed().as_secs_f64();
     let mut rows = rows.into_inner().unwrap();
     rows.sort();
-    let mut csv = String::from("file,decode_ms,downscale_ms,orient_ms,person_ms,face_ms,tiles_ms,measure_ms,wait_ms,persons,faces,tiled,p1_score,p1_area,p1_blown,p1_largest_blown,p1_near_white,p1_largest_near_white,f1_score,f1_tiled,f1_area,f1_px_h,f1_luma,f1_vs_rest_ev,f1_spread_ev,f1_left_right_ev,f1_top_bottom_ev,f1_sharp,person_scores\n");
+    let mut csv = String::from("file,decode_ms,downscale_ms,orient_ms,person_ms,face_ms,tiles_ms,measure_ms,eyes_ms,wait_ms,persons_searched,tiled_faces,f1_blink,f1_mesh,persons,faces,tiled,p1_score,p1_area,p1_blown,p1_largest_blown,p1_near_white,p1_largest_near_white,f1_score,f1_tiled,f1_area,f1_px_h,f1_luma,f1_vs_rest_ev,f1_spread_ev,f1_left_right_ev,f1_top_bottom_ev,f1_sharp,person_scores\n");
     for (n, l) in &rows {
         let _ = writeln!(csv, "{n},{l}");
     }
@@ -128,7 +133,7 @@ fn main() {
         let p = |q: f64| v.get(((v.len().max(1) - 1) as f64 * q).round() as usize).copied().unwrap_or(0.0);
         (p(0.5), p(0.9), v.iter().sum::<f64>() / v.len().max(1) as f64)
     };
-    for (i, n) in ["decode", "downscale", "orient", "person", "face", "tiles", "measure", "subjects total"].iter().enumerate() {
+    for (i, n) in ["decode", "downscale", "orient", "person", "face", "tiles", "measure", "eyes", "subjects total"].iter().enumerate() {
         let (m, p90, mean) = med(i);
         eprintln!("{n:>15}: median {m:.1} ms, p90 {p90:.1}, mean {mean:.1}");
     }
