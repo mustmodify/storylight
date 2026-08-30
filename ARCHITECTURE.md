@@ -70,6 +70,7 @@ Each crate is a subsystem with its own architecture note:
 | `bus` | the message bus — a broadcast/subscribe transport (alive messages only) that any subsystem and the JS UI subscribe to; a leaf, like `metrics` | @docs/async.md "The message bus" |
 | `cli` | `slcli` — the same core, driven headlessly (contact sheets, culling) | @docs/slcli.md |
 | `mcp-proxy` | `storylight-mcp` — dependency-free relay that pumps MCP JSON-RPC between Claude Code and the running app's named pipe; opens no catalog. Owns `tools.json` (the one copy of the tool definitions) and a one-shot `list` / `call` command line | @README.md "MCP surface conventions" |
+| `vision` | person and face detection through ONNX Runtime (YuNet, RT-DETRv2, YOLO11n; DirectML or CPU chosen at session creation). A **trial**: nothing depends on it, it is outside `default-members` (build with `-p storylight-vision`), and its models are downloaded, not in git (@crates/vision/MODELS.md) | @docs/design/person-detection-trial.md |
 | the shell | Tauri app: views, the viewport seam, the `#[tauri::command]` surface | @docs/architecture/shell.md |
 
 Three cross-cutting rules live in `crates/ingest` and `crates/catalog` and are

@@ -526,3 +526,31 @@ first pass over an 1800-frame collection is about 17 minutes of CPU, about
 9 minutes at two chore threads (not measured, estimated), done once, in the
 background, paused during grouping scans, when the collection is first opened
 after this change. Nothing runs at startup.
+
+## 2026-08-29 - person detection trial (persontrial session, for JW)
+
+AI recommendations from the trial in @docs/design/person-detection-trial.md
+(55 real frames; JW to rule):
+
+- **Adopt RT-DETRv2 r18 (Apache-2.0) at 640 for "where is the person"**, and
+  **YuNet (MIT) at 640 for faces and eye positions**, both **on the CPU**.
+  RT-DETR found Em in 29 of 30 Witchy frames, YuNet 24 of 28 visible faces;
+  no detector put a box on the 5 flower frames. Why CPU: in a real pass
+  (decode, then detect) DirectML was no faster for RT-DETR (~140-160 ms
+  either way), slower for YOLO, and only ~3 ms faster for YuNet, while
+  sharing the GPU with Develop. Reverse: `Want::Gpu` in
+  `crates/vision/src/provider.rs` is already the GPU path.
+- **Not YOLO11n as the main detector** (AGPL-3.0, missed 2 subject frames
+  RT-DETR found, partly CPU under DirectML). Reverse: it is wired and tested
+  in the same crate; pick it if speed matters more than recall (25 ms CPU).
+- **A tiled YuNet pass (1280 px, 6 tiles) only when a person is found but no
+  face**, keeping a tile-only face at >= 0.8. Recovered 2 of 4 missed faces
+  here with no false ones; fitted on the same frames, so tentative.
+- **The crate stays out of the default build** (`default-members` in
+  Cargo.toml) and nothing depends on it, because it downloads and statically
+  links ONNX Runtime (31 MB download, 9.4 min cold build of the crate).
+  Reverse: add it to `default-members` / as a dependency when a feature uses it.
+- **Models are downloaded, not committed**: `crates/vision/fetch-models.ps1`
+  checks each sha256 from @crates/vision/MODELS.md into the gitignored
+  `models/`. How the app gets them (bundled vs first-use download) is still
+  JW's call.

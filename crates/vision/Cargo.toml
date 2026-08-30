@@ -1,0 +1,24 @@
+[package]
+name = "storylight-vision"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-or-later"
+description = "Person and face detection through ONNX Runtime (trial, docs/design/person-detection-trial.md)"
+
+# Not a dependency of the app, and left out of the workspace's default-members:
+# ONNX Runtime is downloaded (~31 MB, from cdn.pyke.io) and linked statically
+# the first time this crate builds. Build it with `-p storylight-vision`.
+
+[dependencies]
+anyhow = { workspace = true }
+image = "0.25"
+# ONNX Runtime. Our code talks to ONNX Runtime only; the execution provider
+# (DirectML today) is chosen at session creation in `provider.rs`. Default
+# features minus ndarray/tracing, at C API level 22 (the lowest that has the
+# device-discovery calls), plus the DirectML provider.
+ort = { version = "=2.0.0-rc.13", default-features = false, features = ["std", "download-binaries", "copy-dylibs", "tls-native", "api-22", "directml"] }
+
+[dev-dependencies]
+storylight-ingest = { path = "../ingest" }
+imageproc = "0.25"
+ab_glyph = "0.2"

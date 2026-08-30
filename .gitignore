@@ -13,3 +13,7 @@ Thumbs.db
 # Session scratch: agent worktrees and the running chat transcript
 .claude/
 chat.txt
+
+# Downloaded ML models (crates/vision/MODELS.md) and trial output: never committed
+/models/
+/trial-out/
