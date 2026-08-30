@@ -1466,11 +1466,14 @@ pub async fn library_exif(cat: tauri::State<'_, CatalogState>, path: String) -> 
     Ok(n)
 }
 
-/// Image-stats pass (#120 develop-state tags): measure each frame's coarse
-/// develop state (exposure/contrast/clipping/chroma/colour balance) once from its
-/// preview and store it. Incremental, below-normal index pool — a background
-/// chore, heavier than the EXIF pass (it decodes each preview). Returns how many
-/// new frames it analysed.
+/// Image-stats pass (#120 develop-state tags): store each frame's tone
+/// measurement (exposure/contrast/clipping/chroma/colour balance, from its
+/// 320 px thumbnail; `lib::ImageStats`) in the catalog. Incremental: a frame
+/// whose stored stats are current is skipped, and one measured another way is
+/// measured again. Below-normal index pool, a background chore: it reads the
+/// analysis record or the cached thumbnail, and decodes only a frame with
+/// neither (measuring the rest of its analysis in that decode). Returns how
+/// many frames it stored.
 #[tauri::command(async)]
 pub async fn library_image_stats(
     cat: tauri::State<'_, CatalogState>,
@@ -1490,7 +1493,16 @@ pub async fn library_image_stats(
             total: 0,
         },
         move || {
-            let skip = catalog.paths_with_stats(&dir).unwrap_or_default();
+            // Frames whose stored stats are current; one measured another way
+            // (the 512 px stats image) is measured again, from its cached
+            // thumbnail.
+            let skip: std::collections::HashSet<String> = catalog
+                .analysis_under(&dir)
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|(_, _, stats)| stats.as_deref().is_some_and(lib::stats_json_is_current))
+                .map(|(p, _, _)| p)
+                .collect();
             let rows: Vec<storylight_catalog::StatsRow> = lib::image_stats_under(&dir, &skip)
                 .into_iter()
                 .filter_map(|(p, s)| {

@@ -901,10 +901,11 @@ Decided while building it (tonestore's, reversible):
   deviation (512 px)" with tooltips pointing at Tone. Hiding them would hide
   what the underexposed/flat tags are judged on. Light also keeps "Exposure
   score (rank)", the rank's exposure: the Tone exposure grade capped by blown
-  area and the light on the person, so not the same value. Reverse: drop the
-  512 px rows from Light (`presenter.rs`, Light) if two mean brightnesses are
-  one too many; the better fix is measuring tone and stats from one image,
-  which changes scores and needs a rubric check.
+  area and the light on the person, so not the same value. **Closed by JW,
+  2026-08-30: "yes consistent please"**: tone and stats are now one
+  measurement from one image, and the 512 px rows are gone (see the
+  onebright entry below). Since then the record's tone measurement is
+  `stats` (`tone::ImageStats`), not `tone_measure`, and the clip line is 251.
 - **The old scores stay readable** as a fallback (a record without
   `tone_measure`), because a pass can fail to fill the measurement (the file
   locked by another program, no thumbnail and an undecodable preview). Once
@@ -1129,3 +1130,107 @@ Median grade gain 0.76, p90 1.44.
 Not done: the Analysis view does not refresh itself when a raw count arrives
 for the frame on screen (`analysis/raw-blown` is published; nothing listens
 yet). Unverified in the app (main's exe not rebuilt by this session).
+
+## 2026-08-30 - one brightness and contrast measurement (onebright session, for JW)
+
+JW's ruling (2026-08-30, relayed by the coordinator): **"yes consistent
+please"**: make the develop-state stats (512 px stats image, the tags) and the
+tone measurement (320 px thumbnail, the rank) one measurement from one image,
+so every brightness and contrast value in the app agrees and each shows once
+in Analysis. JW accepted that scores and tags shift slightly. Built:
+
+- **One measurement, `tone::ImageStats`, from the 320 px thumbnail.** One
+  pixel pass gives everything both used to: mean, deviation and 5-95% spread
+  of brightness, clipped highlights and shadows, bright and dark area,
+  saturation, colourfulness, channel means. The analysis record's `stats`
+  field and the catalog's `stats_json` hold it; `ToneMeasure` and
+  `Measured.tone_measure` are gone. Tags (`tags_from_stats`), the rank's
+  exposure/contrast/colour (`rubric::tone::sub_scores`) and the Analysis view
+  read the same numbers. Rubrics unchanged, still in `rubric/`.
+- **Why the thumbnail, not the 512 px image** (onebright's call): cost
+  decides it. The thumbnail is cached for every frame the grid has shown
+  (all 1797 Witchy, 799 concert, 883 garden frames had one), so moving every
+  existing frame costs no decode: 1.4-2.3 ms a frame read + measure (debug
+  build), about 3-4 s for Witchy. The 512 px image exists only inside the
+  preview decode (~0.9 s a CR3), so re-measuring the rank's tone on it would
+  mean re-decoding every frame (~27 min of CPU and ~80 GB read from E: for
+  Witchy alone). Decode-once is kept either way: a new frame's one analysis
+  decode makes the thumbnail and the measurement reads it. Accuracy: these are
+  whole-frame averages and percentiles; 68 000 pixels measure a mean to well
+  under 0.1 of 255 (measured: the mean moved by 0.02 median, 0.21 at most).
+  The thumbnail's JPEG compression (quality 75) softens fine detail and colour
+  a little: deviation is ~1 lower on Witchy, saturation lower (the 57 new
+  `muted` tags below). It is also the image the user looks at in the grid.
+  Not changed: a raw's cached thumbnail may come from the camera's smaller
+  embedded thumbnail (the grid path) or from the full preview (the analysis
+  decode), whichever made it first; both are the camera's render of the frame.
+- **Definitions** (onebright's call): the clip lines are the blown-area
+  measure's (luma 251 or more, 4 or less, on the exact luma), where tone had
+  used whole-step bins from 250, so `blown-highlights`, the exposure grade's
+  clipped highlights and the blown area all count the same pixels as white.
+  The mean is exact (tone had used the whole-step histogram's). That line
+  change is what moves exposure grades, always up (fewer pixels count as
+  clipped). Reverse: count `clip_high` from the rounded histogram at 250 in
+  `tone::measure_rgb`, which restores every exposure score exactly (the probe
+  below reproduces the old ones bit for bit) but moves `blown-highlights`
+  off the blown area's line.
+- **Versioning, no `ANALYSIS_VERSION` bump.** A bump discards the whole record
+  (sharpness, blown area, subjects), so every frame would be decoded and run
+  through the detectors again (~0.9 s + ~0.35 s a CR3). Instead the
+  measurement carries its own `v` (`tone::STATS_VERSION` = 1; old ones read as
+  0). A record or catalog row that isn't current is measured again from the
+  cached thumbnail by the next pass that wants stats (the image-stats chore on
+  collection open, the quality pass, the Analysis view); only a frame with no
+  cached thumbnail costs a decode, once. The image-stats chore now skips only
+  catalog rows whose stats are current (`stats_json_is_current`, read through
+  `analysis_under`), so every catalog row is rewritten once. Until then old
+  stats still give tags, and old stored `tone` scores still give the rank.
+  `Catalog::paths_with_stats` is gone (nothing else used it).
+- **Analysis layout** (onebright's call): Tone holds the whole measurement,
+  each row with its grade and naming the tag it feeds (clipped highlights,
+  clipped shadows, mean brightness, brightness spread, brightness deviation,
+  bright area, dark area, colourfulness); Colour shows the rest of it
+  (saturation, channel means, cast). Light is the rank's exposure score plus
+  Blown out; its "Mean brightness (512 px)", "Brightness deviation (512 px)",
+  "Crushed and dark" and "Bright area" rows are gone (now Tone rows). A record
+  that isn't current shows dashes in Tone and Colour, never the old image's
+  numbers. Reverse: rows move between presenters in `presenter.rs`.
+- **Still two contrast measures**, each shown once: spread (95th minus 5th
+  percentile) is graded (contrast), deviation (standard deviation) feeds the
+  `flat`/`high-contrast` tags. They are different quantities, so a frame can be
+  tagged `flat` with a B contrast grade. Making the tags read the spread is a
+  threshold choice for JW, not made.
+- **Blown area keeps its 512 px copy of the preview** (it needs connected
+  regions, and rawblown's raw check is calibrated on it), with the same white
+  line, so "Blown pixels (preview)" and "Clipped highlights" can still differ
+  by the image (512 px preview vs 320 px thumbnail). Reverse: measure
+  `blown_of` on the thumbnail too, which needs rawblown's 2x clean margin
+  re-checked.
+
+Measured before landing (read-only probe
+`analysis::tests::one_measurement_shift_on_real_records` on the real caches,
+pile joins by a script on a copy of the catalog). Gertrude Award Ceremony was
+never analysed (no records, no catalog stats), so nothing shifts there; the
+concert and garden shoots stand in. Witchy compares against the records'
+stored scores (the probe's copy of the previous formula reproduces all 1797
+exactly); concert and garden have catalog stats but no records, so their old
+scores are the previous formula on the same thumbnail and their rank has no
+sharpness (neutral for every frame), which makes their pile winners
+tone-only, an upper bound.
+
+| | Witchy (1797) | Concert (799) | Garden (883) |
+|---|---|---|---|
+| Frames whose develop tags change | 131 | 20 | 24 |
+| Tags added / removed | muted +57; low-key -31, warm-cast -17, blown-highlights -11, high-contrast -7, crushed-blacks +4/-4, underexposed -1 | flat +7, low-key -8, warm-cast -2, blown-highlights -1, underexposed -1, crushed-blacks +1, muted +1 | crushed-blacks +4/-3, muted +4, cool-cast -4, low-key -4, high-contrast -3, blown-highlights +1, vivid -1 |
+| Exposure grade letter changes | 25 (24 B->A, 1 C->B) | 13 (B->A) | 41 (26 B->A, 15 C->B) |
+| Contrast / colour letter changes | 0 / 0 | 0 / 0 | 0 / 0 |
+| Pile winners changed | 6 of 64 piles | 2 of 60 | 3 of 54 |
+| Mean brightness shift (median / max) | 0.02 / 0.21 | 0.01 / 0.15 | 0.02 / 0.18 |
+| Deviation shift (median / max) | 1.08 / 1.89 | 0.41 / 1.68 | 0.15 / 0.47 |
+
+Every Witchy winner change is a near tie decided by the exposure line: e.g.
+pile 849 (38 frames) _T1A9736 3.8127 -> 3.8156 against _T1A9733 3.8103 ->
+3.8160; pile 797 (63) _T1A9081 3.7872 -> 3.7878 against _T1A9094 3.7841 ->
+3.7891. Tag examples: _T1A0009 mean 70.13 -> 70.15, dark area under 60%, so
+loses `low-key`; _T1A0134 gains `muted` (saturation under 10% on the
+thumbnail); _T1A0145 mean 59.98 -> 60.01 loses `underexposed`.

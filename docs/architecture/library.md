@@ -92,7 +92,7 @@ cached on disk. Known confound: sensor noise inflates VoL, so high-ISO frames
 can read too sharp. Needs recalibration across more labelled collections.
 
 Measurement and judgement are separate. `analysis::measure` and the functions it
-calls (`sharpness_of`, `stats_of`, `tone::measure`, `blown`, `subjects`) produce
+calls (`sharpness_of`, `tone::measure`, `blown`, `subjects`) produce
 numbers and score nothing. Every 0-4 score comes from a **rubric** in
 @crates/library/src/rubric/ (`sharpness.rs` the badge buckets and the rank's
 log ramp, `tone.rs` exposure, contrast and colour, `blown.rs` blown area,
@@ -105,15 +105,26 @@ health metrics in @crates/metrics share it without depending on the library;
 the MCP tools use it too). Weights, the weakest-link minimum and the rank's
 neutral fallbacks are not rubrics and stay in `lib.rs`.
 
-The analysis record stores **measurements, not scores** (JW, 2026-08-30). The
-tone numbers are `Measured.tone_measure` (`tone::ToneMeasure`), and
-`Measured::tone_scores` judges them through `rubric::tone` on every read, so a
-rubric change reaches every frame with no decode and no `ANALYSIS_VERSION`
-bump. Records written before keep their scored `Measured.tone` until a pass
-that wants tone reaches the frame: it measures the cached thumbnail (decoding
-only when none is cached), stores the measurement and drops the scores. The
-old scores are still read for a record without the measurement, the fallback
-for a frame whose thumbnail can't be read or made at that moment. serde_json's
+The analysis record stores **measurements, not scores** (JW, 2026-08-30).
+There is **one tone measurement** (JW, 2026-08-30, "yes consistent please"):
+`tone::ImageStats`, taken by `tone::measure` from the frame's cached 320 px
+thumbnail, held in `Measured.stats` and copied to the catalog's `stats_json`.
+The develop-state tags (`tags_from_stats`), the rank's exposure, contrast and
+colour (`Measured::tone_scores`, judged through `rubric::tone` on every read)
+and the Analysis view's Tone and Colour sections all read it, so no two
+brightness or contrast numbers disagree, and a rubric change reaches every
+frame with no decode. It carries its own version (`tone::STATS_VERSION`, field
+`v`) instead of bumping `ANALYSIS_VERSION`, which would throw away sharpness,
+blown area and subjects too: a measurement without the current version (the
+512 px stats image records held before) is measured again by the next pass
+that wants stats, from the cached thumbnail (decoding only when none is
+cached), and the old scored `Measured.tone` is dropped then. Until then the old
+stats still give tags and the old scores the rank; the scores are also the
+fallback for a frame whose thumbnail can't be read or made at that moment. The
+image-stats pass skips only catalog rows whose stats are current
+(`stats_json_is_current`). The blown area keeps its own 512 px copy of the
+preview (it needs connected regions), with the same white line (luma 251) as
+`ImageStats.clip_high`. serde_json's
 `float_roundtrip` feature is on, so a stored f64 reads back exactly and a score
 judged from it equals the one judged at measure time.
 

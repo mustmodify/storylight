@@ -1720,11 +1720,6 @@ impl Catalog {
         self.paths_with_nonnull(dir, "width")
     }
 
-    /// The work-list gate for the image-stats pass — canonical paths that already
-    /// have stored stats (skip these).
-    pub fn paths_with_stats(&self, dir: &str) -> Result<std::collections::HashSet<String>> {
-        self.paths_with_nonnull(dir, "stats")
-    }
 
     /// Canonical paths under `dir` whose `<col>` is non-null. `col` is a fixed
     /// internal column name (never user input), interpolated into the SQL.
