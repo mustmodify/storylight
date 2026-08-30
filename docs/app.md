@@ -509,7 +509,52 @@ more decode, once per frame, when a collection first opens after this change).
 It **counts toward the score** (JW, 2026-08-29): the blown-area rubrics
 (`crates/library/src/rubric/blown.rs`) give a "blown" issue in `frame_issues`
 (so acceptability is the weakest of soft and blown) and cap the rank's exposure
-sub-score. A frame without the measurement is not penalised. Every grade the
+sub-score. A frame without the measurement is not penalised.
+
+**Blown area in the raw** (`crates/library/src/rawclip.rs`, `rawcheck.rs`; JW,
+2026-08-30: "use raw if present otherwise jpg"). The camera's JPEG clips before
+the sensor, so the preview's blown area can condemn a frame that still has
+headroom in the raw. `rawclip::count_clipped` counts the photosites at 99.5% of
+the white level or more on the raw's sensor plane (`rawler::decode_file`, no
+demosaic, over the crop area), per CFA channel (R, G1, G2, B) and per 2x2 quad:
+**all** (every channel clipped: white with nothing to recover, what the rubric
+scores as blown) and **any** (at least one, usually green: reported, not
+scored, because highlight reconstruction rebuilds it from the other two), with
+the largest connected region of each on a 512 x 512 cell grid. Stored in the
+analysis record as the optional `raw_blown` (no `ANALYSIS_VERSION` bump):
+`measured` (this frame's own count), `inferred_clean` (from a named sibling),
+`likely_clipped` (from a named sibling; still judged on its preview) or
+`unavailable` (a JPEG, TIFF, DNG or other non-Bayer raw, or one rawler refuses:
+the preview is used, no error). `rawcheck::blown_for_scoring` picks what the
+issue, the rank's exposure cap and the Analysis rows use: the raw's when there
+is one, else the preview's, with its source, which the view's "Judged on" row,
+the row names ("(raw)", "(inferred from X)", "(preview)") and the issue text
+show. The raw numbers come from two places:
+
+- **The raw check chore** (`raw_check_collection`, started by `library_quality`
+  after it scores a collection, one per collection at a time, the
+  `rawcheck` task): only frames the preview flags (blown grade under 4); a
+  preview-clean frame is taken as raw-clean and never decoded. Per pile
+  (from the catalog) and per run at the same exposure (EV at ISO 100 from the
+  stored EXIF, within a third of a stop, so a bracket's frames are never mixed;
+  a frame without EXIF is on its own), the worst preview is checked first. A
+  clean raw makes every sibling with no more blown in its preview (total and
+  largest patch) `inferred_clean`; a clipped one makes siblings whose preview
+  grade is within 0.5 of it `likely_clipped`, and those are checked last.
+  Lowest priority: it decodes one frame at a time on its own one-thread,
+  lowest-priority pool (`raw_check_pool`; several rawler decodes at once were
+  slower in total on this machine, see DECISIONS 2026-08-30) and waits before
+  each while a grouping scan or any other analysis chore runs
+  (`wait_for_other_work`). After each round it publishes
+  `quality/stale`, and library.js re-reads the open collection's scores.
+- **Develop**: every raw `decode_raw` produces (an open or a decode-ahead) is
+  offered to `library_cmds::offer_raw_clip`, which counts it on its own
+  below-normal thread and stores it as `measured` (tens of ms against the
+  ~1.1 s decode). Send and forget over a one-slot channel: when it is busy the
+  frame is dropped (the chore checks it later if it needs to), so no open or
+  render waits.
+
+Every grade the
 Analysis view shows comes from a rubric (`crates/library/src/rubric`): a rubric
 takes a value with its unit and returns a 0-4 score, and holds no measurement. The
 exposure, contrast, colour and sharpness-ramp sub-scores (`rubric/tone.rs`,
@@ -542,7 +587,7 @@ program).
 | Everything persistent (names, merges, splits, imports, flags, piles, recents, settings, develop edits, **per-photo camera info (EXIF) + develop-state analysis**) | `%APPDATA%\Storylight\catalog.slcat` (WAL SQLite; see docs/architecture/data.md) |
 | Flags + develop edits, mirrored for interop/recovery | `IMG_1234.xmp` sidecars next to each raw |
 | Thumbnail cache | `%LOCALAPPDATA%\Storylight\thumbs\<blake3>.jpg` |
-| Per-frame analysis (sharpness, the tone measurement `stats` that the develop-state tags and the rank read, blown area, people and faces: measurements only, scored on read) | `%LOCALAPPDATA%\Storylight\analysis\<hash>.json` (the older `sharpness\<hash>.txt` is still read for frames measured before it) |
+| Per-frame analysis (sharpness, the tone measurement `stats` that the develop-state tags and the rank read, blown area in the preview and the raw, people and faces: measurements only, scored on read) | `%LOCALAPPDATA%\Storylight\analysis\<hash>.json` (the older `sharpness\<hash>.txt` is still read for frames measured before it) |
 | Catalog backups / breadcrumb / label defaults | `catalog.slcat.bak1..3`, `library-root.txt`, `label-defaults.json` in `%APPDATA%\Storylight` |
 
 Events are keyed by `volume serial | first filename | start epoch`, deliberately

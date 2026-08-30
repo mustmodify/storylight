@@ -114,6 +114,9 @@ fn decode_for_cache(
     };
     let _inflight = Inflight { cache: cache.clone(), path: path.to_string() };
     let d = std::sync::Arc::new(decode_guarded(path, None)?);
+    // The raw is decoded anyway: its clipped photosites cost a count, not a
+    // decode (sent to another thread, never waited for).
+    library_cmds::offer_raw_clip(path, &d);
     let mut c = cache.lock().unwrap_or_else(|e| e.into_inner());
     // A provisional decode (the profile index wasn't ready) isn't kept: the
     // next open should pick up the real default profile.
@@ -623,7 +626,7 @@ async fn open_image(
             }
             decode_for_cache(&cache, &p)
         } else {
-            decode_guarded(&p, profile.as_deref()).map(std::sync::Arc::new)
+            decode_guarded(&p, profile.as_deref()).map(std::sync::Arc::new).inspect(|d| library_cmds::offer_raw_clip(&p, d))
         };
         // Log the reason here — the command only returns a string to JS (shown
         // as "Open failed"), so without this it never reaches the log.

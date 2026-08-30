@@ -10,6 +10,10 @@ mod analysis;
 pub mod subjects;
 mod blown;
 pub use blown::{blown_probe, BlownArea};
+mod rawclip;
+pub use rawclip::{count_clipped, raw_clip_probe, RawClip};
+pub mod rawcheck;
+pub use rawcheck::{raw_check_collection, store_raw_clip, PlanFrame, RawCheckReport};
 pub mod rubric;
 pub mod presenter;
 pub mod sheet;
@@ -351,6 +355,25 @@ fn chore_pool() -> &'static rayon::ThreadPool {
     })
 }
 
+/// The raw check's pool ([`rawcheck`]): one thread at the lowest OS priority.
+/// rawler decodes a CR3's tiles in parallel on the calling pool, and on this
+/// machine (6 cores, 12 threads) several raw decodes at once were slower in
+/// total than one at a time: 20 cold R5 frames took 1.64 s each on one
+/// thread, 1.20 s on two and 3.14 s on five (2026-08-30, the `raw_clip_probe`
+/// example). One thread is also the gentlest neighbour.
+fn raw_check_pool() -> &'static rayon::ThreadPool {
+    use std::sync::OnceLock;
+    static POOL: OnceLock<rayon::ThreadPool> = OnceLock::new();
+    POOL.get_or_init(|| {
+        rayon::ThreadPoolBuilder::new()
+            .num_threads(1)
+            .thread_name(|_| "sl-raw-check".into())
+            .start_handler(|_| lowest_current_thread_priority())
+            .build()
+            .expect("raw check pool")
+    })
+}
+
 /// How many grouping scans are running. The user is waiting for those piles,
 /// so the analysis chores pause between frames while this is above zero.
 static SCANS_RUNNING: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
@@ -375,6 +398,35 @@ impl Drop for ScanRunning {
 /// very scan it waits for.
 fn wait_for_scans() {
     while SCANS_RUNNING.load(std::sync::atomic::Ordering::SeqCst) > 0 {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+}
+
+/// How many analysis chores (the post-import pass, the stats and quality
+/// passes) are running. The raw check ([`rawcheck`]) is the lowest of the
+/// chores and waits for these too.
+static CHORES_RUNNING: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+struct ChoreRunning;
+
+impl ChoreRunning {
+    fn start() -> ChoreRunning {
+        CHORES_RUNNING.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        ChoreRunning
+    }
+}
+
+impl Drop for ChoreRunning {
+    fn drop(&mut self) {
+        CHORES_RUNNING.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+/// Wait while a grouping scan or any other analysis chore runs: for the raw
+/// check, which yields to all of them. Called off the chore pool, between
+/// batches: a pool thread parked here would hold up the chore it waits for.
+fn wait_for_other_work() {
+    while SCANS_RUNNING.load(std::sync::atomic::Ordering::SeqCst) > 0 || CHORES_RUNNING.load(std::sync::atomic::Ordering::SeqCst) > 0 {
         std::thread::sleep(std::time::Duration::from_millis(50));
     }
 }
@@ -1120,6 +1172,7 @@ pub fn image_stats_under(
     if todo.is_empty() {
         return Vec::new();
     }
+    let _chore = ChoreRunning::start();
     chore_pool().install(|| {
         todo.par_iter()
             .filter_map(|p| {
@@ -1147,6 +1200,7 @@ pub fn analyse_folder(dir: &str) -> usize {
         .map(|e| e.into_path())
         .collect();
     let want = analysis::Want { sharp: true, stats: true, blown: true, subjects: true };
+    let _chore = ChoreRunning::start();
     chore_pool().install(|| {
         paths.par_iter().for_each(|p| {
             wait_for_scans();
@@ -1264,7 +1318,9 @@ fn rank_parts(m: &analysis::Measured) -> (f32, f32, f32, f32, f32) {
     // A blown area is an exposure failure, so the exposure sub-score can't be
     // better than the blown-area score on the same 0..1 scale. It never raises
     // the sub-score, and a frame whose blown area isn't measured is unchanged.
-    let exposure = match m.blown.as_ref().map(rubric::blown::score_area) {
+    // The raw's blown area when there is one, else the preview's
+    // (`rawcheck::blown_for_scoring`).
+    let exposure = match rawcheck::blown_for_scoring(m).map(|(a, _)| rubric::blown::score_area(&a)) {
         Some(s) => exposure.min(s.get() / 4.0),
         None => exposure,
     };
@@ -1418,17 +1474,19 @@ fn issues_of(m: &analysis::Measured) -> Vec<Issue> {
         }
     }
     // Blown highlights: only when the area was measured; a frame without the
-    // measurement is not penalised.
-    if let Some(a) = m.blown.as_ref() {
-        let score = rubric::blown::score_area(a).get();
+    // measurement is not penalised. The raw's area when there is one, else
+    // the preview's, and the detail says which.
+    if let Some((a, source)) = rawcheck::blown_for_scoring(m) {
+        let score = rubric::blown::score_area(&a).get();
         if score < 4.0 {
             issues.push(Issue {
                 kind: "blown".into(),
                 score,
                 detail: format!(
-                    "{:.1}% of the frame is blown, the largest patch {:.1}%",
+                    "{:.1}% of the frame is blown, the largest patch {:.1}%; measured on the {}",
                     a.blown * 100.0,
-                    a.largest_blown * 100.0
+                    a.largest_blown * 100.0,
+                    source.short()
                 ),
             });
         }
@@ -1538,6 +1596,7 @@ pub fn collection_quality_progress(
         .map(|e| e.into_path())
         .collect();
 
+    let _chore = ChoreRunning::start();
     chore_pool().install(|| {
         paths
             .par_iter()

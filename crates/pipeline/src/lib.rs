@@ -521,6 +521,13 @@ pub struct DecodedRaw {
     camera_model: String,
     decode_ms: f32,
     profile_ms: f32,
+    /// What counting the clipped photosites needs ([`DecodedRaw::clip_inputs`]):
+    /// the white level, the image's crop `[x, y, w, h]` on the plane, and the
+    /// 2 x 2 colour pattern, `None` for an integer plane that isn't a 2 x 2
+    /// mosaic or a float raw.
+    white: u32,
+    crop: [usize; 4],
+    pattern: Option<[[usize; 2]; 2]>,
 }
 
 /// Whether a raw developed through prof gets the default look: only when the
@@ -534,6 +541,14 @@ impl DecodedRaw {
     /// use a different profile.
     pub fn is_provisional(&self) -> bool {
         self.provisional
+    }
+
+    /// The sensor plane for counting clipped photosites (the library's
+    /// `count_clipped`): `(plane, width, height, crop [x, y, w, h], white
+    /// level, 2 x 2 colour pattern)`. `None` when it isn't an integer 2 x 2
+    /// Bayer plane.
+    pub fn clip_inputs(&self) -> Option<(&[u16], usize, usize, [usize; 4], u32, [[usize; 2]; 2])> {
+        Some((&self.bayer, self.full_w as usize, self.full_h as usize, self.crop, self.white, self.pattern?))
     }
 }
 
@@ -1903,6 +1918,15 @@ impl Viewport {
         let (look_data, _) = pack_look(&prof);
         let uniform = demosaic_uniform(&raw, w, h, &prof);
         let bayer_2x2 = is_bayer_2x2(&raw.camera.cfa);
+        let white = raw.whitelevel.0.first().copied().unwrap_or(u16::MAX as u32);
+        let crop = raw
+            .crop_area
+            .or(raw.active_area)
+            .map(|r| [r.p.x, r.p.y, r.d.w, r.d.h])
+            .unwrap_or([0, 0, raw.width, raw.height]);
+        let cfa = &raw.camera.cfa;
+        let pattern = (cfa.width == 2 && cfa.height == 2 && matches!(raw.data, RawImageData::Integer(_)))
+            .then(|| [[cfa.color_at(0, 0), cfa.color_at(0, 1)], [cfa.color_at(1, 0), cfa.color_at(1, 1)]]);
         // Own the Bayer plane by moving it out of `raw` (done last, after the
         // borrows above) so it costs a move, not a 93 MB clone.
         let bayer: Vec<u16> = match raw.data {
@@ -1927,6 +1951,9 @@ impl Viewport {
             camera_model: model,
             decode_ms,
             profile_ms,
+            white,
+            crop,
+            pattern,
         })
     }
 
@@ -3564,6 +3591,9 @@ mod tests {
             camera_model: String::new(),
             decode_ms: 0.0,
             profile_ms: 0.0,
+            white: 4000,
+            crop: [0, 0, full as usize, full as usize],
+            pattern: Some([[0, 1], [1, 2]]),
         }
     }
 

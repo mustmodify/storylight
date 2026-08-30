@@ -1717,11 +1717,12 @@ mod tests {
         assert!(!e, "{t}");
         let largest: f64 = t
             .lines()
-            .find_map(|l| l.trim().strip_prefix("Largest blown region: "))
+            .find_map(|l| l.trim().strip_prefix("Largest blown region (preview): "))
             .and_then(|r| r.split_whitespace().next())
             .and_then(|n| n.parse().ok())
             .unwrap_or_else(|| panic!("no largest-blown row: {t}"));
         assert!((largest - 25.0).abs() < 1.0, "a quarter of the frame is white, got {largest}: {t}");
+        assert!(t.contains("Judged on: camera preview"), "a PNG has no raw: judged on its preview, and says so: {t}");
         for section in ["Light", "Detail", "Colour", "Shot", "In your library", "Quality summary"] {
             assert!(t.contains(section), "missing {section}: {t}");
         }

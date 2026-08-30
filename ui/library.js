@@ -2013,6 +2013,12 @@ function reorderOpenDrawer() {
 // Subscribe once: the backend publishes quality/ranked when a collection's scores
 // are ready (app/src-tauri/src/library_cmds.rs). Bus-triggered ranking.
 if (window.Bus) window.Bus.on("quality/ranked", (p) => refreshRanking(p && p.collection));
+// The raw check (library_cmds.rs spawn_raw_check) judged more frames on their
+// raw: re-read the open collection's scores. ensureQuality skips a pass already
+// in flight.
+if (window.Bus) window.Bus.on("quality/stale", (p) => {
+  if (p && openCollection && openCollection.path === p.collection) ensureQuality(p.collection);
+});
 
 function expandStack(g, stackEl) {
   // Clicking the pile that is already open closes it.

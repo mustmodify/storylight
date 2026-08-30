@@ -78,7 +78,7 @@ pub fn blown_probe(path: &str) -> Option<(BlownArea, f64, f64, f64)> {
 }
 
 /// Size in pixels of the largest 4-connected run of `true` in a `w` x `h` mask.
-fn largest_region(mask: &[bool], w: usize, h: usize) -> usize {
+pub(crate) fn largest_region(mask: &[bool], w: usize, h: usize) -> usize {
     let mut seen = vec![false; mask.len()];
     let mut stack: Vec<usize> = Vec::new();
     let mut best = 0;
