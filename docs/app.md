@@ -60,8 +60,15 @@ say `grouping` for compatibility.)
 
 `ui/index.html` holds all four views (Home, Import, Library, Develop);
 `main.js` owns Import + Develop plus shared helpers and the header (Tasks
-button, logging), and `library.js` owns Library + Home and is loaded second so
-it can use main.js's helpers.
+button, the System-Health pill, logging), and `library.js` owns Library + Home
+and is loaded second so it can use main.js's helpers.
+
+The System-Health pill opens a dropdown of the component scores. Its last line
+names the running build: git branch, short hash (a trailing `+` means the tree
+was dirty) and build time. `build.rs` stamps them into the exe and the
+`build_info` command returns them, so a worktree build and the main-checkout
+build, which share an exe name, can be told apart. A `wt/*` branch shows in the
+accent colour. The line wraps inside the dropdown's fixed width.
 
 ### Home (`library.js`, `home_data` in `library_cmds.rs`)
 
@@ -279,6 +286,16 @@ and whichever Adobe profiles are installed for that body. Applied in the
 demosaic, so the blur pyramid and histogram see corrected colour; GPU and CPU
 agree to within f16 rounding. Verified on a Canon R5 (CR3) and a 5D Mark III
 (CR2), on one GPU. Design and decisions: @docs/design/color-profiles.md.
+
+**Non-raw files** (JPEG, TIFF, PNG) open in Develop too. `open_image` routes
+anything that isn't a raw to `Viewport::load_rgb_image`: the `image` crate
+decodes it, the 8-bit sRGB is converted to linear light in f16 and written
+straight into mip 0, and from there it uses the same mip chain, display shader
+and histogram as a raw. The raw-only stages (white balance from the sensor
+data, the camera colour profile) don't apply, so the profile picker has nothing
+to offer; exposure, tone, contrast, clarity and the rest do. A failed open logs
+its full error chain (`open_image <file> failed: …`) as well as returning it to
+the UI. The EXIF pass reads raws only, so a non-raw has no stored dimensions.
 
 The Basic panel runs white balance, exposure, highlights/shadows/whites/blacks,
 contrast, a four-region parametric tone curve, vibrance/saturation, vignette,
