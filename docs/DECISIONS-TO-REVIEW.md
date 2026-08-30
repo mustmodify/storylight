@@ -688,7 +688,13 @@ CONTRIBUTING 1-2.
   is refused and told who has it.
 - **The dev store stays un-backed-up** (`storylight-dev.sqlite` in `.git`;
   the export is `dev_list_todo {status:'all', format:'markdown'}`).
-- **`scripts/build.ps1` keeps stopping the app before it builds**, for now.
+- **`scripts/build.ps1` stops only the exes built in its own checkout**
+  (JW 2026-08-30, "fix those things", after leaving it on 08-30): processes
+  whose file is under that checkout's `target\`. The app is asked to close its
+  window (its exit handler runs); still open after 15 s, the build stops and
+  says so rather than killing it. The relay, which has no window and no state,
+  is stopped outright. The 15 s and the relay handling are mine. Reverse: a
+  longer wait, or asking before stopping the relay.
 
 **devfollowup's calls inside the lease ruling (2026-08-29):**
 
@@ -702,10 +708,15 @@ CONTRIBUTING 1-2.
   devtools.rs. Reverse: change `caller` in devtools.rs.
 - **The queue is replayed in time order on each look**: a holder that lapsed
   while nobody was calling frees its place at its expiry time, and the next
-  waiter still live at that moment is promoted then (and may itself lapse
-  before anyone looks); a waiter is timed out at the hour after its last
-  check-in. So a lease's final state doesn't depend on when someone next
+  waiter still live at that moment is promoted then; a waiter is timed out at
+  the hour after its last check-in. A promoted lease's estimate counts from
+  that moment or from now, whichever is later (zoom-ui, 2026-08-30, the
+  reviewer's finding), so a place that freed while nobody looked isn't used up
+  before its agent sees it holding. Reverse: count from the moment it freed. So a lease's final state doesn't depend on when someone next
   happens to call.
+- **Polling the queue writes under the store's write lock**, like creating or
+  updating a lease, and a waiter is promoted only while a place is free in the
+  same statement, so two polls at once never fill one place twice.
 - **A holding lease past its estimate still ends `expired`, not
   `timed_out`.** Kept: it is a different rule (the estimate the agent gave,
   renewed before each command) from the waiting one (an hour of silence),
