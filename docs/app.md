@@ -130,9 +130,9 @@ On a real card, 90 s gave 77 events where an hour gave 11.)
 - Import copies with a 1 MB streaming loop, **preserves mtime** (a plain copy
   stamps today's date on every file — this bit us once already), hashes the
   source as it streams, flushes the copy (a flush error fails the frame; a
-  timestamp that cannot be set is ignored), then re-reads it and compares blake3. The re-read comes from the OS
-  cache: it proves the bytes written match the bytes streamed, not that they
-  reached the media.
+  timestamp that cannot be set is ignored), then re-reads it and compares
+  blake3. The re-read comes from the OS cache: it proves the bytes written
+  match the bytes streamed, not that they reached the media.
 - A file already present is **not** assumed good: both sides are hashed before
   it counts, and a different photo of the same name gets a numbered name rather
   than being overwritten. That flag gates deleting originals, so it must never

@@ -24,7 +24,7 @@ This is a queue, not a log.
 - **A failed timestamp on a copy is ignored; a failed flush stays fatal**
   (audit-fixer session, 2026-08-30). **DECIDED** (JW, 2026-08-30, relayed by
   the Code Reviewer session; not heard directly by the session that records
-  this). His words, as relayed: *"If you fail a datestamp, just succeed, no
+  this). JW's words, as relayed: *"If you fail a datestamp, just succeed, no
   warning, no failure."* And on the principle: *"A visible failure DOES beat a
   quietly unverified import. I just don't care about verifying timestamps. Nor
   do I care what byte sequence the file is written to. Nor do I care whether
