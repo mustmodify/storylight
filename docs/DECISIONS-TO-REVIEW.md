@@ -616,10 +616,10 @@ would reverse it:
   and opened in ~420 ms). Measured on 60 Witchy frames with 5 chore threads:
   1 pair x 4 threads 17.3 s wall, peak 1.33 GB; 1 x 6 15.3 s, 1.40 GB; 2 x 2
   17.8 s, 1.58 GB; one pair per thread (5 x 1) 18.9 s, 2.25 GB. 4 rather than
-  6 so detection leaves two cores free. Its threads run at normal priority (ONNX
-  Runtime creates them; the chore threads are lowest); 1 thread per session
-  would keep everything at lowest priority but cost 0.9 GB more and run
-  slower. Reverse: `SESSIONS` / `THREADS` in subjects.rs.
+  6 so detection leaves two cores free. ONNX Runtime starts its threads
+  through a thread manager that puts them at the lowest priority, like the
+  chore threads (`OpenOptions.on_thread_start` in crates/vision). Reverse:
+  `SESSIONS` / `THREADS` in subjects.rs.
 - **Cost.** Per frame, release, 5 chore threads: shared downscale 86 ms
   (integer box average + Triangle; a Triangle resize from 45 MP took 315 ms),
   RT-DETR 205 ms, YuNet 19 ms, tiled pass ~50 ms on the 8% of frames that
@@ -807,3 +807,18 @@ building it (analysistags', reversible):
   next `measure`, so nothing is decoded again; until a chore or Analysis
   reaches a frame, search still misses its people tags. Reverse: not
   advisable; `record_file` in crates/library/src/analysis.rs is the one place.
+
+## 2026-08-30 - subjects review fixes (zoom-ui, JW: "fix those things")
+
+- **Actions never run the detectors; only the collection quality pass (a
+  chore) does.** `rank_stack`, `get_frame_metrics` and the `render_frames`
+  gate rank with whatever detections are stored, so a frame the pass hasn't
+  reached ranks without its face and person measures until it does. Reverse:
+  let an action detect (about 0.35 s a frame, waiting behind the chore holding
+  the sessions).
+- **A failed detection is remembered per models id**, so the same models don't
+  decode that frame again on every pass; new models (a new id) try once more.
+  Reverse: retry after some time instead.
+- **A session pair whose run panics is dropped, not lent out again**, and a
+  fresh pair is opened by the next caller. Reverse: reuse it (risks a session
+  left mid-run).

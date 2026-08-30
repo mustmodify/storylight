@@ -86,11 +86,25 @@ pub(crate) struct Measured {
     /// without it is not penalised.
     #[serde(default)]
     pub subjects: Option<crate::subjects::Subjects>,
+    /// The models id ([`crate::subjects::availability`]) whose detection
+    /// failed on this frame, so it is not decoded again for them on every pass.
+    /// Other models (a new id) try again.
+    #[serde(default)]
+    pub subjects_failed: Option<String>,
 }
 
 impl Default for Measured {
     fn default() -> Self {
-        Measured { v: ANALYSIS_VERSION, undecodable: false, sharp: None, stats: None, tone: None, blown: None, subjects: None }
+        Measured {
+            v: ANALYSIS_VERSION,
+            undecodable: false,
+            sharp: None,
+            stats: None,
+            tone: None,
+            blown: None,
+            subjects: None,
+            subjects_failed: None,
+        }
     }
 }
 
@@ -194,6 +208,12 @@ pub(crate) fn put_subjects(path: &Path, mut s: crate::subjects::Subjects) -> boo
     storylight_ingest::write_atomic(&record_file(path, mtime, len), &bytes).is_ok()
 }
 
+/// Whether `m` lacks detections by the models `id`: none stored, or some from
+/// other models, and these models haven't already failed on it.
+fn needs_subjects(m: &Measured, id: &str) -> bool {
+    m.subjects.as_ref().map_or(true, |s| s.models != id) && m.subjects_failed.as_deref() != Some(id)
+}
+
 /// The stored measurements for `path`, decoding its preview only when
 /// something in `want` is missing. A decode measures everything and stores the
 /// thumbnail too. `path` may be any spelling.
@@ -220,9 +240,10 @@ pub(crate) fn measure(path: &Path, want: Want) -> Measured {
     let mut thumb = if want.tone && m.tone.is_none() { storylight_ingest::thumbnail_cache_try(&canon, THUMB_PX) } else { None };
 
     // Subjects need measuring when the detectors are available and the record
-    // has none, or has some from other models.
+    // has none, or has some from other models, unless these models already
+    // failed on this frame.
     let subjects_id = if want.subjects { crate::subjects::availability().ok() } else { None };
-    let need_subjects = subjects_id.as_ref().is_some_and(|id| m.subjects.as_ref().map_or(true, |s| &s.models != id));
+    let need_subjects = subjects_id.as_ref().is_some_and(|id| needs_subjects(&m, id));
     let decode = !m.undecodable
         && ((want.sharp && m.sharp.is_none())
             || (want.stats && m.stats.is_none())
@@ -252,8 +273,12 @@ pub(crate) fn measure(path: &Path, want: Want) -> Measured {
                 }
             }
             if need_subjects {
-                if let Some(s) = crate::subjects::measure(&canon, &rgb) {
-                    m.subjects = Some(s);
+                match crate::subjects::measure(&canon, &rgb) {
+                    Some(s) => {
+                        m.subjects = Some(s);
+                        m.subjects_failed = None;
+                    }
+                    None => m.subjects_failed = subjects_id.clone(),
                 }
             }
             thumb = thumb.or_else(|| storylight_ingest::thumbnail_cache_try(&canon, THUMB_PX));
@@ -455,6 +480,18 @@ pub(crate) mod tests {
         let old = r#"{"v":1,"undecodable":false,"sharp":null,"stats":null,"tone":null}"#;
         let m: Measured = serde_json::from_str(old).unwrap();
         assert!(m.blown.is_none());
+    }
+
+    #[test]
+    fn a_failed_detection_is_not_retried_by_the_same_models() {
+        let id = "rtdetr@a+yunet@b+rules1";
+        let mut m = Measured::default();
+        assert!(needs_subjects(&m, id), "never measured");
+        m.subjects_failed = Some(id.into());
+        assert!(!needs_subjects(&m, id), "these models failed on it: don't decode it again every pass");
+        assert!(needs_subjects(&m, "rtdetr@c+yunet@b+rules1"), "new models try again");
+        let old: Measured = serde_json::from_str(&serde_json::to_string(&Measured::default()).unwrap().replace(",\"subjects_failed\":null", "")).unwrap();
+        assert!(old.subjects_failed.is_none(), "a record from before the field reads");
     }
 
     #[test]
