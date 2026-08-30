@@ -29,8 +29,8 @@ why this is deliberately not the minute-scale threshold used for library scenes.
 
 `import_group` copies each file with a streaming 1 MB loop that **preserves
 mtime** (a plain copy stamps today's date on every file — this bit us once),
-hashes the source as it streams, flushes the copy to the drive (a flush or
-timestamp error fails that frame), then re-reads it and compares blake3. That
+hashes the source as it streams, flushes the copy to the drive (a flush error fails that
+frame; a timestamp that cannot be set is ignored), then re-reads it and compares blake3. That
 re-read is served by the operating system's file cache, so it proves the bytes
 written are the bytes streamed, not that they reached the media; the flush
 error is what catches a drive that failed. A file already present at the right
