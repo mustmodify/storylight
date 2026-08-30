@@ -13,6 +13,20 @@ This is a queue, not a log.
 
 ## Decided by a session, for JW to review
 
+- **A failed timestamp on a copy fails the frame, for now** (audit-fixer
+  session, 2026-08-30; RECOMMENDATION: change it). Why now: the audit asked
+  that `set_modified` errors stop being ignored. Risk: FAT, exFAT and SMB
+  accept timestamps (unverified here), but cloud-drive filters, WebDAV and
+  WinFsp mounts can refuse SetFileTime, and every import to such a folder would
+  then never be verified. Recommendation: keep a failed flush (`sync_all`)
+  fatal and make a failed timestamp a warning. Reverse or adjust:
+  `flush_and_stamp` in `crates/ingest/src/lib.rs`.
+- **Delete from card no longer compares the record's content hash** (same
+  session). Why: it is a hash of the card's filenames, so after a partial
+  delete it never matches again and the rest could not be finished. The
+  per-file copy check replaces it. Reverse: compare it again in
+  `ingest_delete_from_card`, at the cost of the stuck half-deleted state.
+
 - **The frame menu says "Move N photos to a new collection…"** (audit-fixer
   session, 2026-08-30; was "New collection from N photos…"). Why: the files
   leave the source folder, with their sidecars; the old wording never said so.

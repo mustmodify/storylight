@@ -1193,6 +1193,8 @@
       const part = deleteSummary({ deleted: 1, missing: ["IMG_0002.CR3"], failed: ["IMG_0003.CR3"] });
       ok("...frames with no copy are named as kept", /Kept 1 on the card.*IMG_0002\.CR3/s.test(part), part);
       ok("...frames that would not delete are named", /Could not remove 1.*IMG_0003\.CR3/s.test(part), part);
+      const strays = deleteSummary({ deleted: 0, missing: [], failed: [], not_on_card: ["IMG_9.CR3"] });
+      ok("...paths that are not on a card are named as skipped", /Skipped 1 that are not on a card.*IMG_9/s.test(strays), strays);
       const many = deleteSummary({ deleted: 0, missing: ["a", "b", "c", "d", "e", "f", "g"], failed: [] });
       ok("...a long list is cut short", /and 2 more/.test(many), many);
     } catch (e) {

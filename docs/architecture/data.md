@@ -234,8 +234,8 @@ belt to those suspenders.
 ## Invariants to preserve
 
 - **Never write to a source card.** All state is app-side. (@docs/architecture/ingest.md)
-- **Verify before you delete.** Both `delete_from_card` and the "new collection"
-  move require a hash-verified copy first. (@docs/architecture/library.md)
+- **Verify before you delete.** Both `ingest_delete_from_card` and the "new
+  collection" move require a hash-verified copy first. (@docs/architecture/library.md)
 - **Originals are read-only** except explicit user-invoked move/delete —
   sidecars sit *next to* the raw but the raw itself is never touched.
 - **The catalog is never the only copy of user judgment**: flags and edits

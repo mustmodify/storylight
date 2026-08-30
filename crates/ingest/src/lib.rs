@@ -1300,6 +1300,58 @@ pub struct CardDelete {
     pub missing: Vec<String>,
     /// Filenames with a verified copy whose card file could not be removed.
     pub failed: Vec<String>,
+    /// Filenames whose path is not on a card (not under any card root), so
+    /// were never touched.
+    pub not_on_card: Vec<String>,
+    /// Set when nothing was attempted, and why: the destination cannot be
+    /// resolved, or is on the card itself.
+    pub refused: Option<String>,
+}
+
+/// The `DCIM` folder of every drive that has one: the cards the Import view
+/// lists, without counting their files.
+pub fn card_dcim_roots() -> Vec<PathBuf> {
+    ('A'..='Z')
+        .map(|l| PathBuf::from(format!("{l}:\\")).join("DCIM"))
+        .filter(|d| d.is_dir())
+        .collect()
+}
+
+/// The `DCIM` folder of the attached card whose volume id (the part of a group
+/// key before the first `|`) is `volume_id`; `None` when that card is not
+/// attached, so a different card at the same drive letter, or a backup drive
+/// that has its own `DCIM`, is never taken for it.
+pub fn card_dcim_for_volume(volume_id: &str) -> Option<PathBuf> {
+    let cards = ('A'..='Z')
+        .filter_map(|l| {
+            let root = format!("{l}:\\");
+            let dcim = PathBuf::from(&root).join("DCIM");
+            dcim.is_dir().then(|| (dcim, volume_serial(&root).unwrap_or_else(|| l.to_string())))
+        })
+        .collect();
+    dcim_for_volume_in(volume_id, cards)
+}
+
+/// The match behind [`card_dcim_for_volume`], on (DCIM folder, volume id)
+/// pairs. Two drives with one id is ambiguous, so it finds neither.
+fn dcim_for_volume_in(volume_id: &str, cards: Vec<(PathBuf, String)>) -> Option<PathBuf> {
+    let mut hits = cards.into_iter().filter(|(_, id)| id.eq_ignore_ascii_case(volume_id));
+    match (hits.next(), hits.next()) {
+        (Some((dcim, _)), None) => Some(dcim),
+        _ => None,
+    }
+}
+
+/// Is `path` on the same drive as one of the card roots? A folder that cannot
+/// be resolved is not on it (the caller has to refuse that separately).
+pub fn on_card_volume(path: &Path, card_roots: &[PathBuf]) -> bool {
+    use std::path::Component;
+    let prefix = |p: &Path| match p.components().next() {
+        Some(Component::Prefix(x)) => Some(x.as_os_str().to_ascii_lowercase()),
+        _ => None,
+    };
+    let Some(mine) = fs::canonicalize(path).ok().and_then(|p| prefix(&p)) else { return false };
+    card_roots.iter().filter_map(|r| fs::canonicalize(r).ok()).any(|r| prefix(&r).as_ref() == Some(&mine))
 }
 
 /// Remove from the card the photos that have an identical copy in `dest_dir`
@@ -1308,24 +1360,46 @@ pub struct CardDelete {
 /// file is deleted only after a file with the same size and the same blake3 is
 /// found in the destination, under its own name or a numbered one
 /// (`IMG_0001-2.CR3`, from a name clash at import). Nothing else counts: a
-/// folder that exists, a name that matches, a record that says "verified". So
-/// a destination emptied or relinked to the wrong folder, or a second card with
-/// the same file numbers, deletes nothing. `missing` names the photos kept
-/// for want of a copy; `failed`, the ones that have a copy but could not be
-/// removed from the card.
-pub fn delete_verified_from_card(shots: &[Shot], dest_dir: &Path) -> CardDelete {
+/// folder that exists, a name that matches, a record that says "verified".
+///
+/// It only ever touches the card: a path must lie under one of `card_roots`
+/// (the `DCIM` folders of the attached cards), or it is reported in
+/// `not_on_card` and left alone. That keeps a stale list, a UI bug or the
+/// user's own second backup, which also holds an identical copy, safe. And
+/// nothing is attempted (`refused`) when the destination cannot be resolved or
+/// lies inside a card, because then the "copy" would go with the card.
+///
+/// `missing` names the photos kept for want of a copy; `failed`, the ones that
+/// have a copy but could not be removed from the card.
+pub fn delete_verified_from_card(shots: &[Shot], dest_dir: &Path, card_roots: &[PathBuf]) -> CardDelete {
     use std::collections::HashSet;
-    let listing: HashSet<String> = fs::read_dir(dest_dir)
+    let mut out = CardDelete::default();
+    let Some(dest_canon) = fs::canonicalize(dest_dir).ok() else {
+        out.refused = Some(format!("The imported folder cannot be checked: {}", dest_dir.display()));
+        return out;
+    };
+    let roots: Vec<PathBuf> = card_roots.iter().filter_map(|r| fs::canonicalize(r).ok()).collect();
+    // Inside the card, or a folder that contains it (a whole drive): either way
+    // the "copies" would go with the card.
+    if roots.iter().any(|r| dest_canon.starts_with(r) || r.starts_with(&dest_canon)) {
+        out.refused = Some("The imported folder is on the card itself, so it is not a copy.".to_string());
+        return out;
+    }
+    let on_card = |p: &Path| fs::canonicalize(p).ok().is_some_and(|p| roots.iter().any(|r| p.starts_with(r)));
+    let listing: HashSet<String> = fs::read_dir(&dest_canon)
         .map(|d| d.filter_map(|e| e.ok()).map(|e| e.file_name().to_string_lossy().to_lowercase()).collect())
         .unwrap_or_default();
-    let mut out = CardDelete::default();
     for s in shots {
         let src = Path::new(&s.path);
+        if !on_card(src) {
+            out.not_on_card.push(s.filename.clone());
+            continue;
+        }
         let mut src_hash = None;
         let has_copy = (1..=MAX_SLOT).any(|n| {
             let name = slot_name(&s.filename, n);
             listing.contains(&name.to_lowercase())
-                && matches!(slot_status(src, s.size, &mut src_hash, &dest_dir.join(&name)), Slot::Match)
+                && matches!(slot_status(src, s.size, &mut src_hash, &dest_canon.join(&name)), Slot::Match)
         });
         if !has_copy {
             out.missing.push(s.filename.clone());
@@ -2068,7 +2142,7 @@ mod card_delete_tests {
         // Imported under a numbered name since two photos shared a name.
         fs::write(dest.join("IMG_0002-2.CR3"), b"second photo").unwrap();
         // Never imported.
-        let r = delete_verified_from_card(&[a.clone(), b.clone(), c.clone()], &dest);
+        let r = delete_verified_from_card(&[a.clone(), b.clone(), c.clone()], &dest, &[card.clone()]);
         assert_eq!(r.deleted, 2);
         assert_eq!(r.missing, vec!["IMG_0003.CR3".to_string()]);
         assert!(!Path::new(&a.path).exists() && !Path::new(&b.path).exists(), "copied photos left the card");
@@ -2083,7 +2157,7 @@ mod card_delete_tests {
         let dest = scratch("dest2");
         fs::write(dest.join("IMG_0001.CR3"), b"the first card's photo").unwrap();
         let other = shot(&card, "IMG_0001.CR3", b"a different card's photo");
-        let r = delete_verified_from_card(&[other.clone()], &dest);
+        let r = delete_verified_from_card(&[other.clone()], &dest, &[card.clone()]);
         assert_eq!(r.deleted, 0);
         assert_eq!(r.missing, vec!["IMG_0001.CR3".to_string()]);
         assert!(Path::new(&other.path).exists());
@@ -2096,11 +2170,114 @@ mod card_delete_tests {
         let card = scratch("card3");
         let dest = scratch("dest3");
         let a = shot(&card, "IMG_0001.CR3", b"photo");
-        assert_eq!(delete_verified_from_card(&[a.clone()], &dest).deleted, 0, "relinked to an empty folder");
-        assert_eq!(delete_verified_from_card(&[a.clone()], &dest.join("gone")).deleted, 0, "folder missing");
+        assert_eq!(delete_verified_from_card(&[a.clone()], &dest, &[card.clone()]).deleted, 0, "relinked to an empty folder");
+        assert_eq!(delete_verified_from_card(&[a.clone()], &dest.join("gone"), &[card.clone()]).deleted, 0, "folder missing");
         assert!(Path::new(&a.path).exists());
         fs::remove_dir_all(&card).ok();
         fs::remove_dir_all(&dest).ok();
+    }
+
+    /// Delete from card only ever touches the card. A backup the user kept on
+    /// purpose holds an identical copy too, and must survive a stale or wrong list.
+    #[test]
+    fn a_duplicate_that_is_not_on_a_card_is_left_alone() {
+        let card = scratch("bk-card");
+        let backup = scratch("bk-backup");
+        let dest = scratch("bk-dest");
+        let on_card = shot(&card, "IMG_0001.CR3", b"photo one");
+        let in_backup = shot(&backup, "IMG_0001.CR3", b"photo one");
+        fs::write(dest.join("IMG_0001.CR3"), b"photo one").unwrap();
+        let r = delete_verified_from_card(&[in_backup.clone(), on_card.clone()], &dest, &[card.clone()]);
+        assert_eq!(r.deleted, 1, "only the card's file: {r:?}");
+        assert_eq!(r.not_on_card, vec!["IMG_0001.CR3".to_string()]);
+        assert!(Path::new(&in_backup.path).exists(), "the backup stays");
+        assert!(!Path::new(&on_card.path).exists());
+        fs::remove_dir_all(&card).ok();
+        fs::remove_dir_all(&backup).ok();
+        fs::remove_dir_all(&dest).ok();
+    }
+
+    /// A path that is not on the card at all, the library's own copy, would
+    /// "verify" against itself. It must never be deleted.
+    #[test]
+    fn a_path_inside_the_imported_folder_is_never_deleted() {
+        let dest = scratch("self");
+        let card = scratch("selfcard");
+        let copy = shot(&dest, "IMG_0001.CR3", b"the only copy");
+        let r = delete_verified_from_card(&[copy.clone()], &dest, &[card.clone()]);
+        assert_eq!(r.deleted, 0, "{r:?}");
+        assert_eq!(r.not_on_card, vec!["IMG_0001.CR3".to_string()]);
+        assert_eq!(fs::read(&copy.path).unwrap(), b"the only copy");
+        // Also by a different spelling of the same path.
+        let alt = Shot { path: format!("{}/./IMG_0001.CR3", dest.to_string_lossy()), ..copy.clone() };
+        assert_eq!(delete_verified_from_card(&[alt], &dest, &[card.clone()]).deleted, 0);
+        // Even if the destination itself were listed as a card.
+        assert_eq!(delete_verified_from_card(&[copy.clone()], &dest, &[dest.clone()]).deleted, 0);
+        assert!(Path::new(&copy.path).exists());
+        fs::remove_dir_all(&dest).ok();
+    }
+
+    /// The copies must not be on the card that is about to be wiped: a
+    /// destination under the card, or one that cannot be resolved, deletes nothing.
+    #[test]
+    fn a_destination_on_the_card_or_unresolvable_deletes_nothing() {
+        let card = scratch("dc-card");
+        let a = shot(&card, "IMG_0001.CR3", b"photo");
+        let on_card_dest = card.join("101CANON");
+        fs::create_dir_all(&on_card_dest).unwrap();
+        fs::write(on_card_dest.join("IMG_0001.CR3"), b"photo").unwrap();
+        let r = delete_verified_from_card(&[a.clone()], &on_card_dest, &[card.clone()]);
+        assert_eq!(r.deleted, 0, "{r:?}");
+        assert!(r.refused.is_some(), "{r:?}");
+        let r = delete_verified_from_card(&[a.clone()], &card.join("no-such-folder"), &[card.clone()]);
+        assert_eq!((r.deleted, r.refused.is_some()), (0, true), "{r:?}");
+        assert!(Path::new(&a.path).exists());
+        fs::remove_dir_all(&card).ok();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_folder_on_the_cards_drive_is_on_the_card_volume() {
+        let here = scratch("vol");
+        fs::create_dir_all(here.join("DCIM")).unwrap();
+        let roots = vec![here.join("DCIM")];
+        assert!(on_card_volume(&here, &roots), "same drive as a card root");
+        assert!(!on_card_volume(Path::new("Z:\\nowhere"), &roots), "a path that cannot be resolved is not on it");
+        assert!(!on_card_volume(&here, &[]), "no cards, no card volume");
+        fs::remove_dir_all(&here).ok();
+    }
+
+    #[test]
+    fn the_card_is_found_by_its_volume_id_and_only_by_it() {
+        let cards = vec![
+            (PathBuf::from("E:\\DCIM"), "AAAA-1111".to_string()),
+            (PathBuf::from("F:\\DCIM"), "BBBB-2222".to_string()),
+        ];
+        assert_eq!(dcim_for_volume_in("bbbb-2222", cards.clone()), Some(PathBuf::from("F:\\DCIM")), "case does not matter");
+        assert_eq!(dcim_for_volume_in("CCCC-3333", cards.clone()), None, "a card that is not attached");
+        let twins = vec![(PathBuf::from("E:\\DCIM"), "AAAA".to_string()), (PathBuf::from("F:\\DCIM"), "AAAA".to_string())];
+        assert_eq!(dcim_for_volume_in("AAAA", twins), None, "two drives with one id: refuse rather than guess");
+    }
+
+    /// The imported folder may not be the card, inside it, or a folder that
+    /// contains it (a whole drive): in each case the card's files are among
+    /// "copies" that go with the card.
+    #[test]
+    fn a_destination_that_is_or_contains_the_card_deletes_nothing() {
+        let card = scratch("dc2-card");
+        let a = shot(&card, "IMG_0001.CR3", b"photo");
+        let spellings: Vec<(&str, PathBuf)> = vec![
+            ("the card folder itself", card.clone()),
+            ("its parent", card.parent().unwrap().to_path_buf()),
+            ("another spelling", PathBuf::from(card.to_string_lossy().to_uppercase())),
+        ];
+        for (what, dest) in spellings {
+            let r = delete_verified_from_card(&[a.clone()], &dest, &[card.clone()]);
+            assert_eq!(r.deleted, 0, "{what}: {r:?}");
+            assert!(r.refused.is_some(), "{what}: {r:?}");
+            assert!(Path::new(&a.path).exists(), "{what}");
+        }
+        fs::remove_dir_all(&card).ok();
     }
 
     /// A file that cannot be removed is reported, not counted as deleted.
@@ -2113,7 +2290,7 @@ mod card_delete_tests {
         let a = shot(&card, "IMG_0001.CR3", b"photo");
         fs::write(dest.join("IMG_0001.CR3"), b"photo").unwrap();
         let _hold = fs::OpenOptions::new().read(true).share_mode(1).open(&a.path).unwrap();
-        let r = delete_verified_from_card(&[a.clone()], &dest);
+        let r = delete_verified_from_card(&[a.clone()], &dest, &[card.clone()]);
         assert_eq!((r.deleted, r.failed.clone()), (0, vec!["IMG_0001.CR3".to_string()]), "{r:?}");
         drop(_hold);
         fs::remove_dir_all(&card).ok();

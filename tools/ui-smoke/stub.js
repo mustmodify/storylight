@@ -49,6 +49,7 @@ const CANNED = {
     is_raw: true,
   },
   set_params: { latency_ms: 1 },
+  ingest_delete_from_card: { deleted: 0, missing: [], failed: [], not_on_card: [], refused: null },
   photo_shot_info: [["Aperture", "f/4.5"], ["Shutter", "1/5 s"], ["ISO", "100"]],
   // A small report in the shape of presenter.rs's Report.
   photo_analysis: {

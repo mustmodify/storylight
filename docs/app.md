@@ -137,10 +137,13 @@ On a real card, 90 s gave 77 events where an hour gave 11.)
   it counts, and a different photo of the same name gets a numbered name rather
   than being overwritten. That flag gates deleting originals, so it must never
   over-claim.
-- Delete from card refuses unless a verified import of *exactly this content*
-  exists, and then removes only the frames whose identical copy (same size and
-  blake3, possibly under a numbered name) is in the imported folder right now;
-  the rest are kept and reported. Removable media has no Recycle Bin.
+- Delete from card refuses unless a verified import of the event exists, and
+  then removes only the frames that are on the attached card (found by the
+  volume id in the event's key, under its `DCIM`) and whose identical copy
+  (same size and blake3, possibly under a numbered name) is in the imported
+  folder right now; the rest are kept and reported. It refuses outright when
+  the imported folder is on the card or its drive. Removable media has no
+  Recycle Bin.
 - **Storylight never writes to a source card.** All state lives app-side.
 
 ### Library (`crates/library`, `app/src-tauri/src/library_cmds.rs`)

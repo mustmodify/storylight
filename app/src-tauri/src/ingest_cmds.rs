@@ -6,7 +6,7 @@
 //! which the UI only offers after a verified import and which removes only
 //! the photos whose identical copy is found in the imported folder.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use storylight_ingest as ing;
 use tauri::Emitter;
@@ -164,6 +164,11 @@ pub fn ingest_relink(
     let p = PathBuf::from(&new_path);
     if !p.is_dir() {
         return Err(format!("Not a folder: {new_path}"));
+    }
+    // A folder on a card's own drive is not a place photos are kept: pointing
+    // the record there would make the card's files look like their own copies.
+    if ing::on_card_volume(&p, &ing::card_dcim_roots()) {
+        return Err(format!("{new_path} is on the same drive as a card; choose a folder on your library drive."));
     }
     let mut rec = cat
         .0
@@ -380,19 +385,22 @@ pub async fn ingest_import(
 }
 
 /// Permanently remove a group's frames from the card. Refuses unless a verified
-/// import of exactly this content exists — removable media has no Recycle Bin —
-/// and then removes only the frames whose identical copy is found in the
-/// imported folder, reporting the rest.
-#[tauri::command(async)]
-pub fn ingest_delete_from_card(
+/// import of this event exists — removable media has no Recycle Bin — and then
+/// removes only the frames that are on a card and have an identical copy in the
+/// imported folder, reporting the rest. The record's content hash is not
+/// compared: it is a hash of the card's filenames, so it changes once any frame
+/// has been deleted, which would make a partial delete impossible to finish; the
+/// per-file check is the real guard. Runs as a task, because it reads every
+/// card file and its copy.
+#[tauri::command]
+pub async fn ingest_delete_from_card(
     cat: tauri::State<'_, CatalogState>,
     key: String,
-    content_hash: String,
     shots: Vec<ing::Shot>,
 ) -> Result<ing::CardDelete, String> {
     // Not while this group is still copying: the record may be about to change.
     let Some(_running) = ImportingKey::take(&key) else {
-        return Err("This event is still importing.".into());
+        return Err("This event is still importing, or its photos are still being checked for deletion.".into());
     };
     let rec = cat
         .0
@@ -402,16 +410,42 @@ pub fn ingest_delete_from_card(
     if !rec.verified {
         return Err("Import was not verified — refusing to delete the originals.".into());
     }
-    if rec.content_hash != content_hash {
-        return Err("The card has changed since the import — rescan and re-import first.".into());
-    }
-    if !PathBuf::from(&rec.destination).is_dir() {
+    let dest = PathBuf::from(&rec.destination);
+    if !dest.is_dir() {
         return Err(format!(
             "Imported folder is missing: {}. Refusing to delete the originals.",
             rec.destination
         ));
     }
-    Ok(ing::delete_verified_from_card(&shots, Path::new(&rec.destination)))
+    // The card this event was imported from, found by the volume id in its key.
+    // If it is not attached (or a different card is), there is nothing to delete.
+    let volume_id = key.split('|').next().unwrap_or_default();
+    let Some(card) = ing::card_dcim_for_volume(volume_id) else {
+        return Err("The card this event came from is not attached. Insert it and rescan.".into());
+    };
+    let roots = vec![card];
+    if ing::on_card_volume(&dest, &roots) {
+        return Err(format!(
+            "The imported folder {} is on the same drive as a card. A copy on the card is not a copy; refusing to delete.",
+            rec.destination
+        ));
+    }
+    let total = shots.len();
+    let report = crate::tasks::run_blocking(
+        crate::tasks::Spec {
+            kind: "delete-from-card",
+            label: "Checking copies, then deleting from the card".to_string(),
+            resource: crate::tasks::Resource::Io,
+            class: crate::tasks::Class::Action,
+            total,
+        },
+        move || Ok(ing::delete_verified_from_card(&shots, &dest, &roots)),
+    )
+    .await?;
+    if let Some(why) = report.refused.clone() {
+        return Err(why);
+    }
+    Ok(report)
 }
 
 #[tauri::command(async)]
