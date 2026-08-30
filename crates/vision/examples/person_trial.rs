@@ -6,7 +6,7 @@
 //! writes, under `--out`:
 //!
 //! - `frames/<group>_<name>.jpg`: the frame with every detection drawn
-//!   (faces + 5 landmarks yellow/orange, RT-DETR persons cyan, YOLO persons
+//!   (faces + 5 landmarks yellow, extra faces found only by tiling orange, RT-DETR persons cyan, YOLO persons
 //!   magenta, each with its confidence);
 //! - `sheet_NN.jpg`: contact sheets of 12 annotated frames;
 //! - `results.csv`: frame, group, detector, provider, count, best confidence,
@@ -17,7 +17,7 @@
 //!
 //! cargo run --release -p storylight-vision --example person_trial -- \
 //!     [--list FILE] [--models DIR] [--out DIR] [--providers gpu,cpu]
-//!     [--yunet-sizes 640,1280] [--limit N]
+//!     [--yunet-tiled 1280,1920] [--limit N]
 //!
 //! The list file has one `group|path` per line (`#` comments).
 
@@ -46,8 +46,10 @@ struct Args {
     models: PathBuf,
     out: PathBuf,
     providers: Vec<Want>,
-    yunet_sizes: Vec<u32>,
+    yunet_tiled: Vec<u32>,
     limit: usize,
+    bench: usize,
+    strict_gpu: bool,
     face_thr: f32,
     rtdetr_thr: f32,
     yolo_thr: f32,
@@ -61,8 +63,10 @@ fn parse_args() -> Result<Args> {
         models: repo.join("models"),
         out: repo.join("trial-out").join("person"),
         providers: vec![Want::Gpu, Want::Cpu],
-        yunet_sizes: vec![640, 1280],
+        yunet_tiled: vec![1280, 1920],
         limit: usize::MAX,
+        bench: 30,
+        strict_gpu: false,
         face_thr: 0.6,
         rtdetr_thr: 0.4,
         yolo_thr: 0.25,
@@ -80,8 +84,10 @@ fn parse_args() -> Result<Args> {
                     .map(|p| if p.eq_ignore_ascii_case("cpu") { Want::Cpu } else { Want::Gpu })
                     .collect()
             }
-            "--yunet-sizes" => a.yunet_sizes = v()?.split(',').map(|s| s.parse()).collect::<Result<_, _>>()?,
+            "--yunet-tiled" => a.yunet_tiled = v()?.split(',').map(|s| s.parse()).collect::<Result<_, _>>()?,
             "--limit" => a.limit = v()?.parse()?,
+            "--bench" => a.bench = v()?.parse()?,
+            "--strict-gpu" => a.strict_gpu = true,
             "--face-thr" => a.face_thr = v()?.parse()?,
             "--rtdetr-thr" => a.rtdetr_thr = v()?.parse()?,
             "--yolo-thr" => a.yolo_thr = v()?.parse()?,
@@ -94,21 +100,18 @@ fn parse_args() -> Result<Args> {
 /// The detectors opened on one provider.
 struct Set {
     want: Want,
-    faces: Vec<YuNet>,
+    face: YuNet,
     rtdetr: RtDetr,
     yolo: Yolo,
 }
 
 impl Set {
     fn open(a: &Args, want: Want, log: &mut String) -> Result<Set> {
-        let o = OpenOptions::default();
-        let mut faces = Vec::new();
-        for &s in &a.yunet_sizes {
-            faces.push(YuNet::open(&a.models.join("face_detection_yunet_2023mar.onnx"), want, o, s)?);
-        }
+        let o = OpenOptions { strict_gpu: a.strict_gpu, ..Default::default() };
+        let face = YuNet::open(&a.models.join("face_detection_yunet_2023mar.onnx"), want, o, 640)?;
         let rtdetr = RtDetr::open(&a.models.join("rtdetr_v2_r18vd.onnx"), want, o, 640)?;
         let yolo = Yolo::open(&a.models.join("yolo11n.onnx"), want, o, 640)?;
-        let set = Set { want, faces, rtdetr, yolo };
+        let set = Set { want, face, rtdetr, yolo };
         for (name, opened) in set.sessions() {
             let line = format!(
                 "{want:?} {name}: on {} , session created in {:.0} ms{}\n    {}\n",
@@ -124,8 +127,7 @@ impl Set {
     }
 
     fn sessions(&self) -> Vec<(String, &provider::Opened)> {
-        let mut v: Vec<(String, &provider::Opened)> =
-            self.faces.iter().map(|f| (format!("yunet{}", f.size), &f.opened)).collect();
+        let mut v: Vec<(String, &provider::Opened)> = vec![(format!("yunet{}", self.face.size), &self.face.opened)];
         v.push((format!("rtdetr{}", self.rtdetr.size), &self.rtdetr.opened));
         v.push((format!("yolo{}", self.yolo.size), &self.yolo.opened));
         v
@@ -134,8 +136,9 @@ impl Set {
     /// Every detector on `img`, as (detector name, result).
     fn run(&mut self, img: &RgbImage, a: &Args) -> Result<Vec<(String, Found)>> {
         let mut out = Vec::new();
-        for f in &mut self.faces {
-            out.push((format!("yunet{}", f.size), f.detect(img, a.face_thr)?));
+        out.push((format!("yunet{}", self.face.size), self.face.detect(img, a.face_thr)?));
+        for &l in &a.yunet_tiled {
+            out.push((format!("yunet_t{l}"), self.face.detect_tiled(img, a.face_thr, l)?));
         }
         out.push((format!("rtdetr{}", self.rtdetr.size), self.rtdetr.detect(img, a.rtdetr_thr)?));
         out.push((format!("yolo{}", self.yolo.size), self.yolo.detect(img, a.yolo_thr)?));
@@ -162,9 +165,11 @@ fn load_font() -> Result<FontVec> {
     anyhow::bail!("no usable system font found")
 }
 
-fn colour_of(detector: &str, face_index: usize) -> Rgb<u8> {
-    if detector.starts_with("yunet") {
-        FACE[face_index.min(1)]
+fn colour_of(detector: &str) -> Rgb<u8> {
+    if detector.starts_with("yunet_t") {
+        FACE[1]
+    } else if detector.starts_with("yunet") {
+        FACE[0]
     } else if detector.starts_with("rtdetr") {
         RTDETR
     } else {
@@ -182,17 +187,22 @@ fn tag_of(detector: &str) -> &'static str {
     }
 }
 
-/// Draw `found` onto `img`, which is the frame scaled by `s`.
+/// Draw `found` onto `img`, which is the frame scaled by `s`. A tiled YuNet
+/// run repeats the whole-frame faces, so only the faces it alone found (no
+/// whole-frame or earlier tiled face overlapping by IoU >= 0.3) are drawn.
 fn annotate(img: &mut RgbImage, s: f32, found: &[(String, Found)], font: &FontVec) {
     let th = ((img.width().max(img.height()) as f32) / 500.0).ceil().max(2.0) as i32;
     let scale = PxScale::from((img.width().max(img.height()) as f32 / 55.0).max(14.0));
-    let mut face_i = 0;
+    let mut faces_drawn: Vec<storylight_vision::BBox> = Vec::new();
     for (name, f) in found {
-        let c = colour_of(name, face_i);
-        if name.starts_with("yunet") {
-            face_i += 1;
-        }
+        let c = colour_of(name);
         for d in &f.dets {
+            if name.starts_with("yunet") {
+                if faces_drawn.iter().any(|b| storylight_vision::geom::iou(b, &d.bbox) >= 0.3) {
+                    continue;
+                }
+                faces_drawn.push(d.bbox);
+            }
             let (x1, y1) = ((d.bbox.x1 * s) as i32, (d.bbox.y1 * s) as i32);
             let (w, h) = (((d.bbox.width() * s) as u32).max(1), ((d.bbox.height() * s) as u32).max(1));
             for t in 0..th {
@@ -303,6 +313,34 @@ fn main() -> Result<()> {
         sets.push(set);
     }
 
+    // Back-to-back timing on one real frame: in the per-frame loop each model
+    // runs after ~0.5 s of CPU decoding, long enough for an idle GPU to drop
+    // its clocks, so the two numbers together separate model cost from
+    // wake-up cost.
+    if a.bench > 0 {
+        if let Some((_, path)) = frames.first() {
+            let (rgba, w, h) = storylight_ingest::preview_rgba8(&path.to_string_lossy())?;
+            let img = image::DynamicImage::ImageRgba8(image::RgbaImage::from_raw(w, h, rgba).context("preview size")?).to_rgb8();
+            writeln!(summary, "\nback-to-back, {} runs each on {}: run-only ms (median, p90) | with pre+post (median)", a.bench, path.display())?;
+            for set in &mut sets {
+                let mut per: BTreeMap<String, (Vec<f64>, Vec<f64>)> = BTreeMap::new();
+                for _ in 0..a.bench {
+                    for (det, f) in set.run(&img, &a)? {
+                        let e = per.entry(det).or_default();
+                        e.0.push(f.timing.run_ms);
+                        e.1.push(f.timing.total_ms());
+                    }
+                }
+                for (det, (run, total)) in per.iter_mut() {
+                    let (rm, _, rp) = stats(run);
+                    let (tm, _, _) = stats(total);
+                    writeln!(summary, "  {det:<12} {:<4} run {rm:7.1} {rp:7.1} | total {tm:7.1}", set.label())?;
+                }
+            }
+            print!("{summary}");
+        }
+    }
+
     let mut csv = String::from("frame,group,detector,provider,active,count,best_conf,best_x1,best_y1,best_x2,best_y2,img_w,img_h,pre_ms,run_ms,post_ms,total_ms\n");
     let mut det_csv = String::from("frame,group,detector,score,x1,y1,x2,y2,w_frac,h_frac\n");
     let mut times: BTreeMap<(String, String), (Vec<f64>, Vec<f64>)> = BTreeMap::new();
@@ -330,8 +368,18 @@ fn main() -> Result<()> {
         let mut first: Option<Vec<(String, Found)>> = None;
         for set in &mut sets {
             let found = set.run(&img, &a)?;
+            // sessions() is yunet, rtdetr, yolo; the tiled YuNet runs share the yunet session.
             let actives: Vec<&'static str> = set.sessions().iter().map(|(_, o)| o.active.label()).collect();
-            for (i, (det, f)) in found.iter().enumerate() {
+            let active_of = |det: &str| {
+                if det.starts_with("yunet") {
+                    actives[0]
+                } else if det.starts_with("rtdetr") {
+                    actives[1]
+                } else {
+                    actives[2]
+                }
+            };
+            for (det, f) in found.iter() {
                 let best = f.dets.iter().max_by(|x, y| x.score.total_cmp(&y.score));
                 let (bc, bb) = match best {
                     Some(d) => (format!("{:.3}", d.score), format!("{:.0},{:.0},{:.0},{:.0}", d.bbox.x1, d.bbox.y1, d.bbox.x2, d.bbox.y2)),
@@ -341,14 +389,14 @@ fn main() -> Result<()> {
                     csv,
                     "{name},{group},{det},{},{},{},{bc},{bb},{w},{h},{:.2},{:.2},{:.2},{:.2}",
                     set.label(),
-                    actives[i],
+                    active_of(det),
                     f.dets.len(),
                     f.timing.pre_ms,
                     f.timing.run_ms,
                     f.timing.post_ms,
                     f.timing.total_ms()
                 )?;
-                let e = times.entry((det.clone(), format!("{}/{}", set.label(), actives[i]))).or_default();
+                let e = times.entry((det.clone(), format!("{}/{}", set.label(), active_of(det)))).or_default();
                 e.0.push(f.timing.run_ms);
                 e.1.push(f.timing.total_ms());
             }

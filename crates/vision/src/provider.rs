@@ -74,10 +74,17 @@ pub struct Opened {
 
 /// Options for [`open`]. `dml_device` pins a DirectML adapter index (tests use
 /// a non-existent one to force the fallback); `None` lets DirectML pick the
-/// high-performance GPU.
+/// high-performance GPU. `dims` fixes a model's named dynamic dimensions
+/// (e.g. `("height", 640)`): DirectML compiles for the known shape once
+/// instead of handling an unknown one on every run.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct OpenOptions {
     pub dml_device: Option<i32>,
+    pub dims: &'static [(&'static str, i64)],
+    /// Refuse a GPU session that would run any node on the CPU (ONNX
+    /// Runtime's `session.disable_cpu_ep_fallback`), so a partly-CPU graph
+    /// shows up as a fallback with the reason instead of running slowly.
+    pub strict_gpu: bool,
 }
 
 static INIT: Once = Once::new();
@@ -126,6 +133,9 @@ pub fn open(model: &Path, want: Want, opts: OpenOptions) -> Result<Opened> {
 
 fn build(model: &Path, active: Active, opts: OpenOptions) -> Result<Session> {
     let mut b = Session::builder().map_err(err)?;
+    for (name, size) in opts.dims {
+        b = b.with_dimension_override(*name, *size).map_err(err)?;
+    }
     if active == Active::DirectMl {
         let mut dml = ep::DirectML::default().with_performance_preference(ep::directml::PerformancePreference::HighPerformance);
         if let Some(id) = opts.dml_device {
@@ -140,6 +150,9 @@ fn build(model: &Path, active: Active, opts: OpenOptions) -> Result<Session> {
             .map_err(err)?
             .with_execution_providers([dml.build().error_on_failure()])
             .map_err(err)?;
+        if opts.strict_gpu {
+            b = b.with_config_entry("session.disable_cpu_ep_fallback", "1").map_err(err)?;
+        }
     }
     b.commit_from_file(model).map_err(err)
 }
@@ -267,7 +280,7 @@ mod tests {
     #[test]
     fn unusable_directml_falls_back_to_cpu() {
         let p = model_file("fallback");
-        let mut o = open(&p, Want::Gpu, OpenOptions { dml_device: Some(9999) }).unwrap();
+        let mut o = open(&p, Want::Gpu, OpenOptions { dml_device: Some(9999), ..Default::default() }).unwrap();
         assert_eq!(o.active, Active::Cpu, "note: {:?}", o.note);
         if directml_built() {
             let note = o.note.clone().unwrap_or_default();

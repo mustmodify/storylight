@@ -13,7 +13,7 @@ use std::time::Instant;
 use anyhow::Result;
 use image::RgbImage;
 
-use crate::geom::{letterbox, nms, to_nchw, BBox, Channels, Detection, Pad};
+use crate::geom::{letterbox, nms, to_nchw, BBox, Channels, Detection, Fit, Pad};
 use crate::provider::{open, OpenOptions, Opened, Want};
 use crate::{fixed_input_hw, ms_since, output_f32, Found, Timing};
 
@@ -98,7 +98,58 @@ impl YuNet {
             }
         };
         let (canvas, fit) = letterbox(img, cw, ch, Pad::TopLeft, [0, 0, 0]);
-        let data = to_nchw(&canvas, Channels::Bgr, 1.0);
+        let pre_ms = ms_since(t);
+        let (raw, timing) = self.run_canvas(&canvas, score_threshold)?;
+        let t = Instant::now();
+        let dets = raw.into_iter().map(|d| map_detection(d, &fit, img)).collect();
+        Ok(Found { dets, timing: Timing { pre_ms: pre_ms + timing.pre_ms, run_ms: timing.run_ms, post_ms: timing.post_ms + ms_since(t) } })
+    }
+
+    /// Faces in `img` found at a higher resolution than one model input
+    /// allows: the whole frame once, plus `img` scaled so its longest side is
+    /// `long_side` and cut into model-sized tiles overlapping by a quarter,
+    /// each run separately. Results are merged by NMS. For faces too small
+    /// to register when the whole frame is squeezed into one input.
+    pub fn detect_tiled(&mut self, img: &RgbImage, score_threshold: f32, long_side: u32) -> Result<Found> {
+        let mut all = self.detect(img, score_threshold)?;
+        let mut timing = all.timing;
+        let t = Instant::now();
+        let s = long_side as f32 / img.width().max(img.height()) as f32;
+        let big = image::imageops::resize(
+            img,
+            ((img.width() as f32 * s).round() as u32).max(1),
+            ((img.height() as f32 * s).round() as u32).max(1),
+            image::imageops::FilterType::Triangle,
+        );
+        timing.pre_ms += ms_since(t);
+        let side = self.size;
+        for (x, y) in tile_origins(big.width(), big.height(), side, side / 4) {
+            let t = Instant::now();
+            let crop = image::imageops::crop_imm(&big, x, y, side.min(big.width() - x), side.min(big.height() - y)).to_image();
+            let mut canvas = RgbImage::new(side, side);
+            image::imageops::replace(&mut canvas, &crop, 0, 0);
+            timing.pre_ms += ms_since(t);
+            let (raw, tt) = self.run_canvas(&canvas, score_threshold)?;
+            timing.pre_ms += tt.pre_ms;
+            timing.run_ms += tt.run_ms;
+            timing.post_ms += tt.post_ms;
+            // Image pixel = (tile pixel + origin) / s, i.e. (p - pad) / s with pad = -origin.
+            let fit = Fit { scale_x: s, scale_y: s, pad_x: -(x as f32), pad_y: -(y as f32) };
+            all.dets.extend(raw.into_iter().map(|d| map_detection(d, &fit, img)));
+        }
+        let t = Instant::now();
+        all.dets = nms(all.dets, NMS_IOU);
+        timing.post_ms += ms_since(t);
+        all.timing = timing;
+        Ok(all)
+    }
+
+    /// Run the model on a canvas of exactly the model's input size; detections
+    /// in canvas pixels.
+    fn run_canvas(&mut self, canvas: &RgbImage, score_threshold: f32) -> Result<(Vec<Detection>, Timing)> {
+        let (cw, ch) = (canvas.width(), canvas.height());
+        let t = Instant::now();
+        let data = to_nchw(canvas, Channels::Bgr, 1.0);
         let tensor = ort::value::Tensor::from_array(([1usize, 3, ch as usize, cw as usize], data)).map_err(|e| anyhow::anyhow!("{e}"))?;
         let pre_ms = ms_since(t);
 
@@ -120,16 +171,36 @@ impl YuNet {
         let t = Instant::now();
         let levels: Vec<Level<'_>> =
             raw.iter().map(|(s, cls, obj, bbox, kps)| Level { stride: *s, cls, obj, bbox, kps }).collect();
-        let dets = decode(&levels, cw, ch, score_threshold)
-            .into_iter()
-            .map(|d| Detection {
-                bbox: fit.box_to_image(d.bbox).clamp(img.width() as f32, img.height() as f32),
-                score: d.score,
-                landmarks: d.landmarks.map(|lm| lm.map(|(x, y)| fit.to_image(x, y))),
-            })
-            .collect();
-        Ok(Found { dets, timing: Timing { pre_ms, run_ms, post_ms: ms_since(t) } })
+        let dets = decode(&levels, cw, ch, score_threshold);
+        Ok((dets, Timing { pre_ms, run_ms, post_ms: ms_since(t) }))
     }
+}
+
+fn map_detection(d: Detection, fit: &Fit, img: &RgbImage) -> Detection {
+    Detection {
+        bbox: fit.box_to_image(d.bbox).clamp(img.width() as f32, img.height() as f32),
+        score: d.score,
+        landmarks: d.landmarks.map(|lm| lm.map(|(x, y)| fit.to_image(x, y))),
+    }
+}
+
+/// Top-left corners of `tile`-sized tiles covering a `w` x `h` image, each
+/// overlapping its neighbour by at least `overlap`; the last tile in a row or
+/// column is pulled back to end at the edge. A side shorter than `tile` gets
+/// one tile at 0.
+pub fn tile_origins(w: u32, h: u32, tile: u32, overlap: u32) -> Vec<(u32, u32)> {
+    fn axis(len: u32, tile: u32, overlap: u32) -> Vec<u32> {
+        if len <= tile {
+            return vec![0];
+        }
+        let step = tile.saturating_sub(overlap).max(1);
+        let mut v: Vec<u32> = (0..).map(|i| i * step).take_while(|&p| p + tile < len).collect();
+        v.push(len - tile);
+        v
+    }
+    let xs = axis(w, tile, overlap);
+    let ys = axis(h, tile, overlap);
+    ys.iter().flat_map(|&y| xs.iter().map(move |&x| (x, y))).collect()
 }
 
 #[cfg(test)]
@@ -162,6 +233,15 @@ mod tests {
         let lm = d.landmarks.unwrap();
         assert!((lm[0].0 - 2.0).abs() < 1e-4 && (lm[0].1 - 14.0).abs() < 1e-4, "{lm:?}");
         assert!((lm[1].0 - 0.0).abs() < 1e-4 && (lm[1].1 - 8.0).abs() < 1e-4, "{lm:?}");
+    }
+
+    #[test]
+    fn tiles_cover_the_image_with_overlap_and_end_at_the_edges() {
+        // 1280 x 853 in 640 tiles, overlap 160: x at 0, 480, 640; y at 0, 213.
+        let t = tile_origins(1280, 853, 640, 160);
+        assert_eq!(t, vec![(0, 0), (480, 0), (640, 0), (0, 213), (480, 213), (640, 213)]);
+        // A side no longer than a tile is one tile.
+        assert_eq!(tile_origins(640, 300, 640, 160), vec![(0, 0)]);
     }
 
     #[test]

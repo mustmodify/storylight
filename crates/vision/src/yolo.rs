@@ -53,6 +53,8 @@ pub struct Yolo {
 
 impl Yolo {
     pub fn open(model: &Path, want: Want, opts: OpenOptions, size: u32) -> Result<Self> {
+        const DIMS_640: &[(&str, i64)] = &[("batch", 1), ("height", 640), ("width", 640)];
+        let opts = if opts.dims.is_empty() && size == 640 { OpenOptions { dims: DIMS_640, ..opts } } else { opts };
         let opened = open(model, want, opts)?;
         let size = fixed_input_hw(&opened.session).map(|(h, _)| h).unwrap_or(size);
         let input = opened.session.inputs()[0].name().to_string();
