@@ -972,8 +972,11 @@ fn tick(conn: &Connection, max: u32) -> Result<(), String> {
 
 /// Fill free places at time `at`, first come first served, from the waiters
 /// that existed and were still live then. A `timed_out` lease is not waiting,
-/// so it is never promoted.
+/// so it is never promoted. A promoted lease's estimate runs from now at the
+/// earliest: a place that freed while nobody was looking is not already used
+/// up by the time its agent sees it holding.
 fn promote(conn: &Connection, max: u32, at: i64) -> Result<(), String> {
+    let starts = at.max(now());
     loop {
         let holding: i64 = conn
             .query_row("SELECT COUNT(*) FROM leases WHERE state='holding'", [], |r| r.get(0))
@@ -992,11 +995,18 @@ fn promote(conn: &Connection, max: u32, at: i64) -> Result<(), String> {
             .optional()
             .map_err(|e| e.to_string())?;
         let Some((id, est)) = next else { return Ok(()) };
-        conn.execute(
-            "UPDATE leases SET state='holding', started_at=?2, expires_at=?3 WHERE id=?1",
-            params![id, at, at + est * 60],
-        )
-        .map_err(|e| e.to_string())?;
+        // Conditional on a free place, checked in the same statement, so the
+        // count above can never be acted on stale.
+        let promoted = conn
+            .execute(
+                "UPDATE leases SET state='holding', started_at=?2, expires_at=?3
+                 WHERE id=?1 AND state='waiting' AND (SELECT COUNT(*) FROM leases WHERE state='holding') < ?4",
+                params![id, at, starts + est * 60, max],
+            )
+            .map_err(|e| e.to_string())?;
+        if promoted == 0 {
+            return Ok(());
+        }
     }
 }
 
@@ -1176,7 +1186,16 @@ fn update_lease(conn: &Connection, max: u32, args: &Args) -> Result<Value, Strin
 }
 
 fn list_lease(conn: &Connection, max: u32, args: &Args) -> Result<Value, String> {
-    tick(conn, max)?;
+    // A poll can promote a waiter, so it writes under the same lock as a create
+    // or an update: two polls at once can't both fill the one free place.
+    let tx = immediate(conn)?;
+    tick(&tx, max)?;
+    let out = list_lease_lines(&tx, max, args)?;
+    tx.commit().map_err(|e| e.to_string())?;
+    Ok(out)
+}
+
+fn list_lease_lines(conn: &Connection, max: u32, args: &Args) -> Result<Value, String> {
     let all = args.bool("all").unwrap_or(false);
     let sql = if all {
         "SELECT id FROM leases ORDER BY id DESC LIMIT 50"
@@ -1713,11 +1732,35 @@ mod tests {
         };
         let a = lease_id(&lease("a", 20));
         let b = lease_id(&lease("b", 30));
+        let c = lease_id(&lease("c", 10));
         // Nobody calls for three hours. a lapsed at 20 min, when b had been
-        // silent 20 min: b held from then and lapsed at its own estimate.
+        // silent 20 min: b was promoted then, not timed out at 60 (c, silent
+        // too, timed out at 60).
         advance_clock(3 * 3600);
         assert_eq!(lease_state(&w, a), "expired");
-        assert_eq!(lease_state(&w, b), "expired", "b was promoted at 20 min, not timed out at 60");
+        assert_eq!(lease_state(&w, b), "holding", "promoted at 20 min, and its 30 min run from when it was first seen");
+        assert_eq!(lease_state(&w, c), "timed_out");
+        advance_clock(29 * 60);
+        assert_eq!(lease_state(&w, b), "holding");
+        advance_clock(2 * 60);
+        assert_eq!(lease_state(&w, b), "expired", "then it lapses at its estimate");
+    }
+
+    #[test]
+    fn a_poll_never_promotes_past_the_limit() {
+        let w = World::new("leaselimit");
+        let lease = |agent: &str| {
+            w.ok("dev_create_build_lease", json!({"agent": agent, "worktree_path": "C:/wt/x", "command": "cargo build -j 2", "estimate_min": 10}))
+        };
+        let a = lease_id(&lease("a"));
+        let b = lease_id(&lease("b"));
+        let c = lease_id(&lease("c"));
+        w.ok("dev_update_build_lease", json!({"id": a, "agent": "a", "state": "released"}));
+        for agent in ["b", "c", "b"] {
+            w.ok("dev_list_build_lease", json!({"agent": agent}));
+        }
+        assert_eq!(lease_state(&w, b), "holding");
+        assert_eq!(lease_state(&w, c), "waiting", "one place: polls promote one waiter, never two");
     }
 
     #[test]

@@ -25,15 +25,8 @@ deletes its line when the fix merges.
 Reviewed 2026-08-30 by the reviewer. **Owner: unassigned**, because the authoring sessions have ended. The full write-ups are in the commit message of this change.
 
 - **Dev mode** (`b83e540`..`50456a3`, `f2b5337`):
-  - **HIGH:** `dev_list_build_lease` runs `tick`/`promote` without a transaction, so a racing poll can promote a second holder past `max_builds`.
-  - **MED:** back-dated promotion can expire a waiter before it ever sees `holding`.
   - **LOW:** the TODO-import race, holding leases need no check-in, `max_builds` lives per catalog, and `update_schema_claim` has no state guard.
-  - **Pre-existing since `6b3b514`:** `scripts/build.ps1` force-kills every `storylight` and `storylight-mcp` process, including JW's app.
 - **Subjects** (`ffa0667`..`0af5822`):
-  - **HIGH:** ONNX Runtime pool threads run at normal priority, which breaks principle 2.
-  - **MED:** MCP actions (`rank_stack`, `get_frame_metrics`, the `render_frames` gate) decode and detect inline.
-  - **MED:** a failed detection is retried forever.
-  - **MED-LOW:** a panic in `Detectors::with` never returns the session, so later callers hang.
   - **LOW-MED, unverified:** DirectML is hard-linked, so the app may not start where DirectML is missing.
   - **LOW:** `fetch-models.ps1` downloads 1.4 GB, and the provider default differs between two places.
 - **Analysis view / blown area** (`3993197`, `a002671`, `967127c`):

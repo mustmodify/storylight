@@ -620,10 +620,10 @@ would reverse it:
   and opened in ~420 ms). Measured on 60 Witchy frames with 5 chore threads:
   1 pair x 4 threads 17.3 s wall, peak 1.33 GB; 1 x 6 15.3 s, 1.40 GB; 2 x 2
   17.8 s, 1.58 GB; one pair per thread (5 x 1) 18.9 s, 2.25 GB. 4 rather than
-  6 so detection leaves two cores free. Its threads run at normal priority (ONNX
-  Runtime creates them; the chore threads are lowest); 1 thread per session
-  would keep everything at lowest priority but cost 0.9 GB more and run
-  slower. Reverse: `SESSIONS` / `THREADS` in subjects.rs.
+  6 so detection leaves two cores free. ONNX Runtime starts its threads
+  through a thread manager that puts them at the lowest priority, like the
+  chore threads (`OpenOptions.on_thread_start` in crates/vision). Reverse:
+  `SESSIONS` / `THREADS` in subjects.rs.
 - **Cost.** Per frame, release, 5 chore threads: shared downscale 86 ms
   (integer box average + Triangle; a Triangle resize from 45 MP took 315 ms),
   RT-DETR 205 ms, YuNet 19 ms, tiled pass ~50 ms on the 8% of frames that
@@ -697,7 +697,13 @@ CONTRIBUTING 1-2.
   is refused and told who has it.
 - **The dev store stays un-backed-up** (`storylight-dev.sqlite` in `.git`;
   the export is `dev_list_todo {status:'all', format:'markdown'}`).
-- **`scripts/build.ps1` keeps stopping the app before it builds**, for now.
+- **`scripts/build.ps1` stops only the exes built in its own checkout**
+  (JW 2026-08-30, "fix those things", after leaving it on 08-30): processes
+  whose file is under that checkout's `target\`. The app is asked to close its
+  window (its exit handler runs); still open after 15 s, the build stops and
+  says so rather than killing it. The relay, which has no window and no state,
+  is stopped outright. The 15 s and the relay handling are mine. Reverse: a
+  longer wait, or asking before stopping the relay.
 
 **devfollowup's calls inside the lease ruling (2026-08-29):**
 
@@ -711,10 +717,15 @@ CONTRIBUTING 1-2.
   devtools.rs. Reverse: change `caller` in devtools.rs.
 - **The queue is replayed in time order on each look**: a holder that lapsed
   while nobody was calling frees its place at its expiry time, and the next
-  waiter still live at that moment is promoted then (and may itself lapse
-  before anyone looks); a waiter is timed out at the hour after its last
-  check-in. So a lease's final state doesn't depend on when someone next
+  waiter still live at that moment is promoted then; a waiter is timed out at
+  the hour after its last check-in. A promoted lease's estimate counts from
+  that moment or from now, whichever is later (zoom-ui, 2026-08-30, the
+  reviewer's finding), so a place that freed while nobody looked isn't used up
+  before its agent sees it holding. Reverse: count from the moment it freed. So a lease's final state doesn't depend on when someone next
   happens to call.
+- **Polling the queue writes under the store's write lock**, like creating or
+  updating a lease, and a waiter is promoted only while a place is free in the
+  same statement, so two polls at once never fill one place twice.
 - **A holding lease past its estimate still ends `expired`, not
   `timed_out`.** Kept: it is a different rule (the estimate the agent gave,
   renewed before each command) from the waiting one (an hour of silence),
@@ -832,6 +843,21 @@ building it (analysistags', reversible):
   next `measure`, so nothing is decoded again; until a chore or Analysis
   reaches a frame, search still misses its people tags. Reverse: not
   advisable; `record_file` in crates/library/src/analysis.rs is the one place.
+
+## 2026-08-30 - subjects review fixes (zoom-ui, JW: "fix those things")
+
+- **Actions never run the detectors; only the collection quality pass (a
+  chore) does.** `rank_stack`, `get_frame_metrics` and the `render_frames`
+  gate rank with whatever detections are stored, so a frame the pass hasn't
+  reached ranks without its face and person measures until it does. Reverse:
+  let an action detect (about 0.35 s a frame, waiting behind the chore holding
+  the sessions).
+- **A failed detection is remembered per models id**, so the same models don't
+  decode that frame again on every pass; new models (a new id) try once more.
+  Reverse: retry after some time instead.
+- **A session pair whose run panics is dropped, not lent out again**, and a
+  fresh pair is opened by the next caller. Reverse: reuse it (risks a session
+  left mid-run).
 
 ## 2026-08-30 - tone measurements stored, a Tone section, one grade letter (tonestore session, for JW)
 
