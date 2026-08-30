@@ -808,6 +808,7 @@ pub fn import_group<F: FnMut(ImportProgress), P: FnMut()>(
         // another import into this folder may have taken the name since the
         // plan was made, and publishing never replaces a file, so a lost race
         // moves on to the next slot instead of costing anyone a photo.
+        let mut races = 0u32;
         let outcome = loop {
             if slot > MAX_SLOT {
                 break Err("no free name left for this photo".to_string());
@@ -817,12 +818,17 @@ pub fn import_group<F: FnMut(ImportProgress), P: FnMut()>(
                 Slot::Match => break Ok(false),
                 Slot::Diff => {
                     slot += 1;
+                    races = 0;
                     continue;
                 }
                 Slot::Unreadable(e) => break Err(e),
                 // The leftover of an aborted earlier copy of this very photo.
                 Slot::Stub => {
-                    let _ = fs::remove_file(&dest);
+                    // Held open or read-only: say so, rather than copy again
+                    // into a slot that will refuse the result.
+                    if let Err(e) = fs::remove_file(&dest) {
+                        break Err(format!("{}: cannot clear the aborted copy ({e})", dest.display()));
+                    }
                 }
                 Slot::Free => {}
             }
@@ -852,7 +858,13 @@ pub fn import_group<F: FnMut(ImportProgress), P: FnMut()>(
                         // Another import got here first. Read this slot again:
                         // its copy of this same photo is a match, a different
                         // one sends us on to the next slot.
-                        Err(e) if is_already_exists(&e) => continue,
+                        Err(e) if is_already_exists(&e) => {
+                            races += 1;
+                            if races > MAX_RACES_PER_SLOT {
+                                break Err(format!("{}: the destination keeps changing", dest.display()));
+                            }
+                            continue;
+                        }
                         Err(e) => break Err(e.to_string()),
                     }
                 }
@@ -994,6 +1006,9 @@ fn is_stale_temp(name: &str, my_pid: &str) -> bool {
 
 /// Highest numbered name tried for one photo (`IMG_0001-99.CR3`).
 const MAX_SLOT: u32 = 99;
+/// How many times a copy may lose the publish race for one name before the
+/// frame is reported as failed.
+const MAX_RACES_PER_SLOT: u32 = 3;
 
 /// The name for slot `n`: the plain name for 1, `IMG_0001-2.CR3` for 2, ...
 fn slot_name(filename: &str, n: u32) -> String {
@@ -1079,23 +1094,28 @@ fn is_already_exists(e: &anyhow::Error) -> bool {
 /// byte for byte, preferring a slot that already holds some of them. So a pair
 /// is never split across two numbers, and a photo already imported under -2 is
 /// found even when the plain name has since been freed. Two photos of one name
-/// in one group (100CANON and 101CANON) are separate units and get separate
-/// slots. `note` is called before reading a file that already exists.
+/// in one group (100CANON and 101CANON) are separate units, keyed by source
+/// folder, and get separate slots. `note` is called before reading a file that
+/// already exists.
 fn plan_slots(shots: &[Shot], dest_dir: &Path, mut note: impl FnMut(&Shot)) -> Vec<Result<u32, String>> {
-    use std::collections::{HashMap, HashSet};
+    use std::collections::HashSet;
     let stem = |f: &str| f.rsplit_once('.').map(|(s, _)| s).unwrap_or(f).to_lowercase();
-    // A unit is (stem, which occurrence of that exact filename in the group).
-    let mut seen: HashMap<String, usize> = HashMap::new();
-    let mut units: Vec<((String, usize), Vec<usize>)> = Vec::new();
+    // A unit is one shot's files: same stem in the same source folder. Two
+    // folders that both hold IMG_0001 (100CANON, 101CANON) are two photos.
+    let folder = |p: &str| Path::new(p).parent().map(|d| d.to_string_lossy().to_lowercase()).unwrap_or_default();
+    let mut units: Vec<((String, String), Vec<usize>)> = Vec::new();
     for (i, shot) in shots.iter().enumerate() {
-        let occ = seen.entry(shot.filename.to_lowercase()).or_insert(0);
-        let key = (stem(&shot.filename), *occ);
-        *occ += 1;
+        let key = (folder(&shot.path), stem(&shot.filename));
         match units.iter_mut().find(|(k, _)| *k == key) {
             Some((_, v)) => v.push(i),
             None => units.push((key, vec![i])),
         }
     }
+    // One listing of the destination instead of a lookup per name: a name that
+    // is not in it is free, with no call to the disk (or the NAS).
+    let listing: Option<HashSet<String>> = fs::read_dir(dest_dir)
+        .ok()
+        .map(|d| d.filter_map(|e| e.ok()).map(|e| e.file_name().to_string_lossy().to_lowercase()).collect());
     let mut hashes: Vec<Option<blake3::Hash>> = vec![None; shots.len()];
     let mut taken: HashSet<String> = HashSet::new();
     let mut plan: Vec<Result<u32, String>> = vec![Err("not planned".into()); shots.len()];
@@ -1106,11 +1126,18 @@ fn plan_slots(shots: &[Shot], dest_dir: &Path, mut note: impl FnMut(&Shot)) -> V
         for n in 1..=MAX_SLOT {
             let (mut diff, mut matched) = (false, false);
             for &i in &idxs {
-                let dest = dest_dir.join(slot_name(&shots[i].filename, n));
-                if dest.exists() {
+                let name = slot_name(&shots[i].filename, n);
+                let dest = dest_dir.join(&name);
+                let on_disk = listing.as_ref().map_or(true, |l| l.contains(&name.to_lowercase()));
+                if on_disk {
                     note(&shots[i]);
                 }
-                match slot_status(Path::new(&shots[i].path), shots[i].size, &mut hashes[i], &dest) {
+                let status = if on_disk {
+                    slot_status(Path::new(&shots[i].path), shots[i].size, &mut hashes[i], &dest)
+                } else {
+                    Slot::Free
+                };
+                match status {
                     Slot::Match => matched = true,
                     Slot::Diff => diff = true,
                     Slot::Unreadable(e) => failed = Some(e),
@@ -1156,26 +1183,52 @@ fn numbered_name(filename: &str, n: u32) -> String {
 
 /// Publish a temp produced by [`copy_to_temp`] at `dest` WITHOUT replacing
 /// anything: if `dest` exists (another import into this folder got there first)
-/// the call fails with `AlreadyExists` and the existing file is untouched. A
-/// hard link does that atomically, and the temp is then removed. On a
-/// filesystem without hard links (exFAT, FAT) it falls back to a rename after
-/// checking that `dest` is free. On any failure the temp is removed rather
-/// than left behind.
+/// the call fails with `AlreadyExists` and the existing file is untouched. On
+/// any failure the temp is removed rather than left behind.
+///
+/// Windows: `MoveFileExW` without `MOVEFILE_REPLACE_EXISTING`, which is atomic
+/// and refuses an existing name on NTFS, FAT, exFAT and SMB shares alike (a
+/// portable SSD library is usually exFAT, which has no hard links). Elsewhere:
+/// a hard link, which fails atomically with `AlreadyExists`, then the temp is
+/// removed; a filesystem without links gets a rename after an exists check.
 fn commit_temp(tmp: &Path, dest: &Path) -> Result<()> {
-    let r = match fs::hard_link(tmp, dest) {
-        Ok(()) => {
-            let _ = fs::remove_file(tmp);
-            return Ok(());
-        }
-        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Err(e),
-        Err(_) if dest.exists() => Err(std::io::ErrorKind::AlreadyExists.into()),
-        Err(_) => fs::rename(tmp, dest),
-    };
+    let r = publish_no_replace(tmp, dest);
     if let Err(e) = r {
         let _ = fs::remove_file(tmp);
         return Err(e.into());
     }
     Ok(())
+}
+
+#[cfg(windows)]
+fn publish_no_replace(tmp: &Path, dest: &Path) -> std::io::Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn MoveFileExW(from: *const u16, to: *const u16, flags: u32) -> i32;
+    }
+    const MOVEFILE_WRITE_THROUGH: u32 = 0x8;
+    let wide = |p: &Path| p.as_os_str().encode_wide().chain(std::iter::once(0)).collect::<Vec<u16>>();
+    let (from, to) = (wide(tmp), wide(dest));
+    // SAFETY: both buffers are NUL-terminated UTF-16 that outlive the call.
+    if unsafe { MoveFileExW(from.as_ptr(), to.as_ptr(), MOVEFILE_WRITE_THROUGH) } != 0 {
+        Ok(())
+    } else {
+        Err(std::io::Error::last_os_error())
+    }
+}
+
+#[cfg(not(windows))]
+fn publish_no_replace(tmp: &Path, dest: &Path) -> std::io::Result<()> {
+    match fs::hard_link(tmp, dest) {
+        Ok(()) => {
+            let _ = fs::remove_file(tmp);
+            Ok(())
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Err(e),
+        Err(_) if dest.exists() => Err(std::io::ErrorKind::AlreadyExists.into()),
+        Err(_) => fs::rename(tmp, dest),
+    }
 }
 
 /// Copy `src` to `dest`, preserving mtime, confirming the written bytes by
@@ -1633,7 +1686,7 @@ mod same_name_tests {
         v
     }
 
-    /// Audit IMP-1: a different photo already at the destination under the same
+    /// A different photo already at the destination under the same
     /// name (an earlier event of the same name, a second DCIM folder) must
     /// survive; the incoming one gets its own name and the import still counts
     /// as verified because every byte was checked.
@@ -1694,7 +1747,7 @@ mod same_name_tests {
         fs::remove_dir_all(&dest).ok();
     }
 
-    /// Review of 86d38ce #1: publishing must never replace a file that appeared
+    /// Publishing must never replace a file that appeared
     /// after the name was chosen (another import into the same folder).
     #[test]
     fn publishing_never_replaces_an_existing_file() {
@@ -1742,8 +1795,8 @@ mod same_name_tests {
         fs::remove_dir_all(&dest).ok();
     }
 
-    /// Review #2: the leftover of an aborted older import (0 bytes, or the first
-    /// part of this very file) is repaired in place, not worked around.
+    /// The leftover of an aborted older import (0 bytes, or the first
+    /// part of this very file) is repaired in place.
     #[test]
     fn an_aborted_stub_is_repaired_not_numbered_around() {
         for stub in [&b""[..], &b"full pho"[..]] {
@@ -1760,7 +1813,7 @@ mod same_name_tests {
         }
     }
 
-    /// Review #3: a RAW+JPEG pair takes one suffix for both files, so Y's JPEG
+    /// A RAW+JPEG pair takes one suffix for both files, so Y's JPEG
     /// never lands under X's raw's name.
     #[test]
     fn a_raw_jpeg_pair_shares_one_suffix() {
@@ -1777,7 +1830,7 @@ mod same_name_tests {
         fs::remove_dir_all(&dest).ok();
     }
 
-    /// Review #4: a photo already imported under -2 is recognised even when the
+    /// A photo already imported under -2 is recognised even when the
     /// plain name has since been freed.
     #[test]
     fn an_earlier_numbered_copy_is_found_past_a_gap() {
@@ -1792,7 +1845,7 @@ mod same_name_tests {
         fs::remove_dir_all(&dest).ok();
     }
 
-    /// Review #5: a destination file that cannot be read is a failure, not a
+    /// A destination file that cannot be read is a failure, not a
     /// reason to write a duplicate next to it.
     #[cfg(windows)]
     #[test]
@@ -1813,7 +1866,7 @@ mod same_name_tests {
         fs::remove_dir_all(&dest).ok();
     }
 
-    /// Review #6: hashing an existing file is reported as "verify", not "copy".
+    /// Hashing an existing file is reported as "verify", not "copy".
     #[test]
     fn comparing_an_existing_file_reports_the_verify_phase() {
         let src = scratch("ph-src");
@@ -1823,6 +1876,52 @@ mod same_name_tests {
         let mut phases = Vec::new();
         import_group("k", &[incoming], &dest, false, |p| phases.push(p.phase), || {}).unwrap();
         assert!(phases.iter().any(|p| p == "verify"), "{phases:?}");
+        fs::remove_dir_all(&src).ok();
+        fs::remove_dir_all(&dest).ok();
+    }
+
+    /// A stub that cannot be removed (held open by a viewer, read-only) is a
+    /// failure for that frame. It must not send the import round the same slot
+    /// for ever, and the frame must not be reported as verified.
+    #[cfg(windows)]
+    #[test]
+    fn a_stub_that_cannot_be_removed_ends_the_import() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let src = scratch("held-src");
+        let dest = scratch("held-dest");
+        let stub = dest.join("IMG_0001.CR3");
+        fs::write(&stub, b"").unwrap();
+        let _hold = fs::OpenOptions::new().read(true).write(true).share_mode(0).open(&stub).unwrap();
+        let incoming = shot(&src, "IMG_0001.CR3", b"full photo bytes");
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (d2, i2) = (dest.clone(), incoming);
+        std::thread::spawn(move || {
+            let out = import_group("k", &[i2], &d2, true, |_| {}, || {});
+            let _ = tx.send(out.map(|o| (o.verified, o.failures.len())));
+        });
+        let got = rx.recv_timeout(std::time::Duration::from_secs(20)).expect("the import must end");
+        assert_eq!(got.unwrap(), (false, 1), "one failed frame, not verified");
+        drop(_hold);
+        fs::remove_dir_all(&src).ok();
+        fs::remove_dir_all(&dest).ok();
+    }
+
+    /// A raw-only folder next to a RAW+JPEG folder, same file numbers: each
+    /// folder's files keep their own number, so no JPEG ends up beside the
+    /// wrong raw.
+    #[test]
+    fn pairs_are_per_source_folder() {
+        let src = scratch("folders-src");
+        let dest = scratch("folders-dest");
+        let a = shot(&src, "100CANON/IMG_0001.CR3", b"A raw");
+        let b_raw = shot(&src, "101CANON/IMG_0001.CR3", b"B raw");
+        let mut b_jpg = shot(&src, "101CANON/IMG_0001.JPG", b"B jpeg");
+        b_jpg.is_raw = false;
+        let out = import_group("k", &[a, b_raw, b_jpg], &dest, true, |_| {}, || {}).unwrap();
+        assert!(out.verified, "{:?}", out.failures);
+        assert_eq!(names(&dest), vec!["IMG_0001-2.CR3", "IMG_0001-2.JPG", "IMG_0001.CR3"]);
+        assert_eq!(fs::read(dest.join("IMG_0001.CR3")).unwrap(), b"A raw");
+        assert_eq!(fs::read(dest.join("IMG_0001-2.JPG")).unwrap(), b"B jpeg");
         fs::remove_dir_all(&src).ok();
         fs::remove_dir_all(&dest).ok();
     }
