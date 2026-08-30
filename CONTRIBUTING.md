@@ -20,46 +20,53 @@ JW runs the app from its `target/`.
 `C:\Users\jw\storylight-wt\`, each folder named after its branch minus the
 `wt/` prefix:
 
-```bash
-git worktree add C:\Users\jw\storylight-wt\<name> -b wt/<name> main
+```powershell
+.\scripts\worktree.ps1 new <name>    # from any checkout of the repo
 ```
+
+That is `git worktree add C:\Users\jw\storylight-wt\<name> -b wt/<name> main`
+plus a seeded `target\` (below). Plain `git worktree add` still works; its
+first build is just cold.
 
 - Outside the repo, a worktree is never inside another checkout's tree, so no
   search, editor or `git status` in the main checkout trips over it. The
   dev-mode claim tool (section 2) refuses a worktree anywhere else; the root is
   a setting (Settings > Advanced), default `<main checkout>-wt`. Worktrees
   made earlier under `.claude/worktrees/` stay where they are until they land.
-- **Worktrees share one build folder** (JW, 2026-08-30).
-  `C:\Users\jw\storylight-wt\.cargo\config.toml` sets cargo's `build-dir` to
-  `C:\Users\jw\storylight-wt\_build`. Cargo reads config from the folder it
-  runs in and every folder above it, so every worktree under
-  `storylight-wt` builds there, the repo's own `.cargo/config.toml` (sccache)
-  still applies alongside it, and the main checkout never sees it: main keeps
-  its own `target/`, which JW's running exe locks. Only the intermediate files
-  are shared (dependencies, incremental data, test binaries); each worktree's
-  finished exes still land in its own `target\debug` (hard links), so
-  `target\debug\storylight.exe` finds that worktree's `models` and checkout
-  as before. **If the file is missing**, run `scripts\setup-worktrees.ps1`
-  once (it never overwrites one); `scripts/build.ps1` warns when a worktree
-  builds without it. Run cargo **from inside the worktree**: the config is
-  found from the current folder, so `cargo ... --manifest-path <worktree>`
-  run from somewhere else builds cold into `<worktree>\target`.
-- **What a new worktree's first build costs now.** XXXMEASURE
-- **Cargo itself now serialises worktree builds.** It locks the build
-  folder, so a second worktree build prints `Blocking waiting for file lock
-  on build directory` and waits (its estimate must cover the wait). The
-  cargo slot / build lease (section 2) still applies: it also covers main's
-  `target/` and JW's machine. An editor's rust-analyzer in a worktree runs
-  `cargo check` against the same folder and so takes the same lock; give it
-  its own folder (`rust-analyzer.cargo.targetDir: true`) if that bites.
-  A docs-only change needs no build.
+- **A new worktree starts from the seed** (JW asked for faster first builds,
+  2026-08-30). `C:\Users\jw\storylight-wt\_deps` holds the third-party crates
+  already compiled, as hard links into a checkout's `target\` with our own
+  crates and the incremental data removed. `worktree.ps1 new` hard-links it
+  into the new worktree's `target\` (about 10 s, no extra disk), so the first
+  build compiles only our 11 crates, from the worktree's own sources.
+  Measured 2026-08-30 on main 4bd18ed, `cargo test -j 2 --workspace
+  --no-run`: **885 s cold (490 crates), 179 s seeded (our 11)**. After that
+  the worktree's `target\` is its own, as before. **Refresh the seed after a
+  green staging run**: `.\scripts\worktree.ps1 seed` (from the staging
+  worktree's `target\`, about 10 s), so it follows `Cargo.lock`; a crate the
+  seed lacks is simply compiled. Hard links share the file, so a build that
+  rewrote a seeded file in place would change the seed too; cargo does that
+  only when it rebuilds a third-party crate under the same name (a new
+  compiler, a changed tracked environment variable). If a seeded worktree
+  behaves oddly, `seed` again; never write into `_deps` by hand. A docs-only
+  change needs no build.
+- **Never share one build folder between worktrees** (cargo `target-dir` or
+  `build-dir`). Cargo decides a crate is up to date from file times, so a
+  branch whose files are older than another branch's last build in that
+  folder silently reuses the other branch's compiled code: on 2026-08-30 a
+  test binary built "fresh" in one worktree held a test that existed only in
+  the other. The seed is safe because it holds only third-party crates,
+  whose source is the same on every branch. Don't point a worktree at the
+  main `target/` either: JW's running exe locks files in it, and it has the
+  same problem.
 - **sccache is on** (JW, 2026-08-29): the repo's `.cargo/config.toml` sets it
-  as the rustc wrapper, so every checkout and worktree uses it. It mattered
-  most when every worktree had its own `target/`: a rebuild in the same
-  worktree with a fresh `target/` took 300 s against 662 s cold (88% hits),
-  and across worktrees it got 0% once and 68% once. With the shared build
-  folder a worktree reuses the dependencies already built there and sccache
-  mostly serves the main checkout and a swept folder. One server per user serves every build; the first build starts it. **If cargo stops with "could not execute process
+  as the rustc wrapper, so every checkout and worktree uses it. **It hits only
+  for the same `target` path**: its key includes the output folder, so a new
+  worktree, whose `target\` is a new path, gets nothing from it (2026-08-30:
+  0 hits of 490 on a cold build; a toy crate hit from another project only
+  with the same target path, and `SCCACHE_BASEDIRS` didn't change that). It
+  helps a `target\` rebuilt at the same path (300 s against 662 s cold, 88%
+  hits, 2026-08-29): the main checkout, a swept worktree. One server per user serves every build; the first build starts it. **If cargo stops with "could not execute process
   `sccache rustc -vV` (never executed) ... program not found"**, sccache is
   not installed: `cargo install --locked sccache --no-default-features`
   (into `~\.cargo\bin`). To build once without it, set `RUSTC_WRAPPER` to an
@@ -69,16 +76,17 @@ git worktree add C:\Users\jw\storylight-wt\<name> -b wt/<name> main
   `CARGO_INCREMENTAL=0`: workspace crates stay incremental (sccache passes
   them through), only dependencies come from the cache.
 - **Prune `target/`**: `cargo sweep --time 14` (installed) deletes build
-  products unused for 14 days; `scripts/build.ps1` runs it after a build,
-  on the shared build folder as well when run in a worktree (cargo-sweep 0.8
-  doesn't know `build-dir`, so the script points it there with
-  `CARGO_TARGET_DIR`). XXXDISK
+  products unused for 14 days; `scripts/build.ps1` runs it after a build.
+  The seed doesn't grow: `seed` replaces it whole (4.8 GB of files on
+  2026-08-30, shared by hard links with the checkout it came from, so
+  little of it is extra disk while that checkout's `target\` lives).
 - **Our own tooling obeys principle 2 too.** JW is using this machine while we
   build. On 2026-08-23 a session copied the main `target/` (gigabytes) into a
   new worktree while other work was running, and JW reported the computer had
   locked up (the second time that day). Build with limited parallelism
   (`cargo build -j 2`, or `CARGO_BUILD_JOBS=2`), run one cargo command at a
-  time across all sessions (the cargo slot, section 2 rule 6), and don't bulk-copy `target/` while JW is working. A slower cold build
+  time across all sessions (the cargo slot, section 2 rule 6), and don't bulk-copy `target/` while JW is working (the seed's hard links
+  copy no data). A slower cold build
   is better than a frozen machine.
 - **Sync before you start each piece of work**, not just before you merge:
   `git merge main` in the worktree. On 2026-08-23 main moved three times in
@@ -96,11 +104,10 @@ git worktree add C:\Users\jw\storylight-wt\<name> -b wt/<name> main
 
 ### Landing through `staging` (JW, 2026-08-30)
 
-Branches used to be tested together only by whoever landed second. Now they
-meet on a long-lived branch, `staging`, checked out in its own worktree
-`C:\Users\jw\storylight-wt\staging` (`scripts\setup-worktrees.ps1` creates
-both if missing), and main only ever moves to a `staging` commit that passed
-the full test set. Never rebase or reset `staging`; everything below is a
+Finished branches meet on a long-lived branch, `staging`, checked out in its
+own worktree `C:\Users\jw\storylight-wt\staging` (`.\scripts\worktree.ps1
+staging` creates both if missing), and are tested together there; main only
+ever moves to a `staging` commit that passed the full test set. Never rebase or reset `staging`; everything below is a
 merge or a revert.
 
 1. **Your own tests first, in your worktree.** `git merge main`, build, and
@@ -108,12 +115,16 @@ merge or a revert.
    them (`storylight` and `storylight-mcp` depend on nearly everything), plus
    ui-smoke if you touched `ui/`. Fix what's red; commit. This stays
    (decision 2026-08-30): a branch that breaks its own crates should never
-   reach `staging`, where it would cost everyone a combined run, and with the
-   shared build folder your own run is warm.
+   reach `staging`, where it would cost everyone a combined run, and in a
+   seeded worktree your own run compiles only our crates.
 2. **Merge into staging** with a merge commit, so it can be reverted alone:
    ```bash
    git -C C:\Users\jw\storylight-wt\staging merge --no-ff wt/<name>
    ```
+   **Not while a staging run is going** (a `STAGING RUN` with no `MERGED
+   staging` or `REVERTED` after it): the merge would change the files under
+   that run's build, and its result would no longer describe the sha it
+   names. Wait for it to finish.
    A conflict there is with a branch staged before you: resolve it in the
    staging worktree as rule 5 of section 2 says, and tell that branch's owner.
    Post `STAGED wt/<name> = <merge sha>  <time>  files: <the hot ones>` on the
@@ -130,7 +141,12 @@ merge or a revert.
    - **The full test set**: `cargo test -j 2 --no-fail-fast --workspace`
      (every crate; ignored tests stay ignored) and ui-smoke
      (`node tools/ui-smoke/build.js <file>`, open it, every check passes or
-     SKIPs). XXXFULLRUN
+     SKIPs). Measured 2026-08-30 on main 4bd18ed: the tests themselves take
+     about 35 s once built, all green; the build before them is our
+     changed crates and what depends on them, at most ~3 min (all 11 of
+     ours, 173-179 s measured), longer only when `Cargo.lock` changed.
+     Estimate the lease or slot at ~10 min.
+   - Then refresh the seed: `.\scripts\worktree.ps1 seed` (section 1).
 4. **Green**: from the main checkout, `git merge --ff-only <S>`. Use the sha
    that was tested, not `staging`, which may have gained a branch during the
    run. Post `MERGED staging = <S>  <time>  wt/a, wt/b`; each owner then
@@ -196,8 +212,7 @@ count. `expired`,
 covering the whole full test set (section 1), with no claim (claims are for
 `wt/` branches and todos; `staging` is neither); say what it covers with
 `dev_add_status` (`STAGING RUN <sha>: wt/a, wt/b`). Keep `max concurrent
-builds` at 1: worktree builds share one build folder, and cargo makes a
-second one wait for the first anyway. **Until JW retires `chat.txt`,
+builds` at 1, for JW's machine (section 1, principle 2). **Until JW retires `chat.txt`,
 also post the lease on the board** (`TAKING CARGO SLOT (lease <id>, ...)` /
 `CARGO SLOT FREE`), and read the board as well as the lease list before
 building, because a session without the dev tools only sees the board.

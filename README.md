@@ -351,11 +351,13 @@ much as what you change. @CONTRIBUTING.md is the working guide, and every rule
 in it comes from a real mistake. In short:
 
 - **Work in a worktree** (`C:\Users\jw\storylight-wt\<name>`, branch
-  `wt/<name>`), never in the main checkout. Worktrees share one cargo build
-  folder (`C:\Users\jw\storylight-wt\_build`, set by
-  `storylight-wt\.cargo\config.toml`; `scripts\setup-worktrees.ps1` writes it
-  if missing), so a new worktree's first build reuses the dependencies other
-  branches built; the main checkout keeps its own `target/`. Builds go
+  `wt/<name>`), never in the main checkout. Make it with
+  `.\scripts\worktree.ps1 new <name>`: its `target\` starts with the
+  third-party crates already compiled (hard links to the seed,
+  `storylight-wt\_deps`), so the first build compiles only our crates
+  (179 s against 885 s cold, 2026-08-30). Never share one build folder
+  between worktrees: cargo's file-time check can then hand one branch
+  another branch's compiled code (CONTRIBUTING section 1). Builds go
   through **sccache** (the repo's `.cargo/config.toml`); if cargo says it
   can't execute `sccache`, install it with
   `cargo install --locked sccache --no-default-features`.
