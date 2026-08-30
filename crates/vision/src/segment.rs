@@ -139,7 +139,7 @@ pub fn short_side_size(w: u32, h: u32, short: u32) -> (u32, u32) {
 
 fn first_output(outputs: &ort::session::SessionOutputs<'_>) -> Result<(Vec<i64>, Vec<f32>)> {
     let name = outputs.keys().next().ok_or_else(|| anyhow!("model has no outputs"))?.to_string();
-    let v = outputs.get(&name).ok_or_else(|| anyhow!("model has no output `{name}`"))?;
+    let v = outputs.get(name.as_str()).ok_or_else(|| anyhow!("model has no output `{name}`"))?;
     let (shape, data) = v.try_extract_tensor::<f32>().map_err(|e| anyhow!("{e}"))?;
     Ok((shape.iter().copied().collect(), data.to_vec()))
 }
