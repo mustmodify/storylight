@@ -86,6 +86,9 @@ pub enum Unit {
     Colourfulness,
     /// A value already on the 0..4 scale (a stored score being shown).
     Score,
+    /// A face blendshape coefficient (MediaPipe's `eyeBlink`), 0 (eye open) to
+    /// 1 (eye closed).
+    BlinkCoefficient,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]

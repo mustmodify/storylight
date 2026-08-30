@@ -478,7 +478,7 @@ pub(crate) mod tests {
         assert_eq!(decodes_of(&p), 1, "a missing detector must not make every pass decode again");
         assert_eq!(again, first);
         let why = crate::subjects::availability().unwrap_err();
-        assert!(why.contains("STORYLIGHT_MODELS") && why.contains(crate::subjects::RTDETR_FILE), "{why}");
+        assert!(why.contains("STORYLIGHT_MODELS") && why.contains(crate::subjects::YUNET_FILE), "{why}");
         assert!(crate::tags::FrameTags::stored(&p.to_string_lossy(), None, None).people.is_empty());
     }
 

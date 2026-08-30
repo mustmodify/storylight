@@ -1751,7 +1751,7 @@ mod tests {
         cat.set_stats_rows(&[storylight_catalog::StatsRow { path: ps.clone(), stats_json: serde_json::to_string(&stats).unwrap() }])
             .unwrap();
         let person = |x: f32| Person { rect: Rect { x1: x, y1: 0.1, x2: x + 0.2, y2: 0.9 }, score: 0.9, blown: None };
-        let two = Subjects { models: "test".into(), provider: "cpu".into(), preview_px: (800, 600), persons: vec![person(0.1), person(0.5)], faces: vec![], tiled: false };
+        let two = Subjects { models: "test".into(), provider: "cpu".into(), preview_px: (800, 600), persons: vec![person(0.1), person(0.5)], faces: vec![], tiled: false, persons_searched: true };
         assert!(storylight_library::put_subjects_probe(&ps, two), "stored the people");
 
         let report = storylight_library::presenter::photo_report(&ps, crate::library_cmds::stored_facts(cat, &ps));
