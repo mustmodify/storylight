@@ -529,8 +529,11 @@ after this change. Nothing runs at startup.
 
 ## 2026-08-29 - person detection trial (persontrial session, for JW)
 
+**JW ruled 2026-08-29: adopted (RT-DETR + YuNet), built in the next entry.**
+Still open from this list: how a release ships the models (todo #175).
+
 AI recommendations from the trial in @docs/design/person-detection-trial.md
-(55 real frames; JW to rule):
+(55 real frames):
 
 - **Adopt RT-DETRv2 r18 (Apache-2.0) at 640 for "where is the person"**, and
   **YuNet (MIT) at 640 for faces and eye positions**, both **on the CPU**.
@@ -640,10 +643,15 @@ would reverse it:
   trial (incl. the 31 MB download, cached after); in this worktree with
   sccache the cold `cargo test --no-run -p storylight-library -p
   storylight-vision` took 4.5 min. crates/vision is now in `default-members`.
-- **Open for JW:** the dapple question above; whether the rank's sharpness
-  sub-score should also take the face's sharpness (today face-soft counts
-  toward acceptability only); whether to judge every sizeable face in a group
-  (today only the largest); release-time model delivery.
+- **JW's answers (2026-08-30):**
+  - Dappled light on the subject: at most a TAG, "super-low priority, not
+    sure we can do a good job with it" (todo #183; needs a person mask).
+  - Face sharpness SHOULD affect the rank, together with eyes open and blown
+    pixels; RT-DETR must stay optional so it can be removed later
+    (wt/facerank is building this).
+  - Still open: judge every sizeable face in a group (todo #174; AI
+    recommendation: yes, the worst face counts); release-time model delivery
+    (todo #175).
 
 ## 2026-08-29 - dev mode session ("devmode")
 
@@ -748,6 +756,12 @@ CONTRIBUTING 1-2.
 
 ## 2026-08-30 - masking trial (masktrial session, for JW)
 
+**ON HOLD (2026-08-30): JW rules after the reviewer's findings are fixed**
+(todo #176: the sky colour key returns nothing on darker skies, including a
+deep-blue daytime sky; the DirectML timings below are back-to-back figures,
+per-frame they are b1 278 ms, l2 451 ms, m2f 565 ms; the licence notes omit
+the training datasets' terms). Read the list below with that in mind.
+
 AI recommendations from @docs/design/masking-trial.md (31 real frames, crops
 at 100% in `C:\Users\jw\storylight\trial-out\mask\crops\`; JW to rule):
 
@@ -779,6 +793,16 @@ at 100% in `C:\Users\jw\storylight\trial-out\mask\crops\`; JW to rule):
   now refuses them); `preview_rgb_full` added to crates/ingest for 100%
   crops (guarded like `preview_rgba8`; nothing in the app calls it).
 
+## 2026-08-30 - licence (JW, relayed by the photo-session coordinator)
+
+- **Storylight stays GPLv3-or-later** (JW asked whether MIT would do; after
+  hearing the trade, "gplv3 is fine"). Why it was GPL in the first place:
+  @docs/SPEC.md §14, to be free to port darktable/RawTherapee code (none is
+  ported yet). The repo now has the licence text at `LICENSE` (919519f,
+  GitHub's copy of GPL-3.0, 35149 bytes; gnu.org is unreachable from this
+  machine). Consequences: AGPL-3.0 models are usable (GPLv3 section 13);
+  non-commercial / research-only weights are not.
+
 ## 2026-08-30 - tags in the Analysis view (analysistags session, for JW)
 
 JW asked: *"Make sure tags appear in the analysis screen."* Calls made
@@ -807,3 +831,69 @@ building it (analysistags', reversible):
   next `measure`, so nothing is decoded again; until a chore or Analysis
   reaches a frame, search still misses its people tags. Reverse: not
   advisable; `record_file` in crates/library/src/analysis.rs is the one place.
+
+## 2026-08-30 - tone measurements stored, a Tone section, one grade letter (tonestore session, for JW)
+
+JW's rulings (2026-08-30, relayed by the coordinator), built:
+
+- **A. Store tone measurements, not scores.** The analysis record keeps
+  `tone_measure` (`ToneMeasure`: clipped highlight and shadow shares, mean
+  brightness, brightness spread, colourfulness) and the exposure, contrast and
+  colour sub-scores are judged from it through `rubric::tone` on every read
+  (`Measured::tone_scores`). No `ANALYSIS_VERSION` bump. A record from before
+  keeps its scores until a pass that wants tone reaches it; that pass measures
+  the cached 320 px thumbnail and stores the measurement (decoding the preview
+  only when no thumbnail is cached). Measured on the 1797-frame Witchy shoot
+  (read-only probe, `real_records_score_identically_from_the_measurement`):
+  every frame had a cached thumbnail, so filling costs no decode at all:
+  1.2 ms to read the thumbnail + 1.0 ms to measure it per frame, 3.9 s for
+  the shoot, plus one small record write each (test build, not release).
+  Every one of the 1797 frames' scores judged from the measurement was
+  bit-identical to its stored scores. A frame with no cached thumbnail costs
+  one preview decode, once (about 0.9 s on a CR3).
+- **B. A Tone section in Analysis** listing each tone measurement with its unit
+  and the grade it feeds.
+- **C. One grade letter** (JW: "yes shared"). `crates/metrics` had its own
+  rounding rule (0.5 to 0.7 was a D there, an F everywhere else). Metrics is a
+  leaf crate and must not pull in the library's image stack, so the rule moved
+  to a new dependency-free crate, `crates/grade` (`storylight_grade::letter`),
+  which both the library's `Score::letter` and metrics' `Score::grade` read;
+  metrics' colour `band` is now the letter's colour, so the two can't drift.
+
+Decided while building it (tonestore's, reversible):
+
+- **Placement:** Tone is its own top-level section, right after Light.
+  Reverse: move `Box::new(Tone)` in `presenters()` or make it a Light
+  subsection.
+- **What moved, what stayed.** The "Contrast score" (Light) and "Colour score"
+  (Colour) rows are gone: they were the Tone contrast and colour grades over
+  four, so a repeat. Light's "Mean brightness" and "Contrast (spread of
+  brightness)" are a *different* measurement (the 512 px develop-state stats
+  the tags read, not the 320 px thumbnail the rank reads; the numbers differ
+  slightly), so they stay, renamed "Mean brightness (512 px)" and "Brightness
+  deviation (512 px)" with tooltips pointing at Tone. Hiding them would hide
+  what the underexposed/flat tags are judged on. Light also keeps "Exposure
+  score (rank)", the rank's exposure: the Tone exposure grade capped by blown
+  area and the light on the person, so not the same value. Reverse: drop the
+  512 px rows from Light (`presenter.rs`, Light) if two mean brightnesses are
+  one too many; the better fix is measuring tone and stats from one image,
+  which changes scores and needs a rubric check.
+- **The old scores stay readable** as a fallback (a record without
+  `tone_measure`), because a pass can fail to fill the measurement (the file
+  locked by another program, no thumbnail and an undecodable preview). Once
+  filled, the old scores are dropped from the record. New records never write
+  them.
+- **serde_json `float_roundtrip` is on** (crates/library/Cargo.toml; Cargo
+  features unify, so the whole app parses floats exactly, about 2x slower
+  float parsing, negligible here). Without it an f64 could come back one ulp
+  off and a score judged from it could differ from the one judged at measure
+  time.
+- **Other stored scores looked for:** the analysis record's sharpness, stats,
+  blown area and subjects are measurements; the catalog's `stats_json` is
+  `ImageStats` (measurements); the rank and frame-quality scores are not
+  cached anywhere on disk (the UI's `qualityScores` is in memory, recomputed
+  by `library_quality`). One judgement is baked into stored data: the person
+  and face detection thresholds (`subjects.rs` `PERSON_THRESHOLD` etc.) decide
+  which boxes are stored. It is versioned (`RULES_VERSION` in the models id, so
+  a change re-detects), and storing every box down to a floor instead is a
+  bigger change, so it is reported, not changed.

@@ -56,6 +56,10 @@ catalog ─┬─ collection (a folder on disk = one imported shoot)
   `exif`/`stats` on read; nothing stores the tags themselves. Dimensions come from
   a `dummy` header decode in the EXIF pass (rawler's EXIF struct carries none);
   that pass gates on `width IS NULL`, so pre-v12 rows backfill on the next open.
+  They are the raw frame's size, not the camera's cropped image area: a Canon R5
+  portrait CR3 stores 5586 × 8352 where Windows Explorer reports 5463 × 8191 (a
+  ~2% difference, measured on one file). Orientation is right either way;
+  anything that needs the visible aspect to the pixel should not trust these.
 - `labels` — slots 1..8: a swatch `color` and a user-nameable `name`
   ("Good", "Come back to this"); renaming is per-catalog and never touches
   photos. Schema + seeding only so far — the labeling UI is a later feature.
