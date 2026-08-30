@@ -425,22 +425,28 @@ so search's catalog spelling and the chores' on-disk spelling find the same
 record. The tags appear nowhere else in the report. Clicking a tag to search
 by it is not built.
 
-**Tone** (JW, 2026-08-30: he wants to see the tone measurements): the five
-numbers `tone::measure` takes from the 320 px thumbnail, each with its unit
-and, beside it, the grade the rubric (`rubric/tone.rs`) judges from it:
-clipped highlights and clipped shadows (% of frame, brightness 250+ and 4 or
-less) and mean brightness (of 255) all show the exposure grade they are
-judged together for; brightness spread (95th minus 5th percentile, of 255)
-shows the contrast grade; colourfulness (Hasler-Susstrunk index) the colour
-grade. Each value is shown once: the rank's contrast and colour sub-scores are
-those grades over four, so they have no rows of their own any more. Light
-keeps the rank's exposure ("Exposure score (rank)": the Tone exposure grade
-capped by blown area and the light on the person) and the develop-state
-measures the tags read, which come from a different decode (the 512 px stats
-image), named "Mean brightness (512 px)" and "Brightness deviation (512 px)"
-so they aren't mistaken for the Tone rows. A record measured before the
-measurement was stored shows dashes in Tone until a pass fills it (opening
-Analysis on the frame does).
+**Tone** (JW, 2026-08-30: he wants to see the tone measurements, and "yes
+consistent please": one brightness and contrast measurement, shown once):
+the one tone measurement, `tone::measure` on the frame's 320 px thumbnail (the
+grid's), which the develop-state tags, the rank's exposure, contrast and colour
+grades and this view all read, so every brightness and contrast number in the
+app agrees. Each row has its unit, the grade the rubric (`rubric/tone.rs`)
+judges from it, and names the tag that reads it: clipped highlights and
+clipped shadows (% of frame, luma 251+ and 4 or less: tags `blown-highlights`
+and `crushed-blacks` at 5%) and mean brightness (of 255: `underexposed` below
+60, `overexposed` above 195) all show the exposure grade they are judged
+together for; brightness spread (95th minus 5th percentile, of 255) shows the
+contrast grade; brightness deviation (standard deviation, ungraded: `flat`
+below 40, `high-contrast` above 75) is the other contrast measure; bright and
+dark area (`high-key`, `low-key` above 60%); colourfulness (Hasler-Susstrunk
+index) the colour grade. Colour shows the rest of the same measurement
+(saturation, mean red, green and blue, the cast). Each value is shown once: the
+rank's contrast and colour sub-scores are those grades over four, so they have
+no rows of their own. Light shows the rank's exposure ("Exposure score
+(rank)": the Tone exposure grade capped by blown area and the light on the
+person) and the blown area. A record measured the old way (the 512 px stats
+image) shows dashes in Tone and Colour until a pass measures it again from the
+thumbnail (opening Analysis on the frame does).
 
 Not built, so not shown: light by zone, "percentage sharp" (waits on the focus
 map, TODO #164), and subjects other than people (buildings, animals).
@@ -491,10 +497,11 @@ says "detector not available" and why, and no pass decodes for them. How a
 release finds them (bundled small tier, download) is not decided.
 
 **Blown area** (`crates/library/src/blown.rs`): `ImageStats.clip_high` is one
-whole-frame fraction (luma >= 251) and only tags `blown-highlights` at 5%.
-`BlownArea` adds the near-white fraction (luma >= 235) and the largest
-4-connected blown and near-white regions, measured on the 512 px stats image of
-the camera's embedded preview (not the raw) in the same decode. It is an
+whole-frame fraction (luma >= 251, on the thumbnail) and only tags
+`blown-highlights` at 5%. `BlownArea` adds the near-white fraction (luma >=
+235) and the largest 4-connected blown and near-white regions, measured with
+the same white line on a 512 px copy of the camera's embedded preview (not the
+raw) in the analysis decode. It is an
 optional field of the analysis record; `ANALYSIS_VERSION` did not change, so a
 record without it is not out of date, it is filled in by the next chore that
 reaches the frame (the standard chores ask for it with sharpness and stats: one
@@ -554,17 +561,24 @@ exposure, contrast, colour and sharpness-ramp sub-scores (`rubric/tone.rs`,
 `rubric/sharpness.rs`) live there too; the A-F letter (`Score::letter`, also
 used by the MCP tools) reads the one shared rule in `crates/grade`, which the
 system-health metrics use as well. `tone::measure` returns the raw numbers
-(clipped shares, mean and spread of brightness, colourfulness), and the
-analysis record stores **those**, not scores (JW, 2026-08-30): the field
-`tone_measure`, judged through `rubric/tone.rs` on every read
-(`Measured::tone_scores`), so a rubric change applies to every frame at once
-with no decode. `ANALYSIS_VERSION` did not change. A record written before
-keeps its stored `tone` scores, and they are read until a pass that wants tone
-(the standard chores, the rank, the Analysis view) reaches the frame, which
-measures the cached 320 px thumbnail, stores the measurement and drops the old
-scores; only a frame with no cached thumbnail is decoded for it, once. The old
-scores stay readable as a fallback for a frame whose thumbnail can't be read
-or made at that moment (a file locked by another program).
+(`ImageStats`: clipped shares, mean, spread and deviation of brightness, bright
+and dark area, saturation, colourfulness, channel means), and the analysis
+record stores **those**, not scores (JW, 2026-08-30), in its `stats` field,
+judged through `rubric/tone.rs` on every read (`Measured::tone_scores`), so a
+rubric change applies to every frame at once with no decode. The catalog's
+`stats_json` holds the same measurement (the image-stats pass copies it from
+the record), for tag search. The measurement carries its own version
+(`tone::STATS_VERSION`, the `v` field); `ANALYSIS_VERSION` did not change, so
+sharpness, blown area and subjects are kept. A measurement without the current
+version (the 512 px stats image every record and catalog row held before
+2026-08-30) is measured again by the next pass that wants stats (the standard
+chores, the rank, the Analysis view) from the cached 320 px thumbnail, with no
+decode (about 2 ms a frame); only a frame with no cached thumbnail is decoded
+for it, once. The image-stats pass re-stores every catalog row that isn't
+current. Until then the old stats still give tags, and a record's old stored
+`tone` scores still give the rank; they are a fallback for a frame whose
+thumbnail can't be read or made at that moment (a file locked by another
+program).
 
 ## State on disk
 
@@ -573,7 +587,7 @@ or made at that moment (a file locked by another program).
 | Everything persistent (names, merges, splits, imports, flags, piles, recents, settings, develop edits, **per-photo camera info (EXIF) + develop-state analysis**) | `%APPDATA%\Storylight\catalog.slcat` (WAL SQLite; see docs/architecture/data.md) |
 | Flags + develop edits, mirrored for interop/recovery | `IMG_1234.xmp` sidecars next to each raw |
 | Thumbnail cache | `%LOCALAPPDATA%\Storylight\thumbs\<blake3>.jpg` |
-| Per-frame analysis (sharpness, develop-state stats, tone measurements, blown area in the preview and the raw, people and faces: measurements only, scored on read) | `%LOCALAPPDATA%\Storylight\analysis\<hash>.json` (the older `sharpness\<hash>.txt` is still read for frames measured before it) |
+| Per-frame analysis (sharpness, the tone measurement `stats` that the develop-state tags and the rank read, blown area in the preview and the raw, people and faces: measurements only, scored on read) | `%LOCALAPPDATA%\Storylight\analysis\<hash>.json` (the older `sharpness\<hash>.txt` is still read for frames measured before it) |
 | Catalog backups / breadcrumb / label defaults | `catalog.slcat.bak1..3`, `library-root.txt`, `label-defaults.json` in `%APPDATA%\Storylight` |
 
 Events are keyed by `volume serial | first filename | start epoch`, deliberately
@@ -616,8 +630,9 @@ of here — this list is what's built but incomplete or approximate.
 - **Auto-tags are camera-fact + develop-state only.** On opening a collection,
   two background passes read each frame once and store the results: a metadata
   pass (camera/lens/ISO/shutter/focal/orientation/capture time) and an
-  image-analysis pass (exposure, contrast, clipping, chroma, colour balance,
-  measured from the preview). Tags are *derived on read* from those — camera-fact
+  image-analysis pass (exposure, contrast, clipping, chroma, colour balance:
+  the tone measurement of the 320 px thumbnail, the same numbers the rank
+  reads). Tags are *derived on read* from those — camera-fact
   (`wide`/`tall`, `telephoto`, `low-light`, `night`, …) and develop-state
   (`underexposed`, `flat`, `muted`, `warm-cast`, …), searchable via the MCP
   `search_by_tag`. Two limits: the develop-state tags read the camera JPEG

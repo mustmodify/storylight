@@ -33,7 +33,7 @@ use crate::blown::BlownArea;
 /// `find_blown`).
 pub const CLIP_OF_WHITE: f64 = 0.995;
 
-/// The grid the largest regions are measured on, as [`crate::rgb_for_stats`].
+/// The grid the largest regions are measured on, as [`crate::rgb_for_blown`].
 const GRID: usize = 512;
 
 /// Shares of the image (the raw's crop area), 0..1.

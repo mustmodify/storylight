@@ -47,11 +47,12 @@ Each signal returns a 0..1 sub-score (measured by `analysis::measure`, scored by
 the rubrics in @crates/library/src/rubric/: `SharpnessRamp`, `rubric::tone`;
 the formulas and constants of the table below live there, not in the
 measurement code). The analysis record stores the measurements (sharpness,
-and the tone numbers as `tone_measure`), not these sub-scores (JW,
+and the one tone measurement `stats`, `tone::ImageStats` from the 320 px
+thumbnail, which the develop-state tags read too), not these sub-scores (JW,
 2026-08-30), so they are judged on every read and retuning a rubric changes
 every frame's rank at once, with no decode. (A record written before holds
-the tone sub-scores until the first pass that wants tone replaces them with
-the measurement.) `rank_score` is their weighted sum, then
+512 px stats and the tone sub-scores until the first pass that wants stats
+replaces both with the measurement.) `rank_score` is their weighted sum, then
 scaled to 0.0–4.0 and clamped there (`rank_parts`). That is the README's
 4.0 score scale, but only up to 4.0 / A — the table's 4.3 / A+ ceiling is never
 reached by `rank_score`.
