@@ -86,11 +86,17 @@ pub(crate) struct Measured {
     /// without it is not penalised.
     #[serde(default)]
     pub subjects: Option<crate::subjects::Subjects>,
+    /// The blown area in the raw ([`crate::rawcheck`]): counted on this
+    /// frame's sensor data, inferred from a sibling, or unavailable. Written by
+    /// the raw check chore and by Develop's decode, never by `measure`. Like
+    /// `blown`, added without bumping `ANALYSIS_VERSION`.
+    #[serde(default)]
+    pub raw_blown: Option<crate::rawcheck::RawBlown>,
 }
 
 impl Default for Measured {
     fn default() -> Self {
-        Measured { v: ANALYSIS_VERSION, undecodable: false, sharp: None, stats: None, tone: None, blown: None, subjects: None }
+        Measured { v: ANALYSIS_VERSION, undecodable: false, sharp: None, stats: None, tone: None, blown: None, subjects: None, raw_blown: None }
     }
 }
 
@@ -194,6 +200,26 @@ pub(crate) fn put_subjects(path: &Path, mut s: crate::subjects::Subjects) -> boo
     storylight_ingest::write_atomic(&record_file(path, mtime, len), &bytes).is_ok()
 }
 
+/// Set the frame's raw verdict to `raw` (`None` clears an inferred one). A
+/// verdict from the frame's own raw (measured, or unavailable) is replaced
+/// only by another of those: an inference never overwrites a measurement.
+/// `false` when the file can't be read.
+pub(crate) fn put_raw_blown(path: &Path, raw: Option<crate::rawcheck::RawBlown>) -> bool {
+    use crate::rawcheck::RawBlown;
+    let Some((mtime, len)) = stamp(path) else { return false };
+    let file = record_file(path, mtime, len);
+    let _claim = Claim::take(&file.to_string_lossy());
+    let mut m = read_record(&file).or_else(|| read_record(&old_record_file(path, mtime, len))).unwrap_or_default();
+    let own = |r: &Option<RawBlown>| matches!(r, Some(RawBlown::Measured { .. } | RawBlown::Unavailable));
+    if (own(&m.raw_blown) && !own(&raw)) || m.raw_blown == raw {
+        return true;
+    }
+    m.raw_blown = raw;
+    let _ = fs::create_dir_all(cache_dir());
+    let Ok(bytes) = serde_json::to_vec(&m) else { return false };
+    storylight_ingest::write_atomic(&file, &bytes).is_ok()
+}
+
 /// The stored measurements for `path`, decoding its preview only when
 /// something in `want` is missing. A decode measures everything and stores the
 /// thumbnail too. `path` may be any spelling.
@@ -292,7 +318,7 @@ pub(crate) mod tests {
 
     /// A textured JPEG in its own folder, with the caches pointed at a
     /// throwaway folder too (never the app's).
-    fn frame(name: &str) -> PathBuf {
+    pub(crate) fn frame(name: &str) -> PathBuf {
         static ONCE: std::sync::Once = std::sync::Once::new();
         let root = std::env::temp_dir().join(format!("sl-analysis-test-{}", std::process::id()));
         ONCE.call_once(|| {

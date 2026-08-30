@@ -105,6 +105,15 @@ not rubrics and stay in `lib.rs`. The analysis record keeps the *scored* tone
 sub-scores (`Measured.tone`), so a change to a tone rubric needs
 `ANALYSIS_VERSION` bumped to reach frames already measured.
 
+**Blown area in the raw** (@crates/library/src/rawclip.rs,
+@crates/library/src/rawcheck.rs): the clipped photosites on the raw's sensor
+plane, counted by the raw check chore (frames the preview flags, worst per
+pile and exposure first, siblings inferred) or from Develop's own decode, and
+stored as `Measured.raw_blown`. Measurement stays measurement:
+`rawcheck::blown_for_scoring` chooses the raw's numbers when there are any,
+else the preview's, for the blown rubric, the issue and the rank. Details in
+@docs/app.md, "Blown area in the raw".
+
 **People and faces** (@crates/library/src/subjects.rs, the models through
 @crates/vision): in the same decode, the preview is shrunk once to 1280 px
 upright, RT-DETRv2 finds people and YuNet faces (a tiled YuNet pass when a
