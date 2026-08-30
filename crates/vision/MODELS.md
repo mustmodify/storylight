@@ -52,3 +52,30 @@ is byte-identical was not checked, so `fetch-models.ps1` does not fetch these.
 Excluded on licence: MaskFormer ADE20K exports (`onnx-community/maskformer-*-ade`;
 github.com/facebookresearch/MaskFormer `LICENSE` is CC BY-NC 4.0), SegFormer
 (NVIDIA's non-commercial licence), Sapiens (CC BY-NC 4.0).
+
+## Eye state (2026-08-30)
+
+For the eyes-open reading in the analysis (`storylight_library::subjects`,
+@docs/design/eye-state-trial.md). Google publishes MediaPipe's face models
+only as TFLite files inside the Face Landmarker bundle, so `fetch-models.ps1`
+downloads the bundle and `export-face-mesh.py` (next to this file) converts
+the two models the app uses to ONNX, checking each against TensorFlow Lite's
+interpreter (on 40 real face crops the landmarks agree to 6e-4 px; the
+blendshapes to 2e-6). Licences read from Google's model cards on 2026-08-30.
+
+| File (as saved) | What | Source URL | Bytes | sha256 | Licence |
+|---|---|---|---|---|---|
+| `face_landmarker.task` | MediaPipe Face Landmarker bundle (zip: BlazeFace, Face Mesh V2, Blendshape V2), float16 | https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task | 3,758,596 | `64184e229b263107bc2b804c6625db1341ff2bb731874b0bcc2fe6544e0bc9ff` | Apache-2.0 (model cards: "Model Card MediaPipe Face Mesh V2", "Model Card Blendshape V2", storage.googleapis.com/mediapipe-assets). Training data is Google's own (smartphone captures; in-lab multi-view captures), no third-party dataset terms |
+
+Made locally by `export-face-mesh.py` (tf2onnx 1.17.0, batch fixed to 1).
+Whether a re-export is byte-identical was not checked, so `fetch-models.ps1`
+does not fetch these; run the script after it.
+
+| File | What | Bytes | sha256 |
+|---|---|---|---|
+| `facemesh_v2.onnx` | Face Mesh V2: [1, 256, 256, 3] RGB 0..1 face crop -> 478 landmarks (`Identity`), face logit (`Identity_1`) | 4,921,002 | `8588aa2d432edbc171e8fcdb53d89282bdb63289ce915a2f4d2ed49f97a4b15f` |
+| `blendshapes_v2.onnx` | Blendshape V2: [1, 146, 2] landmarks -> 52 coefficients | 1,882,445 | `bdd004c0a947fe7a868def3f0c64149fe04a899c75da880624e84293c6581078` |
+
+Rejected on licence for eye state: dense-landmark models trained on 300-W or
+InsightFace data (non-commercial research only), and open/closed-eye
+classifiers trained on CEW or MRL Eye (terms unclear; MRL is infrared).

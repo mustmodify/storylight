@@ -28,6 +28,7 @@
 //! with [`provider::Want::Cpu`]).
 
 pub mod ade20k;
+pub mod facemesh;
 pub mod geom;
 pub mod provider;
 pub mod refine;

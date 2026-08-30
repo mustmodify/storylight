@@ -923,3 +923,79 @@ Decided while building it (tonestore's, reversible):
   which boxes are stored. It is versioned (`RULES_VERSION` in the models id, so
   a change re-detects), and storing every box down to a floor instead is a
   bigger change, so it is reported, not changed.
+
+## 2026-08-30 - faces in the rank, eyes, person model optional (facerank session, for JW)
+
+JW's rulings (2026-08-30): face sharpness counts in the RANK, with eyes open
+and blown; weights aren't due, so pick the least-weighting design; keep
+RT-DETR removable; find a GPL-compatible eye model, trial it, integrate only
+if reliable. Built on wt/facerank; the trial is
+@docs/design/eye-state-trial.md. AI calls, each with what would reverse it:
+
+- **Eye model: MediaPipe Face Mesh V2 + Blendshape V2 (Apache-2.0, Google's
+  own training data), converted to ONNX locally** (`export-face-mesh.py`,
+  checked against TFLite). Rejected: classifiers on CEW / MRL Eye (dataset
+  terms unclear), 300-W / InsightFace landmark models (non-commercial).
+  Reverse: remove `facemesh_v2.onnx` / `blendshapes_v2.onnx` from `models/`;
+  everything else keeps working without them.
+- **Integrated, because it never called an open eye closed**: 0 of 20 open
+  eyes in 48 hand-labelled faces (52 drawn, 4 not faces), 11 of 17 closed
+  found (11 of 12 where the mesh could follow the face). **Looking down is NOT
+  separated from closed**: 8 of 11 faces looking down with the lids lowered
+  read as closed, and nothing the models give (look-down, lid opening, a
+  second aligned pass) separates them. So the rubric reads lids, and the
+  `eyes-closed` issue says "lids lowered to look down read the same". JW
+  answered (below): tell them apart by burst and head tilt, built as a second
+  change on the same branch.
+- **Rank: no new weight.** With a judged face, the face's sharpness REPLACES
+  the whole frame's in the 0.60 sharpness slot (log ramp 5..800,
+  `FaceSharpnessRank`; the acceptability ramp's 5..30 would score both test
+  shoots' faces 4 and separate nothing), and the eyes' grade CAPS that
+  sub-score (as blown caps exposure): a blink costs up to 2.4 points. Blown is
+  unchanged (it already caps exposure). Reverse: `rank_parts` in
+  crates/library/src/lib.rs, one block each.
+- **Eyes thresholds**: judged only when Face Mesh is 0.5+ sure of the face;
+  4 up to blink 0.5, 0 from 0.7 (open eyes read 0.01-0.48, lowered or closed
+  lids 0.48-0.81). One eye closed counts (the more-closed eye decides).
+- **RT-DETR optional** (`subjects::ModelSet`): YuNet is the only required
+  model; RT-DETR and the eye pair each switch on what they add. Without
+  RT-DETR: no people listed, no `person`/`people`/`no-people` tags (a frame
+  isn't "nobody" when nobody looked), no subject-blown, nothing penalised; face
+  features, rank and eyes unchanged. `STORYLIGHT_PERSON_DETECTOR=off` runs that
+  configuration with the file present. The tiled face pass's trigger without
+  RT-DETR is "no face found at all" (`TileTrigger::NoFace`). Measured
+  (release `subjects_probe`, 2 workers, models + rules2): on the 55
+  person-trial frames the faces found were identical with and without RT-DETR
+  (Witchy 30: 27 frames with a face, the same tiled face; Gertrude 10, beer
+  choir 10: the same 46 and 58 faces). On all 207 Roadside Flowers frames
+  (no people) the no-face trigger tiled 203 of them and found 0 faces; a tiled
+  frame costs median 47 ms (p90 65). Even so, the whole detection costs less
+  without RT-DETR: median 160 ms a frame against 324 ms with it (RT-DETR
+  alone is ~205 ms), 46 s against 69 s for the shoot.
+- **Eye pass limits**: faces 64 px or taller in the full preview, the 6
+  largest per frame, one ONNX Runtime thread per eye model (on the chore
+  thread, at the lowest priority like every session). Measured cost (release
+  `subjects_probe`, 1 worker so no waiting for the session pair): median
+  21 ms a frame on the Witchy trial frames (one face each), 61 ms on the beer
+  choir (5-6 faces each), 91-99 ms on Gertrude (up to 6 read), so about 15 ms
+  a face for crop + Face Mesh + blendshapes. A frame with no face costs
+  nothing. With 2 workers sharing the one session pair the stage also counts
+  the wait for the pair (up to ~190 ms with RT-DETR on).
+- **Head pitch is stored with the eye reading** (`Eyes.pitch`, degrees from
+  Face Mesh's forehead-to-chin depth) so the burst / head-tilt rule (JW,
+  below) can read it without a second re-measure.
+- **`RULES_VERSION` 1 -> 2**: every stored detection is re-measured once (one
+  more decode per frame the first time the quality chore reaches it; Witchy
+  measured ~420 s for that kind of pass), so eyes and the new id appear
+  everywhere.
+
+JW's rulings on the above (2026-08-30, relayed by the coordinator):
+
+- **`RULES_VERSION` 2: yes**, turn it on and re-check existing photos (one
+  re-measure per frame, once).
+- **The no-face tiling trigger without RT-DETR: accepted** ("I guess that's
+  fine").
+- **Lowered lids vs closed eyes: tell them apart, "use burst and head
+  tilt"**: a blink is brief, a deliberate downward look holds; head pitch as
+  the tiebreaker. Built as a second change after this one landed (its own
+  entry below).
