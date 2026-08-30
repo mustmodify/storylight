@@ -567,6 +567,7 @@
 
   section("develop history", () => {
     currentDevelopPath = "E:/Photography/2026/Shoot/a.cr3";
+    developEditLoaded = true; // a photo whose open has replied
     switchDevelopHistory(currentDevelopPath);
     applyDevelop(null);
     const before = { ...developState };
@@ -889,6 +890,49 @@
       setDevelopTab(tabBefore);
     } catch (e) {
       results.push({ name: "Detail defaults (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
+    // --- a change made while the next photo is still opening (audit DEV-1, #205) --
+    // Opening B puts the panel at defaults until open_image replies with B's
+    // stored edit. A slider move, reset or double-click in that gap used to save
+    // "defaults + that one change" as B's whole edit, wiping its crop and white
+    // balance. Nothing may be saved, or sent to history, for B until its own
+    // edit has been applied.
+    try {
+      const real = CANNED.open_image;
+      let reply;
+      Object.defineProperty(CANNED, "open_image", {
+        configurable: true,
+        enumerable: true,
+        get: () => new Promise((r) => { reply = r; }),
+      });
+      const pathB = "E:/Photography/b-open-wipe.cr3";
+      const opening = loadDevelopPhoto(pathB);
+      const forB = (cmd) => window.__SL_CALLS.filter((c) => c.cmd === cmd && c.args && (c.args.path === pathB || (c.args.payload && c.args.payload.path === pathB)));
+      const nSave = forB("develop_save").length;
+      const nSet = window.__SL_CALLS.filter((c) => c.cmd === "bus_request" && c.args.topic === "develop/set" && c.args.payload.path === pathB).length;
+      // What a slider release / double-click / section reset does.
+      commitUndoSnapshot({ ...developState });
+      developState.exposure = 0.7;
+      saveDevelop();
+      sendGesture();
+      await wait(450);
+      ok("no develop_save for a photo whose edit has not loaded", forB("develop_save").length === nSave, JSON.stringify(forB("develop_save").slice(nSave)));
+      ok("no develop/set for a photo whose edit has not loaded",
+        window.__SL_CALLS.filter((c) => c.cmd === "bus_request" && c.args.topic === "develop/set" && c.args.payload.path === pathB).length === nSet);
+      reply({ ...real, edit: { exposure: 0.7, crop_left: 0.2 } });
+      await opening;
+      ok("the stored edit is applied after the open", developState.exposure === 0.7 && developState.crop_left === 0.2, JSON.stringify([developState.exposure, developState.crop_left]));
+      // Once loaded, edits save again.
+      developState.exposure = 0.9;
+      saveDevelop();
+      await wait(450);
+      ok("after the open replies, a change is saved", forB("develop_save").length === nSave + 1);
+      const saved = forB("develop_save").pop();
+      ok("...and keeps the crop", saved && saved.args.edit.crop_left === 0.2);
+      Object.defineProperty(CANNED, "open_image", { configurable: true, enumerable: true, writable: true, value: real });
+    } catch (e) {
+      results.push({ name: "change during open (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
     // --- one import per group, even across a re-render ---------------------

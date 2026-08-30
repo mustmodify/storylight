@@ -1570,13 +1570,20 @@ function buildDevelopPanel() {
 
 let currentDevelopPath = null;
 let saveTimer = null;
+/// True once the current photo's stored edit has been applied to the panel.
+/// Opening a photo puts the sliders at defaults until open_image replies with
+/// its edit; a save or history entry made in that gap would store "defaults +
+/// that one change" as the photo's whole edit, wiping its crop and white
+/// balance (audit DEV-1). While false, nothing is saved or sent for the photo.
+let developEditLoaded = false;
 
 function saveDevelop() {
-  if (!currentDevelopPath) return;
+  if (!currentDevelopPath || !developEditLoaded) return;
   clearTimeout(saveTimer);
   const path = currentDevelopPath;
   saveTimer = setTimeout(() => {
     saveTimer = null;
+    if (!developEditLoaded || path !== currentDevelopPath) return;
     invoke("develop_save", { path, edit: { ...developState } }).catch((e) =>
       slog(`develop_save failed: ${e}`, "warn")
     );
@@ -1596,7 +1603,7 @@ function flushDevelopSave() {
   if (!saveTimer) return;
   clearTimeout(saveTimer);
   saveTimer = null;
-  if (currentDevelopPath) {
+  if (currentDevelopPath && developEditLoaded) {
     invoke("develop_save", { path: currentDevelopPath, edit: { ...developState } }).catch(() => {});
   }
 }
@@ -1655,8 +1662,8 @@ let gestureTimer = null;
 function sendGesture() {
   clearTimeout(gestureTimer);
   gestureTimer = null;
-  if (!gestureBefore || !historyPath) {
-    gestureBefore = null;
+  if (!gestureBefore || !historyPath || !developEditLoaded) {
+    gestureBefore = null; // a change made before the photo's edit loaded is dropped
     return;
   }
   const payload = { path: historyPath, before: gestureBefore, after: { ...developState }, actor: "user" };
