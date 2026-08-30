@@ -23,11 +23,10 @@ This is a queue, not a log.
 
 - **A failed timestamp on a copy fails the frame** (audit-fixer session,
   2026-08-30). **DECIDED: keep it** (JW, relayed by the Code Reviewer session,
-  2026-08-30; not heard directly by the session that records this). His
-  reasoning: if setting the timestamp fails it will fail for every frame, so it
-  is noticed at once, and a visible failure beats a quietly unverified import.
-  The alternative that was weighed (a failed flush stays fatal, a failed
-  timestamp only warns) is not adopted. No code change: `flush_and_stamp` in
+  2026-08-30; not heard directly by the session that records this). His words,
+  as relayed: *"If it fails, presumably it will fail for all. Ignore."* The
+  alternative that was weighed (a failed flush stays fatal, a failed timestamp
+  only warns) is not adopted. No code change: `flush_and_stamp` in
   `crates/ingest/src/lib.rs`. Delete this entry once reviewed.
 - **Delete from card no longer compares the record's content hash** (same
   session). Why: it is a hash of the card's filenames, so after a partial
