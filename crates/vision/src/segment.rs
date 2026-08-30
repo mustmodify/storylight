@@ -59,14 +59,14 @@ pub enum Scores {
 }
 
 /// Per-group soft masks from a `[classes, h, w]` score tensor: at each pixel,
-/// the probabilities (softmax of logits, or the probabilities as given) of
-/// the group's classes, summed. `group_of[c]` names class `c`'s group.
+/// the probabilities (softmax of logits, or each class's share of the
+/// scores' total) of the group's classes, summed. `group_of[c]` names class `c`'s group.
 pub fn group_probs(scores: &[f32], classes: usize, w: usize, h: usize, kind: Scores, group_of: &[Option<usize>], groups: usize) -> Vec<Map> {
     let plane = w * h;
     let mut out: Vec<Map> = (0..groups).map(|_| Map::new(w, h, 0.0)).collect();
     let mut p = vec![0f32; classes];
     for i in 0..plane {
-        let mut total = 1.0f32;
+        let mut total: f32;
         match kind {
             Scores::Logits => {
                 let mut m = f32::NEG_INFINITY;
@@ -80,8 +80,16 @@ pub fn group_probs(scores: &[f32], classes: usize, w: usize, h: usize, kind: Sco
                 }
             }
             Scores::Probs => {
+                // Mask2Former's per-class scores are sums over queries and
+                // can total more or less than 1; each class's share is what
+                // its post-processing compares (it takes the argmax).
+                total = 0.0;
                 for c in 0..classes {
-                    p[c] = scores[c * plane + i];
+                    p[c] = scores[c * plane + i].max(0.0);
+                    total += p[c];
+                }
+                if total <= 0.0 {
+                    total = 1.0;
                 }
             }
         }
@@ -260,11 +268,13 @@ mod tests {
     }
 
     #[test]
-    fn group_probs_takes_probabilities_as_given_and_skips_ungrouped_classes() {
-        let probs = vec![0.2, 0.1, /**/ 0.3, 0.0, /**/ 0.4, 0.5];
+    fn group_probs_shares_out_probabilities_and_skips_ungrouped_classes() {
+        // Pixel 0 sums to 0.9, pixel 1 to 1.8 (query sums can exceed 1).
+        let probs = vec![0.2, 0.6, /**/ 0.3, 0.0, /**/ 0.4, 1.2];
         let group_of = [Some(0), None, Some(0)];
         let g = group_probs(&probs, 3, 2, 1, Scores::Probs, &group_of, 1);
-        assert!((g[0].v[0] - 0.6).abs() < 1e-6 && (g[0].v[1] - 0.6).abs() < 1e-6, "{:?}", g[0].v);
+        assert!((g[0].v[0] - 0.6 / 0.9).abs() < 1e-6, "{:?}", g[0].v);
+        assert!((g[0].v[1] - 1.0).abs() < 1e-6, "{:?}", g[0].v);
     }
 
     #[test]

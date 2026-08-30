@@ -6,9 +6,12 @@
 //! each model's masks with the guided filter, and writes, under `--out`:
 //!
 //! - `crops/<group>_<frame>_<n>_<kind>.jpg`: 100%-pixel crops of the frame's
-//!   hardest edges (leaves against sky, hair, dress against foliage, water,
-//!   building against sky), one cell per model / refinement, the selected
-//!   region tinted magenta;
+//!   hardest edges (leaves against sky, the upper person (head, hair, arms), dress against foliage, water,
+//!   building against sky), one cell per model / refinement (`+gf`: the
+//!   fast guided filter at the 2048 px working size; `+gff`: the guided
+//!   filter at full resolution over the crop; `+key`, sky only: a colour key
+//!   inside the mask, then that filter), the selected region shown and
+//!   the rest dark blue;
 //! - `frames/<group>_<frame>_<variant>.jpg`: each variant's mask over the
 //!   whole frame, coloured by group (sky blue, foliage green, person pink,
 //!   water cyan, building orange, ground brown);
@@ -18,7 +21,7 @@
 //! cargo run --release -p storylight-vision --example mask_trial -- \
 //!     [--list FILE] [--models DIR] [--out DIR] [--providers cpu,gpu]
 //!     [--only b1,l2,m2f,brn_lite,brn] [--limit N] [--bench 3] [--strict-gpu]
-//!     [--crop 384] [--gf-radius 16] [--gf-eps 0.001] [--gf-work 2048]
+//!     [--crop 512] [--gf-radius 16] [--gf-eps 0.001] [--gf-work 2048]
 //!
 //! The first provider makes the images and coverage; later providers only
 //! time the models and report how far their coverage differs from the
@@ -41,7 +44,6 @@ use storylight_vision::tile::{grid, Rect, Stitch};
 use storylight_vision::{describe_io, Timing};
 
 const PERSON: usize = 2;
-const TINT: [f32; 3] = [255.0, 0.0, 255.0];
 
 struct Args {
     list: PathBuf,
@@ -54,6 +56,12 @@ struct Args {
     strict_gpu: bool,
     crop: u32,
     gf: Guided,
+    /// The full-resolution guided filter shown in the crops (`+gff`).
+    gff_radius: usize,
+    gff_eps: f32,
+    /// The colour key before the full-resolution filter (`+key`, sky only).
+    key_radius: usize,
+    key_sigma: f32,
 }
 
 fn parse_args() -> Result<Args> {
@@ -68,8 +76,12 @@ fn parse_args() -> Result<Args> {
         limit: usize::MAX,
         bench: 3,
         strict_gpu: false,
-        crop: 384,
+        crop: 512,
         gf: Guided { radius: 16, eps: 1e-3, work_long: 2048 },
+        gff_radius: 8,
+        gff_eps: 1e-4,
+        key_radius: 128,
+        key_sigma: 0.1,
     };
     let mut it = std::env::args().skip(1);
     while let Some(k) = it.next() {
@@ -87,6 +99,10 @@ fn parse_args() -> Result<Args> {
             "--gf-radius" => a.gf.radius = v()?.parse()?,
             "--gf-eps" => a.gf.eps = v()?.parse()?,
             "--gf-work" => a.gf.work_long = v()?.parse()?,
+            "--gff-radius" => a.gff_radius = v()?.parse()?,
+            "--gff-eps" => a.gff_eps = v()?.parse()?,
+            "--key-radius" => a.key_radius = v()?.parse()?,
+            "--key-sigma" => a.key_sigma = v()?.parse()?,
             _ => anyhow::bail!("unknown argument {k}"),
         }
     }
@@ -326,6 +342,26 @@ fn sample_window(m: &Map, fw: u32, fh: u32, x0: u32, y0: u32, cw: u32, ch: u32) 
     out
 }
 
+/// The raw mask `m` refined by the guided filter at full resolution over a
+/// window: the window plus a margin (the filter is local, so the result
+/// inside the window is what a whole-frame run would give).
+fn full_res_gf(m: &Map, full: &RgbImage, x0: u32, y0: u32, cw: u32, ch: u32, r: usize, eps: f32, key: Option<(usize, f32)>) -> Map {
+    let margin = 2 * r as u32 + 2 + key.map(|k| k.0 as u32).unwrap_or(0);
+    let ex0 = x0.saturating_sub(margin);
+    let ey0 = y0.saturating_sub(margin);
+    let ex1 = (x0 + cw + margin).min(full.width());
+    let ey1 = (y0 + ch + margin).min(full.height());
+    let img = imageops::crop_imm(full, ex0, ey0, ex1 - ex0, ey1 - ey0).to_image();
+    let mut p = sample_window(m, full.width(), full.height(), ex0, ey0, ex1 - ex0, ey1 - ey0);
+    if let Some((kr, sigma)) = key {
+        p = storylight_vision::refine::colour_key(&img, &p, kr, sigma);
+    }
+    let q = storylight_vision::refine::guided_filter(&img, &p, r, eps);
+    let (ox, oy) = ((x0 - ex0) as usize, (y0 - ey0) as usize);
+    let v = (0..ch as usize).flat_map(|y| (0..cw as usize).map(move |x| (x, y))).map(|(x, y)| q.at(ox + x, oy + y)).collect();
+    Map { w: cw as usize, h: ch as usize, v }
+}
+
 fn window(v: &Variant, g: usize, guide: &Guide, full: &RgbImage, x0: u32, y0: u32, cw: u32, ch: u32) -> Option<Map> {
     match v.groups.get(g)?.as_ref()? {
         Src::Raw(m) => Some(sample_window(m, full.width(), full.height(), x0, y0, cw, ch)),
@@ -353,11 +389,15 @@ fn save_jpeg(img: &RgbImage, path: &Path) -> Result<()> {
     Ok(())
 }
 
-fn tint(photo: &RgbImage, m: &Map, colour: [f32; 3], strength: f32) -> RgbImage {
+/// The photo where the mask selects it, and darkened to a dim blue where it
+/// doesn't: a leak shows as photo where it shouldn't be (a branch visible
+/// inside a sky selection), a bite as dark where the photo should be.
+fn shade(photo: &RgbImage, m: &Map) -> RgbImage {
+    const DIM: [f32; 3] = [10.0, 14.0, 40.0];
     RgbImage::from_fn(photo.width(), photo.height(), |x, y| {
-        let a = m.at(x as usize, y as usize).clamp(0.0, 1.0) * strength;
+        let a = m.at(x as usize, y as usize).clamp(0.0, 1.0);
         let p = photo.get_pixel(x, y).0;
-        Rgb([0, 1, 2].map(|c| (p[c] as f32 * (1.0 - a) + colour[c] * a) as u8))
+        Rgb([0, 1, 2].map(|c| (p[c] as f32 * a + DIM[c] * (1.0 - a)) as u8))
     })
 }
 
@@ -478,7 +518,28 @@ fn pick_crops(refm: &[Option<Map>], win: usize) -> Vec<CropPick> {
     let (sky, fol, per, wat, bld) = (0, 1, 2, 3, 4);
     let mut picks: Vec<CropPick> = Vec::new();
     let means = |g: usize| get(g).map(|m| window_means(m, win));
-    let (ms, mf, mp, mw, mb) = (means(sky), means(fol), means(per), means(wat), means(bld));
+    let (ms, mf, mp) = (means(sky), means(fol), means(per));
+    // Boundary density: the share of a window's pixels where the group's
+    // mask crosses 0.5 between a pixel and its right or lower neighbour.
+    let edges = |g: usize| {
+        get(g).map(|m| {
+            let e = Map {
+                w: m.w,
+                h: m.h,
+                v: (0..m.h)
+                    .flat_map(|y| (0..m.w).map(move |x| (x, y)))
+                    .map(|(x, y)| {
+                        let here = m.at(x, y) > 0.5;
+                        let right = x + 1 < m.w && (m.at(x + 1, y) > 0.5) != here;
+                        let down = y + 1 < m.h && (m.at(x, y + 1) > 0.5) != here;
+                        if right || down { 1.0 } else { 0.0 }
+                    })
+                    .collect(),
+            };
+            window_means(&e, win)
+        })
+    };
+    let (es, ep, ew, eb) = (edges(sky), edges(per), edges(wat), edges(bld));
     // The person's vertical extent (rows with any pixel over 0.5).
     let person_rows = get(per).map(|m| {
         let rows: Vec<usize> = (0..m.h).filter(|&y| (0..m.w).any(|x| m.at(x, y) > 0.5)).collect();
@@ -488,7 +549,7 @@ fn pick_crops(refm: &[Option<Map>], win: usize) -> Vec<CropPick> {
         let mut top: Option<(usize, f32)> = None;
         for k in 0..n {
             if let Some(s) = score(k) {
-                if s > 0.04 && top.is_none_or(|(_, b)| s > b) {
+                if s > 0.002 && top.is_none_or(|(_, b)| s > b) {
                     top = Some((k, s));
                 }
             }
@@ -502,17 +563,17 @@ fn pick_crops(refm: &[Option<Map>], win: usize) -> Vec<CropPick> {
     let n = grid_of.len();
     let at = |k: usize| (grid_of[k].0, grid_of[k].1);
     let v = |m: &Option<Vec<(usize, usize, f32)>>, k: usize| m.as_ref().map(|m| m[k].2);
-    best("sky-leaves", sky, &|k| Some(v(&ms, k)? * v(&mf, k)?), n, &at);
+    let some = |m: &Option<Vec<(usize, usize, f32)>>, k: usize| v(m, k).filter(|&p| p > 0.1);
+    best("sky-leaves", sky, &|k| some(&mf, k).and(some(&ms, k)).and(v(&es, k)), n, &at);
     if let Some((top, bottom)) = person_rows {
         let hgt = bottom.saturating_sub(top).max(1);
         let centre_y = |k: usize| grid_of[k].1 + win / 2;
         best(
-            "hair",
+            "upper-person",
             per,
             &|k| {
                 let cy = centre_y(k);
-                let p = v(&mp, k)?;
-                (cy >= top && cy <= top + hgt * 35 / 100).then_some(p * (1.0 - p))
+                (cy >= top && cy <= top + hgt * 35 / 100).then_some(v(&ep, k)?)
             },
             n,
             &at,
@@ -522,14 +583,14 @@ fn pick_crops(refm: &[Option<Map>], win: usize) -> Vec<CropPick> {
             per,
             &|k| {
                 let cy = centre_y(k);
-                (cy > top + hgt * 40 / 100 && cy <= bottom).then_some(v(&mp, k)? * v(&mf, k)?)
+                (cy > top + hgt * 40 / 100 && cy <= bottom && some(&mf, k).is_some() && some(&mp, k).is_some()).then_some(v(&ep, k)?)
             },
             n,
             &at,
         );
     }
-    best("water", wat, &|k| v(&mw, k).map(|p| p * (1.0 - p)), n, &at);
-    best("building-sky", bld, &|k| Some(v(&mb, k)? * v(&ms, k)?), n, &at);
+    best("water", wat, &|k| v(&ew, k), n, &at);
+    best("building-sky", bld, &|k| some(&ms, k).and(v(&eb, k)), n, &at);
     picks.sort_by(|a, b| b.score.total_cmp(&a.score));
     let mut kept: Vec<CropPick> = Vec::new();
     for p in picks {
@@ -581,6 +642,8 @@ fn main() -> Result<()> {
     let mut decode_ms = Vec::new();
     let mut shrink_ms = Vec::new();
     let mut full_apply_ms = Vec::new();
+    let mut gff_ms_per_mp: Vec<f64> = Vec::new();
+    let mut key_ms_per_mp: Vec<f64> = Vec::new();
     let mut first_cov: BTreeMap<(String, String, usize), f32> = BTreeMap::new();
     let mut disagreements: Vec<String> = Vec::new();
     let mut sheets: BTreeMap<String, Vec<(String, RgbImage)>> = BTreeMap::new();
@@ -739,18 +802,40 @@ fn main() -> Result<()> {
                 let photo = imageops::crop_imm(&full, x0, y0, side, side).to_image();
                 let mut cells = vec![("photo 100%".to_string(), photo.clone())];
                 let order: &[&str] = if p.target == PERSON {
-                    &["b1", "b1+gf", "b1t", "l2", "l2+gf", "m2f", "m2f+gf", "brn_lite", "brn_lite+gf", "brn", "brn+gf"]
+                    &["b1", "b1+gf", "b1+gff", "b1t", "l2", "l2+gf", "l2+gff", "m2f", "m2f+gf", "m2f+gff", "brn_lite", "brn_lite+gf", "brn_lite+gff", "brn", "brn+gf", "brn+gff"]
                 } else {
-                    &["b1", "b1+gf", "b1t", "l2", "l2+gf", "m2f", "m2f+gf"]
+                    &["b1", "b1+gf", "b1+gff", "b1+key", "b1t", "l2", "l2+gf", "l2+gff", "l2+key", "m2f", "m2f+gf", "m2f+gff", "m2f+key"]
                 };
                 for &vn in order {
+                    let (gff, key) = (vn.strip_suffix("+gff"), vn.strip_suffix("+key"));
+                    if key.is_some() && p.target != 0 {
+                        continue; // the colour key is for sky only
+                    }
+                    if let Some(base) = gff.or(key) {
+                        let raw = variants.iter().find(|v| v.name == base).and_then(|v| match v.groups.get(p.target) {
+                            Some(Some(Src::Raw(m))) => Some(m),
+                            _ => None,
+                        });
+                        if let Some(m) = raw {
+                            let t = Instant::now();
+                            let q = full_res_gf(m, &full, x0, y0, side, side, a.gff_radius, a.gff_eps, key.map(|_| (a.key_radius, a.key_sigma)));
+                            let mp = (side as f64 + 4.0 * a.gff_radius as f64 + 4.0).powi(2) / 1e6;
+                            if key.is_some() {
+                                key_ms_per_mp.push(ms(t) / mp);
+                            } else {
+                                gff_ms_per_mp.push(ms(t) / mp);
+                            }
+                            cells.push((vn.to_string(), shade(&photo, &q)));
+                        }
+                        continue;
+                    }
                     if let Some(v) = variants.iter().find(|v| v.name == vn) {
                         if let Some(m) = window(v, p.target, &guide, &full, x0, y0, side, side) {
-                            cells.push((vn.to_string(), tint(&photo, &m, TINT, 0.7)));
+                            cells.push((vn.to_string(), shade(&photo, &m)));
                         }
                     }
                 }
-                let title = format!("{group} {name}  {} ({} mask, magenta = selected)  at ({x0},{y0}) of {}x{}", p.kind, GROUPS[p.target].name, full.width(), full.height());
+                let title = format!("{group} {name}  {} ({} mask: selected shown, the rest dark blue)  at ({x0},{y0}) of {}x{}", p.kind, GROUPS[p.target].name, full.width(), full.height());
                 let img = panel(&cells, 4, &title, &font);
                 let file = crops_dir.join(format!("{group}_{name}_{}_{}.jpg", ci + 1, p.kind));
                 save_jpeg(&img, &file)?;
@@ -775,6 +860,16 @@ fn main() -> Result<()> {
     writeln!(summary, "shrink to working size (CPU): median {m:.0} ms")?;
     let (m, _, p90) = stats(&mut full_apply_ms);
     writeln!(summary, "guided filter, one mask applied at full resolution (CPU): median {m:.0} ms, p90 {p90:.0}")?;
+    let (m, _, _) = stats(&mut gff_ms_per_mp);
+    writeln!(
+        summary,
+        "full-resolution guided filter (+gff, radius {}, eps {}), CPU, one thread: median {m:.0} ms per megapixel (a 45 MP frame: ~{:.1} s per mask)",
+        a.gff_radius,
+        a.gff_eps,
+        m * 45.0 / 1000.0
+    )?;
+    let (m, _, _) = stats(&mut key_ms_per_mp);
+    writeln!(summary, "colour key + full-resolution guided filter (+key, radius {}, sigma {}), CPU, one thread: median {m:.0} ms per megapixel (45 MP: ~{:.1} s)", a.key_radius, a.key_sigma, m * 45.0 / 1000.0)?;
     writeln!(summary, "\nguided filter coefficients, all present groups of one model (CPU), median ms:")?;
     for (v, t) in refine_times.iter_mut() {
         let (m, _, _) = stats(t);

@@ -163,6 +163,57 @@ fn apply(i: &[Map; 3], a: &[Map; 3], b: &Map) -> Map {
     Map { w: b.w, h: b.h, v }
 }
 
+/// A colour key inside a mask, for a region of one even, bright colour (a
+/// sky): each pixel keeps its mask value in proportion to how close its
+/// colour is to the local sky colour, falling off as a Gaussian of the RGB
+/// distance (0..1 per channel) with spread `sigma`.
+///
+/// The local sky colour is a weighted mean over a `(2 radius + 1)` window.
+/// A model's sky mask often covers branches and leaves too, so a plain
+/// mask-weighted mean is a sky-and-branch grey that matches neither; instead
+/// the first estimate weights each pixel by its mask value squared times its
+/// brightness to the fourth (the sky is usually the brightest thing near
+/// it), and two re-estimates weight by mask squared times the key so far
+/// (spread `2 sigma`, then `sigma`), which settles on the sky's colour.
+///
+/// This is what the guided filter can't do: where the model says "all sky"
+/// over a patch that has twigs or leaves in it, the mask is flat, so there is
+/// no edge to move; the key removes what isn't sky-coloured. Where the window
+/// holds too little weight (an average under 0.01), the mask is kept as is.
+pub fn colour_key(img: &RgbImage, p: &Map, radius: usize, sigma: f32) -> Map {
+    let (w, h) = (p.w, p.h);
+    let planes = rgb_planes(img);
+    let reference = |weight: &[f32]| -> (Map, [Map; 3]) {
+        let mw = box_mean(&Map { w, h, v: weight.to_vec() }, radius);
+        let refs = [0, 1, 2].map(|c| box_mean(&Map { w, h, v: planes[c].v.iter().zip(weight).map(|(a, b)| a * b).collect() }, radius));
+        (mw, refs)
+    };
+    let key = |mw: &Map, refs: &[Map; 3], s: f32| -> Vec<Option<f32>> {
+        (0..w * h)
+            .map(|k| {
+                if mw.v[k] < 0.01 {
+                    return None;
+                }
+                let d2: f32 = (0..3).map(|c| (planes[c].v[k] - refs[c].v[k] / mw.v[k]).powi(2)).sum();
+                Some((-d2 / (2.0 * s * s)).exp())
+            })
+            .collect()
+    };
+    let mut weight: Vec<f32> = (0..w * h)
+        .map(|k| {
+            let luma = 0.299 * planes[0].v[k] + 0.587 * planes[1].v[k] + 0.114 * planes[2].v[k];
+            p.v[k] * p.v[k] * luma.powi(4)
+        })
+        .collect();
+    for s in [2.0 * sigma, sigma] {
+        let (mw, refs) = reference(&weight);
+        let keyed = key(&mw, &refs, s);
+        weight = (0..w * h).map(|k| p.v[k] * p.v[k] * keyed[k].unwrap_or(0.0)).collect();
+    }
+    let (mw, refs) = reference(&weight);
+    let keyed = key(&mw, &refs, sigma);
+    Map { w, h, v: (0..w * h).map(|k| keyed[k].map_or(p.v[k], |kv| p.v[k] * kv)).collect() }
+}
 /// The working size for a `w` x `h` photo: long side `long` (never larger
 /// than the photo).
 pub fn work_size(w: u32, h: u32, long: u32) -> (u32, u32) {
@@ -289,6 +340,23 @@ mod tests {
         assert_eq!(x, 49, "the refined mask's step sits on the photo's edge (49 -> 50)");
         assert!(step > 0.35, "and is sharp: {step}");
         assert!(q.at(10, 8) < 0.02 && q.at(118, 8) > 0.98, "{} {}", q.at(10, 8), q.at(118, 8));
+    }
+
+    /// Sky with a 2 px dark twig across it, and a mask that says "all sky"
+    /// (as a low-resolution model does): the guided filter has no edge in
+    /// the mask to move, the colour key removes the twig.
+    #[test]
+    fn colour_key_removes_a_twig_the_mask_calls_sky() {
+        let img = RgbImage::from_fn(64, 64, |x, _| if x == 30 || x == 31 { image::Rgb([70, 60, 50]) } else { image::Rgb([200, 215, 235]) });
+        let p = Map::new(64, 64, 1.0);
+        let gf = guided_filter(&img, &p, 8, 1e-4);
+        assert!(gf.at(30, 32) > 0.9, "the guided filter keeps the twig: {}", gf.at(30, 32));
+        let k = colour_key(&img, &p, 12, 0.1);
+        assert!(k.at(30, 32) < 0.05 && k.at(31, 10) < 0.05, "twig keyed out: {} {}", k.at(30, 32), k.at(31, 10));
+        assert!(k.at(10, 32) > 0.9 && k.at(50, 5) > 0.9, "sky kept: {} {}", k.at(10, 32), k.at(50, 5));
+        // Where the window holds too little of the mask, it is kept as is.
+        let p2 = Map::new(64, 64, 0.1);
+        assert_eq!(colour_key(&img, &p2, 4, 0.1).at(30, 32), 0.1);
     }
 
     #[test]
