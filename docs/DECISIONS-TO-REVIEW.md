@@ -745,6 +745,7 @@ CONTRIBUTING 1-2.
   relay reads one reply per request), so a session sees the dev tools only if
   dev mode was on when it started, as JW allowed. The relay's
   while-the-app-is-down list leaves the `dev_` tools out.
+
 ## 2026-08-30 - masking trial (masktrial session, for JW)
 
 AI recommendations from @docs/design/masking-trial.md (31 real frames, crops
