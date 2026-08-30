@@ -1022,7 +1022,7 @@ async function confirmDelete(g) {
     alert("Storylight only deletes originals after a verified import.");
     return;
   }
-  if (deletingFromCard) return; // the check takes a while; a second click must not start another
+  if (deletingFromCard.has(g.key)) return; // the check takes a while; a second click must not start another
   const ok = await askUser(
     `Delete from the card the photos that have an identical copy at:\n${g.imported.destination}\n\n` +
       `Each is compared with its copy first, which can take a few minutes for a full card. ` +
@@ -1031,7 +1031,7 @@ async function confirmDelete(g) {
     { title: "Delete from card", okLabel: "Delete from card", cancelLabel: "Keep them" }
   );
   if (!ok) return;
-  deletingFromCard = true;
+  deletingFromCard.add(g.key);
   try {
     const r = await invoke("ingest_delete_from_card", { key: g.key, shots: g.shots });
     alert(deleteSummary(r));
@@ -1039,11 +1039,12 @@ async function confirmDelete(g) {
   } catch (e) {
     alert(`Not deleted: ${e}`);
   } finally {
-    deletingFromCard = false;
+    deletingFromCard.delete(g.key);
   }
 }
 
-let deletingFromCard = false;
+/// Events whose delete is running (one at a time per event; another event may go).
+const deletingFromCard = new Set();
 
 // ------------------------------------------------------------------ settings
 
@@ -1053,7 +1054,7 @@ function deleteSummary(r) {
   const list = (names) => names.slice(0, 5).join(", ") + (names.length > 5 ? `, and ${names.length - 5} more` : "");
   let msg = `Deleted ${r.deleted} files from the card.`;
   if (r.missing.length)
-    msg += `\n\nKept ${r.missing.length} on the card, because no identical copy was found in the imported folder: ${list(r.missing)}. They are still on the card; import them again to copy them.`;
+    msg += `\n\nKept ${r.missing.length} on the card, because there is no identical copy of them in the imported folder: ${list(r.missing)}. They were left on the card.`;
   if ((r.not_on_card || []).length)
     msg += `\n\nSkipped ${r.not_on_card.length} that are not on a card: ${list(r.not_on_card)}.`;
   if (r.failed.length) msg += `\n\nCould not remove ${r.failed.length} from the card: ${list(r.failed)}.`;

@@ -13,6 +13,14 @@ This is a queue, not a log.
 
 ## Decided by a session, for JW to review
 
+- **`ingest_relink` runs off the window thread** (audit-fixer session,
+  2026-08-30). It was on the synchronous list for "catalog write, order
+  matters", but it now looks up the event's card (a probe of every lettered
+  drive, which can stall on a disconnected mapped drive), and the order of two
+  relinks of one event is not a real concern: it is a deliberate dialog action.
+  Reverse: restore the entry in `app/src-tauri/src/sync_commands.rs` and move
+  the card probe out of the command.
+
 - **A failed timestamp on a copy fails the frame, for now** (audit-fixer
   session, 2026-08-30; RECOMMENDATION: change it). Why now: the audit asked
   that `set_modified` errors stop being ignored. Risk: FAT, exFAT and SMB

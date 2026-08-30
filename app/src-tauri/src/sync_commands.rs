@@ -36,7 +36,6 @@ const ALLOWED: &[(&str, &str)] = &[
     ("develop_save", "catalog write, order matters: TODO #166(d)"),
     ("ingest_save_settings", "catalog write, order matters: TODO #166(d)"),
     ("ingest_set_name", "catalog write, order matters: TODO #166(d)"),
-    ("ingest_relink", "catalog write, order matters: TODO #166(d)"),
     ("record_recent_collection", "catalog write, order matters: TODO #166(d)"),
     ("record_recent_photo", "catalog write, order matters: TODO #166(d)"),
     ("keymap_set", "catalog write, order matters: TODO #166(d)"),
