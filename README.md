@@ -352,7 +352,9 @@ in it comes from a real mistake. In short:
 
 - **Work in a worktree** (`C:\Users\jw\storylight-wt\<name>`, branch
   `wt/<name>`), never in the main checkout. The first build there is cold
-  (~13 min).
+  (~13 min). Builds go through **sccache** (the repo's `.cargo/config.toml`);
+  if cargo says it can't execute `sccache`, install it with
+  `cargo install --locked sccache --no-default-features`.
 - **Coordinate through the dev tools** when dev mode is on: todos (they
   replaced TODO.md; @TODO.md says how to list them), claims, status and the
   build lease. `chat.txt` is the fallback for merges and hot files. Treat

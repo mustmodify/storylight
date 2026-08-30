@@ -559,24 +559,72 @@ AI recommendations from the trial in @docs/design/person-detection-trial.md
 
 JW's rulings (dev mode off by default, the `dev_` tools and their rules, the
 todo store replacing TODO.md, worktrees in `C:\Users\jw\storylight-wt`) are in
-CONTRIBUTING 1-2. These are the calls I made inside them:
+CONTRIBUTING 1-2.
 
-- **sccache is installed but NOT switched on.** Measured on this machine,
+**DECIDED by JW (2026-08-29), recorded by devfollowup:**
+
+- **sccache is ON** (JW: "No, we will forget to turn it on"). The repo's
+  `.cargo/config.toml` sets `[build] rustc-wrapper = "sccache"`, committed,
+  so every worktree and session uses it. devmode measured
   `cargo test -j 2 --no-run -p storylight -p storylight-mcp`: empty cache
-  662 s; same worktree, fresh `target/`, warm cache 300 s (88% hits); **a
-  fresh worktree, warm cache: 629 s, 0 hits.** sccache 0.18 puts rustc's
-  working directory in every key, and cargo runs rustc from the workspace
-  root, so nothing crosses worktrees, which was the point (its
-  `SCCACHE_BASEDIRS` only applies to C/C++). Turning it on would add a
-  server and a 10 GiB-capped cache for the rare same-worktree rebuild. (A
-  no-sccache cold build in my worktree earlier took 1234 s, under other
-  load, so cold times on this machine vary by ~2x.) Reverse: add
-  `[build] rustc-wrapper = "sccache"` to a repo `.cargo/config.toml`, worth it
-  if a later sccache can normalise the cwd. Installed: `sccache 0.18.0`
-  (`--no-default-features`, local disk only) and `cargo-sweep 0.8.0`, both
-  `cargo install --locked` into `C:\Users\jw\.cargo\bin`; no env or config
-  set. Its cache from the measurement (1 GiB) is at
-  `C:\Users\jw\AppData\Local\Mozilla\sccache\cache`; delete it freely.
+  662 s, same worktree with a fresh `target/` 300 s (88% hits), a fresh
+  worktree 629 s with 0 hits (it put this down to rustc's working directory
+  being in the key). **But devfollowup's first build in its brand-new
+  worktree, against that same cache, got 312 hits and 149 misses (68%),
+  `cargo test -j 2 --no-fail-fast -p storylight -p storylight-mcp` in 529 s
+  including the tests** (sccache-skipped: 114 crate-type, i.e. proc-macros
+  and bins, 8 incremental). Why the two fresh worktrees differ is not
+  known; the docs now say a new worktree may or may not get hits.
+  Checked before landing (devfollowup): a cold server starts
+  on the first rustc call, and two builds started together with no server
+  running both succeed and share one server (3 of 3 tries); a missing
+  sccache stops cargo with "could not execute process `sccache rustc -vV`
+  (never executed) ... program not found", and the install command is in
+  CONTRIBUTING 1, README and docs/app.md; `RUSTC_WRAPPER=""` builds without
+  it. `CARGO_INCREMENTAL` is left alone. The 1 GiB measurement cache at
+  `C:\Users\jw\AppData\Local\Mozilla\sccache\cache` is now the live cache.
+  **Cache cap: sccache's default 10 GiB, not set** (devfollowup's call): it
+  evicts oldest first, a cold workspace build adds about 1-1.5 GiB, so it
+  holds the last several worktrees' dependencies, and C: has ~250 GB free;
+  a cap would have to be `SCCACHE_CACHE_SIZE` in the environment of whichever
+  build starts the server, which no config file can guarantee. Reverse:
+  set `SCCACHE_CACHE_SIZE` as a user environment variable and run
+  `sccache --stop-server`.
+- **A waiting build lease times out after an hour without a check-in**, as
+  the final state `timed_out`, listed by `dev_list_build_lease {all:true}`
+  and never promoted. Built by devfollowup; its own calls inside the ruling
+  are in the next list.
+- **One active claim per todo stays**: a second agent claiming a claimed todo
+  is refused and told who has it.
+- **The dev store stays un-backed-up** (`storylight-dev.sqlite` in `.git`;
+  the export is `dev_list_todo {status:'all', format:'markdown'}`).
+- **`scripts/build.ps1` keeps stopping the app before it builds**, for now.
+
+**devfollowup's calls inside the lease ruling (2026-08-29):**
+
+- **Checking in is any `dev_` call that names the lease's agent as its
+  `agent`**: creating or updating the lease, `dev_list_build_lease {agent}`
+  (the poll a waiting session already makes; `agent` was added to it for
+  this), a status, a claim, a schema claim. `dev_list_status` and
+  `dev_list_claim` are left out because their `agent` is a filter, which any
+  session can pass. Why not only lease calls: a session posting status or
+  claiming work is plainly alive. The hour is `WAIT_TIMEOUT_SECS` in
+  devtools.rs. Reverse: change `caller` in devtools.rs.
+- **The queue is replayed in time order on each look**: a holder that lapsed
+  while nobody was calling frees its place at its expiry time, and the next
+  waiter still live at that moment is promoted then (and may itself lapse
+  before anyone looks); a waiter is timed out at the hour after its last
+  check-in. So a lease's final state doesn't depend on when someone next
+  happens to call.
+- **A holding lease past its estimate still ends `expired`, not
+  `timed_out`.** Kept: it is a different rule (the estimate the agent gave,
+  renewed before each command) from the waiting one (an hour of silence),
+  and the two names say which one ended it.
+- **Old stores are upgraded on open**: the `leases` table is rebuilt once
+  with `timed_out` in its CHECK and a `seen_at` column (rows kept).
+
+**devmode's calls inside JW's rulings:**
+
 - **cargo-sweep** runs at the end of `scripts/build.ps1` after a successful
   build: `cargo sweep --time 14` (env `SWEEP_DAYS` to change), which deletes
   this checkout's build products unused for 14 days. Reverse: delete those
@@ -586,19 +634,13 @@ CONTRIBUTING 1-2. These are the calls I made inside them:
   --git-common-dir`. Why: the data is about the repo, every worktree reaches
   the same file, `git clean` never touches `.git`, it is outside `%APPDATA%`
   so an agent-launched app or a shell sees the same file as JW's app, and it
-  is not the photo catalog (whose migrations and backups stay separate). Not
-  backed up: nothing backs up `.git` either; the export is
-  `dev_list_todo {status:'all', format:'markdown'}`. Reverse: change `DB_FILE`
-  / `resolve` in devtools.rs and move the file.
+  is not the photo catalog (whose migrations and backups stay separate).
+  Reverse: change `DB_FILE` / `resolve` in devtools.rs and move the file.
 - **The repo and the worktree root default from the exe**: the repo is the
   checkout the exe was built in, the root is `<main checkout>-wt`. Both are
   settings (Settings > Advanced) for when that guess is wrong.
-- **One active claim per todo.** Not in JW's rules; a second agent claiming a
-  claimed todo is refused and told who has it. Reverse: drop the check in
-  `create_claim`.
 - **One live build lease per agent**, and a promoted waiting lease gets its
-  full estimate from the moment it starts holding. A waiter that has gone away
-  still gets promoted and holds a place until its estimate runs out.
+  full estimate from the moment it starts holding.
 - **Schema-number claims are their own small resource**
   (`dev_create/update/list_schema_claim`), not a todo kind: a unique index
   makes "two sessions can't both claim v15" a database guarantee, which is

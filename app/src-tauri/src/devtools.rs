@@ -15,7 +15,9 @@
 //! existing git worktree under the worktree root whose checked-out branch is
 //! the claimed branch; at most 3 claims on one branch, ever. The build lease is
 //! advisory (the app runs no builds): at most `max_builds` leases hold at once,
-//! the rest wait first-in first-out, and a lease lapses at its estimate.
+//! the rest wait first-in first-out, a holding lease lapses at its estimate
+//! (`expired`), and a waiting lease whose agent goes [`WAIT_TIMEOUT_SECS`]
+//! without checking in ends `timed_out` and is never promoted.
 
 use std::path::{Path, PathBuf};
 
@@ -31,6 +33,10 @@ pub const MAX_BUILDS_CAP: u32 = 3;
 const MAX_ACTIVE_CLAIMS_PER_AGENT: i64 = 2;
 const MAX_CLAIMS_PER_BRANCH: i64 = 3;
 const DB_FILE: &str = "storylight-dev.sqlite";
+/// How long a waiting build lease keeps its place in the queue after its
+/// agent last checked in (JW, 2026-08-29: about an hour). Checking in is any
+/// `dev_` call naming the agent as its caller (see [`caller`]).
+pub const WAIT_TIMEOUT_SECS: i64 = 60 * 60;
 
 /// The dev-mode settings, stored as one JSON row in the catalog's `meta`.
 /// Empty paths mean "work it out" (see [`resolve`]).
@@ -206,18 +212,6 @@ CREATE TABLE IF NOT EXISTS status (
     text  TEXT NOT NULL,
     at    INTEGER NOT NULL
 );
-CREATE TABLE IF NOT EXISTS leases (
-    id            INTEGER PRIMARY KEY AUTOINCREMENT,
-    agent         TEXT NOT NULL,
-    worktree_path TEXT NOT NULL,
-    command       TEXT NOT NULL,
-    estimate_min  INTEGER NOT NULL,
-    state         TEXT NOT NULL CHECK (state IN ('waiting','holding','released','expired')),
-    created_at    INTEGER NOT NULL,
-    started_at    INTEGER,
-    expires_at    INTEGER,
-    ended_at      INTEGER
-);
 CREATE TABLE IF NOT EXISTS schema_claims (
     id         INTEGER PRIMARY KEY AUTOINCREMENT,
     number     INTEGER NOT NULL,
@@ -229,6 +223,51 @@ CREATE TABLE IF NOT EXISTS schema_claims (
 );
 CREATE UNIQUE INDEX IF NOT EXISTS schema_claims_live ON schema_claims(number) WHERE state IN ('claimed','landed');
 ";
+
+/// The build leases. `seen_at` is when the agent last checked in.
+const LEASES_TABLE: &str = "
+CREATE TABLE IF NOT EXISTS leases (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    agent         TEXT NOT NULL,
+    worktree_path TEXT NOT NULL,
+    command       TEXT NOT NULL,
+    estimate_min  INTEGER NOT NULL,
+    state         TEXT NOT NULL CHECK (state IN ('waiting','holding','released','expired','timed_out')),
+    created_at    INTEGER NOT NULL,
+    started_at    INTEGER,
+    expires_at    INTEGER,
+    ended_at      INTEGER,
+    seen_at       INTEGER
+);
+";
+
+/// A store made before `timed_out` existed has a `leases` table whose CHECK
+/// refuses it and no `seen_at`: rebuild the table once, keeping its rows.
+fn upgrade_leases(conn: &Connection) -> Result<(), String> {
+    let current = |c: &Connection| -> Result<bool, String> {
+        let sql: String = c
+            .query_row("SELECT sql FROM sqlite_master WHERE type='table' AND name='leases'", [], |r| r.get(0))
+            .map_err(|e| e.to_string())?;
+        Ok(sql.contains("timed_out"))
+    };
+    if current(conn)? {
+        return Ok(());
+    }
+    let tx = immediate(conn)?;
+    if current(&tx)? {
+        return Ok(()); // another session upgraded it first
+    }
+    tx.execute_batch(&format!(
+        "{}
+         INSERT INTO leases_new(id, agent, worktree_path, command, estimate_min, state, created_at, started_at, expires_at, ended_at, seen_at)
+           SELECT id, agent, worktree_path, command, estimate_min, state, created_at, started_at, expires_at, ended_at, created_at FROM leases;
+         DROP TABLE leases;
+         ALTER TABLE leases_new RENAME TO leases;",
+        LEASES_TABLE.replace("leases (", "leases_new (")
+    ))
+    .map_err(|e| format!("upgrading the build-lease table: {e}"))?;
+    tx.commit().map_err(|e| e.to_string())
+}
 
 /// The final TODO.md, imported once into an empty store (ids kept, so
 /// "#164" in docs and commits still names the same item).
@@ -242,6 +281,8 @@ pub fn open(db: &Path) -> Result<Connection, String> {
     conn.busy_timeout(std::time::Duration::from_secs(5)).map_err(|e| e.to_string())?;
     conn.pragma_update(None, "journal_mode", "WAL").map_err(|e| e.to_string())?;
     conn.execute_batch(SCHEMA).map_err(|e| e.to_string())?;
+    conn.execute_batch(LEASES_TABLE).map_err(|e| e.to_string())?;
+    upgrade_leases(&conn)?;
     let imported: Option<String> = conn
         .query_row("SELECT value FROM meta WHERE key='todo_md_imported'", [], |r| r.get(0))
         .optional()
@@ -887,15 +928,52 @@ fn list_status(conn: &Connection, args: &Args) -> Result<Value, String> {
 
 // ------------------------------------------------------------------ build lease
 
-/// Bring the leases up to `now`: holding leases past their estimate expire,
-/// then waiting ones are promoted, first come first served, into free places.
+/// Bring the leases up to `now`, replaying what happened since the last look
+/// in time order, so the outcome doesn't depend on when someone next calls: a
+/// holding lease lapses at its estimate (`expired`) and its place goes, at that
+/// moment, to the first waiter still live then; a waiter whose agent has been
+/// silent for [`WAIT_TIMEOUT_SECS`] ends `timed_out` at that deadline.
 fn tick(conn: &Connection, max: u32) -> Result<(), String> {
     let t = now();
-    conn.execute(
-        "UPDATE leases SET state='expired', ended_at=expires_at WHERE state='holding' AND expires_at <= ?1",
-        [t],
-    )
-    .map_err(|e| e.to_string())?;
+    loop {
+        let lapse: Option<(i64, i64)> = conn
+            .query_row(
+                "SELECT id, expires_at FROM leases WHERE state='holding' AND expires_at <= ?1 ORDER BY expires_at, id LIMIT 1",
+                [t],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()
+            .map_err(|e| e.to_string())?;
+        let silent: Option<(i64, i64)> = conn
+            .query_row(
+                "SELECT id, COALESCE(seen_at, created_at) + ?2 AS deadline FROM leases
+                 WHERE state='waiting' AND COALESCE(seen_at, created_at) + ?2 <= ?1 ORDER BY deadline, id LIMIT 1",
+                params![t, WAIT_TIMEOUT_SECS],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()
+            .map_err(|e| e.to_string())?;
+        match (lapse, silent) {
+            (None, None) => break,
+            (Some((id, at)), s) if s.map_or(true, |(_, deadline)| at < deadline) => {
+                conn.execute("UPDATE leases SET state='expired', ended_at=expires_at WHERE id=?1", [id])
+                    .map_err(|e| e.to_string())?;
+                promote(conn, max, at)?;
+            }
+            (_, Some((id, deadline))) => {
+                conn.execute("UPDATE leases SET state='timed_out', ended_at=?2 WHERE id=?1", params![id, deadline])
+                    .map_err(|e| e.to_string())?;
+            }
+            (Some(_), None) => unreachable!("a lapse with no timeout is taken by the arm above"),
+        }
+    }
+    promote(conn, max, t)
+}
+
+/// Fill free places at time `at`, first come first served, from the waiters
+/// that existed and were still live then. A `timed_out` lease is not waiting,
+/// so it is never promoted.
+fn promote(conn: &Connection, max: u32, at: i64) -> Result<(), String> {
     loop {
         let holding: i64 = conn
             .query_row("SELECT COUNT(*) FROM leases WHERE state='holding'", [], |r| r.get(0))
@@ -904,18 +982,45 @@ fn tick(conn: &Connection, max: u32) -> Result<(), String> {
             return Ok(());
         }
         let next: Option<(i64, i64)> = conn
-            .query_row("SELECT id, estimate_min FROM leases WHERE state='waiting' ORDER BY id LIMIT 1", [], |r| {
-                Ok((r.get(0)?, r.get(1)?))
-            })
+            .query_row(
+                "SELECT id, estimate_min FROM leases
+                 WHERE state='waiting' AND created_at <= ?1 AND COALESCE(seen_at, created_at) + ?2 > ?1
+                 ORDER BY id LIMIT 1",
+                params![at, WAIT_TIMEOUT_SECS],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
             .optional()
             .map_err(|e| e.to_string())?;
         let Some((id, est)) = next else { return Ok(()) };
         conn.execute(
             "UPDATE leases SET state='holding', started_at=?2, expires_at=?3 WHERE id=?1",
-            params![id, t, t + est * 60],
+            params![id, at, at + est * 60],
         )
         .map_err(|e| e.to_string())?;
     }
+}
+
+/// The agent a call is made by, for checking in: the `agent` argument of
+/// every dev_ tool except the two lists where `agent` is only a filter that
+/// any session may pass.
+fn caller<'a>(name: &str, args: &Args<'a>) -> Option<&'a str> {
+    match name {
+        "dev_list_status" | "dev_list_claim" => None,
+        _ => args.text("agent").map(str::trim).filter(|a| !a.is_empty()),
+    }
+}
+
+/// Record that `agent` is still around: its waiting lease keeps its place for
+/// another [`WAIT_TIMEOUT_SECS`]. A lease already past its deadline stays
+/// timed out (the next `tick` ends it).
+fn check_in(conn: &Connection, agent: &str) -> Result<(), String> {
+    let t = now();
+    conn.execute(
+        "UPDATE leases SET seen_at=?2 WHERE agent=?1 AND state='waiting' AND COALESCE(seen_at, created_at) + ?3 > ?2",
+        params![agent, t, WAIT_TIMEOUT_SECS],
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(())
 }
 
 fn estimate(args: &Args) -> Result<Option<i64>, String> {
@@ -927,11 +1032,22 @@ fn estimate(args: &Args) -> Result<Option<i64>, String> {
 }
 
 fn lease_line(conn: &Connection, id: i64) -> Result<String, String> {
-    let (agent, state, cmd, started, expires, wt): (String, String, String, Option<i64>, Option<i64>, String) = conn
+    #[allow(clippy::type_complexity)]
+    let (agent, state, cmd, started, expires, wt, seen, ended): (
+        String,
+        String,
+        String,
+        Option<i64>,
+        Option<i64>,
+        String,
+        i64,
+        Option<i64>,
+    ) = conn
         .query_row(
-            "SELECT agent, state, command, started_at, expires_at, worktree_path FROM leases WHERE id=?1",
+            "SELECT agent, state, command, started_at, expires_at, worktree_path, COALESCE(seen_at, created_at), ended_at
+             FROM leases WHERE id=?1",
             [id],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?)),
         )
         .map_err(|e| e.to_string())?;
     let when = match state.as_str() {
@@ -945,8 +1061,18 @@ fn lease_line(conn: &Connection, id: i64) -> Result<String, String> {
             let ahead: i64 = conn
                 .query_row("SELECT COUNT(*) FROM leases WHERE state='waiting' AND id < ?1", [id], |r| r.get(0))
                 .map_err(|e| e.to_string())?;
-            format!("position {} in the queue", ahead + 1)
+            format!(
+                "position {} in the queue; times out {} unless {agent} checks in",
+                ahead + 1,
+                hhmm(seen + WAIT_TIMEOUT_SECS)
+            )
         }
+        "timed_out" => format!(
+            "timed out {}: no check-in for {} min while waiting",
+            ended.map(hhmm).unwrap_or_default(),
+            WAIT_TIMEOUT_SECS / 60
+        ),
+        "expired" => format!("lapsed at its estimate {}", ended.map(hhmm).unwrap_or_default()),
         _ => String::new(),
     };
     Ok(format!("{id} | {agent} | {state} | {when} | {cmd} | {wt}"))
@@ -973,7 +1099,7 @@ fn create_lease(conn: &Connection, max: u32, args: &Args) -> Result<Value, Strin
         ));
     }
     tx.execute(
-        "INSERT INTO leases(agent, worktree_path, command, estimate_min, state, created_at) VALUES (?1, ?2, ?3, ?4, 'waiting', ?5)",
+        "INSERT INTO leases(agent, worktree_path, command, estimate_min, state, created_at, seen_at) VALUES (?1, ?2, ?3, ?4, 'waiting', ?5, ?5)",
         params![agent, wt, cmd, est, now()],
     )
     .map_err(|e| e.to_string())?;
@@ -985,7 +1111,10 @@ fn create_lease(conn: &Connection, max: u32, args: &Args) -> Result<Value, Strin
     let next = if state == "holding" {
         format!("You hold the build lease: run your command now. Renew before it lapses (dev_update_build_lease {{id:{id}, agent, estimate_min}}) and release it when done (state:'released').")
     } else {
-        "Every place is taken (max concurrent builds). Poll dev_list_build_lease; your lease starts holding by itself when it reaches the front and a place frees up. Don't build until it says holding.".to_string()
+        format!(
+            "Every place is taken (max concurrent builds). Poll dev_list_build_lease {{agent:'{agent}'}}; your lease starts holding by itself when it reaches the front and a place frees up. Don't build until it says holding. Each poll naming you (or any dev_ call with you as agent) is a check-in: after {} min without one, a waiting lease ends timed_out, which is final.",
+            WAIT_TIMEOUT_SECS / 60
+        )
     };
     Ok(reply(format!("lease | agent | state | when | command | worktree\n{line}\n\n{next}")))
 }
@@ -1010,9 +1139,14 @@ fn update_lease(conn: &Connection, max: u32, args: &Args) -> Result<Value, Strin
     if owner != agent {
         return Err(format!("Refused: lease {id} belongs to {owner}; only the agent that took it can update it."));
     }
-    if cur == "expired" || cur == "released" {
+    if cur == "expired" || cur == "released" || cur == "timed_out" {
+        let why = match cur.as_str() {
+            "expired" => " (it lapsed at its estimate)".to_string(),
+            "timed_out" => format!(" (it waited {} min with no check-in from its agent)", WAIT_TIMEOUT_SECS / 60),
+            _ => String::new(),
+        };
         return Err(format!(
-            "Refused: lease {id} is {cur}, which is final. Create a new lease (dev_create_build_lease); it joins the queue like anyone else's."
+            "Refused: lease {id} is {cur}{why}, which is final. Create a new lease (dev_create_build_lease); it joins the queue like anyone else's."
         ));
     }
     let t = now();
@@ -1206,6 +1340,9 @@ pub fn call(cat: &Catalog, name: &str, args: Option<&Value>) -> Result<Value, St
     let paths = resolve(&s)?;
     let conn = open(&paths.db)?;
     let args = Args(args);
+    if let Some(agent) = caller(name, &args) {
+        check_in(&conn, agent)?;
+    }
     match name {
         "dev_add_todo" => add_todo(&conn, args.text("text").unwrap_or(""), args.text("section").unwrap_or("")),
         "dev_list_todo" => list_todo(&conn, &args),
@@ -1513,6 +1650,109 @@ mod tests {
         assert_eq!(lease_state(&w, e), "holding");
         let f = lease_id(&lease("f", 10));
         assert_eq!(lease_state(&w, f), "waiting", "never more than 3 hold");
+    }
+
+    /// Whether the active queue (`dev_list_build_lease` without `all`) lists lease `id`.
+    fn queued(w: &World, id: i64) -> bool {
+        w.ok("dev_list_build_lease", json!({})).lines().any(|l| l.starts_with(&format!("{id} | ")))
+    }
+
+    #[test]
+    fn a_waiting_lease_times_out_after_an_hour_without_a_check_in_and_is_never_promoted() {
+        let w = World::new("leasetimeout");
+        let lease = |agent: &str, est: i64| {
+            w.ok("dev_create_build_lease", json!({"agent": agent, "worktree_path": "C:/wt/x", "command": "cargo test -j 2", "estimate_min": est}))
+        };
+        let a = lease_id(&lease("a", 240));
+        let b = lease_id(&lease("b", 10));
+        let c = lease_id(&lease("c", 10));
+        // c checks in by polling the queue with its name; b says nothing.
+        advance_clock(40 * 60);
+        w.ok("dev_list_build_lease", json!({"agent": "c"}));
+        advance_clock(19 * 60);
+        assert_eq!(lease_state(&w, b), "waiting", "59 min of silence is not yet an hour");
+        advance_clock(2 * 60);
+        assert_eq!(lease_state(&w, b), "timed_out", "61 min of silence");
+        assert_eq!(lease_state(&w, c), "waiting", "c checked in 21 min ago");
+        assert!(!queued(&w, b), "a timed-out lease leaves the queue");
+        assert!(w.ok("dev_list_build_lease", json!({})).contains("position 1 in the queue"), "c moves up");
+        w.refused("dev_update_build_lease", json!({"id": b, "agent": "b", "estimate_min": 5}), "timed_out");
+        // Any dev_ call naming c as its agent is a check-in, not only polling.
+        advance_clock(30 * 60);
+        w.ok("dev_add_status", json!({"agent": "c", "text": "still here, waiting"}));
+        advance_clock(50 * 60);
+        assert_eq!(lease_state(&w, c), "waiting", "80 min since c polled, 50 since its status");
+
+        // a gives up its place: c, the next live waiter, holds; b never does.
+        w.ok("dev_update_build_lease", json!({"id": a, "agent": "a", "state": "released"}));
+        assert_eq!(lease_state(&w, c), "holding");
+        assert_eq!(lease_state(&w, b), "timed_out");
+        w.ok("dev_update_build_lease", json!({"id": c, "agent": "c", "estimate_min": 240}));
+
+        // Other agents' calls, even ones that name c in a filter, don't check d in.
+        let d = lease_id(&lease("d", 10));
+        advance_clock(30 * 60);
+        w.ok("dev_add_status", json!({"agent": "e", "text": "busy"}));
+        w.ok("dev_list_status", json!({"agent": "d"}));
+        w.ok("dev_list_build_lease", json!({"agent": "c"}));
+        advance_clock(31 * 60);
+        assert_eq!(lease_state(&w, d), "timed_out");
+        w.ok("dev_update_build_lease", json!({"id": c, "agent": "c", "state": "released"}));
+        assert_eq!(lease_state(&w, d), "timed_out", "a timed-out lease is never promoted");
+        assert!(w.ok("dev_list_build_lease", json!({})).contains("0 of 1 place(s) taken"));
+        // d may queue again: timed_out is final, a new lease is a new place in line.
+        let d2 = lease("d", 10);
+        assert!(d2.contains("| holding |"), "{d2}");
+    }
+
+    #[test]
+    fn a_waiter_alive_when_a_place_frees_is_promoted_even_if_nobody_looks_until_later() {
+        let w = World::new("leaselazy");
+        let lease = |agent: &str, est: i64| {
+            w.ok("dev_create_build_lease", json!({"agent": agent, "worktree_path": "C:/wt/x", "command": "cargo build -j 2", "estimate_min": est}))
+        };
+        let a = lease_id(&lease("a", 20));
+        let b = lease_id(&lease("b", 30));
+        // Nobody calls for three hours. a lapsed at 20 min, when b had been
+        // silent 20 min: b held from then and lapsed at its own estimate.
+        advance_clock(3 * 3600);
+        assert_eq!(lease_state(&w, a), "expired");
+        assert_eq!(lease_state(&w, b), "expired", "b was promoted at 20 min, not timed out at 60");
+    }
+
+    #[test]
+    fn a_store_made_before_timed_out_existed_is_upgraded() {
+        let w = World::new("leasemigrate");
+        let db = w.repo.join(".git").join(DB_FILE);
+        {
+            let c = Connection::open(&db).unwrap();
+            c.execute_batch(
+                "CREATE TABLE leases (
+                    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+                    agent         TEXT NOT NULL,
+                    worktree_path TEXT NOT NULL,
+                    command       TEXT NOT NULL,
+                    estimate_min  INTEGER NOT NULL,
+                    state         TEXT NOT NULL CHECK (state IN ('waiting','holding','released','expired')),
+                    created_at    INTEGER NOT NULL,
+                    started_at    INTEGER,
+                    expires_at    INTEGER,
+                    ended_at      INTEGER
+                );",
+            )
+            .unwrap();
+            let t = now();
+            c.execute(
+                "INSERT INTO leases(agent, worktree_path, command, estimate_min, state, created_at, started_at, expires_at)
+                 VALUES ('old', 'x', 'y', 240, 'holding', ?1, ?1, ?2)",
+                params![t, t + 240 * 60],
+            )
+            .unwrap();
+        }
+        assert_eq!(lease_state(&w, 1), "holding", "the old row survives the upgrade");
+        let n = lease_id(&w.ok("dev_create_build_lease", json!({"agent": "new", "worktree_path": "x", "command": "y", "estimate_min": 10})));
+        advance_clock(61 * 60);
+        assert_eq!(lease_state(&w, n), "timed_out");
     }
 
     #[test]

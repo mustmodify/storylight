@@ -10,8 +10,8 @@
 # After a successful build it prunes this checkout's target/ with cargo-sweep:
 # build products not used for $SweepDays days are deleted, so a target/ that
 # has seen months of builds (the main checkout's reached 73 GB) stops growing.
-# Third-party crates come from sccache when it is installed (.cargo/config.toml
-# sets it as the rustc wrapper), so a pruned or fresh target/ refills quickly.
+# Third-party crates come from sccache (the repo's .cargo/config.toml sets it as
+# the rustc wrapper), so a pruned target/ refills in about half the time.
 #
 # Usage:
 #   .\scripts\build.ps1                 # build the whole workspace
