@@ -1212,11 +1212,14 @@ pub fn record_recent_photo(cat: tauri::State<'_, CatalogState>, path: String) {
     let _ = cat.0.record_recent("photo", &path, 60);
 }
 
-/// Per-frame sharpness quality for a collection: filename -> 0 (probably
-/// useless) .. 4 (tack sharp). Decodes each frame's preview (cached), so the
-/// first call on a large collection is slow; the UI calls it in the background.
+/// Per-frame quality for a collection: filename -> acceptability, rank and
+/// issues. Decodes each frame's preview (cached), so the first call on a large
+/// collection is slow; the UI calls it in the background. Each frame in a pile
+/// is judged in its burst (the catalog's piles and capture times), which
+/// tells a blink from lowered lids held across the burst.
 #[tauri::command]
-pub async fn library_quality(path: String) -> Result<std::collections::BTreeMap<String, lib::FrameQuality>, String> {
+pub async fn library_quality(cat: tauri::State<'_, CatalogState>, path: String) -> Result<std::collections::BTreeMap<String, lib::FrameQuality>, String> {
+    let catalog = cat.0.clone();
     let label = crate::applog::base(&path).to_string();
     let path_pub = path.clone();
     crate::applog::proc(&format!("sharpness pass START: {label}"));
@@ -1229,7 +1232,20 @@ pub async fn library_quality(path: String) -> Result<std::collections::BTreeMap<
             class: crate::tasks::Class::Chore,
             total: 0,
         },
-        move || Ok(lib::collection_quality(&path)),
+        move || {
+            // The piles with their frames' capture times; a catalog that
+            // can't be read judges every frame alone.
+            let times: std::collections::HashMap<String, Option<i64>> =
+                catalog.images_of(&path).unwrap_or_default().into_iter().map(|i| (i.path, i.captured_at)).collect();
+            let time_of = |f: &str| times.get(&ing::pathkey::canon(&format!("{path}/{f}"))).copied().flatten();
+            let piles: Vec<Vec<lib::PileFrame>> = catalog
+                .piles_of(&path)
+                .unwrap_or_default()
+                .into_iter()
+                .map(|p| p.files.into_iter().map(|f| { let t = time_of(&f); (f, t) }).collect())
+                .collect();
+            Ok(lib::collection_quality_in_piles(&path, &piles, &std::sync::atomic::AtomicUsize::new(0)))
+        },
     )
     .await?;
     let ms = t0.elapsed().as_secs_f64() * 1000.0;

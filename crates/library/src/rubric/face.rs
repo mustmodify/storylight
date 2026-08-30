@@ -216,6 +216,123 @@ pub fn eyes_score(f: &Face) -> Option<Score> {
     f.eyes.as_ref().and_then(blink_of).and_then(|b| EyesOpen.score(Quantity::new(b as f64, Unit::BlinkCoefficient)))
 }
 
+/// Frames are one burst while each is at most this many seconds after the one
+/// before it (capture times are whole seconds). Fitted on the eye trial's 52
+/// labelled faces with their neighbours (docs/design/eye-state-trial.md,
+/// "Burst and head tilt"): 2 s or more chained a held look into the frames
+/// around it and lost blinks.
+pub const BURST_GAP_S: i64 = 1;
+/// Lowered lids on at least this many frames in a row of a burst, this one
+/// included, are held: a pose (looking down, or eyes closed on purpose), not a
+/// blink. A blink lasts a frame or two. In the trial every looking-down face
+/// with burst neighbours sat in a run of 3 to 8; at 2 a pair of blink frames
+/// counted as a pose, at 4 a held look of 3 counted as a blink.
+pub const HELD_RUN: usize = 3;
+/// With no burst neighbours to ask, lowered lids on a head pitched down at
+/// least this many degrees (`Eyes::pitch`) read as looking down. The trial's
+/// looking-down faces with no neighbours were pitched 9.7 to 15 degrees; the
+/// closed eyes were pitched -18 to +1, but for one at 16 (a closed-eye frame
+/// with the head bowed, which this calls looking down).
+pub const HEAD_DOWN_DEG: f32 = 8.0;
+
+/// What a frame's neighbours in its burst say about its lowered lids.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Burst {
+    /// No neighbour within [`BURST_GAP_S`] with an eye reading on the same
+    /// judged face, or the frame's place in a burst isn't known.
+    #[default]
+    Alone,
+    /// The lids are lowered on fewer than [`HELD_RUN`] frames in a row, with
+    /// open eyes beside them: a blink.
+    Brief,
+    /// The lids stay lowered for [`HELD_RUN`] frames or more: a pose.
+    Held,
+}
+
+/// The call on a face's eyes, once the burst and head tilt are weighed.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum EyesCall {
+    Open,
+    /// Closed eyes or a blink: penalised with this grade.
+    Closed(Score),
+    /// Lowered lids held across the burst: a pose, not penalised.
+    Held,
+    /// Lowered lids on a frame with no burst neighbours and the head pitched
+    /// down: looking down, not penalised.
+    LookingDown,
+}
+
+impl EyesCall {
+    /// The grade that counts against the frame, if any.
+    pub fn penalty(self) -> Option<Score> {
+        match self {
+            EyesCall::Closed(s) => Some(s),
+            _ => None,
+        }
+    }
+}
+
+/// Whether a face's lids read lowered (an [`EyesOpen`] grade under 4), `None`
+/// without a trusted reading.
+pub fn lids_lowered(f: &Face) -> Option<bool> {
+    eyes_score(f).map(|s| s.get() < 4.0)
+}
+
+/// The call on `f`'s eyes in a frame whose place in its burst is `burst`.
+/// `None` without a trusted reading.
+pub fn eyes_call(f: &Face, burst: Burst) -> Option<EyesCall> {
+    let score = eyes_score(f)?;
+    if score.get() >= 4.0 {
+        return Some(EyesCall::Open);
+    }
+    let head_down = f.eyes.as_ref().and_then(|e| e.pitch).is_some_and(|p| p >= HEAD_DOWN_DEG);
+    Some(match burst {
+        Burst::Held => EyesCall::Held,
+        Burst::Brief => EyesCall::Closed(score),
+        Burst::Alone if head_down => EyesCall::LookingDown,
+        Burst::Alone => EyesCall::Closed(score),
+    })
+}
+
+/// Where frame `i` sits in its burst. `frames` are a pile's frames in capture
+/// order, each its capture time and whether its judged face's lids read
+/// lowered (`None`: no trusted reading, passed over). From frame `i` outwards
+/// each way, while each frame is within [`BURST_GAP_S`] of the one before, the
+/// lowered lids are counted until the first open eyes.
+pub fn burst_at(frames: &[(Option<i64>, Option<bool>)], i: usize) -> Burst {
+    let Some(&(Some(t0), _)) = frames.get(i) else { return Burst::Alone };
+    let (mut run, mut read) = (1usize, 0usize);
+    for step in [-1isize, 1] {
+        let (mut j, mut t) = (i as isize, t0);
+        loop {
+            j += step;
+            let Some(&(tj, lowered)) = usize::try_from(j).ok().and_then(|j| frames.get(j)) else { break };
+            match tj {
+                Some(tj) if (tj - t).abs() <= BURST_GAP_S => t = tj,
+                _ => break,
+            }
+            match lowered {
+                None => continue,
+                Some(true) => {
+                    read += 1;
+                    run += 1;
+                }
+                Some(false) => {
+                    read += 1;
+                    break;
+                }
+            }
+        }
+    }
+    if read == 0 {
+        Burst::Alone
+    } else if run >= HELD_RUN {
+        Burst::Held
+    } else {
+        Burst::Brief
+    }
+}
+
 /// The face the frame is judged on: the largest with a confidence of at least
 /// [`MIN_FACE_SCORE`], if it is at least [`MIN_FACE_HEIGHT`] of the frame's
 /// height.
@@ -299,6 +416,50 @@ mod tests {
         f.eyes = eyes([0.6, 0.6], 1.0);
         let mid = eyes_score(&f).unwrap().get();
         assert!(mid > 0.0 && mid < 4.0, "{mid}");
+    }
+
+    /// A blink is brief, a held look is a pose; frames too far apart, or with
+    /// no reading, don't make a burst.
+    #[test]
+    fn a_burst_tells_a_blink_from_held_lids() {
+        let (o, l, n) = (Some(false), Some(true), None);
+        let at = |v: &[(i64, Option<bool>)], i| burst_at(&v.iter().map(|&(t, r)| (Some(t), r)).collect::<Vec<_>>(), i);
+        let blink = [(0, o), (0, o), (1, l), (1, o), (2, o)];
+        assert_eq!(at(&blink, 2), Burst::Brief);
+        let two = [(0, o), (1, l), (1, l), (2, o)];
+        assert_eq!(at(&two, 1), Burst::Brief, "two frames is still a blink");
+        let held = [(0, o), (0, l), (1, l), (1, n), (2, l), (3, o)];
+        assert_eq!(at(&held, 1), Burst::Held, "three lowered in a row, a frame without a reading passed over");
+        assert_eq!(at(&held, 4), Burst::Held);
+        let apart = [(0, l), (2, l), (4, l)];
+        assert_eq!(at(&apart, 1), Burst::Alone, "frames 2 s apart are not one burst");
+        let unread = [(0, n), (0, l), (1, n)];
+        assert_eq!(at(&unread, 1), Burst::Alone, "neighbours without a reading say nothing");
+        assert_eq!(burst_at(&[(None, l), (None, l), (None, l)], 1), Burst::Alone, "no capture time, no burst");
+        // A chain: each frame within a second of the one before, though the
+        // ends are further apart.
+        let chain = [(0, l), (1, l), (2, l), (3, o)];
+        assert_eq!(at(&chain, 0), Burst::Held);
+    }
+
+    /// The burst decides lowered lids; alone, the head's tilt does.
+    #[test]
+    fn lowered_lids_are_called_by_the_burst_then_the_head_tilt() {
+        let mut f = face();
+        f.eyes = Some(Eyes { mesh_face: 1.0, blink: [0.8, 0.8], look_down: [0.9; 2], aspect: [0.05; 2], pitch: Some(0.0) });
+        let closed = eyes_call(&f, Burst::Alone).unwrap();
+        assert!(matches!(closed, EyesCall::Closed(s) if s == Score::MIN), "{closed:?}");
+        assert_eq!(eyes_call(&f, Burst::Held), Some(EyesCall::Held));
+        assert_eq!(eyes_call(&f, Burst::Held).unwrap().penalty(), None);
+        assert!(eyes_call(&f, Burst::Brief).unwrap().penalty().is_some());
+        f.eyes.as_mut().unwrap().pitch = Some(HEAD_DOWN_DEG + 2.0);
+        assert_eq!(eyes_call(&f, Burst::Alone), Some(EyesCall::LookingDown), "alone, a bowed head with lowered lids looks down");
+        assert!(eyes_call(&f, Burst::Brief).unwrap().penalty().is_some(), "a blink in a burst is a blink, head down or not");
+        f.eyes.as_mut().unwrap().pitch = None;
+        assert!(eyes_call(&f, Burst::Alone).unwrap().penalty().is_some(), "a record without the pitch keeps the per-frame rule");
+        f.eyes = eyes([0.1, 0.1], 1.0);
+        assert_eq!(eyes_call(&f, Burst::Brief), Some(EyesCall::Open));
+        assert_eq!(lids_lowered(&f), Some(false));
     }
 
     #[test]

@@ -1317,8 +1317,16 @@ const RANK_W_COLOR: f32 = 0.08;
 /// the combined best-of-stack `rank_score` (0.0..4.0). Missing signals fall
 /// back to a neutral value so a frame is never unfairly zeroed by a decode miss.
 /// Exposure, contrast and colour are judged from the stored tone measurement
-/// ([`analysis::Measured::tone_scores`]).
+/// ([`analysis::Measured::tone_scores`]). The frame is judged alone: lowered
+/// lids are weighed with the head's tilt only ([`rank_parts_in`]).
 fn rank_parts(m: &analysis::Measured) -> (f32, f32, f32, f32, f32) {
+    rank_parts_in(m, rubric::face::Burst::Alone)
+}
+
+/// [`rank_parts`] for a frame whose place in its burst is `burst`
+/// ([`rubric::face::burst_at`]), which decides whether lowered lids are a
+/// blink or a held pose.
+fn rank_parts_in(m: &analysis::Measured, burst: rubric::face::Burst) -> (f32, f32, f32, f32, f32) {
     use rubric::Rubric;
     let face = m.subjects.as_ref().and_then(rubric::face::judged);
     // With a judged face, the sharpness that ranks the frame is the face's
@@ -1336,7 +1344,9 @@ fn rank_parts(m: &analysis::Measured) -> (f32, f32, f32, f32, f32) {
     // so the eyes' grade caps the sharpness sub-score (on the same 0..1 scale)
     // as blown caps exposure: never raised, and a face without a trusted eye
     // reading (no eye models, a face the mesh couldn't follow) is unchanged.
-    let sharp = match face.and_then(rubric::face::eyes_score) {
+    // Lowered lids held across the burst, or on a bowed head with no burst to
+    // ask, are a pose and cost nothing (`rubric::face::eyes_call`).
+    let sharp = match face.and_then(|f| rubric::face::eyes_call(f, burst)).and_then(rubric::face::EyesCall::penalty) {
         Some(s) => sharp.min(s.unit_interval()),
         None => sharp,
     };
@@ -1457,6 +1467,49 @@ mod rank_tests {
         assert_eq!(rank_parts(&with_face(frame(500.0), tiny, true)).4, old);
     }
 
+    fn eyes_pitched(blink: f32, pitch: f32) -> Option<subjects::Eyes> {
+        Some(subjects::Eyes { mesh_face: 1.0, blink: [blink, blink], look_down: [0.8; 2], aspect: [0.05; 2], pitch: Some(pitch) })
+    }
+
+    /// In a pile, lowered lids held across the burst are a pose (no cost);
+    /// lowered lids on one frame between open-eyed ones are a blink. Out of
+    /// any pile, a bowed head with lowered lids looks down and a level one is
+    /// closed.
+    #[test]
+    fn a_pile_tells_a_blink_from_a_held_look_and_a_lone_frame_uses_the_head_tilt() {
+        let open = || with_face(frame(500.0), face(500.0, eyes(0.1)), true);
+        let shut = |pitch: f32| with_face(frame(500.0), face(500.0, eyes_pitched(0.8, pitch)), true);
+        let mut measured = std::collections::BTreeMap::new();
+        // Pile A: a blink at a3, open eyes either side.
+        for (n, m) in [("a1", open()), ("a2", open()), ("a3", shut(0.0)), ("a4", open()), ("a5", open())] {
+            measured.insert(n.to_string(), m);
+        }
+        // Pile B: lids lowered on every frame for three seconds, head level.
+        for n in ["b1", "b2", "b3", "b4"] {
+            measured.insert(n.to_string(), shut(0.0));
+        }
+        // In no pile: one bowed head, one level.
+        measured.insert("c_down".into(), shut(HEAD_DOWN));
+        measured.insert("c_level".into(), shut(0.0));
+        let t = |n: &str, s: i64| (n.to_string(), Some(1000 + s));
+        let piles = vec![vec![t("a1", 0), t("a2", 0), t("a3", 1), t("a4", 1), t("a5", 2)], vec![t("b1", 0), t("b2", 1), t("b3", 2), t("b4", 3)]];
+        let q = quality_in_piles(&measured, &piles);
+        let closed = |n: &str| q[n].issues.iter().any(|i| i.kind == "eyes-closed");
+        let open_rank = q["a1"].rank_score;
+        assert!(closed("a3") && q["a3"].rank_score < open_rank - 1.0, "a blink costs: {:?}", q["a3"]);
+        for n in ["b1", "b2", "b3", "b4"] {
+            assert!(!closed(n), "{n}: a held look is a pose");
+            assert_eq!(q[n].rank_score, open_rank, "{n}");
+        }
+        assert!(!closed("c_down") && q["c_down"].rank_score == open_rank, "alone, a bowed head looks down");
+        assert!(closed("c_level"), "alone, a level head with lowered lids has closed eyes");
+        // Without the piles every lowered-lid frame on a level head is closed.
+        let alone = quality_in_piles(&measured, &[]);
+        assert!(["a3", "b1", "b2", "b3", "b4", "c_level"].iter().all(|n| alone[*n].issues.iter().any(|i| i.kind == "eyes-closed")));
+    }
+
+    const HEAD_DOWN: f32 = rubric::face::HEAD_DOWN_DEG + 4.0;
+
     /// A record made without the person model (no persons, not searched) ranks
     /// and is judged on its face exactly like one made with it that found no
     /// person: absent person data costs nothing.
@@ -1477,6 +1530,11 @@ pub fn frame_issues(path: &str) -> Vec<Issue> {
 }
 
 fn issues_of(m: &analysis::Measured) -> Vec<Issue> {
+    issues_in(m, rubric::face::Burst::Alone)
+}
+
+/// [`issues_of`] for a frame whose place in its burst is `burst`.
+fn issues_in(m: &analysis::Measured, burst: rubric::face::Burst) -> Vec<Issue> {
     let mut issues = Vec::new();
     if let Some(s) = m.sharp {
         let score = sharpness_score(s.best_region);
@@ -1514,7 +1572,7 @@ fn issues_of(m: &analysis::Measured) -> Vec<Issue> {
         }
     }
     if let Some(s) = m.subjects.as_ref() {
-        issues.extend(subject_issues(s));
+        issues.extend(subject_issues(s, burst));
     }
     // Future: closed eyes, composition …
     issues
@@ -1532,7 +1590,7 @@ fn subject_light_score(s: &subjects::Subjects) -> Option<rubric::Score> {
 /// The issues on the judged person and face (`rubric::subject::judged`,
 /// `rubric::face::judged`). A frame without a person, or with a person and no
 /// face big enough to judge, gets none for what it lacks.
-fn subject_issues(s: &subjects::Subjects) -> Vec<Issue> {
+fn subject_issues(s: &subjects::Subjects, burst: rubric::face::Burst) -> Vec<Issue> {
     let mut out = Vec::new();
     let mut push = |kind: &str, score: rubric::Score, detail: String| {
         if score.get() < 4.0 {
@@ -1571,8 +1629,13 @@ fn subject_issues(s: &subjects::Subjects) -> Vec<Issue> {
         if let (Some(score), Some(v)) = (g.sharp, f.sharp) {
             push("face-soft", score, format!("the face's sharpness is {v:.0} (variance of Laplacian)"));
         }
-        if let (Some(score), Some(b)) = (rubric::face::eyes_score(f), f.eyes.as_ref().and_then(rubric::face::blink_of)) {
-            push("eyes-closed", score, format!("the eyes look closed (blink {b:.2} of 1); lids lowered to look down read the same"));
+        let penalty = rubric::face::eyes_call(f, burst).and_then(rubric::face::EyesCall::penalty);
+        if let (Some(score), Some(b)) = (penalty, f.eyes.as_ref().and_then(rubric::face::blink_of)) {
+            let why = match burst {
+                rubric::face::Burst::Brief => "a blink: the eyes are open in the frames beside it",
+                _ => "no burst to compare with, and the head isn't bowed, so not a look down",
+            };
+            push("eyes-closed", score, format!("the eyes look closed (blink {b:.2} of 1); {why}"));
         }
     }
     out
@@ -1598,14 +1661,26 @@ pub fn put_subjects_probe(path: &str, s: subjects::Subjects) -> bool {
 }
 
 /// Overall quality for every frame in a collection: the worst issue wins.
+/// Every frame is judged alone; [`collection_quality_in_piles`] weighs closed
+/// eyes against the frames beside them.
 pub fn collection_quality(dir: &str) -> std::collections::BTreeMap<String, FrameQuality> {
-    collection_quality_progress(dir, &std::sync::atomic::AtomicUsize::new(0))
+    collection_quality_in_piles(dir, &[], &std::sync::atomic::AtomicUsize::new(0))
 }
 
-/// As `collection_quality`, but bumps `progress` per frame scored. Runs on the
-/// chore pool, pausing while any grouping scan runs.
-pub fn collection_quality_progress(
+/// One frame of a pile, for judging it in its burst: its file name and its
+/// capture time, unix seconds (`None` until the catalog has read it).
+pub type PileFrame = (String, Option<i64>);
+
+/// As [`collection_quality`], with the collection's `piles`: a frame in a pile
+/// is judged in its burst (the pile's frames a second or less apart,
+/// [`rubric::face::burst_at`]), so lowered lids held across the burst are a
+/// pose and a brief blink is penalised; a frame in no pile, or with no
+/// neighbours, is judged alone. Bumps `progress` per frame measured. Runs on
+/// the chore pool, pausing while any grouping scan runs. The burst reads only
+/// what the frames' records hold: no decode beyond the per-frame one.
+pub fn collection_quality_in_piles(
     dir: &str,
+    piles: &[Vec<PileFrame>],
     progress: &std::sync::atomic::AtomicUsize,
 ) -> std::collections::BTreeMap<String, FrameQuality> {
     use std::sync::atomic::Ordering::Relaxed;
@@ -1618,22 +1693,73 @@ pub fn collection_quality_progress(
         .map(|e| e.into_path())
         .collect();
 
-    chore_pool().install(|| {
+    let measured: std::collections::BTreeMap<String, analysis::Measured> = chore_pool().install(|| {
         paths
             .par_iter()
             .filter_map(|p| {
                 wait_for_scans();
                 let name = p.file_name()?.to_string_lossy().into_owned();
                 let m = quality_inputs(p, true);
-                let issues = issues_of(&m);
-                // Weakest link: the lowest issue score, or a clean 4.0 if none.
-                let score = issues.iter().map(|i| i.score).fold(4.0_f32, f32::min);
-                // Ranking score: a weighted composite, separate from the min-issue
-                // acceptability score (docs/design/best-of-stack.md).
-                let rank_score = rank_parts(&m).4;
                 progress.fetch_add(1, Relaxed);
-                Some((name, FrameQuality { score, rank_score, issues }))
+                Some((name, m))
             })
             .collect()
-    })
+    });
+    quality_in_piles(&measured, piles)
+}
+
+/// Each measured frame's quality, judged in its burst when one of `piles`
+/// holds it (see [`collection_quality_in_piles`]).
+fn quality_in_piles(
+    measured: &std::collections::BTreeMap<String, analysis::Measured>,
+    piles: &[Vec<PileFrame>],
+) -> std::collections::BTreeMap<String, FrameQuality> {
+    let mut bursts = std::collections::HashMap::new();
+    for pile in piles {
+        let frames: Vec<(&str, Option<i64>, &analysis::Measured)> =
+            pile.iter().filter_map(|(name, t)| measured.get(name).map(|m| (name.as_str(), *t, m))).collect();
+        let found = bursts_of(&frames.iter().map(|f| (f.1, f.2)).collect::<Vec<_>>());
+        for (f, burst) in frames.iter().zip(found) {
+            bursts.insert(f.0.to_string(), burst);
+        }
+    }
+    measured
+        .iter()
+        .map(|(name, m)| {
+            let burst = bursts.get(name).copied().unwrap_or_default();
+            let issues = issues_in(m, burst);
+            // Weakest link: the lowest issue score, or a clean 4.0 if none.
+            let score = issues.iter().map(|i| i.score).fold(4.0_f32, f32::min);
+            // Ranking score: a weighted composite, separate from the min-issue
+            // acceptability score (docs/design/best-of-stack.md).
+            let rank_score = rank_parts_in(m, burst).4;
+            (name.clone(), FrameQuality { score, rank_score, issues })
+        })
+        .collect()
+}
+
+/// Each frame's place in its burst. `frames` are one pile's, in capture order
+/// or not: each its capture time and record. They are put in capture order
+/// (a stable sort, so frames within the same second keep the order given, the
+/// camera's numbering) and each judged face's lids read from the record.
+fn bursts_of(frames: &[(Option<i64>, &analysis::Measured)]) -> Vec<rubric::face::Burst> {
+    let mut order: Vec<usize> = (0..frames.len()).collect();
+    order.sort_by_key(|&i| frames[i].0);
+    let lids = |m: &analysis::Measured| m.subjects.as_ref().and_then(rubric::face::judged).and_then(rubric::face::lids_lowered);
+    let seq: Vec<(Option<i64>, Option<bool>)> = order.iter().map(|&i| (frames[i].0, lids(frames[i].1))).collect();
+    let mut out = vec![rubric::face::Burst::Alone; frames.len()];
+    for (k, &i) in order.iter().enumerate() {
+        out[i] = rubric::face::burst_at(&seq, k);
+    }
+    out
+}
+
+/// The rank and acceptability of one pile's frames, each judged in its burst:
+/// for each of `frames` (full paths with capture times, unix seconds), in the
+/// order given, [`rank_breakdown`]'s five numbers and [`frame_issues`]' issues.
+/// Reads the stored records only (no detection), like those two.
+pub fn rank_pile(frames: &[(String, Option<i64>)]) -> Vec<((f32, f32, f32, f32, f32), Vec<Issue>)> {
+    let ms: Vec<analysis::Measured> = frames.iter().map(|(p, _)| quality_inputs(Path::new(p), false)).collect();
+    let bursts = bursts_of(&frames.iter().zip(&ms).map(|((_, t), m)| (*t, m)).collect::<Vec<_>>());
+    ms.iter().zip(bursts).map(|(m, b)| (rank_parts_in(m, b), issues_in(m, b))).collect()
 }

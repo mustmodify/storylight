@@ -812,16 +812,18 @@ fn rank_stack(cat: &Catalog, stack_id: &str, limit: usize) -> Result<Value, Stri
         accept: f32,
         flag: i8,
     }
-    let mut rows: Vec<Row> = pile
-        .paths
-        .iter()
-        .zip(pile.files.iter())
-        .map(|(path, name)| {
-            let (sharp, exp, con, col, rank) = storylight_library::rank_breakdown(path);
-            let accept = storylight_library::frame_issues(path)
-                .iter()
-                .map(|i| i.score)
-                .fold(4.0_f32, f32::min);
+    // Each frame is judged in its burst (the pile's frames with their capture
+    // times), as the app's own ranking does.
+    let times: std::collections::HashMap<String, Option<i64>> = pathkey::parent(&pile.paths[0])
+        .map(|dir| cat.images_of(dir).unwrap_or_default().into_iter().map(|i| (i.path, i.captured_at)).collect())
+        .unwrap_or_default();
+    let frames: Vec<(String, Option<i64>)> =
+        pile.paths.iter().map(|path| (path.clone(), times.get(&pathkey::canon(path)).copied().flatten())).collect();
+    let mut rows: Vec<Row> = storylight_library::rank_pile(&frames)
+        .into_iter()
+        .zip(pile.paths.iter().zip(pile.files.iter()))
+        .map(|(((sharp, exp, con, col, rank), issues), (path, name))| {
+            let accept = issues.iter().map(|i| i.score).fold(4.0_f32, f32::min);
             let flag = flags.get(&path.to_ascii_lowercase()).copied().unwrap_or(0);
             Row { name: name.clone(), rank, sharp, exp, con, col, accept, flag }
         })

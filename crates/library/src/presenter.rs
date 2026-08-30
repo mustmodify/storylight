@@ -846,7 +846,7 @@ impl SectionPresenter for FaceSection {
                             face.eyes.as_ref().and_then(crate::rubric::face::blink_of).map(|v| round(v as f64, 2)),
                             "0 open - 1 closed",
                             graded(&EyesOpen, face.eyes.as_ref().and_then(crate::rubric::face::blink_of).map(f64::from)),
-                            "The more-closed eye's blink coefficient (MediaPipe Face Mesh + Blendshapes on a 256 px crop turned so the eyes are level). It reads the lids: eyes lowered to look down read like closed ones. A dash when the eye models aren't installed, the face is under 64 px, or the mesh couldn't follow the face (confidence under 0.5).",
+                            "The more-closed eye's blink coefficient (MediaPipe Face Mesh + Blendshapes on a 256 px crop turned so the eyes are level). It reads the lids, so a look down far enough to lower them reads the same; here the frame is judged alone, where lowered lids on a head bowed 8 degrees or more count as looking down. The pile's ranking also asks the frames beside it: lids lowered for 3 frames in a row or more are a held pose, not a blink. A dash when the eye models aren't installed, the face is under 64 px, or the mesh couldn't follow the face (confidence under 0.5).",
                         ),
                         text_row(
                             &id("eye_detail"),
