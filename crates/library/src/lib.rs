@@ -355,6 +355,25 @@ fn chore_pool() -> &'static rayon::ThreadPool {
     })
 }
 
+/// The raw check's pool ([`rawcheck`]): one thread at the lowest OS priority.
+/// rawler decodes a CR3's tiles in parallel on the calling pool, and on this
+/// machine (6 cores, 12 threads) several raw decodes at once were slower in
+/// total than one at a time: 20 cold R5 frames took 1.64 s each on one
+/// thread, 1.20 s on two and 3.14 s on five (2026-08-30, the `raw_clip_probe`
+/// example). One thread is also the gentlest neighbour.
+fn raw_check_pool() -> &'static rayon::ThreadPool {
+    use std::sync::OnceLock;
+    static POOL: OnceLock<rayon::ThreadPool> = OnceLock::new();
+    POOL.get_or_init(|| {
+        rayon::ThreadPoolBuilder::new()
+            .num_threads(1)
+            .thread_name(|_| "sl-raw-check".into())
+            .start_handler(|_| lowest_current_thread_priority())
+            .build()
+            .expect("raw check pool")
+    })
+}
+
 /// How many grouping scans are running. The user is waiting for those piles,
 /// so the analysis chores pause between frames while this is above zero.
 static SCANS_RUNNING: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);

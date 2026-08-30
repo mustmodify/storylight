@@ -17,7 +17,6 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 
 use crate::analysis;
@@ -30,6 +29,14 @@ use crate::rubric::blown::score_area;
 /// stop, the smallest step a camera's bracket takes, so a bracket's frames are
 /// never mixed.
 pub const SAME_EXPOSURE_STOPS: f64 = 1.0 / 3.0;
+
+/// A measured frame speaks for its siblings as clean only when its raw would
+/// still grade clean with this many times its blown area. Measured on the
+/// Witchy shoot (2026-08-30): without the margin, 2 of 231 frames inferred
+/// clean were clipped in their own raw (grades 3.4 and 3.7, from a source at
+/// 0.97% blown, largest patch 0.17%); with it, none of 215, for 109 decodes
+/// instead of 93.
+pub const CLEAN_MARGIN: f32 = 2.0;
 
 /// A sibling of a frame found clipped in the raw is taken as likely clipped
 /// when its preview grade is at most this much better than that frame's.
@@ -142,6 +149,12 @@ pub enum Step {
     InferClipped { from: String },
 }
 
+/// Whether `c` grades clean even with [`CLEAN_MARGIN`] times its blown area.
+fn clean_with_margin(c: &RawClip) -> bool {
+    let a = c.as_area();
+    !preview_flags(&BlownArea { blown: a.blown * CLEAN_MARGIN, largest_blown: a.largest_blown * CLEAN_MARGIN, ..a })
+}
+
 /// Split a pile into runs at the same exposure ([`SAME_EXPOSURE_STOPS`]).
 /// Frames without an exposure are each a run of their own.
 fn exposure_runs(pile: &[PlanFrame]) -> Vec<Vec<usize>> {
@@ -169,8 +182,9 @@ fn exposure_runs(pile: &[PlanFrame]) -> Vec<Vec<usize>> {
 /// checked.
 ///
 /// Within a run at the same exposure, a frame is inferred clean from a
-/// measured sibling that is clean in the raw and has at least as much blown
-/// in its preview (in total and in its largest patch); inferred likely
+/// measured sibling that is clean in the raw with a margin ([`CLEAN_MARGIN`])
+/// and has at least as much blown in its preview (in total and in its largest
+/// patch); inferred likely
 /// clipped from a measured sibling clipped in the raw whose preview grade is
 /// no more than [`SIMILAR_GRADE`] worse; and checked otherwise.
 pub fn plan_pile(pile: &[PlanFrame], measured: &BTreeMap<String, Option<RawClip>>) -> Vec<(String, Step)> {
@@ -186,7 +200,7 @@ pub fn plan_pile(pile: &[PlanFrame], measured: &BTreeMap<String, Option<RawClip>
             let grade = score_area(&f.jpeg).get();
             let clean = sources
                 .iter()
-                .filter(|(s, c)| !preview_flags(&c.as_area()) && s.jpeg.blown >= f.jpeg.blown && s.jpeg.largest_blown >= f.jpeg.largest_blown)
+                .filter(|(s, c)| clean_with_margin(c) && s.jpeg.blown >= f.jpeg.blown && s.jpeg.largest_blown >= f.jpeg.largest_blown)
                 .min_by(|a, b| a.0.jpeg.blown.partial_cmp(&b.0.jpeg.blown).unwrap_or(std::cmp::Ordering::Equal));
             let clipped = sources
                 .iter()
@@ -255,9 +269,10 @@ pub struct RawCheckReport {
 ///
 /// `piles` lists each pile's members by file name with their [`ev100`];
 /// frames in no pile are each their own. Frames without a preview measure are
-/// left for the standard chores. On the chore pool, lowest priority: it
-/// decodes a pool's worth of frames at a time, and before each batch waits
-/// while a grouping scan or any other analysis chore is running. `progress`
+/// left for the standard chores. Lowest priority: it decodes one frame at a
+/// time on its own lowest-priority thread ([`crate::raw_check_pool`]), and
+/// before each waits while a grouping scan or any other analysis chore is
+/// running. `progress`
 /// counts frames checked; `on_round` is called after each round that
 /// decoded something, once its results are stored.
 pub fn raw_check_collection(
@@ -325,29 +340,20 @@ pub fn raw_check_collection(
         if round.is_empty() {
             break;
         }
-        // A pool's worth at a time, waiting before each batch (on this thread,
-        // not a pool thread: a pool thread parked here would keep the chore it
-        // waits for from running), so another chore waits at most one batch.
-        let pool = crate::chore_pool();
+        // One frame at a time on the raw check's own thread, waiting before
+        // each (here, not on a pool thread) while anything else runs.
         let mut results: Vec<(String, Option<RawClip>)> = Vec::new();
-        for batch in round.chunks(pool.current_num_threads().max(1)) {
+        for name in &round {
             crate::wait_for_other_work();
-            results.extend(pool.install(|| {
-            batch
-                .par_iter()
-                .map(|name| {
-                    let p = path_of(name);
-                    let clip = crate::rawclip::raw_clip_of(&p.to_string_lossy());
-                    let verdict = match clip {
-                        Some(clip) => RawBlown::Measured { clip },
-                        None => RawBlown::Unavailable,
-                    };
-                    analysis::put_raw_blown(&p, Some(verdict));
-                    progress.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                    (name.clone(), clip)
-                })
-                .collect::<Vec<_>>()
-            }));
+            let p = path_of(name);
+            let clip = crate::raw_check_pool().install(|| crate::rawclip::raw_clip_of(&p.to_string_lossy()));
+            let verdict = match clip {
+                Some(clip) => RawBlown::Measured { clip },
+                None => RawBlown::Unavailable,
+            };
+            analysis::put_raw_blown(&p, Some(verdict));
+            progress.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            results.push((name.clone(), clip));
         }
         report.checked += results.len();
         measured.extend(results);
@@ -432,6 +438,16 @@ mod tests {
         let steps: BTreeMap<_, _> = plan_pile(&pile, &measured).into_iter().collect();
         assert_eq!(steps["mid"], Step::Check { tier: 1 });
         assert_eq!(steps["bright"], Step::Check { tier: 1 });
+    }
+
+    /// The case from the Witchy shoot: a source only just clean in its raw
+    /// does not clear a sibling; it is checked itself.
+    #[test]
+    fn a_source_barely_clean_in_the_raw_does_not_clear_its_siblings() {
+        let pile = vec![frame("a", 0.05, 0.004, Some(7.97)), frame("b", 0.06, 0.01, Some(7.88))];
+        let measured: BTreeMap<_, _> = [("b".to_string(), Some(clip(0.0097, 0.0017)))].into();
+        assert!(!preview_flags(&clip(0.0097, 0.0017).as_area()), "b is clean in its raw");
+        assert_eq!(plan_pile(&pile, &measured), vec![("a".to_string(), Step::Check { tier: 1 })]);
     }
 
     #[test]

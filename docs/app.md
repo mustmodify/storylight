@@ -486,9 +486,11 @@ show. The raw numbers come from two places:
   clean raw makes every sibling with no more blown in its preview (total and
   largest patch) `inferred_clean`; a clipped one makes siblings whose preview
   grade is within 0.5 of it `likely_clipped`, and those are checked last.
-  Lowest priority: it decodes a chore pool's worth of frames at a time and
-  waits before each batch while a grouping scan or any other analysis chore
-  runs (`wait_for_other_work`, off the pool). After each round it publishes
+  Lowest priority: it decodes one frame at a time on its own one-thread,
+  lowest-priority pool (`raw_check_pool`; several rawler decodes at once were
+  slower in total on this machine, see DECISIONS 2026-08-30) and waits before
+  each while a grouping scan or any other analysis chore runs
+  (`wait_for_other_work`). After each round it publishes
   `quality/stale`, and library.js re-reads the open collection's scores.
 - **Develop**: every raw `decode_raw` produces (an open or a decode-ahead) is
   offered to `library_cmds::offer_raw_clip`, which counts it on its own
