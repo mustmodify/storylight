@@ -610,7 +610,7 @@
   },
   {
     "name": "dev_create_build_lease",
-    "description": "Dev mode. Ask for the build lease before running cargo (it replaces chat.txt's cargo slot). Advisory: Storylight runs no builds. If a place is free and nobody is queued, the lease is 'holding' at once: build now. Otherwise it is 'waiting' in first-come order: poll dev_list_build_lease until it says holding. A holding lease lapses at its estimate, so estimate generously (a cold -j 2 build is ~13 min) and renew with dev_update_build_lease. One live lease per agent. How many can hold at once is the 'max concurrent builds' setting (default 1, at most 3).",
+    "description": "Dev mode. Ask for the build lease before running cargo (it replaces chat.txt's cargo slot). Advisory: Storylight runs no builds. If a place is free and nobody is queued, the lease is 'holding' at once: build now. Otherwise it is 'waiting' in first-come order: poll dev_list_build_lease {agent} until it says holding. A holding lease lapses at its estimate ('expired'), so estimate generously (a cold -j 2 build is ~13 min) and renew with dev_update_build_lease. A waiting lease whose agent doesn't check in for 60 min ends 'timed_out' and is never promoted; checking in is any dev_ call with you as its agent (dev_list_build_lease {agent}, dev_update_build_lease, dev_add_status, a claim; not dev_list_status or dev_list_claim, where agent is only a filter). expired, timed_out and released are final. One live lease per agent. How many can hold at once is the 'max concurrent builds' setting (default 1, at most 3).",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -625,7 +625,7 @@
   },
   {
     "name": "dev_update_build_lease",
-    "description": "Dev mode. Renew your lease (estimate_min: it now expires that many minutes from now) or give it up (state 'released', from holding or waiting). Releasing hands the place to the next waiting lease. Expired and released leases are final: create a new one. Only the agent that took the lease can update it.",
+    "description": "Dev mode. Renew your lease (estimate_min: it now expires that many minutes from now) or give it up (state 'released', from holding or waiting). Releasing hands the place to the next waiting lease. Every call is also a check-in for a waiting lease. Expired, timed_out and released leases are final: create a new one. Only the agent that took the lease can update it.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -640,10 +640,11 @@
   },
   {
     "name": "dev_list_build_lease",
-    "description": "Dev mode. Who holds the build lease and who waits, in queue order: lease | agent | state | when | command | worktree. Poll this while your lease is waiting; it starts holding by itself when it reaches the front and a place frees up. all: true also shows released and expired leases.",
+    "description": "Dev mode. Who holds the build lease and who waits, in queue order: lease | agent | state | when | command | worktree. Poll this with your agent name while your lease is waiting: it starts holding by itself when it reaches the front and a place frees up, and each poll naming you is a check-in (60 min without one and a waiting lease ends 'timed_out', never promoted). all: true also shows finished leases: released, expired (lapsed at its estimate) and timed_out.",
     "inputSchema": {
       "type": "object",
       "properties": {
+        "agent": { "type": "string", "description": "Your session's name: checks your waiting lease in. The list is the same with or without it." },
         "all": { "type": "boolean", "description": "Include finished leases (the last 50)." }
       },
       "additionalProperties": false
