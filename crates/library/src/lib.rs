@@ -380,7 +380,7 @@ fn wait_for_scans() {
 }
 
 #[cfg(windows)]
-fn lowest_current_thread_priority() {
+pub(crate) fn lowest_current_thread_priority() {
     use windows::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_LOWEST};
     // SAFETY: as in lower_current_thread_priority.
     unsafe {
@@ -389,7 +389,7 @@ fn lowest_current_thread_priority() {
 }
 
 #[cfg(not(windows))]
-fn lowest_current_thread_priority() {}
+pub(crate) fn lowest_current_thread_priority() {}
 
 /// Drop the calling thread to below-normal OS priority (principle 4/2 — a chore
 /// yields to actions and stays a good neighbour). Applied to every index-pool
@@ -1240,9 +1240,11 @@ pub fn analyse_folder(dir: &str) -> usize {
 
 /// What the quality pass and the MCP metrics read for a frame: its sharpness
 /// and the rank's tone inputs, from the analysis record (decoding only a frame
-/// nothing has measured yet).
-fn quality_inputs(path: &Path) -> analysis::Measured {
-    analysis::measure(path, analysis::Want { sharp: true, tone: true, blown: true, subjects: true, ..Default::default() })
+/// nothing has measured yet). Only the quality pass, a chore, runs the person
+/// and face detectors (`detect`); an action reads the detections already stored
+/// and never waits ~0.35 s a frame for them, or for a chore holding them.
+fn quality_inputs(path: &Path, detect: bool) -> analysis::Measured {
+    analysis::measure(path, analysis::Want { sharp: true, tone: true, blown: true, subjects: detect, ..Default::default() })
 }
 
 /// One thing that might be wrong with a frame. Quality is the umbrella;
@@ -1348,7 +1350,7 @@ fn rank_parts(m: &analysis::Measured) -> (f32, f32, f32, f32, f32) {
 /// `rank_dump` example so the composite can be eyeballed and the weights tuned
 /// on a real shoot.
 pub fn rank_breakdown(path: &str) -> (f32, f32, f32, f32, f32) {
-    rank_parts(&quality_inputs(Path::new(path)))
+    rank_parts(&quality_inputs(Path::new(path), false))
 }
 
 #[cfg(test)]
@@ -1367,7 +1369,7 @@ mod rank_tests {
 /// All issues detected for one frame: softness, blown area, and the light and
 /// sharpness of the main person and face.
 pub fn frame_issues(path: &str) -> Vec<Issue> {
-    issues_of(&quality_inputs(Path::new(path)))
+    issues_of(&quality_inputs(Path::new(path), false))
 }
 
 fn issues_of(m: &analysis::Measured) -> Vec<Issue> {
@@ -1515,7 +1517,7 @@ pub fn collection_quality_progress(
             .filter_map(|p| {
                 wait_for_scans();
                 let name = p.file_name()?.to_string_lossy().into_owned();
-                let m = quality_inputs(p);
+                let m = quality_inputs(p, true);
                 let issues = issues_of(&m);
                 // Weakest link: the lowest issue score, or a clean 4.0 if none.
                 let score = issues.iter().map(|i| i.score).fold(4.0_f32, f32::min);
