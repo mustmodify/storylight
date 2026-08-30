@@ -4,12 +4,16 @@ version = "0.1.0"
 edition = "2021"
 license = "GPL-3.0-or-later"
 
-# A leaf crate: it depends on nothing else in the workspace, and both the Tauri
+# A leaf crate: it depends on nothing else in the workspace but the
+# dependency-free storylight-grade, and both the Tauri
 # shell and slcli depend on IT. Keep it that way — the whole point is that the
 # heavy, platform-specific system-reading dependency (sysinfo, and later a DXGI
 # GPU probe) stays out of the compile graph of catalog/library/ingest/pipeline.
 [dependencies]
 serde = { version = "1", features = ["derive"] }
+# The report-card letter rule shared with the photo rubrics; it depends on
+# nothing, so this crate still pulls no other workspace code in.
+storylight-grade = { path = "../grade" }
 sysinfo = "0.33"
 
 # GPU health on Windows: DXGI VRAM budget via IDXGIAdapter3. Windows-only so the

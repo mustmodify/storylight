@@ -47,21 +47,16 @@ impl Score {
     }
 
     /// The score as a 0..1 value (the score over four, exact): the form the rank
-    /// and the analysis record keep their sub-scores in.
+    /// keeps its sub-scores in.
     pub fn unit_interval(self) -> f32 {
         self.0 / 4.0
     }
 
     /// The report-card letter: A from 3.5, B from 2.5, C from 1.5, D from 0.7,
-    /// else F.
+    /// else F. The app's one letter rule (`storylight_grade::letter`), shared
+    /// with the system-health metrics.
     pub fn letter(self) -> char {
-        match self.0 {
-            s if s >= 3.5 => 'A',
-            s if s >= 2.5 => 'B',
-            s if s >= 1.5 => 'C',
-            s if s >= 0.7 => 'D',
-            _ => 'F',
-        }
+        storylight_grade::letter(self.0)
     }
 }
 

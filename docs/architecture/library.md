@@ -99,11 +99,23 @@ log ramp, `tone.rs` exposure, contrast and colour, `blown.rs` blown area,
 `subject.rs` blown area on the main person, `face.rs` the main face's light and
 sharpness): a
 rubric takes a value with its unit, refuses another unit, and returns a `Score`
-(0.0 to 4.0) whose `Score::letter` is the one set of A-F bands (the MCP tools use
-it too). Weights, the weakest-link minimum and the rank's neutral fallbacks are
-not rubrics and stay in `lib.rs`. The analysis record keeps the *scored* tone
-sub-scores (`Measured.tone`), so a change to a tone rubric needs
-`ANALYSIS_VERSION` bumped to reach frames already measured.
+(0.0 to 4.0) whose `Score::letter` reads the one set of A-F bands,
+`storylight_grade::letter` (@crates/grade, a crate with no dependencies, so the
+health metrics in @crates/metrics share it without depending on the library;
+the MCP tools use it too). Weights, the weakest-link minimum and the rank's
+neutral fallbacks are not rubrics and stay in `lib.rs`.
+
+The analysis record stores **measurements, not scores** (JW, 2026-08-30). The
+tone numbers are `Measured.tone_measure` (`tone::ToneMeasure`), and
+`Measured::tone_scores` judges them through `rubric::tone` on every read, so a
+rubric change reaches every frame with no decode and no `ANALYSIS_VERSION`
+bump. Records written before keep their scored `Measured.tone` until a pass
+that wants tone reaches the frame: it measures the cached thumbnail (decoding
+only when none is cached), stores the measurement and drops the scores. The
+old scores are still read for a record without the measurement, the fallback
+for a frame whose thumbnail can't be read or made at that moment. serde_json's
+`float_roundtrip` feature is on, so a stored f64 reads back exactly and a score
+judged from it equals the one judged at measure time.
 
 **People and faces** (@crates/library/src/subjects.rs, the models through
 @crates/vision): in the same decode, the preview is shrunk once to 1280 px
