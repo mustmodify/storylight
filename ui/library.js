@@ -3138,6 +3138,7 @@ async function openInDevelop(path, grouping) {
 async function loadDevelopPhoto(path) {
   flushDevelopSave(); // bank pending edits of the photo we're leaving
   currentDevelopPath = path;
+  developEditLoaded = false; // nothing is saved for `path` until its edit is applied
   resetDevelop(); // also resets zoom: every photo starts on a full easel
   statsEl.textContent = "Decoding…";
   // An open is about a second. Past this, say it is still going rather than
@@ -3150,6 +3151,7 @@ async function loadDevelopPhoto(path) {
     if (path !== currentDevelopPath) return; // user moved on while this was decoding
     noteProfile(res);
     if (res.edit) applyDevelop(res.edit);
+    developEditLoaded = true;
     // (The filename is in the Info card and the window title — renderDevelopNav.)
     statsEl.textContent =
       `Image: ${res.width}×${res.height} (half-res preview)\nDecode: ${res.decode_ms.toFixed(0)} ms`;
