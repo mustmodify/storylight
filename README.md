@@ -351,10 +351,17 @@ much as what you change. @CONTRIBUTING.md is the working guide, and every rule
 in it comes from a real mistake. In short:
 
 - **Work in a worktree** (`C:\Users\jw\storylight-wt\<name>`, branch
-  `wt/<name>`), never in the main checkout. The first build there is cold
-  (~13 min). Builds go through **sccache** (the repo's `.cargo/config.toml`);
-  if cargo says it can't execute `sccache`, install it with
+  `wt/<name>`), never in the main checkout. Worktrees share one cargo build
+  folder (`C:\Users\jw\storylight-wt\_build`, set by
+  `storylight-wt\.cargo\config.toml`; `scripts\setup-worktrees.ps1` writes it
+  if missing), so a new worktree's first build reuses the dependencies other
+  branches built; the main checkout keeps its own `target/`. Builds go
+  through **sccache** (the repo's `.cargo/config.toml`); if cargo says it
+  can't execute `sccache`, install it with
   `cargo install --locked sccache --no-default-features`.
+- **Land through `staging`**: run your own tests, merge your branch into the
+  `staging` branch, and main fast-forwards to staging only after one combined
+  run of the full test set is green (CONTRIBUTING section 1).
 - **Coordinate through the dev tools** when dev mode is on: todos (they
   replaced TODO.md; @TODO.md says how to list them), claims, status and the
   build lease. `chat.txt` is the fallback for merges and hot files. Treat

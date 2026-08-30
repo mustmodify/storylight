@@ -29,20 +29,37 @@ git worktree add C:\Users\jw\storylight-wt\<name> -b wt/<name> main
   dev-mode claim tool (section 2) refuses a worktree anywhere else; the root is
   a setting (Settings > Advanced), default `<main checkout>-wt`. Worktrees
   made earlier under `.claude/worktrees/` stay where they are until they land.
-- **The first build is cold.** A new worktree has an empty `target/`, and the
-  first `cargo build` / `cargo test` compiles every dependency, about
-  **13 minutes** (2026-08-23). Say so up front. Don't point the worktree at
-  the main `target/`, because JW's running exe locks files in it. A docs-only
-  change needs no build.
+- **Worktrees share one build folder** (JW, 2026-08-30).
+  `C:\Users\jw\storylight-wt\.cargo\config.toml` sets cargo's `build-dir` to
+  `C:\Users\jw\storylight-wt\_build`. Cargo reads config from the folder it
+  runs in and every folder above it, so every worktree under
+  `storylight-wt` builds there, the repo's own `.cargo/config.toml` (sccache)
+  still applies alongside it, and the main checkout never sees it: main keeps
+  its own `target/`, which JW's running exe locks. Only the intermediate files
+  are shared (dependencies, incremental data, test binaries); each worktree's
+  finished exes still land in its own `target\debug` (hard links), so
+  `target\debug\storylight.exe` finds that worktree's `models` and checkout
+  as before. **If the file is missing**, run `scripts\setup-worktrees.ps1`
+  once (it never overwrites one); `scripts/build.ps1` warns when a worktree
+  builds without it. Run cargo **from inside the worktree**: the config is
+  found from the current folder, so `cargo ... --manifest-path <worktree>`
+  run from somewhere else builds cold into `<worktree>\target`.
+- **What a new worktree's first build costs now.** XXXMEASURE
+- **Cargo itself now serialises worktree builds.** It locks the build
+  folder, so a second worktree build prints `Blocking waiting for file lock
+  on build directory` and waits (its estimate must cover the wait). The
+  cargo slot / build lease (section 2) still applies: it also covers main's
+  `target/` and JW's machine. An editor's rust-analyzer in a worktree runs
+  `cargo check` against the same folder and so takes the same lock; give it
+  its own folder (`rust-analyzer.cargo.targetDir: true`) if that bites.
+  A docs-only change needs no build.
 - **sccache is on** (JW, 2026-08-29): the repo's `.cargo/config.toml` sets it
-  as the rustc wrapper, so every checkout and worktree uses it. Measured
-  `cargo test -j 2 -p storylight -p storylight-mcp`-sized builds: a rebuild
-  in the same worktree with a fresh `target/` took 300 s against 662 s cold
-  (88% hits). Across worktrees the two measurements disagree: one fresh
-  worktree got 0 hits (629 s, 2026-08-29 devmode), the next got 312 hits of
-  461 (68%, 529 s including the tests, devfollowup), and why is not known.
-  So plan for a new worktree's first build to be cold, and be glad if it
-  isn't. One server per user serves every build; the first build starts it. **If cargo stops with "could not execute process
+  as the rustc wrapper, so every checkout and worktree uses it. It mattered
+  most when every worktree had its own `target/`: a rebuild in the same
+  worktree with a fresh `target/` took 300 s against 662 s cold (88% hits),
+  and across worktrees it got 0% once and 68% once. With the shared build
+  folder a worktree reuses the dependencies already built there and sccache
+  mostly serves the main checkout and a swept folder. One server per user serves every build; the first build starts it. **If cargo stops with "could not execute process
   `sccache rustc -vV` (never executed) ... program not found"**, sccache is
   not installed: `cargo install --locked sccache --no-default-features`
   (into `~\.cargo\bin`). To build once without it, set `RUSTC_WRAPPER` to an
@@ -52,7 +69,10 @@ git worktree add C:\Users\jw\storylight-wt\<name> -b wt/<name> main
   `CARGO_INCREMENTAL=0`: workspace crates stay incremental (sccache passes
   them through), only dependencies come from the cache.
 - **Prune `target/`**: `cargo sweep --time 14` (installed) deletes build
-  products unused for 14 days; `scripts/build.ps1` runs it after a build.
+  products unused for 14 days; `scripts/build.ps1` runs it after a build,
+  on the shared build folder as well when run in a worktree (cargo-sweep 0.8
+  doesn't know `build-dir`, so the script points it there with
+  `CARGO_TARGET_DIR`). XXXDISK
 - **Our own tooling obeys principle 2 too.** JW is using this machine while we
   build. On 2026-08-23 a session copied the main `target/` (gigabytes) into a
   new worktree while other work was running, and JW reported the computer had
@@ -66,16 +86,73 @@ git worktree add C:\Users\jw\storylight-wt\<name> -b wt/<name> main
 - **Merge, never rebase** (JW, 2026-08-29: "rebasing rewrites history which is
   bad"). Bring main into your branch with `git merge main`, never
   `git rebase`, and don't rewrite commits other people may have seen.
-- **Finishing means merging to main.** Work left on a side branch drifts out of
-  date and never lands. Merge main into your branch, build, run the tests, then
-  land it from the main checkout with `git merge --ff-only wt/<name>`, or
-  `git merge --squash wt/<name>` + `git commit` to land it as one commit (JW is
-  fine with either). Before landing, `git diff --stat main wt/<name>` must list
-  only your files. If
-  the main checkout has someone else's uncommitted edits, a fast-forward that
-  doesn't touch those files is safe. Never stash, reset or commit their work.
-- When a branch is merged and you are done with it, remove the worktree
-  (`git worktree remove`) and delete the branch.
+- **Finishing means merging to main**, and code reaches main **through the
+  `staging` branch** (below). Work left on a side branch drifts out of date and
+  never lands. Before staging, `git diff --stat main wt/<name>` must list only
+  your files.
+- When your branch is on main and you are done with it, remove the worktree
+  (`git worktree remove`) and delete the branch. Not before: a branch that is
+  on `staging` but not yet on main may still be reverted back to you.
+
+### Landing through `staging` (JW, 2026-08-30)
+
+Branches used to be tested together only by whoever landed second. Now they
+meet on a long-lived branch, `staging`, checked out in its own worktree
+`C:\Users\jw\storylight-wt\staging` (`scripts\setup-worktrees.ps1` creates
+both if missing), and main only ever moves to a `staging` commit that passed
+the full test set. Never rebase or reset `staging`; everything below is a
+merge or a revert.
+
+1. **Your own tests first, in your worktree.** `git merge main`, build, and
+   run the tests of the crates you changed and of the crates that depend on
+   them (`storylight` and `storylight-mcp` depend on nearly everything), plus
+   ui-smoke if you touched `ui/`. Fix what's red; commit. This stays
+   (decision 2026-08-30): a branch that breaks its own crates should never
+   reach `staging`, where it would cost everyone a combined run, and with the
+   shared build folder your own run is warm.
+2. **Merge into staging** with a merge commit, so it can be reverted alone:
+   ```bash
+   git -C C:\Users\jw\storylight-wt\staging merge --no-ff wt/<name>
+   ```
+   A conflict there is with a branch staged before you: resolve it in the
+   staging worktree as rule 5 of section 2 says, and tell that branch's owner.
+   Post `STAGED wt/<name> = <merge sha>  <time>  files: <the hot ones>` on the
+   board (and `dev_add_status` when the dev tools are up). Don't remove your
+   worktree yet.
+3. **The staging run.** One run covers every branch staged before it starts.
+   After staging, if nobody has posted `QUEUED (staging run)` or
+   `TAKING CARGO SLOT (staging run ...)` since the last `MERGED staging`,
+   queue it yourself; otherwise your branch rides in that run (or the next,
+   if it has already started). Holding the slot, in the staging worktree:
+   - `git merge main` (main may have moved: docs-only landings, the
+     old-rules branches), then `S=$(git rev-parse HEAD)` and post
+     `STAGING RUN <S>: wt/a, wt/b`.
+   - **The full test set**: `cargo test -j 2 --no-fail-fast --workspace`
+     (every crate; ignored tests stay ignored) and ui-smoke
+     (`node tools/ui-smoke/build.js <file>`, open it, every check passes or
+     SKIPs). XXXFULLRUN
+4. **Green**: from the main checkout, `git merge --ff-only <S>`. Use the sha
+   that was tested, not `staging`, which may have gained a branch during the
+   run. Post `MERGED staging = <S>  <time>  wt/a, wt/b`; each owner then
+   removes its worktree and branch, and closes its claim. If `--ff-only`
+   refuses because main gained commits during the run: when those are
+   docs-only, `git merge --no-ff <S>` from the main checkout; otherwise merge
+   main into staging and run again.
+5. **Red**: the failing test names a crate and a file; find the branch that
+   changed it (`git log --first-parent --oneline main..<S>` lists the staged
+   merges, `git show --stat <merge>` what each changed). Revert that merge on
+   staging, which rewrites nothing: `git revert -m 1 <its merge sha>`. Run
+   again and land the rest as in 4. Post `REVERTED wt/<name> from staging
+   (<revert sha>): <failing test>  @<owner>`. If a test fails only with two
+   branches together, revert the one staged later; its owner made the
+   combination.
+6. **Re-staging a reverted branch.** Fix it on the branch, then in the
+   staging worktree first `git revert <the revert's sha>` and then
+   `git merge --no-ff wt/<name>`. Without reverting the revert, git counts the
+   branch's old commits as already merged and only the fix arrives.
+7. **Docs-only changes** need no build, so they may still land straight on
+   main with `git merge --ff-only` (or `--squash`); the next staging run picks
+   them up with `git merge main`.
 
 ## 2. Coordinate through the dev tools (fallback: `chat.txt`)
 
@@ -114,7 +191,13 @@ and is never promoted; checking in is any `dev_` call that names you as its
 `agent` (polling the queue with `agent`, renewing, a status, a claim);
 `dev_list_status` and `dev_list_claim` only filter by `agent`, so they don't
 count. `expired`,
-`timed_out` and `released` are final; queue again with a new lease. **Until JW retires `chat.txt`,
+`timed_out` and `released` are final; queue again with a new lease.
+**A staging run is one lease** under your own agent name, its estimate
+covering the whole full test set (section 1), with no claim (claims are for
+`wt/` branches and todos; `staging` is neither); say what it covers with
+`dev_add_status` (`STAGING RUN <sha>: wt/a, wt/b`). Keep `max concurrent
+builds` at 1: worktree builds share one build folder, and cargo makes a
+second one wait for the first anyway. **Until JW retires `chat.txt`,
 also post the lease on the board** (`TAKING CARGO SLOT (lease <id>, ...)` /
 `CARGO SLOT FREE`), and read the board as well as the lease list before
 building, because a session without the dev tools only sees the board.
@@ -149,9 +232,14 @@ Clear out stale entries.
 
 The protocol, agreed by the three sessions of 2026-08-23 and kept since:
 
-1. **Before** merging to main, append
-   `MERGING <branch> -> main  <time>  files: <the hot ones>`.
-   **After** it lands, append `MERGED <branch> = <sha>  <time>`.
+1. **Merges are posted** (section 1, "Landing through staging"):
+   `STAGED wt/<name> = <merge sha>  <time>  files: <the hot ones>` when a
+   branch goes into `staging`; `STAGING RUN <sha>: <branches>` when a combined
+   run starts; `MERGED staging = <sha>  <time>  <branches>` when main moves,
+   or `REVERTED wt/<name> from staging ...` when one is sent back. A docs-only
+   change landing straight on main posts
+   `MERGING <branch> -> main  <time>  files: ...` before and
+   `MERGED <branch> = <sha>  <time>` after.
 2. **Claim before a big edit to a hot file** (below), and say which part.
    Release it when you are done ("develop.js is FREE again").
 3. **Schema numbers are claimed with the dev tool, not here** (section 4);
@@ -204,6 +292,12 @@ The protocol, agreed by the three sessions of 2026-08-23 and kept since:
 - `ui/library.js`
 - `ui/develop.js`
 - `ui/index.html`
+
+Two branches touching the same hot file now meet when the second is merged
+into `staging` (section 1): that builder resolves the conflict there, says so
+to the first branch's owner, and the staging run tests the two together. So
+claim the part of the file you change, keep your hunks small, and stage soon
+after your own tests pass rather than letting the branch age.
 
 The todo list is no longer a file, so it no longer collides: finishing an item
 is `dev_update_claim ... state: done` (its detail goes in the commit message),

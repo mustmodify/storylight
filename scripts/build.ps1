@@ -8,11 +8,17 @@
 # and says so instead of killing it. The `storylight-mcp` relay is a stateless
 # byte-pump with no window, so it is stopped outright (nothing to corrupt).
 #
-# After a successful build it prunes this checkout's target/ with cargo-sweep:
-# build products not used for $SweepDays days are deleted, so a target/ that
-# has seen months of builds (the main checkout's reached 73 GB) stops growing.
+# After a successful build it prunes with cargo-sweep: build products not used
+# for $SweepDays days are deleted, so a target/ that has seen months of builds
+# (the main checkout's reached 73 GB) stops growing. In a worktree under the
+# worktree root, the intermediates live in the shared build folder
+# (<worktree root>\_build, set by <worktree root>\.cargo\config.toml, which
+# scripts/setup-worktrees.ps1 writes; CONTRIBUTING section 1), so that folder is
+# swept too. cargo-sweep 0.8 only knows target dirs, so it is pointed at the
+# build folder with CARGO_TARGET_DIR (same layout). A worktree with no shared
+# build folder gets a warning naming the setup script.
 # Third-party crates come from sccache (the repo's .cargo/config.toml sets it as
-# the rustc wrapper), so a pruned target/ refills in about half the time.
+# the rustc wrapper), so a pruned folder refills in about half the time.
 #
 # Usage:
 #   .\scripts\build.ps1                 # build the whole workspace
@@ -46,14 +52,33 @@ foreach ($p in Get-Process storylight-mcp -ErrorAction SilentlyContinue) {
 }
 Start-Sleep -Milliseconds 300  # let the file locks release before cargo touches the exe
 
+$repo = Split-Path -Parent $PSScriptRoot
+$meta = $null
+# Cargo finds its config from the folder it runs in, not from the manifest, so
+# ask from inside the checkout.
+Push-Location $repo
+try { $meta = (cargo metadata --format-version 1 --no-deps) | ConvertFrom-Json } catch {} finally { Pop-Location }
+$buildDir = if ($meta -and $meta.build_directory) { [System.IO.Path]::GetFullPath($meta.build_directory).TrimEnd('\') } else { $null }
+$targetDir = if ($meta) { [System.IO.Path]::GetFullPath($meta.target_directory).TrimEnd('\') } else { $null }
+$isWorktree = (git -C $repo rev-parse --git-dir) -ne (git -C $repo rev-parse --git-common-dir)
+if ($isWorktree -and $buildDir -and $buildDir -eq $targetDir) {
+    Write-Host "This worktree has no shared build folder, so its builds start cold. Run scripts\setup-worktrees.ps1 once (CONTRIBUTING section 1)."
+}
+
 if ($CargoArgs) { cargo build @CargoArgs } else { cargo build }
 $built = $LASTEXITCODE
 
 if ($built -eq 0) {
     if (Get-Command cargo-sweep -ErrorAction SilentlyContinue) {
         # Run from the repo root so it sweeps this checkout's target/.
-        Push-Location (Split-Path -Parent $PSScriptRoot)
-        try { cargo sweep --time $SweepDays } finally { Pop-Location }
+        Push-Location $repo
+        try {
+            cargo sweep --time $SweepDays
+            if ($buildDir -and $buildDir -ne $targetDir) {
+                $env:CARGO_TARGET_DIR = $buildDir
+                try { cargo sweep --time $SweepDays } finally { Remove-Item Env:CARGO_TARGET_DIR }
+            }
+        } finally { Pop-Location }
     } else {
         Write-Host "cargo-sweep is not installed, so target/ was not pruned (cargo install cargo-sweep)."
     }
