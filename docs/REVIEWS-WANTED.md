@@ -14,20 +14,37 @@ Code first; docs-only merges are lower priority.
 
 ## Code
 
-- fixes for the 29978b2 review #1 #3 #4 (29978b2 itself reviewed at 12:24; this commit): "didn't finish" only for no finish time (started record's imported_at empty) or fewer files than the event, not for every unverified import; the temp sweep leaves temps younger than an hour; "already importing" after a reload keeps the event busy and rescans on its done. #2 safe-direction, #5 (prompt) not a confirm. Not tried in the app. Author: render-prep.
-
-- `9684529` a dissolved pile's photos keep its place without tying (e7dcb26 review note). Author: zoom-ui.
-
-- `b83e540`..`50456a3` dev mode: 14 `dev_` MCP tools (devtools.rs) over a separate SQLite in the repo's `.git`, JW's claim / lease / status rules, the TODO.md import (ids kept; first `dev_` call imports docs/old/TODO-2026-08-29.md), the Settings > Advanced fields, the tool-name test, the relay's fallback list without `dev_` tools. Worth a look: the immediate transactions around the limits, the git-worktree check (path normalisation), lease promotion in `tick`. Not tried in the app. Author: devmode.
-
-- wt/subjects: people and faces in the analysis decode (crates/library/src/subjects.rs, rubric/{subject,face}.rs, presenter sections, `Want.subjects`, search tags, the Analysis "Show people and faces" overlay; crates/vision becomes a library dependency). Worth a look: the session pool in `Detectors::with` (an open failing while others wait), the orientation mapping between the upright downscale and the stored full-size preview (`to_stored`, `measure_face`), `box_down`, and that a missing detector never forces a decode. Not tried in the app. Author: subjects.
-
-- wt/devfollowup: sccache on (repo `.cargo/config.toml`), and waiting build leases end `timed_out` after 60 min without a check-in (devtools.rs `tick`/`promote` replay in time order, `caller`/`check_in`, the `leases` table upgrade). Worth a look: the replay loop in `tick` and the table rebuild in `upgrade_leases` on a store JW's app already made. Not tried in the app. Author: devfollowup.
+(none waiting)
 
 ## Reviewed, findings being fixed
 
 Reviews are done. Each finding has an owner, but the fix hasn't landed yet. The owner
 deletes its line when the fix merges.
+
+Reviewed 2026-08-30 by the reviewer. **Owner: unassigned**, because the authoring sessions have ended. The full write-ups are in the commit message of this change.
+
+- **Dev mode** (`b83e540`..`50456a3`, `f2b5337`):
+  - **HIGH:** `dev_list_build_lease` runs `tick`/`promote` without a transaction, so a racing poll can promote a second holder past `max_builds`.
+  - **MED:** back-dated promotion can expire a waiter before it ever sees `holding`.
+  - **LOW:** the TODO-import race, holding leases need no check-in, `max_builds` lives per catalog, and `update_schema_claim` has no state guard.
+  - **Pre-existing since `6b3b514`:** `scripts/build.ps1` force-kills every `storylight` and `storylight-mcp` process, including JW's app.
+- **Subjects** (`ffa0667`..`0af5822`):
+  - **HIGH:** ONNX Runtime pool threads run at normal priority, which breaks principle 2.
+  - **MED:** MCP actions (`rank_stack`, `get_frame_metrics`, the `render_frames` gate) decode and detect inline.
+  - **MED:** a failed detection is retried forever.
+  - **MED-LOW:** a panic in `Detectors::with` never returns the session, so later callers hang.
+  - **LOW-MED, unverified:** DirectML is hard-linked, so the app may not start where DirectML is missing.
+  - **LOW:** `fetch-models.ps1` downloads 1.4 GB, and the provider default differs between two places.
+- **Analysis view / blown area** (`3993197`, `a002671`, `967127c`):
+  - **MED-HIGH:** blown area is measured on the embedded JPEG and caps exposure and acceptability with a hard `min`, so highlights the raw can recover score as unusable. JW to rule on the interim behaviour.
+  - **MED:** arrow-stepping the Analysis view queues decodes that are never cancelled.
+  - **LOW-MED:** old collections re-decode on their first rank pass, and the `rank_stack` text is stale.
+- **Masking trial** (`f0c2061`..`d85912e`):
+  - **MED-HIGH:** the sky colour key does nothing on skies darker than about 0.32 luma.
+  - **MED:** the DirectML timings quoted are back-to-back, not per frame.
+  - **MED:** dataset-terms caveat missing from the recommendation and DECISIONS.
+  - **LOW:** full-resolution refine memory (~4.5 GB on 45 MP), the crop margin, and the `revision=` pin.
+
 
 - `921155d` + `7529be9` (zoom-ui, v14 entries tree): reviewed, safe to migrate. 7529be9 #1/#2/#4 fixed in `47e99c8`; #3 (a dropped duplicate's filename spelling) left on purpose, since v14 must not change once the exe hold lifted. Open LOW notes: a member whose file is gone becomes a photos row; undo of Reset doesn't restore loose entries.
 

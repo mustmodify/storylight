@@ -211,12 +211,27 @@
       ok("...and double-click goes back in", zoomCentres.length === 2);
       panes = zoomPanes();
 
+      // Three panes: whole frame, zoom 1 (current: it outlines the easel), easel.
+      const before = { ...zoomCentres[0] };
       const s0 = panes[0].rect;
       ptr("down", (s0.x + s0.w / 2) * 1500, (s0.y + s0.h / 2) * 1000);
       ptr("up", (s0.x + s0.w / 2) * 1500, (s0.y + s0.h / 2) * 1000);
-      ok("clicking the whole-frame pane zooms all the way out", zoomCentres.length === 0);
-      ptr("dblclick", 750, 500);
-      ok("...and the second half of that double-click does not zoom straight back in", zoomCentres.length === 0);
+      ok("clicking an earlier pane makes it current: the deeper panes go", zoomCentres.length === 1 && zoomPanes().length === 2, `${zoomCentres.length} levels`);
+      ok("...and the easel shows what it outlined, where it was", near(zoomCentres[0].cx, before.cx) && near(zoomCentres[0].cy, before.cy), JSON.stringify([before, zoomCentres[0]]));
+      ptr("dblclick", (s0.x + s0.w / 2) * 1500, (s0.y + s0.h / 2) * 1000);
+      ok("...and the second half of that double-click does nothing more", zoomCentres.length === 1);
+
+      // Click the current pane: same level, re-centred where clicked.
+      panes = zoomPanes();
+      const cur = panes[0];
+      const at = (fx, fy) => [(cur.img.x + cur.img.w * fx) * 1500, (cur.img.y + cur.img.h * fy) * 1000];
+      ptr("down", ...at(0.45, 0.6));
+      ptr("up", ...at(0.45, 0.6));
+      const easel = zoomPanes()[1].win;
+      ok("clicking the current pane keeps the level", zoomCentres.length === 1);
+      ok("...and centres the easel where you clicked", near(easel.x + easel.w / 2, 0.45, 0.02) && near(easel.y + easel.h / 2, 0.6, 0.02), JSON.stringify(easel));
+
+      ok("Back zooms the rest of the way out", goBack() === undefined && zoomCentres.length === 0, `${zoomCentres.length} levels`);
 
       noteProfile({ profile: "Camera", profiles: [], display_aspect: 2 / 3, edit: null });
       zoomPoppedAt = -Infinity; // stand in for "a while later"
