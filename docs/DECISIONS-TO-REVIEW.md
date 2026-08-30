@@ -655,3 +655,35 @@ CONTRIBUTING 1-2.
   relay reads one reply per request), so a session sees the dev tools only if
   dev mode was on when it started, as JW allowed. The relay's
   while-the-app-is-down list leaves the `dev_` tools out.
+## 2026-08-30 - masking trial (masktrial session, for JW)
+
+AI recommendations from @docs/design/masking-trial.md (31 real frames, crops
+at 100% in `C:\Users\jw\storylight\trial-out\mask\crops\`; JW to rule):
+
+- **Small model in the app: EfficientViT-Seg B1 (Apache-2.0, 19 MB, 0.13 s
+  CPU)** for sky / foliage / water / ground, **plus a sky colour key and a
+  full-resolution guided filter** as the edge step. With the key, b1's sky
+  mask matched Mask2Former's at every sky edge looked at (twigs and leaves
+  out, sky between them in); without it, no model's raw mask did. Reverse:
+  `refine::colour_key` is one function; drop it if JW finds its cut-outs
+  wrong, and the sky edge falls back to the model's ~50-150 px soft ramp.
+- **Subject masks: BiRefNet lite (MIT, 224 MB), not full (973 MB)**, with the
+  full-resolution guided filter; no visible gain from full. ~5.7 s on the CPU,
+  so "on request", not a background pass. It removed the GPU device on its
+  first DirectML run on this machine, so CPU until that is understood.
+- **Optional large download: Mask2Former Swin-L (MIT, 913 MB)** for better
+  region labels (b1 called horses person and snow water; m2f didn't). 3.0 s
+  CPU, 0.35 s DirectML here.
+- **Never the fast 2048 px guided filter on a person mask** (it pulled bokeh
+  into the mask). Tiling the semantic model (`b1t`) is not a way to more
+  detail (it lost Em in one crop).
+- **Masks are edits: store the computed mask with the edit**, plus the model
+  id, model sha256, input size, refinement and its parameters; recompute only
+  on request. DirectML and CPU agreed to 4 decimals here, but ONNX Runtime
+  doesn't promise identical results across providers or versions.
+- Calls made inside the trial (masktrial's, reversible): Mask2Former's
+  per-class scores are shared out per pixel before grouping (they can sum
+  past 1); each semantic model is exported at a fixed size per orientation
+  (dynamic exports were wrong at the other orientation and the export script
+  now refuses them); `preview_rgb_full` added to crates/ingest for 100%
+  crops (guarded like `preview_rgba8`; nothing in the app calls it).

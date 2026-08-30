@@ -1,6 +1,6 @@
 # Content-aware masking: the trial
 
-**Status:** a trial, run 2026-08-29/30 by the masktrial session. Nothing in
+**Status:** a trial, run 2026-08-29/30 by the masktrial session (crate and doc landed; results below are from one run on 31 frames). Nothing in
 the app uses it. JW wants masks selected by content (sky, foliage, person,
 skin, water, building) with pixel-accurate edges: the leaves of a tree
 without the sky showing through between them, and the inverse, a sky mask
@@ -105,9 +105,9 @@ Why these:
 
 | Model | Input | Output | Runs fully on DirectML (`strict_gpu`)? |
 |---|---|---|---|
-| b1, l2 | 768 x 512 (landscape) or 512 x 768, short side 512 as the authors evaluate | 96 x 64 logits x 150 | RESULT_STRICT_EVIT |
-| m2f | same sizes (the HF processor default is 384; 512 kept for parity) | 192 x 128 x 150 | RESULT_STRICT_M2F |
-| brn_lite, brn | 1024 x 1024, stretched | 1024 x 1024 logit | RESULT_STRICT_BRN |
+| b1, l2 | 768 x 512 (landscape) or 512 x 768, short side 512 as the authors evaluate | 96 x 64 logits x 150 | No: with `strict_gpu` the session is refused ("graph nodes assigned to the default CPU EP"); without it, it runs on DirectML with those nodes on the CPU (which nodes was not checked) |
+| m2f | same sizes (the HF processor default is 384; 512 kept for parity) | 192 x 128 x 150 | No, same as b1 / l2 |
+| brn_lite, brn | 1024 x 1024, stretched | 1024 x 1024 logit | Yes, the session builds strictly; but **the first run removes the GPU device** (below) |
 
 Each semantic model is exported once per orientation at a fixed size: the
 tracing exporter bakes shape-dependent steps in, and dynamic-size exports of
@@ -120,3 +120,276 @@ Tiling for high resolution: the models see the photo at 512 px short side
 (BiRefNet 1024). Their masks are 85 (b1, l2), 43 (m2f) or 8 (BiRefNet) full
 resolution pixels per mask pixel on an 8192 x 5464 R5 frame. `b1t` tests
 whether running the small model tiled at 2x helps.
+
+## The test set and the run
+
+31 frames, all CR3, all decoded (`crates/vision/examples/mask_trial.list`):
+JW's 11 Witchy frames (`_T1A0001 0091 0571 0691 9103 9133 9373 9463 9553
+9673 9823`: forest canopy, sky through leaves, backlit sun, Em in a white
+dress and a witch's hat), and 4 each, evenly spread, from Mt Mitchell Sunrise
+Sunbeams (`7292 7295 7298 7301`), Maple Morning 25 (`8139 8287 8436
+8584`: horses, snow, bare trees against sky; no building in these four),
+Estatoe Falls (`9023 9036 9048 9059`), Roadside Flowers (`8227 8279 8330
+8382`) and Sunset July 26 (`5792 5797 5803 5808`).
+
+```
+cargo run --release -p storylight-vision --example mask_trial -- --providers cpu --bench 3
+```
+
+Per frame: the full embedded preview is decoded once (8192 x 5464, upright),
+shrunk to 2048 px, every model runs on that, then each model's group masks
+are refined. Output (not in git) in
+`C:\Users\jw\storylight\trial-out\mask\` (the main checkout; made in the
+trial worktree and copied):
+
+- `crops\<group>_<frame>_<n>_<kind>.jpg`: **40 crops of 512 x 512 photo
+  pixels at 100%**, one cell per model and refinement. Shown: the photo where
+  the mask selects it, dark blue where it doesn't, so a leak shows as photo
+  where it shouldn't be (a branch inside a sky mask) and a bite as dark
+  where photo should be. The windows are picked automatically where the best
+  semantic model's mask has the most boundary: `sky-leaves` (sky boundary
+  with foliage present), `upper-person` (person boundary in the top third
+  of the person: hat, hair, arms), `dress-foliage` (person boundary lower
+  down, with foliage present), `water`, `building-sky`.
+- `sheet_<variant>_NN.jpg`: contact sheets, 12 frames each, every group
+  coloured where it is the most likely group and over 0.5 (sky blue,
+  foliage green, person pink, water cyan, building orange, ground brown);
+  `frames\` holds the same at 1024 px.
+- `timings.csv`, `coverage.csv` (mean of each 0..1 mask = fraction of the
+  frame), `summary.txt`; `gpu\` holds the per-model DirectML runs.
+
+## Timings
+
+Release build, warm (one warm-up run), this machine, JW's app open.
+Milliseconds. "Back-to-back" = the median of 3 runs in a row on one frame;
+"loop" = the median over 31 frames, each after ~0.7 s of decoding.
+
+| Model | File | CPU back-to-back | CPU loop (run only) | DirectML back-to-back | Session creation CPU / DirectML |
+|---|---|---|---|---|---|
+| b1 (small) | 19 MB | **127** | 128 | **79** | 80-170 / 220-570 |
+| b1t (b1, 6 tiles at 2x) | same | 1152 | 1164 | 753 | same session |
+| l2 | 206 MB | 884 | 877 | 212 | 450-510 / 700-840 |
+| m2f (large) | 913 MB | 3046 | 2951 | **355** | 2.9-3.4 s / 3.5-4.5 s |
+| brn_lite | 224 MB | 6781 | 5679 | **fails** | 2.7 s / 2.7-3.8 s |
+| brn | 973 MB | 11858 | 11659 | **fails** | 4.7 s / 4.5-7.4 s |
+
+Each DirectML model was timed in its own process (`trial-out\mask\gpu\`);
+running all five in one process, BiRefNet's first run **removed the GPU
+device** (`887A0005 The GPU device instance has been suspended`) and every
+later DirectML session in that process fell back to the CPU. Alone, BiRefNet
+lite and full did the same on their first run. No display-driver reset was
+logged in the System event log at the time, so it looks confined to the
+trial's process; whether JW's open app noticed was not checked. VRAM in use
+before the runs was 2.1-4.4 GB of 6 GB (JW's app and others).
+
+| Other step | Time |
+|---|---|
+| Full-size preview decode (`preview_rgb_full`, 8192 x 5464) | median 260 ms (p90 465) |
+| Shrink to the 2048 px working size | 482 ms |
+| Group masks from scores (softmax, sum) | ~8 ms |
+| Fast guided filter coefficients (`+gf`), all groups of one model | b1 2.5 s, m2f 1.8 s, BiRefNet 0.6-0.8 s (6 / ~5 / 1 groups) |
+| ... applied to one 45 MP frame | 1.06 s |
+| Full-resolution guided filter (`+gff`, r 8) | 202 ms per megapixel, one thread: **~9 s per 45 MP mask** |
+| Colour key + full-res filter (`+key`, radius 128) | 721 ms per megapixel: **~32 s per 45 MP mask** |
+
+The refinement numbers are single-threaded, unoptimised Rust (f32 box
+filters, the colour 3x3 inverse per pixel); they are an upper bound, not a
+measure of what it would cost done properly (threads, or a GPU pass, which
+is 4 box filters and a per-pixel solve).
+
+DirectML vs CPU results: on the 4 frames timed on DirectML, every group's
+coverage matched the CPU's to 4 decimals for b1, l2 and m2f.
+
+## Findings, by my inspection of the crops
+
+Paths are under `C:\Users\jw\storylight\trial-out\mask\crops\`.
+
+### Sky through leaves and branches (JW's example)
+
+- **No model's raw mask separates leaves from sky at full resolution.** b1
+  and l2 give a soft sky mask of about 0.5-0.8 over whole patches of canopy,
+  so leaves, twigs and trunks are half-selected
+  (`witchy__T1A0571_1_sky-leaves.jpg`, `biltmore__T1A8287_1_sky-leaves.jpg`:
+  every branch visible inside the b1 and l2 sky). Mask2Former is better at
+  the large scale: it excludes the thick branches and the trunk in
+  `biltmore__T1A8287`, but its sky still covers the twigs and its edge is
+  a ~50 px soft ramp. At the treeline (`sunset__T1A5797_1_sky-leaves.jpg`)
+  all three leave a 60-150 px halo where leaves are part-selected.
+- **The guided filter alone helps only at a simple edge.** Over a patch of
+  twigs-and-sky the mask is flat (the model says "sky" everywhere in it), so
+  there is no edge for the filter to move: `+gf` and `+gff` look like the raw
+  mask in `biltmore__T1A8287` and `witchy__T1A0571`. At a treeline against
+  an even sky (`sunset__T1A5797`) the fast filter (`+gf`, radius 64 photo
+  pixels) does pull l2's and m2f's halo onto the leaves, but not b1's, whose
+  ramp is wider than the window; the full-resolution one (`+gff`, 8 px)
+  sharpens only within its radius, much less than the halo.
+- **The sky colour key (`+key`) fixes it, and makes the small model as good
+  as the large one for this.** Keyed against the local sky colour, every
+  branch and twig drops out of the sky mask and the sky between them stays
+  in (`biltmore__T1A8287`), the bokeh discs of sky through the canopy are
+  selected and the leaves and trunk are not (`witchy__T1A0571`), and the
+  treeline is crisp (`sunset__T1A5797`; the few specks of sky inside the
+  canopy there stay out). **b1+key, l2+key and m2f+key look
+  nearly the same in every sky crop**, because the edge now comes from the
+  photo's colours, not the model. The inverse (foliage without the sky
+  through it) is the foliage mask times one minus the keyed sky; not drawn.
+- Where the key bites: a sky whose colour changes a lot within ~130 px
+  (`witchy__T1A9133_1_sky-leaves.jpg`: white near the sun to deep blue) loses
+  the deeper-blue patches at their centres; the spread was widened from 0.1
+  to 0.2 for this (0.1 lost more), and the twigs in `biltmore__T1A8287` stay
+  out at 0.2. Defocused leaf edges (half sky, half leaf) end up part-selected,
+  which is right for a soft photo. Blown highlights read as sky
+  (`estatoe__T1A9036_1_sky-leaves.jpg`, where m2f calls the top of a blown
+  white background sky and the bottom not; the key cleans the leaves in front
+  of it either way). The key assumes the sky is the brightest thing near it:
+  a night sky or a dark storm sky would need the assumption dropped.
+- `b1t` (tiled at 2x) did not sharpen anything visibly and is 9x the cost.
+
+### People: Em's hat, hair, arms, white dress
+
+- **Semantic models are not usable for a person mask edge.** b1, l2 and m2f
+  all give a soft person mask that leaks 30-60% of the background bokeh
+  around the hat and arms (`witchy__T1A0571_3_upper-person.jpg`,
+  `witchy__T1A9373_2_upper-person.jpg`), and none of their refinements fix
+  it.
+- **BiRefNet is in a different class**: the hat edge, the arm and the fine
+  arm hair follow the photo closely, and the bokeh behind is out
+  (`witchy__T1A9373_2_upper-person.jpg`, `witchy__T1A0571_3_upper-person.jpg`).
+  With the full-resolution guided filter (`brn_lite+gff`) the edge is crisp
+  at 100%, including the fuzz of the felt hat. **BiRefNet full is not visibly
+  better than BiRefNet lite** in any person crop I looked at, at twice the
+  time and four times the size.
+- **The fast guided filter hurts a good mask.** `brn_lite+gf` and `brn+gf`
+  pull bright bokeh discs into the person mask (`witchy__T1A0571_3`,
+  `witchy__T1A9373_2`): at 2048 px with radius 16 (64 photo pixels) the
+  window spans the edge and the bright discs. Small-radius, full-resolution
+  filtering (`+gff`) is the one to keep.
+- **Ferns in front of the dress** (`witchy__T1A9553_1_dress-foliage.jpg`):
+  BiRefNet cuts the fern out of the dress as a blob (fronds not separated,
+  gaps between fronds lost); the semantic models leave the fern half-in.
+  None gets the fronds right; this is the hardest case in the set.
+- `b1t` (tiled) lost Em entirely in one dress crop (`witchy__T1A9553_1`: a
+  tile showing only dress and fern has no context to call it a person).
+  Tiling a semantic model loses context; it is not a way to more detail.
+
+### Whole-frame labels (contact sheets)
+
+- **Here the large model is clearly better.** `sheet_m2f_02.jpg` vs
+  `sheet_b1_02.jpg`: Mask2Former's regions are clean (Mt Mitchell: every
+  trunk foliage, the ground ground; Estatoe: the waterfall and pool water
+  end to end). b1 labels Biltmore's horses as **person** (`_T1A8139`), the
+  snow around a horse as **water** (`_T1A8436`), breaks the Mt Mitchell
+  forest floor into blobs, and misses most of the upper waterfall in
+  `_T1A9036`. l2 sits between (coverage differences from m2f below).
+- Mean absolute difference in coverage from m2f, over 31 frames: b1 sky
+  0.025, foliage 0.091, person 0.010, water 0.022, ground 0.083; l2 sky
+  0.017, foliage 0.065, person 0.005, water 0.009, ground 0.043 (largest
+  single-frame differences 0.38 foliage, 0.29 water for b1). A coverage
+  difference is not an error rate; m2f is the reference only because it
+  looked best.
+- Both miss things the categories can't express: snow is ground or water
+  (no snow class); flowers are foliage (the flower class is in the foliage
+  group); water running over rocks is one "water" region including the rocks
+  (`estatoe__T1A9048_1_water.jpg`), not the water threads.
+
+## Small vs large, for masking
+
+- **For edges, large is not the answer.** Neither the 913 MB Mask2Former nor
+  the 973 MB BiRefNet produces a better edge than its small counterpart once
+  the edge is refined against the photo: the sky key makes b1 match m2f at
+  the sky edge, and BiRefNet lite matches BiRefNet full on people.
+- **For "which region is what", large is clearly better**: m2f's labels are
+  right where b1's are wrong (horses as person, snow as water, a waterfall
+  missed). That matters for one-click "select water / ground / building",
+  less for sky (b1 sky coverage differed from m2f's by 2.5 points on
+  average) and person (where BiRefNet is used instead).
+- **Cost:** m2f is 47x b1's file size, ~24x its CPU time (3.0 s vs 0.13 s)
+  and 4.5x on DirectML (355 vs 79 ms), plus a 3-4 s session start. BiRefNet
+  is the expensive one either way: 5.7 s (lite) on the CPU, and it could
+  not run on DirectML on this 6 GB card with the app open.
+
+## Recommendation (AI recommendation, for JW to rule on)
+
+1. **Ship small: EfficientViT-Seg B1 (Apache-2.0, 19 MB) in the app** for
+   sky, foliage, water, ground, with the **sky colour key + full-resolution
+   guided filter** as the edge step. On JW's frames this gives the sky mask
+   he asked for (leaves and twigs out, sky between them in) at small-model
+   cost: 0.13 s for the model; the refinement needs real engineering
+   (threads or a GPU pass) before its cost is known.
+2. **Person / subject: BiRefNet lite (MIT), not full**, at 1024, with the
+   full-resolution guided filter. 224 MB fp32 (an fp16 export of 115 MB
+   exists, untried), ~5.7 s on the CPU per frame, so it belongs to "on
+   request" (when the user asks for a subject mask), not a background pass.
+   Do not use the fast 2048 px guided filter on it.
+3. **Optional large download: Mask2Former Swin-L (MIT, 913 MB)** for better
+   region labels (water, ground, the "which thing is this" question), at 3 s
+   CPU / 0.35 s DirectML. Recommend it on machines where DirectML runs it in
+   well under a second; on this one it did (355 ms). Not BiRefNet full: no
+   visible gain over lite.
+4. **Masks are computed on demand when a mask is created, not in the
+   background analysis pass**, except perhaps the small model's sky/foliage
+   coverage if a feature wants it (0.13 s on the 2048 px image the analysis
+   already decodes).
+
+What would change this: frames where b1's sky is wrong at region scale
+(then the key has nothing right to start from); JW finding the key's
+cut-outs too hard or too soft (its spread is one number); a run of
+BiRefNet on DirectML that works (fp16, smaller input, or with the app
+closed), which would make the subject mask fast; an L2-class model at a
+lower cost showing Mask2Former's labels (not tried: B2, B3).
+
+## A mask is an edit: record what made it
+
+A mask an AI model makes is part of the edit, and re-rendering must give the
+same mask. So whichever model is chosen, the stored mask records: **model
+id, model file sha256** (MODELS.md has them), **input size and
+preprocessing version, the refinement and its parameters** (guided filter
+radius / eps, key radius / spread) and the **group or class set**. What
+this trial shows about that:
+
+- The refinement changes the mask far more than the model choice does at
+  the edges (b1+key vs m2f+key are close; b1 vs b1+key are far apart), so
+  the refinement parameters must be recorded as carefully as the model.
+- DirectML and the CPU gave the same coverage to 4 decimals here, but that
+  is not bit-identical, and ONNX Runtime does not promise it across
+  providers, versions or GPUs. So the safe design is to **store the
+  computed mask** (or its refined, vectorised form, as @docs/design/masking.md
+  §3 suggests) with the edit, and use the model record to say how it was
+  made and to recompute only on request, rather than recomputing on every
+  render.
+- Exports are local (`export-seg-models.py`); their hashes are this
+  machine's, and a re-export may not be byte-identical, so a shipped model
+  must be one fixed file, hashed, never re-exported per machine.
+
+## Tests
+
+`cargo test -j 2 -p storylight-vision`: 31 pass (17 from the person trial,
+14 new), without models or a GPU. Each new one was seen failing by breaking
+the code on purpose: sky put in two groups; argmax picking the minimum;
+softmax without normalising; the short side swapped; one mean/std for all
+channels; the box mean dividing by the full window at the edges; bilinear
+resizing without centre alignment; the guided filter without its `a` term
+(a plain blur); the fast filter applied to working-size pixels; the last
+tile not ending at the image edge; no feather between tiles; the colour key
+removed. Each break turned exactly the matching test red (the box-mean
+break also turned the guided-filter test red, which uses it).
+`group_probs_shares_out_probabilities_and_skips_ungrouped_classes` was
+rewritten when Mask2Former's scores turned out to need sharing out and was
+not separately broken.
+
+## Not verified
+
+- All judgements are mine, from the crops and sheets, on 31 frames from 6
+  shoots, one photographer, one camera. The crop windows were picked
+  automatically on m2f's mask, which may favour edges m2f found.
+- The refinement timings are of unoptimised single-thread code; the app's
+  cost is unknown until it is built properly.
+- Whether BiRefNet's DirectML failure is VRAM (the card was 35-70% used by
+  other programs) or something in the export; whether it affected JW's app.
+- Which nodes of the semantic models run on the CPU under DirectML.
+- fp16 BiRefNet, EfficientViT B2/B3, SAM 2 / EfficientViT-SAM, OneFormer.
+- Nothing ran inside the app. No mask feature uses any of this yet.
+- The todo store (dev tools) was not reachable from this session
+  (`storylight-mcp call` says unknown tool), so the pointer is a line under
+  #151 in `docs/old/TODO-2026-08-29.md` (the import source) instead of a
+  `dev_add_todo`.
