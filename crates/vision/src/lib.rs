@@ -8,6 +8,15 @@
 //! - [`rtdetr`]: RT-DETRv2 (COCO), the `person` class.
 //! - [`yolo`]: Ultralytics YOLO11 (COCO), the `person` class.
 //!
+//! And for the masking trial (docs/design/masking-trial.md):
+//!
+//! - [`segment`]: ADE20K semantic segmentation (EfficientViT-Seg,
+//!   Mask2Former) and BiRefNet foreground masks; [`ade20k`] names the
+//!   classes and the groups (sky, foliage, person, ...) selected by.
+//! - [`refine`]: the colour guided filter, which moves a low-resolution
+//!   mask's edges onto the full-resolution photo's edges.
+//! - [`tile`]: overlapping tiles and seam-free stitching.
+//!
 //! Models are not in git. `crates/vision/MODELS.md` lists each one's source
 //! URL, size, sha256 and licence, and `crates/vision/fetch-models.ps1`
 //! downloads and verifies them into the gitignored `models/` folder at the
@@ -16,9 +25,13 @@
 //! All model access goes through [`provider::open`], which picks the
 //! execution provider (DirectML, else CPU).
 
+pub mod ade20k;
 pub mod geom;
 pub mod provider;
+pub mod refine;
 pub mod rtdetr;
+pub mod segment;
+pub mod tile;
 pub mod yolo;
 pub mod yunet;
 

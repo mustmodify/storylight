@@ -512,6 +512,19 @@ pub fn preview_crop_jpeg(path: &str, cx: f32, cy: f32, size: u32) -> Result<(Vec
     }
 }
 
+/// The frame's embedded preview at full size (a CR3's is ~45 MP), upright, as
+/// RGB8, with the same guards as `preview_rgba8`. For offline tools that need
+/// every pixel (the masking trial's 100% crops); the app's viewport uses
+/// `preview_rgba8`, which is capped at 2048 px.
+pub fn preview_rgb_full(path: &str) -> Result<image::RgbImage> {
+    let path = path.to_string();
+    let _quiet = PanicQuiet::new();
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| oriented_preview_rgb(&path))) {
+        Ok(result) => result,
+        Err(_) => anyhow::bail!("preview extract panicked (corrupt or unusual raw metadata)"),
+    }
+}
+
 /// The frame's embedded preview (or the image itself) at full size, rotated
 /// upright by its EXIF orientation.
 fn oriented_preview_rgb(path: &str) -> Result<image::RgbImage> {
