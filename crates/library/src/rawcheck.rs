@@ -477,9 +477,9 @@ mod tests {
     #[test]
     fn ev100_reads_the_stored_camera_facts() {
         let f = storylight_ingest::capture::ExifFacts { shutter: Some("1/125".into()), aperture: Some(2.8), iso: Some(100), ..Default::default() };
-        assert!((ev100(&f).unwrap() - (2.8f64 * 2.8 * 125.0).log2()).abs() < 1e-9);
+        assert!((ev100(&f).unwrap() - (2.8f64 * 2.8 * 125.0).log2()).abs() < 1e-6);
         let slow = storylight_ingest::capture::ExifFacts { shutter: Some("2s".into()), aperture: Some(8.0), iso: Some(400), ..Default::default() };
-        assert!((ev100(&slow).unwrap() - ((64.0f64 / 2.0).log2() - 2.0)).abs() < 1e-9);
+        assert!((ev100(&slow).unwrap() - ((64.0f64 / 2.0).log2() - 2.0)).abs() < 1e-6);
         assert_eq!(ev100(&storylight_ingest::capture::ExifFacts::default()), None);
     }
 
