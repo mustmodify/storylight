@@ -1031,6 +1031,27 @@
       restoreOpen();
     }
 
+    // --- after frames move to a new collection, the source is READ, not scanned --
+    // A scan re-clusters the folder and, applied over its stored draft stacks,
+    // breaks all of them into loose photos for good (audit LIB-4).
+    try {
+      const calls = (cmd) => window.__SL_CALLS.filter((c) => c.cmd === cmd).length;
+      const realOpen = CANNED.library_open;
+      CANNED.library_open = [{ key: "k", frames: [], is_pile: false }];
+      const scans0 = calls("library_scan");
+      const opens0 = calls("library_open");
+      const got = await readAfterMove("E:/Photography/2026/Shoot");
+      ok("the source is re-read from its stored piles", calls("library_open") === opens0 + 1 && got.length === 1);
+      ok("...with no scan", calls("library_scan") === scans0);
+      CANNED.library_open = [];
+      await readAfterMove("E:/Photography/2026/Shoot");
+      ok("a source with nothing stored falls back to a scan", calls("library_scan") === scans0 + 1);
+      if (realOpen === undefined) delete CANNED.library_open;
+      else CANNED.library_open = realOpen;
+    } catch (e) {
+      results.push({ name: "read after move (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
     // --- one import per group, even across a re-render ---------------------
     try {
       const realImport = CANNED.ingest_import;

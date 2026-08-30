@@ -2547,7 +2547,7 @@ function showFrameMenu(x, y, g) {
   menu.className = "ctx-menu";
   const items = [
     { label: `New pile from ${n} photo${n === 1 ? "" : "s"}`, act: "pile" },
-    { label: `New collection from ${n} photo${n === 1 ? "" : "s"}…`, act: "collection" },
+    { label: `Move ${n} photo${n === 1 ? "" : "s"} to a new collection…`, act: "collection" },
     { sep: true },
     { label: n === 1 ? "Edit this photo" : "Edit first selected", act: "edit" },
     { label: "Clear selection", act: "clear" },
@@ -2591,7 +2591,7 @@ function showFrameMenu(x, y, g) {
       clearFrameSelection();
       // The frames left this collection; refresh it, then reveal the new one.
       const path = openCollection.path;
-      groupings = await invoke("library_scan", { path, params: groupingParams });
+      groupings = await readAfterMove(path);
       openGrouping = null;
       renderCollection();
       alert(`Created “${c.name}” with ${c.count} photos.`);
@@ -2609,6 +2609,16 @@ function showFrameMenu(x, y, g) {
     clearFrameSelection();
     renderCollection();
   };
+}
+
+/// The collection after frames moved out of it: its stored piles, read as they
+/// are. A scan would re-cluster the folder and break its draft stacks up into
+/// loose photos for good. A folder with nothing stored (every frame moved, or
+/// never scanned) falls back to a scan.
+async function readAfterMove(path) {
+  const stored = await invoke("library_open", { path });
+  if (stored && stored.length) return stored;
+  return invoke("library_scan", { path, params: groupingParams });
 }
 
 // Dismiss the menu on any outside click or Escape.

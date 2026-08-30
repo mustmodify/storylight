@@ -2114,21 +2114,86 @@ impl Catalog {
         self.piles_query(None)
     }
 
+    /// The KEPT piles of one collection (user-curated: named, merged, split,
+    /// carved), which a scan applies over a fresh clustering. Draft piles are
+    /// the previous clustering's suggestion; applying them as authoritative
+    /// makes a re-scan reproduce them instead of re-clustering, and writes no
+    /// drafts, which deletes the old ones (audit LIB-4).
+    pub fn kept_piles_for(&self, collection: &str) -> Result<Vec<ing::GroupingPile>> {
+        let all = self.piles_query_where(Some(collection), true)?;
+        Ok(all)
+    }
+
+    /// Register `dest_path` as a collection and move `files` (bare filenames)
+    /// from `source_path` into it, with everything the catalog keyed by their
+    /// path: the photo rows (flag, label, capture time), develop edits and
+    /// recents, re-keyed from the old path to the new one. They leave the
+    /// source's piles; in the new collection they have no entry, so it is
+    /// grouped fresh when opened. One transaction: a clash (a photo row
+    /// already at a new path) fails the whole move and changes nothing.
+    /// Returns the new collection's id. Moving the files on disk is the
+    /// caller's job, before this.
+    pub fn collection_adopt_files(
+        &self,
+        source_path: &str,
+        dest_path: &str,
+        name: &str,
+        files: &[String],
+    ) -> Result<i64> {
+        let source_path = pathkey::canon_keep_case(source_path);
+        let dest_path = pathkey::canon_keep_case(dest_path);
+        let mut conn = self.writer();
+        let tx = conn.transaction()?;
+        tx.execute(
+            "INSERT INTO collections(path,name,source) VALUES(?1,?2,'registered')
+             ON CONFLICT(path) DO NOTHING",
+            params![dest_path, name],
+        )?;
+        let dest_id: i64 = tx.query_row("SELECT id FROM collections WHERE path=?1", [&dest_path], |r| r.get(0))?;
+        let src_id: Option<i64> = tx
+            .query_row("SELECT id FROM collections WHERE path=?1", [&source_path], |r| r.get(0))
+            .optional()?;
+        if let Some(src) = src_id {
+            Self::detach_files_tx(&tx, src, files)?;
+        }
+        for f in files {
+            let old = pathkey::canon(&pathkey::join(&source_path, f));
+            let new = pathkey::canon(&pathkey::join(&dest_path, f));
+            let photo: Option<i64> =
+                tx.query_row("SELECT id FROM photos WHERE path=?1", [&old], |r| r.get(0)).optional()?;
+            if let Some(id) = photo {
+                tx.execute(
+                    "UPDATE photos SET path=?2, collection_id=?3, filename=?4 WHERE id=?1",
+                    params![id, new, dest_id, f],
+                )?;
+                tx.execute("DELETE FROM entries WHERE child_kind='photo' AND child_id=?1", [id])?;
+            }
+            tx.execute("UPDATE develop_edits SET path=?2 WHERE path=?1", params![old, new])?;
+            tx.execute("UPDATE recents SET path=?2 WHERE kind='photo' AND path=?1", params![old, new])?;
+        }
+        tx.commit()?;
+        Ok(dest_id)
+    }
+
     /// Piles of one collection (lowercased path key), creation order.
     pub fn piles_for(&self, collection: &str) -> Result<Vec<ing::GroupingPile>> {
         self.piles_query(Some(collection))
     }
 
     fn piles_query(&self, collection: Option<&str>) -> Result<Vec<ing::GroupingPile>> {
+        self.piles_query_where(collection, false)
+    }
+
+    fn piles_query_where(&self, collection: Option<&str>, kept_only: bool) -> Result<Vec<ing::GroupingPile>> {
         let conn = self.reader();
         let mut st = conn.prepare(
             "SELECT p.id, lower(c.path), p.name FROM piles p
              JOIN collections c ON c.id = p.collection_id
-             WHERE ?1 IS NULL OR lower(c.path) = lower(?1)
+             WHERE (?1 IS NULL OR lower(c.path) = lower(?1)) AND (?2 = 0 OR p.draft = 0)
              ORDER BY p.id",
         )?;
         let heads = st
-            .query_map(params![collection], |r| {
+            .query_map(params![collection, kept_only as i64], |r| {
                 Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, Option<String>>(2)?))
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;

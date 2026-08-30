@@ -185,7 +185,8 @@ fn fetch_decoration(cat: &storylight_catalog::Catalog, path: &str) -> Result<Dec
         names: cat.names(SCOPE).map_err(err)?,
         merges: cat.merges(SCOPE).map_err(err)?,
         splits: cat.splits(SCOPE).map_err(err)?,
-        piles: cat.piles_for(&path.to_ascii_lowercase()).map_err(err)?,
+        // Kept piles only: drafts are re-derived by the clustering this feeds.
+        piles: cat.kept_piles_for(&path.to_ascii_lowercase()).map_err(err)?,
     })
 }
 
@@ -1592,18 +1593,9 @@ pub fn library_add_collection(
 }
 
 /// Move a set of frames out of `source_path` into a brand-new collection folder
-/// under the library root, and register it.
-///
-/// Safety is the whole point of this function, because it relocates a user's
-/// irreplaceable originals. The order guarantees the worst case is a harmless
-/// duplicate, never a loss:
-///   1. validate names (must be bare filenames living in the source folder),
-///   2. copy every file to the destination and verify each by content hash,
-///      aborting (and cleaning up the partial destination) on any failure —
-///      the source is untouched at this stage,
-///   3. register the new collection and update piles, then SAVE the ledger,
-///   4. only now remove the source originals; a failure here leaves a
-///      duplicate, which is reported, not a lost photo.
+/// under the library root, and register it. The photos' flags, labels, edits and
+/// sidecars go with them. This validates the names and chooses the folder;
+/// [`move_to_new_collection`] does the move and says why it is safe.
 #[tauri::command(async)]
 pub fn library_new_collection(
     cat: tauri::State<'_, CatalogState>,
@@ -1667,35 +1659,7 @@ pub fn library_new_collection(
     }
     std::fs::create_dir_all(&dest).map_err(err)?;
 
-    // (2) Copy + verify all, before deleting anything. Refuse same-name clobber.
-    let mut copied: Vec<String> = Vec::new();
-    for f in &files {
-        let to = dest.join(f);
-        if to.exists() {
-            cleanup(&dest, &copied);
-            return Err(format!("A file named {f} already exists at the destination."));
-        }
-        if let Err(e) = ing::copy_verified(&src.join(f), &to) {
-            cleanup(&dest, &copied);
-            return Err(format!("Copy of {f} could not be verified ({e}); nothing was moved."));
-        }
-        copied.push(f.clone());
-    }
-
-    // (3) Register the collection and detach the moved files from source piles
-    // — at this point files exist in BOTH places, which is safe.
-    let dest_str = dest.to_string_lossy().into_owned();
-    cat.0.pile_detach_files(&source_path, &files).map_err(err)?;
-    cat.0.collection_add(&dest_str, name, "registered").map_err(err)?;
-
-    // (4) Remove the now-verified source originals. A failure here is a
-    // duplicate, not a loss, so report it rather than aborting.
-    let mut orphaned = Vec::new();
-    for f in &files {
-        if std::fs::remove_file(src.join(f)).is_err() {
-            orphaned.push(f.clone());
-        }
-    }
+    let (dest_str, orphaned) = move_to_new_collection(&cat.0, &src, &dest, &files, name)?;
 
     let mut c = lib::describe_collection(&dest_str, name, None);
     if !orphaned.is_empty() {
@@ -1705,6 +1669,93 @@ pub fn library_new_collection(
         );
     }
     Ok(c)
+}
+
+/// The steps of "New collection from N photos" once the destination is chosen
+/// and the names are validated. It relocates a user's originals, so the order
+/// guarantees the worst case is a duplicate, never a loss:
+///   1. copy every photo, and the sidecar it owns, to the destination and
+///      verify each by content hash; any failure removes what was copied and
+///      the source is untouched,
+///   2. register the collection and re-key everything the catalog holds for the
+///      photos (flags, labels, edits, recents) in one transaction; a failure
+///      removes the copies,
+///   3. only then remove the source originals and their sidecars; a failure
+///      here leaves a duplicate, which is reported.
+/// Returns the new collection's path and the files whose originals could not
+/// be removed.
+fn move_to_new_collection(
+    cat: &storylight_catalog::Catalog,
+    src: &Path,
+    dest: &Path,
+    files: &[String],
+    name: &str,
+) -> Result<(String, Vec<String>), String> {
+    let source_path = src.to_string_lossy().into_owned();
+    let dest_str = dest.to_string_lossy().into_owned();
+
+    // The sidecar a photo owns (Lightroom's convention: same stem, .xmp), found
+    // by a case-insensitive stem match so `img_0001.xmp` goes with `IMG_0001.CR3`
+    // on a case-sensitive filesystem too. A photo that does not own its stem's
+    // sidecar (a JPEG next to its raw) leaves it where it is.
+    let xmps: std::collections::HashMap<String, String> = std::fs::read_dir(src)
+        .map(|d| {
+            d.filter_map(|e| e.ok())
+                .map(|e| e.file_name().to_string_lossy().into_owned())
+                .filter(|n| n.to_ascii_lowercase().ends_with(".xmp"))
+                .map(|n| (n[..n.len() - 4].to_ascii_lowercase(), n))
+                .collect()
+        })
+        .unwrap_or_default();
+    let sidecar_of = |f: &str| -> Option<String> {
+        if !storylight_catalog::xmp::owns_sidecar(&src.join(f)) {
+            return None;
+        }
+        let stem = Path::new(f).file_stem()?.to_string_lossy().to_ascii_lowercase();
+        xmps.get(&stem).cloned()
+    };
+
+    // (1) Copy + verify all, before deleting anything. Refuse same-name clobber.
+    let mut copied: Vec<String> = Vec::new();
+    let mut sidecars: Vec<String> = Vec::new();
+    for f in files {
+        for n in std::iter::once(Some(f.clone())).chain(std::iter::once(sidecar_of(f))).flatten() {
+            let to = dest.join(&n);
+            if to.exists() {
+                cleanup(dest, &copied);
+                return Err(format!("A file named {n} already exists at the destination."));
+            }
+            if let Err(e) = ing::copy_verified(&src.join(&n), &to) {
+                cleanup(dest, &copied);
+                return Err(format!("Copy of {n} could not be verified ({e}); nothing was moved."));
+            }
+            copied.push(n.clone());
+            if n != *f {
+                sidecars.push(n);
+            }
+        }
+    }
+
+    // (2) Register the collection and carry the photos' catalog state over —
+    // at this point files exist in BOTH places, which is safe.
+    if let Err(e) = cat.collection_adopt_files(&source_path, &dest_str, name, files) {
+        cleanup(dest, &copied);
+        return Err(format!("Could not register the new collection ({e}); nothing was moved."));
+    }
+
+    // (3) Remove the now-verified source originals and their sidecars. A
+    // failure here is a duplicate, not a loss, so report it rather than aborting.
+    let mut orphaned = Vec::new();
+    for f in files {
+        if std::fs::remove_file(src.join(f)).is_err() {
+            orphaned.push(f.clone());
+        }
+    }
+    for n in &sidecars {
+        let _ = std::fs::remove_file(src.join(n));
+    }
+
+    Ok((dest_str, orphaned))
 }
 
 /// Remove partial destination files after an aborted new-collection copy.
@@ -2015,4 +2066,96 @@ pub async fn photo_analysis(cat: tauri::State<'_, CatalogState>, path: String) -
     })
     .await
     .map_err(err)
+}
+
+#[cfg(test)]
+mod new_collection_tests {
+    use super::*;
+    use storylight_catalog::{Actor, Catalog, NewDraftPile, SeqId};
+
+    struct TempRoot(std::path::PathBuf);
+    impl Drop for TempRoot {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// A source folder of three raws, sidecars for the first two (the first
+    /// spelled in another case), and a catalog holding their state.
+    fn setup(name: &str) -> (TempRoot, Catalog, std::path::PathBuf, std::path::PathBuf) {
+        let root = std::env::temp_dir().join(format!("sl-newcoll-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let src = root.join("shoot");
+        let dest = root.join("moved");
+        std::fs::create_dir_all(&src).unwrap();
+        for (i, f) in ["IMG_0001.CR3", "IMG_0002.CR3", "IMG_0003.CR3"].iter().enumerate() {
+            std::fs::write(src.join(f), vec![i as u8 + 1; 4096]).unwrap();
+        }
+        std::fs::write(src.join("img_0001.xmp"), b"<x:xmpmeta>one</x:xmpmeta>").unwrap();
+        std::fs::write(src.join("IMG_0002.xmp"), b"<x:xmpmeta>two</x:xmpmeta>").unwrap();
+        let (cat, _) = Catalog::open_at(&root.join("catalog.slcat"), None, None).unwrap();
+        let sp = src.to_string_lossy().into_owned();
+        cat.collection_add(&sp, "Shoot", "registered").unwrap();
+        cat.replace_draft_piles(
+            &sp,
+            &[NewDraftPile { name: None, files: ["IMG_0001.CR3", "IMG_0002.CR3", "IMG_0003.CR3"].map(String::from).to_vec() }],
+        )
+        .unwrap();
+        cat.set_flag(&src.join("IMG_0001.CR3").to_string_lossy(), 1, Actor::User, SeqId::next()).unwrap();
+        cat.develop_set(&src.join("IMG_0001.CR3").to_string_lossy(), r#"{"exposure":0.5}"#).unwrap();
+        std::fs::create_dir_all(&dest).unwrap();
+        (TempRoot(root), cat, src, dest)
+    }
+
+    fn names(dir: &Path) -> Vec<String> {
+        let mut v: Vec<String> = std::fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        v.sort();
+        v
+    }
+
+    fn two() -> Vec<String> {
+        vec!["IMG_0001.CR3".to_string(), "IMG_0002.CR3".to_string()]
+    }
+
+    #[test]
+    fn the_move_takes_sidecars_and_catalog_state_with_the_photos() {
+        let (_root, cat, src, dest) = setup("takes");
+        let (dest_str, orphaned) = move_to_new_collection(&cat, &src, &dest, &two(), "Moved").unwrap();
+        assert!(orphaned.is_empty());
+        assert_eq!(names(&dest), vec!["IMG_0001.CR3", "IMG_0002.CR3", "IMG_0002.xmp", "img_0001.xmp"]);
+        assert_eq!(names(&src), vec!["IMG_0003.CR3"], "photos and their sidecars left the source");
+        assert_eq!(std::fs::read(dest.join("img_0001.xmp")).unwrap(), b"<x:xmpmeta>one</x:xmpmeta>");
+        assert_eq!(cat.photo_flag_label(&dest.join("IMG_0001.CR3").to_string_lossy()).unwrap().0, 1, "the pick came along");
+        assert!(cat.develop_get(&dest.join("IMG_0001.CR3").to_string_lossy()).unwrap().is_some(), "the edit came along");
+        assert_eq!(cat.piles_of(&src.to_string_lossy()).unwrap()[0].files, vec!["IMG_0003.CR3".to_string()]);
+        assert!(!dest_str.is_empty());
+    }
+
+    #[test]
+    fn a_failed_catalog_step_undoes_the_copies_and_leaves_the_source_whole() {
+        let (_root, cat, src, dest) = setup("fails");
+        // A photo row already at one of the new paths makes the catalog step fail.
+        cat.set_flag(&dest.join("IMG_0002.CR3").to_string_lossy(), -1, Actor::User, SeqId::next()).unwrap();
+        let r = move_to_new_collection(&cat, &src, &dest, &two(), "Moved");
+        assert!(r.is_err(), "the clash must fail the move");
+        assert!(names(&dest).is_empty(), "verified copies and sidecars were removed: {:?}", names(&dest));
+        assert_eq!(
+            names(&src),
+            vec!["IMG_0001.CR3", "IMG_0002.CR3", "IMG_0002.xmp", "IMG_0003.CR3", "img_0001.xmp"],
+            "nothing left the source"
+        );
+    }
+
+    #[test]
+    fn a_jpeg_does_not_take_the_raws_sidecar() {
+        let (_root, cat, src, dest) = setup("jpeg");
+        std::fs::write(src.join("IMG_0001.JPG"), vec![9u8; 2048]).unwrap();
+        // Only the JPEG moves; the raw (the sidecar's owner) stays.
+        move_to_new_collection(&cat, &src, &dest, &["IMG_0001.JPG".to_string()], "Moved").unwrap();
+        assert_eq!(names(&dest), vec!["IMG_0001.JPG"]);
+        assert!(src.join("img_0001.xmp").exists(), "the raw's sidecar stays with the raw");
+    }
 }
