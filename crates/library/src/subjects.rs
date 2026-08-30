@@ -9,12 +9,14 @@
 //!    long side and turned upright by its EXIF orientation. Both detectors read
 //!    it (each makes its own 640 px model input from it), the tiled face pass
 //!    cuts its tiles from it, and the person-box measures are made on it.
-//! 2. People: RT-DETRv2 r18vd (COCO `person`) at 640, scores from
-//!    [`PERSON_THRESHOLD`] ([`SMALL_PERSON_THRESHOLD`] for a small box). Faces: YuNet at 640, from [`FACE_THRESHOLD`]. When a
-//!    person is found but no face, YuNet runs again on 640 px tiles of the
-//!    downscale, and a face only that pass finds is kept from
-//!    [`TILED_FACE_THRESHOLD`] (the trial's rule; it was tuned on the frames it
-//!    was judged on, docs/design/person-detection-trial.md).
+//! 2. Faces: YuNet at 640, from [`FACE_THRESHOLD`]. People, when the person
+//!    model is installed: RT-DETRv2 r18vd (COCO `person`) at 640, scores from
+//!    [`PERSON_THRESHOLD`] ([`SMALL_PERSON_THRESHOLD`] for a small box). When
+//!    the whole-frame pass finds no face, YuNet may run again on 640 px tiles
+//!    of the downscale ([`TileTrigger`] says when), and a face only that pass
+//!    finds is kept from [`TILED_FACE_THRESHOLD`] (the trial's rule; it was
+//!    tuned on the frames it was judged on,
+//!    docs/design/person-detection-trial.md).
 //! 3. Face light is measured on the face box cut from the full-size preview,
 //!    scaled to at most [`FACE_CROP_PX`] px and turned upright, so a small face
 //!    is measured on its own pixels rather than on the shared downscale. Face
@@ -22,12 +24,20 @@
 //!    of the Laplacian) on the face box at the scale of the 1000 x 1000 grid the
 //!    frame's sharpness is measured on, so the two numbers are comparable.
 //!
+//! 4. Eyes, when the eye models are installed: for each face at least
+//!    [`EYES_MIN_FACE_PX`] tall (the [`MAX_EYE_FACES`] largest), MediaPipe Face
+//!    Mesh V2 on a 256 px crop turned so the eyes are level, then Blendshape V2
+//!    on its landmarks ([`Eyes`]; docs/design/eye-state-trial.md).
+//!
 //! Boxes and landmarks are stored as fractions of the upright frame (0..1),
 //! which is how the Analysis view draws them over the photo.
 //!
-//! The models are found by [`models_dir`]; the sessions are opened once per
-//! process ([`Detectors`]). Without the models nothing is detected, the
-//! record's `subjects` stays empty, and [`availability`] says why.
+//! Which models run is a [`ModelSet`]: the face model is required (without it
+//! nothing is detected, the record's `subjects` stays empty, and
+//! [`availability`] says why); the person model and the eye models are each
+//! optional, and a frame measured without one simply lacks what it gives (no
+//! people listed or tagged, no eye reading), never a penalty. The sessions are
+//! opened once per process ([`Detectors`]).
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -37,6 +47,7 @@ use std::time::Instant;
 use image::{imageops, RgbImage};
 use serde::{Deserialize, Serialize};
 use storylight_vision::provider::{OpenOptions, Want as Provider};
+use storylight_vision::facemesh::{self, Blendshapes, FaceMesh};
 use storylight_vision::rtdetr::RtDetr;
 use storylight_vision::yunet::YuNet;
 use storylight_vision::Detection;
@@ -46,7 +57,7 @@ use crate::blown::BlownArea;
 /// The detection rules below (thresholds, sizes, the tiled pass). Part of the
 /// record's model id, so a change here re-measures rather than mixing old
 /// detections with new.
-pub const RULES_VERSION: u32 = 1;
+pub const RULES_VERSION: u32 = 2;
 /// The shared downscale's long side, px.
 pub const DETECT_LONG_SIDE: u32 = 1280;
 /// RT-DETR `person` confidence kept. Over the 1797 Witchy frames, boxes from
@@ -76,8 +87,16 @@ pub const FACE_INNER: f32 = 0.7;
 /// face's central part.
 pub const SPREAD_BLOCKS: u32 = 8;
 
+/// The eye models run on faces at least this tall in the full-size preview,
+/// px: under it the eyes are a few pixels across.
+pub const EYES_MIN_FACE_PX: u32 = 64;
+/// The eye models run on at most this many faces per frame, the largest.
+pub const MAX_EYE_FACES: usize = 6;
+
 pub const RTDETR_FILE: &str = "rtdetr_v2_r18vd.onnx";
 pub const YUNET_FILE: &str = "face_detection_yunet_2023mar.onnx";
+pub const FACEMESH_FILE: &str = "facemesh_v2.onnx";
+pub const BLENDSHAPES_FILE: &str = "blendshapes_v2.onnx";
 
 /// A box as fractions of the upright frame: (x1, y1) top-left, (x2, y2)
 /// bottom-right, each 0..1.
@@ -151,6 +170,33 @@ pub struct Face {
     /// Variance of the Laplacian inside the face box, at the 1000 x 1000
     /// grid's scale (the frame's own sharpness measure).
     pub sharp: Option<f64>,
+    /// What the eye models read, when they are installed and the face is big
+    /// enough ([`EYES_MIN_FACE_PX`]).
+    #[serde(default)]
+    pub eyes: Option<Eyes>,
+}
+
+/// What the eye models read on one face. Measurement only: whether that makes
+/// the eyes open or closed is `crate::rubric::face`'s call.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Eyes {
+    /// Face Mesh's confidence that its crop holds a face, 0..1. Low on faces
+    /// it can't follow (turned far away, tilted hard, half hidden), whose
+    /// landmarks are then guesses.
+    pub mesh_face: f32,
+    /// Blendshapes `eyeBlinkLeft`, `eyeBlinkRight` (MediaPipe's names), 0
+    /// (open) to 1 (closed).
+    pub blink: [f32; 2],
+    /// Blendshapes `eyeLookDownLeft`, `eyeLookDownRight`, 0..1.
+    pub look_down: [f32; 2],
+    /// Each eye's opening over its width from the mesh's lid points, the
+    /// viewer's left eye first.
+    pub aspect: [f32; 2],
+    /// Head pitch against the camera from the mesh, degrees, positive with the
+    /// head tipped down (`facemesh::Mesh::pitch_deg`). Absent in a record made
+    /// before it was measured.
+    #[serde(default)]
+    pub pitch: Option<f32>,
 }
 
 /// What the detectors found in one frame. Stored in the analysis record.
@@ -163,43 +209,105 @@ pub struct Subjects {
     pub provider: String,
     /// The upright full-size preview's size, px.
     pub preview_px: (u32, u32),
-    /// Most confident first.
+    /// Most confident first. Empty when nobody was found, and when the person
+    /// model isn't installed ([`Subjects::persons_searched`]).
     pub persons: Vec<Person>,
     /// Largest first.
     pub faces: Vec<Face>,
-    /// The tiled face pass ran (a person was found and no face).
+    /// The tiled face pass ran ([`TileTrigger`]).
     pub tiled: bool,
+    /// The person model ran. Without it, no person found means "not looked
+    /// for", not "nobody there". Records from before it was optional were all
+    /// made with it.
+    #[serde(default = "yes")]
+    pub persons_searched: bool,
+}
+
+fn yes() -> bool {
+    true
 }
 
 // ------------------------------------------------------------------ the models
 
 /// Where the model files are: `STORYLIGHT_MODELS` if set (and nothing else),
 /// else a `models` folder next to the exe or in any folder above it, the first
-/// that holds both files. A development build in `<repo>\target\debug` finds
-/// `<repo>\models`, which `crates/vision/fetch-models.ps1` fills.
+/// that holds the face model ([`YUNET_FILE`], which every face feature needs).
+/// A development build in `<repo>\target\debug` finds `<repo>\models`, which
+/// `crates/vision/fetch-models.ps1` fills.
 pub fn models_dir() -> Result<PathBuf, String> {
-    let has_both = |d: &Path| d.join(RTDETR_FILE).is_file() && d.join(YUNET_FILE).is_file();
+    let has_face = |d: &Path| d.join(YUNET_FILE).is_file();
     if let Ok(v) = std::env::var("STORYLIGHT_MODELS") {
         let d = PathBuf::from(v);
-        return if has_both(&d) {
-            Ok(d)
-        } else {
-            Err(format!("STORYLIGHT_MODELS is {} but it doesn't hold {RTDETR_FILE} and {YUNET_FILE}", d.display()))
-        };
+        return if has_face(&d) { Ok(d) } else { Err(format!("STORYLIGHT_MODELS is {} but it doesn't hold {YUNET_FILE}", d.display())) };
     }
     let exe = std::env::current_exe().map_err(|e| format!("can't find the program's own folder: {e}"))?;
     let mut looked = Vec::new();
     for dir in exe.ancestors().skip(1) {
         let d = dir.join("models");
-        if has_both(&d) {
+        if has_face(&d) {
             return Ok(d);
         }
         looked.push(d.display().to_string());
     }
     Err(format!(
-        "the model files ({RTDETR_FILE}, {YUNET_FILE}) were not found in a models folder next to the program or above it (looked in {}); crates/vision/fetch-models.ps1 downloads them",
+        "the face model ({YUNET_FILE}) was not found in a models folder next to the program or above it (looked in {}); crates/vision/fetch-models.ps1 downloads it",
         looked.first().cloned().unwrap_or_default()
     ))
+}
+
+/// The models one folder holds, and so what a detection run does. The face
+/// model is required; the others are optional, each adding what it measures.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ModelSet {
+    pub dir: PathBuf,
+    /// The person model is there and not switched off: people are looked for.
+    pub person: bool,
+    /// Face Mesh and the blendshape model are both there: eyes are read.
+    pub eyes: bool,
+}
+
+impl ModelSet {
+    /// What `dir` holds. `STORYLIGHT_PERSON_DETECTOR=off` leaves the person
+    /// model out even when its file is there (to run, or measure, the
+    /// configuration without it).
+    pub fn in_dir(dir: &Path) -> ModelSet {
+        let off = std::env::var("STORYLIGHT_PERSON_DETECTOR").is_ok_and(|v| v.eq_ignore_ascii_case("off"));
+        ModelSet {
+            dir: dir.to_path_buf(),
+            person: !off && dir.join(RTDETR_FILE).is_file(),
+            eyes: dir.join(FACEMESH_FILE).is_file() && dir.join(BLENDSHAPES_FILE).is_file(),
+        }
+    }
+
+    /// When the tiled face pass runs with this set.
+    pub fn tile_trigger(&self) -> TileTrigger {
+        if self.person {
+            TileTrigger::PersonWithoutFace
+        } else {
+            TileTrigger::NoFace
+        }
+    }
+}
+
+/// When the tiled face pass (YuNet on 640 px tiles of the 1280 px downscale)
+/// runs after the whole-frame pass.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TileTrigger {
+    /// A person was found and no face: the rule with the person model, from
+    /// the person-detection trial.
+    PersonWithoutFace,
+    /// No face was found: the rule without the person model.
+    NoFace,
+}
+
+impl TileTrigger {
+    pub fn wants_tiles(self, persons_found: usize, faces_found: usize) -> bool {
+        faces_found == 0
+            && match self {
+                TileTrigger::PersonWithoutFace => persons_found > 0,
+                TileTrigger::NoFace => true,
+            }
+    }
 }
 
 /// The provider to run on: the CPU unless `STORYLIGHT_VISION_PROVIDER` is
@@ -224,10 +332,11 @@ fn pool_shape() -> (usize, usize) {
 const SESSIONS: usize = 1;
 const THREADS: usize = 4;
 
-/// One RT-DETR session and one YuNet session.
+/// One session of each installed model.
 struct Pair {
-    person: RtDetr,
     face: YuNet,
+    person: Option<RtDetr>,
+    eyes: Option<(FaceMesh, Blendshapes)>,
 }
 
 /// The open detectors, shared by every chore thread. A run needs its session
@@ -239,7 +348,7 @@ pub(crate) struct Detectors {
     /// Model names + sha256 prefixes + [`RULES_VERSION`].
     pub id: String,
     pub provider: String,
-    dir: PathBuf,
+    pub set: ModelSet,
     want: Provider,
     threads: usize,
     max: usize,
@@ -268,17 +377,14 @@ impl Detectors {
     fn open(dir: &Path) -> Result<Detectors, String> {
         let (max, threads) = pool_shape();
         let want = provider();
-        let id = format!(
-            "rtdetr_v2_r18vd@{}+yunet_2023mar@{}+rules{RULES_VERSION}",
-            sha256_prefix(&dir.join(RTDETR_FILE))?,
-            sha256_prefix(&dir.join(YUNET_FILE))?
-        );
-        let first = Self::open_pair(dir, want, threads)?;
-        let provider = first.person.opened.active.label().to_string();
+        let set = ModelSet::in_dir(dir);
+        let id = models_id(&set)?;
+        let first = Self::open_pair(&set, want, threads)?;
+        let provider = first.face.opened.active.label().to_string();
         Ok(Detectors {
             id,
             provider,
-            dir: dir.to_path_buf(),
+            set,
             want,
             threads,
             max: max.max(1),
@@ -287,19 +393,30 @@ impl Detectors {
         })
     }
 
-    fn open_pair(dir: &Path, want: Provider, threads: usize) -> Result<Pair, String> {
+    fn open_pair(set: &ModelSet, want: Provider, threads: usize) -> Result<Pair, String> {
         // ONNX Runtime's own threads start at the lowest priority, like the
         // chore threads that call it, so a detection never competes with an
-        // action (CONTRIBUTING principles 2 and 4).
+        // action (CONTRIBUTING principles 2 and 4). Every session, the eye
+        // models' included, is opened with these options.
         let opts = OpenOptions {
             intra_threads: threads,
             no_spin: true,
             on_thread_start: Some(crate::lowest_current_thread_priority),
             ..Default::default()
         };
-        let person = RtDetr::open(&dir.join(RTDETR_FILE), want, opts, 640).map_err(|e| format!("{e}"))?;
-        let face = YuNet::open(&dir.join(YUNET_FILE), want, opts, 640).map_err(|e| format!("{e}"))?;
-        Ok(Pair { person, face })
+        let dir = &set.dir;
+        let e = |e: anyhow::Error| format!("{e}");
+        let face = YuNet::open(&dir.join(YUNET_FILE), want, opts, 640).map_err(e)?;
+        let person = if set.person { Some(RtDetr::open(&dir.join(RTDETR_FILE), want, opts, 640).map_err(e)?) } else { None };
+        // The eye models are small: one thread each runs them on the calling
+        // chore thread.
+        let one = OpenOptions { intra_threads: 1, ..opts };
+        let eyes = if set.eyes {
+            Some((FaceMesh::open(&dir.join(FACEMESH_FILE), want, one).map_err(e)?, Blendshapes::open(&dir.join(BLENDSHAPES_FILE), want, one).map_err(e)?))
+        } else {
+            None
+        };
+        Ok(Pair { face, person, eyes })
     }
 
     /// Run `f` with a pair of sessions, waiting for one if all `max` are busy.
@@ -316,7 +433,7 @@ impl Detectors {
                 if g.1 < self.max {
                     g.1 += 1;
                     drop(g);
-                    match Self::open_pair(&self.dir, self.want, self.threads) {
+                    match Self::open_pair(&self.set, self.want, self.threads) {
                         Ok(p) => break p,
                         Err(_) => {
                             let mut g2 = self.free.lock().unwrap_or_else(|e| e.into_inner());
@@ -353,6 +470,19 @@ impl Detectors {
     }
 }
 
+/// The id a detection with `set` carries: each model's name and sha256 prefix,
+/// and [`RULES_VERSION`]. A record with another id is measured again.
+fn models_id(set: &ModelSet) -> Result<String, String> {
+    let mut id = format!("yunet_2023mar@{}", sha256_prefix(&set.dir.join(YUNET_FILE))?);
+    if set.person {
+        id = format!("rtdetr_v2_r18vd@{}+{id}", sha256_prefix(&set.dir.join(RTDETR_FILE))?);
+    }
+    if set.eyes {
+        id += &format!("+facemesh_v2@{}+blendshapes_v2@{}", sha256_prefix(&set.dir.join(FACEMESH_FILE))?, sha256_prefix(&set.dir.join(BLENDSHAPES_FILE))?);
+    }
+    Ok(format!("{id}+rules{RULES_VERSION}"))
+}
+
 /// Opened detectors by models folder. An open that failed is remembered too,
 /// so a broken model file is not reopened for every frame.
 static OPEN: Mutex<Option<HashMap<PathBuf, Result<Arc<Detectors>, String>>>> = Mutex::new(None);
@@ -378,6 +508,11 @@ pub fn availability() -> Result<String, String> {
     detectors().map(|d| d.id.clone())
 }
 
+/// Which models the detectors run, or why there are none.
+pub fn model_set() -> Result<ModelSet, String> {
+    detectors().map(|d| d.set.clone())
+}
+
 // ------------------------------------------------------------- the measuring
 
 /// Milliseconds per stage, for the probe.
@@ -389,6 +524,8 @@ pub struct StageMs {
     pub face: f64,
     pub tiles: f64,
     pub measure: f64,
+    /// Face crops, Face Mesh and the blendshapes, every face together.
+    pub eyes: f64,
     pub wait: f64,
 }
 
@@ -516,23 +653,31 @@ pub(crate) fn measure_timed(path: &str, rgb: &RgbImage) -> (Option<Subjects>, St
     let (uw, uh) = (small.width() as f32, small.height() as f32);
 
     let t_wait = Instant::now();
-    let found = det.with(|pair| -> anyhow::Result<(Vec<Detection>, Vec<Detection>, Vec<Detection>, StageMs)> {
+    let trigger = det.set.tile_trigger();
+    let found = det.with(|pair| -> anyhow::Result<(Vec<Detection>, Vec<Detection>, Vec<Detection>, bool, StageMs)> {
         let mut st = StageMs::default();
-        let mut p = pair.person.detect(&small, PERSON_THRESHOLD)?;
-        p.dets.retain(|d| d.score >= SMALL_PERSON_THRESHOLD || d.bbox.area() / (uw * uh) >= SMALL_PERSON);
-        st.person = p.timing.total_ms();
+        let persons = match pair.person.as_mut() {
+            Some(model) => {
+                let mut p = model.detect(&small, PERSON_THRESHOLD)?;
+                p.dets.retain(|d| d.score >= SMALL_PERSON_THRESHOLD || d.bbox.area() / (uw * uh) >= SMALL_PERSON);
+                st.person = p.timing.total_ms();
+                p.dets
+            }
+            None => Vec::new(),
+        };
         let f = pair.face.detect(&small, FACE_THRESHOLD)?;
         st.face = f.timing.total_ms();
-        let tiles = if !p.dets.is_empty() && f.dets.is_empty() {
+        let tiled = trigger.wants_tiles(persons.len(), f.dets.len());
+        let tiles = if tiled {
             let t = pair.face.detect_tiles(&small, FACE_THRESHOLD, TILE_LONG_SIDE)?;
             st.tiles = t.timing.total_ms();
             t.dets.into_iter().filter(|d| d.score >= TILED_FACE_THRESHOLD).collect()
         } else {
             Vec::new()
         };
-        Ok((p.dets, f.dets, tiles, st))
+        Ok((persons, f.dets, tiles, tiled, st))
     });
-    let Some(Ok((persons, faces, tiled_faces, st))) = found else { return (None, t_ms) };
+    let Some(Ok((persons, faces, tiled_faces, tiled, st))) = found else { return (None, t_ms) };
     t_ms.wait = (ms(t_wait) - st.person - st.face - st.tiles).max(0.0);
     t_ms.person = st.person;
     t_ms.face = st.face;
@@ -551,7 +696,6 @@ pub(crate) fn measure_timed(path: &str, rgb: &RgbImage) -> (Option<Subjects>, St
         .collect();
     persons.sort_by(|a, b| b.score.total_cmp(&a.score).then(b.rect.area().total_cmp(&a.rect.area())));
 
-    let tiled = !persons.is_empty() && faces.is_empty();
     // The downscale's linear brightness, once, for every face's "rest of the
     // frame".
     let small_lin = Lin::of(&small);
@@ -575,6 +719,7 @@ pub(crate) fn measure_timed(path: &str, rgb: &RgbImage) -> (Option<Subjects>, St
                 left_right_ev: None,
                 top_bottom_ev: None,
                 sharp: None,
+                eyes: None,
             };
             measure_face(&mut face, rgb, &small_lin, o);
             face
@@ -583,6 +728,27 @@ pub(crate) fn measure_timed(path: &str, rgb: &RgbImage) -> (Option<Subjects>, St
     out_faces.sort_by(|a, b| b.rect.area().total_cmp(&a.rect.area()));
     t_ms.measure = ms(t);
 
+    if det.set.eyes {
+        let t = Instant::now();
+        let crops: Vec<(usize, RgbImage)> = out_faces
+            .iter()
+            .enumerate()
+            .filter(|(_, f)| f.px.1 >= EYES_MIN_FACE_PX && f.landmarks.is_some())
+            .take(MAX_EYE_FACES)
+            .map(|(i, f)| (i, eye_crop(f, rgb, o)))
+            .collect();
+        if !crops.is_empty() {
+            let read = det.with(|pair| -> Vec<(usize, Eyes)> {
+                let Some((mesh, shapes)) = pair.eyes.as_mut() else { return Vec::new() };
+                crops.iter().filter_map(|(i, c)| read_eyes(mesh, shapes, c).map(|e| (*i, e))).collect()
+            });
+            for (i, e) in read.unwrap_or_default() {
+                out_faces[i].eyes = Some(e);
+            }
+        }
+        t_ms.eyes = ms(t);
+    }
+
     let subjects = Subjects {
         models: det.id.clone(),
         provider: det.provider.clone(),
@@ -590,8 +756,41 @@ pub(crate) fn measure_timed(path: &str, rgb: &RgbImage) -> (Option<Subjects>, St
         persons,
         faces: out_faces,
         tiled,
+        persons_searched: det.set.person,
     };
     (Some(subjects), t_ms)
+}
+
+/// The face's Face Mesh input: centred on the box, a square of
+/// [`facemesh::CROP_SCALE`] times its longer side, turned so the line from the
+/// subject's right eye to their left is level. Cut from the full-size stored
+/// preview `rgb` (orientation `o`), so the box and eyes are first mapped into
+/// its pixels.
+fn eye_crop(f: &Face, rgb: &RgbImage, o: u32) -> RgbImage {
+    let (w, h) = (rgb.width() as f32, rgb.height() as f32);
+    let px = |(u, v): (f32, f32)| {
+        let (x, y) = to_stored(u, v, o);
+        (x * w, y * h)
+    };
+    let lm = f.landmarks.expect("filtered for landmarks");
+    let (cx, cy) = px(((f.rect.x1 + f.rect.x2) / 2.0, (f.rect.y1 + f.rect.y2) / 2.0));
+    let (ax, ay) = px(lm[0]);
+    let (bx, by) = px(lm[1]);
+    let size = f.px.0.max(f.px.1) as f32 * facemesh::CROP_SCALE;
+    facemesh::face_crop(rgb, cx, cy, size, (by - ay).atan2(bx - ax))
+}
+
+fn read_eyes(mesh: &mut FaceMesh, shapes: &mut Blendshapes, crop: &RgbImage) -> Option<Eyes> {
+    use facemesh::blendshape as b;
+    let (m, _) = mesh.run(crop).ok()?;
+    let (bs, _) = shapes.run(&m).ok()?;
+    Some(Eyes {
+        mesh_face: m.face,
+        blink: [bs[b::EYE_BLINK_LEFT], bs[b::EYE_BLINK_RIGHT]],
+        look_down: [bs[b::EYE_LOOK_DOWN_LEFT], bs[b::EYE_LOOK_DOWN_RIGHT]],
+        aspect: [m.aspect(&facemesh::EYE_VIEWER_LEFT), m.aspect(&facemesh::EYE_VIEWER_RIGHT)],
+        pitch: Some(m.pitch_deg()),
+    })
 }
 
 /// Fill in a face's light and sharpness. `rgb` is the full-size stored
@@ -721,10 +920,12 @@ pub fn sessions_open() -> usize {
 
 /// The search tags the detections give: `person` (one or more people),
 /// `people` (two or more), `face` (one or more faces), `no-people` (the
-/// detectors ran and found nobody).
+/// detectors ran and found nobody). The tags about people come only from the
+/// person model: without it a frame is tagged `face` or nothing.
 pub fn tags_of(s: &Subjects) -> Vec<String> {
     let mut t = Vec::new();
     match s.persons.len() {
+        _ if !s.persons_searched => {}
         0 => t.push("no-people"),
         1 => t.push("person"),
         _ => {
@@ -773,12 +974,67 @@ mod tests {
     #[test]
     fn tags_name_people_faces_and_nobody() {
         let p = Person { rect: Rect { x1: 0.0, y1: 0.0, x2: 0.5, y2: 0.5 }, score: 0.9, blown: None };
-        let mut s = Subjects { models: "m".into(), provider: "cpu".into(), preview_px: (10, 10), persons: vec![], faces: vec![], tiled: false };
+        let mut s = Subjects { models: "m".into(), provider: "cpu".into(), preview_px: (10, 10), persons: vec![], faces: vec![], tiled: false, persons_searched: true };
         assert_eq!(tags_of(&s), ["no-people"]);
         s.persons.push(p.clone());
         assert_eq!(tags_of(&s), ["person"]);
         s.persons.push(p);
         assert_eq!(tags_of(&s), ["person", "people"]);
+    }
+
+    /// Without the person model, a frame isn't tagged as having nobody in it
+    /// (it wasn't looked for), and its faces still tag it.
+    #[test]
+    fn without_the_person_model_people_tags_are_absent_not_no_people() {
+        let face = Face {
+            rect: Rect { x1: 0.4, y1: 0.2, x2: 0.5, y2: 0.35 },
+            score: 0.9,
+            landmarks: None,
+            tiled: false,
+            px: (800, 800),
+            luma: None,
+            vs_rest_ev: None,
+            spread_ev: None,
+            left_right_ev: None,
+            top_bottom_ev: None,
+            sharp: None,
+            eyes: None,
+        };
+        let mut s = Subjects { models: "m".into(), provider: "cpu".into(), preview_px: (10, 10), persons: vec![], faces: vec![], tiled: false, persons_searched: false };
+        assert!(tags_of(&s).is_empty());
+        s.faces.push(face);
+        assert_eq!(tags_of(&s), ["face"]);
+        // A record from before the person model was optional was made with it.
+        let old: Subjects = serde_json::from_str(r#"{"models":"m","provider":"cpu","preview_px":[10,10],"persons":[],"faces":[],"tiled":false}"#).unwrap();
+        assert!(old.persons_searched);
+        assert_eq!(tags_of(&old), ["no-people"]);
+    }
+
+    /// The model set: the face model alone is a supported configuration, the
+    /// person and eye models each switch on what they add, and the tiled pass
+    /// gets a trigger that needs no person model.
+    #[test]
+    fn the_face_model_alone_is_a_model_set() {
+        let dir = std::env::temp_dir().join(format!("sl-modelset-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join(YUNET_FILE), b"x").unwrap();
+        let alone = ModelSet::in_dir(&dir);
+        assert_eq!((alone.person, alone.eyes), (false, false));
+        assert_eq!(alone.tile_trigger(), TileTrigger::NoFace);
+        std::fs::write(dir.join(FACEMESH_FILE), b"x").unwrap();
+        assert!(!ModelSet::in_dir(&dir).eyes, "both eye models are needed");
+        std::fs::write(dir.join(BLENDSHAPES_FILE), b"x").unwrap();
+        std::fs::write(dir.join(RTDETR_FILE), b"x").unwrap();
+        let all = ModelSet::in_dir(&dir);
+        assert_eq!((all.person, all.eyes), (true, true));
+        assert_eq!(all.tile_trigger(), TileTrigger::PersonWithoutFace);
+        let _ = std::fs::remove_dir_all(&dir);
+
+        assert!(TileTrigger::NoFace.wants_tiles(0, 0));
+        assert!(!TileTrigger::NoFace.wants_tiles(0, 1));
+        assert!(!TileTrigger::PersonWithoutFace.wants_tiles(0, 0));
+        assert!(TileTrigger::PersonWithoutFace.wants_tiles(1, 0));
     }
 
     #[test]

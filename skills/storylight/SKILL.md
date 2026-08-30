@@ -37,7 +37,9 @@ the Storylight repo.
     which one a frame is judged on; until its raw is checked, a blown grade may be
     too harsh.
   - *rank_score* = "which of these usable frames is best?" - sharpness .60,
-    exposure .20, contrast .12, colour .08. Only for ordering a burst.
+    exposure .20, contrast .12, colour .08. Only for ordering a burst. With a
+    judged face, the sharpness is the face's, and closed eyes cap it (a blink
+    sinks the frame); lids lowered to look down read as closed too.
 
 ## The tools
 
@@ -76,10 +78,11 @@ Tags only exist after the collection has been opened in the app once.
 2. **Cull bursts.** `rank_stack` per pile orders frames by sharpness and tone
    and marks near-ties (within 0.05 - noise) as `[tied for top]`. For
    landscapes and still subjects its winner is a good default. **For people
-   and events, expression and gesture decide** - the score can't see them
-   (no faces model yet), and in a real cull its winner disagreed with a
-   photographer's eye in 4 of 5 piles; use it to break ties between moments
-   you already like. It is slow cold (~1-1.5 s per frame; a 40-frame pile can
+   and events, expression and gesture decide** - the score sees the main
+   face's sharpness and whether its eyes look closed (issue `eyes-closed`),
+   not expression or the moment; before faces counted, its winner disagreed
+   with a photographer's eye in 4 of 5 piles. Use it to break ties between
+   moments you already like, and to drop blinks. It is slow cold (~1-1.5 s per frame; a 40-frame pile can
    take a minute), so rank the piles you care about, not all of them.
 3. **Check finalists.** `get_frame_metrics` on the chosen filenames. Its
    acceptability grade is sharpness-only and **misreads two kinds of photo**:

@@ -45,7 +45,7 @@ use crate::analysis::{self, Measured, Want};
 use crate::blown::BlownArea;
 use crate::rawcheck::BlownSource;
 use crate::rubric::blown::{BlownShare, LargestBlownRegion};
-use crate::rubric::face::{FaceAgainstRest, FaceBrightness, FaceSharpness, FaceSides, FaceSpread};
+use crate::rubric::face::{EyesOpen, FaceAgainstRest, FaceBrightness, FaceSharpness, FaceSharpnessRank, FaceSides, FaceSpread};
 use crate::rubric::subject::{SubjectBlownShare, SubjectLargestBlown};
 use crate::subjects::{Rect, Subjects};
 use crate::rubric::sharpness::SharpnessBuckets;
@@ -598,7 +598,7 @@ impl SectionPresenter for Detail {
                     sub.map(|s| round(s as f64, 2)),
                     "0-1",
                     graded(&SubScoreRubric, sub.map(f64::from)),
-                    "The rank's continuous sharpness sub-score (a log ramp over the sharpest region).",
+                    "The rank's continuous sharpness sub-score: a log ramp over the sharpest region, or, when the frame has a judged face, over the face's sharpness instead (Face: 'Face sharpness in the rank'). Capped by the judged face's eyes grade when the eyes look closed.",
                 ),
             ],
             vec![],
@@ -678,20 +678,44 @@ impl SectionPresenter for SubjectsSummary {
     }
     fn present(&self, f: &FrameFacts) -> Body {
         let s = f.measured.subjects.as_ref();
+        // Which models made this record, read from its id.
+        let made_with = |s: &crate::subjects::Subjects| {
+            let mut parts = vec!["YuNet (faces)"];
+            if s.persons_searched {
+                parts.insert(0, "RT-DETRv2 r18 (people)");
+            }
+            if s.models.contains("facemesh_v2") {
+                parts.push("Face Mesh + Blendshapes (eyes)");
+            }
+            parts.join(" + ")
+        };
         let detector = match (s, &f.detector) {
-            (Some(s), Ok(_)) => format!("RT-DETRv2 r18 (people) + YuNet (faces), on the {}", s.provider.to_uppercase()),
-            (Some(s), Err(why)) => format!("not available now ({why}); showing what it found earlier, on the {}", s.provider.to_uppercase()),
+            (Some(s), Ok(_)) => format!("{}, on the {}", made_with(s), s.provider.to_uppercase()),
+            (Some(s), Err(why)) => format!("not available now ({why}); showing what {} found earlier, on the {}", made_with(s), s.provider.to_uppercase()),
             (None, Ok(_)) if f.measured.undecodable => "available, but the preview could not be decoded".to_string(),
             (None, Ok(_)) => "available; this frame hasn't been measured yet".to_string(),
             (None, Err(why)) => format!("detector not available: {why}"),
         };
-        let note = "Found on a 1280 px upright copy of the camera's embedded preview. People: RT-DETRv2 r18, confidence 0.45 or more. Faces: YuNet, 0.6 or more; when a person is found and no face, a tiled pass at 1280 px keeps faces from 0.8.";
+        let note = "Found on a 1280 px upright copy of the camera's embedded preview. Faces: YuNet, confidence 0.6 or more. People, when the person model is installed: RT-DETRv2 r18, 0.4 or more (0.6 for a box under 1% of the frame). Eyes, when the eye models are installed: MediaPipe Face Mesh and Blendshapes on each face 64 px or taller.";
+        let people = s.filter(|s| s.persons_searched).map(|s| s.persons.len() as f64);
+        let tiled_note = if s.map_or(true, |s| s.persons_searched) {
+            "Runs only when a person is found and no face: the frame cut into 640 px tiles of a 1280 px copy, for faces too small for one whole-frame pass; a face only it finds is kept from 0.8."
+        } else {
+            "Without the person model, runs whenever the whole-frame pass finds no face: the frame cut into 640 px tiles of a 1280 px copy, for faces too small for one whole-frame pass; a face only it finds is kept from 0.8."
+        };
         body(
             vec![
                 text_row("detector", "Detector", Some(detector), None, note),
-                row("people", "People found", s.map(|s| s.persons.len() as f64), "people", None, note),
+                row(
+                    "people",
+                    "People found",
+                    people,
+                    "people",
+                    None,
+                    "RT-DETRv2's people. A dash when the person model isn't installed: people weren't looked for.",
+                ),
                 row("faces", "Faces found", s.map(|s| s.faces.len() as f64), "faces", None, note),
-                text_row("tiled", "Tiled face pass", s.map(|s| yes_no(s.tiled)), None, "Runs only when a person is found and no face: the frame cut into 640 px tiles of a 1280 px copy, for faces too small for one whole-frame pass."),
+                text_row("tiled", "Tiled face pass", s.map(|s| yes_no(s.tiled)), None, tiled_note),
                 text_row("models", "Models", s.map(|s| s.models.clone()), None, "The model files (sha256 prefix) and detection rules that produced these detections. A change re-measures the frame."),
             ],
             vec![],
@@ -841,6 +865,35 @@ impl SectionPresenter for FaceSection {
                             None,
                             "Skin has less texture than leaves or lace, so a sharp face is usually well under 100%.",
                         ),
+                        row(
+                            &id("sharp_rank"),
+                            "Face sharpness in the rank",
+                            face.sharp.filter(|_| judged == Some(i)).map(|v| round(v, 1)),
+                            "variance of Laplacian",
+                            graded(&FaceSharpnessRank, face.sharp.filter(|_| judged == Some(i))),
+                            "For the judged face, the rank's sharpness sub-score is this face's sharpness instead of the whole frame's, graded on a wider ramp (0 at 5, 4 at 800) so faces that are all sharp enough still separate; capped by the eyes' grade. A dash for a face that isn't judged.",
+                        ),
+                        row(
+                            &id("eyes"),
+                            "Eyes closed",
+                            face.eyes.as_ref().and_then(crate::rubric::face::blink_of).map(|v| round(v as f64, 2)),
+                            "0 open - 1 closed",
+                            graded(&EyesOpen, face.eyes.as_ref().and_then(crate::rubric::face::blink_of).map(f64::from)),
+                            "The more-closed eye's blink coefficient (MediaPipe Face Mesh + Blendshapes on a 256 px crop turned so the eyes are level). It reads the lids: eyes lowered to look down read like closed ones. A dash when the eye models aren't installed, the face is under 64 px, or the mesh couldn't follow the face (confidence under 0.5).",
+                        ),
+                        text_row(
+                            &id("eye_detail"),
+                            "Eye readings",
+                            face.eyes.as_ref().map(|e| {
+                                let pitch = e.pitch.map(|p| format!(", head pitch {p:+.0} deg")).unwrap_or_default();
+                                format!(
+                                    "blink {:.2} / {:.2}, look down {:.2} / {:.2}, opening {:.2} / {:.2}, mesh confidence {:.2}{pitch}",
+                                    e.blink[0], e.blink[1], e.look_down[0], e.look_down[1], e.aspect[0], e.aspect[1], e.mesh_face
+                                )
+                            }),
+                            None,
+                            "Blink and look-down are MediaPipe's eyeBlinkLeft / Right and eyeLookDownLeft / Right; opening is each eye's lid gap over its width, the viewer's left eye first; mesh confidence is how sure Face Mesh was the crop held a face; head pitch is the head's tilt against the camera from the mesh, positive tipped down (a rough angle).",
+                        ),
                         text_row(
                             &id("landmarks"),
                             "Landmarks",
@@ -971,7 +1024,7 @@ impl SectionPresenter for QualitySummary {
                 accept.map(|a| round(a as f64, 2)),
                 "0-4",
                 graded(&AlreadyScored, accept.map(f64::from)),
-                "The weakest link: the lowest issue score, or 4 when no issue is found. The issues: softness, blown area, and the light and sharpness of the judged person and face. A frame not measured yet for one of them, or with nobody in it, is not penalised for it.",
+                "The weakest link: the lowest issue score, or 4 when no issue is found. The issues: softness, blown area, and the light, sharpness and eyes of the judged person and face. A frame not measured yet for one of them, or with nobody in it, is not penalised for it.",
             ),
         ];
         for i in f.issues.iter().flatten() {
@@ -1183,17 +1236,40 @@ mod tests {
             left_right_ev: Some(0.1),
             top_bottom_ev: Some(-0.2),
             sharp: Some(200.0),
+            eyes: None,
         }
     }
 
     fn with_subjects(persons: Vec<crate::subjects::Person>, faces: Vec<crate::subjects::Face>) -> Measured {
         let mut m = measured();
-        m.subjects = Some(Subjects { models: "test-models".into(), provider: "cpu".into(), preview_px: (8192, 5464), persons, faces, tiled: false });
+        m.subjects = Some(Subjects { models: "test-models".into(), provider: "cpu".into(), preview_px: (8192, 5464), persons, faces, tiled: false, persons_searched: true });
         m
     }
 
     fn ids(r: &Report) -> Vec<&str> {
         r.sections.iter().map(|s| s.id.as_str()).collect()
+    }
+
+    /// A record made with the face model alone: people are a dash (not looked
+    /// for, not "0"), no people tag, the face and its eyes are still reported,
+    /// and closed eyes are an issue.
+    #[test]
+    fn a_face_only_record_shows_faces_and_eyes_and_no_people() {
+        let mut f = face(140.0);
+        f.eyes = Some(crate::subjects::Eyes { mesh_face: 0.99, blink: [0.8, 0.75], look_down: [0.9, 0.9], aspect: [0.03, 0.04], pitch: Some(2.0) });
+        let mut m = with_subjects(vec![], vec![f]);
+        m.subjects.as_mut().unwrap().persons_searched = false;
+        let r = report(m);
+        assert_eq!(find(sec(&r, "subjects"), "people").unwrap().value, None);
+        assert_eq!(find(sec(&r, "tags"), "tags_people").unwrap().value, Some(Value::Tags(vec!["face".into()])));
+        let face = sec(&r, "face");
+        assert_eq!(find(face, "face1_eyes").unwrap().value, Some(Value::Num(0.8)));
+        assert_eq!(find(face, "face1_eyes").unwrap().grade, Some(0.0));
+        assert!(matches!(&find(face, "face1_eye_detail").unwrap().value, Some(Value::Text(t)) if t.ends_with("head pitch +2 deg")));
+        assert!(find(face, "face1_sharp_rank").unwrap().grade.is_some(), "the judged face's rank sharpness is graded");
+        assert!(find(sec(&r, "quality"), "issue_eyes-closed").is_some());
+        let det = find(sec(&r, "subjects"), "detector").unwrap().value.clone();
+        assert!(matches!(&det, Some(Value::Text(t)) if !t.contains("RT-DETR")), "{det:?}");
     }
 
     #[test]
@@ -1256,9 +1332,12 @@ mod tests {
         assert!(dress.rows.iter().any(|r| r.id == "issue_subject-blown"));
         assert!(dress_acc < clean_acc && dress_rank < clean_rank);
         // A person with no face found: no face issue, and no penalty for it.
+        // It ranks on the whole frame's sharpness, as a frame with no
+        // detections does (a judged face ranks on its own sharpness instead).
         let (no_face_rank, no_face_acc, no_face) = q(with_subjects(vec![person(0.9, 0.0)], vec![]));
         assert!(!no_face.rows.iter().any(|r| r.id.starts_with("issue_face")));
-        assert_eq!((no_face_rank, no_face_acc), (clean_rank, clean_acc));
+        assert_eq!(no_face_acc, clean_acc);
+        assert_eq!(no_face_rank, q(measured()).0);
     }
 
     #[test]
