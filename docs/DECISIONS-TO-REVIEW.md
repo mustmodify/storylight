@@ -529,8 +529,11 @@ after this change. Nothing runs at startup.
 
 ## 2026-08-29 - person detection trial (persontrial session, for JW)
 
+**JW ruled 2026-08-29: adopted (RT-DETR + YuNet), built in the next entry.**
+Still open from this list: how a release ships the models (todo #175).
+
 AI recommendations from the trial in @docs/design/person-detection-trial.md
-(55 real frames; JW to rule):
+(55 real frames):
 
 - **Adopt RT-DETRv2 r18 (Apache-2.0) at 640 for "where is the person"**, and
   **YuNet (MIT) at 640 for faces and eye positions**, both **on the CPU**.
@@ -640,10 +643,15 @@ would reverse it:
   trial (incl. the 31 MB download, cached after); in this worktree with
   sccache the cold `cargo test --no-run -p storylight-library -p
   storylight-vision` took 4.5 min. crates/vision is now in `default-members`.
-- **Open for JW:** the dapple question above; whether the rank's sharpness
-  sub-score should also take the face's sharpness (today face-soft counts
-  toward acceptability only); whether to judge every sizeable face in a group
-  (today only the largest); release-time model delivery.
+- **JW's answers (2026-08-30):**
+  - Dappled light on the subject: at most a TAG, "super-low priority, not
+    sure we can do a good job with it" (todo #183; needs a person mask).
+  - Face sharpness SHOULD affect the rank, together with eyes open and blown
+    pixels; RT-DETR must stay optional so it can be removed later
+    (wt/facerank is building this).
+  - Still open: judge every sizeable face in a group (todo #174; AI
+    recommendation: yes, the worst face counts); release-time model delivery
+    (todo #175).
 
 ## 2026-08-29 - dev mode session ("devmode")
 
@@ -748,6 +756,12 @@ CONTRIBUTING 1-2.
 
 ## 2026-08-30 - masking trial (masktrial session, for JW)
 
+**ON HOLD (2026-08-30): JW rules after the reviewer's findings are fixed**
+(todo #176: the sky colour key returns nothing on darker skies, including a
+deep-blue daytime sky; the DirectML timings below are back-to-back figures,
+per-frame they are b1 278 ms, l2 451 ms, m2f 565 ms; the licence notes omit
+the training datasets' terms). Read the list below with that in mind.
+
 AI recommendations from @docs/design/masking-trial.md (31 real frames, crops
 at 100% in `C:\Users\jw\storylight\trial-out\mask\crops\`; JW to rule):
 
@@ -778,6 +792,16 @@ at 100% in `C:\Users\jw\storylight\trial-out\mask\crops\`; JW to rule):
   (dynamic exports were wrong at the other orientation and the export script
   now refuses them); `preview_rgb_full` added to crates/ingest for 100%
   crops (guarded like `preview_rgba8`; nothing in the app calls it).
+
+## 2026-08-30 - licence (JW, relayed by the photo-session coordinator)
+
+- **Storylight stays GPLv3-or-later** (JW asked whether MIT would do; after
+  hearing the trade, "gplv3 is fine"). Why it was GPL in the first place:
+  @docs/SPEC.md §14, to be free to port darktable/RawTherapee code (none is
+  ported yet). The repo now has the licence text at `LICENSE` (919519f,
+  GitHub's copy of GPL-3.0, 35149 bytes; gnu.org is unreachable from this
+  machine). Consequences: AGPL-3.0 models are usable (GPLv3 section 13);
+  non-commercial / research-only weights are not.
 
 ## 2026-08-30 - tags in the Analysis view (analysistags session, for JW)
 
