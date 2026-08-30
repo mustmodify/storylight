@@ -22,7 +22,9 @@
 //! Weights (how much one rubric counts against another) are not here.
 
 pub mod blown;
+pub mod face;
 pub mod sharpness;
+pub mod subject;
 pub mod tone;
 
 use serde::Serialize;
@@ -68,6 +70,10 @@ impl Score {
 pub enum Unit {
     /// A share of the frame, 0..1.
     FrameFraction,
+    /// A share of a detected subject's box (a person), 0..1: not the frame.
+    SubjectFraction,
+    /// A difference in light, in stops: log2 of a ratio of linear brightness.
+    Stops,
     /// Variance of the Laplacian of the 1000 px preview: the sharpness measure.
     LaplacianVariance,
     /// A 0..1 sub-score from the rank (exposure, contrast, colour, sharpness).

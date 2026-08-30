@@ -17,9 +17,13 @@
 //! Every grade comes from a rubric (`crate::rubric`); the presenter only picks
 //! which rubric scores which value.
 //!
+//! People and faces: a "People and faces" section on every frame (whether the
+//! detectors are available, and what they found), plus a Person and a Face
+//! section that appear only when one was detected. The report also carries
+//! the boxes ([`Report::overlay`]) for the view to draw over the photo.
+//!
 //! Not built, so not shown: by-zone light, "percentage sharp" (waits on the
-//! focus map, TODO #164), subject sections (person, building: they wait on an
-//! object detector; [`FrameFacts::subjects`] is empty until one exists).
+//! focus map, TODO #164), other subjects (buildings, animals).
 
 use std::path::Path;
 
@@ -28,6 +32,9 @@ use serde::Serialize;
 use crate::analysis::{self, Measured, Want};
 use crate::blown::BlownArea;
 use crate::rubric::blown::{BlownShare, LargestBlownRegion};
+use crate::rubric::face::{FaceAgainstRest, FaceBrightness, FaceSharpness, FaceSides, FaceSpread};
+use crate::rubric::subject::{SubjectBlownShare, SubjectLargestBlown};
+use crate::subjects::{Rect, Subjects};
 use crate::rubric::sharpness::SharpnessBuckets;
 use crate::rubric::{AlreadyScored, Quantity, Rubric, Score, SubScoreRubric};
 use crate::Issue;
@@ -40,6 +47,31 @@ pub struct Report {
     /// decoded"); `None` when the frame measured normally.
     pub status: Option<String>,
     pub sections: Vec<Section>,
+    /// The detected people and faces, for drawing over the photo. `None` when
+    /// the frame hasn't been measured for them.
+    pub overlay: Option<Overlay>,
+}
+
+/// Boxes as fractions of the upright frame (0..1), as the photo is shown.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Overlay {
+    pub persons: Vec<OverlayBox>,
+    pub faces: Vec<OverlayBox>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct OverlayBox {
+    pub x1: f32,
+    pub y1: f32,
+    pub x2: f32,
+    pub y2: f32,
+    pub score: f32,
+    /// "Person 1", "Face 2": the subsection it is listed under.
+    pub label: String,
+    /// The face's five landmarks, (x, y) fractions; empty for a person.
+    pub landmarks: Vec<[f32; 2]>,
+    /// A face only the tiled pass found.
+    pub tiled: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -84,11 +116,9 @@ pub(crate) struct FrameFacts {
     pub issues: Option<Vec<Issue>>,
     /// The develop tags derived from the stats ("warm-cast", "flat" ...).
     pub tags: Vec<String>,
-    /// What an object detector found ("person", "building"). Empty until one
-    /// exists. Only a test's section reads it today; a subject section's
-    /// `applies` will.
-    #[allow(dead_code)]
-    pub subjects: Vec<String>,
+    /// Whether the person and face detectors are available now: the id of the
+    /// models a fresh detection would carry, or why not.
+    pub detector: Result<String, String>,
     /// What the catalog holds about the frame.
     pub stored: Stored,
     /// The camera-fact tags derived from the stored EXIF ("wide", "low-light").
@@ -112,7 +142,7 @@ pub struct Stored {
 }
 
 impl FrameFacts {
-    pub(crate) fn from_measured(m: Measured, stored: Stored) -> FrameFacts {
+    pub(crate) fn from_measured(m: Measured, stored: Stored, detector: Result<String, String>) -> FrameFacts {
         let any = m.sharp.is_some() || m.tone.is_some();
         let parts = crate::rank_parts(&m);
         FrameFacts {
@@ -120,9 +150,9 @@ impl FrameFacts {
             stored,
             sub: any.then_some((parts.0, parts.1, parts.2, parts.3)),
             rank: any.then_some(parts.4),
-            issues: (m.sharp.is_some() || m.blown.is_some()).then(|| crate::issues_of(&m)),
+            issues: (m.sharp.is_some() || m.blown.is_some() || m.subjects.is_some()).then(|| crate::issues_of(&m)),
             tags: m.stats.as_ref().map(crate::tags_from_stats).unwrap_or_default(),
-            subjects: Vec::new(),
+            detector,
             measured: m,
         }
     }
@@ -130,7 +160,8 @@ impl FrameFacts {
     /// Decode (at most once) and read everything about `path`.
     pub(crate) fn gather(path: &Path, stored: Stored) -> FrameFacts {
         let want = Want { sharp: true, stats: true, tone: true, blown: true, subjects: true };
-        FrameFacts::from_measured(analysis::measure(path, want), stored)
+        let m = analysis::measure(path, want);
+        FrameFacts::from_measured(m, stored, crate::subjects::availability())
     }
 }
 
@@ -159,7 +190,17 @@ fn body(rows: Vec<Row>, subsections: Vec<Section>) -> Body {
 
 /// The sections, in the order they are shown.
 pub(crate) fn presenters() -> Vec<Box<dyn SectionPresenter>> {
-    vec![Box::new(Light), Box::new(Detail), Box::new(Colour), Box::new(Shot), Box::new(Library), Box::new(QualitySummary)]
+    vec![
+        Box::new(Light),
+        Box::new(Detail),
+        Box::new(Colour),
+        Box::new(SubjectsSummary),
+        Box::new(PersonSection),
+        Box::new(FaceSection),
+        Box::new(Shot),
+        Box::new(Library),
+        Box::new(QualitySummary),
+    ]
 }
 
 pub(crate) fn build_report(path: &str, facts: &FrameFacts, presenters: &[Box<dyn SectionPresenter>]) -> Report {
@@ -177,6 +218,32 @@ pub(crate) fn build_report(path: &str, facts: &FrameFacts, presenters: &[Box<dyn
             .map(|p| {
                 let b = p.present(facts);
                 section(p.id(), p.title(), b.rows, b.subsections)
+            })
+            .collect(),
+        overlay: facts.measured.subjects.as_ref().map(overlay_of),
+    }
+}
+
+fn overlay_of(s: &Subjects) -> Overlay {
+    let bx = |r: &Rect, score: f32, label: String, landmarks: Vec<[f32; 2]>, tiled: bool| OverlayBox {
+        x1: r.x1,
+        y1: r.y1,
+        x2: r.x2,
+        y2: r.y2,
+        score,
+        label,
+        landmarks,
+        tiled,
+    };
+    Overlay {
+        persons: s.persons.iter().enumerate().map(|(i, p)| bx(&p.rect, p.score, format!("Person {}", i + 1), vec![], false)).collect(),
+        faces: s
+            .faces
+            .iter()
+            .enumerate()
+            .map(|(i, f)| {
+                let lm = f.landmarks.map(|l| l.iter().map(|(x, y)| [*x, *y]).collect()).unwrap_or_default();
+                bx(&f.rect, f.score, format!("Face {}", i + 1), lm, f.tiled)
             })
             .collect(),
     }
@@ -456,6 +523,232 @@ impl SectionPresenter for Colour {
     }
 }
 
+/// The most people or faces listed one by one; the rest are counted.
+const MAX_LISTED: usize = 10;
+
+fn rect_text(r: &Rect) -> String {
+    format!(
+        "left {:.0}%, top {:.0}%, right {:.0}%, bottom {:.0}%",
+        r.x1 * 100.0,
+        r.y1 * 100.0,
+        r.x2 * 100.0,
+        r.y2 * 100.0
+    )
+}
+
+fn yes_no(b: bool) -> String {
+    if b { "yes" } else { "no" }.to_string()
+}
+
+/// Whether the detectors ran on this frame, what with, and what they found.
+/// On every frame, so a frame with nobody in it says so, and a machine without
+/// the models says why.
+struct SubjectsSummary;
+
+impl SectionPresenter for SubjectsSummary {
+    fn id(&self) -> &'static str {
+        "subjects"
+    }
+    fn title(&self) -> &'static str {
+        "People and faces"
+    }
+    fn applies(&self, _: &FrameFacts) -> bool {
+        true
+    }
+    fn present(&self, f: &FrameFacts) -> Body {
+        let s = f.measured.subjects.as_ref();
+        let detector = match (s, &f.detector) {
+            (Some(s), Ok(_)) => format!("RT-DETRv2 r18 (people) + YuNet (faces), on the {}", s.provider.to_uppercase()),
+            (Some(s), Err(why)) => format!("not available now ({why}); showing what it found earlier, on the {}", s.provider.to_uppercase()),
+            (None, Ok(_)) if f.measured.undecodable => "available, but the preview could not be decoded".to_string(),
+            (None, Ok(_)) => "available; this frame hasn't been measured yet".to_string(),
+            (None, Err(why)) => format!("detector not available: {why}"),
+        };
+        let note = "Found on a 1280 px upright copy of the camera's embedded preview. People: RT-DETRv2 r18, confidence 0.45 or more. Faces: YuNet, 0.6 or more; when a person is found and no face, a tiled pass at 1280 px keeps faces from 0.8.";
+        body(
+            vec![
+                text_row("detector", "Detector", Some(detector), None, note),
+                row("people", "People found", s.map(|s| s.persons.len() as f64), "people", None, note),
+                row("faces", "Faces found", s.map(|s| s.faces.len() as f64), "faces", None, note),
+                text_row("tiled", "Tiled face pass", s.map(|s| yes_no(s.tiled)), None, "Runs only when a person is found and no face: the frame cut into 640 px tiles of a 1280 px copy, for faces too small for one whole-frame pass."),
+                text_row(
+                    "subject_tags",
+                    "Search tags",
+                    s.map(|s| crate::subjects::tags_of(s).join(", ")),
+                    None,
+                    "person (one or more people), people (two or more), face (a face found), no-people (the detectors found nobody), as search_by_tag finds them.",
+                ),
+                text_row("models", "Models", s.map(|s| s.models.clone()), None, "The model files (sha256 prefix) and detection rules that produced these detections. A change re-measures the frame."),
+            ],
+            vec![],
+        )
+    }
+}
+
+/// Each person found, most confident first. The first is the one the frame is
+/// judged on (`rubric::subject::judged`).
+struct PersonSection;
+
+impl SectionPresenter for PersonSection {
+    fn id(&self) -> &'static str {
+        "person"
+    }
+    fn title(&self) -> &'static str {
+        "Person"
+    }
+    fn applies(&self, f: &FrameFacts) -> bool {
+        f.measured.subjects.as_ref().is_some_and(|s| !s.persons.is_empty())
+    }
+    fn present(&self, f: &FrameFacts) -> Body {
+        let s = f.measured.subjects.as_ref().expect("applies checked it");
+        let box_note = "Inside the person's box, as a share of the box, on the 1280 px upright copy of the embedded preview. Blown is brightness 251 or more, near-white 235 or more, the same lines as the whole frame's.";
+        let subs = s
+            .persons
+            .iter()
+            .take(MAX_LISTED)
+            .enumerate()
+            .map(|(i, p)| {
+                let b = p.blown;
+                let sb = |v: Option<f32>| v.map(f64::from);
+                section(
+                    &format!("person-{}", i + 1),
+                    &if i == 0 { "Person 1 (judged)".to_string() } else { format!("Person {}", i + 1) },
+                    vec![
+                        row(&format!("person{}_score", i + 1), "Confidence", Some(round(p.score as f64, 2)), "0-1", None, "RT-DETRv2's confidence that this is a person."),
+                        row(&format!("person{}_share", i + 1), "Share of frame", pct(Some(p.rect.area())), "% of frame", None, "The box's area."),
+                        text_row(&format!("person{}_box", i + 1), "Box", Some(rect_text(&p.rect)), None, "Edges as a share of the upright frame's width and height."),
+                        row(
+                            &format!("person{}_blown_largest", i + 1),
+                            "Largest blown region on the person",
+                            pct(b.map(|b| b.largest_blown)),
+                            "% of person",
+                            graded(&SubjectLargestBlown, sb(b.map(|b| b.largest_blown))),
+                            box_note,
+                        ),
+                        row(&format!("person{}_blown", i + 1), "Blown on the person", pct(b.map(|b| b.blown)), "% of person", graded(&SubjectBlownShare, sb(b.map(|b| b.blown))), box_note),
+                        row(&format!("person{}_near_white_largest", i + 1), "Largest near-white region on the person", pct(b.map(|b| b.largest_near_white)), "% of person", None, box_note),
+                        row(&format!("person{}_near_white", i + 1), "Near-white on the person", pct(b.map(|b| b.near_white)), "% of person", None, box_note),
+                    ],
+                    vec![],
+                )
+            })
+            .collect();
+        let mut rows = vec![];
+        if s.persons.len() > MAX_LISTED {
+            rows.push(text_row("person_more", "More people", Some(format!("{} more, not listed", s.persons.len() - MAX_LISTED)), None, ""));
+        }
+        body(rows, subs)
+    }
+}
+
+/// Each face found, largest first. The first is the one the frame is judged
+/// on, if it is big enough (`rubric::face::judged`).
+struct FaceSection;
+
+impl SectionPresenter for FaceSection {
+    fn id(&self) -> &'static str {
+        "face"
+    }
+    fn title(&self) -> &'static str {
+        "Face"
+    }
+    fn applies(&self, f: &FrameFacts) -> bool {
+        f.measured.subjects.as_ref().is_some_and(|s| !s.faces.is_empty())
+    }
+    fn present(&self, f: &FrameFacts) -> Body {
+        let s = f.measured.subjects.as_ref().expect("applies checked it");
+        let judged = crate::rubric::face::judged(s).is_some();
+        let light = "The face's central 70% (hair and background at the box's edges left out), cut from the full-size embedded preview and scaled to at most 256 px.";
+        let names = ["right eye", "left eye", "nose", "right mouth corner", "left mouth corner"];
+        let best = f.measured.sharp.map(|s| s.best_region);
+        let subs = s
+            .faces
+            .iter()
+            .take(MAX_LISTED)
+            .enumerate()
+            .map(|(i, face)| {
+                let n = i + 1;
+                let id = |k: &str| format!("face{n}_{k}");
+                let ev = |v: Option<f32>| v.map(|v| round(v as f64, 2));
+                let title = match (i, judged) {
+                    (0, true) => "Face 1 (judged)".to_string(),
+                    (0, false) => "Face 1 (too small to judge)".to_string(),
+                    _ => format!("Face {n}"),
+                };
+                section(
+                    &format!("face-{n}"),
+                    &title,
+                    vec![
+                        row(&id("score"), "Confidence", Some(round(face.score as f64, 2)), "0-1", None, "YuNet's confidence that this is a face."),
+                        text_row(&id("tiled"), "Found by the tiled pass", Some(yes_no(face.tiled)), None, "Only the tiled pass found it (kept from confidence 0.8)."),
+                        row(&id("share"), "Share of frame", pct(Some(face.rect.area())), "% of frame", None, "The face box's area."),
+                        row(&id("height"), "Height", pct(Some(face.rect.height())), "% of frame height", None, "Faces under 4% of the frame's height are shown but not judged."),
+                        text_row(&id("px"), "Size in the preview", Some(format!("{} x {} px", face.px.0, face.px.1)), None, "The face box in the full-size embedded preview."),
+                        text_row(&id("box"), "Box", Some(rect_text(&face.rect)), None, "Edges as a share of the upright frame's width and height."),
+                        row(&id("luma"), "Face brightness", face.luma.map(|v| round(v as f64, 1)), "of 255", graded(&FaceBrightness, face.luma.map(f64::from)), light),
+                        row(
+                            &id("vs_rest"),
+                            "Face against the rest of the frame",
+                            ev(face.vs_rest_ev),
+                            "stops",
+                            graded(&FaceAgainstRest, face.vs_rest_ev.map(f64::from)),
+                            "Mean light on the face's central part against everything outside the face box (1280 px copy), in stops of linear light. Below 0 is a face darker than its surroundings.",
+                        ),
+                        row(
+                            &id("spread"),
+                            "Light spread across the face",
+                            ev(face.spread_ev),
+                            "stops",
+                            graded(&FaceSpread, face.spread_ev.map(f64::from)),
+                            "The 90th over the 10th percentile of linear light on the face's central part, in stops: hard shadows (a hat brim, a sun patch) spread it.",
+                        ),
+                        row(
+                            &id("left_right"),
+                            "Left against right",
+                            ev(face.left_right_ev),
+                            "stops",
+                            graded(&FaceSides, face.left_right_ev.map(f64::from)),
+                            "The viewer's left half of the face against the right, split at the nose, in stops; above 0 is a brighter left.",
+                        ),
+                        row(&id("top_bottom"), "Top against bottom", ev(face.top_bottom_ev), "stops", None, "The top half against the bottom, split at the nose; below 0 is a darker top (a brim's shadow). Shown, not graded."),
+                        row(
+                            &id("sharp"),
+                            "Face sharpness",
+                            face.sharp.map(|v| round(v, 1)),
+                            "variance of Laplacian",
+                            graded(&FaceSharpness, face.sharp),
+                            "The frame's sharpness measure inside the face box, at the 1000 px grid's scale (so it compares with the sharpest region).",
+                        ),
+                        row(
+                            &id("sharp_vs_best"),
+                            "Face sharpness against the sharpest region",
+                            face.sharp.zip(best).filter(|(_, b)| *b > 0.0).map(|(v, b)| round(v / b * 100.0, 1)),
+                            "% of sharpest region",
+                            None,
+                            "Skin has less texture than leaves or lace, so a sharp face is usually well under 100%.",
+                        ),
+                        text_row(
+                            &id("landmarks"),
+                            "Landmarks",
+                            face.landmarks.map(|lm| {
+                                lm.iter().zip(names).map(|((x, y), n)| format!("{n} ({:.0}%, {:.0}%)", x * 100.0, y * 100.0)).collect::<Vec<_>>().join("; ")
+                            }),
+                            None,
+                            "YuNet's five points, the subject's right and left, as a share of the upright frame.",
+                        ),
+                    ],
+                    vec![],
+                )
+            })
+            .collect();
+        let mut rows = vec![];
+        if s.faces.len() > MAX_LISTED {
+            rows.push(text_row("face_more", "More faces", Some(format!("{} more, not listed", s.faces.len() - MAX_LISTED)), None, ""));
+        }
+        body(rows, subs)
+    }
+}
+
 /// How the shot was taken: the camera facts read from the file's header at
 /// index time (no pixels). Shown for every frame; a JPEG, or a frame the index
 /// pass hasn't reached, has dashes.
@@ -571,7 +864,7 @@ impl SectionPresenter for QualitySummary {
                 accept.map(|a| round(a as f64, 2)),
                 "0-4",
                 graded(&AlreadyScored, accept.map(f64::from)),
-                "The weakest link: the lowest issue score, or 4 when no issue is found. Softness and blown area are the issues today; a frame whose blown area is not measured yet is not penalised for it.",
+                "The weakest link: the lowest issue score, or 4 when no issue is found. The issues: softness, blown area, and the light and sharpness of the judged person and face. A frame not measured yet for one of them, or with nobody in it, is not penalised for it.",
             ),
         ];
         for i in f.issues.iter().flatten() {
@@ -613,14 +906,22 @@ mod tests {
     }
 
     fn report(m: Measured) -> Report {
-        build_report("x.cr3", &FrameFacts::from_measured(m, Stored::default()), &presenters())
+        build_report("x.cr3", &FrameFacts::from_measured(m, Stored::default(), no_models()), &presenters())
+    }
+
+    fn no_models() -> Result<String, String> {
+        Err("the model files were not found (test)".into())
+    }
+
+    fn sec<'a>(r: &'a Report, id: &str) -> &'a Section {
+        r.sections.iter().find(|s| s.id == id).unwrap_or_else(|| panic!("no section {id}"))
     }
 
     #[test]
     fn the_report_has_every_section_and_every_row_has_a_name_and_a_unit_or_text() {
         let r = report(measured());
         let ids: Vec<_> = r.sections.iter().map(|s| s.id.as_str()).collect();
-        assert_eq!(ids, ["light", "detail", "colour", "shot", "library", "quality"]);
+        assert_eq!(ids, ["light", "detail", "colour", "subjects", "shot", "library", "quality"]);
         for s in &r.sections {
             for row in all_rows(s) {
                 assert!(!row.name.is_empty() && !row.id.is_empty());
@@ -642,9 +943,9 @@ mod tests {
     #[test]
     fn a_missing_measurement_is_a_dash_not_a_crash() {
         let r = report(Measured::default());
-        assert_eq!(r.sections.len(), 6);
+        assert_eq!(r.sections.len(), 7);
         for s in r.sections.iter().filter(|s| s.id != "library") {
-            for row in all_rows(s).into_iter().filter(|r| r.id != "tags" || r.value.is_some()) {
+            for row in all_rows(s).into_iter().filter(|r| (r.id != "tags" || r.value.is_some()) && r.id != "detector") {
                 assert!(row.value.is_none() && row.grade.is_none(), "{} should be a dash", row.id);
             }
         }
@@ -671,7 +972,7 @@ mod tests {
 
     #[test]
     fn blown_area_counts_toward_acceptability_and_rank_only_once_measured() {
-        let q = |r: &Report| (find(&r.sections[5], "rank").unwrap().value.clone(), find(&r.sections[5], "acceptability").unwrap().value.clone());
+        let q = |r: &Report| (find(sec(r, "quality"), "rank").unwrap().value.clone(), find(sec(r, "quality"), "acceptability").unwrap().value.clone());
         let mut unmeasured = measured();
         unmeasured.blown = None;
         let mut clean = measured();
@@ -684,37 +985,106 @@ mod tests {
         assert!(num(&bad.0) < num(&clean.0), "rank drops: {bad:?} vs {clean:?}");
         assert_eq!(num(&bad.1), 0.0, "acceptability is the weakest issue: a big blown patch is an F");
         let r = report(blown);
-        assert!(r.sections[5].rows.iter().any(|row| row.id == "issue_blown"), "the issue is named");
+        assert!(sec(&r, "quality").rows.iter().any(|row| row.id == "issue_blown"), "the issue is named");
     }
 
-    /// A section for a subject nothing detects yet: it is left out until a
-    /// frame has one, and no row is invented.
-    struct Person;
-    impl SectionPresenter for Person {
-        fn id(&self) -> &'static str {
-            "person"
+    fn person(score: f32, blown: f32) -> crate::subjects::Person {
+        crate::subjects::Person {
+            rect: Rect { x1: 0.3, y1: 0.1, x2: 0.6, y2: 0.95 },
+            score,
+            blown: Some(BlownArea { blown, near_white: blown, largest_blown: blown, largest_near_white: blown }),
         }
-        fn title(&self) -> &'static str {
-            "Person"
+    }
+
+    fn face(luma: f32) -> crate::subjects::Face {
+        crate::subjects::Face {
+            rect: Rect { x1: 0.4, y1: 0.15, x2: 0.48, y2: 0.27 },
+            score: 0.9,
+            landmarks: Some([(0.42, 0.19), (0.46, 0.19), (0.44, 0.22), (0.425, 0.25), (0.455, 0.25)]),
+            tiled: false,
+            px: (650, 650),
+            luma: Some(luma),
+            vs_rest_ev: Some(0.0),
+            spread_ev: Some(2.0),
+            left_right_ev: Some(0.1),
+            top_bottom_ev: Some(-0.2),
+            sharp: Some(200.0),
         }
-        fn applies(&self, f: &FrameFacts) -> bool {
-            f.subjects.iter().any(|s| s == "person")
-        }
-        fn present(&self, _: &FrameFacts) -> Body {
-            body(vec![row("eyes", "Eyes open", Some(1.0), "of 1", None, "")], vec![])
-        }
+    }
+
+    fn with_subjects(persons: Vec<crate::subjects::Person>, faces: Vec<crate::subjects::Face>) -> Measured {
+        let mut m = measured();
+        m.subjects = Some(Subjects { models: "test-models".into(), provider: "cpu".into(), preview_px: (8192, 5464), persons, faces, tiled: false });
+        m
+    }
+
+    fn ids(r: &Report) -> Vec<&str> {
+        r.sections.iter().map(|s| s.id.as_str()).collect()
     }
 
     #[test]
-    fn a_subject_section_appears_only_when_its_subject_does() {
-        let mut ps = presenters();
-        ps.push(Box::new(Person));
-        let mut facts = FrameFacts::from_measured(measured(), Stored::default());
-        assert_eq!(build_report("x", &facts, &ps).sections.len(), 6);
-        facts.subjects.push("person".into());
-        let r = build_report("x", &facts, &ps);
-        assert_eq!(r.sections.last().unwrap().id, "person");
-        assert_eq!(presenters().len(), 6, "no detector exists, so no shipped subject section");
+    fn person_and_face_sections_appear_only_when_detected() {
+        let none = report(measured());
+        assert!(!ids(&none).contains(&"person") && !ids(&none).contains(&"face"), "{:?}", ids(&none));
+        assert!(none.overlay.is_none(), "nothing measured, nothing to draw");
+
+        let nobody = report(with_subjects(vec![], vec![]));
+        assert!(!ids(&nobody).contains(&"person") && !ids(&nobody).contains(&"face"));
+        assert_eq!(find(sec(&nobody, "subjects"), "people").unwrap().value, Some(Value::Num(0.0)));
+        assert_eq!(find(sec(&nobody, "subjects"), "subject_tags").unwrap().value, Some(Value::Text("no-people".into())));
+
+        let body_only = report(with_subjects(vec![person(0.9, 0.0)], vec![]));
+        assert!(ids(&body_only).contains(&"person") && !ids(&body_only).contains(&"face"), "{:?}", ids(&body_only));
+
+        let both = report(with_subjects(vec![person(0.9, 0.0), person(0.6, 0.0)], vec![face(140.0)]));
+        let order = ids(&both);
+        let at = |id: &str| order.iter().position(|s| *s == id).unwrap();
+        assert!(at("subjects") < at("person") && at("person") < at("face") && at("face") < at("shot"), "{order:?}");
+        let p = sec(&both, "person");
+        assert_eq!(p.subsections.len(), 2);
+        assert_eq!(p.subsections[0].title, "Person 1 (judged)");
+        assert_eq!(find(p, "person1_score").unwrap().value, Some(Value::Num(0.9)));
+        let f = sec(&both, "face");
+        for id in ["face1_luma", "face1_vs_rest", "face1_spread", "face1_left_right", "face1_top_bottom", "face1_sharp", "face1_landmarks", "face1_px"] {
+            assert!(find(f, id).and_then(|r| r.value.clone()).is_some(), "{id} has a value");
+        }
+        assert_eq!(find(f, "face1_luma").unwrap().unit.as_deref(), Some("of 255"));
+        assert_eq!(find(f, "face1_vs_rest").unwrap().unit.as_deref(), Some("stops"));
+        assert_eq!(find(sec(&both, "subjects"), "subject_tags").unwrap().value, Some(Value::Text("person, people, face".into())));
+        let o = both.overlay.as_ref().unwrap();
+        assert_eq!((o.persons.len(), o.faces.len(), o.faces[0].landmarks.len()), (2, 1, 5));
+        assert_eq!(o.faces[0].label, "Face 1");
+    }
+
+    #[test]
+    fn without_the_models_the_rows_say_why_and_nothing_is_penalised() {
+        let r = report(measured());
+        let det = find(sec(&r, "subjects"), "detector").unwrap();
+        assert!(matches!(&det.value, Some(Value::Text(t)) if t.starts_with("detector not available") && t.contains("not found")), "{det:?}");
+        assert!(find(sec(&r, "subjects"), "people").unwrap().value.is_none(), "unmeasured is a dash, not zero people");
+        let q = |r: &Report| (find(sec(r, "quality"), "rank").unwrap().value.clone(), find(sec(r, "quality"), "acceptability").unwrap().value.clone());
+        assert_eq!(q(&r), q(&report(with_subjects(vec![], vec![]))), "no detector scores the same as a frame with nobody in it");
+    }
+
+    #[test]
+    fn a_dark_face_and_a_blown_dress_are_named_issues_and_lower_the_rank() {
+        let num = |v: Option<Value>| match v { Some(Value::Num(n)) => n, v => panic!("{v:?}") };
+        let q = |m: Measured| {
+            let r = report(m);
+            let quality = sec(&r, "quality").clone();
+            (num(find(&quality, "rank").unwrap().value.clone()), num(find(&quality, "acceptability").unwrap().value.clone()), quality)
+        };
+        let (clean_rank, clean_acc, _) = q(with_subjects(vec![person(0.9, 0.0)], vec![face(140.0)]));
+        let (dark_rank, dark_acc, dark) = q(with_subjects(vec![person(0.9, 0.0)], vec![face(25.0)]));
+        assert!(dark.rows.iter().any(|r| r.id == "issue_face-dark"), "named: {:?}", dark.rows.iter().map(|r| &r.id).collect::<Vec<_>>());
+        assert!(dark_acc < clean_acc && dark_rank < clean_rank, "{dark_acc} {clean_acc} {dark_rank} {clean_rank}");
+        let (dress_rank, dress_acc, dress) = q(with_subjects(vec![person(0.9, 0.3)], vec![face(140.0)]));
+        assert!(dress.rows.iter().any(|r| r.id == "issue_subject-blown"));
+        assert!(dress_acc < clean_acc && dress_rank < clean_rank);
+        // A person with no face found: no face issue, and no penalty for it.
+        let (no_face_rank, no_face_acc, no_face) = q(with_subjects(vec![person(0.9, 0.0)], vec![]));
+        assert!(!no_face.rows.iter().any(|r| r.id.starts_with("issue_face")));
+        assert_eq!((no_face_rank, no_face_acc), (clean_rank, clean_acc));
     }
 
     #[test]
@@ -731,7 +1101,7 @@ mod tests {
             ..Default::default()
         };
         let stored = Stored { flag: 1, label: Some("Keeper".into()), exif: Some(exif), ..Default::default() };
-        let r = build_report("x", &FrameFacts::from_measured(measured(), stored), &presenters());
+        let r = build_report("x", &FrameFacts::from_measured(measured(), stored, no_models()), &presenters());
         let get = |sec: &str, id: &str| find(r.sections.iter().find(|s| s.id == sec).unwrap(), id).unwrap().clone();
         assert_eq!(get("shot", "camera").value, Some(Value::Text("Canon EOS R5".into())));
         assert_eq!(get("shot", "iso").value, Some(Value::Num(3200.0)));
@@ -757,7 +1127,7 @@ mod tests {
         let light = &j["sections"][0]["subsections"][1]["rows"][0];
         assert_eq!(light["id"], "blown_largest");
         assert!(light["value"].is_number());
-        let tags = j["sections"][5]["rows"].as_array().unwrap().iter().find(|r| r["id"] == "tags").unwrap();
+        let tags = j["sections"][6]["rows"].as_array().unwrap().iter().find(|r| r["id"] == "tags").unwrap();
         assert!(tags["value"].is_string());
     }
 }
