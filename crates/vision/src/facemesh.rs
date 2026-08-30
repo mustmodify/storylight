@@ -127,20 +127,37 @@ fn shrink(img: &RgbImage, k: u32) -> RgbImage {
     if k <= 1 {
         return img.clone();
     }
-    let (w, h) = (img.width().div_ceil(k), img.height().div_ceil(k));
-    RgbImage::from_fn(w, h, |x, y| {
-        let (mut a, mut n) = ([0u32; 3], 0u32);
-        for yy in y * k..((y + 1) * k).min(img.height()) {
-            for xx in x * k..((x + 1) * k).min(img.width()) {
-                let p = img.get_pixel(xx, yy).0;
-                a[0] += p[0] as u32;
-                a[1] += p[1] as u32;
-                a[2] += p[2] as u32;
-                n += 1;
+    let (sw, sh) = (img.width() as usize, img.height() as usize);
+    let (w, h) = (sw.div_ceil(k as usize), sh.div_ceil(k as usize));
+    let k = k as usize;
+    let src = img.as_raw();
+    let mut out = vec![0u8; w * h * 3];
+    // One output row at a time: sum its source rows into `acc` by column
+    // block, with a count per block for the ragged edges.
+    let mut acc = vec![0u32; w * 3];
+    let mut cnt = vec![0u32; w];
+    for oy in 0..h {
+        acc.iter_mut().for_each(|a| *a = 0);
+        cnt.iter_mut().for_each(|c| *c = 0);
+        for sy in oy * k..((oy + 1) * k).min(sh) {
+            let row = &src[sy * sw * 3..(sy + 1) * sw * 3];
+            for (sx, p) in row.chunks_exact(3).enumerate() {
+                let ox = sx / k;
+                acc[ox * 3] += p[0] as u32;
+                acc[ox * 3 + 1] += p[1] as u32;
+                acc[ox * 3 + 2] += p[2] as u32;
+                cnt[ox] += 1;
             }
         }
-        image::Rgb(a.map(|v| ((v + n / 2) / n.max(1)) as u8))
-    })
+        let dst = &mut out[oy * w * 3..(oy + 1) * w * 3];
+        for ox in 0..w {
+            let n = cnt[ox].max(1);
+            for c in 0..3 {
+                dst[ox * 3 + c] = ((acc[ox * 3 + c] + n / 2) / n) as u8;
+            }
+        }
+    }
+    RgbImage::from_raw(w as u32, h as u32, out).expect("sized to fit")
 }
 
 fn bilinear(img: &RgbImage, x: f32, y: f32) -> [u8; 3] {
@@ -255,6 +272,16 @@ mod tests {
         let edge = face_crop(&img, 0.0, 0.0, 400.0, 0.0);
         assert_eq!(edge.get_pixel(5, 5).0, [0, 0, 0]);
         assert_eq!(edge.get_pixel(SIDE - 5, SIDE - 5).0, [128, 128, 128]);
+    }
+
+    #[test]
+    fn shrink_averages_blocks_and_keeps_the_ragged_edge() {
+        // 5 x 2, k = 2: blocks of columns 0-1, 2-3 and the lone column 4.
+        let img = RgbImage::from_fn(5, 2, |x, y| image::Rgb([(x * 10 + y) as u8, 7, 0]));
+        let s = shrink(&img, 2);
+        assert_eq!((s.width(), s.height()), (3, 1));
+        assert_eq!(s.get_pixel(0, 0).0, [6, 7, 0], "(0+1+10+11)/4 rounded");
+        assert_eq!(s.get_pixel(2, 0).0, [41, 7, 0], "(40+41)/2 rounded");
     }
 
     #[test]
