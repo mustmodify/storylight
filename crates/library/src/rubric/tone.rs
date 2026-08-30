@@ -105,10 +105,6 @@ mod tests {
         (1.0 - 0.7 * pen_hi - 0.5 * pen_lo - 0.4 * bri_pen).clamp(0.0, 1.0) as f32
     }
 
-    fn bits(t: (f32, f32, f32)) -> (u32, u32, u32) {
-        (t.0.to_bits(), t.1.to_bits(), t.2.to_bits())
-    }
-
     #[test]
     fn exposure_is_identical_to_the_old_formula_over_a_sweep() {
         let mut n = 0u32;

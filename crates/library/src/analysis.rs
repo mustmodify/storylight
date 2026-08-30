@@ -761,27 +761,80 @@ pub(crate) mod tests {
         assert_eq!(m.tone_scores(), None);
     }
 
+    /// The exposure, contrast and colour sub-scores as the code before the one
+    /// measurement judged them (1b8c0d1 `tone::measure` + `rubric::tone`:
+    /// clip lines at rounded luma 250 and 4, mean from the whole-step
+    /// histogram), for the shift probe below, which checks this copy against
+    /// the scores stored in real records.
+    fn previous_tone_scores(thumb_jpeg: &[u8]) -> Option<(f32, f32, f32)> {
+        let rgb = image::load_from_memory(thumb_jpeg).ok()?.to_rgb8();
+        let n = (rgb.width() * rgb.height()) as f64;
+        let mut hist = [0u32; 256];
+        let (mut s_rg, mut s_rg2, mut s_yb, mut s_yb2) = (0f64, 0f64, 0f64, 0f64);
+        for px in rgb.pixels() {
+            let (r, g, b) = (px.0[0] as f64, px.0[1] as f64, px.0[2] as f64);
+            hist[(0.2126 * r + 0.7152 * g + 0.0722 * b).round().clamp(0.0, 255.0) as usize] += 1;
+            let (rg, yb) = (r - g, 0.5 * (r + g) - b);
+            s_rg += rg;
+            s_rg2 += rg * rg;
+            s_yb += yb;
+            s_yb2 += yb * yb;
+        }
+        let frac = |lo: usize, hi: usize| (lo..=hi).map(|i| hist[i]).sum::<u32>() as f64 / n;
+        let mean = (0..256).map(|i| i as f64 * hist[i] as f64).sum::<f64>() / n;
+        let pct = |q: f64| -> f64 {
+            let target = (q * n) as u32;
+            let mut acc = 0u32;
+            for (i, &c) in hist.iter().enumerate() {
+                acc += c;
+                if acc >= target {
+                    return i as f64;
+                }
+            }
+            255.0
+        };
+        let std = |s: f64, s2: f64| ((s2 / n - (s / n).powi(2)).max(0.0)).sqrt();
+        let colourfulness = (std(s_rg, s_rg2).powi(2) + std(s_yb, s_yb2).powi(2)).sqrt() + 0.3 * ((s_rg / n).powi(2) + (s_yb / n).powi(2)).sqrt();
+        let t = ImageStats { v: crate::STATS_VERSION, clip_high: frac(250, 255), clip_low: frac(0, 4), luma_mean: mean, luma_spread: (pct(0.95) - pct(0.05)).max(0.0), colourfulness, ..Default::default() };
+        Some(crate::rubric::tone::sub_scores(&t))
+    }
+
     /// What moving to the one measurement changes on real frames, read-only.
-    /// For each frame under STORYLIGHT_TEST_DIR with an analysis record and a
-    /// cached thumbnail: the record as it is (512 px stats, stored or judged
-    /// scores) against the record with the thumbnail's measurement in their
-    /// place. Writes one tab-separated line per frame to STORYLIGHT_TEST_OUT
-    /// (path, then old and new: develop tags, exposure / contrast / colour
-    /// letters of the Tone grades and of the rank's capped sub-scores, rank
-    /// score, mean brightness, brightness deviation) for the pile comparison
-    /// (scripts outside the repo join it with the catalog's piles), and prints
-    /// a summary. Writes nothing to the caches. Run alone, against the app's
-    /// caches:
-    ///   STORYLIGHT_TEST_DIR=<folder> STORYLIGHT_TEST_OUT=<file.tsv> cargo test -p storylight-library --release one_measurement_shift -- --ignored --nocapture
+    /// For each frame under STORYLIGHT_TEST_DIR with a cached thumbnail: the
+    /// frame as it was (the 512 px stats from its analysis record, or from
+    /// STORYLIGHT_TEST_STATS, a `path<TAB>stats_json` export of the catalog,
+    /// for a frame with no record; the scores its record stored, or the
+    /// previous formula's on the same thumbnail) against the thumbnail's one
+    /// measurement. Writes one tab-separated line per frame to
+    /// STORYLIGHT_TEST_OUT (path; old and new develop tags; letters of the
+    /// exposure, contrast and colour Tone grades; letters of the rank's capped
+    /// sub-scores; rank score; mean brightness; brightness deviation; whether
+    /// the frame had a record) for the pile comparison (a script outside the
+    /// repo joins it with the catalog's piles), and prints a summary,
+    /// including how many stored scores the previous formula reproduces.
+    /// Writes nothing to the caches. Run alone, against the app's caches:
+    ///   STORYLIGHT_TEST_DIR=<folder> STORYLIGHT_TEST_OUT=<file.tsv> [STORYLIGHT_TEST_STATS=<file.tsv>] cargo test -p storylight-library one_measurement_shift -- --ignored --nocapture
     #[test]
     #[ignore]
     fn one_measurement_shift_on_real_records() {
         use std::fmt::Write as _;
         let dir = std::env::var("STORYLIGHT_TEST_DIR").expect("set STORYLIGHT_TEST_DIR to a shoot folder");
         let out_path = std::env::var("STORYLIGHT_TEST_OUT").expect("set STORYLIGHT_TEST_OUT to a .tsv to write");
+        let catalog_stats: std::collections::HashMap<String, ImageStats> = std::env::var("STORYLIGHT_TEST_STATS")
+            .ok()
+            .map(|f| {
+                fs::read_to_string(f)
+                    .unwrap()
+                    .lines()
+                    .filter_map(|l| l.split_once('\t'))
+                    .filter_map(|(p, j)| Some((p.to_lowercase(), serde_json::from_str(j).ok()?)))
+                    .collect()
+            })
+            .unwrap_or_default();
         let letter = |x: f32| crate::rubric::Score::new(x * 4.0).letter();
         let letters = |t: (f32, f32, f32)| format!("{}{}{}", letter(t.0), letter(t.1), letter(t.2));
-        let (mut frames, mut compared, mut no_thumb, mut no_record) = (0, 0, 0, 0);
+        let (mut frames, mut compared, mut no_thumb, mut no_old) = (0, 0, 0, 0);
+        let (mut reproduced, mut not_reproduced) = (0, 0);
         let mut ms = 0f64;
         let mut out = String::new();
         for e in walkdir::WalkDir::new(&dir).max_depth(1).into_iter().filter_map(|e| e.ok()) {
@@ -790,10 +843,7 @@ pub(crate) mod tests {
                 continue;
             }
             frames += 1;
-            let Some(old) = stored(p) else {
-                no_record += 1;
-                continue;
-            };
+            let key = storylight_ingest::pathkey::key_from_path(p);
             let canon = storylight_ingest::pathkey::from_path(p);
             let t0 = std::time::Instant::now();
             let Some(thumb) = storylight_ingest::thumbnail_cache_try(&canon, THUMB_PX) else {
@@ -802,6 +852,27 @@ pub(crate) mod tests {
             };
             let Some(t) = crate::tone::measure(&thumb) else { continue };
             ms += t0.elapsed().as_secs_f64() * 1000.0;
+            let previous = previous_tone_scores(&thumb);
+            let record = stored(p);
+            let old = match &record {
+                Some(r) => {
+                    if let (Some(stored_scores), Some(prev)) = (r.tone, previous) {
+                        if stored_scores == prev {
+                            reproduced += 1;
+                        } else {
+                            not_reproduced += 1;
+                        }
+                    }
+                    Measured { tone: r.tone.or(previous), ..r.clone() }
+                }
+                None => match catalog_stats.get(&key) {
+                    Some(s) => Measured { stats: Some(*s), tone: previous, ..Default::default() },
+                    None => {
+                        no_old += 1;
+                        continue;
+                    }
+                },
+            };
             compared += 1;
             let new = Measured { stats: Some(t), tone: None, ..old.clone() };
             let (o_rank, n_rank) = (crate::rank_parts(&old), crate::rank_parts(&new));
@@ -810,8 +881,7 @@ pub(crate) mod tests {
             let (os, ns) = (old.stats.as_ref(), new.stats.as_ref());
             writeln!(
                 out,
-                "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{:.6}\t{:.6}\t{}\t{}\t{}\t{}",
-                storylight_ingest::pathkey::key_from_path(p),
+                "{key}\t{}\t{}\t{}\t{}\t{}\t{}\t{:.6}\t{:.6}\t{}\t{}\t{}\t{}\t{}",
                 tags(os),
                 tags(ns),
                 old.tone_scores().map(letters).unwrap_or_default(),
@@ -824,12 +894,14 @@ pub(crate) mod tests {
                 num(ns, |s| s.luma_mean),
                 num(os, |s| s.luma_std),
                 num(ns, |s| s.luma_std),
+                record.is_some(),
             )
             .unwrap();
         }
         fs::write(&out_path, out).unwrap();
         eprintln!(
-            "{frames} frames: {compared} compared, {no_record} without a record, {no_thumb} without a cached thumbnail. \
+            "{frames} frames: {compared} compared, {no_old} with no old stats, {no_thumb} without a cached thumbnail; \
+             the previous formula reproduces {reproduced} stored scores exactly, {not_reproduced} not. \
              Thumbnail read + measure {:.2} ms/frame. Lines in {out_path}",
             if compared > 0 { ms / compared as f64 } else { 0.0 }
         );
