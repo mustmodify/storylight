@@ -1234,3 +1234,54 @@ pile 849 (38 frames) _T1A9736 3.8127 -> 3.8156 against _T1A9733 3.8103 ->
 3.7891. Tag examples: _T1A0009 mean 70.13 -> 70.15, dark area under 60%, so
 loses `low-key`; _T1A0134 gains `muted` (saturation under 10% on the
 thumbnail); _T1A0145 mean 59.98 -> 60.01 loses `underexposed`.
+
+## 2026-08-30 - faster landing: worktree seed + staging branch (staging-setup session, for JW)
+
+JW's decision (2026-08-30, relayed by the photo-session coordinator): speed up
+landing with (A) one shared build folder for all worktrees and (B) a
+`dev-staging`-like branch where finished branches are tested together before
+main. What was built, and where it differs from the ask:
+
+- **(A) is NOT a shared build folder; it is a seed.** Measured: a shared
+  folder (tried as cargo `build-dir` under `storylight-wt`, which cargo 1.97
+  reads from a parent folder alongside the repo's sccache config, and which
+  keeps each worktree's exes in its own `target\`) made a second worktree's
+  first build 25 s instead of 885 s, but it is **unsafe**: cargo judges
+  freshness by file times, so a branch whose files are older than another
+  branch's last build in the folder reuses that branch's compiled code.
+  Reproduced: worktree B's library test binary, reported fresh, contained a
+  test that existed only in worktree A. JW's suggested `target-dir` has the
+  same flaw (same fingerprints). Cargo's content-hash freshness
+  (`-Zchecksum-freshness`) is nightly-only. So instead (staging-setup's
+  choice): `scripts/worktree.ps1 new <name>` hard-links a **seed**
+  (`storylight-wt\_deps`: a checkout's `target\` with our 11 crates and the
+  incremental data removed) into the new worktree's `target\`. Third-party
+  crates never differ between branches, so reusing them is always right; our
+  crates compile from the worktree's own sources. Measured on main 4bd18ed,
+  `cargo test -j 2 --workspace --no-run`: **885 s cold, 179 s seeded**;
+  linking ~10 s, no extra disk (seed 4.8 GB of shared files). Reverse: delete
+  `scripts/worktree.ps1` and `_deps`; plain `git worktree add` still works.
+  Residual risk, unverified: a build that rewrites a seeded third-party file
+  in place (same name: new compiler, changed tracked env var) changes the
+  seed through the hard link; `worktree.ps1 seed` rebuilds it in ~10 s.
+- **Why sccache never helped across worktrees** (the 0%/68% mystery in
+  CONTRIBUTING): its key includes the output folder. A toy crate hit from a
+  different project only when the target path was the same; a new worktree
+  (new path) got 0 of 490. `SCCACHE_BASEDIRS` (sccache 0.18) didn't change it
+  for Rust. The 68% case probably reused a path (unconfirmed).
+- **(B) staging**: long-lived branch `staging`, worktree
+  `storylight-wt\staging` (`worktree.ps1 staging`). Builders run their own
+  crates' tests first (kept: a branch broken on its own shouldn't cost a
+  combined run, and seeded worktrees make it cheap), merge `--no-ff` into
+  staging (a merge commit, so it reverts alone), post STAGED; one staging run
+  covers every branch staged before it: merge main into staging, full test
+  set = `cargo test -j 2 --no-fail-fast --workspace` + ui-smoke; green ->
+  main `git merge --ff-only <tested sha>` (the sha, not the branch name, which
+  may have moved); red -> `git revert -m 1 <merge>` on staging, re-run, land
+  the rest, hand back; re-staging needs revert-the-revert. No merging into
+  staging while a run is going. Docs-only changes may still land straight on
+  main. Full test set on 4bd18ed: ~35 s of tests once built, all green.
+  Details: CONTRIBUTING section 1 "Landing through staging". Reverse: drop
+  the section; land branches directly as before.
+- **Dev tools**: no new tools. A staging run is one build lease (no claim:
+  claims are for `wt/` branches); `max concurrent builds` stays 1.
