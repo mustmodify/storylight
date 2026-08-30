@@ -313,7 +313,7 @@ async function setProfile(name) {
     const res = await invoke("open_image", { path, profile: name });
     if (path !== currentDevelopPath) return; // user moved on mid-decode
     noteProfile(res);
-    if (res.edit) applyDevelop(res.edit);
+    applyOpenedEdit(res); // this reply carries the whole stored edit
     // This open may have overtaken the photo's first one, which then left the
     // stats line on "Decoding…".
     statsEl.textContent =
@@ -1574,8 +1574,35 @@ let saveTimer = null;
 /// Opening a photo puts the sliders at defaults until open_image replies with
 /// its edit; a save or history entry made in that gap would store "defaults +
 /// that one change" as the photo's whole edit, wiping its crop and white
-/// balance (audit DEV-1). While false, nothing is saved or sent for the photo.
+/// balance (audit DEV-1). While false, no develop_save and no develop/set is
+/// made for the photo, and undo/redo wait.
 let developEditLoaded = false;
+/// A change to the photo that arrived (develop/changed) before its edit loaded.
+/// It is newer than what the open reply read, so it wins over the reply's edit.
+let pendingDevelopEdit = null;
+
+/// The open reply's edit is on screen: from here the photo may be saved.
+/// A gesture or drag begun before this recorded the DEFAULTS as its "before",
+/// so one Ctrl+Z would clear the photo's real settings: drop the gesture, and
+/// re-take a drag's snapshot from the loaded edit.
+function markEditLoaded() {
+  if (!developEditLoaded) {
+    clearTimeout(gestureTimer);
+    gestureTimer = null;
+    gestureBefore = null;
+    if (dragUndoSnapshot) dragUndoSnapshot = { ...developState };
+  }
+  developEditLoaded = true;
+}
+
+/// Put an open reply's stored edit (or one that arrived while it was in
+/// flight) on screen and mark the photo loaded.
+function applyOpenedEdit(res) {
+  const edit = pendingDevelopEdit ?? res.edit;
+  pendingDevelopEdit = null;
+  if (edit) applyDevelop(edit);
+  markEditLoaded();
+}
 
 function saveDevelop() {
   if (!currentDevelopPath || !developEditLoaded) return;
@@ -1689,6 +1716,10 @@ function commitUndoSnapshot(before) {
 
 async function stepDevelopHistory(redo) {
   if (!currentDevelopPath) return;
+  if (!developEditLoaded) {
+    slog("still opening this photo; try again in a moment");
+    return;
+  }
   sendGesture(); // a gesture still in this tick is part of the history first
   flushDevelopSave(); // so the catalog holds exactly what is on screen
   const verb = redo ? "redo" : "undo";
@@ -1716,6 +1747,10 @@ const sameDevPath = (a, b) =>
   String(a || "").replace(/\\/g, "/").toLowerCase() === String(b || "").replace(/\\/g, "/").toLowerCase();
 if (window.Bus) window.Bus.on("develop/changed", (p) => {
   if (!p || !p.edit || !sameDevPath(p.path, currentDevelopPath)) return;
+  if (!developEditLoaded) {
+    pendingDevelopEdit = p.edit; // applied when the open replies
+    return;
+  }
   applyDevelop(p.edit);
   pushDevelop();
 });
