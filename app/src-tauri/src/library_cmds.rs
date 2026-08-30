@@ -1665,10 +1665,14 @@ pub fn library_new_collection(
 
     let mut c = lib::describe_collection(&dest_str, name, None);
     if !orphaned.is_empty() {
-        c.name = format!(
-            "{name} (copied; {} original(s) could not be removed from the source)",
-            orphaned.len()
-        );
+        let originals = orphaned.iter().filter(|n| files.contains(n)).count();
+        let sidecars = orphaned.len() - originals;
+        let what = match (originals, sidecars) {
+            (o, 0) => format!("{o} original(s)"),
+            (0, s) => format!("{s} sidecar(s)"),
+            (o, s) => format!("{o} original(s) and {s} sidecar(s)"),
+        };
+        c.name = format!("{name} (copied; {what} could not be removed from the source)");
     }
     Ok(c)
 }
@@ -2217,9 +2221,7 @@ mod new_collection_tests {
     }
 
     /// After frames move out of a stack, the scan that follows keeps what is left
-    /// of the stack as a stack. Applying the stored drafts as authoritative piles
-    /// instead made the scan persist none, which deleted every draft and left
-    /// the folder grouped as loose photos.
+    /// of the stack as a stack.
     #[test]
     fn a_scan_after_a_move_keeps_the_rest_of_the_stack() {
         let root = std::env::temp_dir().join(format!("sl-scandrafts-{}", std::process::id()));

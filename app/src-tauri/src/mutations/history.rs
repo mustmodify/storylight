@@ -171,6 +171,13 @@ pub fn step(cat: &Catalog, scope: &str, redo: bool, actor: Actor) -> anyhow::Res
                     });
                 }
                 let coll = tx.collection_row(&edit.collection)?;
+                // A member that is no longer in the collection (moved out) cannot
+                // be put back: that would create a row for a file that is gone.
+                let gone = tx.members_missing(coll, target.iter().flat_map(|p| p.files.iter()))?;
+                if !gone.is_empty() {
+                    tx.history_remove(e.id)?;
+                    return Ok(Outcome::Conflict { label: e.label, paths: gone });
+                }
                 let remove: Vec<String> =
                     expect.iter().filter(|p| !target.iter().any(|t| t.uuid == p.uuid)).map(|p| p.uuid.clone()).collect();
                 tx.restore_piles(coll, target, &remove)?;
@@ -312,11 +319,9 @@ mod tests {
         set(&c, "m1", &[old], 1);
         c.collection_adopt_files("C:/shoot", "C:/moved", "Moved", &["a.cr3".to_string()]).unwrap();
         let out = step(&c, LIBRARY, false, Actor::User).unwrap();
-        assert!(!c.photo_exists(old).unwrap(), "undo must not recreate the old path: {out:?}");
-        match out {
-            Outcome::Applied { .. } => assert_eq!(flag_of(&c, new), 0, "the moved photo is the one unflagged"),
-            _ => assert_eq!(flag_of(&c, new), 1),
-        }
+        assert!(matches!(out, Outcome::Applied { .. }), "{out:?}");
+        assert!(!c.photo_exists(old).unwrap(), "undo must not recreate the old path");
+        assert_eq!(flag_of(&c, new), 0, "the moved photo is the one unflagged");
     }
 
     #[test]
@@ -339,6 +344,47 @@ mod tests {
         let out = step(&c, LIBRARY, false, Actor::User).unwrap();
         assert!(matches!(out, Outcome::Conflict { .. }), "{out:?}");
         assert!(!c.photo_exists(path).unwrap(), "undo must not create a row for a photo that is not there");
+    }
+
+    const MOVED: &str = "e:/photography/moved";
+
+    fn move_out(c: &Catalog, file: &str) {
+        c.collection_adopt_files(COLL, MOVED, "Moved", &[file.to_string()]).unwrap();
+    }
+
+    #[test]
+    fn undoing_a_dissolve_after_a_member_moved_is_a_conflict_not_a_ghost() {
+        let (c, x, _y) = two_piles("pile-moved-undo");
+        edit(&c, "m1", Some(&x), None); // dissolve X = {a, b, c}
+        move_out(&c, "a.cr3");
+        let out = step(&c, LIBRARY, false, Actor::User).unwrap();
+        assert!(matches!(out, Outcome::Conflict { .. }), "{out:?}");
+        assert!(!c.photo_exists(&format!("{COLL}/a.cr3")).unwrap(), "no row at the old path");
+    }
+
+    #[test]
+    fn redoing_a_new_pile_after_a_member_moved_is_a_conflict_not_a_ghost() {
+        let (c, _x, _y) = two_piles("pile-moved-redo");
+        edit(&c, "m1", None, Some(&["b.cr3", "d.cr3"]));
+        assert!(matches!(step(&c, LIBRARY, false, Actor::User).unwrap(), Outcome::Applied { .. }));
+        move_out(&c, "b.cr3");
+        let out = step(&c, LIBRARY, true, Actor::User).unwrap();
+        assert!(matches!(out, Outcome::Conflict { .. }), "{out:?}");
+        assert!(!c.photo_exists(&format!("{COLL}/b.cr3")).unwrap(), "no row at the old path");
+    }
+
+    #[test]
+    fn moving_one_photo_leaves_the_history_of_a_longer_name_alone() {
+        let c = cat("prefix");
+        c.collection_add("C:/shoot", "Shoot", "registered").unwrap();
+        set(&c, "m1", &["C:/shoot/img_1.tif"], 1);
+        set(&c, "m2", &["C:/shoot/img_1.tiff"], 1);
+        c.collection_adopt_files("C:/shoot", "C:/moved", "Moved", &["img_1.tif".to_string()]).unwrap();
+        // The longer name did not move; undoing its pick still finds it where it is.
+        let out = step(&c, LIBRARY, false, Actor::User).unwrap();
+        assert!(matches!(out, Outcome::Applied { .. }), "{out:?}");
+        assert_eq!(flag_of(&c, "C:/shoot/img_1.tiff"), 0, "the tiff's own pick was undone");
+        assert!(!c.photo_exists("C:/moved/img_1.tiff").unwrap(), "the tiff was never moved");
     }
 
     #[test]
