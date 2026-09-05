@@ -619,6 +619,35 @@ mod tests {
         assert_eq!(stored(&c), Some("Sunset".into()));
     }
 
+    /// A rename (and a pile merge) made under the old key spelling still undoes
+    /// after the keys move to the canonical dir, and lands on the canonical key
+    /// (#509).
+    #[test]
+    fn an_old_rename_and_merge_undo_onto_the_canonical_key_after_the_rekey() {
+        let (c, x, _y) = two_piles("rename-rekey");
+        let start = state(&c);
+        let old = r"e:\photography\shoot|a.cr3".to_string(); // the old spelling: backslashes
+        let canon = format!("{COLL}|a.cr3");
+        let stored = |k: &str| c.transaction(|tx| tx.name_of(name::SCOPE, k)).unwrap();
+
+        edit(&c, "m1", Some(&x), Some(&["a.cr3", "b.cr3", "c.cr3", "d.cr3"])); // a merge
+        assert!(name::rename(&c, "n1", &old, Some("Sunset"), Actor::User).unwrap());
+        assert_eq!(stored(&old), Some("Sunset".into()));
+
+        // The next open of the catalog by the new exe.
+        c.meta_set("grouping_keys_history_rekeyed", "0").unwrap();
+        c.rekey_grouping_keys().unwrap();
+        assert_eq!((stored(&old), stored(&canon)), (None, Some("Sunset".into())), "the name moved to the canonical key");
+
+        assert!(matches!(step(&c, LIBRARY, false, Actor::User).unwrap(), Outcome::Applied { .. }), "the old rename undoes");
+        assert_eq!((stored(&old), stored(&canon)), (None, None), "...onto the canonical key, leaving nothing at the old one");
+        assert!(matches!(step(&c, LIBRARY, false, Actor::User).unwrap(), Outcome::Applied { .. }), "the old merge undoes");
+        assert_eq!(state(&c), start);
+        assert!(matches!(step(&c, LIBRARY, true, Actor::User).unwrap(), Outcome::Applied { .. }));
+        assert!(matches!(step(&c, LIBRARY, true, Actor::User).unwrap(), Outcome::Applied { .. }), "and redoes");
+        assert_eq!((stored(&old), stored(&canon)), (None, Some("Sunset".into())));
+    }
+
     #[test]
     fn a_rename_made_outside_the_history_blocks_undo() {
         let (c, _x, _y) = two_piles("rename-conflict");

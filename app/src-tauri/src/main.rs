@@ -1655,6 +1655,14 @@ fn main() {
                 if let Some(note) = recovery {
                     applog::warn("sys", &note);
                 }
+                // Names that lost out when two spellings of one pile's key were
+                // merged (the original rows are in the catalog's meta table under
+                // grouping_keys_backup_*), so a missing name can be found.
+                if let Ok(Some(lost)) = catalog.meta_take("grouping_keys_collisions") {
+                    for line in lost.lines() {
+                        applog::warn("sys", &format!("grouping key re-key: {line}"));
+                    }
+                }
                 if let Some(from) = catalog.meta_get("migrated_from").ok().flatten() {
                     // The counts the migration produced are stored beside the
                     // source name (#105 — they used to be computed and dropped),
