@@ -31,10 +31,10 @@ pub fn library_pause_background(path: String, paused: bool) {
     crate::bus_bridge::publish(TOPIC_PAUSE, serde_json::json!({ "path": path, "paused": paused }));
 }
 
-/// The mailbox key for a collection — lowercased so the UI's path matches the
-/// scan's regardless of case.
+/// The mailbox key for a collection: its canonical key, so the UI's path matches
+/// the scan's whatever the slashes, the case or a trailing separator.
 fn pathkey_of(path: &str) -> String {
-    path.to_ascii_lowercase()
+    ing::pathkey::canon(path)
 }
 
 fn err<E: std::fmt::Display>(e: E) -> String {
@@ -138,12 +138,20 @@ pub(crate) fn describe_with_cover(
     Ok(lib::describe_collection(collection_path, &name, cover))
 }
 
+/// A folder described, with its path in the canonical keep-case form (forward
+/// slashes, no trailing separator), whichever way it was spelled.
+fn describe_canonical(path: &str) -> Result<lib::Collection, String> {
+    let mut c = lib::describe_folder(path).map_err(err)?;
+    c.path = ing::pathkey::canon_keep_case(&c.path);
+    Ok(c)
+}
+
 #[tauri::command(async)]
 pub fn library_describe(
     cat: tauri::State<'_, CatalogState>,
     path: String,
 ) -> Result<lib::Collection, String> {
-    let mut c = lib::describe_folder(&path).map_err(err)?;
+    let mut c = describe_canonical(&path)?;
     apply_exif_dates(&cat.0, &mut c);
     Ok(c)
 }
@@ -2485,5 +2493,35 @@ mod new_collection_tests {
         let after = drafts(&cat);
         assert_eq!(after.iter().map(|d| d.len()).max(), Some(2), "a and b are still a stack: {after:?}");
         let _ = std::fs::remove_dir_all(&root);
+    }
+}
+
+#[cfg(test)]
+mod path_spelling_tests {
+    use super::*;
+
+    /// A collection's path reaches the backend spelled several ways; every key
+    /// derived from it must agree (#214, LIB-14).
+    #[test]
+    fn the_scan_mailbox_key_ignores_slashes_case_and_a_trailing_slash() {
+        let spellings = [r"E:\Photography\Übung\Shoot", "e:/photography/Übung/shoot", "E:/Photography/Übung/Shoot/", r"e:\PHOTOGRAPHY\Übung\shoot\"];
+        let first = pathkey_of(spellings[0]);
+        for sp in spellings {
+            assert_eq!(pathkey_of(sp), first, "for {sp:?}");
+        }
+    }
+
+    #[test]
+    fn a_described_collection_carries_the_canonical_keep_case_path() {
+        let dir = std::env::temp_dir().join(format!("sl-describe-canon-{}", std::process::id())).join("Shoot Day");
+        std::fs::create_dir_all(&dir).unwrap();
+        // The backslashed spelling Import hands over, with a trailing separator.
+        let backslashed = format!("{}\\", dir.to_string_lossy().replace('/', "\\"));
+        let c = describe_canonical(&backslashed).unwrap();
+        assert!(!c.path.contains('\\'), "forward slashes only: {}", c.path);
+        assert!(!c.path.ends_with('/'), "no trailing separator: {}", c.path);
+        assert!(c.path.ends_with("/Shoot Day"), "the case is kept: {}", c.path);
+        assert_eq!(c.name, "Shoot Day");
+        let _ = std::fs::remove_dir_all(dir.parent().unwrap());
     }
 }
