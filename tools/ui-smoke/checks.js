@@ -15,13 +15,35 @@
   const skip = (name, why) => results.push({ name, pass: true, skipped: true, detail: why });
   const near = (a, b, eps = 1e-6) => Math.abs(a - b) < eps;
 
+  // Synchronous bodies only: nothing awaits the result, so an `async` body would
+  // never finish before the results are reported. Async checks go in a try-block
+  // in the awaited part further down (see tools/ui-smoke/README.md).
   function section(name, fn) {
     try {
-      fn();
+      const r = fn();
+      if (r && typeof r.then === "function") {
+        results.push({
+          name: `${name} (async body is never awaited by section())`,
+          pass: false,
+          detail: "put async checks in a try-block in the awaited region instead",
+        });
+      }
     } catch (e) {
       results.push({ name: `${name} (threw)`, pass: false, detail: String((e && e.stack) || e) });
     }
   }
+
+  // --- the harness itself (#492) ----------------------------------------
+  // section() runs its body synchronously and never awaits it, so an `async`
+  // body used to be dropped without a trace: the check never ran and the suite
+  // stayed green. It must now report a FAIL instead.
+  section("section() guard", () => {
+    const before = results.length;
+    section("selftest async body", async () => {});
+    const added = results.splice(before); // the deliberate failure is not a result
+    ok("section() fails an async body instead of silently dropping it",
+      added.length === 1 && added[0].pass === false && /async/i.test(added[0].name), JSON.stringify(added));
+  });
 
   // --- the panel built at all ------------------------------------------
   section("nav", () => {
