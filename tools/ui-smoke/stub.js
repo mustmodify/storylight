@@ -153,6 +153,13 @@ window.__TAURI__ = {
         }
         return Promise.resolve(args.id);
       }
+      // develop_peek (a photo's stored edit): silent unless a check scripts it with
+      // window.__SL_PEEK = (args) => edit | null | Promise, so the older open
+      // checks keep their "the edit has not loaded yet" gap.
+      if (cmd === "develop_peek") {
+        if (!window.__SL_PEEK) return new Promise(() => {});
+        try { return Promise.resolve(window.__SL_PEEK(args)); } catch (e) { return Promise.reject(e); }
+      }
       if (cmd === "dev_overview" && window.__SL_DEV_OVERVIEW) {
         try { return Promise.resolve(window.__SL_DEV_OVERVIEW(args)); } catch (e) { return Promise.reject(e); }
       }
