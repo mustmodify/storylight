@@ -237,6 +237,11 @@ let baseDisplayAspect = 1.5;
 // min..max, so the default sits at its proportional place and the whole
 // travel reads values. `curve: 1` on a row opts out explicitly.
 const CURVE_GAMMA = 2.0;
+/// The curve of a row centred on its default (Exposure, Contrast and the other
+/// +-100 sliders): gentler than a one-sided row's, so the middle half of the
+/// travel reaches about +-40 of 100 and the middle three quarters about +-68
+/// (at gamma 2 they reached +-25 and +-56).
+const CENTRED_GAMMA = 1.32;
 
 function clamp01(x) {
   return Math.max(0, Math.min(1, x));
@@ -250,7 +255,8 @@ function isCentred(row) {
 
 function sliderCurve(row) {
   if (row.curve != null) return row.curve;
-  return row.def === row.min || (row.min === -row.max && row.def === 0) ? CURVE_GAMMA : 1;
+  if (row.min === -row.max && row.def === 0) return CENTRED_GAMMA;
+  return row.def === row.min ? CURVE_GAMMA : 1;
 }
 
 function posToValue(row, t) {
