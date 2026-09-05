@@ -14,11 +14,17 @@ The UI is plain HTML/JS in @ui/, embedded into the binary at compile time
 no bundler, no framework**. Consequences:
 
 - A UI-only change still needs `cargo build` to take effect.
-- A rebuild fails with "Access is denied" while the app is running — stop only
-  the dev build first, never by image name (that also kills a user-launched
-  instance; @docs/incident-2026-08-08-appdata-and-review.md). PowerShell:
-  `Get-Process storylight | Where-Object Path -like '*\target\debug\*' | Stop-Process`
-  — or better, kill the PID you recorded at launch.
+- A rebuild fails with "Access is denied" while the app is running. Kill only
+  the process id you recorded when you launched that process yourself, never by
+  image name or a broad path match like `*\target\debug\*` (that also kills
+  JW's app, and a force-kill skips the Exit handler that writes pending
+  sidecars; @CONTRIBUTING.md section 3,
+  @docs/incident-2026-08-08-appdata-and-review.md). If the exe holding the lock
+  is JW's (the main checkout's `target\debug`), don't kill it: ask JW to close
+  it. `scripts/build.ps1` asks an app built in your own checkout's `target\` to
+  close its window and, if it is still open after 15 s, stops the build rather
+  than killing it; it also stops that checkout's `storylight-mcp` relay
+  outright, and leaves other checkouts' apps alone.
 - Script order (@ui/index.html): `loading.js`, `score.js`, `bus.js`, then
   `main.js`; `library.js` and `develop.js` load after `main.js` and share its
   globals (`$`, `esc`, `invoke`, `views`, `showView`, helpers). Order matters.

@@ -10,7 +10,12 @@ The repo's `.cargo/config.toml` builds through sccache, so it must be installed
 (`cargo install --locked sccache --no-default-features`; CONTRIBUTING 1).
 There is no `tauri dev` step; the UI is plain HTML/JS in `ui/`, embedded into
 the binary at compile time, so **a UI-only change still needs a rebuild**, and a
-rebuild fails with "Access is denied" while the app is running — kill it first.
+rebuild fails with "Access is denied" while the app is running. Kill only the
+process id you recorded when you launched that process yourself; if the exe
+holding the lock is JW's (the main checkout's `target\debug`), don't kill it:
+ask JW to close it (CONTRIBUTING 3). `scripts/build.ps1` asks an app built in
+your own checkout's `target\` to close its window and, if it is still open after
+15 s, stops the build rather than killing it.
 
 **⚠ Agent/CI landmine — MSIX AppData virtualization.** A Storylight process
 launched from inside the Claude desktop app's shell (any Claude Code session,
