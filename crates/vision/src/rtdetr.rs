@@ -227,4 +227,42 @@ mod tests {
         assert!(!idx.contains(&PERSON));
         assert_eq!(OBJECT_CLASSES.iter().filter(|c| c.2).count(), 10);
     }
+
+    /// The model's own label list, from `rtdetr_v2_r18vd.config.json` in
+    /// `STORYLIGHT_MODELS` or the repo's `models` folder. `None` (the test is
+    /// skipped) when the file isn't there: the models are not in git.
+    fn id2label() -> Option<Vec<(usize, String)>> {
+        let dirs = [std::env::var("STORYLIGHT_MODELS").ok().map(std::path::PathBuf::from), Some(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../models"))];
+        let text = dirs.into_iter().flatten().find_map(|d| std::fs::read_to_string(d.join("rtdetr_v2_r18vd.config.json")).ok())?;
+        let block = &text[text.find("\"id2label\"")?..];
+        let block = &block[block.find('{')? + 1..];
+        let block = &block[..block.find('}')?];
+        Some(
+            block
+                .lines()
+                .filter_map(|l| {
+                    let (k, v) = l.trim().trim_end_matches(',').split_once(':')?;
+                    Some((k.trim().trim_matches('"').parse().ok()?, v.trim().trim_matches('"').to_string()))
+                })
+                .collect(),
+        )
+    }
+
+    /// A different model file with another label order would shift every tag
+    /// without a compile error, so each [`OBJECT_CLASSES`] index is checked
+    /// against the model's own `id2label`: the tag is the label, spaces
+    /// hyphenated (`sports ball` is `sports-ball`). Skipped without the models.
+    #[test]
+    fn every_object_class_index_is_that_labels_slot_in_the_models_id2label() {
+        let Some(labels) = id2label() else {
+            eprintln!("skipped: rtdetr_v2_r18vd.config.json not found (set STORYLIGHT_MODELS)");
+            return;
+        };
+        assert_eq!(labels.len(), 80, "the model has 80 classes");
+        assert_eq!(labels.iter().find(|l| l.0 == PERSON).map(|l| l.1.as_str()), Some("person"));
+        for (index, tag, _) in OBJECT_CLASSES {
+            let label = labels.iter().find(|l| l.0 == index).map(|l| l.1.replace(' ', "-"));
+            assert_eq!(label.as_deref(), Some(tag), "OBJECT_CLASSES index {index} is `{tag}` but the model's label there is {label:?}");
+        }
+    }
 }
