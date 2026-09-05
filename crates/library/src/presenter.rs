@@ -1233,7 +1233,7 @@ mod tests {
 
     fn with_subjects(persons: Vec<crate::subjects::Person>, faces: Vec<crate::subjects::Face>) -> Measured {
         let mut m = measured();
-        m.subjects = Some(Subjects { models: "test-models".into(), provider: "cpu".into(), preview_px: (8192, 5464), persons, faces, tiled: false, persons_searched: true });
+        m.subjects = Some(Subjects { models: "test-models".into(), provider: "cpu".into(), preview_px: (8192, 5464), persons, faces, tiled: false, persons_searched: true, objects: vec![] });
         m
     }
 
@@ -1388,7 +1388,7 @@ mod tests {
         let r = report(with_subjects(vec![person(0.9, 0.0)], vec![]));
         let t = sec(&r, "tags");
         let kinds: Vec<_> = t.rows.iter().map(|r| r.id.as_str()).collect();
-        assert_eq!(kinds, ["tags_camera", "tags_develop", "tags_people"]);
+        assert_eq!(kinds, ["tags_camera", "tags_develop", "tags_people", "tags_objects"]);
         assert!(t.rows.iter().all(|r| r.note.as_deref().is_some_and(|n| n.starts_with("From "))), "each kind says where it comes from");
         assert_eq!(find(t, "tags_camera").unwrap().value, None, "no EXIF stored: a dash");
         assert_eq!(find(t, "tags_people").unwrap().value, Some(Value::Tags(vec!["person".into()])));

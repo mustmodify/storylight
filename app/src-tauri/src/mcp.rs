@@ -649,7 +649,7 @@ fn search_by_tag(
             out.push_str(&format!("... and {} more\n", total - limit));
         }
     } else {
-        out.push_str("\n(The known tags. Camera-fact: wide, tall, wide-angle, telephoto, low-light, long-exposure, action, daylight, night. Develop-state: underexposed, overexposed, blown-highlights, crushed-blacks, flat, high-contrast, low-key, high-key, muted, vivid, warm-cast, cool-cast. Subject, once the person and face detectors have measured the frame: person, people, face, no-people.)\n");
+        out.push_str("\n(The known tags. Camera-fact: wide, tall, wide-angle, telephoto, low-light, long-exposure, action, daylight, night. Develop-state: underexposed, overexposed, blown-highlights, crushed-blacks, flat, high-contrast, low-key, high-key, muted, vivid, warm-cast, cool-cast. Subject, once the person and face detectors have measured the frame: person, people, face, no-people. Object, from the same detector run: animal, bird, cat, dog, horse, sheep, cow, elephant, bear, zebra, giraffe, bicycle, car, motorbike, aeroplane, train, truck, boat, tie, frisbee, skis, snowboard, sports-ball, kite, skateboard, surfboard, wine-glass, book.)\n");
     }
     Ok(text_reply(out))
 }
@@ -1425,7 +1425,7 @@ pub(crate) fn respond(msg: &Value, ctx: &McpCtx) -> Option<Value> {
                         tag,
                         int("limit").unwrap_or(50).clamp(1, 500) as usize,
                     ),
-                    None => Err("tag is required (camera-fact: wide/tall/wide-angle/telephoto/low-light/long-exposure/action/daylight/night; develop-state: underexposed/overexposed/blown-highlights/crushed-blacks/flat/high-contrast/low-key/high-key/muted/vivid/warm-cast/cool-cast; subject: person/people/face/no-people).".into()),
+                    None => Err("tag is required (camera-fact: wide/tall/wide-angle/telephoto/low-light/long-exposure/action/daylight/night; develop-state: underexposed/overexposed/blown-highlights/crushed-blacks/flat/high-contrast/low-key/high-key/muted/vivid/warm-cast/cool-cast; subject: person/people/face/no-people; object: animal/bird/cat/dog/horse/sheep/cow/elephant/bear/zebra/giraffe/bicycle/car/motorbike/aeroplane/train/truck/boat/tie/frisbee/skis/snowboard/sports-ball/kite/skateboard/surfboard/wine-glass/book).".into()),
                 },
                 Some("rank_stack") => match text("stack_id") {
                     Some(id) => {
@@ -1934,7 +1934,7 @@ mod tests {
         cat.set_stats_rows(&[storylight_catalog::StatsRow { path: ps.clone(), stats_json: serde_json::to_string(&stats).unwrap() }])
             .unwrap();
         let person = |x: f32| Person { rect: Rect { x1: x, y1: 0.1, x2: x + 0.2, y2: 0.9 }, score: 0.9, blown: None };
-        let two = Subjects { models: "test".into(), provider: "cpu".into(), preview_px: (800, 600), persons: vec![person(0.1), person(0.5)], faces: vec![], tiled: false, persons_searched: true };
+        let two = Subjects { models: "test".into(), provider: "cpu".into(), preview_px: (800, 600), persons: vec![person(0.1), person(0.5)], faces: vec![], tiled: false, persons_searched: true, objects: vec![] };
         assert!(storylight_library::put_subjects_probe(&ps, two), "stored the people");
 
         let report = storylight_library::presenter::photo_report(&ps, crate::library_cmds::stored_facts(cat, &ps));
@@ -1947,7 +1947,7 @@ mod tests {
         assert_eq!(kind("tags_people"), ["person", "people"]);
         assert_eq!(kind("tags_develop"), ["underexposed", "flat"]);
         assert!(kind("tags_camera").is_empty(), "no EXIF stored, so a dash");
-        let shown: Vec<String> = ["tags_camera", "tags_develop", "tags_people"].iter().flat_map(|k| kind(k)).collect();
+        let shown: Vec<String> = ["tags_camera", "tags_develop", "tags_people", "tags_objects"].iter().flat_map(|k| kind(k)).collect();
 
         let (p, exif, stats) = cat.analysis_under(&coll.to_string_lossy()).unwrap().into_iter().next().expect("the frame's row");
         assert_eq!(shown, tags_for(&p, exif.as_deref(), stats.as_deref()), "the report and search's tags_for agree");
