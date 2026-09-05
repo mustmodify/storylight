@@ -1997,6 +1997,9 @@ function wireLoupeResize(loupe, pileId) {
   if (stored) loupe.style.height = clampLoupeH(stored) + "px";
   let dragging = false;
   handle.addEventListener("pointerdown", (e) => {
+    // Full height is a CSS !important 100vh: a drag would store an inline
+    // height that is hidden now and surprises the next normal open.
+    if (loupe.classList.contains("full")) return;
     dragging = true;
     try { handle.setPointerCapture(e.pointerId); } catch (er) {}
     loupe.style.transition = "none";
@@ -2080,9 +2083,11 @@ function layoutDrawer() {
   // Target tile height so the frames roughly fill the visible drawer area.
   let target = Math.sqrt((W * availH) / (N * avgAr));
   target = Math.max(110, Math.min(target, availH, 560));
-  // Size picker: S is the fit above; L is the collection's stack-tile edge (210px,
-  // see .groupings) but with true aspect; M is halfway.
-  const large = Math.max(target, Math.min(210, availH));
+  // Size picker: S is the fit above; L is a tier above the fit (at least the
+  // collection's stack-tile edge, 210px, see .groupings, but with true aspect),
+  // never taller than the visible area; M is halfway. A small stack's fit is
+  // already near the 210 edge, so L must grow from the fit, not cap at 210.
+  const large = Math.min(availH, Math.max(210, target * 1.5));
   if (loupeSize === "l") target = large;
   else if (loupeSize === "m") target = (target + large) / 2;
   let i = 0;
@@ -2090,13 +2095,29 @@ function layoutDrawer() {
     // Grow the row until its fill-width height drops to the target (row is full).
     let j = i, sumAr = ars[i];
     let rowH = W / sumAr;
-    while (rowH > target && j + 1 < N) {
-      j++;
-      sumAr += ars[j];
-      rowH = (W - GAP * (j - i)) / sumAr;
+    let partial;
+    if (loupeSize === "s") {
+      while (rowH > target && j + 1 < N) {
+        j++;
+        sumAr += ars[j];
+        rowH = (W - GAP * (j - i)) / sumAr;
+      }
+      partial = rowH > target; // ran out of frames before filling the row
+    } else {
+      // M and L: a tile is never shorter than the target. A justified row
+      // stretches to the full width, which for a small stack makes the tiles
+      // SHORTER than the fit (two frames side by side at 397px when the fit
+      // says 456), so S, M and L came out the same. Take frames only while the
+      // row stays at or above the target; the row is then left-aligned (like
+      // a trailing partial one) at the target height.
+      while (j + 1 < N && (W - GAP * (j + 1 - i)) / (sumAr + ars[j + 1]) >= target) {
+        j++;
+        sumAr += ars[j];
+        rowH = (W - GAP * (j - i)) / sumAr;
+      }
+      partial = true;
     }
-    const partial = rowH > target; // ran out of frames before filling the row
-    const h = partial ? target : rowH;
+    const h = partial ? Math.min(target, rowH) : rowH;
     for (let k = i; k <= j; k++) {
       figs[k].style.height = Math.round(h) + "px";
       figs[k].style.width = Math.round(h * ars[k]) + "px";
