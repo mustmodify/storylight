@@ -207,8 +207,57 @@ fn dehaze_contrast_led(c: vec3<f32>, a: f32) -> vec3<f32> {
     return mix(vec3<f32>(luma(col)), col, 1.0 + 0.4 * a * (1.0 - clamp(chroma, 0.0, 1.0)));
 }
 
+// The scene white, tone pivot and veil fade of `dehaze_relative_veil`, the
+// numbers measured on four real raws (see the function).
+const DEHAZE_B_VEIL = 0.7;              // share of the pixel's darkest channel read as haze at +100
+const DEHAZE_B_TONE = 0.5;              // strength of the shadow/mid-tone step at +100, in stops per stop
+const DEHAZE_B_WHITE_RAW = 2.0;         // scene white of a raw with the default look (headroom above 1.0)
+const DEHAZE_B_WHITE_PLAIN = 1.0;       // scene white of a plain picture
+const DEHAZE_B_PIVOT_RAW = 0.12;        // where the tone step turns, raw
+const DEHAZE_B_PIVOT_PLAIN = 0.18;      // ... plain
+const DEHAZE_B_FADE_RAW_FROM = 0.3;     // raw: the default look's shoulder starts bending the display here
+const DEHAZE_B_FADE_RAW_TO = 0.9;
+const DEHAZE_B_FADE_PLAIN_FROM = 0.8;   // plain: no shoulder, only the last stretch below white
+const DEHAZE_B_FADE_PLAIN_TO = 1.0;
+
+// Positive Dehaze, relative veil: an alternative to `dehaze_contrast_led` that
+// clears more distance, not called by `dehaze` today. The haze in a pixel is
+// taken as a share of its OWN darkest channel, so a neutral is darkened in
+// proportion instead of zeroed, a colour loses its white component (more
+// saturated, same hue), and white stays where it is. That share fades to
+// nothing for pixels whose reach (2*max - min) goes from 0.3 to 0.9 of white
+// (a raw; 0.8 to 1.0 for a plain picture): there the default look's shoulder
+// already squeezes the display, so stretching chroma only tints near-white sky
+// and pushes pastel colours past the sRGB edge. Below that it is the plain
+// relative veil. Then a small tone step on the pixel's own brightness (a
+// uniform gain: hue untouched): deeper shadows below the pivot, a little lift
+// just above it. White and the pivot follow Exposure. `a` is 0..1; returns `c`
+// for a = 0.
+fn dehaze_relative_veil(c: vec3<f32>, a: f32) -> vec3<f32> {
+    if (a <= 0.0) {
+        return c;
+    }
+    let amount = min(a, 1.0);
+    let gain = exp2(params.ev_contrast.x);
+    let is_raw = ((i32(params.geom.w) >> 5) & 1) == 1;
+    let white = select(DEHAZE_B_WHITE_PLAIN, DEHAZE_B_WHITE_RAW, is_raw) * gain;
+    let pivot = select(DEHAZE_B_PIVOT_PLAIN, DEHAZE_B_PIVOT_RAW, is_raw) * gain;
+    let fade_from = select(DEHAZE_B_FADE_PLAIN_FROM, DEHAZE_B_FADE_RAW_FROM, is_raw) * white;
+    let fade_to = select(DEHAZE_B_FADE_PLAIN_TO, DEHAZE_B_FADE_RAW_TO, is_raw) * white;
+    let lo = min(c.r, min(c.g, c.b));
+    let hi = max(c.r, max(c.g, c.b));
+    let reach = 2.0 * hi - lo;
+    let keep = 1.0 - smoothstep(fade_from, fade_to, reach);
+    let haze = amount * DEHAZE_B_VEIL * keep * min(lo, white);
+    var col = (c - vec3<f32>(haze)) / (1.0 - haze / white);
+    let u = log2(max(luma(c), 1e-4) / pivot);
+    let inv2s2 = select(0.125, 2.0, u > 0.0);
+    col = col * exp2(amount * DEHAZE_B_TONE * u * exp(-u * u * inv2s2));
+    return max(col, vec3<f32>(0.0));
+}
+
 // Dehaze: positive amounts deepen and clean the picture with
-// `dehaze_contrast_led` (swap that one call to try another rule); negative
+// `dehaze_contrast_led` (swap that one call for `dehaze_relative_veil`); negative
 // amounts blend toward the veil colour, i.e. add haze back. A share of
 // Clarity's wide-radius local contrast rides along either way, since real
 // dehaze reads as a midtone punch too. It is the same for every pixel, so it
