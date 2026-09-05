@@ -313,7 +313,12 @@ async function setProfile(name) {
     const res = await invoke("open_image", { path, profile: name });
     if (path !== currentDevelopPath) return; // user moved on mid-decode
     noteProfile(res);
+    developPictureReady = true; // a first open that failed leaves it false; this one drew
     applyOpenedEdit(res); // this reply carries the whole stored edit
+    if (touchedBeforePicture) {
+      touchedBeforePicture = false;
+      pushDevelop();
+    }
     // This open may have overtaken the photo's first one, which then left the
     // stats line on "Decoding…".
     statsEl.textContent =
@@ -1612,6 +1617,27 @@ const peekCache = new Map(); // key -> { edit, at }
 const peekInflight = new Map(); // key -> Promise
 let peekEpoch = 0; // bumped by every drop, so a read begun before it is not cached
 
+/// Writes of a photo's edit that have been sent and not yet answered, by key. A
+/// read of that photo in the gap would see the OLD edit, so none is made or kept.
+const writesInFlight = new Map();
+
+/// Note a write of `path`'s edit until it settles; its answer drops anything
+/// read meanwhile. Returns the promise, so callers keep their own handling.
+function trackWrite(path, promise) {
+  const k = peekKey(path);
+  writesInFlight.set(k, (writesInFlight.get(k) || 0) + 1);
+  const done = () => {
+    const n = (writesInFlight.get(k) || 1) - 1;
+    if (n > 0) writesInFlight.set(k, n);
+    else writesInFlight.delete(k);
+    dropPeek(path);
+  };
+  promise.then(done, done);
+  return promise;
+}
+
+const writePending = (path) => writesInFlight.has(peekKey(path));
+
 /// Forget what is known of a photo's edit (it was just saved, undone or redone).
 function dropPeek(path) {
   peekEpoch++;
@@ -1630,7 +1656,7 @@ function peekEdit(path) {
   const p = invoke("develop_peek", { path })
     .then((edit) => {
       const e = edit == null ? null : edit;
-      if (epoch === peekEpoch) {
+      if (epoch === peekEpoch && !writePending(path)) {
         peekCache.delete(k);
         peekCache.set(k, { edit: e, at: Date.now() });
         while (peekCache.size > PEEK_MAX) peekCache.delete(peekCache.keys().next().value);
@@ -1647,7 +1673,7 @@ function peekEdit(path) {
 /// Read these photos' edits ahead of need (hover, or the frames an arrow or two
 /// away). Edits only: no decode.
 function prefetchEdits(paths) {
-  for (const path of paths) peekEdit(path).catch(() => {});
+  for (const path of paths) if (!writePending(path)) peekEdit(path).catch(() => {});
 }
 
 if (window.Bus) {
@@ -1730,7 +1756,7 @@ function saveDevelop() {
   saveTimer = setTimeout(() => {
     saveTimer = null;
     if (!developEditLoaded || path !== currentDevelopPath) return;
-    invoke("develop_save", { path, edit: { ...developState } }).catch((e) =>
+    trackWrite(path, invoke("develop_save", { path, edit: { ...developState } })).catch((e) =>
       slog(`develop_save failed: ${e}`, "warn")
     );
   }, 400);
@@ -1750,7 +1776,7 @@ function flushDevelopSave() {
   clearTimeout(saveTimer);
   saveTimer = null;
   if (currentDevelopPath && developEditLoaded) {
-    invoke("develop_save", { path: currentDevelopPath, edit: { ...developState } }).catch(() => {});
+    trackWrite(currentDevelopPath, invoke("develop_save", { path: currentDevelopPath, edit: { ...developState } })).catch(() => {});
   }
 }
 
@@ -1814,7 +1840,7 @@ function sendGesture() {
   }
   const payload = { path: historyPath, before: gestureBefore, after: { ...developState }, actor: "user" };
   gestureBefore = null;
-  Bus.request("develop/set", payload).catch((e) => slog(`develop history failed: ${e}`, "warn"));
+  trackWrite(historyPath, Bus.request("develop/set", payload)).catch((e) => slog(`develop history failed: ${e}`, "warn"));
 }
 
 /// Called from resetDevelop when a photo opens: the outgoing photo's pending
