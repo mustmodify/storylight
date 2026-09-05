@@ -1079,6 +1079,63 @@ fn get_crop(cat: &Catalog, collection_id: &str, filename: &str, x: f32, y: f32, 
     ]}))
 }
 
+/// An absolute, plain spelling of `p` (no `\?\` prefix) without touching the disk.
+fn plain_absolute(p: &std::path::Path) -> String {
+    let abs = std::path::absolute(p).unwrap_or_else(|_| p.to_path_buf());
+    let s = abs.to_string_lossy().into_owned();
+    s.strip_prefix(r"\\?\").map(str::to_string).unwrap_or(s)
+}
+
+/// render_frames writes files the assistant chose a folder for; that folder must
+/// not be one where photos live, or a re-encode could replace an original (a
+/// JPEG, or the JPEG half of a RAW+JPEG pair). Refused: any registered
+/// collection, and the library root, with everything under them.
+fn refuse_library_dir(cat: &Catalog, out: &std::path::Path) -> Result<(), String> {
+    let here = plain_absolute(out);
+    let mut homes: Vec<String> = cat.collections_with_ids().unwrap_or_default().into_iter().map(|(_, p, _)| p).collect();
+    let root = cat.settings().library_root;
+    if !root.trim().is_empty() {
+        homes.push(root);
+    }
+    for home in homes {
+        if pathkey::canon(&here) == pathkey::canon(&home) || pathkey::is_under(&here, &home) {
+            return Err(format!(
+                "out_dir {} is inside the photo library ({}). Choose a folder outside the library, or leave out_dir out for a temporary one: rendering here could replace an original.",
+                pathkey::display(&here),
+                pathkey::display(&home)
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Write `bytes` as `<stem>.jpg` in `dir` without replacing anything: when the
+/// name is taken (the filesystem decides, so IMG_1.JPG counts as IMG_1.jpg on
+/// NTFS) the next free `<stem>-2.jpg`, `-3`, ... is used. A write that fails
+/// leaves no half file behind.
+fn write_new_jpeg(dir: &std::path::Path, stem: &str, bytes: &[u8]) -> std::io::Result<std::path::PathBuf> {
+    use std::io::Write;
+    for n in 1u32.. {
+        let name = if n == 1 { format!("{stem}.jpg") } else { format!("{stem}-{n}.jpg") };
+        let dest = dir.join(name);
+        match std::fs::OpenOptions::new().write(true).create_new(true).open(&dest) {
+            Ok(mut f) => {
+                return match f.write_all(bytes).and_then(|_| f.flush()) {
+                    Ok(()) => Ok(dest),
+                    Err(e) => {
+                        drop(f);
+                        let _ = std::fs::remove_file(&dest);
+                        Err(e)
+                    }
+                };
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e),
+        }
+    }
+    unreachable!()
+}
+
 /// Export named frames as oriented JPEGs at a chosen long edge into a directory,
 /// returning the written paths. The one RPC-shaped tool here: "render at this
 /// size" has no resource behind it. Writes files (never the catalog), so it keeps
@@ -1133,6 +1190,7 @@ fn render_frames(
                 .to_string(),
         ),
     };
+    refuse_library_dir(cat, &out)?;
     let out_str = out.to_string_lossy().into_owned();
     std::fs::create_dir_all(&out).map_err(|e| format!("could not create {}: {e}", pathkey::display(&out_str)))?;
 
@@ -1149,9 +1207,8 @@ fn render_frames(
                     .file_stem()
                     .map(|s| s.to_string_lossy().into_owned())
                     .unwrap_or_else(|| name.clone());
-                let dest = out.join(format!("{stem}.jpg"));
-                match std::fs::write(&dest, &bytes) {
-                    Ok(()) => written.push((dest.to_string_lossy().into_owned(), bytes.len())),
+                match write_new_jpeg(&out, &stem, &bytes) {
+                    Ok(dest) => written.push((dest.to_string_lossy().into_owned(), bytes.len())),
                     Err(e) => failed.push((name.clone(), format!("write failed: {e}"))),
                 }
             }
@@ -1726,6 +1783,58 @@ mod tests {
         let r = respond(&msg, ctx).unwrap();
         let res = &r["result"];
         (res["content"][0]["text"].as_str().unwrap_or("").to_string(), res["isError"] == json!(true))
+    }
+
+    /// What render_frames may write, and where: never into a collection or the
+    /// library root, never over a file that is already there, and one frame per
+    /// output name even when two frames share a stem.
+    #[test]
+    fn render_frames_never_overwrites_and_stays_out_of_the_library() {
+        let root = std::env::temp_dir().join(format!("sl-mcp-render-out-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let coll = root.join("lib").join("shoot");
+        let out = root.join("elsewhere");
+        std::fs::create_dir_all(&coll).unwrap();
+        std::fs::create_dir_all(&out).unwrap();
+        std::env::set_var("LOCALAPPDATA", root.join("cache"));
+        let pic = |v: u8| image::RgbImage::from_fn(64, 48, |x, y| image::Rgb([v, (x * 3) as u8, (y * 4) as u8]));
+        pic(10).save(coll.join("a.jpg")).unwrap(); // a JPEG original
+        pic(20).save(coll.join("a.png")).unwrap(); // same stem
+        pic(30).save(coll.join("x.png")).unwrap();
+        std::fs::write(out.join("x.jpg"), b"keep me").unwrap(); // a file already in the output folder
+        let original = std::fs::read(coll.join("a.jpg")).unwrap();
+
+        let cat = Arc::new(Catalog::open_at(&root.join("t.slcat"), None, None).unwrap().0);
+        cat.collection_add(&pathkey::canon_keep_case(&coll.to_string_lossy()), "Shoot", "registered").unwrap();
+        let mut settings = cat.settings();
+        settings.library_root = root.join("lib").to_string_lossy().into_owned();
+        cat.save_settings(&settings).unwrap();
+        let (cid, ..) = cat.collections_with_ids().unwrap().into_iter().next().unwrap();
+        let ctx = McpCtx { catalog: cat.clone(), screen: Default::default() };
+        let render = |files: Value, dir: &std::path::Path| {
+            call(&ctx, "render_frames", json!({"collection_id": cid, "filenames": files, "out_dir": dir.to_string_lossy()}))
+        };
+
+        // Into the collection itself, or anywhere in the library: refused, nothing touched.
+        let (t, e) = render(json!(["x.png"]), &coll);
+        assert!(e && t.contains("library"), "an output folder inside a collection is refused: {t}");
+        let (t, e) = render(json!(["x.png"]), &root.join("lib").join("new-folder"));
+        assert!(e && t.contains("library"), "...and so is one anywhere under the library root: {t}");
+        assert_eq!(std::fs::read(coll.join("a.jpg")).unwrap(), original, "the original JPEG is untouched");
+        assert!(!root.join("lib").join("new-folder").exists(), "no folder was made in the library");
+
+        // Outside the library: a file already there is kept, and the new one gets a suffix.
+        let (t, e) = render(json!(["x.png"]), &out);
+        assert!(!e, "{t}");
+        assert_eq!(std::fs::read(out.join("x.jpg")).unwrap(), b"keep me", "an existing file is not overwritten");
+        assert!(out.join("x-2.jpg").exists(), "the render got the next free name: {t}");
+
+        // Two frames with one stem: two files, both listed.
+        let (t, e) = render(json!(["a.jpg", "a.png"]), &out);
+        assert!(!e, "{t}");
+        assert!(out.join("a.jpg").exists() && out.join("a-2.jpg").exists(), "same-stem frames do not replace each other: {t}");
+        assert_eq!(t.matches("a.jpg").count() + t.matches("a-2.jpg").count(), 2, "the reply names two different files: {t}");
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     /// Flags are found whatever the spelling of the frame's path: separators,
