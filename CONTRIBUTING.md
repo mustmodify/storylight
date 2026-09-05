@@ -116,7 +116,9 @@ merge or a revert.
    ui-smoke if you touched `ui/`. Fix what's red; commit. This stays
    (decision 2026-08-30): a branch that breaks its own crates should never
    reach `staging`, where it would cost everyone a combined run, and in a
-   seeded worktree your own run compiles only our crates.
+   seeded worktree your own run compiles only our crates. When you ask the
+   Code Reviewer to look at the branch, list **things verified and how** (see
+   section 5, "Your deliverable to the Code Reviewer").
 2. **Merge into staging** with a merge commit, so it can be reverted alone:
    ```bash
    git -C C:\Users\jw\storylight-wt\staging merge --no-ff wt/<name>
@@ -376,7 +378,8 @@ branch lands. That nearly happened with v13 on 2026-08-23.
   (fixed in `00d1928`).
 - **Use TDD, which means fail first** (JW, 2026-08-30). Write the test, see it
   fail for the right reason, then implement. A test that doesn't fail first is
-  useless. If you cannot test it, find SOME way to measure or verify. For a
+  useless. This holds for every kind of test, Rust tests as well as ui-smoke
+  checks. If you cannot test it, find SOME way to measure or verify. For a
   check on code that already exists, break the code on purpose and confirm
   that exactly the right assertion goes red. A check that has never failed
   proves nothing.
@@ -387,7 +390,8 @@ branch lands. That nearly happened with v13 on 2026-08-23.
   are sufficient to keep, once we're ready to commit. This means tests have a
   primary value (verifying implementation) and a secondary value (verifying
   features generally do not break moving forward.)" So write all the edge
-  cases while you build, then trim before you commit.
+  cases while you build and see each one fail; fold and trim at commit time,
+never before a case has been seen failing.
 - **Your deliverable to the Code Reviewer includes "things verified and
   how"** (JW, 2026-08-30): each thing you checked and what you did to check
   it (the test that failed first, the run, the measurement).
@@ -425,7 +429,7 @@ branch lands. That nearly happened with v13 on 2026-08-23.
   the fixer continue with #206 and other HIGHs?" and never use that number
   again. If they start a new list, any reference / follow-up to previous
   entries should use the same number. New issues should use number n+1."
-  (The "!:" is "1:" typed with Shift held: point 1 of a list.) So: number
+  (The "!:" is probably "1:" typed with Shift held: point 1 of a list.) So: number
   the points 1, 2, 3...; never reuse a number; a follow-up to an earlier point
   keeps its number; a new point takes n+1.
 
