@@ -1646,7 +1646,7 @@ function trackWrite(path, promise) {
 
 /// Resolves when every write of `path`'s edit sent so far has settled.
 /// Bounded: a write that never answers must not hold an open for ever.
-function writesSettled(path, ms = 2000) {
+function writesSettled(path, ms = 1000) {
   const all = Promise.all([...(writePromises.get(peekKey(path)) || [])]);
   return Promise.race([all, new Promise((r) => setTimeout(r, ms))]);
 }

@@ -84,3 +84,10 @@ pass `section()` an `async` body: it does not await one, so checks after its
 first `await` are not counted before the results are reported, and an error
 there is an unhandled rejection rather than a FAIL. `section()` reports a FAIL
 for an async body.
+
+The awaited checks spend page time: about 8 s in total (2026-08-30), mostly
+`wait()`s for debounces and timers. A headless run that cuts the page off sooner
+(Chrome's `--virtual-time-budget`; 15000 ms was close to the edge at 11.5 s and
+flaked) prints "async checks still running…" next to the count. That means the
+budget ran out, not that a check hung: raise the budget, and keep new `wait()`s
+short.
