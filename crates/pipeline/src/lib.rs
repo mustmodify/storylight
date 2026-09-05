@@ -3135,6 +3135,26 @@ mod tests {
         shown
     }
 
+    /// Positive Dehaze is variant B, the relative veil (JW, 2026-08-30: "A and B
+    /// are fine. I guess B."): the haze in a pixel is a share of its OWN darkest
+    /// channel, so a neutral is darkened in proportion to its brightness, and
+    /// white stays white. Variant A pulled a mid-grey 0.4 down to about 0.21 at
+    /// +100; B takes it to about 0.17. (#364)
+    #[test]
+    fn positive_dehaze_clears_haze_as_a_share_of_each_pixels_own_darkest_channel() {
+        let Some((device, queue)) = gpu_device() else {
+            eprintln!("skipping: no DX12 adapter");
+            return;
+        };
+        let rgb: Vec<[f32; 3]> = [0.4f32, 1.0].iter().map(|&g| [g; 3]).collect();
+        let out: Vec<f32> = render_rgb_with(&device, &queue, &rgb, 2, 1, [0.0; 4], 0, &[(P_DEHAZE, 1.0)])
+            .iter()
+            .map(|p| p[1])
+            .collect();
+        assert!((0.15..=0.19).contains(&out[0]), "a plain grey 0.4 at Dehaze +100 should come out near 0.17 (variant B), came out {}", out[0]);
+        assert!(out[1] >= 0.97, "white stays white, came out {}", out[1]);
+    }
+
     /// Highlights and Whites must move a raw (JW, 2026-08-30: "doesn't seem to do
     /// anything"). They ran before the raw's default look, which squeezes scene
     /// 0.3 to 1.0 into the top 20 display levels, so +100 moved a raw at most 6

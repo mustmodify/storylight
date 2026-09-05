@@ -255,8 +255,8 @@ const DEHAZE_B_FADE_RAW_TO = 0.9;
 const DEHAZE_B_FADE_PLAIN_FROM = 0.8;   // plain: no shoulder, only the last stretch below white
 const DEHAZE_B_FADE_PLAIN_TO = 1.0;
 
-// Positive Dehaze, relative veil: an alternative to `dehaze_contrast_led` that
-// clears more distance, not called by `dehaze` today. The haze in a pixel is
+// Positive Dehaze, relative veil (what `dehaze` calls; `dehaze_contrast_led` is
+// the other variant, kept to swap back to). It clears more distance. The haze in a pixel is
 // taken as a share of its OWN darkest channel, so a neutral is darkened in
 // proportion instead of zeroed, a colour loses its white component (more
 // saturated, same hue), and white stays where it is. That share fades to
@@ -292,7 +292,7 @@ fn dehaze_relative_veil(c: vec3<f32>, a: f32) -> vec3<f32> {
 }
 
 // Dehaze: positive amounts deepen and clean the picture with
-// `dehaze_contrast_led` (swap that one call for `dehaze_relative_veil`); negative
+// `dehaze_relative_veil` (swap that one call for `dehaze_contrast_led`); negative
 // amounts blend toward the veil colour, i.e. add haze back. A share of
 // Clarity's wide-radius local contrast rides along either way, since real
 // dehaze reads as a midtone punch too. It is the same for every pixel, so it
@@ -305,7 +305,7 @@ fn dehaze(c: vec3<f32>, raw_luma: f32, suv: vec2<f32>, amt: f32) -> vec3<f32> {
     var col = c;
     let a = clamp(amt, -1.0, 1.0);
     if (a > 0.0) {
-        col = dehaze_contrast_led(col, a);
+        col = dehaze_relative_veil(col, a);
     } else {
         let airlight = vec3<f32>(0.9, 0.92, 0.97);
         col = mix(col, airlight, -a * 0.35);
