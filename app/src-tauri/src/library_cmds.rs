@@ -2445,11 +2445,12 @@ mod new_collection_tests {
         // `before` sample is wrong the moment another test ends).
         let first = tauri::async_runtime::block_on(take_turn(&path));
         assert_eq!(queued_ahead(&path), 1);
-        assert!(moves_in_progress() >= 1, "a running move counts");
+        assert!(moves_in_progress() >= queued_ahead(&path), "a running move counts in the total");
         let p = path.clone();
         let waiting = tauri::async_runtime::spawn(async move { take_turn(&p).await });
         wait_until("the second move to queue", || queued_ahead(&path) == 2);
-        assert!(moves_in_progress() >= 2, "a waiting move counts too");
+        assert_eq!(queued_ahead(&path), 2, "the waiting move counts for its source");
+        assert!(moves_in_progress() >= queued_ahead(&path), "a waiting move counts in the total");
         drop(first);
         let second = tauri::async_runtime::block_on(waiting).unwrap();
         drop(second);
