@@ -1661,6 +1661,81 @@
       results.push({ name: "path spellings (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
+    // --- P / X / U flag the open photo in Develop (JW, 2026-08-30) ---------------
+    // The pick / reject / clear keys worked in the Library drawer and on the grid,
+    // and did nothing in Develop, which also never showed a photo's flag.
+    try {
+      const savedCtx = developContext;
+      const savedPath = currentDevelopPath;
+      const savedColl = openCollection;
+      openCollection = { path: "E:/Photography/Flags", name: "Flags" };
+      const frames = [1, 2].map((i) => ({ path: `E:/Photography/Flags/f-${i}.cr3`, filename: `f-${i}.cr3` }));
+      window.__SL_PEEK = () => null;
+      await openInDevelop(frames[0].path, { key: "k-flags", name: "Flags", frames });
+      await wait(30);
+      const reqs = () => window.__SL_CALLS.filter((c) => c.cmd === "bus_request" && c.args.topic === "flag/set");
+      const press = (k, extra = {}, target = document.body) =>
+        target.dispatchEvent(new KeyboardEvent("keydown", { key: k, bubbles: true, cancelable: true, ...extra }));
+      const shown = () => ($("info-flag") ? $("info-flag").textContent.trim() : "(no flag row)");
+
+      ok("the Info card has a Flag row, none to begin with", shown() === "none", shown());
+      const n0 = reqs().length;
+      press("p");
+      await wait(20);
+      const last = () => reqs().slice(-1)[0];
+      ok("P picks the open photo", reqs().length === n0 + 1 && last().args.payload.flag === 1 && last().args.payload.paths[0] === frames[0].path,
+        JSON.stringify(last() && last().args.payload));
+      ok("...and the Info card says so", shown() === "pick", shown());
+      press("x");
+      await wait(20);
+      ok("X rejects it", last().args.payload.flag === -1 && shown() === "reject", `${JSON.stringify(last().args.payload)} ${shown()}`);
+      press("u");
+      await wait(20);
+      ok("U clears it", last().args.payload.flag === 0 && shown() === "none", `${JSON.stringify(last().args.payload)} ${shown()}`);
+
+      const n1 = reqs().length;
+      const field = document.createElement("input");
+      document.body.appendChild(field);
+      press("p", {}, field);
+      press("p", { ctrlKey: true });
+      press("p", { metaKey: true });
+      field.remove();
+      await wait(20);
+      ok("a key typed in a field, or with Ctrl, flags nothing", reqs().length === n1, String(reqs().length - n1));
+
+      // A change from elsewhere (Claude, an undo) shows too.
+      window.__SL_EMIT("bus://message", { topic: "flag/changed", payload: { changes: [{ path: frames[0].path, before: 0, after: 1 }] }, origin: "backend" });
+      await wait(20);
+      ok("a flag changed elsewhere shows on the Info card", shown() === "pick", shown());
+
+      // The next photo is its own: P flags that one.
+      await stepDevelop(1);
+      await wait(20);
+      ok("the next photo starts with its own flag", shown() === "none", shown());
+      press("x");
+      await wait(20);
+      ok("...and X rejects that photo, not the first", last().args.payload.paths[0] === frames[1].path && last().args.payload.flag === -1, JSON.stringify(last().args.payload));
+      // A photo from a folder other than the open collection (a Home filler): its
+      // flag is read from the catalog, not assumed to be none.
+      const elsewhere = "E:/Photography/Elsewhere/z.cr3";
+      const hadFlags = window.__SL_CANNED.library_flags;
+      window.__SL_CANNED.library_flags = { "e:/photography/elsewhere/z.cr3": -1 };
+      await openInDevelop(elsewhere);
+      await wait(40);
+      ok("a photo outside the open collection shows the flag the catalog holds", shown() === "reject", shown());
+      if (hadFlags === undefined) delete window.__SL_CANNED.library_flags; else window.__SL_CANNED.library_flags = hadFlags;
+      delete flagMap[elsewhere.toLowerCase()];
+      openCollection = savedColl;
+      developContext = savedCtx;
+      currentDevelopPath = savedPath;
+      delete flagMap[frames[0].path.toLowerCase()];
+      delete flagMap[frames[1].path.toLowerCase()];
+    } catch (e) {
+      results.push({ name: "flag keys in Develop (threw)", pass: false, detail: String((e && e.stack) || e) });
+    } finally {
+      delete window.__SL_PEEK;
+    }
+
     // --- a first open that fails, then a profile pick that works (#251 review) --
     // developPictureReady stays false after a failed open; a later open that does
     // draw must set it, or every slider change after it would go unrendered.
