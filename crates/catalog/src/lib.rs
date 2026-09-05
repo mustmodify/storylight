@@ -1160,8 +1160,12 @@ impl Catalog {
             cat.meta_set("migrated_xmp_backfill", "1")?;
         }
 
-        // Grouping keys move to the canonical dir spelling (#214 / #509).
-        cat.rekey_grouping_keys()?;
+        // Grouping keys move to the canonical dir spelling (#214 / #509). A failure
+        // rolls the step back and must not stop the catalog opening: it is noted
+        // for the startup log and tried again on the next open.
+        if let Err(e) = cat.rekey_grouping_keys() {
+            let _ = cat.meta_set("grouping_keys_rekey_error", &format!("{e:#}"));
+        }
 
         // A rebuilt-after-corruption catalog re-registers collections by
         // walking the library root (breadcrumb file, since the DB can no
@@ -1173,20 +1177,21 @@ impl Catalog {
         Ok((cat, recovery))
     }
 
-    /// Move every grouping key to the canonical dir spelling (#214 / #509).
+    /// Make every stored grouping key canonical.
     ///
-    /// A grouping's key is "<dir>|<anchor file>"; `dir` used to be the ASCII
-    /// lowercase of whatever string the scan was handed, so one folder could be
-    /// named, merged or split under several spellings. Keys live in `names`,
-    /// `merges`, `splits` (scope 'grouping'), in `last_change` ("name:<key>") and
-    /// in the history entries of renames.
+    /// A grouping key is "<dir>|<anchor file>" with `dir` in `pathkey::canon`
+    /// form. It is stored in `names`, `merges` and `splits` (scope 'grouping'), in
+    /// `last_change` as "name:<key>", and in the history entries of renames. This
+    /// rewrites the rows whose dir is not canonical; it runs on every open, is a
+    /// no-op when nothing is stale, and so also catches an older exe still writing
+    /// another spelling. The history entries are scanned once (meta guard
+    /// `grouping_keys_history_rekeyed`).
     ///
-    /// Run on every open: the small tables are checked for rows whose dir is not
-    /// canonical (a no-op when clean), which also catches an older exe still
-    /// writing the old spelling. The history entries are scanned once (a meta
-    /// guard). Nothing is rewritten before a copy of the original rows is saved
-    /// in a `grouping_keys_backup_<ms>` meta row. When two spellings carry
-    /// different names the most recently updated wins, and both are logged.
+    /// Before any row changes, every row it will rewrite or delete is saved in a
+    /// meta row `grouping_keys_backup_<ms>`. When one grouping carries different
+    /// names under several spellings, the most recently updated wins; each is
+    /// recorded in the copy and in meta `grouping_keys_collisions` for the log.
+    /// All of it is one transaction: on an error nothing changes.
     pub fn rekey_grouping_keys(&self) -> Result<()> {
         use serde_json::{json, Value};
         let canon = pathkey::canon_grouping_key;
@@ -1294,6 +1299,14 @@ impl Catalog {
             }
         }
         let mut backup = backup;
+        // Every row of every group that gets rewritten: the canonical row that
+        // loses is deleted too, so it is copied as a row, not only noted.
+        backup["names"] = json!(by_key
+            .iter()
+            .filter(|(target, rows)| rows.iter().any(|(k, ..)| k != *target))
+            .flat_map(|(_, rows)| rows.iter())
+            .map(|(k, n, u)| json!({"key": k, "name": n, "updated_at": u}))
+            .collect::<Vec<_>>());
         backup["collisions"] = json!(collisions);
         let stamp = chrono::Utc::now().timestamp_millis();
         tx.execute(
@@ -1322,7 +1335,13 @@ impl Catalog {
         }
 
         for (id, _, keys) in &stale_merges {
-            let mapped: Vec<String> = keys.iter().map(|k| canon(k)).collect();
+            let mut mapped: Vec<String> = Vec::new();
+            for k in keys {
+                let k = canon(k);
+                if !mapped.contains(&k) {
+                    mapped.push(k);
+                }
+            }
             tx.execute("UPDATE merges SET keys=?2 WHERE id=?1", params![id, serde_json::to_string(&mapped)?])?;
         }
         for (key, filename) in &stale_splits {
