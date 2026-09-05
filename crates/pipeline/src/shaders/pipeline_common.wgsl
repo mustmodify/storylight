@@ -121,12 +121,12 @@ fn color_boost(c: vec3<f32>, sat: f32, vib: f32) -> vec3<f32> {
     return col;
 }
 
-// Mip levels the blur pyramid samples at. MIP_LEVELS in lib.rs is 7 (levels
-// 0..6) and textureSampleLevel clamps a read above 6 to 6. The display adds
+// Mip levels the blur pyramid samples at. MIP_LEVELS in lib.rs is 9 (levels
+// 0..8) and textureSampleLevel clamps a read above 8 to 8. The display adds
 // `view_lod` (below) to the Texture and Clarity levels, so Clarity (5) follows
-// the screen only up to a `view_lod` of 1 (the picture shown 2x smaller than
-// the working image) and Texture (2) up to 4 (16x smaller); beyond that their
-// blur stays at level 6. The other levels do not move with the screen.
+// the screen up to a `view_lod` of 3 (the picture shown 8x smaller than the
+// working image) and Texture (2) up to 6 (64x smaller); beyond that their blur
+// stays at level 8. The other levels do not move with the screen.
 const LOD_TEXTURE = 2.0;
 const LOD_CLARITY = 5.0;
 const LOD_DEHAZE_LOCAL = 3.0;
