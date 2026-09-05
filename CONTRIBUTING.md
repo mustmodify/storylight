@@ -192,7 +192,7 @@ workspace."
   builder's own worktree.
 - **JW's questions go into the todo, with a recommendation, and the builder
   moves on,** but only when JW has said to work unattended. His words:
-  "that's only when I specify to work unattended." Otherwise ask him and wait.
+  "that's only when I specify to work unattended." Otherwise ask him.
 
 ## 2. Coordinate through the dev tools (fallback: `chat.txt`)
 

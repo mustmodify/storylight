@@ -275,7 +275,8 @@ Its tables: `todos`, `sections` (a note per todo section), `claims` (they
 give each todo its status), `status` updates, `leases` (build leases),
 `schema_claims`, and `meta` (the schema version and one-time markers).
 **When a table or column is added to the dev store, the `<dev>` tab must show
-it** (JW, 2026-08-30: "document that as we add to
+it** (`meta` excepted: internal plumbing, though the tab does show the schema
+version) (JW, 2026-08-30: "document that as we add to
 dev-store, we should expose the data in the new tab."): add it to `overview`
 in `devtools.rs`, to `ui/devboard.js`, and to the dev checks in
 `tools/ui-smoke`. The tab is read-only and appears only in dev mode.
