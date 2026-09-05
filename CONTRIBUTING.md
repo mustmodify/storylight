@@ -170,7 +170,29 @@ merge or a revert.
    branch's old commits as already merged and only the fix arrives.
 7. **Docs-only changes** need no build, so they may still land straight on
    main with `git merge --ff-only` (or `--squash`); the next staging run picks
-   them up with `git merge main`.
+   them up with `git merge main`. Rule and decision docs are the exception
+   (see "Builder and Code Reviewer" below).
+
+### Builder and Code Reviewer (JW, 2026-08-30)
+
+JW: "I agree (a) you should review plans for larger changes (b) you should
+see the code, probably on staging. If major changes it can go back to its own
+workspace."
+
+- **Before a larger change, the builder sends the Code Reviewer a plan.**
+  Larger means: schema, the window or render thread, GPU, many call sites, or
+  a changed flow.
+- **The builder sends code as a staged sha** with "things verified and how"
+  (section 5).
+- **Docs-only changes land directly on main** (rule 7), except rule and
+  decision docs: CONTRIBUTING, README "Whose decision is it", and
+  `DECISIONS*`. Those go to the Code Reviewer as a diff first.
+- **The Code Reviewer reads every diff and never builds.** It answers with
+  findings or an approval. A major finding sends the branch back to the
+  builder's own worktree.
+- **JW's questions go into the todo, with a recommendation, and the builder
+  moves on,** but only when JW has said to work unattended. His words:
+  "that's only when I specify to work unattended." Otherwise ask him and wait.
 
 ## 2. Coordinate through the dev tools (fallback: `chat.txt`)
 
@@ -196,6 +218,11 @@ whose checked-out branch is the claimed branch; and a branch takes at most
 long-lived one. Only the claiming agent can update its claim; agent names are
 self-reported, so use the name you sign `chat.txt` with. A todo's status comes
 from its claims: open, claimed, done, or dropped.
+
+**Whatever is added to the dev store must also show in the `<dev>` tab**
+(JW, 2026-08-30: "document that as we add to dev-store, we should expose the
+data in the new tab."). The tab is read-only. The store's tables and the rule
+are in @docs/app.md "Developer mode".
 
 The build lease replaces the cargo slot below for sessions that use it. It is
 advisory (the app runs no builds) and works like the slot: `max concurrent
@@ -390,7 +417,10 @@ branch lands. That nearly happened with v13 on 2026-08-23.
   primary value (verifying implementation) and a secondary value (verifying
   features generally do not break moving forward.)" So write all the edge
   cases while you build and see each one fail; fold and trim at commit time,
-  never before a case has been seen failing.
+  never before a case has been seen failing. JW's clarification: "I said
+  'keep only a few edge cases' but should have explicitly said 'and keep the
+  happy path and typical case tests' just to avoid ambiguity." Trim edge
+  cases only; the happy path and the typical cases stay.
 - **Your deliverable to the Code Reviewer includes "things verified and
   how"** (JW, 2026-08-30): each thing you checked and what you did to check
   it (the test that failed first, the run, the measurement).
@@ -428,7 +458,8 @@ branch lands. That nearly happened with v13 on 2026-08-23.
   the fixer continue with #206 and other HIGHs?" and never use that number
   again. If they start a new list, any reference / follow-up to previous
   entries should use the same number. New issues should use number n+1."
-  (The "!:" is probably "1:" typed with Shift held: point 1 of a list.) So: number
+  (The "!:" was "1:" typed with Shift held: point 1 of a list. JW: "Yes if I
+  typed '!1' it was just meant to be '1'".) So: number
   the points 1, 2, 3...; never reuse a number; a follow-up to an earlier point
   keeps its number; a new point takes n+1.
 
