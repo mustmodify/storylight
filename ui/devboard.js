@@ -14,6 +14,7 @@
 
 const devBoard = {
   status: "active", // the todo filter, in dev_list_todo's words
+  priority: "any", // the priority filter: any, critical, high, med, low, unset
   query: "",
   gen: 0, // the newest request; older replies are ignored
   data: null, // the last good reply
@@ -21,6 +22,7 @@ const devBoard = {
 };
 
 const DEV_CHIPS = ["active", "open", "claimed", "done", "dropped", "all"];
+const DEV_PRIO_CHIPS = ["any", "critical", "high", "med", "low", "unset"];
 
 /// Show the tab in dev mode, hide it otherwise (and leave it if you are on it).
 function applyDevMode(on) {
@@ -53,7 +55,7 @@ async function devBoardRefresh() {
   const mine = ++devBoard.gen;
   let data;
   try {
-    data = await invoke("dev_overview", { status: devBoard.status, query: devBoard.query });
+    data = await invoke("dev_overview", { status: devBoard.status, query: devBoard.query, priority: devBoard.priority });
   } catch (e) {
     if (mine !== devBoard.gen) return;
     devBoardError(String(e)); // the last good rows stay on screen
@@ -89,12 +91,31 @@ function renderDevChips() {
   });
 }
 
+function renderDevPrioChips() {
+  const host = document.querySelector("#view-dev [data-prio-chips]");
+  if (!host) return;
+  const counts = devBoard.data && devBoard.data.priority_counts;
+  const total = counts ? Object.values(counts).reduce((a, n) => a + (Number(n) || 0), 0) : null;
+  host.innerHTML = DEV_PRIO_CHIPS.map((c) => {
+    const n = !counts ? null : c === "any" ? total : counts[c] || 0;
+    return `<button type="button" class="dev-chip${c === devBoard.priority ? " on" : ""}" data-prio="${c}">${c}${n == null ? "" : ` <span>${Number(n)}</span>`}</button>`;
+  }).join("");
+  host.querySelectorAll("[data-prio]").forEach((b) => {
+    b.onclick = () => {
+      devBoard.priority = b.dataset.prio;
+      renderDevPrioChips();
+      devBoardRefresh();
+    };
+  });
+}
+
 function devSection(title, count, body) {
   return `<section class="dev-block"><h3>${esc(title)} <span>${Number(count)}</span></h3>${body}</section>`;
 }
 
 function renderDevBoard() {
   renderDevChips();
+  renderDevPrioChips();
   const d = devBoard.data;
   const body = document.querySelector("#view-dev [data-body]");
   const store = document.querySelector("#view-dev [data-store]");
@@ -107,7 +128,7 @@ function renderDevBoard() {
   const todos = (d.todos || [])
     .map(
       (t) => `<details class="dev-todo" data-todo="${Number(t.id)}">
-        <summary><span class="dev-st">${esc(t.status)}</span> #${Number(t.id)} ${esc(t.title)}
+        <summary><span class="dev-st">${esc(t.status)}</span>${t.priority ? `<span class="dev-prio dev-prio-${esc(t.priority)}">${esc(t.priority)}</span>` : ""} #${Number(t.id)} ${esc(t.title)}
           <small>${esc(t.section)}</small></summary>
         <pre>${esc(t.text)}</pre></details>`
     )
@@ -168,5 +189,6 @@ function renderDevBoard() {
   const refresh = view.querySelector("[data-refresh]");
   if (refresh) refresh.onclick = () => devBoardRefresh();
   renderDevChips();
+  renderDevPrioChips();
   refreshDevTab();
 })();
