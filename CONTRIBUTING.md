@@ -376,13 +376,12 @@ branch lands. That nearly happened with v13 on 2026-08-23.
   broke Develop twice. The 2026-08-23 fix removed one write and missed
   `stepDevelop`, which kept throwing on every arrow key for nine days
   (fixed in `00d1928`).
-- **Use TDD, which means fail first** (JW, 2026-08-30). Write the test, see it
-  fail for the right reason, then implement. A test that doesn't fail first is
-  useless. This holds for every kind of test, Rust tests as well as ui-smoke
-  checks. If you cannot test it, find SOME way to measure or verify. For a
-  check on code that already exists, break the code on purpose and confirm
-  that exactly the right assertion goes red. A check that has never failed
-  proves nothing.
+- **Use TDD, which means fail first** (JW, 2026-08-30). His words: "Write
+  tests and see them fail before implementing. A test that doesn't fail first
+  is useless." and "If you CAN NOT test find SOME way to measure / verify."
+  This holds for every kind of test, Rust tests as well as ui-smoke checks.
+  For a check on code that already exists, break the code on purpose and
+  confirm that exactly the right assertion goes red.
 - **Combine tests, and keep only as many edge cases as earn their place**
   (JW, 2026-08-30). His words: "Combine tests whenever feasible, and we do not
   need to commit fifteen assertions of basically the same rule but 15 edge
@@ -391,7 +390,7 @@ branch lands. That nearly happened with v13 on 2026-08-23.
   primary value (verifying implementation) and a secondary value (verifying
   features generally do not break moving forward.)" So write all the edge
   cases while you build and see each one fail; fold and trim at commit time,
-never before a case has been seen failing.
+  never before a case has been seen failing.
 - **Your deliverable to the Code Reviewer includes "things verified and
   how"** (JW, 2026-08-30): each thing you checked and what you did to check
   it (the test that failed first, the run, the measurement).
