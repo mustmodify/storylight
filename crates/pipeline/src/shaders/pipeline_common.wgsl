@@ -256,6 +256,17 @@ fn dehaze_adaptive(c: vec3<f32>, raw: vec3<f32>, suv: vec2<f32>, amt: f32) -> ve
     return max(col, vec3<f32>(0.0));
 }
 
+// The power Contrast raises each channel to about middle grey. Above zero it
+// is 1 + contrast. Below zero it is 1 / (1 - contrast): the same slope at zero,
+// but it only falls to 0.5 at -1, where 1 + contrast would reach 0 and send
+// every pixel to the pivot.
+fn contrast_exponent(contrast: f32) -> f32 {
+    if (contrast >= 0.0) {
+        return 1.0 + contrast;
+    }
+    return 1.0 / (1.0 - contrast);
+}
+
 // The tone-mapped colour at `suv` on the working image, everything through
 // colour boost -- shared by the display fragment shader and the histogram
 // compute shader so the histogram can never drift from what's on screen.
@@ -272,7 +283,7 @@ fn graded_color(raw: vec3<f32>, suv: vec2<f32>) -> vec3<f32> {
     c = tone(c, params.vib_tone.y, params.vib_tone.z, params.vib_tone.w, params.blacks_curve.x);
 
     // Contrast pivots on middle grey so it does not shift overall brightness.
-    let k = 1.0 + params.ev_contrast.y;
+    let k = contrast_exponent(params.ev_contrast.y);
     let pivot = vec3<f32>(0.18);
     c = max(c, vec3<f32>(1e-6));
     c = pivot * pow(c / pivot, vec3<f32>(k));

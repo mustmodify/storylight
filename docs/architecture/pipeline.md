@@ -48,6 +48,17 @@ geometry (crop / straighten / flip) → orientation → sample → white balance
        → display encode (→ crop guides, while the crop tool is open)
 ```
 
+Contrast bends each channel about scene middle grey (0.18) as a power curve,
+`0.18 · (c / 0.18)^k` (`contrast_exponent` in pipeline_common.wgsl): `k = 1 +
+contrast` from 0 up, and `k = 1 / (1 − contrast)` below 0. The negative side is
+the mirror of the positive one (`k(−x) = 1 / k(x)`) and meets it with the same
+slope at 0. The bottom of the slider is `k = 0.5`, not 0, so -100 halves the
+distance in stops between any two tones instead of sending every pixel to
+middle grey. How strong the negative side should be is a taste setting, not a
+measured match to Lightroom. `slider_strips` (an ignored test, see
+@crates/pipeline/live-tests/README.md) writes before/after pictures of one slider
+from a real raw for judging that.
+
 Geometry is a UV mapping ahead of the sample, not a pixel pass: the output frame
 maps through the crop rect, the straighten rotation and the flips, then the EXIF
 swizzle. It is display-shader-only (the histogram re-derives the crop mask
