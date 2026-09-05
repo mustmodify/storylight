@@ -109,6 +109,35 @@
     applyDevelop(null);
   });
 
+  // --- every slider's whole travel does something (#339) -----------------
+  // A default that is neither at an end nor at the centre used to be placed at
+  // the middle of the slider with the longer side's span on both sides, so the
+  // short side ran into its limit early: the left third of Sharpen Amount read
+  // 0. Each row is checked with the default it has on a raw and on a JPEG.
+  section("slider travel", () => {
+    const wrong = [];
+    for (const r of DEVELOP_SECTIONS.flatMap((s) => s.rows)) {
+      const variants = [{ name: r.k, row: r }];
+      if (r.rawDef != null) variants.push({ name: `${r.k} (JPEG)`, row: { ...r, def: 0 } });
+      for (const { name, row } of variants) {
+        const at = (t) => posToValue(row, t);
+        if (at(0) !== row.min || at(1) !== row.max) wrong.push(`${name}: the ends read ${at(0)} and ${at(1)}, not ${row.min} and ${row.max}`);
+        // Longest stretch of travel (of 200 steps) that reads one value.
+        let run = 1, longest = 1;
+        for (let i = 1; i <= 200; i++) {
+          run = at(i / 200) === at((i - 1) / 200) ? run + 1 : 1;
+          longest = Math.max(longest, run);
+        }
+        if (longest > 24) wrong.push(`${name}: ${((100 * longest) / 201).toFixed(0)}% of the travel reads one value`);
+        const back = valueToPos(row, row.def);
+        if (!(back >= 0 && back <= 1)) wrong.push(`${name}: the default sits at ${back}, off the slider`);
+        const mid = at(valueToPos(row, row.def));
+        if (Math.abs(mid - row.def) > (row.step || 1)) wrong.push(`${name}: the default ${row.def} round-trips to ${mid}`);
+      }
+    }
+    ok("every row reaches both ends and no stretch of its travel is flat", wrong.length === 0, wrong.join("; "));
+  });
+
   // --- the pile drawer's keys belong to the Library (#211) ---------------
   // Opening a frame in Develop hides the Library but leaves the drawer in the
   // DOM; its key handler used to act on the drawer's own cursor from Develop.
