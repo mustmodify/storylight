@@ -2093,4 +2093,34 @@ mod tests {
         let v = overview(&w.ctx.catalog, "all", "zzq").unwrap();
         assert_eq!(ids(&v), vec![todo], "the same .git/storylight-dev.sqlite as the MCP tools: {v}");
     }
+
+    #[test]
+    fn overview_reads_while_another_connection_holds_the_store_open() {
+        let w = World::new("ov-wal");
+        w.new_todo("zzq first");
+        // A builder's connection, open and mid-session: its newest write sits in
+        // the WAL, not yet in the main file.
+        let db = resolve(&settings(&w.ctx.catalog)).unwrap().db;
+        let writer = open(&db).unwrap();
+        writer
+            .execute("INSERT INTO todos(text, section, created_at, updated_at) VALUES ('zzq second', '', 1, 1)", [])
+            .unwrap();
+        let v = overview(&w.ctx.catalog, "all", "zzq").unwrap();
+        assert_eq!(v["todos"].as_array().unwrap().len(), 2, "the read sees the writer's commit: {v}");
+
+        // The case a busy timeout would bite: the writer is mid-transaction,
+        // holding the write lock. A WAL reader neither waits for it nor sees
+        // its uncommitted row.
+        writer.execute_batch("BEGIN IMMEDIATE").unwrap();
+        writer
+            .execute("INSERT INTO todos(text, section, created_at, updated_at) VALUES ('zzq third', '', 1, 1)", [])
+            .unwrap();
+        let t = std::time::Instant::now();
+        let v = overview(&w.ctx.catalog, "all", "zzq").expect("a read while a writer holds the lock is not an error");
+        assert!(t.elapsed() < std::time::Duration::from_secs(1), "it must not wait out the 5 s busy timeout: {:?}", t.elapsed());
+        assert_eq!(v["todos"].as_array().unwrap().len(), 2, "...and does not see the uncommitted row: {v}");
+        writer.execute_batch("ROLLBACK").unwrap();
+        // (A read-only open of a WAL store may create its -wal/-shm files when no
+        // writer is open; only a MISSING store is promised to stay uncreated.)
+    }
 }

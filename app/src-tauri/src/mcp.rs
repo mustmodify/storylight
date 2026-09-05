@@ -35,8 +35,8 @@ pub struct McpCtx {
     pub screen: uistate::Shared,
 }
 
-const SCREENS: [&str; 7] =
-    ["welcome", "import", "collections", "collection", "stack", "develop", "analysis"];
+const SCREENS: [&str; 8] =
+    ["welcome", "import", "collections", "collection", "stack", "develop", "analysis", "dev"];
 
 /// The answer to `current_screen_type`, as a sentence. Never fails: "the app
 /// isn't running" is a normal answer, not an error. Because the answer comes
@@ -1643,6 +1643,21 @@ pub fn serve_pipe(_ctx: McpCtx) {}
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A screen the app ships is a screen current_screen_type knows: the dev
+    /// tab reports "dev", and an agent asking where JW is must not be told it
+    /// is unrecognized.
+    #[test]
+    fn current_screen_knows_every_tab_the_app_has() {
+        for screen in ["welcome", "import", "collections", "develop", "analysis", "dev"] {
+            let shared: uistate::Shared = Default::default();
+            *shared.lock().unwrap() = Some(json!({"screen": screen, "detail": null}).to_string());
+            assert_eq!(current_screen(&shared), screen, "{screen}");
+        }
+        let shared: uistate::Shared = Default::default();
+        *shared.lock().unwrap() = Some(json!({"screen": "nowhere", "detail": null}).to_string());
+        assert!(current_screen(&shared).contains("unrecognized"));
+    }
 
     /// Every tool in tools.json reaches a `tools/call` arm: called with no
     /// arguments against an empty catalog it may complain (a tool error), but
