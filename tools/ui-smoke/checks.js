@@ -1418,9 +1418,10 @@
       ok("A's old edit is not put on the sliders", developState.exposure !== 0.1 && developEditLoaded === false,
         JSON.stringify([developState.exposure, developEditLoaded]));
       heldOpens[2]({ ...real, edit: { exposure: 0.9 } });
+      window.__SL_PEEK = (a) => (a.path === A ? { exposure: 0.9 } : null); // the save lands: the store has the new edit
+      heldSaves.forEach((r) => r(null));
       await o3;
       ok("the open reply carries A's new edit", developState.exposure === 0.9, String(developState.exposure));
-      heldSaves.forEach((r) => r(null));
       await wait(20);
       const nA2 = calls("develop_peek").filter((c) => c.args.path === A).length;
       prefetchEdits([A]);
@@ -1428,6 +1429,62 @@
       ok("once the save has landed, A can be read again", calls("develop_peek").filter((c) => c.args.path === A).length === nA2 + 1);
     } catch (e) {
       results.push({ name: "step A-B-A during a save (threw)", pass: false, detail: String((e && e.stack) || e) });
+    } finally {
+      delete window.__SL_PEEK;
+      delete CANNED.develop_save;
+      Object.defineProperty(CANNED, "open_image", { configurable: true, enumerable: true, writable: true, value: CANNED_OPEN_REAL });
+    }
+
+    // --- the open reply carries an OLD edit while a save is queued (#505) ---------
+    // A -> B -> A: A's save is still in the writer's queue when the backend reads
+    // A's edit for the open, so the reply (and the picture it drew) is from before
+    // the save. The edit is re-read once the write has settled, applied, and the
+    // newer edit rendered over the old picture.
+    try {
+      const calls = (cmd) => window.__SL_CALLS.filter((c) => c.cmd === cmd);
+      const heldOpens = [];
+      const heldSaves = [];
+      Object.defineProperty(CANNED, "open_image", {
+        configurable: true,
+        enumerable: true,
+        get: () => new Promise((resolve) => heldOpens.push(resolve)),
+      });
+      Object.defineProperty(CANNED, "develop_save", {
+        configurable: true,
+        enumerable: true,
+        get: () => new Promise((resolve) => heldSaves.push(resolve)),
+      });
+      const A = "E:/Photography/old-a.cr3";
+      const B = "E:/Photography/old-b.cr3";
+      let stored = { exposure: 0.1 }; // what the store says about A
+      window.__SL_PEEK = (a) => (a.path === A ? { ...stored } : null);
+      const o1 = loadDevelopPhoto(A);
+      await wait(40);
+      heldOpens[0]({ ...CANNED_OPEN_REAL, edit: { exposure: 0.1 } });
+      await o1;
+      developState.exposure = 0.9;
+      saveDevelop();
+      const o2 = loadDevelopPhoto(B); // A's save goes out and stays queued
+      await wait(40);
+      heldOpens[1]({ ...CANNED_OPEN_REAL, edit: null });
+      await o2;
+      const o3 = loadDevelopPhoto(A);
+      await wait(40);
+      heldOpens[2]({ ...CANNED_OPEN_REAL, edit: { exposure: 0.1 } }); // read before the save landed
+      await wait(40);
+      ok("the old edit in the reply is not applied while A's save is still queued", developState.exposure !== 0.1,
+        String(developState.exposure));
+      const nParams = calls("set_params").length;
+      stored = { exposure: 0.9 }; // the save lands
+      heldSaves.forEach((r) => r(null));
+      await o3;
+      ok("once the save has landed, A shows its new edit", developState.exposure === 0.9, String(developState.exposure));
+      const rendered = calls("set_params").slice(nParams);
+      ok("...and the new edit is rendered over the picture that was drawn from the old one",
+        rendered.length >= 1 && rendered[rendered.length - 1].args.edit.exposure === 0.9,
+        JSON.stringify(rendered.map((c) => c.args.edit && c.args.edit.exposure)));
+    } catch (e) {
+      results.push({ name: "old edit in the open reply (threw)", pass: false, detail: String((e && e.stack) || e) });
     } finally {
       delete window.__SL_PEEK;
       delete CANNED.develop_save;
