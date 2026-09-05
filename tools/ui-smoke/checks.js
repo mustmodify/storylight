@@ -1493,6 +1493,47 @@
       Object.defineProperty(CANNED, "open_image", { configurable: true, enumerable: true, writable: true, value: CANNED_OPEN_REAL });
     }
 
+    // --- a Home filler opens in Develop as itself, not under the previous pile (#212) --
+    try {
+      const calls = (cmd) => window.__SL_CALLS.filter((c) => c.cmd === cmd);
+      const pileA = { key: "pile-a", name: "Pile A", frames: [{ path: "E:/Photography/pa-1.cr3" }, { path: "E:/Photography/pa-2.cr3" }, { path: "E:/Photography/pa-3.cr3" }] };
+      const coll = { path: "E:/Photography/Shoot", name: "Shoot" };
+      const savedColl = openCollection;
+      const savedCtx = developContext;
+      const savedPath = currentDevelopPath;
+      openCollection = coll;
+      window.__SL_PEEK = () => null;
+      await openInDevelop("E:/Photography/pa-1.cr3", pileA);
+      ok("a pile opens with its own frames", developContext.frames.length === 3 && developContext.index === 0);
+
+      const filler = "E:/Photography/filler-900.cr3";
+      await openInDevelop(filler); // a Home filler tile: no grouping
+      ok("a filler gets a context of its own", developContext.frames.length === 1 && developContext.frames[0].path === filler && developContext.index === 0,
+        JSON.stringify(developContext.frames.map((f) => f.path)));
+      ok("...with no collection or stack borrowed from the pile", !developContext.collection && developContext.key == null);
+      ok("the Info card names the filler, not the pile's frame", ($("info-card").textContent || "").includes("filler-900.cr3") && !($("info-card").textContent || "").includes("pa-1.cr3"),
+        ($("info-card").textContent || "").slice(0, 120));
+      ok("Analysis measures the filler", analysisFrame() && analysisFrame().path === filler);
+      await openInDevelop("E:\\Photography\\filler-backslash.cr3"); // a backslash spelling
+      ok("the filename is the last part of a backslash path too", developContext.frames[0].filename === "filler-backslash.cr3", developContext.frames[0].filename);
+      await openInDevelop(filler);
+      const opens = calls("open_image").length;
+      await stepDevelop(1);
+      ok("an arrow has nowhere to go from a single photo", calls("open_image").length === opens && currentDevelopPath === filler);
+      syncDevelopToContext();
+      ok("returning to Develop from Analysis keeps the filler", currentDevelopPath === filler);
+      backToGrouping();
+      await wait(20);
+      ok("leaving Develop from a filler goes back Home, not into the earlier pile", activeViewName() === "home", String(activeViewName()));
+      openCollection = savedColl;
+      developContext = savedCtx;
+      currentDevelopPath = savedPath;
+    } catch (e) {
+      results.push({ name: "filler in Develop (threw)", pass: false, detail: String((e && e.stack) || e) });
+    } finally {
+      delete window.__SL_PEEK;
+    }
+
     // --- a first open that fails, then a profile pick that works (#251 review) --
     // developPictureReady stays false after a failed open; a later open that does
     // draw must set it, or every slider change after it would go unrendered.
