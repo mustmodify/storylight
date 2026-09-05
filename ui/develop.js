@@ -1620,20 +1620,40 @@ let peekEpoch = 0; // bumped by every drop, so a read begun before it is not cac
 /// Writes of a photo's edit that have been sent and not yet answered, by key. A
 /// read of that photo in the gap would see the OLD edit, so none is made or kept.
 const writesInFlight = new Map();
+const writePromises = new Map(); // key -> the writes' promises, for writesSettled
 
 /// Note a write of `path`'s edit until it settles; its answer drops anything
 /// read meanwhile. Returns the promise, so callers keep their own handling.
 function trackWrite(path, promise) {
   const k = peekKey(path);
   writesInFlight.set(k, (writesInFlight.get(k) || 0) + 1);
+  const settled = promise.then(() => {}, () => {});
+  (writePromises.get(k) || writePromises.set(k, new Set()).get(k)).add(settled);
   const done = () => {
     const n = (writesInFlight.get(k) || 1) - 1;
     if (n > 0) writesInFlight.set(k, n);
     else writesInFlight.delete(k);
+    const set = writePromises.get(k);
+    if (set) {
+      set.delete(settled);
+      if (!set.size) writePromises.delete(k);
+    }
     dropPeek(path);
   };
-  promise.then(done, done);
+  settled.then(done);
   return promise;
+}
+
+/// Resolves when every write of `path`'s edit sent so far has settled.
+/// How long an open waits for a save of its photo, and for the re-read after it,
+/// before using the reply as it is. Long enough for a slow drive; ui-smoke sets
+/// it low for its run so fixtures that never answer don't eat its time budget.
+let WRITE_SETTLE_MS = 2000;
+
+/// Bounded: a write that never answers must not hold an open for ever.
+function writesSettled(path, ms = WRITE_SETTLE_MS) {
+  const all = Promise.all([...(writePromises.get(peekKey(path)) || [])]);
+  return Promise.race([all, new Promise((r) => setTimeout(r, ms))]);
 }
 
 const writePending = (path) => writesInFlight.has(peekKey(path));

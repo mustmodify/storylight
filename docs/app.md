@@ -327,8 +327,9 @@ grain — all per-pixel — plus Texture/Clarity/Dehaze/Encrisp, which sample a
 real GPU blur pyramid (`load_image` box-downsamples the working image into a
 mip chain after demosaic; the display shader reads it via `textureSampleLevel`
 at a nonzero LOD as a local-contrast reference) rather than a per-pixel fake.
-Dehaze applies one veil-removal amount across the whole frame; Encrisp is a
-second, adaptive dehaze in the same spirit as the dark-channel prior (He, Sun
+Dehaze applies one rule to every pixel (positive: deepens tones below scene
+white and lifts saturation, no tone is pushed to zero; negative: blends toward a
+veil colour); Encrisp is a second, adaptive dehaze in the same spirit as the dark-channel prior (He, Sun
 & Tang) — it estimates transmission per pixel from the blur pyramid, so a hazy
 patch of the frame gets more correction than a clear patch right next to it,
 without a fixed global setting. Params travel as eleven vec4s in a 176-byte
@@ -386,8 +387,9 @@ a symmetric range or one edge of a one-sided one), not a linear one: fine
 control near the default, coarse near the extremes.
 
 Opening an image from a grouping keeps a back-link: `← grouping`, `‹ n of m ›`,
-arrow keys to step, Esc to return. Develop is only ever entered this way (or
-via `stepDevelop`) — there is no standalone file picker into Develop.
+arrow keys to step, Esc to return. Develop is entered this way, or from a
+Home filler tile: a photo on its own, with a one-frame context (no arrows, Esc
+returns to Home). There is no standalone file picker into Develop.
 
 Opening a photo splits into `Viewport::decode_raw` (the ~800 ms CPU raw decode,
 `Send`, so it can run off-thread) and `load_decoded` (the ~60 ms GPU upload).

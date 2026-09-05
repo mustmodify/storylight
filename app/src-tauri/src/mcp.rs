@@ -368,6 +368,27 @@ fn flag_word(f: i8) -> &'static str {
     }
 }
 
+/// A frame's flag from a `flags_under` map. The map's keys are canonical
+/// (lowercase, forward slashes); a path built with `read_dir` or `Path::join`
+/// mixes separators on Windows, so it is canonicalised before the lookup (#216).
+fn flag_in(flags: &std::collections::BTreeMap<String, i8>, path: &str) -> i8 {
+    flags.get(&pathkey::canon(path)).copied().unwrap_or(0)
+}
+
+/// The flags of every folder `paths` sit in, merged (a sheet may mix folders).
+fn flags_for(cat: &Catalog, paths: &[String]) -> std::collections::BTreeMap<String, i8> {
+    let mut dirs: Vec<String> = paths.iter().filter_map(|p| pathkey::parent(&pathkey::canon(p)).map(str::to_string)).collect();
+    dirs.sort();
+    dirs.dedup();
+    dirs.iter().flat_map(|d| cat.flags_under(d).unwrap_or_default()).collect()
+}
+
+/// The flag of each of `paths`, in order.
+fn sheet_flags(cat: &Catalog, paths: &[String]) -> Vec<i8> {
+    let flags = flags_for(cat, paths);
+    paths.iter().map(|p| flag_in(&flags, p)).collect()
+}
+
 fn list_collections(cat: &Catalog) -> Result<Value, String> {
     let rows = cat.collections_with_ids().map_err(|e| e.to_string())?;
     if rows.is_empty() {
@@ -739,11 +760,8 @@ fn get_sheet(cat: &Catalog, source: SheetSource, tile: u32, count: usize, offset
     };
 
     // Flags come from the catalog so the sheet shows the culling already done.
-    let dir = pathkey::parent(&paths[0]).unwrap_or_default().to_string();
-    let flags = cat.flags_under(&dir).unwrap_or_default();
-    let frames = storylight_library::sheet::frames_from_paths(&paths, &|p: &str| {
-        flags.get(&p.to_ascii_lowercase()).copied().unwrap_or(0)
-    });
+    let flags = flags_for(cat, &paths);
+    let frames = storylight_library::sheet::frames_from_paths(&paths, &|p: &str| flag_in(&flags, p));
     let cols = storylight_library::sheet::default_cols(frames.len());
     let sheet = storylight_library::sheet::render(&frames, &title, tile, cols)
         .map_err(|e| format!("could not render the sheet: {e}"))?;
@@ -824,7 +842,7 @@ fn rank_stack(cat: &Catalog, stack_id: &str, limit: usize) -> Result<Value, Stri
         .zip(pile.paths.iter().zip(pile.files.iter()))
         .map(|(((sharp, exp, con, col, rank), issues), (path, name))| {
             let accept = issues.iter().map(|i| i.score).fold(4.0_f32, f32::min);
-            let flag = flags.get(&path.to_ascii_lowercase()).copied().unwrap_or(0);
+            let flag = flag_in(&flags, path);
             Row { name: name.clone(), rank, sharp, exp, con, col, accept, flag }
         })
         .collect();
@@ -901,7 +919,7 @@ fn get_frame_metrics(cat: &Catalog, collection_id: &str, filenames: &[String]) -
         let issues = storylight_library::frame_issues(&path_str);
         let accept = issues.iter().map(|i| i.score).fold(4.0_f32, f32::min);
         accepts.push(accept);
-        let flag = flags.get(&path_str.to_ascii_lowercase()).copied().unwrap_or(0);
+        let flag = flag_in(&flags, &path_str);
         out.push_str(&format!("{name}\n"));
         out.push_str(&format!(
             "  acceptability {:.1} ({})   rank {:.2} ({})   flag: {}\n",
@@ -990,7 +1008,7 @@ fn list_frames(
     let mut rows: Vec<(String, i8, String)> = Vec::new();
     for p in &files {
         let ps = p.to_string_lossy();
-        let flag = flags.get(&ps.to_ascii_lowercase()).copied().unwrap_or(0);
+        let flag = flag_in(&flags, &ps);
         if let Some(w) = flag_filter {
             if flag != w {
                 continue;
@@ -1061,6 +1079,63 @@ fn get_crop(cat: &Catalog, collection_id: &str, filename: &str, x: f32, y: f32, 
     ]}))
 }
 
+/// An absolute, plain spelling of `p` (no `\?\` prefix) without touching the disk.
+fn plain_absolute(p: &std::path::Path) -> String {
+    let abs = std::path::absolute(p).unwrap_or_else(|_| p.to_path_buf());
+    let s = abs.to_string_lossy().into_owned();
+    s.strip_prefix(r"\\?\").map(str::to_string).unwrap_or(s)
+}
+
+/// render_frames writes files the assistant chose a folder for; that folder must
+/// not be one where photos live, or a re-encode could replace an original (a
+/// JPEG, or the JPEG half of a RAW+JPEG pair). Refused: any registered
+/// collection, and the library root, with everything under them.
+fn refuse_library_dir(cat: &Catalog, out: &std::path::Path) -> Result<(), String> {
+    let here = plain_absolute(out);
+    let mut homes: Vec<String> = cat.collections_with_ids().unwrap_or_default().into_iter().map(|(_, p, _)| p).collect();
+    let root = cat.settings().library_root;
+    if !root.trim().is_empty() {
+        homes.push(root);
+    }
+    for home in homes {
+        if pathkey::canon(&here) == pathkey::canon(&home) || pathkey::is_under(&here, &home) {
+            return Err(format!(
+                "out_dir {} is inside the photo library ({}). Choose a folder outside the library, or leave out_dir out for a temporary one: rendering here could replace an original.",
+                pathkey::display(&here),
+                pathkey::display(&home)
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Write `bytes` as `<stem>.jpg` in `dir` without replacing anything: when the
+/// name is taken (the filesystem decides, so IMG_1.JPG counts as IMG_1.jpg on
+/// NTFS) the next free `<stem>-2.jpg`, `-3`, ... is used. A write that fails
+/// leaves no half file behind.
+fn write_new_jpeg(dir: &std::path::Path, stem: &str, bytes: &[u8]) -> std::io::Result<std::path::PathBuf> {
+    use std::io::Write;
+    for n in 1u32.. {
+        let name = if n == 1 { format!("{stem}.jpg") } else { format!("{stem}-{n}.jpg") };
+        let dest = dir.join(name);
+        match std::fs::OpenOptions::new().write(true).create_new(true).open(&dest) {
+            Ok(mut f) => {
+                return match f.write_all(bytes).and_then(|_| f.flush()) {
+                    Ok(()) => Ok(dest),
+                    Err(e) => {
+                        drop(f);
+                        let _ = std::fs::remove_file(&dest);
+                        Err(e)
+                    }
+                };
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e),
+        }
+    }
+    unreachable!()
+}
+
 /// Export named frames as oriented JPEGs at a chosen long edge into a directory,
 /// returning the written paths. The one RPC-shaped tool here: "render at this
 /// size" has no resource behind it. Writes files (never the catalog), so it keeps
@@ -1115,6 +1190,7 @@ fn render_frames(
                 .to_string(),
         ),
     };
+    refuse_library_dir(cat, &out)?;
     let out_str = out.to_string_lossy().into_owned();
     std::fs::create_dir_all(&out).map_err(|e| format!("could not create {}: {e}", pathkey::display(&out_str)))?;
 
@@ -1131,9 +1207,8 @@ fn render_frames(
                     .file_stem()
                     .map(|s| s.to_string_lossy().into_owned())
                     .unwrap_or_else(|| name.clone());
-                let dest = out.join(format!("{stem}.jpg"));
-                match std::fs::write(&dest, &bytes) {
-                    Ok(()) => written.push((dest.to_string_lossy().into_owned(), bytes.len())),
+                match write_new_jpeg(&out, &stem, &bytes) {
+                    Ok(dest) => written.push((dest.to_string_lossy().into_owned(), bytes.len())),
                     Err(e) => failed.push((name.clone(), format!("write failed: {e}"))),
                 }
             }
@@ -1708,6 +1783,96 @@ mod tests {
         let r = respond(&msg, ctx).unwrap();
         let res = &r["result"];
         (res["content"][0]["text"].as_str().unwrap_or("").to_string(), res["isError"] == json!(true))
+    }
+
+    /// What render_frames may write, and where: never into a collection or the
+    /// library root, never over a file that is already there, and one frame per
+    /// output name even when two frames share a stem.
+    #[test]
+    fn render_frames_never_overwrites_and_stays_out_of_the_library() {
+        let root = std::env::temp_dir().join(format!("sl-mcp-render-out-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let coll = root.join("lib").join("shoot");
+        let out = root.join("elsewhere");
+        std::fs::create_dir_all(&coll).unwrap();
+        std::fs::create_dir_all(&out).unwrap();
+        std::env::set_var("LOCALAPPDATA", root.join("cache"));
+        let pic = |v: u8| image::RgbImage::from_fn(64, 48, |x, y| image::Rgb([v, (x * 3) as u8, (y * 4) as u8]));
+        pic(10).save(coll.join("a.jpg")).unwrap(); // a JPEG original
+        pic(20).save(coll.join("a.png")).unwrap(); // same stem
+        pic(30).save(coll.join("x.png")).unwrap();
+        std::fs::write(out.join("x.jpg"), b"keep me").unwrap(); // a file already in the output folder
+        let original = std::fs::read(coll.join("a.jpg")).unwrap();
+
+        let cat = Arc::new(Catalog::open_at(&root.join("t.slcat"), None, None).unwrap().0);
+        cat.collection_add(&pathkey::canon_keep_case(&coll.to_string_lossy()), "Shoot", "registered").unwrap();
+        let mut settings = cat.settings();
+        settings.library_root = root.join("lib").to_string_lossy().into_owned();
+        cat.save_settings(&settings).unwrap();
+        let (cid, ..) = cat.collections_with_ids().unwrap().into_iter().next().unwrap();
+        let ctx = McpCtx { catalog: cat.clone(), screen: Default::default() };
+        let render = |files: Value, dir: &std::path::Path| {
+            call(&ctx, "render_frames", json!({"collection_id": cid, "filenames": files, "out_dir": dir.to_string_lossy()}))
+        };
+
+        // Into the collection itself, or anywhere in the library: refused, nothing touched.
+        let (t, e) = render(json!(["x.png"]), &coll);
+        assert!(e && t.contains("library"), "an output folder inside a collection is refused: {t}");
+        let (t, e) = render(json!(["x.png"]), &root.join("lib").join("new-folder"));
+        assert!(e && t.contains("library"), "...and so is one anywhere under the library root: {t}");
+        assert_eq!(std::fs::read(coll.join("a.jpg")).unwrap(), original, "the original JPEG is untouched");
+        assert!(!root.join("lib").join("new-folder").exists(), "no folder was made in the library");
+
+        // Outside the library: a file already there is kept, and the new one gets a suffix.
+        let (t, e) = render(json!(["x.png"]), &out);
+        assert!(!e, "{t}");
+        assert_eq!(std::fs::read(out.join("x.jpg")).unwrap(), b"keep me", "an existing file is not overwritten");
+        assert!(out.join("x-2.jpg").exists(), "the render got the next free name: {t}");
+
+        // Two frames with one stem: two files, both listed.
+        let (t, e) = render(json!(["a.jpg", "a.png"]), &out);
+        assert!(!e, "{t}");
+        assert!(out.join("a.jpg").exists() && out.join("a-2.jpg").exists(), "same-stem frames do not replace each other: {t}");
+        assert_eq!(t.matches("a.jpg").count() + t.matches("a-2.jpg").count(), 2, "the reply names two different files: {t}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Flags are found whatever the spelling of the frame's path: separators,
+    /// case, a sheet that mixes folders.
+    #[test]
+    fn flags_show_in_the_listing_the_metrics_and_the_sheet_whatever_the_path_spelling() {
+        let root = std::env::temp_dir().join(format!("sl-mcp-flags-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let coll = root.join("Shoot");
+        std::fs::create_dir_all(&coll).unwrap();
+        std::env::set_var("LOCALAPPDATA", root.join("cache"));
+        for (f, v) in [("A.png", 90u8), ("b.png", 140)] {
+            image::RgbImage::from_fn(64, 48, |x, y| image::Rgb([v, (x * 3) as u8, (y * 4) as u8])).save(coll.join(f)).unwrap();
+        }
+        let cat = Arc::new(Catalog::open_at(&root.join("t.slcat"), None, None).unwrap().0);
+        cat.collection_add(&pathkey::canon_keep_case(&coll.to_string_lossy()), "Shoot", "registered").unwrap();
+        let (cid, ..) = cat.collections_with_ids().unwrap().into_iter().next().unwrap();
+        let ctx = McpCtx { catalog: cat.clone(), screen: Default::default() };
+        // Flagged the way the app does it: by the canonical key.
+        cat.set_flag(&pathkey::canon(&coll.join("A.png").to_string_lossy()), 1, Actor::User, SeqId::next()).unwrap();
+        cat.set_flag(&pathkey::canon(&coll.join("b.png").to_string_lossy()), -1, Actor::User, SeqId::next()).unwrap();
+
+        let (t, e) = call(&ctx, "list_frames", json!({"collection_id": cid, "flag": "pick"}));
+        assert!(!e, "{t}");
+        assert!(t.contains("A.png | pick"), "the pick is listed as a pick: {t}");
+        assert!(!t.contains("b.png"), "a filter on picks leaves the reject out: {t}");
+        let (t, _) = call(&ctx, "list_frames", json!({"collection_id": cid}));
+        assert!(t.contains("A.png | pick") && t.contains("b.png | reject"), "both flags show without a filter: {t}");
+
+        let (t, e) = call(&ctx, "get_frame_metrics", json!({"collection_id": cid, "filenames": ["A.png", "b.png"]}));
+        assert!(!e, "{t}");
+        assert!(t.contains("flag: pick") && t.contains("flag: reject"), "the metrics carry the flags: {t}");
+
+        // The sheet's tiles are drawn with their marks (get_sheet in sample mode).
+        let dir = coll.to_string_lossy().into_owned();
+        let paths: Vec<String> = ["A.png", "b.png"].iter().map(|f| format!("{dir}/{f}")).collect();
+        assert_eq!(sheet_flags(&cat, &paths), vec![1, -1], "the sheet reads each frame's flag");
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     /// `get_frame_analysis` returns the grouped report for a real frame: the

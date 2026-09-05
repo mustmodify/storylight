@@ -487,14 +487,28 @@ function wireAddCollection() {
 // completion in the background and banks the fingerprint cache.
 let scanGen = 0;
 let scanActive = false;
+
+/// A Map keyed by a folder path, where every spelling of the path is one key:
+/// slashes either way, any case, a trailing slash or not. A collection's path
+/// reaches the UI in several spellings (Import: backslashed keep-case; Home:
+/// lowercase canonical; the Library root: forward-slash keep-case) (#214).
+class PathMap extends Map {
+  static key(path) {
+    return String(path || "").replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
+  }
+  get(path) { return super.get(PathMap.key(path)); }
+  set(path, value) { return super.set(PathMap.key(path), value); }
+  has(path) { return super.has(PathMap.key(path)); }
+  delete(path) { return super.delete(PathMap.key(path)); }
+}
 // Last piles seen per collection path, so re-entering a collection shows them
 // immediately instead of a blank "Grouping 0/N" while it re-scans. Updated on
 // every partial and on completion.
-const groupingsCache = new Map();
+const groupingsCache = new PathMap();
 // Scans currently running, path -> generation. Re-entering a collection whose
 // scan is still going re-adopts that generation instead of starting a second,
 // competing scan (which starved the first and left the grid stuck at 0).
-const inflightScans = new Map();
+const inflightScans = new PathMap();
 
 function libraryCrumbs(c) {
   $("library-crumbs").innerHTML =
@@ -722,6 +736,10 @@ async function sendOrder(path, list) {
   }
 }
 
+/// The frame whose pile a visit to a collection wants opened, by collection path,
+/// until the first pile holding it is seen.
+const pendingFocus = new PathMap();
+
 /// `focusFrame`, if given (a filename), opens that frame's stack drawer as
 /// soon as the scan resolves — the Home "pile" tile uses this so clicking a
 /// stack there jumps straight to it instead of landing on the collection root.
@@ -762,6 +780,7 @@ async function enterCollection(c, focusFrame) {
       groupings = cached;
       renderCollection();
     } else {
+      groupings = []; // none known for THIS collection: the last one's piles are not its own
       $("library-body").innerHTML = scanProgressHtml(c.count);
     }
   };
@@ -769,12 +788,17 @@ async function enterCollection(c, focusFrame) {
   // Open the focus pile's drawer, once. expandStack toggles, so asking again
   // after the scan would shut the drawer the first call opened (#218); the
   // request is consumed by the first pile that matches.
-  let focus = focusFrame;
+  // The request is kept per collection, not in this call: a scan that is still
+  // running belongs to an EARLIER visit, and the handler that sees its piles is
+  // that visit's, so a later visit's request must be findable from there (#491).
+  if (focusFrame) pendingFocus.set(c.path, focusFrame);
+  else pendingFocus.delete(c.path);
   const focusPile = () => {
+    const focus = pendingFocus.get(c.path);
     if (!focus) return;
     const g = groupings.find((x) => x.frames.some((f) => f.filename === focus));
     if (!g) return;
-    focus = null;
+    pendingFocus.delete(c.path);
     const stackEl = document.querySelector(`.grouping[data-key="${CSS.escape(g.key)}"] .stack`);
     expandStack(g, stackEl);
   };
@@ -3149,6 +3173,18 @@ async function openInDevelop(path, grouping) {
       frames: grouping.frames,
       index: Math.max(0, grouping.frames.findIndex((f) => f.path === path)),
     };
+  } else {
+    // A photo opened on its own gets its own one-frame context: its title, Info
+    // card, arrows, decode-ahead, Esc target and Analysis photo all refer to it
+    // (#212).
+    developContext = {
+      collection: null,
+      key: null,
+      title: "This photo",
+      frames: [{ path, filename: path.split(/[\\/]/).pop() }],
+      index: 0,
+      home: true, // it came from Home, so Esc and Back go back there
+    };
   }
   showView("develop");
   renderDevelopNav();
@@ -3197,8 +3233,27 @@ async function loadDevelopPhoto(path) {
     if (path === currentDevelopPath && statsEl.textContent === "Decoding…") statsEl.textContent = "Still opening…";
   }, OPEN_SLOW_MS);
   try {
-    const res = await invoke("open_image", { path });
+    let res = await invoke("open_image", { path });
     if (path !== currentDevelopPath) return; // user moved on while this was decoding
+    // The backend read this photo's edit (and drew it) possibly before a save of
+    // it, sent as we arrowed away and back, had been written (#505). Wait for the
+    // write, read the edit again, and render it over that picture.
+    if (writePending(path)) {
+      await writesSettled(path);
+      if (path !== currentDevelopPath) return;
+      // Bounded like the wait: a read that never answers must not hold the open.
+      const fresh = await Promise.race([
+        invoke("develop_peek", { path }).catch(() => undefined),
+        new Promise((r) => setTimeout(() => r(undefined), WRITE_SETTLE_MS)),
+      ]);
+      if (path !== currentDevelopPath) return;
+      if (fresh !== undefined) {
+        if (!developEditLoaded) applyPeekedEdit(fresh);
+        else if (!touchedBeforePicture) applyDevelop(fresh);
+        res = { ...res, edit: fresh };
+        touchedBeforePicture = true; // the picture was drawn from the old edit
+      }
+    }
     noteProfile(res);
     applyOpenReply(res);
     slog(`open ${path.split(/[\\/]/).pop()}: picture ready after ${(performance.now() - t0).toFixed(0)} ms`);
@@ -3265,6 +3320,7 @@ function renderDevelopNav() {
 /// the mouse Back button all land here).
 function backToGrouping() {
   if (!developContext) return;
+  if (developContext.home) { showHome(); return; }
   openCollection = developContext.collection;
   openGrouping = developContext.key;
   showLibrary();
@@ -3274,6 +3330,7 @@ function backToGrouping() {
 /// context, so the collection grid is what shows.
 function backToCollection() {
   if (!developContext) return;
+  if (developContext.home) { showHome(); return; }
   openCollection = developContext.collection;
   openGrouping = null;
   showLibrary();
@@ -3281,6 +3338,8 @@ function backToCollection() {
 
 async function stepDevelop(delta) {
   if (!developContext) return;
+  clearTimeout(heldStepTimer); // a step now supersedes a held key's pending open
+  heldStepTimer = null;
   const next = developContext.index + delta;
   if (next < 0 || next >= developContext.frames.length) return;
   developContext.index = next;
@@ -3288,6 +3347,28 @@ async function stepDevelop(delta) {
   invoke("record_recent_photo", { path: frame.path }).catch(() => {});
   renderDevelopNav();
   await loadDevelopPhoto(frame.path);
+}
+
+/// A held arrow key (a key repeat) moves the position and the nav at once, and
+/// opens a frame only when the key has been quiet for HELD_STEP_MS, so holding
+/// never queues decodes for the frames it passes (#227).
+const HELD_STEP_MS = 150;
+let heldStepTimer = null;
+function stepDevelopHeld(delta) {
+  if (!developContext) return;
+  const next = developContext.index + delta;
+  if (next < 0 || next >= developContext.frames.length) return;
+  developContext.index = next;
+  renderDevelopNav();
+  clearTimeout(heldStepTimer);
+  heldStepTimer = setTimeout(() => {
+    heldStepTimer = null;
+    if (!developContext) return;
+    const frame = developContext.frames[developContext.index];
+    if (!frame || frame.path === currentDevelopPath) return;
+    invoke("record_recent_photo", { path: frame.path }).catch(() => {});
+    loadDevelopPhoto(frame.path);
+  }, HELD_STEP_MS);
 }
 
 /// Decode-ahead (#128): ask the backend to background-decode the frames on
@@ -3323,8 +3404,9 @@ document.addEventListener("mouseover", (e) => {
 window.addEventListener("keydown", (e) => {
   if (!views.develop.classList.contains("active") || !developContext) return;
   if (e.target.matches("input, textarea")) return;
-  if (e.key === "ArrowLeft") { e.preventDefault(); stepDevelop(-1); }
-  else if (e.key === "ArrowRight") { e.preventDefault(); stepDevelop(1); }
+  const step = e.repeat ? stepDevelopHeld : stepDevelop;
+  if (e.key === "ArrowLeft") { e.preventDefault(); step(-1); }
+  else if (e.key === "ArrowRight") { e.preventDefault(); step(1); }
   else if (e.key === "Escape") { e.preventDefault(); backToGrouping(); }
 });
 
