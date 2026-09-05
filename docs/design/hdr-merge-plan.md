@@ -1,6 +1,6 @@
 # HDR merge — implementation plan (work order for the dev agent)
 
-**Status:** v1 (2026-09-05). Written by the design agent for the implementing
+**Status:** v1.1 (2026-09-05; v1 plus the Code Reviewer's seven points). Written by the design agent for the implementing
 agent. The *design* is @docs/design/hdr-merge.md (read it first; this document
 does not repeat it) and @docs/SPEC.md §8. This document says **what to build,
 in what order, in which files, and how we will know each step is done.** Where
@@ -21,7 +21,7 @@ Lightroom `_T1A5937-HDR.dng`-style merged DNG in the folder's parent shoot).
 
 | # | Decision | Consequence |
 |---|---|---|
-| D1 | **Undo of a merge removes the entire merge**: the output file is deleted (or moved to the app's trash if one exists), its catalog rows and recipe go with it, the stack loses the member. Redo re-runs the merge from the recipe. | WP4; the merge is one history entry, not a chain of region edits followed by a "create file" step. Region edits *inside* the merge screen are their own undoable entries while the screen is open. |
+| D1 | **Undo of a merge removes the entire merge**: the output file goes to the **Recycle Bin** (never a permanent delete: the file is in JW's library), its catalog rows and recipe go with it, the stack loses the member. If the Recycle Bin move cannot be made (a network share, for instance) the undo **warns first and does not delete**; the rows and recipe are still removed only after the user confirms. Redo re-runs the merge from the recipe. | WP4; the merge is one history entry, not a chain of region edits followed by a "create file" step. Region edits *inside* the merge screen are their own undoable entries while the screen is open. `history.rs` gets a Recycle-Bin-unavailable test. |
 | D2 | **Refine Region splits into 5 or fewer pieces**, along existing tile boundaries. A region with ≤1 tile cannot be refined (control disabled, with the reason). Splitting alone must not change the output: children inherit the parent's settings. | WP4 (editor). |
 | D3 | **Include has an observable floor.** Include means "this source participates wherever its pixels are usable", with a guaranteed minimum share (engine constant, start at 15% of the usable weight budget at each pixel where the source is usable; document the constant). It is never 100%, never a fixed user percentage. The sidebar shows the resulting typical share so the user can see Include did something. Where the source is unusable (clipped/ghosted) Include does nothing and the sidebar says so. | WP4; closes the "Include computes to 0.3% and looks identical to Auto" hole. |
 | D4 | **Upgrade rawler 0.6 → 0.8.0 first.** Measured 2026-09-05: a minimal decode-one-raw release exe goes 4.67 MB → 6.81 MB (+2.1 MB, jxl-oxide); 0.8 drops tokio/futures/async-trait (143 → 127 crates). JW: size is acceptable; dev caches, regressions and "prod" are non-concerns at this stage. | WP1. Also the only path to (a) reading Lightroom's JPEG-XL HDR DNGs and (b) opening our own float DNG in Storylight — the spike's acceptance test (WP3 step 4) depends on it. |
@@ -31,7 +31,7 @@ Lightroom `_T1A5937-HDR.dng`-style merged DNG in the folder's parent shoot).
 ## Order and sizing
 
 ```
-WP0  land the uncommitted bracket/stack work, remove fuseBrackets      ~½ day
+WP0  land the bracket/stack work already on wt/hdr, remove fuseBrackets ~½ day
 WP1  rawler 0.8.0 upgrade; Lightroom HDR DNG becomes readable           ~1 day
 WP2  bracket-aware clustering (Phase 1 of hdr-merge.md §6)             ~2 days
 WP3  engine spike: align 3 raws → float DNG, time-boxed                 3 days, hard stop
@@ -47,18 +47,18 @@ designed.
 
 ## WP0 — Land what exists; remove the stopgap
 
-**Why.** Seven files of bracket/stack-view work sit uncommitted in the main
-checkout (`git status`: `library_cmds.rs`, `main.rs`, `crates/library/src/lib.rs`,
-`ui/index.html`, `ui/library.js`, new `crates/library/src/brackets.rs`, new
-`docs/design/hdr-merge.md`). CONTRIBUTING §1 forbids that. `fuseBrackets`
-(ui/library.js ~205) chains draft stacks that share a bracket: measured on
-Juniper Picnic 91 it turns 41 capped stacks into 3 stacks of 4, 20 and 137.
+**Why.** The bracket/stack-view work (`library_cmds.rs`, `main.rs`,
+`crates/library/src/lib.rs`, `ui/index.html`, `ui/library.js`, new
+`crates/library/src/brackets.rs`, `docs/design/hdr-merge.md`) is committed but
+unreviewed, unbuilt and unstaged. `fuseBrackets` (ui/library.js ~205) chains
+draft stacks that share a bracket: measured on Juniper Picnic 91 it turns 41
+capped stacks into 3 stacks of 4, 20 and 137.
 
 **Steps.**
-1. `.\scripts\worktree.ps1 new brackets` → `C:\Users\jw\storylight-wt\brackets`
-   on `wt/brackets`. Move the seven files' changes there (`git stash` in main →
-   `git stash apply` in the worktree, or `git diff > patch; git apply`). Leave
-   main clean. Verify `git -C C:\Users\jw\storylight status` shows nothing.
+1. **The work is already in a worktree**: `C:\Users\jw\storylight-wt\hdr`,
+   branch `wt/hdr` (snapshot a6801aa, plan b92b23c). Main is clean. Work
+   there; do **not** stash in main or create a second branch. Claim #513, take
+   the build lease (CONTRIBUTING §2).
 2. Delete `fuseBrackets` and its three call sites (`loadBrackets`,
    `renderCollectionLive` ~1095, `renderCollection` ~1553). Keep `loadBrackets`,
    `bracketMap`, `bracketOf`, `isIgnored`, `pileSheets`' bracket cover,
@@ -70,9 +70,9 @@ Juniper Picnic 91 it turns 41 capped stacks into 3 stacks of 4, 20 and 137.
    cap tests must pass). `node --check ui/library.js`. Build, open Sunrise July
    30, confirm: stacks ≤12 again, badge still shows in an open stack, cover is
    the mid-exposure raw where a whole set is in one stack.
-5. Commit on `wt/brackets` with the message body explaining what fuseBrackets
-   did and why it is gone. Land via the project's staging flow (CONTRIBUTING
-   §1 "Landing through staging").
+5. Commit on `wt/hdr` with the message body explaining what fuseBrackets did
+   and why it is gone. Stage and send the Code Reviewer "STAGED wt/hdr = <sha>"
+   with what was verified and how (CONTRIBUTING §1 "Landing through staging").
 
 **Accept.** Main checkout clean; tests green; no stack over 12 on Sunrise July
 30; no reference to `fuseBrackets` remains (`grep -rn fuseBrackets ui/` empty).
@@ -99,6 +99,18 @@ unchanged, adds `jxl-oxide`, `memmap2`, `num`, `zerocopy`; its DNG writer
 3. `cargo test -j 2 --no-fail-fast --workspace`. Compare the failure list with
    main's *before* the bump (run it on main first; the project has known
    pre-existing failures — do not attribute them to the upgrade).
+3b. **Decode equivalence and cache safety.** Every cache keyed on decode
+   output (thumbnail cache, the signature/fingerprint cache, sharpness and
+   quality `analysis` records, the decode-ahead) would silently mix 0.6 and
+   0.8 results if the decoders differ, and a changed signature can regroup an
+   existing collection. Before the bump, dump the decoded sensor plane (or a
+   fixed downsample of it) and the embedded thumbnail for ~20 CR3s from
+   Juniper Picnic 91, one CR2, one JPG; after the bump, decode again and report
+   max and mean absolute difference per file. **Identical** → nothing else.
+   **Not identical** → bump the decoder version in the signature-cache key,
+   the thumbnail-cache key and the analysis record version (`analysis.rs`
+   `v` field; see its migration tests), and state in the PR what gets
+   re-measured and roughly how long it takes on Sunrise.
 4. Decode checks, in `crates/ingest/examples/dng_sweep.rs` or a new tiny example:
    - every `.CR3` in Juniper Picnic 91 still decodes (dims and orientation equal
      the catalog's stored values);
@@ -117,10 +129,17 @@ unchanged, adds `jxl-oxide`, `memmap2`, `num`, `zerocopy`; its DNG writer
    Develop and the contact sheet still work on CR3 and JPG. If the Lightroom
    DNG decodes, confirm it gets a thumbnail (today it is a grey tile) and that
    `orientation_of` (`crates/ingest/src/lib.rs:563`) no longer marks it bad.
+   **Also run an import**: the ingest copy/verify and delete-from-card paths
+   use rawler for thumbnails and orientation. Import a few CR3+JPG from a
+   folder standing in for a card to a temp destination; confirm the import
+   grid's thumbnails are oriented, verify passes, and (on the temp copy only)
+   the delete-after-verify path still works.
 
 **Accept.** Workspace builds with `--all-targets`; test failures ⊆ main's;
-every CR3 decodes as before; a written verdict on the Lightroom DNG (decodes /
-does not, with error); exe size delta recorded.
+every CR3 decodes as before; decode-difference table from 3b with the cache
+version bumps it implied (or "identical"); import check done; a written
+verdict on the Lightroom DNG (decodes / does not, with error); exe size delta
+recorded.
 
 ---
 
@@ -148,6 +167,16 @@ hdr-merge.md §6).**
    on Sunrise (161 files) and state the number. If it exceeds ~1 ms/file on a
    warm cache, cache `ExifFacts` next to the signature in the on-disk
    signature cache (`cached_signature`, keyed by path+mtime+len already).
+   The read runs **inside the existing fingerprint task** on the index pool,
+   never on a command's window thread (CONTRIBUTING §6b).
+   **Say whether the signature cache key changes.** If the epoch is stored
+   with the cached signature, an old cache would keep serving mtime epochs;
+   either the epoch is not cached (re-read each scan) or the cache entry gets
+   a version and old entries are refreshed. State which.
+   **This changes time order for every collection, not just bracketed ones**:
+   `Frame.epoch` is what `cluster_items` sorts by and gaps are measured on, so
+   draft piles re-form on the next scan, and anything keyed on epoch (held or
+   stored orders) may shift. See the acceptance line below.
 2. **Detect before clustering.** At the top of `cluster_items`, build
    `brackets::Shot`s from the items and call `brackets::detect(&shots, 2, 1.0)`
    (the same constants `library_brackets` uses — pull them into one `pub const`
@@ -202,7 +231,11 @@ hdr-merge.md §6).**
 the `library_groupings` payload); every stack cover is a Base; stack sizes in
 files are multiples consistent with ≤12 units; a cold first open (delete the
 collection's catalog rows first) groups correctly before the EXIF pass finishes;
-the scan's total time within 10% of before (state both numbers).
+the scan's total time within 10% of before (state both numbers). **On two
+existing non-bracket collections** (JW's choice; otherwise two of the largest
+in the catalog): pile count and membership before and after, with an
+explanation of every difference (expected: JPGs written after their raws move
+next to them; a camera-clock vs file-copy skew may change gaps).
 
 ---
 
@@ -223,11 +256,13 @@ sets from the same folder, chosen for motion (water, leaves) and for blown sky.
    `rawler::decode_file`). Black/white levels and WB from the raw metadata.
 2. **Exposure normalise in linear sensor space**: scale each frame by
    `2^(ev_base − ev_frame)` using `rawcheck::ev100` (shutter × aperture × ISO).
-   ISO must enter exactly once — check whether the R5 CR3 data is already
-   ISO-gained (it is; rawler returns the sensor values as recorded, so ISO
-   is part of what makes the frame brighter and must be in the normalisation).
-   Verify: after normalisation, the median of unclipped mid-grey pixels agrees
-   across frames within 0.1 EV. Print the three numbers.
+   ISO must enter exactly once. **Hypothesis to verify, not a given:** the R5
+   CR3 sensor values rawler returns are already ISO-gained (so ISO belongs in
+   the normalisation). Test it: after normalisation, the median of unclipped
+   mid-grey pixels must agree across frames within 0.1 EV; if a set with
+   varying ISO fails that while a fixed-ISO set passes, the hypothesis is
+   wrong and ISO is being counted twice. Print the three numbers per set and
+   state the verdict.
 3. **Align** on a demosaiced luminance proxy (half-size superpixel demosaic is
    fine for alignment): translation only, median-threshold-bitmap (SPEC H-3),
    Base is the reference. Report the shift per wing in pixels. If any shift
@@ -244,8 +279,13 @@ sets from the same folder, chosen for motion (water, leaves) and for blown sky.
    the Develop pipeline demosaic as usual; prefer CFA if the writer supports a
    float CFA — check, and say). Carry over EXIF (make, model, lens, Base's
    capture time, GPS if present) and the colour matrices from Base. Name it
-   `<Base stem>-SL-HDR.dng` next to the sources (never `-HDR.dng`: that is
-   Lightroom's name and we never overwrite it; if the name exists, append `-2`).
+   `<Base stem>-SL-HDR.dng` (never `-HDR.dng`: that is Lightroom's name and we
+   never overwrite it; if the name exists, append `-2`). **The spike writes to
+   a scratch folder outside the library** (a path argument, default under the
+   scratchpad/temp dir): tools never write into a collection (#207), and a
+   spike that leaves DNGs in Juniper Picnic 91 is a cleanup JW did not ask for.
+   Writing next to the sources is a WP4 decision, taken together with the
+   auto-stack.
 6. **Verify**: open in Storylight (thumbnail, Develop); open in RawTherapee or
    darktable; A/B against the camera's `_T1A5814.JPG` and, if present, a
    Lightroom merge of the same set. Report: dynamic range gained (stops of
@@ -280,15 +320,20 @@ left/top layout switch (±10% of the breakpoint). Before any merge: previews +
 one **Merge HDR** button, nothing computed.
 
 **4b Automatic.** Merge runs as a user-initiated task at **normal** priority
-(not the chore pool; see @docs/design/task-system.md §7), with progress and
-cancel. Result = **Baseline** (immutable for the session). Views: Photo,
-Problems overlay, Compare (Baseline vs camera JPG, labelled "Camera's HDR JPG
-(tone-mapped reference, not an input)"). Save → full-res float DNG via the WP3
-path, named as in WP3 step 5, auto-stacked with its sources (SPEC H-7). **One
-history entry** `hdr/merge`; undo per D1 deletes the file and rows; redo
-re-runs from the recipe. Register the topic in `app/src-tauri/src/mutations/`
-alongside `flag/set`; `history.rs` tests get an undo-deletes-the-output case
-and an undo-after-the-output-was-moved conflict case (mirror
+(not the chore pool; see @docs/design/task-system.md §7). Progress and cancel
+go through the task system and messages (@docs/design/messaging.md); **no
+waiting call on the window thread** (CONTRIBUTING §6b) — the command returns
+a task id and the UI follows progress events. Result = **Baseline** (immutable
+for the session). Views: Photo, Problems overlay, Compare (Baseline vs camera
+JPG, labelled "Camera's HDR JPG (tone-mapped reference, not an input)"). Save →
+full-res float DNG via the WP3 path, named as in WP3 step 5, written next to
+the sources (decided here, with the auto-stack: SPEC H-7). **One history
+entry** `hdr/merge`; undo per D1 moves the file to the Recycle Bin and removes
+rows and recipe, warning first (and not deleting) when the Recycle Bin is
+unavailable; redo re-runs from the recipe. Register the topic in
+`app/src-tauri/src/mutations/` alongside `flag/set`; `history.rs` tests get:
+undo-moves-the-output-to-the-bin, undo-with-Recycle-Bin-unavailable warns and
+leaves the file, and undo-after-the-output-was-moved is a conflict (mirror
 `undoing_a_dissolve_after_a_member_moved_is_a_conflict_not_a_ghost`).
 
 **4c Eligibility.** Segmentation of the aligned, exposure-normalised stack
