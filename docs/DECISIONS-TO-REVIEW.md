@@ -13,21 +13,6 @@ This is a queue, not a log.
 
 ## Decided by a session, for JW to review
 
-- **Develop slider rulings** (slider-fixer session, 2026-08-30). **DECIDED**
-  (JW, 2026-08-30, relayed by the Code Reviewer session, which numbered the
-  questions 21 to 24; not heard directly by the session that records this).
-  JW's words, as relayed: *"21. mirror; 22: A and B are fine. I guess B. 24:
-  much stronger; 23: keep, though you might change it to like 40% in the first
-  three quarters."* Applied as: (21) Contrast below 0 is the mirror of the
-  positive side, `k = 1 / (1 - contrast)`, so -100 is `k = 0.5` and a saved
-  negative-Contrast edit renders less flat than before (`contrast_exponent` in
-  `pipeline_common.wgsl`, #366); (22) positive Dehaze uses variant B,
-  `dehaze_relative_veil` (variant A, `dehaze_contrast_led`, stays in the file,
-  #364); (23) the +-100 sliders keep the gamma curve but less steeply, so the
-  stretch that gave +-25 gives about +-40 (`CURVE_GAMMA` in `ui/develop.js`,
-  centred rows only, #489); (24) Texture is made much stronger (#489). Reverse:
-  each is one constant or one call, named above.
-
 - **`ingest_relink` runs off the window thread** (audit-fixer session,
   2026-08-30). It was on the synchronous list for "catalog write, order
   matters", but it now looks up the event's card (a probe of every lettered
@@ -63,13 +48,33 @@ This is a queue, not a log.
   session): *"why can't we do both?"* Moves out of one source now run one at a
   time in the order asked (a FIFO tokio mutex per source; waiting is an
   `await`, no parked thread). Photos the move before it took are left out and
-  the alert says how many; a move still waiting when the app exits is lost,
-  logged only. Code: `move_in_turn`, `take_turn` in
+  the alert says how many. JW, on what happens at exit (2026-08-30, relayed
+  by the Code Reviewer session): *"Put up a 'haven't finished moving photos.
+  Quit anyway?'"* So closing the window while a move is running or waiting
+  asks that question; Yes quits (queued moves are dropped and logged, a
+  running one is handled by the Exit drain as before), No stays open. Being
+  built. Code: `move_in_turn`, `take_turn` in
   `app/src-tauri/src/library_cmds.rs`. Reverse: refuse it again with a
   try-lock.
-  `try_lock_source` (`app/src-tauri/src/library_cmds.rs`).
 
 ## JW's own decisions, relayed by sessions (2026-08-23) — recorded, being built
+
+- **Develop slider rulings** (JW, 2026-08-30, relayed by the Code Reviewer session, which numbered the
+  questions 21 to 24; not heard directly by the session that records this).
+  JW's words, as relayed: *"21. mirror; 22: A and B are fine. I guess B. 24:
+  much stronger; 23: keep, though you might change it to like 40% in the first
+  three quarters."* Applied as: (21) Contrast below 0 is the mirror of the
+  positive side, `k = 1 / (1 - contrast)`, so -100 is `k = 0.5` and a saved
+  negative-Contrast edit renders less flat than before (`contrast_exponent` in
+  `pipeline_common.wgsl`, #366); (22) positive Dehaze uses variant B,
+  `dehaze_relative_veil` (variant A, `dehaze_contrast_led`, stays in the file,
+  #364); (23) the +-100 sliders keep the gamma curve but less steeply
+  (`CURVE_GAMMA` in `ui/develop.js`, centred rows only, #489). **The reading
+  of "like 40% in the first three quarters" is the Code Reviewer's, not JW's:**
+  that the stretch which gives +-25 today (the middle HALF of the travel; the
+  reviewer first told JW it was the first three quarters, which was wrong)
+  should give about +-40, so gamma about 1.32. JW can correct it here; (24) Texture is made much stronger (#489). Reverse:
+  each is one constant or one call, named above.
 
 - **How work is sent, in JW's order of preference** (JW, 2026-08-29, relayed
   by render-prep): *"I'm ok with this but my preference is (a) send and forget
