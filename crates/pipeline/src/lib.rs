@@ -2891,6 +2891,11 @@ mod tests {
     // struct in pipeline_common.wgsl declares them, four to a row.
     const P_EXPOSURE: usize = 0;
     const P_CONTRAST: usize = 1;
+    const P_TEXTURE: usize = 24;
+    const P_CLARITY: usize = 25;
+    const P_DEHAZE: usize = 26;
+    /// The slider the UI calls Encrisp (`dehaze_adaptive` in the shader).
+    const P_ENCRISP: usize = 27;
 
     /// Render the real display pipeline offscreen over a `w`×`h` grey image
     /// (one value per pixel), at 1:1, with every edit neutral except
