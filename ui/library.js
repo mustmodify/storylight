@@ -186,61 +186,15 @@ function loadBrackets(dir, still) {
     .then((m) => {
       if (!still()) return;
       bracketMap = m || {};
-      const fused = fuseBrackets(groupings);
+      // The UI never regroups: a bracket split across stacks is the
+      // clustering's to fix (docs/design/hdr-merge-plan.md WP2). Here only the
+      // covers and badges change, so re-render the grid when no stack is open
+      // (a re-render would close it) and reorder the open drawer otherwise.
       const loupe = document.querySelector(".stack-loupe");
-      if (fused.length !== groupings.length) groupings = fused;
-      // Re-rendering the grid would close an open stack; the next render
-      // fuses and picks the bracket covers.
       if (!loupe && groupings.length) renderCollection();
       if (loupe) reorderOpenDrawer();
     })
     .catch(() => {});
-}
-
-/// A bracket is one picture, so its frames belong in one stack. Clustering is
-/// by look, and the three exposures of a set can land on either side of a
-/// boundary: pull any draft stacks that share a bracket together. Stacks the
-/// user made by hand are left alone. Idempotent, and a no-op until brackets
-/// are known.
-function fuseBrackets(list) {
-  if (!Object.keys(bracketMap).length || list.length < 2) return list;
-  const parent = list.map((_, i) => i);
-  const find = (i) => (parent[i] === i ? i : (parent[i] = find(parent[i])));
-  const owner = new Map(); // bracket id -> first stack index holding it
-  list.forEach((g, i) => {
-    for (const f of g.frames || []) {
-      const b = bracketOf(f);
-      if (!b || b.role === "ignored") continue;
-      if (!owner.has(b.id)) owner.set(b.id, i);
-      else parent[find(i)] = find(owner.get(b.id));
-    }
-  });
-  const comps = new Map();
-  list.forEach((g, i) => {
-    const r = find(i);
-    if (!comps.has(r)) comps.set(r, []);
-    comps.get(r).push(i);
-  });
-  let changed = false;
-  const fusedAt = new Map(); // lowest index of a component -> merged stack
-  const drop = new Set();
-  for (const idx of comps.values()) {
-    if (idx.length < 2 || idx.some((i) => list[i].is_pile)) continue;
-    const parts = idx.map((i) => list[i]);
-    const frames = parts.flatMap((g) => g.frames).sort((a, b) => a.epoch - b.epoch || (a.filename < b.filename ? -1 : 1));
-    const head = parts[0];
-    fusedAt.set(idx[0], Object.assign({}, head, {
-      frames,
-      count: frames.length,
-      start: parts.reduce((m, g) => (g.start < m ? g.start : m), head.start),
-      end: parts.reduce((m, g) => (g.end > m ? g.end : m), head.end),
-      name: parts.map((g) => g.name).find(Boolean) || null,
-    }));
-    idx.slice(1).forEach((i) => drop.add(i));
-    changed = true;
-  }
-  if (!changed) return list;
-  return list.flatMap((g, i) => (drop.has(i) ? [] : [fusedAt.get(i) || g]));
 }
 // The loupe's single "current image" cursor (a filename), moved by the arrow
 // keys. Distinct from the multi-frame `frameSelection` used for piles: pick and
@@ -1092,7 +1046,6 @@ const LIVE_ANIM_MAX_STACKS = 60;
 /// another fly into their new home — so live regrouping reads as "images flying
 /// together into piles" rather than a blink.
 function renderCollectionLive(keepLoupe = false) {
-  groupings = fuseBrackets(groupings);
   noteThumbVersions(groupings.flatMap((g) => g.frames || []));
   if (!flyAnimationsReady()) {
     // The app's own bootstrap can stream a fast collection's first few
@@ -1550,7 +1503,6 @@ function refreshLoupeAfterMove(remainingFilenames, movedRects, targetRect) {
 
 function renderCollection(keepLoupe = false) {
   if (openCollection) setWindowTitle(openCollection.name);
-  groupings = fuseBrackets(groupings);
   // Every frame the backend sends carries its mtime as `epoch`; bank those so
   // thumbSrc can version its URLs (#99) without threading a version through a
   // dozen call sites that only have a path.
