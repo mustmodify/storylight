@@ -766,6 +766,19 @@ async function enterCollection(c, focusFrame) {
     }
   };
 
+  // Open the focus pile's drawer, once. expandStack toggles, so asking again
+  // after the scan would shut the drawer the first call opened (#218); the
+  // request is consumed by the first pile that matches.
+  let focus = focusFrame;
+  const focusPile = () => {
+    if (!focus) return;
+    const g = groupings.find((x) => x.frames.some((f) => f.filename === focus));
+    if (!g) return;
+    focus = null;
+    const stackEl = document.querySelector(`.grouping[data-key="${CSS.escape(g.key)}"] .stack`);
+    expandStack(g, stackEl);
+  };
+
   // If a scan for this collection is already running (we left it to continue in
   // the background, @docs/async.md), re-adopt its generation instead of starting
   // a second scan that would compete with it and leave both crawling — the cause
@@ -775,6 +788,7 @@ async function enterCollection(c, focusFrame) {
     scanGen = running;
     scanActive = true;
     showKnownOrProgress();
+    focusPile(); // from the piles already known; none yet means the grid, as before
     loadChildStrip(c);
     const here = () => openCollection && openCollection.path === c.path;
     invoke("library_flags", { dir: c.path }).then((m) => here() && (flagMap = m || {})).catch(() => {});
@@ -812,13 +826,7 @@ async function enterCollection(c, focusFrame) {
       groupings = opened;
       groupingsCache.set(c.path, opened);
       renderCollection();
-      if (focusFrame) {
-        const g = groupings.find((x) => x.frames.some((f) => f.filename === focusFrame));
-        if (g) {
-          const stackEl = document.querySelector(`.grouping[data-key="${CSS.escape(g.key)}"] .stack`);
-          expandStack(g, stackEl);
-        }
-      }
+      focusPile();
       slog(`opened ${c.name} from storage — ${groupings.length} piles`);
     }
   } catch (e) {
@@ -863,13 +871,7 @@ async function enterCollection(c, focusFrame) {
     slog(`collection ready: ${c.name} — ${groupings.length} groupings in ${Math.round(performance.now() - t)} ms (ui)`);
     if (document.querySelector(".stack-loupe")) pendingRegroup = true;
     else renderCollectionLive();
-    if (focusFrame) {
-      const g = groupings.find((x) => x.frames.some((f) => f.filename === focusFrame));
-      if (g) {
-        const stackEl = document.querySelector(`.grouping[data-key="${CSS.escape(g.key)}"] .stack`);
-        expandStack(g, stackEl);
-      }
-    }
+    focusPile();
   } catch (e) {
     if (inflightScans.get(c.path) === gen) inflightScans.delete(c.path);
     afterGrouping(c.path);
