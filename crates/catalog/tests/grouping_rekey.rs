@@ -130,3 +130,106 @@ fn a_straggler_writing_an_old_spelling_is_moved_on_the_next_open() {
     assert_eq!(backups(&dir).len(), 2, "the straggler's row is copied before it moves too");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn the_copy_holds_every_row_of_a_rewritten_group_including_the_canonical_loser() {
+    let dir = scratch("copy");
+    drop(Catalog::open_at(&db(&dir), None, None).unwrap());
+    let c = rusqlite::Connection::open(db(&dir)).unwrap();
+    // The canonical row is OLDER than the stale one, so it loses and is deleted.
+    c.execute("INSERT INTO names(scope,key,name,updated_at) VALUES('grouping', 'e:/photography/shoot|IMG_1.CR3', 'Canonical loser', 100)", []).unwrap();
+    c.execute("INSERT INTO names(scope,key,name,updated_at) VALUES('grouping', 'e:\\photography\\shoot|IMG_1.CR3', 'Stale winner', 200)", []).unwrap();
+    drop(c);
+    drop(Catalog::open_at(&db(&dir), None, None).unwrap());
+    assert_eq!(names(&dir), vec![("e:/photography/shoot|IMG_1.CR3".to_string(), "Stale winner".to_string())]);
+    let b = backups(&dir);
+    assert_eq!(b.len(), 1);
+    assert!(b[0].1.contains("Canonical loser"), "the row that was deleted is in the copy as a row: {}", b[0].1);
+    let v: serde_json::Value = serde_json::from_str(&b[0].1).unwrap();
+    assert!(
+        v["names"].as_array().unwrap().iter().any(|n| n["key"] == "e:/photography/shoot|IMG_1.CR3" && n["name"] == "Canonical loser"),
+        "as a names row, not only as a string in the collisions: {}",
+        b[0].1
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_merge_whose_spellings_collapse_lists_each_key_once() {
+    let dir = scratch("merge-dedupe");
+    drop(Catalog::open_at(&db(&dir), None, None).unwrap());
+    let c = rusqlite::Connection::open(db(&dir)).unwrap();
+    c.execute(
+        "INSERT INTO merges(scope,keys) VALUES('grouping', '[\"e:\\\\photography\\\\shoot|IMG_1.CR3\",\"e:/photography/shoot|IMG_1.CR3\",\"e:/photography/shoot|IMG_5.CR3\"]')",
+        [],
+    )
+    .unwrap();
+    drop(c);
+    let (cat, _) = Catalog::open_at(&db(&dir), None, None).unwrap();
+    assert_eq!(
+        cat.merges("grouping").unwrap(),
+        vec![vec!["e:/photography/shoot|IMG_1.CR3".to_string(), "e:/photography/shoot|IMG_5.CR3".to_string()]]
+    );
+    drop(cat);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_failing_rekey_does_not_stop_the_catalog_opening_and_is_tried_again() {
+    let dir = scratch("failing");
+    seeded_with_old_spellings(&dir);
+    // A row the re-key cannot write: the rewritten names are refused.
+    let c = rusqlite::Connection::open(db(&dir)).unwrap();
+    c.execute_batch(
+        "CREATE TRIGGER refuse_canonical_names BEFORE INSERT ON names WHEN NEW.key LIKE 'e:/%'
+         BEGIN SELECT RAISE(ABORT, 'forced failure'); END;
+         INSERT INTO merges(scope,keys) VALUES('grouping', 'this is not json');",
+    )
+    .unwrap();
+    drop(c);
+
+    let (cat, _) = Catalog::open_at(&db(&dir), None, None).expect("the catalog opens anyway");
+    assert_eq!(names(&dir).len(), 3, "nothing was rewritten: the whole step rolled back: {:?}", names(&dir));
+    assert!(backups(&dir).is_empty(), "...including its copy");
+    let note = cat.meta_take("grouping_keys_rekey_error").unwrap().expect("the failure is noted for the log");
+    assert!(note.contains("forced failure"), "{note}");
+    drop(cat);
+
+    // Next open, without the obstacle: it works.
+    let c = rusqlite::Connection::open(db(&dir)).unwrap();
+    c.execute_batch("DROP TRIGGER refuse_canonical_names;").unwrap();
+    drop(c);
+    drop(Catalog::open_at(&db(&dir), None, None).unwrap());
+    assert_eq!(names(&dir).len(), 2);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// How long the one-time history pass takes on a store with many renames.
+#[test]
+fn the_history_pass_over_a_thousand_renames_is_quick() {
+    let dir = scratch("timing");
+    drop(Catalog::open_at(&db(&dir), None, None).unwrap());
+    let mut c = rusqlite::Connection::open(db(&dir)).unwrap();
+    c.execute("DELETE FROM meta WHERE key='grouping_keys_history_rekeyed'", []).unwrap();
+    let tx = c.transaction().unwrap();
+    for i in 0..1000 {
+        tx.execute(
+            "INSERT INTO history(scope,msg_id,topic,actor,label,changes) VALUES('library', ?1, 'pile/name', 'user', 'Rename', ?2)",
+            rusqlite::params![
+                format!("m{i}"),
+                format!("{{\"key\":\"e:\\\\photography\\\\shoot{i}|IMG_{i}.CR3\",\"before\":null,\"after\":\"N{i}\",\"pile\":null,\"prev_msg\":null}}")
+            ],
+        )
+        .unwrap();
+    }
+    tx.commit().unwrap();
+    drop(c);
+    let t = std::time::Instant::now();
+    drop(Catalog::open_at(&db(&dir), None, None).unwrap());
+    let took = t.elapsed();
+    let t = std::time::Instant::now();
+    drop(Catalog::open_at(&db(&dir), None, None).unwrap());
+    eprintln!("open with the history pass over 1000 renames: {took:?}; the same open once it is done: {:?}", t.elapsed());
+    assert!(took < std::time::Duration::from_secs(2), "{took:?}");
+    let _ = std::fs::remove_dir_all(&dir);
+}

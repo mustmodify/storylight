@@ -1658,6 +1658,9 @@ fn main() {
                 // Names that lost out when two spellings of one pile's key were
                 // merged (the original rows are in the catalog's meta table under
                 // grouping_keys_backup_*), so a missing name can be found.
+                if let Ok(Some(e)) = catalog.meta_take("grouping_keys_rekey_error") {
+                    applog::warn("sys", &format!("grouping key re-key failed (nothing changed; tried again at the next open): {e}"));
+                }
                 if let Ok(Some(lost)) = catalog.meta_take("grouping_keys_collisions") {
                     for line in lost.lines() {
                         applog::warn("sys", &format!("grouping key re-key: {line}"));
