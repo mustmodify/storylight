@@ -92,7 +92,7 @@ don't collapse them (@docs/design/best-of-stack.md).
 
 | Call | Gives |
 |---|---|
-| `storylight_ingest::thumbnail_jpeg(path, max_px)` | oriented JPEG bytes: embedded preview, raw-decode fallback, never upscaled (what `render_frames` writes) |
+| `storylight_ingest::thumbnail_jpeg(path, max_px)` | oriented JPEG bytes: the raw's embedded preview JPEG (a raw without one fails; nothing is demosaiced) or a JPEG/PNG/TIFF itself; no Develop edits or crop applied (what `render_frames` writes) |
 | `storylight_ingest::thumbnail_cached(path, max_px)` | the same through the on-disk thumbnail cache |
 | `storylight_library::sheet::{frames_from_paths, default_cols, render}` | a numbered contact sheet: `Sheet { jpeg, cols, rows, index, undecodable }` |
 
