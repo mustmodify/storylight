@@ -2762,14 +2762,14 @@ impl Catalog {
                 // own millisecond resolution rather than rounding both to the
                 // second (which used to discard a sidecar written in the same
                 // second as a drain). Ties still go to the DB.
-                let row_edited: Option<f64> = tx
+                let row: Option<(f64, i64, Option<i64>)> = tx
                     .query_row(
-                        "SELECT edited_at FROM photos WHERE path=?1",
+                        "SELECT edited_at, flag, label_slot FROM photos WHERE path=?1",
                         [&key],
-                        |r| r.get(0),
+                        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
                     )
                     .optional()?;
-                if row_edited.map_or(true, |secs| secs < side_ms as f64 / 1000.0) {
+                if row.as_ref().map_or(true, |(secs, ..)| *secs < side_ms as f64 / 1000.0) {
                     let filename = media
                         .file_name()
                         .map(|s| s.to_string_lossy().into_owned())
@@ -2782,38 +2782,56 @@ impl Catalog {
                             .optional()?,
                         None => None,
                     };
-                    tx.execute(
-                        "INSERT INTO photos(path, collection_id, filename, flag, label_slot, edited_at, xmp_dirty)
-                         VALUES(?1, ?2, ?3, ?4, ?5, unixepoch('subsec'), 0)
-                         ON CONFLICT(path) DO UPDATE SET
-                           flag=CASE WHEN ?6 THEN excluded.flag ELSE photos.flag END,
-                           label_slot=CASE WHEN ?7 THEN excluded.label_slot ELSE photos.label_slot END,
-                           edited_at=unixepoch('subsec'), xmp_dirty=0",
-                        params![key, coll, filename, flag, slot, read.flag.is_some(), read.label.is_some()],
-                    )?;
-                    // The sidecar just changed this flag behind the history's
-                    // back, so no undo or redo may overwrite it. A fresh id, not
-                    // a delete: a redo expecting "no earlier message" must not
-                    // match a photo the sidecar just changed.
-                    if read.flag.is_some() {
+                    // A sidecar that says what the row already says is not news
+                    // (Storylight's own drain wrote it): seeding it would re-stamp
+                    // the row and put a fresh id in last_change, and the history
+                    // would then refuse every undo of these photos (#209).
+                    let same = row.as_ref().is_some_and(|(_, f, l)| {
+                        (read.flag.is_none() || *f == i64::from(flag))
+                            && (read.label.is_none() || *l == slot.map(i64::from))
+                    });
+                    if !same {
                         tx.execute(
-                            "INSERT INTO last_change(path, field, msg_id) VALUES(?1, 'flag', ?2)
-                             ON CONFLICT(path, field) DO UPDATE SET msg_id=excluded.msg_id",
-                            params![key, format!("sidecar-{}", uuid::Uuid::new_v4())],
+                            "INSERT INTO photos(path, collection_id, filename, flag, label_slot, edited_at, xmp_dirty)
+                             VALUES(?1, ?2, ?3, ?4, ?5, unixepoch('subsec'), 0)
+                             ON CONFLICT(path) DO UPDATE SET
+                               flag=CASE WHEN ?6 THEN excluded.flag ELSE photos.flag END,
+                               label_slot=CASE WHEN ?7 THEN excluded.label_slot ELSE photos.label_slot END,
+                               edited_at=unixepoch('subsec'), xmp_dirty=0",
+                            params![key, coll, filename, flag, slot, read.flag.is_some(), read.label.is_some()],
                         )?;
+                        // The sidecar just changed this flag behind the history's
+                        // back, so no undo or redo may overwrite it. A fresh id, not
+                        // a delete: a redo expecting "no earlier message" must not
+                        // match a photo the sidecar just changed.
+                        if read.flag.is_some() {
+                            tx.execute(
+                                "INSERT INTO last_change(path, field, msg_id) VALUES(?1, 'flag', ?2)
+                                 ON CONFLICT(path, field) DO UPDATE SET msg_id=excluded.msg_id",
+                                params![key, format!("sidecar-{}", uuid::Uuid::new_v4())],
+                            )?;
+                        }
+                        flags += 1;
                     }
-                    flags += 1;
                 }
             }
             if let Some(json) = read.params_json {
-                let row_edited: Option<f64> = tx
+                let row: Option<(f64, String, i64)> = tx
                     .query_row(
-                        "SELECT edited_at FROM develop_edits WHERE path=?1",
+                        "SELECT edited_at, params, params_version FROM develop_edits WHERE path=?1",
                         [&path],
-                        |r| r.get(0),
+                        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
                     )
                     .optional()?;
-                if row_edited.map_or(true, |secs| secs < side_ms as f64 / 1000.0) {
+                // The same edit as the row holds (compared as JSON, not text): not news.
+                let same = row.as_ref().is_some_and(|(_, params, version)| {
+                    *version == read.params_version.unwrap_or(1)
+                        && matches!(
+                            (serde_json::from_str::<serde_json::Value>(params), serde_json::from_str::<serde_json::Value>(&json)),
+                            (Ok(a), Ok(b)) if a == b
+                        )
+                });
+                if !same && row.as_ref().map_or(true, |(secs, ..)| *secs < side_ms as f64 / 1000.0) {
                     tx.execute(
                         "INSERT INTO develop_edits(path, params, params_version, edited_at, xmp_dirty)
                          VALUES(?1, ?2, ?3, unixepoch('subsec'), 0)
