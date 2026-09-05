@@ -435,7 +435,14 @@ says the detector isn't available.
 
 There is no separate front-end build — the UI is embedded at compile time, so a
 UI-only change still needs `cargo build`, and a rebuild fails while the app is
-running (kill it first). The headless CLI:
+running. Kill only the process id you recorded when you launched that process
+yourself; if the exe holding the lock is JW's (the main checkout's
+`target\debug`), don't kill it: ask JW to close it (CONTRIBUTING section 3).
+`scripts/build.ps1` asks an app built in your own checkout's `target\` to close
+its window and, if it is still open after 15 s, stops the build rather than
+killing it.
+
+The headless CLI:
 
 ```bash
 cargo build -p storylight-cli
