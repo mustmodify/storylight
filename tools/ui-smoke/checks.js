@@ -962,6 +962,53 @@
       results.push({ name: "dev tab (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
+  // --- a Home pile tile opens its drawer once (#218) ---------------------
+  // enterCollection(c, focusFrame) expanded the focus pile after library_open
+  // and again after the scan; expandStack toggles, so the second shut the first.
+    try {
+    const saved = { coll: openCollection, groupings, scan: scanActive, expand: expandStack, canned: { ...window.__SL_CANNED } };
+    const g = {
+      key: "k-pile", uuid: "u-pile", count: 2, seed: 1, name: "Pile",
+      frames: [{ filename: "a.cr3", path: "E:/Photography/Shoot/a.cr3" }, { filename: "b.cr3", path: "E:/Photography/Shoot/b.cr3" }],
+    };
+    let expands = 0;
+    try {
+      window.__SL_CANNED.library_open = [g];
+      window.__SL_CANNED.library_scan_progress = [g];
+      expandStack = (...a) => { expands++; return saved.expand(...a); };
+      await enterCollection({ path: "E:/Photography/Shoot", name: "Shoot", count: 2 }, "a.cr3");
+      await wait(50);
+      ok("the focus pile is expanded once, not once per phase", expands === 1, String(expands));
+      ok("...so its drawer is open when the scan ends", !!document.querySelector(".stack-loupe") && openGrouping === "k-pile",
+        `loupe=${!!document.querySelector(".stack-loupe")} openGrouping=${openGrouping}`);
+
+      // Re-entering a collection whose scan is still running used to ignore the
+      // pile that was asked for and land on the bare grid.
+      removeLoupe();
+      openGrouping = null;
+      const reentry = { path: "E:/Photography/Shoot2", name: "Shoot2", count: 2 };
+      groupingsCache.set(reentry.path, [g]);
+      inflightScans.set(reentry.path, 77);
+      await enterCollection(reentry, "b.cr3");
+      ok("re-entering a scanning collection still opens the asked-for pile", !!document.querySelector(".stack-loupe") && openGrouping === "k-pile",
+        `openGrouping=${openGrouping}`);
+      inflightScans.delete(reentry.path);
+      groupingsCache.delete(reentry.path);
+    } finally {
+      expandStack = saved.expand;
+      removeLoupe();
+      openGrouping = null;
+      for (const k of ["library_open", "library_scan_progress"]) {
+        if (k in saved.canned) window.__SL_CANNED[k] = saved.canned[k]; else delete window.__SL_CANNED[k];
+      }
+      openCollection = saved.coll;
+      groupings = saved.groupings;
+      scanActive = saved.scan;
+    }
+  } catch (e) {
+      results.push({ name: "pile tile focus (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
     // --- the one preload-then-swap loader (review #40) --------------------
     try {
       const png1x1 = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
