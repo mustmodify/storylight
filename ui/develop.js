@@ -232,13 +232,20 @@ let baseDisplayAspect = 1.5;
 // this existed. A row auto-curves when its default sits at an edge of its
 // range (one-sided, e.g. Grain's 0) or at the centre of a symmetric range
 // (e.g. Exposure's 0) -- the two shapes where "fine near the default" makes
-// sense; anything else (Vignette Spread/Softness, Grain size -- defaults
-// that aren't at an extreme) stays linear automatically. `curve: 1` on a row
-// opts out explicitly.
+// sense. A default anywhere else (Sharpen Amount's 40 of 0..150, Radius's 1 of
+// 0.5..3, Color NR's and Grain size's 25 of 0..100) maps linearly across
+// min..max, so the default sits at its proportional place and the whole
+// travel reads values. `curve: 1` on a row opts out explicitly.
 const CURVE_GAMMA = 2.0;
 
 function clamp01(x) {
   return Math.max(0, Math.min(1, x));
+}
+
+/// The default is the middle of the range (Exposure's 0 of -5..5, Spread's 50
+/// of 0..100): the slider's own centre is the default.
+function isCentred(row) {
+  return row.def * 2 === row.min + row.max;
 }
 
 function sliderCurve(row) {
@@ -252,10 +259,12 @@ function posToValue(row, t) {
   if (row.def === row.min || row.def === row.max) {
     const dir = row.def === row.min ? 1 : -1;
     raw = row.def + dir * Math.abs(row.max - row.min) * Math.pow(clamp01(t), gamma);
-  } else {
+  } else if (isCentred(row)) {
     const s = t * 2 - 1; // -1..1, 0 at `def`
-    const half = Math.max(row.def - row.min, row.max - row.def);
+    const half = row.max - row.def;
     raw = row.def + Math.sign(s) * half * Math.pow(Math.abs(s), gamma);
+  } else {
+    raw = row.min + (row.max - row.min) * clamp01(t);
   }
   const step = row.step || 1;
   return Math.min(row.max, Math.max(row.min, Math.round(raw / step) * step));
@@ -268,7 +277,8 @@ function valueToPos(row, v) {
     const span = Math.abs(row.max - row.min) || 1;
     return Math.pow(clamp01((dir * (v - row.def)) / span), 1 / gamma);
   }
-  const half = Math.max(row.def - row.min, row.max - row.def) || 1;
+  if (!isCentred(row)) return clamp01((v - row.min) / (row.max - row.min || 1));
+  const half = row.max - row.def || 1;
   const s = Math.max(-1, Math.min(1, (v - row.def) / half));
   return (Math.sign(s) * Math.pow(Math.abs(s), 1 / gamma) + 1) / 2;
 }

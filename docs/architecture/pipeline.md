@@ -81,6 +81,30 @@ genuine local-contrast reference — not a per-pixel fake. Encrisp is a second,
 spatially adaptive dehaze (dark-channel-prior-style) that estimates transmission
 per pixel from that same pyramid.
 
+The blur level follows the screen's mip level, up to the top of the chain. The
+pixel itself is drawn from the level the picture's minification picks, so a
+blur at a fixed level would be the pixel itself once the picture is shown that
+small, and Texture would do nothing (smaller still, the ratio would invert).
+Instead `local_contrast_ratio` (Texture, Clarity, and the Clarity share of
+Dehaze and Encrisp) reads the blur at its base level (`LOD_TEXTURE` 2,
+`LOD_CLARITY` 5) plus `view_lod`, how many levels coarser than the working
+image the display draws the picture: `fs_main` takes it from the screen-space
+derivatives of the texel position, 0 at 1:1 or zoomed in, 2 when the picture is
+shown four times smaller. The chain has 9 levels (`MIP_LEVELS`, levels 0 to 8;
+fewer when the working image's short side is under 256 px) and
+`textureSampleLevel` clamps the read at the top one, so the blur is the same
+number of levels coarser than the pixel only up to level 8. Clarity (and its
+share of Dehaze and Encrisp) follows the screen while the picture is shown up
+to 8x smaller than the working image, Texture up to 64x smaller. Beyond that
+the blur stays at level 8, fewer levels coarser than the pixel, and those
+sliders are weaker than at 1:1: a 4096 px working image in a 1400 px pane
+(`view_lod` about 1.55) is well within both limits. Within the limit the
+sliders keep their strength, and the radius is fixed in the photo at 1:1 and
+above and stays the same size on screen below it. Encrisp's atmosphere and
+dark-channel reads keep their fixed levels: they estimate haze in image terms.
+The histogram has no screen and leaves `view_lod` at 0, so it stays at the
+working-image level.
+
 Dehaze itself is one rule for every pixel, not an estimate of the haze:
 `dehaze_contrast_led` pulls tones below scene white (linear 1.0) down by up to
 two stops at +100, easing in from white so white stays white and no tone
@@ -295,11 +319,13 @@ correctly at any zoom yet).
   view, but fit itself can enlarge (a crop, a small raw, a 5K display).
 - The display shader's `sample_raw` reads the pixel from that window where
   `params.detail` covers it, else from the working image. Texture, Clarity,
-  Dehaze and Encrisp keep reading the working image's pyramid at fixed LODs,
-  so their radii are in image space. Their *strength* is not quite
-  zoom-independent: the local-contrast ratio divides the pixel by its blur, and
-  a full-resolution pixel carries more fine detail and noise than a half-res
-  one, so Texture in particular grows a little stronger past the 1:1 switch.
+  Dehaze and Encrisp keep reading the working image's pyramid, at their base
+  LODs plus `view_lod`, which is 0 wherever a window is used (the working image
+  is enlarged there), so their radii are in image space. Their *strength* is
+  not quite zoom-independent: the local-contrast ratio divides the pixel by its
+  blur, and a full-resolution pixel carries more fine detail and noise than a
+  half-res one, so Texture in particular grows a little stronger past the 1:1
+  switch.
 - Tests: `gpu_full_demosaic_matches_cpu_math` (GPU vs a CPU mirror, every CFA,
   edges and an offset window), `full_and_half_resolution_agree_on_flat_colour`
   (zooming changes detail, not the picture), `a_pane_window_maps_to_the_image_area_it_shows`,
