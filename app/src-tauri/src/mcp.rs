@@ -1136,11 +1136,18 @@ fn write_new_jpeg(dir: &std::path::Path, stem: &str, bytes: &[u8]) -> std::io::R
     unreachable!()
 }
 
+/// Pixel size of an encoded JPEG, read from its header.
+fn jpeg_size(bytes: &[u8]) -> Option<(u32, u32)> {
+    image::ImageReader::with_format(std::io::Cursor::new(bytes), image::ImageFormat::Jpeg).into_dimensions().ok()
+}
+
 /// Export named frames as oriented JPEGs at a chosen long edge into a directory,
-/// returning the written paths. The one RPC-shaped tool here: "render at this
-/// size" has no resource behind it. Writes files (never the catalog), so it keeps
-/// the server's catalog-read-only stance; the decode is `storylight_ingest`'s
-/// embedded-preview path (nothing is demosaiced), orientation applied.
+/// returning the written paths. A frame whose source is smaller than the long
+/// edge is written at its own size (never enlarged) and named in the reply. The
+/// one RPC-shaped tool here: "render at this size" has no resource behind it.
+/// Writes files (never the catalog), so it keeps the server's catalog-read-only
+/// stance; the decode is `storylight_ingest`'s embedded-preview path (nothing is
+/// demosaiced), orientation applied.
 fn render_frames(
     cat: &Catalog,
     collection_id: &str,
@@ -1195,6 +1202,7 @@ fn render_frames(
     std::fs::create_dir_all(&out).map_err(|e| format!("could not create {}: {e}", pathkey::display(&out_str)))?;
 
     let mut written: Vec<(String, usize)> = Vec::new();
+    let mut not_enlarged: Vec<(String, u32, u32)> = Vec::new();
     let mut failed: Vec<(String, String)> = Vec::new();
     for name in to_render {
         let Some(src) = frame_file(&dir, name) else {
@@ -1208,7 +1216,12 @@ fn render_frames(
                     .map(|s| s.to_string_lossy().into_owned())
                     .unwrap_or_else(|| name.clone());
                 match write_new_jpeg(&out, &stem, &bytes) {
-                    Ok(dest) => written.push((dest.to_string_lossy().into_owned(), bytes.len())),
+                    Ok(dest) => {
+                        written.push((dest.to_string_lossy().into_owned(), bytes.len()));
+                        if let Some((w, h)) = jpeg_size(&bytes).filter(|&(w, h)| w.max(h) < long_edge) {
+                            not_enlarged.push((name.clone(), w, h));
+                        }
+                    }
                     Err(e) => failed.push((name.clone(), format!("write failed: {e}"))),
                 }
             }
@@ -1223,6 +1236,14 @@ fn render_frames(
     );
     for (p, bytes) in &written {
         out_txt.push_str(&format!("{} | {} KB\n", pathkey::display(p), bytes / 1024));
+    }
+    if !not_enlarged.is_empty() {
+        out_txt.push_str(&format!(
+            "\nNot enlarged (the source is smaller than long_edge {long_edge}px, so each is written at its own size):\n"
+        ));
+        for (n, w, h) in &not_enlarged {
+            out_txt.push_str(&format!("{n} | written at {w}x{h}\n"));
+        }
     }
     if !failed.is_empty() {
         out_txt.push_str("\nFailed:\n");
@@ -1833,7 +1854,54 @@ mod tests {
         let (t, e) = render(json!(["a.jpg", "a.png"]), &out);
         assert!(!e, "{t}");
         assert!(out.join("a.jpg").exists() && out.join("a-2.jpg").exists(), "same-stem frames do not replace each other: {t}");
-        assert_eq!(t.matches("a.jpg").count() + t.matches("a-2.jpg").count(), 2, "the reply names two different files: {t}");
+        let listed: Vec<&str> = t.lines().filter(|l| l.ends_with(" KB")).collect();
+        assert_eq!(
+            listed.iter().filter(|l| l.contains("a.jpg") || l.contains("a-2.jpg")).count(),
+            2,
+            "the reply lists two different files: {t}"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A source smaller than long_edge is written at its own size, not
+    /// enlarged, and the reply names that frame with the size it was written
+    /// at; when every source is big enough the reply says nothing about it.
+    #[test]
+    fn render_frames_does_not_enlarge_a_small_source_and_names_it() {
+        let root = std::env::temp_dir().join(format!("sl-mcp-render-small-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let coll = root.join("shoot");
+        std::fs::create_dir_all(&coll).unwrap();
+        std::env::set_var("LOCALAPPDATA", root.join("cache"));
+        let pic = |w: u32, h: u32| image::RgbImage::from_fn(w, h, |x, y| image::Rgb([(x % 251) as u8, (y % 241) as u8, 90]));
+        pic(120, 80).save(coll.join("small.png")).unwrap();
+        pic(512, 200).save(coll.join("big.png")).unwrap();
+        pic(256, 100).save(coll.join("exact.png")).unwrap();
+
+        let cat = Arc::new(Catalog::open_at(&root.join("t.slcat"), None, None).unwrap().0);
+        cat.collection_add(&pathkey::canon_keep_case(&coll.to_string_lossy()), "Shoot", "registered").unwrap();
+        let (cid, ..) = cat.collections_with_ids().unwrap().into_iter().next().unwrap();
+        let ctx = McpCtx { catalog: cat.clone(), screen: Default::default() };
+        let render = |files: Value, out: &str| {
+            let dir = root.join(out);
+            call(&ctx, "render_frames", json!({"collection_id": cid, "filenames": files, "long_edge": 256, "out_dir": dir.to_string_lossy()}))
+        };
+        let written = |out: &str, name: &str| image::image_dimensions(root.join(out).join(name)).unwrap();
+
+        let (t, e) = render(json!(["small.png", "big.png", "exact.png"]), "both");
+        assert!(!e, "{t}");
+        assert_eq!(written("both", "small.jpg"), (120, 80), "the small source keeps its own size: {t}");
+        assert_eq!(written("both", "big.jpg"), (256, 100), "the big source shrinks to long_edge: {t}");
+        assert_eq!(written("both", "exact.jpg"), (256, 100), "a source exactly long_edge wide keeps its size: {t}");
+        assert!(t.contains("Not enlarged"), "the reply says a frame was not enlarged: {t}");
+        assert!(t.contains("small.png | written at 120x80"), "...names it with the size it was written at: {t}");
+        assert!(!t.contains("big.png"), "...and does not name the frame that was big enough: {t}");
+        assert!(!t.contains("exact.png"), "a source exactly long_edge wide is not called smaller: {t}");
+
+        let (t, e) = render(json!(["big.png"]), "alone");
+        assert!(!e, "{t}");
+        assert_eq!(written("alone", "big.jpg"), (256, 100));
+        assert!(!t.contains("Not enlarged"), "nothing was small, so the reply is silent about it: {t}");
         let _ = std::fs::remove_dir_all(&root);
     }
 
