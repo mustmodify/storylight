@@ -3149,6 +3149,18 @@ async function openInDevelop(path, grouping) {
       frames: grouping.frames,
       index: Math.max(0, grouping.frames.findIndex((f) => f.path === path)),
     };
+  } else {
+    // A photo opened on its own (a Home filler): its own one-frame context. Left
+    // as it was, it opened under the previous pile: the wrong title, Info card,
+    // arrows, decode-ahead, Esc target and Analysis photo (#212).
+    developContext = {
+      collection: null,
+      key: null,
+      title: "This photo",
+      frames: [{ path, filename: path.split(/[\/]/).pop() }],
+      index: 0,
+      home: true, // it came from Home, so Esc and Back go back there
+    };
   }
   showView("develop");
   renderDevelopNav();
@@ -3284,6 +3296,7 @@ function renderDevelopNav() {
 /// the mouse Back button all land here).
 function backToGrouping() {
   if (!developContext) return;
+  if (developContext.home) { showHome(); return; }
   openCollection = developContext.collection;
   openGrouping = developContext.key;
   showLibrary();
@@ -3293,6 +3306,7 @@ function backToGrouping() {
 /// context, so the collection grid is what shows.
 function backToCollection() {
   if (!developContext) return;
+  if (developContext.home) { showHome(); return; }
   openCollection = developContext.collection;
   openGrouping = null;
   showLibrary();
