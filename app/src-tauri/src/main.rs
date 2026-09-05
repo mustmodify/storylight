@@ -1429,8 +1429,9 @@ fn startup_error() -> Option<String> {
     STARTUP_ERROR.get().cloned()
 }
 
-/// Quit the app — the OK button on the startup-error dialog. There is nothing to
-/// recover to when the catalog could not open, so acknowledging the error exits.
+/// Quit the app: the OK button on the startup-error dialog (there is nothing to
+/// recover to when the catalog could not open), and the Yes of "Haven't finished
+/// moving photos. Quit anyway?". `exit` does not raise another close request.
 #[tauri::command]
 fn quit_app(app: tauri::AppHandle) {
     app.exit(0);
@@ -1874,6 +1875,19 @@ fn main() {
         .build(tauri::generate_context!())
         .expect("error while building Storylight")
         .run(|app, event| {
+            // Closing the window while photos are being moved: cancel the close
+            // and let the page ask "Haven't finished moving photos. Quit
+            // anyway?" (JW, 2026-08-30). The page answers by calling quit_app,
+            // which exits without another close request. Nothing here waits.
+            if let tauri::RunEvent::WindowEvent { label, event: tauri::WindowEvent::CloseRequested { api, .. }, .. } = &event {
+                let moves = library_cmds::moves_in_progress();
+                if moves > 0 {
+                    api.prevent_close();
+                    use tauri::Emitter;
+                    let _ = app.emit_to(label.as_str(), "app://close-blocked", serde_json::json!({ "moves": moves }));
+                    applog::sys(&format!("window close held: {moves} move(s) to a new collection not finished"));
+                }
+            }
             // Stop the render thread: sent, not waited on, so a busy GPU never
             // holds up the exit.
             if let tauri::RunEvent::Exit = event {

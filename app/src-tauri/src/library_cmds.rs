@@ -1905,6 +1905,13 @@ pub(crate) fn queued_ahead(path: &str) -> usize {
         .unwrap_or(0)
 }
 
+/// Moves running or waiting, over every source. Closing the window while this
+/// is not zero asks first (`main.rs`).
+pub fn moves_in_progress() -> usize {
+    let queues = MOVE_QUEUES.lock().unwrap_or_else(|e| e.into_inner());
+    queues.iter().map(|(_, q)| q.count.load(std::sync::atomic::Ordering::SeqCst)).sum()
+}
+
 /// Moves waiting for an earlier one (not counting those running), over every
 /// source. What an exit would drop.
 pub fn queued_moves() -> usize {
@@ -2427,6 +2434,23 @@ mod new_collection_tests {
         });
         assert!(other.is_ok(), "another source took its turn at once");
         drop(held);
+    }
+
+    #[test]
+    fn moves_in_progress_counts_the_running_and_the_waiting() {
+        let (_root, _cat, src, _dest) = setup("in-progress");
+        let path = src.to_string_lossy().into_owned();
+        let before = moves_in_progress();
+        let first = tauri::async_runtime::block_on(take_turn(&path));
+        assert!(moves_in_progress() > before, "a running move counts");
+        let p = path.clone();
+        let waiting = tauri::async_runtime::spawn(async move { take_turn(&p).await });
+        wait_until("the second move to queue", || queued_ahead(&path) == 2);
+        assert!(moves_in_progress() >= before + 2, "a waiting move counts too");
+        drop(first);
+        let second = tauri::async_runtime::block_on(waiting).unwrap();
+        drop(second);
+        wait_until("both to finish", || queued_ahead(&path) == 0);
     }
 
     #[test]
