@@ -1590,6 +1590,112 @@ let developEditLoaded = false;
 /// It is newer than what the open reply read, so it wins over the reply's edit.
 let pendingDevelopEdit = null;
 
+// ---- the edit before the picture (#251) ----------------------------------
+// JW: "Start loading the photo settings on mouseover or for items in develop that
+// are one or two right or left arrows away ... Freeze the sliders instead of
+// greying anything out." A photo's stored edit is one cheap catalog read
+// (develop_peek); its picture is a decode. So the edit is read ahead and kept
+// briefly, the sliders take it as soon as it is known, and the picture catches up.
+
+/// Whether the open photo's picture is on screen. Until it is, a change to the
+/// panel is kept and shown but not rendered (there is nothing to render it on,
+/// or the previous photo is still up); the open reply renders it.
+let developPictureReady = true;
+/// A change was made (or arrived) while the picture was not ready: the reply
+/// must render the panel as it stands rather than replace it with the stored edit.
+let touchedBeforePicture = false;
+
+const PEEK_TTL_MS = 20000; // a cached edit is trusted this long...
+const PEEK_MAX = 12; // ...and only this many are kept
+const peekKey = (p) => String(p || "").replace(/\\/g, "/").toLowerCase();
+const peekCache = new Map(); // key -> { edit, at }
+const peekInflight = new Map(); // key -> Promise
+let peekEpoch = 0; // bumped by every drop, so a read begun before it is not cached
+
+/// Forget what is known of a photo's edit (it was just saved, undone or redone).
+function dropPeek(path) {
+  peekEpoch++;
+  const k = peekKey(path);
+  peekCache.delete(k);
+  peekInflight.delete(k);
+}
+
+/// The photo's stored edit (null: none), from the cache when it is fresh.
+function peekEdit(path) {
+  const k = peekKey(path);
+  const hit = peekCache.get(k);
+  if (hit && Date.now() - hit.at < PEEK_TTL_MS) return Promise.resolve(hit.edit);
+  if (peekInflight.has(k)) return peekInflight.get(k);
+  const epoch = peekEpoch;
+  const p = invoke("develop_peek", { path })
+    .then((edit) => {
+      const e = edit == null ? null : edit;
+      if (epoch === peekEpoch) {
+        peekCache.delete(k);
+        peekCache.set(k, { edit: e, at: Date.now() });
+        while (peekCache.size > PEEK_MAX) peekCache.delete(peekCache.keys().next().value);
+      }
+      return e;
+    })
+    .finally(() => {
+      if (peekInflight.get(k) === p) peekInflight.delete(k);
+    });
+  peekInflight.set(k, p);
+  return p;
+}
+
+/// Read these photos' edits ahead of need (hover, or the frames an arrow or two
+/// away). Edits only: no decode.
+function prefetchEdits(paths) {
+  for (const path of paths) peekEdit(path).catch(() => {});
+}
+
+if (window.Bus) {
+  window.Bus.on("develop/saved", (p) => p && p.path && dropPeek(p.path));
+  window.Bus.on("develop/changed", (p) => p && p.path && dropPeek(p.path));
+}
+
+/// The stored edit was read before the picture was: put it on the panel.
+function applyPeekedEdit(edit) {
+  const heldBack = pendingDevelopEdit != null;
+  const e = pendingDevelopEdit ?? edit;
+  pendingDevelopEdit = null;
+  applyDevelop(e); // null = every slider at its default
+  markEditLoaded();
+  if (heldBack) touchedBeforePicture = true; // newer than the read: the picture must show it
+}
+
+/// The open reply arrived: the picture is on screen.
+function applyOpenReply(res) {
+  developPictureReady = true;
+  if (!developEditLoaded) {
+    applyOpenedEdit(res); // the early read did not answer: the reply carries the edit
+  } else if (touchedBeforePicture) {
+    touchedBeforePicture = false;
+    pushDevelop(); // changed meanwhile: render the panel as it stands
+  } else {
+    applyDevelop(res.edit); // untouched: the reply's edit is the truth (the read may have been stale)
+  }
+}
+
+// Frozen, not greyed: while the photo's edit is not known yet, the sliders take
+// no pointer and no key, and look like themselves.
+(function freezeSlidersUntilEditKnown() {
+  const frozen = (e) =>
+    currentDevelopPath && !developEditLoaded && e.target && e.target.closest && e.target.closest("[data-slider]");
+  for (const type of ["pointerdown", "mousedown", "touchstart", "keydown"]) {
+    document.addEventListener(
+      type,
+      (e) => {
+        if (!frozen(e)) return;
+        e.preventDefault();
+        e.stopImmediatePropagation();
+      },
+      true
+    );
+  }
+})();
+
 /// The open reply's edit is on screen: from here the photo may be saved.
 /// A gesture or drag begun before this recorded the DEFAULTS as its "before",
 /// so one Ctrl+Z would clear the photo's real settings: drop the gesture, and
@@ -1814,6 +1920,10 @@ async function pushDevelop() {
   updateCropReadout();
   updateCropPreview();
   updateTabDots();
+  if (!developPictureReady) {
+    touchedBeforePicture = true; // the open reply renders it
+    return;
+  }
   if (devRendering) {
     devPending = true;
     return;

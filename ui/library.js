@@ -3165,8 +3165,24 @@ async function loadDevelopPhoto(path) {
   flushDevelopSave(); // bank pending edits of the photo we're leaving
   currentDevelopPath = path;
   developEditLoaded = false; // nothing is saved for `path` until its edit is applied
+  developPictureReady = false;
+  touchedBeforePicture = false;
   pendingDevelopEdit = null;
   resetDevelop(); // also resets zoom: every photo starts on a full easel
+  // The stored edit is a cheap read: put it on the sliders as soon as it is known,
+  // without waiting for the decode (#251). If it never answers, the open reply
+  // still carries the edit, as it always did.
+  const t0 = performance.now();
+  peekEdit(path)
+    .then((edit) => {
+      if (path === currentDevelopPath && !developEditLoaded) {
+        applyPeekedEdit(edit);
+        // The timings JW's "progressive" question needs: when the sliders were
+        // live, against when the picture was (the next line, at the reply).
+        slog(`open ${path.split(/[\\/]/).pop()}: edit on the sliders after ${(performance.now() - t0).toFixed(0)} ms`);
+      }
+    })
+    .catch(() => {});
   statsEl.textContent = "Decoding…";
   // An open is about a second. Past this, say it is still going rather than
   // look stuck; the app gives up at a minute (render.rs REPLY_GIVE_UP).
@@ -3177,7 +3193,8 @@ async function loadDevelopPhoto(path) {
     const res = await invoke("open_image", { path });
     if (path !== currentDevelopPath) return; // user moved on while this was decoding
     noteProfile(res);
-    applyOpenedEdit(res);
+    applyOpenReply(res);
+    slog(`open ${path.split(/[\\/]/).pop()}: picture ready after ${(performance.now() - t0).toFixed(0)} ms`);
     // (The filename is in the Info card and the window title — renderDevelopNav.)
     statsEl.textContent =
       `Image: ${res.width}×${res.height} (half-res preview)\nDecode: ${res.decode_ms.toFixed(0)} ms`;
@@ -3278,7 +3295,22 @@ function prefetchNeighbors() {
   if (frames[index + 1]) paths.push(frames[index + 1].path);
   if (frames[index - 1]) paths.push(frames[index - 1].path);
   if (paths.length) invoke("prefetch_decode", { paths }).catch(() => {});
+  // Edits only, a little further out: one or two arrows away (#251). A decode
+  // holds ~93 MB, so the decode-ahead stays at one either side.
+  prefetchEdits([-2, -1, 1, 2].map((d) => frames[index + d]).filter(Boolean).map((f) => f.path));
 }
+
+// Hovering a frame reads its edit, so opening it has the sliders ready. Edits
+// only, and only once the pointer has rested ~120 ms: sweeping across a grid reads
+// the one it stops on, and starts no decode (audit DEV-2).
+let hoverPeekTimer = null;
+document.addEventListener("mouseover", (e) => {
+  const fig = e.target && e.target.closest && e.target.closest("figure[data-path]");
+  if (!fig) return;
+  clearTimeout(hoverPeekTimer);
+  const path = fig.dataset.path;
+  hoverPeekTimer = setTimeout(() => prefetchEdits([path]), 120);
+});
 
 // Keyboard: flip through the pile, Esc goes back to it.
 window.addEventListener("keydown", (e) => {
