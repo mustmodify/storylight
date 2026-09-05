@@ -48,7 +48,7 @@ use image::{imageops, RgbImage};
 use serde::{Deserialize, Serialize};
 use storylight_vision::provider::{OpenOptions, Want as Provider};
 use storylight_vision::facemesh::{self, Blendshapes, FaceMesh};
-use storylight_vision::rtdetr::RtDetr;
+use storylight_vision::rtdetr::{ObjectDet, RtDetr, OBJECT_CLASSES};
 use storylight_vision::yunet::YuNet;
 use storylight_vision::Detection;
 
@@ -57,7 +57,7 @@ use crate::blown::BlownArea;
 /// The detection rules below (thresholds, sizes, the tiled pass). Part of the
 /// record's model id, so a change here re-measures rather than mixing old
 /// detections with new.
-pub const RULES_VERSION: u32 = 2;
+pub const RULES_VERSION: u32 = 3;
 /// The shared downscale's long side, px.
 pub const DETECT_LONG_SIDE: u32 = 1280;
 /// RT-DETR `person` confidence kept. Over the 1797 Witchy frames, boxes from
@@ -70,6 +70,27 @@ pub const PERSON_THRESHOLD: f32 = 0.4;
 /// [`SMALL_PERSON_THRESHOLD`]: the false boxes seen were all small.
 pub const SMALL_PERSON: f32 = 0.01;
 pub const SMALL_PERSON_THRESHOLD: f32 = 0.6;
+/// RT-DETR confidence kept for an animal in [`OBJECT_CLASSES`]. Over a sample
+/// of Safari birds and giraffes (2026-09-05, `examples/objects_probe.rs`) the
+/// true ones scored 0.52 to 0.98.
+pub const ANIMAL_THRESHOLD: f32 = 0.5;
+/// RT-DETR confidence kept for every other [`OBJECT_CLASSES`] class. In the
+/// same sample the false ones were 0.56 to 0.73 (a skateboard 0.62 and a car
+/// 0.56 in a school hall; kites 0.63 to 0.73, a frisbee 0.66 and a surfboard
+/// 0.68 on spread-wing butterflies) and the true `tie` and `book` frames were
+/// 0.83 and above. A first guess to be tuned per class on more frames (JW,
+/// 2026-09-05: "see whether `tie` is accurate").
+pub const THING_THRESHOLD: f32 = 0.75;
+
+/// The confidence kept for the object class at this RT-DETR label index.
+pub fn object_threshold(class_index: usize) -> f32 {
+    if OBJECT_CLASSES.iter().any(|c| c.0 == class_index && c.2) {
+        ANIMAL_THRESHOLD
+    } else {
+        THING_THRESHOLD
+    }
+}
+
 /// YuNet confidence kept on the whole-frame run (the trial's 0.6; OpenCV's
 /// own default is 0.9, which drops faces in the hat brim's shadow).
 pub const FACE_THRESHOLD: f32 = 0.6;
@@ -135,6 +156,18 @@ pub struct Person {
     /// same lines as the whole-frame measure, `crate::blown`), on the shared
     /// downscale. `None` for a box too small to measure.
     pub blown: Option<BlownArea>,
+}
+
+/// One non-person object RT-DETR found, of a class in [`OBJECT_CLASSES`].
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Object {
+    /// The tag of its class: `zebra`, `wine-glass`.
+    pub class: String,
+    /// An animal: tagged `animal` as well.
+    pub animal: bool,
+    pub rect: Rect,
+    /// RT-DETR's confidence, 0..1.
+    pub score: f32,
 }
 
 /// One face YuNet found, and the light and sharpness measured inside it.
@@ -221,6 +254,10 @@ pub struct Subjects {
     /// made with it.
     #[serde(default = "yes")]
     pub persons_searched: bool,
+    /// The [`OBJECT_CLASSES`] objects, most confident first. Records made
+    /// under rules before 3 lack the field and are measured again.
+    #[serde(default)]
+    pub objects: Vec<Object>,
 }
 
 fn yes() -> bool {
@@ -654,16 +691,16 @@ pub(crate) fn measure_timed(path: &str, rgb: &RgbImage) -> (Option<Subjects>, St
 
     let t_wait = Instant::now();
     let trigger = det.set.tile_trigger();
-    let found = det.with(|pair| -> anyhow::Result<(Vec<Detection>, Vec<Detection>, Vec<Detection>, bool, StageMs)> {
+    let found = det.with(|pair| -> anyhow::Result<(Vec<Detection>, Vec<ObjectDet>, Vec<Detection>, Vec<Detection>, bool, StageMs)> {
         let mut st = StageMs::default();
-        let persons = match pair.person.as_mut() {
+        let (persons, objects) = match pair.person.as_mut() {
             Some(model) => {
-                let mut p = model.detect(&small, PERSON_THRESHOLD)?;
+                let (mut p, objects) = model.detect_all(&small, PERSON_THRESHOLD, object_threshold)?;
                 p.dets.retain(|d| d.score >= SMALL_PERSON_THRESHOLD || d.bbox.area() / (uw * uh) >= SMALL_PERSON);
                 st.person = p.timing.total_ms();
-                p.dets
+                (p.dets, objects)
             }
-            None => Vec::new(),
+            None => (Vec::new(), Vec::new()),
         };
         let f = pair.face.detect(&small, FACE_THRESHOLD)?;
         st.face = f.timing.total_ms();
@@ -675,9 +712,9 @@ pub(crate) fn measure_timed(path: &str, rgb: &RgbImage) -> (Option<Subjects>, St
         } else {
             Vec::new()
         };
-        Ok((persons, f.dets, tiles, tiled, st))
+        Ok((persons, objects, f.dets, tiles, tiled, st))
     });
-    let Some(Ok((persons, faces, tiled_faces, tiled, st))) = found else { return (None, t_ms) };
+    let Some(Ok((persons, objects, faces, tiled_faces, tiled, st))) = found else { return (None, t_ms) };
     t_ms.wait = (ms(t_wait) - st.person - st.face - st.tiles).max(0.0);
     t_ms.person = st.person;
     t_ms.face = st.face;
@@ -695,6 +732,13 @@ pub(crate) fn measure_timed(path: &str, rgb: &RgbImage) -> (Option<Subjects>, St
         })
         .collect();
     persons.sort_by(|a, b| b.score.total_cmp(&a.score).then(b.rect.area().total_cmp(&a.rect.area())));
+    let objects: Vec<Object> = objects
+        .iter()
+        .map(|o| {
+            let (_, tag, animal) = OBJECT_CLASSES[o.class];
+            Object { class: tag.to_string(), animal, rect: frac(&o.detection), score: o.detection.score }
+        })
+        .collect();
 
     // The downscale's linear brightness, once, for every face's "rest of the
     // frame".
@@ -757,6 +801,7 @@ pub(crate) fn measure_timed(path: &str, rgb: &RgbImage) -> (Option<Subjects>, St
         faces: out_faces,
         tiled,
         persons_searched: det.set.person,
+        objects,
     };
     (Some(subjects), t_ms)
 }
@@ -939,6 +984,25 @@ pub fn tags_of(s: &Subjects) -> Vec<String> {
     t.into_iter().map(str::to_string).collect()
 }
 
+/// The search tags the objects give, each once, most confident class first:
+/// `animal` ahead of the class of an animal (`animal`, `zebra`), then the
+/// class (`car`, `tie`, `wine-glass`).
+pub fn object_tags_of(s: &Subjects) -> Vec<String> {
+    let mut t: Vec<String> = Vec::new();
+    let mut add = |tag: &str| {
+        if !t.iter().any(|x| x == tag) {
+            t.push(tag.to_string());
+        }
+    };
+    for o in &s.objects {
+        if o.animal {
+            add("animal");
+        }
+        add(&o.class);
+    }
+    t
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -974,7 +1038,7 @@ mod tests {
     #[test]
     fn tags_name_people_faces_and_nobody() {
         let p = Person { rect: Rect { x1: 0.0, y1: 0.0, x2: 0.5, y2: 0.5 }, score: 0.9, blown: None };
-        let mut s = Subjects { models: "m".into(), provider: "cpu".into(), preview_px: (10, 10), persons: vec![], faces: vec![], tiled: false, persons_searched: true };
+        let mut s = Subjects { models: "m".into(), provider: "cpu".into(), preview_px: (10, 10), persons: vec![], faces: vec![], tiled: false, persons_searched: true, objects: vec![] };
         assert_eq!(tags_of(&s), ["no-people"]);
         s.persons.push(p.clone());
         assert_eq!(tags_of(&s), ["person"]);
@@ -1000,7 +1064,7 @@ mod tests {
             sharp: None,
             eyes: None,
         };
-        let mut s = Subjects { models: "m".into(), provider: "cpu".into(), preview_px: (10, 10), persons: vec![], faces: vec![], tiled: false, persons_searched: false };
+        let mut s = Subjects { models: "m".into(), provider: "cpu".into(), preview_px: (10, 10), persons: vec![], faces: vec![], tiled: false, persons_searched: false, objects: vec![] };
         assert!(tags_of(&s).is_empty());
         s.faces.push(face);
         assert_eq!(tags_of(&s), ["face"]);
@@ -1008,6 +1072,23 @@ mod tests {
         let old: Subjects = serde_json::from_str(r#"{"models":"m","provider":"cpu","preview_px":[10,10],"persons":[],"faces":[],"tiled":false}"#).unwrap();
         assert!(old.persons_searched);
         assert_eq!(tags_of(&old), ["no-people"]);
+        assert!(old.objects.is_empty());
+    }
+
+    fn object(class: &str, animal: bool, score: f32) -> Object {
+        Object { class: class.into(), animal, rect: Rect { x1: 0.1, y1: 0.1, x2: 0.4, y2: 0.4 }, score }
+    }
+
+    /// An animal is tagged `animal` and its class; every tag appears once,
+    /// ordered by the most confident object.
+    #[test]
+    fn animals_get_animal_and_their_class_and_other_objects_just_theirs() {
+        let mut s = Subjects { models: "m".into(), provider: "cpu".into(), preview_px: (10, 10), persons: vec![], faces: vec![], tiled: false, persons_searched: true, objects: vec![] };
+        assert!(object_tags_of(&s).is_empty());
+        s.objects = vec![object("zebra", true, 0.9), object("tie", false, 0.8), object("zebra", true, 0.7), object("giraffe", true, 0.6)];
+        assert_eq!(object_tags_of(&s), ["animal", "zebra", "tie", "giraffe"]);
+        // Objects don't change the people tags.
+        assert_eq!(tags_of(&s), ["no-people"]);
     }
 
     /// The model set: the face model alone is a supported configuration, the

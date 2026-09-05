@@ -1429,6 +1429,7 @@ mod rank_tests {
             faces: vec![f],
             tiled: false,
             persons_searched,
+            objects: vec![],
         });
         m
     }
