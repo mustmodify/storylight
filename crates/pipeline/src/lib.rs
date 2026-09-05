@@ -57,7 +57,7 @@ pub struct PipelineParams {
     pub blacks: f32,      // -1..1
     pub texture: f32,     // -1..1, fine-radius local contrast
     pub clarity: f32,     // -1..1, wide-radius, midtone-weighted local contrast
-    pub dehaze: f32,      // -1..1, veil removal (+) / addition (-) plus local contrast
+    pub dehaze: f32,      // -1..1, deepen and clean (+) / add haze (-), plus local contrast
     pub dehaze_adaptive: f32, // -1..1, "Encrisp" — per-pixel dark-channel-prior-style dehaze
     pub vibrance: f32,    // -1..1
     pub saturation: f32,  // -1..1
@@ -2952,7 +2952,7 @@ mod tests {
     /// (float index, value) pairs written over the neutral Params, by the
     /// `P_*` positions above. The source is a single mip level, so Texture
     /// and Clarity do nothing here, Dehaze loses its local-contrast part (its
-    /// veil removal and haze blend still run), and Encrisp's atmosphere and
+    /// pull-down and haze blend still run), and Encrisp's atmosphere and
     /// dark-channel estimates, which read blurred mip levels, come back as the
     /// pixel itself, so its pictures do not match the app.
     #[allow(clippy::too_many_arguments)]
@@ -3087,6 +3087,70 @@ mod tests {
             }
         }
         out
+    }
+
+    /// Positive Dehaze must clear haze without crushing the picture (#364): it
+    /// used to subtract a fixed veil, so at +50 every tone at or below middle
+    /// grey (linear 0.18) went to black. Over a grey ramp: 0 changes nothing,
+    /// middle grey stays visible at +50 and +100, the ramp stays strictly
+    /// increasing (no tone is merged into black), a plain picture's white stays
+    /// white, and a raw (default look on) does not go black either. Negative
+    /// Dehaze is the blend toward the veil colour, exactly as before.
+    #[test]
+    fn dehaze_clears_haze_without_crushing_the_picture() {
+        let Some((device, queue)) = gpu_device() else {
+            eprintln!("skipping: no DX12 adapter");
+            return;
+        };
+        // 64 greys log-spaced from 0.01 to 1.0, then middle grey.
+        let ramp: Vec<f32> = (0..64).map(|i| 0.01 * 100f32.powf(i as f32 / 63.0)).collect();
+        let rgb: Vec<[f32; 3]> = ramp.iter().chain([&0.18]).map(|&g| [g; 3]).collect();
+        let render = |dehaze: f32, flags: i32| -> Vec<f32> {
+            render_rgb_with(&device, &queue, &rgb, 65, 1, [0.0; 4], flags, &[(P_DEHAZE, dehaze)])
+                .iter()
+                .map(|p| p[1])
+                .collect()
+        };
+        let mut wrong = Vec::new();
+        for (amount, grey_floor) in [(0.5f32, 0.08f32), (1.0, 0.04)] {
+            for flags in [0, 32] {
+                let out = render(amount, flags);
+                let raw = flags != 0;
+                // Middle grey: a plain picture keeps at least `grey_floor` of it; a raw
+                // goes through the default look, which only lifts it.
+                if out[64] < grey_floor {
+                    wrong.push(format!("dehaze {amount} flags {flags}: middle grey 0.18 came out {}", out[64]));
+                }
+                if !out[..64].windows(2).all(|w| w[1] > w[0]) {
+                    let at = out[..64].windows(2).position(|w| w[1] <= w[0]).unwrap_or(0);
+                    wrong.push(format!(
+                        "dehaze {amount} flags {flags}: the ramp stops rising at input {} (out {} then {})",
+                        ramp[at], out[at], out[at + 1]
+                    ));
+                }
+                if !raw && out[63] < 0.97 {
+                    wrong.push(format!("dehaze {amount}: a plain picture's white 1.0 came out {}", out[63]));
+                }
+            }
+        }
+        // 0 changes nothing, on a plain picture.
+        let flat = render(0.0, 0);
+        if let Some((c, got)) = ramp.iter().zip(&flat).find(|&(&c, &got)| (got - c).abs() > 1e-4 + 0.005 * c) {
+            wrong.push(format!("dehaze 0: {c} came out {got}"));
+        }
+        // Negative: mix(c, veil colour, 0.35 * -amount), G channel (0.92), as before.
+        for amount in [-0.5f32, -1.0] {
+            let out = render(amount, 0);
+            let h = 0.35 * -amount;
+            let bad = ramp.iter().zip(&out).find(|&(&c, &got)| {
+                let want = c * (1.0 - h) + 0.92 * h;
+                (got - want).abs() > 1e-4 + 0.005 * want
+            });
+            if let Some((c, got)) = bad {
+                wrong.push(format!("dehaze {amount}: {c} should blend toward the veil, came out {got}"));
+            }
+        }
+        assert!(wrong.is_empty(), "dehaze:\n{}", wrong.join("\n"));
     }
 
     /// A profile with its own tone curve (Camera Standard and the other

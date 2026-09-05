@@ -23,7 +23,7 @@
 //! through the camera's Adobe Standard profile (the camera's matrix when that
 //! is not installed), shrunk in linear light and turned upright. What they
 //! leave out: the mip chain (so Texture and Clarity do nothing, Dehaze loses
-//! its local-contrast part but its veil removal and haze blend still run, and
+//! its local-contrast part but its pull-down and haze blend still run, and
 //! Encrisp's atmosphere and dark-channel estimates, which read blurred mip
 //! levels, come back as the pixel itself, so its pictures do not match the
 //! app), the full-resolution window, noise reduction, capture sharpening,

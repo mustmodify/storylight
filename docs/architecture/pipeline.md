@@ -70,6 +70,15 @@ genuine local-contrast reference — not a per-pixel fake. Encrisp is a second,
 spatially adaptive dehaze (dark-channel-prior-style) that estimates transmission
 per pixel from that same pyramid.
 
+Dehaze itself is one rule for every pixel, not an estimate of the haze:
+`dehaze_contrast_led` pulls tones below scene white (linear 1.0) down by up to
+two stops at +100, easing in from white so white stays white and no tone
+is pushed to zero, then lifts saturation (less for colours already saturated);
+negative amounts blend toward a veil colour. The pull-down and saturation
+weights are taste settings, not a measured match to Lightroom. `slider_strips`
+(an ignored test, see @crates/pipeline/live-tests/README.md) draws pictures of
+one slider from a real raw for judging them.
+
 **Capture sharpening** (`sharpen_ratio` in display.wgsl; Amount / Radius /
 Masking, `params.sharpen`) is display-only: an unsharp mask on luminance whose
 blur is a 3×3 binomial kernel stretched to the radius. The radius is in

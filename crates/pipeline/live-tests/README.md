@@ -57,7 +57,7 @@ The pictures go to `target/slider-strips/<slider>/<label>/` (`STORYLIGHT_STRIP_D
 names another folder). Run it before and after a change with two labels. The
 module comment lists the other variables and what the pictures leave out (no mip
 chain, so Texture and Clarity do nothing, Dehaze loses its local-contrast part
-but its veil removal and haze blend still run, and Encrisp's atmosphere and
+but its pull-down and haze blend still run, and Encrisp's atmosphere and
 dark-channel estimates, which read blurred mip levels, come back as the pixel
 itself, so its pictures do not match the app; no sharpening, noise reduction or
 full-resolution window).

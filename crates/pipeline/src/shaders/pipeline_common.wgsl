@@ -185,24 +185,47 @@ fn texture_clarity(c: vec3<f32>, raw_luma: f32, suv: vec2<f32>, texture_amt: f32
     return max(col, vec3<f32>(0.0));
 }
 
-// Approximate haze removal: pull down an assumed pale atmospheric veil and
-// stretch what's left back to full range (a single global airlight estimate,
-// applied uniformly across the frame), plus a share of Clarity's wide-radius
-// local contrast since real dehaze reads as a midtone punch too. Negative
-// amounts blend toward the veil colour, i.e. add haze back. Cheap and stable,
-// but a uniform veil can't tell a hazy patch of frame from a clear one right
-// next to it -- see `dehaze_adaptive` for that.
+// Positive Dehaze, contrast-led: no veil is subtracted, so no tone is pushed to
+// zero. Tones below scene white (linear 1.0, where a JPEG is white and a raw's
+// default look is at 94%) are pulled down by up to 2 stops at amount 1, the
+// pull easing in from 0 at white, and a saturation lift follows that is
+// smaller for colours already saturated. Everything at or above 1.0 is left
+// alone, so white stays white. One colour ratio scales all three channels, so
+// hue is kept; neutrals stay neutral. Per pixel, no camera constants.
+fn dehaze_contrast_led(c: vec3<f32>, a: f32) -> vec3<f32> {
+    // Stops below the anchor, eased: flat at the anchor, slope 1 further down
+    // (the knee is 0.8 stop wide), then bounded by tanh so deep shadows all
+    // move the same distance and the curve never reaches zero.
+    let y = max(luma(c), 1e-5);
+    let below = max(-log2(y), 0.0);
+    let eased = below * below / (below + 0.8);
+    let stops = 2.0 * tanh(1.2 * eased / 2.0);
+    var col = c * exp2(-a * stops);
+    let hi = max(col.r, max(col.g, col.b));
+    let lo = min(col.r, min(col.g, col.b));
+    let chroma = select(0.0, (hi - lo) / max(hi, 1e-4), hi > 1e-4);
+    return mix(vec3<f32>(luma(col)), col, 1.0 + 0.4 * a * (1.0 - clamp(chroma, 0.0, 1.0)));
+}
+
+// Dehaze: positive amounts deepen and clean the picture with
+// `dehaze_contrast_led` (swap that one call to try another rule); negative
+// amounts blend toward the veil colour, i.e. add haze back. A share of
+// Clarity's wide-radius local contrast rides along either way, since real
+// dehaze reads as a midtone punch too. It is the same for every pixel, so it
+// can't tell a hazy patch of frame from a clear one right next to it -- see
+// `dehaze_adaptive` for that.
 fn dehaze(c: vec3<f32>, raw_luma: f32, suv: vec2<f32>, amt: f32) -> vec3<f32> {
     if (abs(amt) < 0.001) {
         return c;
     }
     var col = c;
     let a = clamp(amt, -1.0, 1.0);
-    let airlight = vec3<f32>(0.9, 0.92, 0.97);
-    let veil = max(a, 0.0) * 0.4;
-    col = (col - airlight * veil) / max(1.0 - veil, 0.2);
-    let haze_add = max(-a, 0.0) * 0.35;
-    col = mix(col, airlight, haze_add);
+    if (a > 0.0) {
+        col = dehaze_contrast_led(col, a);
+    } else {
+        let airlight = vec3<f32>(0.9, 0.92, 0.97);
+        col = mix(col, airlight, -a * 0.35);
+    }
     let r = local_contrast_ratio(raw_luma, suv, LOD_CLARITY);
     col = col * mix(1.0, r, a * 0.25);
     return max(col, vec3<f32>(0.0));
