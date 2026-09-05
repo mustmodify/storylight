@@ -1381,6 +1381,129 @@ pub fn call(cat: &Catalog, name: &str, args: Option<&Value>) -> Result<Value, St
     }
 }
 
+/// Open the dev store to read it. Unlike [`open`] this creates nothing and
+/// migrates nothing: a missing store is an error, so looking at the dev tab
+/// never leaves a file in `.git`.
+fn open_read(db: &Path) -> Result<Connection, String> {
+    if !db.exists() {
+        return Err(format!(
+            "The dev store {} does not exist yet. The first dev_ tool call from a Claude session creates it.",
+            db.display()
+        ));
+    }
+    let conn = Connection::open_with_flags(db, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+        .map_err(|e| format!("could not open {}: {e}", db.display()))?;
+    conn.busy_timeout(std::time::Duration::from_secs(5)).map_err(|e| e.to_string())?;
+    Ok(conn)
+}
+
+/// Run `sql` and collect each row through `f`.
+fn collect<T>(
+    conn: &Connection,
+    sql: &str,
+    params: impl rusqlite::Params,
+    f: impl FnMut(&rusqlite::Row<'_>) -> rusqlite::Result<T>,
+) -> Result<Vec<T>, String> {
+    let mut stmt = conn.prepare(sql).map_err(|e| e.to_string())?;
+    let rows = stmt.query_map(params, f).map_err(|e| e.to_string())?;
+    rows.collect::<Result<_, _>>().map_err(|e| e.to_string())
+}
+
+/// What the dev tab shows: every todo matching `query` (its text or section)
+/// with its derived status, filtered to `status` (the `dev_list_todo` words:
+/// active, open, claimed, done, dropped, all), and the counts per state of
+/// that query for the filter chips; plus the claims, status posts, build
+/// leases and schema claims, newest first. Read-only: it ticks no lease (a
+/// holding lease past its estimate is flagged `lapsed`) and creates no file.
+pub fn overview(cat: &Catalog, status: &str, query: &str) -> Result<Value, String> {
+    let s = settings(cat);
+    if !s.dev_mode {
+        return Err("The dev tab needs dev mode, and dev mode is off. Turn it on in Settings > Advanced (Developer mode).".into());
+    }
+    let want = status.trim().to_ascii_lowercase();
+    if !["active", "open", "claimed", "done", "dropped", "all"].contains(&want.as_str()) {
+        return Err("status must be one of active, open, claimed, done, dropped, all.".into());
+    }
+    let paths = resolve(&s)?;
+    let conn = open_read(&paths.db)?;
+    let q = query.trim().to_lowercase();
+
+    let todos = collect(&conn, "SELECT id, text, section, dropped_at IS NOT NULL FROM todos ORDER BY id", [], |r| {
+        Ok(TodoRow { id: r.get(0)?, text: r.get(1)?, section: r.get(2)?, dropped: r.get(3)? })
+    })?;
+    let mut counts = json!({"open": 0, "claimed": 0, "done": 0, "dropped": 0});
+    let mut rows = Vec::new();
+    for t in todos {
+        if !q.is_empty() && !t.text.to_lowercase().contains(&q) && !t.section.to_lowercase().contains(&q) {
+            continue;
+        }
+        let st = todo_status(&conn, t.id, t.dropped)?;
+        let kind = st.split_whitespace().next().unwrap_or("").to_string();
+        if let Some(n) = counts.get_mut(&kind) {
+            *n = json!(n.as_i64().unwrap_or(0) + 1);
+        }
+        let keep = match want.as_str() {
+            "all" => true,
+            "active" => kind == "open" || kind == "claimed",
+            w => kind == w,
+        };
+        if keep {
+            rows.push(json!({"id": t.id, "status": st, "title": title(&t.text, 120), "section": t.section, "text": t.text}));
+        }
+    }
+
+    let claims = collect(
+        &conn,
+        "SELECT c.id, c.todo_id, c.agent, c.branch, c.worktree_path, c.state, c.created_at, c.ended_at, t.text
+         FROM claims c JOIN todos t ON t.id = c.todo_id WHERE c.agent != ?1 ORDER BY c.id DESC LIMIT 300",
+        [IMPORT_AGENT],
+        |r| {
+            Ok(json!({"id": r.get::<_, i64>(0)?, "todo_id": r.get::<_, i64>(1)?, "agent": r.get::<_, String>(2)?,
+                "branch": r.get::<_, String>(3)?, "worktree": r.get::<_, String>(4)?, "state": r.get::<_, String>(5)?,
+                "at": hhmm(r.get(6)?), "ended": r.get::<_, Option<i64>>(7)?.map(hhmm),
+                "title": title(&r.get::<_, String>(8)?, 80)}))
+        },
+    )?;
+    let posts = collect(&conn, "SELECT id, agent, text, at FROM status ORDER BY id DESC LIMIT 200", [], |r| {
+        Ok(json!({"id": r.get::<_, i64>(0)?, "agent": r.get::<_, String>(1)?, "text": r.get::<_, String>(2)?, "at": hhmm(r.get(3)?)}))
+    })?;
+    let t_now = now();
+    let leases = collect(
+        &conn,
+        "SELECT id, agent, worktree_path, command, estimate_min, state, created_at, expires_at, ended_at
+         FROM leases ORDER BY id DESC LIMIT 50",
+        [],
+        |r| {
+            let state: String = r.get(5)?;
+            let expires: Option<i64> = r.get(7)?;
+            Ok(json!({"id": r.get::<_, i64>(0)?, "agent": r.get::<_, String>(1)?, "worktree": r.get::<_, String>(2)?,
+                "command": r.get::<_, String>(3)?, "estimate_min": r.get::<_, i64>(4)?, "state": state,
+                "at": hhmm(r.get(6)?), "expires": expires.map(hhmm), "ended": r.get::<_, Option<i64>>(8)?.map(hhmm),
+                "lapsed": state == "holding" && expires.is_some_and(|e| e < t_now)}))
+        },
+    )?;
+    let schema_claims = collect(
+        &conn,
+        "SELECT number, agent, todo_id, state, claimed_at FROM schema_claims ORDER BY number DESC, id DESC LIMIT 30",
+        [],
+        |r| {
+            Ok(json!({"number": r.get::<_, i64>(0)?, "agent": r.get::<_, String>(1)?, "todo_id": r.get::<_, Option<i64>>(2)?,
+                "state": r.get::<_, String>(3)?, "at": hhmm(r.get(4)?)}))
+        },
+    )?;
+    Ok(json!({
+        "store": paths.db.to_string_lossy(),
+        "status": posts,
+        "todos": rows,
+        "counts": counts,
+        "claims": claims,
+        "leases": leases,
+        "schema_claims": schema_claims,
+        "schema_version": storylight_catalog::schema::CURRENT_VERSION,
+        "max_builds": s.max_builds,
+    }))
+}
+
 /// The settings screen's view: the stored settings and what they resolve to.
 #[derive(Serialize)]
 pub struct SettingsView {
@@ -1848,5 +1971,126 @@ mod tests {
         let sections: Vec<&str> = notes.iter().map(|(s, _)| s.as_str()).collect();
         assert!(sections.iter().any(|s| s.starts_with("Masking")), "a section's opening note is kept: {sections:?}");
         assert!(notes.iter().any(|(_, n)| n.contains("26.6k lines")));
+    }
+
+    // ---- the dev tab's read (overview) ----------------------------------
+
+    fn ids(v: &Value) -> Vec<i64> {
+        v["todos"].as_array().map(|a| a.iter().filter_map(|t| t["id"].as_i64()).collect()).unwrap_or_default()
+    }
+
+    /// Four todos in the four states, all carrying `zzq` so a query isolates
+    /// them from the imported backlog: (open, claimed, done, dropped).
+    fn four_states(w: &World) -> (i64, i64, i64, i64) {
+        let o = w.new_todo("zzq open one");
+        let c = w.new_todo("zzq claimed one");
+        let d = w.new_todo("zzq done one");
+        let x = w.new_todo("zzq dropped one");
+        let wc = w.worktree("c");
+        let wd = w.worktree("d");
+        assert!(!w.claim(c, "agent-c", &wc, "wt/c").1);
+        let (r, e) = w.claim(d, "agent-d", &wd, "wt/d");
+        assert!(!e, "{r}");
+        w.ok("dev_update_claim", json!({"id": claim_id(&r), "agent": "agent-d", "state": "done"}));
+        w.ok("dev_update_todo", json!({"id": x, "drop": true}));
+        (o, c, d, x)
+    }
+
+    #[test]
+    fn overview_filters_by_status_and_counts_every_state() {
+        let w = World::new("ov-filter");
+        let (o, c, d, x) = four_states(&w);
+        let cat = &w.ctx.catalog;
+
+        let v = overview(cat, "active", "zzq").unwrap();
+        assert_eq!(ids(&v), vec![o, c], "active = open + claimed: {v}");
+        assert_eq!(v["counts"], json!({"open": 1, "claimed": 1, "done": 1, "dropped": 1}), "the counts cover every state of the query");
+        assert_eq!(ids(&overview(cat, "done", "zzq").unwrap()), vec![d]);
+        assert_eq!(ids(&overview(cat, "dropped", "zzq").unwrap()), vec![x]);
+        assert_eq!(ids(&overview(cat, "open", "zzq").unwrap()), vec![o]);
+        assert_eq!(ids(&overview(cat, "claimed", "zzq").unwrap()), vec![c]);
+        assert_eq!(ids(&overview(cat, "all", "zzq").unwrap()), vec![o, c, d, x]);
+        assert!(overview(cat, "bogus", "zzq").is_err(), "an unknown status is an error");
+
+        let row = &overview(cat, "all", "zzq claimed").unwrap()["todos"][0];
+        assert_eq!(row["id"], json!(c));
+        assert!(row["status"].as_str().unwrap().starts_with("claimed by agent-c"), "{row}");
+        assert_eq!(row["text"], json!("zzq claimed one"));
+        assert_eq!(row["title"], json!("zzq claimed one"));
+        assert!(row.get("section").is_some());
+    }
+
+    #[test]
+    fn overview_carries_claims_status_leases_and_schema() {
+        let w = World::new("ov-tables");
+        let (_, c, _, _) = four_states(&w);
+        w.ok("dev_add_status", json!({"agent": "agent-s", "text": "zzq status text"}));
+        w.ok("dev_create_build_lease", json!({"agent": "agent-l", "worktree_path": "C:/wt/x", "command": "cargo test", "estimate_min": 5}));
+        w.ok("dev_create_schema_claim", json!({"number": storylight_catalog::schema::CURRENT_VERSION + 1, "agent": "agent-m"}));
+        let v = overview(&w.ctx.catalog, "active", "zzq").unwrap();
+
+        let claims = v["claims"].as_array().expect("claims");
+        let cc = claims.iter().find(|r| r["todo_id"] == json!(c)).expect("the active claim");
+        assert_eq!((cc["agent"].as_str(), cc["state"].as_str()), (Some("agent-c"), Some("active")));
+        assert!(claims.iter().any(|r| r["state"] == json!("done")), "finished claims are history, kept");
+        assert_eq!(v["status"][0]["text"], json!("zzq status text"));
+        assert_eq!(v["status"][0]["agent"], json!("agent-s"));
+        assert_eq!(v["leases"][0]["agent"], json!("agent-l"));
+        assert_eq!(v["leases"][0]["state"], json!("holding"));
+        assert_eq!(v["leases"][0]["lapsed"], json!(false));
+        assert_eq!(v["schema_claims"][0]["agent"], json!("agent-m"));
+        assert_eq!(v["schema_version"], json!(storylight_catalog::schema::CURRENT_VERSION));
+        assert_eq!(v["max_builds"], json!(1));
+    }
+
+    #[test]
+    fn overview_flags_a_lapsed_lease_without_ticking_it() {
+        let w = World::new("ov-lapse");
+        w.ok("dev_create_build_lease", json!({"agent": "agent-l", "worktree_path": "C:/wt/x", "command": "cargo test", "estimate_min": 1}));
+        advance_clock(600);
+        let v = overview(&w.ctx.catalog, "active", "").unwrap();
+        assert_eq!(v["leases"][0]["state"], json!("holding"), "a read changes nothing");
+        assert_eq!(v["leases"][0]["lapsed"], json!(true), "...but says the estimate has run out");
+        // The real state is still 'holding' in the store: only a dev_ call ticks it.
+        let conn = open(&resolve(&settings(&w.ctx.catalog)).unwrap().db).unwrap();
+        let st: String = conn.query_row("SELECT state FROM leases ORDER BY id DESC LIMIT 1", [], |r| r.get(0)).unwrap();
+        assert_eq!(st, "holding");
+    }
+
+    #[test]
+    fn overview_is_refused_while_dev_mode_is_off() {
+        let w = World::new("ov-off");
+        w.set(false, 1);
+        let e = overview(&w.ctx.catalog, "active", "").unwrap_err();
+        assert!(e.contains("dev mode is off"), "{e}");
+    }
+
+    #[test]
+    fn overview_of_a_missing_store_is_an_error_and_creates_nothing() {
+        let w = World::new("ov-missing");
+        let db = w.root.join("repo/.git").join(DB_FILE);
+        assert!(!db.exists());
+        let e = overview(&w.ctx.catalog, "active", "").unwrap_err();
+        assert!(e.contains("does not exist"), "{e}");
+        assert!(!db.exists(), "a read must not create the store");
+        for ext in ["-wal", "-shm"] {
+            assert!(!w.root.join("repo/.git").join(format!("{DB_FILE}{ext}")).exists());
+        }
+    }
+
+    #[test]
+    fn overview_uses_the_store_the_tools_use_even_from_a_worktree() {
+        let w = World::new("ov-wt");
+        let todo = w.new_todo("zzq from the tools");
+        // Settings that point at a worktree of the repo, not the main checkout.
+        let wt = w.worktree("x");
+        w.set(true, 1);
+        save_settings(
+            &w.ctx.catalog,
+            &DevSettings { dev_mode: true, repo: wt, worktree_root: w.wt_root.to_string_lossy().into_owned(), max_builds: 1 },
+        )
+        .unwrap();
+        let v = overview(&w.ctx.catalog, "all", "zzq").unwrap();
+        assert_eq!(ids(&v), vec![todo], "the same .git/storylight-dev.sqlite as the MCP tools: {v}");
     }
 }

@@ -349,6 +349,7 @@ const views = {
   library: $("view-library"),
   develop: $("view-develop"),
   analysis: $("view-analysis"),
+  dev: $("view-dev"),
 };
 const tabs = {
   home: $("tab-home"),
@@ -356,6 +357,7 @@ const tabs = {
   library: $("tab-library"),
   develop: $("tab-develop"),
   analysis: $("tab-analysis"),
+  dev: $("tab-dev"),
 };
 
 function showView(name) {
@@ -382,6 +384,11 @@ function showView(name) {
   else if (name === "import") setWindowTitle("Import");
   // The analysis view draws the open photo's report each time it is shown.
   if (name === "analysis" && typeof renderAnalysis === "function") renderAnalysis();
+  // The dev tab reads the dev store each time it is shown (ui/devboard.js).
+  if (name === "dev") {
+    setWindowTitle("Dev");
+    if (typeof devBoardRefresh === "function") devBoardRefresh();
+  }
 }
 
 function activeViewName() {
@@ -442,6 +449,7 @@ setInterval(() => {
 tabs.import.onclick = () => showView("import");
 tabs.develop.onclick = () => showView("develop");
 tabs.analysis.onclick = () => showView("analysis");
+tabs.dev.onclick = () => showView("dev");
 tabs.home.onclick = () => showHome();
 
 // ------------------------------------------------------------------ helpers
@@ -1160,6 +1168,7 @@ async function loadDevSettings() {
 function paintDevSettings(view) {
   const s = view.settings;
   devSettings = s;
+  if (typeof applyDevMode === "function") applyDevMode(!!s.dev_mode);
   $("dev-mode").checked = !!s.dev_mode;
   $("dev-repo").value = s.repo || "";
   $("dev-wt-root").value = s.worktree_root || "";

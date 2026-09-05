@@ -1284,6 +1284,29 @@ fn dev_settings_save(
     Ok(devtools::view(&cat.0))
 }
 
+/// The dev tab's read of the dev store (see `devtools::overview`): read-only,
+/// refused while dev mode is off, and run as a task so the SQLite open and read
+/// never touch the window's thread.
+#[tauri::command(async)]
+async fn dev_overview(
+    cat: tauri::State<'_, CatalogState>,
+    status: String,
+    query: String,
+) -> Result<serde_json::Value, String> {
+    let cat = cat.0.clone();
+    tasks::run_blocking(
+        tasks::Spec {
+            kind: "dev-overview",
+            label: "Reading the dev store".to_string(),
+            resource: tasks::Resource::Io,
+            class: tasks::Class::Action,
+            total: 1,
+        },
+        move || devtools::overview(&cat, &status, &query).map_err(anyhow::Error::msg),
+    )
+    .await
+}
+
 /// Where the user was in the Library last time, as opaque JSON the front end
 /// defines (#112). Library state was in memory only, so a restart always
 /// dropped you at the root even if you had been three thousand frames deep in
@@ -1702,6 +1725,7 @@ fn main() {
             keymap_set,
             dev_settings_get,
             dev_settings_save,
+            dev_overview,
             ui_location_get,
             ui_location_set,
             tasks_list,
