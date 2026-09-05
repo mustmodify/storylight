@@ -15,6 +15,8 @@
 //! - `STORYLIGHT_STRIP_SLIDER`: which slider (default `contrast`; see the table in the test).
 //! - `STORYLIGHT_STRIP_VALUES`: comma-separated values replacing the slider's list.
 //! - `STORYLIGHT_STRIP_RAW`: the raw (default `live-tests/_T1A8048.CR3`, see live-tests/README.md).
+//! - `STORYLIGHT_STRIP_DUMP`: a file to write the linear source to (see `dump_source`), so a
+//!   change to a slider can be tried on the CPU before it is written in the shader.
 //!
 //! What the pictures show: the real display shader (`display_pipeline`), the
 //! default look on as a raw gets it, over the CPU half-resolution demosaic
@@ -112,6 +114,24 @@ fn load_source(path: &Path, width: u32) -> Result<Source> {
     let (small, sw, sh) = shrink(&full, fw, fh, width);
     let (rgb, w, h) = upright(&small, sw, sh, exif_orientation(path).unwrap_or(1));
     Ok(Source { rgb, w, h, profile: name })
+}
+
+/// Write the source as the strips render it, for trying a change on the CPU
+/// first: two little-endian u32 (width, height), then width×height×3 little-endian
+/// f32 (linear RGB, row by row, upright).
+fn dump_source(src: &Source, path: &Path) -> std::io::Result<()> {
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let mut bytes = Vec::with_capacity(8 + src.rgb.len() * 12);
+    bytes.extend_from_slice(&src.w.to_le_bytes());
+    bytes.extend_from_slice(&src.h.to_le_bytes());
+    for px in &src.rgb {
+        for c in px {
+            bytes.extend_from_slice(&c.to_le_bytes());
+        }
+    }
+    std::fs::write(path, bytes)
 }
 
 /// Display brightness of an 8-bit pixel (Rec. 709 weights on the encoded values).
@@ -306,6 +326,10 @@ fn slider_strips() {
     let slider = std::env::var("STORYLIGHT_STRIP_SLIDER").unwrap_or_else(|_| "contrast".to_string());
     let (index, companions, mut values): (usize, Vec<(usize, f32)>, Vec<f32>) = match slider.as_str() {
         "contrast" => (P_CONTRAST, vec![], vec![-1.0, -0.75, -0.5, -0.25, 0.0, 0.5, 1.0]),
+        "dehaze" => (P_DEHAZE, vec![], vec![-1.0, -0.5, 0.0, 0.25, 0.5, 0.75, 1.0]),
+        "texture" => (P_TEXTURE, vec![], vec![-1.0, -0.5, 0.0, 0.5, 1.0]),
+        "clarity" => (P_CLARITY, vec![], vec![-1.0, -0.5, 0.0, 0.5, 1.0]),
+        "encrisp" => (P_ENCRISP, vec![], vec![-1.0, -0.5, 0.0, 0.25, 0.5, 1.0]),
         other => panic!("no strip is set up for the slider {other:?}: add it to the table in slider_strips"),
     };
     if let Ok(list) = std::env::var("STORYLIGHT_STRIP_VALUES") {
@@ -322,6 +346,10 @@ fn slider_strips() {
 
     let src = load_source(&raw, 1200).expect("load the raw");
     eprintln!("{}: {}×{} through {}", raw.display(), src.w, src.h, src.profile);
+    if let Some(path) = std::env::var_os("STORYLIGHT_STRIP_DUMP") {
+        dump_source(&src, Path::new(&path)).expect("write the source dump");
+        eprintln!("source dumped to {}", Path::new(&path).display());
+    }
     let stats = write_slider_strips(&device, &queue, &src, &slider, index, &companions, &values, &dir).expect("write the strips");
     let dir = std::fs::canonicalize(&dir).unwrap_or(dir);
     eprintln!("pictures in {}", dir.display());
