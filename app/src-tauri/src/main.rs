@@ -522,6 +522,36 @@ async fn open_preview(app: tauri::AppHandle, path: String) -> Result<(), String>
 /// leaves the viewport alone.
 static OPEN_GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
+/// What an open found before any real decode: nothing more to do (a JPEG, or a
+/// decode-ahead copy), or a raw that has to be decoded (with its profile).
+enum OpenStep {
+    Done(Option<DevelopEdit>, Option<std::sync::Arc<storylight_pipeline::DecodedRaw>>, bool),
+    NeedsDecode(Option<DevelopEdit>, Option<String>),
+}
+
+/// How many interactive raw opens decode at once (#507; the #166 note: "at most
+/// one or two raw decodes at once"). Decode-ahead has its own threads and is not
+/// counted here.
+const OPEN_DECODES_AT_ONCE: usize = 2;
+static OPEN_GATE: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(OPEN_DECODES_AT_ONCE);
+
+/// Run `work` when a permit is free, unless a newer open overtook this one while
+/// it waited (`current` no longer says `my_gen`): then it never starts, and says
+/// SUPERSEDED. The permit is held until `work` is done. Waiting is an `await`,
+/// so a queued open holds no thread.
+async fn run_gated<T>(
+    gate: &tokio::sync::Semaphore,
+    current: &std::sync::atomic::AtomicU64,
+    my_gen: u64,
+    work: impl std::future::Future<Output = T>,
+) -> Result<T, String> {
+    let _permit = gate.acquire().await.map_err(|e| e.to_string())?;
+    if current.load(std::sync::atomic::Ordering::SeqCst) != my_gen {
+        return Err(SUPERSEDED.into());
+    }
+    Ok(work.await)
+}
+
 /// What an overtaken `open_image` rejects with. The UI ignores exactly this
 /// (`OPEN_SUPERSEDED` in ui/library.js): the newer open owns the screen, even
 /// when it is the same photo (A, B, A, or a profile switch mid-open).
@@ -578,6 +608,85 @@ fn develop_peek(cat: tauri::State<'_, CatalogState>, path: String) -> Option<Dev
     stored_edit(&cat.0, &path)
 }
 
+/// An open's decode, in two steps. Step 1 needs no permit: the stored edit, the
+/// non-raw check and the decode-ahead copy. Step 2, a real decode, takes one of
+/// the gate's permits. See [`run_gated`].
+async fn open_decode(
+    cat: std::sync::Arc<storylight_catalog::Catalog>,
+    cache: std::sync::Arc<Mutex<DecodeCache>>,
+    p: String,
+    profile: Option<String>,
+    my_gen: u64,
+    gate: &tokio::sync::Semaphore,
+) -> Result<(Option<DevelopEdit>, Option<std::sync::Arc<storylight_pipeline::DecodedRaw>>, bool), String> {
+    use std::sync::atomic::Ordering::SeqCst;
+    // Step 1, no permit: the stored edit, the non-raw check and the decode-ahead
+    // copy (or the wait for one in flight). A cache hit or a JPEG must not queue
+    // behind decodes that are already running.
+    let step1 = {
+        let (cat, cache, p) = (cat.clone(), cache.clone(), p.clone());
+        tauri::async_runtime::spawn_blocking(move || -> Result<OpenStep, String> {
+            // Overtaken while waiting for a blocking-pool thread: don't start a
+            // decode nobody will see.
+            if OPEN_GEN.load(SeqCst) != my_gen {
+                return Err(SUPERSEDED.into());
+            }
+            let edit: Option<DevelopEdit> = stored_edit(&cat, &p);
+            // An explicit `profile` argument wins (the picker asking for a change);
+            // otherwise fall back to the one this photo was last developed with.
+            let profile = profile.or_else(|| edit.as_ref().and_then(|e| e.profile.clone()));
+            // A raw goes through the Bayer decode + demosaic; anything else (a
+            // phone JPEG, an exported TIFF/PNG) is already a finished RGB image and
+            // takes the load_rgb_image path on the main thread — same working
+            // texture, same edit pipeline.
+            if !decodes_as_raw(&PathBuf::from(&p)) {
+                return Ok(OpenStep::Done(edit, None, false));
+            }
+            // Decode-ahead (#128) holds default-profile decodes only, so a chosen
+            // profile always decodes fresh.
+            if profile.is_none() {
+                if let Some(d) = decode_ahead_wait(&cache, &p) {
+                    return Ok(OpenStep::Done(edit, Some(d), true));
+                }
+            }
+            Ok(OpenStep::NeedsDecode(edit, profile))
+        })
+        .await
+        .map_err(|e| e.to_string())??
+    };
+    // Step 2: a real decode. At most OPEN_DECODES_AT_ONCE run at a time; an open
+    // that waited for a permit and was overtaken meanwhile never starts (#507).
+    let (edit, decoded, from_cache) = match step1 {
+        OpenStep::Done(edit, decoded, from_cache) => (edit, decoded, from_cache),
+        OpenStep::NeedsDecode(edit, profile) => {
+            let (cache, p) = (cache.clone(), p.clone());
+            let d = run_gated(gate, &OPEN_GEN, my_gen, async move {
+                tauri::async_runtime::spawn_blocking(move || -> Result<_, String> {
+                    // A default-profile decode is kept for stepping back to this
+                    // frame, like a prefetched neighbour.
+                    let decoded = if profile.is_none() {
+                        decode_for_cache(&cache, &p)
+                    } else {
+                        decode_guarded(&p, profile.as_deref()).map(std::sync::Arc::new).inspect(|d| library_cmds::offer_raw_clip(&p, d))
+                    };
+                    // Log the reason here — the command only returns a string to JS
+                    // (shown as "Open failed"), so without this it never reaches the log.
+                    decoded.map_err(|e| {
+                        applog::warn("open", &format!("open_image {} failed: {e}", applog::base(&p)));
+                        e
+                    })
+                })
+                .await
+                .map_err(|e| e.to_string())
+                .and_then(|r| r)
+            })
+            .await??;
+            (edit, Some(d), false)
+        }
+    };
+    Ok((edit, decoded, from_cache))
+}
+
 /// Open a photo in Develop. Async, so the ~800 ms raw decode runs on the
 /// blocking pool, not the main thread: a plain sync command runs on the main
 /// thread in Tauri v2, which froze the window and every other command for the
@@ -615,44 +724,8 @@ async fn open_image(
     let cat = app.state::<CatalogState>().0.clone();
     let cache = app.state::<DecodeCacheState>().0.clone();
     let p = path.clone();
-    let (edit, decoded, from_cache) = tauri::async_runtime::spawn_blocking(move || -> Result<_, String> {
-        // Overtaken while waiting for a blocking-pool thread: don't start a
-        // decode nobody will see.
-        if OPEN_GEN.load(SeqCst) != my_gen {
-            return Err(SUPERSEDED.into());
-        }
-        let edit: Option<DevelopEdit> = stored_edit(&cat, &p);
-        // An explicit `profile` argument wins (the picker asking for a change);
-        // otherwise fall back to the one this photo was last developed with.
-        let profile = profile.or_else(|| edit.as_ref().and_then(|e| e.profile.clone()));
-        // A raw goes through the Bayer decode + demosaic; anything else (a
-        // phone JPEG, an exported TIFF/PNG) is already a finished RGB image and
-        // takes the load_rgb_image path on the main thread — same working
-        // texture, same edit pipeline.
-        if !decodes_as_raw(&PathBuf::from(&p)) {
-            return Ok((edit, None, false));
-        }
-        // Decode-ahead (#128) holds default-profile decodes only, so a chosen
-        // profile always decodes fresh. A default-profile decode is kept for
-        // stepping back to this frame, like a prefetched neighbour.
-        let decoded = if profile.is_none() {
-            if let Some(d) = decode_ahead_wait(&cache, &p) {
-                return Ok((edit, Some(d), true));
-            }
-            decode_for_cache(&cache, &p)
-        } else {
-            decode_guarded(&p, profile.as_deref()).map(std::sync::Arc::new).inspect(|d| library_cmds::offer_raw_clip(&p, d))
-        };
-        // Log the reason here — the command only returns a string to JS (shown
-        // as "Open failed"), so without this it never reaches the log.
-        let d = decoded.map_err(|e| {
-            applog::warn("open", &format!("open_image {} failed: {e}", applog::base(&p)));
-            e
-        })?;
-        Ok((edit, Some(d), false))
-    })
-    .await
-    .map_err(|e| e.to_string())??;
+    let (edit, decoded, from_cache) =
+        open_decode(cat.clone(), cache.clone(), p.clone(), profile, my_gen, &OPEN_GATE).await?;
     let decode_ms = t.elapsed().as_millis();
     if OPEN_GEN.load(SeqCst) != my_gen {
         return Err(SUPERSEDED.into());
@@ -1867,6 +1940,89 @@ mod decode_cache_tests {
 #[cfg(test)]
 mod tests {
     use super::DevelopEdit;
+    use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering::SeqCst};
+    use std::sync::Arc;
+
+    /// Interactive opens are limited: no more than the gate's permits decode at
+    /// once, however many are asked for (#507).
+    #[test]
+    fn overlapping_opens_never_decode_more_than_the_permits_at_once() {
+        let gate = Arc::new(tokio::sync::Semaphore::new(2));
+        let current = Arc::new(AtomicU64::new(7));
+        let (running, most) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+        let joins: Vec<_> = (0..8)
+            .map(|_| {
+                let (gate, current, running, most) = (gate.clone(), current.clone(), running.clone(), most.clone());
+                tauri::async_runtime::spawn(async move {
+                    super::run_gated(&gate, &current, 7, async {
+                        let n = running.fetch_add(1, SeqCst) + 1;
+                        most.fetch_max(n, SeqCst);
+                        tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+                        running.fetch_sub(1, SeqCst);
+                    })
+                    .await
+                })
+            })
+            .collect();
+        for j in joins {
+            assert!(tauri::async_runtime::block_on(j).unwrap().is_ok(), "an open that is still current runs");
+        }
+        assert!(most.load(SeqCst) <= 2, "at most 2 decodes at once, saw {}", most.load(SeqCst));
+        assert!(most.load(SeqCst) >= 2, "...and the permits are used (saw {})", most.load(SeqCst));
+    }
+
+    /// An open that waited for a permit and was overtaken meanwhile never starts
+    /// its decode: only the newest runs.
+    /// The common case stays instant: an open that needs no real decode (a JPEG
+    /// here; a decode-ahead copy takes the same first step) does not queue for a
+    /// permit, even while every permit is held by decodes already running.
+    #[test]
+    fn an_open_that_needs_no_decode_never_waits_for_a_permit() {
+        let dir = std::env::temp_dir().join(format!("sl-open-nodecode-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let png = dir.join("a.png");
+        image::RgbImage::from_fn(16, 12, |x, y| image::Rgb([x as u8, y as u8, 7])).save(&png).unwrap();
+        let (cat, _) = storylight_catalog::Catalog::open_at(&dir.join("c.slcat"), None, None).unwrap();
+        let cache = Arc::new(std::sync::Mutex::new(super::DecodeCache::new()));
+        let gate = tokio::sync::Semaphore::new(0); // both permits are taken by running decodes
+        let my_gen = super::OPEN_GEN.fetch_add(1, SeqCst) + 1;
+        let done = tauri::async_runtime::block_on(async {
+            tokio::time::timeout(
+                std::time::Duration::from_secs(5),
+                super::open_decode(Arc::new(cat), cache, png.to_string_lossy().into_owned(), None, my_gen, &gate),
+            )
+            .await
+        });
+        let r = done.expect("it must not wait for a permit");
+        let (_, decoded, from_cache) = r.expect("the open succeeds");
+        assert!(decoded.is_none() && !from_cache, "a JPEG/PNG has no raw decode");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_open_overtaken_while_it_waits_never_decodes() {
+        let gate = Arc::new(tokio::sync::Semaphore::new(1));
+        let current = Arc::new(AtomicU64::new(4)); // opens 1..=4 were asked for; 4 is the newest
+        let ran = Arc::new(std::sync::Mutex::new(Vec::<u64>::new()));
+        let held = tauri::async_runtime::block_on(gate.clone().acquire_owned()).unwrap(); // a decode in progress
+        let joins: Vec<_> = (1..=4u64)
+            .map(|g| {
+                let (gate, current, ran) = (gate.clone(), current.clone(), ran.clone());
+                tauri::async_runtime::spawn(async move {
+                    super::run_gated(&gate, &current, g, async { ran.lock().unwrap().push(g) }).await
+                })
+            })
+            .collect();
+        std::thread::sleep(std::time::Duration::from_millis(50)); // all four are waiting
+        drop(held);
+        let results: Vec<_> = joins.into_iter().map(|j| tauri::async_runtime::block_on(j).unwrap()).collect();
+        assert_eq!(*ran.lock().unwrap(), vec![4], "only the newest open decoded");
+        for r in &results[..3] {
+            assert_eq!(r.as_ref().err().map(String::as_str), Some(super::SUPERSEDED), "the overtaken ones say so");
+        }
+        assert!(results[3].is_ok());
+    }
 
     /// The edit Develop shows before the picture exists (#251): the stored one,
     /// nothing for a photo without one, and nothing (not a crash) for a row that
