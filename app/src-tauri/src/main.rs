@@ -522,6 +522,29 @@ async fn open_preview(app: tauri::AppHandle, path: String) -> Result<(), String>
 /// leaves the viewport alone.
 static OPEN_GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
+/// How many interactive raw opens decode at once (#507; JW's "at most one or
+/// two raw decodes at once" from #166). Decode-ahead has its own threads and is
+/// not counted here.
+const OPEN_DECODES_AT_ONCE: usize = 2;
+static OPEN_GATE: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(OPEN_DECODES_AT_ONCE);
+
+/// Run `work` when a permit is free, unless a newer open overtook this one while
+/// it waited (`current` no longer says `my_gen`): then it never starts, and says
+/// SUPERSEDED. The permit is held until `work` is done. Waiting is an `await`,
+/// so a queued open holds no thread.
+async fn run_gated<T>(
+    gate: &tokio::sync::Semaphore,
+    current: &std::sync::atomic::AtomicU64,
+    my_gen: u64,
+    work: impl std::future::Future<Output = T>,
+) -> Result<T, String> {
+    let _permit = gate.acquire().await.map_err(|e| e.to_string())?;
+    if current.load(std::sync::atomic::Ordering::SeqCst) != my_gen {
+        return Err(SUPERSEDED.into());
+    }
+    Ok(work.await)
+}
+
 /// What an overtaken `open_image` rejects with. The UI ignores exactly this
 /// (`OPEN_SUPERSEDED` in ui/library.js): the newer open owns the screen, even
 /// when it is the same photo (A, B, A, or a profile switch mid-open).
@@ -615,7 +638,10 @@ async fn open_image(
     let cat = app.state::<CatalogState>().0.clone();
     let cache = app.state::<DecodeCacheState>().0.clone();
     let p = path.clone();
-    let (edit, decoded, from_cache) = tauri::async_runtime::spawn_blocking(move || -> Result<_, String> {
+    // At most OPEN_DECODES_AT_ONCE opens decode at a time; one that waited for a
+    // permit and was overtaken meanwhile never starts (#507).
+    let (edit, decoded, from_cache) = run_gated(&OPEN_GATE, &OPEN_GEN, my_gen, async move {
+        tauri::async_runtime::spawn_blocking(move || -> Result<_, String> {
         // Overtaken while waiting for a blocking-pool thread: don't start a
         // decode nobody will see.
         if OPEN_GEN.load(SeqCst) != my_gen {
@@ -652,7 +678,10 @@ async fn open_image(
         Ok((edit, Some(d), false))
     })
     .await
-    .map_err(|e| e.to_string())??;
+    .map_err(|e| e.to_string())
+    .and_then(|r| r)
+    })
+    .await??;
     let decode_ms = t.elapsed().as_millis();
     if OPEN_GEN.load(SeqCst) != my_gen {
         return Err(SUPERSEDED.into());
@@ -1867,6 +1896,62 @@ mod decode_cache_tests {
 #[cfg(test)]
 mod tests {
     use super::DevelopEdit;
+    use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering::SeqCst};
+    use std::sync::Arc;
+
+    /// Interactive opens are limited: no more than the gate's permits decode at
+    /// once, however many are asked for (#507).
+    #[test]
+    fn overlapping_opens_never_decode_more_than_the_permits_at_once() {
+        let gate = Arc::new(tokio::sync::Semaphore::new(2));
+        let current = Arc::new(AtomicU64::new(7));
+        let (running, most) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+        let joins: Vec<_> = (0..8)
+            .map(|_| {
+                let (gate, current, running, most) = (gate.clone(), current.clone(), running.clone(), most.clone());
+                tauri::async_runtime::spawn(async move {
+                    super::run_gated(&gate, &current, 7, async {
+                        let n = running.fetch_add(1, SeqCst) + 1;
+                        most.fetch_max(n, SeqCst);
+                        tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+                        running.fetch_sub(1, SeqCst);
+                    })
+                    .await
+                })
+            })
+            .collect();
+        for j in joins {
+            assert!(tauri::async_runtime::block_on(j).unwrap().is_ok(), "an open that is still current runs");
+        }
+        assert!(most.load(SeqCst) <= 2, "at most 2 decodes at once, saw {}", most.load(SeqCst));
+        assert!(most.load(SeqCst) >= 2, "...and the permits are used (saw {})", most.load(SeqCst));
+    }
+
+    /// An open that waited for a permit and was overtaken meanwhile never starts
+    /// its decode: only the newest runs.
+    #[test]
+    fn an_open_overtaken_while_it_waits_never_decodes() {
+        let gate = Arc::new(tokio::sync::Semaphore::new(1));
+        let current = Arc::new(AtomicU64::new(4)); // opens 1..=4 were asked for; 4 is the newest
+        let ran = Arc::new(std::sync::Mutex::new(Vec::<u64>::new()));
+        let held = tauri::async_runtime::block_on(gate.clone().acquire_owned()).unwrap(); // a decode in progress
+        let joins: Vec<_> = (1..=4u64)
+            .map(|g| {
+                let (gate, current, ran) = (gate.clone(), current.clone(), ran.clone());
+                tauri::async_runtime::spawn(async move {
+                    super::run_gated(&gate, &current, g, async { ran.lock().unwrap().push(g) }).await
+                })
+            })
+            .collect();
+        std::thread::sleep(std::time::Duration::from_millis(50)); // all four are waiting
+        drop(held);
+        let results: Vec<_> = joins.into_iter().map(|j| tauri::async_runtime::block_on(j).unwrap()).collect();
+        assert_eq!(*ran.lock().unwrap(), vec![4], "only the newest open decoded");
+        for r in &results[..3] {
+            assert_eq!(r.as_ref().err().map(String::as_str), Some(super::SUPERSEDED), "the overtaken ones say so");
+        }
+        assert!(results[3].is_ok());
+    }
 
     /// The edit Develop shows before the picture exists (#251): the stored one,
     /// nothing for a photo without one, and nothing (not a crash) for a row that
