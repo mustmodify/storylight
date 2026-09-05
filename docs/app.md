@@ -327,8 +327,9 @@ grain — all per-pixel — plus Texture/Clarity/Dehaze/Encrisp, which sample a
 real GPU blur pyramid (`load_image` box-downsamples the working image into a
 mip chain after demosaic; the display shader reads it via `textureSampleLevel`
 at a nonzero LOD as a local-contrast reference) rather than a per-pixel fake.
-Dehaze applies one veil-removal amount across the whole frame; Encrisp is a
-second, adaptive dehaze in the same spirit as the dark-channel prior (He, Sun
+Dehaze applies one rule to every pixel (positive: deepens tones below scene
+white and lifts saturation, no tone is pushed to zero; negative: blends toward a
+veil colour); Encrisp is a second, adaptive dehaze in the same spirit as the dark-channel prior (He, Sun
 & Tang) — it estimates transmission per pixel from the blur pyramid, so a hazy
 patch of the frame gets more correction than a clear patch right next to it,
 without a fixed global setting. Params travel as eleven vec4s in a 176-byte
