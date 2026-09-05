@@ -75,9 +75,15 @@ fn white_balance(c: vec3<f32>, temp: f32, tint: f32) -> vec3<f32> {
 
 // Highlights / Shadows recover or open a weighted part of the range; Whites /
 // Blacks move the endpoints, which is why pulling Blacks down crushes.
-fn tone(c: vec3<f32>, highlights: f32, shadows: f32, whites: f32, blacks: f32) -> vec3<f32> {
+fn tone(c: vec3<f32>, highlights_in: f32, shadows: f32, whites_in: f32, blacks: f32) -> vec3<f32> {
     var col = c;
     let l = luma(col);
+    // A raw's Highlights and Whites act after its default look, on what is
+    // shown (see `top_tone`): before it, scene 0.3 to 1.0 is squeezed into the
+    // top 20 display levels and the sliders moved a raw by a few levels.
+    let raw_look = ((i32(params.geom.w) >> 5) & 1) == 1;
+    let highlights = select(highlights_in, 0.0, raw_look);
+    let whites = select(whites_in, 0.0, raw_look);
 
     let hw = smoothstep(0.35, 1.0, l);
     let sw = 1.0 - smoothstep(0.0, 0.55, l);
@@ -89,6 +95,21 @@ fn tone(c: vec3<f32>, highlights: f32, shadows: f32, whites: f32, blacks: f32) -
     let bw = 1.0 - smoothstep(0.0, 0.35, luma(col));
     col = col + vec3<f32>(blacks * 0.12 * bw);
 
+    return max(col, vec3<f32>(0.0));
+}
+
+// Highlights and Whites for a raw, applied to display-linear colour after the
+// default look, with the same bands as `tone` (Highlights over 0.35..1, Whites
+// over 0.5..1) and strengths fitted for that domain: +100 lifts the upper
+// mid-tones about 20 to 26 display levels and -100 lowers them about 40 to 50.
+const RAW_HIGHLIGHTS_STRENGTH = 0.8;
+const RAW_WHITES_STRENGTH = 0.4;
+fn top_tone(c: vec3<f32>, highlights: f32, whites: f32) -> vec3<f32> {
+    var col = c;
+    let hw = smoothstep(0.35, 1.0, luma(col));
+    col = col * exp2(highlights * hw * RAW_HIGHLIGHTS_STRENGTH);
+    let ww = smoothstep(0.5, 1.0, luma(col));
+    col = col * (1.0 + whites * RAW_WHITES_STRENGTH * ww);
     return max(col, vec3<f32>(0.0));
 }
 
@@ -459,6 +480,7 @@ fn display_encode(c: vec3<f32>) -> vec3<f32> {
     if (((i32(params.geom.w) >> 5) & 1) == 1) {
         let pp = max(SRGB_TO_PROPHOTO * col, vec3<f32>(0.0));
         col = PROPHOTO_TO_SRGB * rgb_tone(pp);
+        col = top_tone(col, params.vib_tone.y, params.vib_tone.w);
     }
     return srgb_encode(col);
 }

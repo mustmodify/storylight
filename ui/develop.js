@@ -1147,6 +1147,7 @@ function renderInfoCard(ctx) {
           `<button id="info-next" title="Next (Right arrow)" ${index >= frames.length - 1 ? "disabled" : ""}>&rsaquo;</button>` +
         `</span>`
       )}
+      ${row("Flag", `<span id="info-flag">${esc(flagWord(frame.path))}</span>`)}
       ${frame.captured ? row("Captured", esc(frame.captured)) : ""}
       <!-- Crop diagram: the whole picture faded, with the kept region outlined.
            Filled in by updateCropPreview and hidden while nothing is cropped. -->
