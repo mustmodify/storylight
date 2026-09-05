@@ -1870,6 +1870,7 @@ fn main() {
             library_cmds::library_pause_background,
             library_cmds::library_flags,
             library_cmds::library_dims,
+            library_cmds::library_brackets,
             library_cmds::home_data,
             library_cmds::collection_image_counts,
             library_cmds::record_recent_collection,

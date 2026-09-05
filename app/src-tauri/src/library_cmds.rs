@@ -916,6 +916,42 @@ pub fn library_dims(
         .collect())
 }
 
+/// The exposure brackets among a collection's own photos, keyed by canonical
+/// path (the same keys as [`library_dims`]): which frames are one HDR set, and
+/// each one's role. Read from the EXIF the catalog already stores, so a photo
+/// the EXIF pass has not reached is simply not in any bracket yet.
+#[tauri::command(async)]
+pub fn library_brackets(
+    cat: tauri::State<'_, CatalogState>,
+    dir: String,
+) -> Result<std::collections::BTreeMap<String, lib::brackets::BracketTag>, String> {
+    let prefix = ing::pathkey::dir_prefix(&dir);
+    let mut by_name = std::collections::HashMap::new();
+    let mut shots = Vec::new();
+    for (path, exif, _) in cat.0.analysis_under(&dir).map_err(err)? {
+        let Some(rest) = path.strip_prefix(prefix.as_str()) else { continue };
+        if rest.contains('/') {
+            continue; // a nested collection's photo
+        }
+        let Some(facts) = exif.and_then(|j| serde_json::from_str::<ing::capture::ExifFacts>(&j).ok()) else {
+            continue;
+        };
+        let Some(epoch) = facts.captured_at else { continue };
+        by_name.insert(rest.to_string(), path.clone());
+        shots.push(lib::brackets::Shot {
+            filename: rest.to_string(),
+            epoch,
+            raw: ing::is_raw_path(Path::new(rest)),
+            ev: lib::rawcheck::ev100(&facts),
+        });
+    }
+    // 2 s between a set's frames and a 1-stop spread, as slcli uses.
+    Ok(lib::brackets::detect(&shots, 2, 1.0)
+        .into_iter()
+        .filter_map(|(name, tag)| by_name.get(&name).map(|p| (p.clone(), tag)))
+        .collect())
+}
+
 // Setting a flag is a message now: the `flag/set` request, received by
 // `mutations::flag` (which also records it for undo).
 

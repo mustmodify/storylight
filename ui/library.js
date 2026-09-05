@@ -173,6 +173,75 @@ let flagMap = {};
 // -> [w, h] (#141). Loaded beside the flags; lets the drawer and the Welcome
 // grid know a frame's shape without loading a thumbnail to measure it.
 let dimsMap = {};
+// Exposure brackets in the open collection: lowercased path -> { id, role, size }
+// (library_brackets). A bracket is one picture to the eye: the drawer shows its
+// base frame with a badge and keeps the rest tucked behind it.
+let bracketMap = {};
+const expandedBrackets = new Set(); // bracket ids the user opened
+const bracketOf = (f) => bracketMap[(f.path || "").toLowerCase()];
+// A file Storylight cannot read (Lightroom's merged -HDR.dng): pretend it is not there.
+const isIgnored = (f) => (bracketOf(f) || {}).role === "ignored";
+function loadBrackets(dir, still) {
+  invoke("library_brackets", { dir })
+    .then((m) => {
+      if (!still()) return;
+      bracketMap = m || {};
+      const fused = fuseBrackets(groupings);
+      const loupe = document.querySelector(".stack-loupe");
+      if (fused.length !== groupings.length) groupings = fused;
+      // Re-rendering the grid would close an open stack; the next render
+      // fuses and picks the bracket covers.
+      if (!loupe && groupings.length) renderCollection();
+      if (loupe) reorderOpenDrawer();
+    })
+    .catch(() => {});
+}
+
+/// A bracket is one picture, so its frames belong in one stack. Clustering is
+/// by look, and the three exposures of a set can land on either side of a
+/// boundary: pull any draft stacks that share a bracket together. Stacks the
+/// user made by hand are left alone. Idempotent, and a no-op until brackets
+/// are known.
+function fuseBrackets(list) {
+  if (!Object.keys(bracketMap).length || list.length < 2) return list;
+  const parent = list.map((_, i) => i);
+  const find = (i) => (parent[i] === i ? i : (parent[i] = find(parent[i])));
+  const owner = new Map(); // bracket id -> first stack index holding it
+  list.forEach((g, i) => {
+    for (const f of g.frames || []) {
+      const b = bracketOf(f);
+      if (!b || b.role === "ignored") continue;
+      if (!owner.has(b.id)) owner.set(b.id, i);
+      else parent[find(i)] = find(owner.get(b.id));
+    }
+  });
+  const comps = new Map();
+  list.forEach((g, i) => {
+    const r = find(i);
+    if (!comps.has(r)) comps.set(r, []);
+    comps.get(r).push(i);
+  });
+  let changed = false;
+  const fusedAt = new Map(); // lowest index of a component -> merged stack
+  const drop = new Set();
+  for (const idx of comps.values()) {
+    if (idx.length < 2 || idx.some((i) => list[i].is_pile)) continue;
+    const parts = idx.map((i) => list[i]);
+    const frames = parts.flatMap((g) => g.frames).sort((a, b) => a.epoch - b.epoch || (a.filename < b.filename ? -1 : 1));
+    const head = parts[0];
+    fusedAt.set(idx[0], Object.assign({}, head, {
+      frames,
+      count: frames.length,
+      start: parts.reduce((m, g) => (g.start < m ? g.start : m), head.start),
+      end: parts.reduce((m, g) => (g.end > m ? g.end : m), head.end),
+      name: parts.map((g) => g.name).find(Boolean) || null,
+    }));
+    idx.slice(1).forEach((i) => drop.add(i));
+    changed = true;
+  }
+  if (!changed) return list;
+  return list.flatMap((g, i) => (drop.has(i) ? [] : [fusedAt.get(i) || g]));
+}
 // The loupe's single "current image" cursor (a filename), moved by the arrow
 // keys. Distinct from the multi-frame `frameSelection` used for piles: pick and
 // reject act on the selection if there is one, otherwise on this cursor.
@@ -764,6 +833,7 @@ async function enterCollection(c, focusFrame) {
   invoke("library_exif", { path: c.path })
     .then((n) => {
       if (n > 0 && openCollection && openCollection.path === c.path) {
+        loadBrackets(c.path, () => openCollection && openCollection.path === c.path);
         return invoke("library_dims", { dir: c.path }).then((m) => {
           if (openCollection && openCollection.path === c.path) dimsMap = m || {};
         });
@@ -819,6 +889,7 @@ async function enterCollection(c, focusFrame) {
     // Stored dimensions alongside the flags (#141) — the drawer and Welcome use
     // them instead of probing a thumbnail for its aspect.
     invoke("library_dims", { dir: c.path }).then((m) => here() && (dimsMap = m || {})).catch(() => {});
+    loadBrackets(c.path, here);
     return;
   }
 
@@ -868,6 +939,7 @@ async function enterCollection(c, focusFrame) {
   try {
     const flagsP = invoke("library_flags", { dir: c.path }).catch(() => ({}));
     invoke("library_dims", { dir: c.path }).then((m) => here() && (dimsMap = m || {})).catch(() => {});
+    loadBrackets(c.path, here);
     refreshUndecodable(c.path, gen);
     setTimeout(() => refreshUndecodable(c.path, gen, true), 2500);
     const scanP = invoke("library_scan_progress", {
@@ -1020,6 +1092,7 @@ const LIVE_ANIM_MAX_STACKS = 60;
 /// another fly into their new home — so live regrouping reads as "images flying
 /// together into piles" rather than a blink.
 function renderCollectionLive(keepLoupe = false) {
+  groupings = fuseBrackets(groupings);
   noteThumbVersions(groupings.flatMap((g) => g.frames || []));
   if (!flyAnimationsReady()) {
     // The app's own bootstrap can stream a fast collection's first few
@@ -1121,18 +1194,32 @@ function flyGhost(from, to, src) {
 /// time-spread sample of the rest — variety, not near-duplicates of the winner
 /// (JW: the 2nd/3rd cards should show the pile's diversity, or mid/final). Before
 /// ranking, all sheets are the time-spread sample (the original behaviour).
-function pileSheets(g) {
-  const n = g.count;
-  const base = sampleAcross(g.frames, Math.min(5, n)).map((f) => f.path);
+function pileSheets(g0) {
+  // Frames Storylight cannot read are not shown, so they are never a stack's face.
+  const g = Object.assign({}, g0, { frames: g0.frames.filter((f) => !isIgnored(f)) });
+  const n = g.frames.length;
+  // A bracket's picture is its mid-exposure raw, whichever frame was sampled or
+  // ranked best (an underexposed wing is never the face of a stack).
+  const lead = (f) => {
+    const b = bracketOf(f);
+    if (!b || b.role === "base") return f;
+    return g.frames.find((x) => { const c = bracketOf(x); return c && c.id === b.id && c.role === "base"; }) || f;
+  };
+  const uniq = (paths) => [...new Set(paths)];
+  const base = uniq(sampleAcross(g.frames, Math.min(5, n)).map((f) => lead(f).path));
   if (n <= 1) return base;
   const { winner } = rankFrames(g.frames);
   const winFrame = winner && g.frames.find((f) => f.filename === winner);
   if (!winFrame) return base;
-  const others = sampleAcross(
-    g.frames.filter((f) => f.filename !== winner),
-    Math.min(4, n - 1)
-  ).map((f) => f.path);
-  return [...others, winFrame.path]; // winner last = on top (the cover)
+  const cover = lead(winFrame);
+  const coverId = (bracketOf(cover) || {}).id;
+  const others = uniq(
+    sampleAcross(
+      g.frames.filter((f) => f.filename !== cover.filename && !(coverId && (bracketOf(f) || {}).id === coverId)),
+      Math.min(4, n - 1)
+    ).map((f) => lead(f).path)
+  ).filter((p) => p !== cover.path);
+  return [...others, cover.path]; // winner last = on top (the cover)
 }
 
 /// The inside of a `.grouping` card — the pile visual and its caption. Factored
@@ -1421,17 +1508,18 @@ function refreshLoupeAfterMove(remainingFilenames, movedRects, targetRect) {
     const scrollTop = scroll.scrollTop;
 
     openGrouping = g.key;
-    loupeFrames = g.frames;
+    const gd = Object.assign({}, g, { frames: drawerFrames(g.frames) });
+    loupeFrames = gd.frames;
     frameSelection = new Set();
     frameAnchor = null;
     if (focusFile && !g.frames.some((f) => f.filename === focusFile)) focusFile = null;
 
     const panel = loupe.querySelector(".frame-panel");
-    panel.outerHTML = framePanel(g);
+    panel.outerHTML = framePanel(gd);
     const newPanel = loupe.querySelector(".frame-panel");
     loupe.querySelector(".loupe-scroll").scrollTop = scrollTop;
     loupe.querySelector(".loupe-sub").textContent = `${g.count} photo${g.count === 1 ? "" : "s"}`;
-    wireFrameFigures(g, newPanel);
+    wireFrameFigures(gd, newPanel);
     probeDrawerAspects(newPanel);
     layoutDrawer();
     paintQualityBadges();
@@ -1462,6 +1550,7 @@ function refreshLoupeAfterMove(remainingFilenames, movedRects, targetRect) {
 
 function renderCollection(keepLoupe = false) {
   if (openCollection) setWindowTitle(openCollection.name);
+  groupings = fuseBrackets(groupings);
   // Every frame the backend sends carries its mtime as `epoch`; bank those so
   // thumbSrc can version its URLs (#99) without threading a version through a
   // dozen call sites that only have a path.
@@ -1666,6 +1755,42 @@ function rankFrames(frames) {
   return { frames: ordered, winner: w != null ? ordered[0].filename : null };
 }
 
+// How the open stack orders its frames: "time" (capture order, the default) or
+// "rating" (best-first by rank_score). g.frames is always in capture order.
+let loupeSort = "time";
+try { loupeSort = localStorage.getItem("loupeSort") === "rating" ? "rating" : "time"; } catch (e) {}
+function drawerFrames(frames) {
+  frames = frames.filter((f) => !isIgnored(f));
+  const ordered = loupeSort === "rating" ? rankFrames(frames).frames : frames;
+  // Tuck a bracket's other frames behind its base, unless the user opened it.
+  // A bracket whose base is not in this stack (it was split) stays as it is.
+  const bases = new Set();
+  for (const f of frames) {
+    const b = bracketOf(f);
+    if (b && b.role === "base") bases.add(b.id);
+  }
+  return ordered.filter((f) => {
+    const b = bracketOf(f);
+    return !b || b.role === "base" || !bases.has(b.id) || expandedBrackets.has(b.id);
+  });
+}
+/// Every frame of the open stack that is part of the same bracket as one of
+/// `files` (filenames), so a flag on a bracket's picture lands on all of it.
+function withBracketMates(files) {
+  const all = openLoupeG ? openLoupeG.frames : loupeFrames;
+  const ids = new Set();
+  for (const f of all) {
+    const b = bracketOf(f);
+    if (b && files.includes(f.filename)) ids.add(b.id);
+  }
+  const out = new Set(files);
+  for (const f of all) {
+    const b = bracketOf(f);
+    if (b && ids.has(b.id)) out.add(f.filename);
+  }
+  return [...out];
+}
+
 // Crown the best-of-stack frame: the highest rank_score among the frames shown
 // gets a trophy. Painted next to the quality badges (same trigger points). Scope
 // to a panel when given, else the whole document.
@@ -1698,6 +1823,28 @@ function paintTrophy(panel) {
 // The grid of frames shown inside an open stack loupe. Chrome (title, back,
 // flag legend, selection count) lives on the loupe header, so this is just the
 // scrollable grid. Each figure carries a flag badge slot painted by paintFlags.
+/// A bracket's frames that this stack holds, for the badge.
+function bracketMates(b) {
+  const all = openLoupeG ? openLoupeG.frames : [];
+  return all.filter((x) => (bracketOf(x) || {}).id === b.id);
+}
+function bracketAttrs(f) {
+  const b = bracketOf(f);
+  if (!b) return "";
+  return ` data-bracket="${esc(b.id)}"${b.role === "base" ? "" : ' class="bracket-member"'}`;
+}
+function bracketBadge(f) {
+  const b = bracketOf(f);
+  if (!b || b.role !== "base") return "";
+  const mates = bracketMates(b);
+  if (mates.length < 2) return "";
+  const raws = mates.filter((x) => bracketOf(x).role !== "result").length;
+  const extra = mates.length - raws;
+  const open = expandedBrackets.has(b.id);
+  return `<button class="bracket-badge${open ? " open" : ""}" data-bracket-toggle="${esc(b.id)}"
+            title="HDR bracket: ${raws} raws${extra ? ` + ${extra} finished` : ""}. Click to ${open ? "tuck away" : "show"} the other frames.">HDR ${raws}${extra ? `+${extra}` : ""}</button>`;
+}
+
 function framePanel(g) {
   return `
     <div class="frame-panel" data-panel="${esc(g.key)}">
@@ -1705,8 +1852,8 @@ function framePanel(g) {
         ${g.frames
           .map(
             (f) =>
-              `<figure data-path="${esc(f.path)}" data-file="${esc(f.filename)}" data-ar="1.5">
-                 <span class="flag-badge" aria-hidden="true"></span>
+              `<figure data-path="${esc(f.path)}" data-file="${esc(f.filename)}" data-ar="1.5"${bracketAttrs(f)}>
+                 <span class="flag-badge" aria-hidden="true"></span>${bracketBadge(f)}
                  <img class="thumb ph" loading="lazy" decoding="async" src="${esc(thumbSrc(f.path))}" draggable="false" data-path="${esc(f.path)}" alt="">
                  ${decodeBadge(f.filename)}
                  <figcaption>${esc(f.filename)}</figcaption>
@@ -1770,6 +1917,19 @@ function wireFrameFigures(g, panel) {
       ev.preventDefault();
       openInDevelop(fig.dataset.path, g);
     });
+
+    const tog = fig.querySelector("[data-bracket-toggle]");
+    if (tog) {
+      tog.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        const id = tog.dataset.bracketToggle;
+        if (expandedBrackets.has(id)) expandedBrackets.delete(id);
+        else expandedBrackets.add(id);
+        reorderOpenDrawer();
+      });
+      tog.addEventListener("dblclick", (ev) => ev.stopPropagation());
+      tog.addEventListener("pointerdown", (ev) => ev.stopPropagation());
+    }
 
     fig.addEventListener("contextmenu", (ev) => {
       ev.preventDefault();
@@ -1950,6 +2110,8 @@ function scheduleDrawerLayout() {
 // scrollable grid. DOM order is preserved (no reflow reorder) -> selection stays
 // intuitive. A trailing partial row is left-aligned at the target height, not
 // stretched. Runs only against the single open drawer.
+let loupeSize = "s";
+try { loupeSize = localStorage.getItem("loupeSize") || "s"; } catch (e) {}
 function layoutDrawer() {
   const grid = document.querySelector(".stack-loupe .frame-grid");
   if (!grid) return;
@@ -1966,6 +2128,11 @@ function layoutDrawer() {
   // Target tile height so the frames roughly fill the visible drawer area.
   let target = Math.sqrt((W * availH) / (N * avgAr));
   target = Math.max(110, Math.min(target, availH, 560));
+  // Size picker: S is the fit above; L is the collection's stack-tile edge (210px,
+  // see .groupings) but with true aspect; M is halfway.
+  const large = Math.max(target, Math.min(210, availH));
+  if (loupeSize === "l") target = large;
+  else if (loupeSize === "m") target = (target + large) / 2;
   let i = 0;
   while (i < N) {
     // Grow the row until its fill-width height drops to the target (row is full).
@@ -2028,7 +2195,7 @@ function reorderOpenDrawer() {
   if (!loupe || !openLoupeG) return;
   const panel = loupe.querySelector(".frame-panel");
   if (!panel) return;
-  const gd = Object.assign({}, openLoupeG, { frames: rankFrames(openLoupeG.frames).frames });
+  const gd = Object.assign({}, openLoupeG, { frames: drawerFrames(openLoupeG.frames) });
   const scrollEl = loupe.querySelector(".loupe-scroll");
   const st = scrollEl ? scrollEl.scrollTop : 0;
   panel.outerHTML = framePanel(gd);
@@ -2062,8 +2229,7 @@ function expandStack(g, stackEl) {
   // Best-of-stack: render the pile best-first when scores exist (trophy + order
   // appear on the open after scoring completes). g stays in canonical capture
   // order; gd is the re-ordered view used for rendering + selection.
-  const ranked = rankFrames(g.frames);
-  const gd = Object.assign({}, g, { frames: ranked.frames });
+  const gd = Object.assign({}, g, { frames: drawerFrames(g.frames) });
   loupeFrames = gd.frames;
   frameSelection = new Set();
   frameAnchor = null;
@@ -2089,13 +2255,25 @@ function expandStack(g, stackEl) {
     <div class="loupe-resize" title="Drag to resize the drawer"></div>
     <header class="loupe-head">
       <h2 class="loupe-title" title="Click to name this stack">${esc(title)}</h2>
+      <button class="icon-btn loupe-rename" title="Rename this stack">✎</button>
       <span class="loupe-sub">${g.count} photo${g.count === 1 ? "" : "s"}</span>
       <button class="link" data-act="dissolve" style="display:none"
               title="Un-keep this pile: return its frames to draft piles">Dissolve pile</button>
       <span style="flex:1"></span>
       <span class="sel-count" data-sel-count></span>
       <span class="flag-legend"><b class="pick">⚑</b>&nbsp;P&nbsp;pick&nbsp;&nbsp;<b class="rej">✕</b>&nbsp;X&nbsp;reject&nbsp;&nbsp;U&nbsp;clear</span>
-      <button class="btn" data-act="back" title="Close the stack (Esc)">Close</button>
+      <span class="sort-picker" title="Order the photos">
+        <button class="sort-btn" data-sort="time">Time</button>
+        <button class="sort-btn" data-sort="rating">Rating</button>
+      </span>
+      <span class="size-picker">
+        <button class="size-btn" data-size="s" title="Small photos"><i></i></button>
+        <button class="size-btn" data-size="m" title="Medium photos"><i></i></button>
+        <button class="size-btn" data-size="l" title="Large photos"><i></i></button>
+      </span>
+      <span class="loupe-gap"></span>
+      <button class="icon-btn" data-act="back" title="Close the stack (Esc)">✕</button>
+      <button class="icon-btn" data-act="full" title="Make the stack full height">↑</button>
     </header>
     <div class="loupe-scroll">${framePanel(gd)}</div>`;
   document.getElementById("view-library").appendChild(loupe);
@@ -2103,8 +2281,37 @@ function expandStack(g, stackEl) {
 
   const panel = loupe.querySelector(".frame-panel");
   loupe.querySelector('[data-act="back"]').onclick = () => closeLoupe();
+  const sortBtns = loupe.querySelectorAll(".sort-btn");
+  const paintSort = () => sortBtns.forEach((b) => b.classList.toggle("on", b.dataset.sort === loupeSort));
+  sortBtns.forEach((b) => b.onclick = () => {
+    if (loupeSort === b.dataset.sort) return;
+    loupeSort = b.dataset.sort;
+    try { localStorage.setItem("loupeSort", loupeSort); } catch (e) {}
+    paintSort();
+    reorderOpenDrawer();
+  });
+  paintSort();
+  const sizeBtns = loupe.querySelectorAll(".size-btn");
+  const paintSize = () => sizeBtns.forEach((b) => b.classList.toggle("on", b.dataset.size === loupeSize));
+  sizeBtns.forEach((b) => b.onclick = () => {
+    loupeSize = b.dataset.size;
+    try { localStorage.setItem("loupeSize", loupeSize); } catch (e) {}
+    paintSize();
+    layoutDrawer();
+  });
+  paintSize();
+  const fullBtn = loupe.querySelector('[data-act="full"]');
+  fullBtn.onclick = () => {
+    const full = loupe.classList.toggle("full");
+    fullBtn.textContent = full ? "↓" : "↑";
+    fullBtn.title = full ? "Restore the stack height" : "Make the stack full height";
+    layoutDrawer();
+  };
   // Click the title to name/rename the stack — the same act as on the grid.
   loupe.querySelector(".loupe-title").onclick = () => beginLoupeRename(g, loupe);
+  loupe.querySelector(".loupe-rename").onclick = () => {
+    if (loupe.querySelector(".loupe-title")) beginLoupeRename(g, loupe);
+  };
   const dissolve = loupe.querySelector('[data-act="dissolve"]');
   if (g.is_pile) {
     dissolve.style.display = "";
@@ -2251,8 +2458,9 @@ async function applyFlag(flag) {
     ? [focusFile]
     : [];
   if (!files.length) return;
-  const byFile = new Map(loupeFrames.map((f) => [f.filename, f.path]));
-  const paths = files.map((f) => byFile.get(f)).filter(Boolean);
+  const everyFrame = openLoupeG ? openLoupeG.frames : loupeFrames;
+  const byFile = new Map(everyFrame.map((f) => [f.filename, f.path]));
+  const paths = withBracketMates(files).map((f) => byFile.get(f)).filter(Boolean);
   for (const p of paths) {
     if (flag === 0) delete flagMap[p.toLowerCase()];
     else flagMap[p.toLowerCase()] = flag;
@@ -2950,6 +3158,14 @@ function wireStackDrag(g, stack) {
     }
   });
 
+  // Double-click drills down. A single-image "pile" has nothing to cull inside
+  // a drawer, so open the frame straight into Develop; a real pile flies open
+  // into the loupe. (#129)
+  stack.addEventListener("dblclick", () => {
+    if (g.count === 1 && g.frames[0]) openInDevelop(g.frames[0].path, g);
+    else expandStack(g, stack);
+  });
+
   const finish = async (e) => {
     if (!dragState || dragState.key !== g.key) return;
     const state = dragState;
@@ -2972,11 +3188,16 @@ function wireStackDrag(g, stack) {
     };
 
     if (!state.moved) {
-      // A click, not a drag. A single-image "pile" has nothing to cull inside
-      // a drawer, so open the frame straight into Develop; a real pile flies
-      // open into the loupe. (#129)
-      if (g.count === 1 && g.frames[0]) openInDevelop(g.frames[0].path, g);
-      else expandStack(g, stack);
+      // A click selects (Ctrl/Shift adds to or toggles the selection); opening
+      // is the double-click handler below.
+      if (e && (e.ctrlKey || e.metaKey || e.shiftKey)) {
+        if (selectedGroupings.has(g.key)) selectedGroupings.delete(g.key);
+        else selectedGroupings.add(g.key);
+      } else {
+        selectedGroupings.clear();
+        selectedGroupings.add(g.key);
+      }
+      paintGroupingSelection();
       return;
     }
     if (state.insert) {
@@ -3180,6 +3401,14 @@ function beginLoupeRename(g, loupe) {
     if (e.key === "Escape") commit(false);
   };
   input.onblur = () => commit(true);
+}
+
+/// Repaint the selection outline on every card and refresh the merge bar.
+function paintGroupingSelection() {
+  document.querySelectorAll("#library-body .grouping").forEach((el) => {
+    el.classList.toggle("selected", selectedGroupings.has(el.dataset.key));
+  });
+  updateGroupingMergeBar();
 }
 
 function updateGroupingMergeBar() {

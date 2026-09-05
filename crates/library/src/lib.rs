@@ -12,6 +12,7 @@ mod blown;
 pub use blown::{blown_probe, BlownArea};
 mod rawclip;
 pub use rawclip::{count_clipped, raw_clip_probe, RawClip};
+pub mod brackets;
 pub mod rawcheck;
 pub use rawcheck::{raw_check_collection, store_raw_clip, PlanFrame, RawCheckReport};
 pub mod rubric;
@@ -683,6 +684,16 @@ fn fingerprint_one_inner(p: &PathBuf) -> Option<(Frame, Signature)> {
     ))
 }
 
+/// How many frames a stack may reach by lookalike matching (JW, 2026-09-05: the
+/// point of a stack is to pick the best one, which is hard with 50). Past this,
+/// a frame joins only when it is basically identical to the stack, so a pile of
+/// 50 true duplicates stays one stack but similar-looking frames are never
+/// pulled in to raise the count. The user can still merge stacks by hand.
+pub const MAX_STACK: usize = 12;
+
+/// "Basically identical", on the same 0..64 scale as `max_distance` (22).
+const IDENTICAL: f32 = 4.0;
+
 /// The two clustering passes, as a pure function of fingerprinted frames — so
 /// partial snapshots can be clustered live during a scan, and the final result
 /// is just the same function over the complete set.
@@ -701,6 +712,9 @@ pub fn cluster_items(dir: &str, mut items: Vec<(Frame, Signature)>, params: &Gro
                 let apart = item.0.epoch - prev.0.epoch;
                 if apart > params.gap_secs {
                     false
+                } else if run.len() >= MAX_STACK {
+                    // A full stack takes only true duplicates.
+                    distance(&centroid(sigs), &item.1) <= IDENTICAL && distance(&prev.1, &item.1) <= IDENTICAL
                 } else {
                     // Close to the pile as a whole, or to the frame just before
                     // it — either is enough, so one odd frame cannot split a run.
@@ -723,6 +737,15 @@ pub fn cluster_items(dir: &str, mut items: Vec<(Frame, Signature)>, params: &Gro
     // come back to the same subject, and both runs land in one pile.
     let cents: Vec<Signature> = run_sigs.iter().map(|s| centroid(s)).collect();
     let mut parent: Vec<usize> = (0..runs.len()).collect();
+    let mut size: Vec<usize> = runs.iter().map(|r| r.len()).collect(); // by root
+    // A run of true duplicates (every member basically identical to its
+    // centroid) may grow past the cap; one with variety may not, even if its
+    // centroid happens to match another's.
+    let mut tight: Vec<bool> = run_sigs
+        .iter()
+        .zip(&cents)
+        .map(|(sigs, c)| sigs.iter().all(|s| distance(c, s) <= IDENTICAL))
+        .collect(); // by root
     fn find(parent: &mut Vec<usize>, i: usize) -> usize {
         if parent[i] != i {
             let r = find(parent, parent[i]);
@@ -739,10 +762,13 @@ pub fn cluster_items(dir: &str, mut items: Vec<(Frame, Signature)>, params: &Gro
             if b_start - a_end > reach {
                 break;
             }
-            if distance(&cents[i], &cents[j]) <= threshold {
+            let d = distance(&cents[i], &cents[j]);
+            if d <= threshold {
                 let (ri, rj) = (find(&mut parent, i), find(&mut parent, j));
-                if ri != rj {
+                if ri != rj && (size[ri] + size[rj] <= MAX_STACK || (d <= IDENTICAL && tight[ri] && tight[rj])) {
                     parent[ri] = rj;
+                    size[rj] += size[ri];
+                    tight[rj] = tight[rj] && tight[ri];
                 }
             }
         }
@@ -1748,7 +1774,7 @@ pub fn rank_pile(frames: &[(String, Option<i64>)]) -> Vec<((f32, f32, f32, f32, 
 
 #[cfg(test)]
 mod grouping_key_tests {
-    use super::grouping_key;
+    use super::*;
 
     #[test]
     fn one_folder_is_one_grouping_key_whatever_the_spelling() {
@@ -1757,5 +1783,39 @@ mod grouping_key_tests {
         assert_eq!(grouping_key(r"E:\Photography\Shoot\", "IMG_1.CR3"), k);
         assert_eq!(grouping_key("E:/Photography/Shoot/", "IMG_1.CR3"), k);
         assert_ne!(grouping_key("e:/photography/shoot", "img_1.cr3"), k, "the file name keeps its case");
+    }
+
+    fn run_of(n: i64, sig: impl Fn(i64) -> Signature) -> Vec<usize> {
+        let items: Vec<(Frame, Signature)> = (0..n)
+            .map(|i| {
+                let f = Frame {
+                    filename: format!("IMG_{i:03}.CR3"),
+                    captured: String::new(),
+                    epoch: 1_000 + i,
+                    size: 1,
+                    phash: String::new(),
+                    path: format!("c:/x/IMG_{i:03}.CR3"),
+                };
+                (f, sig(i))
+            })
+            .collect();
+        cluster_items("c:/x", items, &GroupingParams::default()).iter().map(|g| g.frames.len()).collect()
+    }
+
+    /// 50 basically identical frames stay one stack: the cap is on similar
+    /// frames, not duplicates.
+    #[test]
+    fn identical_frames_are_not_capped() {
+        assert_eq!(run_of(50, |_| Signature::default()), vec![50]);
+    }
+
+    /// Frames that are alike (within the grouping threshold) but not duplicates
+    /// stop joining a stack once it holds MAX_STACK.
+    #[test]
+    fn similar_frames_stop_joining_at_the_cap() {
+        // Two looks ~12 apart on the 0..64 scale, alternating.
+        let sizes = run_of(30, |i| Signature { dhash: if i % 2 == 0 { 0 } else { (1u64 << 20) - 1 }, color: [0; 48] });
+        assert_eq!(sizes.iter().sum::<usize>(), 30);
+        assert!(sizes.iter().all(|&n| n <= MAX_STACK), "{sizes:?}");
     }
 }
