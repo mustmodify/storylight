@@ -117,10 +117,11 @@ CANNED.dev_overview = {
   store: "C:/Users/jw/storylight/.git/storylight-dev.sqlite",
   status: [{ id: 1, agent: "Todos 1", text: "<img src=x onerror=window.__XSS=1>", at: "2026-10-09 09:00" }],
   todos: [
-    { id: 7, status: "open", title: "<img src=x onerror=window.__XSS=1>", section: "S <b>", text: "full <script>window.__XSS=1<\/script>" },
-    { id: 8, status: "claimed by A (claim 3)", title: "Eight", section: "S", text: "Eight\nmore" },
+    { id: 7, status: "open", title: "<img src=x onerror=window.__XSS=1>", section: "S <b>", text: "full <script>window.__XSS=1<\/script>", priority: "high" },
+    { id: 8, status: "claimed by A (claim 3)", title: "Eight", section: "S", text: "Eight\nmore", priority: null },
   ],
   counts: { open: 1, claimed: 1, done: 5, dropped: 2 },
+  priority_counts: { critical: 0, high: 1, med: 0, low: 0, unset: 1 },
   claims: [{ id: 3, todo_id: 8, agent: "A", branch: "wt/a", worktree: "C:/wt/a", state: "active", at: "2026-10-09 09:00", ended: null, title: "Eight" }],
   leases: [{ id: 2, agent: "A", worktree: "C:/wt/a", command: "cargo test", estimate_min: 5, state: "holding", at: "x", expires: "y", ended: null, lapsed: true }],
   schema_claims: [{ number: 15, agent: "A", todo_id: null, state: "claimed", at: "x" }],

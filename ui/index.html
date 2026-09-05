@@ -162,6 +162,8 @@
     .dev-todo summary { cursor: pointer; overflow-wrap: anywhere; }
     .dev-todo pre { white-space: pre-wrap; overflow-wrap: anywhere; color: var(--dim); font: inherit; margin: 6px 0 4px 16px; }
     .dev-st { color: var(--accent); margin-right: 6px; font-size: 12px; }
+    .dev-prio { border: 1px solid var(--line); border-radius: 4px; padding: 0 5px; margin-right: 6px; font-size: 11px; color: var(--dim); }
+    .dev-prio-critical, .dev-prio-high { color: var(--bad); border-color: var(--bad); }
     .dev-block table { width: 100%; border-collapse: collapse; font-size: 13px; }
     .dev-block th { text-align: left; color: var(--faint); font-weight: normal; }
     .dev-block td, .dev-block th { padding: 3px 8px 3px 0; overflow-wrap: anywhere; vertical-align: top; }
@@ -1335,6 +1337,7 @@
     <div class="dev-wrap">
       <div class="dev-toolbar">
         <div data-chips class="dev-chips"></div>
+        <div data-prio-chips class="dev-chips" aria-label="Priority"></div>
         <input type="search" data-q placeholder="Search todos" aria-label="Search todos" />
         <button type="button" class="icon-btn" data-refresh>Refresh</button>
         <span data-store class="dev-store"></span>
