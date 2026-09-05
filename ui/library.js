@@ -725,6 +725,10 @@ async function sendOrder(path, list) {
 /// `focusFrame`, if given (a filename), opens that frame's stack drawer as
 /// soon as the scan resolves — the Home "pile" tile uses this so clicking a
 /// stack there jumps straight to it instead of landing on the collection root.
+/// The frame whose pile a visit to a collection wants opened, by collection path,
+/// until the first pile holding it is seen.
+const pendingFocus = new Map();
+
 async function enterCollection(c, focusFrame) {
   // Entry points include the Home tiles, which are on another view — make sure
   // the Library view is the one showing.
@@ -762,6 +766,7 @@ async function enterCollection(c, focusFrame) {
       groupings = cached;
       renderCollection();
     } else {
+      groupings = []; // none known for THIS collection: the last one's piles are not its own
       $("library-body").innerHTML = scanProgressHtml(c.count);
     }
   };
@@ -769,12 +774,17 @@ async function enterCollection(c, focusFrame) {
   // Open the focus pile's drawer, once. expandStack toggles, so asking again
   // after the scan would shut the drawer the first call opened (#218); the
   // request is consumed by the first pile that matches.
-  let focus = focusFrame;
+  // The request is kept per collection, not in this call: a scan that is still
+  // running belongs to an EARLIER visit, and the handler that sees its piles is
+  // that visit's, so a later visit's request must be findable from there (#491).
+  if (focusFrame) pendingFocus.set(c.path, focusFrame);
+  else pendingFocus.delete(c.path);
   const focusPile = () => {
+    const focus = pendingFocus.get(c.path);
     if (!focus) return;
     const g = groupings.find((x) => x.frames.some((f) => f.filename === focus));
     if (!g) return;
-    focus = null;
+    pendingFocus.delete(c.path);
     const stackEl = document.querySelector(`.grouping[data-key="${CSS.escape(g.key)}"] .stack`);
     expandStack(g, stackEl);
   };
