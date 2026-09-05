@@ -17,17 +17,20 @@
 //! - `STORYLIGHT_STRIP_RAW`: the raw (default `live-tests/_T1A8048.CR3`, see live-tests/README.md).
 //! - `STORYLIGHT_STRIP_DUMP`: a file to write the linear source to (see `dump_source`), so a
 //!   change to a slider can be tried on the CPU before it is written in the shader.
+//! - `STORYLIGHT_STRIP_WIDTH`: how wide the source is made, in px (default 1200; a raw's
+//!   working image in the app is 4096 px wide for an R5).
+//! - `STORYLIGHT_STRIP_SHOWN`: how wide the picture is drawn, in px (default: as wide as the
+//!   source, which is 1:1). Smaller draws it minified, as in an easel smaller than the photo:
+//!   4096 drawn at 1366 is a fit view of an R5 raw.
 //!
 //! What the pictures show: the real display shader (`display_pipeline`), the
 //! default look on as a raw gets it, over the CPU half-resolution demosaic
 //! through the camera's Adobe Standard profile (the camera's matrix when that
-//! is not installed), shrunk in linear light and turned upright. What they
-//! leave out: the mip chain (so Texture and Clarity do nothing, Dehaze loses
-//! its local-contrast part but its pull-down and haze blend still run, and
-//! Encrisp's atmosphere and dark-channel estimates, which read blurred mip
-//! levels, come back as the pixel itself, so its pictures do not match the
-//! app), the full-resolution window, noise reduction, capture sharpening,
-//! crop and straighten, and the app's own scaling to the window.
+//! is not installed), shrunk in linear light and turned upright, with the
+//! source's whole mip chain as in the app (so Texture, Clarity, Dehaze's local
+//! share and Encrisp all show). What they leave out: the full-resolution
+//! window, noise reduction, capture sharpening, crop and straighten, and the
+//! app's own scaling to the window (unless `STORYLIGHT_STRIP_SHOWN` is set).
 
 use super::*;
 use std::path::PathBuf;
@@ -213,14 +216,16 @@ fn value_label(value: f32) -> String {
     }
 }
 
-/// Render `src` once per value of the Params float `index` (with `companions`
-/// set on every picture), write `<slider>_<value>.png` per value and
-/// `<slider>_strip.png` into `dir`, and return the lines of `stats.txt`.
+/// Render `src` (with its mip chain) drawn `shown_w` px wide, once per value of
+/// the Params float `index` (with `companions` set on every picture), write
+/// `<slider>_<value>.png` per value and `<slider>_strip.png` into `dir`, and
+/// return the lines of `stats.txt`.
 #[allow(clippy::too_many_arguments)]
 fn write_slider_strips(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
     src: &Source,
+    shown_w: u32,
     slider: &str,
     index: usize,
     companions: &[(usize, f32)],
@@ -228,8 +233,9 @@ fn write_slider_strips(
     dir: &Path,
 ) -> Result<Vec<String>> {
     std::fs::create_dir_all(dir)?;
+    let shown_h = ((src.h as u64 * shown_w as u64 + src.w as u64 / 2) / src.w as u64).max(1) as u32;
     let (tile_w, gap, band) = (600u32, 6u32, 44u32);
-    let tile_h = (src.h as u64 * tile_w as u64 / src.w as u64) as u32;
+    let tile_h = (shown_h as u64 * tile_w as u64 / shown_w as u64) as u32;
     let mut strip = image::RgbImage::from_pixel(
         values.len() as u32 * (tile_w + gap) - gap,
         band + tile_h,
@@ -240,7 +246,9 @@ fn write_slider_strips(
         let mut set = companions.to_vec();
         set.push((index, value));
         // The default look is on (geom.w bit 5), as it is for a raw in the app.
-        let linear = render_rgb_with(device, queue, &src.rgb, src.w, src.h, [0.0; 4], 1 << 5, &set);
+        let levels = mip_count_for(src.w, src.h);
+        let linear =
+            render_rgb_shown(device, queue, &src.rgb, src.w, src.h, (shown_w, shown_h), levels, [0.0; 4], 1 << 5, &set);
         let rgb8: Vec<u8> = linear
             .iter()
             .flat_map(|p| p.map(|c| (base_tone::srgb_encode(c) * 255.0).round() as u8))
@@ -249,7 +257,7 @@ fn write_slider_strips(
         let label = value_label(value);
         stats.push(format!("{slider} {label:>5}: mean {mean:6.1}  p5 {p5:5.0}  p95 {p95:5.0}  spread {:4.0}", p95 - p5));
 
-        let tile = image::RgbImage::from_raw(src.w, src.h, rgb8).ok_or_else(|| anyhow!("pixel buffer size"))?;
+        let tile = image::RgbImage::from_raw(shown_w, shown_h, rgb8).ok_or_else(|| anyhow!("pixel buffer size"))?;
         let file = format!("{slider}_{:+04}.png", (value * 100.0).round() as i32);
         tile.save(dir.join(file))?;
         let small = image::imageops::resize(&tile, tile_w, tile_h, image::imageops::FilterType::Triangle);
@@ -344,13 +352,16 @@ fn slider_strips() {
         None => manifest.join("..").join("..").join("target").join("slider-strips").join(&slider).join(&label),
     };
 
-    let src = load_source(&raw, 1200).expect("load the raw");
-    eprintln!("{}: {}×{} through {}", raw.display(), src.w, src.h, src.profile);
+    let width = std::env::var("STORYLIGHT_STRIP_WIDTH").map_or(1200, |v| v.trim().parse().expect("STORYLIGHT_STRIP_WIDTH: px"));
+    let src = load_source(&raw, width).expect("load the raw");
+    let shown_w = std::env::var("STORYLIGHT_STRIP_SHOWN").map_or(src.w, |v| v.trim().parse().expect("STORYLIGHT_STRIP_SHOWN: px"));
+    eprintln!("{}: {}×{} through {}, drawn {} px wide", raw.display(), src.w, src.h, src.profile, shown_w);
     if let Some(path) = std::env::var_os("STORYLIGHT_STRIP_DUMP") {
         dump_source(&src, Path::new(&path)).expect("write the source dump");
         eprintln!("source dumped to {}", Path::new(&path).display());
     }
-    let stats = write_slider_strips(&device, &queue, &src, &slider, index, &companions, &values, &dir).expect("write the strips");
+    let stats =
+        write_slider_strips(&device, &queue, &src, shown_w, &slider, index, &companions, &values, &dir).expect("write the strips");
     let dir = std::fs::canonicalize(&dir).unwrap_or(dir);
     eprintln!("pictures in {}", dir.display());
     for line in &stats {

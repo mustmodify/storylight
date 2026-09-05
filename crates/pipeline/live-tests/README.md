@@ -55,9 +55,9 @@ $env:STORYLIGHT_STRIP_RAW='<raw>'; $env:STORYLIGHT_STRIP_LABEL='before'; cargo t
 
 The pictures go to `target/slider-strips/<slider>/<label>/` (`STORYLIGHT_STRIP_DIR`
 names another folder). Run it before and after a change with two labels. The
-module comment lists the other variables and what the pictures leave out (no mip
-chain, so Texture and Clarity do nothing, Dehaze loses its local-contrast part
-but its pull-down and haze blend still run, and Encrisp's atmosphere and
-dark-channel estimates, which read blurred mip levels, come back as the pixel
-itself, so its pictures do not match the app; no sharpening, noise reduction or
-full-resolution window).
+module comment lists the other variables and what the pictures leave out (no
+sharpening, noise reduction or full-resolution window). The picture has its
+whole mip chain, so Texture, Clarity, Dehaze's local share and Encrisp show;
+`STORYLIGHT_STRIP_WIDTH` and `STORYLIGHT_STRIP_SHOWN` draw a larger source
+smaller, as at fit view (a 4096 px source drawn 1366 px wide is an R5 raw in a
+1400 px easel).

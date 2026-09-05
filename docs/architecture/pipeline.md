@@ -79,15 +79,15 @@ Dehaze and Encrisp) reads the blur at its base level (`LOD_TEXTURE` 2,
 `LOD_CLARITY` 5) plus `view_lod`, how many levels coarser than the working
 image the display draws the picture: `fs_main` takes it from the screen-space
 derivatives of the texel position, 0 at 1:1 or zoomed in, 2 when the picture is
-shown four times smaller. The chain has 7 levels (`MIP_LEVELS`, levels 0 to 6;
-fewer when the working image's short side is under 64 px) and
+shown four times smaller. The chain has 9 levels (`MIP_LEVELS`, levels 0 to 8;
+fewer when the working image's short side is under 256 px) and
 `textureSampleLevel` clamps the read at the top one, so the blur is the same
-number of levels coarser than the pixel only up to level 6. Clarity (and its
+number of levels coarser than the pixel only up to level 8. Clarity (and its
 share of Dehaze and Encrisp) follows the screen while the picture is shown up
-to 2x smaller than the working image, Texture up to 16x smaller. Beyond that
-the blur stays at level 6, fewer levels coarser than the pixel, and those
+to 8x smaller than the working image, Texture up to 64x smaller. Beyond that
+the blur stays at level 8, fewer levels coarser than the pixel, and those
 sliders are weaker than at 1:1: a 4096 px working image in a 1400 px pane
-(`view_lod` about 1.55) is already past Clarity's limit. Within the limit the
+(`view_lod` about 1.55) is well within both limits. Within the limit the
 sliders keep their strength, and the radius is fixed in the photo at 1:1 and
 above and stays the same size on screen below it. Encrisp's atmosphere and
 dark-channel reads keep their fixed levels: they estimate haze in image terms.

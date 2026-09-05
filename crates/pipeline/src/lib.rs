@@ -1053,14 +1053,15 @@ impl HistogramPass {
     }
 }
 
-/// How many mip levels to build for the working image (levels 0..6): enough
-/// for Clarity's wide-radius blur (sampled at LOD 5) at 1:1, capped so a huge
-/// image doesn't pay for levels nothing samples. The display reads Texture and
-/// Clarity `view_lod` levels above their own (pipeline_common.wgsl) and a read
-/// above the top level stays at level 6, so Clarity follows the screen only
-/// while the picture is shown up to 2x smaller than the working image, and
-/// Texture (LOD 2) up to 16x smaller.
-const MIP_LEVELS: u32 = 7;
+/// How many mip levels to build for the working image (levels 0..8): enough
+/// for Clarity's wide-radius blur (sampled at LOD 5) to follow the screen, capped
+/// so a huge image doesn't pay for levels nothing samples. The display reads
+/// Texture and Clarity `view_lod` levels above their own (pipeline_common.wgsl)
+/// and a read above the top level stays at level 8, so Clarity follows the screen
+/// while the picture is shown up to 8x smaller than the working image, and
+/// Texture (LOD 2) up to 64x smaller. The levels above 5 are a few thousand
+/// pixels in all.
+const MIP_LEVELS: u32 = 9;
 
 fn mip_count_for(w: u32, h: u32) -> u32 {
     let max_by_size = 32 - w.min(h).max(1).leading_zeros(); // 1 + floor(log2(min dim))
@@ -3196,20 +3197,21 @@ mod tests {
         assert!(wrong.is_empty(), "dehaze:\n{}", wrong.join("\n"));
     }
 
-    /// Texture must do the same at every zoom (#351). It compares each pixel
-    /// with a blur from the mip chain, and the screen draws the pixel itself
-    /// from the mip level its minification picks, so a blur at a fixed level
-    /// would be the pixel itself in a picture shown four times smaller and
+    /// Texture and Clarity must do the same at every zoom (#351). They compare
+    /// each pixel with a blur from the mip chain, and the screen draws the pixel
+    /// itself from the mip level its minification picks, so a blur at a fixed
+    /// level would be the pixel itself in a picture shown four times smaller and
     /// Texture would do nothing there. Q is a 64×64 grey pattern and P is Q
     /// enlarged four times by repeating pixels, so P's mip 2 is Q. Both are
     /// drawn into 64×64 (Q at 1:1, P four times smaller) and Texture must change
-    /// them alike, in both directions. Q drawn into 256×256 (four times
-    /// larger) must still be changed: the screen's mip level does not go below
-    /// 0. A 64×32 Q and its 256×128 P, turned by EXIF orientation 6 into 32×64,
-    /// must change alike too: the minification is measured along the texture's
-    /// own axes, after the turn.
+    /// them alike, in both directions, and so must Clarity (which reads five
+    /// levels up, so only a deep enough chain lets it follow). Q drawn into
+    /// 256×256 (four times larger) must still be changed: the screen's mip level
+    /// does not go below 0. A 64×32 Q and its 256×128 P, turned by EXIF
+    /// orientation 6 into 32×64, must change alike too: the minification is
+    /// measured along the texture's own axes, after the turn.
     #[test]
-    fn texture_acts_the_same_at_every_zoom() {
+    fn texture_and_clarity_act_the_same_at_every_zoom() {
         let Some((device, queue)) = gpu_device() else {
             eprintln!("skipping: no DX12 adapter");
             return;
@@ -3220,7 +3222,11 @@ mod tests {
             (0..w * h)
                 .map(|i| {
                     let (x, y) = ((i % w) as f32, (i / w) as f32);
-                    0.30 + 0.05 * (wave(10.0, x) + wave(13.0, y) + wave(5.0, x + y))
+                    // Fine detail for Texture, and two waves of 32 px (a whole period is what
+                    // a 32 px block averages away, half a period is what a 16 px block
+                    // keeps) so that Clarity's blur widths, a level apart, give different
+                    // answers when the chain is too shallow to follow the screen.
+                    0.30 + 0.04 * (wave(10.0, x) + wave(13.0, y) + wave(5.0, x + y)) + 0.07 * (wave(32.0, x) + wave(32.0, y))
                 })
                 .collect()
         };
@@ -3228,12 +3234,12 @@ mod tests {
             let (big, h) = (4 * w, pic.len() as u32 / w);
             (0..big * 4 * h).map(|i| pic[((i / big / 4) * w + i % big / 4) as usize]).collect()
         };
-        // How much Texture at `amount` changes each pixel of `pic` (`w`×`h`, EXIF
-        // orientation `turn`) drawn into `out`, leaving out `edge` px at every edge.
-        let change = |pic: &[f32], (w, h): (u32, u32), turn: f32, out: (u32, u32), edge: u32, amount: f32| -> Vec<f32> {
-            let render = |texture: f32| -> Vec<f32> {
+        // How much the slider `param` at `amount` changes each pixel of `pic` (`w`×`h`,
+        // EXIF orientation `turn`) drawn into `out`, leaving out `edge` px at every edge.
+        let change = |param: usize, pic: &[f32], (w, h): (u32, u32), turn: f32, out: (u32, u32), edge: u32, amount: f32| -> Vec<f32> {
+            let render = |value: f32| -> Vec<f32> {
                 let rgb: Vec<[f32; 3]> = pic.iter().map(|&g| [g; 3]).collect();
-                let overrides = [(P_TEXTURE, texture), (P_ORIENTATION, turn)];
+                let overrides = [(param, value), (P_ORIENTATION, turn)];
                 render_rgb_shown(&device, &queue, &rgb, w, h, out, mip_count_for(w, h), [0.0; 4], 0, &overrides)
                     .iter()
                     .map(|px| px[1])
@@ -3246,27 +3252,36 @@ mod tests {
                 .collect()
         };
         let mean = |v: &[f32]| v.iter().map(|d| d.abs()).sum::<f32>() / v.len() as f32;
-        // A mean change of Texture +1 (`got`) must be the 1:1 picture's (`expected`).
-        let assert_alike = |what: &str, expected: f32, got: f32| {
-            assert!(expected > 0.004, "Texture +1 barely changes the 1:1 picture ({expected}), so this test shows nothing");
+        // A mean change of a slider at +1 (`got`) must be the 1:1 picture's (`expected`).
+        let assert_alike = |slider: &str, what: &str, expected: f32, got: f32| {
+            assert!(expected > 0.004, "{slider} +1 barely changes the 1:1 picture ({expected}), so this test shows nothing");
             assert!(
                 (0.8 * expected..=1.25 * expected).contains(&got),
-                "Texture +1 changes the {what} picture by {got} on average, but the 1:1 picture by {expected}"
+                "{slider} +1 changes the {what} picture by {got} on average, but the 1:1 picture by {expected}"
             );
         };
 
         let q = pattern(64, 64);
         let p = enlarged(&q, 64);
-        let square = |pic: &[f32], side: u32, amount: f32| change(pic, (side, side), 1.0, (64, 64), 8, amount);
-        let (q_up, q_down) = (square(&q, 64, 1.0), square(&q, 64, -1.0));
-        let (p_up, p_down) = (square(&p, 256, 1.0), square(&p, 256, -1.0));
+        let square = |param: usize, pic: &[f32], side: u32, amount: f32| change(param, pic, (side, side), 1.0, (64, 64), 8, amount);
+        let (q_up, q_down) = (square(P_TEXTURE, &q, 64, 1.0), square(P_TEXTURE, &q, 64, -1.0));
+        let (p_up, p_down) = (square(P_TEXTURE, &p, 256, 1.0), square(P_TEXTURE, &p, 256, -1.0));
         let q_mean = mean(&q_up);
-        assert_alike("four times smaller", q_mean, mean(&p_up));
+        assert_alike("Texture", "four times smaller", q_mean, mean(&p_up));
 
-        let magnified = mean(&change(&q, (64, 64), 1.0, (256, 256), 32, 1.0));
+        let magnified = mean(&change(P_TEXTURE, &q, (64, 64), 1.0, (256, 256), 32, 1.0));
         assert!(
             magnified > 0.5 * q_mean,
             "Texture +1 changes the picture shown four times larger by {magnified} on average, but at 1:1 by {q_mean}"
+        );
+
+        // Clarity reads its blur five levels up, so a shrink of four (two more
+        // levels) needs a chain of at least eight levels to follow the screen.
+        assert_alike(
+            "Clarity",
+            "four times smaller",
+            mean(&square(P_CLARITY, &q, 64, 1.0)),
+            mean(&square(P_CLARITY, &p, 256, 1.0)),
         );
 
         // The 64×32 pair, turned: what orientation 6 shows of Q is Q turned a
@@ -3274,11 +3289,11 @@ mod tests {
         let qr = pattern(64, 32);
         let pr = enlarged(&qr, 64);
         let upright: Vec<f32> = (0..32 * 64).map(|i| qr[((31 - i % 32) * 64 + i / 32) as usize]).collect();
-        let reference = mean(&change(&upright, (32, 64), 1.0, (32, 64), 8, 1.0));
-        let turned_q = mean(&change(&qr, (64, 32), 6.0, (32, 64), 8, 1.0));
-        let turned_p = mean(&change(&pr, (256, 128), 6.0, (32, 64), 8, 1.0));
-        assert_alike("turned at 1:1", reference, turned_q);
-        assert_alike("turned, four times smaller", reference, turned_p);
+        let reference = mean(&change(P_TEXTURE, &upright, (32, 64), 1.0, (32, 64), 8, 1.0));
+        let turned_q = mean(&change(P_TEXTURE, &qr, (64, 32), 6.0, (32, 64), 8, 1.0));
+        let turned_p = mean(&change(P_TEXTURE, &pr, (256, 128), 6.0, (32, 64), 8, 1.0));
+        assert_alike("Texture", "turned at 1:1", reference, turned_q);
+        assert_alike("Texture", "turned, four times smaller", reference, turned_p);
 
         // Texture -1 does the opposite of +1, in each picture and the same way in both,
         // on the pixels where Texture does something at 1:1.
