@@ -491,9 +491,7 @@ let scanActive = false;
 /// A Map keyed by a folder path, where every spelling of the path is one key:
 /// slashes either way, any case, a trailing slash or not. A collection's path
 /// reaches the UI in several spellings (Import: backslashed keep-case; Home:
-/// lowercase canonical; the Library root: forward-slash keep-case), and a map
-/// keyed by the raw string started a second scan and missed the cached piles
-/// for the other spelling (#214).
+/// lowercase canonical; the Library root: forward-slash keep-case) (#214).
 class PathMap extends Map {
   static key(path) {
     return String(path || "").replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
