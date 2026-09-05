@@ -454,14 +454,12 @@ branch lands. That nearly happened with v13 on 2026-08-23.
   didn't want. Which decisions are yours and which are his:
   @README.md "Whose decision is it".
 - **Number the points you raise with JW** (JW, 2026-08-30). His words: "A
-  session should keep track of numbered "points" -- for instance "!: Should
+  session should keep track of numbered "points" -- for instance "1: Should
   the fixer continue with #206 and other HIGHs?" and never use that number
   again. If they start a new list, any reference / follow-up to previous
-  entries should use the same number. New issues should use number n+1."
-  (The "!:" was "1:" typed with Shift held: point 1 of a list. JW: "Yes if I
-  typed '!1' it was just meant to be '1'".) So: number
-  the points 1, 2, 3...; never reuse a number; a follow-up to an earlier point
-  keeps its number; a new point takes n+1.
+  entries should use the same number. New issues should use number n+1." So:
+  number the points 1, 2, 3...; never reuse a number; a follow-up to an
+  earlier point keeps its number; a new point takes n+1.
 
 ## 6a. After adding a pass over images, review the whole sequence
 
@@ -589,6 +587,11 @@ posted. If you add something that draws, add a message, not a lock.
   shell heredoc piped into a script. Three layers of escaping silently produced
   NUL bytes, control characters and a broken named-pipe name on 2026-08-09, and
   each one looked correct in the diff.
+- **Every command you hand JW must run from any folder** (JW: "Add a note
+  that git commands should have a cd first"). He ran a git command from
+  `C:\Users\jw` and got "not a git repository" twice. In the block itself
+  use `git -C C:/Users/jw/storylight ...`, or `cd C:/Users/jw/storylight`
+  first in the same block. Prose beside the block is not run.
 - **Give every test its own temp folder.** Tests in one binary run in
   parallel, and two that share a folder name delete and reopen each other's
   catalog: a flaky test that passes alone (twice on 2026-08-29). Name the folder

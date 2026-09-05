@@ -17,7 +17,9 @@ overwritten on the next setup, so don't edit it here - edit
 Storylight IS the image pipeline. Do not decode raws, extract embedded JPEGs,
 fix orientation or build montages yourself (no Pillow, no ImageMagick, no
 exiftool) - `render_frames` and `get_sheet` exist so you never touch raw decode
-or orientation by hand. The `storylight` skill describes every tool.
+or orientation by hand. What they give you is the camera's own rendition of each
+frame, not the user's Develop edits (see Render). The `storylight` skill
+describes every tool.
 
 - **Not catalogued yet?** Import it into Storylight first - that is what it is
   for. There is no MCP import tool: ask the user to add the folder (Library ->
@@ -50,6 +52,20 @@ Workflow:
    (`get_sheet` with their filenames). Otherwise ~2.0 (a C) is a sensible bar. It reports
    what it skipped and why; tell the user rather than silently dropping a frame
    they asked for.
+
+   **`render_frames` exports the camera's own rendition** of each frame (the
+   preview JPEG embedded in the raw file, or the file itself for a JPEG, PNG or
+   TIFF). It **ignores the user's Develop edits** (for example exposure, white
+   balance, noise reduction, their own rotation or straightening) **and their
+   crop**. So before you render for anything that will be shared, check the
+   picks for Develop edits: `list_history` with `collection_id` and `filename`
+   gives one photo's Develop history (its slider and crop gestures), so call it
+   for each pick. It is a log, so a photo whose edits were later undone or reset
+   can still list entries, and an empty list is good evidence, not proof. If any
+   pick has entries, tell the user which ones and that `render_frames` will
+   export them unedited and uncropped, and let them decide before anything is
+   published. Ask the user instead only if the check cannot be made. An export
+   that applies the edits is not built yet.
 
 **Groupings.** Storylight's piles are real sub-scenes of the shoot. They are a
 natural source of album sections (one section per pile, or "the best of each

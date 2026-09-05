@@ -555,6 +555,29 @@ fn decode_ahead_wait(
     }
 }
 
+/// A photo's stored Develop edit, or None when it has none or the row is
+/// corrupt. A parse failure is corruption, not "no edit": it is logged so it
+/// doesn't silently disappear when the next slider move overwrites the row
+/// (develop_set backs up the raw value first).
+fn stored_edit(cat: &storylight_catalog::Catalog, path: &str) -> Option<DevelopEdit> {
+    cat.develop_get(path).ok().flatten().and_then(|(json, _version)| match serde_json::from_str::<DevelopEdit>(&json) {
+        Ok(e) => Some(e),
+        Err(e) => {
+            applog::warn("xmp", &format!("stored develop edit for {path} is corrupt ({e}); ignoring for this open"));
+            None
+        }
+    })
+}
+
+/// A photo's stored edit, alone: one catalog read, so Develop can put it on the
+/// sliders before the picture's decode is done, and read it ahead for a frame
+/// under the pointer or one or two arrows away (#251). `None` for a photo
+/// without one. Writes nothing.
+#[tauri::command(async)]
+fn develop_peek(cat: tauri::State<'_, CatalogState>, path: String) -> Option<DevelopEdit> {
+    stored_edit(&cat.0, &path)
+}
+
 /// Open a photo in Develop. Async, so the ~800 ms raw decode runs on the
 /// blocking pool, not the main thread: a plain sync command runs on the main
 /// thread in Tauri v2, which froze the window and every other command for the
@@ -598,15 +621,7 @@ async fn open_image(
         if OPEN_GEN.load(SeqCst) != my_gen {
             return Err(SUPERSEDED.into());
         }
-        let edit: Option<DevelopEdit> = cat.develop_get(&p).ok().flatten().and_then(|(json, _version)| {
-            match serde_json::from_str::<DevelopEdit>(&json) {
-                Ok(e) => Some(e),
-                Err(e) => {
-                    applog::warn("xmp", &format!("stored develop edit for {p} is corrupt ({e}); ignoring for this open"));
-                    None
-                }
-            }
-        });
+        let edit: Option<DevelopEdit> = stored_edit(&cat, &p);
         // An explicit `profile` argument wins (the picker asking for a change);
         // otherwise fall back to the one this photo was last developed with.
         let profile = profile.or_else(|| edit.as_ref().and_then(|e| e.profile.clone()));
@@ -1292,8 +1307,10 @@ async fn dev_overview(
     cat: tauri::State<'_, CatalogState>,
     status: String,
     query: String,
+    priority: Option<String>,
 ) -> Result<serde_json::Value, String> {
     let cat = cat.0.clone();
+    let priority = priority.unwrap_or_default();
     tasks::run_blocking(
         tasks::Spec {
             kind: "dev-overview",
@@ -1302,7 +1319,7 @@ async fn dev_overview(
             class: tasks::Class::Action,
             total: 1,
         },
-        move || devtools::overview(&cat, &status, &query).map_err(anyhow::Error::msg),
+        move || devtools::overview(&cat, &status, &query, &priority).map_err(anyhow::Error::msg),
     )
     .await
 }
@@ -1701,6 +1718,7 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             set_viewport_rect,
             open_preview,
+            develop_peek,
             open_image,
             prefetch_decode,
             clear_decode_cache,
@@ -1779,6 +1797,15 @@ fn main() {
                     s.render.send(render::Msg::Quit);
                 }
             }
+            // A move waiting for an earlier move out of the same folder has not
+            // started, so no photo is at risk; but it will not happen, and the
+            // person who asked should be able to find that out.
+            if let tauri::RunEvent::Exit = event {
+                let n = library_cmds::queued_moves();
+                if n > 0 {
+                    applog::warn("sys", &format!("exit dropped {n} queued move(s) to a new collection that had not started"));
+                }
+            }
             // Flush pending sidecars, then rotate the catalog backup, on
             // clean exit (bak1 newest … bak3).
             if let tauri::RunEvent::Exit = event {
@@ -1840,6 +1867,26 @@ mod decode_cache_tests {
 #[cfg(test)]
 mod tests {
     use super::DevelopEdit;
+
+    /// The edit Develop shows before the picture exists (#251): the stored one,
+    /// nothing for a photo without one, and nothing (not a crash) for a row that
+    /// no longer parses.
+    #[test]
+    fn stored_edit_reads_the_catalog_row() {
+        let dir = std::env::temp_dir().join(format!("sl-stored-edit-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let (cat, _) = storylight_catalog::Catalog::open_at(&dir.join("c.slcat"), None, None).unwrap();
+        cat.develop_set("E:/Photos/a.cr3", r#"{"exposure":0.5,"crop_left":0.25}"#).unwrap();
+        cat.develop_set("E:/Photos/bad.cr3", "{not json").unwrap();
+
+        let e = super::stored_edit(&cat, "E:/Photos/a.cr3").expect("a stored edit comes back");
+        assert_eq!((e.exposure, e.crop_left), (0.5, 0.25));
+        assert!(super::stored_edit(&cat, r"e:\photos\A.CR3").is_some(), "the spelling of the path does not matter");
+        assert!(super::stored_edit(&cat, "E:/Photos/none.cr3").is_none(), "no row, no edit");
+        assert!(super::stored_edit(&cat, "E:/Photos/bad.cr3").is_none(), "a corrupt row reads as no edit");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     /// The XMP writer looks up develop values in the params blob by string key
     /// (`storylight_catalog::xmp::CRS_MAPPED`, plus `exposure`). Renaming a

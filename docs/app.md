@@ -250,7 +250,8 @@ alongside `search_by_tag`/`list_collections`/`list_catalog_sheets`/`get_sheet`:
 `get_frame_metrics` and `rank_stack` (per-frame quality, and a pile ordered
 best-first — both reuse the library's existing `rank_score`/acceptability scoring,
 @docs/design/best-of-stack.md; `get_frame_metrics` opens with a grade histogram),
-and `render_frames` (export orientation-corrected, web-sized JPEGs from the raws,
+and `render_frames` (export orientation-corrected, web-sized JPEGs from the raws
+as the camera renders them, without Develop edits,
 with an optional `min_score` quality gate). `get_sheet` shows a pile, chosen
 frames, or a stride sample of a whole collection, capped and paged at 30 tiles. `update_frame` is the first **write** — set/clear a
 frame's pick/reject flag by sending the same `flag/set` request the culling UI

@@ -1065,7 +1065,7 @@ fn get_crop(cat: &Catalog, collection_id: &str, filename: &str, x: f32, y: f32, 
 /// returning the written paths. The one RPC-shaped tool here: "render at this
 /// size" has no resource behind it. Writes files (never the catalog), so it keeps
 /// the server's catalog-read-only stance; the decode is `storylight_ingest`'s
-/// embedded-preview-first path (raw fallback), orientation applied.
+/// embedded-preview path (nothing is demosaiced), orientation applied.
 fn render_frames(
     cat: &Catalog,
     collection_id: &str,

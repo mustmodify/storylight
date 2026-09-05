@@ -253,7 +253,7 @@
   },
   {
     "name": "render_frames",
-    "description": "Export named frames as orientation-corrected JPEGs at a chosen size, written to a directory, returning the written file paths. This is an image-processing verb (there is no resource behind 'render at this size'). Uses the camera's embedded preview where present, else a raw decode; never upscales past the source. Handy for pulling web-ready copies of your picks straight out of the raws. Pass min_score to hold back frames whose acceptability score (0-4, the weakest-issue 'is it usable?' number - today sharpness and blown highlights) is below it: they are not written, the reply names each one and why, and shows a grade histogram of all the requested frames. Check the spread with get_frame_metrics first: 2.0 (a C) suits most shoots, but fog, haze, sky and other low-texture scenes read as soft, so if most of a good set grades D/F, skip the gate and judge by eye.",
+    "description": "Export named frames as orientation-corrected JPEGs at a chosen size, written to a directory, returning the written file paths. This is an image-processing verb (there is no resource behind 'render at this size'). Uses the preview JPEG embedded in the raw (a raw with none fails and is listed as failed). This is the camera's own rendition: the user's Develop edits and crops are NOT applied, so edited picks come out unedited and uncropped. If the output will be published or shared (an album, a gallery), check the picks first (list_history with collection_id + filename gives one photo's Develop history) and tell the user which ones have edits. Handy for pulling web-ready copies of your picks straight out of the raws. Pass min_score to hold back frames whose acceptability score (0-4, the weakest-issue 'is it usable?' number - today sharpness and blown highlights) is below it: they are not written, the reply names each one and why, and shows a grade histogram of all the requested frames. Check the spread with get_frame_metrics first: 2.0 (a C) suits most shoots, but fog, haze, sky and other low-texture scenes read as soft, so if most of a good set grades D/F, skip the gate and judge by eye.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -270,7 +270,7 @@
         },
         "long_edge": {
           "type": "integer",
-          "description": "Longest-edge pixels of each output (default 2048; never upscales past the source preview)."
+          "description": "Longest-edge pixels of each output (default 2048)."
         },
         "out_dir": {
           "type": "string",
@@ -498,13 +498,14 @@
   },
   {
     "name": "dev_list_todo",
-    "description": "Dev mode (for sessions building Storylight). List the repo's todos, the list that replaced TODO.md; ids are the old TODO numbers (#164 etc.). Returns 'id | status | title | section' lines; status is derived from claims: open, claimed by <agent> (claim N), done, dropped. Pass id for one todo's full text and its claim history. Pass status 'all' + format 'markdown' to export the whole list as a markdown document. Fast (a local SQLite read).",
+    "description": "Dev mode (for sessions building Storylight). List the repo's todos, the list that replaced TODO.md; ids are the old TODO numbers (#164 etc.). Returns 'id | status | priority | title | section' lines, most urgent first (critical, high, med, low, then unset, shown as '-'); status is derived from claims: open, claimed by <agent> (claim N), done, dropped. Pass id for one todo's full text and its claim history. Pass status 'all' + format 'markdown' to export the whole list as a markdown document. Fast (a local SQLite read).",
     "inputSchema": {
       "type": "object",
       "properties": {
         "id": { "type": "integer", "description": "One todo's number: returns its full text and claims." },
         "status": { "type": "string", "description": "active (default: open + claimed), open, claimed, done, dropped, or all." },
         "query": { "type": "string", "description": "Only todos whose text or section contains this (case-insensitive)." },
+        "priority": { "type": "string", "description": "Only this priority: critical, high, med, low, or unset (no priority). Default: any." },
         "format": { "type": "string", "description": "'markdown' for the full text grouped by section (the export); default is one line per todo." },
         "limit": { "type": "integer", "description": "How many (default 200)." },
         "offset": { "type": "integer", "description": "Skip this many, for paging." }
@@ -514,12 +515,13 @@
   },
   {
     "name": "dev_add_todo",
-    "description": "Dev mode. Add a todo to the repo's list and get its number (the next after the highest). Use for work found, planned or left on purpose (what TODO.md used to hold). First line of text = a short title; the rest is detail, markdown.",
+    "description": "Dev mode. Add a todo to the repo's list and get its number (the next after the highest). Use for work found, planned or left on purpose (what TODO.md used to hold). First line of text = a short title; the rest is detail, markdown. Give a priority, or start the title with CRITICAL:, HIGH:, MED: or LOW: and it is taken from there.",
     "inputSchema": {
       "type": "object",
       "properties": {
         "text": { "type": "string", "description": "Title line, then any detail." },
-        "section": { "type": "string", "description": "Which area, e.g. 'MCP', 'Library / grouping', 'Develop / pipeline' (dev_list_todo shows the existing ones)." }
+        "section": { "type": "string", "description": "Which area, e.g. 'MCP', 'Library / grouping', 'Develop / pipeline' (dev_list_todo shows the existing ones)." },
+        "priority": { "type": "string", "description": "critical, high, med or low. Optional: left out, it is taken from a leading CRITICAL:/HIGH:/MED:/LOW: in the text, else none; \"\" means none even then." }
       },
       "required": ["text"],
       "additionalProperties": false
@@ -527,13 +529,14 @@
   },
   {
     "name": "dev_update_todo",
-    "description": "Dev mode. Edit a todo's text or section, or drop it (drop: true; drop: false restores it). Its status (open/claimed/done) is not set here: it follows its claims (dev_create_claim, dev_update_claim).",
+    "description": "Dev mode. Edit a todo's text, section or priority, or drop it (drop: true; drop: false restores it). Its status (open/claimed/done) is not set here: it follows its claims (dev_create_claim, dev_update_claim).",
     "inputSchema": {
       "type": "object",
       "properties": {
         "id": { "type": "integer", "description": "The todo's number." },
         "text": { "type": "string", "description": "Replaces the whole text." },
         "section": { "type": "string", "description": "Moves it to this section." },
+        "priority": { "type": "string", "description": "critical, high, med or low; \"\" clears it. Replacing the text does not change it." },
         "drop": { "type": "boolean", "description": "true drops the todo (no longer wanted); false restores a dropped one." }
       },
       "required": ["id"],
