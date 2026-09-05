@@ -2486,6 +2486,10 @@ function editFocused() {
 window.addEventListener("keydown", (e) => {
   const loupe = document.querySelector(".stack-loupe");
   if (!loupe) return;
+  // Opening a frame in Develop hides the Library but leaves the drawer in the
+  // DOM; its keys belong to the Library, or P/X/U/C in Develop would change the
+  // drawer's frame instead of the photo on screen (#211).
+  if (!views.library.classList.contains("active")) return;
   if (e.target.matches("input, textarea")) return;
   const panel = loupe.querySelector(".frame-panel");
   const menuOpen = !!document.getElementById("frame-menu");
@@ -3283,7 +3287,7 @@ tabs.library.onclick = () => showLibrary();
 // collections list, and any non-Home view back to Home.
 function goBack() {
   if (document.getElementById("frame-menu")) { hideFrameMenu(); return; }
-  if (document.querySelector(".stack-loupe")) { closeLoupe(); return; }
+  if (views.library.classList.contains("active") && document.querySelector(".stack-loupe")) { closeLoupe(); return; }
   // Zoomed in Develop: Back steps out one zoom level before it leaves (JW).
   if (views.develop.classList.contains("active") && zoomOutOne()) return;
   if (views.develop.classList.contains("active") && developContext) { backToGrouping(); return; }
