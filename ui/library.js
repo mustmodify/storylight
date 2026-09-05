@@ -722,13 +722,13 @@ async function sendOrder(path, list) {
   }
 }
 
-/// `focusFrame`, if given (a filename), opens that frame's stack drawer as
-/// soon as the scan resolves — the Home "pile" tile uses this so clicking a
-/// stack there jumps straight to it instead of landing on the collection root.
 /// The frame whose pile a visit to a collection wants opened, by collection path,
 /// until the first pile holding it is seen.
 const pendingFocus = new Map();
 
+/// `focusFrame`, if given (a filename), opens that frame's stack drawer as
+/// soon as the scan resolves — the Home "pile" tile uses this so clicking a
+/// stack there jumps straight to it instead of landing on the collection root.
 async function enterCollection(c, focusFrame) {
   // Entry points include the Home tiles, which are on another view — make sure
   // the Library view is the one showing.
