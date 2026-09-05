@@ -3202,6 +3202,59 @@ mod tests {
 "));
     }
 
+    /// Contrast bends tones about middle grey (scene 0.18). Every step of the
+    /// slider must leave a picture, the bottom of it included (-100 must not
+    /// send every pixel to that grey), the pivot must stay put, and the
+    /// positive side must be the plain power curve pow(c / 0.18, 1 + contrast),
+    /// so edits with Contrast of 0 or more render the same (#366).
+    #[test]
+    fn contrast_keeps_a_picture_at_minus_100_and_pivots_on_middle_grey() {
+        let Some((device, queue)) = gpu_device() else {
+            eprintln!("skipping: no DX12 adapter");
+            return;
+        };
+        // 64 greys log-spaced from 0.01 to 1.0 (6.6 stops), then middle grey.
+        let ramp: Vec<f32> = (0..64).map(|i| 0.01 * 100f32.powf(i as f32 / 63.0)).collect();
+        let rgb: Vec<[f32; 3]> = ramp.iter().chain([&0.18]).map(|&g| [g; 3]).collect();
+        let render = |contrast: f32| -> Vec<f32> {
+            render_rgb_with(&device, &queue, &rgb, 65, 1, [0.0; 4], 0, &[(P_CONTRAST, contrast)])
+                .iter()
+                .map(|p| p[1])
+                .collect()
+        };
+        let mut wrong = Vec::new();
+        let mut ranges = Vec::new();
+        for contrast in [-1.0f32, -0.5, 0.0, 0.5] {
+            let out = render(contrast);
+            let range = out[63] / out[0];
+            ranges.push(range);
+            if (out[64] - 0.18).abs() > 0.002 {
+                wrong.push(format!("contrast {contrast}: middle grey 0.18 came out {}", out[64]));
+            }
+            if contrast == -1.0 {
+                if !out[..64].windows(2).all(|w| w[1] > w[0]) {
+                    wrong.push(format!("contrast -1: the ramp is not increasing (first {}, last {})", out[0], out[63]));
+                }
+                if range < 2.0 {
+                    wrong.push(format!("contrast -1: the ramp spans only x{range} (first {}, last {})", out[0], out[63]));
+                }
+            }
+            if contrast >= 0.0 {
+                let bad = ramp.iter().zip(&out).find(|&(&c, &got)| {
+                    let want = (0.18 * (c / 0.18).powf(1.0 + contrast)).min(1.0);
+                    (got - want).abs() > 1e-4 + 0.005 * want
+                });
+                if let Some((c, got)) = bad {
+                    wrong.push(format!("contrast {contrast}: {c} should follow the power curve, came out {got}"));
+                }
+            }
+        }
+        if !ranges.windows(2).all(|w| w[1] > w[0]) {
+            wrong.push(format!("the ramp should span more at each step from -100 to +50: {ranges:?}"));
+        }
+        assert!(wrong.is_empty(), "contrast:\n{}", wrong.join("\n"));
+    }
+
     /// Positive Dehaze must clear haze without crushing the picture (#364): it
     /// used to subtract a fixed veil, so at +50 every tone at or below middle
     /// grey (linear 0.18) went to black. Over a grey ramp: 0 changes nothing,
