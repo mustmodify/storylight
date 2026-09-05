@@ -98,7 +98,12 @@ share of Dehaze and Encrisp) follows the screen while the picture is shown up
 to 8x smaller than the working image, Texture up to 64x smaller. Beyond that
 the blur stays at level 8, fewer levels coarser than the pixel, and those
 sliders are weaker than at 1:1: a 4096 px working image in a 1400 px pane
-(`view_lod` about 1.55) is well within both limits. Within the limit the
+(`view_lod` about 1.55) is well within both limits. Texture multiplies the pixel
+by `pow(r, amount * TEXTURE_GAIN)` (r is the pixel over its blur, clamped 0.2 to
+5; the gain is 2.0): always positive, so a thin dark edge gets darker without
+being cut to black, which a linear mix at this gain would do. Clarity's linear
+mix has a multiplier of at most 0.5 and cannot go negative; raising it above 1
+needs the same form. Within the limit the
 sliders keep their strength, and the radius is fixed in the photo at 1:1 and
 above and stays the same size on screen below it. Encrisp's atmosphere and
 dark-channel reads keep their fixed levels: they estimate haze in image terms.

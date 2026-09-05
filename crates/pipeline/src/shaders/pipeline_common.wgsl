@@ -204,13 +204,21 @@ fn local_contrast_ratio(raw_luma: f32, suv: vec2<f32>, lod: f32) -> f32 {
     return clamp((raw_luma + 0.003) / (bl + 0.003), 0.2, 5.0);
 }
 
+// How hard Texture +100 pushes the local contrast ratio. Texture multiplies the
+// pixel by `pow(r, amount * TEXTURE_GAIN)`, r being the pixel over its blur
+// (clamped 0.2..5): the same slope as a linear mix near r = 1, but always
+// positive, so a thin dark edge gets darker without being cut to black. (Clarity
+// still uses a linear mix, whose multiplier is at most 0.5 so it cannot go
+// negative; if that multiplier is ever raised above 1 it needs this form too.)
+const TEXTURE_GAIN = 2.0;
+
 // Texture: fine-radius local contrast, full tonal range. Clarity: wide-radius,
 // weighted toward the midtones so it doesn't crush blacks or blow whites.
 fn texture_clarity(c: vec3<f32>, raw_luma: f32, suv: vec2<f32>, texture_amt: f32, clarity_amt: f32) -> vec3<f32> {
     var col = c;
     if (abs(texture_amt) > 0.001) {
         let r = local_contrast_ratio(raw_luma, suv, LOD_TEXTURE);
-        col = col * mix(1.0, r, clamp(texture_amt, -1.0, 1.0) * 0.6);
+        col = col * pow(r, clamp(texture_amt, -1.0, 1.0) * TEXTURE_GAIN);
     }
     if (abs(clarity_amt) > 0.001) {
         let r = local_contrast_ratio(raw_luma, suv, LOD_CLARITY);

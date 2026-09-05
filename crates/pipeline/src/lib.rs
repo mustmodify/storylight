@@ -3319,6 +3319,52 @@ mod tests {
         assert!(wrong.is_empty(), "dehaze:\n{}", wrong.join("\n"));
     }
 
+    /// Texture is strong at fit view and never cuts an edge to black (JW,
+    /// 2026-08-30: Texture should be "much stronger"). A picture of fine detail
+    /// (thin dark lines on grey, a 2 px fine texture) is drawn 1:1 with its whole
+    /// mip chain, Texture at 0 and at +1: +1 must change the picture by clearly
+    /// more than the old strength did, thin dark lines must come out darker but
+    /// never black (a linear mix with a large gain goes negative at a thin dark
+    /// edge and the clamp makes it pure black), and no pixel may be NaN.
+    #[test]
+    fn texture_is_strong_and_never_cuts_an_edge_to_black() {
+        let Some((device, queue)) = gpu_device() else {
+            eprintln!("skipping: no DX12 adapter");
+            return;
+        };
+        let (w, h) = (128u32, 128u32);
+        let wave = |period: f32, at: f32| (std::f32::consts::TAU * at / period).sin();
+        let pic: Vec<f32> = (0..w * h)
+            .map(|i| {
+                let (x, y) = ((i % w) as f32, (i / w) as f32);
+                // Grey with fine texture, and a thin dark line (3 px) every 32 px.
+                let line = if (i % w) % 32 < 3 { -0.25 } else { 0.0 };
+                0.35 + 0.01 * (wave(10.0, x) + wave(13.0, y) + wave(5.0, x + y)) + line
+            })
+            .collect();
+        let rgb: Vec<[f32; 3]> = pic.iter().map(|&g| [g; 3]).collect();
+        let render = |v: f32| -> Vec<f32> {
+            render_rgb_shown(&device, &queue, &rgb, w, h, (w, h), mip_count_for(w, h), [0.0; 4], 0, &[(P_TEXTURE, v)])
+                .iter()
+                .map(|p| p[1])
+                .collect()
+        };
+        let (off, on) = (render(0.0), render(1.0));
+        assert!(on.iter().all(|v| v.is_finite()), "Texture +1 produced a NaN");
+        let inner = |i: usize| (i as u32 % w) >= 8 && (i as u32 % w) < w - 8 && (i as u32 / w) >= 8 && (i as u32 / w) < h - 8;
+        let idx: Vec<usize> = (0..pic.len()).filter(|&i| inner(i)).collect();
+        let mean_change = idx.iter().map(|&i| (on[i] - off[i]).abs()).sum::<f32>() / idx.len() as f32;
+        // The linear mix at gain 0.6, the strength before this was made stronger,
+        // changes this picture by about 0.0120 on average.
+        assert!(mean_change > 0.0170, "Texture +1 changes the picture by {mean_change} on average; it must be clearly stronger than 0.0120");
+        // The thin dark lines (their middle column) come out darker, and not black.
+        let line_px: Vec<usize> = idx.iter().copied().filter(|&i| (i as u32 % w) % 32 == 1).collect();
+        let darker = line_px.iter().filter(|&&i| on[i] < off[i] * 0.85).count();
+        assert!(darker * 10 >= line_px.len() * 9, "Texture +1 should darken a thin dark line: {darker} of {} did", line_px.len());
+        let floor = line_px.iter().map(|&i| on[i]).fold(f32::MAX, f32::min);
+        assert!(floor > 0.003, "a thin dark edge went to {floor}: Texture must not cut an edge to black");
+    }
+
     /// Texture and Clarity must do the same at every zoom (#351). They compare
     /// each pixel with a blur from the mip chain, and the screen draws the pixel
     /// itself from the mip level its minification picks, so a blur at a fixed
