@@ -88,6 +88,49 @@
     applyDevelop(null);
   });
 
+  // --- the pile drawer's keys belong to the Library (#211) ---------------
+  // Opening a frame in Develop hides the Library but leaves the drawer in the
+  // DOM; its key handler used to act on the drawer's own cursor from Develop.
+  section("drawer keys stay in the Library", () => {
+    const lib = views.library, dev = views.develop;
+    const wasLib = lib.classList.contains("active"), wasDev = dev.classList.contains("active");
+    const loupe = document.createElement("div");
+    loupe.className = "stack-loupe";
+    loupe.innerHTML = '<div class="frame-panel"></div>';
+    document.body.appendChild(loupe);
+    const flags = [], closes = [], covers = [];
+    const realFlag = applyFlag, realClose = closeLoupe, realCover = setCoverFromFrame, realCtx = developContext;
+    applyFlag = (v) => flags.push(v);
+    closeLoupe = () => closes.push(1);
+    setCoverFromFrame = (f) => covers.push(f);
+    const press = (key) => document.body.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
+    try {
+      lib.classList.remove("active");
+      dev.classList.add("active");
+      developContext = null;
+      for (const k of ["x", "p", "u", "c"]) press(k);
+      ok("in Develop, P/X/U/C do nothing to the hidden drawer", flags.length === 0 && covers.length === 0, JSON.stringify({ flags, covers }));
+      goBack();
+      ok("...and Back does not close the hidden drawer", closes.length === 0);
+
+      // Control: with the Library showing, the same keys and Back do reach the drawer.
+      dev.classList.remove("active");
+      lib.classList.add("active");
+      press("x");
+      ok("control: with the Library showing, X rejects", flags.length === 1 && flags[0] === -1, JSON.stringify(flags));
+      goBack();
+      ok("control: ...and Back closes the drawer", closes.length === 1);
+    } finally {
+      applyFlag = realFlag;
+      closeLoupe = realClose;
+      setCoverFromFrame = realCover;
+      developContext = realCtx;
+      loupe.remove();
+      lib.classList.toggle("active", wasLib);
+      dev.classList.toggle("active", wasDev);
+    }
+  });
+
   // --- the dots ---------------------------------------------------------
   section("dots", () => {
     applyDevelop(null); // everything at defaults
