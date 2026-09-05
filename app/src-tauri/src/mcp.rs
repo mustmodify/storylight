@@ -368,6 +368,27 @@ fn flag_word(f: i8) -> &'static str {
     }
 }
 
+/// A frame's flag from a `flags_under` map. The map's keys are canonical
+/// (lowercase, forward slashes); a path built with `read_dir` or `Path::join`
+/// mixes separators on Windows, so it is canonicalised before the lookup (#216).
+fn flag_in(flags: &std::collections::BTreeMap<String, i8>, path: &str) -> i8 {
+    flags.get(&pathkey::canon(path)).copied().unwrap_or(0)
+}
+
+/// The flags of every folder `paths` sit in, merged (a sheet may mix folders).
+fn flags_for(cat: &Catalog, paths: &[String]) -> std::collections::BTreeMap<String, i8> {
+    let mut dirs: Vec<String> = paths.iter().filter_map(|p| pathkey::parent(&pathkey::canon(p)).map(str::to_string)).collect();
+    dirs.sort();
+    dirs.dedup();
+    dirs.iter().flat_map(|d| cat.flags_under(d).unwrap_or_default()).collect()
+}
+
+/// The flag of each of `paths`, in order.
+fn sheet_flags(cat: &Catalog, paths: &[String]) -> Vec<i8> {
+    let flags = flags_for(cat, paths);
+    paths.iter().map(|p| flag_in(&flags, p)).collect()
+}
+
 fn list_collections(cat: &Catalog) -> Result<Value, String> {
     let rows = cat.collections_with_ids().map_err(|e| e.to_string())?;
     if rows.is_empty() {
@@ -739,11 +760,8 @@ fn get_sheet(cat: &Catalog, source: SheetSource, tile: u32, count: usize, offset
     };
 
     // Flags come from the catalog so the sheet shows the culling already done.
-    let dir = pathkey::parent(&paths[0]).unwrap_or_default().to_string();
-    let flags = cat.flags_under(&dir).unwrap_or_default();
-    let frames = storylight_library::sheet::frames_from_paths(&paths, &|p: &str| {
-        flags.get(&p.to_ascii_lowercase()).copied().unwrap_or(0)
-    });
+    let flags = flags_for(cat, &paths);
+    let frames = storylight_library::sheet::frames_from_paths(&paths, &|p: &str| flag_in(&flags, p));
     let cols = storylight_library::sheet::default_cols(frames.len());
     let sheet = storylight_library::sheet::render(&frames, &title, tile, cols)
         .map_err(|e| format!("could not render the sheet: {e}"))?;
@@ -824,7 +842,7 @@ fn rank_stack(cat: &Catalog, stack_id: &str, limit: usize) -> Result<Value, Stri
         .zip(pile.paths.iter().zip(pile.files.iter()))
         .map(|(((sharp, exp, con, col, rank), issues), (path, name))| {
             let accept = issues.iter().map(|i| i.score).fold(4.0_f32, f32::min);
-            let flag = flags.get(&path.to_ascii_lowercase()).copied().unwrap_or(0);
+            let flag = flag_in(&flags, path);
             Row { name: name.clone(), rank, sharp, exp, con, col, accept, flag }
         })
         .collect();
@@ -901,7 +919,7 @@ fn get_frame_metrics(cat: &Catalog, collection_id: &str, filenames: &[String]) -
         let issues = storylight_library::frame_issues(&path_str);
         let accept = issues.iter().map(|i| i.score).fold(4.0_f32, f32::min);
         accepts.push(accept);
-        let flag = flags.get(&path_str.to_ascii_lowercase()).copied().unwrap_or(0);
+        let flag = flag_in(&flags, &path_str);
         out.push_str(&format!("{name}\n"));
         out.push_str(&format!(
             "  acceptability {:.1} ({})   rank {:.2} ({})   flag: {}\n",
@@ -990,7 +1008,7 @@ fn list_frames(
     let mut rows: Vec<(String, i8, String)> = Vec::new();
     for p in &files {
         let ps = p.to_string_lossy();
-        let flag = flags.get(&ps.to_ascii_lowercase()).copied().unwrap_or(0);
+        let flag = flag_in(&flags, &ps);
         if let Some(w) = flag_filter {
             if flag != w {
                 continue;
@@ -1708,6 +1726,44 @@ mod tests {
         let r = respond(&msg, ctx).unwrap();
         let res = &r["result"];
         (res["content"][0]["text"].as_str().unwrap_or("").to_string(), res["isError"] == json!(true))
+    }
+
+    /// Flags are found whatever the spelling of the frame's path: separators,
+    /// case, a sheet that mixes folders.
+    #[test]
+    fn flags_show_in_the_listing_the_metrics_and_the_sheet_whatever_the_path_spelling() {
+        let root = std::env::temp_dir().join(format!("sl-mcp-flags-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let coll = root.join("Shoot");
+        std::fs::create_dir_all(&coll).unwrap();
+        std::env::set_var("LOCALAPPDATA", root.join("cache"));
+        for (f, v) in [("A.png", 90u8), ("b.png", 140)] {
+            image::RgbImage::from_fn(64, 48, |x, y| image::Rgb([v, (x * 3) as u8, (y * 4) as u8])).save(coll.join(f)).unwrap();
+        }
+        let cat = Arc::new(Catalog::open_at(&root.join("t.slcat"), None, None).unwrap().0);
+        cat.collection_add(&pathkey::canon_keep_case(&coll.to_string_lossy()), "Shoot", "registered").unwrap();
+        let (cid, ..) = cat.collections_with_ids().unwrap().into_iter().next().unwrap();
+        let ctx = McpCtx { catalog: cat.clone(), screen: Default::default() };
+        // Flagged the way the app does it: by the canonical key.
+        cat.set_flag(&pathkey::canon(&coll.join("A.png").to_string_lossy()), 1, Actor::User, SeqId::next()).unwrap();
+        cat.set_flag(&pathkey::canon(&coll.join("b.png").to_string_lossy()), -1, Actor::User, SeqId::next()).unwrap();
+
+        let (t, e) = call(&ctx, "list_frames", json!({"collection_id": cid, "flag": "pick"}));
+        assert!(!e, "{t}");
+        assert!(t.contains("A.png | pick"), "the pick is listed as a pick: {t}");
+        assert!(!t.contains("b.png"), "a filter on picks leaves the reject out: {t}");
+        let (t, _) = call(&ctx, "list_frames", json!({"collection_id": cid}));
+        assert!(t.contains("A.png | pick") && t.contains("b.png | reject"), "both flags show without a filter: {t}");
+
+        let (t, e) = call(&ctx, "get_frame_metrics", json!({"collection_id": cid, "filenames": ["A.png", "b.png"]}));
+        assert!(!e, "{t}");
+        assert!(t.contains("flag: pick") && t.contains("flag: reject"), "the metrics carry the flags: {t}");
+
+        // The sheet's tiles are drawn with their marks (get_sheet in sample mode).
+        let dir = coll.to_string_lossy().into_owned();
+        let paths: Vec<String> = ["A.png", "b.png"].iter().map(|f| format!("{dir}/{f}")).collect();
+        assert_eq!(sheet_flags(&cat, &paths), vec![1, -1], "the sheet reads each frame's flag");
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     /// `get_frame_analysis` returns the grouped report for a real frame: the
