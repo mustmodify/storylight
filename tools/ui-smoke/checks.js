@@ -784,6 +784,11 @@
   // healthy one is just "nothing changes".
   (async () => {
     const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+    // The open path waits up to WRITE_SETTLE_MS for a save; several fixtures never
+    // answer, and each would cost the real 2 s of page time. Short here, restored
+    // at the end.
+    const settleWas = WRITE_SETTLE_MS;
+    WRITE_SETTLE_MS = 250;
     try {
       if (!document.getElementById("sl-loading")) {
         ok("splash gate: splash still up to test", false, "the splash was already removed");
@@ -2247,6 +2252,7 @@
     } catch (e) {
       results.push({ name: "red notice (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
+    WRITE_SETTLE_MS = settleWas;
     window.__SL_DONE = true;
     render();
   })();

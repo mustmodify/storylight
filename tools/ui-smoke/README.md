@@ -85,9 +85,11 @@ first `await` are not counted before the results are reported, and an error
 there is an unhandled rejection rather than a FAIL. `section()` reports a FAIL
 for an async body.
 
-The awaited checks spend page time: about 8 s in total (2026-08-30), mostly
+The awaited checks spend page time: about 9 s in total (2026-08-30), mostly
 `wait()`s for debounces and timers. A headless run that cuts the page off sooner
 (Chrome's `--virtual-time-budget`; 15000 ms was close to the edge at 11.5 s and
 flaked) prints "async checks still running…" next to the count. That means the
-budget ran out, not that a check hung: raise the budget, and keep new `wait()`s
-short.
+budget ran out, not that a check hung: raise the budget (30000 is comfortable),
+and keep new `wait()`s short. Do not shorten a product timeout to fit: the
+open path's `WRITE_SETTLE_MS` (2 s, for a slow drive) is lowered by `checks.js`
+for its own run and restored at the end.

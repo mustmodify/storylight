@@ -3230,7 +3230,7 @@ async function loadDevelopPhoto(path) {
       // Bounded like the wait: a read that never answers must not hold the open.
       const fresh = await Promise.race([
         invoke("develop_peek", { path }).catch(() => undefined),
-        new Promise((r) => setTimeout(() => r(undefined), 1000)),
+        new Promise((r) => setTimeout(() => r(undefined), WRITE_SETTLE_MS)),
       ]);
       if (path !== currentDevelopPath) return;
       if (fresh !== undefined) {
@@ -3335,10 +3335,9 @@ async function stepDevelop(delta) {
   await loadDevelopPhoto(frame.path);
 }
 
-/// A held arrow key (a key repeat): the position and the nav move at once, but
-/// the frame is opened only when the key has been quiet for HELD_STEP_MS. Every
-/// repeat used to start its own full raw decode, and a decode that has started
-/// is never stopped, so a second of holding queued a few dozen of them (#227).
+/// A held arrow key (a key repeat) moves the position and the nav at once, and
+/// opens a frame only when the key has been quiet for HELD_STEP_MS, so holding
+/// never queues decodes for the frames it passes (#227).
 const HELD_STEP_MS = 150;
 let heldStepTimer = null;
 function stepDevelopHeld(delta) {
