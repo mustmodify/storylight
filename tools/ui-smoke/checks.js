@@ -1559,6 +1559,51 @@
       delete window.__SL_PEEK;
     }
 
+    // --- holding an arrow key does not open every frame it passes (#227) ----------
+    // Each key repeat started its own full decode, and none were stopped. A held key
+    // now moves the position (and the nav) at once but opens only the frame it
+    // settles on; a plain press still opens at once.
+    try {
+      const calls = (cmd) => window.__SL_CALLS.filter((c) => c.cmd === cmd);
+      const savedCtx = developContext;
+      const savedPath = currentDevelopPath;
+      const frames = Array.from({ length: 30 }, (_, i) => ({ path: `E:/Photography/held-${i}.cr3`, filename: `held-${i}.cr3` }));
+      window.__SL_PEEK = () => null;
+      await openInDevelop(frames[0].path, { key: "held", name: "Held", frames, start: 0, end: 0 });
+      await wait(30);
+      const key = (repeat) =>
+        document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", repeat, bubbles: true, cancelable: true }));
+      const opens = () => calls("open_image").length;
+
+      const n0 = opens();
+      key(false); // the first press of the key
+      await wait(30);
+      ok("a plain press opens the next frame at once", opens() === n0 + 1 && currentDevelopPath === frames[1].path, `${opens() - n0} ${currentDevelopPath}`);
+
+      const n1 = opens();
+      for (let i = 0; i < 10; i++) key(true); // the key is held
+      ok("a held key moves the position at once", developContext.index === 11, String(developContext.index));
+      ok("...and the nav follows it", ($("info-card").textContent || "").includes("12 of 30"), ($("info-card").textContent || "").slice(0, 160));
+      await wait(40);
+      ok("...but opens nothing while the key is still repeating", opens() === n1, String(opens() - n1));
+      await wait(400);
+      ok("when it settles, only the frame it stopped on is opened", opens() === n1 + 1 && currentDevelopPath === frames[11].path,
+        `${opens() - n1} ${currentDevelopPath}`);
+
+      key(true);
+      key(false); // a fresh press while a held step is waiting
+      await wait(40);
+      ok("a plain press during a held run opens at once and cancels the wait", currentDevelopPath === frames[13].path && opens() === n1 + 2, `${currentDevelopPath} ${opens() - n1}`);
+      await wait(400);
+      ok("...and nothing opens later for the cancelled step", opens() === n1 + 2, String(opens() - n1));
+      developContext = savedCtx;
+      currentDevelopPath = savedPath;
+    } catch (e) {
+      results.push({ name: "held arrow key (threw)", pass: false, detail: String((e && e.stack) || e) });
+    } finally {
+      delete window.__SL_PEEK;
+    }
+
     // --- a first open that fails, then a profile pick that works (#251 review) --
     // developPictureReady stays false after a failed open; a later open that does
     // draw must set it, or every slider change after it would go unrendered.
