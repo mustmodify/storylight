@@ -1,6 +1,6 @@
 # HDR merge — implementation plan (work order for the dev agent)
 
-**Status:** v1.2 (2026-09-05; v1.1 plus JW's rulings on the review's changes). Written by the design agent for the implementing
+**Status:** v1.3 (2026-09-05; v1.2 plus the WP3 spike design's four amendments, hdr-wp3-spike-design.md §10; v1.2 was v1.1 plus JW's rulings on the review's changes). Written by the design agent for the implementing
 agent. The *design* is @docs/design/hdr-merge.md (read it first; this document
 does not repeat it) and @docs/SPEC.md §8. This document says **what to build,
 in what order, in which files, and how we will know each step is done.** Where
@@ -223,14 +223,20 @@ hdr-merge.md §6).**
 the `library_groupings` payload); every stack cover is a Base; stack sizes in
 files are multiples consistent with ≤12 units; a cold first open (delete the
 collection's catalog rows first) groups correctly before the EXIF pass finishes;
-the scan's total time within 10% of before (state both numbers).
+the scan's total time within 10% of before (state both numbers). Known limit,
+not a failure: in an incremental scan (`skip` = files already in a pile) a
+bracket whose members were piled earlier clusters a late-arriving member alone,
+as any late file does today; a Reset rescans everything (hdr-wp2-clustering.md
+§2.6).
 
 ---
 
 ## WP3 — Engine spike (time-boxed: 3 working days, then report regardless)
 
 **Goal.** One real aligned RAW HDR merge of one Sunrise bracket, written as a
-float DNG that opens in Storylight (post-WP1) and in one independent raw
+float DNG that opens in Storylight (post-WP1; "opens in Storylight" means the
+CPU half-size path after the float branch in `demosaic_half_with`: slcli,
+contact sheet, stats; the GPU Develop view is WP6) and in one independent raw
 developer (RawTherapee or darktable; Lightroom if JW has it open). This decides
 whether WP4's engine design is feasible. **No UI.** A CLI subcommand or an
 example binary in `crates/pipeline/examples/hdr_spike.rs` is the deliverable.
@@ -243,7 +249,8 @@ sets from the same folder, chosen for motion (water, leaves) and for blown sky.
 1. Decode all three with rawler 0.8 to the sensor plane (no demosaic yet;
    `rawler::decode_file`). Black/white levels and WB from the raw metadata.
 2. **Exposure normalise in linear sensor space**: scale each frame by
-   `2^(ev_base − ev_frame)` using `rawcheck::ev100` (shutter × aperture × ISO).
+   `E_i = lin_i · 2^(ev_i − ev_base)` (a darker frame has the higher EV, so it is
+   scaled up) using `rawcheck::ev100` (shutter × aperture × ISO).
    ISO must enter exactly once. **Hypothesis to verify, not a given:** the R5
    CR3 sensor values rawler returns are already ISO-gained (so ISO belongs in
    the normalisation). Test it: after normalisation, the median of unclipped
@@ -265,7 +272,9 @@ sets from the same folder, chosen for motion (water, leaves) and for blown sky.
 5. **Write a float DNG** with rawler 0.8's writer: `RawImageData::Float`,
    uncompressed, LinearRaw or CFA as decided (CFA keeps the file small and lets
    the Develop pipeline demosaic as usual; prefer CFA if the writer supports a
-   float CFA — check, and say). Carry over EXIF (make, model, lens, Base's
+   float CFA — check, and say). **`DngCompression::Uncompressed` is required**
+   (`Lossless` converts the floats to u16 silently); the file is about 180 MB
+   and WP6 decides on half-float/Deflate. Carry over EXIF (make, model, lens, Base's
    capture time, GPS if present) and the colour matrices from Base. Name it
    `<Base stem>-SL-HDR.dng` (never `-HDR.dng`: that is Lightroom's name and we
    never overwrite it; if the name exists, append `-2`). **The spike writes to
@@ -289,7 +298,7 @@ HDR. If the writer cannot produce a float DNG that another tool opens, the
 report says so — that is a valid spike outcome.
 
 **Accept.** The example runs end-to-end on three Sunrise sets; the DNG opens in
-two tools; the report exists and answers §7 above.
+two tools (Storylight via the CPU half-size path, see Goal); the report exists and answers §7 above.
 
 ---
 
@@ -368,3 +377,13 @@ clipped pixels at 0.
   "planned, not active") → say what the minimum is and ask.
 - Anything that would widen scope (batch merge, brush/lasso, reference-frame
   selection, semantic zones) is out until JW says otherwise.
+
+---
+
+## WP6 — Develop path for a float DNG (not scheduled)
+
+Gains, from the WP3 spike design: an R32Float mosaic upload and a float branch in
+`demosaic.wgsl`, so the GPU Develop view opens a merged float DNG (WP3 only proves
+the CPU half-size path). WP6 also decides the output format for real use:
+half-float or Deflate instead of the spike's 180 MB uncompressed 32-bit float, if
+an independent developer still reads it (hdr-wp3-spike-design.md §11 Q3).
