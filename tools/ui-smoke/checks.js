@@ -1759,6 +1759,38 @@
       delete window.__SL_PEEK;
     }
 
+    // --- closing the window while photos are still being moved (JW, 2026-08-30) -----
+    // JW: "Put up a 'haven't finished moving photos. Quit anyway?'" The backend
+    // cancels the close and says so (app://close-blocked); the page asks, without
+    // blocking, and quits only on a Yes.
+    try {
+      const calls = (cmd) => window.__SL_CALLS.filter((c) => c.cmd === cmd);
+      const asked = () => (window.__SL_CONFIRMS || []).filter((c) => /Haven't finished moving photos/i.test(c.message));
+      const saved = window.__SL_CONFIRM_ANSWER;
+      const n0 = asked().length;
+      const q0 = calls("quit_app").length;
+
+      window.__SL_CONFIRM_ANSWER = false;
+      window.__SL_EMIT("app://close-blocked", { moves: 2 });
+      await wait(30);
+      ok("a blocked close asks \"Haven't finished moving photos. Quit anyway?\"", asked().length === n0 + 1 && /Quit anyway\?$/.test(asked().slice(-1)[0].message),
+        JSON.stringify(asked().slice(-1)[0]));
+      ok("No: the app stays open", calls("quit_app").length === q0);
+
+      window.__SL_CONFIRM_ANSWER = true;
+      window.__SL_EMIT("app://close-blocked", { moves: 1 });
+      await wait(30);
+      ok("Yes: the app quits", calls("quit_app").length === q0 + 1, String(calls("quit_app").length - q0));
+
+      window.__SL_CONFIRM_ANSWER = "throw"; // a dialog that fails answers no
+      window.__SL_EMIT("app://close-blocked", { moves: 1 });
+      await wait(30);
+      ok("a dialog that fails does not quit", calls("quit_app").length === q0 + 1);
+      window.__SL_CONFIRM_ANSWER = saved;
+    } catch (e) {
+      results.push({ name: "quit prompt (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
     // --- a first open that fails, then a profile pick that works (#251 review) --
     // developPictureReady stays false after a failed open; a later open that does
     // draw must set it, or every slider change after it would go unrendered.

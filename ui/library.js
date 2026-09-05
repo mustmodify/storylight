@@ -2553,6 +2553,21 @@ window.addEventListener("keydown", (e) => {
   }
 });
 
+// Closing the window while photos are still being moved: the backend cancels the
+// close and says so; ask, without blocking, and quit only on a Yes (JW,
+// 2026-08-30). Any failure of the dialog answers no (askUser).
+let closePromptOpen = false;
+listen("app://close-blocked", async () => {
+  if (closePromptOpen) return;
+  closePromptOpen = true;
+  try {
+    const quit = await askUser("Haven't finished moving photos. Quit anyway?", { okLabel: "Quit", cancelLabel: "Keep moving" });
+    if (quit) invoke("quit_app").catch(() => {});
+  } finally {
+    closePromptOpen = false;
+  }
+});
+
 // Keyboard in Develop: the keymap's pick / reject / clear act on the photo that
 // is open, through the same flag/set request the Library uses (undoable and
 // published), and the Info card's Flag row shows the result.
