@@ -253,7 +253,7 @@
   },
   {
     "name": "render_frames",
-    "description": "Export named frames as orientation-corrected JPEGs at a chosen size, written to a directory, returning the written file paths. This is an image-processing verb (there is no resource behind 'render at this size'). Uses the camera's embedded preview where present, else a raw decode; never upscales past the source. Handy for pulling web-ready copies of your picks straight out of the raws. Pass min_score to hold back frames whose acceptability score (0-4, the weakest-issue 'is it usable?' number - today sharpness and blown highlights) is below it: they are not written, the reply names each one and why, and shows a grade histogram of all the requested frames. Check the spread with get_frame_metrics first: 2.0 (a C) suits most shoots, but fog, haze, sky and other low-texture scenes read as soft, so if most of a good set grades D/F, skip the gate and judge by eye.",
+    "description": "Export named frames as orientation-corrected JPEGs at a chosen size, written to a directory, returning the written file paths. This is an image-processing verb (there is no resource behind 'render at this size'). Uses the preview JPEG embedded in the raw (a raw with none fails and is listed as failed). This is the camera's own rendition: the user's Develop edits and crops are NOT applied, so edited picks come out unedited and uncropped. If the output will be published or shared (an album, a gallery), ask the user whether the picks were edited first. Handy for pulling web-ready copies of your picks straight out of the raws. Pass min_score to hold back frames whose acceptability score (0-4, the weakest-issue 'is it usable?' number - today sharpness and blown highlights) is below it: they are not written, the reply names each one and why, and shows a grade histogram of all the requested frames. Check the spread with get_frame_metrics first: 2.0 (a C) suits most shoots, but fog, haze, sky and other low-texture scenes read as soft, so if most of a good set grades D/F, skip the gate and judge by eye.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -270,7 +270,7 @@
         },
         "long_edge": {
           "type": "integer",
-          "description": "Longest-edge pixels of each output (default 2048; never upscales past the source preview)."
+          "description": "Longest-edge pixels of each output (default 2048)."
         },
         "out_dir": {
           "type": "string",
