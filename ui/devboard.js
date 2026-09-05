@@ -153,6 +153,10 @@ function renderDevBoard() {
     )
     .join("");
 
+  const sections = (d.sections || [])
+    .map((x) => `<details class="dev-todo" data-section="${esc(x.name)}"><summary>${esc(x.name)}</summary><pre>${esc(x.note)}</pre></details>`)
+    .join("");
+
   body.innerHTML =
     devSection("Status updates", (d.status || []).length, `<ul class="dev-posts">${posts}</ul>`) +
     devSection(`Todos (${devBoard.status})`, (d.todos || []).length, todos || `<p class="dev-empty">None.</p>`) +
@@ -166,6 +170,7 @@ function renderDevBoard() {
       (d.claims || []).length,
       `<table><tr><th>#</th><th>Todo</th><th>Agent</th><th>State</th><th>Branch</th><th>Since</th></tr>${claims}</table>`
     ) +
+    devSection("Section notes", (d.sections || []).length, sections || `<p class="dev-empty">None.</p>`) +
     devSection(
       `Schema numbers (app is at v${Number(d.schema_version)})`,
       (d.schema_claims || []).length,

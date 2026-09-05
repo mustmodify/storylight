@@ -784,6 +784,11 @@
   // healthy one is just "nothing changes".
   (async () => {
     const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+    // The open path waits up to WRITE_SETTLE_MS for a save; several fixtures never
+    // answer, and each would cost the real 2 s of page time. Short here, restored
+    // at the end.
+    const settleWas = WRITE_SETTLE_MS;
+    WRITE_SETTLE_MS = 250;
     try {
       if (!document.getElementById("sl-loading")) {
         ok("splash gate: splash still up to test", false, "the splash was already removed");
@@ -910,6 +915,8 @@
       ok("claims, leases and schema numbers are listed",
         view.querySelectorAll("[data-claim]").length === 1 && view.querySelectorAll("[data-lease]").length === 1 && view.querySelectorAll("[data-schema]").length === 1);
       ok("a lapsed lease says so", /lapsed/i.test(view.querySelector("[data-lease]")?.textContent || ""));
+      ok("the section notes are listed", view.querySelectorAll("[data-section]").length === 1 && /note <img/.test(view.querySelector("[data-section]")?.textContent || ""),
+        view.querySelector("[data-section]")?.textContent);
 
       // Agent-written text is data: never markup.
       ok("markup in agent text is shown as text, not made into elements", view.querySelector("img") === null && view.querySelector("script") === null && view.querySelector("b") === null);
@@ -1038,6 +1045,31 @@
         `openGrouping=${openGrouping}`);
       inflightScans.delete(reentry.path);
       groupingsCache.delete(reentry.path);
+
+      // The same, with no piles known yet: the scan that ends later belongs to the
+      // EARLIER visit, and it must open the pile the later visit asked for (#491).
+      removeLoupe();
+      openGrouping = null;
+      const slow = { path: "E:/Photography/PF", name: "PF", count: 2 };
+      window.__SL_CANNED.library_open = [];
+      let finishScan;
+      Object.defineProperty(window.__SL_CANNED, "library_scan_progress", {
+        configurable: true,
+        enumerable: true,
+        get: () => new Promise((r) => { finishScan = r; }),
+      });
+      const firstVisit = enterCollection(slow); // not awaited: its scan is running
+      await wait(40);
+      ok("the first visit's scan is running", inflightScans.has(slow.path));
+      await enterCollection(slow, "b.cr3"); // back again, asking for b's pile
+      ok("nothing to open yet: the grid", !document.querySelector(".stack-loupe"));
+      finishScan([g]);
+      await firstVisit;
+      await wait(50);
+      ok("when the scan ends, the pile asked for later opens", !!document.querySelector(".stack-loupe") && openGrouping === "k-pile",
+        `loupe=${!!document.querySelector(".stack-loupe")} openGrouping=${openGrouping}`);
+      inflightScans.delete(slow.path);
+      groupingsCache.delete(slow.path);
     } finally {
       expandStack = saved.expand;
       removeLoupe();
@@ -1418,9 +1450,10 @@
       ok("A's old edit is not put on the sliders", developState.exposure !== 0.1 && developEditLoaded === false,
         JSON.stringify([developState.exposure, developEditLoaded]));
       heldOpens[2]({ ...real, edit: { exposure: 0.9 } });
+      window.__SL_PEEK = (a) => (a.path === A ? { exposure: 0.9 } : null); // the save lands: the store has the new edit
+      heldSaves.forEach((r) => r(null));
       await o3;
       ok("the open reply carries A's new edit", developState.exposure === 0.9, String(developState.exposure));
-      heldSaves.forEach((r) => r(null));
       await wait(20);
       const nA2 = calls("develop_peek").filter((c) => c.args.path === A).length;
       prefetchEdits([A]);
@@ -1432,6 +1465,148 @@
       delete window.__SL_PEEK;
       delete CANNED.develop_save;
       Object.defineProperty(CANNED, "open_image", { configurable: true, enumerable: true, writable: true, value: CANNED_OPEN_REAL });
+    }
+
+    // --- the open reply carries an OLD edit while a save is queued (#505) ---------
+    // A -> B -> A: A's save is still in the writer's queue when the backend reads
+    // A's edit for the open, so the reply (and the picture it drew) is from before
+    // the save. The edit is re-read once the write has settled, applied, and the
+    // newer edit rendered over the old picture.
+    try {
+      const calls = (cmd) => window.__SL_CALLS.filter((c) => c.cmd === cmd);
+      const heldOpens = [];
+      const heldSaves = [];
+      Object.defineProperty(CANNED, "open_image", {
+        configurable: true,
+        enumerable: true,
+        get: () => new Promise((resolve) => heldOpens.push(resolve)),
+      });
+      Object.defineProperty(CANNED, "develop_save", {
+        configurable: true,
+        enumerable: true,
+        get: () => new Promise((resolve) => heldSaves.push(resolve)),
+      });
+      const A = "E:/Photography/old-a.cr3";
+      const B = "E:/Photography/old-b.cr3";
+      let stored = { exposure: 0.1 }; // what the store says about A
+      window.__SL_PEEK = (a) => (a.path === A ? { ...stored } : null);
+      const o1 = loadDevelopPhoto(A);
+      await wait(40);
+      heldOpens[0]({ ...CANNED_OPEN_REAL, edit: { exposure: 0.1 } });
+      await o1;
+      developState.exposure = 0.9;
+      saveDevelop();
+      const o2 = loadDevelopPhoto(B); // A's save goes out and stays queued
+      await wait(40);
+      heldOpens[1]({ ...CANNED_OPEN_REAL, edit: null });
+      await o2;
+      const o3 = loadDevelopPhoto(A);
+      await wait(40);
+      heldOpens[2]({ ...CANNED_OPEN_REAL, edit: { exposure: 0.1 } }); // read before the save landed
+      await wait(40);
+      ok("the old edit in the reply is not applied while A's save is still queued", developState.exposure !== 0.1,
+        String(developState.exposure));
+      const nParams = calls("set_params").length;
+      stored = { exposure: 0.9 }; // the save lands
+      heldSaves.forEach((r) => r(null));
+      await o3;
+      ok("once the save has landed, A shows its new edit", developState.exposure === 0.9, String(developState.exposure));
+      const rendered = calls("set_params").slice(nParams);
+      ok("...and the new edit is rendered over the picture that was drawn from the old one",
+        rendered.length >= 1 && rendered[rendered.length - 1].args.edit.exposure === 0.9,
+        JSON.stringify(rendered.map((c) => c.args.edit && c.args.edit.exposure)));
+    } catch (e) {
+      results.push({ name: "old edit in the open reply (threw)", pass: false, detail: String((e && e.stack) || e) });
+    } finally {
+      delete window.__SL_PEEK;
+      delete CANNED.develop_save;
+      Object.defineProperty(CANNED, "open_image", { configurable: true, enumerable: true, writable: true, value: CANNED_OPEN_REAL });
+    }
+
+    // --- a Home filler opens in Develop as itself, not under the previous pile (#212) --
+    try {
+      const calls = (cmd) => window.__SL_CALLS.filter((c) => c.cmd === cmd);
+      const pileA = { key: "pile-a", name: "Pile A", frames: [{ path: "E:/Photography/pa-1.cr3" }, { path: "E:/Photography/pa-2.cr3" }, { path: "E:/Photography/pa-3.cr3" }] };
+      const coll = { path: "E:/Photography/Shoot", name: "Shoot" };
+      const savedColl = openCollection;
+      const savedCtx = developContext;
+      const savedPath = currentDevelopPath;
+      openCollection = coll;
+      window.__SL_PEEK = () => null;
+      await openInDevelop("E:/Photography/pa-1.cr3", pileA);
+      ok("a pile opens with its own frames", developContext.frames.length === 3 && developContext.index === 0);
+
+      const filler = "E:/Photography/filler-900.cr3";
+      await openInDevelop(filler); // a Home filler tile: no grouping
+      ok("a filler gets a context of its own", developContext.frames.length === 1 && developContext.frames[0].path === filler && developContext.index === 0,
+        JSON.stringify(developContext.frames.map((f) => f.path)));
+      ok("...with no collection or stack borrowed from the pile", !developContext.collection && developContext.key == null);
+      ok("the Info card names the filler, not the pile's frame", ($("info-card").textContent || "").includes("filler-900.cr3") && !($("info-card").textContent || "").includes("pa-1.cr3"),
+        ($("info-card").textContent || "").slice(0, 120));
+      ok("Analysis measures the filler", analysisFrame() && analysisFrame().path === filler);
+      await openInDevelop("E:\\Photography\\filler-backslash.cr3"); // a backslash spelling
+      ok("the filename is the last part of a backslash path too", developContext.frames[0].filename === "filler-backslash.cr3", developContext.frames[0].filename);
+      await openInDevelop(filler);
+      const opens = calls("open_image").length;
+      await stepDevelop(1);
+      ok("an arrow has nowhere to go from a single photo", calls("open_image").length === opens && currentDevelopPath === filler);
+      syncDevelopToContext();
+      ok("returning to Develop from Analysis keeps the filler", currentDevelopPath === filler);
+      backToGrouping();
+      await wait(20);
+      ok("leaving Develop from a filler goes back Home, not into the earlier pile", activeViewName() === "home", String(activeViewName()));
+      openCollection = savedColl;
+      developContext = savedCtx;
+      currentDevelopPath = savedPath;
+    } catch (e) {
+      results.push({ name: "filler in Develop (threw)", pass: false, detail: String((e && e.stack) || e) });
+    } finally {
+      delete window.__SL_PEEK;
+    }
+
+    // --- holding an arrow key does not open every frame it passes (#227) ----------
+    // Each key repeat started its own full decode, and none were stopped. A held key
+    // now moves the position (and the nav) at once but opens only the frame it
+    // settles on; a plain press still opens at once.
+    try {
+      const calls = (cmd) => window.__SL_CALLS.filter((c) => c.cmd === cmd);
+      const savedCtx = developContext;
+      const savedPath = currentDevelopPath;
+      const frames = Array.from({ length: 30 }, (_, i) => ({ path: `E:/Photography/held-${i}.cr3`, filename: `held-${i}.cr3` }));
+      window.__SL_PEEK = () => null;
+      await openInDevelop(frames[0].path, { key: "held", name: "Held", frames, start: 0, end: 0 });
+      await wait(30);
+      const key = (repeat) =>
+        document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", repeat, bubbles: true, cancelable: true }));
+      const opens = () => calls("open_image").length;
+
+      const n0 = opens();
+      key(false); // the first press of the key
+      await wait(30);
+      ok("a plain press opens the next frame at once", opens() === n0 + 1 && currentDevelopPath === frames[1].path, `${opens() - n0} ${currentDevelopPath}`);
+
+      const n1 = opens();
+      for (let i = 0; i < 10; i++) key(true); // the key is held
+      ok("a held key moves the position at once", developContext.index === 11, String(developContext.index));
+      ok("...and the nav follows it", ($("info-card").textContent || "").includes("12 of 30"), ($("info-card").textContent || "").slice(0, 160));
+      await wait(40);
+      ok("...but opens nothing while the key is still repeating", opens() === n1, String(opens() - n1));
+      await wait(260);
+      ok("when it settles, only the frame it stopped on is opened", opens() === n1 + 1 && currentDevelopPath === frames[11].path,
+        `${opens() - n1} ${currentDevelopPath}`);
+
+      key(true);
+      key(false); // a fresh press while a held step is waiting
+      await wait(40);
+      ok("a plain press during a held run opens at once and cancels the wait", currentDevelopPath === frames[13].path && opens() === n1 + 2, `${currentDevelopPath} ${opens() - n1}`);
+      await wait(260);
+      ok("...and nothing opens later for the cancelled step", opens() === n1 + 2, String(opens() - n1));
+      developContext = savedCtx;
+      currentDevelopPath = savedPath;
+    } catch (e) {
+      results.push({ name: "held arrow key (threw)", pass: false, detail: String((e && e.stack) || e) });
+    } finally {
+      delete window.__SL_PEEK;
     }
 
     // --- a first open that fails, then a profile pick that works (#251 review) --
@@ -2077,6 +2252,7 @@
     } catch (e) {
       results.push({ name: "red notice (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
+    WRITE_SETTLE_MS = settleWas;
     window.__SL_DONE = true;
     render();
   })();
