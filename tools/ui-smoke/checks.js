@@ -1236,6 +1236,144 @@
       Object.defineProperty(CANNED, "open_image", { configurable: true, enumerable: true, writable: true, value: CANNED_OPEN_REAL });
     }
 
+
+    // --- the edit before the picture (#251) -------------------------------------
+    // JW: "Start loading the photo settings on mouseover or for items in develop
+    // that are one or two right or left arrows away ... Freeze the sliders instead
+    // of greying anything out." The stored edit is a cheap catalog read
+    // (develop_peek); the decode is not. So the sliders take the stored edit as
+    // soon as it is read, the picture catches up, and a slider moved meanwhile
+    // is rendered when the picture is ready.
+    try {
+      const calls = (cmd) => window.__SL_CALLS.filter((c) => c.cmd === cmd);
+      const real = CANNED.open_image;
+      const held = [];
+      Object.defineProperty(CANNED, "open_image", {
+        configurable: true,
+        enumerable: true,
+        get: () => new Promise((resolve, reject) => held.push({ resolve, reject })),
+      });
+      const P = "E:/Photography/peek-early.cr3";
+      const stored = { exposure: 0.4, crop_left: 0.25 };
+      window.__SL_PEEK = () => ({ ...stored });
+      const nParams = calls("set_params").length;
+      const opening = loadDevelopPhoto(P);
+      await wait(40);
+      ok("the sliders show the stored edit before the picture is ready", developState.exposure === 0.4 && developState.crop_left === 0.25,
+        JSON.stringify([developState.exposure, developState.crop_left]));
+      ok("...and the photo counts as loaded, so a change can be saved", developEditLoaded === true);
+
+      // A slider moved before the picture exists: shown at once, rendered later.
+      developState.exposure = 0.9;
+      await pushDevelop();
+      ok("a change before the picture is ready is not rendered yet", calls("set_params").length === nParams, String(calls("set_params").length - nParams));
+      saveDevelop();
+      await wait(450);
+      const saved = calls("develop_save").filter((c) => c.args.path === P).pop();
+      ok("...but it is saved on top of the stored edit (the crop is kept)", !!saved && saved.args.edit.exposure === 0.9 && saved.args.edit.crop_left === 0.25,
+        JSON.stringify(saved && saved.args.edit));
+
+      held[0].resolve({ ...real, edit: { ...stored } });
+      await opening;
+      ok("the reply does not overwrite what was changed meanwhile", developState.exposure === 0.9, String(developState.exposure));
+      const rendered = calls("set_params").slice(nParams);
+      ok("...and the changed edit is rendered once the picture is ready",
+        rendered.length === 1 && rendered[0].args.edit.exposure === 0.9, JSON.stringify(rendered.map((c) => c.args.edit && c.args.edit.exposure)));
+
+      // Untouched: the reply's edit is the truth if the peek was stale.
+      window.__SL_PEEK = () => ({ exposure: 0.1 });
+      const Q = "E:/Photography/peek-stale.cr3";
+      const opening2 = loadDevelopPhoto(Q);
+      await wait(40);
+      ok("a stale peek shows first", developState.exposure === 0.1);
+      held[1].resolve({ ...real, edit: { exposure: 0.6 } });
+      await opening2;
+      ok("...and the open reply corrects it when nothing was touched", developState.exposure === 0.6, String(developState.exposure));
+
+      // No edit stored: defaults, and the photo is loaded.
+      window.__SL_PEEK = () => null;
+      const R = "E:/Photography/peek-none.cr3";
+      const opening3 = loadDevelopPhoto(R);
+      await wait(40);
+      ok("a photo with no stored edit is loaded at defaults", developEditLoaded === true && developState.exposure === 0);
+      held[2].resolve({ ...real, edit: null });
+      await opening3;
+
+      // Freeze, not grey: while the edit has not been read, the sliders ignore the
+      // pointer and the keys, and look like themselves.
+      delete window.__SL_PEEK; // the peek never answers
+      const S = "E:/Photography/peek-silent.cr3";
+      const opening4 = loadDevelopPhoto(S);
+      await wait(40);
+      const sl = document.querySelector("[data-slider]");
+      ok("the panel has sliders to freeze", !!sl);
+      const before = sl.value;
+      const down = new Event("pointerdown", { bubbles: true, cancelable: true });
+      sl.dispatchEvent(down);
+      const key = new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true, cancelable: true });
+      sl.dispatchEvent(key);
+      ok("a frozen slider takes no pointer or key", down.defaultPrevented && key.defaultPrevented && sl.value === before,
+        JSON.stringify([down.defaultPrevented, key.defaultPrevented, sl.value, before]));
+      const cs = getComputedStyle(sl);
+      ok("...and is not greyed (no disabled, full opacity)", !sl.disabled && cs.opacity === "1" && getComputedStyle(sl.closest(".dev-section") || sl).opacity === "1",
+        JSON.stringify([sl.disabled, cs.opacity]));
+      held[3].resolve({ ...real, edit: { exposure: 0.2 } });
+      await opening4;
+      const down2 = new Event("pointerdown", { bubbles: true, cancelable: true });
+      sl.dispatchEvent(down2);
+      ok("once the edit is in, the slider takes the pointer again", !down2.defaultPrevented);
+
+      // Hover: resting the pointer on a frame reads its edit (only); sweeping across
+      // many reads just the last one, and starts no decode.
+      window.__SL_PEEK = () => ({ exposure: 0.2 });
+      const host = document.createElement("div");
+      host.innerHTML = [1, 2, 3, 4, 5].map((i) => `<figure data-path="E:/Photography/hover-${i}.cr3" data-file="hover-${i}.cr3"><img alt=""></figure>`).join("");
+      document.body.appendChild(host);
+      const nPeek = calls("develop_peek").length;
+      const nDecode = calls("prefetch_decode").length;
+      for (const fig of host.querySelectorAll("figure")) {
+        fig.querySelector("img").dispatchEvent(new MouseEvent("mouseover", { bubbles: true }));
+        await wait(10);
+      }
+      await wait(300);
+      const hoverPeeks = calls("develop_peek").slice(nPeek).map((c) => c.args.path);
+      ok("sweeping the pointer across frames reads only the one it rests on", hoverPeeks.length === 1 && hoverPeeks[0] === "E:/Photography/hover-5.cr3", JSON.stringify(hoverPeeks));
+      ok("...and starts no decode", calls("prefetch_decode").length === nDecode);
+      host.remove();
+
+      // The cache: one read per photo, dropped when its edit changes.
+      window.__SL_PEEK = () => ({ exposure: 0.3 });
+      const T = "E:/Photography/peek-cache.cr3";
+      const peeks = () => calls("develop_peek").filter((c) => c.args.path === T).length;
+      const p0 = peeks();
+      prefetchEdits([T]);
+      await wait(40);
+      prefetchEdits([T]);
+      await wait(40);
+      ok("prefetching the same photo twice reads its edit once", peeks() === p0 + 1, String(peeks() - p0));
+      window.__SL_EMIT("bus://message", { topic: "develop/saved", payload: { path: T }, origin: "backend" });
+      await wait(20);
+      prefetchEdits([T]);
+      await wait(40);
+      ok("a saved edit drops the cached one", peeks() === p0 + 2, String(peeks() - p0));
+      window.__SL_EMIT("bus://message", { topic: "develop/changed", payload: { path: T.toLowerCase().replace(/\//g, "\\"), edit: { exposure: 0.8 } }, origin: "backend" });
+      await wait(20);
+      prefetchEdits([T]);
+      await wait(40);
+      ok("...and so does an undo/redo (develop/changed), however the path is spelled", peeks() === p0 + 3, String(peeks() - p0));
+      const opening5 = loadDevelopPhoto(T);
+      await wait(40);
+      const hit = peeks();
+      held[4].resolve({ ...real, edit: { exposure: 0.3 } });
+      await opening5;
+      ok("opening a photo whose edit is cached does not read it again", hit === p0 + 3 || hit === peeks(), String(hit - p0));
+    } catch (e) {
+      results.push({ name: "edit before the picture (threw)", pass: false, detail: String((e && e.stack) || e) });
+    } finally {
+      delete window.__SL_PEEK;
+      Object.defineProperty(CANNED, "open_image", { configurable: true, enumerable: true, writable: true, value: CANNED_OPEN_REAL });
+    }
+
     // --- the same gap, three more ways in -------------------------------------
     // Each opens B with a reply held back, does something in the gap, then
     // answers. open_image is put back in the finally.
