@@ -7,7 +7,7 @@
 
 use serde_json::{json, Value};
 use storylight_bus::Message;
-use storylight_catalog::{Actor, Catalog, NewHistory};
+use storylight_catalog::{pathkey, Actor, Catalog, NewHistory};
 
 use super::{flag, history};
 
@@ -16,7 +16,7 @@ pub const CHANGED: &str = "collection/cover";
 pub const FIELD: &str = "cover";
 
 pub fn key(collection: &str) -> String {
-    format!("cover:{}", collection.replace('\\', "/").to_lowercase())
+    format!("cover:{}", pathkey::canon(collection))
 }
 
 /// What the history stores for one cover change.
@@ -73,4 +73,15 @@ pub fn set(cat: &Catalog, msg_id: &str, collection: &str, cover: Option<&str>, a
         })?;
         Ok(true)
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::key;
+
+    #[test]
+    fn the_cover_guard_key_ignores_slashes_case_and_a_trailing_slash() {
+        assert_eq!(key(r"E:\Photos\Shoot\"), key("e:/photos/shoot"));
+        assert_eq!(key("E:/Photos/Shoot/"), key("e:/photos/shoot"));
+    }
 }
