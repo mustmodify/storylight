@@ -1160,6 +1160,13 @@ impl Catalog {
             cat.meta_set("migrated_xmp_backfill", "1")?;
         }
 
+        // Grouping keys move to the canonical dir spelling (#214 / #509). A failure
+        // rolls the step back and must not stop the catalog opening: it is noted
+        // for the startup log and tried again on the next open.
+        if let Err(e) = cat.rekey_grouping_keys() {
+            let _ = cat.meta_set("grouping_keys_rekey_error", &format!("{e:#}"));
+        }
+
         // A rebuilt-after-corruption catalog re-registers collections by
         // walking the library root (breadcrumb file, since the DB can no
         // longer tell us).
@@ -1168,6 +1175,196 @@ impl Catalog {
         }
 
         Ok((cat, recovery))
+    }
+
+    /// Make every stored grouping key canonical.
+    ///
+    /// A grouping key is "<dir>|<anchor file>" with `dir` in `pathkey::canon`
+    /// form. It is stored in `names`, `merges` and `splits` (scope 'grouping'), in
+    /// `last_change` as "name:<key>", and in the history entries of renames. This
+    /// rewrites the rows whose dir is not canonical; it runs on every open, is a
+    /// no-op when nothing is stale, and so also catches an older exe still writing
+    /// another spelling. The history entries are scanned once (meta guard
+    /// `grouping_keys_history_rekeyed`).
+    ///
+    /// Before any row changes, every row it will rewrite or delete is saved in a
+    /// meta row `grouping_keys_backup_<ms>`. When one grouping carries different
+    /// names under several spellings, the most recently updated wins; each is
+    /// recorded in the copy and in meta `grouping_keys_collisions` for the log.
+    /// All of it is one transaction: on an error nothing changes.
+    pub fn rekey_grouping_keys(&self) -> Result<()> {
+        use serde_json::{json, Value};
+        let canon = pathkey::canon_grouping_key;
+        let mut conn = self.writer();
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+
+        // What would change, read first so the copy can be made before any write.
+        let names: Vec<(String, String, f64)> = tx
+            .prepare("SELECT key, name, updated_at FROM names WHERE scope='grouping'")?
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get::<_, f64>(2)?)))?
+            .collect::<rusqlite::Result<_>>()?;
+        let stale_names: Vec<&(String, String, f64)> = names.iter().filter(|(k, ..)| canon(k) != *k).collect();
+
+        let merges: Vec<(i64, String)> = tx
+            .prepare("SELECT id, keys FROM merges WHERE scope='grouping'")?
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<rusqlite::Result<_>>()?;
+        let stale_merges: Vec<(i64, String, Vec<String>)> = merges
+            .into_iter()
+            .filter_map(|(id, json)| {
+                let keys: Vec<String> = serde_json::from_str(&json).ok()?;
+                keys.iter().any(|k| canon(k) != *k).then_some((id, json, keys))
+            })
+            .collect();
+
+        let splits: Vec<(String, String)> = tx
+            .prepare("SELECT key, filename FROM splits WHERE scope='grouping'")?
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<rusqlite::Result<_>>()?;
+        let stale_splits: Vec<&(String, String)> = splits.iter().filter(|(k, _)| canon(k) != *k).collect();
+
+        let changes: Vec<(String, String, String)> = tx
+            .prepare("SELECT path, field, msg_id FROM last_change WHERE field='name' AND path LIKE 'name:%'")?
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+            .collect::<rusqlite::Result<_>>()?;
+        let stale_changes: Vec<&(String, String, String)> =
+            changes.iter().filter(|(p, ..)| format!("name:{}", canon(&p["name:".len()..])) != *p).collect();
+
+        let history_pending = tx
+            .query_row("SELECT COUNT(*) FROM meta WHERE key='grouping_keys_history_rekeyed' AND value='1'", [], |r| r.get::<_, i64>(0))?
+            == 0;
+        let history: Vec<(i64, String)> = if history_pending {
+            tx.prepare("SELECT id, changes FROM history WHERE topic='pile/name'")?
+                .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+                .collect::<rusqlite::Result<_>>()?
+        } else {
+            Vec::new()
+        };
+        // Each rename entry's "key", rewritten; only the ones that change.
+        let stale_history: Vec<(i64, String, String)> = history
+            .into_iter()
+            .filter_map(|(id, text)| {
+                let mut v: Value = serde_json::from_str(&text).ok()?;
+                let key = v.get("key")?.as_str()?.to_string();
+                let fixed = canon(&key);
+                if fixed == key {
+                    return None;
+                }
+                v["key"] = Value::String(fixed);
+                Some((id, text, serde_json::to_string(&v).ok()?))
+            })
+            .collect();
+
+        if stale_names.is_empty()
+            && stale_merges.is_empty()
+            && stale_splits.is_empty()
+            && stale_changes.is_empty()
+            && stale_history.is_empty()
+        {
+            if history_pending {
+                tx.execute("INSERT OR REPLACE INTO meta(key,value) VALUES('grouping_keys_history_rekeyed','1')", [])?;
+            }
+            tx.commit()?;
+            return Ok(());
+        }
+
+        // The copy first: the rows exactly as they are.
+        let backup = json!({
+            "names": stale_names.iter().map(|(k, n, u)| json!({"key": k, "name": n, "updated_at": u})).collect::<Vec<_>>(),
+            "merges": stale_merges.iter().map(|(id, j, _)| json!({"id": id, "keys": j})).collect::<Vec<_>>(),
+            "splits": stale_splits.iter().map(|(k, f)| json!({"key": k, "filename": f})).collect::<Vec<_>>(),
+            "last_change": stale_changes.iter().map(|(p, f, m)| json!({"path": p, "field": f, "msg_id": m})).collect::<Vec<_>>(),
+            "history": stale_history.iter().map(|(id, before, _)| json!({"id": id, "changes": before})).collect::<Vec<_>>(),
+        });
+        // (collisions are found below, so the copy is written after the loop that
+        // finds them but before any row changes: see `collisions` / `write_backup`.)
+
+        // Two spellings of one grouping with different names: the most recently
+        // updated wins; every one is recorded, in the copy and in a note the app logs.
+        let mut collisions: Vec<String> = Vec::new();
+        let mut by_key: std::collections::BTreeMap<String, Vec<&(String, String, f64)>> = std::collections::BTreeMap::new();
+        for row in &names {
+            by_key.entry(canon(&row.0)).or_default().push(row);
+        }
+        // The copy goes in before any row changes. Its collisions are worked out first.
+        for (target, rows) in &by_key {
+            if rows.iter().all(|(k, ..)| k == target) {
+                continue;
+            }
+            let winner = rows.iter().max_by(|a, b| a.2.partial_cmp(&b.2).unwrap_or(std::cmp::Ordering::Equal)).unwrap();
+            if rows.iter().any(|r| r.1 != winner.1) {
+                for r in rows {
+                    collisions.push(format!("{:?} was named {:?} (updated {}); kept {:?} for {:?}", r.0, r.1, r.2, winner.1, target));
+                }
+            }
+        }
+        let mut backup = backup;
+        // Every row of every group that gets rewritten: the canonical row that
+        // loses is deleted too, so it is copied as a row, not only noted.
+        backup["names"] = json!(by_key
+            .iter()
+            .filter(|(target, rows)| rows.iter().any(|(k, ..)| k != *target))
+            .flat_map(|(_, rows)| rows.iter())
+            .map(|(k, n, u)| json!({"key": k, "name": n, "updated_at": u}))
+            .collect::<Vec<_>>());
+        backup["collisions"] = json!(collisions);
+        let stamp = chrono::Utc::now().timestamp_millis();
+        tx.execute(
+            "INSERT OR REPLACE INTO meta(key,value) VALUES(?1,?2)",
+            params![format!("grouping_keys_backup_{stamp}"), backup.to_string()],
+        )?;
+        if !collisions.is_empty() {
+            tx.execute(
+                "INSERT INTO meta(key,value) VALUES('grouping_keys_collisions', ?1)
+                 ON CONFLICT(key) DO UPDATE SET value = value || char(10) || excluded.value",
+                [collisions.join("\n")],
+            )?;
+        }
+        for (target, rows) in by_key {
+            if rows.iter().all(|(k, ..)| *k == target) {
+                continue; // nothing stale in this group
+            }
+            let winner = rows.iter().max_by(|a, b| a.2.partial_cmp(&b.2).unwrap_or(std::cmp::Ordering::Equal)).unwrap();
+            for (k, ..) in &rows {
+                tx.execute("DELETE FROM names WHERE scope='grouping' AND key=?1", [k])?;
+            }
+            tx.execute(
+                "INSERT INTO names(scope,key,name,updated_at) VALUES('grouping',?1,?2,?3)",
+                params![target, winner.1, winner.2],
+            )?;
+        }
+
+        for (id, _, keys) in &stale_merges {
+            let mut mapped: Vec<String> = Vec::new();
+            for k in keys {
+                let k = canon(k);
+                if !mapped.contains(&k) {
+                    mapped.push(k);
+                }
+            }
+            tx.execute("UPDATE merges SET keys=?2 WHERE id=?1", params![id, serde_json::to_string(&mapped)?])?;
+        }
+        for (key, filename) in &stale_splits {
+            tx.execute("DELETE FROM splits WHERE scope='grouping' AND key=?1 AND filename=?2", params![key, filename])?;
+            tx.execute(
+                "INSERT OR IGNORE INTO splits(scope,key,filename) VALUES('grouping',?1,?2)",
+                params![canon(key), filename],
+            )?;
+        }
+        for (path, field, msg_id) in &stale_changes {
+            let target = format!("name:{}", canon(&path["name:".len()..]));
+            tx.execute("DELETE FROM last_change WHERE path=?1 AND field=?2", params![path, field])?;
+            // Both spellings carried a guard: the newer message is not knowable, keep what is there.
+            tx.execute("INSERT OR IGNORE INTO last_change(path,field,msg_id) VALUES(?1,?2,?3)", params![target, field, msg_id])?;
+        }
+        for (id, _, after) in &stale_history {
+            tx.execute("UPDATE history SET changes=?2 WHERE id=?1", params![id, after])?;
+        }
+        if history_pending {
+            tx.execute("INSERT OR REPLACE INTO meta(key,value) VALUES('grouping_keys_history_rekeyed','1')", [])?;
+        }
+        tx.commit()?;
+        Ok(())
     }
 
     fn integrity_ok(db_path: &Path) -> Result<()> {
@@ -1203,6 +1400,17 @@ impl Catalog {
             .writer()
             .query_row("SELECT value FROM meta WHERE key=?1", [key], |r| r.get(0))
             .optional()?)
+    }
+
+    /// Read a meta value and remove it: for a note meant to be reported once.
+    pub fn meta_take(&self, key: &str) -> Result<Option<String>> {
+        let conn = self.writer();
+        let v: Option<String> =
+            conn.query_row("SELECT value FROM meta WHERE key=?1", [key], |r| r.get(0)).optional()?;
+        if v.is_some() {
+            conn.execute("DELETE FROM meta WHERE key=?1", [key])?;
+        }
+        Ok(v)
     }
 
     pub fn meta_set(&self, key: &str, value: &str) -> Result<()> {
