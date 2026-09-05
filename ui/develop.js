@@ -239,8 +239,7 @@ let baseDisplayAspect = 1.5;
 const CURVE_GAMMA = 2.0;
 /// The curve of a row centred on its default (Exposure, Contrast and the other
 /// +-100 sliders): gentler than a one-sided row's, so the middle half of the
-/// travel reaches about +-40 of 100 and the middle three quarters about +-68
-/// (at gamma 2 they reached +-25 and +-56).
+/// travel reaches about +-40 of 100 and the middle three quarters about +-68.
 const CENTRED_GAMMA = 1.32;
 
 function clamp01(x) {
