@@ -1645,8 +1645,13 @@ function trackWrite(path, promise) {
 }
 
 /// Resolves when every write of `path`'s edit sent so far has settled.
+/// How long an open waits for a save of its photo, and for the re-read after it,
+/// before using the reply as it is. Long enough for a slow drive; ui-smoke sets
+/// it low for its run so fixtures that never answer don't eat its time budget.
+let WRITE_SETTLE_MS = 2000;
+
 /// Bounded: a write that never answers must not hold an open for ever.
-function writesSettled(path, ms = 1000) {
+function writesSettled(path, ms = WRITE_SETTLE_MS) {
   const all = Promise.all([...(writePromises.get(peekKey(path)) || [])]);
   return Promise.race([all, new Promise((r) => setTimeout(r, ms))]);
 }
