@@ -386,8 +386,9 @@ a symmetric range or one edge of a one-sided one), not a linear one: fine
 control near the default, coarse near the extremes.
 
 Opening an image from a grouping keeps a back-link: `← grouping`, `‹ n of m ›`,
-arrow keys to step, Esc to return. Develop is only ever entered this way (or
-via `stepDevelop`) — there is no standalone file picker into Develop.
+arrow keys to step, Esc to return. Develop is entered this way, or from a
+Home filler tile: a photo on its own, with a one-frame context (no arrows, Esc
+returns to Home). There is no standalone file picker into Develop.
 
 Opening a photo splits into `Viewport::decode_raw` (the ~800 ms CPU raw decode,
 `Send`, so it can run off-thread) and `load_decoded` (the ~60 ms GPU upload).
