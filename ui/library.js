@@ -487,14 +487,30 @@ function wireAddCollection() {
 // completion in the background and banks the fingerprint cache.
 let scanGen = 0;
 let scanActive = false;
+
+/// A Map keyed by a folder path, where every spelling of the path is one key:
+/// slashes either way, any case, a trailing slash or not. A collection's path
+/// reaches the UI in several spellings (Import: backslashed keep-case; Home:
+/// lowercase canonical; the Library root: forward-slash keep-case), and a map
+/// keyed by the raw string started a second scan and missed the cached piles
+/// for the other spelling (#214).
+class PathMap extends Map {
+  static key(path) {
+    return String(path || "").replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
+  }
+  get(path) { return super.get(PathMap.key(path)); }
+  set(path, value) { return super.set(PathMap.key(path), value); }
+  has(path) { return super.has(PathMap.key(path)); }
+  delete(path) { return super.delete(PathMap.key(path)); }
+}
 // Last piles seen per collection path, so re-entering a collection shows them
 // immediately instead of a blank "Grouping 0/N" while it re-scans. Updated on
 // every partial and on completion.
-const groupingsCache = new Map();
+const groupingsCache = new PathMap();
 // Scans currently running, path -> generation. Re-entering a collection whose
 // scan is still going re-adopts that generation instead of starting a second,
 // competing scan (which starved the first and left the grid stuck at 0).
-const inflightScans = new Map();
+const inflightScans = new PathMap();
 
 function libraryCrumbs(c) {
   $("library-crumbs").innerHTML =
@@ -724,7 +740,7 @@ async function sendOrder(path, list) {
 
 /// The frame whose pile a visit to a collection wants opened, by collection path,
 /// until the first pile holding it is seen.
-const pendingFocus = new Map();
+const pendingFocus = new PathMap();
 
 /// `focusFrame`, if given (a filename), opens that frame's stack drawer as
 /// soon as the scan resolves — the Home "pile" tile uses this so clicking a
