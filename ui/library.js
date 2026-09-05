@@ -3197,8 +3197,27 @@ async function loadDevelopPhoto(path) {
     if (path === currentDevelopPath && statsEl.textContent === "Decoding…") statsEl.textContent = "Still opening…";
   }, OPEN_SLOW_MS);
   try {
-    const res = await invoke("open_image", { path });
+    let res = await invoke("open_image", { path });
     if (path !== currentDevelopPath) return; // user moved on while this was decoding
+    // The backend read this photo's edit (and drew it) possibly before a save of
+    // it, sent as we arrowed away and back, had been written (#505). Wait for the
+    // write, read the edit again, and render it over that picture.
+    if (writePending(path)) {
+      await writesSettled(path);
+      if (path !== currentDevelopPath) return;
+      // Bounded like the wait: a read that never answers must not hold the open.
+      const fresh = await Promise.race([
+        invoke("develop_peek", { path }).catch(() => undefined),
+        new Promise((r) => setTimeout(() => r(undefined), 2000)),
+      ]);
+      if (path !== currentDevelopPath) return;
+      if (fresh !== undefined) {
+        if (!developEditLoaded) applyPeekedEdit(fresh);
+        else if (!touchedBeforePicture) applyDevelop(fresh);
+        res = { ...res, edit: fresh };
+        touchedBeforePicture = true; // the picture was drawn from the old edit
+      }
+    }
     noteProfile(res);
     applyOpenReply(res);
     slog(`open ${path.split(/[\\/]/).pop()}: picture ready after ${(performance.now() - t0).toFixed(0)} ms`);
