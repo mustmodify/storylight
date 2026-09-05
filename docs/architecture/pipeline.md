@@ -105,15 +105,18 @@ dark-channel reads keep their fixed levels: they estimate haze in image terms.
 The histogram has no screen and leaves `view_lod` at 0, so it stays at the
 working-image level.
 
-Dehaze itself is one rule for every pixel, not an estimate of the haze:
-`dehaze_contrast_led` pulls tones below scene white (linear 1.0) down by up to
-two stops at +100, easing in from white so white stays white and no tone
-is pushed to zero, then lifts saturation (less for colours already saturated);
-negative amounts blend toward a veil colour. `dehaze_relative_veil` (the veil
-taken as a share of each pixel's own darkest channel, faded out near white) is
-in the shader as an alternative that clears more distance and is not called;
-`dehaze` swaps to it with one line. The pull-down and saturation
-weights are taste settings, not a measured match to Lightroom. `slider_strips`
+Dehaze itself is one rule for every pixel, not an estimate of the haze.
+Positive amounts use `dehaze_relative_veil` (JW chose this variant, 2026-08-30):
+the haze in a pixel is taken as a share of its own darkest channel, so a
+neutral is darkened in proportion, a colour loses its white component, and
+white stays put; the share fades out near white, where the default look's
+shoulder already squeezes the display, and a small tone step follows. Its scene
+white for a raw is 2.0, measured on four dumps of two camera makes: another
+camera may differ. `dehaze_contrast_led` (tones below scene white pulled down
+by up to two stops, then a saturation lift) stays in the shader as the other
+variant; `dehaze` swaps between them with one line. Negative amounts blend
+toward a veil colour. The strengths are taste settings, not a measured match to
+Lightroom. `slider_strips`
 (an ignored test, see @crates/pipeline/live-tests/README.md) draws pictures of
 one slider from a real raw for judging them.
 
