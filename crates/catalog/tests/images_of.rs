@@ -1,6 +1,5 @@
 //! `images_of` is a collection's OWN photos: a folder's direct children, not its
-//! subfolders' (#213). It used to return the whole subtree, so a parent
-//! collection grew a broken tile for every photo in a child collection.
+//! subfolders' (#213).
 
 use storylight_catalog::{Catalog, LoadedImage};
 

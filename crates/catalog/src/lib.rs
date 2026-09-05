@@ -1676,8 +1676,10 @@ impl Catalog {
 
     /// Every image the catalog knows directly in a collection folder (not in its
     /// subfolders, which are collections of their own), with its stored capture
-    /// time. The Load pass fills `captured_at`; an image with `None` has not been
-    /// loaded yet. Keyed by path prefix, so it includes rows whose
+    /// time. `captured_at` comes from the grouping scan's file-mtime guess
+    /// (`load_images`, via `persist_and_read`) and is replaced by the real EXIF
+    /// time once the EXIF pass has stored it (`set_exif_rows`); `None` means
+    /// neither has run for that image. Keyed by path prefix, so it includes rows whose
     /// `collection_id` was never linked (e.g. flagged before the first load).
     pub fn images_of(&self, collection_path: &str) -> Result<Vec<StoredImage>> {
         let prefix = pathkey::dir_prefix(collection_path);
