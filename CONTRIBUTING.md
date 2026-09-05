@@ -374,9 +374,23 @@ branch lands. That nearly happened with v13 on 2026-08-23.
   broke Develop twice. The 2026-08-23 fix removed one write and missed
   `stepDevelop`, which kept throwing on every arrow key for nine days
   (fixed in `00d1928`).
-- **Make a new check fail first.** Break the code on purpose and confirm that
-  exactly the right assertion goes red. A check that has never failed proves
-  nothing.
+- **Use TDD, which means fail first** (JW, 2026-08-30). Write the test, see it
+  fail for the right reason, then implement. A test that doesn't fail first is
+  useless. If you cannot test it, find SOME way to measure or verify. For a
+  check on code that already exists, break the code on purpose and confirm
+  that exactly the right assertion goes red. A check that has never failed
+  proves nothing.
+- **Combine tests, and keep only as many edge cases as earn their place**
+  (JW, 2026-08-30). His words: "Combine tests whenever feasible, and we do not
+  need to commit fifteen assertions of basically the same rule but 15 edge
+  cases. We do want to write that test, but we may decide that 3 edge cases
+  are sufficient to keep, once we're ready to commit. This means tests have a
+  primary value (verifying implementation) and a secondary value (verifying
+  features generally do not break moving forward.)" So write all the edge
+  cases while you build, then trim before you commit.
+- **Your deliverable to the Code Reviewer includes "things verified and
+  how"** (JW, 2026-08-30): each thing you checked and what you did to check
+  it (the test that failed first, the run, the measurement).
 - **A check that can't be observed reports SKIP, not FAIL.** Example: animation
   frames don't run in a background tab. A flaky red teaches people to ignore
   the suite.
