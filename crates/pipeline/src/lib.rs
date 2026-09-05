@@ -2898,6 +2898,8 @@ mod tests {
     const P_CONTRAST: usize = 1;
     /// The EXIF orientation, 1..8.
     const P_ORIENTATION: usize = 4;
+    const P_HIGHLIGHTS: usize = 9;
+    const P_WHITES: usize = 11;
     const P_TEXTURE: usize = 24;
     const P_CLARITY: usize = 25;
     const P_DEHAZE: usize = 26;
@@ -3131,6 +3133,73 @@ mod tests {
             }
         }
         shown
+    }
+
+    /// Highlights and Whites must move a raw (JW, 2026-08-30: "doesn't seem to do
+    /// anything"). They ran before the raw's default look, which squeezes scene
+    /// 0.3 to 1.0 into the top 20 display levels, so +100 moved a raw at most 6
+    /// levels. For a raw they now act on the displayed tones, after that look; a
+    /// plain picture (a JPEG) keeps its old maths exactly. All in display levels
+    /// (0-255, sRGB), over single grey pixels.
+    #[test]
+    fn highlights_and_whites_move_a_raw_and_leave_a_jpeg_alone() {
+        let Some((device, queue)) = gpu_device() else {
+            eprintln!("skipping: no DX12 adapter");
+            return;
+        };
+        let scene = [0.05f32, 0.18, 0.3, 0.5, 0.7, 1.0];
+        let rgb: Vec<[f32; 3]> = scene.iter().map(|&g| [g; 3]).collect();
+        let level = |lin: f32| {
+            let v = lin.clamp(0.0, 1.0);
+            255.0 * if v <= 0.003_130_8 { 12.92 * v } else { 1.055 * v.powf(1.0 / 2.4) - 0.055 }
+        };
+        let shown = |flags: i32, over: &[(usize, f32)]| -> Vec<f32> {
+            render_rgb_with(&device, &queue, &rgb, scene.len() as u32, 1, [0.0; 4], flags, over)
+                .iter()
+                .map(|p| level(p[1]))
+                .collect()
+        };
+        let base = shown(32, &[]);
+        let delta = |over: &[(usize, f32)]| -> Vec<f32> {
+            shown(32, over).iter().zip(&base).map(|(a, b)| a - b).collect()
+        };
+        let (h_up, h_dn) = (delta(&[(P_HIGHLIGHTS, 1.0)]), delta(&[(P_HIGHLIGHTS, -1.0)]));
+        let (w_up, w_dn) = (delta(&[(P_WHITES, 1.0)]), delta(&[(P_WHITES, -1.0)]));
+        let mut wrong = Vec::new();
+        // [0.05, 0.18, 0.3, 0.5, 0.7, 1.0]
+        let mut want = |name: &str, got: f32, lo: f32, hi: f32| {
+            if !(lo..=hi).contains(&got) {
+                wrong.push(format!("{name}: {got:+.1} levels, wanted {lo:+} .. {hi:+}"));
+            }
+        };
+        want("Highlights +100 at scene 0.3", h_up[2], 15.0, 45.0);
+        want("Highlights +100 at scene 0.5", h_up[3], 15.0, 45.0);
+        want("Highlights -100 at scene 0.5", h_dn[3], -65.0, -30.0);
+        want("Whites +100 at scene 0.5", w_up[3], 15.0, 45.0);
+        want("Whites -100 at scene 0.5", w_dn[3], -50.0, -20.0);
+        want("Highlights +100 leaves a deep shadow alone (scene 0.05)", h_up[0], -0.5, 0.5);
+        want("Whites -100 leaves a deep shadow alone (scene 0.05)", w_dn[0], -0.5, 0.5);
+        want("Highlights +100 barely touches middle grey (scene 0.18)", h_up[1], -0.5, 8.0);
+        want("Whites +100 leaves middle grey alone (scene 0.18)", w_up[1], -0.5, 0.5);
+        // A plain picture (no default look): the old maths, unchanged.
+        let ss = |a: f32, b: f32, x: f32| {
+            let t = ((x - a) / (b - a)).clamp(0.0, 1.0);
+            t * t * (3.0 - 2.0 * t)
+        };
+        let plain = |over: &[(usize, f32)]| shown(0, over);
+        let hi_plain = plain(&[(P_HIGHLIGHTS, 1.0)]);
+        let wh_plain = plain(&[(P_WHITES, 1.0)]);
+        let old_h = level(0.5 * (1.2f32 * ss(0.35, 1.0, 0.5)).exp2());
+        let old_w = level(0.7 * (1.0 + 0.6 * ss(0.5, 1.0, 0.7)));
+        if (hi_plain[3] - old_h).abs() > 0.5 {
+            wrong.push(format!("a plain picture's Highlights +100 at 0.5 is {:.1}, the old maths gives {old_h:.1}", hi_plain[3]));
+        }
+        if (wh_plain[4] - old_w).abs() > 0.5 {
+            wrong.push(format!("a plain picture's Whites +100 at 0.7 is {:.1}, the old maths gives {old_w:.1}", wh_plain[4]));
+        }
+        assert!(wrong.is_empty(), "highlights and whites:
+{}", wrong.join("
+"));
     }
 
     /// Positive Dehaze must clear haze without crushing the picture (#364): it
