@@ -1053,9 +1053,13 @@ impl HistogramPass {
     }
 }
 
-/// How many mip levels to build for the working image: enough for Clarity's
-/// wide-radius blur (sampled around LOD 5) with headroom, capped so a huge
-/// image doesn't pay for levels nothing samples.
+/// How many mip levels to build for the working image (levels 0..6): enough
+/// for Clarity's wide-radius blur (sampled at LOD 5) at 1:1, capped so a huge
+/// image doesn't pay for levels nothing samples. The display reads Texture and
+/// Clarity `view_lod` levels above their own (pipeline_common.wgsl) and a read
+/// above the top level stays at level 6, so Clarity follows the screen only
+/// while the picture is shown up to 2x smaller than the working image, and
+/// Texture (LOD 2) up to 16x smaller.
 const MIP_LEVELS: u32 = 7;
 
 fn mip_count_for(w: u32, h: u32) -> u32 {
@@ -2891,6 +2895,8 @@ mod tests {
     // struct in pipeline_common.wgsl declares them, four to a row.
     const P_EXPOSURE: usize = 0;
     const P_CONTRAST: usize = 1;
+    /// The EXIF orientation, 1..8.
+    const P_ORIENTATION: usize = 4;
     const P_TEXTURE: usize = 24;
     const P_CLARITY: usize = 25;
     const P_DEHAZE: usize = 26;
@@ -2966,13 +2972,35 @@ mod tests {
         flags: i32,
         overrides: &[(usize, f32)],
     ) -> Vec<[f32; 3]> {
+        render_rgb_shown(device, queue, rgb, w, h, (w, h), 1, sharpen, flags, overrides)
+    }
+
+    /// [`render_rgb_with`] over a picture with `levels` mip levels (a whole
+    /// chain is `mip_count_for(w, h)`), drawn into an `out`-sized target so
+    /// that it is shown minified, as in an easel smaller than the photo (or
+    /// magnified, in a larger one). The picture fills the target, so `out` has
+    /// the aspect of the picture as displayed: `h`/`w` when an orientation
+    /// override (`P_ORIENTATION`) of 5 to 8 turns it.
+    #[allow(clippy::too_many_arguments)]
+    fn render_rgb_shown(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        rgb: &[[f32; 3]],
+        w: u32,
+        h: u32,
+        out: (u32, u32),
+        levels: u32,
+        sharpen: [f32; 4],
+        flags: i32,
+        overrides: &[(usize, f32)],
+    ) -> Vec<[f32; 3]> {
         let format = wgpu::TextureFormat::Rgba16Float;
         let (layout, pipeline) = display_pipeline(device, format);
-        let texture = |label, usage| {
+        let texture = |label, usage, (tw, th): (u32, u32), mips| {
             device.create_texture(&wgpu::TextureDescriptor {
                 label: Some(label),
-                size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
-                mip_level_count: 1,
+                size: wgpu::Extent3d { width: tw, height: th, depth_or_array_layers: 1 },
+                mip_level_count: mips,
                 sample_count: 1,
                 dimension: wgpu::TextureDimension::D2,
                 format,
@@ -2980,7 +3008,12 @@ mod tests {
                 view_formats: &[],
             })
         };
-        let img = texture("test-img", wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST);
+        let img = texture(
+            "test-img",
+            wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::COPY_DST,
+            (w, h),
+            levels,
+        );
         let pixels: Vec<half::f16> =
             rgb.iter().flat_map(|&[r, g, b]| [r, g, b, 1.0]).map(half::f16::from_f32).collect();
         queue.write_texture(
@@ -2989,7 +3022,15 @@ mod tests {
             wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(w * 8), rows_per_image: Some(h) },
             wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
         );
-        let target = texture("test-target", wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC);
+        if levels > 1 {
+            build_mips(device, &MipGenPass::new(device), &img, w, h, levels, queue);
+        }
+        let target = texture(
+            "test-target",
+            wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            out,
+            1,
+        );
         let no_detail = device
             .create_texture(&wgpu::TextureDescriptor {
                 label: Some("test-no-detail"),
@@ -3005,6 +3046,7 @@ mod tests {
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             mag_filter: wgpu::FilterMode::Linear,
             min_filter: wgpu::FilterMode::Linear,
+            mipmap_filter: wgpu::FilterMode::Linear,
             ..Default::default()
         });
 
@@ -3013,7 +3055,7 @@ mod tests {
         p[2..4].copy_from_slice(&[1.0, 1.0]); // letterbox scale: fill
         p[4] = 1.0; // orientation 1
         p[28..32].copy_from_slice(&[0.0, 0.0, 1.0, 1.0]); // crop: whole frame
-        p[32..36].copy_from_slice(&[1.0, 0.0, w as f32 / h as f32, flags as f32]); // geom: no straighten
+        p[32..36].copy_from_slice(&[1.0, 0.0, out.0 as f32 / out.1 as f32, flags as f32]); // geom: no straighten
         p[36..40].copy_from_slice(&[0.0, 0.0, 1.0, 1.0]); // view: whole frame
         p[56..60].copy_from_slice(&sharpen);
         for &(index, value) in overrides {
@@ -3039,11 +3081,12 @@ mod tests {
             ],
         });
 
-        let row_bytes = w * 8;
+        let (out_w, out_h) = out;
+        let row_bytes = out_w * 8;
         let padded = (row_bytes + 255) & !255;
         let readback = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("test-readback"),
-            size: (padded * h) as u64,
+            size: (padded * out_h) as u64,
             usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
             mapped_at_creation: false,
         });
@@ -3069,24 +3112,24 @@ mod tests {
             target.as_image_copy(),
             wgpu::TexelCopyBufferInfo {
                 buffer: &readback,
-                layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(padded), rows_per_image: Some(h) },
+                layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(padded), rows_per_image: Some(out_h) },
             },
-            wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+            wgpu::Extent3d { width: out_w, height: out_h, depth_or_array_layers: 1 },
         );
         queue.submit([encoder.finish()]);
         let slice = readback.slice(..);
         slice.map_async(wgpu::MapMode::Read, |r| r.expect("map readback"));
         device.poll(wgpu::PollType::Wait).expect("poll");
         let mapped = slice.get_mapped_range();
-        let mut out = Vec::with_capacity((w * h) as usize);
-        for y in 0..h {
+        let mut shown = Vec::with_capacity((out_w * out_h) as usize);
+        for y in 0..out_h {
             let row = &mapped[(y * padded) as usize..(y * padded + row_bytes) as usize];
             for px in bytemuck::cast_slice::<u8, half::f16>(row).chunks_exact(4) {
                 let dec = |v: f32| if v <= 0.040_45 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) };
-                out.push([dec(px[0].to_f32()), dec(px[1].to_f32()), dec(px[2].to_f32())]);
+                shown.push([dec(px[0].to_f32()), dec(px[1].to_f32()), dec(px[2].to_f32())]);
             }
         }
-        out
+        shown
     }
 
     /// Positive Dehaze must clear haze without crushing the picture (#364): it
@@ -3151,6 +3194,106 @@ mod tests {
             }
         }
         assert!(wrong.is_empty(), "dehaze:\n{}", wrong.join("\n"));
+    }
+
+    /// Texture must do the same at every zoom (#351). It compares each pixel
+    /// with a blur from the mip chain, and the screen draws the pixel itself
+    /// from the mip level its minification picks, so a blur at a fixed level
+    /// would be the pixel itself in a picture shown four times smaller and
+    /// Texture would do nothing there. Q is a 64×64 grey pattern and P is Q
+    /// enlarged four times by repeating pixels, so P's mip 2 is Q. Both are
+    /// drawn into 64×64 (Q at 1:1, P four times smaller) and Texture must change
+    /// them alike, in both directions. Q drawn into 256×256 (four times
+    /// larger) must still be changed: the screen's mip level does not go below
+    /// 0. A 64×32 Q and its 256×128 P, turned by EXIF orientation 6 into 32×64,
+    /// must change alike too: the minification is measured along the texture's
+    /// own axes, after the turn.
+    #[test]
+    fn texture_acts_the_same_at_every_zoom() {
+        let Some((device, queue)) = gpu_device() else {
+            eprintln!("skipping: no DX12 adapter");
+            return;
+        };
+        let wave = |period: f32, at: f32| (std::f32::consts::TAU * at / period).sin();
+        // A grey pattern `w`×`h`, and the same enlarged four times by repeating pixels.
+        let pattern = |w: u32, h: u32| -> Vec<f32> {
+            (0..w * h)
+                .map(|i| {
+                    let (x, y) = ((i % w) as f32, (i / w) as f32);
+                    0.30 + 0.05 * (wave(10.0, x) + wave(13.0, y) + wave(5.0, x + y))
+                })
+                .collect()
+        };
+        let enlarged = |pic: &[f32], w: u32| -> Vec<f32> {
+            let (big, h) = (4 * w, pic.len() as u32 / w);
+            (0..big * 4 * h).map(|i| pic[((i / big / 4) * w + i % big / 4) as usize]).collect()
+        };
+        // How much Texture at `amount` changes each pixel of `pic` (`w`×`h`, EXIF
+        // orientation `turn`) drawn into `out`, leaving out `edge` px at every edge.
+        let change = |pic: &[f32], (w, h): (u32, u32), turn: f32, out: (u32, u32), edge: u32, amount: f32| -> Vec<f32> {
+            let render = |texture: f32| -> Vec<f32> {
+                let rgb: Vec<[f32; 3]> = pic.iter().map(|&g| [g; 3]).collect();
+                let overrides = [(P_TEXTURE, texture), (P_ORIENTATION, turn)];
+                render_rgb_shown(&device, &queue, &rgb, w, h, out, mip_count_for(w, h), [0.0; 4], 0, &overrides)
+                    .iter()
+                    .map(|px| px[1])
+                    .collect()
+            };
+            let (off, on) = (render(0.0), render(amount));
+            (edge..out.1 - edge)
+                .flat_map(|y| (edge..out.0 - edge).map(move |x| (y * out.0 + x) as usize))
+                .map(|i| on[i] - off[i])
+                .collect()
+        };
+        let mean = |v: &[f32]| v.iter().map(|d| d.abs()).sum::<f32>() / v.len() as f32;
+        // A mean change of Texture +1 (`got`) must be the 1:1 picture's (`expected`).
+        let assert_alike = |what: &str, expected: f32, got: f32| {
+            assert!(expected > 0.004, "Texture +1 barely changes the 1:1 picture ({expected}), so this test shows nothing");
+            assert!(
+                (0.8 * expected..=1.25 * expected).contains(&got),
+                "Texture +1 changes the {what} picture by {got} on average, but the 1:1 picture by {expected}"
+            );
+        };
+
+        let q = pattern(64, 64);
+        let p = enlarged(&q, 64);
+        let square = |pic: &[f32], side: u32, amount: f32| change(pic, (side, side), 1.0, (64, 64), 8, amount);
+        let (q_up, q_down) = (square(&q, 64, 1.0), square(&q, 64, -1.0));
+        let (p_up, p_down) = (square(&p, 256, 1.0), square(&p, 256, -1.0));
+        let q_mean = mean(&q_up);
+        assert_alike("four times smaller", q_mean, mean(&p_up));
+
+        let magnified = mean(&change(&q, (64, 64), 1.0, (256, 256), 32, 1.0));
+        assert!(
+            magnified > 0.5 * q_mean,
+            "Texture +1 changes the picture shown four times larger by {magnified} on average, but at 1:1 by {q_mean}"
+        );
+
+        // The 64×32 pair, turned: what orientation 6 shows of Q is Q turned a
+        // quarter, drawn upright into 32×64, which is the 1:1 picture to match.
+        let qr = pattern(64, 32);
+        let pr = enlarged(&qr, 64);
+        let upright: Vec<f32> = (0..32 * 64).map(|i| qr[((31 - i % 32) * 64 + i / 32) as usize]).collect();
+        let reference = mean(&change(&upright, (32, 64), 1.0, (32, 64), 8, 1.0));
+        let turned_q = mean(&change(&qr, (64, 32), 6.0, (32, 64), 8, 1.0));
+        let turned_p = mean(&change(&pr, (256, 128), 6.0, (32, 64), 8, 1.0));
+        assert_alike("turned at 1:1", reference, turned_q);
+        assert_alike("turned, four times smaller", reference, turned_p);
+
+        // Texture -1 does the opposite of +1, in each picture and the same way in both,
+        // on the pixels where Texture does something at 1:1.
+        let busy: Vec<usize> = (0..q_up.len()).filter(|&i| q_up[i].abs() > 0.002).collect();
+        let count = |f: &dyn Fn(usize) -> bool| busy.iter().filter(|&&i| f(i)).count();
+        let flipped_q = count(&|i| q_up[i] * q_down[i] < 0.0);
+        let flipped_p = count(&|i| p_up[i] * p_down[i] < 0.0);
+        let alike = count(&|i| p_up[i] * q_up[i] > 0.0);
+        let enough = busy.len() * 9 / 10;
+        assert!(
+            flipped_q >= enough && flipped_p >= enough && alike >= enough,
+            "of the {} pixels Texture moves at 1:1, -1 reverses +1 on {flipped_q} at 1:1 and {flipped_p} shown four \
+             times smaller, and +1 moves the small picture the way it moves 1:1 on {alike}",
+            busy.len()
+        );
     }
 
     /// A profile with its own tone curve (Camera Standard and the other

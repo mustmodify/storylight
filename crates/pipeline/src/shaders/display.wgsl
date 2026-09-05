@@ -10,8 +10,15 @@
 // Texture/Clarity/Dehaze/Encrisp (in the shared pipeline) read the working
 // texture's mip chain (built by the mipgen compute pass after demosaic) via
 // `textureSampleLevel` at a nonzero LOD -- a real blur made of neighbouring
-// pixels, not a per-pixel approximation. Capture sharpening (`sharpen_ratio`)
-// reads the pixel's own neighbours.
+// pixels, not a per-pixel approximation. That LOD follows the screen's mip
+// level (`view_lod`, set in fs_main from how much the picture is shrunk): the
+// pixel itself is drawn from that level, so a blur at a fixed level would equal
+// the pixel once the picture is shown that small and Texture would do nothing.
+// The top level of the chain clamps the read (see the LOD_* constants), so past
+// that the blur stops following the screen. Zoomed in, `view_lod` is 0 and the
+// blur is the base level of the working image. The histogram has no screen and
+// leaves `view_lod` at 0, so it stays at the working-image level. Capture
+// sharpening (`sharpen_ratio`) reads the pixel's own neighbours.
 //
 // Zoomed in past the half-resolution working image, the pixel itself comes
 // from a full-resolution window instead (`sample_raw`). Noise reduction is a
@@ -338,6 +345,12 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     if (params.vig_grain.w > 0.5) {
         return vec4<f32>(textureSample(img, samp, suv).rgb, 1.0);
     }
+
+    // How many mip levels the screen shrinks the picture by: the level
+    // `sample_raw`'s `textureSample` draws the pixel from. Texture and Clarity
+    // read their blur this many levels above their own (see `view_lod`).
+    let texels = suv * vec2<f32>(textureDimensions(shown_img));
+    view_lod = max(log2(max(length(dpdx(texels)), length(dpdy(texels)))), 0.0);
 
     // Zoomed in, the window `sample_raw` reads is already denoised (the
     // denoise pass), and sharpening's taps read the same pixels, so it crisps

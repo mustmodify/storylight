@@ -121,14 +121,27 @@ fn color_boost(c: vec3<f32>, sat: f32, vib: f32) -> vec3<f32> {
     return col;
 }
 
-// Mip levels the blur pyramid samples at for the two local-contrast radii.
-// MIP_LEVELS in pipeline.rs is 7 (levels 0..6), so both are in range with
-// headroom.
+// Mip levels the blur pyramid samples at. MIP_LEVELS in lib.rs is 7 (levels
+// 0..6) and textureSampleLevel clamps a read above 6 to 6. The display adds
+// `view_lod` (below) to the Texture and Clarity levels, so Clarity (5) follows
+// the screen only up to a `view_lod` of 1 (the picture shown 2x smaller than
+// the working image) and Texture (2) up to 4 (16x smaller); beyond that their
+// blur stays at level 6. The other levels do not move with the screen.
 const LOD_TEXTURE = 2.0;
 const LOD_CLARITY = 5.0;
 const LOD_DEHAZE_LOCAL = 3.0;
 const LOD_DEHAZE_SHARP = 1.0;
 const LOD_ATMOSPHERE = 6.0;
+
+// How many mip levels coarser than the working image the picture is being
+// drawn: 0 at 1:1 or zoomed in, 2 when it is shown four times smaller. The
+// display shader sets it per fragment; the histogram, which has no screen,
+// leaves it 0. The screen draws the pixel itself from that level, so the
+// local-contrast blur is read `view_lod` levels above its own, to stay the same
+// number of levels coarser than the pixel up to the top level of the chain (a
+// blur at a fixed level is the pixel itself once the picture is shown that
+// small).
+var<private> view_lod: f32 = 0.0;
 
 // Edge-aware refinement of the local dark-channel estimate, standing in for
 // a full guided filter (He, Sun & Tang's own recommended follow-up to plain
@@ -157,14 +170,15 @@ fn edge_aware_dark(suv: vec2<f32>) -> f32 {
     return mix(dark_coarse, dark_sharp, trust_sharp);
 }
 
-// Local-contrast ratio at a given blur radius (LOD): >1 on the bright side of
-// an edge, <1 on the dark side, ~1 in flat regions. Built from the RAW image
-// sample (`raw_luma`) rather than the already-toned `c`, so it is unaffected
-// by white balance/exposure -- both are uniform scalings that cancel out of
-// the ratio -- then applied multiplicatively to the toned pixel. That avoids
-// needing a second blur pyramid built in tone-mapped space.
+// Local-contrast ratio at a given blur radius (base LOD, plus `view_lod`): >1
+// on the bright side of an edge, <1 on the dark side, ~1 in flat regions.
+// Built from the RAW image sample (`raw_luma`) rather than the already-toned
+// `c`, so it is unaffected by white balance/exposure -- both are uniform
+// scalings that cancel out of the ratio -- then applied multiplicatively to the
+// toned pixel. That avoids needing a second blur pyramid built in tone-mapped
+// space.
 fn local_contrast_ratio(raw_luma: f32, suv: vec2<f32>, lod: f32) -> f32 {
-    let blurred = textureSampleLevel(img, samp, suv, lod).rgb;
+    let blurred = textureSampleLevel(img, samp, suv, lod + view_lod).rgb;
     let bl = luma(blurred);
     return clamp((raw_luma + 0.003) / (bl + 0.003), 0.2, 5.0);
 }
