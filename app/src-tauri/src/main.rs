@@ -1292,8 +1292,10 @@ async fn dev_overview(
     cat: tauri::State<'_, CatalogState>,
     status: String,
     query: String,
+    priority: Option<String>,
 ) -> Result<serde_json::Value, String> {
     let cat = cat.0.clone();
+    let priority = priority.unwrap_or_default();
     tasks::run_blocking(
         tasks::Spec {
             kind: "dev-overview",
@@ -1302,7 +1304,7 @@ async fn dev_overview(
             class: tasks::Class::Action,
             total: 1,
         },
-        move || devtools::overview(&cat, &status, &query).map_err(anyhow::Error::msg),
+        move || devtools::overview(&cat, &status, &query, &priority).map_err(anyhow::Error::msg),
     )
     .await
 }

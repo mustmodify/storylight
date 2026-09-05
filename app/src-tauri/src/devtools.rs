@@ -283,6 +283,7 @@ pub fn open(db: &Path) -> Result<Connection, String> {
     conn.execute_batch(SCHEMA).map_err(|e| e.to_string())?;
     conn.execute_batch(LEASES_TABLE).map_err(|e| e.to_string())?;
     upgrade_leases(&conn)?;
+    upgrade_priority(&conn)?;
     let imported: Option<String> = conn
         .query_row("SELECT value FROM meta WHERE key='todo_md_imported'", [], |r| r.get(0))
         .optional()
@@ -290,6 +291,7 @@ pub fn open(db: &Path) -> Result<Connection, String> {
     if imported.is_none() {
         import_todo_md(&conn, TODO_MD)?;
     }
+    backfill_priority(&conn)?;
     Ok(conn)
 }
 
@@ -445,6 +447,160 @@ fn import_todo_md(conn: &Connection, md: &str) -> Result<(), String> {
 
 // ------------------------------------------------------------------ todos
 
+/// The levels, most urgent first. A todo may also have none ("unset").
+const PRIORITIES: [&str; 4] = ["critical", "high", "med", "low"];
+const PRIORITY_WORDS: &str = "critical, high, med, low";
+
+fn severity_word(w: &str) -> Option<&'static str> {
+    match w {
+        "CRITICAL" => Some("critical"),
+        "HIGH" => Some("high"),
+        "MED" => Some("med"),
+        "LOW" => Some("low"),
+        _ => None,
+    }
+}
+
+/// Sort key: critical first, unset last.
+fn priority_rank(p: Option<&str>) -> usize {
+    p.and_then(|p| PRIORITIES.iter().position(|x| *x == p)).unwrap_or(PRIORITIES.len())
+}
+
+/// A todo's priority as its own text states it, or None; never a guess.
+/// Three forms: a first line that starts `CRITICAL:`, `HIGH:`, `MED:` or `LOW:`
+/// (inside `**` or not); the checklist title `LOW/NIT checklist: <area>` (low);
+/// and an "Audit 2026-08-30" section, whose bullets `- ID (MED, CONFIRMED; ...)`
+/// give the most urgent severity among them. A severity word anywhere else is
+/// prose, not a priority.
+pub fn parse_priority(text: &str) -> Option<&'static str> {
+    let first = text.lines().next().unwrap_or("").trim_start().trim_start_matches('*').trim_start();
+    if let Some((word, _)) = first.split_once(':') {
+        if let Some(p) = severity_word(word.trim()) {
+            return Some(p);
+        }
+    }
+    if first.starts_with("LOW/NIT checklist") {
+        return Some("low");
+    }
+    let mut best: Option<&'static str> = None;
+    let mut in_audit = false;
+    for line in text.lines() {
+        if line.starts_with("Audit 2026-10-08") {
+            in_audit = true;
+            continue;
+        }
+        if !in_audit {
+            continue;
+        }
+        let Some(rest) = line.trim_start().strip_prefix("- ") else { continue };
+        let Some(open) = rest.find('(') else { continue };
+        let word = rest[open + 1..].split([',', ')']).next().unwrap_or("").trim();
+        if let Some(p) = severity_word(word) {
+            if priority_rank(Some(p)) < priority_rank(best) {
+                best = Some(p);
+            }
+        }
+    }
+    best
+}
+
+/// A priority argument: a level (any case), or "" for none.
+fn level_arg(raw: &str) -> Result<Option<&'static str>, String> {
+    let w = raw.trim().to_ascii_lowercase();
+    if w.is_empty() {
+        return Ok(None);
+    }
+    PRIORITIES
+        .iter()
+        .find(|p| **p == w)
+        .map(|p| Some(*p))
+        .ok_or_else(|| format!("priority must be one of {PRIORITY_WORDS} (an empty string clears it); got '{}'.", raw.trim()))
+}
+
+/// A priority filter: any level, "unset", or "any"/"" for no filter.
+#[derive(PartialEq)]
+enum PrioFilter {
+    Any,
+    Unset,
+    Level(&'static str),
+}
+
+fn filter_arg(raw: &str) -> Result<PrioFilter, String> {
+    let w = raw.trim().to_ascii_lowercase();
+    match w.as_str() {
+        "" | "any" => Ok(PrioFilter::Any),
+        "unset" => Ok(PrioFilter::Unset),
+        _ => PRIORITIES
+            .iter()
+            .find(|p| **p == w)
+            .map(|p| PrioFilter::Level(p))
+            .ok_or_else(|| format!("priority must be one of {PRIORITY_WORDS}, unset, or any; got '{}'.", raw.trim())),
+    }
+}
+
+impl PrioFilter {
+    fn keeps(&self, p: Option<&str>) -> bool {
+        match self {
+            PrioFilter::Any => true,
+            PrioFilter::Unset => p.is_none(),
+            PrioFilter::Level(l) => p == Some(*l),
+        }
+    }
+}
+
+/// Add the `priority` column to a store made before it existed, and fill it
+/// once from what the todos' own text says. Both run under the write lock with
+/// the check repeated inside it, so two sessions opening an old store at once
+/// do it once.
+fn upgrade_priority(conn: &Connection) -> Result<(), String> {
+    let has_column = |c: &Connection| -> Result<bool, String> {
+        c.query_row("SELECT COUNT(*) FROM pragma_table_info('todos') WHERE name='priority'", [], |r| r.get::<_, i64>(0))
+            .map(|n| n > 0)
+            .map_err(|e| e.to_string())
+    };
+    if !has_column(conn)? {
+        let tx = immediate(conn)?;
+        if !has_column(&tx)? {
+            tx.execute_batch(
+                "ALTER TABLE todos ADD COLUMN priority TEXT CHECK (priority IN ('critical','high','med','low'))",
+            )
+            .map_err(|e| e.to_string())?;
+        }
+        tx.commit().map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+fn backfill_priority(conn: &Connection) -> Result<(), String> {
+    let done = |c: &Connection| -> Result<bool, String> {
+        c.query_row("SELECT COUNT(*) FROM meta WHERE key='priority_backfilled'", [], |r| r.get::<_, i64>(0))
+            .map(|n| n > 0)
+            .map_err(|e| e.to_string())
+    };
+    if done(conn)? {
+        return Ok(());
+    }
+    let tx = immediate(conn)?;
+    if !done(&tx)? {
+        let rows = collect(&tx, "SELECT id, text FROM todos WHERE priority IS NULL", [], |r| {
+            Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))
+        })?;
+        let mut set = 0;
+        for (id, text) in rows {
+            if let Some(p) = parse_priority(&text) {
+                tx.execute("UPDATE todos SET priority=?2 WHERE id=?1", params![id, p]).map_err(|e| e.to_string())?;
+                set += 1;
+            }
+        }
+        tx.execute(
+            "INSERT INTO meta(key, value) VALUES ('priority_backfilled', ?1)",
+            [format!("{set} todos at {}", hhmm(now()))],
+        )
+        .map_err(|e| e.to_string())?;
+    }
+    tx.commit().map_err(|e| e.to_string())
+}
+
 /// A todo's status, derived from its claims (JW): dropped, done (a claim
 /// finished done), claimed (an active claim), else open.
 fn todo_status(conn: &Connection, id: i64, dropped: bool) -> Result<String, String> {
@@ -487,15 +643,20 @@ fn title(text: &str, max: usize) -> String {
     }
 }
 
-fn add_todo(conn: &Connection, text: &str, section: &str) -> Result<Value, String> {
+fn add_todo(conn: &Connection, text: &str, section: &str, priority: Option<&str>) -> Result<Value, String> {
     let text = text.trim();
     if text.is_empty() {
         return Err("text is required: the todo, first line a short title, then any detail.".into());
     }
+    // Named explicitly, else whatever the text says (`**MED: title**`), else none.
+    let priority = match priority {
+        Some(p) => level_arg(p)?,
+        None => parse_priority(text),
+    };
     let t = now();
     conn.execute(
-        "INSERT INTO todos(text, section, created_at, updated_at) VALUES (?1, ?2, ?3, ?3)",
-        params![text, section.trim(), t],
+        "INSERT INTO todos(text, section, priority, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?4)",
+        params![text, section.trim(), priority, t],
     )
     .map_err(|e| e.to_string())?;
     let id = conn.last_insert_rowid();
@@ -510,6 +671,7 @@ struct TodoRow {
     text: String,
     section: String,
     dropped: bool,
+    priority: Option<String>,
 }
 
 fn list_todo(conn: &Connection, args: &Args) -> Result<Value, String> {
@@ -520,16 +682,19 @@ fn list_todo(conn: &Connection, args: &Args) -> Result<Value, String> {
     if !["active", "open", "claimed", "done", "dropped", "all"].contains(&want.as_str()) {
         return Err("status must be one of active (open + claimed, the default), open, claimed, done, dropped, all.".into());
     }
+    let prio = filter_arg(args.text("priority").unwrap_or(""))?;
     let query = args.text("query").map(|q| q.to_lowercase());
     let markdown = args.text("format").map(|f| f.eq_ignore_ascii_case("markdown")).unwrap_or(false);
     let limit = args.int("limit").unwrap_or(if markdown { 100_000 } else { 200 }).max(1) as usize;
     let offset = args.int("offset").unwrap_or(0).max(0) as usize;
 
     let mut stmt = conn
-        .prepare("SELECT id, text, section, dropped_at IS NOT NULL FROM todos ORDER BY id")
+        .prepare("SELECT id, text, section, dropped_at IS NOT NULL, priority FROM todos ORDER BY id")
         .map_err(|e| e.to_string())?;
     let rows: Vec<TodoRow> = stmt
-        .query_map([], |r| Ok(TodoRow { id: r.get(0)?, text: r.get(1)?, section: r.get(2)?, dropped: r.get(3)? }))
+        .query_map([], |r| {
+            Ok(TodoRow { id: r.get(0)?, text: r.get(1)?, section: r.get(2)?, dropped: r.get(3)?, priority: r.get(4)? })
+        })
         .map_err(|e| e.to_string())?
         .collect::<Result<_, _>>()
         .map_err(|e| e.to_string())?;
@@ -546,9 +711,13 @@ fn list_todo(conn: &Connection, args: &Args) -> Result<Value, String> {
             .as_deref()
             .map(|q| row.text.to_lowercase().contains(q) || row.section.to_lowercase().contains(q))
             .unwrap_or(true);
-        if keep && matches {
+        if keep && matches && prio.keeps(row.priority.as_deref()) {
             hits.push((row, status));
         }
+    }
+    if !markdown {
+        // Most urgent first, then by number (the sort is stable).
+        hits.sort_by_key(|(r, _)| priority_rank(r.priority.as_deref()));
     }
     let total = hits.len();
     let page: Vec<&(TodoRow, String)> = hits.iter().skip(offset).take(limit).collect();
@@ -579,10 +748,16 @@ fn list_todo(conn: &Connection, args: &Args) -> Result<Value, String> {
         return Ok(reply(out));
     }
 
-    let mut out = format!("{total} todo(s), status {want}{}:\n\nid | status | title | section\n",
+    let mut out = format!("{total} todo(s), status {want}{}:\n\nid | status | priority | title | section\n",
         query.as_deref().map(|q| format!(", matching '{q}'")).unwrap_or_default());
     for (r, status) in &page {
-        out.push_str(&format!("#{} | {status} | {} | {}\n", r.id, title(&r.text, 90), r.section));
+        out.push_str(&format!(
+            "#{} | {status} | {} | {} | {}\n",
+            r.id,
+            r.priority.as_deref().unwrap_or("-"),
+            title(&r.text, 90),
+            r.section
+        ));
     }
     if offset + page.len() < total {
         out.push_str(&format!("... {} more: call again with offset {}.\n", total - offset - page.len(), offset + page.len()));
@@ -599,8 +774,8 @@ fn section_note(conn: &Connection, section: &str) -> Result<Option<String>, Stri
 
 fn get_todo(conn: &Connection, id: i64) -> Result<Value, String> {
     let row: Option<TodoRow> = conn
-        .query_row("SELECT id, text, section, dropped_at IS NOT NULL FROM todos WHERE id=?1", [id], |r| {
-            Ok(TodoRow { id: r.get(0)?, text: r.get(1)?, section: r.get(2)?, dropped: r.get(3)? })
+        .query_row("SELECT id, text, section, dropped_at IS NOT NULL, priority FROM todos WHERE id=?1", [id], |r| {
+            Ok(TodoRow { id: r.get(0)?, text: r.get(1)?, section: r.get(2)?, dropped: r.get(3)?, priority: r.get(4)? })
         })
         .optional()
         .map_err(|e| e.to_string())?;
@@ -608,7 +783,13 @@ fn get_todo(conn: &Connection, id: i64) -> Result<Value, String> {
         return Err(format!("No todo #{id}. Use dev_list_todo."));
     };
     let status = todo_status(conn, id, row.dropped)?;
-    let mut out = format!("#{} | {status} | section: {}\n\n{}\n", row.id, row.section, row.text);
+    let mut out = format!(
+        "#{} | {status} | section: {} | priority: {}\n\n{}\n",
+        row.id,
+        row.section,
+        row.priority.as_deref().unwrap_or("unset"),
+        row.text
+    );
     if let Some(note) = section_note(conn, &row.section)? {
         out.push_str(&format!("\nThe section's note:\n{note}\n"));
     }
@@ -651,8 +832,9 @@ fn update_todo(conn: &Connection, args: &Args) -> Result<Value, String> {
     let text = args.text("text").map(str::trim);
     let section = args.text("section").map(str::trim);
     let drop = args.bool("drop");
-    if text.is_none() && section.is_none() && drop.is_none() {
-        return Err("Nothing to change: pass text (replaces the whole text), section, and/or drop (true drops the item, false restores it). Status comes from claims, not from here.".into());
+    let priority = args.text("priority").map(level_arg).transpose()?;
+    if text.is_none() && section.is_none() && drop.is_none() && priority.is_none() {
+        return Err("Nothing to change: pass text (replaces the whole text), section, priority (critical, high, med, low; \"\" clears it) and/or drop (true drops the item, false restores it). Status comes from claims, not from here.".into());
     }
     if text == Some("") {
         return Err("text can't be empty. To drop the item pass drop: true.".into());
@@ -668,6 +850,11 @@ fn update_todo(conn: &Connection, args: &Args) -> Result<Value, String> {
         conn.execute("UPDATE todos SET section=?2, updated_at=?3 WHERE id=?1", params![id, s, t])
             .map_err(|e| e.to_string())?;
         did.push(format!("section '{s}'"));
+    }
+    if let Some(p) = priority {
+        conn.execute("UPDATE todos SET priority=?2, updated_at=?3 WHERE id=?1", params![id, p, t])
+            .map_err(|e| e.to_string())?;
+        did.push(format!("priority {}", p.unwrap_or("cleared")));
     }
     match drop {
         Some(true) => {
@@ -1363,7 +1550,7 @@ pub fn call(cat: &Catalog, name: &str, args: Option<&Value>) -> Result<Value, St
         check_in(&conn, agent)?;
     }
     match name {
-        "dev_add_todo" => add_todo(&conn, args.text("text").unwrap_or(""), args.text("section").unwrap_or("")),
+        "dev_add_todo" => add_todo(&conn, args.text("text").unwrap_or(""), args.text("section").unwrap_or(""), args.text("priority")),
         "dev_list_todo" => list_todo(&conn, &args),
         "dev_update_todo" => update_todo(&conn, &args),
         "dev_create_claim" => create_claim(&conn, &paths, &args),
@@ -1413,9 +1600,11 @@ fn collect<T>(
 /// with its derived status, filtered to `status` (the `dev_list_todo` words:
 /// active, open, claimed, done, dropped, all), and the counts per state of
 /// that query for the filter chips; plus the claims, status posts, build
-/// leases and schema claims, newest first. Read-only: it ticks no lease (a
+/// leases and schema claims, newest first and all of them (a list that hid
+/// its older rows would look complete). `priority` (a level, `unset`, or
+/// `any`) filters the todos, which come back most urgent first. Read-only: it ticks no lease (a
 /// holding lease past its estimate is flagged `lapsed`) and creates no file.
-pub fn overview(cat: &Catalog, status: &str, query: &str) -> Result<Value, String> {
+pub fn overview(cat: &Catalog, status: &str, query: &str, priority: &str) -> Result<Value, String> {
     let s = settings(cat);
     if !s.dev_mode {
         return Err("The dev tab needs dev mode, and dev mode is off. Turn it on in Settings > Advanced (Developer mode).".into());
@@ -1424,15 +1613,17 @@ pub fn overview(cat: &Catalog, status: &str, query: &str) -> Result<Value, Strin
     if !["active", "open", "claimed", "done", "dropped", "all"].contains(&want.as_str()) {
         return Err("status must be one of active, open, claimed, done, dropped, all.".into());
     }
+    let prio = filter_arg(priority)?;
     let paths = resolve(&s)?;
     let conn = open_read(&paths.db)?;
     let q = query.trim().to_lowercase();
 
-    let todos = collect(&conn, "SELECT id, text, section, dropped_at IS NOT NULL FROM todos ORDER BY id", [], |r| {
-        Ok(TodoRow { id: r.get(0)?, text: r.get(1)?, section: r.get(2)?, dropped: r.get(3)? })
+    let todos = collect(&conn, "SELECT id, text, section, dropped_at IS NOT NULL, priority FROM todos ORDER BY id", [], |r| {
+        Ok(TodoRow { id: r.get(0)?, text: r.get(1)?, section: r.get(2)?, dropped: r.get(3)?, priority: r.get(4)? })
     })?;
     let mut counts = json!({"open": 0, "claimed": 0, "done": 0, "dropped": 0});
-    let mut rows = Vec::new();
+    let mut priority_counts = json!({"critical": 0, "high": 0, "med": 0, "low": 0, "unset": 0});
+    let mut rows: Vec<(usize, Value)> = Vec::new();
     for t in todos {
         if !q.is_empty() && !t.text.to_lowercase().contains(&q) && !t.section.to_lowercase().contains(&q) {
             continue;
@@ -1448,14 +1639,28 @@ pub fn overview(cat: &Catalog, status: &str, query: &str) -> Result<Value, Strin
             w => kind == w,
         };
         if keep {
-            rows.push(json!({"id": t.id, "status": st, "title": title(&t.text, 120), "section": t.section, "text": t.text}));
+            // The chips count every level of the chosen status and query, so a
+            // narrowed list still shows what the other levels hold.
+            let key = t.priority.as_deref().unwrap_or("unset");
+            if let Some(n) = priority_counts.get_mut(key) {
+                *n = json!(n.as_i64().unwrap_or(0) + 1);
+            }
+            if prio.keeps(t.priority.as_deref()) {
+                rows.push((
+                    priority_rank(t.priority.as_deref()),
+                    json!({"id": t.id, "status": st, "title": title(&t.text, 120), "section": t.section,
+                           "text": t.text, "priority": t.priority}),
+                ));
+            }
         }
     }
+    rows.sort_by_key(|(rank, _)| *rank); // stable: by number within a level
+    let rows: Vec<Value> = rows.into_iter().map(|(_, v)| v).collect();
 
     let claims = collect(
         &conn,
         "SELECT c.id, c.todo_id, c.agent, c.branch, c.worktree_path, c.state, c.created_at, c.ended_at, t.text
-         FROM claims c JOIN todos t ON t.id = c.todo_id WHERE c.agent != ?1 ORDER BY c.id DESC LIMIT 300",
+         FROM claims c JOIN todos t ON t.id = c.todo_id WHERE c.agent != ?1 ORDER BY c.id DESC",
         [IMPORT_AGENT],
         |r| {
             Ok(json!({"id": r.get::<_, i64>(0)?, "todo_id": r.get::<_, i64>(1)?, "agent": r.get::<_, String>(2)?,
@@ -1464,14 +1669,14 @@ pub fn overview(cat: &Catalog, status: &str, query: &str) -> Result<Value, Strin
                 "title": title(&r.get::<_, String>(8)?, 80)}))
         },
     )?;
-    let posts = collect(&conn, "SELECT id, agent, text, at FROM status ORDER BY id DESC LIMIT 200", [], |r| {
+    let posts = collect(&conn, "SELECT id, agent, text, at FROM status ORDER BY id DESC", [], |r| {
         Ok(json!({"id": r.get::<_, i64>(0)?, "agent": r.get::<_, String>(1)?, "text": r.get::<_, String>(2)?, "at": hhmm(r.get(3)?)}))
     })?;
     let t_now = now();
     let leases = collect(
         &conn,
         "SELECT id, agent, worktree_path, command, estimate_min, state, created_at, expires_at, ended_at
-         FROM leases ORDER BY id DESC LIMIT 50",
+         FROM leases ORDER BY id DESC",
         [],
         |r| {
             let state: String = r.get(5)?;
@@ -1484,7 +1689,7 @@ pub fn overview(cat: &Catalog, status: &str, query: &str) -> Result<Value, Strin
     )?;
     let schema_claims = collect(
         &conn,
-        "SELECT number, agent, todo_id, state, claimed_at FROM schema_claims ORDER BY number DESC, id DESC LIMIT 30",
+        "SELECT number, agent, todo_id, state, claimed_at FROM schema_claims ORDER BY number DESC, id DESC",
         [],
         |r| {
             Ok(json!({"number": r.get::<_, i64>(0)?, "agent": r.get::<_, String>(1)?, "todo_id": r.get::<_, Option<i64>>(2)?,
@@ -1496,6 +1701,7 @@ pub fn overview(cat: &Catalog, status: &str, query: &str) -> Result<Value, Strin
         "status": posts,
         "todos": rows,
         "counts": counts,
+        "priority_counts": priority_counts,
         "claims": claims,
         "leases": leases,
         "schema_claims": schema_claims,
@@ -2002,17 +2208,17 @@ mod tests {
         let (o, c, d, x) = four_states(&w);
         let cat = &w.ctx.catalog;
 
-        let v = overview(cat, "active", "zzq").unwrap();
+        let v = overview(cat, "active", "zzq", "").unwrap();
         assert_eq!(ids(&v), vec![o, c], "active = open + claimed: {v}");
         assert_eq!(v["counts"], json!({"open": 1, "claimed": 1, "done": 1, "dropped": 1}), "the counts cover every state of the query");
-        assert_eq!(ids(&overview(cat, "done", "zzq").unwrap()), vec![d]);
-        assert_eq!(ids(&overview(cat, "dropped", "zzq").unwrap()), vec![x]);
-        assert_eq!(ids(&overview(cat, "open", "zzq").unwrap()), vec![o]);
-        assert_eq!(ids(&overview(cat, "claimed", "zzq").unwrap()), vec![c]);
-        assert_eq!(ids(&overview(cat, "all", "zzq").unwrap()), vec![o, c, d, x]);
-        assert!(overview(cat, "bogus", "zzq").is_err(), "an unknown status is an error");
+        assert_eq!(ids(&overview(cat, "done", "zzq", "").unwrap()), vec![d]);
+        assert_eq!(ids(&overview(cat, "dropped", "zzq", "").unwrap()), vec![x]);
+        assert_eq!(ids(&overview(cat, "open", "zzq", "").unwrap()), vec![o]);
+        assert_eq!(ids(&overview(cat, "claimed", "zzq", "").unwrap()), vec![c]);
+        assert_eq!(ids(&overview(cat, "all", "zzq", "").unwrap()), vec![o, c, d, x]);
+        assert!(overview(cat, "bogus", "zzq", "").is_err(), "an unknown status is an error");
 
-        let row = &overview(cat, "all", "zzq claimed").unwrap()["todos"][0];
+        let row = &overview(cat, "all", "zzq claimed", "").unwrap()["todos"][0];
         assert_eq!(row["id"], json!(c));
         assert!(row["status"].as_str().unwrap().starts_with("claimed by agent-c"), "{row}");
         assert_eq!(row["text"], json!("zzq claimed one"));
@@ -2027,7 +2233,7 @@ mod tests {
         w.ok("dev_add_status", json!({"agent": "agent-s", "text": "zzq status text"}));
         w.ok("dev_create_build_lease", json!({"agent": "agent-l", "worktree_path": "C:/wt/x", "command": "cargo test", "estimate_min": 5}));
         w.ok("dev_create_schema_claim", json!({"number": storylight_catalog::schema::CURRENT_VERSION + 1, "agent": "agent-m"}));
-        let v = overview(&w.ctx.catalog, "active", "zzq").unwrap();
+        let v = overview(&w.ctx.catalog, "active", "zzq", "").unwrap();
 
         let claims = v["claims"].as_array().expect("claims");
         let cc = claims.iter().find(|r| r["todo_id"] == json!(c)).expect("the active claim");
@@ -2048,7 +2254,7 @@ mod tests {
         let w = World::new("ov-lapse");
         w.ok("dev_create_build_lease", json!({"agent": "agent-l", "worktree_path": "C:/wt/x", "command": "cargo test", "estimate_min": 1}));
         advance_clock(600);
-        let v = overview(&w.ctx.catalog, "active", "").unwrap();
+        let v = overview(&w.ctx.catalog, "active", "", "").unwrap();
         assert_eq!(v["leases"][0]["state"], json!("holding"), "a read changes nothing");
         assert_eq!(v["leases"][0]["lapsed"], json!(true), "...but says the estimate has run out");
         // The real state is still 'holding' in the store: only a dev_ call ticks it.
@@ -2061,7 +2267,7 @@ mod tests {
     fn overview_is_refused_while_dev_mode_is_off() {
         let w = World::new("ov-off");
         w.set(false, 1);
-        let e = overview(&w.ctx.catalog, "active", "").unwrap_err();
+        let e = overview(&w.ctx.catalog, "active", "", "").unwrap_err();
         assert!(e.contains("dev mode is off"), "{e}");
     }
 
@@ -2070,7 +2276,7 @@ mod tests {
         let w = World::new("ov-missing");
         let db = w.root.join("repo/.git").join(DB_FILE);
         assert!(!db.exists());
-        let e = overview(&w.ctx.catalog, "active", "").unwrap_err();
+        let e = overview(&w.ctx.catalog, "active", "", "").unwrap_err();
         assert!(e.contains("does not exist"), "{e}");
         assert!(!db.exists(), "a read must not create the store");
         for ext in ["-wal", "-shm"] {
@@ -2090,7 +2296,7 @@ mod tests {
             &DevSettings { dev_mode: true, repo: wt, worktree_root: w.wt_root.to_string_lossy().into_owned(), max_builds: 1 },
         )
         .unwrap();
-        let v = overview(&w.ctx.catalog, "all", "zzq").unwrap();
+        let v = overview(&w.ctx.catalog, "all", "zzq", "").unwrap();
         assert_eq!(ids(&v), vec![todo], "the same .git/storylight-dev.sqlite as the MCP tools: {v}");
     }
 
@@ -2105,7 +2311,7 @@ mod tests {
         writer
             .execute("INSERT INTO todos(text, section, created_at, updated_at) VALUES ('zzq second', '', 1, 1)", [])
             .unwrap();
-        let v = overview(&w.ctx.catalog, "all", "zzq").unwrap();
+        let v = overview(&w.ctx.catalog, "all", "zzq", "").unwrap();
         assert_eq!(v["todos"].as_array().unwrap().len(), 2, "the read sees the writer's commit: {v}");
 
         // The case a busy timeout would bite: the writer is mid-transaction,
@@ -2116,11 +2322,219 @@ mod tests {
             .execute("INSERT INTO todos(text, section, created_at, updated_at) VALUES ('zzq third', '', 1, 1)", [])
             .unwrap();
         let t = std::time::Instant::now();
-        let v = overview(&w.ctx.catalog, "all", "zzq").expect("a read while a writer holds the lock is not an error");
+        let v = overview(&w.ctx.catalog, "all", "zzq", "").expect("a read while a writer holds the lock is not an error");
         assert!(t.elapsed() < std::time::Duration::from_secs(1), "it must not wait out the 5 s busy timeout: {:?}", t.elapsed());
         assert_eq!(v["todos"].as_array().unwrap().len(), 2, "...and does not see the uncommitted row: {v}");
         writer.execute_batch("ROLLBACK").unwrap();
         // (A read-only open of a WAL store may create its -wal/-shm files when no
         // writer is open; only a MISSING store is promised to stay uncreated.)
+    }
+
+    // ------------------------------------------------------------ priorities (#493)
+
+    #[test]
+    fn parse_priority_reads_only_what_the_text_says() {
+        let audit = |bullets: &str| {
+            format!("**Export / deliver** - open.\n\nAudit 2026-10-08, findings filed against this todo (the audit's own words):\n{bullets}")
+        };
+        let cases: Vec<(String, Option<&str>)> = vec![
+            ("**CRITICAL: Import replaces a photo**\ndetail".into(), Some("critical")),
+            ("**HIGH: x**".into(), Some("high")),
+            ("**MED: x**".into(), Some("med")),
+            ("**LOW: x**".into(), Some("low")),
+            ("HIGH: without the asterisks".into(), Some("high")),
+            ("**LOW/NIT checklist: Import**\n- a".into(), Some("low")),
+            ("**HIGH: x**\nAudit 2026-10-08, findings:\n- A-1 (LOW, CONFIRMED; f)".into(), Some("high")), // its own title wins
+            (audit("- MSG-3 (MED, CONFIRMED; a.md): t\n- MSG-4 (LOW, CONFIRMED; b.md): t"), Some("med")),
+            (audit("- A-1 (LOW, CONFIRMED; a.md): t\n- A-2 (HIGH, CONFIRMED; b.md): t\n- A-3 (MED, CONFIRMED; c.md): t"), Some("high")),
+            // No guessing: a severity word inside prose is not a priority.
+            ("Fix the HIGH latency in the thing".into(), None),
+            ("**Analysis tab: arrow-key decode queue** (reviewer 14:05, MED): holding".into(), None),
+            ("**MEDIUM-sized change**".into(), None),
+            ("**HIGH-contrast mode**".into(), None),
+            ("**Plain title**\nAudit 2026-10-08, findings:\n- no severity here".into(), None),
+            (String::new(), None),
+        ];
+        for (text, want) in &cases {
+            assert_eq!(parse_priority(text), *want, "for {text:?}");
+        }
+    }
+
+    /// A store made before priorities existed: three todos, the import marker
+    /// already set so the old TODO.md is not imported over them.
+    fn old_store(w: &World) -> PathBuf {
+        let db = w.repo.join(".git").join(DB_FILE);
+        let c = Connection::open(&db).unwrap();
+        c.execute_batch(
+            "CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+             CREATE TABLE todos (
+                id INTEGER PRIMARY KEY AUTOINCREMENT, text TEXT NOT NULL, section TEXT NOT NULL DEFAULT '',
+                created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, dropped_at INTEGER);
+             INSERT INTO meta VALUES ('todo_md_imported', 'test');
+             INSERT INTO todos(id, text, created_at, updated_at) VALUES (1, '**HIGH: old high**', 1, 1);
+             INSERT INTO todos(id, text, created_at, updated_at) VALUES (2, '**MED: old med**', 1, 1);
+             INSERT INTO todos(id, text, created_at, updated_at) VALUES (3, 'Plain old todo', 1, 1);",
+        )
+        .unwrap();
+        db
+    }
+
+    fn priority_of(db: &Path, id: i64) -> Option<String> {
+        let c = Connection::open(db).unwrap();
+        c.query_row("SELECT priority FROM todos WHERE id=?1", [id], |r| r.get(0)).unwrap()
+    }
+
+    #[test]
+    fn an_old_store_gains_the_priority_column_and_is_backfilled_once() {
+        let w = World::new("prio-migrate");
+        let db = old_store(&w);
+        w.ok("dev_list_todo", json!({})); // the first tool call opens, and so migrates, the store
+        assert_eq!(priority_of(&db, 1).as_deref(), Some("high"));
+        assert_eq!(priority_of(&db, 2).as_deref(), Some("med"));
+        assert_eq!(priority_of(&db, 3), None, "no word in the text, no priority");
+
+        // Someone clears one on purpose; the next open must not put it back.
+        Connection::open(&db).unwrap().execute("UPDATE todos SET priority=NULL WHERE id=1", []).unwrap();
+        w.ok("dev_list_todo", json!({}));
+        assert_eq!(priority_of(&db, 1), None, "the backfill ran once, guarded by a meta key");
+        let marked: i64 = Connection::open(&db)
+            .unwrap()
+            .query_row("SELECT COUNT(*) FROM meta WHERE key='priority_backfilled'", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(marked, 1);
+    }
+
+    /// The lines of a list reply as (id, priority column).
+    fn listed_priorities(w: &World, args: Value) -> Vec<(i64, String)> {
+        w.ok("dev_list_todo", args)
+            .lines()
+            .filter(|l| l.starts_with('#'))
+            .map(|l| {
+                let f: Vec<&str> = l.split(" | ").collect();
+                (f[0][1..].parse().unwrap(), f[2].to_string())
+            })
+            .collect()
+    }
+
+    #[test]
+    fn todos_take_a_priority_that_lists_filter_and_sort_by() {
+        let w = World::new("prio-tools");
+        let add = |text: &str, p: Option<&str>| -> i64 {
+            let mut a = json!({"text": text, "section": "zzp"});
+            if let Some(p) = p {
+                a["priority"] = json!(p);
+            }
+            let t = w.ok("dev_add_todo", a);
+            t.split('#').nth(1).and_then(|s| s.split(':').next()).and_then(|n| n.parse().ok()).unwrap()
+        };
+        let unset = add("zzp plain", None);
+        let low = add("zzp low one", Some("low"));
+        let crit = add("zzp critical one", Some("critical"));
+        let high = add("zzp high one", Some("HIGH")); // case does not matter
+        let from_text = add("**MED: zzp from its title**", None); // the text says it, so it is taken
+        let high2 = add("zzp second high", Some("high"));
+
+        let all = listed_priorities(&w, json!({"query": "zzp"}));
+        assert_eq!(
+            all,
+            vec![
+                (crit, "critical".to_string()),
+                (high, "high".into()),
+                (high2, "high".into()),
+                (from_text, "med".into()),
+                (low, "low".into()),
+                (unset, "-".into()),
+            ],
+            "critical > high > med > low > unset, then by id"
+        );
+        assert_eq!(listed_priorities(&w, json!({"query": "zzp", "priority": "high"})).len(), 2);
+        assert_eq!(
+            listed_priorities(&w, json!({"query": "zzp", "priority": "unset"})),
+            vec![(unset, "-".to_string())]
+        );
+        w.refused("dev_list_todo", json!({"priority": "urgent"}), "critical, high, med, low");
+        w.refused("dev_add_todo", json!({"text": "x", "priority": "urgent"}), "critical, high, med, low");
+
+        // One todo: shown, changed, cleared.
+        let first = |id: i64| w.ok("dev_list_todo", json!({"id": id})).lines().next().unwrap().to_string();
+        assert!(first(unset).contains("priority: unset"), "{}", first(unset));
+        w.ok("dev_update_todo", json!({"id": unset, "priority": "med"}));
+        assert!(first(unset).contains("priority: med"), "{}", first(unset));
+        w.ok("dev_update_todo", json!({"id": unset, "priority": ""}));
+        assert!(first(unset).contains("priority: unset"), "{}", first(unset));
+        w.refused("dev_update_todo", json!({"id": unset, "priority": "urgent"}), "critical, high, med, low");
+        // Replacing the text does not re-derive it.
+        w.ok("dev_update_todo", json!({"id": crit, "text": "zzp critical, retitled"}));
+        assert_eq!(listed_priorities(&w, json!({"query": "retitled"})), vec![(crit, "critical".to_string())]);
+
+        // A done todo keeps its priority.
+        let wt = w.worktree("prio");
+        let (c, _) = w.claim(high, "agent-p", &wt, "wt/prio");
+        w.ok("dev_update_claim", json!({"id": claim_id(&c), "agent": "agent-p", "state": "done"}));
+        let done = listed_priorities(&w, json!({"query": "zzp high one", "status": "done"}));
+        assert_eq!(done, vec![(high, "high".to_string())]);
+    }
+
+    #[test]
+    fn overview_carries_priority_filters_and_sorts_by_it() {
+        let w = World::new("prio-ov");
+        let add = |text: &str, p: &str| -> i64 {
+            let t = w.ok("dev_add_todo", json!({"text": text, "priority": p}));
+            t.split('#').nth(1).and_then(|s| s.split(':').next()).and_then(|n| n.parse().ok()).unwrap()
+        };
+        let unset = add("zzo plain", "");
+        let low = add("zzo low", "low");
+        let high = add("zzo high", "high");
+        let cat = &w.ctx.catalog;
+
+        let v = overview(cat, "all", "zzo", "").unwrap();
+        assert_eq!(ids(&v), vec![high, low, unset], "sorted critical > high > med > low > unset: {v}");
+        let by_id = |id: i64| v["todos"].as_array().unwrap().iter().find(|t| t["id"] == json!(id)).unwrap().clone();
+        assert_eq!(by_id(high)["priority"], json!("high"));
+        assert_eq!(by_id(unset)["priority"], json!(null));
+        assert_eq!(v["priority_counts"], json!({"critical": 0, "high": 1, "med": 0, "low": 1, "unset": 1}), "{v}");
+
+        assert_eq!(ids(&overview(cat, "all", "zzo", "high").unwrap()), vec![high]);
+        let narrowed = overview(cat, "all", "zzo", "low").unwrap();
+        assert_eq!(ids(&narrowed), vec![low]);
+        assert_eq!(narrowed["priority_counts"]["high"], json!(1), "the chips keep counting the other levels");
+        assert_eq!(ids(&overview(cat, "all", "zzo", "unset").unwrap()), vec![unset]);
+        assert_eq!(ids(&overview(cat, "all", "zzo", "any").unwrap()).len(), 3);
+        assert!(overview(cat, "all", "zzo", "urgent").is_err());
+    }
+
+    #[test]
+    fn overview_cuts_nothing_off() {
+        let w = World::new("ov-nocap");
+        let t = w.new_todo("zzc todo");
+        let db = resolve(&settings(&w.ctx.catalog)).unwrap().db;
+        let c = open(&db).unwrap();
+        for i in 0..350 {
+            c.execute(
+                "INSERT INTO claims(todo_id, agent, worktree_path, branch, state, created_at) VALUES (?1, 'zzc', '', ?2, 'released', 1)",
+                params![t, format!("wt/zzc{i}")],
+            )
+            .unwrap();
+        }
+        for i in 0..250 {
+            c.execute("INSERT INTO status(agent, text, at) VALUES ('zzc', ?1, 1)", [format!("post {i}")]).unwrap();
+        }
+        for i in 0..60 {
+            c.execute(
+                "INSERT INTO leases(agent, worktree_path, command, estimate_min, state, created_at) VALUES ('zzc', 'x', ?1, 5, 'released', 1)",
+                [format!("cmd {i}")],
+            )
+            .unwrap();
+        }
+        for i in 0..40 {
+            c.execute(
+                "INSERT INTO schema_claims(number, agent, state, claimed_at) VALUES (?1, 'zzc', 'released', 1)",
+                [1000 + i],
+            )
+            .unwrap();
+        }
+        let v = overview(&w.ctx.catalog, "all", "zzc", "").unwrap();
+        let n = |k: &str| v[k].as_array().unwrap().len();
+        assert_eq!((n("claims"), n("status"), n("leases"), n("schema_claims")), (350, 250, 60, 40), "nothing is cut: {}", v["store"]);
     }
 }

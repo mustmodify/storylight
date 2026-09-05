@@ -926,6 +926,29 @@
       ok("...and shows only what came back", view.querySelectorAll("[data-todo]").length === 1 && view.querySelector("[data-todo]").dataset.todo === "9");
       ok("the chosen chip is marked", view.querySelector("[data-chip=done]").classList.contains("on"));
 
+      // Priority (#493): a second row of chips, sent to the backend with the status.
+      window.__SL_DEV_OVERVIEW = () => fixture;
+      view.querySelector("[data-chip=active]").click();
+      await wait(20);
+      ok("the first read asks for any priority", calls("dev_overview")[0].args.priority === "any", JSON.stringify(calls("dev_overview")[0].args));
+      const prioChips = [...view.querySelectorAll("[data-prio]")].map((b) => b.dataset.prio);
+      ok("priority chips: any, critical, high, med, low, unset", prioChips.join() === "any,critical,high,med,low,unset", prioChips.join());
+      ok("...with the counts", /high\D*1/.test(view.querySelector("[data-prio=high]")?.textContent || "") && /any\D*2/.test(view.querySelector("[data-prio=any]")?.textContent || ""),
+        view.querySelector("[data-prio=high]")?.textContent + " / " + view.querySelector("[data-prio=any]")?.textContent);
+      const row7 = view.querySelector("[data-todo='7']");
+      ok("a todo with a priority shows it", row7 && /high/.test(row7.querySelector(".dev-prio")?.textContent || ""), row7 && row7.innerHTML.slice(0, 200));
+      view.querySelector("[data-prio=high]").click();
+      await wait(20);
+      const pl = calls("dev_overview").slice(-1)[0];
+      ok("a priority chip asks the backend for that level, keeping the status", pl.args.priority === "high" && pl.args.status === "active", JSON.stringify(pl.args));
+      ok("...and is marked", view.querySelector("[data-prio=high]").classList.contains("on") && !view.querySelector("[data-prio=any]").classList.contains("on"));
+      view.querySelector("[data-chip=done]").click();
+      await wait(20);
+      ok("changing the status keeps the priority", calls("dev_overview").slice(-1)[0].args.priority === "high", JSON.stringify(calls("dev_overview").slice(-1)[0].args));
+      view.querySelector("[data-prio=any]").click();
+      await wait(20);
+      window.__SL_DEV_OVERVIEW = (a) => ({ ...fixture, todos: a.status === "done" ? [{ id: 9, status: "done", title: "Nine", section: "S", text: "Nine" }] : fixture.todos });
+
       // The search box goes to the backend too.
       const q = view.querySelector("[data-q]");
       q.value = "nine";
