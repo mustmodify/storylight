@@ -88,6 +88,49 @@
     applyDevelop(null);
   });
 
+  // --- the pile drawer's keys belong to the Library (#211) ---------------
+  // Opening a frame in Develop hides the Library but leaves the drawer in the
+  // DOM; its key handler used to act on the drawer's own cursor from Develop.
+  section("drawer keys stay in the Library", () => {
+    const lib = views.library, dev = views.develop;
+    const wasLib = lib.classList.contains("active"), wasDev = dev.classList.contains("active");
+    const loupe = document.createElement("div");
+    loupe.className = "stack-loupe";
+    loupe.innerHTML = '<div class="frame-panel"></div>';
+    document.body.appendChild(loupe);
+    const flags = [], closes = [], covers = [];
+    const realFlag = applyFlag, realClose = closeLoupe, realCover = setCoverFromFrame, realCtx = developContext;
+    applyFlag = (v) => flags.push(v);
+    closeLoupe = () => closes.push(1);
+    setCoverFromFrame = (f) => covers.push(f);
+    const press = (key) => document.body.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
+    try {
+      lib.classList.remove("active");
+      dev.classList.add("active");
+      developContext = null;
+      for (const k of ["x", "p", "u", "c"]) press(k);
+      ok("in Develop, P/X/U/C do nothing to the hidden drawer", flags.length === 0 && covers.length === 0, JSON.stringify({ flags, covers }));
+      goBack();
+      ok("...and Back does not close the hidden drawer", closes.length === 0);
+
+      // Control: with the Library showing, the same keys and Back do reach the drawer.
+      dev.classList.remove("active");
+      lib.classList.add("active");
+      press("x");
+      ok("control: with the Library showing, X rejects", flags.length === 1 && flags[0] === -1, JSON.stringify(flags));
+      goBack();
+      ok("control: ...and Back closes the drawer", closes.length === 1);
+    } finally {
+      applyFlag = realFlag;
+      closeLoupe = realClose;
+      setCoverFromFrame = realCover;
+      developContext = realCtx;
+      loupe.remove();
+      lib.classList.toggle("active", wasLib);
+      dev.classList.toggle("active", wasDev);
+    }
+  });
+
   // --- the dots ---------------------------------------------------------
   section("dots", () => {
     applyDevelop(null); // everything at defaults
@@ -589,6 +632,36 @@
     }
   });
 
+  // --- pick/reject counts survive a cover repaint (#217) -----------------
+  // library_quality replies (and the raw check's quality/stale) repaint every
+  // card's cover; that used to rebuild the card without its flag badge.
+  section("flag counts survive a cover repaint", () => {
+    const body = document.getElementById("library-body");
+    const saved = { html: body.innerHTML, groupings, flagMap, qualityScores, coll: openCollection };
+    try {
+      const g = {
+        key: "k1", count: 3, seed: 1,
+        frames: ["a", "b", "c"].map((n) => ({ filename: `${n}.cr3`, path: `E:/x/${n}.cr3` })),
+      };
+      openCollection = { path: "E:/x", name: "x" };
+      groupings = [g];
+      flagMap = { "e:/x/a.cr3": 1, "e:/x/b.cr3": -1 };
+      qualityScores = { "e:/x/a.cr3": { score: 1 } };
+      body.innerHTML = groupingCardHtml(g);
+      paintGridFlags();
+      const badge = () => body.querySelector(".stack-flags")?.textContent || "";
+      ok("the card shows its pick and reject counts", badge().includes("⚑1") && badge().includes("✕1"), badge());
+      refreshRanking("E:/x");
+      ok("...and still does after the covers are repainted", badge().includes("⚑1") && badge().includes("✕1"), badge());
+    } finally {
+      body.innerHTML = saved.html;
+      groupings = saved.groupings;
+      flagMap = saved.flagMap;
+      qualityScores = saved.qualityScores;
+      openCollection = saved.coll;
+    }
+  });
+
   section("library undo", () => {
     const before = sent("history/undo").length;
     stepLibraryHistory(false);
@@ -887,6 +960,53 @@
       if (prev && prev !== "dev") showView(prev);
     } catch (e) {
       results.push({ name: "dev tab (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
+  // --- a Home pile tile opens its drawer once (#218) ---------------------
+  // enterCollection(c, focusFrame) expanded the focus pile after library_open
+  // and again after the scan; expandStack toggles, so the second shut the first.
+    try {
+    const saved = { coll: openCollection, groupings, scan: scanActive, expand: expandStack, canned: { ...window.__SL_CANNED } };
+    const g = {
+      key: "k-pile", uuid: "u-pile", count: 2, seed: 1, name: "Pile",
+      frames: [{ filename: "a.cr3", path: "E:/Photography/Shoot/a.cr3" }, { filename: "b.cr3", path: "E:/Photography/Shoot/b.cr3" }],
+    };
+    let expands = 0;
+    try {
+      window.__SL_CANNED.library_open = [g];
+      window.__SL_CANNED.library_scan_progress = [g];
+      expandStack = (...a) => { expands++; return saved.expand(...a); };
+      await enterCollection({ path: "E:/Photography/Shoot", name: "Shoot", count: 2 }, "a.cr3");
+      await wait(50);
+      ok("the focus pile is expanded once, not once per phase", expands === 1, String(expands));
+      ok("...so its drawer is open when the scan ends", !!document.querySelector(".stack-loupe") && openGrouping === "k-pile",
+        `loupe=${!!document.querySelector(".stack-loupe")} openGrouping=${openGrouping}`);
+
+      // Re-entering a collection whose scan is still running used to ignore the
+      // pile that was asked for and land on the bare grid.
+      removeLoupe();
+      openGrouping = null;
+      const reentry = { path: "E:/Photography/Shoot2", name: "Shoot2", count: 2 };
+      groupingsCache.set(reentry.path, [g]);
+      inflightScans.set(reentry.path, 77);
+      await enterCollection(reentry, "b.cr3");
+      ok("re-entering a scanning collection still opens the asked-for pile", !!document.querySelector(".stack-loupe") && openGrouping === "k-pile",
+        `openGrouping=${openGrouping}`);
+      inflightScans.delete(reentry.path);
+      groupingsCache.delete(reentry.path);
+    } finally {
+      expandStack = saved.expand;
+      removeLoupe();
+      openGrouping = null;
+      for (const k of ["library_open", "library_scan_progress"]) {
+        if (k in saved.canned) window.__SL_CANNED[k] = saved.canned[k]; else delete window.__SL_CANNED[k];
+      }
+      openCollection = saved.coll;
+      groupings = saved.groupings;
+      scanActive = saved.scan;
+    }
+  } catch (e) {
+      results.push({ name: "pile tile focus (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
     // --- the one preload-then-swap loader (review #40) --------------------
