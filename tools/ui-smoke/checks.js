@@ -789,6 +789,106 @@
       results.push({ name: "developer mode settings (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
+
+    // --- the dev tab (#490) ---------------------------------------------------
+    try {
+      const calls = (cmd) => window.__SL_CALLS.filter((c) => c.cmd === cmd);
+      const tab = document.getElementById("tab-dev");
+      const view = document.getElementById("view-dev");
+      ok("the <dev> tab exists, next to the others", !!tab && !!view && tab.parentElement === document.getElementById("tab-analysis").parentElement);
+      ok("it is hidden while dev mode is off", tab && tab.hidden === true);
+      ok("...and nothing was fetched for it", calls("dev_overview").length === 0);
+
+      window.__SL_CANNED.dev_settings_get.settings.dev_mode = true;
+      await refreshDevTab();
+      ok("dev mode on shows the tab", tab.hidden === false);
+      ok("...still without fetching (it is not being looked at)", calls("dev_overview").length === 0);
+
+      const prev = activeViewName();
+      tab.click();
+      await wait(20);
+      ok("clicking the tab shows the view", view.classList.contains("active") && tab.classList.contains("active"));
+      ok("...and fetches once, active todos, no query",
+        calls("dev_overview").length === 1 && calls("dev_overview")[0].args.status === "active" && calls("dev_overview")[0].args.query === "",
+        JSON.stringify(calls("dev_overview").map((c) => c.args)));
+      ok("todos are listed", view.querySelectorAll("[data-todo]").length === 2, String(view.querySelectorAll("[data-todo]").length));
+      ok("the status chips carry the counts", /done\D*5/.test(view.querySelector("[data-chip=done]")?.textContent || ""), view.querySelector("[data-chip=done]")?.textContent);
+      ok("claims, leases and schema numbers are listed",
+        view.querySelectorAll("[data-claim]").length === 1 && view.querySelectorAll("[data-lease]").length === 1 && view.querySelectorAll("[data-schema]").length === 1);
+      ok("a lapsed lease says so", /lapsed/i.test(view.querySelector("[data-lease]")?.textContent || ""));
+
+      // Agent-written text is data: never markup.
+      ok("markup in agent text is shown as text, not made into elements", view.querySelector("img") === null && view.querySelector("script") === null && view.querySelector("b") === null);
+      ok("...and nothing ran", window.__XSS === undefined);
+      ok("...while the text itself is there", (view.textContent || "").includes("<img src=x onerror=window.__XSS=1>"));
+
+      // The status filter goes to the backend, and what comes back is what shows.
+      const fixture = window.__SL_CANNED.dev_overview;
+      window.__SL_DEV_OVERVIEW = (a) => ({ ...fixture, todos: a.status === "done" ? [{ id: 9, status: "done", title: "Nine", section: "S", text: "Nine" }] : fixture.todos });
+      view.querySelector("[data-chip=done]").click();
+      await wait(20);
+      const last = calls("dev_overview").slice(-1)[0];
+      ok("a status chip asks the backend for that status", last.args.status === "done", JSON.stringify(last.args));
+      ok("...and shows only what came back", view.querySelectorAll("[data-todo]").length === 1 && view.querySelector("[data-todo]").dataset.todo === "9");
+      ok("the chosen chip is marked", view.querySelector("[data-chip=done]").classList.contains("on"));
+
+      // The search box goes to the backend too.
+      const q = view.querySelector("[data-q]");
+      q.value = "nine";
+      q.dispatchEvent(new Event("input", { bubbles: true }));
+      await wait(400);
+      ok("the search box sends its text", calls("dev_overview").slice(-1)[0].args.query === "nine", JSON.stringify(calls("dev_overview").slice(-1)[0].args));
+      q.value = "";
+      q.dispatchEvent(new Event("input", { bubbles: true }));
+      await wait(400);
+
+      // A failed read keeps the last good data and says why.
+      window.__SL_DEV_OVERVIEW = () => { throw "the dev store is locked"; };
+      const before = view.querySelectorAll("[data-todo]").length;
+      view.querySelector("[data-refresh]").click();
+      await wait(20);
+      const banner = view.querySelector("[data-error]");
+      ok("an error shows a banner with the reason", banner && !banner.hidden && banner.textContent.includes("locked"), banner && banner.textContent);
+      ok("...and keeps the last good rows", before > 0 && view.querySelectorAll("[data-todo]").length === before);
+      window.__SL_DEV_OVERVIEW = () => fixture;
+      view.querySelector("[data-refresh]").click();
+      await wait(20);
+      ok("a good read clears the banner", view.querySelector("[data-error]").hidden === true);
+
+      // An older reply must not overwrite a newer one.
+      const waiting = [];
+      window.__SL_DEV_OVERVIEW = () => new Promise((res) => waiting.push(res));
+      view.querySelector("[data-refresh]").click();
+      view.querySelector("[data-refresh]").click();
+      await wait(0);
+      const asked = waiting.length;
+      waiting[waiting.length - 1]({ ...fixture, todos: [{ id: 11, status: "open", title: "Newer", section: "", text: "Newer" }] });
+      await wait(20);
+      if (asked > 1) waiting[0]({ ...fixture, todos: [{ id: 10, status: "open", title: "Older", section: "", text: "Older" }] });
+      await wait(20);
+      ok("a slow older reply does not replace a newer one", view.querySelector("[data-todo]")?.dataset.todo === "11", view.querySelector("[data-todo]")?.dataset.todo);
+
+      // Never while hidden.
+      window.__SL_DEV_OVERVIEW = () => fixture;
+      showView("home");
+      const n = calls("dev_overview").length;
+      await devBoardRefresh();
+      await refreshDevTab();
+      ok("nothing is fetched while the tab is not showing", calls("dev_overview").length === n);
+
+      // Turning dev mode off hides the tab, and leaves it if you were on it.
+      showView("dev");
+      await wait(20);
+      applyDevMode(false);
+      ok("dev mode off hides the tab", tab.hidden === true);
+      ok("...and moves you off the dev view", activeViewName() !== "dev");
+      window.__SL_CANNED.dev_settings_get.settings.dev_mode = false;
+      delete window.__SL_DEV_OVERVIEW;
+      if (prev && prev !== "dev") showView(prev);
+    } catch (e) {
+      results.push({ name: "dev tab (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
     // --- the one preload-then-swap loader (review #40) --------------------
     try {
       const png1x1 = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
