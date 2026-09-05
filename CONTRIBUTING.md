@@ -406,6 +406,14 @@ branch lands. That nearly happened with v13 on 2026-08-23.
   say what "more" was. Asking costs a sentence; guessing costs a feature he
   didn't want. Which decisions are yours and which are his:
   @README.md "Whose decision is it".
+- **Number the points you raise with JW** (JW, 2026-08-30). A session keeps a
+  list of numbered points, written like "!1: Should the fixer continue with
+  #206 and the other HIGHs?", so one answer can be "!1 yes, !3 no". A number is
+  never used again, even when the point is answered. When you start a new list
+  (a new message with several points), a follow-up to an earlier point keeps
+  that point's number; a new issue takes the next number, n+1. Never renumber
+  or reuse one, because JW's answers and the other sessions' notes refer to
+  them.
 
 ## 6a. After adding a pass over images, review the whole sequence
 
