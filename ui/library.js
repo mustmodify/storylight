@@ -2159,6 +2159,8 @@ function expandStack(g, stackEl) {
 // --- pick / reject flags ------------------------------------------------
 
 const flagOf = (path) => flagMap[path.toLowerCase()] || 0;
+/// A photo's flag in words, as Develop's Info card shows it.
+const flagWord = (path) => ({ 1: "pick", "-1": "reject" })[flagOf(path)] || "none";
 
 // --- the flag filter (#82) ----------------------------------------------
 // Flags persisted but paid off nowhere: you could mark a reject and still had
@@ -2374,6 +2376,7 @@ if (window.Bus) window.Bus.on("flag/changed", (p) => {
   if (panel) paintFlags(panel);
   paintGridFlags();
   applyFlagFilter();
+  paintDevelopFlag();
 });
 
 // Undo / redo for the library (JW, 2026-08-23): one history for the library,
@@ -2549,6 +2552,44 @@ window.addEventListener("keydown", (e) => {
     closeLoupe();
   }
 });
+
+// Keyboard in Develop: the keymap's pick / reject / clear act on the photo that
+// is open, through the same flag/set request the Library uses (undoable and
+// published), and the Info card's Flag row shows the result.
+window.addEventListener("keydown", (e) => {
+  if (!views.develop.classList.contains("active") || !currentDevelopPath) return;
+  if (e.target.matches("input, textarea") || e.ctrlKey || e.metaKey || e.altKey) return;
+  const act = keyAction(e);
+  const flag = act === "pick" ? 1 : act === "reject" ? -1 : act === "unflag" ? 0 : null;
+  if (flag === null) return;
+  e.preventDefault();
+  const path = currentDevelopPath;
+  if (flag === 0) delete flagMap[path.toLowerCase()];
+  else flagMap[path.toLowerCase()] = flag;
+  paintDevelopFlag();
+  slog(`flag ${act} in Develop: ${path.split(/[\\/]/).pop()}`);
+  Bus.request("flag/set", { paths: [path], flag }).catch((err) => slog(`flag set failed: ${err}`, "error"));
+});
+
+/// A photo outside the open collection (a Home filler) has no entry in flagMap
+/// yet: read its folder's flags once, so the Info card shows the real flag.
+function loadFlagFor(path) {
+  const dir = path.replace(/[\\/][^\\/]*$/, "");
+  if (openCollection && samePath(dir, openCollection.path)) return;
+  invoke("library_flags", { dir })
+    .then((m) => {
+      if (!m) return;
+      Object.assign(flagMap, m);
+      if (path === currentDevelopPath) paintDevelopFlag();
+    })
+    .catch(() => {});
+}
+
+/// Redraw the Info card's Flag row for the open photo.
+function paintDevelopFlag() {
+  const el = $("info-flag");
+  if (el && currentDevelopPath) el.textContent = flagWord(currentDevelopPath);
+}
 
 // Keyboard on the collection grid (no drawer open): pick/reject/clear flags
 // every frame in the selected piles/singles (#130). The loupe owns keys while
@@ -3209,6 +3250,7 @@ async function loadDevelopPhoto(path) {
   touchedBeforePicture = false;
   pendingDevelopEdit = null;
   resetDevelop(); // also resets zoom: every photo starts on a full easel
+  loadFlagFor(path);
   // The stored edit is a cheap read: put it on the sliders as soon as it is known,
   // without waiting for the decode (#251). If it never answers, the open reply
   // still carries the edit, as it always did.
