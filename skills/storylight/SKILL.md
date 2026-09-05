@@ -96,7 +96,9 @@ Tags only exist after the collection has been opened in the app once.
    plus `min_score` only when step 3's histogram says the grades mean something
    for this shoot. Report skipped frames to the user; don't drop silently. The
    JPEGs are the camera's own rendition, without the user's Develop edits or
-   crops; if they will be shared, ask whether the picks were edited.
+   crops; if they will be shared, check each pick with `list_history`
+   (`collection_id` + `filename`) and tell the user which ones have Develop
+   history.
 
 **Respect the user's culling.** Existing picks and rejects are drawn on sheets
 and listed by `list_frames`; the user's judgement outranks a score. Only call

@@ -43,9 +43,12 @@ it once — that is what Storylight is for — then:
   edits.** It ignores the person's Develop edits (for example exposure, white
   balance, noise reduction, their own rotation or straightening) and their
   crop, so an album of picks they edited would show the unedited, uncropped
-  camera versions. **Ask whether the picks were edited before you render**, and
-  if they were, say so and let them decide before anything is published. An
-  export that applies the edits is not built yet (TODO #84).
+  camera versions. **Check the picks for edits before you render:**
+  `list_history` with `collection_id` and `filename` gives one photo's Develop
+  history, so call it for each pick (it is a log, so an empty list is good
+  evidence, not proof). If any pick has entries, say which ones and let the
+  person decide before anything is published; ask them only if the check can't
+  be made. An export that applies the edits is not built yet (TODO #84).
 - Pass **`min_score`** (e.g. 2.0) so a soft frame can't slip into the album —
   **after** looking at the grade histogram (`get_frame_metrics`): the sharpness
   score reads low-texture scenes (fog, haze, sky) as soft, so if a good-looking
@@ -150,7 +153,7 @@ an Open Graph card. Get this right or the link shows as bare text.
 ## Quick checklist
 
 - [ ] Photos exported with `render_frames` (2048 px, `min_score` set); held-back frames reported
-- [ ] Asked whether the picks were edited in Develop (`render_frames` ignores edits and crops)
+- [ ] Checked the picks for Develop edits with `list_history` (`render_frames` ignores edits and crops)
 - [ ] Near-duplicates culled; captions written
 - [ ] Content is static HTML; JS only for lightbox/animations; `[hidden]` reset present
 - [ ] Single-weight display fonts set to `font-weight:normal; font-synthesis:none`
