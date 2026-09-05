@@ -349,6 +349,10 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     // How many mip levels the screen shrinks the picture by: the level
     // `sample_raw`'s `textureSample` draws the pixel from. Texture and Clarity
     // read their blur this many levels above their own (see `view_lod`).
+    // `shown_img` is the working image or its denoised copy, which has the
+    // working image's size and mip count, so these dimensions are those of the
+    // `img` whose mips the blur reads. Where the full-resolution window draws,
+    // the picture is magnified and this is 0.
     let texels = suv * vec2<f32>(textureDimensions(shown_img));
     view_lod = max(log2(max(length(dpdx(texels)), length(dpdy(texels)))), 0.0);
 
