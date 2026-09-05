@@ -2898,8 +2898,24 @@ mod tests {
     const P_CONTRAST: usize = 1;
     /// The EXIF orientation, 1..8.
     const P_ORIENTATION: usize = 4;
+    const P_TEMP: usize = 5;
+    const P_TINT: usize = 6;
+    const P_SATURATION: usize = 7;
+    const P_VIBRANCE: usize = 8;
     const P_HIGHLIGHTS: usize = 9;
+    const P_SHADOWS: usize = 10;
     const P_WHITES: usize = 11;
+    const P_BLACKS: usize = 12;
+    const P_CURVE_HIGHLIGHTS: usize = 13;
+    const P_CURVE_LIGHTS: usize = 14;
+    const P_CURVE_DARKS: usize = 15;
+    const P_CURVE_SHADOWS: usize = 16;
+    const P_VIGNETTE_AMOUNT: usize = 17;
+    const P_VIGNETTE_MIDPOINT: usize = 18;
+    const P_VIGNETTE_FEATHER: usize = 19;
+    const P_VIGNETTE_ROUNDNESS: usize = 20;
+    const P_GRAIN_AMOUNT: usize = 21;
+    const P_GRAIN_SIZE: usize = 22;
     const P_TEXTURE: usize = 24;
     const P_CLARITY: usize = 25;
     const P_DEHAZE: usize = 26;
