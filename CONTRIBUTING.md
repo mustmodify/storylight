@@ -406,14 +406,14 @@ branch lands. That nearly happened with v13 on 2026-08-23.
   say what "more" was. Asking costs a sentence; guessing costs a feature he
   didn't want. Which decisions are yours and which are his:
   @README.md "Whose decision is it".
-- **Number the points you raise with JW** (JW, 2026-08-30). A session keeps a
-  list of numbered points, written like "!1: Should the fixer continue with
-  #206 and the other HIGHs?", so one answer can be "!1 yes, !3 no". A number is
-  never used again, even when the point is answered. When you start a new list
-  (a new message with several points), a follow-up to an earlier point keeps
-  that point's number; a new issue takes the next number, n+1. Never renumber
-  or reuse one, because JW's answers and the other sessions' notes refer to
-  them.
+- **Number the points you raise with JW** (JW, 2026-08-30). His words: "A
+  session should keep track of numbered "points" -- for instance "!: Should
+  the fixer continue with #206 and other HIGHs?" and never use that number
+  again. If they start a new list, any reference / follow-up to previous
+  entries should use the same number. New issues should use number n+1."
+  (The "!:" is "1:" typed with Shift held: point 1 of a list.) So: number
+  the points 1, 2, 3...; never reuse a number; a follow-up to an earlier point
+  keeps its number; a new point takes n+1.
 
 ## 6a. After adding a pass over images, review the whole sequence
 
