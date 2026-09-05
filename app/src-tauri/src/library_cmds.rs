@@ -1594,9 +1594,9 @@ pub fn library_add_collection(
 
 /// Move a set of frames out of `source_path` into a brand-new collection folder
 /// under the library root, and register it. The photos' flags, labels, edits and
-/// sidecars go with them. [`new_collection_from`] validates the names, chooses
-/// the folder and waits for any earlier move out of the same source;
-/// [`move_to_new_collection`] does the move and says why it is safe.
+/// sidecars go with them. [`move_in_turn`] waits for any earlier move out of the
+/// same source; [`new_collection_from`] validates the names and chooses the
+/// folder; [`move_to_new_collection`] does the move and says why it is safe.
 #[tauri::command]
 pub async fn library_new_collection(
     cat: tauri::State<'_, CatalogState>,
@@ -1604,28 +1604,43 @@ pub async fn library_new_collection(
     files: Vec<String>,
     name: String,
 ) -> Result<lib::Collection, String> {
-    let cat = cat.0.clone();
-    let ahead = queued_ahead(&source_path);
-    let label = if ahead == 0 {
+    let label = if queued_ahead(&source_path) == 0 {
         format!("Move {} photo(s) to \u{201c}{}\u{201d}", files.len(), name.trim())
     } else {
         format!("Move {} photo(s) to \u{201c}{}\u{201d} (waits for the move before it)", files.len(), name.trim())
     };
+    move_in_turn(cat.0.clone(), source_path, files, name, label).await
+}
+
+/// Wait (asynchronously, holding no thread) for this source's turn, then run
+/// the move as a task. The turn is held until the move ends, however it ends.
+pub(crate) async fn move_in_turn(
+    cat: std::sync::Arc<storylight_catalog::Catalog>,
+    source_path: String,
+    files: Vec<String>,
+    name: String,
+    label: String,
+) -> Result<lib::Collection, String> {
+    let turn = take_turn(&source_path).await;
+    let total = files.len();
     crate::tasks::run_blocking(
         crate::tasks::Spec {
             kind: "move-photos",
             label,
             resource: crate::tasks::Resource::Io,
             class: crate::tasks::Class::Action,
-            total: files.len(),
+            total,
         },
-        move || new_collection_from(&cat, &source_path, &files, &name).map_err(anyhow::Error::msg),
+        move || {
+            let _turn = turn; // released when the move ends: success, error or panic
+            new_collection_from(&cat, &source_path, &files, &name).map_err(anyhow::Error::msg)
+        },
     )
     .await
 }
 
-/// The body of [`library_new_collection`], blocking. A second move out of the
-/// same source waits here for the first (see [`take_turn`]).
+/// The move itself, blocking, run once it is the source's turn (see
+/// [`take_turn`]).
 pub(crate) fn new_collection_from(
     cat: &storylight_catalog::Catalog,
     source_path: &str,
@@ -1648,7 +1663,6 @@ pub(crate) fn new_collection_from(
     if !src.is_dir() {
         return Err(format!("Source collection is missing: {source_path}"));
     }
-    let _moving = take_turn(source_path);
 
     // (1) Every entry must be a plain filename that exists in the source folder.
     // A path-bearing entry ("../other/x", "C:\\...") could read or write outside
@@ -1811,72 +1825,83 @@ fn move_to_new_collection(
 /// then fail to remove originals the first had already taken, so the second
 /// waits for the first rather than overlapping or being refused.
 ///
-/// A ticket queue per source collection: [`take_turn`] hands out the next
-/// ticket and blocks until it is the one being served; dropping the returned
-/// [`SourceMove`] serves the next. A waiting move has not started, so an app
-/// exit loses it without loss to any photo; `main.rs` logs how many
-/// ([`queued_moves`]).
-pub(crate) struct SourceMove(String);
-
-#[derive(Default)]
-struct Tickets {
-    next: u64,
-    serving: u64,
+/// One `tokio::sync::Mutex` per source collection: it is FIFO-fair, and waiting
+/// on it is an `await`, so a queued move holds no thread. A waiting move has not
+/// started, so an app exit loses it without loss to any photo; `main.rs` logs
+/// how many ([`queued_moves`]).
+struct SourceQueue {
+    lock: std::sync::Arc<tokio::sync::Mutex<()>>,
+    /// Moves running or waiting on this source.
+    count: std::sync::atomic::AtomicUsize,
 }
 
-static MOVE_TURNS: std::sync::Mutex<Vec<(String, Tickets)>> = std::sync::Mutex::new(Vec::new());
-static MOVE_TURN_CHANGED: std::sync::Condvar = std::sync::Condvar::new();
+static MOVE_QUEUES: std::sync::Mutex<Vec<(String, std::sync::Arc<SourceQueue>)>> = std::sync::Mutex::new(Vec::new());
 
-/// Wait for this source's turn. Blocking: call on a blocking thread.
-pub(crate) fn take_turn(path: &str) -> SourceMove {
-    let key = storylight_catalog::canon(path);
-    let mut turns = MOVE_TURNS.lock().unwrap_or_else(|e| e.into_inner());
-    let i = match turns.iter().position(|(k, _)| *k == key) {
-        Some(i) => i,
-        None => {
-            turns.push((key.clone(), Tickets::default()));
-            turns.len() - 1
-        }
-    };
-    let ticket = turns[i].1.next;
-    turns[i].1.next += 1;
-    loop {
-        // The entry can move while we wait (another source finishing removes
-        // its own), so find it again each time.
-        let served = turns.iter().find(|(k, _)| *k == key).map(|(_, t)| t.serving);
-        if served == Some(ticket) {
-            return SourceMove(key);
-        }
-        turns = MOVE_TURN_CHANGED.wait(turns).unwrap_or_else(|e| e.into_inner());
-    }
+/// This move's place in its source's queue: counted from the moment it asks,
+/// and uncounted when it ends or is dropped while still waiting.
+struct Place {
+    key: String,
+    queue: std::sync::Arc<SourceQueue>,
 }
 
-impl Drop for SourceMove {
+impl Drop for Place {
     fn drop(&mut self) {
-        let mut turns = MOVE_TURNS.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(i) = turns.iter().position(|(k, _)| *k == self.0) {
-            turns[i].1.serving += 1;
-            if turns[i].1.serving == turns[i].1.next {
-                turns.remove(i); // nobody is waiting: forget the source
-            }
+        use std::sync::atomic::Ordering::SeqCst;
+        let mut queues = MOVE_QUEUES.lock().unwrap_or_else(|e| e.into_inner());
+        if self.queue.count.fetch_sub(1, SeqCst) == 1 {
+            // Nobody running or waiting: forget the source.
+            queues.retain(|(k, q)| !(*k == self.key && std::sync::Arc::ptr_eq(q, &self.queue)));
         }
-        MOVE_TURN_CHANGED.notify_all();
     }
+}
+
+/// Holding it is having the source: dropping it serves the next move.
+pub(crate) struct SourceMove {
+    _guard: tokio::sync::OwnedMutexGuard<()>,
+    _place: Place,
+}
+
+/// Wait for this source's turn.
+pub(crate) async fn take_turn(path: &str) -> SourceMove {
+    use std::sync::atomic::Ordering::SeqCst;
+    let key = storylight_catalog::canon(path);
+    let place = {
+        let mut queues = MOVE_QUEUES.lock().unwrap_or_else(|e| e.into_inner());
+        let queue = match queues.iter().find(|(k, _)| *k == key) {
+            Some((_, q)) => q.clone(),
+            None => {
+                let q = std::sync::Arc::new(SourceQueue {
+                    lock: std::sync::Arc::new(tokio::sync::Mutex::new(())),
+                    count: std::sync::atomic::AtomicUsize::new(0),
+                });
+                queues.push((key.clone(), q.clone()));
+                q
+            }
+        };
+        queue.count.fetch_add(1, SeqCst); // counted before the wait, under the map lock
+        Place { key, queue }
+    };
+    let guard = place.queue.lock.clone().lock_owned().await;
+    SourceMove { _guard: guard, _place: place }
 }
 
 /// Moves out of `path`, running or waiting: what a request made now would
 /// have ahead of it.
 pub(crate) fn queued_ahead(path: &str) -> usize {
     let key = storylight_catalog::canon(path);
-    let turns = MOVE_TURNS.lock().unwrap_or_else(|e| e.into_inner());
-    turns.iter().find(|(k, _)| *k == key).map(|(_, t)| (t.next - t.serving) as usize).unwrap_or(0)
+    let queues = MOVE_QUEUES.lock().unwrap_or_else(|e| e.into_inner());
+    queues
+        .iter()
+        .find(|(k, _)| *k == key)
+        .map(|(_, q)| q.count.load(std::sync::atomic::Ordering::SeqCst))
+        .unwrap_or(0)
 }
 
 /// Moves waiting for an earlier one (not counting those running), over every
 /// source. What an exit would drop.
 pub fn queued_moves() -> usize {
-    let turns = MOVE_TURNS.lock().unwrap_or_else(|e| e.into_inner());
-    turns.iter().map(|(_, t)| (t.next - t.serving).saturating_sub(1) as usize).sum()
+    let queues = MOVE_QUEUES.lock().unwrap_or_else(|e| e.into_inner());
+    queues.iter().map(|(_, q)| q.count.load(std::sync::atomic::Ordering::SeqCst).saturating_sub(1)).sum()
 }
 
 /// Remove partial destination files after an aborted new-collection copy.
@@ -2279,7 +2304,8 @@ mod new_collection_tests {
         assert_eq!(names(&dest), vec!["IMG_0001.JPG"]);
         assert!(src.join("img_0001.xmp").exists(), "the raw's sidecar stays with the raw");
     }
-    /// Run `new_collection_from` on its own thread and hand back its result.
+    /// Run a move as the command does (`move_in_turn`) on the app's async
+    /// runtime and hand back its result.
     fn spawn_move(
         cat: &std::sync::Arc<Catalog>,
         src: &Path,
@@ -2289,8 +2315,9 @@ mod new_collection_tests {
         let (tx, rx) = std::sync::mpsc::channel();
         let (cat, src, name) = (cat.clone(), src.to_string_lossy().into_owned(), name.to_string());
         let files: Vec<String> = files.iter().map(|f| f.to_string()).collect();
-        std::thread::spawn(move || {
-            let _ = tx.send(new_collection_from(&cat, &src, &files, &name));
+        tauri::async_runtime::spawn(async move {
+            let label = format!("test move {name}");
+            let _ = tx.send(move_in_turn(cat, src, files, name, label).await);
         });
         rx
     }
@@ -2316,7 +2343,7 @@ mod new_collection_tests {
     fn a_second_move_waits_for_the_first_and_then_runs() {
         let (_root, cat, src) = queue_setup("queue");
         let path = src.to_string_lossy().into_owned();
-        let first = take_turn(&path); // the first move, mid-flight
+        let first = tauri::async_runtime::block_on(take_turn(&path)); // the first move, mid-flight
         let second = spawn_move(&cat, &src, &["IMG_0002.CR3"], "Second");
         wait_until("the second move to queue", || queued_ahead(&path) == 2);
         assert_eq!(queued_ahead(&path), 2, "a request made now would have the running move and the waiting one ahead of it");
@@ -2336,7 +2363,7 @@ mod new_collection_tests {
     fn a_queued_move_drops_what_the_move_before_it_took() {
         let (_root, cat, src) = queue_setup("queue-gone");
         let path = src.to_string_lossy().into_owned();
-        let first = take_turn(&path);
+        let first = tauri::async_runtime::block_on(take_turn(&path));
         let second = spawn_move(&cat, &src, &["IMG_0001.CR3", "IMG_0002.CR3"], "Rest");
         wait_until("the second move to queue", || queued_ahead(&path) == 2);
         std::fs::remove_file(src.join("IMG_0001.CR3")).unwrap(); // what the first move took
@@ -2349,7 +2376,7 @@ mod new_collection_tests {
     fn a_queued_move_with_nothing_left_makes_no_folder() {
         let (root, cat, src) = queue_setup("queue-none");
         let path = src.to_string_lossy().into_owned();
-        let first = take_turn(&path);
+        let first = tauri::async_runtime::block_on(take_turn(&path));
         let second = spawn_move(&cat, &src, &["IMG_0001.CR3"], "Nothing");
         wait_until("the second move to queue", || queued_ahead(&path) == 2);
         std::fs::remove_file(src.join("IMG_0001.CR3")).unwrap();
@@ -2365,15 +2392,15 @@ mod new_collection_tests {
         let path = src.to_string_lossy().into_owned();
         let running = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::<usize>::new()));
-        let first = take_turn(&path);
+        let first = tauri::async_runtime::block_on(take_turn(&path));
         let mut joins = Vec::new();
         for n in 1..=3usize {
             let (p, running, seen) = (path.clone(), running.clone(), seen.clone());
-            joins.push(std::thread::spawn(move || {
-                let _turn = take_turn(&p);
+            joins.push(tauri::async_runtime::spawn(async move {
+                let _turn = take_turn(&p).await;
                 assert_eq!(running.fetch_add(1, std::sync::atomic::Ordering::SeqCst), 0, "two moves ran at the same time");
                 seen.lock().unwrap().push(n);
-                std::thread::sleep(std::time::Duration::from_millis(20));
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
                 running.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
             }));
             wait_until("it to queue", || queued_ahead(&path) == n + 1); // so the order of arrival is known
@@ -2381,12 +2408,34 @@ mod new_collection_tests {
         }
         drop(first);
         for j in joins {
-            j.join().unwrap();
+            tauri::async_runtime::block_on(j).unwrap();
         }
         assert_eq!(*seen.lock().unwrap(), vec![1, 2, 3], "first come, first served");
+        assert_eq!(queued_ahead(&path), 0, "the source is forgotten once nobody waits");
         // A different source is not held up by this one.
-        let other = take_turn("E:/some/other/collection");
-        drop(other);
+        let held = tauri::async_runtime::block_on(take_turn(&path));
+        let other = tauri::async_runtime::block_on(async {
+            tokio::time::timeout(std::time::Duration::from_secs(5), take_turn("E:/some/other/collection")).await
+        });
+        assert!(other.is_ok(), "another source took its turn at once");
+        drop(held);
+    }
+
+    #[test]
+    fn a_move_dropped_while_waiting_does_not_hold_up_the_next() {
+        let (_root, _cat, src, _dest) = setup("dropped");
+        let path = src.to_string_lossy().into_owned();
+        let first = tauri::async_runtime::block_on(take_turn(&path));
+        let p = path.clone();
+        let abandoned = tauri::async_runtime::spawn(async move { take_turn(&p).await });
+        wait_until("it to queue", || queued_ahead(&path) == 2);
+        abandoned.abort();
+        wait_until("the abandoned move to leave the count", || queued_ahead(&path) == 1);
+        drop(first);
+        let next = tauri::async_runtime::block_on(async {
+            tokio::time::timeout(std::time::Duration::from_secs(5), take_turn(&path)).await
+        });
+        assert!(next.is_ok(), "a move cancelled while waiting must not strand the ones behind it");
     }
 
     /// An original that cannot be removed (a viewer has it open) keeps its
