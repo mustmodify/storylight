@@ -1429,6 +1429,19 @@ fn startup_error() -> Option<String> {
     STARTUP_ERROR.get().cloned()
 }
 
+/// How long after a held close a second close request goes through.
+const CLOSE_HOLD_WINDOW: std::time::Duration = std::time::Duration::from_secs(10);
+/// When the window's close was last held for unfinished moves.
+static LAST_CLOSE_HELD: Mutex<Option<std::time::Instant>> = Mutex::new(None);
+
+/// Hold the window's close (and let the page ask "Haven't finished moving
+/// photos. Quit anyway?") only while photos are being moved, and only the first
+/// time: a second request within CLOSE_HOLD_WINDOW goes through, so a page that
+/// is hung or has crashed cannot make the window impossible to close.
+fn should_hold_close(moves: usize, last_held: Option<std::time::Instant>, now: std::time::Instant) -> bool {
+    moves > 0 && last_held.map_or(true, |t| now.duration_since(t) > CLOSE_HOLD_WINDOW)
+}
+
 /// Quit the app: the OK button on the startup-error dialog (there is nothing to
 /// recover to when the catalog could not open), and the Yes of "Haven't finished
 /// moving photos. Quit anyway?". `exit` does not raise another close request.
@@ -1881,11 +1894,16 @@ fn main() {
             // which exits without another close request. Nothing here waits.
             if let tauri::RunEvent::WindowEvent { label, event: tauri::WindowEvent::CloseRequested { api, .. }, .. } = &event {
                 let moves = library_cmds::moves_in_progress();
-                if moves > 0 {
+                let now = std::time::Instant::now();
+                let mut last = LAST_CLOSE_HELD.lock().unwrap_or_else(|e| e.into_inner());
+                if should_hold_close(moves, *last, now) {
+                    *last = Some(now);
                     api.prevent_close();
                     use tauri::Emitter;
                     let _ = app.emit_to(label.as_str(), "app://close-blocked", serde_json::json!({ "moves": moves }));
                     applog::sys(&format!("window close held: {moves} move(s) to a new collection not finished"));
+                } else if moves > 0 {
+                    applog::warn("sys", &format!("window closed on a second request with {moves} move(s) unfinished"));
                 }
             }
             // Stop the render thread: sent, not waited on, so a busy GPU never
@@ -1965,6 +1983,24 @@ mod decode_cache_tests {
 #[cfg(test)]
 mod tests {
     use super::DevelopEdit;
+
+    /// The close is held while photos are being moved, but a second request in
+    /// the next few seconds goes through (a hung page must not trap the window).
+    #[test]
+    fn a_second_close_request_goes_through() {
+        use std::time::{Duration, Instant};
+        let t0 = Instant::now();
+        assert!(!super::should_hold_close(0, None, t0), "nothing is being moved: close");
+        assert!(super::should_hold_close(2, None, t0), "a move is running and none was held yet: hold");
+        assert!(
+            !super::should_hold_close(2, Some(t0), t0 + Duration::from_secs(3)),
+            "a close was held 3 s ago and the window is still being closed: let it through"
+        );
+        assert!(
+            super::should_hold_close(2, Some(t0), t0 + Duration::from_secs(30)),
+            "a held close long ago does not count: ask again"
+        );
+    }
     use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering::SeqCst};
     use std::sync::Arc;
 
