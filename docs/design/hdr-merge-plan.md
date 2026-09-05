@@ -1,6 +1,6 @@
 # HDR merge — implementation plan (work order for the dev agent)
 
-**Status:** v1.1 (2026-09-05; v1 plus the Code Reviewer's seven points). Written by the design agent for the implementing
+**Status:** v1.2 (2026-09-05; v1.1 plus JW's rulings on the review's changes). Written by the design agent for the implementing
 agent. The *design* is @docs/design/hdr-merge.md (read it first; this document
 does not repeat it) and @docs/SPEC.md §8. This document says **what to build,
 in what order, in which files, and how we will know each step is done.** Where
@@ -21,7 +21,7 @@ Lightroom `_T1A5937-HDR.dng`-style merged DNG in the folder's parent shoot).
 
 | # | Decision | Consequence |
 |---|---|---|
-| D1 | **Undo of a merge removes the entire merge**: the output file goes to the **Recycle Bin** (never a permanent delete: the file is in JW's library), its catalog rows and recipe go with it, the stack loses the member. If the Recycle Bin move cannot be made (a network share, for instance) the undo **warns first and does not delete**; the rows and recipe are still removed only after the user confirms. Redo re-runs the merge from the recipe. | WP4; the merge is one history entry, not a chain of region edits followed by a "create file" step. Region edits *inside* the merge screen are their own undoable entries while the screen is open. `history.rs` gets a Recycle-Bin-unavailable test. |
+| D1 | **Undo of a merge removes the entire merge**: the output file is **permanently deleted** (JW, 2026-09-05: "undo can delete a merge" — not the Recycle Bin), its catalog rows and recipe go with it, the stack loses the member. Before deleting, a confirm: **"Are you sure? This can't be undone."** with a **"Don't show this again"** checkbox (JW: "you can add a 'are you sure? Can't be undone. Click here to not see this again' message if you want. If so, that configuration option needs to be exposed in config (under the gear)"). The choice is a setting under the gear (Settings), confirm **on by default**, so it can be turned back on. Cancelling the confirm leaves everything in place. Redo re-runs the merge from the recipe. | WP4; the merge is one history entry, not a chain of region edits followed by a "create file" step. Region edits *inside* the merge screen are their own undoable entries while the screen is open. |
 | D2 | **Refine Region splits into 5 or fewer pieces**, along existing tile boundaries. A region with ≤1 tile cannot be refined (control disabled, with the reason). Splitting alone must not change the output: children inherit the parent's settings. | WP4 (editor). |
 | D3 | **Include has an observable floor.** Include means "this source participates wherever its pixels are usable", with a guaranteed minimum share (engine constant, start at 15% of the usable weight budget at each pixel where the source is usable; document the constant). It is never 100%, never a fixed user percentage. The sidebar shows the resulting typical share so the user can see Include did something. Where the source is unusable (clipped/ghosted) Include does nothing and the sidebar says so. | WP4; closes the "Include computes to 0.3% and looks identical to Auto" hole. |
 | D4 | **Upgrade rawler 0.6 → 0.8.0 first.** Measured 2026-09-05: a minimal decode-one-raw release exe goes 4.67 MB → 6.81 MB (+2.1 MB, jxl-oxide); 0.8 drops tokio/futures/async-trait (143 → 127 crates). JW: size is acceptable; dev caches, regressions and "prod" are non-concerns at this stage. | WP1. Also the only path to (a) reading Lightroom's JPEG-XL HDR DNGs and (b) opening our own float DNG in Storylight — the spike's acceptance test (WP3 step 4) depends on it. |
@@ -99,18 +99,10 @@ unchanged, adds `jxl-oxide`, `memmap2`, `num`, `zerocopy`; its DNG writer
 3. `cargo test -j 2 --no-fail-fast --workspace`. Compare the failure list with
    main's *before* the bump (run it on main first; the project has known
    pre-existing failures — do not attribute them to the upgrade).
-3b. **Decode equivalence and cache safety.** Every cache keyed on decode
-   output (thumbnail cache, the signature/fingerprint cache, sharpness and
-   quality `analysis` records, the decode-ahead) would silently mix 0.6 and
-   0.8 results if the decoders differ, and a changed signature can regroup an
-   existing collection. Before the bump, dump the decoded sensor plane (or a
-   fixed downsample of it) and the embedded thumbnail for ~20 CR3s from
-   Juniper Picnic 91, one CR2, one JPG; after the bump, decode again and report
-   max and mean absolute difference per file. **Identical** → nothing else.
-   **Not identical** → bump the decoder version in the signature-cache key,
-   the thumbnail-cache key and the analysis record version (`analysis.rs`
-   `v` field; see its migration tests), and state in the PR what gets
-   re-measured and roughly how long it takes on Sunrise.
+   No old-vs-new decode comparison or cache-version bump is required (JW,
+   2026-09-05: "decoder check: I don't care don't go through that extra
+   work"). Caches keyed on decode output may mix 0.6 and 0.8 results; that is
+   accepted at this stage.
 4. Decode checks, in `crates/ingest/examples/dng_sweep.rs` or a new tiny example:
    - every `.CR3` in Juniper Picnic 91 still decodes (dims and orientation equal
      the catalog's stored values);
@@ -136,8 +128,7 @@ unchanged, adds `jxl-oxide`, `memmap2`, `num`, `zerocopy`; its DNG writer
    the delete-after-verify path still works.
 
 **Accept.** Workspace builds with `--all-targets`; test failures ⊆ main's;
-every CR3 decodes as before; decode-difference table from 3b with the cache
-version bumps it implied (or "identical"); import check done; a written
+every CR3 decodes as before; import check done; a written
 verdict on the Lightroom DNG (decodes / does not, with error); exe size delta
 recorded.
 
@@ -175,8 +166,9 @@ hdr-merge.md §6).**
    a version and old entries are refreshed. State which.
    **This changes time order for every collection, not just bracketed ones**:
    `Frame.epoch` is what `cluster_items` sorts by and gaps are measured on, so
-   draft piles re-form on the next scan, and anything keyed on epoch (held or
-   stored orders) may shift. See the acceptance line below.
+   draft piles re-form on the next scan. Accepted (JW, 2026-09-05: "It's ok to
+   reshape draft piles. Camera capture time is better"); no before/after
+   comparison is required.
 2. **Detect before clustering.** At the top of `cluster_items`, build
    `brackets::Shot`s from the items and call `brackets::detect(&shots, 2, 1.0)`
    (the same constants `library_brackets` uses — pull them into one `pub const`
@@ -231,11 +223,7 @@ hdr-merge.md §6).**
 the `library_groupings` payload); every stack cover is a Base; stack sizes in
 files are multiples consistent with ≤12 units; a cold first open (delete the
 collection's catalog rows first) groups correctly before the EXIF pass finishes;
-the scan's total time within 10% of before (state both numbers). **On two
-existing non-bracket collections** (JW's choice; otherwise two of the largest
-in the catalog): pile count and membership before and after, with an
-explanation of every difference (expected: JPGs written after their raws move
-next to them; a camera-clock vs file-copy skew may change gaps).
+the scan's total time within 10% of before (state both numbers).
 
 ---
 
@@ -328,12 +316,13 @@ for the session). Views: Photo, Problems overlay, Compare (Baseline vs camera
 JPG, labelled "Camera's HDR JPG (tone-mapped reference, not an input)"). Save →
 full-res float DNG via the WP3 path, named as in WP3 step 5, written next to
 the sources (decided here, with the auto-stack: SPEC H-7). **One history
-entry** `hdr/merge`; undo per D1 moves the file to the Recycle Bin and removes
-rows and recipe, warning first (and not deleting) when the Recycle Bin is
-unavailable; redo re-runs from the recipe. Register the topic in
-`app/src-tauri/src/mutations/` alongside `flag/set`; `history.rs` tests get:
-undo-moves-the-output-to-the-bin, undo-with-Recycle-Bin-unavailable warns and
-leaves the file, and undo-after-the-output-was-moved is a conflict (mirror
+entry** `hdr/merge`; undo per D1 asks "Are you sure? This can't be undone."
+(with "Don't show this again", a Settings toggle under the gear, on by
+default), then permanently deletes the file and removes rows and recipe; redo
+re-runs from the recipe. Register the topic in `app/src-tauri/src/mutations/`
+alongside `flag/set`; `history.rs` tests get: undo deletes the file and rows;
+with the confirm on, cancelling it leaves file, rows and recipe untouched; and
+undo-after-the-output-was-moved is a conflict (mirror
 `undoing_a_dissolve_after_a_member_moved_is_a_conflict_not_a_ghost`).
 
 **4c Eligibility.** Segmentation of the aligned, exposure-normalised stack
