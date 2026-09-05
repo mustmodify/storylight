@@ -292,8 +292,10 @@ const STAMPED: &[Stamped] = &[
     // trigger would bump the stamp on the `xmp_dirty=0` write itself, making
     // a bookkeeping write look like an edit and letting the catalog win a
     // conflict it should lose. `AFTER UPDATE OF <content columns>` keeps the
-    // trigger off those writes. The cost is that a column added later must be
-    // added to this list too, or edits to it will not stamp.
+    // trigger off those writes. v6 drops these two triggers for ordinary ones
+    // and moves the content list to the `{table}_edited` triggers, so a column
+    // added later follows the steps in docs/architecture/data.md, not this
+    // list.
     Stamped {
         table: "photos",
         now: NOW_SECS,
@@ -395,8 +397,12 @@ fn v5_timestamps(tx: &Transaction) -> Result<()> {
     Ok(())
 }
 
-/// The columns whose change means a photo's *content* changed, per table.
-/// Everything else on these rows is bookkeeping.
+/// The content columns the v6 `{table}_edited` triggers were created with, per
+/// table. Only `v6_edited_at` reads it, so it is frozen with that shipped
+/// migration. The live lists are in the last migration to create each trigger
+/// (`photos_edited`, `develop_edits_edited`); `docs/architecture/data.md` says
+/// where. A new user-edit column goes in a new migration that recreates the
+/// trigger, not in here.
 const EDITED_BY: &[(&str, &str)] = &[
     ("photos", "path, collection_id, filename, mtime, size, flag, label_slot, decode_error"),
     ("develop_edits", "params, params_version"),
