@@ -89,8 +89,11 @@ worth knowing before touching either:
   token the XMP sidecar drain compares, and a bookkeeping write must not
   disturb it. Both are documented in @docs/architecture/data.md and on
   `v6_edited_at` in @crates/catalog/src/schema.rs. A new table gets the first
-  two; a column added to `photos` or `develop_edits` must join that table's
-  `EDITED_BY` list or edits to it will not stamp.
+  two; a user-edit column added to `photos` or `develop_edits` needs a new
+  migration that recreates `photos_edited` or `develop_edits_edited` with the
+  column in its `AFTER UPDATE OF` list, or edits to it will not stamp.
+  `EDITED_BY` is only the frozen v6 list, not the live one; where to find the
+  current lists, and the steps, are in @docs/architecture/data.md.
 - **Schema changes go through the numbered ladder** in
   @crates/catalog/src/schema.rs. The version is read at open, each step runs in
   its own transaction and is stamped only on success, and a catalog from a

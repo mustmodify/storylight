@@ -124,15 +124,24 @@ Both break if a bookkeeping write moves the stamp, which is why clearing
 The fraction carries the sub-second resolution the drain needs (two slider
 releases inside one second must be distinguishable) in the same unit as every
 other timestamp; v6 retired the millisecond `develop_edits.updated_at` that
-used to serve that purpose. **A column added to either table must be added to
-that table's content list** (`EDITED_BY` in `schema.rs`) or edits to it will
-not stamp.
+used to serve that purpose. **A user-edit column added to either table needs a
+new migration** (claim its number first, @CONTRIBUTING.md section 4) that
+drops and recreates that table's trigger with the column added to its
+`AFTER UPDATE OF` list, or edits to the column will not stamp. The live list is
+in the highest-numbered migration that creates each trigger: search `schema.rs`
+for `photos_edited` and `develop_edits_edited` (today `v14_entries` and
+`v9_develop_edits_default`). Copy the current list from there, and update those
+migration names here in the same commit. `EDITED_BY` in `schema.rs` is not it:
+it is the v6 list that `v6_edited_at` created the triggers with, so it is frozen
+with that shipped migration, and adding to it never reaches the live triggers.
+A bookkeeping column (`captured_at`, `exif`, `collection_id`) stays out of the
+list.
 
 **Schema v7 and v8** (2026-08-15, #62): v7 adds `piles.draft` (draft vs kept —
 see the `piles` note above). v8 adds `photos.captured_at` (EXIF capture time in
 unix seconds, nullable until loaded), so a collection can be shown from storage
-without re-deriving times; it is deliberately **not** an `EDITED_BY` content
-column — writing it must not bump `edited_at` or dirty the sidecar.
+without re-deriving times; it is deliberately **not** in `photos_edited`'s
+column list — writing it must not bump `edited_at` or dirty the sidecar.
 
 **Schema v9–v11** (2026-08-22): **v9** rebuilds `develop_edits` to restore the
 `DEFAULT (unixepoch())` on `updated_at` — a catalog created before the base
