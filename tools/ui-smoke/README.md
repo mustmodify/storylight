@@ -80,6 +80,7 @@ exactly one assertion, the right one, went red.
 Two shapes of check. A synchronous one goes in a `section("name", () => { ... })`.
 A check that has to `await` (a command's reply, a timer) goes in a `try { ... }`
 block in the awaited part of `checks.js`, where `await wait(...)` works. Do not
-pass `section()` an `async` body: it never awaits one, so the check would never
-run. It now reports a FAIL for that (#492) rather than dropping the check
-silently, which is how a check can show a green suite without having run.
+pass `section()` an `async` body: it does not await one, so checks after its
+first `await` are not counted before the results are reported, and an error
+there is an unhandled rejection rather than a FAIL. `section()` reports a FAIL
+for an async body.

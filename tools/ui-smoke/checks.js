@@ -15,9 +15,10 @@
   const skip = (name, why) => results.push({ name, pass: true, skipped: true, detail: why });
   const near = (a, b, eps = 1e-6) => Math.abs(a - b) < eps;
 
-  // Synchronous bodies only: nothing awaits the result, so an `async` body would
-  // never finish before the results are reported. Async checks go in a try-block
-  // in the awaited part further down (see tools/ui-smoke/README.md).
+  // Synchronous bodies only: nothing awaits the result, so checks after an
+  // `async` body's first `await` are not counted before the results are
+  // reported. Async checks go in a try-block in the awaited part further down
+  // (see tools/ui-smoke/README.md).
   function section(name, fn) {
     try {
       const r = fn();
@@ -34,9 +35,7 @@
   }
 
   // --- the harness itself (#492) ----------------------------------------
-  // section() runs its body synchronously and never awaits it, so an `async`
-  // body used to be dropped without a trace: the check never ran and the suite
-  // stayed green. It must now report a FAIL instead.
+  // An async body must be reported as a FAIL.
   section("section() guard", () => {
     const before = results.length;
     section("selftest async body", async () => {});
