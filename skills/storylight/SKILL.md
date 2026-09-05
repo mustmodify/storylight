@@ -58,7 +58,7 @@ the Storylight repo.
 | `get_frame_analysis` | every measurement of named frames, grouped (tags, light, blown-out area, tone (the one brightness/contrast/colour measurement the rank's exposure, contrast and colour grades and the develop-state tags all read, each number with its grade and the tag it feeds), detail, colour, people and faces, person, face, shot, library, quality) with grades; its Tags lines are exactly what `search_by_tag` finds the frame by, per kind; why a frame scores as it does (a dark or unevenly lit face, sun blown out on the subject) | decodes once if not stored |
 | `search_by_tag` | find frames by tag (`night`, `underexposed`, `blown-highlights`, `telephoto`, `person`, `people`, `face`, `no-people`...) | fast |
 | `list_capture_times` | diagnose a wrong date (EXIF vs file time) | fast |
-| `render_frames` | export oriented, web-sized JPEGs; `min_score` skips soft frames | decodes; seconds per frame on a cold raw |
+| `render_frames` | export oriented, web-sized JPEGs of the camera's own rendition (Develop edits and crops are not applied); `min_score` skips soft frames | decodes; seconds per frame on a cold raw |
 | `update_frame` | set/clear pick/reject flags | **writes the user's catalog** (one undoable step) |
 | `create_pile` / `update_pile` / `delete_pile` | make a stack from frames; add, remove, merge stacks, rename; dissolve one (photos untouched) | **writes** (each call one undoable step) |
 | `list_history` | see recent library changes, who made them, applied or undone; with `collection_id` + `filename`, one photo's Develop edits | fast |
@@ -94,7 +94,11 @@ Tags only exist after the collection has been opened in the app once.
    subject shows it at 100%, and your eyes outrank the grade.
 4. **Render.** `render_frames {collection_id, filenames, out_dir, long_edge}`,
    plus `min_score` only when step 3's histogram says the grades mean something
-   for this shoot. Report skipped frames to the user; don't drop silently.
+   for this shoot. Report skipped frames to the user; don't drop silently. The
+   JPEGs are the camera's own rendition, without the user's Develop edits or
+   crops; if they will be shared, check each pick with `list_history`
+   (`collection_id` + `filename`) and tell the user which ones have Develop
+   history.
 
 **Respect the user's culling.** Existing picks and rejects are drawn on sheets
 and listed by `list_frames`; the user's judgement outranks a score. Only call
