@@ -1040,6 +1040,31 @@
         `openGrouping=${openGrouping}`);
       inflightScans.delete(reentry.path);
       groupingsCache.delete(reentry.path);
+
+      // The same, with no piles known yet: the scan that ends later belongs to the
+      // EARLIER visit, and it must open the pile the later visit asked for (#491).
+      removeLoupe();
+      openGrouping = null;
+      const slow = { path: "E:/Photography/PF", name: "PF", count: 2 };
+      window.__SL_CANNED.library_open = [];
+      let finishScan;
+      Object.defineProperty(window.__SL_CANNED, "library_scan_progress", {
+        configurable: true,
+        enumerable: true,
+        get: () => new Promise((r) => { finishScan = r; }),
+      });
+      const firstVisit = enterCollection(slow); // not awaited: its scan is running
+      await wait(40);
+      ok("the first visit's scan is running", inflightScans.has(slow.path));
+      await enterCollection(slow, "b.cr3"); // back again, asking for b's pile
+      ok("nothing to open yet: the grid", !document.querySelector(".stack-loupe"));
+      finishScan([g]);
+      await firstVisit;
+      await wait(50);
+      ok("when the scan ends, the pile asked for later opens", !!document.querySelector(".stack-loupe") && openGrouping === "k-pile",
+        `loupe=${!!document.querySelector(".stack-loupe")} openGrouping=${openGrouping}`);
+      inflightScans.delete(slow.path);
+      groupingsCache.delete(slow.path);
     } finally {
       expandStack = saved.expand;
       removeLoupe();
