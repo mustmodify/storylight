@@ -1,6 +1,6 @@
 # Per-photo background scheduling
 
-**Status:** v1 (2026-09-05), planner, for the Code Reviewer and JW. Plan for
+**Status:** v1.1 (2026-09-05; v1 plus the Code Reviewer's three notes), planner, for the Code Reviewer and JW. Plan for
 audit theme 4 ("background work is planned per collection, not per photo") and
 the top speed items of the Code Reviewer's themes draft
 (`storylight-wt/_notes/themes-and-sequencing.md`, Part 2 items 3, 4, 5; items
@@ -141,9 +141,13 @@ loop {
 }
 ```
 
-Worker count = today's `chore_pool` size (cores/2−1), one of which is reserved
-for `Open`/`Action` lanes so a burst of `Collection` work never occupies every
-worker when the user opens a stack (the "action lane" of task-system §7).
+Worker count = `max(2, cores/2−1)` (today's `chore_pool` size is cores/2−1,
+which is 1 on a 4-core machine). When there are **2 or more** workers, one is
+reserved for the `Open`/`Action` lanes so a burst of `Collection` work never
+occupies every worker when the user opens a stack (the "action lane" of
+task-system §7). With exactly 2 workers that is one for each; the reservation
+is never applied to a single worker, since it would leave nothing for the
+collection.
 
 `analysis::measure` changes per #270: read the record **before** `Claim::take`
 and return when it already satisfies `want`; take the `Claim` only when a
@@ -205,6 +209,21 @@ demand, through `Lane::Action` — the wait is one decode + one detection at
 normal priority (≈0.8 s cold, 0 warm), never "behind the chore". Recommended
 (§9 Q1).
 
+**Why direct `push` and not a bus request.** JW's order of preference for how
+work is sent is (a) send and forget, (b) direct message and forget, (c)
+anything that waits (docs/DECISIONS-TO-REVIEW.md; CONTRIBUTING §6b). `push` is
+(b): an in-process, non-blocking call that drops a job on a queue and returns;
+no thread waits on it, and the result arrives later as the per-pile broadcast,
+which is (a). It is not a bus `request` because the queue is a single in-process
+owner with no second subscriber possible, and a bus hop would add a copy of the
+job and a topic for no decoupling gain. `push_and_wait` is the one place with a
+wait, and it is an `await` on a oneshot the sink fires: the caller's thread is
+released, nothing polls, and the wait is exactly the work the user asked for (an
+action by definition waits for its own answer). If JW prefers the enqueue itself
+to be a message, `work/enqueue {photo, want, lane}` as a send-and-forget bus
+request with one receiver is a mechanical swap behind the same `WorkQueue`;
+§9 Q5.
+
 ### 3.7 Attention changes mid-pass
 
 `attention/set` → `queue.reprioritise(rank_of)`. Jobs for the collection you
@@ -244,7 +263,7 @@ collection, open/close drawer, scroll (debounced), Develop open/close.
 1. `pop_serves_lanes_in_order_and_capture_order_within_a_lane`.
 2. `pushing_a_queued_photo_merges_wants_and_keeps_the_better_lane`.
 3. `reprioritise_moves_a_left_collection_behind_the_open_one` — queue A's 100 jobs at Collection, attention moves to B, push B's 100: B's are all served before A's remaining.
-4. `one_worker_is_reserved_for_open_and_action_lanes` — with N workers busy on Collection jobs, an Open job starts before any of them finish (fake measure that blocks on a latch).
+4. `one_worker_is_reserved_for_open_and_action_lanes` — with N ≥ 2 workers busy on Collection jobs, an Open job starts before any of them finish (fake measure that blocks on a latch); with 2 workers the Collection lane still gets one; the pool is never built with fewer than 2.
 5. `gate_item_parks_between_items_at_red_and_resumes` — a fake band source flips to red after job 3: job 4 does not start until it clears; a `Lane::Action` job does start.
 6. `push_and_wait_returns_at_once_when_the_record_already_answers`.
 7. `sink_publishes_a_pile_when_its_last_frame_finishes_and_the_collection_at_the_end`.
@@ -256,10 +275,12 @@ ui-smoke: `attention/set is published on drawer open with the open stack's frame
 
 ## 6. Phases (each lands alone)
 
-**Phase A — cheap and visible (1 day).** #223's first fix: `Spec.total =
-files.len()` and per-frame `tasks::progress` for quality, stats, EXIF;
-`gate_item` called inside today's `par_iter` loops (closes #381 without the
-queue); `measure` reads before `Claim` (#270 half). No new architecture.
+**Phase A — cheap and visible (1 day). Can start now: needs no decision from
+JW.** #223's first fix: `Spec.total = files.len()` and per-frame
+`tasks::progress` for quality, stats, EXIF; `gate_item` called inside today's
+`par_iter` loops (closes #381 without the queue); `measure` reads before
+`Claim` (#270 half). No new architecture. Tests: test 5's gate behaviour
+against a fake band source, and `measure_reads_the_record_before_taking_the_claim`.
 
 **Phase B — the queue for the three chores (3–4 days).** `work.rs`, workers,
 attention, sink with per-pile publish and batched catalog writes, the UI
@@ -340,3 +361,6 @@ measured before changing it.
   but C depends on WP2 (capture-time epoch) and touches the live partials.
   [B first: it lands the queue with three simple chores and proves the lanes;
   C reuses it]
+- **Q5.** Enqueue as a direct in-process call (`queue.push`, preference (b)) or
+  as a send-and-forget bus request `work/enqueue` with one receiver (§3.6)?
+  [direct call; the bus adds a hop without a second subscriber to serve]
