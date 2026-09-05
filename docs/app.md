@@ -382,9 +382,10 @@ drag or reset action at a time, kept per photo for the life of the app
 session — leave a photo and come back and its history is still there — but
 not persisted across a restart (the catalog stores only the latest edit per
 photo, not a history; see @TODO.md). Sliders use a power-curve position
-mapping (gamma 2, auto-applied when a slider's default sits at the centre of
-a symmetric range or one edge of a one-sided one), not a linear one: fine
-control near the default, coarse near the extremes.
+mapping, not a linear one: fine control near the default, coarse near the
+extremes. It is applied when a slider's default sits at the centre of a
+symmetric range (gamma 1.32: the middle half of the travel reaches about 40% of
+the range) or at one edge of a one-sided one (gamma 2).
 
 Opening an image from a grouping keeps a back-link: `← grouping`, `‹ n of m ›`,
 arrow keys to step, Esc to return. Develop is entered this way, or from a
