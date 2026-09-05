@@ -57,10 +57,15 @@ Workflow:
    preview JPEG embedded in the raw file, or the file itself for a JPEG, PNG or
    TIFF). It **ignores the user's Develop edits** (for example exposure, white
    balance, noise reduction, their own rotation or straightening) **and their
-   crop**. So before you render, ask the user whether the picks were edited in
-   Develop. If they were, the album would show the unedited, uncropped camera
-   versions; tell them so and let them decide before anything is published. An
-   export that applies the edits is not built yet.
+   crop**. So before you render for anything that will be shared, check the
+   picks for Develop edits: `list_history` with `collection_id` and `filename`
+   gives one photo's Develop history (its slider and crop gestures), so call it
+   for each pick. It is a log, so a photo whose edits were later undone or reset
+   can still list entries, and an empty list is good evidence, not proof. If any
+   pick has entries, tell the user which ones and that `render_frames` will
+   export them unedited and uncropped, and let them decide before anything is
+   published. Ask the user instead only if the check cannot be made. An export
+   that applies the edits is not built yet.
 
 **Groupings.** Storylight's piles are real sub-scenes of the shoot. They are a
 natural source of album sections (one section per pile, or "the best of each
