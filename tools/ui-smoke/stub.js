@@ -111,6 +111,24 @@ const CANNED = {
   },
 };
 
+// The dev tab's read (devtools.rs `overview`). A check can set
+// window.__SL_DEV_OVERVIEW = (args) => value | Promise to script the replies.
+CANNED.dev_overview = {
+  store: "C:/Users/jw/storylight/.git/storylight-dev.sqlite",
+  status: [{ id: 1, agent: "Todos 1", text: "<img src=x onerror=window.__XSS=1>", at: "2026-10-09 09:00" }],
+  todos: [
+    { id: 7, status: "open", title: "<img src=x onerror=window.__XSS=1>", section: "S <b>", text: "full <script>window.__XSS=1<\/script>" },
+    { id: 8, status: "claimed by A (claim 3)", title: "Eight", section: "S", text: "Eight\nmore" },
+  ],
+  counts: { open: 1, claimed: 1, done: 5, dropped: 2 },
+  claims: [{ id: 3, todo_id: 8, agent: "A", branch: "wt/a", worktree: "C:/wt/a", state: "active", at: "2026-10-09 09:00", ended: null, title: "Eight" }],
+  leases: [{ id: 2, agent: "A", worktree: "C:/wt/a", command: "cargo test", estimate_min: 5, state: "holding", at: "x", expires: "y", ended: null, lapsed: true }],
+  schema_claims: [{ number: 15, agent: "A", todo_id: null, state: "claimed", at: "x" }],
+  schema_version: 14,
+  max_builds: 1,
+};
+window.__SL_CANNED = CANNED;
+
 window.__TAURI__ = {
   core: {
     invoke(cmd, args) {
@@ -133,6 +151,9 @@ window.__TAURI__ = {
           );
         }
         return Promise.resolve(args.id);
+      }
+      if (cmd === "dev_overview" && window.__SL_DEV_OVERVIEW) {
+        try { return Promise.resolve(window.__SL_DEV_OVERVIEW(args)); } catch (e) { return Promise.reject(e); }
       }
       return Promise.resolve(
         Object.prototype.hasOwnProperty.call(CANNED, cmd) ? CANNED[cmd] : null
