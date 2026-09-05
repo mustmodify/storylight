@@ -1991,6 +1991,10 @@ function updateCovers() {
     card.innerHTML = groupingInnerHtml(g);
     wireGrouping(g);
   });
+  // The rebuilt cards have no flag badge: put the counts (and the flag filter)
+  // back, or every ranking reply makes the picks and rejects look lost (#217).
+  paintGridFlags();
+  applyFlagFilter();
 }
 
 // If a drawer is open, rebuild its frame panel best-first — ranks may have

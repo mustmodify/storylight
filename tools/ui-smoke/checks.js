@@ -632,6 +632,36 @@
     }
   });
 
+  // --- pick/reject counts survive a cover repaint (#217) -----------------
+  // library_quality replies (and the raw check's quality/stale) repaint every
+  // card's cover; that used to rebuild the card without its flag badge.
+  section("flag counts survive a cover repaint", () => {
+    const body = document.getElementById("library-body");
+    const saved = { html: body.innerHTML, groupings, flagMap, qualityScores, coll: openCollection };
+    try {
+      const g = {
+        key: "k1", count: 3, seed: 1,
+        frames: ["a", "b", "c"].map((n) => ({ filename: `${n}.cr3`, path: `E:/x/${n}.cr3` })),
+      };
+      openCollection = { path: "E:/x", name: "x" };
+      groupings = [g];
+      flagMap = { "e:/x/a.cr3": 1, "e:/x/b.cr3": -1 };
+      qualityScores = { "e:/x/a.cr3": { score: 1 } };
+      body.innerHTML = groupingCardHtml(g);
+      paintGridFlags();
+      const badge = () => body.querySelector(".stack-flags")?.textContent || "";
+      ok("the card shows its pick and reject counts", badge().includes("⚑1") && badge().includes("✕1"), badge());
+      refreshRanking("E:/x");
+      ok("...and still does after the covers are repainted", badge().includes("⚑1") && badge().includes("✕1"), badge());
+    } finally {
+      body.innerHTML = saved.html;
+      groupings = saved.groupings;
+      flagMap = saved.flagMap;
+      qualityScores = saved.qualityScores;
+      openCollection = saved.coll;
+    }
+  });
+
   section("library undo", () => {
     const before = sent("history/undo").length;
     stepLibraryHistory(false);
