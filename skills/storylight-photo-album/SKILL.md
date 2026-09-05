@@ -51,7 +51,9 @@ Workflow:
    misreading the scene - skip `min_score` and look at the frames yourself
    (`get_sheet` with their filenames). Otherwise ~2.0 (a C) is a sensible bar. It reports
    what it skipped and why; tell the user rather than silently dropping a frame
-   they asked for.
+   they asked for. A frame whose source is smaller than `long_edge` is never
+   enlarged: it is written at its own size and the reply names it with that
+   size, so say so to the user rather than presenting it as 2048 px.
 
    **`render_frames` exports the camera's own rendition** of each frame (the
    preview JPEG embedded in the raw file, or the file itself for a JPEG, PNG or

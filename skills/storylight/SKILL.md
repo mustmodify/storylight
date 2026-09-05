@@ -94,9 +94,11 @@ Tags only exist after the collection has been opened in the app once.
    subject shows it at 100%, and your eyes outrank the grade.
 4. **Render.** `render_frames {collection_id, filenames, out_dir, long_edge}`,
    plus `min_score` only when step 3's histogram says the grades mean something
-   for this shoot. Report skipped frames to the user; don't drop silently. The
-   JPEGs are the camera's own rendition, without the user's Develop edits or
-   crops; if they will be shared, check each pick with `list_history`
+   for this shoot. Report skipped frames to the user; don't drop silently. A
+   frame whose source is smaller than `long_edge` is never enlarged: it is
+   written at its own size and the reply names it with that size; tell the
+   user. The JPEGs are the camera's own rendition, without the user's Develop
+   edits or crops; if they will be shared, check each pick with `list_history`
    (`collection_id` + `filename`) and tell the user which ones have Develop
    history.
 

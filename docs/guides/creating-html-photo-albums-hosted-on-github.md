@@ -37,8 +37,10 @@ it once — that is what Storylight is for — then:
 
 - **`render_frames`** writes orientation-corrected JPEGs to a folder (the raw's
   embedded preview). **2048 px on the long edge** (its default) is crisp on
-  screen; a 40–50 photo album lands well under 15 MB, which Pages serves
-  happily.
+  screen wherever the source preview is at least that big; a 40–50 photo album
+  lands well under 15 MB, which Pages serves happily. A photo is never
+  enlarged: a source smaller than `long_edge` is written at its own size, and
+  the reply names it with that size.
 - **`render_frames` exports the camera's own rendition, not the person's
   edits.** It ignores the person's Develop edits (for example exposure, white
   balance, noise reduction, their own rotation or straightening) and their
@@ -152,7 +154,7 @@ an Open Graph card. Get this right or the link shows as bare text.
 
 ## Quick checklist
 
-- [ ] Photos exported with `render_frames` (2048 px, `min_score` set); held-back frames reported
+- [ ] Photos exported with `render_frames` (2048 px, `min_score` set); held-back frames and frames written below 2048 px (a small source is never enlarged) reported
 - [ ] Checked the picks for Develop edits with `list_history` (`render_frames` ignores edits and crops)
 - [ ] Near-duplicates culled; captions written
 - [ ] Content is static HTML; JS only for lightbox/animations; `[hidden]` reset present

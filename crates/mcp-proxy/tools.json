@@ -270,7 +270,7 @@
         },
         "long_edge": {
           "type": "integer",
-          "description": "Longest-edge pixels of each output (default 2048)."
+          "description": "Longest-edge pixels of each output (default 2048). Never upscales past the source: a frame whose source is smaller is written at its own size, and the reply names it with that size."
         },
         "out_dir": {
           "type": "string",
