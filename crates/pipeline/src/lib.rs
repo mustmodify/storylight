@@ -2750,6 +2750,8 @@ pub fn demosaic_half_with(
 mod tests {
     use super::*;
 
+    mod slider_strips;
+
     // --- highlight reconstruction (the magenta-sky fix) ---------------------
     // Synthetic: exercise `reconstruct_highlights` directly, no raw file needed.
     // The `live-tests/` suite runs the same logic on real blown CR3/CR2 frames.
@@ -2884,6 +2886,12 @@ mod tests {
         assert!(err.is_none(), "display pipeline failed validation: {err:?}");
     }
 
+    // Float positions in the Params uniform that the tests set:
+    // `Viewport::write_params` packs the fields in the order the `Params`
+    // struct in pipeline_common.wgsl declares them, four to a row.
+    const P_EXPOSURE: usize = 0;
+    const P_CONTRAST: usize = 1;
+
     /// Render the real display pipeline offscreen over a `w`×`h` grey image
     /// (one value per pixel), at 1:1, with every edit neutral except
     /// `sharpen` (amount, radius u, radius v, masking). Returns the linear
@@ -2932,6 +2940,27 @@ mod tests {
         flags: i32,
         ev: f32,
     ) -> Vec<[f32; 3]> {
+        render_rgb_with(device, queue, rgb, w, h, sharpen, flags, &[(P_EXPOSURE, ev)])
+    }
+
+    /// [`render_rgb_flags`] with any Params floats set: `overrides` are
+    /// (float index, value) pairs written over the neutral Params, by the
+    /// `P_*` positions above. The source is a single mip level, so Texture
+    /// and Clarity do nothing here, Dehaze loses its local-contrast part (its
+    /// veil removal and haze blend still run), and Encrisp's atmosphere and
+    /// dark-channel estimates, which read blurred mip levels, come back as the
+    /// pixel itself, so its pictures do not match the app.
+    #[allow(clippy::too_many_arguments)]
+    fn render_rgb_with(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        rgb: &[[f32; 3]],
+        w: u32,
+        h: u32,
+        sharpen: [f32; 4],
+        flags: i32,
+        overrides: &[(usize, f32)],
+    ) -> Vec<[f32; 3]> {
         let format = wgpu::TextureFormat::Rgba16Float;
         let (layout, pipeline) = display_pipeline(device, format);
         let texture = |label, usage| {
@@ -2976,13 +3005,15 @@ mod tests {
 
         // Neutral Params, row by row as in pipeline_common.wgsl.
         let mut p = [0.0f32; PARAMS_FLOATS];
-        p[0] = ev; // exposure
         p[2..4].copy_from_slice(&[1.0, 1.0]); // letterbox scale: fill
         p[4] = 1.0; // orientation 1
         p[28..32].copy_from_slice(&[0.0, 0.0, 1.0, 1.0]); // crop: whole frame
         p[32..36].copy_from_slice(&[1.0, 0.0, w as f32 / h as f32, flags as f32]); // geom: no straighten
         p[36..40].copy_from_slice(&[0.0, 0.0, 1.0, 1.0]); // view: whole frame
         p[56..60].copy_from_slice(&sharpen);
+        for &(index, value) in overrides {
+            p[index] = value;
+        }
         let params = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("test-params"),
             size: (PARAMS_FLOATS * 4) as u64,
