@@ -1779,6 +1779,15 @@ fn main() {
                     s.render.send(render::Msg::Quit);
                 }
             }
+            // A move waiting for an earlier move out of the same folder has not
+            // started, so no photo is at risk; but it will not happen, and the
+            // person who asked should be able to find that out.
+            if let tauri::RunEvent::Exit = event {
+                let n = library_cmds::queued_moves();
+                if n > 0 {
+                    applog::warn("sys", &format!("exit dropped {n} queued move(s) to a new collection that had not started"));
+                }
+            }
             // Flush pending sidecars, then rotate the catalog backup, on
             // clean exit (bak1 newest … bak3).
             if let tauri::RunEvent::Exit = event {
