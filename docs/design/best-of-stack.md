@@ -220,12 +220,20 @@ productionization step.
   and fills the cards behind it with a time-spread sample (variety); true
   embedding-based diversity is a later refinement.
 - **Auto-reject trash (new):** a frame that is just trash — e.g. `_T1A8206`,
-  sharpness sub-score 0.0, acceptability `score` = F(0) — is **auto-rejected** (the
-  X state), reversibly. Trash = the existing acceptability `score` rounding to
-  **0 / F** (the "probably too soft to use" band); only frames the user hasn't
-  already flagged; U/clear undoes it; surfaced, never silent. *Designed, not built
-  tonight* — it mutates flags + XMP, so it shouldn't run blind/untested; it hooks
-  into the ranking-apply path via the bus (below), once per pile.
+  sharpness sub-score 0.0, `soft` issue = F(0) — is **auto-rejected** (the
+  X state), reversibly. Trash = the `soft` issue at **0 / F** (the "probably
+  too soft to use" band), **never** the acceptability `score`: that is the
+  lowest of *all* issues, so a sharp frame with a badly blown sky, a very dark
+  face or a blink can also be F, and none of those is trash. Only frames the
+  user hasn't already flagged; U/clear undoes it; surfaced, never silent.
+  *Designed, not built* — it mutates flags + XMP, so it shouldn't run
+  blind/untested; it hooks into the ranking-apply path via the bus (below),
+  once per pile.
+  **Open for JW:** even the `soft` F is unreliable until #69 is solved (fog,
+  sky, shallow depth of field and shots through a crowd can grade F while
+  looking fine). Hold the auto-reject until then, or limit it to frames soft
+  relative to the rest of their pile? The trigger above is subject to that
+  answer.
 
 ## Architecture: bus-triggered ranking (JW's direction)
 
@@ -254,7 +262,10 @@ subscriber that re-ranks on pile-update events (today the UI re-renders covers
 from cached scores after an edit, which is enough since frame scores don't change
 on merge/split), and **auto-reject trash** folded into the same message.
 
-## Remaining open question
+## Remaining open questions
 
 - **Badge.** Keep the min-issue "acceptability" badge as-is, also show the
   composite `rank_score`, or fold them into one number? (Left as-is for v1.)
+- **Auto-reject trigger.** Hold the (unbuilt) auto-reject until #69 is solved,
+  or limit it to frames soft relative to the rest of their pile? Either way it
+  must not look at the acceptability score (see "Auto-reject trash" above).
