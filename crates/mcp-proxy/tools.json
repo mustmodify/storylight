@@ -521,7 +521,7 @@
       "properties": {
         "text": { "type": "string", "description": "Title line, then any detail." },
         "section": { "type": "string", "description": "Which area, e.g. 'MCP', 'Library / grouping', 'Develop / pipeline' (dev_list_todo shows the existing ones)." },
-        "priority": { "type": "string", "description": "critical, high, med or low. Optional; \"\" means none." }
+        "priority": { "type": "string", "description": "critical, high, med or low. Optional: left out, it is taken from a leading CRITICAL:/HIGH:/MED:/LOW: in the text, else none; \"\" means none even then." }
       },
       "required": ["text"],
       "additionalProperties": false
