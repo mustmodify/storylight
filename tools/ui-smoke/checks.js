@@ -1586,7 +1586,7 @@
       ok("...and the nav follows it", ($("info-card").textContent || "").includes("12 of 30"), ($("info-card").textContent || "").slice(0, 160));
       await wait(40);
       ok("...but opens nothing while the key is still repeating", opens() === n1, String(opens() - n1));
-      await wait(400);
+      await wait(260);
       ok("when it settles, only the frame it stopped on is opened", opens() === n1 + 1 && currentDevelopPath === frames[11].path,
         `${opens() - n1} ${currentDevelopPath}`);
 
@@ -1594,7 +1594,7 @@
       key(false); // a fresh press while a held step is waiting
       await wait(40);
       ok("a plain press during a held run opens at once and cancels the wait", currentDevelopPath === frames[13].path && opens() === n1 + 2, `${currentDevelopPath} ${opens() - n1}`);
-      await wait(400);
+      await wait(260);
       ok("...and nothing opens later for the cancelled step", opens() === n1 + 2, String(opens() - n1));
       developContext = savedCtx;
       currentDevelopPath = savedPath;
