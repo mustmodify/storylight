@@ -1728,10 +1728,8 @@ mod tests {
         (res["content"][0]["text"].as_str().unwrap_or("").to_string(), res["isError"] == json!(true))
     }
 
-    /// #216: the catalog keys flags by canonical path (lowercase, forward
-    /// slashes); the tools built their lookup key from a `read_dir` path, which on
-    /// Windows mixes separators, so every frame read as unflagged and Claude could
-    /// re-cull frames already rejected.
+    /// Flags are found whatever the spelling of the frame's path: separators,
+    /// case, a sheet that mixes folders.
     #[test]
     fn flags_show_in_the_listing_the_metrics_and_the_sheet_whatever_the_path_spelling() {
         let root = std::env::temp_dir().join(format!("sl-mcp-flags-{}", std::process::id()));
