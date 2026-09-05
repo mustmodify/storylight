@@ -1609,6 +1609,29 @@
       delete window.__SL_PEEK;
     }
 
+    // --- one collection, however its path is spelled (#214) ---------------------
+    // Import hands over a backslashed keep-case path, Home a lowercase canonical
+    // one, the Library root a forward-slash keep-case one. The UI's maps compared
+    // raw strings, so the second spelling missed the first's running scan (and
+    // started another) and its cached piles.
+    try {
+      const calls = (cmd) => window.__SL_CALLS.filter((c) => c.cmd === cmd);
+      const g = { key: "k-sp", uuid: "u-sp", count: 1, seed: 1, name: "P", frames: [{ filename: "a.cr3", path: "E:/Photography/Spell/a.cr3" }] };
+      groupingsCache.set("E:\\Photography\\Spell", [g]);
+      ok("a cached pile is found under another spelling of the path", (groupingsCache.get("e:/photography/spell") || []).length === 1);
+      inflightScans.set("E:\\Photography\\Spell", 41);
+      ok("a running scan is found under another spelling", inflightScans.get("e:/photography/spell/") === 41 || inflightScans.get("E:/Photography/Spell") === 41);
+      const savedColl = openCollection;
+      const scans = calls("library_scan_progress").length;
+      await enterCollection({ path: "e:/photography/spell", name: "Spell", count: 1 });
+      ok("entering it by another spelling re-adopts the running scan instead of starting a second", calls("library_scan_progress").length === scans, String(calls("library_scan_progress").length - scans));
+      inflightScans.delete("E:/Photography/Spell");
+      groupingsCache.delete("e:/photography/spell");
+      openCollection = savedColl;
+    } catch (e) {
+      results.push({ name: "path spellings (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
     // --- a first open that fails, then a profile pick that works (#251 review) --
     // developPictureReady stays false after a failed open; a later open that does
     // draw must set it, or every slider change after it would go unrendered.
