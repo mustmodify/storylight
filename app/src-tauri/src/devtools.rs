@@ -2093,4 +2093,20 @@ mod tests {
         let v = overview(&w.ctx.catalog, "all", "zzq").unwrap();
         assert_eq!(ids(&v), vec![todo], "the same .git/storylight-dev.sqlite as the MCP tools: {v}");
     }
+
+    #[test]
+    fn overview_reads_while_another_connection_holds_the_store_open() {
+        let w = World::new("ov-wal");
+        w.new_todo("zzq first");
+        // A builder's connection, open and mid-session: its newest write sits in
+        // the WAL, not yet in the main file.
+        let db = resolve(&settings(&w.ctx.catalog)).unwrap().db;
+        let writer = open(&db).unwrap();
+        writer
+            .execute("INSERT INTO todos(text, section, created_at, updated_at) VALUES ('zzq second', '', 1, 1)", [])
+            .unwrap();
+        let v = overview(&w.ctx.catalog, "all", "zzq").unwrap();
+        assert_eq!(v["todos"].as_array().unwrap().len(), 2, "the read sees the writer's commit: {v}");
+        drop(writer);
+    }
 }
