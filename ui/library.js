@@ -3150,14 +3150,14 @@ async function openInDevelop(path, grouping) {
       index: Math.max(0, grouping.frames.findIndex((f) => f.path === path)),
     };
   } else {
-    // A photo opened on its own (a Home filler): its own one-frame context. Left
-    // as it was, it opened under the previous pile: the wrong title, Info card,
-    // arrows, decode-ahead, Esc target and Analysis photo (#212).
+    // A photo opened on its own gets its own one-frame context: its title, Info
+    // card, arrows, decode-ahead, Esc target and Analysis photo all refer to it
+    // (#212).
     developContext = {
       collection: null,
       key: null,
       title: "This photo",
-      frames: [{ path, filename: path.split(/[\/]/).pop() }],
+      frames: [{ path, filename: path.split(/[\\/]/).pop() }],
       index: 0,
       home: true, // it came from Home, so Esc and Back go back there
     };
