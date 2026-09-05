@@ -76,3 +76,11 @@ fails every time someone renames a class.
 Make it fail first. A check that has never been seen to fail is not a check —
 the suite here was verified by breaking `effectiveEdit` and confirming that
 exactly one assertion, the right one, went red.
+
+Two shapes of check. A synchronous one goes in a `section("name", () => { ... })`.
+A check that has to `await` (a command's reply, a timer) goes in a `try { ... }`
+block in the awaited part of `checks.js`, where `await wait(...)` works. Do not
+pass `section()` an `async` body: it does not await one, so checks after its
+first `await` are not counted before the results are reported, and an error
+there is an unhandled rejection rather than a FAIL. `section()` reports a FAIL
+for an async body.

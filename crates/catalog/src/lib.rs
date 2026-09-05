@@ -1674,19 +1674,29 @@ impl Catalog {
 
     // ------------------------------------------------------ image metadata (v8)
 
-    /// Every image the catalog knows under a collection folder, with its stored
-    /// capture time. The Load pass fills `captured_at`; an image with `None` has
-    /// not been loaded yet. Keyed by path prefix, so it includes rows whose
+    /// Every image the catalog knows directly in a collection folder (not in its
+    /// subfolders, which are collections of their own), with its stored capture
+    /// time. `captured_at` comes from the grouping scan's file-mtime guess
+    /// (`load_images`, via `persist_and_read`) and is replaced by the real EXIF
+    /// time once the EXIF pass has stored it (`set_exif_rows`); `None` means
+    /// neither has run for that image. Keyed by path prefix, so it includes rows whose
     /// `collection_id` was never linked (e.g. flagged before the first load).
     pub fn images_of(&self, collection_path: &str) -> Result<Vec<StoredImage>> {
         let prefix = pathkey::dir_prefix(collection_path);
+        let Some(upper) = prefix_upper(&prefix) else {
+            return Ok(Vec::new());
+        };
         let conn = self.reader();
+        // The folder's own photos only: a sargable range on the UNIQUE(path)
+        // index, then no further `/` in what follows the prefix. (A subfolder
+        // is its own collection, and its photos are not tiles of this one.)
         let mut st = conn.prepare(
             "SELECT path, filename, captured_at FROM photos
-             WHERE substr(lower(path), 1, length(?1)) = ?1",
+             WHERE path >= ?1 AND path < ?2 AND instr(substr(path, ?3), '/') = 0",
         )?;
         let rows = st
-            .query_map([prefix.as_str()], |r| {
+            // substr counts characters, not bytes.
+            .query_map(params![prefix.as_str(), &upper, prefix.as_str().chars().count() as i64 + 1], |r| {
                 Ok(StoredImage { path: r.get(0)?, filename: r.get(1)?, captured_at: r.get(2)? })
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
