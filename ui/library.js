@@ -3324,6 +3324,8 @@ function backToCollection() {
 
 async function stepDevelop(delta) {
   if (!developContext) return;
+  clearTimeout(heldStepTimer); // a step now supersedes a held key's pending open
+  heldStepTimer = null;
   const next = developContext.index + delta;
   if (next < 0 || next >= developContext.frames.length) return;
   developContext.index = next;
@@ -3331,6 +3333,29 @@ async function stepDevelop(delta) {
   invoke("record_recent_photo", { path: frame.path }).catch(() => {});
   renderDevelopNav();
   await loadDevelopPhoto(frame.path);
+}
+
+/// A held arrow key (a key repeat): the position and the nav move at once, but
+/// the frame is opened only when the key has been quiet for HELD_STEP_MS. Every
+/// repeat used to start its own full raw decode, and a decode that has started
+/// is never stopped, so a second of holding queued a few dozen of them (#227).
+const HELD_STEP_MS = 150;
+let heldStepTimer = null;
+function stepDevelopHeld(delta) {
+  if (!developContext) return;
+  const next = developContext.index + delta;
+  if (next < 0 || next >= developContext.frames.length) return;
+  developContext.index = next;
+  renderDevelopNav();
+  clearTimeout(heldStepTimer);
+  heldStepTimer = setTimeout(() => {
+    heldStepTimer = null;
+    if (!developContext) return;
+    const frame = developContext.frames[developContext.index];
+    if (!frame || frame.path === currentDevelopPath) return;
+    invoke("record_recent_photo", { path: frame.path }).catch(() => {});
+    loadDevelopPhoto(frame.path);
+  }, HELD_STEP_MS);
 }
 
 /// Decode-ahead (#128): ask the backend to background-decode the frames on
@@ -3366,8 +3391,9 @@ document.addEventListener("mouseover", (e) => {
 window.addEventListener("keydown", (e) => {
   if (!views.develop.classList.contains("active") || !developContext) return;
   if (e.target.matches("input, textarea")) return;
-  if (e.key === "ArrowLeft") { e.preventDefault(); stepDevelop(-1); }
-  else if (e.key === "ArrowRight") { e.preventDefault(); stepDevelop(1); }
+  const step = e.repeat ? stepDevelopHeld : stepDevelop;
+  if (e.key === "ArrowLeft") { e.preventDefault(); step(-1); }
+  else if (e.key === "ArrowRight") { e.preventDefault(); step(1); }
   else if (e.key === "Escape") { e.preventDefault(); backToGrouping(); }
 });
 
