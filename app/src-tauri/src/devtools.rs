@@ -1672,6 +1672,9 @@ pub fn overview(cat: &Catalog, status: &str, query: &str, priority: &str) -> Res
     let posts = collect(&conn, "SELECT id, agent, text, at FROM status ORDER BY id DESC", [], |r| {
         Ok(json!({"id": r.get::<_, i64>(0)?, "agent": r.get::<_, String>(1)?, "text": r.get::<_, String>(2)?, "at": hhmm(r.get(3)?)}))
     })?;
+    let sections = collect(&conn, "SELECT name, note FROM sections ORDER BY name", [], |r| {
+        Ok(json!({"name": r.get::<_, String>(0)?, "note": r.get::<_, String>(1)?}))
+    })?;
     let t_now = now();
     let leases = collect(
         &conn,
@@ -1705,6 +1708,7 @@ pub fn overview(cat: &Catalog, status: &str, query: &str, priority: &str) -> Res
         "claims": claims,
         "leases": leases,
         "schema_claims": schema_claims,
+        "sections": sections,
         "schema_version": storylight_catalog::schema::CURRENT_VERSION,
         "max_builds": s.max_builds,
     }))
@@ -2536,5 +2540,28 @@ mod tests {
         let v = overview(&w.ctx.catalog, "all", "zzc", "").unwrap();
         let n = |k: &str| v[k].as_array().unwrap().len();
         assert_eq!((n("claims"), n("status"), n("leases"), n("schema_claims")), (350, 250, 60, 40), "nothing is cut: {}", v["store"]);
+    }
+
+    #[test]
+    fn overview_carries_the_section_notes() {
+        let w = World::new("ov-sections");
+        w.new_todo("zzn todo");
+        let db = resolve(&settings(&w.ctx.catalog)).unwrap().db;
+        let c = open(&db).unwrap();
+        c.execute("INSERT OR REPLACE INTO sections(name, note) VALUES ('zzn B', 'second note')", []).unwrap();
+        c.execute("INSERT OR REPLACE INTO sections(name, note) VALUES ('zzn A', 'first note')", []).unwrap();
+        let v = overview(&w.ctx.catalog, "all", "zzn", "").unwrap();
+        let named: Vec<(String, String)> = v["sections"]
+            .as_array()
+            .expect("the overview lists the sections")
+            .iter()
+            .filter(|s| s["name"].as_str().unwrap_or("").starts_with("zzn"))
+            .map(|s| (s["name"].as_str().unwrap().to_string(), s["note"].as_str().unwrap().to_string()))
+            .collect();
+        assert_eq!(
+            named,
+            vec![("zzn A".to_string(), "first note".to_string()), ("zzn B".to_string(), "second note".to_string())],
+            "every section note, by name"
+        );
     }
 }

@@ -910,6 +910,8 @@
       ok("claims, leases and schema numbers are listed",
         view.querySelectorAll("[data-claim]").length === 1 && view.querySelectorAll("[data-lease]").length === 1 && view.querySelectorAll("[data-schema]").length === 1);
       ok("a lapsed lease says so", /lapsed/i.test(view.querySelector("[data-lease]")?.textContent || ""));
+      ok("the section notes are listed", view.querySelectorAll("[data-section]").length === 1 && /note <img/.test(view.querySelector("[data-section]")?.textContent || ""),
+        view.querySelector("[data-section]")?.textContent);
 
       // Agent-written text is data: never markup.
       ok("markup in agent text is shown as text, not made into elements", view.querySelector("img") === null && view.querySelector("script") === null && view.querySelector("b") === null);
