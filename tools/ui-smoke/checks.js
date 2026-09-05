@@ -1374,6 +1374,104 @@
       Object.defineProperty(CANNED, "open_image", { configurable: true, enumerable: true, writable: true, value: CANNED_OPEN_REAL });
     }
 
+    // --- stepping A -> B -> A while A's save is still on its way (#251 review) ----
+    // A's edit changed, and flushDevelopSave sent it as the photo was left; the
+    // store has not taken it yet. A read of A in that gap sees the OLD edit, and
+    // must neither be kept nor put on the sliders when A is opened again: it would
+    // open saving, and the next nudge would save "old edit + nudge" over the edit
+    // just made.
+    try {
+      const calls = (cmd) => window.__SL_CALLS.filter((c) => c.cmd === cmd);
+      const real = CANNED_OPEN_REAL;
+      const heldOpens = [];
+      const heldSaves = [];
+      Object.defineProperty(CANNED, "open_image", {
+        configurable: true,
+        enumerable: true,
+        get: () => new Promise((resolve) => heldOpens.push(resolve)),
+      });
+      Object.defineProperty(CANNED, "develop_save", {
+        configurable: true,
+        enumerable: true,
+        get: () => new Promise((resolve) => heldSaves.push(resolve)),
+      });
+      const A = "E:/Photography/race-a.cr3";
+      const B = "E:/Photography/race-b.cr3";
+      window.__SL_PEEK = (a) => (a.path === A ? { exposure: 0.1 } : null); // A's OLD edit
+      const o1 = loadDevelopPhoto(A);
+      await wait(40);
+      heldOpens[0]({ ...real, edit: { exposure: 0.1 } });
+      await o1;
+      developState.exposure = 0.9; // the change that is about to be saved
+      saveDevelop();
+      const o2 = loadDevelopPhoto(B); // leaves A: its save goes out, and stays out
+      await wait(40);
+      ok("leaving A sends its save", calls("develop_save").some((c) => c.args.path === A && c.args.edit.exposure === 0.9));
+      const nA = calls("develop_peek").filter((c) => c.args.path === A).length;
+      prefetchEdits([A]); // what prefetchNeighbors does from B
+      await wait(40);
+      ok("A is not read while its save is on its way", calls("develop_peek").filter((c) => c.args.path === A).length === nA);
+      heldOpens[1]({ ...real, edit: null });
+      await o2;
+      const o3 = loadDevelopPhoto(A); // back to A before the save landed
+      await wait(40);
+      ok("A's old edit is not put on the sliders", developState.exposure !== 0.1 && developEditLoaded === false,
+        JSON.stringify([developState.exposure, developEditLoaded]));
+      heldOpens[2]({ ...real, edit: { exposure: 0.9 } });
+      await o3;
+      ok("the open reply carries A's new edit", developState.exposure === 0.9, String(developState.exposure));
+      heldSaves.forEach((r) => r(null));
+      await wait(20);
+      const nA2 = calls("develop_peek").filter((c) => c.args.path === A).length;
+      prefetchEdits([A]);
+      await wait(40);
+      ok("once the save has landed, A can be read again", calls("develop_peek").filter((c) => c.args.path === A).length === nA2 + 1);
+    } catch (e) {
+      results.push({ name: "step A-B-A during a save (threw)", pass: false, detail: String((e && e.stack) || e) });
+    } finally {
+      delete window.__SL_PEEK;
+      delete CANNED.develop_save;
+      Object.defineProperty(CANNED, "open_image", { configurable: true, enumerable: true, writable: true, value: CANNED_OPEN_REAL });
+    }
+
+    // --- a first open that fails, then a profile pick that works (#251 review) --
+    // developPictureReady stays false after a failed open; a later open that does
+    // draw must set it, or every slider change after it would go unrendered.
+    try {
+      const calls = (cmd) => window.__SL_CALLS.filter((c) => c.cmd === cmd);
+      const heldOpens = [];
+      Object.defineProperty(CANNED, "open_image", {
+        configurable: true,
+        enumerable: true,
+        get: () => new Promise((resolve, reject) => heldOpens.push({ resolve, reject })),
+      });
+      const F = "E:/Photography/failed-open.cr3";
+      window.__SL_PEEK = () => ({ exposure: 0.2 });
+      const opening = loadDevelopPhoto(F);
+      await wait(40);
+      heldOpens[0].reject("decode failed");
+      await opening;
+      const n0 = calls("set_params").length;
+      developState.exposure = 0.5;
+      await pushDevelop();
+      ok("after a failed open nothing is rendered (there is no picture)", calls("set_params").length === n0);
+      currentProfile = "Camera";
+      const picking = setProfile("Adobe Standard");
+      await wait(20);
+      heldOpens[1].resolve({ ...CANNED_OPEN_REAL, edit: { exposure: 0.5 } });
+      await picking;
+      const n1 = calls("set_params").length;
+      developState.exposure = 0.6;
+      await pushDevelop();
+      ok("a profile pick that draws makes the picture ready: later changes render", calls("set_params").length === n1 + 1,
+        String(calls("set_params").length - n1));
+    } catch (e) {
+      results.push({ name: "failed open then profile pick (threw)", pass: false, detail: String((e && e.stack) || e) });
+    } finally {
+      delete window.__SL_PEEK;
+      Object.defineProperty(CANNED, "open_image", { configurable: true, enumerable: true, writable: true, value: CANNED_OPEN_REAL });
+    }
+
     // --- the same gap, three more ways in -------------------------------------
     // Each opens B with a reply held back, does something in the gap, then
     // answers. open_image is put back in the finally.

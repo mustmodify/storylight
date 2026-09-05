@@ -3162,6 +3162,10 @@ async function openInDevelop(path, grouping) {
 /// caller has already set `developContext` and drawn the nav; this owns
 /// everything from banking the old photo's edits to decoding ahead.
 async function loadDevelopPhoto(path) {
+  // Anything read of the photo we are leaving is about to be out of date: its
+  // pending edit is sent below, and a read that lands before that save does would
+  // be kept (or already is) with the old edit.
+  if (currentDevelopPath) dropPeek(currentDevelopPath);
   flushDevelopSave(); // bank pending edits of the photo we're leaving
   currentDevelopPath = path;
   developEditLoaded = false; // nothing is saved for `path` until its edit is applied
@@ -3173,7 +3177,10 @@ async function loadDevelopPhoto(path) {
   // without waiting for the decode (#251). If it never answers, the open reply
   // still carries the edit, as it always did.
   const t0 = performance.now();
-  peekEdit(path)
+  // A save of this very photo still on its way (arrowed away and back): the store
+  // would answer with the edit from before it. Skip the early read; the open
+  // reply carries the edit, as it did before the early read existed.
+  (writePending(path) ? Promise.reject(new Error("a save of this photo is in flight")) : peekEdit(path))
     .then((edit) => {
       if (path === currentDevelopPath && !developEditLoaded) {
         applyPeekedEdit(edit);
