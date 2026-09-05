@@ -1514,6 +1514,9 @@
       ok("the Info card names the filler, not the pile's frame", ($("info-card").textContent || "").includes("filler-900.cr3") && !($("info-card").textContent || "").includes("pa-1.cr3"),
         ($("info-card").textContent || "").slice(0, 120));
       ok("Analysis measures the filler", analysisFrame() && analysisFrame().path === filler);
+      await openInDevelop("E:\\Photography\\filler-backslash.cr3"); // a backslash spelling
+      ok("the filename is the last part of a backslash path too", developContext.frames[0].filename === "filler-backslash.cr3", developContext.frames[0].filename);
+      await openInDevelop(filler);
       const opens = calls("open_image").length;
       await stepDevelop(1);
       ok("an arrow has nowhere to go from a single photo", calls("open_image").length === opens && currentDevelopPath === filler);
