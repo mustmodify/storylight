@@ -2606,7 +2606,11 @@ function showFrameMenu(x, y, g) {
         openGrouping = null;
         renderCollection();
       }
-      alert(`Moved ${c.count} photos to “${c.name}”.`);
+      const skipped = files.length - c.count; // an earlier move out of this folder took them
+      alert(
+        `Moved ${c.count} photos to “${c.name}”.` +
+          (skipped > 0 ? ` (${skipped} of ${files.length} had already been moved by an earlier move.)` : "")
+      );
     } catch (e) {
       alert(`Could not create collection: ${e}`);
     }
