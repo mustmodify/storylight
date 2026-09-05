@@ -516,7 +516,7 @@ mod tests {
 
     #[test]
     fn a_small_face_is_not_judged() {
-        let mut s = Subjects { models: "m".into(), provider: "cpu".into(), preview_px: (100, 100), persons: vec![], faces: vec![face()], tiled: false, persons_searched: true };
+        let mut s = Subjects { models: "m".into(), provider: "cpu".into(), preview_px: (100, 100), persons: vec![], faces: vec![face()], tiled: false, persons_searched: true, objects: vec![] };
         assert!(judged(&s).is_some());
         s.faces[0].rect = Rect { x1: 0.4, y1: 0.2, x2: 0.41, y2: 0.2 + MIN_FACE_HEIGHT * 0.5 };
         assert!(judged(&s).is_none());
@@ -527,7 +527,7 @@ mod tests {
     #[test]
     fn an_unsure_face_is_passed_over_for_a_confident_one() {
         let hand = Face { score: MIN_FACE_SCORE - 0.08, rect: Rect { x1: 0.1, y1: 0.1, x2: 0.5, y2: 0.6 }, ..face() };
-        let s = Subjects { models: "m".into(), provider: "cpu".into(), preview_px: (100, 100), persons: vec![], faces: vec![hand, face()], tiled: false, persons_searched: true };
+        let s = Subjects { models: "m".into(), provider: "cpu".into(), preview_px: (100, 100), persons: vec![], faces: vec![hand, face()], tiled: false, persons_searched: true, objects: vec![] };
         assert_eq!(judged(&s).unwrap().score, 0.9);
     }
 

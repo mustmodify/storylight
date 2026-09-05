@@ -441,8 +441,9 @@ shows a dash. A row's value is a number with a unit, text, or a list of tags
 tag the frame has, one row per kind, each row's tooltip saying where the kind
 comes from: Camera facts (`tags_from_exif` on the catalog's stored EXIF),
 Develop state (`tags_from_stats` on the catalog's stored image stats, not the
-analysis record's, because that is what search reads) and People and faces
-(`subjects::tags_of` on the analysis record's detections). A kind with no
+analysis record's, because that is what search reads), People and faces
+(`subjects::tags_of` on the analysis record's detections) and Objects and
+animals (`subjects::object_tags_of`, same record). A kind with no
 tags shows a dash. `FrameTags::of` is the one derivation: `search_by_tag`,
 `list_frames` and `list_capture_times` reach it through `FrameTags::stored`
 (the MCP server's `tags_for`), and the report calls it with the same stored
@@ -521,7 +522,18 @@ nobody, or a person and no judged face, or not measured, or measured without
 the person or eye models, is not penalised. Tags `person`, `people` (2+),
 `face` and `no-people` come from the record for `search_by_tag`, and show in
 the report's Tags section; without the person model a frame gets only `face`
-(no people tags, not `no-people`). The view's "Show people
+(no people tags, not `no-people`). The same RT-DETR run scores all 80 COCO
+classes, and 27 are kept (`rtdetr::OBJECT_CLASSES`, JW 2026-09-05, todo #512):
+ten animals (bird, cat, dog, horse, sheep, cow, elephant, bear, zebra, giraffe),
+each tagged `animal` plus its class, and bicycle, car, motorbike, aeroplane,
+train, truck, boat, tie, frisbee, skis, snowboard, sports-ball, kite,
+skateboard, surfboard, wine-glass and book under their own names. A query
+counts once, for its best class, from `subjects::ANIMAL_THRESHOLD` (0.5) or,
+for the other classes, `THING_THRESHOLD` (0.75), first guesses from a sample of
+Safari, ceremony and Pisgah frames (`examples/objects_probe.rs`). Spread-wing
+butterflies come out as bird, kite, frisbee or surfboard.
+They add no model time. There is no butterfly or other insect in COCO. Rules
+version 3 re-measures every frame once. The view's "Show people
 and faces" tick box draws the boxes and landmarks over the photo (the report's
 `overlay`). The models are found by `subjects::models_dir`: `STORYLIGHT_MODELS`,
 else a `models` folder next to the exe or any folder above it that holds
