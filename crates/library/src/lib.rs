@@ -809,8 +809,11 @@ fn build_grouping(dir: &str, items: Vec<(Frame, u64)>) -> Grouping {
     }
 }
 
+/// A grouping's key: its collection's canonical dir and its anchor file. The
+/// dir is canonical so one folder has one key whichever way the scan was handed
+/// its path (slashes either way, any ASCII case, a trailing separator).
 pub fn grouping_key(dir: &str, anchor_file: &str) -> String {
-    format!("{}|{}", dir.to_ascii_lowercase(), anchor_file)
+    format!("{}|{}", storylight_ingest::pathkey::canon(dir), anchor_file)
 }
 
 /// Merge groupings (by key) into the earliest of them, which keeps its anchor
@@ -1741,4 +1744,18 @@ pub fn rank_pile(frames: &[(String, Option<i64>)]) -> Vec<((f32, f32, f32, f32, 
     let ms: Vec<analysis::Measured> = frames.iter().map(|(p, _)| quality_inputs(Path::new(p), false)).collect();
     let bursts = bursts_of(&frames.iter().zip(&ms).map(|((_, t), m)| (*t, m)).collect::<Vec<_>>());
     ms.iter().zip(bursts).map(|(m, b)| (rank_parts_in(m, b), issues_in(m, b))).collect()
+}
+
+#[cfg(test)]
+mod grouping_key_tests {
+    use super::grouping_key;
+
+    #[test]
+    fn one_folder_is_one_grouping_key_whatever_the_spelling() {
+        let k = grouping_key("e:/photography/shoot", "IMG_1.CR3");
+        assert_eq!(k, "e:/photography/shoot|IMG_1.CR3");
+        assert_eq!(grouping_key(r"E:\Photography\Shoot\", "IMG_1.CR3"), k);
+        assert_eq!(grouping_key("E:/Photography/Shoot/", "IMG_1.CR3"), k);
+        assert_ne!(grouping_key("e:/photography/shoot", "img_1.cr3"), k, "the file name keeps its case");
+    }
 }

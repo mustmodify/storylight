@@ -45,6 +45,16 @@ pub fn canon(path: &str) -> String {
     trimmed.to_ascii_lowercase()
 }
 
+/// A grouping's key, "<collection dir>|<anchor file>", with the dir canonical
+/// and the file name as it is. Windows paths cannot contain `|`, so the last one
+/// splits the key. Anything without a `|` is returned unchanged.
+pub fn canon_grouping_key(key: &str) -> String {
+    match key.rsplit_once('|') {
+        Some((dir, file)) => format!("{}|{}", canon(dir), file),
+        None => key.to_string(),
+    }
+}
+
 /// Like [`canon`] but preserving case — for paths that are a *location* shown
 /// to the user (a collection's folder, an import destination) rather than a
 /// key matched against other keys.
@@ -176,6 +186,13 @@ mod tests {
         assert_eq!(canon("E:"), "e:/");
         // Non-ASCII is left alone, matching SQLite's lower().
         assert_eq!(canon(r"E:\Übung"), "e:/Übung");
+    }
+
+    #[test]
+    fn a_grouping_key_has_a_canonical_dir_and_keeps_its_file_name() {
+        assert_eq!(canon_grouping_key(r"E:\Photos\Shoot\|IMG_0001.CR3"), "e:/photos/shoot|IMG_0001.CR3");
+        assert_eq!(canon_grouping_key("e:/photos/shoot|IMG_0001.CR3"), "e:/photos/shoot|IMG_0001.CR3");
+        assert_eq!(canon_grouping_key("no separator"), "no separator");
     }
 
     #[test]

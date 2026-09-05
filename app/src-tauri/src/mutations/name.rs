@@ -41,6 +41,9 @@ impl Rename {
 
 pub fn handle(cat: &Catalog, msg: &Message) -> Result<Value, String> {
     let k = msg.payload.get("key").and_then(Value::as_str).ok_or("key is required")?;
+    // Whatever spelling the sender has (an older window, a held UI cache): the
+    // canonical key is the one the name is stored and undone under.
+    let k = &storylight_catalog::pathkey::canon_grouping_key(k);
     let name = msg.payload.get("name").and_then(Value::as_str).unwrap_or("").trim();
     let name = (!name.is_empty()).then_some(name);
     let actor = flag::actor_of(&msg.payload);
@@ -85,4 +88,26 @@ pub fn rename(cat: &Catalog, msg_id: &str, k: &str, name: Option<&str>, actor: A
         })?;
         Ok(true)
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A rename sent with an old spelling of the key is stored under the
+    /// canonical one (#509), so there is one name per grouping.
+    #[test]
+    fn a_rename_is_stored_under_the_canonical_key_whatever_the_senders_spelling() {
+        let dir = std::env::temp_dir().join(format!("sl-name-canon-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let (cat, _) = Catalog::open_at(&dir.join("c.slcat"), None, None).unwrap();
+        let msg = Message::backend(
+            TOPIC,
+            json!({"key": r"E:\Photography\Shoot\|a.cr3", "name": "Sunset"}),
+        );
+        handle(&cat, &msg).unwrap();
+        assert_eq!(cat.names(SCOPE).unwrap().into_iter().collect::<Vec<_>>(), vec![("e:/photography/shoot|a.cr3".to_string(), "Sunset".to_string())]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
