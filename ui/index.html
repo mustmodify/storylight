@@ -1062,7 +1062,10 @@
     .flag-legend b { font-weight: 700; }
     .flag-legend b.pick { color: var(--good); }
     .flag-legend b.rej { color: var(--bad); }
-    .loupe-scroll { flex: 1; overflow-y: auto; padding: 14px 20px 32px; }
+    /* The scrollbar's room is always reserved: layoutDrawer fills the grid's width
+       exactly, so a scrollbar appearing after the layout would narrow the grid and
+       wrap each row's last tile into the next row (#531). */
+    .loupe-scroll { flex: 1; overflow-y: auto; scrollbar-gutter: stable; padding: 14px 20px 32px; }
 
     /* Aspect-aware, space-filling drawer (justified rows). Each frame keeps its
        true aspect — a portrait frame reads as portrait, not a cropped landscape

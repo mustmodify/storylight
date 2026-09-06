@@ -2070,10 +2070,16 @@ try { loupeSize = localStorage.getItem("loupeSize") || "s"; } catch (e) {}
 function layoutDrawer() {
   const grid = document.querySelector(".stack-loupe .frame-grid");
   if (!grid) return;
-  const figs = Array.prototype.filter.call(grid.children, (el) => el.tagName === "FIGURE");
+  // Frames hidden by the flag filter take no room, so they take no place in a row.
+  const figs = Array.prototype.filter.call(grid.children, (el) => el.tagName === "FIGURE" && !el.classList.contains("filtered-out"));
   if (!figs.length) return;
   const GAP = 8;
-  const W = grid.clientWidth;
+  // The room tiles actually have: clientWidth includes the grid's padding, and a
+  // justified row fills the width exactly, so a row laid out to clientWidth is
+  // wider than the content box by the padding and its last tile wraps into the
+  // next row, keeping its own row's height (#531).
+  const cs = getComputedStyle(grid);
+  const W = grid.clientWidth - (parseFloat(cs.paddingLeft) || 0) - (parseFloat(cs.paddingRight) || 0);
   if (W <= 0) return;
   const scroll = grid.closest(".loupe-scroll");
   const availH = scroll ? Math.max(160, scroll.clientHeight - 40) : 400;
@@ -2119,8 +2125,11 @@ function layoutDrawer() {
     }
     const h = partial ? Math.min(target, rowH) : rowH;
     for (let k = i; k <= j; k++) {
-      figs[k].style.height = Math.round(h) + "px";
-      figs[k].style.width = Math.round(h * ars[k]) + "px";
+      // Floored, not rounded: a justified row fills the width exactly, so one
+      // tile rounded up overflows the grid and the row's last tile wraps into
+      // the next row, keeping its own row's height (#531).
+      figs[k].style.height = Math.floor(h) + "px";
+      figs[k].style.width = Math.floor(h * ars[k]) + "px";
     }
     i = j + 1;
   }
