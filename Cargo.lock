@@ -5047,11 +5047,11 @@ dependencies = [
  "base64 0.22.1",
  "chrono",
  "image 0.25.10",
- "rusqlite",
  "serde",
  "serde_json",
  "storylight-bus",
  "storylight-catalog",
+ "storylight-devtools",
  "storylight-ingest",
  "storylight-library",
  "storylight-metrics",
@@ -5105,6 +5105,16 @@ dependencies = [
  "storylight-ingest",
  "storylight-pipeline",
  "walkdir",
+]
+
+[[package]]
+name = "storylight-devtools"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "rusqlite",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
