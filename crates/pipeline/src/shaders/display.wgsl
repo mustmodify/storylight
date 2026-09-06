@@ -5,7 +5,7 @@
 // shader-module build time (see Viewport::new in pipeline.rs), and onto
 // histogram.wgsl too, so the two can never drift apart. This file adds the
 // position-dependent finishing touches that only make sense on screen:
-// letterboxing, EXIF orientation, vignette, film grain.
+// letterboxing, EXIF orientation, vignette.
 //
 // Texture/Clarity/Dehaze/Encrisp (in the shared pipeline) read the working
 // texture's mip chain (built by the mipgen compute pass after demosaic) via
@@ -25,14 +25,6 @@
 // compute pass (denoise.wgsl) over both the window and the working image, so
 // the centre pixel and sharpening's neighbours are the same denoised pixels
 // at every zoom.
-//
-// Film grain is part of the picture, not of the screen: it is value noise on
-// the working image's texel position (`texels` in fs_main, after the
-// orientation swizzle), with a hashed value at the centre of each cell of 1 to
-// 6 texels set by Grain size and a smooth blend between them. It pans, zooms
-// and turns with the photo and is the same in every pane. At fit view one
-// screen pixel covers several texels and shows the grain at its centre, so
-// judge grain at 1:1 or zoomed in.
 
 // Part of the sensor demosaiced at full resolution (Rust's `Detail`), for a
 // pane that shows the photo bigger than the half-resolution working image.
@@ -143,58 +135,6 @@ fn vignette(c: vec3<f32>, uv: vec2<f32>, amount: f32, midpoint: f32, feather: f3
     let soft = max(feather, 0.01) * 0.9;
     let v = smoothstep(start - soft, start + soft, d);
     return c * (1.0 + amount * v);
-}
-
-// PCG integer hash (O'Neill; Jarzynski and Olano's 32-bit variant): exact on
-// integers, unlike fract(sin()) of a large float.
-fn pcg(v: u32) -> u32 {
-    let s = v * 747796405u + 2891336453u;
-    let w = ((s >> ((s >> 28u) + 4u)) ^ s) * 277803737u;
-    return (w >> 22u) ^ w;
-}
-
-// The grain value at a lattice point, in [-0.5, 0.5). `q` is a signed lattice
-// coordinate bitcast to unsigned: the lattice starts at -1.
-fn grain_hash(q: vec2<u32>) -> f32 {
-    return f32(pcg(q.x + pcg(q.y))) / 4294967296.0 - 0.5;
-}
-
-// Film-like grain: strongest in the midtones. It belongs to the photo:
-// `texels` is the position on the stored working image (fs_main's `texels`:
-// the texture coordinate after the orientation swizzle, times the image
-// size). So the grain pans, zooms and turns with the picture and is the same
-// in every pane. It is value noise: a hashed value at the centre of every cell
-// (cells of 1 texel at size 0 up to 6 at size 1), blended between the four
-// centres around the pixel, bilinearly with a smoothstep on the fraction, so
-// there are no square blocks. At size 0 the centre of a texel of a 1:1 picture
-// is exactly on a lattice point: a fresh value per texel. The blend is divided
-// by the root of the sum of its squared weights, so the standard deviation of
-// the grain is that of one value at every position and size (a plain blend has
-// half of it where four cells meet); the price is larger peaks: it reaches +-1
-// where a single value stays within +-0.5, and about 6% of pixels pass +-0.5
-// above size 0. At fit view a screen pixel covers several texels and shows the
-// grain at its centre.
-fn grain(c: vec3<f32>, texels: vec2<f32>, amount: f32, size: f32) -> vec3<f32> {
-    if (amount < 0.001) {
-        return c;
-    }
-    let cell = mix(1.0, 6.0, clamp(size, 0.0, 1.0));
-    let p = texels / cell - 0.5;
-    let i = floor(p);
-    let s = smoothstep(vec2<f32>(0.0), vec2<f32>(1.0), p - i);
-    let k = bitcast<vec2<u32>>(vec2<i32>(i));
-    let blend = mix(
-        mix(grain_hash(k), grain_hash(k + vec2<u32>(1u, 0u)), s.x),
-        mix(grain_hash(k + vec2<u32>(0u, 1u)), grain_hash(k + vec2<u32>(1u, 1u)), s.x),
-        s.y);
-    // The four weights are the products of (1 - s.x, s.x) and (1 - s.y, s.y), so
-    // the root of the sum of their squares is the product of the two roots.
-    let wx = vec2<f32>(1.0 - s.x, s.x);
-    let wy = vec2<f32>(1.0 - s.y, s.y);
-    let n = blend / sqrt(dot(wx, wx) * dot(wy, wy));
-    let l = luma(c);
-    let weight = 4.0 * l * (1.0 - l);
-    return max(c + n * amount * 0.25 * weight, vec3<f32>(0.0));
 }
 
 // Crop-tool guides, drawn in frame space (`t`, 0..1 over whatever the viewport
@@ -383,10 +323,10 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     else if (o == 7) { suv = vec2<f32>(1.0 - uv.y, 1.0 - uv.x); } // transverse
     else if (o == 8) { suv = vec2<f32>(1.0 - uv.y, uv.x); }     // 270 CW
 
-    // Progressive-open preview (vig_grain.w == 1): the bound texture is the
+    // Progressive-open preview (vig_misc.w == 1): the bound texture is the
     // camera's embedded JPEG, already sRGB-encoded and oriented, so blit it
     // straight through — no grading, no re-encode.
-    if (params.vig_grain.w > 0.5) {
+    if (params.vig_misc.w > 0.5) {
         return vec4<f32>(textureSample(img, samp, suv).rgb, 1.0);
     }
 
@@ -409,8 +349,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     // Vignette shades the OUTPUT frame, not the original rectangle: crop into a
     // corner and the shading follows the new edges, which is what a vignette is
     // for. `t` is that frame; `uv` was the whole picture.
-    c = vignette(c, t, params.curve_vig.y, params.curve_vig.z, params.curve_vig.w, params.vig_grain.x);
-    c = grain(c, texels, params.vig_grain.y, params.vig_grain.z);
+    c = vignette(c, t, params.curve_vig.y, params.curve_vig.z, params.curve_vig.w, params.vig_misc.x);
 
     c = display_encode(c);
     // Sharpening changes brightness only, like Lightroom's, and in the encoded

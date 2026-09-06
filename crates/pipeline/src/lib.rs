@@ -71,9 +71,6 @@ pub struct PipelineParams {
     pub vignette_midpoint: f32, // 0..1
     pub vignette_feather: f32,  // 0..1
     pub vignette_roundness: f32, // -1..1
-    // Grain
-    pub grain_amount: f32, // 0..1
-    pub grain_size: f32,   // 0..1
     // Capture sharpening (Lightroom's Detail panel, in its units scaled down)
     pub sharpen_amount: f32,  // 0..1.5 (Lightroom's 0..150)
     pub sharpen_radius: f32,  // photosites, 0.5..3
@@ -200,8 +197,6 @@ impl Default for PipelineParams {
             vignette_midpoint: 0.5,
             vignette_feather: 0.5,
             vignette_roundness: 0.0,
-            grain_amount: 0.0,
-            grain_size: 0.25,
             sharpen_amount: 0.0,
             sharpen_radius: 1.0,
             sharpen_masking: 0.0,
@@ -2452,7 +2447,7 @@ impl Viewport {
         let (radius_u, radius_v) = (p.sharpen_radius * site_u, p.sharpen_radius * site_v);
         // The embedded preview is the camera's finished JPEG: no sharpening.
         let sharpen_amount = if preview { 0.0 } else { p.sharpen_amount * SHARPEN_GAIN };
-        // vig_grain.w is the preview flag: 1.0 makes the display shader blit the
+        // vig_misc.w is the preview flag: 1.0 makes the display shader blit the
         // (already-encoded) preview texture straight through, skipping grading.
         let preview_flag = if preview { 1.0 } else { 0.0 };
         // The embedded preview is the camera's own JPEG — already oriented, and
@@ -2484,8 +2479,9 @@ impl Viewport {
             p.blacks, p.curve_highlights, p.curve_lights, p.curve_darks,
             // curve_vig
             p.curve_shadows, p.vignette_amount, p.vignette_midpoint, p.vignette_feather,
-            // vig_grain
-            p.vignette_roundness, p.grain_amount, p.grain_size, preview_flag,
+            // vig_misc: y and z are unused padding, kept so every later float
+            // stays at its position
+            p.vignette_roundness, 0.0, 0.0, preview_flag,
             // tex_clarity_dehaze
             p.texture, p.clarity, p.dehaze, p.dehaze_adaptive,
             // crop (effective, i.e. already shrunk to survive the straighten)
@@ -2510,7 +2506,7 @@ impl Viewport {
 
     /// Compute a 256-bucket RGB+luma histogram of the current image under the
     /// current params — the same `graded_color` pipeline `render` paints,
-    /// minus vignette/grain/orientation (position-dependent, not part of the
+    /// minus vignette/orientation (position-dependent, not part of the
     /// tonal edit). Blocks on GPU readback, so callers should throttle this
     /// (it's not meant to run every render-hot-path frame during a drag).
     pub fn histogram(&mut self) -> Result<HistogramData> {
@@ -2894,8 +2890,8 @@ mod tests {
     // Float positions in the Params uniform that the tests set:
     // `Viewport::write_params` packs the fields in the order the `Params`
     // struct in pipeline_common.wgsl declares them, four to a row. The
-    // `each_*_index_*` tests pin most of them against the shader (the contrast,
-    // orientation and grain tests pin Contrast, Orientation and Grain);
+    // `each_*_index_*` tests pin most of them against the shader (the contrast
+    // and orientation tests pin Contrast and Orientation);
     // `write_params_packs_*` pins all of them against `write_params`.
     const P_EXPOSURE: usize = 0;
     const P_CONTRAST: usize = 1;
@@ -2917,8 +2913,7 @@ mod tests {
     const P_VIGNETTE_MIDPOINT: usize = 18;
     const P_VIGNETTE_FEATHER: usize = 19;
     const P_VIGNETTE_ROUNDNESS: usize = 20;
-    const P_GRAIN_AMOUNT: usize = 21;
-    const P_GRAIN_SIZE: usize = 22;
+    // Floats 21 and 22 are unused padding; 23 is the preview flag.
     const P_TEXTURE: usize = 24;
     const P_CLARITY: usize = 25;
     const P_DEHAZE: usize = 26;
@@ -3169,7 +3164,7 @@ mod tests {
     /// Encrisp are drawn at -100, where each blends towards its own haze colour;
     /// a single mip level makes Encrisp's atmosphere the pixel itself. Every
     /// wrong row is listed at once. Texture and Clarity have a table of their own
-    /// below; Contrast, Grain and Orientation are pinned by the tests that draw them.
+    /// below; Contrast and Orientation are pinned by the tests that draw them.
     #[test]
     fn each_params_index_moves_its_own_slider() {
         let Some((device, queue)) = gpu_device() else {
@@ -3471,8 +3466,6 @@ mod tests {
             (P_VIGNETTE_MIDPOINT, "vignette_midpoint", &mut p.vignette_midpoint),
             (P_VIGNETTE_FEATHER, "vignette_feather", &mut p.vignette_feather),
             (P_VIGNETTE_ROUNDNESS, "vignette_roundness", &mut p.vignette_roundness),
-            (P_GRAIN_AMOUNT, "grain_amount", &mut p.grain_amount),
-            (P_GRAIN_SIZE, "grain_size", &mut p.grain_size),
             (P_TEXTURE, "texture", &mut p.texture),
             (P_CLARITY, "clarity", &mut p.clarity),
             (P_DEHAZE, "dehaze", &mut p.dehaze),
@@ -3909,177 +3902,6 @@ mod tests {
              times smaller, and +1 moves the small picture the way it moves 1:1 on {alike}",
             busy.len()
         );
-    }
-
-    /// The grain on each pixel of a flat grey 0.3 picture, `pic` (width,
-    /// height) texels and drawn into `out`: the picture with Grain at 1 and
-    /// the given size, less the same without grain. `extra` sets more Params
-    /// floats (a zoomed view, an orientation).
-    fn flat_grain(
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
-        pic: (u32, u32),
-        out: (u32, u32),
-        size: f32,
-        extra: &[(usize, f32)],
-    ) -> Vec<f32> {
-        let flat = vec![[0.3f32; 3]; (pic.0 * pic.1) as usize];
-        let draw = |amount: f32| {
-            let mut set = vec![(P_GRAIN_AMOUNT, amount), (P_GRAIN_SIZE, size)];
-            set.extend_from_slice(extra);
-            render_rgb_shown(device, queue, &flat, pic.0, pic.1, out, 1, [0.0; 4], 0, &set)
-        };
-        draw(1.0).iter().zip(draw(0.0)).map(|(on, off)| on[1] - off[1]).collect()
-    }
-
-    /// Film grain belongs to the photo, not the screen (#350). It is a function
-    /// of the working image's texel position under the pixel, so the same photo
-    /// point has the same grain wherever and however big it is drawn, and the
-    /// grain turns with the photo. A flat 64×64 grey with Grain 1 at size 0 is
-    /// drawn 1:1; the same picture drawn three times as big into 192×192,
-    /// zoomed in on its middle (the view a pan and zoom set) three times into
-    /// 96×96, and turned by EXIF orientation 3 must show that grain on the
-    /// pixels that sit on a texel centre (the middle pixel of each 3×3 block;
-    /// between centres the grain is blended and has no 1:1 pixel to match).
-    /// So must a flat 64×32 picture, which is not square, turned a quarter by
-    /// orientation 6 into 32×64: a turn that swaps the axes, which a square
-    /// picture cannot tell from a hash on the wrong axes. A hash of the screen
-    /// pixel would slide the photo under a fixed noise field when panned, and
-    /// change the grain with the zoom.
-    #[test]
-    fn grain_belongs_to_the_photo_not_the_screen() {
-        let Some((device, queue)) = gpu_device() else {
-            eprintln!("skipping: no DX12 adapter");
-            return;
-        };
-        const P_VIEW: usize = 36;
-        let at = |pic: (u32, u32), out: (u32, u32), extra: &[(usize, f32)]| flat_grain(&device, &queue, pic, out, 0.0, extra);
-        let base = at((64, 64), (64, 64), &[]);
-        let strength = base.iter().map(|d| d.abs()).sum::<f32>() / base.len() as f32;
-        assert!(strength > 0.02, "Grain 1 should disturb a flat grey by about 0.05, it moved it by {strength} on average");
-
-        // The worst difference between a picture and the 1:1 pixel (of `base`) each of its pixels
-        // sits on; `sits_on` is None for a pixel between texel centres.
-        let worst = |pic: &[f32], width: usize, base: &[f32], sits_on: &dyn Fn(usize, usize) -> Option<usize>| {
-            (0..pic.len())
-                .filter_map(|i| sits_on(i % width, i / width).map(|b| (pic[i] - base[b]).abs()))
-                .fold(0.0f32, f32::max)
-        };
-        // Three output pixels to a texel: the middle one of each 3×3 block is at the texel centre.
-        let centre = |x: usize, y: usize| x % 3 == 1 && y % 3 == 1;
-        let magnified = worst(&at((64, 64), (192, 192), &[]), 192, &base, &|x, y| centre(x, y).then(|| y / 3 * 64 + x / 3));
-        // View: the middle quarter of the frame, so output pixel x of 96 shows photo texel 16 + (x + 0.5) / 3.
-        let middle = [(P_VIEW, 0.25), (P_VIEW + 1, 0.25), (P_VIEW + 2, 0.5), (P_VIEW + 3, 0.5)];
-        let zoomed =
-            worst(&at((64, 64), (96, 96), &middle), 96, &base, &|x, y| centre(x, y).then(|| (16 + y / 3) * 64 + 16 + x / 3));
-        let turned =
-            worst(&at((64, 64), (64, 64), &[(P_ORIENTATION, 3.0)]), 64, &base, &|x, y| Some((63 - y) * 64 + 63 - x));
-        // Orientation 6 shows stored texel column y and row 31 - x at output pixel (x, y) of the 32×64 frame.
-        let flat_wide = at((64, 32), (64, 32), &[]);
-        let quarter =
-            worst(&at((64, 32), (32, 64), &[(P_ORIENTATION, 6.0)]), 32, &flat_wide, &|x, y| Some((31 - x) * 64 + y));
-        let wrong: Vec<String> = [
-            ("drawn three times as big", magnified),
-            ("zoomed in on the middle", zoomed),
-            ("turned 180 degrees", turned),
-            ("turned a quarter on a 64x32 picture", quarter),
-        ]
-        .into_iter()
-        .filter(|&(_, err)| err > 2e-3)
-        .map(|(what, err)| format!("{what}: its grain differs from the photo's by up to {err}"))
-        .collect();
-        assert!(wrong.is_empty(), "the grain is not part of the picture: {}", wrong.join("; "));
-    }
-
-    /// The Grain size slider is a size over its whole range (#350). The
-    /// correlation of a pixel's grain with its right neighbour's, on a flat
-    /// 128×128 grey drawn 1:1: a size-0 grain is a fresh value every texel
-    /// (below 0.25), size 33 makes cells of about 2.7 texels (above 0.4), and
-    /// size 100 cells of 6, which stay together longer still. A cell size that
-    /// did not follow the slider below 33 would leave sizes 0 to 33 the same
-    /// per-pixel noise.
-    #[test]
-    fn grain_size_is_a_size_over_the_whole_slider() {
-        let Some((device, queue)) = gpu_device() else {
-            eprintln!("skipping: no DX12 adapter");
-            return;
-        };
-        let side = 128usize;
-        let lag1 = |size: f32| {
-            let square = (side as u32, side as u32);
-            let d = flat_grain(&device, &queue, square, square, size, &[]);
-            let mean = d.iter().sum::<f32>() / d.len() as f32;
-            let (mut cov, mut var) = (0.0f32, 0.0f32);
-            for (i, v) in d.iter().enumerate() {
-                let a = v - mean;
-                var += a * a;
-                if i % side + 1 < side {
-                    cov += a * (d[i + 1] - mean);
-                }
-            }
-            cov / var
-        };
-        let (fine, medium, coarse) = (lag1(0.0), lag1(0.33), lag1(1.0));
-        assert!(fine < 0.25, "size 0 grain should be per-texel noise, but a pixel matches its neighbour at {fine}");
-        assert!(medium > 0.4, "size 33 grain should be cells of a few texels, but a pixel matches its neighbour at {medium}");
-        assert!(coarse > medium + 0.1, "size 100 grain should hold together longer than size 33: {coarse} against {medium}");
-    }
-
-    /// Big grain is smooth, not a grid of square blocks (#521). On a flat
-    /// 192×192 grey drawn 1:1 at Grain 1 and size 100 (cells of six texels),
-    /// neighbouring texels differ gently: a block grain steps by up to the
-    /// whole swing of the grain (0.20 here) at the edge of a block, value
-    /// noise by at most 0.09. And the grain is not one value per block
-    /// either: between neighbours inside what would be a six-texel block they
-    /// differ by 0.011 on average, not 0. The steps of the whole picture
-    /// count, its first rows and columns too, where the lattice point before
-    /// the first texel has a negative index (read as an unsigned 0 it steps by
-    /// 0.17 there).
-    #[test]
-    fn big_grain_has_no_steps_at_the_cell_edges() {
-        let Some((device, queue)) = gpu_device() else {
-            eprintln!("skipping: no DX12 adapter");
-            return;
-        };
-        let side = 192usize;
-        let square = (side as u32, side as u32);
-        let d = flat_grain(&device, &queue, square, square, 1.0, &[]);
-        // |texel - its right neighbour| with the texel's column, and |texel - the one below|.
-        let across: Vec<(usize, f32)> =
-            (0..d.len()).filter(|i| i % side + 1 < side).map(|i| (i % side, (d[i + 1] - d[i]).abs())).collect();
-        let down = (0..d.len() - side).map(|i| (d[i + side] - d[i]).abs());
-        let step = across.iter().map(|&(_, s)| s).chain(down).fold(0.0f32, f32::max);
-        let in_cell: Vec<f32> = across.iter().filter(|&&(x, _)| x % 6 != 5).map(|&(_, s)| s).collect();
-        let inside = in_cell.iter().sum::<f32>() / in_cell.len() as f32;
-        assert!(step < 0.12, "size 100 grain steps by {step} between two neighbouring texels, which is a block edge");
-        assert!(inside > 0.004, "size 100 grain changes by only {inside} on average between neighbours inside a cell: it is one value per cell");
-    }
-
-    /// Grain means the same strength at every size (#521). A plain blend
-    /// between the cell centres lowers the noise to half where four cells
-    /// meet (to 0.74 of size 0 over a flat grey), so the blend is normalised:
-    /// the grain's root mean square at sizes 25 to 100 is that of size 0 (a
-    /// fresh value every texel) to within 15%.
-    #[test]
-    fn grain_is_as_strong_at_every_size() {
-        let Some((device, queue)) = gpu_device() else {
-            eprintln!("skipping: no DX12 adapter");
-            return;
-        };
-        let square = (192u32, 192u32);
-        let rms = |size: f32| {
-            let d = flat_grain(&device, &queue, square, square, size, &[]);
-            (d.iter().map(|v| v * v).sum::<f32>() / d.len() as f32).sqrt()
-        };
-        let fine = rms(0.0);
-        assert!(fine > 0.02, "Grain 1 should disturb a flat grey by about 0.06, but its root mean square is {fine}");
-        let off: Vec<String> = [0.25f32, 0.5, 0.75, 1.0]
-            .into_iter()
-            .map(|size| (size, rms(size)))
-            .filter(|&(_, r)| !(0.85 * fine..=1.15 * fine).contains(&r))
-            .map(|(size, r)| format!("size {}: {r}", size * 100.0))
-            .collect();
-        assert!(off.is_empty(), "grain strength differs from size 0's {fine} by more than 15%: {}", off.join("; "));
     }
 
     /// Clarity's weight is a triangle on the square root of the luma (#519), so

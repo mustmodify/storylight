@@ -4,9 +4,9 @@
 // onto both display.wgsl's fragment shader and histogram.wgsl's compute
 // shader, so the histogram always reflects exactly what's on screen instead
 // of drifting from a hand-duplicated copy of this math. Position-dependent
-// effects (vignette, grain, orientation swizzle, letterboxing) are NOT here
+// effects (vignette, orientation swizzle, letterboxing) are NOT here
 // -- they belong to display.wgsl only, since a content histogram shouldn't
-// move because of corner shading or film grain noise.
+// move because of corner shading.
 
 struct Params {
     // x: exposure (EV), y: contrast, zw: letterbox scale
@@ -19,8 +19,9 @@ struct Params {
     blacks_curve: vec4<f32>,
     // x: curve shadows, y: vignette amount, z: vignette midpoint, w: vignette feather
     curve_vig: vec4<f32>,
-    // x: vignette roundness, y: grain amount, z: grain size, w: unused
-    vig_grain: vec4<f32>,
+    // x: vignette roundness, y and z: unused, w: preview flag (1 = blit the
+    // embedded preview untouched)
+    vig_misc: vec4<f32>,
     // x: texture, y: clarity, z: dehaze, w: dehaze_adaptive ("Encrisp")
     tex_clarity_dehaze: vec4<f32>,
     // The EFFECTIVE crop rect in display space (post-EXIF-orientation), as

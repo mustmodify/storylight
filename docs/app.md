@@ -325,8 +325,8 @@ its full error chain (`open_image <file> failed: …`) as well as returning it t
 the UI. The EXIF pass reads raws only, so a non-raw has no stored dimensions.
 
 The Basic panel runs white balance, exposure, highlights/shadows/whites/blacks,
-contrast, a four-region parametric tone curve, vibrance/saturation, vignette,
-grain — all per-pixel — plus Texture/Clarity/Dehaze/Encrisp, which sample a
+contrast, a four-region parametric tone curve, vibrance/saturation and vignette
+— all per-pixel — plus Texture/Clarity/Dehaze/Encrisp, which sample a
 real GPU blur pyramid (`load_image` box-downsamples the working image into a
 mip chain after demosaic; the display shader reads it via `textureSampleLevel`
 at a nonzero LOD as a local-contrast reference) rather than a per-pixel fake.
@@ -368,7 +368,7 @@ once); JW's default is ISO, aperture, shutter, focal length, lens, size, exposur
 compensation, white balance, then the rest. Kept in `localStorage`
 (`sl.techCard.order`), not the catalog — a display preference of this machine. The colour-profile picker sits in Color because it
 changes the picture the sliders act on. Labels use plain language with the
-Lightroom term as a tooltip ("Effects" -> "Vignette & grain"). Detail holds
+Lightroom term as a tooltip ("Effects" -> "Vignette"). Detail holds
 Texture / Clarity / Dehaze / Encrisp, **Noise reduction** (Luminance / Color,
 2026-08-29) and **Sharpening** (Amount / Radius / Masking, 2026-08-23), in
 Lightroom's units and untried in the app. They default to Lightroom's raw
@@ -411,7 +411,7 @@ compute pass (`histogram.wgsl`) sharing the exact colour-grading math the
 display shader paints — both are built by concatenating
 `pipeline_common.wgsl` onto the shader-specific entry point at shader-module
 build time (see `Viewport::new`/`HistogramPass::new` in `crates/pipeline/src/lib.rs`), so the
-histogram can never drift from what's on screen. It skips vignette/grain and
+histogram can never drift from what's on screen. It skips the vignette and
 orientation/letterboxing (position-dependent, not part of the tonal edit).
 Refreshed once immediately on open, then debounced ~150 ms after slider
 changes settle — separately from `set_params`'s per-drag-tick render, since a
