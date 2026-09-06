@@ -163,7 +163,7 @@ This is a queue, not a log.
   the same 15 minutes for `DiskFull`. Longer term the disk score could also
   measure load (queue depth / active time), not only free space.
 - **Chores never run at red, with no time limit; a banner appears after 15 min
-  of red** (relayed by gate-red, merged in 19415dc).
+  of red** (relayed by the throttle-at-red work, merged in 19415dc).
 
 ## 2026-08-23 — Develop/zoom session ("ui-lhf")
 
@@ -498,7 +498,7 @@ Later you may get a response."
 - **DECIDED by JW (2026-08-29: "it should count toward the score, obv."): blown
   area counts.** `issues_of` adds a "blown" issue (the worse of two rubrics, the
   largest region and the total share) so it can lower acceptability, which
-  `render_frames`' `min_score` gates on; and `rank_parts` caps the exposure
+  `render_frames`' `min_score` checks; and `rank_parts` caps the exposure
   sub-score at the blown score on the same 0..1 scale (`min`, never raises, no
   weights; the existing exposure term only sees 1% of hi-clip in a 320 px
   thumbnail). A frame whose record lacks the measurement is not penalised until
@@ -911,7 +911,7 @@ building it (analysistags', reversible):
 
 - **Actions never run the detectors; only the collection quality pass (a
   chore) does.** `rank_stack`, `get_frame_metrics` and the `render_frames`
-  gate rank with whatever detections are stored, so a frame the pass hasn't
+  minimum-score check work from whatever detections are stored, so a frame the pass hasn't
   reached ranks without its face and person measures until it does. Reverse:
   let an action detect (about 0.35 s a frame, waiting behind the chore holding
   the sessions).
@@ -1105,7 +1105,7 @@ what would reverse it:
   (`library_quality` now reads the catalog's piles and capture times, and
   `collection_quality_in_piles` orders piles and crowns winners from it) and
   MCP `rank_stack` (`rank_pile`). Single-frame views (Analysis,
-  `get_frame_metrics`, the render gate) judge the frame alone with the tilt;
+  `get_frame_metrics`, the minimum-score check) judge the frame alone with the tilt;
   the Analysis tooltip says so. A frame without a capture time yet (the Load
   pass hasn't reached it) is judged alone. Head pitch was stored with the
   eye reading in the first landing, so this needs no re-measure.

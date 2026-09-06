@@ -23,10 +23,10 @@
 //! the index pool, adjust a concurrency cap — belongs to the scheduler
 //! (`docs/design/task-system.md` §7), which is a separate, later piece of work.
 //! In particular this crate does **not** commit a `min`-of-scores aggregation as
-//! *the* dispatch-gate contract: [`Health::gate_min`] is offered as a
+//! *the* throttling contract: [`Health::low_score`] is offered as a
 //! whole-machine "is the machine red?" status readout, and the scheduler is
-//! free to gate a given resource on that resource's own score instead. The
-//! adversarial design review was explicit that baking a global-min gate or an
+//! free to throttle a given resource on that resource's own score instead. The
+//! adversarial design review was explicit that baking a global-min throttle or an
 //! AIMD controller in here would be premature; both wait for the scheduler pass.
 //!
 //! ## Unknown is not a number
@@ -150,10 +150,10 @@ impl Health {
     }
 
     /// Whole-machine "is the machine red?" score: the worst subsystem, unknowns
-    /// excluded. **This is a status-badge readout, not a dispatch-gate rule** —
+    /// excluded. **This is a status-badge readout, not a throttling rule** —
     /// see the crate docs. A scheduler that wants to run a catalog write should
     /// consult the resource that write actually uses, not this global min.
-    pub fn gate_min(&self) -> Score {
+    pub fn low_score(&self) -> Score {
         worst(self.metrics().iter().map(|m| m.score))
     }
 }
@@ -170,7 +170,7 @@ impl Health {
 //
 // The knee points are still a first calibration against one machine (12-core /
 // 15 GiB / RTX 2060), not fitted to real Storylight load — but the *shape* now
-// matches the intent, and the gate still reads red under genuine saturation
+// matches the intent, and the throttle still reads red under genuine saturation
 // (~88% CPU → ~0.1). `examples/health_check` prints raw readings beside scores;
 // refit the knees before leaning hard on them (#47).
 
@@ -191,7 +191,7 @@ fn score_processor(busy: f32) -> Score {
 ///
 /// The fraction alone was over-alarmist. JW's machine reading 3 GiB free / 24%
 /// scored a C, and 3 GiB of real headroom is not a C — nothing Storylight does
-/// needs more than a fraction of that at once, and the gate throttles chores on
+/// needs more than a fraction of that at once, and the throttle holds back chores on
 /// the strength of this number, so an over-harsh score makes the app slower for
 /// no reason. Taking the max means a roomy machine at a low percentage reads
 /// healthy while a machine genuinely down to its last gigabyte still reads low,

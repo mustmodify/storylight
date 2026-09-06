@@ -94,7 +94,7 @@ hard toward tungsten.
 
 A DCP file is a TIFF container with a private magic number, one IFD, no image
 data. rawler's own TIFF reader parses it as-is — no new dependency. An agent
-read all 4,373 profiles on this machine in about 1.1 s, so this is not gated on
+read all 4,373 profiles on this machine in about 1.1 s, so this is not held back by
 difficulty.
 
 Tags that matter: ForwardMatrix1/2 (50964/50965), ColorMatrix1/2 (50721/50722)

@@ -51,7 +51,7 @@ What changes:
 | `call(cat: &Catalog, name, args)` reads settings from the catalog | `call(ctx: &Ctx, name, args)`, `Ctx { paths: Paths, max_builds: u32 }` |
 | `DevSettings` in the catalog's `meta` | `max_builds` and `worktree_root` live in the dev store's own `meta` table (keys `max_builds`, `worktree_root`), so the server and the app read one source |
 | `resolve(&DevSettings)` falls back to the exe's checkout | `resolve_repo(start: &Path)` runs `git -C start rev-parse --path-format=absolute --git-common-dir`; `start` is the process's cwd, `--repo <dir>` or `STORYLIGHT_REPO` |
-| `dev_mode` gate inside `call` | no gate in the crate: finding a repo is the gate (4) |
+| `dev_mode` check inside `call` | no check in the crate: finding a repo is the check (4) |
 | `TODO_MD` path | `include_str!("../../../docs/old/TODO-2026-08-29.md")` from `crates/devtools/src` |
 
 The crate depends on `rusqlite`, `serde`, `serde_json`. Not on `storylight-catalog`.
@@ -80,7 +80,7 @@ separate `crates/dev-mcp` would only add a manifest. Recommendation: one crate, 
 - `crates/mcp-proxy/tools.json` loses its dev-tool entries; the relay's fallback list and the app's
   list no longer mention them. Nothing is served twice.
 
-### 3.4 Registration and the gate
+### 3.4 Registration and the `dev_mode` setting
 
 `.mcp.json` gets a second server, `storylight-dev`, so dev tool names become
 `mcp__storylight-dev__todo_list` etc. (today `mcp__storylight__todo_list`). JW (2026-09-06,
@@ -105,9 +105,9 @@ one explicit install step when the server itself changes (rare: the tool set cha
 logic does not move often); dev tool calls report the server's build stamp so a stale copy
 is visible.
 
-The old `dev_mode` gate disappears from the server: it starts, finds the repo from its cwd, and
+The old `dev_mode` check disappears from the server: it starts, finds the repo from its cwd, and
 creates the store on first use. A cwd outside any git repo gives each call a clear error naming
-`--repo` and `STORYLIGHT_REPO`. The store is private to the repo's `.git`, so the gate bought nothing.
+`--repo` and `STORYLIGHT_REPO`. The store is private to the repo's `.git`, so the check bought nothing.
 
 ### 3.5 Concurrency
 
@@ -118,13 +118,13 @@ in 5 shows it. Open per call stays; no process keeps a connection between calls.
 ## 4. Phases (each stageable)
 
 1. **Extract.** `crates/devtools`; the app calls it; behaviour identical; the 25 tests move.
-   Gate: workspace tests green, ui-smoke green, the dev tab and the tools unchanged in the app.
+   Done when: workspace tests green, ui-smoke green, the dev tab and the tools unchanged in the app.
 2. **The server.** Binary, `tools.json` move (both copies exist for this phase), integration
    tests, startup measurement, install script. The app still serves the tools too.
-   Gate: tests in 5; the Code Reviewer's session talks to the new server.
+   Done when: tests in 5; the Code Reviewer's session talks to the new server.
 3. **Switch.** App drops the dev tools from its MCP surface and the relay's `tools.json`;
    `.mcp.json` registers the server; docs; sessions restart. The Code Reviewer chooses the day
-   (every session restarts). Gate: no tool listed twice; a rebuild of the app with the app closed
+   (every session restarts). Done when: no tool listed twice; a rebuild of the app with the app closed
    leaves the dev tools answering.
 
 ## 5. Tests (fail first) and measurements

@@ -2449,8 +2449,8 @@ async function applyFlag(flag) {
   paintFlags(panel);
   slog(`flag ${flag === 1 ? "pick" : flag === -1 ? "reject" : "clear"}: ${paths.length} frame${paths.length === 1 ? "" : "s"}`);
   // Auto-advance (#83): culling a pile becomes P P X P instead of alternating
-  // with the arrow keys. Gated on having flagged exactly ONE frame, not on the
-  // selection being empty — `moveFocus` sets the selection to the focused
+  // with the arrow keys. Only when exactly ONE frame was flagged, not when the
+  // selection is empty — `moveFocus` sets the selection to the focused
   // frame, so after the first advance the selection is never empty again.
   // Flagging a real multi-frame selection is a deliberate batch, and moving the
   // cursor afterwards would be surprising.
@@ -2797,7 +2797,7 @@ function paintDevelopFlag() {
 
 // Keyboard on the collection grid (no drawer open): pick/reject/clear flags
 // every frame in the selected piles/singles (#130). The loupe owns keys while
-// a drawer is open, and Develop is a different view, so gate on both.
+// a drawer is open, and Develop is a different view, so check both.
 window.addEventListener("keydown", (e) => {
   if (document.querySelector(".stack-loupe")) return; // drawer handler owns keys
   const lib = document.getElementById("view-library");
@@ -4307,7 +4307,7 @@ function renderHome() {
   // filler — but Welcome is a shop window: a tile with NO displayable image is a
   // blank slot, so one whose whole preview set is unsupported/undecodable
   // (e.g. an all-DNG pile) is left off rather than shown empty. `hasFrame`
-  // gates on showability, not test-loaded status, so a good-but-not-yet-
+  // checks showability, not test-loaded status, so a good-but-not-yet-
   // validated tile is never wrongly dropped on first paint.
   const hasFrame = (...lists) => lists.some((l) => (l || []).some(homeShowable));
   const essential = [{ type: "import" }];

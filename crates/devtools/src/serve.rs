@@ -48,7 +48,7 @@ fn no_repo(why: &str) -> String {
 }
 
 /// The reply to one request, or `None` for a notification (which gets none).
-/// `s` says where the repo is; `s.dev_mode` is ignored (no gate here).
+/// `s` says where the repo is; `s.dev_mode` is ignored (nothing is refused for it here).
 pub fn respond(msg: &Value, s: &DevSettings) -> Option<Value> {
     let id = msg.get("id").cloned().unwrap_or(Value::Null);
     if id.is_null() {

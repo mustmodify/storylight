@@ -247,7 +247,7 @@ touches it; skip it unless you're building an album.
   the JS UI subscribe to. It's the transport behind JW's "everything is a
   message" model (@docs/design/task-system.md §3); the grouping scan and task
   registry are the first producers, and converting the rest of the actions to it
-  (then the health gate) is what's next. @docs/async.md "The message bus".
+  (then the throttle) is what's next. @docs/async.md "The message bus".
 - **Culling basics**: click a pile to open a **drawer** (a bottom sheet — the
   collection grid stays visible and interactive above it, so dragging a photo
   out onto another stack works), arrow keys to move, P/X/U to pick/reject/

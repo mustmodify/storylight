@@ -1166,7 +1166,7 @@ fn render_frames(
     if filenames.is_empty() {
         return Err("filenames is required (one or more frame filenames to render).".into());
     }
-    // The quality gate (TODO #156): score every requested frame first, so the
+    // The minimum-score check (TODO #156): score every requested frame first, so the
     // reply can show the whole spread and name exactly what was held back —
     // a soft frame once reached an album because nothing checked.
     let mut scores: Vec<f32> = Vec::new();
@@ -1264,10 +1264,10 @@ fn render_frames(
     if let Some(bar) = min_score {
         out_txt.push('\n');
         if held_back.is_empty() {
-            out_txt.push_str(&format!("Quality gate: every frame met min_score {bar:.1}.\n"));
+            out_txt.push_str(&format!("Minimum-score check: every frame met min_score {bar:.1}.\n"));
         } else {
             out_txt.push_str(&format!(
-                "Held back by the quality gate (acceptability below min_score {bar:.1}) - NOT written. \
+                "Held back: acceptability below min_score {bar:.1}, NOT written. \
                  Tell the user; render these without min_score only if they still want them:\n"
             ));
             for (n, s, why) in &held_back {
