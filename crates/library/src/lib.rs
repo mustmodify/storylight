@@ -1281,9 +1281,14 @@ pub fn analyse_folder(dir: &str) -> usize {
 
 /// What the quality pass and the MCP metrics read for a frame: its sharpness
 /// and the rank's tone inputs, from the analysis record (decoding only a frame
-/// nothing has measured yet). Only the quality pass, a chore, runs the person
-/// and face detectors (`detect`); an action reads the detections already stored
-/// and never waits ~0.35 s a frame for them, or for a chore holding them.
+/// nothing has measured yet). The person and face detectors run in the quality
+/// pass (`detect`), the image-stats chore, the post-import `analyse_folder`, and
+/// the Analysis view and MCP `get_frame_analysis` (through
+/// `presenter::FrameFacts::gather`, which asks for them): the last two are
+/// actions, so they can wait ~0.35 s a frame for them, or for a chore holding the
+/// detectors. `rank_stack`, `get_frame_metrics` and the `render_frames`
+/// minimum-score check (the callers of this function with `detect` false) read
+/// the detections already stored and never wait.
 fn quality_inputs(path: &Path, detect: bool) -> analysis::Measured {
     analysis::measure(path, analysis::Want { sharp: true, stats: true, blown: true, subjects: detect })
 }

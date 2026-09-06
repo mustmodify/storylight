@@ -909,12 +909,21 @@ building it (analysistags', reversible):
 
 ## 2026-08-30 - subjects review fixes (zoom-ui, JW: "fix those things")
 
-- **Actions never run the detectors; only the collection quality pass (a
-  chore) does.** `rank_stack`, `get_frame_metrics` and the `render_frames`
-  minimum-score check work from whatever detections are stored, so a frame the pass hasn't
-  reached ranks without its face and person measures until it does. Reverse:
-  let an action detect (about 0.35 s a frame, waiting behind the chore holding
-  the sessions).
+- **The ranking and metrics actions never run the detectors; the chores and
+  the Analysis view do.** `rank_stack`, `get_frame_metrics` and the
+  `render_frames` minimum-score check work from whatever detections are stored,
+  so a frame the pass hasn't reached ranks without its face and person
+  measures until it does. The detectors run in four places: the collection
+  quality pass, the image-stats chore, `analyse_folder` after an import, and
+  the Analysis view (and MCP `get_frame_analysis`), which detects on demand for
+  the one frame you open, so it can wait (about 0.35 s a frame, longer behind
+  the chore holding the detector sessions, which run at the lowest priority).
+  This entry used to say only the quality pass detects (corrected 2026-09-06,
+  audit DEC-2, #232). **JW to choose:** keep the Analysis view detecting on
+  demand (recommended: it is the "look closely at this frame" view, and the wait
+  is the cost), or have it read only stored detections and say "not measured
+  yet" for a frame no pass has reached. Reverse of the ranking rule: let those
+  actions detect too.
 - **A failed detection is remembered per models id**, so the same models don't
   decode that frame again on every pass; new models (a new id) try once more.
   Reverse: retry after some time instead.
