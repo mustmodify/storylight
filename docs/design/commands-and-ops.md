@@ -1,6 +1,6 @@
 # Commands and Ops: one list of actions, one vocabulary of changes, undo by inverse
 
-**Status:** v1.1 (2026-09-05; v1 plus the naming rule), planner, for the Code Reviewer and then a
+**Status:** v1.2 (2026-09-05; v1.1 plus the Code Reviewer's five points), planner, for the Code Reviewer and then a
 builder. JW decided to do this on 2026-09-05 ("love it. Let's do it") after
 the LightCraft comparison (@docs/design/lightcraft-comparison.md §12). The
 command palette (`/fl…` autocomplete) is the first consumer and gets its own
@@ -97,10 +97,35 @@ Ops. `PileSnap` and `Position` already exist. Rules:
 The **state check** today's arms do by hand (piles/order/name/cover must
 still look as the step left them) becomes generic and free: to undo, apply
 the stored inverse inside the transaction and compare *the inverse it
-returns* with the stored forward Op (after `normalize`, which today's
-`develop.rs` already has). If they differ, something changed the state
-outside the history: return `Err(Conflict)` so the transaction rolls back,
-drop the entry, report — exactly today's behaviour, from one piece of code.
+returns* with the stored forward Op. If they differ, something changed the
+state outside the history: return `Err(Conflict)` so the transaction rolls
+back, drop the entry, report — exactly today's behaviour, from one piece of
+code.
+
+**The comparison is `Op::same_effect(&self, &other) -> bool`, defined per
+kind, not `==`** (review): a naive equality would raise false conflicts on
+incidental differences. Per kind: `SetFlag`/`SetCover`/`SetName` compare
+their fields; `SetPiles` compares the snaps as *sets* (uuid order ignored),
+each snap by `(uuid, name, draft, files as a set)` and never by
+`created_at` or any timestamp; `remove`/`ungroup` as sets; `SetOrder`
+compares positions as a map; `SetDevelop` compares keys after `normalize`
+(today's `develop.rs` rule: floats to a fixed precision, absent = default);
+`Batch` element-wise after sorting by target. A test reloads the catalog
+between a pile edit and its undo and asserts no conflict is reported on an
+untouched pile.
+
+**Readers of `history.changes` and their replacement** (review): dropping
+the column in v15 touches four readers.
+
+| Reader | Today | After |
+|---|---|---|
+| `Catalog::rekey_grouping_keys` (lib.rs ~1195–1265, the #509 one-time pass behind meta `grouping_keys_history_rekeyed`) | rewrites `changes` for topic `pile/name` so old grouping keys match the new spelling | **the history half is deleted in the same change**: old rows are not migrated (JW), so there is nothing to re-key; the names-table half stays. The `grouping_keys_history_rekeyed` meta key and its test (`history.rs` ~638) go with it. |
+| `mutations/history.rs::step` | six arms parse `changes` | the generic step reads `op`/`inverse` (§3.2) |
+| `mcp.rs::list_history` (MCP `list_history`; the album skill uses it since #230 to see which photos have Develop edits) | reads `label`, `actor`, `topic`, `undone`, `created_at`; **not** `changes` | unchanged; `topic` is kept as the command id (`develop.set`), and the row gains `op` so a later skill can read which keys changed |
+| history tests (`mutations/history.rs` tests, `crates/catalog/tests/*` that build `NewHistory`) | construct `changes` JSON per topic | construct `Op`s; the test names in §5 cover them |
+
+Per-image Develop history is the same table with scope `image:<path>`; it
+reads nothing the library scope does not.
 
 ### 3.2 History rows and the generic step
 
@@ -155,10 +180,25 @@ pub struct CommandSpec {
 }
 
 pub enum Run {
-    /// Ops to apply as one transaction + one history entry (`None` label = Op's own).
-    Ops { ops: Vec<Op>, scope: String, label: Option<String> },
+    /// Ops to apply as one transaction + one history entry (`None` label = Op's own),
+    /// then `after`: file effects that run once the transaction has committed.
+    Ops { ops: Vec<Op>, scope: String, label: Option<String>, after: Vec<Effect> },
     /// A query or an action outside the catalog (open a photo, scan): no history.
     Reply(Value),
+}
+
+/// A side effect outside the catalog, run after commit, never inside it.
+/// Stored on the history row for the direction it belongs to, so undo and
+/// redo can run theirs. Ops stay pure (§3.1); effects are the one named place
+/// files are touched.
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub enum Effect {
+    /// Permanently delete a file Storylight created (an HDR merge output;
+    /// hdr-merge-plan.md D1). Never a user's original: `path` must be a file
+    /// the catalog records as `made_by: storylight`, checked at run time.
+    DeleteOwnFile { path: String },
+    /// Write a file from a stored recipe (redo of a merge re-runs it).
+    RunRecipe { recipe: Value },
 }
 
 pub static COMMANDS: &[CommandSpec] = &[ /* one row per mutation today, plus history/undo, history/redo */ ];
@@ -216,27 +256,55 @@ it* in `params` (today the UI sends `paths`; the palette will send
 `{selection: [...]}` with every query). No new shared mutable UI state in
 Rust; that is a later decision (§7 Q3).
 
+**How the HDR merge's undo fits** (review): `hdr.merge` returns
+`Run::Ops { ops: [AddPhoto{…}, SetPiles{…}], after: [] }` with the DNG
+already written by the merge task before the command commits (the file
+exists first, the catalog row second, so a crash leaves a file and no row,
+never the reverse). The history row stores, for the **undo** direction,
+`[Effect::DeleteOwnFile { path }]` and for **redo** `[Effect::RunRecipe]`.
+`history.undo` applies the inverse Ops in the transaction, commits, then runs
+the undo effects; if a file effect fails the catalog is already consistent
+(the row is gone) and the failure is reported, never silently ignored. D1's
+"Are you sure? Can't be undone" confirm is the UI's: `history.peek` (a
+`Run::Reply` command) returns the next entry's label and `destructive: true`
+when its effects include a delete, the UI asks (unless the Settings toggle is
+off), then sends `history.undo`. `AddPhoto`/`RemovePhoto` are the one new Op
+kind this needs; they arrive with WP4, not here.
+
 ### 3.4 MCP from the registry
 
 `mcp.rs::tools()` = the hand-written `tools.json` (queries, dev tools, kept)
-**plus** one generated tool per `CommandSpec` with `mcp: true`, named by the
-id with `/` → `_` (`flag_set`), schema = `spec.params`, description =
-`label`. The existing names `update_frame`, `create_pile`, `update_pile`,
-`delete_pile`, `undo`, `redo` stay as thin aliases (the skill docs cite
-them). Two generic tools: `command_list` (id, label, keys, enabled-now with
-the reason, schema) and `command_run {id, params}`. The `match name` in
-`mcp.rs` loses its mutation arms; they go through `commands::execute`.
+**plus two generic tools**: `command_list` (every `mcp: true` command: id,
+label, keys, schema, and `enabled` with its reason for the selection passed
+in) and `command_run {id, params}`. The existing mutation tools
+`update_frame`, `create_pile`, `update_pile`, `delete_pile`, `undo`, `redo`
+stay under their names (the skill docs cite them) as thin aliases whose
+`tools.json` entry gains `"command": "photo.flag"`; their schemas move to
+the specs and are read back from there, so there is one schema per command.
+The `match name` in `mcp.rs` loses its mutation arms; aliases and
+`command_run` both go through `commands::execute`.
 
-A test pins that every generated tool's schema is valid JSON Schema and that
-every `Bus.request("…")` topic the UI sends is a registry id (replacing
-ui-smoke's "every request topic has a receiver" check with "… is a command").
+**Not now**: one generated tool per command (`photo_flag`). That would
+double the list while the aliases exist (Q4). It is the step that retires
+the aliases, with the palette.
+
+A test pins that every spec's schema is valid JSON Schema, that every alias
+in `tools.json` names a registry id, and that every `Bus.request("…")`
+topic the UI sends is a registry id or alias (replacing ui-smoke's "every
+request topic has a receiver" check with "… is a command").
 
 ### 3.5 Keyboard and the palette's needs
 
-`library.js` `KEYMAP` defaults come from a new Tauri command `command_list`
-at startup (one call, cached), keyed by command id; the user's overrides
-stay in the catalog meta as now. `KEYMAP_LABELS` goes away (labels come from
-the registry). The palette (next plan) needs only: `command_list` with
+`library.js` keeps a compiled-in `KEYMAP` default table (as today) so keys
+work from the first frame; at startup it calls the Tauri command
+`command_list` once and, **when the reply arrives**, overlays the registry's
+defaults and labels and re-applies the user's overrides (catalog meta, as
+now). If the call fails or is slow the compiled-in table stays in force and
+the failure is logged — the keyboard never waits on it (review). A test
+asserts the compiled-in defaults equal the registry's (so the two cannot
+drift; the UI copy is a cache, not a second source). `KEYMAP_LABELS` goes
+away (labels come from the registry, with the compiled-in copy as the
+fallback). The palette (next plan) needs only: `command_list` with
 `enabled` reasons for the current selection, and `command_run`. Both exist
 after this work.
 
@@ -262,7 +330,7 @@ for builders: `assert_eq!(history_len_after, before, "not an undo step")`.
 | File | Change |
 |---|---|
 | `crates/catalog/src/ops.rs` (new) | `Op`, `apply`, `targets`, `facts`, `label`; `normalize` moved here from `mutations/develop.rs` |
-| `crates/catalog/src/schema.rs`, `lib.rs` | v15: `history` gets `op`, `inverse`, `prev` (JSON), drops `changes`; `NewHistory` updated; `HistoryEntry` carries the parsed Ops |
+| `crates/catalog/src/schema.rs`, `lib.rs` | v15: `history` gets `op`, `inverse`, `prev`, `effects_undo`, `effects_redo` (JSON), drops `changes`; `NewHistory` updated; `HistoryEntry` carries the parsed Ops; the history half of `rekey_grouping_keys` and the `grouping_keys_history_rekeyed` meta key are deleted |
 | `app/src-tauri/src/commands/mod.rs` (new) | `CommandSpec`, `Run`, `Ctx`, `COMMANDS`, `execute`, `list` |
 | `app/src-tauri/src/mutations/{flag,pile,order,name,cover,develop}.rs` | keep request parsing and `publish_changed`; delete the catalog writes and the undo halves; each exports its `CommandSpec` row |
 | `app/src-tauri/src/mutations/history.rs` | the generic `step`; `handle` unchanged in shape |
@@ -291,7 +359,10 @@ for builders: `assert_eq!(history_len_after, before, "not an undo step")`.
 9. `ids_follow_the_naming_rule_are_unique_and_every_ui_request_topic_is_a_command_or_alias` (reads `ui/*.js` for `Bus.request("…")` like ui-smoke's receiver check does).
 10. `execute_records_one_history_entry_per_call_and_none_for_a_no_op`.
 11. `enabled_reason_is_returned_without_running` (a disabled command returns the reason and no Ops).
-12. `generated_mcp_tools_have_valid_schemas_and_aliases_resolve`.
+12. `spec_schemas_are_valid_and_every_tools_json_alias_names_a_command`.
+13. `an_untouched_pile_undo_round_trips_after_a_reload_with_no_false_conflict` (same_effect, §3.1).
+14. `undo_effects_run_after_commit_and_a_failed_effect_is_reported` (a fake `DeleteOwnFile` on a missing path: the row is gone, the reply carries the error).
+15. `compiled_in_keymap_defaults_equal_the_registry`.
 
 ui-smoke: `KEYMAP defaults come from command_list and the editor still rebinds` (adapt the existing keymap checks).
 
