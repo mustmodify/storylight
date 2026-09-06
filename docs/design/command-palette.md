@@ -114,8 +114,10 @@ cleared like them. That is the "screen of results" without a new screen: it
 is the collection you would have landed in, filtered.
 
 What "elsewhere" searches: **catalog columns only** — filenames,
-collection names, stack names, and photo titles and captions once #529
-stores them (today the sidecar seed reads flags and edits only). **Not the
+collection names, stack captions (the names table), and photo captions once
+#529 adds them (a Storylight feature: `photo.caption.set`, a catalog
+column, mirrored to the sidecar; JW: "captions … should be in our catalog
+and should be easy to search"). **Not the
 auto-tags** (review): they live in the per-photo analysis records on disk,
 not in the catalog, and `search_by_tag` over 50k frames measured 5–12 s warm
 (audit QLT-15 / MCP-6), slower on an HDD. Tags join the elsewhere tier when
@@ -166,8 +168,9 @@ the selection verbatim.
 
 `ui/palette-words.js`: `[{ words: ["pick"], command: "photo.flag.set", params: { flag: "pick" }, label: "Pick" }, …]`.
 Several words may point at one command; a word may carry a value. Starting
-set: pick, reject, unflag, flag; name (a stack's name; not "rename", which
-reads as a file rename and Storylight has none); cover; sort time, sort
+set: pick, reject, unflag, flag; name (a stack's caption; not "rename", which
+reads as a file rename and Storylight has none); caption (a photo's, #529);
+cover; sort time, sort
 rating; keep; dissolve; reset drafts; undo, redo; open; close. Labels come
 from the registry row unless the word entry gives one. A test checks every
 entry's `command` is a registry id and its `params` validate against the
