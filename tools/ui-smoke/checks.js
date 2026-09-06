@@ -400,6 +400,59 @@
     }
   });
 
+  // --- the DNG badge (#534) ----------------------------------------------
+  // JW, 2026-09-06: "show it but put a label on any dng (like the HDR label)
+  // saying 'DNG'". A badge on every .dng, Lightroom's or a camera's: on its tile
+  // in the open stack and on a stack tile whose cover it is. A frame that has
+  // both shows both, DNG beside HDR. A raw that is not a DNG has none.
+  section("DNG badge", () => {
+    const mapWas = bracketMap, openWas = openLoupeG;
+    const fr = (name) => ({ path: `C:/p/${name}`, filename: name });
+    try {
+      bracketMap = {};
+      openLoupeG = null;
+      const g = { key: "k", name: null, count: 3, frames: [fr("A.dng"), fr("B.CR3"), fr("C.DNG")] };
+      const host = document.createElement("div");
+      host.innerHTML = framePanel(g);
+      const fig = (name) => host.querySelector(`figure[data-file="${name}"]`);
+      const badge = (name) => fig(name) && fig(name).querySelector(".dng-badge");
+      ok("a .dng frame in the drawer carries a DNG badge", badge("A.dng") && badge("A.dng").textContent.trim() === "DNG", host.innerHTML.slice(0, 300));
+      ok("...whatever the case of the extension", badge("C.DNG") && badge("C.DNG").textContent.trim() === "DNG");
+      ok("a raw that is not a DNG has none", fig("B.CR3") && !badge("B.CR3"));
+      ok("the badge is not a button (it only labels)", badge("A.dng") && badge("A.dng").tagName !== "BUTTON");
+
+      // A DNG that is also the base of a bracket: DNG beside HDR, in one row.
+      const set = [fr("A.dng"), fr("B.CR3"), fr("D.CR3")];
+      bracketMap = {
+        "c:/p/a.dng": { id: "x", role: "base", size: 3 },
+        "c:/p/b.cr3": { id: "x", role: "wing", size: 3 },
+        "c:/p/d.cr3": { id: "x", role: "wing", size: 3 },
+      };
+      openLoupeG = { frames: set };
+      host.innerHTML = framePanel({ key: "k2", name: null, count: 3, frames: set });
+      const both = fig("A.dng");
+      const dng = both && both.querySelector(".dng-badge"), hdr = both && both.querySelector(".bracket-badge");
+      ok("a frame with both labels shows both", !!dng && !!hdr, both && both.innerHTML.slice(0, 300));
+      ok("...side by side in one row, DNG first", !!dng && !!hdr && dng.parentElement === hdr.parentElement && !!(dng.compareDocumentPosition(hdr) & Node.DOCUMENT_POSITION_FOLLOWING), dng && dng.parentElement && dng.parentElement.className);
+      ok("the HDR badge still toggles (it is still a button)", !!hdr && hdr.tagName === "BUTTON");
+
+      // A stack tile whose cover is a DNG.
+      bracketMap = {};
+      openLoupeG = null;
+      const tile = (name) => {
+        const h = document.createElement("div");
+        h.innerHTML = groupingInnerHtml({ key: "t" + name, name: null, count: 1, seed: 1, frames: [fr(name)], start: 1000, end: 1000 });
+        return h;
+      };
+      const d = tile("E.dng"), r = tile("F.CR3");
+      ok("a stack tile whose cover is a .dng carries a DNG badge", !!d.querySelector(".stack .dng-badge"), d.innerHTML.slice(0, 300));
+      ok("a tile whose cover is a raw that is not a DNG has none", !r.querySelector(".dng-badge"));
+    } finally {
+      bracketMap = mapWas;
+      openLoupeG = openWas;
+    }
+  });
+
   // --- the dots ---------------------------------------------------------
   section("dots", () => {
     applyDevelop(null); // everything at defaults

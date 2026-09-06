@@ -190,6 +190,50 @@ fn sensor_dims(decoder: &dyn rawler::decoders::Decoder, rawfile: &rawler::rawsou
     }
 }
 
+/// Whether rawler 0.8 can decode a DNG's pixels, from the `Compression` and
+/// `SampleFormat` codes in its raw IFD: uncompressed (1), lossless JPEG (7),
+/// deflate (8) and lossy JPEG (34892) always; JPEG XL (52546) only as integers.
+/// Lightroom 14 and later write a merged -HDR.dng as half-float JPEG XL, which
+/// rawler fails on (HDR WP1, 2026-09-05), while a Lightroom 12.5 merge is Deflate
+/// float and reads fine. Anything else is not a compression rawler lists.
+pub fn pixels_readable(compression: u32, sample_format: u32) -> bool {
+    match compression {
+        1 | 7 | 8 | 34892 => true,
+        52546 => sample_format != 3, // 3 = IEEE float
+        _ => false,
+    }
+}
+
+/// Whether Storylight can read a DNG's pixels, judged from its raw IFD alone: no
+/// pixel decode, a few bytes of header, so it is cheap enough to ask for every
+/// derived DNG in a collection. Why not the catalog's decode error: the analysis
+/// pass decodes the embedded preview, which Lightroom's unreadable merges have, so
+/// a pixel failure never reaches the catalog. `None` when the file is not a DNG
+/// rawler can open at all (the caller treats that as unreadable).
+pub fn dng_pixels_readable(p: &Path) -> Option<bool> {
+    use rawler::decoders::{FormatHint, WellKnownIFD};
+    use rawler::tags::TiffCommonTag;
+    if !is_raw_path(p) || !crate::looks_like_raw(p) {
+        return None; // the same refusal as raw_metadata (#127): a zeroed header can abort rawler
+    }
+    let _quiet = PanicQuiet::new();
+    let owned = p.to_path_buf();
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+        let rawfile = rawler::rawsource::RawSource::new(&owned).ok()?;
+        let decoder = rawler::get_decoder(&rawfile).ok()?;
+        if decoder.format_hint() != FormatHint::DNG {
+            return None;
+        }
+        let ifd = decoder.ifd(WellKnownIFD::Raw).ok()??;
+        let code = |tag: TiffCommonTag| ifd.get_entry(tag)?.get_u32(0).ok().flatten();
+        let compression = code(TiffCommonTag::Compression)?;
+        let sample_format = code(TiffCommonTag::SampleFormat).unwrap_or(1);
+        Some(pixels_readable(compression, sample_format))
+    }))
+    .ok()
+    .flatten()
+}
+
 /// A raw's metadata plus its display-oriented pixel dimensions, read from the
 /// header alone — the shared front half of [`read_exif`] and [`read_shot_info`].
 /// Raws only; `catch_unwind`-guarded because rawler can *panic* on an unusual
@@ -488,6 +532,95 @@ mod shot_info_tests {
         assert!(rows.iter().any(|(k, v)| k == "Size" && v.starts_with("4 × 6")), "{rows:?}");
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Which DNG compressions rawler 0.8 can decode, by the codes in its raw IFD:
+    /// uncompressed (1), lossless JPEG (7), deflate (8), lossy JPEG (34892), and
+    /// JPEG XL (52546) only as integers: Lightroom 14 and later write the merged
+    /// -HDR.dng as half-float JPEG XL, which rawler fails on (HDR WP1, 2026-09-05);
+    /// a Lightroom 12.5 merge is Deflate float and reads fine.
+    #[test]
+    fn the_pixel_readability_table() {
+        const FLOAT: u32 = 3;
+        const INT: u32 = 1;
+        for (c, f, readable, what) in [
+            (1, INT, true, "uncompressed"),
+            (7, INT, true, "lossless JPEG"),
+            (8, INT, true, "deflate integer"),
+            (8, FLOAT, true, "deflate float (Lightroom 12.5's merged DNG)"),
+            (34892, INT, true, "lossy JPEG"),
+            (52546, INT, true, "JPEG XL integer"),
+            (52546, FLOAT, false, "JPEG XL float (Lightroom 14+'s merged DNG)"),
+            (9, INT, false, "an unknown compression"),
+            (0, INT, false, "no compression code"),
+        ] {
+            assert_eq!(pixels_readable(c, f), readable, "{what}");
+        }
+    }
+
+    /// The wrapper reads the raw IFD of a real DNG file: a DNG that rawler's writer
+    /// made uncompressed is readable; a file that is not a DNG, or whose header is
+    /// not one, has no answer (the caller treats that as unreadable).
+    #[test]
+    fn a_dng_file_is_judged_from_its_header_and_a_non_dng_has_no_answer() {
+        let dir = std::env::temp_dir().join(format!("sl-dng_pixels_readable-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let ok = dir.join("ok.dng");
+        write_tiny_dng(&ok, 6, 4, None, false);
+        assert_eq!(dng_pixels_readable(&ok), Some(true));
+        // The pixel strip pointing past the end of the file does not matter: only the header is read.
+        let past = dir.join("past.dng");
+        write_tiny_dng(&past, 6, 4, None, true);
+        assert_eq!(dng_pixels_readable(&past), Some(true), "the pixels are never touched");
+        let text = dir.join("notes.dng");
+        std::fs::write(&text, b"not a tiff at all").unwrap();
+        assert_eq!(dng_pixels_readable(&text), None);
+        let zeroed = dir.join("zeroed.dng");
+        std::fs::write(&zeroed, [0u8; 4096]).unwrap();
+        assert_eq!(dng_pixels_readable(&zeroed), None, "refused before rawler sees a zeroed header (#127)");
+        assert_eq!(dng_pixels_readable(&dir.join("missing.dng")), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The real files, by hand (they live on JW's drive): `cargo test -p
+    /// storylight-ingest real_lightroom -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn real_lightroom_merged_dngs() {
+        let readable = Path::new("E:/Photography/2025/_GP_8866-HDR.dng"); // Lightroom 12.5: DNG 1.4, Deflate float
+        let unreadable = Path::new("E:/Photography/2025/Aruba/_GP_0793-HDR.dng"); // Lightroom 14+: JPEG XL float
+        assert_eq!(dng_pixels_readable(readable), Some(true), "{}", readable.display());
+        assert_eq!(dng_pixels_readable(unreadable), Some(false), "{}", unreadable.display());
+    }
+
+    /// What asking costs: every `-HDR.dng` under JW's Photography folder, one header
+    /// read each (library_brackets asks once per derived DNG when a collection opens).
+    #[test]
+    #[ignore]
+    fn real_header_checks_are_cheap() {
+        let mut files = Vec::new();
+        let mut stack = vec![std::path::PathBuf::from("E:/Photography")];
+        while let Some(d) = stack.pop() {
+            let Ok(rd) = std::fs::read_dir(&d) else { continue };
+            for e in rd.flatten() {
+                let p = e.path();
+                if p.is_dir() {
+                    stack.push(p);
+                } else if p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.to_ascii_lowercase().ends_with("-hdr.dng")) {
+                    files.push(p);
+                }
+            }
+        }
+        assert!(!files.is_empty(), "no -HDR.dng files under E:/Photography");
+        let t = std::time::Instant::now();
+        let answers: Vec<Option<bool>> = files.iter().map(|p| dng_pixels_readable(p)).collect();
+        let ms = t.elapsed().as_secs_f64() * 1000.0;
+        let n = |a: Option<bool>| answers.iter().filter(|x| **x == a).count();
+        println!(
+            "{} derived DNGs: {} readable, {} unreadable, {} no answer; {:.0} ms in all, {:.1} ms each",
+            files.len(), n(Some(true)), n(Some(false)), n(None), ms, ms / files.len() as f64
+        );
     }
 
     #[test]
