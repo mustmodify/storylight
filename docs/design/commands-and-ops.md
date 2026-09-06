@@ -1,6 +1,6 @@
 # Commands and Ops: one list of actions, one vocabulary of changes, undo by inverse
 
-**Status:** v1 (2026-09-05), planner, for the Code Reviewer and then a
+**Status:** v1.1 (2026-09-05; v1 plus the naming rule), planner, for the Code Reviewer and then a
 builder. JW decided to do this on 2026-09-05 ("love it. Let's do it") after
 the LightCraft comparison (@docs/design/lightcraft-comparison.md §12). The
 command palette (`/fl…` autocomplete) is the first consumer and gets its own
@@ -130,9 +130,11 @@ their undo halves and keep only "parse the request, build the Op(s)".
 
 ```rust
 pub struct CommandSpec {
-    /// Stable id. Today's request topics are kept as ids ("flag/set") so the UI
-    /// and MCP need no change on day one; dotted aliases can come with the palette.
+    /// Stable id, named by the rule in §3.3a ("photo.flag", "pile.cover.set").
     pub id: &'static str,
+    /// Old request topics this command also answers to ("flag/set"), so the UI
+    /// and MCP keep working while they migrate; retired when the palette lands.
+    pub aliases: &'static [&'static str],
     /// What the palette and a menu show: "Flag as pick".
     pub label: &'static str,
     /// Where a menu would put it; empty until a menu exists.
@@ -161,6 +163,39 @@ pub enum Run {
 
 pub static COMMANDS: &[CommandSpec] = &[ /* one row per mutation today, plus history/undo, history/redo */ ];
 ```
+
+#### 3.3a Naming rule (JW, 2026-09-05: "a 98% consistency rule for how commands are worded")
+
+**`resource[.child].verb`**: noun first, verb last, one lowercase word per
+segment, dotted, singular. The value goes in the parameters, never the name.
+
+| Today | Id | Note |
+|---|---|---|
+| `flag/set` | `photo.flag` | P/X/U bind to `(photo.flag, {flag: pick|reject|clear})` |
+| `pile/update` | `pile.set` | members/name/draft as today |
+| `pile/name` | `pile.rename` | |
+| `pile/order` | `pile.order.set` | the order is a child of the pile set |
+| `pile/reset` | `pile.reset` | |
+| `cover/set` | `pile.cover.set` | the cover is a child of the pile |
+| `develop/set` | `develop.set` | |
+| `history/undo`, `history/redo` | `history.undo`, `history.redo` | |
+
+Why noun-first: the palette's `/pi` shows every pile command together, an
+alphabetical list groups by resource, and `command_list` reads as
+namespaces to an agent. Verb-first (our MCP `update_pile`, `create_pile`)
+scatters them.
+
+The verb list is fixed and grows only by editing it: `set clear add remove
+rename move open close toggle select undo redo reset list get run`. No
+two-word verbs (`holdView` → `view.hold`), no camelCase, no plurals.
+
+Enforced by a test: every `COMMANDS` id matches
+`^[a-z]+(\.[a-z]+)*\.(set|clear|add|remove|rename|move|open|close|toggle|select|undo|redo|reset|list|get|run)$`;
+exceptions live in one `NAMING_EXCEPTIONS` allowlist with a comment each,
+capped at 2 entries (the 2%). None are expected today.
+
+Keys therefore bind to a `(command id, params)` pair, not a bare id; the
+`KEYMAP` entry becomes `{ "p": ["photo.flag", {"flag": "pick"}] }`.
 
 `commands::execute(ctx, id, params, actor, msg_id) -> Result<Value, String>`
 is the one wrapper: look up → `enabled` → `run` → if `Ops`: one
@@ -253,7 +288,7 @@ for builders: `assert_eq!(history_len_after, before, "not an undo step")`.
 8. `five_changes_to_one_photo_unwind_one_at_a_time` (prev ids).
 
 `commands/`:
-9. `ids_are_unique_and_every_ui_request_topic_is_a_command` (reads `ui/*.js` for `Bus.request("…")` like ui-smoke's receiver check does).
+9. `ids_follow_the_naming_rule_are_unique_and_every_ui_request_topic_is_a_command_or_alias` (reads `ui/*.js` for `Bus.request("…")` like ui-smoke's receiver check does).
 10. `execute_records_one_history_entry_per_call_and_none_for_a_no_op`.
 11. `enabled_reason_is_returned_without_running` (a disabled command returns the reason and no Ops).
 12. `generated_mcp_tools_have_valid_schemas_and_aliases_resolve`.
@@ -283,9 +318,9 @@ registration order does not matter.
 
 ## 7. For JW (recommendations in brackets)
 
-- **Q1.** Keep today's topic strings as command ids (`flag/set`) and add
-  dotted aliases (`photo.flag`) for the palette later, or rename now? [keep;
-  the UI, MCP skill docs and tests all cite the topics; aliases are a column]
+- **Q1.** Decided by the naming rule (§3.3a): ids are renamed now
+  (`photo.flag`); today's topic strings are `aliases` so the UI, MCP skill docs
+  and tests keep working, and the aliases are retired with the palette.
 - **Q2.** `pile/reset` stays undoable as today (kept piles come back; the
   re-clustered drafts do not)? [yes, unchanged]
 - **Q3.** For `enabled` ("why is this greyed out"), the caller sends the
