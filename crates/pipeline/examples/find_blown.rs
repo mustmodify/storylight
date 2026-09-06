@@ -115,8 +115,8 @@ fn analyze(path: &Path) -> Option<Report> {
 }
 
 fn main() {
-    // Rawler panics on a few odd files (e.g. an in-camera HDR DNG); we catch it
-    // per file, so silence the default panic print to keep the scan output clean.
+    // Rawler can panic on an odd file; we catch it per file, so silence the
+    // default panic print to keep the scan output clean.
     std::panic::set_hook(Box::new(|_| {}));
 
     let mut args = std::env::args().skip(1);

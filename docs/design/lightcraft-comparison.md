@@ -74,7 +74,7 @@ Where Storylight is ahead, and should not copy:
 | Working space | linear Rec.2020 float, OkLab/OkLCh for colour ops, gamut map, sRGB encode, curves and grain in encoded space | linear camera→sRGB f16 after demosaic; per-pixel shader with a mip pyramid for local contrast |
 | Catalog | in-memory struct + append-only JSON op log + snapshots, CRC per op, background compaction, format v9 | SQLite WAL, schema v14, sidecar mirror |
 | Photo key | `PhotoId(u64)` + `content_hash` (SipHash-128 of the whole file) | canonical path (`pathkey`) |
-| Raw decode | own clean-room decoders (`crates/raw`, 26 vendor files) | rawler 0.6 → 0.8 (WP1) |
+| Raw decode | own clean-room decoders (`crates/raw`, 26 vendor files) | rawler 0.8 |
 | Camera colour | per-file fit to the embedded JPEG; 8 bundled profiles (Sony/Fuji/Nikon), none Canon; spectral matrices as fallback | rawler's measured matrix (dual illuminant) + Adobe DCP incl. tone curve / HueSat / LookTable |
 | Background work | one `JobPool` (2–8 threads), slots with dedup, numeric priorities, byte-weighted `WorkGate` | index/chore/raw-check rayon pools at lowered OS priority, health gate; per-photo queue planned (per-photo-scheduling.md) |
 | Everything is a command | yes: one registry drives UI, CLI, control channel and MCP; `develop.controls` lists every slider | MCP tools + bus requests; sliders are data in `develop.js` |

@@ -9,7 +9,7 @@ anyhow = { workspace = true }
 wgpu = "25"
 bytemuck = { version = "1", features = ["derive"] }
 pollster = "0.4"
-rawler = "0.6"
+rawler = "0.8"
 raw-window-handle = "0.6"
 # JPEG/PNG/TIFF decode for the non-raw develop path.
 image = "0.25"

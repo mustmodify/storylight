@@ -1613,8 +1613,7 @@ async fn thumb_response(uri: &str) -> tauri::http::Response<Vec<u8>> {
         Ok(Ok(bytes)) => thumb_ok(bytes),
         Ok(Err(e)) => {
             // A decode failure is deterministic: the same file will fail the
-            // same way forever (rawler 0.6 cannot read Lightroom's HDR-merged
-            // DNGs at all). Record it so the UI can explain itself and so we
+            // same way forever. Record it so the UI can explain itself and so we
             // stop paying for the decode on every re-render. A *missing* file
             // is not recorded — an unplugged card must recover on its own.
             if std::path::Path::new(&record).is_file() {

@@ -377,11 +377,10 @@ impl Drop for PanicQuiet {
 /// Silence the default panic hook for panics we deliberately catch.
 ///
 /// `catch_unwind` stops the unwind but does NOT stop the hook from printing
-/// first, so a library full of unreadable files (Lightroom HDR-merged DNGs,
-/// which `rawler` 0.6 cannot read at all) floods the log with identical
-/// `index out of bounds` traces for failures we already handle. Panics from
-/// anywhere else still print exactly as before — this only mutes the ones a
-/// `PanicQuiet` guard is actively expecting.
+/// first, so a library full of files `rawler` panics on would flood the log
+/// with identical `index out of bounds` traces for failures we already handle.
+/// Panics from anywhere else still print exactly as before — this only mutes
+/// the ones a `PanicQuiet` guard is actively expecting.
 ///
 /// Call once at startup. Idempotent.
 pub fn install_panic_filter() {
@@ -423,11 +422,9 @@ fn thumbnail_jpeg_inner(path: &str, max_px: u32) -> Result<Vec<u8>> {
         if !looks_like_raw(p) {
             anyhow::bail!("unrecognizable or corrupt raw header (refusing to decode {path})");
         }
-        let dynimg = rawler::analyze::extract_thumbnail_pixels(p, Default::default())
-            .map_err(|e| anyhow::anyhow!("thumbnail failed: {e:?}"))?;
-        let t = dynimg.to_rgb8();
-        let (w, h) = (t.width(), t.height());
-        image::RgbImage::from_raw(w, h, t.into_raw()).context("thumb buffer size mismatch")?
+        rawler::analyze::extract_thumbnail_pixels(p, &Default::default())
+            .map_err(|e| anyhow::anyhow!("thumbnail failed: {e:?}"))?
+            .into_rgb8()
     } else if IMG_EXTS.contains(&ext.as_str()) {
         image::open(p)?.to_rgb8()
     } else {
@@ -536,18 +533,13 @@ pub fn preview_rgb_full(path: &str) -> Result<image::RgbImage> {
 fn oriented_preview_rgb(path: &str) -> Result<image::RgbImage> {
     let p = Path::new(path);
     let ext = ext_of(p).unwrap_or_default();
-    // rawler hands back a DynamicImage from its own (older) `image` version, so
-    // rebuild it as our `image::RgbImage` via raw bytes — the same bridge
-    // `thumbnail_jpeg_inner` uses to reconcile the two crate versions.
     let rgb: image::RgbImage = if RAW_EXTS.contains(&ext.as_str()) {
         if !looks_like_raw(p) {
             anyhow::bail!("unrecognizable or corrupt raw header (refusing to decode {path})");
         }
-        let t = rawler::analyze::extract_thumbnail_pixels(p, Default::default())
+        rawler::analyze::extract_thumbnail_pixels(p, &Default::default())
             .map_err(|e| anyhow::anyhow!("preview failed: {e:?}"))?
-            .to_rgb8();
-        let (w, h) = (t.width(), t.height());
-        image::RgbImage::from_raw(w, h, t.into_raw()).context("preview buffer size mismatch")?
+            .into_rgb8()
     } else if IMG_EXTS.contains(&ext.as_str()) {
         image::open(p)?.to_rgb8()
     } else {
@@ -569,11 +561,10 @@ fn oriented_preview_rgb(path: &str) -> Result<image::RgbImage> {
 pub fn orientation_of(p: &Path) -> u32 {
     let ext = ext_of(p).unwrap_or_default();
     if RAW_EXTS.contains(&ext.as_str()) {
-        let Ok(file) = fs::File::open(p) else { return 1 };
-        let mut rawfile = rawler::RawFile::new(p, std::io::BufReader::new(file));
-        let Ok(decoder) = rawler::get_decoder(&mut rawfile) else { return 1 };
+        let Ok(rawfile) = rawler::rawsource::RawSource::new(p) else { return 1 };
+        let Ok(decoder) = rawler::get_decoder(&rawfile) else { return 1 };
         return decoder
-            .raw_metadata(&mut rawfile, Default::default())
+            .raw_metadata(&rawfile, &Default::default())
             .ok()
             .and_then(|m| m.exif.orientation)
             .unwrap_or(1) as u32;

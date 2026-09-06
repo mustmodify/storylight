@@ -54,7 +54,8 @@ catalog ─┬─ collection (a folder on disk = one imported shoot)
   All are **non-content** (intrinsic metadata, not user edits) — writing them
   never moves `edited_at` or dirties the sidecar. Tags (#120) derive from
   `exif`/`stats` on read; nothing stores the tags themselves. Dimensions come from
-  a `dummy` header decode in the EXIF pass (rawler's EXIF struct carries none);
+  the file's header in the EXIF pass, never a pixel decode (a DNG's from its raw
+  IFD, any other raw's from a `dummy` decode; rawler's EXIF struct carries none);
   that pass gates on `width IS NULL`, so pre-v12 rows backfill on the next open.
   They are the raw frame's size, not the camera's cropped image area: a Canon R5
   portrait CR3 stores 5586 × 8352 where Windows Explorer reports 5463 × 8191 (a
