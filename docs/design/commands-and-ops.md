@@ -1,6 +1,6 @@
 # Commands and Ops: one list of actions, one vocabulary of changes, undo by inverse
 
-**Status:** v1.2 (2026-09-05; v1.1 plus the Code Reviewer's five points), planner, for the Code Reviewer and then a
+**Status:** v1.3 (2026-09-05; v1.2 plus JW's verb-always-present rule), planner, for the Code Reviewer and then a
 builder. JW decided to do this on 2026-09-05 ("love it. Let's do it") after
 the LightCraft comparison (@docs/design/lightcraft-comparison.md §12). The
 command palette (`/fl…` autocomplete) is the first consumer and gets its own
@@ -206,36 +206,42 @@ pub static COMMANDS: &[CommandSpec] = &[ /* one row per mutation today, plus his
 
 #### 3.3a Naming rule (JW, 2026-09-05: "a 98% consistency rule for how commands are worded")
 
-**`resource[.child].verb`**: noun first, verb last, one lowercase word per
-segment, dotted, singular. The value goes in the parameters, never the name.
+**`resource[.property].verb`**: noun first, **the verb is always present and
+always from the list**, one lowercase word per segment, dotted, singular.
+Properties are nouns, never verbs (`photo.flag.set`, not `photo.flag`). The
+value goes in the parameters, never the name, and **`null` means "none"**:
+clearing a flag is `photo.flag.set {flag: null}`, unpinning a cover is
+`pile.cover.set {cover: null}`. One id per property, so undo is symmetric and
+there is no `clear`/`unpin` twin to keep in step (JW, 2026-09-05).
 
-| Today | Id | Note |
+| Today | Id | Params |
 |---|---|---|
-| `flag/set` | `photo.flag` | P/X/U bind to `(photo.flag, {flag: pick|reject|clear})` |
-| `pile/update` | `pile.set` | members/name/draft as today |
-| `pile/name` | `pile.rename` | |
-| `pile/order` | `pile.order.set` | the order is a child of the pile set |
+| `flag/set` | `photo.flag.set` | `{paths, flag: pick | reject | null}`; P/X/U bind to this with the three values |
+| `pile/update` | `pile.set` | members, draft (the pile itself) |
+| `pile/name` | `pile.name.set` | `{key, name | null}` |
+| `pile/order` | `pile.order.set` | `{collection, positions}` |
 | `pile/reset` | `pile.reset` | |
-| `cover/set` | `pile.cover.set` | the cover is a child of the pile |
-| `develop/set` | `develop.set` | |
-| `history/undo`, `history/redo` | `history.undo`, `history.redo` | |
+| `cover/set` | `pile.cover.set` | `{collection, cover | null}` |
+| `develop/set` | `develop.set` | `{path, keys}` |
+| `history/undo`, `history/redo` | `history.undo`, `history.redo`, `history.peek` | |
 
 Why noun-first: the palette's `/pi` shows every pile command together, an
 alphabetical list groups by resource, and `command_list` reads as
 namespaces to an agent. Verb-first (our MCP `update_pile`, `create_pile`)
 scatters them.
 
-The verb list is fixed and grows only by editing it: `set clear add remove
-rename move open close toggle select undo redo reset list get run`. No
-two-word verbs (`holdView` → `view.hold`), no camelCase, no plurals.
+The verb list is fixed and grows only by editing it: **`set add remove open
+close toggle select undo redo reset list get run`**. No `rename`, `clear`,
+`move`, `pin`: those are `.set` on a property. No two-word verbs
+(`holdView` → `view.hold`), no camelCase, no plurals.
 
 Enforced by a test: every `COMMANDS` id matches
-`^[a-z]+(\.[a-z]+)*\.(set|clear|add|remove|rename|move|open|close|toggle|select|undo|redo|reset|list|get|run)$`;
+`^[a-z]+(\.[a-z]+)*\.(set|add|remove|open|close|toggle|select|undo|redo|reset|list|get|run)$`;
 exceptions live in one `NAMING_EXCEPTIONS` allowlist with a comment each,
 capped at 2 entries (the 2%). None are expected today.
 
 Keys therefore bind to a `(command id, params)` pair, not a bare id; the
-`KEYMAP` entry becomes `{ "p": ["photo.flag", {"flag": "pick"}] }`.
+`KEYMAP` entry becomes `{ "p": ["photo.flag.set", {"flag": "pick"}] }`.
 
 `commands::execute(ctx, id, params, actor, msg_id) -> Result<Value, String>`
 is the one wrapper: look up → `enabled` → `run` → if `Ops`: one
@@ -279,12 +285,12 @@ label, keys, schema, and `enabled` with its reason for the selection passed
 in) and `command_run {id, params}`. The existing mutation tools
 `update_frame`, `create_pile`, `update_pile`, `delete_pile`, `undo`, `redo`
 stay under their names (the skill docs cite them) as thin aliases whose
-`tools.json` entry gains `"command": "photo.flag"`; their schemas move to
+`tools.json` entry gains `"command": "photo.flag.set"`; their schemas move to
 the specs and are read back from there, so there is one schema per command.
 The `match name` in `mcp.rs` loses its mutation arms; aliases and
 `command_run` both go through `commands::execute`.
 
-**Not now**: one generated tool per command (`photo_flag`). That would
+**Not now**: one generated tool per command (`photo_flag_set`). That would
 double the list while the aliases exist (Q4). It is the step that retires
 the aliases, with the palette.
 
@@ -390,7 +396,7 @@ registration order does not matter.
 ## 7. For JW (recommendations in brackets)
 
 - **Q1.** Decided by the naming rule (§3.3a): ids are renamed now
-  (`photo.flag`); today's topic strings are `aliases` so the UI, MCP skill docs
+  (`photo.flag.set`); today's topic strings are `aliases` so the UI, MCP skill docs
   and tests keep working, and the aliases are retired with the palette.
 - **Q2.** `pile/reset` stays undoable as today (kept piles come back; the
   re-clustered drafts do not)? [yes, unchanged]
