@@ -57,6 +57,23 @@ This is a queue, not a log.
   `app/src-tauri/src/library_cmds.rs`. Reverse: refuse it again with a
   try-lock.
 
+- **Film grain is hashed on the working image's texels, in cells of
+  `mix(1, 6, size)` texels, and at fit view it reads as full-strength noise
+  per screen pixel** (the #350 grain session, 2026-09-05). Why: grain belongs
+  to the photo, so it pans, zooms and turns with it and is the same in every
+  pane (audit DEV-34, COL-23). The cell size now follows the whole Grain size
+  slider; it used to be per-pixel noise at every size below 33. The smallest
+  cell is one texel, which is two photosites on a raw (the working image is
+  half-resolution), and the largest is six. At fit view one screen pixel
+  covers several texels and shows the grain of the cell under its centre, so
+  the grain there looks as it did before: fresh noise per screen pixel, not a
+  finer grain. The 1 to 6 range and the fit-view look are taste calls made
+  while JW was away. Described in `docs/architecture/pipeline.md` (Film
+  grain). Reverse: change the `cell` expression in `grain()` in
+  `display.wgsl`; for a fit view that shows finer grain, scale `cell` by the
+  screen's texels per pixel (as `view_lod` measures it) or fade the amount as
+  the view zooms out.
+
 ## JW's own decisions, relayed by sessions (2026-08-23) — recorded, being built
 
 - **Develop slider rulings** (JW, 2026-08-30, relayed by the Code Reviewer session, which numbered the
