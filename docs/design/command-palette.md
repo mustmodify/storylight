@@ -1,6 +1,6 @@
 # The command palette
 
-**Status:** v1.4 (2026-09-05; v1.3 plus: the target is always the last token, free text is what lies between), planner, for the Code Reviewer and then a
+**Status:** v1.5 (2026-09-05; v1.4 plus JW: one-token values quoted only with spaces, and /search), planner, for the Code Reviewer and then a
 builder. Sequenced **after** @docs/design/commands-and-ops.md Phase B
 (#526): it uses `command_list` and `command_run` and nothing else from the
 registry. JW's decisions from the 2026-09-05 conversation are marked (JW).
@@ -56,10 +56,12 @@ the best match in both placements.
 - `[value]`: only when the matched command's schema has one required
   parameter besides the target (`flag`, `name`, `rating`). Typed inline
   (`/flag pi` → `pick` from the schema's enum) or picked from a second list
-  when Enter is pressed with the value missing. Free text (a name) is
-  everything between the command and the **last** token, which is the
-  target: `/rename golden hour .`; quote a name that ends in something
-  photo-like: `/rename "sunrise 5811" .`.
+  when Enter is pressed with the value missing. A free-text value (a name)
+  is **one token; quote it only if it has spaces** (JW, 2026-09-05):
+  `/rename sunset .`, `/rename "golden hour" .`. `/rename golden hour .`
+  is refused with "quote a name that has spaces". Nothing else ever needs
+  quotes: `/rename 5811 .` names the stack "5811", because the last token
+  is always the target.
 - `[photo]`: **always the last token**: either `.`, meaning the current
   selection, or a token that fuzzy-matches a filename in the **target
   space** (§4). More than one photo token is not supported in v1. For a
@@ -72,9 +74,23 @@ the best match in both placements.
   selected shows the command's `enabled` reason ("nothing selected").
 
 Examples: `/pick .` · `/pick 5811` · `/poflse pick 5811` ·
-`/rename golden hour .` (the open stack) · `/undo` · `/cover 5813 .` (sets
-the open stack's cover to photo 5813: the value is a photo, the target is
-the stack). `/pick` and `/rename sunset` alone are refused.
+`/rename "golden hour" .` (the open stack) · `/undo` · `/cover 5813 .`
+(sets the open stack's cover to photo 5813: the value is a photo, the
+target is the stack) · `/s 5811` (search). `/pick` and `/rename sunset`
+alone are refused.
+
+### 3a. Search (JW, 2026-09-05: "I also want to be able to search through files")
+
+`/search <text>`, a palette word (not a registry command: finding a photo
+is navigation, the palette's own business). `/s 5811` reaches it by fuzzy
+match. The text matches filenames in the target space (§4), the same way a
+photo token does; the rows are photos with thumbnails. Enter scrolls to the
+photo and selects it (so `/s 5811` ⏎ `/pick .` ⏎ is a flow); Shift+Enter
+keeps the list. In Develop, Enter steps to the found photo (navigation, not
+an operation on another file). Chosen over the bare form `/1234` because a
+first token that is sometimes a command and sometimes a photo, decided by
+what happens to match (`/img` → `image.*` or `IMG_…`?), is the kind of
+ambiguity JW ruled out with the `.` rule.
 
 ## 4. Target space (JW: "only an open collection or, if a stack is open, the open stack")
 
@@ -182,7 +198,8 @@ receipt, so the palette's check is advisory.
 
 1. `slash opens the palette outside text fields and not inside one`.
 0. `a photo command without a photo or a dot is refused and nothing is sent; a dot sends the selection`.
-12. `the target is the last token and a free-text value is everything before it; a quoted value may end in a photo-like word` (`/rename golden hour .` → name "golden hour", target `.`; `/rename "sunrise 5811" .`; `/rename golden hour 5811` → target 5811).
+12. `a value is one token, quoted only when it has spaces; the target is the last token` (`/rename sunset .`; `/rename "golden hour" .`; `/rename golden hour .` refused; `/rename 5811 .` names the stack "5811").
+13. `/search and /s list matching photos with thumbnails in the target space; Enter scrolls to and selects; in Develop Enter steps to it`.
 2. `poflse ranks photo.flag.set first; pick ranks the pick word first; fs matches flag.set by segment start`.
 3. `a photo token matches only the open stack when one is open, else the collection, never another collection`.
 4. `a narrowed photo shows its thumbnail in the row and borders its tile; Enter is refused while two match`.
@@ -210,10 +227,7 @@ filename".
 - **Q1.** Shift+Enter as "run and stay open" for repeat culling? [yes]
 - **Q2.** The recent-use list is per machine (`localStorage`), not in the
   catalog? [yes; it is a convenience, not data]
-- **Q3.** How does a free-text value coexist with the required target?
-  [**the target is always the last token**; a free-text value is everything
-  between the command and that last token: `/rename golden hour .` names
-  the selected stack "golden hour". A name that itself ends in something
-  photo-like is quoted: `/rename "sunrise 5811" .`. `/rename golden hour
-  5811` is therefore unambiguous: name "golden hour", target `5811`.
-  Review's rule; test 12.]
+- **Q3.** Decided (JW): the target is the last token; a value is one token,
+  quoted only when it has spaces. Test 12.
+- **Q1/Q2.** Decided (JW): Shift+Enter runs and stays open; recent-use
+  ranking per machine.
