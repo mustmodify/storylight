@@ -175,6 +175,18 @@ fn a_session_in_a_worktree_reaches_mains_store() {
 }
 
 #[test]
+fn a_line_that_starts_with_a_byte_order_mark_is_still_answered() {
+    let repo = Repo::new("bom");
+    let mut s = Server::start(&repo.repo);
+    let stdin = s.stdin.as_mut().unwrap();
+    writeln!(stdin, "\u{feff}{}", json!({"jsonrpc": "2.0", "id": 7, "method": "ping"})).unwrap();
+    stdin.flush().unwrap();
+    let r = s.read();
+    assert_eq!(r["id"], json!(7), "{r}");
+    assert_eq!(r["result"], json!({}), "{r}");
+}
+
+#[test]
 fn outside_any_repo_every_call_says_how_to_point_it_at_one() {
     let dir = std::env::temp_dir().join(format!("sl-devmcp-norepo-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();

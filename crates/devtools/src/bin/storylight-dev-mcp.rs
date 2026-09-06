@@ -51,10 +51,12 @@ fn main() {
     let mut out = std::io::stdout().lock();
     for line in stdin.lock().lines() {
         let Ok(line) = line else { break };
+        // Some Windows writers put a byte-order mark first; it is not JSON.
+        let line = line.trim_start_matches('\u{feff}');
         if line.trim().is_empty() {
             continue;
         }
-        let reply = match serde_json::from_str::<serde_json::Value>(&line) {
+        let reply = match serde_json::from_str::<serde_json::Value>(line) {
             Ok(msg) => respond(&msg, &settings),
             Err(e) => Some(serde_json::json!({ "jsonrpc": "2.0", "id": null, "error": { "code": -32700, "message": format!("parse error: {e}") } })),
         };
