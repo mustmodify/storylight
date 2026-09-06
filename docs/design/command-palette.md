@@ -1,6 +1,6 @@
 # The command palette
 
-**Status:** v1.6 (2026-09-05; v1.5 plus the two-tier search: here instantly, elsewhere after 5 s), planner, for the Code Reviewer and then a
+**Status:** v1.7 (2026-09-05; v1.6 with the wide search limited to catalog columns, tags deferred to a tag index), planner, for the Code Reviewer and then a
 builder. Sequenced **after** @docs/design/commands-and-ops.md Phase B
 (#526): it uses `command_list` and `command_run` and nothing else from the
 registry. JW's decisions from the 2026-09-05 conversation are marked (JW).
@@ -113,13 +113,18 @@ view's session filters (Picks only / Hide rejects) gain a "matches …" entry,
 cleared like them. That is the "screen of results" without a new screen: it
 is the collection you would have landed in, filtered.
 
-What "elsewhere" searches: filenames, collection names, stack names, the
-stored auto-tags (what MCP `search_by_tag` reads), and photo titles and
-captions **once they are stored** — today the sidecar seed reads flags and
-edits only, so `dc:title` / `dc:description` into the catalog is its own
-small todo (#529), a prerequisite for captions, not a palette feature. One
-read-only query (`library_search {text, limit}`, a Tauri command: filename
-LIKE, names, tags; a few ms), debounced to the pause.
+What "elsewhere" searches: **catalog columns only** — filenames,
+collection names, stack names, and photo titles and captions once #529
+stores them (today the sidecar seed reads flags and edits only). **Not the
+auto-tags** (review): they live in the per-photo analysis records on disk,
+not in the catalog, and `search_by_tag` over 50k frames measured 5–12 s warm
+(audit QLT-15 / MCP-6), slower on an HDD. Tags join the elsewhere tier when
+a tag index exists in the catalog, written when a record is stored — filed
+as #530, not a palette prerequisite. One read-only query,
+`library_search {text, limit}`, an async Tauri command whose body runs in
+`tasks::run_blocking` (never a sync command, CONTRIBUTING §6b): `LIKE` over
+`photos.filename`, `collections.name`, `piles.name`, the caption columns;
+indexed, a few milliseconds; debounced to the pause.
 
 **Scrolling the elsewhere rows**: ↑/↓ cross the divider; the strip never
 grows past its 8 rows, it scrolls.
@@ -234,7 +239,7 @@ receipt, so the palette's check is advisory.
 12. `a value is one token, quoted only when it has spaces; the target is the last token` (`/name sunset .`; `/name "golden hour" .`; `/name golden hour .` refused; `/name 5811 .` names the stack "5811").
 13. `/search and /s list matching photos with thumbnails in the target space; Enter scrolls to and selects; in Develop Enter steps to it`.
 14. `elsewhere rows appear only after the configured pause, below a divider, without moving the local rows; a collection row opens it with the search as a session filter` (fake clock; `library_search` stubbed).
-15. (Rust, `library_search`) `matches filenames, collection names, stack names and tags; capped by limit; a few ms on a 10k-photo catalog` (timed, SKIP without a corpus).
+15. (Rust, `library_search`) `matches filenames, collection and stack names and captions, never reads analysis records, is capped by limit, and answers in under 50 ms on a synthetic 10,000-photo / 200-collection catalog built by the test` (timed; no corpus needed, so never SKIPs).
 2. `poflse ranks photo.flag.set first; pick ranks the pick word first; fs matches flag.set by segment start`.
 3. `a photo token matches only the open stack when one is open, else the collection, never another collection`.
 4. `a narrowed photo shows its thumbnail in the row and borders its tile; Enter is refused while two match`.
