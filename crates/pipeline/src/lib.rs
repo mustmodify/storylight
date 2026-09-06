@@ -545,6 +545,64 @@ impl DecodedRaw {
     pub fn clip_inputs(&self) -> Option<(&[u16], usize, usize, [usize; 4], u32, [[usize; 2]; 2])> {
         Some((&self.bayer, self.full_w as usize, self.full_h as usize, self.crop, self.white, self.pattern?))
     }
+
+    /// Heap bytes held: the Bayer plane and the look table (the rest is a few
+    /// hundred bytes).
+    pub fn bytes(&self) -> usize {
+        self.bayer.len() * std::mem::size_of::<u16>() + self.look_data.len() * std::mem::size_of::<f32>()
+    }
+}
+
+/// The samples of a [`DecodedImage`], as the file's decoder gave them. A bit
+/// depth is a variant, so adding one changes no signature.
+pub enum Samples {
+    /// 8 bits a channel, sRGB-encoded, straight alpha, RGBA order.
+    Rgba8(Vec<u8>),
+}
+
+/// The CPU-decoded half of a non-raw load (a JPEG, TIFF or PNG): everything
+/// `Viewport::decode_rgb_image` produces before any GPU work, the counterpart
+/// of [`DecodedRaw`]. Owned and `Send`, so it can be made on a background
+/// thread and cached for decode-ahead, then converted and uploaded by
+/// `Viewport::load_decoded_image` when the frame is opened. Plain data: the
+/// samples are the file's pixels as stored, not turned by `orientation`.
+pub struct DecodedImage {
+    pub samples: Samples,
+    pub w: u32,
+    pub h: u32,
+    /// EXIF orientation (1..8) the image is displayed with, as the caller read
+    /// it from the file. The shader turns the image; nothing here does.
+    pub orientation: u32,
+    pub decode_ms: f32,
+}
+
+impl DecodedImage {
+    /// Heap bytes held: the samples.
+    pub fn bytes(&self) -> usize {
+        match &self.samples {
+            Samples::Rgba8(px) => px.len(),
+        }
+    }
+}
+
+/// What an open decodes to: a raw's Bayer plane or a non-raw's pixels. The
+/// decode-ahead cache holds these, and the render thread uploads them
+/// (`Viewport::load_decoded`, `Viewport::load_decoded_image`). Cloning shares
+/// the decode.
+#[derive(Clone)]
+pub enum Decoded {
+    Raw(std::sync::Arc<DecodedRaw>),
+    Image(std::sync::Arc<DecodedImage>),
+}
+
+impl Decoded {
+    /// Heap bytes held, which the decode-ahead cache is bounded by.
+    pub fn bytes(&self) -> usize {
+        match self {
+            Decoded::Raw(r) => r.bytes(),
+            Decoded::Image(i) => i.bytes(),
+        }
+    }
 }
 
 /// The picker's list: the camera's own profile first, then every DCP for the
@@ -1061,6 +1119,23 @@ const MIP_LEVELS: u32 = 9;
 fn mip_count_for(w: u32, h: u32) -> u32 {
     let max_by_size = 32 - w.min(h).max(1).leading_zeros(); // 1 + floor(log2(min dim))
     MIP_LEVELS.min(max_by_size.max(1))
+}
+
+/// 8-bit sRGB RGBA as the working texture holds it: linear light, f16 bits,
+/// alpha linear. Two 256-entry tables, one for the colour channels and one for
+/// alpha, so a pixel costs four lookups.
+fn rgba8_to_linear_f16(px: &[u8]) -> Vec<u16> {
+    let to_linear = |c: f32| if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) };
+    let colour: [u16; 256] = std::array::from_fn(|v| half::f16::from_f32(to_linear(v as f32 / 255.0)).to_bits());
+    let alpha: [u16; 256] = std::array::from_fn(|v| half::f16::from_f32(v as f32 / 255.0).to_bits());
+    let mut lin = vec![0u16; px.len()];
+    for (out, p) in lin.chunks_exact_mut(4).zip(px.chunks_exact(4)) {
+        out[0] = colour[p[0] as usize];
+        out[1] = colour[p[1] as usize];
+        out[2] = colour[p[2] as usize];
+        out[3] = alpha[p[3] as usize];
+    }
+    lin
 }
 
 /// Floats in the display/histogram `Params` uniform (`pipeline_common.wgsl`):
@@ -1957,6 +2032,33 @@ impl Viewport {
         })
     }
 
+    /// Decode a non-raw image (JPEG/PNG/TIFF — phone photos, exports) to a
+    /// `DecodedImage` — the CPU half of a load, no GPU. Takes no `&self`, so a
+    /// background thread can decode it (on open, or ahead of the user opening
+    /// it) and hand the result to `load_decoded_image`.
+    ///
+    /// `orientation` is the file's EXIF orientation, read by the caller
+    /// (`ingest::orientation_of`; this crate has no EXIF reader, and rawler
+    /// reads none from a JPEG). It is only recorded: `image` does not turn
+    /// the pixels and neither does this, since the shader turns the picture.
+    pub fn decode_rgb_image(path: &Path, orientation: u32) -> Result<DecodedImage> {
+        let t = Instant::now();
+        let img = image::open(path)
+            .with_context(|| format!("failed to decode image {}", path.display()))?
+            .into_rgba8();
+        let (w, h) = img.dimensions();
+        if w == 0 || h == 0 {
+            anyhow::bail!("image has zero dimensions: {}", path.display());
+        }
+        Ok(DecodedImage {
+            samples: Samples::Rgba8(img.into_raw()),
+            w,
+            h,
+            orientation,
+            decode_ms: t.elapsed().as_secs_f32() * 1000.0,
+        })
+    }
+
     /// Decode a raw and load it — the ~800 ms decode then the fast GPU upload.
     pub fn load_image_with(&mut self, path: &Path, profile: Option<&str>) -> Result<LoadStats> {
         let d = Self::decode_raw(path, profile)?;
@@ -2120,36 +2222,26 @@ impl Viewport {
         })
     }
 
-    /// Decode a non-raw image (JPEG/PNG/TIFF — phone photos, exports) and upload
-    /// it into the working image so it edits through the same GPU pipeline as a
-    /// raw. The raw path demosaics a Bayer plane into a linear-light f16 texture;
-    /// here we decode 8-bit sRGB, convert to linear light, and write mip 0
-    /// directly, then run the same mip-chain + bind-group tail. Raw-only steps
-    /// (white balance from the CFA, the camera colour profile) don't apply — the
-    /// file is already a finished RGB image — so exposure/contrast/tone/clarity/
-    /// crop act on it; WB does not.
-    pub fn load_rgb_image(&mut self, path: &Path) -> Result<LoadStats> {
+    /// GPU half of a non-raw load: convert the decoded samples to linear light
+    /// and write them into the working image, so it edits through the same GPU
+    /// pipeline as a raw. The raw path demosaics a Bayer plane into a
+    /// linear-light f16 texture; here the sRGB samples are converted, written to
+    /// mip 0 directly, and then run through the same mip-chain + bind-group
+    /// tail. Raw-only steps (white balance from the CFA, the camera colour
+    /// profile) don't apply — the file is already a finished RGB image — so
+    /// exposure/contrast/tone/clarity/crop act on it; WB does not.
+    ///
+    /// The convert and the upload run on the calling thread (`upload_ms` in the
+    /// stats is both); the decode behind `d` did not.
+    pub fn load_decoded_image(&mut self, d: &DecodedImage) -> Result<LoadStats> {
+        let (w, h, orientation) = (d.w, d.h, d.orientation);
+        let decode_ms = d.decode_ms;
         let t = Instant::now();
-        let img = image::open(path)
-            .with_context(|| format!("failed to decode image {}", path.display()))?
-            .into_rgba8();
-        let (w, h) = img.dimensions();
-        if w == 0 || h == 0 {
-            anyhow::bail!("image has zero dimensions: {}", path.display());
-        }
-        let orientation = exif_orientation(path).unwrap_or(1);
-        // sRGB 8-bit -> linear-light f16 RGBA, matching the demosaic output so the
+        // sRGB -> linear-light f16 RGBA, matching the demosaic output so the
         // adjustment shaders see the same kind of data either way.
-        let to_linear =
-            |c: f32| if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) };
-        let mut lin: Vec<u16> = Vec::with_capacity(img.as_raw().len());
-        for px in img.as_raw().chunks_exact(4) {
-            lin.push(half::f16::from_f32(to_linear(px[0] as f32 / 255.0)).to_bits());
-            lin.push(half::f16::from_f32(to_linear(px[1] as f32 / 255.0)).to_bits());
-            lin.push(half::f16::from_f32(to_linear(px[2] as f32 / 255.0)).to_bits());
-            lin.push(half::f16::from_f32(px[3] as f32 / 255.0).to_bits());
-        }
-        let decode_ms = t.elapsed().as_secs_f32() * 1000.0;
+        let lin = match &d.samples {
+            Samples::Rgba8(px) => rgba8_to_linear_f16(px),
+        };
 
         let mip_levels = mip_count_for(w, h);
         let texture = self.device.create_texture(&wgpu::TextureDescriptor {
@@ -2166,7 +2258,6 @@ impl Viewport {
                 | wgpu::TextureUsages::COPY_DST,
             view_formats: &[],
         });
-        let t = Instant::now();
         self.queue.write_texture(
             wgpu::TexelCopyTextureInfo {
                 texture: &texture,
@@ -2751,6 +2842,7 @@ pub fn demosaic_half_with(
 mod tests {
     use super::*;
 
+    mod non_raw_open;
     mod slider_strips;
 
     // --- highlight reconstruction (the magenta-sky fix) ---------------------
