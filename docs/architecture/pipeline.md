@@ -110,11 +110,14 @@ dark-channel reads keep their fixed levels: they estimate haze in image terms.
 The histogram has no screen and leaves `view_lod` at 0, so it stays at the
 working-image level.
 
-Clarity's linear mix is scaled by a midtone weight, a triangle on the square
-root of the pixel's luma at that point in the chain (after exposure, tone,
-contrast and the curve, before a raw's default look). It peaks at linear 0.25,
-which a JPEG shows at about 54% and a raw's default look at about 79%, and is
-about 0.28 at linear 0.02, 0.85 at 0.18, 0.59 at 0.5 and 0.21 at 0.8.
+Clarity multiplies the pixel by `pow(r, amount * CLARITY_GAIN * weight)` (Texture
+the same with `TEXTURE_GAIN` and no weight): always positive, so a negative
+amount softens a bright spot over a dark blur and never cuts it to black. The
+weight is a triangle on the square root of the pixel's luma at that point in
+the chain (after exposure, tone, contrast and the curve, before a raw's default
+look). It peaks at linear 0.25, which a JPEG shows at about 54% and a raw's
+default look at about 79%, and is about 0.28 at linear 0.02, 0.85 at 0.18, 0.59
+at 0.5 and 0.21 at 0.8.
 
 Dehaze itself is one rule for every pixel, not an estimate of the haze.
 Positive amounts use `dehaze_relative_veil` (JW chose this variant, 2026-08-30):
