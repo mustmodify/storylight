@@ -1164,6 +1164,35 @@ async function loadDevSettings() {
   }
 }
 
+// Where the dev-tools MCP server stands on this machine (SettingsView.server).
+let devServer = null;
+
+/// The reminder under "Developer mode" (JW, 2026-09-06): Claude Code needs the
+/// dev tools server added as its own MCP server. Shown only while the box is
+/// ticked, and says what is missing: not installed, or not in this repo's .mcp.json.
+function paintDevServerNote() {
+  const note = $("dev-server-note");
+  if (!note) return;
+  const on = $("dev-mode").checked;
+  note.hidden = !on;
+  if (!on) return;
+  const sv = devServer;
+  const parts = [
+    "Claude Code also needs the dev tools server added as its own MCP server, storylight-dev. It is separate from the Storylight server, so it works with this app closed.",
+  ];
+  if (!sv || !sv.installed) {
+    parts.push("It is not installed yet: run cargo build -p storylight-devtools, then scripts\\install-dev-mcp.ps1.");
+  } else {
+    parts.push(`Installed at ${sv.path}.`);
+  }
+  if (sv && !sv.registered) {
+    parts.push(`This repo's .mcp.json does not list storylight-dev, so sessions started in it won't have the tools. Add it there, or elsewhere with: claude mcp add storylight-dev -- ${sv.path || "<path to storylight-dev-mcp.exe>"}`);
+  } else {
+    parts.push("This repo's .mcp.json lists it, so a Claude session started in the repo has the tools after it restarts.");
+  }
+  note.textContent = parts.join(" ");
+}
+
 /// Fill the fields from a SettingsView; an empty field shows the folder it
 /// resolves to as its placeholder.
 function paintDevSettings(view) {
@@ -1171,6 +1200,9 @@ function paintDevSettings(view) {
   devSettings = s;
   if (typeof applyDevMode === "function") applyDevMode(!!s.dev_mode);
   $("dev-mode").checked = !!s.dev_mode;
+  devServer = view.server || null;
+  $("dev-mode").onchange = paintDevServerNote;
+  paintDevServerNote();
   $("dev-repo").value = s.repo || "";
   $("dev-wt-root").value = s.worktree_root || "";
   $("dev-max-builds").value = s.max_builds || 1;

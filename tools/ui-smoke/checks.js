@@ -1121,6 +1121,31 @@
       ok("an empty worktree folder shows where it resolves to",
         document.getElementById("dev-wt-root").placeholder === "C:/Users/jw/storylight-wt",
         document.getElementById("dev-wt-root").placeholder);
+      // The reminder (JW, 2026-09-06): once dev tools are on, the config says
+      // Claude Code needs the storylight-dev MCP server added too.
+      const note = document.getElementById("dev-server-note");
+      ok("there is a dev-server reminder in Settings", !!note);
+      if (note) {
+        const shown = () => !note.hidden && note.offsetParent !== null;
+        ok("the reminder is hidden while developer mode is off", !shown());
+        document.getElementById("dev-mode").checked = true;
+        document.getElementById("dev-mode").dispatchEvent(new Event("change", { bubbles: true }));
+        ok("ticking developer mode shows the reminder", shown());
+        ok("it names the server to add and its installer", /storylight-dev/.test(note.textContent) && note.textContent.includes('scripts\\install-dev-mcp.ps1'), note.textContent);
+        ok("a server that is not installed says so", /not installed/i.test(note.textContent), note.textContent);
+        const canned = window.__SL_CANNED.dev_settings_get;
+        canned.server = { path: "C:/Users/jw/AppData/Local/Storylight/bin/storylight-dev-mcp.exe", installed: true, registered: false };
+        paintDevSettings(canned);
+        document.getElementById("dev-mode").checked = true;
+        document.getElementById("dev-mode").dispatchEvent(new Event("change", { bubbles: true }));
+        ok("an installed server shows where", note.textContent.includes("C:/Users/jw/AppData/Local/Storylight/bin/storylight-dev-mcp.exe") && !/not installed/i.test(note.textContent), note.textContent);
+        ok("a repo whose .mcp.json does not list it says that", /\.mcp\.json/.test(note.textContent), note.textContent);
+        document.getElementById("dev-mode").checked = false;
+        document.getElementById("dev-mode").dispatchEvent(new Event("change", { bubbles: true }));
+        ok("unticking hides it again", !shown());
+        canned.server = { path: "C:/Users/jw/AppData/Local/Storylight/bin/storylight-dev-mcp.exe", installed: false, registered: true };
+        paintDevSettings(canned);
+      }
       document.getElementById("dev-mode").checked = true;
       document.getElementById("dev-max-builds").value = "7";
       const saved = calls("dev_settings_save").length;

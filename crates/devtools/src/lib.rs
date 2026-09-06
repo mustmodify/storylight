@@ -1,13 +1,15 @@
-//! Dev mode: the `dev_` MCP tools the Claude sessions building Storylight use
-//! to share work — todos, claims on them, status updates and the build lease.
+//! The dev store and the `dev_` MCP tools the Claude sessions building Storylight
+//! use to share work: todos, claims on them, status updates, the build lease and
+//! schema-number claims.
 //!
-//! Off by default. The setting lives in the catalog's `meta` table (like the
-//! keymap) and shows in Settings > Advanced; while it is off, `tools/list`
-//! hides every `dev_` tool and a call to one is refused. The data itself is
-//! not in the photo catalog: it is a small SQLite file of its own,
-//! `storylight-dev.sqlite` in the repo's shared git directory
-//! (`<repo>\.git\`), so catalog migrations and backups never carry it, every
-//! worktree of the repo reaches the same file, and `git clean` can't delete it.
+//! The tools are served by the standalone program `storylight-dev-mcp`
+//! (`src/bin`, [`serve`]), not by the app, so they work while the app is closed;
+//! the app only shows the `<dev>` tab ([`overview`]) and saves two settings into
+//! the store ([`save_store_settings`]). The data is not in the photo catalog: it
+//! is a small SQLite file of its own, `storylight-dev.sqlite` in the repo's
+//! shared git directory (`<repo>\.git\`), so catalog migrations and backups
+//! never carry it, every worktree of the repo reaches the same file, and
+//! `git clean` can't delete it. docs/design/dev-mcp.md has the design.
 //!
 //! The rules the tools enforce are JW's (2026-08-29): a claim is its own
 //! resource whose state goes `active` -> `done` | `released` and nowhere else;
@@ -165,16 +167,57 @@ pub fn resolve(s: &DevSettings) -> Result<Paths, String> {
     let git_dir = PathBuf::from(
         git(&repo, &["rev-parse", "--path-format=absolute", "--git-common-dir"])?.trim(),
     );
-    let worktree_root = if s.worktree_root.is_empty() {
+    let db = git_dir.join(DB_FILE);
+    let worktree_root = if !s.worktree_root.is_empty() {
+        PathBuf::from(&s.worktree_root)
+    } else if let Some(saved) = store_value(&db, "worktree_root") {
+        // What the app saved in the store, so every server reads the same one.
+        PathBuf::from(saved)
+    } else {
         // `<main checkout>-wt`, beside the main checkout.
         let main = git_dir.parent().ok_or("the repo's git directory has no parent")?;
         let name = main.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         main.with_file_name(format!("{name}-wt"))
-    } else {
-        PathBuf::from(&s.worktree_root)
     };
-    let db = git_dir.join(DB_FILE);
     Ok(Paths { repo, git_dir, worktree_root, db })
+}
+
+/// A value from the store's `meta` table, read without creating or migrating
+/// anything: `None` when there is no store, no such key, or an empty value.
+pub fn store_value(db: &Path, key: &str) -> Option<String> {
+    if !db.exists() {
+        return None;
+    }
+    let conn = Connection::open_with_flags(db, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).ok()?;
+    conn.busy_timeout(std::time::Duration::from_secs(5)).ok()?;
+    conn.query_row("SELECT value FROM meta WHERE key=?1", [key], |r| r.get::<_, String>(0))
+        .optional()
+        .ok()
+        .flatten()
+        .filter(|v| !v.trim().is_empty())
+}
+
+/// Write the settings the app and every server share into the store's `meta`
+/// (`max_builds`, and `worktree_root` unless empty, which removes it), creating
+/// the store if the first dev tool has not yet. The app calls this when its
+/// Settings are saved; the tools read them back with each call.
+pub fn save_store_settings(s: &DevSettings) -> Result<(), String> {
+    let s = s.normalised();
+    let paths = resolve(&s)?;
+    let conn = open(&paths.db)?;
+    let tx = immediate(&conn)?;
+    let put = |k: &str, v: &str| {
+        tx.execute("INSERT INTO meta(key, value) VALUES(?1, ?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value", params![k, v])
+            .map(|_| ())
+            .map_err(|e| e.to_string())
+    };
+    put("max_builds", &s.max_builds.to_string())?;
+    if s.worktree_root.is_empty() {
+        tx.execute("DELETE FROM meta WHERE key='worktree_root'", []).map_err(|e| e.to_string())?;
+    } else {
+        put("worktree_root", &s.worktree_root)?;
+    }
+    tx.commit().map_err(|e| e.to_string())
 }
 
 // ------------------------------------------------------------------ clock
@@ -1759,23 +1802,56 @@ pub fn overview(s: &DevSettings, status: &str, query: &str, priority: &str) -> R
         "schema_claims": schema_claims,
         "sections": sections,
         "schema_version": shipped_schema(&paths.repo)?,
-        "max_builds": s.max_builds,
+        "max_builds": max_builds_of(&conn, s.max_builds),
     }))
 }
 
-/// The settings screen's view: the stored settings and what they resolve to.
+/// Where the dev-tools MCP server stands on this machine, for the settings
+/// screen's reminder: Claude Code needs it added as its own MCP server.
+#[derive(Serialize, Clone, Debug, PartialEq)]
+pub struct ServerStatus {
+    /// Where `scripts/install-dev-mcp.ps1` puts the exe (empty if the local
+    /// app data folder is unknown).
+    pub path: String,
+    /// The exe is there.
+    pub installed: bool,
+    /// The repo's `.mcp.json` lists a `storylight-dev` server.
+    pub registered: bool,
+}
+
+/// [`ServerStatus`] for the install folder under `local_app_data` and the repo.
+pub fn server_status(local_app_data: Option<&Path>, repo: Option<&Path>) -> ServerStatus {
+    let exe = local_app_data.map(|d| d.join("Storylight").join("bin").join("storylight-dev-mcp.exe"));
+    let registered = repo
+        .and_then(|r| std::fs::read_to_string(r.join(".mcp.json")).ok())
+        .and_then(|j| serde_json::from_str::<Value>(&j).ok())
+        .is_some_and(|v| v["mcpServers"]["storylight-dev"].is_object());
+    ServerStatus {
+        path: exe.as_ref().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default(),
+        installed: exe.as_ref().is_some_and(|p| p.is_file()),
+        registered,
+    }
+}
+
+/// The settings screen's view: the stored settings, what they resolve to, and
+/// the server's install state.
 #[derive(Serialize)]
 pub struct SettingsView {
     pub settings: DevSettings,
     pub paths: Option<Paths>,
     pub problem: Option<String>,
+    pub server: ServerStatus,
 }
 
 pub fn view(s: &DevSettings) -> SettingsView {
     let s = s.normalised();
+    let local = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
     match resolve(&s) {
-        Ok(p) => SettingsView { settings: s, paths: Some(p), problem: None },
-        Err(e) => SettingsView { settings: s, paths: None, problem: Some(e) },
+        Ok(p) => {
+            let server = server_status(local.as_deref(), Some(&p.repo));
+            SettingsView { settings: s, paths: Some(p), problem: None, server }
+        }
+        Err(e) => SettingsView { settings: s, paths: None, problem: Some(e), server: server_status(local.as_deref(), None) },
     }
 }
 
@@ -2205,6 +2281,67 @@ mod tests {
         w.ok("dev_update_schema_claim", json!({"number": next, "agent": "a", "state": "released"}));
         w.ok("dev_create_schema_claim", json!({"number": next, "agent": "b"}));
         assert!(w.ok("dev_list_schema_claim", json!({})).contains(&format!("v{next} | b |")));
+    }
+
+    #[test]
+    fn the_settings_view_says_whether_the_dev_server_is_installed_and_registered() {
+        let w = World::new("server-status");
+        let local = w.root.join("localappdata");
+        let exe = local.join("Storylight").join("bin").join("storylight-dev-mcp.exe");
+        // Nothing installed, nothing registered.
+        let none = server_status(Some(&local), Some(&w.repo));
+        assert_eq!(none, ServerStatus { path: exe.to_string_lossy().into_owned(), installed: false, registered: false });
+        // Installed.
+        std::fs::create_dir_all(exe.parent().unwrap()).unwrap();
+        std::fs::write(&exe, b"x").unwrap();
+        assert!(server_status(Some(&local), Some(&w.repo)).installed);
+        // A repo whose .mcp.json lists only the app's relay is not registered; one that lists it is.
+        std::fs::write(w.repo.join(".mcp.json"), r#"{"mcpServers":{"storylight":{"command":"x"}}}"#).unwrap();
+        assert!(!server_status(Some(&local), Some(&w.repo)).registered);
+        std::fs::write(w.repo.join(".mcp.json"), r#"{"mcpServers":{"storylight-dev":{"command":"x"}}}"#).unwrap();
+        assert!(server_status(Some(&local), Some(&w.repo)).registered);
+        // No local app data folder or no repo: still an answer, never an error.
+        let lost = server_status(None, None);
+        assert!(!lost.installed && !lost.registered && lost.path.is_empty(), "{lost:?}");
+        // And the settings view carries it.
+        let v = view(&w.stored());
+        assert!(v.server.path.ends_with("storylight-dev-mcp.exe") || v.server.path.is_empty());
+    }
+
+    #[test]
+    fn the_places_setting_saved_by_the_app_is_the_one_every_server_reads() {
+        // The server has no settings of its own (its default is one place); the
+        // app writes the number into the store, so both read one source.
+        let w = World::new("store-places");
+        let lease = |agent: &str| w.ok("dev_create_build_lease", json!({"agent": agent, "worktree_path": "C:/x", "command": "cargo", "estimate_min": 10}));
+        let a = lease_id(&lease("a"));
+        let b = lease_id(&lease("b"));
+        assert_eq!(lease_state(&w, a), "holding");
+        assert_eq!(lease_state(&w, b), "waiting", "one place by default");
+        save_store_settings(&DevSettings { max_builds: 2, ..w.stored() }).unwrap();
+        // Any caller, whatever default it passes, now sees two places.
+        let c = lease_id(&lease("c"));
+        assert_eq!(lease_state(&w, b), "holding", "the waiter is promoted into the second place");
+        assert_eq!(lease_state(&w, c), "waiting");
+        save_store_settings(&DevSettings { max_builds: 9, ..w.stored() }).unwrap();
+        assert_eq!(max_builds_of(&open(&resolve(&w.stored()).unwrap().db).unwrap(), 1), MAX_BUILDS_CAP, "capped at 3 however high it is asked");
+    }
+
+    #[test]
+    fn the_worktree_folder_saved_by_the_app_is_the_one_claims_are_checked_against() {
+        let w = World::new("store-wtroot");
+        let todo = w.new_todo("**MED: claim me**");
+        let wt = w.worktree("x"); // under <root>/wt, not the default <main>-wt beside the repo
+        w.set_settings(&DevSettings { worktree_root: String::new(), ..w.stored() });
+        w.refused("dev_create_claim", json!({"todo_id": todo, "agent": "a", "worktree_path": wt, "branch": "wt/x"}), "not under the worktree root");
+        save_store_settings(&DevSettings { worktree_root: w.wt_root.to_string_lossy().into_owned(), ..w.stored() }).unwrap();
+        w.set_settings(&DevSettings { worktree_root: String::new(), ..w.stored() }); // the server passes none
+        w.ok("dev_create_claim", json!({"todo_id": todo, "agent": "a", "worktree_path": wt, "branch": "wt/x"}));
+        // Saved empty again: back to the default, so the claim is refused once more.
+        save_store_settings(&DevSettings { worktree_root: String::new(), ..w.stored() }).unwrap();
+        let t2 = w.new_todo("**MED: and again**");
+        let wt2 = w.worktree("y");
+        w.refused("dev_create_claim", json!({"todo_id": t2, "agent": "b", "worktree_path": wt2, "branch": "wt/y"}), "not under the worktree root");
     }
 
     #[test]
