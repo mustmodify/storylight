@@ -2,9 +2,10 @@
 
 **Status:** research note, 2026-09-05 (planner). Source: a clone of
 [storytold/lightcraft](https://github.com/storytold/lightcraft) at 31a677fe
-(v0.9.1, MIT OR Apache-2.0, pure Rust, egui + wgpu, ~1,000 source files). Three
-read-only surveys (sliders, camera colour, import/loading) by Sonnet agents,
-compared here against what Storylight does today. Nothing from the clone was
+(v0.9.1, MIT OR Apache-2.0, pure Rust, egui + wgpu, ~1,000 source files). Six
+read-only surveys by Sonnet agents (sliders, camera colour, import/loading,
+then merge, a reuse inventory, and culling/undo/export/practices; §§9–11 are
+the second round), compared here against what Storylight does today. Nothing from the clone was
 run. JW: "I have heard it's very good but does still have bugs." Both are true;
 the bugs are mostly in the places that matter for an R5 shooter.
 
@@ -337,6 +338,8 @@ surface; AVIF import fails; compressed ORF / HE NEF preview-only.
 
 ## 8. What I'd do with this (ranked, each its own todo)
 
+First round (§§3–7):
+
 1. **Guided-filter base plane for Highlights/Shadows/Clarity** (§3.2), one
    compute pass after load, keyed so Exposure never rebuilds it. Highest
    visible quality gain; contained.
@@ -358,7 +361,294 @@ surface; AVIF import fails; compressed ORF / HE NEF preview-only.
    figure; if rawler uses the clip point, our highlight headroom differs from
    both Lightroom and LightCraft, which matters for the HDR spike (WP3).
 
+Second round (§§9–11), in the order I'd take them:
+
+9. **HDR spike: measure the exposure ratio instead of trusting EXIF** (§9).
+   One change to hdr-wp3-spike-design.md §3; small and it removes the ISO
+   hypothesis question.
+10. **Held view during culling** (§11.1): rating or flagging must not make the
+    photo vanish from a filtered view mid-cull. We have a session-only
+    Picks/Hide-rejects filter today; this is the rule to apply when it grows.
+11. **Vendor `JobPool` + `Lru` + `WorkGate`** (§10) as the concrete
+    implementation of per-photo-scheduling.md §3: ~540 dependency-free lines,
+    tested, MIT/Apache. Cheaper than writing `work.rs` from scratch.
+12. **Vendor `meta::xmp_merge`** (§10) for byte-preserving sidecar writes: our
+    sidecar mirror currently rewrites what it understands; Lightroom's
+    `crs:` and history should survive untouched.
+13. **Seeded splitmix64 shuffle** (§11.1) as a cull-order option: trivially
+    small, removes position bias when picking.
+14. **Agent-project practices** (§11.4): the machine-checked docs tracker
+    (`cmd:`/`ctl:`/path references must exist), visible test skips, and the
+    deny-list clippy attributes. These fit CONTRIBUTING as rules.
+15. **`NotSaved` semantics** (§11.3): a failed catalog write keeps the change in
+    memory, retries, and says so in the UI. Ours is "persist failed" in the log.
+16. **Lightroom `.lrcat` import** (§10): their table list is the spec; we have
+    SQLite already, so it is a day's work when JW wants his catalog's
+    ratings/flags/collections, not only the sidecars.
+
 Licence note: LightCraft is MIT OR Apache-2.0. Formulas and designs above may
 be reused with attribution; nothing in it derives from Adobe DCP/LCP data
 (their ATTRIBUTION and provenance notes say so, and the surveys found nothing
 to the contrary).
+
+A word on "verified" throughout this note (JW, 2026-09-05): where LightCraft
+says a decoder or a number is unverified, that means only "someone must test
+it before building on it". It is not a mark against the idea. Anything taken
+from here gets JW's eyes on real files before the next layer goes on top.
+
+## 9. Photo Merge (`crates/merge`) against our HDR spike
+
+What they do (`merge_hdr` in `hdr.rs`; `stitch` in `pano/`; output via
+`lightcraft_raw::write_dng`):
+
+| | LightCraft | Our plan (hdr-wp3-spike-design.md) |
+|---|---|---|
+| Where the merge happens | **after demosaic**, f32 RGB in camera space, WB not applied; AHD demosaic (bilinear under 1200 px for previews) | on the Bayer plane, demosaic once at the end |
+| Exposure ratio | EXIF `log2(t·ISO/N²)` only for ordering and fallback; the **real ratio is measured**: median of `ln(G_b/G_a)` over ≤400k mutually well-exposed pixels (max channel < 0.8·clip, G > 1% clip, ≥500 samples), chained to the reference | `2^(ev_i − ev_base)` from EXIF, checked to 0.1 EV, with an open question about ISO |
+| Clip level | detected per frame: 1.0, or 0.995·max when values pile up | 2% margin below the per-channel white level |
+| Alignment | MOPS-Harris features (≤1500 on a ≤1200 px luma), ratio-test matching, RANSAC for translation / similarity / homography, plausibility gate (corners move < 12% of the diagonal, area change < 20%), sub-pixel via bilinear warp of the RGB frame | MTB translation on half-res luma, even full-res shifts to keep CFA phase |
+| Weights | `k_i · (1 − smoothstep(0.80·clip, 0.96·clip, max over 3×3))`, k = exposure ratio; no noise model; darkest frame +1e-6, reference +1e-9 as tie-breakers; f64 accumulators | hat(lin) × exposure, usable gate, ghost mask |
+| Deghost | reference never masked; per-frame `abs(ln((obs+e)/(pred·k+e)))` in all channels on ≤2048 px, `smoothstep(0.7·thr, thr)`, dilate, Gaussian feather, upsample; levels (1.0, 2) / (0.6, 3) / (0.35, 5) | reference wins; `abs(log2(Y_w/Y_b)) > τ` on half-res, dilate 2, blur 5×5 |
+| Clipped everywhere | darkest frame's value through its 1e-6 weight, else the reference pixel | darkest frame, flagged |
+| Output | **LinearRaw** (3 samples), **16-bit half float**, SampleFormat 3, Deflate (8) with the floating-point predictor (3), 256×256 tiles, zlib level 1, DNGVersion 1.4 / backward 1.3, WhiteLevel 1.0 as a rational, BlackLevel 0, BaselineExposure, ColorMatrix/ForwardMatrix, AsShotNeutral = median of the inputs' vendor WB, OpcodeList3 for lens, XMP; classic TIFF (no BigTIFF: 4 GB ceiling, unguarded) | CFA float via rawler 0.8, Uncompressed 32-bit (~180 MB) |
+| Opens in other converters | **no evidence either way**: round-trips through their own decoder only | required: RawTherapee/darktable + Storylight CPU path |
+| Bracket detection | not in the crate; the catalog groups by `< shutter.ceil()+1` s apart, ≥ ½ EV apart, skipping fixed-exposure bursts | `brackets.rs`: ≤ 2 s, ≥ 1 EV span, 2–9 frames |
+| Tests | synthetic scenes only (EV < 0.02, alignment < 0.3 px, radiance log error < 0.03 median); the "real A7R VI 67 MP brackets agree within ~1%" result is a doc claim with no checked-in raw test | three real Sunrise sets, report |
+| Memory | f32 RGB, 12 B/px: 67 MP × 3 frames measured 3.8 GB peak | Bayer f32, 4 B/px |
+| GPU | none, rayon only | none planned for the spike |
+
+What to take, and what not to:
+
+- **Take: measure the exposure ratio from the overlap.** It is cheap, it makes
+  the ISO question moot (the measured ratio is whatever the sensor did), and
+  it catches a camera whose EXIF rounds shutter speeds. Keep EXIF as the
+  ordering and the fallback, exactly as they do. Amend WP3 §3: report both the
+  EXIF ratio and the measured one; use the measured one when ≥ 500 samples
+  agree.
+- **Take: the clip-level autodetect** (values piling up below 1.0) as a check
+  on rawler's white level for the R5; one histogram per frame.
+- **Take the half-float + Deflate + predictor-3 DNG layout as the WP6
+  target**: about a quarter the size of our 32-bit uncompressed spike output.
+  They have not shown it opens elsewhere; our WP3 acceptance (two outside
+  tools) stays, and if rawler 0.8 cannot write that layout it is a writer
+  extension, not a reason to ship 180 MB files.
+- **Don't take: merging after demosaic.** It is why they need 12 B/px and why
+  AI denoise can't run on their merges. Our Bayer-plane plan is right for raw
+  brackets; theirs is right for mixed/JPEG inputs we don't support.
+- **Don't take: homography alignment for the spike.** For a tripod/handheld
+  bracket, MTB translation is enough and keeps the CFA phase; the feature path
+  is what a panorama needs. Keep it for WP4's "alignment failed, offer
+  options" branch.
+- **Weights:** theirs are simpler (no hat on the low end, no noise term). Our
+  hat + exposure weight is closer to SPEC H-4; keep ours, but adopt their
+  reference-never-masked rule and the 3×3 max for saturation verbatim.
+- **Panorama** is a complete Brown & Lowe pipeline (features → RANSAC → max
+  spanning tree → LM bundle adjustment on rotation+focal → gain compensation →
+  multiband blend in log space → boundary stretch → max inscribed crop), CPU
+  only, no lens model, no 360° wrap. If Storylight ever wants panoramas, port
+  `pano/` (it needs only `Rgb32f`, `Homography`, rayon) rather than design one.
+- **Crate verdict:** port ideas from `hdr.rs`, don't depend: the public
+  `Frame` drags in their `raw`, `codecs` and `meta` types (≈ 45k lines) even
+  for arrays-in/arrays-out use.
+
+## 10. Tools and crates we could take
+
+From the inventory (verdict · effort). Everything is MIT OR Apache-2.0 unless
+noted; keep the copyright header on copied files; `crates/segment` is
+Apache-2.0 only and its SAM weights are under Meta's non-OSI licence.
+
+| Piece | What it is | Verdict | Effort |
+|---|---|---|---|
+| `preview::JobPool<S,R>` + `Lru<K,V>` (`pool.rs` 359 lines, `lru.rs` 117) | generic slot-deduplicated priority job pool with `reprioritize`, stale-result keys, bounded shutdown; cost-bounded LRU; no deps | **vendor** — it is per-photo-scheduling.md §3.2–3.3 already written and tested | S |
+| `engine/memory.rs::WorkGate` (~60 lines) | byte-weighted semaphore (explained in §12) | **vendor** — the second gate for the scheduler and the AIMD signal | S |
+| `meta::xmp_merge` + `meta::xmp` | byte-preserving XMP sidecar merge: replaces only owned properties, keeps `crs:`, history, unknown namespaces, packet padding; backs up an unparsable sidecar as `.xmp.bak-<time>` | **vendor** — our sidecar mirror should never lose Lightroom's own data | S |
+| `meta` as a whole (6k lines, fuzzed) | EXIF/XMP/IPTC/GPX + a CR3 container parser (CMT1–4, CDI1/IAD1, CTMD) | depend if rawler's metadata ever falls short; otherwise only the pieces above | M |
+| `tiff` (1.8k lines, serde+thiserror only) + `raw/dngwrite.rs` (548) | IFD reader/writer; DNG writer with LJ92, Deflate, half/float + predictor 3, opcodes | **port the DNG writer** for WP6 if rawler 0.8's cannot write half-float Deflate | M |
+| `codecs::gainmap` (834 lines) + PQ/HLG AVIF/PNG/JXL encode | ISO 21496-1 gain-map JPEG (MPF, APP2, Adobe `hdrgm`, Apple), HDR AVIF via rav1e | port when SPEC H-10 (HDR export) is scheduled; the hardest-to-reproduce piece in the repo | M |
+| `color` (898 lines) | Bradford, CCT/tint model, PQ/HLG/sRGB transfer, OkLab/OkLCh, monotone spline, `Lut1` | depend or copy; small | S |
+| `geom` | `crop_fit_angle`, `max_inscribed_scale`, `drag_crop` handle logic, homography | copy the crop/straighten maths next time ours is touched | S |
+| `inpaint` (845 lines, rayon only) | multi-scale PatchMatch + Poisson membrane; deterministic | depend when spot removal is wanted | S |
+| `geocode` (430 lines) + `meta::gpx` | offline reverse geocoding on GeoNames `cities15000` (CC-BY 4.0), GPX track matching with camera UTC offset | depend when GPS tagging is wanted | S |
+| `scenes` | ten procedural, deterministic test photos with fake metadata, no assets | depend for licence-free fixtures (our tests use JW's own files) | S |
+| `testkit::skip!` (~100 lines) | a test that cannot run records *why* to a JSON log; CI summarises skips by need | port; fixes libtest's missing "skipped" and enforces our SKIP-vs-FAIL rule | S |
+| `lensdb` | lensfun XML → DNG `WarpRectilinear`/`FixVignetteRadial` least-squares fit; no bundled data (CC-BY-SA) | port the fit when lens corrections are scheduled; try CR3's embedded data first | M |
+| Lightroom `.lrcat` import (`lightroom_*.rs`, 4.3k) | tables: `Adobe_images`, `AgLibraryFile/Folder/RootFolder`, `Adobe_imageDevelopSettings`, `AgLibraryKeyword[Image]`, `AgLibraryCollection[Image/Content]`, optional history/snapshot; `-999999` sentinel; `.lca` recovery archive | **port the table list and mapping**, read with our own SQLite (theirs is a hand-written B-tree reader) | M |
+| `crs.rs` / `crs_masks.rs` + `docs/xmp-interop.md` | Lightroom `crs:` → settings mapping (PV2012 names, clamping, `AlreadyApplied`), mask containers → local adjustments | use the doc as the mapping spec for our XMP read | M–L |
+| command registry (`cmd/*.rs`) + `mcp/src/{server,backend}.rs` | one `CommandSpec` drives menus, keymap, CLI, MCP tools and tests (explained in §12) | port the shape; generate JSON Schemas rather than their prose params | M |
+| control protocol + `docs/showcase` | JSON-lines loopback: `engine.execute`, `ui.inspect` (with explicit pending flags), `ui.clickWidget` by stable id, `ui.screenshot` after renders settle | port: our ui-smoke covers logic, not the real app; a loopback bridge in Tauri would let agents drive and screenshot the real UI | M |
+| `xtask parity` / `layers` / `assets` / `ci` report | docs must cite real `cmd:`/`ctl:` ids and paths; crate layering enforced; every asset attributed; CI writes a PR summary with skips | port `parity` (docs drift is our audit theme 8) and the CI report | S–M |
+| activity stack / `TaskGuard` | one registry, RAII row removal on drop/panic, 0.5 s before a row shows, `Cancel::{No,Yes,Flag}`, quit asks only if cancellable work runs | we have `tasks.rs`; take the 0.5 s rule and the drop-guard | S |
+| `faces` / `segment` / `denoise` | own ONNX interpreter (CPU) for YuNet/SFace; SAM 3 on candle (3.4 GB, non-OSI); denoise weights GPL | ignore for now; take only the opt-in model download + licence-gate UX (`fetch`: resume, sha256, mirrors) | — |
+| `sysmem`, `heif`, `raster` | macOS-only; HEIC via heic-rs; their own image buffers | ignore | — |
+
+## 11. Culling, undo, export, practices
+
+### 11.1 Culling UX worth copying
+
+- **Held view** (`library.holdView`, `Catalog::query_keeping` + `follow`): a
+  photo stays in a filtered view (`flag:pick`, rating ≥ 3, a smart album) after
+  an edit stops it matching, until "Refresh View". Without it, rejecting a
+  photo in a picks view makes the next one jump under the cursor. `follow`
+  patches the visible list from the set of touched ids with a binary-search
+  insert, so nothing re-queries per keystroke.
+- **Keys**: `0–5` rating, `[`/`]` relative, `6–9` labels, `P/X/U`, backtick
+  cycles the flag, `Shift`+key acts *and advances*, `Shift+Z` pick-and-advance,
+  Auto Advance as a toggle that is a no-op on the last photo. Relative keys
+  use each photo's own starting value, so a mixed selection steps together as
+  one undo step.
+- **Compare**: a (select, candidate) pair; the candidate steps while the
+  select stays; zoom/pan is one shared state drawn in both panes; past the
+  stored render a pane renders only its visible window at 1:1 for focus
+  checks. **Survey**: the selection tiled (≤ 48), hover × drops one.
+- **Search**: whitespace-AND tokens, `field:value` with `>`/`<`/`=`, unknown
+  `field:` falls back to a plain word so `10:30` works; `date:2026-04` by
+  prefix; hierarchical keywords; smart-album `RuleSet` with
+  `depends_on_now()` for "last N days". A tiny grammar that covers Lightroom's
+  filter bar.
+- **Stable random sort**: `rank = splitmix64(mix64(seed) ^ id)`; no RNG crate,
+  platform-independent, later photos never reshuffle earlier ones,
+  "Reshuffle" picks a new seed. Good for unbiased picking.
+- **Assisted culling** (`photo.analyze`): sharpness + clipping on thumbnails,
+  look-alike groups within 10 s by a 64-float signature at ≥ 0.93 similarity,
+  marks the sharpest of each burst, optional `rejectBelow` / `pickBest` as one
+  undo step; results are data usable in smart-album rules (`sharpness`,
+  `bestOfGroup`). Storylight's rank/trophy and `IDENTICAL`/`MAX_STACK` are
+  the same idea, further along; "analysis results are queryable fields" is
+  the part to borrow.
+- **Virtual copies** share the file with independent settings, auto-stacked
+  with the original; **auto versions** (≤ 20) saved when you leave a photo
+  whose settings changed, not an undo step; **Recently Deleted** is a flag
+  (`SetDeleted`), files on disk are never touched, re-import restores edits.
+
+### 11.2 Undo
+
+`Catalog::apply(op) -> inverse op`; a command commits a labelled `Op` (or
+`Op::Batch`) and pushes the inverse; undo applies it and the returned
+inverse-of-inverse is the redo entry, so there is no separate redo logic. One
+gesture on many photos is one `Batch`. A slider drag: `begin_interaction`
+snapshots, previews are `apply_silent`, `end_interaction` restores and commits
+once; sidecar auto-write and auto-versioning are suppressed while an
+interaction is open. A named category of **"journaled, not an undo step"**
+(as-shot white recorded after decode, face boxes, cleanup stamps) with a test
+idiom `assert_eq!(undo.len(), before, "not an undo step")`. Storylight's
+`history.rs` has the shape; the explicit not-undoable category and the
+interaction bracket are the two refinements worth adopting (the HDR merge's
+region edits in WP4 are exactly an interaction).
+
+### 11.3 Export and persistence habits
+
+- Export is "bytes in, bytes out", shared by app, CLI, MCP, web; writing the
+  file is the caller's job. Batch runs `clamp(cores/4, 1, 4)` lanes, each
+  photo under the memory gate, output order preserved, a panic fails one
+  photo not the batch. File-size-limited JPEG = 4:2:0 + binary search on
+  quality. Naming tokens shared by import, export and batch rename, with
+  collisions decided by file identity (case-only renames on case-insensitive
+  volumes).
+- **Write policy by recreatability** (`safe_file.rs`): unrecreatable files
+  (catalog, settings, XMP, DNGs replacing raws) are temp+fsync+rename+dir
+  sync; recreatable ones (exports, renders) atomic only, because per-file sync
+  dominates on USB/NAS. `write_new_unique` creates via hard link so it can
+  never replace. Thread-local fault injection `fail_writes_after(bytes)` lets
+  any test simulate a full disk. Storylight has `write_atomic`; the
+  recreatable/unrecreatable split and the fault injection are the additions.
+- **`NotSaved`**: a failed catalog append keeps the change applied in memory,
+  queues it, retries on the next command and every couple of seconds, and the
+  top bar says "N changes saved in memory but not written to disk". Ours logs
+  "persist failed".
+- **Library lock**: OS lock on `catalog.lock` plus a readable
+  `catalog.lock.owner` (pid, host, version) because a Windows lock blocks
+  reading the locked file; shares without locking open with a warning.
+- Logging: rotated per launch (keep 2), 16 MB cap per file, pre-settings
+  records buffered, `LIGHTCRAFT_LOG`/`RUST_LOG` wildcards; a GPU crash
+  sentinel file is armed before the GPU path and, if found at the next
+  launch, offers to disable the GPU.
+
+### 11.4 Practices for a project run by agents
+
+- **Docs that cite code are machine-checked**: every `cmd:<id>`, `ctl:<id>` and
+  backticked path in the parity checklist must exist, or CI fails. Our audit
+  theme 8 (docs drift) has this as its mechanical answer.
+- **Visible skips**: `skip!(Need::Gpu, "why")` records a JSON line; CI lists
+  skips by reason in the PR summary. Matches CONTRIBUTING §5's SKIP rule and
+  makes it enforceable.
+- **Never-crash as lints**: every production crate root carries
+  `#![deny(clippy::unwrap_used, expect_used, panic, unimplemented, todo,
+  unreachable)]` with `clippy.toml` allowing them in tests; `unsafe` confined
+  to one 80-line crate; every crash fix ships a regression test that panicked
+  before. Given our rawler `catch_unwind` history, worth adopting crate by
+  crate.
+- "Downgrade a ✅ to 🟡 if you find it wrong", "merge one branch, run CI, then
+  the next" (two green branches can break each other), one control surface
+  for UI/CLI/MCP/tests, per-agent control port + target dir + scratch folder,
+  never OS-level synthetic input. The merge rule is our staging flow; the
+  rest are cheap to write into CONTRIBUTING.
+- Their honest weak spot: tests run in CI only on FreeBSD; everything else is
+  local `cargo xtask ci`. Ours is one machine too.
+
+### 11.5 Things we do better, for the record
+
+Similarity-based stacking with a cap; bracket detection by EXIF time + EV
+(theirs is time-gap only, in the catalog); per-pixel GPU render at 0.5 ms;
+Adobe-profile colour for a Lightroom library; import that hashes while
+copying and refuses to over-claim before a card delete; a measured sharpness
+rubric fitted to hand labels; MCP tools with real schemas and a running-app
+relay.
+
+## 12. Two things explained (JW asked)
+
+### 12.1 "Memory as a byte-weighted semaphore"
+
+A plain semaphore has N permits; each job takes one. LightCraft's `WorkGate`
+has a *budget in bytes* (a quarter of the process memory budget, so roughly
+64–384 MB) and each job asks for the number of bytes it expects to use:
+decoding a raw for a thumbnail asks for 3× the file size, a full decode 6×,
+an import probe 1×. `acquire(bytes)` blocks while the bytes already held plus
+yours would exceed the budget, then hands back an RAII permit that returns
+the bytes when dropped. Two rules on top: one holder may always proceed, so a
+job bigger than the whole budget still runs (alone); and interactive work
+(opening the photo you clicked, an export) calls `acquire_urgent`, which never
+waits but *is counted*, so background work sees less room and waits while the
+user's work is in flight. The effect is the thing our health gate cannot do:
+it limits how much decode memory is in flight by *what Storylight itself
+holds*, not by a machine-wide score another app can push around, and the
+"how long did I wait at the gate" number is a signal Storylight can move,
+which is what an adaptive concurrency controller needs (task-system.md §7
+O2/O3). It is about 60 lines, no dependencies.
+
+### 12.2 "The command-registry / MCP shape"
+
+Every user-visible action in LightCraft is one entry in one table:
+
+```rust
+CommandSpec {
+    id: "photo.flag",                 // stable, dotted
+    label: "Flag as Pick",            // menu text
+    menu: &["Photo", "Flag"],         // where it lives in the menu bar
+    shortcut: Some("P"),              // default key; users can rebind
+    params: "flag: pick|reject|unflagged", // documented parameters
+    enabled: fn(&Session) -> Result<(), String>,  // why it is greyed out
+    run: fn(&mut Session, &Value) -> Result<Value>,
+    journal: true,                    // recorded for replay / undo
+}
+```
+
+Everything consumes that one table: the menu bar is generated from `menu` and
+`shortcut`; the keymap editor lists `bindable()` commands and stores user
+overrides; the CLI runs `lightcraft-cli run photo.flag flag=pick`; the MCP
+server generates one tool per command (`cmd_photo_flag`) plus generic
+`command_list` / `command_run` / `command_batch`; the JSON-lines control
+channel runs `engine.execute {command, params}`; UI tests drive the same
+entry point headlessly. `Session::run_command` wraps every call with the
+panic guard, the journal, the undo bookkeeping, sidecar auto-write and the
+durability step, so none of the five front ends can forget one. Sliders are
+the same idea one level down: `develop.set {control: "light.exposure",
+value}` against a `CONTROLS` table that also answers `develop.controls`
+(range, default, step, current) to the MCP client.
+
+For Storylight: we have the bus requests (`flag/set`, `pile/name`…) and the
+MCP tools, but they are separate lists kept in step by hand, and there is no
+"why is this disabled" or "where is it in the menu" on either. Porting the
+shape means one Rust table of specs, with the Tauri commands, the MCP tool
+list and a future menu/keymap generated from it; the one thing to do better
+than LightCraft is to give `params` a real JSON Schema (ours already have
+them) rather than prose.
