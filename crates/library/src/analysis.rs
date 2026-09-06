@@ -275,12 +275,19 @@ fn needs_subjects(m: &Measured, id: &str) -> bool {
 /// something in `want` is missing. A decode measures everything and stores the
 /// thumbnail too. `path` may be any spelling.
 pub(crate) fn measure(path: &Path, want: Want) -> Measured {
-    let spelled = path.to_string_lossy();
-    let canon = storylight_ingest::pathkey::from_path(path);
     let Some((mtime, len)) = stamp(path) else { return Measured::default() };
     let file = record_file(path, mtime, len);
     let _claim = Claim::take(&file.to_string_lossy());
-    let (mut m, moved) = match read_record(&file) {
+    // Everything under the claim runs off the caller's pool (#208): see
+    // `off_pool_for_claim` for why a holder must never take other pool jobs.
+    crate::off_pool_for_claim(|| measure_claimed(path, want, mtime, len, &file))
+}
+
+/// [`measure`]'s body, run with the frame's claim held.
+fn measure_claimed(path: &Path, want: Want, mtime: u64, len: u64, file: &Path) -> Measured {
+    let spelled = path.to_string_lossy();
+    let canon = storylight_ingest::pathkey::from_path(path);
+    let (mut m, moved) = match read_record(file) {
         Some(m) => (m, false),
         None => match read_record(&old_record_file(path, mtime, len)) {
             Some(m) => (m, true),
@@ -311,6 +318,8 @@ pub(crate) fn measure(path: &Path, want: Want) -> Measured {
     if decode {
         #[cfg(test)]
         tests::DECODED.lock().unwrap().push(canon.clone());
+        #[cfg(test)]
+        tests::in_decode();
         let decoded = crate::guarded_decode(&canon, crate::preview_full_rgb_inner);
         // Marked only when the file itself is readable and unchanged: a file
         // still being copied (its size or mtime moves) or locked by another
@@ -352,7 +361,7 @@ pub(crate) fn measure(path: &Path, want: Want) -> Measured {
     if m != before || moved {
         let _ = fs::create_dir_all(cache_dir());
         if let Ok(bytes) = serde_json::to_vec(&m) {
-            let _ = storylight_ingest::write_atomic(&file, &bytes);
+            let _ = storylight_ingest::write_atomic(file, &bytes);
         }
     }
     m
@@ -364,6 +373,17 @@ pub(crate) mod tests {
 
     /// Every frame `measure` decoded, by canonical path.
     pub(crate) static DECODED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+    /// Test hook: run inside `measure`'s decode, standing in for a decoder that
+    /// calls rayon on the current pool (a CR3's jpeg-decoder does).
+    pub(crate) static IN_DECODE: std::sync::Mutex<Option<fn()>> = std::sync::Mutex::new(None);
+
+    pub(crate) fn in_decode() {
+        let hook = *IN_DECODE.lock().unwrap();
+        if let Some(f) = hook {
+            f();
+        }
+    }
 
     fn decodes_of(p: &Path) -> usize {
         let canon = storylight_ingest::pathkey::from_path(p);
@@ -446,6 +466,69 @@ pub(crate) mod tests {
         assert!(m.sharp.is_some() && m.current_stats().is_some(), "{m:?}");
         assert_eq!(m.sharp, crate::assess_sharpness(&s));
         assert_eq!(m.stats, crate::analyze_image(&s));
+    }
+
+    /// #208. `measure` holds a per-frame claim while it decodes, and a CR3's
+    /// decoder uses rayon on the pool it runs on. A worker waiting in that join
+    /// takes other queued jobs, and the stats and quality passes both queue every
+    /// frame on the chore pool: so it could take a job for the SAME frame and wait
+    /// on its own claim for ever. Here the decode yields to the pool, 64 jobs
+    /// measure one frame, and everything must finish, decoding the frame once. The
+    /// hook has the waiting worker run other queued pool jobs (rayon::yield_now),
+    /// which is what a worker inside a decoder's join does, so the steal is certain.
+    #[test]
+    fn two_passes_measuring_one_frame_on_the_chore_pool_never_wait_on_their_own_claim() {
+        use rayon::prelude::*;
+        let p = frame("claim-deadlock");
+        let ms = std::time::Duration::from_millis;
+        *IN_DECODE.lock().unwrap() = Some(|| {
+            for _ in 0..200 {
+                // Runs one queued job of the pool this thread belongs to, if any.
+                if matches!(rayon::yield_now(), Some(rayon::Yield::Idle) | None) {
+                    break;
+                }
+            }
+        });
+        let (tx, rx) = std::sync::mpsc::channel();
+        let worker_path = p.clone();
+        std::thread::spawn(move || {
+            crate::chore_pool().install(|| {
+                (0..64).into_par_iter().for_each(|_| {
+                    measure(&worker_path, ALL);
+                });
+            });
+            let _ = tx.send(());
+        });
+        let finished = rx.recv_timeout(ms(20_000));
+        *IN_DECODE.lock().unwrap() = None;
+        assert!(
+            finished.is_ok(),
+            "hung: a chore worker inside the decode's rayon join took a job for the same frame and waits on its own claim"
+        );
+        assert_eq!(decodes_of(&p), 1, "the frame is decoded once however many jobs measure it");
+    }
+
+    /// The thread that measures under a claim keeps the chore's lowest priority
+    /// (principle 2: the machine's other apps come first): the plain thread
+    /// `off_pool_for_claim` makes, and the pool its rayon work goes to. An action
+    /// keeps its own priority.
+    #[cfg(windows)]
+    #[test]
+    fn the_claimed_body_of_a_chore_runs_at_the_lowest_priority_and_an_actions_keeps_its_own() {
+        use windows::Win32::System::Threading::{GetCurrentThread, GetThreadPriority, THREAD_PRIORITY_LOWEST, THREAD_PRIORITY_NORMAL};
+        let now = || unsafe { GetThreadPriority(GetCurrentThread()) };
+        let in_chore = crate::chore_pool().install(|| crate::off_pool_for_claim(now));
+        assert_eq!(in_chore, THREAD_PRIORITY_LOWEST.0, "a chore's claimed body is at the lowest priority");
+        // Its rayon work, the decoder's join, runs in the decode pool: also lowest.
+        let join_side = crate::chore_pool().install(|| {
+            crate::off_pool_for_claim(|| {
+                let (a, b) = rayon::join(now, now);
+                a.min(b)
+            })
+        });
+        assert_eq!(join_side, THREAD_PRIORITY_LOWEST.0, "the decoder's rayon work is at the lowest priority too");
+        let in_action = crate::off_pool_for_claim(now);
+        assert_eq!(in_action, THREAD_PRIORITY_NORMAL.0, "an action (not on a pool) keeps its priority");
     }
 
     #[test]

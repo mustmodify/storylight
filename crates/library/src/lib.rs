@@ -353,6 +353,52 @@ fn chore_pool() -> &'static rayon::ThreadPool {
     })
 }
 
+/// The pool for the work done while a frame's analysis claim is held (#208):
+/// the preview decode (a CR3's jpeg-decoder uses rayon) and what is measured from
+/// it. Apart from [`chore_pool`] so a worker waiting inside that rayon work can
+/// only take jobs of this pool, never a chore job for the frame it holds. The
+/// same size and the same lowest OS priority as the chore pool.
+fn decode_pool() -> &'static rayon::ThreadPool {
+    use std::sync::OnceLock;
+    static POOL: OnceLock<rayon::ThreadPool> = OnceLock::new();
+    POOL.get_or_init(|| {
+        let cores = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4);
+        let n = (cores / 2).saturating_sub(1).max(1);
+        rayon::ThreadPoolBuilder::new()
+            .num_threads(n)
+            .thread_name(|i| format!("sl-decode-{i}"))
+            .start_handler(|_| lowest_current_thread_priority())
+            .build()
+            .expect("decode pool")
+    })
+}
+
+/// Run `f`, the body of an analysis measure that holds a frame's claim, so that
+/// the claim's holder can never end up waiting on its own claim (#208). A worker
+/// that waits inside rayon work (the decoder's join) takes other queued jobs from
+/// its own pool, and on [`chore_pool`] those include a job for the very frame it
+/// holds: it would wait on itself for ever. So `f` runs on a plain thread, which
+/// blocks without taking jobs. Called from a pool worker (a chore) that thread is
+/// lowered to the lowest OS priority and `f`'s rayon work goes to [`decode_pool`]
+/// (entered from the plain thread, never from a chore worker: a cross-pool
+/// `install` from a worker would steal again); called from anywhere else (an
+/// action) it keeps the caller's priority and rayon's global pool.
+pub(crate) fn off_pool_for_claim<T: Send>(f: impl FnOnce() -> T + Send) -> T {
+    let background = rayon::current_thread_index().is_some();
+    std::thread::scope(|s| {
+        s.spawn(move || {
+            if background {
+                lowest_current_thread_priority();
+                decode_pool().install(f)
+            } else {
+                f()
+            }
+        })
+        .join()
+    })
+    .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+}
+
 /// The raw check's pool ([`rawcheck`]): one thread at the lowest OS priority.
 /// rawler decodes a CR3's tiles in parallel on the calling pool, and on this
 /// machine (6 cores, 12 threads) several raw decodes at once were slower in
