@@ -1065,10 +1065,8 @@ fn preview_luma_inner(p: &Path) -> Option<image::GrayImage> {
         .unwrap_or_default();
     let gray: image::GrayImage = if storylight_ingest::RAW_EXTS.contains(&ext.as_str()) {
         // (The header check lives in `guarded_decode`.)
-        let dynimg = rawler::analyze::extract_preview_pixels(p, Default::default()).ok()?;
-        let luma = dynimg.to_luma8();
-        let (w, h) = (luma.width(), luma.height());
-        image::GrayImage::from_raw(w, h, luma.into_raw())?
+        let rgb = rawler::analyze::extract_preview_pixels(p, &Default::default()).ok()?.into_rgb8();
+        image::imageops::grayscale(&rgb)
     } else {
         image::open(p).ok()?.to_luma8()
     };
@@ -1084,10 +1082,10 @@ fn luma_for_sharpness(gray: &image::GrayImage) -> image::GrayImage {
 
 /// The full-size luma of a decoded preview, made exactly as
 /// [`preview_luma_inner`] makes it, because the sharpness thresholds are fitted
-/// to its numbers. A raw's preview went through rawler's older `image`, whose
-/// `to_luma8` is plain Rec. 709 weights, the same as `imageops::grayscale`.
-/// Anything else went through this crate's `image` 0.25, whose `to_luma8`
-/// converts through the colour space and comes out slightly different.
+/// to its numbers. A raw's preview is made luma with plain Rec. 709 weights
+/// (`imageops::grayscale`), which is what the thresholds were fitted on; `image`
+/// 0.25's `to_luma8` converts through the colour space and comes out slightly
+/// different, so only a non-raw goes through it.
 fn full_luma(path: &str, rgb: &image::RgbImage) -> image::GrayImage {
     let ext = Path::new(path).extension().and_then(|e| e.to_str()).map(|e| e.to_ascii_lowercase()).unwrap_or_default();
     if storylight_ingest::RAW_EXTS.contains(&ext.as_str()) {
@@ -1167,10 +1165,7 @@ fn rgb_for_blown(rgb: &image::RgbImage) -> image::RgbImage {
 fn preview_full_rgb_inner(p: &Path) -> Option<image::RgbImage> {
     let ext = p.extension().and_then(|e| e.to_str()).map(|e| e.to_ascii_lowercase()).unwrap_or_default();
     if storylight_ingest::RAW_EXTS.contains(&ext.as_str()) {
-        // rawler's DynamicImage is from an older `image`, so bridge by raw bytes.
-        let t = rawler::analyze::extract_preview_pixels(p, Default::default()).ok()?.into_rgb8();
-        let (w, h) = (t.width(), t.height());
-        image::RgbImage::from_raw(w, h, t.into_raw())
+        Some(rawler::analyze::extract_preview_pixels(p, &Default::default()).ok()?.into_rgb8())
     } else {
         Some(image::open(p).ok()?.into_rgb8())
     }

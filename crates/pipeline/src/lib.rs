@@ -2876,10 +2876,9 @@ impl Viewport {
 /// EXIF orientation (1..8) read from the raw's metadata. The RawImage's own
 /// `orientation` field is unreliable (Normal on CR3), so go through the decoder.
 fn exif_orientation(path: &Path) -> Option<u32> {
-    let input = std::io::BufReader::new(std::fs::File::open(path).ok()?);
-    let mut rf = rawler::RawFile::new(path, input);
-    let dec = rawler::get_decoder(&mut rf).ok()?;
-    let md = dec.raw_metadata(&mut rf, Default::default()).ok()?;
+    let rf = rawler::rawsource::RawSource::new(path).ok()?;
+    let dec = rawler::get_decoder(&rf).ok()?;
+    let md = dec.raw_metadata(&rf, &Default::default()).ok()?;
     md.exif.orientation.map(|o| o as u32)
 }
 

@@ -3,8 +3,8 @@
 //!
 //! - Always: exercise `scan_collection_into` end to end, reporting whether
 //!   the whole batch survives even if one file's decode panics inside a
-//!   third-party dependency (rawler has been seen to panic on an in-camera
-//!   HDR-merged DNG's thumbnail path — see crates/ingest/examples/thumb_sweep.rs).
+//!   third-party dependency (rawler can panic on an unusual file; see
+//!   crates/ingest/examples/thumb_sweep.rs).
 //! - With two frame filenames given: also report which grouping(s) each
 //!   lands in, with that grouping's time span and frame count — explains (or
 //!   debugs) why the clustering pipeline did or didn't put them together.

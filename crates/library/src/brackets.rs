@@ -17,8 +17,10 @@
 //!   JPG, a Photoshop file). Already a finished picture, never merged again.
 //! - `Ignored`: a file Storylight cannot read, so it pretends the file does not
 //!   exist (JW, 2026-09-05). Today that is Lightroom's merged `-HDR.dng` /
-//!   `-Pano.dng`, which rawler 0.6 cannot decode. It is in no set, counts toward
-//!   no set's size, and the UI hides it. When the decoder can read them, drop
+//!   `-Pano.dng`: rawler 0.8 reads their header and 256 px thumbnail but not the
+//!   JPEG XL half-float pixels Lightroom 14 and later writes, so Develop and a
+//!   merge cannot open them. It is in no set, counts toward no set's size, and
+//!   the UI hides it. When the decoder can read them, drop
 //!   [`is_unreadable_output`] and they become ordinary `Result` frames.
 
 use std::collections::HashMap;
@@ -74,9 +76,9 @@ fn is_derived_name(filename: &str) -> bool {
 }
 
 /// A Lightroom-style merged DNG: a derived name with a DNG extension. Storylight
-/// cannot decode these (rawler 0.6 fails on them; the app records them as
-/// undecodable), so it treats them as not there at all. A derived name with a
-/// readable extension (`-HDR.jpg`) is an ordinary `Result`.
+/// cannot decode the pixels of the ones Lightroom 14 and later writes (JPEG XL,
+/// half-float: rawler 0.8 fails on them), so it treats them as not there at all.
+/// A derived name with a readable extension (`-HDR.jpg`) is an ordinary `Result`.
 pub fn is_unreadable_output(filename: &str) -> bool {
     is_derived_name(filename) && filename.to_ascii_lowercase().ends_with(".dng")
 }

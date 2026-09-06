@@ -314,7 +314,7 @@ every pixel of a real raw (worst channel difference 0.0019 on an R5, 0.0005 on a
 
 Read @docs/design/color-profiles.md before touching any of this: it records
 three traps that shipped-looking-plausible in the first attempt, including that
-`RawImage::xyz_to_cam` is vestigial in rawler 0.6.0 and returns all-NaN.
+`RawImage::xyz_to_cam` is vestigial in rawler 0.8.0 and returns all-NaN.
 
 The quad-collapse is simple (not AMaZE/RCD-grade interpolation) and is the
 whole-image working texture: what fit view, the context panes, the histogram

@@ -318,13 +318,13 @@ them yourself:
   launches were reading and writing entirely different files. Full landmine
   note, and the escape hatch (`explorer.exe <bat>` to reach the real one):
   @docs/app.md's opening warning block, @docs/incident-2026-08-08-appdata-and-review.md.
-- **A third-party decoder can panic, not just return `Err`.** `rawler`
-  crashes (`index out of bounds`) on an in-camera HDR-merged DNG's
-  thumbnail-extraction path — a real file from a real shoot, not a fuzzer
-  input. A panic unwinds straight past any `Result` handling, so it doesn't
-  matter how carefully the caller checks return values; only
-  `std::panic::catch_unwind` at the actual decode call sites (now in both
-  `crates/library`'s fingerprint scan and `crates/ingest`'s thumbnail
+- **A third-party decoder can panic, not just return `Err`.** `rawler`'s JPEG
+  XL decoder panics (`unimplemented!`) on a bit depth it does not support,
+  and any raw decoder can panic on a corrupt or unusual real file, not only
+  on fuzzer input. A panic unwinds straight past any `Result`
+  handling, so it doesn't matter how carefully the caller checks return
+  values; only `std::panic::catch_unwind` at the actual decode call sites (now
+  in both `crates/library`'s fingerprint scan and `crates/ingest`'s thumbnail
   generation) stops one unusual file from taking down a whole background
   task. Assume any raw/thumbnail decoder can do this and wrap accordingly.
 - **The Develop viewport is a native Win32 window, not a DOM element** — so
