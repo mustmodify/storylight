@@ -595,7 +595,7 @@ fn v11_image_stats(tx: &Transaction) -> Result<()> {
 /// grid's off-DOM orientation probe). Nullable, non-content (intrinsic metadata,
 /// not a user edit — like `captured_at`/`exif`, kept out of v6's `EDITED_BY`).
 /// The EXIF pass fills them via a `dummy` header decode (rawler's EXIF struct
-/// carries no dimensions); existing images backfill because the pass now gates
+/// carries no dimensions); existing images backfill because the pass now skips
 /// on `width IS NULL`, not `exif IS NULL`.
 fn v12_dimensions(tx: &Transaction) -> Result<()> {
     if !has_column(tx, "photos", "width")? {

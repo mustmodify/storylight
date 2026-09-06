@@ -216,14 +216,14 @@ fn rounds() -> usize {
 /// but released together, and return the results in order.
 fn at_once<T: Send + 'static>(repo: &Path, f: impl Fn(usize, &mut Server) -> T + Send + Sync + 'static) -> Vec<T> {
     let f = std::sync::Arc::new(f);
-    let gate = std::sync::Arc::new(std::sync::Barrier::new(8));
+    let start_together = std::sync::Arc::new(std::sync::Barrier::new(8));
     let handles: Vec<_> = (0..8)
         .map(|i| {
-            let (f, gate, repo) = (f.clone(), gate.clone(), repo.to_path_buf());
+            let (f, start_together, repo) = (f.clone(), start_together.clone(), repo.to_path_buf());
             std::thread::spawn(move || {
                 let mut s = Server::start(&repo);
                 s.rpc("initialize", json!({"protocolVersion": "2025-06-18"}));
-                gate.wait();
+                start_together.wait();
                 f(i, &mut s)
             })
         })

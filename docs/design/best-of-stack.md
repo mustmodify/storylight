@@ -195,7 +195,7 @@ this plan recorded.
 ## Automatic vs. on-demand
 
 JW said "by default," i.e. automatic. Ideal end state: the ranking runs as a
-**background chore** (tasks.rs `Spec`, health-gated) when a collection is scanned,
+**background chore** (tasks.rs `Spec`, throttled on machine health) when a collection is scanned,
 cached like sharpness, so opening a pile is instant. v1 this session: compute in
 the existing quality pass and cache; wire the drawer to use cached scores and
 fall back to computing on open. Making it a first-class background pass is the
@@ -242,7 +242,7 @@ Ranking rides the **message bus** (`crates/bus`), not a UI `invoke` on drawer-op
 
 1. **Any pile update publishes** an event (merge / split / name / flag / new
    cluster).
-2. A **ranking subscriber** runs the pile's scoring (a health-gated chore,
+2. A **ranking subscriber** runs the pile's scoring (a chore throttled on machine health,
    `tasks.rs` `Spec`, `IndexCpu`), debounced/coalesced per pile.
 3. When ranks are ready it **publishes "ranks ready for pile &lt;id&gt;"**.
 4. The **UI subscribes**: if it's showing that pile (drawer open) or a collection

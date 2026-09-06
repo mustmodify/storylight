@@ -2307,7 +2307,7 @@ impl Viewport {
         // Build the blur pyramid: each level is a box-downsample of the one
         // before it, real neighbour-pixel averaging (not a per-pixel fake).
         // Cheap relative to the demosaic — each level is a quarter the pixels
-        // of the last — so it runs unconditionally rather than gating on
+        // of the last — so it runs unconditionally rather than depending on
         // whether Texture/Clarity/Dehaze are non-zero this frame.
         let t = Instant::now();
         build_mips(&self.device, &self.mipgen, &texture, w, h, mip_levels, &self.queue);

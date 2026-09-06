@@ -1449,7 +1449,7 @@ async fn dev_overview(
 ) -> Result<serde_json::Value, String> {
     let cat = cat.0.clone();
     let priority = priority.unwrap_or_default();
-    tasks::run_blocking(
+    tasks::run_job(
         tasks::Spec {
             kind: "dev-overview",
             label: "Reading the dev store".to_string(),

@@ -1,7 +1,7 @@
 # Design — the task system, health metrics, and the 0–4 score
 
 Status: **design, mostly built** (as of 2026-08-23). Built: the 0–4 remap (§10),
-`crates/metrics` + the health monitor and per-resource dispatch gate (§7), the
+`crates/metrics` + the health monitor and per-resource throttle (§7), the
 message bus (§3), and the MCP pipe host + relay (§8). Still unbuilt: the AIMD cap
 and per-resource queues with an action lane (`TODO.md` #45/#46), real-load
 calibration of the metric thresholds (#47), and mid-flight throttling of the
@@ -55,13 +55,13 @@ mechanism against the principle it serves — and so a mechanism that traces to
   action is **never** implemented by awaiting a chore — the merge-then-rescan
   weld is the violation this rule condemns (§3).
 - **Principle 2 (don't redden the machine) drives:** the 0–4 health score,
-  gated **per resource** (with the whole-machine `min` as a status badge, not
-  the gate — §7, §15 O1); the adjustable/AIMD concurrency cap; per-resource caps
+  throttled **per resource** (with the whole-machine `min` as a status badge, not
+  the throttle — §7, §15 O1); the adjustable/AIMD concurrency cap; per-resource caps
   and the kept `index_pool` isolation; and sample-on-a-cadence so measuring
   health is itself cheap (§7).
 - **Principle 3 (actions beat chores, and stay small) drives:** per-resource
   queues with an action lane so an action jumps ahead of 4097 queued chores
-  (§7); the dispatch gate that checks *action-ness before* the health score, so
+  (§7); the throttle that checks *action-ness before* the health score, so
   principle 3 sits above principle 2 (§7); and the "no action big enough to
   wait long" clause, which forces decomposition — the merge writes and returns,
   a debounced re-cluster reacts (§3) — and one-transaction mutations (§4).
@@ -371,7 +371,7 @@ The submitter **declares what it needs** (resource: index-CPU / GPU /
 catalog-write; class: action or chore; a dedup key); the scheduler decides
 inline-vs-queue. This replaces today's five ad-hoc answers (`index_pool`, global
 rayon, `spawn_blocking`, bare `thread::spawn`, one semaphore — since unified behind
-`tasks::run_blocking` / `tasks::acquire`, see `docs/async.md`). Queues are **per-resource**:
+`tasks::run_job` / `tasks::acquire`, see `docs/async.md`). Queues are **per-resource**:
 
 - **catalog-write** — a serialized queue of depth 1; the ordering guarantee
   *is* the point (this is JW's "if we're operating on a catalog, queue it").
@@ -424,7 +424,7 @@ not (the idea from `congestion-limiter`; token/outcome API worth mirroring).
 The library itself is *not* a dependency. Take the control loop, write the
 signal ourselves — **but the review (§15, O2/O3) sharpened *which* signal.**
 A control loop needs a signal its actuator can *move*. The whole-machine health
-score is the right signal for the **gate** (should chores run at all — an
+score is the right signal for the **throttle** (should chores run at all — an
 exogenous "the machine is busy" is exactly what principle 2 asks about), but it
 is the *wrong* signal for the **AIMD cap**: when another app dominates the
 machine, lowering Storylight's cap barely moves an exogenous score, so the loop
@@ -459,14 +459,14 @@ Implementation notes (this session):
   globally. Memory A + storage F averages to C, but you are in trouble — the F
   must win. So the *whole-machine* score is `min(known scores)`. **The
   adversarial review (§15, O1) caught a real error in the first draft: that
-  global min must NOT be the dispatch-gate rule.** Reducing four per-resource
+  global min must NOT be the throttle rule.** Reducing four per-resource
   scores to one global min throws away the per-resource routing the queues have
   and over-throttles — a GPU at F would shed a queued catalog write that touches
   no GPU. So: the global min is a **status-badge readout** ("is the machine
-  red?"); the **gate** for a queued task reads `min(score[its resource],
+  red?"); the **throttle** for a queued task reads `min(score[its resource],
   score[memory])` (only memory is truly global). As built, `crates/metrics`
-  ships the per-subsystem scores and a `worst()`/`gate_min()` helper *labelled*
-  as the badge, never as the gate contract — the gate itself is `tasks::gate`
+  ships the per-subsystem scores and a `worst()`/`low_score()` helper *labelled*
+  as the badge, never as the throttle contract — the throttle itself is `tasks::throttle_for`
   in the shell (built; see the note at the end of this section). (This weakest-link `min` is the same rule the frame score
   uses in §10 — one aggregation idea across both systems.)
 - **Unknown is excluded, not neutralised** (§15, O5). A subsystem that can't be
@@ -484,7 +484,7 @@ Implementation notes (this session):
   and below-normal thread priority softens that only for CPU, not memory or
   disk. So a chore waits at red with no time limit and resumes the moment the
   band clears. Instead of escaping, the app **says so**: when the band a
-  waiting chore is gated on has been red continuously for
+  waiting chore is throttled on has been red continuously for
   `tasks::RED_NOTICE_AFTER` (15 min), the UI shows a dismissable banner, JW's
   text: *"FYI: machine has been low on resources for 15 minutes. I won't do
   needed background work until it's better."* At orange a slow trickle still
@@ -498,18 +498,18 @@ Implementation notes (this session):
   scores. Ramp the cap **down fast, up slow.**
 - **Sample on a cadence, read cheaply.** The monitor *service* samples every
   1–2 s (driver/`sysinfo` reads have real cost) and stores the scores; the
-  dispatch gate reads the last-known score and never triggers a fresh sample.
+  throttle reads the last-known score and never triggers a fresh sample.
   (Built: `Monitor` owns the `sysinfo::System` so CPU deltas work between
   samples; `sample()` refreshes and scores.)
 
-The gate, in order (the taskmill dispatch-gate shape, ordered by our
+The throttle, in order (the taskmill throttle shape, ordered by our
 principles): **is this an action?** (jump the queue — principle 3) → **is a
 slot free?** → **score ≥ threshold for this task's resource?** (principle 2).
 Score 0 sheds load; score 1 stops *new* chores but keeps a slow trickle (see
 the as-built bands below: red holds chores outright); 2 throttles (inject pauses / lower the cap); 3–4 full speed. Actions
 always jump ahead of the score check — principle 3 sits above principle 2.
 
-*As built* (`tasks::gate_action`), by band: red (< 0.7) waits, re-checking
+*As built* (`tasks::throttle_strategy`), by band: red (< 0.7) waits, re-checking
 every 250 ms, for as long as it stays red (no floor — JW 2026-08-23; after
 15 min of continuous red with a chore waiting, `tasks::red_notice` sets
 `redNotice` on `health://tick` and `ui/main.js` shows the banner); orange (< 1.5)
@@ -533,22 +533,22 @@ health "unknown", and filling in *its* backend is a contribution, not a rewrite.
 > **Built vs designed.** `crates/metrics` ships as a *sensor only*: the four
 > scored metrics, the `Unknown`-excluding `worst()`, the `GpuProbe` seam, and a
 > calibration harness (`examples/health_check`). It does **not** contain the
-> AIMD controller, the dispatch gate, or any actuation — those are the scheduler
+> AIMD controller, the throttle, or any actuation — those are the scheduler
 > pass. The score thresholds in it are **placeholders, not yet calibrated**
 > against a real machine under load (unlike the sharpness thresholds, which are
 > fitted); the harness exists to fit them later.
 >
-> **Sampled + observable + gated 2026-08-16.** The shell runs a health monitor
+> **Sampled + observable + throttled 2026-08-16.** The shell runs a health monitor
 > *service* (`app/src-tauri/src/health.rs`) that samples the sensor every ~1.5 s,
 > parks the latest `Health` behind `health::latest()`, and publishes
 > `health/sample` on the message bus on each band transition — so machine health
-> is visible in the Ctrl+Shift+M panel and the log. And the **dispatch gate**
-> exists: `tasks::run_blocking` passes every chore through `tasks::gate` before
+> is visible in the Ctrl+Shift+M panel and the log. And the **throttle**
+> exists: `tasks::run_job` passes every chore through `tasks::throttle_for` before
 > it runs — actions skip it, chores read the per-resource score
 > (`min(resource, memory)`, unknowns excluded — O1/O5), run at green/yellow,
 > trickle at orange, and wait at red with no time limit (the C5/O4 floor was
 > removed by JW 2026-08-23; a 15-minute banner explains the hold instead),
-> publishing `gate/wait` / `gate/admit`. It gates the `run_blocking` chores
+> publishing `job.throttle.waiting` / `job.throttle.started`. It throttles the `run_job` chores
 > (sharpness, EXIF read, image stats, import) today. Still the scheduler pass: the **AIMD cap** on an
 > endogenous signal (O2/O3), per-resource **queues** with an action lane, and
 > mid-flight cooperative throttling of the interactive grouping scan (§6). Metric
@@ -649,13 +649,13 @@ Lockstep chain (all move together or the scale ends up half-remapped):
 1. `sharpness_severity` (`lib.rs:815`) returns 0..4 not 1..5 — the four float
    thresholds 700/420/250/140 are **not** part of the scale and stay fixed;
    only the bucket numbers shift, and invert (≥700 → 4, <140 → 0).
-2. `frame_issues` (`lib.rs:830`) — the emit gate and the detail-wording match
+2. `frame_issues` (`lib.rs:830`) — the emit check and the detail-wording match
    arms are old-scale; re-express against score (low = severe).
 3. `collection_quality_progress` (`lib.rs:878`) — `…max().unwrap_or(1)` becomes
    `…min().unwrap_or(4)`: no issues ⇒ score 4 (A), and worst issue dominates.
 4. `Issue.severity` / `FrameQuality.score` (`lib.rs:798`, `:802`) docs, and the
    `library_quality` command doc (`library_cmds.rs:722`).
-5. `ui/library.js` `paintQualityBadges` (~`:844`): the visibility gate, the
+5. `ui/library.js` `paintQualityBadges` (~`:844`): the visibility check, the
    worst-value sentinel, and the hard-coded `/5` tooltip; the range comment
    (`:798`); the `QUALITY_LABEL` keys (`:802`, verify dead-or-wire).
 6. `ui/index.html` `.q-badge[data-q=…]` CSS ramp (`~:457`) — shift the selectors
@@ -685,7 +685,7 @@ it touches updated in the same commit.
 2. ~~**The 0–4 frame-score remap** (§10).~~ **Built 2026-08-09.**
    Self-contained; the score consistency the metrics score wants.
 3. ~~**`crates/metrics`** (§7)~~ **Built 2026-08-09** (sensor; the monitor
-   service and dispatch gate followed 2026-08-16 — see §7's note): the three `sysinfo` metrics + the `GpuProbe`
+   service and throttle followed 2026-08-16 — see §7's note): the three `sysinfo` metrics + the `GpuProbe`
    seam + the 0–4 score + `min` aggregation, with a unit-tested scoring fn and
    an `examples/` calibration harness (mirroring `crates/library/examples/`).
    Greenfield, no dependents yet — safe to land before the scheduler consumes
@@ -700,14 +700,14 @@ it touches updated in the same commit.
 
 Steps 1–3 and 5 are built. Step 4 is the real refactor and wants its own design
 pass against the current code (the five ad-hoc concurrency paths are already
-unified behind `tasks::run_blocking` — `docs/async.md`).
+unified behind `tasks::run_job` — `docs/async.md`).
 
 > **The message bus landed 2026-08-16** as the transport substrate step 4 builds
 > on (`crates/bus`; see §3's note and `docs/async.md`). JW's sequencing for what
 > follows: convert the remaining actions to publish/subscribe over it, *then* the
-> health metrics + dispatch gate (§7), then reassess. The lifecycle/fan-out
+> health metrics + throttle (§7), then reassess. The lifecycle/fan-out
 > wrappers and per-resource queues (step 4 proper) are that conversion's later
-> half. In practice the health monitor and dispatch gate landed the same day as
+> half. In practice the health monitor and throttle landed the same day as
 > the bus (2026-08-16), alongside rather than after the action conversion; the
 > library actions now publish their completions (`docs/async.md`, "Producers").
 
@@ -731,8 +731,8 @@ unified behind `tasks::run_blocking` — `docs/async.md`).
 | 12 | Continue-don't-cancel on navigation | prior (memory) | Banking the fingerprint cache makes the next visit instant | — (JW product contract) |
 | 13 | Health metrics as raw + 0–4 score | JW | JW's proven aggregation pattern; matches the frame-score shape | — (JW preference) |
 | 14 | Score polarity 0=worst … 4=best | JW | Consistency with the health score; unifies `min` aggregation | — (JW product call) |
-| 15 | Weakest-link `min`, but **per-resource gate** + global-min is only a status badge (revised after review, §15 O1/O5) | this session | Global min throws away per-resource routing and over-throttles (GPU-F blocks a catalog write); unknown excluded so it can't throttle-forever or mask a red | Evidence a weighted aggregate predicts trouble better than per-resource min |
-| 16 | Whole-machine score for the **gate**; AIMD cap (if adopted) runs on an **endogenous** signal, not the score (revised after review, §15 O2/O3) | this session | A controller needs a signal it can move; the exogenous score suits the gate but leaves an AIMD loop open | — (gate); adopt-AIMD-at-all is the reversible part |
+| 15 | Weakest-link `min`, but **per-resource throttle** + global-min is only a status badge (revised after review, §15 O1/O5) | this session | Global min throws away per-resource routing and over-throttles (GPU-F blocks a catalog write); unknown excluded so it can't throttle-forever or mask a red | Evidence a weighted aggregate predicts trouble better than per-resource min |
+| 16 | Whole-machine score for the **throttle**; AIMD cap (if adopted) runs on an **endogenous** signal, not the score (revised after review, §15 O2/O3) | this session | A controller needs a signal it can move; the exogenous score suits the throttle but leaves an AIMD loop open | — (throttle); adopt-AIMD-at-all is the reversible part |
 | 17 | Build the scheduler; don't adopt taskmill/Fang/Apalis | this session | All require `Serialize`+persistence; tasks hold `Arc<Catalog>`/`wgpu::Device`; taskmill mandates SQLite we don't want | A candidate emerges that's in-process, non-serializing, streaming-native, with cooperative pause |
 | 18 | One writer thread owning the connection + batch | **prior session** | Serialize writes, batch fsync | A reader/writer split alone suffices because writes are already rare/short (measure) |
 | 19 | `busy_timeout` + reads get their own connection(s) | this session | Reads serialize against reads today; `--mcp` is a real 2nd process with no timeout | — (measured correctness fix) |
@@ -741,14 +741,14 @@ unified behind `tasks::run_blocking` — `docs/async.md`).
 | 22 | Cache key = content-hash + kind + params + algo/model version | this session | mtime keys already silently mis-invalidated 7383 files; retuned metrics/models serve stale otherwise | — |
 | 23 | Message bus is a leaf crate (`crates/bus`), alive-only, RAII subscriptions, drop-on-flood, one dispatcher thread | this session (JW asked for "broadcast/subscribe, alive messages only, JS + backend subscribers") | A leaf crate keeps it below all subsystems (finding #36 can't bite); alive-only matches #1/#9 (no durable queue); non-blocking publish serves principle 1, bounded drop-on-flood serves principle 2 | A measured need for at-least-once delivery or replay (would force a durable log — reopens #1); or the wire shape (`{topic, payload, origin}`) proving too thin once real reactors exist |
 | 24 | `Actor::Assistant` + a `SeqId` seam threaded through the flag write; MCP `update_frame` mints/threads a sequence, "create one if it isn't set" | JW (add actor + "get a sequence id if it isn't set") / this session (shape) | Attribution + a chaining/cancellation id (§5/§6) belong on a mutation from the start, so the completion layer is threaded not retrofitted; a reversible flag is the safe first write to carry them | The audit contract — where actor/seq are actually *stored*, and whether MCP writes need confirm/undo — lands differently; the type or its home (`crates/catalog`) could move |
-| 25 | **No chores at red, ever** — the dispatch gate holds a chore at red with no time limit (the review's C5/O4 forward-progress floor, built as "admit after 20 s", is removed); after 15 min of continuous red with a chore waiting, a dismissable banner says background work is on hold (2026-08-23) | JW (rule + banner text) / this session (per-resource red clock, `redNotice` on `health://tick`) | Running at red makes a struggling machine worse — principles 1–2; another app's bad behaviour is not a reason to break them. Telling the user beats a silent escape hatch | JW deciding a specific chore must progress even at red — reclassify that task (e.g. import as an action), not a global floor |
+| 25 | **No chores at red, ever** — the throttle holds a chore at red with no time limit (the review's C5/O4 forward-progress floor, built as "admit after 20 s", is removed); after 15 min of continuous red with a chore waiting, a dismissable banner says background work is on hold (2026-08-23) | JW (rule + banner text) / this session (per-resource red clock, `redNotice` on `health://tick`) | Running at red makes a struggling machine worse — principles 1–2; another app's bad behaviour is not a reason to break them. Telling the user beats a silent escape hatch | JW deciding a specific chore must progress even at red — reclassify that task (e.g. import as an action), not a global floor |
 
 ---
 
 ## 13. What we are NOT doing (and why)
 
 - **Fang / Apalis / taskmill as the engine** — see #17. taskmill is worth
-  *reading* (`PressureSource`, the dispatch-gate ordering, `DomainTaskContext`'s
+  *reading* (`PressureSource`, the throttle ordering, `DomainTaskContext`'s
   cancel/progress/child-spawn validate the lifecycle wrapper); it is not worth
   *depending on*.
 - **A durable/SQLite-backed queue** — #1, #9.
@@ -756,12 +756,12 @@ unified behind `tasks::run_blocking` — `docs/async.md`).
   token/outcome API are worth mirroring; the library itself is not a dependency.
   (Note the review's correction, §15 O3: an AIMD *controller*, if adopted, wants
   an **endogenous** signal it can move — Storylight's own latency/queue depth —
-  while the whole-machine score is for the *gate*. The two signals are for two
+  while the whole-machine score is for the *throttle*. The two signals are for two
   different mechanisms; don't use one for the other.)
 - **A destructive image-edit job type** — #5. The pipeline is non-destructive
   by design.
-- **A whole-machine `min` as the dispatch gate, or a fake neutral for an
-  unreadable subsystem** — #15, §15 O1/O5. Gate per resource; exclude Unknown.
+- **A whole-machine `min` as the throttle, or a fake neutral for an
+  unreadable subsystem** — #15, §15 O1/O5. Throttle per resource; exclude Unknown.
 
 ---
 
@@ -815,11 +815,11 @@ to what was built.
 
 | id | objection (abbrev.) | resolution | for |
 |---|---|---|---|
-| O1 | Global `min(all scores)` as the gate discards per-resource routing; GPU-F blocks a catalog write | Gate per resource (`min(score[R], score[memory])`); global min is a status badge only. Applied to §7 and the built crate. | scheduler |
+| O1 | Global `min(all scores)` as the throttle discards per-resource routing; GPU-F blocks a catalog write | Throttle per resource (`min(score[R], score[memory])`); global min is a status badge only. Applied to §7 and the built crate. | scheduler |
 | O5 | GpuProbe "None → neutral score" throttles forever (stub) or masks a red (transient) | `Unknown` is excluded from the min, never a number. Built that way (`Option`/`worst()`). | done in crate |
-| C5+O4 | A whole-machine gate lets an unrelated app starve Storylight's scans forever ("always finishes" broken) | ~~Forward-progress floor: hard-stop only at score 0; a trickle at score 1.~~ Built as "admit after 20 s at red"; **reversed by JW 2026-08-23** ("No chores when red"; an unrelated app's misbehaviour is no reason to break principles 1–2). Now: wait at red without limit + a banner after 15 min red. "Always finishes" = "once capacity returns". §7 amended. Would reverse: JW reclassifying a specific chore, not a floor. | done (gate) |
+| C5+O4 | A whole-machine throttle lets an unrelated app starve Storylight's scans forever ("always finishes" broken) | ~~Forward-progress floor: hard-stop only at score 0; a trickle at score 1.~~ Built as "admit after 20 s at red"; **reversed by JW 2026-08-23** ("No chores when red"; an unrelated app's misbehaviour is no reason to break principles 1–2). Now: wait at red without limit + a banner after 15 min red. "Always finishes" = "once capacity returns". §7 amended. Would reverse: JW reclassifying a specific chore, not a floor. | done (throttle) |
 | O2 | AIMD probes upward but the score is sampled every 1–2 s, so the cap overshoots into orange | Additive-increase only after N green samples with margin; yellow is the buffer. §7 amended. | scheduler |
-| O3 | AIMD on an exogenous whole-machine signal is an open loop that can't converge | Gate uses the whole-machine score; an AIMD *controller* uses an endogenous signal (own latency/queue depth). §7 + #16 amended. | scheduler |
+| O3 | AIMD on an exogenous whole-machine signal is an open loop that can't converge | The throttle uses the whole-machine score; an AIMD *controller* uses an endogenous signal (own latency/queue depth). §7 + #16 amended. | scheduler |
 | O6+TAX-7 | The global cap governs the pool boundary but can't preempt an in-flight `par_iter` | Pool-boundary contract: cap governs task admission per resource; rayon governs work-items; ProcessorMetric throttles the index pool width / injects yields — never by counting par_iter items. | scheduler §4/§7 |
 | C1 | Batching user flags/edits regresses durability (each flag is durable now); "cheap to redo" is false for culling | User-originated mutations commit **synchronously** (batch size 1 on the action lane); batch only chore/reconciliation bookkeeping. Correct #1's "cheap to redo" to exclude irreproducible culling. | scheduler §5/§7 |
 | C4 | A large chore batch mid-commit blocks a user's flag (transactions aren't preemptible) — breaks "no action waits long" | Bound batch size by the action-latency budget as a first-class input, or a short-transaction fast path between chore sub-batches. §7 wording softened. | scheduler §7 |

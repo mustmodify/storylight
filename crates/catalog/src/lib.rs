@@ -1151,7 +1151,7 @@ impl Catalog {
         // One-time backfill for catalogs migrated before migrated flags were
         // marked dirty: those flags never got a sidecar written, so the
         // sidecar safety net silently held none of them. Mark them dirty
-        // once so the drain writer catches up; gated so it never re-fires.
+        // once so the drain writer catches up; guarded so it never re-fires.
         if cat.meta_get("migrated_from")?.is_some()
             && cat.meta_get("migrated_xmp_backfill")?.is_none()
         {
@@ -1953,8 +1953,8 @@ impl Catalog {
         self.paths_with_nonnull(dir, "exif")
     }
 
-    /// The work-list gate for the EXIF pass (v12+): canonical paths that already
-    /// have stored dimensions (skip these). Gating on `width` rather than `exif`
+    /// The skip list for the EXIF pass (v12+): canonical paths that already
+    /// have stored dimensions (skip these). Skipping on `width` rather than `exif`
     /// is what backfills dimensions for images indexed before v12 — their `exif`
     /// is present but `width` is null, so they get re-read once.
     pub fn paths_with_dims(&self, dir: &str) -> Result<std::collections::HashSet<String>> {

@@ -140,7 +140,7 @@ On a real card, 90 s gave 77 events where an hour gave 11.)
   match the bytes streamed, not that they reached the media.
 - A file already present is **not** assumed good: both sides are hashed before
   it counts, and a different photo of the same name gets a numbered name rather
-  than being overwritten. That flag gates deleting originals, so it must never
+  than being overwritten. That flag controls deleting originals, so it must never
   over-claim.
 - Delete from card refuses unless a verified import of the event exists, and
   then removes only the frames that are on the attached card (found by the
@@ -210,7 +210,7 @@ interactive (scrollable, a real drop target), above it. Dragging a frame out
 of the drawer onto another stack keeps the drawer open: the frame flies
 (Solitaire-style arc-and-tumble, `fly-ghost`/`@keyframes fly-ghost`) to its
 new home and the drawer's remaining on-screen frames slide to fill the gap
-(a FLIP animation gated on actual visibility, so a 1000-frame pile doesn't
+(a FLIP animation played only when actually visible, so a 1000-frame pile doesn't
 animate what nobody can see). A focus cursor moves with the arrow keys
 (Up/Down by a grid row); **P picks, X rejects, U clears, C pins the
 collection's cover** — acting on the multi-selection when there is one
@@ -255,7 +255,7 @@ as the camera renders them, without Develop edits, never enlarged: a source
 smaller than `long_edge` is written at its own size and named in the reply,
 which also names the frames it wrote that have a stored Develop edit (any
 slider, crop, straighten, flip or rotation off its default) as not applied;
-with an optional `min_score` quality gate). `get_sheet` shows a pile, chosen
+with an optional `min_score` check). `get_sheet` shows a pile, chosen
 frames, or a stride sample of a whole collection, capped and paged at 30 tiles. `update_frame` is the first **write** — set/clear a
 frame's pick/reject flag by sending the same `flag/set` request the culling UI
 sends, so it is recorded in the library history and undoable — and it carries an `Actor`/`SeqId` origin (attribution + a chaining id;
@@ -317,7 +317,7 @@ agree to within f16 rounding. Verified on a Canon R5 (CR3) and a 5D Mark III
 **Non-raw files** (JPEG, TIFF, PNG) open in Develop too, and go through the
 same open as a raw: `open_decode` takes the decode-ahead copy if there is one,
 or decodes on the blocking pool (`Viewport::decode_rgb_image`, behind the same
-two-at-once gate as a raw) and `prefetch_decode` decodes a neighbour ahead. The
+two-at-once limit as a raw) and `prefetch_decode` decodes a neighbour ahead. The
 `image` crate decodes it to sRGB pixels as stored, 8 bits a channel, or 16 for
 a 16-bit TIFF/PNG, so a smooth gradient pushed hard in Develop does not band (a
 float TIFF is clamped to 0..1; embedded colour profiles are ignored, every

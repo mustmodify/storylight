@@ -607,7 +607,7 @@ pub fn load_captures(dir: &str, skip: &std::collections::HashSet<String>) -> Vec
 }
 
 /// Read camera facts (EXIF) for the media files directly under `dir`, skipping
-/// canonical paths in `skip` (already done — the incremental gate). Runs on the
+/// canonical paths in `skip` (already done — the incremental skip list). Runs on the
 /// isolated index pool (below-normal priority — a chore), metadata only (no pixel
 /// decode), so it's cheap enough to run in the background when a collection
 /// opens. Returns `(canonical key path, facts)`. Backs #60 (real capture time)

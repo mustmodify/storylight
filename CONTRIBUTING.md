@@ -498,7 +498,7 @@ So, whenever you add or change a chore that touches image files:
 
 - **Map the sequence again.** For import, opening a collection, Develop and
   the grid: what reads which bytes, at what size, in what order, on which
-  thread, through the gate or not. Refactor at that point, not "later".
+  thread, through the throttle or not. Refactor at that point, not "later".
 - **Decode once, derive everything.** If a pass needs the pixels, add it to the
   existing decode (`analysis::measure` in crates/library) rather than writing a
   new one. Store results under the one canonical path (`pathkey`), or the

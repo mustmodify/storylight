@@ -57,7 +57,7 @@ it once — that is what Storylight is for — then:
 - Pass **`min_score`** (e.g. 2.0) so a soft frame can't slip into the album —
   **after** looking at the grade histogram (`get_frame_metrics`): the sharpness
   score reads low-texture scenes (fog, haze, sky) as soft, so if a good-looking
-  set grades mostly D/F, the score is wrong for this shoot — skip the gate and
+  set grades mostly D/F, the score is wrong for this shoot — skip min_score and
   look at the frames. Otherwise it earns its keep: a
   blurry pick once did. It reports what it held back and a grade histogram of
   everything requested; tell the person rather than dropping a frame silently.

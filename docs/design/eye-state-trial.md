@@ -74,7 +74,7 @@ the numbers hidden: **open 20, closed 17, looking down with the lids lowered
 | Not a face (4) | 0 (all four mesh-unsure) | 4 |
 
 So an open eye was never called closed, and among faces the mesh could follow,
-11 of 12 closed ones were found. Without the mesh-confidence gate, two non-faces
+11 of 12 closed ones were found. Without the mesh-confidence threshold, two non-faces
 (0.74, 0.98) would have been called closed.
 
 **Looking down could not be separated from closed in one frame.** The blendshapes'
@@ -159,7 +159,7 @@ burst is judged where piles are known: the collection quality pass
 (`library_quality` -> `collection_quality_in_piles`, from the catalog's
 piles and capture times) that orders piles and crowns a winner, and MCP
 `rank_stack` (`rank_pile`). Both read only the stored records (no extra
-decode). Single-frame views (Analysis, `get_frame_metrics`, the render gate)
+decode). Single-frame views (Analysis, `get_frame_metrics`, the minimum-score check)
 judge the frame alone, with the head tilt.
 
 **Cost** (Python, idle priority, one thread per model): Face Mesh median

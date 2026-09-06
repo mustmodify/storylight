@@ -1575,7 +1575,7 @@ pub fn is_dev_tool(name: &str) -> bool {
 }
 
 /// Answer one `dev_` tool call. Whether dev mode is on is the caller's
-/// business (the app checks it; the standalone server has no such gate).
+/// business (the app checks it; the standalone server has no such check).
 pub fn call(s: &DevSettings, name: &str, args: Option<&Value>) -> Result<Value, String> {
     let s = s.normalised();
     let paths = resolve(&s)?;

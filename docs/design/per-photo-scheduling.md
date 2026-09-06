@@ -48,7 +48,7 @@ per photo, with priorities**, where the queue knows what is on screen.
   pick a photo never waits behind a 4,000-row commit.
 
 Everything that already exists stays: the chores, the measurements, the task
-panel, the health gate, the messages the screens redraw on. What changes is
+panel, the health throttle, the messages the screens redraw on. What changes is
 *who decides the order*, and *when results are published*.
 
 In Sidekiq terms: today there is one queue, no priorities, every job is
@@ -60,7 +60,7 @@ circuit breaker per record, and each record saves as it finishes.
 
 | Piece | Where | Today |
 |---|---|---|
-| Task registry + health gate | `app/src-tauri/src/tasks.rs` (`Spec`, `Resource`, `Class`, `run_blocking`, `gate`, `pace`) | `gate` runs **once** per `run_blocking` call, before the closure. Actions skip it. `pace()` exists for import only. |
+| Task registry + throttle | `app/src-tauri/src/tasks.rs` (`Spec`, `Resource`, `Class`, `run_job`, `throttle_for`, `pace`) | `throttle_for` runs **once** per `run_job` call, before the closure. Actions skip it. `pace()` exists for import only. |
 | Pools | `crates/library/src/lib.rs` `index_pool` (below-normal, cores/2−1), `chore_pool` (lowest), `raw_check_pool` (1 thread, lowest) | Rayon `par_iter` over a whole folder; workers take slices of the folder, so the first screen fills from several places at once (item 5). |
 | Grouping scan | `scan_collection_into` (lib.rs:516) + `library_scan_progress` (library_cmds.rs:594) | `par_iter` over all files on `index_pool`; ticker clusters snapshots every ~1.2 s; a `control/pause` bus message parks workers, but only for the collection it names; a left collection runs at full speed (#224). |
 | Quality pass | `library_quality` (library_cmds.rs:1230) → `collection_quality_in_piles` (lib.rs:1663) | Whole folder in walkdir order on `chore_pool`; `Spec.total = 0`; one `quality/ranked` publish at the end (#223). 617 s measured for 1,797 frames. |
@@ -122,18 +122,18 @@ impl WorkQueue {
 
 A chore that today walks a folder becomes: list the files (as now), `push` one
 job per file with its `Want`, and return. The **workers** do the rest. The
-`run_blocking` task record stays as the *milestone* ("Scoring Sunrise, 120/161")
+`run_job` task record stays as the *milestone* ("Scoring Sunrise, 120/161")
 with `total = files.len()` and `progress` fed per completed job (the cheap first
 step of #223).
 
-### 3.3 Workers: one pool, per-item gate, priority follows the lane
+### 3.3 Workers: one pool, per-item throttle, priority follows the lane
 
 `work::Workers` owns `chore_pool`'s threads (lowest OS priority) running:
 
 ```
 loop {
     let job = queue.pop_blocking();            // Condvar; wakes on push/reprioritise
-    gate_item(job.resource(), job.lane);       // §3.4: parks at red, trickles at orange, returns at once for Lane::Action
+    throttle_for_item(job.resource(), job.lane);       // §3.4: parks at red, trickles at orange, returns at once for Lane::Action
     if job.lane == Lane::Action { raise_to_normal_priority(); }   // SetThreadPriority(NORMAL) for this item only — an action must not be served by a lowest-priority thread (#270's inversion)
     let m = analysis::measure(&job.photo, job.want);   // existing per-frame function; the Claim keeps two workers off one decode
     lower_priority_again();
@@ -159,10 +159,10 @@ for the grouping scan until §6 Phase C moves fingerprinting onto the queue
 too; `raw_check_pool` becomes a `Want::raw_blown` job at `Lane::Background`
 (its "lowest of all" rule is the lane order).
 
-### 3.4 The gate, per item
+### 3.4 The throttle, per item
 
-`tasks::gate` today blocks once before a closure. Add `gate_item(resource,
-lane)` with the same `gate_action(band)` table (red → wait, orange → 200 ms
+`tasks::throttle_for` today blocks once before a closure. Add `throttle_for_item(resource,
+lane)` with the same `throttle_strategy(band)` table (red → wait, orange → 200 ms
 trickle, else go), called by the worker **before every job**. `Lane::Action`
 returns at once (principle 3). The existing `RedWaiter`/`red_notice` banner
 machinery is reused unchanged: a parked worker counts as a waiter, so the
@@ -250,11 +250,11 @@ collection, open/close drawer, scroll (debounced), Develop open/close.
 | `crates/library/src/work.rs` (new) | `Lane`, `Want`, `Job`, `WorkQueue` (push/pop/reprioritise/cancel/len_by_lane, Condvar wake), `Workers` (pool loop), `Sink` trait (completed/batch). Pure, testable without the app. |
 | `crates/library/src/analysis.rs` | `measure`: record read before `Claim::take`; `Want` gains `signature`, `exif`, `raw_blown` (signature/exif delegate to `cached_record`/`read_exif`; raw_blown to `rawcheck`). |
 | `crates/library/src/lib.rs` | `image_stats_under`, `collection_quality_in_piles`, `analyse_folder`, the raw check: become "list files → push jobs"; `quality_in_piles` is called by the sink per pile. `chore_pool`/`raw_check_pool` → owned by `Workers`. `wait_for_scans`/`ChoreRunning` stay until Phase C, then go. |
-| `app/src-tauri/src/tasks.rs` | `gate_item`; `attention` module (`set`, `rank_of`); `CatalogSink` (batch 200 rows / 500 ms); `Workers` started at app init with the catalog handle; panel shows `len_by_lane`. |
+| `app/src-tauri/src/tasks.rs` | `throttle_for_item`; `attention` module (`set`, `rank_of`); `CatalogSink` (batch 200 rows / 500 ms); `Workers` started at app init with the catalog handle; panel shows `len_by_lane`. |
 | `app/src-tauri/src/library_cmds.rs` | `library_quality`, `library_image_stats`, the EXIF pass: enqueue + return the task id; `photo_analysis`, `rank_stack` paths use `push_and_wait`. `ingest_cmds::analyse_folder` call: enqueue per committed file during import (#186 IMP-7), at `Lane::Background`. |
 | `app/src-tauri/src/mcp.rs` | `rank_stack`, `get_frame_metrics`, `get_frame_analysis` → `push_and_wait`. |
 | `ui/library.js` | `attention/set` publisher (IntersectionObserver over `.grouping` tiles + drawer/Develop hooks, 150 ms debounce); `refreshRanking` merges per-pile payloads; `ensureQuality` no longer awaits. |
-| `docs/async.md` | The table in §8 below, and "The concurrency model" updated: one queue, lanes, per-item gate. |
+| `docs/async.md` | The table in §8 below, and "The concurrency model" updated: one queue, lanes, per-item throttle. |
 | `docs/design/task-system.md` | §7 "as built" note: queues + lanes landed; AIMD still open. |
 
 ## 5. Tests (fail first)
@@ -264,7 +264,7 @@ collection, open/close drawer, scroll (debounced), Develop open/close.
 2. `pushing_a_queued_photo_merges_wants_and_keeps_the_better_lane`.
 3. `reprioritise_moves_a_left_collection_behind_the_open_one` — queue A's 100 jobs at Collection, attention moves to B, push B's 100: B's are all served before A's remaining.
 4. `one_worker_is_reserved_for_open_and_action_lanes` — with N ≥ 2 workers busy on Collection jobs, an Open job starts before any of them finish (fake measure that blocks on a latch); with 2 workers the Collection lane still gets one; the pool is never built with fewer than 2.
-5. `gate_item_parks_between_items_at_red_and_resumes` — a fake band source flips to red after job 3: job 4 does not start until it clears; a `Lane::Action` job does start.
+5. `throttle_for_item_parks_between_items_at_red_and_resumes` — a fake band source flips to red after job 3: job 4 does not start until it clears; a `Lane::Action` job does start.
 6. `push_and_wait_returns_at_once_when_the_record_already_answers`.
 7. `sink_publishes_a_pile_when_its_last_frame_finishes_and_the_collection_at_the_end`.
 8. `catalog_sink_commits_at_200_rows_or_500_ms` (clock injected).
@@ -277,9 +277,9 @@ ui-smoke: `attention/set is published on drawer open with the open stack's frame
 
 **Phase A — cheap and visible (1 day). Can start now: needs no decision from
 JW.** #223's first fix: `Spec.total = files.len()` and per-frame
-`tasks::progress` for quality, stats, EXIF; `gate_item` called inside today's
+`tasks::progress` for quality, stats, EXIF; `throttle_for_item` called inside today's
 `par_iter` loops (closes #381 without the queue); `measure` reads before
-`Claim` (#270 half). No new architecture. Tests: test 5's gate behaviour
+`Claim` (#270 half). No new architecture. Tests: test 5's throttle behaviour
 against a fake band source, and `measure_reads_the_record_before_taking_the_claim`.
 
 **Phase B — the queue for the three chores (3–4 days).** `work.rs`, workers,
@@ -333,7 +333,7 @@ measured before changing it.
 
 ## 8. The table for docs/async.md
 
-| Work | Lane | Resource | Pool | Gate | Publishes |
+| Work | Lane | Resource | Pool | Throttle | Publishes |
 |---|---|---|---|---|---|
 | user request for one frame (rank, Analysis, MCP) | Action | IndexCpu | workers, thread raised to normal | none | reply |
 | open stack / Develop photo | Open | IndexCpu | workers (1 reserved) | per item | `quality/ranked {pile}` |
