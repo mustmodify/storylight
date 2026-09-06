@@ -1,7 +1,6 @@
 # Commands and Ops: one list of actions, one vocabulary of changes, undo by inverse
 
-**Status:** v1.5 (2026-09-05; nothing designed around later requirements,
-the naming stress test, and how messages carry commands), planner, for the
+**Status:** v1.7 (2026-09-05; v1.6 plus the CONTRIBUTING rules, §7), planner, for the
 Code Reviewer and then a builder. JW decided to do this on 2026-09-05 ("love it. Let's do it") after the LightCraft
 comparison (@docs/design/lightcraft-comparison.md §12). Whatever UI comes
 later (a palette, a menu) reads the registry as it is; nothing here is
@@ -435,6 +434,48 @@ reply suffix; they travel on different channels (a reply carries
 the same change as the request topics (one grep, the same files).
 `Op::facts()` produces them.
 
+### 3.5b Send-and-forget is the default; only MCP and tests wait (JW, 2026-09-05)
+
+JW's question was not "should replies be reliable" but "do we *need*
+send-and-wait at all". Answer: not inside the app.
+
+- **The UI never awaits a request.** It sends, paints optimistically, and
+  repaints from the fact (`photo.flag.changed`, `pile.changed`…) like every
+  other screen. Ordering needs no wait: a topic's receiver serves its inbox
+  FIFO, so P then X on one photo lands in that order.
+- **State that a reply used to carry comes from the fact.** `pile.set`
+  today returns the new piles to its caller; after this, `pile.changed`
+  carries them and the caller reads them from the fact.
+- **Failure must still reach the sender**, or an optimistic paint lies
+  forever. The sender subscribes to the outcome for *its own message id*
+  before sending (`Bus.onOutcome(id, cb)` in JS: fires once on the
+  `<id>/done` or `<id>/failed` addressed to it, never dropped). That is the
+  only "waiting" there is: a subscription, not a blocked caller. On
+  `failed` the UI reverts its optimistic paint and shows the reason.
+- **MCP tools wait** (`bus().call`, off the UI thread) because MCP is
+  request/response by protocol; returning "accepted" and making agents poll
+  `list_history` would be worse for them. **Tests wait** because they must
+  know when to assert. Those two are the whole list.
+
+**Idempotency** (JW asked, 2026-09-05): three identical
+`photo.flag.set {123, pick}` requests carry three message ids. The first
+applies, records one history row, publishes one `photo.flag.changed` and
+answers its sender `done {changes: [123]}`. The second and third find the
+flag already set: the Op returns the empty `Batch`, so **no history row, no
+fact, no `last_change` stamp** (the undo chain is untouched), but each
+sender still gets its own outcome `done {changes: []}` — the outcome is per
+request, the fact is per actual change. Test 10 covers it. The same message
+id delivered twice cannot happen on this bus (requests are never dropped,
+so nothing retries); if a retry path is ever added, the receiver dedupes by
+id (CONTRIBUTING §6b: the receiver owns dedupe).
+
+Today's UI has 15 `Bus.request` sites, 11 of them `await`ed
+(`library.js` 121, 603, 749, 1564, 2569, 2677, 3286, 3298, 3353, 3361;
+`develop.js` 1908). Phase B converts them: send, paint, repaint on the fact;
+the `history.undo` sites show the conflict/nothing outcome from the outcome
+subscription instead of the awaited value. `docs/design/messaging.md`
+gets this as its rule ("the UI never awaits; MCP and tests do").
+
 ### 3.6 Interaction bracket (for Develop drags and, later, HDR region edits)
 
 Today Develop sends `develop/set {before, after}` per gesture from the UI's
@@ -465,7 +506,8 @@ for builders: `assert_eq!(history_len_after, before, "not an undo step")`.
 | `app/src-tauri/src/mcp.rs` | tools = `tools.json` + generated; mutation arms → `commands::execute`; `command_list`, `command_run` |
 | `crates/mcp-proxy/tools.json` | the named mutation tools (name, description) gain `"command": "photo.flag.set"` naming the command they call; schemas move to the specs |
 | `ui/library.js` | `KEYMAP` seeded from `command_list`; `KEYMAP_LABELS` removed |
-| `docs/design/messaging.md` | §"A mutation, end to end" rewritten around `execute`; §Undo gains "apply returns the inverse; state check by re-deriving" |
+| `docs/design/messaging.md` | §"A mutation, end to end" rewritten around `execute`; §Undo gains "apply returns the inverse; state check by re-deriving"; new rule: the UI never awaits a request, MCP and tests do (§3.5b) |
+| `CONTRIBUTING.md` | §6b item 2/3 corrected, new §6c Commands and Ops (§7 of this plan; goes to the Code Reviewer as a diff with Phase B) |
 | `docs/app.md`, `docs/async.md` | one paragraph each |
 
 ## 5. Tests (fail first)
@@ -503,7 +545,10 @@ of each, MCP `undo`.
 
 **B. Registry (1–2 days).** `commands/`, `execute`, `init` from `COMMANDS`,
 MCP generation + `command_list`/`command_run`, `KEYMAP` seeded from the
-registry. Tests 9–12 + ui-smoke.
+registry; the UI's `await Bus.request` sites become send + repaint-on-fact
+with an outcome subscription for failures (§3.5b). Tests 9–12 + ui-smoke
+(add: `a failed request reverts the optimistic paint and shows the reason`;
+`a pile edit repaints from pile.changed without awaiting the reply`).
 
 **C.** Non-mutating actions (open photo, navigate, scan) join the registry
 as `Run::Reply` rows as they are touched, not ahead of need.
@@ -513,7 +558,78 @@ CONTRIBUTING (schema claim via `dev_create_schema_claim`); no migration of
 old history rows (JW); the bus's one-receiver-per-topic rule is kept, so
 registration order does not matter.
 
-## 7. For JW (recommendations in brackets)
+## 7. The rules this adds to CONTRIBUTING (lands with Phase B)
+
+JW (2026-09-05): the standard practices must list messaging and
+send-and-forget accurately, and gain commands and Ops. The practices live in
+CONTRIBUTING §6b ("Never do synchronous work on the window's thread"). It is
+accurate about the bus (one receiver per topic, requests never dropped and
+served FIFO, the (a)/(b)/(c) order) with one gap: it files `Bus.request` under
+(b) "direct message and forget", but today's UI *awaits* its promise at 11
+sites, which is (c) in practice. Rule docs go to the Code Reviewer as a diff
+and must describe code that exists, so these land **in the same change as
+Phase B**, not before. Exact text:
+
+**§6b, item 2, replace the `Bus.request` sentence with:**
+
+> `Bus.request` in ui/bus.js is (b) only when its promise is *not awaited*:
+> the UI sends, paints optimistically, and repaints from the fact
+> (`photo.flag.changed`…). A sender that must learn the outcome (a failure
+> to revert, an undo's conflict) subscribes for its own message id with
+> `Bus.onOutcome(id, cb)` before sending; nothing waits. An `await
+> Bus.request(…)` is (c) and needs the same justification as `Bus::call`.
+> Replies are never dropped by the bus; a reply missing for 10 s is logged;
+> for 60 s the request fails and is logged as an error.
+
+**§6b, item 3, add to the allowed list:** "a test that must know when to
+assert".
+
+**New §6c. Commands and Ops** (after §6b):
+
+> Every change a person or agent can ask for is a **command**: one row in
+> `app/src-tauri/src/commands/COMMANDS` (id, label, keys, JSON-Schema params,
+> `enabled`, `run`). Every change the catalog can make is an **Op**
+> (`crates/catalog/src/ops.rs`): plain data whose `apply` returns the inverse
+> Op. Design: @docs/design/commands-and-ops.md.
+>
+> - **A new change to the catalog (anything recorded for undo) is a command
+>   row, never a new Tauri command, bus topic or MCP tool on its own.** The
+>   row is the bus receiver, the MCP entry (`command_list`/`command_run`) and
+>   the keymap default. Tests fail on a `Bus.request` topic or a `tools.json`
+>   command that is not a row. Read-only queries and actions outside the
+>   catalog (open a photo, a scan, `list_frames`) may stay Tauri commands or
+>   query tools until the registry needs them.
+> - **Ids are `resource[.property].verb`**, the verb always present and from
+>   the fixed list in `commands/mod.rs` (`set add remove open close toggle
+>   select undo redo reset list get run`); the value is a parameter and
+>   `null` means none (`photo.flag.set {flag: null}`). Facts are
+>   `resource[.property].added|changed|removed`; jobs announce
+>   `started|progressed|done|failed`. A test enforces the regex; the
+>   exception list is capped at two.
+> - **A command's catalog changes are Ops, applied in one transaction by
+>   `commands::execute`**, which records the history row (forward, inverse,
+>   previous message ids, effects) and publishes the facts. A command never
+>   writes the catalog directly, and an Op never reads the bus, the UI or a
+>   file. File side effects are `Effect`s run after commit.
+> - **A new kind of change is a new Op variant with its inverse**, in one
+>   place, with a round-trip test (`apply` then `apply` the inverse equals the
+>   original) and a `same_effect` that ignores incidental fields. Undo is not
+>   written per feature.
+> - **`enabled` is checked twice from one definition**: by the sender, to show
+>   or grey out the option or tell an agent "not now", and by the receiver on
+>   receipt. Neither alone is enough.
+> - **Messages carry the command id and params; Ops never travel.** The
+>   request topic is the id. The UI sends and does not await (§6b).
+> - **Not undoable, by name:** scans, analysis passes, sidecar seeding,
+>   imports, and `pile.reset`'s re-clustered drafts. Such a command returns
+>   `Run::Reply`; its test asserts the history length is unchanged ("not an
+>   undo step").
+
+Also one line in §6 "Say exactly what is true": a command's label is what
+the history and the log show, so it says what changed ("Pick 3 frames"),
+not what was asked.
+
+## 8. For JW (recommendations in brackets)
 
 - **Q1.** Decided by the naming rule (§3.3a): ids are renamed now
   (`photo.flag.set`) and every sender (ui/*.js, tests, tools.json) is renamed

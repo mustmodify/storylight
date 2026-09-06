@@ -209,8 +209,8 @@ fn score_processor(busy: f32) -> Score {
 fn score_memory(avail_frac: f32, avail_gib: f32) -> Score {
     let by_frac = 4.0 * ramp(avail_frac, 0.05, 0.40);
     // Knees chosen against what Storylight actually needs at once: a Bayer plane
-    // is ~93 MB and the decode cache holds three, so a couple of gigabytes is
-    // genuine headroom, not a warning. 3 GiB free reads as a B.
+    // is ~93 MB and the decode cache holds up to 320 MB, so a couple of gigabytes
+    // is genuine headroom, not a warning. 3 GiB free reads as a B.
     let by_abs = 4.0 * ramp(avail_gib, 0.5, 4.0);
     Score::from_points(by_frac.max(by_abs))
 }

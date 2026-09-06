@@ -65,8 +65,7 @@ fn main() -> anyhow::Result<()> {
     );
 
     // Exercise every slider at once, including the new local-contrast ones,
-    // across a few renders (repeated to catch anything frame-count-dependent
-    // like the grain hash).
+    // across a few renders (repeated to catch anything frame-count-dependent).
     vp.params.exposure_ev = 0.3;
     vp.params.contrast = 0.2;
     vp.params.texture = 0.6;

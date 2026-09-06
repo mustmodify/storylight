@@ -114,21 +114,21 @@
   // first three quarters" (the reviewer's reading, in DECISIONS-TO-REVIEW). A
   // centred row's curve was gamma 2: the middle half of the travel reached only
   // +-25 and the middle three quarters +-56. Gamma 1.32 gives +-40 and +-68.
-  // One-sided rows (Grain amount) keep gamma 2. Positions move, stored values
-  // do not.
+  // One-sided rows (Luminance noise reduction) keep gamma 2. Positions move,
+  // stored values do not.
   section("slider feel", () => {
     const rows = DEVELOP_SECTIONS.flatMap((s) => s.rows);
     const contrast = rows.find((r) => r.k === "contrast");
     const exposure = rows.find((r) => r.k === "exposure");
-    const grain = rows.find((r) => r.k === "grain_amount") || rows.find((r) => r.def === r.min && r.min === 0 && r.max >= 100);
+    const oneSided = rows.find((r) => r.k === "noise_luminance");
     const near = (a, b, tol) => Math.abs(a - b) <= tol;
     ok("a centred row: the middle half of the travel reaches about +-40", near(posToValue(contrast, 0.75), 40, 2) && near(posToValue(contrast, 0.25), -40, 2),
       `${posToValue(contrast, 0.75)} / ${posToValue(contrast, 0.25)}`);
     ok("...and the middle three quarters about +-68", near(posToValue(contrast, 0.875), 68, 2), String(posToValue(contrast, 0.875)));
     ok("Exposure (centred too) follows the same curve", near(posToValue(exposure, 0.75) / exposure.max, 0.4, 0.03),
       String(posToValue(exposure, 0.75)));
-    ok("a one-sided row keeps gamma 2: half the travel reads a quarter of the range", near(posToValue(grain, 0.5) - grain.min, 0.25 * (grain.max - grain.min), 0.04 * (grain.max - grain.min)),
-      `${grain.k}: ${posToValue(grain, 0.5)}`);
+    ok("a one-sided row keeps gamma 2: half the travel reads a quarter of the range", near(posToValue(oneSided, 0.5) - oneSided.min, 0.25 * (oneSided.max - oneSided.min), 0.04 * (oneSided.max - oneSided.min)),
+      `${oneSided.k}: ${posToValue(oneSided, 0.5)}`);
     ok("the default and the ends still round-trip", near(valueToPos(contrast, 0), 0.5, 1e-9) && posToValue(contrast, 0) === -100 && posToValue(contrast, 1) === 100);
   });
 
@@ -243,6 +243,160 @@
       loupeSize = sizeWas;
       try { if (lastWas == null) localStorage.removeItem(lastKey); else localStorage.setItem(lastKey, lastWas); localStorage.removeItem(`${LOUPE_H_KEY}:pile-x`); } catch (e) {}
       loupe.remove();
+    }
+  });
+
+  // --- one height per size (#531) ----------------------------------------
+  // JW's screenshot: 12 frames of 3:2 at a larger size came out as a row of 6
+  // at 175px (ragged) and a second row whose first tile was 175px and the
+  // other five 200px. M and L must give every tile the tier's one height. The
+  // boxes are measured as the page draws them (getBoundingClientRect), at
+  // several drawer heights, because a drawer that scrolls gets a scrollbar
+  // that narrows the grid after the layout was computed.
+  section("drawer tiles are one height at M and L", () => {
+    const sizeWas = loupeSize;
+    const spread = (loupe) => {
+      const hs = [...loupe.querySelectorAll(".frame-grid figure")].map((f) => f.getBoundingClientRect().height);
+      return { min: Math.min(...hs), max: Math.max(...hs), n: hs.length };
+    };
+    try {
+      for (const scrollH of [260, 360, 460, 560, 760]) {
+        for (const size of ["m", "l"]) {
+          const loupe = document.createElement("div");
+          loupe.className = "stack-loupe";
+          loupe.style.cssText = `position:fixed;left:0;bottom:0;width:1700px;height:${scrollH + 40}px;display:flex;flex-direction:column`;
+          loupe.innerHTML = `<div class="loupe-scroll" style="height:${scrollH}px"><div class="frame-grid"></div></div>`;
+          const grid = loupe.querySelector(".frame-grid");
+          for (let i = 0; i < 12; i++) {
+            const f = document.createElement("figure");
+            f.dataset.ar = "1.5";
+            f.innerHTML = '<img class="thumb" alt="">';
+            grid.appendChild(f);
+          }
+          document.body.appendChild(loupe);
+          try {
+            loupeSize = size;
+            layoutDrawer();
+            const a = spread(loupe);
+            ok(`12 frames of 3:2 at ${size.toUpperCase()}, drawer ${scrollH}px: every tile one height`, a.n === 12 && a.max - a.min <= 1, `heights ${a.min}..${a.max}`);
+            // The way the page really runs it: laid out, then laid out again
+            // after the scrollbar (if any) has narrowed the grid.
+            layoutDrawer();
+            const b = spread(loupe);
+            ok(`...and again after a second layout (${size.toUpperCase()}, ${scrollH}px)`, b.max - b.min <= 1, `heights ${b.min}..${b.max}`);
+          } finally {
+            loupe.remove();
+          }
+        }
+      }
+      // The S size (justified rows) when the drawer gets a scrollbar. A justified
+      // row fills the grid's width exactly, so if the scrollbar appears AFTER
+      // the layout and narrows the grid, the row's last tile no longer fits and
+      // wraps into the next row, keeping its own row's height: JW's screenshot
+      // (row 1 short a tile, row 2 = one 175px tile then five 200px ones). Scan
+      // drawer heights and widths; no visual row may mix two heights.
+      {
+        loupeSize = "s";
+        const bad = [];
+        for (let scrollH = 340; scrollH <= 640; scrollH += 20) {
+          for (let w = 1500; w <= 2000; w += 50) {
+            const loupe = document.createElement("div");
+            loupe.className = "stack-loupe";
+            loupe.style.cssText = `position:fixed;left:0;bottom:0;width:${w}px;height:${scrollH + 40}px;display:flex;flex-direction:column`;
+            loupe.innerHTML = `<div class="loupe-scroll" style="height:${scrollH}px"><div class="frame-grid"></div></div>`;
+            const grid = loupe.querySelector(".frame-grid");
+            for (let i = 0; i < 12; i++) {
+              const f = document.createElement("figure");
+              f.dataset.ar = "1.5";
+              f.innerHTML = '<img class="thumb" alt="">';
+              grid.appendChild(f);
+            }
+            document.body.appendChild(loupe);
+            try {
+              layoutDrawer();
+              const rects = [...grid.children].map((f) => f.getBoundingClientRect());
+              const tops = [...new Set(rects.map((r) => Math.round(r.top)))];
+              const mixed = tops.some((t) => {
+                const hs = rects.filter((r) => Math.round(r.top) === t).map((r) => Math.round(r.height));
+                return Math.max(...hs) - Math.min(...hs) > 1;
+              });
+              if (mixed) {
+                const sc = loupe.querySelector('.loupe-scroll');
+                bad.push(`${w}x${scrollH} [grid ${grid.clientWidth} scroll ${sc.clientWidth}/${sc.offsetWidth} heights ${rects.map((r) => Math.round(r.height)).join(',')} lefts ${rects.map((r) => Math.round(r.left)).join(',')}]`);
+              }
+            } finally {
+              loupe.remove();
+            }
+          }
+        }
+        ok("S: no drawer width or height makes a visual row mix two tile heights", bad.length === 0, `${bad.length} mixed, e.g. ${bad.slice(0, 6).join(" ")}`);
+      }
+
+      // A hidden frame takes no place in a row: 14 figures with 2 filtered out
+      // lay out exactly as 12 do (same tile heights at S, M and L).
+      for (const size of ["s", "m", "l"]) {
+        const heights = (n, hide) => {
+          const loupe = document.createElement("div");
+          loupe.className = "stack-loupe";
+          loupe.style.cssText = "position:fixed;left:0;bottom:0;width:1700px;height:600px;display:flex;flex-direction:column";
+          loupe.innerHTML = '<div class="loupe-scroll" style="height:560px"><div class="frame-grid"></div></div>';
+          const grid = loupe.querySelector(".frame-grid");
+          for (let i = 0; i < n; i++) {
+            const f = document.createElement("figure");
+            f.dataset.ar = "1.5";
+            f.innerHTML = '<img class="thumb" alt="">';
+            if (hide.includes(i)) f.classList.add("filtered-out");
+            grid.appendChild(f);
+          }
+          document.body.appendChild(loupe);
+          try {
+            loupeSize = size;
+            layoutDrawer();
+            return [...grid.children].filter((f) => f.getBoundingClientRect().height > 0).map((f) => Math.round(f.getBoundingClientRect().height)).join(",");
+          } finally {
+            loupe.remove();
+          }
+        };
+        const plain = heights(12, []), hidden = heights(14, [3, 9]);
+        ok(`2 hidden of 14 lay out like 12 (${size.toUpperCase()})`, plain === hidden, `12: ${plain} | 14-2: ${hidden}`);
+      }
+
+      // Frames hidden by the flag filter take no room on screen, so the layout
+      // must not give them any: 14 figures, 2 filtered out, 12 shown.
+      for (const size of ["s", "m", "l"]) {
+        const loupe = document.createElement("div");
+        loupe.className = "stack-loupe";
+        loupe.style.cssText = "position:fixed;left:0;bottom:0;width:1700px;height:600px;display:flex;flex-direction:column";
+        loupe.innerHTML = '<div class="loupe-scroll" style="height:560px"><div class="frame-grid"></div></div>';
+        const grid = loupe.querySelector(".frame-grid");
+        for (let i = 0; i < 14; i++) {
+          const f = document.createElement("figure");
+          f.dataset.ar = "1.5";
+          f.innerHTML = '<img class="thumb" alt="">';
+          if (i === 3 || i === 9) f.classList.add("filtered-out");
+          grid.appendChild(f);
+        }
+        document.body.appendChild(loupe);
+        try {
+          loupeSize = size;
+          layoutDrawer();
+          const shown = [...grid.children].filter((f) => f.getBoundingClientRect().height > 0);
+          const hs = shown.map((f) => Math.round(f.getBoundingClientRect().height));
+          const rows = [...new Set(shown.map((f) => Math.round(f.getBoundingClientRect().top)))].length;
+          // Rows hold equal heights apart from the justified (S) case, where each
+          // visible row is one height: no row may mix two heights.
+          const mixed = rows > 0 && [...new Set(shown.map((f) => Math.round(f.getBoundingClientRect().top)))].some((top) => {
+            const inRow = shown.filter((f) => Math.round(f.getBoundingClientRect().top) === top).map((f) => Math.round(f.getBoundingClientRect().height));
+            return Math.max(...inRow) - Math.min(...inRow) > 1;
+          });
+          ok(`2 of 14 frames filtered out, ${size.toUpperCase()}: 12 shown and no row mixes two heights`, shown.length === 12 && !mixed, `shown=${shown.length} heights=${hs.join(",")}`);
+          if (size !== "s") ok(`...and at ${size.toUpperCase()} they are all one height`, Math.max(...hs) - Math.min(...hs) <= 1, hs.join(","));
+        } finally {
+          loupe.remove();
+        }
+      }
+    } finally {
+      loupeSize = sizeWas;
     }
   });
 
