@@ -3441,7 +3441,8 @@ function prefetchNeighbors() {
   if (frames[index - 1]) paths.push(frames[index - 1].path);
   if (paths.length) invoke("prefetch_decode", { paths }).catch(() => {});
   // Edits only, a little further out: one or two arrows away (#251). A decode
-  // holds ~93 MB, so the decode-ahead stays at one either side.
+  // holds ~93 MB (a 45 MP raw) to 180 MB (a 45 MP JPEG), so the decode-ahead
+  // stays at one either side.
   prefetchEdits([-2, -1, 1, 2].map((d) => frames[index + d]).filter(Boolean).map((f) => f.path));
 }
 

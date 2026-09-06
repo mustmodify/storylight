@@ -314,15 +314,29 @@ demosaic, so the blur pyramid and histogram see corrected colour; GPU and CPU
 agree to within f16 rounding. Verified on a Canon R5 (CR3) and a 5D Mark III
 (CR2), on one GPU. Design and decisions: @docs/design/color-profiles.md.
 
-**Non-raw files** (JPEG, TIFF, PNG) open in Develop too. `open_image` routes
-anything that isn't a raw to `Viewport::load_rgb_image`: the `image` crate
-decodes it, the 8-bit sRGB is converted to linear light in f16 and written
-straight into mip 0, and from there it uses the same mip chain, display shader
-and histogram as a raw. The raw-only stages (white balance from the sensor
-data, the camera colour profile) don't apply, so the profile picker has nothing
-to offer; exposure, tone, contrast, clarity and the rest do. A failed open logs
-its full error chain (`open_image <file> failed: …`) as well as returning it to
-the UI. The EXIF pass reads raws only, so a non-raw has no stored dimensions.
+**Non-raw files** (JPEG, TIFF, PNG) open in Develop too, and go through the
+same open as a raw: `open_decode` takes the decode-ahead copy if there is one,
+or decodes on the blocking pool (`Viewport::decode_rgb_image`, behind the same
+two-at-once gate as a raw) and `prefetch_decode` decodes a neighbour ahead. The
+`image` crate decodes it to 8-bit sRGB pixels as stored, and the EXIF
+orientation is read the way the grid reads it (`ingest::orientation_of`;
+rawler reads none from a JPEG) and travels with the pixels, so the shader turns
+the picture and a portrait phone photo is upright. The render thread then
+(`Viewport::load_decoded_image`) converts the pixels to linear light in f16
+through a 256-entry table, writes them straight into mip 0, and from there the
+file uses the same mip chain, display shader and histogram as a raw. The log's
+`image convert + upload` line is that convert and upload; `decode` is the
+decode. The raw-only stages (white balance from the sensor data, the camera
+colour profile) don't apply, so the profile picker has nothing to offer;
+exposure, tone, contrast, clarity and the rest do. A failed open logs its full
+error chain (`open_image <file> failed: …`) as well as returning it to the UI.
+The EXIF pass reads raws only, so a non-raw has no stored dimensions.
+
+The decode-ahead cache holds a raw's Bayer plane (~93 MB at 45 MP) or a
+non-raw's pixels (4 bytes a pixel, 180 MB at 45 MP) and is bounded by bytes, not
+by frames: 320 MB, so three 45 MP raws or one 45 MP JPEG and a raw. When a
+decode would take it over, the least recently used go first; the newest always
+stays.
 
 The Basic panel runs white balance, exposure, highlights/shadows/whites/blacks,
 contrast, a four-region parametric tone curve, vibrance/saturation, vignette,
@@ -396,7 +410,8 @@ Home filler tile: a photo on its own, with a one-frame context (no arrows, Esc
 returns to Home). There is no standalone file picker into Develop.
 
 Opening a photo splits into `Viewport::decode_raw` (the ~800 ms CPU raw decode,
-`Send`, so it can run off-thread) and `load_decoded` (the ~60 ms GPU upload).
+`Send`, so it can run off-thread) and `load_decoded` (the ~60 ms GPU upload); a
+non-raw splits the same way into `decode_rgb_image` and `load_decoded_image`.
 **Decode-ahead**: opening a pile frame kicks off a background decode of its
 neighbours (a small bounded `DecodeCache`, below-normal priority), so
 arrow-stepping through a pile is near-instant (~30–60 ms) instead of paying the

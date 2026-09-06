@@ -28,8 +28,10 @@ Two traps, both learned the hard way and worth not re-learning:
    load. `open_image` clears, presents, then decodes — unless `open_preview`
    (#128) already painted the camera's embedded preview (~250 ms), which then
    stays up as the loading visual. A prefetched frame (`prefetch_decode`, the
-   decode-ahead cache for a frame's neighbours) skips the decode entirely, and
-   non-raws (JPEG/TIFF/PNG) take `load_rgb_image` into the same working texture
+   decode-ahead cache for a frame's neighbours, raw or not) skips the decode
+   entirely. Non-raws (JPEG/TIFF/PNG) decode to pixels (`decode_rgb_image`, off
+   the render thread like a raw's decode) and `load_decoded_image` puts them into
+   the same working texture
    (@app/src-tauri/src/main.rs `open_preview`/`open_image`).
 
 Measured end-to-end: **0.5 ms core render, 2.4 ms round-trip** against a 50 ms
