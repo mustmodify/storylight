@@ -793,6 +793,73 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// Lightroom's grain (`crs:GrainAmount`, `crs:GrainSize`) has no slider
+    /// here, so reading a sidecar that carries it brings nothing of it into the
+    /// edit, while the settings that do map still arrive.
+    #[test]
+    fn lightrooms_grain_is_not_imported_into_the_edit() {
+        let dir = std::env::temp_dir().join(format!("sl-xmp-grainread-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let media = dir.join("IMG_0006.CR3");
+        std::fs::write(
+            sidecar_path(&media),
+            r#"<x:xmpmeta xmlns:x="adobe:ns:meta/">
+ <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+  <rdf:Description rdf:about=""
+    xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/"
+    crs:Contrast2012="+25"
+    crs:GrainAmount="40"
+    crs:GrainSize="30"/>
+ </rdf:RDF>
+</x:xmpmeta>"#,
+        )
+        .unwrap();
+
+        let r = read_sidecar(&media).expect("a crs sidecar is worth reading");
+        let got = r.crs_params.expect("the contrast should be recovered");
+        assert!(got.contains(r#""contrast":25"#), "{got}");
+        assert!(!got.to_lowercase().contains("grain"), "grain must not be imported: {got}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// An edit that still carries grain keys (an older stored row) writes no
+    /// `crs:Grain*`, and Lightroom's own grain already in the sidecar is left
+    /// exactly as it was.
+    #[test]
+    fn an_edit_with_grain_keys_writes_no_crs_grain_and_lightrooms_is_kept() {
+        let st = SidecarState {
+            flag: 0,
+            label: None,
+            params_json: Some(r#"{"exposure":0.5,"grain_amount":40,"grain_size":60}"#.into()),
+            params_version: 1,
+        };
+        let fresh = fresh_sidecar(&st);
+        assert!(fresh.contains(r#"crs:Exposure2012="+0.50""#), "{fresh}");
+        assert!(!fresh.contains("crs:Grain"), "a new sidecar must not claim grain: {fresh}");
+
+        let dir = std::env::temp_dir().join(format!("sl-xmp-grainwrite-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let media = dir.join("IMG_0007.CR3");
+        std::fs::write(
+            sidecar_path(&media),
+            r#"<x:xmpmeta xmlns:x="adobe:ns:meta/">
+ <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+  <rdf:Description rdf:about=""
+    xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/"
+    crs:GrainAmount="35"
+    crs:GrainSize="20"/>
+ </rdf:RDF>
+</x:xmpmeta>"#,
+        )
+        .unwrap();
+        write_sidecar(&media, &st).unwrap();
+        let merged = std::fs::read_to_string(sidecar_path(&media)).unwrap();
+        assert!(merged.contains(r#"crs:GrainAmount="35""#), "{merged}");
+        assert!(merged.contains(r#"crs:GrainSize="20""#), "{merged}");
+        assert!(!merged.contains(r#"crs:GrainAmount="40""#), "{merged}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn merges_foreign_sidecar_preserving_unknowns() {
         let dir = std::env::temp_dir().join(format!("sl-xmp-merge-{}", std::process::id()));

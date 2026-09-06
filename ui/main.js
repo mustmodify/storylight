@@ -363,8 +363,8 @@ const tabs = {
 function showView(name) {
   slog(`view → ${name}`);
   // Leaving Develop by any route (back link, Esc, a header tab) frees the
-  // decode-ahead Bayer planes (up to ~280 MB) rather than keeping them while
-  // browsing.
+  // decode-ahead cache (up to 320 MB of Bayer planes and decoded JPEGs) rather
+  // than keeping it while browsing.
   if (name !== "develop" && views.develop.classList.contains("active")) {
     invoke("clear_decode_cache").catch(() => {});
   }

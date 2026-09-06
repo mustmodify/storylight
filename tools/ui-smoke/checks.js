@@ -114,21 +114,21 @@
   // first three quarters" (the reviewer's reading, in DECISIONS-TO-REVIEW). A
   // centred row's curve was gamma 2: the middle half of the travel reached only
   // +-25 and the middle three quarters +-56. Gamma 1.32 gives +-40 and +-68.
-  // One-sided rows (Grain amount) keep gamma 2. Positions move, stored values
-  // do not.
+  // One-sided rows (Luminance noise reduction) keep gamma 2. Positions move,
+  // stored values do not.
   section("slider feel", () => {
     const rows = DEVELOP_SECTIONS.flatMap((s) => s.rows);
     const contrast = rows.find((r) => r.k === "contrast");
     const exposure = rows.find((r) => r.k === "exposure");
-    const grain = rows.find((r) => r.k === "grain_amount") || rows.find((r) => r.def === r.min && r.min === 0 && r.max >= 100);
+    const oneSided = rows.find((r) => r.k === "noise_luminance");
     const near = (a, b, tol) => Math.abs(a - b) <= tol;
     ok("a centred row: the middle half of the travel reaches about +-40", near(posToValue(contrast, 0.75), 40, 2) && near(posToValue(contrast, 0.25), -40, 2),
       `${posToValue(contrast, 0.75)} / ${posToValue(contrast, 0.25)}`);
     ok("...and the middle three quarters about +-68", near(posToValue(contrast, 0.875), 68, 2), String(posToValue(contrast, 0.875)));
     ok("Exposure (centred too) follows the same curve", near(posToValue(exposure, 0.75) / exposure.max, 0.4, 0.03),
       String(posToValue(exposure, 0.75)));
-    ok("a one-sided row keeps gamma 2: half the travel reads a quarter of the range", near(posToValue(grain, 0.5) - grain.min, 0.25 * (grain.max - grain.min), 0.04 * (grain.max - grain.min)),
-      `${grain.k}: ${posToValue(grain, 0.5)}`);
+    ok("a one-sided row keeps gamma 2: half the travel reads a quarter of the range", near(posToValue(oneSided, 0.5) - oneSided.min, 0.25 * (oneSided.max - oneSided.min), 0.04 * (oneSided.max - oneSided.min)),
+      `${oneSided.k}: ${posToValue(oneSided, 0.5)}`);
     ok("the default and the ends still round-trip", near(valueToPos(contrast, 0), 0.5, 1e-9) && posToValue(contrast, 0) === -100 && posToValue(contrast, 1) === 100);
   });
 
