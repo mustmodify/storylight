@@ -592,10 +592,13 @@ assert".
 > (`crates/catalog/src/ops.rs`): plain data whose `apply` returns the inverse
 > Op. Design: @docs/design/commands-and-ops.md.
 >
-> - **A new action is a command row, never a new Tauri command, bus topic or
->   MCP tool on its own.** The row is the bus receiver, the MCP entry
->   (`command_list`/`command_run`) and the keymap default. Tests fail on a
->   `Bus.request` topic or a `tools.json` command that is not a row.
+> - **A new change to the catalog (anything recorded for undo) is a command
+>   row, never a new Tauri command, bus topic or MCP tool on its own.** The
+>   row is the bus receiver, the MCP entry (`command_list`/`command_run`) and
+>   the keymap default. Tests fail on a `Bus.request` topic or a `tools.json`
+>   command that is not a row. Read-only queries and actions outside the
+>   catalog (open a photo, a scan, `list_frames`) may stay Tauri commands or
+>   query tools until the registry needs them.
 > - **Ids are `resource[.property].verb`**, the verb always present and from
 >   the fixed list in `commands/mod.rs` (`set add remove open close toggle
 >   select undo redo reset list get run`); the value is a parameter and
