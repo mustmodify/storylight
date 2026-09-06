@@ -1,11 +1,12 @@
 # Commands and Ops: one list of actions, one vocabulary of changes, undo by inverse
 
-**Status:** v1.3 (2026-09-05; v1.2 plus JW's verb-always-present rule), planner, for the Code Reviewer and then a
-builder. JW decided to do this on 2026-09-05 ("love it. Let's do it") after
-the LightCraft comparison (@docs/design/lightcraft-comparison.md §12). The
-command palette (`/fl…` autocomplete) is the first consumer and gets its own
-plan after this lands; this document only makes sure the palette has
-something to search.
+**Status:** v1.5 (2026-09-05; nothing designed around later requirements,
+the naming stress test, and how messages carry commands), planner, for the
+Code Reviewer and then a builder. JW decided to do this on 2026-09-05 ("love it. Let's do it") after the LightCraft
+comparison (@docs/design/lightcraft-comparison.md §12). Whatever UI comes
+later (a palette, a menu) reads the registry as it is; nothing here is
+shaped for it, and no alias layer is kept for it (JW: "don't plan around
+future requirements").
 
 ## 1. In plain English
 
@@ -26,13 +27,12 @@ Rust array (not a database; it exists only while the app runs): its name, the
 words for a menu, a default shortcut, what parameters it takes, a function
 that says whether it can run right now and why not, and a function that does
 it by producing Ops. Everything that lets a user or an agent act — the
-keyboard, the palette, MCP tools, a future menu bar, the tests — reads that
-one array. One wrapper around every command does the things no caller may
+keyboard, MCP tools, the tests — reads that one array. One wrapper around every command does the things no caller may
 forget: apply the Ops in one transaction, record the undo entry, publish the
 facts the screens repaint from, reply.
 
 Many commands produce few Op kinds. Undo lives entirely on the Op side;
-menus, shortcuts, MCP and the palette live entirely on the command side.
+shortcuts and MCP live entirely on the command side.
 
 ## 2. What we have today (and why it is close)
 
@@ -155,12 +155,12 @@ their undo halves and keep only "parse the request, build the Op(s)".
 
 ```rust
 pub struct CommandSpec {
-    /// Stable id, named by the rule in §3.3a ("photo.flag", "pile.cover.set").
+    /// Stable id, named by the rule in §3.3a ("photo.flag.set", "pile.cover.set").
+    /// It is also the bus request topic: the old topic strings ("flag/set") are
+    /// renamed everywhere in the same change (ui/*.js, tests, tools.json); no
+    /// alias layer.
     pub id: &'static str,
-    /// Old request topics this command also answers to ("flag/set"), so the UI
-    /// and MCP keep working while they migrate; retired when the palette lands.
-    pub aliases: &'static [&'static str],
-    /// What the palette and a menu show: "Flag as pick".
+    /// Human words: "Flag as pick".
     pub label: &'static str,
     /// Where a menu would put it; empty until a menu exists.
     pub menu: &'static [&'static str],
@@ -225,10 +225,9 @@ there is no `clear`/`unpin` twin to keep in step (JW, 2026-09-05).
 | `develop/set` | `develop.set` | `{path, keys}` |
 | `history/undo`, `history/redo` | `history.undo`, `history.redo`, `history.peek` | |
 
-Why noun-first: the palette's `/pi` shows every pile command together, an
-alphabetical list groups by resource, and `command_list` reads as
-namespaces to an agent. Verb-first (our MCP `update_pile`, `create_pile`)
-scatters them.
+Why noun-first: an alphabetical list groups by resource, and `command_list`
+reads as namespaces to an agent. Verb-first (our MCP `update_pile`,
+`create_pile`) scatters them.
 
 The verb list is fixed and grows only by editing it: **`set add remove open
 close toggle select undo redo reset list get run`**. No `rename`, `clear`,
@@ -239,6 +238,78 @@ Enforced by a test: every `COMMANDS` id matches
 `^[a-z]+(\.[a-z]+)*\.(set|add|remove|open|close|toggle|select|undo|redo|reset|list|get|run)$`;
 exceptions live in one `NAMING_EXCEPTIONS` allowlist with a comment each,
 capped at 2 entries (the 2%). None are expected today.
+
+#### 3.3b Stress test: is the convention sturdy without being unwieldy? (JW, 2026-09-05)
+
+The rule was tried against everything the app does today and the things
+already on the todo list, and against four other conventions.
+
+**Thirty commands under the rule.** Today's eight plus what the next months
+need. Segments: 2 or 3 in every case; none needs 4.
+
+| Command | Id | Note |
+|---|---|---|
+| flag pick/reject/clear | `photo.flag.set {flag}` | |
+| rating | `photo.rating.set {rating}` | 0 = none |
+| colour label | `photo.label.set {label}` | null = none |
+| select photos | `photo.select {paths}` | a `Run::Reply` (UI state), not an Op |
+| open in Develop | `photo.open {path}` | |
+| remove from library (Recycle Bin) | `photo.remove {paths}` | |
+| add photos to a pile / move between piles | `pile.photo.add {pile, paths}` | the source pile loses them: one Op |
+| take photos out of a pile | `pile.photo.remove {pile, paths}` | |
+| new pile from photos | `pile.add {paths, name}` | |
+| dissolve a pile | `pile.remove {pile}` | |
+| merge two piles | `pile.photo.add` with the other pile's members | no `merge` verb needed |
+| split a pile | `pile.add` with the tail | no `split` verb needed |
+| rename / unname | `pile.name.set {pile, name}` | |
+| keep a draft | `pile.kept.set {pile, kept: true}` | |
+| cover | `pile.cover.set {collection, cover}` | |
+| pile order | `pile.order.set {collection, positions}` | |
+| reset to drafts | `pile.reset {collection}` | |
+| in-stack sort | `pile.sort.set {by: time | rating}` | view state, `Run::Reply` |
+| stack view size | `view.stack.size.set {size: s | m | l}` | **the one 4-segment id**; or `stack.size.set` if `view` is dropped as a resource |
+| full-height stack view | `view.stack.full.toggle` | 4 again; same choice |
+| collection name | `collection.name.set` | |
+| collection cover | `collection.cover.set` | (today `cover/set` is per collection: that is this row; `pile.cover.set` above is the pile's own) |
+| group a collection (scan) | `collection.group.run {collection}` | `run` is the verb for jobs |
+| sharpness / stats pass | `collection.analyze.run` | |
+| HDR merge | `hdr.run {paths}` | the job; its outputs are Ops (`photo.add`) |
+| develop a key | `develop.set {path, keys}` | |
+| reset Develop | `develop.reset {path}` | |
+| colour profile | `develop.profile.set {path, profile}` | |
+| undo / redo / what's next | `history.undo`, `history.redo`, `history.get` | `peek` → `get` |
+| import an event | `import.run {event, dest}` | not undoable (`Run::Reply`) |
+
+Strain found and resolved:
+
+- **`view.*`**: UI state that is not catalog data (stack size, sort, full
+  height). They fit the rule but are not Ops; they are `Run::Reply` rows
+  only if something other than the UI needs to invoke them. Decision: the UI
+  keeps them local until an agent or a test asks; then they join as
+  `view.<thing>.set`, and 4 segments is accepted for `view`.
+- **Jobs** (scan, analyze, import, HDR): `run` covers them without inventing
+  `scan`/`merge`/`import` verbs. The *results* of a job are Ops.
+- **`merge`/`split`/`keep`/`dissolve`** all fall out as `add`/`remove`/`.set`
+  on `pile` or `pile.photo`: no verb list growth.
+- **Two "cover"s**: a pile's and a collection's. Noun-first keeps them apart
+  (`pile.cover.set`, `collection.cover.set`); verb-first would need
+  `set_pile_cover` / `set_collection_cover` and start the same scheme by
+  accident.
+
+**Alternatives, and why not:**
+
+| Convention | Example | Fails on |
+|---|---|---|
+| verb-first snake (our MCP today) | `update_pile`, `set_flag` | `update` vs `set` vs `change` drift; scatters a resource's commands; the two covers |
+| noun.verb, free verbs | `photo.flag`, `pile.rename` | "flag" is a noun here and a verb there; 98% needs a verb list anyway |
+| noun[.property].verb, fixed verbs (**chosen**) | `photo.flag.set` | 4 segments for `view.*` (accepted) |
+| REST-ish: resource id + method field | `{resource: "photo.flag", method: "set"}` | the same scheme with the verb in a second field; worse to read in a log line and in a keymap |
+| LightCraft's | `library.holdView`, `stack.auto` | two-word camelCase verbs creep in (`holdView`, `autoSync`); no fixed verb list, so consistency is by taste |
+
+What keeps it from being unwieldy: 13 verbs, `null` instead of `clear`
+twins, `run` instead of a verb per job, properties instead of verbs for
+anything that is a value. What keeps it sturdy: the regex test, the capped
+exception list, and the rule that the value is a parameter.
 
 Keys therefore bind to a `(command id, params)` pair, not a bare id; the
 `KEYMAP` entry becomes `{ "p": ["photo.flag.set", {"flag": "pick"}] }`.
@@ -258,9 +329,8 @@ return `Run::Reply`.
 
 `Ctx` is what every command may read: the catalog `Arc`, the current screen
 (`mcp.rs` already keeps `ctx.screen`), and the selection *as the caller sent
-it* in `params` (today the UI sends `paths`; the palette will send
-`{selection: [...]}` with every query). No new shared mutable UI state in
-Rust; that is a later decision (§7 Q3).
+it* in `params` (today the UI sends `paths`). No new shared mutable UI
+state in Rust; that is a later decision (§7 Q3).
 
 **How the HDR merge's undo fits** (review): `hdr.merge` returns
 `Run::Ops { ops: [AddPhoto{…}, SetPiles{…}], after: [] }` with the DNG
@@ -284,22 +354,24 @@ kind this needs; they arrive with WP4, not here.
 label, keys, schema, and `enabled` with its reason for the selection passed
 in) and `command_run {id, params}`. The existing mutation tools
 `update_frame`, `create_pile`, `update_pile`, `delete_pile`, `undo`, `redo`
-stay under their names (the skill docs cite them) as thin aliases whose
-`tools.json` entry gains `"command": "photo.flag.set"`; their schemas move to
-the specs and are read back from there, so there is one schema per command.
-The `match name` in `mcp.rs` loses its mutation arms; aliases and
-`command_run` both go through `commands::execute`.
+keep their names (the skill docs cite them); each one's implementation is a
+call to its command (`update_frame` → `commands::execute("photo.flag.set",
+…)`), and its `tools.json` entry names that command so the schema is read
+from the spec: one schema per command. The `match name` in `mcp.rs` loses its
+mutation arms; the named tools and `command_run` both go through
+`commands::execute`.
 
-**Not now**: one generated tool per command (`photo_flag_set`). That would
-double the list while the aliases exist (Q4). It is the step that retires
-the aliases, with the palette.
+**Not now**: one generated tool per command (`photo_flag_set`). It would
+double the list beside the named tools (Q4); if the named tools are ever
+dropped, generation replaces them in that change.
 
-A test pins that every spec's schema is valid JSON Schema, that every alias
-in `tools.json` names a registry id, and that every `Bus.request("…")`
-topic the UI sends is a registry id or alias (replacing ui-smoke's "every
-request topic has a receiver" check with "… is a command").
+A test pins that every spec's schema is valid JSON Schema, that every
+`"command"` in `tools.json` names a registry id, and that every
+`Bus.request("…")` topic the UI sends is a registry id (replacing
+ui-smoke's "every request topic has a receiver" check with "… is a
+command").
 
-### 3.5 Keyboard and the palette's needs
+### 3.5 Keyboard
 
 `library.js` keeps a compiled-in `KEYMAP` default table (as today) so keys
 work from the first frame; at startup it calls the Tauri command
@@ -310,9 +382,39 @@ the failure is logged — the keyboard never waits on it (review). A test
 asserts the compiled-in defaults equal the registry's (so the two cannot
 drift; the UI copy is a cache, not a second source). `KEYMAP_LABELS` goes
 away (labels come from the registry, with the compiled-in copy as the
-fallback). The palette (next plan) needs only: `command_list` with
-`enabled` reasons for the current selection, and `command_run`. Both exist
-after this work.
+fallback).
+
+### 3.5a Messages carry commands; Ops never travel (JW asked, 2026-09-05)
+
+The messaging model (docs/design/messaging.md) is unchanged in shape; only
+what the request names changes.
+
+| Message | Carries | Example |
+|---|---|---|
+| **Request** (one receiver, never dropped) | **the command id and its params** — the topic *is* the id | `photo.flag.set {paths, flag: "pick", actor}` |
+| **Reply** `<id>/done` / `<id>/failed` | what the command returned: the changes, the label, the history id | `photo.flag.set/done {changes: [...], label: "Pick 3 frames"}` |
+| **Fact** (broadcast, best effort) | what changed, for screens to repaint from | `photo.flag.changed {changes, by}` |
+| **History row** (catalog, persisted) | the Ops: forward, inverse, prev message ids, effects | never on the bus |
+
+Why commands on the wire and not Ops: a sender (the UI, an MCP tool, a test)
+expresses *intent* at the user's level — "flag these", "rename this" — and
+the receiver decides what that means in catalog terms. That is where
+`enabled` is checked, the label is made, the journal is written and the Ops
+are produced, all in one place. If Ops travelled, a sender could bypass
+every one of those by sending a raw `SetFlag`; and the catalog's write
+vocabulary would become a public contract the UI has to track. Ops stay a
+Rust type inside the catalog crate.
+
+Undo is itself a command (`history.undo`): the request carries no Ops; the
+receiver reads the stored inverse from the history row and applies it.
+
+**Fact topics follow the same rule** so a log reads as one language:
+`resource[.property].changed`, with `changed` the one fact verb.
+`flag/changed` → `photo.flag.changed`, `pile/changed` → `pile.changed`
+(with its `cause`), `develop/changed` → `develop.changed`,
+`collection/cover` → `collection.cover.changed`. Renamed in the same change
+as the request topics (one grep, the same files). `Op::facts()` produces
+them.
 
 ### 3.6 Interaction bracket (for Develop drags and, later, HDR region edits)
 
@@ -342,7 +444,7 @@ for builders: `assert_eq!(history_len_after, before, "not an undo step")`.
 | `app/src-tauri/src/mutations/history.rs` | the generic `step`; `handle` unchanged in shape |
 | `app/src-tauri/src/mutations/mod.rs` | `init` registers one receiver per `COMMANDS` row |
 | `app/src-tauri/src/mcp.rs` | tools = `tools.json` + generated; mutation arms → `commands::execute`; `command_list`, `command_run` |
-| `crates/mcp-proxy/tools.json` | mutation tools stay as aliases (name, description) with `"command": "flag/set"` pointing at the registry; schemas move to the specs |
+| `crates/mcp-proxy/tools.json` | the named mutation tools (name, description) gain `"command": "photo.flag.set"` naming the command they call; schemas move to the specs |
 | `ui/library.js` | `KEYMAP` seeded from `command_list`; `KEYMAP_LABELS` removed |
 | `docs/design/messaging.md` | §"A mutation, end to end" rewritten around `execute`; §Undo gains "apply returns the inverse; state check by re-deriving" |
 | `docs/app.md`, `docs/async.md` | one paragraph each |
@@ -362,10 +464,10 @@ for builders: `assert_eq!(history_len_after, before, "not an undo step")`.
 8. `five_changes_to_one_photo_unwind_one_at_a_time` (prev ids).
 
 `commands/`:
-9. `ids_follow_the_naming_rule_are_unique_and_every_ui_request_topic_is_a_command_or_alias` (reads `ui/*.js` for `Bus.request("…")` like ui-smoke's receiver check does).
+9. `ids_follow_the_naming_rule_are_unique_and_every_ui_request_topic_is_a_command` (reads `ui/*.js` for `Bus.request("…")` like ui-smoke's receiver check does).
 10. `execute_records_one_history_entry_per_call_and_none_for_a_no_op`.
 11. `enabled_reason_is_returned_without_running` (a disabled command returns the reason and no Ops).
-12. `spec_schemas_are_valid_and_every_tools_json_alias_names_a_command`.
+12. `spec_schemas_are_valid_and_every_tools_json_command_names_a_registry_id`.
 13. `an_untouched_pile_undo_round_trips_after_a_reload_with_no_false_conflict` (same_effect, §3.1).
 14. `undo_effects_run_after_commit_and_a_failed_effect_is_reported` (a fake `DeleteOwnFile` on a missing path: the row is gone, the reply carries the error).
 15. `compiled_in_keymap_defaults_equal_the_registry`.
@@ -384,9 +486,8 @@ of each, MCP `undo`.
 MCP generation + `command_list`/`command_run`, `KEYMAP` seeded from the
 registry. Tests 9–12 + ui-smoke.
 
-**C. Palette** — separate plan, after JW's conversation about it. **D.**
-Non-mutating actions (open photo, navigate, scan) join the registry as
-`Run::Reply` rows only as the palette needs them.
+**C.** Non-mutating actions (open photo, navigate, scan) join the registry
+as `Run::Reply` rows as they are touched, not ahead of need.
 
 Builder notes: schema and the history table are "larger change" per
 CONTRIBUTING (schema claim via `dev_create_schema_claim`); no migration of
@@ -396,15 +497,15 @@ registration order does not matter.
 ## 7. For JW (recommendations in brackets)
 
 - **Q1.** Decided by the naming rule (§3.3a): ids are renamed now
-  (`photo.flag.set`); today's topic strings are `aliases` so the UI, MCP skill docs
-  and tests keep working, and the aliases are retired with the palette.
+  (`photo.flag.set`) and every sender (ui/*.js, tests, tools.json) is renamed
+  in the same change; no alias layer.
 - **Q2.** `pile/reset` stays undoable as today (kept piles come back; the
   re-clustered drafts do not)? [yes, unchanged]
 - **Q3.** For `enabled` ("why is this greyed out"), the caller sends the
   selection with each query, or Rust keeps a mirror of the UI's selection?
   [caller sends it; no shared mutable UI state in Rust until a menu bar
   needs it]
-- **Q4.** MCP tool names: keep `update_frame` & co. as aliases, add
+- **Q4.** MCP tool names: keep `update_frame` & co. under their names, add
   `command_list`/`command_run`, generated `flag_set`-style names too? [keep
-  aliases + generic two; skip the generated per-command names until the
-  aliases are retired, so the tool list doesn't double]
+  the named tools + the generic two; skip the generated per-command names
+  while the named tools exist, so the list doesn't double]
