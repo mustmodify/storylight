@@ -318,25 +318,47 @@ agree to within f16 rounding. Verified on a Canon R5 (CR3) and a 5D Mark III
 same open as a raw: `open_decode` takes the decode-ahead copy if there is one,
 or decodes on the blocking pool (`Viewport::decode_rgb_image`, behind the same
 two-at-once gate as a raw) and `prefetch_decode` decodes a neighbour ahead. The
-`image` crate decodes it to 8-bit sRGB pixels as stored, and the EXIF
-orientation is read the way the grid reads it (`ingest::orientation_of`;
-rawler reads none from a JPEG) and travels with the pixels, so the shader turns
-the picture and a portrait phone photo is upright. The render thread then
-(`Viewport::load_decoded_image`) converts the pixels to linear light in f16
-through a 256-entry table, writes them straight into mip 0, and from there the
-file uses the same mip chain, display shader and histogram as a raw. The log's
-`image convert + upload` line is that convert and upload; `decode` is the
-decode. The raw-only stages (white balance from the sensor data, the camera
-colour profile) don't apply, so the profile picker has nothing to offer;
-exposure, tone, contrast, clarity and the rest do. A failed open logs its full
-error chain (`open_image <file> failed: …`) as well as returning it to the UI.
-The EXIF pass reads raws only, so a non-raw has no stored dimensions.
+`image` crate decodes it to sRGB pixels as stored, 8 bits a channel, or 16 for
+a 16-bit TIFF/PNG, so a smooth gradient pushed hard in Develop does not band (a
+float TIFF is clamped to 0..1; embedded colour profiles are ignored, every
+non-raw is taken as sRGB). A file that would decode to over a gigabyte is
+refused from its header, and the codecs decode under a finite allocation limit
+(half as much again), so a poisoned profile or strip cannot make them allocate
+without end. A file with a side longer than the GPU's texture limit
+(`Viewport::max_texture_side`, 16384 on DX12) is shrunk to it before the
+upload, keeping its shape; the stats line at the foot of the Develop panel then
+says "shown at 16384 px, the GPU limit", and the crop's full size stays the
+file's own. A raw wider than the limit is refused (`Open failed: … is too wide
+for this GPU`), since a Bayer plane can't be resampled. Either way the viewport
+stays usable: every texture an open makes is allocated under an error scope, so
+a GPU that refuses one fails that open, not the device. The EXIF orientation is
+read the way the grid reads it (`ingest::orientation_of`; rawler reads none
+from a JPEG) and travels with the pixels, so the shader turns the picture and a
+portrait phone photo is upright.
+
+The render thread then (`Viewport::load_decoded_image`) uploads the pixels as
+stored, a band of rows at a time (as Rgba8Uint, or Rgba16Uint for 16-bit, so no
+optional GPU feature is needed), and a small compute pass (`convert.wgsl`)
+writes each band into mip 0 of the working image as linear light in f16,
+applying the sRGB curve itself at either depth. From there the file uses the
+same mip chain, display shader and histogram as a raw. The log's
+`image convert + upload` line is the time to allocate the working image and
+submit that upload and convert (about 100 ms for a 45 MP JPEG on an RTX 2060,
+about 130 ms for a 16-bit file; the allocation is about 40 ms of it). The GPU
+finishes behind it, and the wait for that is in the `blur pyramid (mipgen)`
+line. `decode` is the decode. The raw-only stages (white balance from the
+sensor data, the camera colour profile) don't apply, so the profile picker has
+nothing to offer; exposure, tone, contrast, clarity and the rest do. A failed
+open logs its full error chain (`open_image <file> failed: …`) as well as
+returning it to the UI. The EXIF pass reads raws only, so a non-raw has no
+stored dimensions.
 
 The decode-ahead cache holds a raw's Bayer plane (~93 MB at 45 MP) or a
-non-raw's pixels (4 bytes a pixel, 180 MB at 45 MP) and is bounded by bytes, not
-by frames: 320 MB, so three 45 MP raws or one 45 MP JPEG and a raw. When a
-decode would take it over, the least recently used go first; the newest always
-stays.
+non-raw's pixels (4 bytes a pixel, 180 MB at 45 MP; 8 bytes, 360 MB, for a
+16-bit file) and is bounded by bytes, not by frames: 320 MB, so three 45 MP raws
+or one 45 MP JPEG and a raw. When a decode would take it over, the least
+recently used go first; the newest always stays, so a 45 MP 16-bit TIFF is held
+alone.
 
 The Basic panel runs white balance, exposure, highlights/shadows/whites/blacks,
 contrast, a four-region parametric tone curve, vibrance/saturation and vignette

@@ -334,10 +334,7 @@ fn detail_rect(need: [f32; 4], extent: [u32; 2], cap: u64) -> Option<[u32; 4]> {
 }
 
 /// A `w`×`h` Rgba16Float texture for a full-resolution window, or None if the
-/// GPU refuses it (out of memory, or past its size limits) — instead of
-/// wgpu's default of panicking on an uncaptured error. The scopes are checked
-/// before the texture is used anywhere: an invalid texture in a bind group
-/// would raise a second error, outside them.
+/// GPU refuses it (see [`allocate_image`]).
 fn allocate_window(device: &wgpu::Device, w: u32, h: u32) -> Option<wgpu::Texture> {
     allocate_image(device, w, h, 1)
 }
@@ -384,27 +381,58 @@ fn build_mips(
     queue.submit([encoder.finish()]);
 }
 
-/// [`allocate_window`] with `mips` mip levels.
+/// A `w`×`h` Rgba16Float texture of `mips` mip levels for a copy of the
+/// working image or a full-resolution window, or None if the GPU refuses it
+/// (see [`allocate_texture`]); the caller shows what it has instead.
 fn allocate_image(device: &wgpu::Device, w: u32, h: u32, mips: u32) -> Option<wgpu::Texture> {
+    let usage = wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::STORAGE_BINDING;
+    allocate_texture(device, "detail-image", w, h, mips, wgpu::TextureFormat::Rgba16Float, usage)
+        .inspect_err(|e| eprintln!("full-resolution window {w}x{h} not allocated, showing the working image: {e}"))
+        .ok()
+}
+
+/// Run `f` with the device's out-of-memory and validation errors caught here
+/// instead of raised as uncaptured errors, which mark the whole viewport lost
+/// (`Viewport::lost`): Err with the GPU's reason if either fired. What `f` made
+/// is not to be used then.
+fn guarded<T>(device: &wgpu::Device, f: impl FnOnce() -> T) -> Result<T, String> {
     device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
     device.push_error_scope(wgpu::ErrorFilter::Validation);
-    let texture = device.create_texture(&wgpu::TextureDescriptor {
-        label: Some("detail-image"),
-        size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
-        mip_level_count: mips,
-        sample_count: 1,
-        dimension: wgpu::TextureDimension::D2,
-        format: wgpu::TextureFormat::Rgba16Float,
-        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::STORAGE_BINDING,
-        view_formats: &[],
-    });
+    let made = f();
     let invalid = pollster::block_on(device.pop_error_scope());
     let out_of_memory = pollster::block_on(device.pop_error_scope());
-    if let Some(e) = invalid.or(out_of_memory) {
-        eprintln!("full-resolution window {w}x{h} not allocated, showing the working image: {e}");
-        return None;
+    match invalid.or(out_of_memory) {
+        Some(e) => Err(e.to_string()),
+        None => Ok(made),
     }
-    Some(texture)
+}
+
+/// A `w`×`h` texture, or the GPU's reason for refusing it (out of memory, or
+/// past its size limits) — instead of wgpu's default of panicking on an
+/// uncaptured error. The scopes are checked before the texture is used
+/// anywhere: an invalid texture in a bind group would raise a second error,
+/// outside them.
+fn allocate_texture(
+    device: &wgpu::Device,
+    label: &str,
+    w: u32,
+    h: u32,
+    mips: u32,
+    format: wgpu::TextureFormat,
+    usage: wgpu::TextureUsages,
+) -> Result<wgpu::Texture, String> {
+    guarded(device, || {
+        device.create_texture(&wgpu::TextureDescriptor {
+            label: Some(label),
+            size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+            mip_level_count: mips,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format,
+            usage,
+            view_formats: &[],
+        })
+    })
 }
 
 /// Whether the current full-resolution window `have` can serve `need`: it
@@ -467,7 +495,9 @@ pub struct LoadStats {
     pub height: u32,
     /// Full sensor dimensions, before the half-resolution demosaic. The working
     /// texture is half of these, so a crop size readout that spoke in working
-    /// pixels would understate the real output by 2x in each axis.
+    /// pixels would understate the real output by 2x in each axis. (A
+    /// non-raw's own size; larger than width/height only if it was shrunk to
+    /// the GPU limit.)
     pub full_width: u32,
     pub full_height: u32,
     /// EXIF orientation (1..8) the image will be displayed with, before any
@@ -558,6 +588,9 @@ impl DecodedRaw {
 pub enum Samples {
     /// 8 bits a channel, sRGB-encoded, straight alpha, RGBA order.
     Rgba8(Vec<u8>),
+    /// 16 bits a channel, sRGB-encoded, straight alpha, RGBA order: a 16-bit
+    /// file as stored, or a float one clamped to 0..1.
+    Rgba16(Vec<u16>),
 }
 
 /// The CPU-decoded half of a non-raw load (a JPEG, TIFF or PNG): everything
@@ -565,11 +598,17 @@ pub enum Samples {
 /// of [`DecodedRaw`]. Owned and `Send`, so it can be made on a background
 /// thread and cached for decode-ahead, then converted and uploaded by
 /// `Viewport::load_decoded_image` when the frame is opened. Plain data: the
-/// samples are the file's pixels as stored, not turned by `orientation`.
+/// samples are the file's pixels as stored (shrunk if the file was wider than
+/// the GPU takes), not turned by `orientation`.
 pub struct DecodedImage {
     pub samples: Samples,
+    /// The size of `samples`.
     pub w: u32,
     pub h: u32,
+    /// The size of the file, which is `w` x `h` unless it was shrunk to fit
+    /// the GPU's texture limit.
+    pub full_w: u32,
+    pub full_h: u32,
     /// EXIF orientation (1..8) the image is displayed with, as the caller read
     /// it from the file. The shader turns the image; nothing here does.
     pub orientation: u32,
@@ -581,6 +620,7 @@ impl DecodedImage {
     pub fn bytes(&self) -> usize {
         match &self.samples {
             Samples::Rgba8(px) => px.len(),
+            Samples::Rgba16(px) => px.len() * std::mem::size_of::<u16>(),
         }
     }
 }
@@ -1001,6 +1041,46 @@ impl MipGenPass {
     }
 }
 
+/// Compute pass that turns a non-raw image's pixels into the working image's
+/// linear light (convert.wgsl), a band of rows at a time: the sRGB curve is
+/// applied on the GPU, not by a table on the render thread. The source is an
+/// integer texture, 8 or 16 bits a channel.
+struct ConvertPass {
+    pipeline: wgpu::ComputePipeline,
+    /// Which rows of the working image the band being converted lands on, and
+    /// the largest code of the source (`Band` in convert.wgsl).
+    band_buf: wgpu::Buffer,
+}
+
+impl ConvertPass {
+    fn new(device: &wgpu::Device) -> Self {
+        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("convert"),
+            source: wgpu::ShaderSource::Wgsl(include_str!("shaders/convert.wgsl").into()),
+        });
+        let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: Some("convert-pipeline"),
+            layout: None,
+            module: &shader,
+            entry_point: Some("convert"),
+            compilation_options: Default::default(),
+            cache: None,
+        });
+        let band_buf = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("convert-band"),
+            size: 16,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        Self { pipeline, band_buf }
+    }
+}
+
+/// The most source bytes one band of a non-raw upload holds (256 rows of a
+/// 45 MP JPEG): what `write_texture` copies at a time, whatever the size of
+/// the image.
+const CONVERT_BAND_BYTES: usize = 8 * 1024 * 1024;
+
 /// 256 buckets x 4 channels (R, G, B, luma), matching histogram.wgsl's
 /// `buckets` storage buffer layout exactly.
 pub struct HistogramData {
@@ -1119,23 +1199,6 @@ const MIP_LEVELS: u32 = 9;
 fn mip_count_for(w: u32, h: u32) -> u32 {
     let max_by_size = 32 - w.min(h).max(1).leading_zeros(); // 1 + floor(log2(min dim))
     MIP_LEVELS.min(max_by_size.max(1))
-}
-
-/// 8-bit sRGB RGBA as the working texture holds it: linear light, f16 bits,
-/// alpha linear. Two 256-entry tables, one for the colour channels and one for
-/// alpha, so a pixel costs four lookups.
-fn rgba8_to_linear_f16(px: &[u8]) -> Vec<u16> {
-    let to_linear = |c: f32| if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) };
-    let colour: [u16; 256] = std::array::from_fn(|v| half::f16::from_f32(to_linear(v as f32 / 255.0)).to_bits());
-    let alpha: [u16; 256] = std::array::from_fn(|v| half::f16::from_f32(v as f32 / 255.0).to_bits());
-    let mut lin = vec![0u16; px.len()];
-    for (out, p) in lin.chunks_exact_mut(4).zip(px.chunks_exact(4)) {
-        out[0] = colour[p[0] as usize];
-        out[1] = colour[p[1] as usize];
-        out[2] = colour[p[2] as usize];
-        out[3] = alpha[p[3] as usize];
-    }
-    lin
 }
 
 /// Floats in the display/histogram `Params` uniform (`pipeline_common.wgsl`):
@@ -1410,6 +1473,7 @@ pub struct Viewport {
     demosaic: DemosaicPass,
     denoise: DenoisePass,
     mipgen: MipGenPass,
+    convert: ConvertPass,
     histogram: HistogramPass,
     bind_group: Option<wgpu::BindGroup>,
     histogram_bind_group: Option<wgpu::BindGroup>,
@@ -1557,6 +1621,7 @@ impl Viewport {
         let demosaic = DemosaicPass::new(&device);
         let denoise = DenoisePass::new(&device);
         let mipgen = MipGenPass::new(&device);
+        let convert = ConvertPass::new(&device);
         let histogram = HistogramPass::new(&device);
         let no_detail = device
             .create_texture(&wgpu::TextureDescriptor {
@@ -1584,6 +1649,7 @@ impl Viewport {
             demosaic,
             denoise,
             mipgen,
+            convert,
             histogram,
             bind_group: None,
             histogram_bind_group: None,
@@ -1607,6 +1673,24 @@ impl Viewport {
     /// otherwise panic on. It must be replaced.
     pub fn lost(&self) -> Option<String> {
         self.lost.lock().ok().and_then(|l| l.clone())
+    }
+
+    /// The most pixels a texture of this GPU may have along a side. A photo is
+    /// shown whole in one texture, so it must fit: `decode_rgb_image` shrinks a
+    /// non-raw that does not, and a raw wider than this is refused (its Bayer
+    /// plane cannot be resampled).
+    pub fn max_texture_side(&self) -> u32 {
+        self.device.limits().max_texture_dimension_2d
+    }
+
+    /// Refuse a `w`×`h` texture the GPU's limit rules out, before any is made.
+    /// What the user reads after "Open failed:".
+    fn check_fits(&self, w: u32, h: u32) -> Result<()> {
+        let limit = self.max_texture_side();
+        if w > limit || h > limit {
+            anyhow::bail!("{w}x{h} is too wide for this GPU (limit {limit})");
+        }
+        Ok(())
     }
 
     /// True while the embedded preview is on screen (open_preview ran and the
@@ -2032,6 +2116,26 @@ impl Viewport {
         })
     }
 
+    /// The most a non-raw file may decode to (its pixels, as the decoder will
+    /// hold them); a bigger one is refused before it is decoded.
+    const MAX_DECODE_BYTES: u64 = 1 << 30;
+
+    /// The decoder for the file at `path`, its codecs held to an allocation
+    /// limit of half as much again as `max_decode_bytes`: the pixels, and room
+    /// beside them for what a codec holds while it decodes (a PNG's inflated
+    /// profile, a TIFF's strip). The crate's default (half a gigabyte) would
+    /// refuse a big panorama before `decode_rgb_image`'s own check could say
+    /// why. No limit at all would let a poisoned file allocate until the
+    /// process aborts, which `catch_unwind` cannot catch. The codec is the
+    /// extension's, as with `image::open`; the content is not sniffed.
+    fn open_decoder(path: &Path, max_decode_bytes: u64) -> image::ImageResult<impl image::ImageDecoder> {
+        let mut reader = image::ImageReader::open(path)?;
+        let mut limits = image::Limits::default();
+        limits.max_alloc = Some(max_decode_bytes + max_decode_bytes / 2);
+        reader.limits(limits);
+        reader.into_decoder()
+    }
+
     /// Decode a non-raw image (JPEG/PNG/TIFF — phone photos, exports) to a
     /// `DecodedImage` — the CPU half of a load, no GPU. Takes no `&self`, so a
     /// background thread can decode it (on open, or ahead of the user opening
@@ -2041,19 +2145,51 @@ impl Viewport {
     /// (`ingest::orientation_of`; this crate has no EXIF reader, and rawler
     /// reads none from a JPEG). It is only recorded: `image` does not turn
     /// the pixels and neither does this, since the shader turns the picture.
-    pub fn decode_rgb_image(path: &Path, orientation: u32) -> Result<DecodedImage> {
+    ///
+    /// The pixels keep their depth: a file of 16 bits a channel (or a float
+    /// one, clamped to 0..1) is `Samples::Rgba16`, anything else `Rgba8`.
+    /// Colours are taken as sRGB; embedded profiles are ignored. A file whose
+    /// longer side is over `max_side` (the GPU's texture limit,
+    /// [`Viewport::max_texture_side`]) is shrunk to it, keeping its shape, and
+    /// `full_w`/`full_h` still say its own size. A file that would decode to
+    /// over a gigabyte is refused before it is decoded.
+    pub fn decode_rgb_image(path: &Path, orientation: u32, max_side: u32) -> Result<DecodedImage> {
+        use image::ImageDecoder;
         let t = Instant::now();
-        let img = image::open(path)
-            .with_context(|| format!("failed to decode image {}", path.display()))?
-            .into_rgba8();
-        let (w, h) = img.dimensions();
-        if w == 0 || h == 0 {
+        let failed = || format!("failed to decode image {}", path.display());
+        let decoder = Self::open_decoder(path, Self::MAX_DECODE_BYTES).with_context(failed)?;
+        let (full_w, full_h) = decoder.dimensions();
+        if full_w == 0 || full_h == 0 {
             anyhow::bail!("image has zero dimensions: {}", path.display());
         }
+        let decoded = decoder.total_bytes();
+        if decoded > Self::MAX_DECODE_BYTES {
+            anyhow::bail!(
+                "{full_w}x{full_h} is too large to open ({} MB decoded, the limit is {} MB)",
+                decoded >> 20,
+                Self::MAX_DECODE_BYTES >> 20
+            );
+        }
+        let mut img = image::DynamicImage::from_decoder(decoder).with_context(failed)?;
+        if full_w.max(full_h) > max_side {
+            // Shrunk in the file's own depth, before the copy to RGBA.
+            let scale = max_side as f64 / full_w.max(full_h) as f64;
+            let side = |full: u32| ((full as f64 * scale).round() as u32).clamp(1, max_side);
+            img = img.resize_exact(side(full_w), side(full_h), image::imageops::FilterType::Triangle);
+        }
+        let (w, h) = (img.width(), img.height());
+        let color = img.color();
+        let samples = if color.bytes_per_pixel() / color.channel_count() > 1 {
+            Samples::Rgba16(img.into_rgba16().into_raw())
+        } else {
+            Samples::Rgba8(img.into_rgba8().into_raw())
+        };
         Ok(DecodedImage {
-            samples: Samples::Rgba8(img.into_raw()),
+            samples,
             w,
             h,
+            full_w,
+            full_h,
             orientation,
             decode_ms: t.elapsed().as_secs_f32() * 1000.0,
         })
@@ -2070,54 +2206,63 @@ impl Viewport {
     /// the user opens has usually already been through `decode_raw`.
     pub fn load_decoded(&mut self, d: &DecodedRaw) -> Result<LoadStats> {
         let (full_w, full_h, w, h, orientation) = (d.full_w, d.full_h, d.w, d.h, d.orientation);
+        self.check_fits(full_w, full_h)?;
         let decode_ms = d.decode_ms;
         let profile_ms = d.profile_ms;
-        self.demosaic.upload_look(&self.device, &self.queue, &d.look_data);
-        self.queue.write_buffer(&self.demosaic.params_buf, 0, bytemuck::bytes_of(&d.uniform));
 
         // The full-resolution Bayer plane. For a 2×2 Bayer sensor it stays on
         // the GPU with the image (~93 MB for 45 MP) so a zoomed-in view can
         // demosaic its window at full resolution without decoding the file
         // again; otherwise it is dropped once the working image is built.
         let t = Instant::now();
-        let bayer_tex = self.device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("bayer-plane"),
-            size: wgpu::Extent3d { width: full_w, height: full_h, depth_or_array_layers: 1 },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::R16Uint,
-            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-            view_formats: &[],
-        });
-        self.queue.write_texture(
-            wgpu::TexelCopyTextureInfo {
-                texture: &bayer_tex,
-                mip_level: 0,
-                origin: wgpu::Origin3d::ZERO,
-                aspect: wgpu::TextureAspect::All,
-            },
-            bytemuck::cast_slice::<u16, u8>(&d.bayer),
-            wgpu::TexelCopyBufferLayout {
-                offset: 0,
-                bytes_per_row: Some(full_w * 2),
-                rows_per_image: Some(full_h),
-            },
-            wgpu::Extent3d { width: full_w, height: full_h, depth_or_array_layers: 1 },
-        );
+        let refused = |e: String| anyhow!("the GPU refused the {full_w}x{full_h} sensor plane: {e}");
+        let bayer_tex = allocate_texture(
+            &self.device,
+            "bayer-plane",
+            full_w,
+            full_h,
+            1,
+            wgpu::TextureFormat::R16Uint,
+            wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        )
+        .map_err(refused)?;
+        guarded(&self.device, || {
+            self.queue.write_texture(
+                wgpu::TexelCopyTextureInfo {
+                    texture: &bayer_tex,
+                    mip_level: 0,
+                    origin: wgpu::Origin3d::ZERO,
+                    aspect: wgpu::TextureAspect::All,
+                },
+                bytemuck::cast_slice::<u16, u8>(&d.bayer),
+                wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(full_w * 2),
+                    rows_per_image: Some(full_h),
+                },
+                wgpu::Extent3d { width: full_w, height: full_h, depth_or_array_layers: 1 },
+            )
+        })
+        .map_err(refused)?;
         let upload_ms = t.elapsed().as_secs_f32() * 1000.0;
 
         let mip_levels = mip_count_for(w, h);
-        let texture = self.device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("working-image"),
-            size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
-            mip_level_count: mip_levels,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::Rgba16Float,
-            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::STORAGE_BINDING,
-            view_formats: &[],
-        });
+        let texture = allocate_texture(
+            &self.device,
+            "working-image",
+            w,
+            h,
+            mip_levels,
+            wgpu::TextureFormat::Rgba16Float,
+            wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::STORAGE_BINDING,
+        )
+        .map_err(|e| anyhow!("the GPU refused the {w}x{h} working image: {e}"))?;
+
+        // Only now, with every allocation that can be refused behind us: the
+        // look table and uniform are shared with the photo already open, whose
+        // zoomed-in window demosaics with them.
+        self.demosaic.upload_look(&self.device, &self.queue, &d.look_data);
+        self.queue.write_buffer(&self.demosaic.params_buf, 0, bytemuck::bytes_of(&d.uniform));
 
         let t = Instant::now();
         let bayer_view = bayer_tex.create_view(&Default::default());
@@ -2225,57 +2370,41 @@ impl Viewport {
     /// GPU half of a non-raw load: convert the decoded samples to linear light
     /// and write them into the working image, so it edits through the same GPU
     /// pipeline as a raw. The raw path demosaics a Bayer plane into a
-    /// linear-light f16 texture; here the sRGB samples are converted, written to
-    /// mip 0 directly, and then run through the same mip-chain + bind-group
-    /// tail. Raw-only steps (white balance from the CFA, the camera colour
-    /// profile) don't apply — the file is already a finished RGB image — so
-    /// exposure/contrast/tone/clarity/crop act on it; WB does not.
+    /// linear-light f16 texture; here the sRGB samples are uploaded as stored
+    /// and a compute pass ([`ConvertPass`]) writes them to mip 0, and then they
+    /// run through the same mip-chain + bind-group tail. Raw-only steps (white
+    /// balance from the CFA, the camera colour profile) don't apply — the file
+    /// is already a finished RGB image — so exposure/contrast/tone/clarity/crop
+    /// act on it; WB does not.
     ///
-    /// The convert and the upload run on the calling thread (`upload_ms` in the
-    /// stats is both); the decode behind `d` did not.
+    /// The upload and the convert are submitted from the calling thread
+    /// (`upload_ms` in the stats is how long that takes; the GPU finishes behind
+    /// it, and the wait for that is in `mipgen_ms`, with the mip chain's); the
+    /// decode behind `d` did not. A photo too big for the GPU is refused before
+    /// anything is made (`check_fits`), and a texture the GPU will not give
+    /// leaves the viewport whole, with the error returned.
     pub fn load_decoded_image(&mut self, d: &DecodedImage) -> Result<LoadStats> {
         let (w, h, orientation) = (d.w, d.h, d.orientation);
+        self.check_fits(w, h)?;
         let decode_ms = d.decode_ms;
         let t = Instant::now();
-        // sRGB -> linear-light f16 RGBA, matching the demosaic output so the
-        // adjustment shaders see the same kind of data either way.
-        let lin = match &d.samples {
-            Samples::Rgba8(px) => rgba8_to_linear_f16(px),
-        };
-
         let mip_levels = mip_count_for(w, h);
-        let texture = self.device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("working-image"),
-            size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
-            mip_level_count: mip_levels,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::Rgba16Float,
-            // COPY_DST (vs. the raw path) so we can write mip 0 directly; STORAGE
-            // for the mipgen pass; TEXTURE for display sampling.
-            usage: wgpu::TextureUsages::TEXTURE_BINDING
-                | wgpu::TextureUsages::STORAGE_BINDING
-                | wgpu::TextureUsages::COPY_DST,
-            view_formats: &[],
-        });
-        self.queue.write_texture(
-            wgpu::TexelCopyTextureInfo {
-                texture: &texture,
-                mip_level: 0,
-                origin: wgpu::Origin3d::ZERO,
-                aspect: wgpu::TextureAspect::All,
-            },
-            bytemuck::cast_slice::<u16, u8>(&lin),
-            wgpu::TexelCopyBufferLayout {
-                offset: 0,
-                bytes_per_row: Some(w * 8), // 4 channels * f16
-                rows_per_image: Some(h),
-            },
-            wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
-        );
+        // STORAGE for the convert (and the mipgen pass) to write; TEXTURE for
+        // display sampling.
+        let texture = allocate_texture(
+            &self.device,
+            "working-image",
+            w,
+            h,
+            mip_levels,
+            wgpu::TextureFormat::Rgba16Float,
+            wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::STORAGE_BINDING,
+        )
+        .map_err(|e| anyhow!("the GPU refused the {w}x{h} working image: {e}"))?;
+        self.convert_into(&texture, d)?;
         let upload_ms = t.elapsed().as_secs_f32() * 1000.0;
 
-        // Mip chain — identical to the raw path; mip 0 is the uploaded RGB.
+        // Mip chain — identical to the raw path; mip 0 is the converted RGB.
         let t = Instant::now();
         build_mips(&self.device, &self.mipgen, &texture, w, h, mip_levels, &self.queue);
         self.device
@@ -2320,15 +2449,97 @@ impl Viewport {
             width: w,
             height: h,
             orientation,
-            // Non-raw path: the working texture IS the full image.
-            full_width: w,
-            full_height: h,
+            // The file's own size: the working texture is the whole image,
+            // but smaller than the file if it was shrunk to fit the GPU.
+            full_width: d.full_w,
+            full_height: d.full_h,
             decode_ms,
             demosaic_ms: 0.0,
             upload_ms,
             mipgen_ms,
             profile_ms: 0.0,
         })
+    }
+
+    /// Write `d`'s pixels into `texture`'s mip 0 as linear light. Submitted, not
+    /// waited on: the queue runs it before whatever is submitted next. The
+    /// pixels go up as stored, as integers (8 bits a channel as Rgba8Uint, 16 as
+    /// Rgba16Uint: formats every wgpu device has, where 16-bit normalised
+    /// textures are an optional feature), a band of rows at a time through one
+    /// small texture, and the convert pass writes each band into place before
+    /// the next goes up, so neither a copy of the image in another format nor a
+    /// staging copy of all of it is ever held.
+    fn convert_into(&self, texture: &wgpu::Texture, d: &DecodedImage) -> Result<()> {
+        let (w, h) = (d.w, d.h);
+        let (format, top, pixel, bytes): (_, u32, u32, &[u8]) = match &d.samples {
+            Samples::Rgba8(px) => (wgpu::TextureFormat::Rgba8Uint, 255, 4, px.as_slice()),
+            Samples::Rgba16(px) => {
+                (wgpu::TextureFormat::Rgba16Uint, 65535, 8, bytemuck::cast_slice::<u16, u8>(px))
+            }
+        };
+        let row_bytes = (w * pixel) as usize;
+        anyhow::ensure!(
+            bytes.len() == row_bytes * h as usize,
+            "a {w}x{h} image takes {} bytes of pixels, not {}",
+            row_bytes * h as usize,
+            bytes.len()
+        );
+        let rows = (CONVERT_BAND_BYTES / row_bytes).clamp(1, h as usize) as u32;
+        let refused = |e: String| anyhow!("the GPU refused the {w}x{h} image: {e}");
+        let band = allocate_texture(
+            &self.device,
+            "convert-source-band",
+            w,
+            rows,
+            1,
+            format,
+            wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        )
+        .map_err(refused)?;
+        let band_view = band.create_view(&Default::default());
+        let dst_view = texture.create_view(&wgpu::TextureViewDescriptor {
+            base_mip_level: 0,
+            mip_level_count: Some(1),
+            ..Default::default()
+        });
+        guarded(&self.device, || {
+            let bind = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("convert-bind"),
+                layout: &self.convert.pipeline.get_bind_group_layout(0),
+                entries: &[
+                    wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&band_view) },
+                    wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&dst_view) },
+                    wgpu::BindGroupEntry { binding: 2, resource: self.convert.band_buf.as_entire_binding() },
+                ],
+            });
+            // Queue writes and submits happen in the order made: each band's
+            // pixels and row numbers are in place before its pass, and the
+            // next band's after it.
+            for first in (0..h).step_by(rows as usize) {
+                let n = rows.min(h - first);
+                let chunk = &bytes[first as usize * row_bytes..(first + n) as usize * row_bytes];
+                self.queue.write_texture(
+                    band.as_image_copy(),
+                    chunk,
+                    wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(w * pixel), rows_per_image: Some(n) },
+                    wgpu::Extent3d { width: w, height: n, depth_or_array_layers: 1 },
+                );
+                self.queue.write_buffer(&self.convert.band_buf, 0, bytemuck::bytes_of(&[first, n, top]));
+                let mut encoder = self
+                    .device
+                    .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("convert") });
+                {
+                    let mut pass = encoder
+                        .begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("convert"), timestamp_writes: None });
+                    pass.set_pipeline(&self.convert.pipeline);
+                    pass.set_bind_group(0, &bind, &[]);
+                    pass.dispatch_workgroups(w.div_ceil(16), n.div_ceil(16), 1);
+                }
+                self.queue.submit([encoder.finish()]);
+            }
+        })
+        .map_err(refused)?;
+        Ok(())
     }
 
     /// Render with current params. Returns CPU-side encode+submit time in ms
