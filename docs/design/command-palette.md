@@ -1,6 +1,6 @@
 # The command palette
 
-**Status:** v1.1 (2026-09-05; v1 plus the Code Reviewer's three points), planner, for the Code Reviewer and then a
+**Status:** v1.2 (2026-09-05; v1.1 plus JW: Develop = the open photo only, `.` is the selection, no implicit target), planner, for the Code Reviewer and then a
 builder. Sequenced **after** @docs/design/commands-and-ops.md Phase B
 (#526): it uses `command_list` and `command_run` and nothing else from the
 registry. JW's decisions from the 2026-09-05 conversation are marked (JW).
@@ -15,8 +15,11 @@ word list the palette keeps (`pick` is `photo.flag.set` with the value baked
 in; `poflse` finds `photo.flag.set` by letters in order). Later words are the
 value, if the command takes one, and the photo, if you name one; without a
 photo it acts on what is selected. A named photo is matched only among what
-is open — the open stack, else the open collection — and the row shows its
-thumbnail so you can see you named the right one before pressing Enter.
+is open — the open stack, else the open collection; in Develop, only the
+open photo — and the row shows its thumbnail so you can see you named the
+right one before pressing Enter. The selection is never an implicit target:
+`.` means "the current selection", and a command that acts on photos
+needs a photo or `.` (JW: otherwise you could easily pick the wrong thing).
 Commands that cannot run now stay in the list, greyed, with the reason.
 
 The palette does not steal keys: P, X, U and the rest keep working; the
@@ -48,15 +51,18 @@ right column is already full.
   (`/flag pi` → `pick` from the schema's enum) or picked from a second list
   when Enter is pressed with the value missing. Free text (a name) is taken
   verbatim to the end of the line: `/rename golden hour`.
-- `[photo]`: a token that fuzzy-matches a filename in the **target space**
-  (§4). When present it replaces the selection as the target. More than one
-  photo token is not supported in v1.
-- No photo token → the target is the current selection (Library: selected
-  stacks/photos; Develop: the open photo). A command with no selection and
-  no photo shows its `enabled` reason ("nothing selected").
+- `[photo]`: either `.`, meaning the current selection, or a token that
+  fuzzy-matches a filename in the **target space** (§4). More than one photo
+  token is not supported in v1.
+- **No implicit target** (JW, 2026-09-05): a command that acts on photos
+  with neither `.` nor a photo token is refused in the strip ("name a photo,
+  or `.` for the selection") and nothing is sent. Commands with no photo
+  parameter (`/undo`, `/sort rating`) take neither. `.` with nothing
+  selected shows the command's `enabled` reason ("nothing selected").
 
-Examples: `/pick` · `/pick 5811` · `/poflse pick 5811` · `/rename sunset` ·
-`/undo` · `/cover 5813` (sets the open stack's cover).
+Examples: `/pick .` · `/pick 5811` · `/poflse pick 5811` · `/rename sunset`
+(the open stack; a stack is what is open, not a photo) · `/undo` ·
+`/cover 5813` (sets the open stack's cover). `/pick` alone is refused.
 
 ## 4. Target space (JW: "only an open collection or, if a stack is open, the open stack")
 
@@ -64,7 +70,7 @@ Examples: `/pick` · `/pick 5811` · `/poflse pick 5811` · `/rename sunset` ·
 |---|---|
 | Library, no stack open | the open collection's photos (`groupings[].frames`) |
 | Library, a stack open | that stack's frames only (`openGrouping`) |
-| Develop | the pile you stepped in from (`developContext.frames`), else just the open photo |
+| Develop | **the open photo only** (JW, 2026-09-05); `.` and its filename both name it, nothing else matches |
 | Home | no photo targets; commands only |
 
 Never another collection, never the whole catalog. The match runs over
@@ -83,9 +89,9 @@ widens would reflow the grid under the strip). Enter is refused while more
 than one photo still matches (the strip says "2 photos match: …").
 
 **What "the selection" sends** (review): the palette passes the selection
-*as it is* and never expands it — in Library `{ stacks: [keys of
+*as it is* and never expands it — in Library `.` sends `{ stacks: [keys of
 selectedGroupings], frames: [paths of frameSelection] }`, in Develop
-`{ frames: [the open photo] }`. Whether a selected stack means all its
+`{ frames: [the open photo] }`; a photo token sends `{ frames: [that path] }`. Whether a selected stack means all its
 frames (as flagging a rubber-banded stack does today) or its cover is the
 **command's** rule, applied in its `enabled` and `run`, so the palette, the
 keyboard and MCP get the same answer. Test 10 pins that the palette sends
@@ -157,12 +163,13 @@ receipt, so the palette's check is advisory.
 | `ui/index.html` | the strip's markup at the top of `body` and its CSS; `.palette-target` border |
 | `ui/main.js` | the `/` key hook (where the global keydown lives, ~340); dialog guard |
 | `ui/library.js` | `paletteTargets()` → the current target space; `markTarget(path)` (border + scroll + open stack) |
-| `ui/develop.js` | `paletteTargets()` for the Develop context; nothing else — the viewport follows the page |
+| `ui/develop.js` | `paletteTargets()` returns the open photo only; nothing else — the viewport follows the page |
 | `app/src-tauri/src/commands/` | nothing new; `command_list` must accept `{selection, screen}` (it does per commands-and-ops §3.3) |
 
 ## 10. Tests (ui-smoke, fail first)
 
 1. `slash opens the palette outside text fields and not inside one`.
+0. `a photo command without a photo or a dot is refused and nothing is sent; a dot sends the selection`.
 2. `poflse ranks photo.flag.set first; pick ranks the pick word first; fs matches flag.set by segment start`.
 3. `a photo token matches only the open stack when one is open, else the collection, never another collection`.
 4. `a narrowed photo shows its thumbnail in the row and borders its tile; Enter is refused while two match`.
@@ -179,7 +186,7 @@ receipt, so the palette's check is advisory.
 **A (2 days).** Library: strip, grammar, commands + words, photo targets
 with thumbnail rows and the tile border, enabled greying, run. Tests 1–7, 9.
 **B (½–1 day).** Develop: first the focus check from §8 (and its fix if
-needed), then `paletteTargets()` from the context, test 8; confirm the
+needed), then `paletteTargets()` = the open photo, test 8; confirm the
 viewport reflow and the keys by eye on the real app. **C (later, JW).** Not typing
 the whole filename: a picker that shows the target space's thumbnails and
 lets you click one into the token — JW: "for now let's say you do type the
