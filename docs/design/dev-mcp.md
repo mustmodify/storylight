@@ -1,0 +1,164 @@
+# Dev tools as a separate program (`storylight-dev-mcp`)
+
+**Status:** plan v1, for the Code Reviewer. Nothing is built. Todo #525. JW (relayed
+by the Code Reviewer): "re: second instance, exactly. This is a separate app." and
+"yes let's do it."
+
+## 1. The problem
+
+The `dev_` MCP tools (todos, claims, build leases, status, schema claims) are served by the
+running Storylight app (`app/src-tauri/src/devtools.rs`, called from `mcp.rs`). So they are
+down whenever the app is closed, which includes every rebuild: exactly when a session wants
+a build lease. Today a session either waits or reads `.git/storylight-dev.sqlite` by hand and
+works without a lease (which has happened).
+
+## 2. Findings that shape the plan
+
+- `devtools.rs` is 2,567 lines: about 1,730 of store logic and about 830 of tests (25 tests).
+- The store logic does **not** need the photo catalog. `Catalog` is used only to read and
+  write one JSON row, `dev_settings` in the catalog's `meta` (`dev_mode`, `repo`,
+  `worktree_root`, `max_builds`), and for `enabled()` / `view()`.
+- Everything else is `rusqlite` + `serde_json` + running `git`. `open()` already does
+  WAL + `busy_timeout(5 s)`, and every check-then-write uses `BEGIN IMMEDIATE`
+  (`immediate()`), written for several sessions on one file.
+- The repo is already found with `git rev-parse --git-common-dir` (`resolve`), so a worktree
+  reaches main's store.
+- `TODO_MD` is `include_str!("../../../docs/old/TODO-2026-08-29.md")`, a one-time import on
+  the first open. The path changes when the code moves.
+- The relay (`crates/mcp-proxy`, `storylight-mcp`) is deliberately dependency-free
+  (`serde_json` only) and forwards to the app. It must stay that way, so it does not serve
+  these tools; a new binary does.
+- `.mcp.json` registers `target/debug/storylight-mcp.exe`, a **relative** path, so a session in
+  a worktree runs that worktree's own build (or none). A separate server launched from
+  `target/` would also be locked against rebuilding while sessions hold it (the relay has the
+  same issue; `scripts/build.ps1` stops it, #406).
+
+## 3. Design
+
+### 3.1 `crates/devtools` (library, no Tauri, no catalog)
+
+Moved out of `devtools.rs` unchanged: `open`, the schema and upgrades, every `dev_` tool, `call`,
+`overview`, `Args`, `parse_todo_md`, the 25 tests. The move is mechanical and its test is "the
+same 25 tests pass in the new crate".
+
+What changes:
+
+| Today | In the crate |
+|---|---|
+| `call(cat: &Catalog, name, args)` reads settings from the catalog | `call(ctx: &Ctx, name, args)`, `Ctx { paths: Paths, max_builds: u32 }` |
+| `DevSettings` in the catalog's `meta` | `max_builds` and `worktree_root` live in the dev store's own `meta` table (keys `max_builds`, `worktree_root`), so the server and the app read one source |
+| `resolve(&DevSettings)` falls back to the exe's checkout | `resolve_repo(start: &Path)` runs `git -C start rev-parse --path-format=absolute --git-common-dir`; `start` is the process's cwd, `--repo <dir>` or `STORYLIGHT_REPO` |
+| `dev_mode` gate inside `call` | no gate in the crate: finding a repo is the gate (4) |
+| `TODO_MD` path | `include_str!("../../../docs/old/TODO-2026-08-29.md")` from `crates/devtools/src` |
+
+The crate depends on `rusqlite`, `serde`, `serde_json`. Not on `storylight-catalog`.
+`rusqlite` is already a workspace dependency (bundled), so no new download.
+
+### 3.2 `storylight-dev-mcp` (binary, `crates/devtools/src/bin/` or `crates/dev-mcp`)
+
+MCP over stdio, newline-delimited JSON-RPC like the relay: `initialize`, `ping`,
+`notifications/initialized` (ignored), `tools/list`, `tools/call`. Tool schemas come from
+`crates/devtools/tools.json` (the `dev_` entries moved out of `crates/mcp-proxy/tools.json`),
+compiled in with `include_str!`. It opens the store per call, as the app does now (a tool call
+is one short transaction; per-call open keeps a long-lived server from holding the WAL).
+It exits when stdin closes. It never talks to the app, so app up or down makes no difference.
+
+A crate named `devtools` with a `[[bin]]` keeps the store, its tests and the server in one place; a
+separate `crates/dev-mcp` would only add a manifest. Recommendation: one crate, one bin.
+
+### 3.3 The app
+
+- Keeps the `<dev>` tab: `dev_overview` calls `storylight_devtools::overview(&paths, ...)`
+  (read-only as today, creates no file).
+- Keeps a `dev_mode` toggle in Settings > Advanced, but it now means only "show the `<dev>` tab".
+  Its `repo` and `worktree_root` fields stay (the tab needs to find the store); `max_builds` is
+  written through the crate into the store's `meta`.
+- Drops `devtools::call` from `mcp.rs` and the `dev` filter in `tools/list`.
+- `crates/mcp-proxy/tools.json` loses its `dev_` entries; the relay's fallback list and the app's
+  list no longer mention them. Nothing is served twice.
+
+### 3.4 Registration and the gate
+
+`.mcp.json` gets a second server, `storylight-dev`, so dev tool names become
+`mcp__storylight-dev__dev_list_todo` etc. (today `mcp__storylight__dev_list_todo`). The
+`dev_` prefix stays, so docs that say "`dev_create_claim`" stay true; only the client-side prefix
+changes. **Every running Claude session must restart once** to see the new server (Claude Code
+does not hot-add servers).
+
+Where the executable lives: a worktree's `target/debug` is the wrong place (relative path in a
+worktree, locked while running). Plan: `scripts/install-dev-mcp.ps1` copies the built exe to
+`%LOCALAPPDATA%\Storylight\bin\storylight-dev-mcp.exe`, and `.mcp.json` points at it with
+`${LOCALAPPDATA}` (to verify in phase 2 that Claude Code expands the variable in `command`;
+if not, the script writes an absolute path into a git-ignored `.mcp.local.json` or the user-level
+config). A rebuild of the app never touches that copy, so the tools stay up through app rebuilds,
+which is the point. `build.ps1`'s stop-the-relay loop keeps its single target, `storylight-mcp`.
+If the copy is locked when the script runs, it reports that and leaves the old one.
+**Why a copy, not a stop-list entry:** stopping the server before a build would take the tools
+away from every session for the length of the build, which is the failure this exists to remove;
+and a worktree's own `target/` is the wrong source for a path shared by all sessions. The cost is
+one explicit install step when the server itself changes (rare: the tool set changes, the store
+logic does not move often); `dev_` tool calls report the server's build stamp so a stale copy
+is visible.
+
+The old `dev_mode` gate disappears from the server: it starts, finds the repo from its cwd, and
+creates the store on first use. A cwd outside any git repo gives each call a clear error naming
+`--repo` and `STORYLIGHT_REPO`. The store is private to the repo's `.git`, so the gate bought nothing.
+
+### 3.5 Concurrency
+
+Already designed for it (WAL, 5 s busy timeout, `BEGIN IMMEDIATE` for check-then-write). New
+risk: many OS processes now open the file, not threads in one app. The two-process claim test
+in 5 shows it. Open per call stays; no process keeps a connection between calls.
+
+## 4. Phases (each stageable)
+
+1. **Extract.** `crates/devtools`; the app calls it; behaviour identical; the 25 tests move.
+   Gate: workspace tests green, ui-smoke green, the dev tab and the tools unchanged in the app.
+2. **The server.** Binary, `tools.json` move (both copies exist for this phase), integration
+   tests, startup measurement, install script. The app still serves the tools too.
+   Gate: tests in 5; the Code Reviewer's session talks to the new server.
+3. **Switch.** App drops `dev_` from its MCP surface and the relay's `tools.json`;
+   `.mcp.json` registers the server; docs; sessions restart. The Code Reviewer chooses the day
+   (every session restarts). Gate: no tool listed twice; a rebuild of the app with the app closed
+   leaves the dev tools answering.
+
+## 5. Tests (fail first) and measurements
+
+Written before the code, shown failing:
+
+1. **Crate**: `resolve_repo_finds_main_store_from_a_worktree` (a temp git repo with a worktree:
+   a call from the worktree and from main read the same file). Fails: no crate.
+2. **Server protocol** (`tests/server.rs`, spawns the built bin, no app, no catalog): `initialize`
+   returns the tool capability; `tools/list` names all 14 `dev_` tools; `dev_add_todo` then
+   `dev_list_todo` returns the todo; a call with a cwd outside any repo returns the `--repo`
+   error; EOF on stdin exits 0. Fails: no binary.
+3. **Two processes claim at once**: N=8 server processes, each `dev_create_claim` on the same
+   todo with its own agent name and branch (worktrees made in the temp repo). Exactly one
+   succeeds, seven get the "already claimed" refusal, none gets "database is locked", and a
+   second round of 8 build-lease requests with `max_builds = 1` ends with exactly one
+   `holding` and seven `waiting`. Run 20 times in a loop for flake detection.
+4. **App no longer serves them**: `tools/list` from the app contains no `dev_` name; a `dev_` call
+   to the app is "unknown tool". Fails until phase 3.
+5. **Startup time**: spawn to first `initialize` reply, 50 runs, p50 and p95, against the relay as
+   the baseline (the relay is the bar for "starts instantly"). Reported in the commit; target under
+   50 ms p95 (rusqlite bundled adds no startup work until the first call; the first call opens
+   and upgrades the store, measured separately).
+
+Docs updated in phase 3: `docs/app.md` "Developer mode", `CONTRIBUTING.md` section 2 (the new tool
+prefix, "tools work with the app closed", the install step), `docs/architecture/` if it names
+`devtools.rs`, and `crates/mcp-proxy` header comments that mention `dev_`.
+
+## 6. Questions
+
+Recommendations in bold; none blocks phase 1 and 2.
+
+- **Q1.** Server name `storylight-dev` (tools `mcp__storylight-dev__dev_*`)? **Yes.**
+- **Q2.** `dev_mode` in Settings keeps only the `<dev>` tab? **Yes.** (Or remove the setting and
+  show the tab whenever a repo is found. That makes the tab appear for anyone who runs the app
+  from a checkout, which is JW's case only.)
+- **Q3.** Who restarts sessions in phase 3, and when? **The Code Reviewer announces the day**; JW's
+  sleeping hours are a good one.
+- **Q4.** `.mcp.json` committed with `${LOCALAPPDATA}`: fine for a one-person repo? **Yes**; fallback
+  in 3.4 if the expansion is not supported.
+- **Q5.** The leases/claims/status in the store today carry over unchanged (same file, same schema).
+  No migration: the store's version stays 1 in phase 1 and 2.
