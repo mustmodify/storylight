@@ -250,10 +250,7 @@ fn centroid(sigs: &[Signature]) -> Signature {
 }
 
 fn sig_cache_dir() -> PathBuf {
-    let base = std::env::var("LOCALAPPDATA")
-        .or_else(|_| std::env::var("APPDATA"))
-        .unwrap_or_else(|_| ".".into());
-    PathBuf::from(base).join("Storylight").join("signatures")
+    storylight_ingest::localdata::local_data_dir().join("signatures")
 }
 
 /// A frame's signature, from an on-disk cache keyed by path+mtime+size. The
