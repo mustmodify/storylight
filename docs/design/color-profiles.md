@@ -122,7 +122,7 @@ DCP profile is not expressible.
 **Three things were confidently wrong before adversarial review**, all of which
 would have shipped looking plausible:
 
-1. `RawImage::xyz_to_cam` is vestigial in rawler 0.6.0 — never populated, so
+1. `RawImage::xyz_to_cam` is vestigial in rawler 0.8.0 — never populated, so
    `cam_to_xyz_normalized()` returns all-NaN for every camera, and a `!= 0.0`
    guard cannot catch NaN. Every pixel of every photo would have rendered as
    garbage.

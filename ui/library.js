@@ -14,9 +14,8 @@ const selectedGroupings = new Set();
 let groupingParams = { gap_secs: 120, max_distance: 22 };
 
 // Files in the open collection the decoder refused: lowercased FILENAME ->
-// reason. Populated per collection; empty for everything else. Lightroom's
-// HDR-merged DNGs are the common case — rawler 0.6 cannot read them at all,
-// so no thumbnail will ever appear and a bare placeholder just looks broken.
+// reason. Populated per collection; empty for everything else. No thumbnail
+// will ever appear for these, and a bare placeholder just looks broken.
 let undecodable = {};
 
 /// Plain-language explanation for a file we can't open, and an honest guess at
@@ -26,8 +25,8 @@ let undecodable = {};
 ///
 /// The two cases differ in who can fix them, which is the only part a user
 /// actually needs: our raw decoder is the weak link for camera files (rawler
-/// cannot read Lightroom's HDR-merged DNGs at all), whereas JPEG and PNG
-/// decoding is well-trodden, so a failure there really is a damaged file.
+/// cannot decode the pixels of Lightroom's JPEG XL HDR DNGs), whereas JPEG and
+/// PNG decoding is well-trodden, so a failure there really is a damaged file.
 function decodeExcuse(path) {
   const ext = String(path).split(".").pop().toLowerCase();
   const lines = ["I'm having trouble opening this file."];

@@ -25,13 +25,13 @@
 //!
 //! ## Two traps, both hit on the first attempt
 //!
-//! **`RawImage::xyz_to_cam` is vestigial in rawler 0.6.0.** It is declared
-//! (`rawimage.rs:221`, marked deprecated) but never populated from the camera
-//! database — the only writes are zero-initialisers. `cam_to_xyz_normalized()`
-//! therefore pseudo-inverts a zero matrix, divides by zero, and returns all
-//! NaN for every camera. A `!= 0.0` guard does not catch that, because NaN is
-//! never equal to anything. Read `color_matrix` instead, and validate with
-//! `is_finite`.
+//! **`RawImage::xyz_to_cam` is vestigial in rawler 0.8.0.**
+//! It is declared (`rawimage.rs:228`, marked deprecated) but never populated
+//! from the camera database — the only writes are zero-initialisers.
+//! `cam_to_xyz_normalized()` therefore pseudo-inverts a zero matrix, divides by
+//! zero, and returns all NaN for every camera. A `!= 0.0` guard does not catch
+//! that, because NaN is never equal to anything. Read `color_matrix` instead,
+//! and validate with `is_finite`.
 //!
 //! **`cam_to_xyz_normalized()` normalises to the wrong white.** It makes
 //! `xyz_to_cam * (1,1,1) = (1,1,1)` — XYZ (1,1,1) is illuminant E, not D65.

@@ -15,7 +15,7 @@ image = "0.25"
 imageproc = "0.25"
 ab_glyph = "0.2"
 kamadak-exif = "0.6"
-rawler = "0.6"
+rawler = "0.8"
 walkdir = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
