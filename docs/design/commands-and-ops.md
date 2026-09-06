@@ -398,9 +398,16 @@ what the request names changes.
 
 Why commands on the wire and not Ops: a sender (the UI, an MCP tool, a test)
 expresses *intent* at the user's level — "flag these", "rename this" — and
-the receiver decides what that means in catalog terms. That is where
-`enabled` is checked, the label is made, the journal is written and the Ops
-are produced, all in one place. If Ops travelled, a sender could bypass
+the receiver decides what that means in catalog terms. That is where the
+label is made, the journal is written and the Ops are produced, all in one
+place.
+
+`enabled` is checked **twice, from the one definition** (JW, 2026-09-05):
+the sender asks it first (through `command_list`, to show or grey out the
+option, or to tell an agent "not now" without a round trip), and the
+receiver runs it again on receipt, because the world can change between the
+question and the request and a sender can be wrong. The registry row is the
+single definition, so the two checks cannot disagree. If Ops travelled, a sender could bypass
 every one of those by sending a raw `SetFlag`; and the catalog's write
 vocabulary would become a public contract the UI has to track. Ops stay a
 Rust type inside the catalog crate.
