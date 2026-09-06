@@ -8,10 +8,9 @@ fn main() {
         Err(e) => println!("decode_file err: {e:?}"),
     }
     // 2) EXIF orientation via raw_metadata (what slcli/import uses)
-    let input = std::io::BufReader::new(std::fs::File::open(p).unwrap());
-    let mut rf = rawler::RawFile::new(p, input);
-    match rawler::get_decoder(&mut rf) {
-        Ok(dec) => match dec.raw_metadata(&mut rf, Default::default()) {
+    let rf = rawler::rawsource::RawSource::new(p).unwrap();
+    match rawler::get_decoder(&rf) {
+        Ok(dec) => match dec.raw_metadata(&rf, &Default::default()) {
             Ok(md) => println!("exif.orientation = {:?}", md.exif.orientation),
             Err(e) => println!("raw_metadata err: {e:?}"),
         },

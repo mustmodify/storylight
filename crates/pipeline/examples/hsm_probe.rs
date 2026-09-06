@@ -1,11 +1,10 @@
 //! Is Adobe Standard's ForwardMatrix deliberately tame, with the HueSatMap
 //! supplying the saturation? Dump the saturation scales to find out.
-use rawler::formats::tiff::{reader::TiffReader, GenericTiffReader, Value};
+use rawler::formats::tiff::{reader::TiffReader, Value};
 use rawler::tags::DngTag;
 fn main() -> anyhow::Result<()> {
     let p = std::env::args().nth(1).expect("usage: hsm_probe <dcp>");
-    let mut f = std::fs::File::open(&p)?;
-    let t = GenericTiffReader::new(&mut f, 0, 0, None, &[]).map_err(|e| anyhow::anyhow!("{e:?}"))?;
+    let t = storylight_pipeline::dcp::tiff_of(std::path::Path::new(&p))?;
     let ifd = t.root_ifd();
     let dims: Vec<u32> = match ifd.get_entry(DngTag::ProfileHueSatMapDims).map(|e| &e.value) {
         Some(Value::Long(v)) => v.clone(), _ => vec![],

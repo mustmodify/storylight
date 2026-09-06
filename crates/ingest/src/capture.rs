@@ -111,10 +111,9 @@ pub fn capture_offset(p: &Path) -> Option<String> {
     let _quiet = PanicQuiet::new();
     let owned = p.to_path_buf();
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
-        let file = fs::File::open(&owned).ok()?;
-        let mut rawfile = rawler::RawFile::new(&owned, std::io::BufReader::new(file));
-        let decoder = rawler::get_decoder(&mut rawfile).ok()?;
-        let meta = decoder.raw_metadata(&mut rawfile, Default::default()).ok()?;
+        let rawfile = rawler::rawsource::RawSource::new(&owned).ok()?;
+        let decoder = rawler::get_decoder(&rawfile).ok()?;
+        let meta = decoder.raw_metadata(&rawfile, &Default::default()).ok()?;
         meta.exif
             .offset_time_original
             .clone()
@@ -128,17 +127,15 @@ pub fn capture_offset(p: &Path) -> Option<String> {
 /// `rawler`: CR3 and the other raw containers.
 ///
 /// Wrapped in `catch_unwind` for the reason documented on `thumbnail_jpeg` —
-/// rawler 0.6 *panics* rather than returning `Err` on some real files (an
-/// in-camera HDR-merged DNG), and a panic here would take down whatever
-/// background pass is walking the library.
+/// rawler can *panic* rather than return `Err` on an unusual real file, and a
+/// panic here would take down whatever background pass is walking the library.
 fn capture_time_rawler(p: &Path) -> Option<i64> {
     let _quiet = PanicQuiet::new();
     let owned = p.to_path_buf();
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
-        let file = fs::File::open(&owned).ok()?;
-        let mut rawfile = rawler::RawFile::new(&owned, std::io::BufReader::new(file));
-        let decoder = rawler::get_decoder(&mut rawfile).ok()?;
-        let meta = decoder.raw_metadata(&mut rawfile, Default::default()).ok()?;
+        let rawfile = rawler::rawsource::RawSource::new(&owned).ok()?;
+        let decoder = rawler::get_decoder(&rawfile).ok()?;
+        let meta = decoder.raw_metadata(&rawfile, &Default::default()).ok()?;
         meta.exif.date_time_original.as_deref().and_then(parse_exif_datetime)
     }))
     .ok()
@@ -171,20 +168,32 @@ pub struct ExifFacts {
     /// (a quarter-turn portrait reports height > width), so `height > width`
     /// means portrait and the aspect is ready to use without re-consulting
     /// `orientation`. rawler's EXIF struct doesn't carry dimensions, so these come
-    /// from a `dummy` header decode (no pixel decode). Promoted to the
-    /// `photos.width`/`height` columns (v12).
+    /// from the header (a DNG's raw IFD, any other format's `dummy` decode), never
+    /// a pixel decode. Promoted to the `photos.width`/`height` columns (v12).
     pub width: Option<u32>,
     pub height: Option<u32>,
 }
 
-/// Read a raw's camera facts from its metadata alone — no pixel decode, so it's
-/// cheap enough for a background index pass. Raws only for now (the library is
-/// raws); a non-raw returns `None`. `catch_unwind`-guarded for the same reason
-/// as the other rawler calls here: rawler 0.6 can *panic* on an unusual file.
+/// A raw's sensor width and height without decoding its pixels. A DNG's size
+/// comes from its raw IFD, because rawler's DNG `raw_image` decodes every pixel
+/// whatever `dummy` says (about 268 MB of samples for an Enhanced-NR file).
+/// Every other decoder honours `dummy` and builds the geometry from the header.
+fn sensor_dims(decoder: &dyn rawler::decoders::Decoder, rawfile: &rawler::rawsource::RawSource) -> Option<(u32, u32)> {
+    use rawler::decoders::{FormatHint, WellKnownIFD};
+    use rawler::tags::TiffCommonTag;
+    if decoder.format_hint() == FormatHint::DNG {
+        let ifd = decoder.ifd(WellKnownIFD::Raw).ok()??;
+        let edge = |tag: TiffCommonTag| ifd.get_entry(tag)?.get_u32(0).ok().flatten();
+        Some((edge(TiffCommonTag::ImageWidth)?, edge(TiffCommonTag::ImageLength)?))
+    } else {
+        decoder.raw_image(rawfile, &Default::default(), true).ok().map(|r| (r.width as u32, r.height as u32))
+    }
+}
+
 /// A raw's metadata plus its display-oriented pixel dimensions, read from the
 /// header alone — the shared front half of [`read_exif`] and [`read_shot_info`].
-/// Raws only; `catch_unwind`-guarded because rawler 0.6 can *panic* on an
-/// unusual file.
+/// Raws only; `catch_unwind`-guarded because rawler can *panic* on an unusual
+/// file.
 fn raw_metadata(p: &Path) -> Option<(rawler::decoders::RawMetadata, Option<(u32, u32)>)> {
     if !is_raw_path(p) {
         return None;
@@ -199,19 +208,14 @@ fn raw_metadata(p: &Path) -> Option<(rawler::decoders::RawMetadata, Option<(u32,
     let _quiet = PanicQuiet::new();
     let owned = p.to_path_buf();
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
-        let file = fs::File::open(&owned).ok()?;
-        let mut rawfile = rawler::RawFile::new(&owned, std::io::BufReader::new(file));
-        let decoder = rawler::get_decoder(&mut rawfile).ok()?;
-        let meta = decoder.raw_metadata(&mut rawfile, Default::default()).ok()?;
-        // rawler's EXIF struct carries no dimensions, so read them from a `dummy`
-        // header decode — it builds the image geometry (width/height from the IFD)
-        // without decoding pixels, so it's cheap enough for this metadata pass.
-        // These are the raw sensor dimensions (always landscape); apply the EXIF
-        // orientation so a portrait frame reports height > width.
-        let dims = decoder
-            .raw_image(&mut rawfile, Default::default(), true)
-            .ok()
-            .map(|r| (r.width as u32, r.height as u32))
+        let rawfile = rawler::rawsource::RawSource::new(&owned).ok()?;
+        let decoder = rawler::get_decoder(&rawfile).ok()?;
+        let meta = decoder.raw_metadata(&rawfile, &Default::default()).ok()?;
+        // rawler's EXIF struct carries no dimensions, so read them from the
+        // header (see `sensor_dims`). These are the raw sensor dimensions (always
+        // landscape); apply the EXIF orientation so a portrait frame reports
+        // height > width.
+        let dims = sensor_dims(decoder.as_ref(), &rawfile)
             .filter(|&(w, h)| w > 0 && h > 0)
             .map(|(w, h)| if matches!(meta.exif.orientation, Some(5 | 6 | 7 | 8)) { (h, w) } else { (w, h) });
         Some((meta, dims))
@@ -220,6 +224,10 @@ fn raw_metadata(p: &Path) -> Option<(rawler::decoders::RawMetadata, Option<(u32,
     .flatten()
 }
 
+/// Read a raw's camera facts from its metadata alone — no pixel decode, so it's
+/// cheap enough for a background index pass. Raws only for now (the library is
+/// raws); a non-raw returns `None`. `catch_unwind`-guarded for the same reason
+/// as the other rawler calls here: rawler can *panic* on an unusual file.
 pub fn read_exif(p: &Path) -> Option<ExifFacts> {
     let (meta, dims) = raw_metadata(p)?;
     let ex = &meta.exif;
@@ -252,8 +260,9 @@ pub const SHOT_INFO_LABELS: [&str; 18] = [
 /// how the shot was taken, as ready-to-show (label, value) rows in a
 /// photographer's reading order. Only rows the file actually carries are
 /// returned — no "—" padding. Read live from the file's header (milliseconds;
-/// no pixel decode) rather than from the catalog's stored `ExifFacts`, because
-/// it shows more than the index needs to store. Raws only, like [`read_exif`].
+/// no pixel decode, a DNG's size comes from its IFD) rather than from the
+/// catalog's stored `ExifFacts`, because it shows more than the index needs to
+/// store. Raws only, like [`read_exif`].
 pub fn read_shot_info(p: &Path) -> Option<Vec<(String, String)>> {
     let (meta, dims) = raw_metadata(p)?;
     let ex = &meta.exif;
@@ -434,6 +443,51 @@ mod shot_info_tests {
         assert!(read_shot_info(&p).is_none());
         assert!(read_exif(&p).is_none());
         let _ = std::fs::remove_file(&p);
+    }
+
+    /// A DNG with one uncompressed 16-bit RGB image in its root IFD (the layout
+    /// of Lightroom's Enhanced-NR files), written with rawler's own writer.
+    /// `pixels_past_eof` points the pixel strip beyond the end of the file, so
+    /// decoding the pixels fails while the header stays readable.
+    fn write_tiny_dng(p: &Path, w: usize, h: usize, orientation: Option<u16>, pixels_past_eof: bool) {
+        use rawler::dng::{writer::DngWriter, DngCompression, DNG_VERSION_V1_4};
+        use rawler::tags::TiffCommonTag;
+        let file = std::io::BufWriter::new(std::fs::File::create(p).unwrap());
+        let mut dng = DngWriter::new(file, DNG_VERSION_V1_4).unwrap();
+        if let Some(o) = orientation {
+            dng.root_ifd_mut().add_tag(TiffCommonTag::Orientation, o);
+        }
+        let mut raw = dng.subframe_on_root(0);
+        raw.rgb_image_u16(&vec![1000u16; w * h * 3], w, h, DngCompression::Uncompressed, 1).unwrap();
+        if pixels_past_eof {
+            raw.ifd_mut().add_tag(TiffCommonTag::StripOffsets, &vec![0x4000_0000u32]);
+        }
+        raw.finalize().unwrap();
+        dng.close().unwrap();
+    }
+
+    /// A DNG's size comes from its raw IFD, not from decoding its pixels (rawler
+    /// 0.8 decodes them whatever `dummy` says: 268 MB for an Enhanced-NR file),
+    /// and the EXIF orientation still turns a portrait frame upright.
+    #[test]
+    fn a_dng_reports_its_size_without_decoding_its_pixels() {
+        let dir = std::env::temp_dir().join(format!("sl-a_dng_reports_its_size-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let landscape = dir.join("landscape.dng");
+        write_tiny_dng(&landscape, 6, 4, None, false);
+        let f = read_exif(&landscape).expect("a DNG has camera facts");
+        assert_eq!((f.width, f.height), (Some(6), Some(4)));
+
+        let portrait = dir.join("portrait.dng");
+        write_tiny_dng(&portrait, 6, 4, Some(6), true);
+        let f = read_exif(&portrait).expect("a DNG with an unreadable pixel strip still has camera facts");
+        assert_eq!((f.width, f.height), (Some(4), Some(6)), "sensor 6x4 turned by orientation 6");
+        let rows = read_shot_info(&portrait).expect("shot info");
+        assert!(rows.iter().any(|(k, v)| k == "Size" && v.starts_with("4 × 6")), "{rows:?}");
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

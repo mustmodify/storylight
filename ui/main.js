@@ -115,9 +115,10 @@ document.addEventListener(
   "error",
   (e) => {
     // A thumb:// load failed. Two cases, told apart by the file's extension:
-    //   - a format we don't support (DNG — rawler can't preview in-camera HDR
-    //     merges, and we don't claim DNG support): a labelled placeholder with a
-    //     tooltip that says so. Permanent, so it doesn't shimmer.
+    //   - a format we don't support (a DNG: Storylight does not claim DNG
+    //     support, and the pixels of Lightroom's JPEG XL HDR DNGs cannot be
+    //     decoded): a labelled placeholder with a tooltip that says so.
+    //     Permanent, so it doesn't shimmer.
     //   - anything else (an unplugged card, a transient 404): the neutral "?"
     //     card, which can still come good on a later re-render.
     // Either way keep the src — a 404 isn't cached, so a re-render retries.

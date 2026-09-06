@@ -38,14 +38,16 @@ frames. The camera's JPG and Photoshop or TIFF files are `Result` frames:
 already finished pictures, never merged again.
 
 **Files Storylight cannot read are pretended away.** Lightroom's merged
-`-HDR.dng` / `-Pano.dng` cannot be decoded (rawler 0.6 fails on them), so they
-are role `Ignored`: in no bracket, counted in no bracket's size, hidden in the
-stack view, never a stack's cover. When the decoder can read them they become
-ordinary `Result` frames; the one rule to remove is `is_unreadable_output` in
-brackets.rs. (JW, 2026-09-05: "unless you can read those images, storylight
-should pretend those don't exist.") Not done yet: the photo counts on stacks
-and collections still include them, and grouping still sees the files. The code says so
-in one place, `BracketTag::mergeable()`
+`-HDR.dng` / `-Pano.dng` cannot be decoded (rawler 0.8 reads their header and
+256 px thumbnail but fails on the JPEG XL half-float pixels Lightroom 14 and
+later writes), so they are role `Ignored`: in no bracket, counted in no
+bracket's size, hidden in the stack view, never a stack's cover. When the
+decoder can read them they become ordinary `Result` frames; the one rule to
+remove is `is_unreadable_output` in brackets.rs. (JW, 2026-09-05: "unless you
+can read those images, storylight should pretend those don't exist.") Not done
+yet: the photo counts on stacks and collections still include them, and
+grouping still sees the files. The code says so in one place,
+`BracketTag::mergeable()`
 ([brackets.rs](../../crates/library/src/brackets.rs)). Use it; do not
 re-derive it from file extensions. (JW: "obviously when merging the HDR, we
 should not try to merge the jpg or photoshop file.")
