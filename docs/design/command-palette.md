@@ -1,0 +1,235 @@
+# The command palette
+
+**Status:** v1.5 (2026-09-05; v1.4 plus JW: one-token values quoted only with spaces, and /search), planner, for the Code Reviewer and then a
+builder. Sequenced **after** @docs/design/commands-and-ops.md Phase B
+(#526): it uses `command_list` and `command_run` and nothing else from the
+registry. JW's decisions from the 2026-09-05 conversation are marked (JW).
+
+## 1. In plain English
+
+Press `/` anywhere that is not a text field, in Library or Develop. A strip
+opens across the top of the window, pushing the page down. Type; a list
+filters as you go; ↑/↓ or the mouse picks; Enter runs; Esc closes. The first
+word picks the command, by fuzzy match against both the command ids and a
+word list the palette keeps (`pick` is `photo.flag.set` with the value baked
+in; `poflse` finds `photo.flag.set` by letters in order). Later words are the
+value, if the command takes one, and the photo, if you name one; without a
+photo it acts on what is selected. A named photo is matched only among what
+is open — the open stack, else the open collection; in Develop, only the
+open photo — and the row shows its thumbnail so you can see you named the
+right one before pressing Enter. The selection is never an implicit target:
+`.` means "the current selection", and a command that acts on photos
+needs a photo or `.` (JW: otherwise you could easily pick the wrong thing).
+Commands that cannot run now stay in the list, greyed, with the reason.
+
+The palette does not steal keys: P, X, U and the rest keep working; the
+palette is how you reach everything else.
+
+## 2. Why a top strip and not a modal (JW)
+
+The Develop image is a native child window over the WebView; HTML cannot
+paint on top of it, so a centred modal would disappear behind the picture.
+The viewport's rectangle is set from a placeholder element through a
+`ResizeObserver` (`ui/develop.js` ~1079), so a strip that pushes the page
+down shrinks the image on its own — no Develop-specific code, nothing
+overlaps, one component in one place in both views. Cost: one viewport
+move/resize/render (~4.5 ms measured, CONTRIBUTING §6b). A sidebar was the
+alternative (JW); it would sit in a different place per view and the Develop
+right column is already full.
+
+**Top or bottom** (JW, 2026-09-05: "I typically see the command palette at
+the bottom but we can try top"): the reflow works at either edge, so the edge
+is one CSS class (`.palette.top` / `.palette.bottom`) and a Settings toggle,
+default **top**. At the bottom the input stays on the bottom row and the
+result list grows upward from it, vim-style, so the row nearest the input is
+the best match in both placements.
+
+## 3. Grammar
+
+```
+/ <command> [value] [photo]
+```
+
+- `<command>`: fuzzy over (a) registry ids from `command_list`
+  (`photo.flag.set`), (b) the palette's **word table** (§5). The best match
+  is pre-selected; ↑/↓ moves.
+- `[value]`: only when the matched command's schema has one required
+  parameter besides the target (`flag`, `name`, `rating`). Typed inline
+  (`/flag pi` → `pick` from the schema's enum) or picked from a second list
+  when Enter is pressed with the value missing. A free-text value (a name)
+  is **one token; quote it only if it has spaces** (JW, 2026-09-05):
+  `/name sunset .`, `/name "golden hour" .`. `/name golden hour .`
+  is refused with "quote a name that has spaces". Nothing else ever needs
+  quotes: `/name 5811 .` names the stack "5811", because the last token
+  is always the target.
+- `[photo]`: **always the last token**: either `.`, meaning the current
+  selection, or a token that fuzzy-matches a filename in the **target
+  space** (§4). More than one photo token is not supported in v1. For a
+  stack command (`name`, `cover`, `sort`) `.` means the open stack when
+  one is open, else the selected stacks.
+- **No implicit target** (JW, 2026-09-05): a command that acts on photos
+  with neither `.` nor a photo token is refused in the strip ("name a photo,
+  or `.` for the selection") and nothing is sent. Commands with no photo
+  parameter (`/undo`, `/sort rating`) take neither. `.` with nothing
+  selected shows the command's `enabled` reason ("nothing selected").
+
+Examples: `/pick .` · `/pick 5811` · `/poflse pick 5811` ·
+`/name "golden hour" .` (names the open stack; **Storylight never renames
+files**, and no palette word suggests it) · `/undo` · `/cover 5813 .`
+(sets the open stack's cover to photo 5813: the value is a photo, the
+target is the stack) · `/s 5811` (search). `/pick` and `/name sunset`
+alone are refused.
+
+### 3a. Search (JW, 2026-09-05: "I also want to be able to search through files")
+
+`/search <text>`, a palette word (not a registry command: finding a photo
+is navigation, the palette's own business). `/s 5811` reaches it by fuzzy
+match. The text matches filenames in the target space (§4), the same way a
+photo token does; the rows are photos with thumbnails. Enter scrolls to the
+photo and selects it (so `/s 5811` ⏎ `/pick .` ⏎ is a flow); Shift+Enter
+keeps the list. In Develop, Enter steps to the found photo (navigation, not
+an operation on another file). Chosen over the bare form `/1234` because a
+first token that is sometimes a command and sometimes a photo, decided by
+what happens to match (`/img` → `image.*` or `IMG_…`?), is the kind of
+ambiguity JW ruled out with the `.` rule.
+
+## 4. Target space (JW: "only an open collection or, if a stack is open, the open stack")
+
+| Where you are | Filenames matched |
+|---|---|
+| Library, no stack open | the open collection's photos (`groupings[].frames`) |
+| Library, a stack open | that stack's frames only (`openGrouping`) |
+| Develop | **the open photo only** (JW, 2026-09-05); `.` and its filename both name it, nothing else matches |
+| Home | no photo targets; commands only |
+
+Never another collection, never the whole catalog. The match runs over
+`filename` (and the stem without extension, so `5811` finds `_T1A5811.CR3`
+and the camera JPG `_T1A5814.JPG` is a different photo).
+
+**Confirmation** (JW: "highlight or put a border or have the image blink"):
+every photo candidate row shows the filename **with its thumbnail**
+(`thumbSrc`, cached) — this works in Develop too, where there is no grid.
+In Library, when the match has narrowed to one, its tile also gets a
+`.palette-target` border and is scrolled into view. If the photo is inside a
+collapsed stack, the **stack's tile** gets the border while typing; the
+stack is opened only when the token is accepted with Tab or Enter, never on
+a keystroke (review: opening and closing drawers as the match narrows and
+widens would reflow the grid under the strip). Enter is refused while more
+than one photo still matches (the strip says "2 photos match: …").
+
+**What "the selection" sends** (review): the palette passes the selection
+*as it is* and never expands it — in Library `.` sends `{ stacks: [keys of
+selectedGroupings], frames: [paths of frameSelection] }`, in Develop
+`{ frames: [the open photo] }`; a photo token sends `{ frames: [that path] }`. Whether a selected stack means all its
+frames (as flagging a rubber-banded stack does today) or its cover is the
+**command's** rule, applied in its `enabled` and `run`, so the palette, the
+keyboard and MCP get the same answer. Test 10 pins that the palette sends
+the selection verbatim.
+
+## 5. The word table (the palette's own aliases; the commands know nothing of it)
+
+`ui/palette-words.js`: `[{ words: ["pick"], command: "photo.flag.set", params: { flag: "pick" }, label: "Pick" }, …]`.
+Several words may point at one command; a word may carry a value. Starting
+set: pick, reject, unflag, flag; name (a stack's name; not "rename", which
+reads as a file rename and Storylight has none); cover; sort time, sort
+rating; keep; dissolve; reset drafts; undo, redo; open; close. Labels come
+from the registry row unless the word entry gives one. A test checks every
+entry's `command` is a registry id and its `params` validate against the
+command's schema.
+
+## 6. Matching and ranking
+
+One function, used for commands, words and filenames: lowercase both;
+score = exact (4) > prefix (3) > start of a word or dotted segment (2) >
+in-order subsequence (1) > no match. For ids, "word" means a dotted
+segment, so `fs` → `flag.set`. Ties: most recently run first (a per-machine
+list of the last 50 runs in `localStorage`), then alphabetical. Show at most
+8 rows; the strip says "+N more" when cut.
+
+## 7. Enabled, and running
+
+On every keystroke the palette asks `command_list { selection, screen }`
+(one Tauri call, debounced 50 ms, cached for the same selection) and reads
+each candidate's `enabled` reason. Disabled rows stay, greyed, with the
+reason in small text (JW's preference, confirmed: greyed, not hidden).
+Enter on a disabled row does nothing but flash the reason.
+
+Enter on an enabled row sends `command_run { id, params }` **and does not
+await it** (commands-and-ops §3.5b): the strip closes, the screen repaints
+from the fact, and the outcome subscription for that request id shows a
+failure as a toast if one comes. The receiver checks `enabled` again on
+receipt, so the palette's check is advisory.
+
+## 8. Keys and focus
+
+- `/` opens, when focus is not in an input, textarea or contenteditable and
+  no dialog is up. In Develop the same — **with one check first** (review):
+  after a click on the photo, keyboard focus may sit in the native viewport
+  window, not the WebView, and a keydown would never reach JS. The viewport
+  WNDPROC (`main.rs` `viewport_wndproc`) handles mouse messages only; it
+  already forwards the mouse back button as `viewport://mouse-back` for a
+  related reason. Develop's existing key handlers (`develop.js` ~1090 the R
+  key, ~1943 arrows/P/X/U) have the same exposure, so Phase B's first step
+  is a by-eye check on the real app: click the photo, press `/`, `→`, `P`.
+  If they reach JS, nothing to do. If not, the fix is one of: on
+  `WM_LBUTTONDOWN` hand focus back to the WebView (`SetFocus` on the
+  WebView2 child, found by class name under the main window), or forward
+  `WM_KEYDOWN`/`WM_CHAR` from the WNDPROC as `viewport://key` the way the
+  back button is. Prefer returning focus: it fixes every key at once and
+  keeps the keyboard in one place. Record the result in the PR.
+- Esc closes and restores focus to where it was; the page moves back up.
+- ↑/↓ move; Tab accepts the highlighted command and moves to the value or
+  photo; Enter runs; Shift+Enter runs and keeps the strip open with the
+  text cleared (repeat culling: `/pick 5811` ⏎ `/reject 5812` ⏎).
+- While the strip is open, the single-letter hotkeys are off (typing goes to
+  the strip); P/X/U work again the moment it closes.
+
+## 9. Files
+
+| File | Change |
+|---|---|
+| `ui/palette.js` (new) | the component: open/close, grammar, matching, rows, confirmation border, `command_list`/`command_run` calls, recent list |
+| `ui/palette-words.js` (new) | the word table |
+| `ui/index.html` | the strip's markup at the top of `body` and its CSS; `.palette-target` border |
+| `ui/main.js` | the `/` key hook (where the global keydown lives, ~340); dialog guard |
+| `ui/library.js` | `paletteTargets()` → the current target space; `markTarget(path)` (border + scroll + open stack) |
+| `ui/develop.js` | `paletteTargets()` returns the open photo only; nothing else — the viewport follows the page |
+| `app/src-tauri/src/commands/` | nothing new; `command_list` must accept `{selection, screen}` (it does per commands-and-ops §3.3) |
+
+## 10. Tests (ui-smoke, fail first)
+
+1. `slash opens the palette outside text fields and not inside one`.
+0. `a photo command without a photo or a dot is refused and nothing is sent; a dot sends the selection`.
+12. `a value is one token, quoted only when it has spaces; the target is the last token` (`/name sunset .`; `/name "golden hour" .`; `/name golden hour .` refused; `/name 5811 .` names the stack "5811").
+13. `/search and /s list matching photos with thumbnails in the target space; Enter scrolls to and selects; in Develop Enter steps to it`.
+2. `poflse ranks photo.flag.set first; pick ranks the pick word first; fs matches flag.set by segment start`.
+3. `a photo token matches only the open stack when one is open, else the collection, never another collection`.
+4. `a narrowed photo shows its thumbnail in the row and borders its tile; Enter is refused while two match`.
+5. `a disabled command is greyed with its reason and Enter does nothing`.
+6. `Enter sends command_run with the selection as target and does not await; a failed outcome shows a toast`.
+7. `Shift+Enter keeps the palette open with the text cleared`.
+8. `opening the palette in Develop shrinks the viewport placeholder and closing restores it` (assert on the placeholder's rect, not the native window).
+9. `every word-table entry names a registry id and its params validate against the schema`.
+10. `the palette sends the selection verbatim (stacks and frames) and never expands a stack into frames`.
+11. `a photo inside a collapsed stack borders the stack tile while typing and opens it only on Tab or Enter`.
+
+## 11. Phases
+
+**A (2 days).** Library: strip, grammar, commands + words, photo targets
+with thumbnail rows and the tile border, enabled greying, run. Tests 1–7, 9.
+**B (½–1 day).** Develop: first the focus check from §8 (and its fix if
+needed), then `paletteTargets()` = the open photo, test 8; confirm the
+viewport reflow and the keys by eye on the real app. **C (later, JW).** Not typing
+the whole filename: a picker that shows the target space's thumbnails and
+lets you click one into the token — JW: "for now let's say you do type the
+filename".
+
+## 12. For JW (recommendations in brackets)
+
+- **Q1.** Shift+Enter as "run and stay open" for repeat culling? [yes]
+- **Q2.** The recent-use list is per machine (`localStorage`), not in the
+  catalog? [yes; it is a convenience, not data]
+- **Q3.** Decided (JW): the target is the last token; a value is one token,
+  quoted only when it has spaces. Test 12.
+- **Q1/Q2.** Decided (JW): Shift+Enter runs and stays open; recent-use
+  ranking per machine.

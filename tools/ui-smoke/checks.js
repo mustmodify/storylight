@@ -204,6 +204,48 @@
     }
   });
 
+  // --- the drawer's S/M/L sizes and its resize bar (#513 WP0) ------------
+  // Review findings on the stack-view work: (a) for a small stack the fit
+  // height already exceeded the "large" tile edge, so S, M and L laid out
+  // identically; (b) dragging the resize bar while the drawer was full-height
+  // saved a height nobody could see (the `.full` class overrides it).
+  section("drawer sizes and resize", () => {
+    const loupe = document.createElement("div");
+    loupe.className = "stack-loupe";
+    loupe.style.cssText = "position:fixed;left:0;bottom:0;width:1200px;height:600px";
+    loupe.innerHTML = '<div class="loupe-resize"></div><div class="loupe-scroll" style="height:560px"><div class="frame-grid" style="width:1200px"></div></div>';
+    const grid = loupe.querySelector(".frame-grid");
+    for (let i = 0; i < 2; i++) {
+      const f = document.createElement("figure");
+      f.dataset.ar = "1.5";
+      grid.appendChild(f);
+    }
+    document.body.appendChild(loupe);
+    const sizeWas = loupeSize;
+    const heightOf = (s) => { loupeSize = s; layoutDrawer(); return parseInt(grid.children[0].style.height, 10); };
+    const lastKey = `${LOUPE_H_KEY}:last`;
+    let lastWas = null;
+    try { lastWas = localStorage.getItem(lastKey); localStorage.setItem(lastKey, "333"); } catch (e) {}
+    try {
+      const s = heightOf("s"), m = heightOf("m"), l = heightOf("l");
+      ok("a two-frame stack lays out S < M < L, not three identical sizes", s < m && m < l, `s=${s} m=${m} l=${l}`);
+      ok("...and L stays inside the drawer", l <= 560, `l=${l}`);
+
+      wireLoupeResize(loupe, "pile-x");
+      loupe.classList.add("full");
+      const bar = loupe.querySelector(".loupe-resize");
+      const ev = (type, y) => bar.dispatchEvent(new PointerEvent(type, { clientY: y, pointerId: 1, bubbles: true }));
+      ev("pointerdown", 100); ev("pointermove", 400); ev("pointerup", 400);
+      let saved = null;
+      try { saved = localStorage.getItem(lastKey); } catch (e) { saved = "333"; }
+      ok("dragging the resize bar while full-height saves nothing", saved === "333", `saved=${saved}`);
+    } finally {
+      loupeSize = sizeWas;
+      try { if (lastWas == null) localStorage.removeItem(lastKey); else localStorage.setItem(lastKey, lastWas); localStorage.removeItem(`${LOUPE_H_KEY}:pile-x`); } catch (e) {}
+      loupe.remove();
+    }
+  });
+
   // --- the dots ---------------------------------------------------------
   section("dots", () => {
     applyDevelop(null); // everything at defaults
