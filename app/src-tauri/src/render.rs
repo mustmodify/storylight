@@ -33,6 +33,7 @@
 //! sending: a sent move from another thread hangs while the window thread is
 //! busy (examples/thread_probe.rs).
 
+use std::sync::atomic::AtomicU32;
 use std::sync::atomic::Ordering::{Relaxed, SeqCst};
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::time::{Duration, Instant};
@@ -41,6 +42,17 @@ use storylight_pipeline::{Decoded, HistogramData, LoadStats, Pane, Viewport};
 use tokio::sync::oneshot;
 
 use crate::{applog, apply_edit, DevelopEdit, CROP_TOOL_ACTIVE, OPEN_GEN, SUPERSEDED, VIEWPORT_CURSOR};
+
+/// The most pixels a texture of the GPU may have along a side, as the viewport
+/// reported it when it was made (16384 until there is one, what a DX12 adapter
+/// gives). The decode runs off this thread and has no viewport, but must shrink
+/// a non-raw that is wider than this ([`Viewport::decode_rgb_image`]).
+static MAX_TEXTURE_SIDE: AtomicU32 = AtomicU32::new(16384);
+
+/// See [`MAX_TEXTURE_SIDE`].
+pub fn max_texture_side() -> u32 {
+    MAX_TEXTURE_SIDE.load(Relaxed)
+}
 
 /// A render is milliseconds and an open's GPU half ~100 ms. An answer this
 /// late is logged and still waited for (a first shader compile, or a software
@@ -222,6 +234,7 @@ pub fn spawn_viewport(hwnd: isize, app: tauri::AppHandle) -> Render<Viewport> {
     spawn(move |w, h| {
         let t = Instant::now();
         let v = Viewport::new(hwnd, w, h)?;
+        MAX_TEXTURE_SIDE.store(v.max_texture_side(), Relaxed);
         applog::sys(&format!("GPU adapter: {}", v.adapter_info));
         if v.is_software {
             applog::warn("perf", "GPU is a software/CPU adapter — the develop pipeline will be slow");

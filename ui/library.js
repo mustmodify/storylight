@@ -3518,7 +3518,8 @@ async function loadDevelopPhoto(path) {
     slog(`open ${path.split(/[\\/]/).pop()}: picture ready after ${(performance.now() - t0).toFixed(0)} ms`);
     // (The filename is in the Info card and the window title — renderDevelopNav.)
     statsEl.textContent =
-      `Image: ${res.width}×${res.height} (half-res preview)\nDecode: ${res.decode_ms.toFixed(0)} ms`;
+      `Image: ${res.width}×${res.height} (half-res preview)\nDecode: ${res.decode_ms.toFixed(0)} ms` +
+      (res.notice ? `\n${res.notice}` : "");
     refreshHistogram();
     prefetchNeighbors(); // decode-ahead prev/next so stepping is instant (#128)
   } catch (e) {

@@ -1348,3 +1348,51 @@ main. What was built, and where it differs from the ask:
   the section; land branches directly as before.
 - **Dev tools**: no new tools. A staging run is one build lease (no claim:
   claims are for `wt/` branches); `max concurrent builds` stays 1.
+
+## 2026-09-05 - non-raw images: 16 bits, wide files, size caps (todos 2, for JW)
+
+Todos #334, #347 and #337. Calls 1 and 2 below are listed on #334 as JW's. As
+of 2026-09-05 no ruling of his, relayed or direct, is on the todos, the status
+board or the chat, so they are built the way the planner session recommended
+(its plan review on #334), which keeps Develop working for these files until he
+rules. Each says what reversing it takes.
+
+- **A non-raw wider than the GPU's texture limit is shrunk to it, with a
+  notice; it is not refused** (call 1). Why: a stitched panorama over 16384 px
+  that cannot be opened at all is worse than one shown a little smaller. The
+  shrink is a Triangle resize in the file's own depth, on the decode thread
+  (not the render thread); the file's own size is still reported, so a crop
+  stays in the file's coordinates; and the stats line at the foot of the
+  Develop panel says "shown at 16384 px, the GPU limit". A raw wider than the
+  limit is still refused (`Open failed: … is too wide for this GPU`): a Bayer
+  plane cannot be resampled. Reverse (refuse instead): in `decode_rgb_image`
+  (`crates/pipeline/src/lib.rs`) replace the `resize_exact` block with
+  `bail!("{full_w}x{full_h} is too wide for this GPU (limit {max_side})")`;
+  delete `shrink_notice` and `OpenResult.notice` in
+  `app/src-tauri/src/main.rs` and the `res.notice` line in `loadDevelopPhoto`
+  (`ui/library.js`); fix the shrink sentences in `docs/app.md` (Non-raw files)
+  and `docs/architecture/pipeline.md`; drop the shrink assertions in
+  `the_decode_keeps_the_depth_and_shrinks_to_fit` and
+  `a_non_raw_wider_than_the_gpu_opens_without_losing_the_viewport`, and the
+  test `only_a_shrunk_non_raw_gets_a_notice`.
+- **Every non-raw is taken as sRGB: embedded colour profiles (ICC) are
+  ignored, and a float TIFF is clamped to 0..1** (call 2). Why: honouring a
+  profile needs a colour-management crate and is a feature of its own, not
+  started; real 16-bit TIFF exports are often ProPhoto or AdobeRGB and will
+  look desaturated until then (an 8-bit file always did). Clamping opens an
+  HDR float TIFF, with whatever is above 1.0 lost, rather than refusing it.
+  Reverse (refuse float files): in `decode_rgb_image`, bail on the float
+  colour types (`Rgb32F`, `Rgba32F`) before the `into_rgba16()` branch, which
+  is what clamps them; and drop "a float TIFF is clamped to 0..1" from
+  `docs/app.md` (Non-raw files) and the `Samples::Rgba16` doc.
+- **Size caps on a non-raw decode** (the numbers are the builder's, not
+  JW's). A file whose header says it would decode to over 1 GiB (width x
+  height x the bytes a pixel of its colour type) is refused ("40000x40000 is
+  too large to open"), and the codecs run under an allocation limit of 1.5 GiB,
+  half as much again, for what they hold beside the pixels (a PNG's inflated
+  profile, a TIFF strip). Why: the `image` crate's default limit (512 MiB)
+  would refuse a big panorama before our own check could say why, and no limit
+  would let a poisoned file allocate until the process aborts, which
+  `catch_unwind` cannot catch. 1 GiB holds a 45 MP 16-bit TIFF (360 MB) with
+  room to spare. Reverse: change `Viewport::MAX_DECODE_BYTES`
+  (`crates/pipeline/src/lib.rs`); the half-again is in `open_decoder`.

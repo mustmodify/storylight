@@ -43,9 +43,10 @@ struct AppState {
 /// Decode-ahead cache (#128): the CPU-decoded frames near the one on screen (a
 /// raw's Bayer plane, a JPEG/TIFF/PNG's pixels), so opening a prefetched frame
 /// (arrow-stepping through a pile, mainly) skips the decode and only pays the
-/// GPU upload. An entry is ~93 MB for a 45 MP raw and 180 MB for a 45 MP JPEG,
-/// so the cache is bounded by bytes ([`DECODE_CACHE_BYTES`]) and cleared on
-/// leaving Develop. LRU: the back of `entries` is most-recently used.
+/// GPU upload. An entry is ~93 MB for a 45 MP raw, 180 MB for a 45 MP JPEG and
+/// 360 MB for a 45 MP 16-bit TIFF, so the cache is bounded by bytes
+/// ([`DECODE_CACHE_BYTES`]) and cleared on leaving Develop. LRU: the back of
+/// `entries` is most-recently used.
 struct DecodeCache {
     entries: Vec<(String, storylight_pipeline::Decoded)>,
     inflight: std::collections::HashSet<String>,
@@ -55,8 +56,8 @@ struct DecodeCache {
 }
 
 /// What the cache may hold: three 45 MP raws (prev / current / next), or a 45 MP
-/// JPEG and one raw. Small enough to stay a good neighbour to a RAM-limited
-/// machine.
+/// JPEG and one raw; a 45 MP 16-bit TIFF is over it alone and stays by itself.
+/// Small enough to stay a good neighbour to a RAM-limited machine.
 const DECODE_CACHE_BYTES: usize = 320 * 1024 * 1024;
 
 impl DecodeCache {
@@ -146,7 +147,8 @@ fn decodes_as_raw(p: &std::path::Path) -> bool {
 /// through `Viewport::decode_raw` (with `profile`), anything else (a phone JPEG,
 /// an exported TIFF/PNG) through `Viewport::decode_rgb_image` with the EXIF
 /// orientation the grid uses (`ingest::orientation_of`; rawler reads none from
-/// a JPEG). A finished image has no colour profile, so `profile` is moot for it.
+/// a JPEG), shrunk to the GPU's texture limit if it is wider. A finished image
+/// has no colour profile, so `profile` is moot for it.
 /// A raw extension without a raw header is refused here, before anything reads
 /// it: `orientation_of` would hand it to rawler, which on a zeroed header reads
 /// bogus dimensions and allocates gigabytes (#127).
@@ -160,7 +162,7 @@ fn decode_guarded(path: &str, profile: Option<&str>) -> Result<storylight_pipeli
         } else if storylight_ingest::is_raw_path(&p) {
             anyhow::bail!("unrecognizable or corrupt raw header: {}", p.display())
         } else {
-            Viewport::decode_rgb_image(&p, storylight_ingest::orientation_of(&p))
+            Viewport::decode_rgb_image(&p, storylight_ingest::orientation_of(&p), render::max_texture_side())
                 .map(|d| Decoded::Image(std::sync::Arc::new(d)))
         }
     };
@@ -478,6 +480,10 @@ struct OpenResult {
     /// Decoded from a raw. The UI's sharpening and colour noise reduction
     /// defaults depend on it (Lightroom's for a raw, 0 otherwise; `per_file`).
     is_raw: bool,
+    /// A line for the stats at the foot of the Develop panel, when the open did
+    /// less than the file asked: a non-raw wider than the GPU takes is shown
+    /// shrunk.
+    notice: Option<String>,
 }
 
 /// The Info tab's Technical card: how the shot was taken (aperture, shutter,
@@ -802,8 +808,8 @@ async fn open_image(
     let ms = start.elapsed().as_secs_f64() * 1000.0;
     applog::perf(&format!("decode {}", applog::base(&path)), stats.decode_ms as f64, 1200.0);
     applog::perf("profile resolve (dcp)", stats.profile_ms as f64, 200.0);
-    // A non-raw's upload includes its sRGB-to-linear convert, done on the
-    // render thread.
+    // A non-raw's upload includes submitting its sRGB-to-linear convert, a GPU
+    // pass; the wait for the GPU to finish it is in the mipgen time.
     applog::perf(if is_raw { "bayer upload" } else { "image convert + upload" }, stats.upload_ms as f64, 150.0);
     applog::perf("gpu demosaic (half)", stats.demosaic_ms as f64, 100.0);
     applog::perf("blur pyramid (mipgen)", stats.mipgen_ms as f64, 60.0);
@@ -835,7 +841,15 @@ async fn open_image(
         profiles_pending: stats.profiles_pending,
         camera_model: stats.camera_model.clone(),
         is_raw,
+        notice: shrink_notice(is_raw, width, height, stats.full_width, stats.full_height),
     })
+}
+
+/// The line for a non-raw that was shrunk to fit the GPU's texture limit, which
+/// is the case when the texture is smaller than the file (a raw's is half of
+/// the sensor's by design). None otherwise.
+fn shrink_notice(is_raw: bool, w: u32, h: u32, full_w: u32, full_h: u32) -> Option<String> {
+    (!is_raw && (w, h) != (full_w, full_h)).then(|| format!("shown at {} px, the GPU limit", w.max(h)))
 }
 
 /// The Develop view's shape, from an open's stats: the display aspect and the
@@ -2121,6 +2135,8 @@ mod decode_cache_tests {
                 samples: Samples::Rgba8(vec![0; bytes]),
                 w: 1,
                 h: 1,
+                full_w: 1,
+                full_h: 1,
                 orientation: 1,
                 decode_ms: 0.0,
             }))
@@ -2322,6 +2338,16 @@ mod tests {
         }
         // A raw: the aspect is the half-size plane's, the full size is the sensor's.
         assert_eq!(display_shape(4096, 2731, 8192, 5464, 6), (2731.0 / 4096.0, 5464, 8192));
+    }
+
+    /// Only a non-raw shown smaller than its file says so: that is a shrink to the
+    /// GPU's limit. A raw's working texture is half the sensor by design.
+    #[test]
+    fn only_a_shrunk_non_raw_gets_a_notice() {
+        use super::shrink_notice;
+        assert_eq!(shrink_notice(false, 16384, 4915, 20000, 6000).as_deref(), Some("shown at 16384 px, the GPU limit"));
+        assert_eq!(shrink_notice(false, 16, 8, 16, 8), None, "a non-raw shown whole");
+        assert_eq!(shrink_notice(true, 4096, 2731, 8192, 5464), None, "a raw is half-size on purpose");
     }
 
     /// An open that waited for a permit and was overtaken meanwhile never starts
