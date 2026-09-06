@@ -800,10 +800,10 @@ mod tests {
     }
 
     /// Held by every test that opens a photo: they share the global OPEN_GEN,
-    /// and one bumping it would supersede another's open.
+    /// and one bumping it would supersede another's open. The lock is the
+    /// crate's, as main.rs's open tests bump it too.
     fn gen_lock() -> std::sync::MutexGuard<'static, ()> {
-        static LOCK: Mutex<()> = Mutex::new(());
-        LOCK.lock().unwrap_or_else(|e| e.into_inner())
+        crate::open_gen_lock()
     }
 
     fn after_backoff() {

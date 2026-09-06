@@ -1141,9 +1141,20 @@ fn jpeg_size(bytes: &[u8]) -> Option<(u32, u32)> {
     image::ImageReader::with_format(std::io::Cursor::new(bytes), image::ImageFormat::Jpeg).into_dimensions().ok()
 }
 
+/// Does the catalog hold a Develop edit for this source photo that changes its
+/// picture? The edit is keyed by the source file's path, whatever its spelling.
+fn has_develop_edit(cat: &Catalog, src: &std::path::Path) -> bool {
+    match cat.develop_get(&src.to_string_lossy()) {
+        Ok(Some((params, _))) => crate::mutations::develop::is_edited(&params, crate::decodes_as_raw(src)),
+        _ => false,
+    }
+}
+
 /// Export named frames as oriented JPEGs at a chosen long edge into a directory,
 /// returning the written paths. A frame whose source is smaller than the long
-/// edge is written at its own size (never enlarged) and named in the reply. The
+/// edge is written at its own size (never enlarged) and named in the reply. So
+/// is a written frame whose source has a stored Develop edit: the export is the
+/// camera's own rendition, so the reply says the edit was not applied. The
 /// one RPC-shaped tool here: "render at this size" has no resource behind it.
 /// Writes files (never the catalog), so it keeps the server's catalog-read-only
 /// stance; the decode is `storylight_ingest`'s embedded-preview path (nothing is
@@ -1203,6 +1214,7 @@ fn render_frames(
 
     let mut written: Vec<(String, usize)> = Vec::new();
     let mut not_enlarged: Vec<(String, u32, u32)> = Vec::new();
+    let mut edited: Vec<String> = Vec::new();
     let mut failed: Vec<(String, String)> = Vec::new();
     for name in to_render {
         let Some(src) = frame_file(&dir, name) else {
@@ -1220,6 +1232,9 @@ fn render_frames(
                         written.push((dest.to_string_lossy().into_owned(), bytes.len()));
                         if let Some((w, h)) = jpeg_size(&bytes).filter(|&(w, h)| w.max(h) < long_edge) {
                             not_enlarged.push((name.clone(), w, h));
+                        }
+                        if has_develop_edit(cat, &src) {
+                            edited.push(name.clone());
                         }
                     }
                     Err(e) => failed.push((name.clone(), format!("write failed: {e}"))),
@@ -1266,6 +1281,15 @@ fn render_frames(
         }
         out_txt.push('\n');
         out_txt.push_str(&grade_histogram("Acceptability of the requested frames", &scores));
+    }
+    if !edited.is_empty() {
+        out_txt.push_str(&format!(
+            "\n{} of these {} frames have Develop edits that were not applied: {} \
+             (render_frames exports the camera's own rendition; an export that applies the edits is todo #84).\n",
+            edited.len(),
+            written.len(),
+            edited.join(", ")
+        ));
     }
     Ok(text_reply(out_txt))
 }
@@ -1817,7 +1841,7 @@ mod tests {
         let out = root.join("elsewhere");
         std::fs::create_dir_all(&coll).unwrap();
         std::fs::create_dir_all(&out).unwrap();
-        std::env::set_var("LOCALAPPDATA", root.join("cache"));
+        let _cache = storylight_ingest::localdata::redirect_local_data(root.join("cache"));
         let pic = |v: u8| image::RgbImage::from_fn(64, 48, |x, y| image::Rgb([v, (x * 3) as u8, (y * 4) as u8]));
         pic(10).save(coll.join("a.jpg")).unwrap(); // a JPEG original
         pic(20).save(coll.join("a.png")).unwrap(); // same stem
@@ -1872,7 +1896,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
         let coll = root.join("shoot");
         std::fs::create_dir_all(&coll).unwrap();
-        std::env::set_var("LOCALAPPDATA", root.join("cache"));
+        let _cache = storylight_ingest::localdata::redirect_local_data(root.join("cache"));
         let pic = |w: u32, h: u32| image::RgbImage::from_fn(w, h, |x, y| image::Rgb([(x % 251) as u8, (y % 241) as u8, 90]));
         pic(120, 80).save(coll.join("small.png")).unwrap();
         pic(512, 200).save(coll.join("big.png")).unwrap();
@@ -1905,6 +1929,99 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    /// render_frames writes the camera's rendition, so the reply names the
+    /// frames it wrote whose stored Develop edit would have changed the
+    /// picture: an unedited frame, a row holding only the panel's defaults and
+    /// a frame that was not written are not named, and with none to name the
+    /// reply says nothing about it.
+    #[test]
+    fn render_frames_names_the_written_frames_whose_develop_edits_it_did_not_apply() {
+        let root = std::env::temp_dir().join(format!("sl-mcp-render-edited-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let coll = root.join("Shoot");
+        std::fs::create_dir_all(&coll).unwrap();
+        let pic = |v: u8| image::RgbImage::from_fn(64, 48, |x, y| image::Rgb([v, (x * 3) as u8, (y * 4) as u8]));
+        for (i, f) in ["plain.png", "edited.png", "cropped.png", "defaults.png"].iter().enumerate() {
+            pic(40 * i as u8).save(coll.join(f)).unwrap();
+        }
+        std::fs::write(coll.join("broken.png"), b"not an image").unwrap();
+
+        let cat = Arc::new(Catalog::open_at(&root.join("t.slcat"), None, None).unwrap().0);
+        cat.collection_add(&pathkey::canon_keep_case(&coll.to_string_lossy()), "Shoot", "registered").unwrap();
+        let (cid, ..) = cat.collections_with_ids().unwrap().into_iter().next().unwrap();
+        let ctx = McpCtx { catalog: cat.clone(), screen: Default::default() };
+        // Stored the way Develop does, under whatever spelling of the path.
+        let save = |file: &str, edit: Value| {
+            let spelled = coll.join(file).to_string_lossy().replace('\\', "/").to_ascii_uppercase();
+            cat.develop_set(&spelled, &edit.to_string()).unwrap();
+        };
+        save("edited.png", json!({"exposure": 0.5}));
+        save("cropped.png", json!({"crop_left": 0.1}));
+        save("broken.png", json!({"exposure": 0.5}));
+        // The whole panel at its resting values, as Develop saves it for an untouched PNG.
+        save(
+            "defaults.png",
+            json!({"exposure": 0, "vignette_midpoint": 50, "vignette_feather": 50, "grain_size": 25,
+                   "sharpen_amount": 0, "sharpen_radius": 1, "noise_color": 0, "crop_left": 0,
+                   "flip_h": false, "rotate_quarters": 0, "profile": null}),
+        );
+        let warning = |files: Value, out: &str| {
+            let dir = root.join(out);
+            let (t, e) = call(&ctx, "render_frames", json!({"collection_id": cid, "filenames": files, "out_dir": dir.to_string_lossy()}));
+            assert!(!e, "{t}");
+            t.lines().find(|l| l.contains("Develop edits")).map(str::to_string)
+        };
+
+        let w = warning(json!(["plain.png", "edited.png"]), "one-of-two").expect("the edited frame is named");
+        assert!(w.starts_with("1 of these 2 frames have Develop edits that were not applied: edited.png"), "{w}");
+        assert!(!w.contains("plain.png"), "the unedited frame is not named: {w}");
+        assert!(w.contains("#84"), "the line says where the export that applies edits is tracked: {w}");
+
+        let w = warning(json!(["cropped.png"]), "crop-only").expect("a crop alone is an edit");
+        assert!(w.starts_with("1 of these 1 frames have Develop edits that were not applied: cropped.png"), "{w}");
+
+        let w = warning(json!(["plain.png", "defaults.png", "broken.png", "cropped.png"]), "mixed").expect("one is named");
+        assert!(w.contains("1 of these 3 frames") && w.contains("cropped.png"), "only frames that were written are counted: {w}");
+        assert!(!w.contains("broken.png") && !w.contains("defaults.png"), "a frame that failed, or only had default values, is not named: {w}");
+
+        assert_eq!(warning(json!(["plain.png", "defaults.png", "broken.png"]), "none"), None, "nothing edited, so the reply is silent about it");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Whether a stored edit counts depends on what the file is, and
+    /// has_develop_edit reads that from the file: a raw opened in Develop and
+    /// saved untouched stores its own Detail defaults (40 sharpening, 25 colour
+    /// noise reduction), which are no edit on a raw and are one on any other
+    /// file; switching a raw's sharpening off is an edit.
+    #[test]
+    fn has_develop_edit_reads_a_raws_detail_defaults_from_the_file() {
+        let root = std::env::temp_dir().join(format!("sl-mcp-has-develop-edit-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let (raw, png) = (root.join("a.cr3"), root.join("b.png"));
+        std::fs::write(&raw, b"\0\0\0\x18ftypcrx \0\0\0\x01").unwrap();
+        image::RgbImage::new(8, 8).save(&png).unwrap();
+        let cat = Catalog::open_at(&root.join("t.slcat"), None, None).unwrap().0;
+        let store = |file: &std::path::Path, row: Value| cat.develop_set(&file.to_string_lossy(), &row.to_string()).unwrap();
+        // The whole panel, as Develop saves it for a photo whose sliders were not touched.
+        let panel = |sharpen: f64, color: f64| {
+            json!({"exposure": 0, "vignette_midpoint": 50, "vignette_feather": 50, "grain_size": 25,
+                   "sharpen_amount": sharpen, "sharpen_radius": 1, "noise_color": color,
+                   "crop_left": 0, "flip_h": false, "rotate_quarters": 0, "profile": null})
+        };
+
+        store(&raw, panel(40.0, 25.0));
+        store(&png, panel(40.0, 25.0));
+        assert!(!has_develop_edit(&cat, &raw), "a raw's Detail defaults are no edit on a raw");
+        assert!(has_develop_edit(&cat, &png), "the same values are an edit on a file that is not a raw");
+
+        store(&raw, json!({"exposure": 0.5}));
+        assert!(has_develop_edit(&cat, &raw), "exposure is an edit on a raw");
+        store(&raw, panel(0.0, 0.0));
+        assert!(has_develop_edit(&cat, &raw), "switching a raw's sharpening and colour noise reduction off is an edit");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     /// Flags are found whatever the spelling of the frame's path: separators,
     /// case, a sheet that mixes folders.
     #[test]
@@ -1913,7 +2030,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
         let coll = root.join("Shoot");
         std::fs::create_dir_all(&coll).unwrap();
-        std::env::set_var("LOCALAPPDATA", root.join("cache"));
+        let cache = storylight_ingest::localdata::redirect_local_data(root.join("cache"));
         for (f, v) in [("A.png", 90u8), ("b.png", 140)] {
             image::RgbImage::from_fn(64, 48, |x, y| image::Rgb([v, (x * 3) as u8, (y * 4) as u8])).save(coll.join(f)).unwrap();
         }
@@ -1940,6 +2057,7 @@ mod tests {
         let dir = coll.to_string_lossy().into_owned();
         let paths: Vec<String> = ["A.png", "b.png"].iter().map(|f| format!("{dir}/{f}")).collect();
         assert_eq!(sheet_flags(&cat, &paths), vec![1, -1], "the sheet reads each frame's flag");
+        cache.assert_cached_only_here();
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -1953,7 +2071,7 @@ mod tests {
         let coll = root.join("shoot");
         std::fs::create_dir_all(&coll).unwrap();
         // The analysis cache goes to a throwaway folder, never the app's.
-        std::env::set_var("LOCALAPPDATA", root.join("cache"));
+        let cache = storylight_ingest::localdata::redirect_local_data(root.join("cache"));
         // A white block over a quarter of the frame, on mid grey.
         image::RgbImage::from_fn(800, 600, |x, y| if x < 400 && y < 300 { image::Rgb([255, 255, 255]) } else { image::Rgb([90, 90, 90]) })
             .save(coll.join("a.png"))
@@ -1981,10 +2099,9 @@ mod tests {
         let (_, e) = call(&ctx, "get_frame_analysis", json!({"collection_id": cid, "filenames": []}));
         assert!(e, "no filenames is a tool error");
 
-        // Run here, not as its own #[test]: it needs the analysis cache pointed
-        // at this test's folder, and LOCALAPPDATA is process-global.
         analysis_and_search_agree_on_a_frames_tags(&ctx, &coll, &cid);
 
+        cache.assert_cached_only_here();
         drop(ctx);
         let _ = std::fs::remove_dir_all(&root);
     }

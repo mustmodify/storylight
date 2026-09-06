@@ -1,0 +1,179 @@
+//! Where Storylight keeps its per-user, rebuildable state (the thumbnail,
+//! analysis and signature caches, the logs): `%LOCALAPPDATA%\Storylight`.
+//!
+//! The thumbnail, analysis and signature caches and the logs ask
+//! [`local_data_dir`]. The profile index (`dcp-index.tsv`, in
+//! `crates/pipeline/src/dcp.rs`) reads the variables itself, so a test that
+//! reaches it still writes the real folder. A test whose code writes a cache
+//! that asks calls [`redirect_local_data`] first, so what it caches lands in
+//! its own temp folder and never in the real caches.
+
+use std::path::{Path, PathBuf};
+use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
+
+/// The folder a test sent [`local_data_dir`] to, while one holds a redirect.
+/// Process-wide, not thread-local: what a test starts runs on rayon pools,
+/// `spawn_blocking` threads and the async runtime, and each of them must see
+/// the folder the test's own thread sees.
+static REDIRECT: Mutex<Option<PathBuf>> = Mutex::new(None);
+
+/// Signalled when a redirect ends, for the tests waiting for their turn.
+static ENDED: Condvar = Condvar::new();
+
+fn redirect() -> MutexGuard<'static, Option<PathBuf>> {
+    REDIRECT.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Storylight's folder under `%LOCALAPPDATA%` (else `%APPDATA%`, else the
+/// current folder), or the folder a test redirected it to.
+pub fn local_data_dir() -> PathBuf {
+    // Copy out and let the lock go before the fallback reads the environment,
+    // so threads with no redirect do not queue on it.
+    let redirected = redirect().clone();
+    redirected.unwrap_or_else(real_local_data_dir)
+}
+
+/// [`local_data_dir`] as it is with no redirect: the folder a test must never
+/// write to.
+pub fn real_local_data_dir() -> PathBuf {
+    let base = std::env::var("LOCALAPPDATA")
+        .or_else(|_| std::env::var("APPDATA"))
+        .unwrap_or_else(|_| ".".into());
+    PathBuf::from(base).join("Storylight")
+}
+
+/// A test's hold on [`local_data_dir`]: it names `<root>\Storylight` until this
+/// is dropped. Bind it as `_cache`, never `_`: that drops it at once.
+#[must_use = "the redirect ends when this is dropped; bind it with `let _cache = ...`, not `let _ =`"]
+pub struct LocalDataRedirect {
+    dir: PathBuf,
+}
+
+/// Send [`local_data_dir`] to `<root>\Storylight` for every thread in the
+/// process until the returned value is dropped. Redirects take turns: a second
+/// call waits for the first to be dropped, so two tests with different roots
+/// never see each other's folder. Take one per test, first thing, and keep it
+/// to the end; taking a second while holding one waits forever.
+pub fn redirect_local_data(root: impl AsRef<Path>) -> LocalDataRedirect {
+    let dir = root.as_ref().join("Storylight");
+    let mut slot = redirect();
+    while slot.is_some() {
+        slot = ENDED.wait(slot).unwrap_or_else(PoisonError::into_inner);
+    }
+    *slot = Some(dir.clone());
+    LocalDataRedirect { dir }
+}
+
+impl Drop for LocalDataRedirect {
+    fn drop(&mut self) {
+        *redirect() = None;
+        ENDED.notify_one();
+    }
+}
+
+impl LocalDataRedirect {
+    /// Every file now under the redirected folder, relative to it.
+    pub fn files(&self) -> Vec<PathBuf> {
+        files_under(&self.dir)
+    }
+
+    /// For the end of a test: panics unless the test cached something under the
+    /// redirected folder and none of it is in the real one. Cache files are
+    /// named by a hash of the path they are for, which here is the test's own
+    /// temp folder, so the same name in the real folder means a write went
+    /// there.
+    pub fn assert_cached_only_here(&self) {
+        if let Err(why) = only_here(&self.files(), &real_local_data_dir()) {
+            panic!("{why}");
+        }
+    }
+}
+
+/// Every file under `dir`, relative to it, sorted.
+fn files_under(dir: &Path) -> Vec<PathBuf> {
+    fn walk(dir: &Path, rel: &Path, out: &mut Vec<PathBuf>) {
+        let Ok(rd) = std::fs::read_dir(dir) else { return };
+        for e in rd.flatten() {
+            let rel = rel.join(e.file_name());
+            match e.file_type() {
+                Ok(t) if t.is_dir() => walk(&e.path(), &rel, out),
+                Ok(t) if t.is_file() => out.push(rel),
+                _ => {}
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(dir, Path::new(""), &mut out);
+    out.sort();
+    out
+}
+
+/// `Ok` when `cached` (files relative to the redirected folder) is not empty
+/// and `real` has none of them under the same relative name.
+fn only_here(cached: &[PathBuf], real: &Path) -> Result<(), String> {
+    if cached.is_empty() {
+        return Err("the test cached nothing in the redirected folder, so the check could not catch a leak".into());
+    }
+    let leaked: Vec<&PathBuf> = cached.iter().filter(|f| real.join(f).is_file()).collect();
+    if leaked.is_empty() {
+        Ok(())
+    } else {
+        Err(format!("the test's cache files are in the real {} too: {leaked:?}", real.display()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rayon::prelude::*;
+
+    /// Redirects taken at once each show their own folder, on the test's thread
+    /// and on the threads its work runs on (a spawned thread, a rayon worker),
+    /// and the real folder is back when they are done.
+    #[test]
+    fn redirects_taken_at_once_each_show_their_own_folder_on_every_thread() {
+        let real = real_local_data_dir();
+        let base = std::env::temp_dir().join(format!("sl-localdata-redirects-{}", std::process::id()));
+        std::thread::scope(|s| {
+            for i in 0..6 {
+                let own = base.join(format!("t{i}"));
+                s.spawn(move || {
+                    let _redirect = redirect_local_data(&own);
+                    let want = own.join("Storylight");
+                    for _ in 0..20 {
+                        // Long enough for the other tests to take over if they could.
+                        std::thread::sleep(std::time::Duration::from_millis(2));
+                        assert_eq!(local_data_dir(), want, "on the test's own thread");
+                        assert_eq!(std::thread::spawn(local_data_dir).join().unwrap(), want, "on a spawned thread");
+                        let thumbs = want.join("thumbs");
+                        assert!((0..8).into_par_iter().all(|_| crate::thumb_cache_dir() == thumbs), "on a rayon worker");
+                    }
+                });
+            }
+        });
+        assert_eq!(local_data_dir(), real, "with no redirect left, the real folder is back");
+    }
+
+    /// The leak check passes only for a folder that received files, none of
+    /// which the real folder has under the same name, and names the ones it does.
+    #[test]
+    fn the_leak_check_names_a_cache_file_that_is_in_the_real_folder_too() {
+        let base = std::env::temp_dir().join(format!("sl-localdata-leak-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let (redirected, real) = (base.join("redirected"), base.join("real"));
+        for (dir, name) in [("redirected", "a.jpg"), ("redirected", "b.json"), ("real", "a.jpg"), ("real", "c.jpg")] {
+            let sub = base.join(dir).join(if name.ends_with("jpg") { "thumbs" } else { "analysis" });
+            std::fs::create_dir_all(&sub).unwrap();
+            std::fs::write(sub.join(name), b"x").unwrap();
+        }
+        let cached = files_under(&redirected);
+        assert_eq!(cached, [Path::new("analysis").join("b.json"), Path::new("thumbs").join("a.jpg")]);
+
+        let leak = only_here(&cached, &real).unwrap_err();
+        assert!(leak.contains("a.jpg") && !leak.contains("b.json"), "names the leaked file only: {leak}");
+        std::fs::remove_file(real.join("thumbs").join("a.jpg")).unwrap();
+        assert_eq!(only_here(&cached, &real), Ok(()), "no same-named file in the real folder, no leak");
+        assert!(only_here(&[], &real).unwrap_err().contains("cached nothing"), "an empty folder proves nothing");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+}
