@@ -1,8 +1,8 @@
 // Develop histogram: buckets the SAME graded colour pipeline the display
 // shader paints (graded_color, from pipeline_common.wgsl -- Rust
 // concatenates it onto this file at shader-module build time) into 256
-// buckets per channel (R, G, B, luma). Deliberately skips vignette/grain
-// (position-dependent finishing touches, not part of the tonal edit) and the
+// buckets per channel (R, G, B, luma). Deliberately skips the vignette
+// (a position-dependent finishing touch, not part of the tonal edit) and the
 // letterbox (a histogram doesn't care how the image is fit into the viewport)
 // -- just the graded content, at its native resolution.
 //

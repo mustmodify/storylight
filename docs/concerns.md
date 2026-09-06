@@ -46,7 +46,7 @@ on any open — sharpening to full-res with no colour pop and no geometry shift
 (same rendering, same crop). That covers the one case decode-ahead misses: a
 **cold jump to an un-neighboured frame**. The viewport plumbing for "show a
 preview image, then swap" is deliberately left **dormant** in the tree —
-`Viewport::load_preview` / `showing_preview`, the `params.vig_grain.w` bypass in
+`Viewport::load_preview` / `showing_preview`, the `params.vig_misc.w` bypass in
 `display.wgsl`, and the `open_preview` command — so a revisit reuses the
 mechanism and only changes the *source* (our render, not the embedded JPEG). This
 is JW's "accumulate preview images" idea.

@@ -56,9 +56,10 @@ pub fn normalize(v: &Value) -> Map<String, Value> {
 /// (`sharpen_amount_for`, `noise_color_for`), so `is_raw` matters. Develop saves
 /// the whole panel on every save, so a row can say a lot and change nothing:
 /// values equal to those defaults, and the settings of a stage that is off (a
-/// vignette's spread with no shading, the grain size with no grain, the sharpen
-/// radius and masking with no sharpening). Those are not edits. A row that
-/// cannot be read is what Develop shows: the defaults.
+/// vignette's spread with no shading, the sharpen radius and masking with no
+/// sharpening). Those are not edits. A row that cannot be read is what Develop
+/// shows: the defaults. Keys the edit has no setting for
+/// are ignored.
 pub fn is_edited(params: &str, is_raw: bool) -> bool {
     let stored: crate::DevelopEdit = serde_json::from_str(params).unwrap_or_default();
     in_effect(stored, is_raw) != in_effect(crate::DevelopEdit::default(), is_raw)
@@ -78,9 +79,6 @@ fn in_effect(mut e: crate::DevelopEdit, is_raw: bool) -> Value {
     }
     if e.vignette_amount == 0.0 {
         (e.vignette_midpoint, e.vignette_feather, e.vignette_roundness) = (0.0, 0.0, 0.0);
-    }
-    if e.grain_amount == 0.0 {
-        e.grain_size = 0.0;
     }
     serde_json::to_value(e).unwrap_or(Value::Null)
 }
@@ -202,9 +200,9 @@ mod tests {
         // The panel as Develop saves it for a photo whose sliders are at their
         // defaults: the Detail defaults of a raw (40 sharpening, 25 colour noise
         // reduction) or of a JPEG (0, 0), and the panel's own resting values for
-        // the vignette spread and softness, the grain size and the sharpen radius.
+        // the vignette spread and softness and the sharpen radius.
         let panel = |sharpen: f64, color: f64| {
-            json!({"exposure": 0, "vignette_midpoint": 50, "vignette_feather": 50, "grain_size": 25,
+            json!({"exposure": 0, "vignette_midpoint": 50, "vignette_feather": 50,
                    "sharpen_amount": sharpen, "sharpen_radius": 1, "noise_color": color,
                    "crop_left": 0, "crop_top": 0, "crop_right": 0, "crop_bottom": 0,
                    "rotate_quarters": 0, "flip_h": false, "flip_v": false, "profile": null})
@@ -225,12 +223,10 @@ mod tests {
             ("quarter-turn", json!({"rotate_quarters": 1}), false, true),
             ("colour profile", json!({"profile": "Camera neutral"}), true, true),
             ("vignette", json!({"vignette_amount": -20}), false, true),
-            ("grain", json!({"grain_amount": 10}), false, true),
             ("sharpening on a JPEG", json!({"sharpen_amount": 30}), false, true),
             ("sharpen radius on a raw", json!({"sharpen_radius": 2.0}), true, true),
             ("sharpen masking on a raw", json!({"sharpen_masking": 50}), true, true),
             ("vignette spread with no vignette", json!({"vignette_midpoint": 80, "vignette_feather": 10, "vignette_roundness": 30}), false, false),
-            ("grain size with no grain", json!({"grain_size": 90}), false, false),
             ("sharpen radius and masking with no sharpening", json!({"sharpen_amount": 0, "sharpen_radius": 2.5, "sharpen_masking": 60}), false, false),
         ];
         let wrong: Vec<String> = cases
@@ -240,5 +236,19 @@ mod tests {
             .collect();
         assert!(wrong.is_empty(), "{wrong:#?}");
         assert!(!is_edited("not json", false), "a row that cannot be read is what Develop shows: the defaults");
+    }
+
+    /// A stored row with grain_amount / grain_size keys (no setting has them)
+    /// loads with its other settings: the grain keys are no edit, and
+    /// `normalize` leaves them out of what is saved and recorded.
+    #[test]
+    fn an_old_row_with_grain_keys_loads_and_the_grain_is_no_edit() {
+        let old = r#"{"exposure": 0.5, "grain_amount": 40, "grain_size": 60}"#;
+        let grain_only = r#"{"grain_amount": 40, "grain_size": 60}"#;
+        assert!(!is_edited(grain_only, false) && !is_edited(grain_only, true), "grain alone is no edit");
+        assert!(is_edited(old, false), "the row loads: its exposure counts");
+        let kept = normalize(&serde_json::from_str(old).unwrap());
+        assert!(!kept.contains_key("grain_amount") && !kept.contains_key("grain_size"), "normalize keeps the grain keys: {kept:?}");
+        assert_eq!(kept.get("exposure"), Some(&json!(0.5)));
     }
 }

@@ -33,13 +33,11 @@
 //! sending: a sent move from another thread hangs while the window thread is
 //! busy (examples/thread_probe.rs).
 
-use std::path::PathBuf;
 use std::sync::atomic::Ordering::{Relaxed, SeqCst};
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
-use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use storylight_pipeline::{DecodedRaw, HistogramData, LoadStats, Pane, Viewport};
+use storylight_pipeline::{Decoded, HistogramData, LoadStats, Pane, Viewport};
 use tokio::sync::oneshot;
 
 use crate::{applog, apply_edit, DevelopEdit, CROP_TOOL_ACTIVE, OPEN_GEN, SUPERSEDED, VIEWPORT_CURSOR};
@@ -56,12 +54,14 @@ pub const REPLY_GIVE_UP: Duration = Duration::from_secs(60);
 pub trait Target {
     type Stats: Send + 'static;
     type Hist: Send + 'static;
+    /// What an open decoded the photo to, off this thread.
+    type Decoded: Send + 'static;
     fn resize(&mut self, w: u32, h: u32);
     fn render(&mut self) -> anyhow::Result<()>;
     fn clear(&mut self);
     fn showing_preview(&self) -> bool;
     fn load_preview(&mut self, rgba: &[u8], w: u32, h: u32);
-    fn load(&mut self, decoded: Option<&DecodedRaw>, path: &str) -> anyhow::Result<Self::Stats>;
+    fn load(&mut self, decoded: &Self::Decoded, path: &str) -> anyhow::Result<Self::Stats>;
     fn apply(&mut self, edit: &DevelopEdit);
     fn crop_tool(&mut self, active: bool, guide: Option<u32>);
     /// A new photo opens with the crop tool closed and zoomed out: both are
@@ -76,6 +76,7 @@ pub trait Target {
 impl Target for Viewport {
     type Stats = LoadStats;
     type Hist = HistogramData;
+    type Decoded = Decoded;
     fn resize(&mut self, w: u32, h: u32) {
         Viewport::resize(self, w, h)
     }
@@ -91,10 +92,10 @@ impl Target for Viewport {
     fn load_preview(&mut self, rgba: &[u8], w: u32, h: u32) {
         Viewport::load_preview(self, rgba, w, h)
     }
-    fn load(&mut self, decoded: Option<&DecodedRaw>, path: &str) -> anyhow::Result<LoadStats> {
+    fn load(&mut self, decoded: &Decoded, _path: &str) -> anyhow::Result<LoadStats> {
         match decoded {
-            Some(d) => self.load_decoded(d),
-            None => self.load_rgb_image(&PathBuf::from(path)),
+            Decoded::Raw(d) => self.load_decoded(d),
+            Decoded::Image(d) => self.load_decoded_image(d),
         }
     }
     fn apply(&mut self, edit: &DevelopEdit) {
@@ -151,7 +152,7 @@ pub enum Msg<T: Target> {
     Load {
         gen: u64,
         path: String,
-        decoded: Option<Arc<DecodedRaw>>,
+        decoded: T::Decoded,
         edit: DevelopEdit,
         sent: Instant,
         reply: Reply<Loaded<T::Stats>>,
@@ -592,7 +593,7 @@ fn apply_batch<T, P>(
                 };
                 let queue_ms = sent.elapsed().as_millis();
                 let t0 = Instant::now();
-                match t.load(decoded.as_deref(), &path) {
+                match t.load(&decoded, &path) {
                     // Overtaken while loading: a newer open, or the command
                     // gave up waiting (a load that slow is why it gives up).
                     // The UI has moved on without this photo's edit, so it
@@ -677,7 +678,7 @@ fn apply_batch<T, P>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::Mutex;
+    use std::sync::{Arc, Mutex};
 
     /// Records what the render thread did, in order.
     #[derive(Clone, Default)]
@@ -702,6 +703,7 @@ mod tests {
     impl Target for Fake {
         type Stats = u32;
         type Hist = u32;
+        type Decoded = ();
         fn resize(&mut self, w: u32, h: u32) {
             self.log.push(format!("resize {w}x{h}"));
         }
@@ -719,7 +721,7 @@ mod tests {
         fn load_preview(&mut self, _: &[u8], w: u32, h: u32) {
             self.log.push(format!("preview {w}x{h}"));
         }
-        fn load(&mut self, _: Option<&DecodedRaw>, path: &str) -> anyhow::Result<u32> {
+        fn load(&mut self, _: &(), path: &str) -> anyhow::Result<u32> {
             if path == "panic" {
                 panic!("load panicked");
             }
@@ -886,7 +888,7 @@ mod tests {
         rect(&r, 10.0, 10.0);
         let gen = OPEN_GEN.load(SeqCst);
         let (tx, load) = oneshot::channel();
-        r.send(Msg::Load { gen, path: "panic".into(), decoded: None, edit: edit(0.0), sent: Instant::now(), reply: tx });
+        r.send(Msg::Load { gen, path: "panic".into(), decoded: (), edit: edit(0.0), sent: Instant::now(), reply: tx });
         let _ = load.blocking_recv();
         assert!(wait(params(&r, 1.0)).is_err(), "the rebuild failed");
         assert!(!log.take().contains(&"reset".to_string()), "nothing to reopen into yet");
@@ -906,7 +908,7 @@ mod tests {
         rect(&r, 10.0, 10.0);
         let gen = OPEN_GEN.load(SeqCst);
         let (tx, load) = oneshot::channel();
-        r.send(Msg::Load { gen, path: "overtaken".into(), decoded: None, edit: edit(5.0), sent: Instant::now(), reply: tx });
+        r.send(Msg::Load { gen, path: "overtaken".into(), decoded: (), edit: edit(5.0), sent: Instant::now(), reply: tx });
         assert_eq!(wait(load).err().as_deref(), Some(SUPERSEDED), "review of d3cb479 #1");
         let l = log.take();
         let i = l.iter().position(|s| s == "load overtaken").unwrap();
@@ -995,7 +997,7 @@ mod tests {
         let h = histogram(&r);
         let gen = OPEN_GEN.load(SeqCst);
         let (tx, _load) = oneshot::channel();
-        r.send(Msg::Load { gen, path: "panic".into(), decoded: None, edit: edit(0.0), sent: Instant::now(), reply: tx });
+        r.send(Msg::Load { gen, path: "panic".into(), decoded: (), edit: edit(0.0), sent: Instant::now(), reply: tx });
         assert!(wait(busy).is_ok());
         assert!(h.blocking_recv().is_err(), "failed, not zeros from the new viewport");
     }
@@ -1010,7 +1012,7 @@ mod tests {
         let before = OPEN_GEN.load(SeqCst);
         let gen = OPEN_GEN.fetch_add(1, SeqCst) + 1;
         let (tx, load) = oneshot::channel();
-        r.send(Msg::Load { gen, path: "b".into(), decoded: None, edit: edit(0.0), sent: Instant::now(), reply: tx });
+        r.send(Msg::Load { gen, path: "b".into(), decoded: (), edit: edit(0.0), sent: Instant::now(), reply: tx });
         assert!(wait(load).is_ok());
         r.send(Msg::Preview { gen: before, rgba: vec![], w: 4, h: 3 });
         let _ = wait(params(&r, 1.0));
@@ -1070,7 +1072,7 @@ mod tests {
         rect(&r, 10.0, 10.0);
         let gen = OPEN_GEN.fetch_add(1, SeqCst) + 1;
         let (tx, load) = oneshot::channel();
-        r.send(Msg::Load { gen, path: "b".into(), decoded: None, edit: edit(5.0), sent: Instant::now(), reply: tx });
+        r.send(Msg::Load { gen, path: "b".into(), decoded: (), edit: edit(5.0), sent: Instant::now(), reply: tx });
         let p = params(&r, 6.0);
         let loaded = wait(load).expect("loaded");
         assert_eq!(loaded.stats, 7);
@@ -1080,7 +1082,7 @@ mod tests {
         assert!(l[i..].iter().position(|s| s == "apply 6") > l[i..].iter().position(|s| s == "apply 5"));
 
         let (tx, stale) = oneshot::channel();
-        r.send(Msg::Load { gen: gen.wrapping_sub(1), path: "a".into(), decoded: None, edit: edit(0.0), sent: Instant::now(), reply: tx });
+        r.send(Msg::Load { gen: gen.wrapping_sub(1), path: "a".into(), decoded: (), edit: edit(0.0), sent: Instant::now(), reply: tx });
         assert_eq!(wait(stale).err().as_deref(), Some(SUPERSEDED));
         assert!(!log.take().iter().any(|s| s == "load a"));
     }
@@ -1115,7 +1117,7 @@ mod tests {
         std::thread::sleep(Duration::from_millis(50));
         let gen = OPEN_GEN.load(SeqCst);
         let (tx, load) = oneshot::channel();
-        r.send(Msg::Load { gen, path: "panic".into(), decoded: None, edit: edit(0.0), sent: Instant::now(), reply: tx });
+        r.send(Msg::Load { gen, path: "panic".into(), decoded: (), edit: edit(0.0), sent: Instant::now(), reply: tx });
         let after = params(&r, 2.0);
         assert!(wait(busy).is_ok());
         let failed = load.blocking_recv();
