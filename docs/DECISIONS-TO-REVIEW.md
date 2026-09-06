@@ -719,7 +719,7 @@ would reverse it:
 
 ## 2026-08-29 - dev mode session ("devmode")
 
-JW's rulings (dev mode off by default, the `dev_` tools and their rules, the
+JW's rulings (dev mode off by default, the dev tools and their rules, the
 todo store replacing TODO.md, worktrees in `C:\Users\jw\storylight-wt`) are in
 CONTRIBUTING 1-2.
 
@@ -753,13 +753,13 @@ CONTRIBUTING 1-2.
   set `SCCACHE_CACHE_SIZE` as a user environment variable and run
   `sccache --stop-server`.
 - **A waiting build lease times out after an hour without a check-in**, as
-  the final state `timed_out`, listed by `dev_list_build_lease {all:true}`
+  the final state `timed_out`, listed by `build_lease_list {all:true}`
   and never promoted. Built by devfollowup; its own calls inside the ruling
   are in the next list.
 - **One active claim per todo stays**: a second agent claiming a claimed todo
   is refused and told who has it.
 - **The dev store stays un-backed-up** (`storylight-dev.sqlite` in `.git`;
-  the export is `dev_list_todo {status:'all', format:'markdown'}`).
+  the export is `todo_list {status:'all', format:'markdown'}`).
 - **`scripts/build.ps1` stops only the exes built in its own checkout**
   (JW 2026-08-30, "fix those things", after leaving it on 08-30): processes
   whose file is under that checkout's `target\`. The app is asked to close its
@@ -770,11 +770,11 @@ CONTRIBUTING 1-2.
 
 **devfollowup's calls inside the lease ruling (2026-08-29):**
 
-- **Checking in is any `dev_` call that names the lease's agent as its
-  `agent`**: creating or updating the lease, `dev_list_build_lease {agent}`
+- **Checking in is any dev-tool call that names the lease's agent as its
+  `agent`**: creating or updating the lease, `build_lease_list {agent}`
   (the poll a waiting session already makes; `agent` was added to it for
-  this), a status, a claim, a schema claim. `dev_list_status` and
-  `dev_list_claim` are left out because their `agent` is a filter, which any
+  this), a status, a claim, a schema claim. `status_list` and
+  `claim_list` are left out because their `agent` is a filter, which any
   session can pass. Why not only lease calls: a session posting status or
   claiming work is plainly alive. The hour is `WAIT_TIMEOUT_SECS` in
   devtools.rs. Reverse: change `caller` in devtools.rs.
@@ -815,7 +815,7 @@ CONTRIBUTING 1-2.
 - **One live build lease per agent**, and a promoted waiting lease gets its
   full estimate from the moment it starts holding.
 - **Schema-number claims are their own small resource**
-  (`dev_create/update/list_schema_claim`), not a todo kind: a unique index
+  (`schema_claim_add/set/list`), not a todo kind: a unique index
   makes "two sessions can't both claim v15" a database guarantee, which is
   what the commit-to-main rule bought before, and a number below the app's
   `CURRENT_VERSION` is refused.
@@ -827,7 +827,7 @@ CONTRIBUTING 1-2.
 - **No list_changed on toggle.** The app can't push a notification today (the
   relay reads one reply per request), so a session sees the dev tools only if
   dev mode was on when it started, as JW allowed. The relay's
-  while-the-app-is-down list leaves the `dev_` tools out.
+  while-the-app-is-down list leaves the dev tools out.
 
 ## 2026-08-30 - masking trial (masktrial session, for JW)
 

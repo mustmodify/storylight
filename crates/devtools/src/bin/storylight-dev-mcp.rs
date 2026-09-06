@@ -27,7 +27,7 @@ fn main() {
             }
             "--help" | "-h" => {
                 println!(
-                    "{SERVER_NAME} {}\nMCP server over stdio for the dev_ tools.\n  --repo <folder>   the Storylight git checkout (default: the current folder, or STORYLIGHT_REPO)\n  --version",
+                    "{SERVER_NAME} {}\nMCP server over stdio for the dev tools.\n  --repo <folder>   the Storylight git checkout (default: the current folder, or STORYLIGHT_REPO)\n  --version",
                     server_version()
                 );
                 return;

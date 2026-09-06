@@ -269,11 +269,11 @@ as "assistant" there. All hosted in the running app (`app/src-tauri/src/mcp.rs`)
 `<dev>` tab, the app's read-only view of the dev store that the Claude sessions
 building Storylight share: the repo's todo list (which replaced TODO.md, ids
 kept), claims on todos, status updates, the build lease and schema-number
-claims. The `dev_` tools themselves are **not served by the app**: they are the
+claims. The dev tools themselves are **not served by the app**: they are the
 standalone program `storylight-dev-mcp` (`crates/devtools`), registered in
 `.mcp.json` as `storylight-dev`, so they work while the app is closed
 (2026-09-05; docs/design/dev-mcp.md), with JW's rules enforced (CONTRIBUTING
-section 2; a waiting build lease whose agent goes an hour without a `dev_` call
+section 2; a waiting build lease whose agent goes an hour without a dev-tool call
 naming it ends `timed_out`). The data is a separate SQLite file,
 `storylight-dev.sqlite` in the repo's `.git` folder, never the photo catalog.
 The app's `devtools.rs` keeps the dev-mode setting (catalog `meta`) and the

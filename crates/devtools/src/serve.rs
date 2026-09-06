@@ -1,5 +1,5 @@
 //! The MCP side of the standalone server: `initialize`, `ping`, `tools/list`
-//! and `tools/call` for the `dev_` tools, as JSON-RPC values in and out. The
+//! and `tools/call` for the dev tools, as JSON-RPC values in and out. The
 //! binary (`src/bin/storylight-dev-mcp.rs`) only reads lines and writes
 //! replies; everything it answers is decided here.
 
@@ -20,6 +20,16 @@ pub fn server_version() -> String {
 
 pub fn tools() -> Value {
     serde_json::from_str(TOOLS_JSON).expect("crates/devtools/tools.json is valid JSON")
+}
+
+/// Whether `name` is shaped as JW chose for the tools (2026-09-06, "yes
+/// consistency"): noun first, verb last, no prefix. Lowercase words joined by
+/// `_`, at least two, the last one `add`, `set` or `list`.
+pub fn is_tool_name_shape(name: &str) -> bool {
+    let words: Vec<&str> = name.split('_').collect();
+    words.len() >= 2
+        && words.iter().all(|w| !w.is_empty() && w.bytes().all(|b| b.is_ascii_lowercase()))
+        && matches!(words[words.len() - 1], "add" | "set" | "list")
 }
 
 fn is_tool(name: &str) -> bool {
@@ -76,5 +86,30 @@ pub fn respond(msg: &Value, s: &DevSettings) -> Option<Value> {
             }
         }
         other => err(-32601, format!("Method not found: {other}")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_tool_name_is_noun_first_and_verb_last() {
+        let names: Vec<String> = tools().as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap().to_string()).collect();
+        assert_eq!(names.len(), 14, "{names:?}");
+        let bad: Vec<&String> = names.iter().filter(|n| !is_tool_name_shape(n)).collect();
+        assert!(bad.is_empty(), "tool names must match ^[a-z]+(_[a-z]+)*_(add|set|list)$: {bad:?}");
+        let mut seen = std::collections::HashSet::new();
+        assert!(names.iter().all(|n| seen.insert(n)), "a tool is listed twice: {names:?}");
+    }
+
+    #[test]
+    fn the_name_shape_rejects_what_it_should() {
+        for good in ["todo_list", "todo_add", "todo_set", "build_lease_add", "schema_claim_list"] {
+            assert!(is_tool_name_shape(good), "{good}");
+        }
+        for bad in ["dev_list_todo", "list_todo", "todo_get", "todo", "list", "todo_List", "todo__add", "_add", "todo_add_", "todo-add", "todo_update"] {
+            assert!(!is_tool_name_shape(bad), "{bad}");
+        }
     }
 }

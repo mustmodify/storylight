@@ -4,7 +4,7 @@
 > worth doing; its three prerequisite local fixes (#42–#44) already landed.
 > Pick it up deliberately, not by default. This was a section of TODO.md
 > until the todo list moved to the dev store (2026-08-29); the numbered items
-> it mentions are todos there (`dev_list_todo {id}`). Some of it has since
+> it mentions are todos there (`todo_list {id}`). Some of it has since
 > happened in other forms (the mutation receivers of #161, the bus); check the
 > code before acting on it.
 

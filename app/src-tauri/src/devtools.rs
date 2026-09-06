@@ -1,6 +1,6 @@
 //! Dev mode in the app: the settings (kept in the catalog's `meta`, shown in
 //! Settings > Advanced) and the `<dev>` tab's read of the dev store. The store
-//! and the `dev_` tools themselves are `crates/devtools` (`storylight-devtools`).
+//! and the dev tools themselves are `crates/devtools` (`storylight-devtools`).
 //! The tools are NOT served from here: they are the standalone server
 //! `storylight-dev-mcp`, which works while the app is closed (docs/design/dev-mcp.md).
 //! Dev mode now means only "show the `<dev>` tab"; the places and worktree
@@ -114,10 +114,12 @@ mod tests {
         for on in [false, true] {
             w.set(on, 1);
             let names = w.listed();
-            assert!(names.iter().all(|n| !n.starts_with("dev_")), "dev mode {on}: no dev_ tool is listed: {names:?}");
+            let dev_names: Vec<String> = storylight_devtools::serve::tools().as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap().to_string()).collect();
+            assert_eq!(dev_names.len(), 14);
+            assert!(names.iter().all(|n| !dev_names.contains(n)), "dev mode {on}: no dev tool is listed: {names:?}");
             assert!(names.iter().any(|n| n == "list_collections"), "the app's own tools are still listed");
-            let r = w.rpc("tools/call", json!({"name": "dev_list_todo", "arguments": {}}));
-            assert_eq!(r["error"]["code"], json!(-32602), "dev mode {on}: a dev_ call is an unknown tool here, not served: {r}");
+            let r = w.rpc("tools/call", json!({"name": "todo_list", "arguments": {}}));
+            assert_eq!(r["error"]["code"], json!(-32602), "dev mode {on}: a dev tool call is an unknown tool here, not served: {r}");
         }
     }
 

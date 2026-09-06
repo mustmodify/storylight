@@ -78,7 +78,7 @@ fn tools() -> Value {
     serde_json::from_str(TOOLS_JSON).expect("crates/mcp-proxy/tools.json is valid JSON")
 }
 
-/// The tools a session is offered: every tool in `tools.json`. The `dev_` tools
+/// The tools a session is offered: every tool in `tools.json`. The dev tools
 /// are not among them: they are the standalone server `storylight-dev-mcp`
 /// (crates/devtools), which works while this app is closed.
 fn listed_tools() -> Value {

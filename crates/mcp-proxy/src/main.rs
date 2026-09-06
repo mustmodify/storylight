@@ -14,7 +14,7 @@
 //!     answering here we stay connected and pick the pipe up the moment the app
 //!     appears, mid-session.
 //!   * `tools/list` *only while the app is down* — a static fallback copy of the
-//!     app's schemas (the `dev_` tools are not among them: they are the
+//!     app's schemas (the dev tools are not among them: they are the
 //!     standalone server `storylight-dev-mcp`), so the tools are visible and
 //!     callable the instant the app comes up. When the app is up we forward the real list; and on the first
 //!     forward after a down spell we send `notifications/tools/list_changed`, which
@@ -67,7 +67,7 @@ const APP_DOWN: &str = "Storylight is not running. Open the Storylight app and t
 /// time the app answers.
 const TOOLS_FALLBACK: &str = include_str!("../tools.json");
 
-/// The fallback list: every tool in `tools.json`. The `dev_` tools are not in
+/// The fallback list: every tool in `tools.json`. The dev tools are not in
 /// it; they are the standalone server `storylight-dev-mcp` (crates/devtools),
 /// which answers without the app.
 fn fallback_tools() -> Value {
@@ -458,14 +458,19 @@ mod tests {
         }
     }
 
-    /// The dev_ tools moved to `storylight-dev-mcp`; neither the relay's list
+    /// The dev tools moved to `storylight-dev-mcp`; neither the relay's list
     /// nor the app's (they share this file) may offer them a second time.
     #[test]
     fn the_relay_lists_no_dev_tools() {
         let shown = fallback_tools();
         let shown = shown.as_array().unwrap();
-        let dev: Vec<&str> = shown.iter().map(|t| t["name"].as_str().unwrap()).filter(|n| n.starts_with("dev_")).collect();
-        assert!(dev.is_empty(), "dev_ tools belong to storylight-dev-mcp, not tools.json: {dev:?}");
+        // The dev tools' names (crates/devtools/tools.json): noun first, verb last.
+        let dev_tools = [
+            "todo_list", "todo_add", "todo_set", "claim_add", "claim_set", "claim_list", "status_add", "status_list",
+            "build_lease_add", "build_lease_set", "build_lease_list", "schema_claim_add", "schema_claim_set", "schema_claim_list",
+        ];
+        let dev: Vec<&str> = shown.iter().map(|t| t["name"].as_str().unwrap()).filter(|n| dev_tools.contains(n)).collect();
+        assert!(dev.is_empty(), "the dev tools belong to storylight-dev-mcp, not tools.json: {dev:?}");
         assert!(shown.iter().any(|t| t["name"] == "list_collections"));
     }
 }

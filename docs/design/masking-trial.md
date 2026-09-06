@@ -393,4 +393,4 @@ not separately broken.
 - The todo store (dev tools) was not reachable from this session
   (`storylight-mcp call` says unknown tool), so the pointer is a line under
   #151 in `docs/old/TODO-2026-08-29.md` (the import source) instead of a
-  `dev_add_todo`.
+  `todo_add`.
