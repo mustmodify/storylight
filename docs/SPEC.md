@@ -14,7 +14,7 @@ Reproduce the parts of Lightroom Classic that actually get used — Library and 
 
 Four deliberate upgrades over Adobe:
 
-1. **Progressive disclosure everywhere.** Every automatic behavior — auto-tone starting points, one-click HDR merge, auto-straighten, AI masks — sets visible, overridable values, never hidden state. Each panel shows its simple surface by default; advanced controls live in a drawer that remembers whether you left it open. Nothing is a black box.
+1. **Progressive disclosure everywhere.** Every automatic behavior — auto-tone starting points, one-click HDR merge, auto-straighten, AI masks — sets visible, overridable values, never hidden state. Each panel shows its simple surface by default; advanced controls live in a drawer, in tabs, etc.; a drawer remembers whether you left it open. Nothing is a black box.
 2. **HDR merging with real control when you open the drawer** (alignment, deghosting, per-region source selection, weighting, and output format are all user-visible knobs).
 3. **Configurability as an architectural principle** — hotkeys, menus, panels, and themes are data, not code.
 4. **AI chat as a first-class input method** — for edits ("make her less orange" resolves to a subject mask plus temperature/saturation moves, one undoable step) and for library work ("select two shots from this group focusing on her hair and eyes").
