@@ -2893,7 +2893,10 @@ mod tests {
 
     // Float positions in the Params uniform that the tests set:
     // `Viewport::write_params` packs the fields in the order the `Params`
-    // struct in pipeline_common.wgsl declares them, four to a row.
+    // struct in pipeline_common.wgsl declares them, four to a row. The
+    // `each_*_index_*` tests pin most of them against the shader (the contrast,
+    // orientation and grain tests pin Contrast, Orientation and Grain);
+    // `write_params_packs_*` pins all of them against `write_params`.
     const P_EXPOSURE: usize = 0;
     const P_CONTRAST: usize = 1;
     /// The EXIF orientation, 1..8.
@@ -3149,6 +3152,399 @@ mod tests {
             }
         }
         shown
+    }
+
+    /// Each `P_*` position above is the Params float the shader reads for its own
+    /// slider (#504). The tests set floats by hand, so a position that is off by
+    /// one, or a `Params` struct that was reordered, makes a test (or a
+    /// `slider_strips` picture) move a neighbour's slider without anything failing.
+    /// One row per slider: the amounts to try (what the UI sends, the slider
+    /// over 100) and what that slider alone does to a linear colour, from the
+    /// shader's maths. A row is drawn over the same probe colours with every
+    /// other float neutral, and every probe has to come out as the row says: the
+    /// slider moves the probes it acts on and leaves the rest alone, so a
+    /// position that reaches a neighbour's float is wrong on some probe of its
+    /// own row. Highlights and Whites overlap by design, so they are told apart
+    /// by 0.5 (Whites does nothing there) and by their strengths. Dehaze and
+    /// Encrisp are drawn at -100, where each blends towards its own haze colour;
+    /// a single mip level makes Encrisp's atmosphere the pixel itself. Every
+    /// wrong row is listed at once. Texture and Clarity have a table of their own
+    /// below; Contrast, Grain and Orientation are pinned by the tests that draw them.
+    #[test]
+    fn each_params_index_moves_its_own_slider() {
+        let Some((device, queue)) = gpu_device() else {
+            eprintln!("skipping: no DX12 adapter");
+            return;
+        };
+        type Colour = [f32; 3];
+        struct Row {
+            name: &'static str,
+            index: usize,
+            amounts: &'static [f32],
+            /// The colour `c` as it comes out at `amount`, before the clamp to 0..1.
+            want: fn(f32, Colour) -> Colour,
+        }
+        fn scale(c: Colour, g: Colour) -> Colour {
+            [c[0] * g[0], c[1] * g[1], c[2] * g[2]]
+        }
+        fn toward(c: Colour, target: Colour, share: f32) -> Colour {
+            [0, 1, 2].map(|k| c[k] + (target[k] - c[k]) * share)
+        }
+        // Each channel's distance from the colour's luma, times `k`: Saturation and
+        // Vibrance, with a different `k`.
+        fn about_luma(c: Colour, k: f32) -> Colour {
+            let l = luma_of(c);
+            c.map(|v| l + (v - l) * k)
+        }
+        // How much of the parametric curve's band (0 highlights, 1 lights, 2 darks,
+        // 3 shadows) acts at luma `l`; `curve` is the colour with that band at `amount`.
+        fn band(which: usize, l: f32) -> f32 {
+            let l = l.clamp(0.0, 1.0);
+            match which {
+                0 => smoothstep01(0.6, 1.0, l),
+                1 => smoothstep01(0.35, 0.65, l) * (1.0 - smoothstep01(0.65, 0.9, l)),
+                2 => smoothstep01(0.0, 0.3, l) * (1.0 - smoothstep01(0.3, 0.6, l)),
+                _ => 1.0 - smoothstep01(0.0, 0.35, l),
+            }
+        }
+        fn curve(c: Colour, which: usize, amount: f32) -> Colour {
+            c.map(|v| v * (0.8 * amount * band(which, luma_of(c))).exp2())
+        }
+        const BOTH: &[f32] = &[1.0, -1.0];
+        let rows = [
+            Row { name: "Exposure", index: P_EXPOSURE, amounts: BOTH, want: |a, c| c.map(|v| v * a.exp2()) },
+            Row { name: "Temp", index: P_TEMP, amounts: BOTH, want: |a, c| scale(c, [1.0 + 0.3 * a, 1.0, 1.0 - 0.3 * a]) },
+            Row { name: "Tint", index: P_TINT, amounts: BOTH, want: |a, c| scale(c, [1.0 + 0.045 * a, 1.0 - 0.3 * a, 1.0 + 0.045 * a]) },
+            Row { name: "Saturation", index: P_SATURATION, amounts: BOTH, want: |a, c| about_luma(c, 1.0 + a) },
+            Row {
+                name: "Vibrance",
+                index: P_VIBRANCE,
+                amounts: BOTH,
+                want: |a, c| {
+                    let (hi, lo) = (c[0].max(c[1]).max(c[2]), c[0].min(c[1]).min(c[2]));
+                    let chroma = if hi > 1e-4 { (hi - lo) / hi } else { 0.0 };
+                    about_luma(c, 1.0 + a * (1.0 - chroma))
+                },
+            },
+            Row {
+                name: "Highlights",
+                index: P_HIGHLIGHTS,
+                amounts: BOTH,
+                want: |a, c| c.map(|v| v * (1.2 * a * smoothstep01(0.35, 1.0, luma_of(c))).exp2()),
+            },
+            Row {
+                name: "Shadows",
+                index: P_SHADOWS,
+                amounts: BOTH,
+                want: |a, c| c.map(|v| v * (1.2 * a * (1.0 - smoothstep01(0.0, 0.55, luma_of(c)))).exp2()),
+            },
+            Row {
+                name: "Whites",
+                index: P_WHITES,
+                amounts: BOTH,
+                want: |a, c| c.map(|v| v * (1.0 + 0.6 * a * smoothstep01(0.5, 1.0, luma_of(c)))),
+            },
+            Row {
+                name: "Blacks",
+                index: P_BLACKS,
+                amounts: BOTH,
+                want: |a, c| c.map(|v| v + 0.12 * a * (1.0 - smoothstep01(0.0, 0.35, luma_of(c)))),
+            },
+            Row { name: "Curve highlights", index: P_CURVE_HIGHLIGHTS, amounts: BOTH, want: |a, c| curve(c, 0, a) },
+            Row { name: "Curve lights", index: P_CURVE_LIGHTS, amounts: BOTH, want: |a, c| curve(c, 1, a) },
+            Row { name: "Curve darks", index: P_CURVE_DARKS, amounts: BOTH, want: |a, c| curve(c, 2, a) },
+            Row { name: "Curve shadows", index: P_CURVE_SHADOWS, amounts: BOTH, want: |a, c| curve(c, 3, a) },
+            Row { name: "Dehaze", index: P_DEHAZE, amounts: &[-1.0], want: |a, c| toward(c, [0.9, 0.92, 0.97], -0.35 * a) },
+            Row {
+                name: "Encrisp",
+                index: P_ENCRISP,
+                amounts: &[-1.0],
+                want: |a, c| toward(c, c.map(|v| (1.35 * v).clamp(0.15, 1.0)), -0.5 * a),
+            },
+        ];
+
+        // Black, greys from deep shadow to white (0.3 and 0.65 are where the curve's darks and
+        // lights peak, 0.5 is where Highlights acts and Whites does not), a muted colour and
+        // a fully saturated one (which Vibrance spares and Saturation does not).
+        let probes: [Colour; 11] = [
+            [0.0; 3],
+            [0.02; 3],
+            [0.05; 3],
+            [0.18; 3],
+            [0.3; 3],
+            [0.5; 3],
+            [0.65; 3],
+            [0.8; 3],
+            [1.0; 3],
+            [0.3, 0.22, 0.18],
+            [0.4, 0.0, 0.0],
+        ];
+        let show = |c: Colour| format!("({:.3}, {:.3}, {:.3})", c[0], c[1], c[2]);
+        let render = |index: usize, amount: f32| {
+            render_rgb_with(&device, &queue, &probes, probes.len() as u32, 1, [0.0; 4], 0, &[(index, amount)])
+        };
+        let mut wrong = Vec::new();
+        for (c, got) in probes.iter().zip(render(P_EXPOSURE, 0.0)) {
+            if (0..3).any(|k| (got[k] - c[k]).abs() > 1e-4 + 0.005 * c[k]) {
+                wrong.push(format!("neutral Params: probe {} came out {}", show(*c), show(got)));
+            }
+        }
+        for row in &rows {
+            for &amount in row.amounts {
+                let want: Vec<Colour> = probes.iter().map(|&c| (row.want)(amount, c).map(|v| v.clamp(0.0, 1.0))).collect();
+                // A row that asks for no change anywhere would pass whatever it is wired to.
+                if probes.iter().zip(&want).all(|(c, w)| (0..3).all(|k| (w[k] - c[k]).abs() <= 0.01)) {
+                    wrong.push(format!("{} {amount:+}: the row asks for no change on any probe", row.name));
+                    continue;
+                }
+                let got = render(row.index, amount);
+                let off: Vec<usize> = (0..probes.len())
+                    .filter(|&i| (0..3).any(|k| (got[i][k] - want[i][k]).abs() > 1e-4 + 0.005 * want[i][k]))
+                    .collect();
+                if let Some(&i) = off.first() {
+                    wrong.push(format!(
+                        "{} {amount:+} (float {}): {} of {} probes wrong, e.g. {} came out {}, wanted {}",
+                        row.name,
+                        row.index,
+                        off.len(),
+                        probes.len(),
+                        show(probes[i]),
+                        show(got[i]),
+                        show(want[i]),
+                    ));
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "a Params float does not move its own slider:\n{}", wrong.join("\n"));
+    }
+
+    /// The four vignette floats each shape their own part of the vignette
+    /// (#504). They need a picture of their own: the shading depends on where a
+    /// pixel is, and with Amount at 0 nothing shows, so every row but the first
+    /// two sets Amount to -100 as well. A flat grey 33×33 is drawn 1:1 for each
+    /// row and compared, pixel by pixel, with the shading the shader gives. A
+    /// row writes only the floats it needs (0 is the neutral value, and an
+    /// unwritten float reads 0), and each slider's own value is one that makes
+    /// the picture differ from the one without it, so a float that is not
+    /// reached shows. Roundness at 0 is neutral, so it is tried at -100 and +100.
+    #[test]
+    fn each_vignette_index_shapes_its_own_part_of_the_vignette() {
+        let Some((device, queue)) = gpu_device() else {
+            eprintln!("skipping: no DX12 adapter");
+            return;
+        };
+        // The factor the display shader gives the pixel at frame position `t` (0..1 across
+        // and down) for [amount, midpoint, feather, roundness].
+        fn shading(t: [f32; 2], s: [f32; 4]) -> f32 {
+            let [amount, midpoint, feather, roundness] = s;
+            let p = t.map(|v| (v - 0.5) * 2.0);
+            let n = 4.0 - 2.0 * (roundness * 0.5 + 0.5).clamp(0.0, 1.0);
+            let d = (p[0].abs().powf(n) + p[1].abs().powf(n)).powf(1.0 / n);
+            let start = 0.2 + 1.2 * midpoint.clamp(0.0, 1.0);
+            let soft = feather.max(0.01) * 0.9;
+            1.0 + amount * smoothstep01(start - soft, start + soft, d)
+        }
+        // (row, the slider it is about: 0 Amount, 1 Midpoint, 2 Feather, 3 Roundness,
+        // [amount, midpoint, feather, roundness])
+        let rows: [(&str, usize, [f32; 4]); 8] = [
+            ("Amount -100", 0, [-1.0, 0.0, 0.0, 0.0]),
+            ("Amount +100", 0, [1.0, 0.0, 0.0, 0.0]),
+            ("Midpoint 50", 1, [-1.0, 0.5, 0.0, 0.0]),
+            ("Midpoint 75", 1, [-1.0, 0.75, 0.0, 0.0]),
+            ("Feather 50", 2, [-1.0, 0.0, 0.5, 0.0]),
+            ("Feather 100", 2, [-1.0, 0.0, 1.0, 0.0]),
+            ("Roundness -100", 3, [-1.0, 1.0, 0.5, -1.0]),
+            ("Roundness +100", 3, [-1.0, 1.0, 0.5, 1.0]),
+        ];
+        let indices = [P_VIGNETTE_AMOUNT, P_VIGNETTE_MIDPOINT, P_VIGNETTE_FEATHER, P_VIGNETTE_ROUNDNESS];
+        let (side, grey) = (33u32, 0.4f32);
+        let flat = vec![[grey; 3]; (side * side) as usize];
+        let picture = |s: [f32; 4]| -> Vec<f32> {
+            (0..side * side)
+                .map(|i| grey * shading([((i % side) as f32 + 0.5) / side as f32, ((i / side) as f32 + 0.5) / side as f32], s))
+                .collect()
+        };
+        let mut wrong = Vec::new();
+        for (name, slider, s) in rows {
+            let want = picture(s);
+            let mut without = s;
+            without[slider] = 0.0;
+            if want.iter().zip(picture(without)).all(|(a, b)| (a - b).abs() <= 0.02) {
+                wrong.push(format!("{name}: its own float changes nothing in the picture, so the row shows nothing"));
+                continue;
+            }
+            let written: Vec<(usize, f32)> = (0..4).filter(|&k| s[k] != 0.0).map(|k| (indices[k], s[k])).collect();
+            let got = render_rgb_with(&device, &queue, &flat, side, side, [0.0; 4], 0, &written);
+            let off: Vec<usize> = (0..want.len()).filter(|&i| (got[i][1] - want[i]).abs() > 1e-4 + 0.005 * want[i]).collect();
+            if let Some(&i) = off.first() {
+                wrong.push(format!(
+                    "{name}: {} of {} pixels are not the shader's shading, e.g. ({}, {}) came out {:.3}, wanted {:.3}",
+                    off.len(),
+                    want.len(),
+                    i as u32 % side,
+                    i as u32 / side,
+                    got[i][1],
+                    want[i],
+                ));
+            }
+        }
+        assert!(wrong.is_empty(), "a vignette float does not shape its own part of the vignette:\n{}", wrong.join("\n"));
+    }
+
+    /// Texture and Clarity read the mip chain, so they get a picture with one
+    /// and a table of their own (#504). A 16×16 checkerboard of 0.25 and 0.35 is
+    /// drawn 1:1 with its whole chain. Every level from the second up is the
+    /// plain mean, 0.3, so each pixel's ratio to its blur is (pixel + 0.003) /
+    /// (0.3 + 0.003) whichever level a slider reads, and Texture raises it to
+    /// twice the amount, Clarity to the amount times its midtone weight. The two
+    /// sliders differ on every pixel, so a float that reaches the other (or
+    /// Dehaze, which reads the same blur) is wrong.
+    #[test]
+    fn each_texture_and_clarity_index_moves_its_own_slider() {
+        let Some((device, queue)) = gpu_device() else {
+            eprintln!("skipping: no DX12 adapter");
+            return;
+        };
+        let side = 16u32;
+        let rgb: Vec<[f32; 3]> = (0..side * side).map(|i| [if (i % side + i / side) % 2 == 0 { 0.25 } else { 0.35 }; 3]).collect();
+        let ratio = |v: f32| (v + 0.003) / (0.3 + 0.003);
+        // The weight Clarity gives a pixel: a triangle on the square root of its luma.
+        let midtone = |v: f32| (1.0 - (2.0 * v.sqrt() - 1.0).abs()).clamp(0.0, 1.0);
+        // (slider, its float, the power of the ratio per unit of amount at a pixel)
+        let rows: [(&str, usize, &dyn Fn(f32) -> f32); 2] =
+            [("Texture", P_TEXTURE, &|_| 2.0), ("Clarity", P_CLARITY, &|v| midtone(v))];
+        let mut wrong = Vec::new();
+        for (name, index, power) in rows {
+            for amount in [1.0f32, -1.0] {
+                let levels = mip_count_for(side, side);
+                let got = render_rgb_shown(&device, &queue, &rgb, side, side, (side, side), levels, [0.0; 4], 0, &[(index, amount)]);
+                let want = |v: f32| v * ratio(v).powf(amount * power(v));
+                let off = rgb.iter().zip(&got).filter(|&(c, g)| (g[1] - want(c[1])).abs() > 1e-4 + 0.005 * want(c[1])).count();
+                if off > 0 {
+                    wrong.push(format!(
+                        "{name} {amount:+} (float {index}): {off} of {} pixels wrong, 0.25 came out {:.3} (wanted {:.3}), \
+                         0.35 came out {:.3} (wanted {:.3})",
+                        rgb.len(),
+                        got[0][1],
+                        want(0.25),
+                        got[1][1],
+                        want(0.35),
+                    ));
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "a Texture or Clarity float does not move its own slider:\n{}", wrong.join("\n"));
+    }
+
+    /// `Viewport::write_params` puts each slider's float where its `P_*` position
+    /// says (#504), so the pictures the tests above draw by those positions are
+    /// the ones the app draws. The tests above pin the positions against the
+    /// shader's `Params` struct; this pins them against what `write_params`
+    /// writes. Each slider's field gets a value of its own (0.1, 0.2, ...) and
+    /// the orientation, which is an argument, gets 3. A compute pass of the
+    /// test's own then copies the uniform into a buffer that can be mapped, and
+    /// every float has to be the value its position says, so a swapped pair and
+    /// a changed expression (`p.texture * 2.0`) both show, with the values.
+    #[test]
+    fn write_params_packs_each_slider_at_its_p_position() {
+        let Some(mut vp) = test_viewport(64, 64) else {
+            eprintln!("skipping: no GPU window");
+            return;
+        };
+        let p = &mut vp.params;
+        let sliders = [
+            (P_EXPOSURE, "exposure_ev", &mut p.exposure_ev),
+            (P_CONTRAST, "contrast", &mut p.contrast),
+            (P_TEMP, "temp", &mut p.temp),
+            (P_TINT, "tint", &mut p.tint),
+            (P_SATURATION, "saturation", &mut p.saturation),
+            (P_VIBRANCE, "vibrance", &mut p.vibrance),
+            (P_HIGHLIGHTS, "highlights", &mut p.highlights),
+            (P_SHADOWS, "shadows", &mut p.shadows),
+            (P_WHITES, "whites", &mut p.whites),
+            (P_BLACKS, "blacks", &mut p.blacks),
+            (P_CURVE_HIGHLIGHTS, "curve_highlights", &mut p.curve_highlights),
+            (P_CURVE_LIGHTS, "curve_lights", &mut p.curve_lights),
+            (P_CURVE_DARKS, "curve_darks", &mut p.curve_darks),
+            (P_CURVE_SHADOWS, "curve_shadows", &mut p.curve_shadows),
+            (P_VIGNETTE_AMOUNT, "vignette_amount", &mut p.vignette_amount),
+            (P_VIGNETTE_MIDPOINT, "vignette_midpoint", &mut p.vignette_midpoint),
+            (P_VIGNETTE_FEATHER, "vignette_feather", &mut p.vignette_feather),
+            (P_VIGNETTE_ROUNDNESS, "vignette_roundness", &mut p.vignette_roundness),
+            (P_GRAIN_AMOUNT, "grain_amount", &mut p.grain_amount),
+            (P_GRAIN_SIZE, "grain_size", &mut p.grain_size),
+            (P_TEXTURE, "texture", &mut p.texture),
+            (P_CLARITY, "clarity", &mut p.clarity),
+            (P_DEHAZE, "dehaze", &mut p.dehaze),
+            (P_ENCRISP, "dehaze_adaptive", &mut p.dehaze_adaptive),
+        ];
+        let mut want = vec![(P_ORIENTATION, "orientation", 3.0f32)];
+        for (n, (index, name, field)) in sliders.into_iter().enumerate() {
+            *field = 0.1 * (n + 1) as f32;
+            want.push((index, name, *field));
+        }
+        vp.write_params(3.0, 1.0, 1.0, false, 1.0, &PaneUniform::WHOLE);
+
+        let (device, queue) = (&vp.device, &vp.queue);
+        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("test-params-copy"),
+            source: wgpu::ShaderSource::Wgsl(
+                "@group(0) @binding(0) var<uniform> p: array<vec4<f32>, 15>;
+                 @group(0) @binding(1) var<storage, read_write> o: array<vec4<f32>, 15>;
+                 @compute @workgroup_size(15)
+                 fn main(@builtin(local_invocation_id) i: vec3<u32>) { o[i.x] = p[i.x]; }"
+                    .into(),
+            ),
+        });
+        let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: Some("test-params-copy"),
+            layout: None,
+            module: &shader,
+            entry_point: Some("main"),
+            compilation_options: Default::default(),
+            cache: None,
+        });
+        let size = (PARAMS_FLOATS * 4) as u64;
+        let copy = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("test-params-copy"),
+            size,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
+            mapped_at_creation: false,
+        });
+        let readback = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("test-readback"),
+            size,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("test-params-copy"),
+            layout: &pipeline.get_bind_group_layout(0),
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: vp.params_buf.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 1, resource: copy.as_entire_binding() },
+            ],
+        });
+        let mut encoder = device.create_command_encoder(&Default::default());
+        {
+            let mut pass = encoder.begin_compute_pass(&Default::default());
+            pass.set_pipeline(&pipeline);
+            pass.set_bind_group(0, &bind, &[]);
+            pass.dispatch_workgroups(1, 1, 1);
+        }
+        encoder.copy_buffer_to_buffer(&copy, 0, &readback, 0, size);
+        queue.submit([encoder.finish()]);
+        let slice = readback.slice(..);
+        slice.map_async(wgpu::MapMode::Read, |r| r.expect("map readback"));
+        device.poll(wgpu::PollType::Wait).expect("poll");
+        let floats = bytemuck::cast_slice::<u8, f32>(&slice.get_mapped_range()[..]).to_vec();
+
+        let wrong: Vec<String> = want
+            .iter()
+            .filter(|&&(index, _, value)| floats[index] != value)
+            .map(|&(index, name, value)| format!("{name} was set to {value}, but float {index} reads {}", floats[index]))
+            .collect();
+        assert!(wrong.is_empty(), "write_params and the P_* positions disagree:\n{}", wrong.join("\n"));
     }
 
     /// Positive Dehaze is variant B, the relative veil (JW, 2026-08-30: "A and B
