@@ -17,7 +17,7 @@ blake3 = "1"
 image = "0.25"
 imageproc = "0.25"
 ab_glyph = "0.2"
-rawler = "0.6"
+rawler = "0.8"
 storylight-ingest = { path = "../ingest" }
 # The report-card letter of a score, shared with crates/metrics.
 storylight-grade = { path = "../grade" }
