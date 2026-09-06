@@ -194,20 +194,14 @@ workflows, providing stakeholder visibility, creating reusable pieces,
 verifying we have an efficient process. Specific practices we want to follow
 are:
 
-1. **An edit is a recipe, and the preview is worked out at the size you see.**
-   The recipe is the slider numbers (`storylight:Params`), replayable at any
-   size. An edit that treats each pixel on its own looks the same at any size,
-   so a screen-size preview basically predicts the full-size result; one that
-   reads its neighbours says what its radius is measured in, and is judged at
-   100% where a smaller preview can't show it. Export of edited pixels is not
-   built yet. Each stage: @docs/architecture/pipeline.md, "Working at the size
-   you see".
+1. **The preview is worked out at the size you see.** An edit that treats each
+   pixel on its own gives a screen-size preview that basically predicts the
+   full-size result; one that looks at its neighbours depends on scale, which a
+   smaller preview can't show. Export of edited pixels is not built yet. Stage
+   by stage: @docs/architecture/pipeline.md, "Working at the size you see".
 2. **The graphics card is an implementation detail.** Other cards, or none,
-   should be workable behind a narrow interface; the app reaches the GPU only
-   through the pipeline's `Viewport`. Built: wgpu and WGSL with no vendor code,
-   on DX12 in a Win32 window, run on one NVIDIA card. Not built: other backends
-   or systems, or a CPU version of the edits. See @docs/SPEC.md §3 and §4
-   (P-4.6).
+   should be workable behind a narrow interface. What is built today:
+   @docs/SPEC.md §3 (GPU) and §4 (P-4.6).
 
 ## The big pieces
 
@@ -482,7 +476,8 @@ Windows first (Windows 10 21H2+/11), DX12 GPU, but **portable by construction**
 and headed for open source: Rust, wgpu (abstracts DX12/Vulkan/Metal), Tauri,
 SQLite, ONNX Runtime — the platform-specific bits (DXGI swapchain, folder
 watching, DirectML) sit behind seams so Linux/macOS ports are contributions, not
-rewrites. No NVIDIA/CUDA lock-in. Licensed GPLv3 (it ports algorithm ideas from
+rewrites (the aim: today only DX12, in a Win32 window, is built; @docs/SPEC.md
+§3). No NVIDIA/CUDA lock-in. Licensed GPLv3 (it ports algorithm ideas from
 darktable/RawTherapee lineage; @docs/SPEC.md §14).
 
 If something here contradicts what you see in the code, trust the code and fix

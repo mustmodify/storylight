@@ -99,7 +99,7 @@ You said "WinForms" — flagging first: **WinForms is the wrong native framework
 | Shell | Tauri 2 (WebView2) | Single window, custom chrome, no server |
 | UI | Svelte 5 + TypeScript | React acceptable; Svelte is lighter for panel-heavy UIs |
 | Core | Rust | One crate workspace: `core`, `pipeline`, `catalog`, `merge`, `ai`, `export` |
-| GPU | wgpu (WGSL compute + render) | DX12 backend on Windows; portable if ever needed. *Status: only DX12, in a Win32 window, is built, and it has run on one GPU only (an NVIDIA RTX 2060). See @README.md, "Engineering standards".* |
+| GPU | wgpu (WGSL compute + render) | DX12 backend on Windows; portable if ever needed. *Status: only DX12, in a Win32 window, is built; documented as tested on one GPU, an RTX 2060 (@docs/design/color-profiles.md). See @README.md, "Engineering standards".* |
 | Raw decode | **rawler** (Rust-native), LibRaw via FFI as fallback | rawler covers most Bayer/X-Trans; LibRaw catches stragglers |
 | Demosaic | Port AMaZE / RCD to WGSL | Reference implementations in RawTherapee/darktable (GPL — see §14) |
 | Lens corrections | lensfun database + own GPU warp | Distortion, vignette, CA |
@@ -126,9 +126,9 @@ raw file ─ decode ─ black/white level ─ (HDR merge point) ─ demosaic ─
 - P-4.1 All working-image math in linear float16/float32 on GPU; no 8-bit intermediates.
 - P-4.2 Edits are an ordered parameter set stored in catalog + XMP sidecar; original files never modified.
 - P-4.3 Full edit history with named snapshots and virtual copies (LR "versions").
-- P-4.4 Slider-to-screen latency: **≤ 50 ms at fit view, ≤ 120 ms at 1:1** on a 45 MP raw (mid-range DX12 GPU). Achieved via proxy pyramid: edit at viewport resolution, full-res only on export/1:1. *Status: built as a pyramid of the half-resolution working image, evaluated once per screen pixel, not as a resized copy that is edited; a full-resolution window of the visible area takes over as soon as a pane enlarges the working image, which on a Bayer raw is about half the sensor's resolution, earlier than 100%; the full-size render on export is not built (TODO #84). See @docs/architecture/pipeline.md, "Working at the size you see".*
+- P-4.4 Slider-to-screen latency: **≤ 50 ms at fit view, ≤ 120 ms at 1:1** on a 45 MP raw (mid-range DX12 GPU). Achieved via proxy pyramid: edit at viewport resolution, full-res only on export/1:1. *Status: built as a pyramid of the half-resolution working image, evaluated once per screen pixel (no resized copy is edited), with a full-resolution window once a pane enlarges it, unless the 24 MP window cap leaves no room; the full-size render on export is not built (TODO #84). Details: @docs/architecture/pipeline.md, "Working at the size you see".*
 - P-4.5 Preview cache: embedded-jpeg instant previews on import; standard previews built in background.
-- P-4.6 CPU fallback exists but only needs to be correct, not fast. *Status: not built for the edits. Only the demosaic, the colour profile and the default look have CPU versions (kept for `slcli` and the parity tests); every other Develop stage exists only as WGSL. The one fallback is Windows' software DX12 adapter (WARP), which the app flags in its log and no test forces. With no adapter at all, Develop cannot open a photo (it shows "Open failed: viewport not ready") while the Library still works. See @README.md, "Engineering standards".*
+- P-4.6 CPU fallback exists but only needs to be correct, not fast. *Status: not yet met for the edits. Only the demosaic, the colour profile and the default look have CPU versions, and the one fallback is Windows' software DX12 adapter (WARP). Details: @docs/architecture/pipeline.md, "Working at the size you see".*
 
 **Develop controls (v1)** — Basic panel: WB temp/tint + eyedropper; Exposure, Contrast, Highlights, Shadows, Whites, Blacks; Texture, Clarity, Dehaze; Vibrance, Saturation. Tone curve: parametric + point curve, per-channel RGB. Geometry: crop with aspect presets, rotate/straighten (with auto-level), perspective upright, flip. HSL panel and sharpening/denoise are v1.5.
 

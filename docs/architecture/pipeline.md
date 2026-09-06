@@ -387,13 +387,19 @@ This section describes what is built and adds no rules. The idea behind it is
 @README.md "Engineering standards".
 
 **What the preview does.** No screen-sized, edited copy of the photo is made.
-`load_image` builds the pyramid once, from the working image's *unedited*
-pixels (the half-resolution image of a Bayer raw, the picture itself for a
-JPEG/TIFF/PNG). The display shader then runs once per screen pixel: it reads the
-pyramid at the level the screen needs, runs the per-pixel stages on that value,
-and reads further levels for the stages that look at neighbours. On a 2×2 Bayer
-raw, the full-resolution window supplies the pixel instead once a pane enlarges
-the working image. So the work follows the screen's size, not the photo's.
+`load_decoded` (a raw) and `load_rgb_image` (a JPEG/TIFF/PNG) each build the
+pyramid once, from the working image's *unedited* pixels (the half-resolution
+image of a Bayer raw, the picture itself otherwise). The display shader then
+runs once per screen pixel: it reads the pyramid at the level the screen needs,
+runs the per-pixel stages on that value, and reads further levels for the
+stages that look at neighbours. On a 2×2 Bayer raw, the full-resolution window
+supplies the pixel instead once a pane enlarges the working image, unless the
+24 MP cap on the window leaves it no room. So the display work follows the
+screen's size, not the photo's, with two passes at working-image size. With
+noise reduction on, a denoised copy of the working image (with its own mips) is
+made, rebuilt when a noise slider moves, and read for the pixel itself outside
+the window; the pyramid that Texture, Clarity and Dehaze read stays the unedited
+one. The histogram is the other (below).
 
 Because the per-pixel stages run on the averaged pixel, the result is the edit
 of the average, not the average of the edits. For the two linear stages on their
@@ -414,7 +420,7 @@ first and averaging after gives. This is read from the code, not measured.
 | Dehaze (either sign) | per pixel, plus a neighbourhood share | The veil and tone step are per pixel; the local-contrast share uses Clarity's blur |
 | Encrisp | neighbourhood | Fixed levels 6, 3 and 1 (64, 8 and 2 working-image pixels) at every zoom; its Clarity share follows Clarity |
 | Capture sharpening | neighbourhood | Photosites (pixels, for a non-raw), the same at every zoom: at fit view its taps fall closer than a screen pixel and it shows little |
-| Noise reduction (Luminance, Color) | neighbourhood | Photosites; the UI says to judge it zoomed in |
+| Noise reduction (Luminance, Color) | neighbourhood, a separate pass over the working image | Photosites; the UI says to judge it zoomed in |
 | Film grain | scale-dependent | Cells of 1 to 6 working-image pixels, point-sampled: at fit view it reads as noise per screen pixel, not as finer grain |
 
 Four units are in use, then: photosites (sharpening, noise reduction),
@@ -430,17 +436,20 @@ Dehaze's local share, nor of sharpening, noise reduction or grain; for the
 per-pixel stages and the geometry it does, as closely as the paragraph above
 allows.
 
-The histogram does not follow the screen either: it counts every pixel of the
-working image at its base level, whatever is shown (`histogram` in lib.rs).
+The histogram does not follow the screen either: it counts the working image's
+pixels inside the crop, at their base level, whatever is shown, and leaves out
+sharpening, noise reduction, vignette and grain (`histogram` in lib.rs,
+`histogram.wgsl`).
 
 **What is and is not built for export.**
-- Built: the recipe. `DevelopEdit` (@app/src-tauri/src/main.rs) is stored as
+- Built: the stored edit. `DevelopEdit` (@app/src-tauri/src/main.rs) is stored as
   JSON in `develop_edits.params` and mirrored to the sidecar as
   `storylight:Params` (@docs/architecture/data.md). Nothing in it depends on the
   preview's pixels.
 - The numbers alone do not fix the picture. Replaying them also needs the Adobe
-  `.dcp` profile the edit names, installed on that machine (a missing one falls
-  back to the camera's matrix); the per-file defaults, because sharpening and
+  `.dcp` profile the edit names or, when it names none, Adobe Standard if that
+  machine has it installed (a missing one falls back to the camera's matrix); the
+  per-file defaults, because sharpening and
   colour noise reduction stored as unset mean 40 and 25 for a raw and 0 for
   anything else; and this shader, since `params_version` is always 1 and
   nothing stamps which render an edit was made under.
@@ -448,12 +457,13 @@ working image at its base level, whatever is shown (`histogram` in lib.rs).
   the camera's embedded JPEG and applies no Develop edit. The design intent is
   that export runs this same shader at full resolution
   (@docs/design/mutations-refactor.md, "Shader vs export").
-- The shader is the only implementation of the edit math; there is no CPU
-  version of any stage in the table. The display shader renders offscreen only
-  in tests, and `Viewport::new` needs a window handle.
-- Not settled: whether export resizes before or after the edit, what the
-  neighbourhood stages do at an output size other than full, and how a
-  full-size render of a 45 MP photo fits the full-resolution window's 24 MP cap.
+- Only the demosaic stages (row 1) and the default look have CPU versions (the
+  demosaic is kept for `slcli`, both for the parity tests); every other stage in
+  the table exists only as WGSL. The one fallback is Windows' software DX12
+  adapter (WARP), which the app flags in its log. The backend is DX12 only, the
+  display shader renders offscreen only in tests, and `Viewport::new` needs a
+  Win32 window handle. With no adapter there is no viewport: the render thread
+  answers `viewport not ready` and Develop cannot open a photo.
 
 ## What Develop cannot do yet
 
