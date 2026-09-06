@@ -1,10 +1,9 @@
 # Decoding what you're about to look at: the wanted list
 
-**Status:** v1.3 (2026-09-06; every question decided; names pending JW's picks in §10), planner, for the Code Reviewer and then a
+**Status:** v1.4 (2026-09-06; final: every question decided, names picked), planner, for the Code Reviewer and then a
 builder. JW's design, relayed by the Code Reviewer on 2026-09-06, his words
 quoted. Replaces the photo-open decode limit (`OPEN_GATE` / `run_gated`) and
-the decode-ahead threads. Names in this document are **proposals**; JW names
-things (#532) and picks from §10.
+the decode-ahead threads. Names are JW's, §10.
 
 ## 1. In plain English
 
@@ -50,7 +49,7 @@ develop or otherwise.)" — JW.
 
 ## 3. Design
 
-### 3.1 Position and the wanted list
+### 3.1 Position and `next_to_decode`
 
 ```rust
 /// Where the user is, as the UI reports it (the same message the per-photo
@@ -63,8 +62,8 @@ pub struct Position {
 }
 
 /// What is worth decoding next, best first. Pure: no I/O, no clock.
-pub fn wanted(pos: &Position, decoded: &dyn Fn(&PathKey) -> Option<usize> /* bytes if cached */,
-              budget_bytes: usize, bytes_of: &dyn Fn(&PathKey) -> usize) -> Vec<PathKey>
+pub fn next_to_decode(pos: &Position, decoded: &dyn Fn(&PathKey) -> Option<usize> /* bytes if cached */,
+              budget_bytes: usize, bytes_of: &dyn Fn(&PathKey) -> usize) -> DecodeQueue /* Vec<PathKey>, best first */
 ```
 
 Order (JW, 2026-09-06: "I'm much more likely to go forward than back so
@@ -224,7 +223,7 @@ the rawler patch is.
 
 | File | Change |
 |---|---|
-| `app/src-tauri/src/decodes.rs` (new; name §10) | `Position`, `wanted()`, the cache with a byte budget and farthest-first eviction, the worker pool (count from health), `CancelFlag`, the per-path result channel, `attention/set` subscriber |
+| `app/src-tauri/src/decodes.rs` (new) | `Position`, `next_to_decode()` → `DecodeQueue`, `DecodeStore` (byte budget, farthest-first eviction), `DecodePool` (count from health), `CancelFlag`, `Cancelled`, the per-path result channel, `attention/set` subscriber |
 | `app/src-tauri/src/main.rs` | `open_image`/`open_decode` use the scheduler; delete the retired items (§3.7); `decode_guarded` takes a `&CancelFlag` |
 | `crates/pipeline/src/lib.rs` | `decode_raw(path, profile, cancel)`: chunked read → `RawSource::new_from_shared_vec`, stage checks, `Err(Cancelled)`; `decode_rgb_image` the same; band checks in the convert/upload loops |
 | `crates/pipeline/examples/decode_stages.rs` (new) | §4 |
@@ -235,22 +234,22 @@ the rawler patch is.
 
 ## 6. Tests (fail first)
 
-1. `wanted_orders_current_then_two_forward_for_one_back_and_stops_at_the_budget`
+1. `next_to_decode_orders_current_then_two_forward_for_one_back_and_stops_at_the_budget`
    (pure: a sequence of 20, index 8: the first 10 are [8, 9, 7, 10, 6, 11,
    12, 5, 13, 14] — i.e. after 6 beyond current the set is {−2…+4}, after 9
    it is {−3…+6}; a budget for 3 → [8, 9, 7]; at an edge of the sequence
    the missing side is skipped, not padded).
-2. `wanted_skips_what_is_already_decoded_and_counts_it_against_the_budget`.
-3. `wanted_is_empty_beyond_current_in_the_library_grid_and_empty_on_home`.
-4. `recomputing_the_list_cancels_in_flight_decodes_that_fell_off_it` (fake
+2. `next_to_decode_skips_what_is_already_decoded_and_counts_it_against_the_budget`.
+3. `next_to_decode_is_empty_beyond_current_in_the_library_grid_and_empty_on_home`.
+4. `recomputing_the_queue_cancels_in_flight_decodes_that_fell_off_it` (fake
    decoder that blocks on a latch and reports its flag; step from 4 to 8:
    the decode of 2 is cancelled, 4 and 5 are kept if still within budget).
-5. `the_cache_evicts_farthest_from_current_first_and_never_the_current`.
+5. `the_store_evicts_farthest_from_current_first_and_never_the_current`.
 6. `budget_follows_available_memory_and_filling_the_cache_does_not_shrink_it`
    (inject a health sample; 40% of 4 GB with 93 MB entries → 17 entries,
    then another app takes 3 GB → 4; and with the cache holding 1.5 GB and
    available reported 1.5 GB lower, the budget is unchanged).
-7. `worker_count_follows_cores_and_processor_score` (12 threads: 3 at 4.0,
+7. `decode_pool_size_follows_cores_and_processor_score` (12 threads: 3 at 4.0,
    2 at 2.0, 1 at 0.5; 4 threads: never above 1… table in the test).
 8. `open_image_awaits_only_the_current_photo_and_an_overtaken_open_says_superseded`
    (the existing #505/#507 tests re-pointed at the scheduler; A-B-A and the
@@ -310,15 +309,17 @@ dependency, CRX checks, test 10. Re-run §4: the cancel latency column.
 - **Q4.** Decided (JW: "yes"): the rawler fork lives under JW's GitHub
   account, public (LGPL-2.1), branch `cancel`.
 
-## 10. Names for JW to pick (proposals, 2–3 each; builders use none until he does)
+## 10. Names (JW, 2026-09-06: "fine" to the recommendations; final)
 
-| Thing | What it is, in one line | Candidates |
-|---|---|---|
-| the function | what to decode next, from the position and what's decoded | `wanted`, `next_to_decode`, `worth_decoding` |
-| its output | the ordered list | `WantedList`, `DecodeQueue`, `Lookahead` |
-| the position struct | where the user is | `Position`, `Viewing`, `Here` |
-| the cache | decoded results within the memory budget | `Decoded` (as a store), `DecodeStore`, `Warm` |
-| the workers | the 2–3 threads that decode | `Decoders`, `DecodePool`, `decode_workers` |
-| the flag | tells a decode to stop | `CancelFlag`, `StopFlag`, `Abandon` |
-| the error | a decode that stopped | `Cancelled`, `Abandoned`, `Stopped` |
-| the module | `app/src-tauri/src/<name>.rs` | `decodes`, `lookahead`, `wanted` |
+| Thing | Name |
+|---|---|
+| the function | `next_to_decode` |
+| its output | `DecodeQueue` |
+| the position struct | `Position` |
+| the cache | `DecodeStore` (`Decoded` stays the single-decode type from #334) |
+| the workers | `DecodePool` |
+| the flag | `CancelFlag` |
+| the error | `Cancelled` |
+| the module | `app/src-tauri/src/decodes.rs` |
+
+Builders use these and nothing else.
