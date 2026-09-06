@@ -522,6 +522,15 @@ async fn open_preview(app: tauri::AppHandle, path: String) -> Result<(), String>
 /// leaves the viewport alone.
 static OPEN_GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
+/// Held for the whole of every test that bumps [`OPEN_GEN`] or needs it to stay
+/// put (the render thread's tests, an open's decode). Tests run in parallel in
+/// one process and share it, and one bumping it supersedes another's open.
+#[cfg(test)]
+fn open_gen_lock() -> std::sync::MutexGuard<'static, ()> {
+    static LOCK: Mutex<()> = Mutex::new(());
+    LOCK.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 /// What an open found before any real decode: nothing more to do (a JPEG, or a
 /// decode-ahead copy), or a raw that has to be decoded (with its profile).
 enum OpenStep {
@@ -2039,6 +2048,7 @@ mod tests {
     /// permit, even while every permit is held by decodes already running.
     #[test]
     fn an_open_that_needs_no_decode_never_waits_for_a_permit() {
+        let _g = super::open_gen_lock();
         let dir = std::env::temp_dir().join(format!("sl-open-nodecode-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
