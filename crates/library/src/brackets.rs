@@ -131,7 +131,9 @@ fn tag_run(run: &[&Shot], min_span: f64, out: &mut HashMap<String, BracketTag>) 
     if inputs.len() < 2 {
         return;
     }
-    let Some(evs) = inputs.iter().map(|&k| run[k].ev).collect::<Option<Vec<f64>>>() else {
+    // An EV that is not a finite number (NaN, +/-inf) is no exposure data, like a
+    // missing one: the run is not a bracket (and the sorts below never see it, #527).
+    let Some(evs) = inputs.iter().map(|&k| run[k].ev.filter(|e| e.is_finite())).collect::<Option<Vec<f64>>>() else {
         return;
     };
     let lo = evs.iter().copied().fold(f64::INFINITY, f64::min);
@@ -141,13 +143,13 @@ fn tag_run(run: &[&Shot], min_span: f64, out: &mut HashMap<String, BracketTag>) 
     }
     let median = {
         let mut s = evs.clone();
-        s.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        s.sort_by(|a, b| a.total_cmp(b));
         s[s.len() / 2]
     };
     let base = inputs
         .iter()
         .zip(&evs)
-        .min_by(|(_, a), (_, b)| (*a - median).abs().partial_cmp(&(*b - median).abs()).unwrap())
+        .min_by(|(_, a), (_, b)| (*a - median).abs().total_cmp(&(*b - median).abs()))
         .map(|(&k, _)| k);
 
     let id = run.iter().map(|s| s.filename.as_str()).min().unwrap_or_default().to_string();
@@ -276,6 +278,22 @@ mod tests {
             .map(|i| shot(&format!("IMG_{i}.CR3"), 1000 + i, true, Some(8.0 + i as f64)))
             .collect();
         assert!(detect(&long, 2, 1.0).is_empty());
+    }
+
+    /// An EV that is NaN or infinite (a lens reporting f/0, a shutter of 1/0) once
+    /// panicked the sort in `tag_run`, so the command failed and that collection
+    /// silently got no brackets (#527). It is a frame without exposure data.
+    #[test]
+    fn a_frame_whose_exposure_is_not_a_number_defeats_its_run_instead_of_panicking() {
+        for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            let mut shots = r5_set(5811, 1000, 8.0);
+            shots[1].ev = Some(bad);
+            assert!(detect(&shots, 2, 1.0).is_empty(), "{bad}");
+        }
+        // The set without the bad frame is still a bracket.
+        let mut shots = r5_set(5811, 1000, 8.0);
+        shots.remove(1);
+        assert_eq!(detect(&shots, 2, 1.0).len(), 3);
     }
 
     #[test]

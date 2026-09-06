@@ -920,15 +920,39 @@ pub fn library_dims(
 /// path (the same keys as [`library_dims`]): which frames are one HDR set, and
 /// each one's role. Read from the EXIF the catalog already stores, so a photo
 /// the EXIF pass has not reached is simply not in any bracket yet.
-#[tauri::command(async)]
-pub fn library_brackets(
+///
+/// It parses every analysis record of the folder and reads one header per
+/// derived DNG, so it runs as a job on the blocking pool, not on an async worker
+/// (#527). An action, not a chore: the user is waiting for the badges.
+#[tauri::command]
+pub async fn library_brackets(
     cat: tauri::State<'_, CatalogState>,
     dir: String,
 ) -> Result<std::collections::BTreeMap<String, lib::brackets::BracketTag>, String> {
-    let prefix = ing::pathkey::dir_prefix(&dir);
+    let catalog = cat.0.clone();
+    let label = crate::applog::base(&dir).to_string();
+    crate::tasks::run_job(
+        crate::tasks::Spec {
+            kind: "brackets",
+            label: format!("Brackets {label}"),
+            resource: crate::tasks::Resource::Io,
+            class: crate::tasks::Class::Action,
+            total: 0,
+        },
+        move || brackets_of(&catalog, &dir),
+    )
+    .await
+}
+
+/// The body of [`library_brackets`]: the brackets among the photos under `dir`.
+fn brackets_of(
+    cat: &storylight_catalog::Catalog,
+    dir: &str,
+) -> anyhow::Result<std::collections::BTreeMap<String, lib::brackets::BracketTag>> {
+    let prefix = ing::pathkey::dir_prefix(dir);
     let mut by_name = std::collections::HashMap::new();
     let mut shots = Vec::new();
-    for (path, exif, _) in cat.0.analysis_under(&dir).map_err(err)? {
+    for (path, exif, _) in cat.analysis_under(dir)? {
         let Some(rest) = path.strip_prefix(prefix.as_str()) else { continue };
         if rest.contains('/') {
             continue; // a nested collection's photo
@@ -2597,5 +2621,63 @@ mod path_spelling_tests {
         assert!(c.path.ends_with("/Shoot Day"), "the case is kept: {}", c.path);
         assert_eq!(c.name, "Shoot Day");
         let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+    }
+}
+
+#[cfg(test)]
+mod brackets_tests {
+    use super::*;
+    use storylight_catalog::{Catalog, ExifRow};
+
+    /// A catalog in a scratch folder (named after the test plus the process id,
+    /// CONTRIBUTING 7) with `frames` stored as `(name, shutter, captured_at)` at f/8, ISO 100.
+    fn catalog_with(name: &str, frames: &[(&str, &str, i64)]) -> (std::path::PathBuf, Catalog, String) {
+        let root = std::env::temp_dir().join(format!("sl-brackets-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let (cat, _) = Catalog::open_at(&root.join("t.slcat"), None, None).unwrap();
+        let dir = root.join("shoot").to_string_lossy().replace('\\', "/");
+        let rows: Vec<ExifRow> = frames
+            .iter()
+            .map(|(file, shutter, at)| {
+                let facts = ing::capture::ExifFacts {
+                    shutter: Some((*shutter).into()),
+                    aperture: Some(8.0),
+                    iso: Some(100),
+                    captured_at: Some(*at),
+                    ..Default::default()
+                };
+                ExifRow {
+                    path: format!("{dir}/{file}"),
+                    model: None,
+                    exif_json: Some(serde_json::to_string(&facts).unwrap()),
+                    captured_at: Some(*at),
+                    width: None,
+                    height: None,
+                }
+            })
+            .collect();
+        cat.set_exif_rows(&rows).unwrap();
+        (root, cat, dir)
+    }
+
+    #[test]
+    fn brackets_are_found_from_the_stored_exif() {
+        let (root, cat, dir) = catalog_with("found", &[("A.CR3", "1/125", 1000), ("B.CR3", "1/500", 1001), ("C.CR3", "1/30", 1002)]);
+        let tags = brackets_of(&cat, &dir).expect("brackets");
+        assert_eq!(tags.len(), 3, "{tags:?}");
+        assert_eq!(tags.values().filter(|t| t.role == lib::brackets::Role::Base).count(), 1);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A shutter of 1/0 made an infinite exposure that panicked bracket detection, so
+    /// the command failed and that collection silently had no brackets (#527). The
+    /// frame is now one without exposure data: no bracket, and no error.
+    #[test]
+    fn a_frame_with_an_impossible_shutter_gives_no_bracket_and_no_error() {
+        let (root, cat, dir) = catalog_with("nan", &[("A.CR3", "1/125", 1000), ("B.CR3", "1/0", 1001), ("C.CR3", "1/30", 1002)]);
+        let tags = brackets_of(&cat, &dir).expect("an impossible shutter is not an error");
+        assert!(tags.is_empty(), "{tags:?}");
+        let _ = std::fs::remove_dir_all(&root);
     }
 }
