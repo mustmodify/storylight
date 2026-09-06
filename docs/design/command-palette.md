@@ -1,6 +1,6 @@
 # The command palette
 
-**Status:** v1.5 (2026-09-05; v1.4 plus JW: one-token values quoted only with spaces, and /search), planner, for the Code Reviewer and then a
+**Status:** v1.6 (2026-09-05; v1.5 plus the two-tier search: here instantly, elsewhere after 5 s), planner, for the Code Reviewer and then a
 builder. Sequenced **after** @docs/design/commands-and-ops.md Phase B
 (#526): it uses `command_list` and `command_run` and nothing else from the
 registry. JW's decisions from the 2026-09-05 conversation are marked (JW).
@@ -84,14 +84,45 @@ alone are refused.
 
 `/search <text>`, a palette word (not a registry command: finding a photo
 is navigation, the palette's own business). `/s 5811` reaches it by fuzzy
-match. The text matches filenames in the target space (§4), the same way a
-photo token does; the rows are photos with thumbnails. Enter scrolls to the
-photo and selects it (so `/s 5811` ⏎ `/pick .` ⏎ is a flow); Shift+Enter
-keeps the list. In Develop, Enter steps to the found photo (navigation, not
-an operation on another file). Chosen over the bare form `/1234` because a
-first token that is sometimes a command and sometimes a photo, decided by
-what happens to match (`/img` → `image.*` or `IMG_…`?), is the kind of
-ambiguity JW ruled out with the `.` rule.
+match. Chosen over the bare form `/1234` because a first token that is
+sometimes a command and sometimes a photo, decided by what happens to match
+(`/img` → `image.*` or `IMG_…`?), is the kind of ambiguity JW ruled out with
+the `.` rule. **Search never operates**: Enter navigates; `/pick .` then
+acts. So the risk the `.` rule guards against does not return through it.
+
+Two tiers in the one strip (JW, 2026-09-05):
+
+**Here** — instant, every keystroke. Matches in the target space (§4): the
+open stack, else the open collection; in Develop the open photo's pile is
+not searched (Develop targets only the open photo), so `/s` there searches
+the open collection and Enter steps to the result. Rows are photos with
+thumbnails; in Library the matching tiles get the border as you type. Enter
+scrolls to the photo and selects it (`/s 5811` ⏎ `/pick .` ⏎ is a flow);
+Shift+Enter keeps the list.
+
+**Elsewhere** — after **5 s** with no keystroke (JW; a Settings value,
+`palette.searchWideAfterMs`, default 5000), the rest of the library, listed
+*below a divider* so the local rows never move. No key widens it early (JW:
+skip for now). Each row says where it is: `_T1A0234.CR3 · Juniper Picnic 91`,
+`Sunset probly dup (collection)`, `golden hour (stack · Pisgah Walk)`.
+Grouped by collection, at most 3 rows per collection then `+N more`, at most
+8 rows in all. Enter on a photo row opens its collection and scrolls to it;
+on a stack row opens the collection and the stack; on a collection row
+opens the collection **with the search kept as a filter** — the collection
+view's session filters (Picks only / Hide rejects) gain a "matches …" entry,
+cleared like them. That is the "screen of results" without a new screen: it
+is the collection you would have landed in, filtered.
+
+What "elsewhere" searches: filenames, collection names, stack names, the
+stored auto-tags (what MCP `search_by_tag` reads), and photo titles and
+captions **once they are stored** — today the sidecar seed reads flags and
+edits only, so `dc:title` / `dc:description` into the catalog is its own
+small todo (#529), a prerequisite for captions, not a palette feature. One
+read-only query (`library_search {text, limit}`, a Tauri command: filename
+LIKE, names, tags; a few ms), debounced to the pause.
+
+**Scrolling the elsewhere rows**: ↑/↓ cross the divider; the strip never
+grows past its 8 rows, it scrolls.
 
 ## 4. Target space (JW: "only an open collection or, if a stack is open, the open stack")
 
@@ -202,6 +233,8 @@ receipt, so the palette's check is advisory.
 0. `a photo command without a photo or a dot is refused and nothing is sent; a dot sends the selection`.
 12. `a value is one token, quoted only when it has spaces; the target is the last token` (`/name sunset .`; `/name "golden hour" .`; `/name golden hour .` refused; `/name 5811 .` names the stack "5811").
 13. `/search and /s list matching photos with thumbnails in the target space; Enter scrolls to and selects; in Develop Enter steps to it`.
+14. `elsewhere rows appear only after the configured pause, below a divider, without moving the local rows; a collection row opens it with the search as a session filter` (fake clock; `library_search` stubbed).
+15. (Rust, `library_search`) `matches filenames, collection names, stack names and tags; capped by limit; a few ms on a 10k-photo catalog` (timed, SKIP without a corpus).
 2. `poflse ranks photo.flag.set first; pick ranks the pick word first; fs matches flag.set by segment start`.
 3. `a photo token matches only the open stack when one is open, else the collection, never another collection`.
 4. `a narrowed photo shows its thumbnail in the row and borders its tile; Enter is refused while two match`.
