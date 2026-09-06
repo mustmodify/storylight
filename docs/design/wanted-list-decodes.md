@@ -1,6 +1,6 @@
 # Decoding what you're about to look at: the wanted list
 
-**Status:** v1 (2026-09-06), planner, for the Code Reviewer and then a
+**Status:** v1.1 (2026-09-06; v1 with the budget measured against an empty cache), planner, for the Code Reviewer and then a
 builder. JW's design, relayed by the Code Reviewer on 2026-09-06, his words
 quoted. Replaces the photo-open decode limit (`OPEN_GATE` / `run_gated`) and
 the decode-ahead threads. Names in this document are **proposals**; JW names
@@ -86,9 +86,13 @@ entries no longer wanted are **cancelled** (§3.4), new entries are queued.
 ### 3.2 Sizing: the cache and the workers
 
 **Cache budget** (JW: "40% of available memory / memory per image"):
-`budget_bytes = 0.40 × available_memory`, read from the health monitor's
-last sample (`health::latest().memory`, sysinfo's available memory, sampled
-every ~1.5 s) and recomputed with the list. The cache keeps decoded results
+`budget_bytes = 0.40 × (available_memory + cache_bytes_now)`, i.e. 40% of
+what would be free if the cache were empty. Not plain available: the
+cache's own decodes count as used memory, so as it filled, available would
+drop, the budget shrink, and the newest decodes be evicted with no other app
+involved (review). `available_memory` is the health monitor's last sample
+(`health::latest().memory`, sysinfo, every ~1.5 s); `cache_bytes_now` is
+the cache's own sum. Recomputed with the list. The cache keeps decoded results
 within that budget; eviction is "farthest from the current index first"
 (not LRU: the list *is* the recency), never the current photo. On leaving
 Develop the budget drops to the current photo only (today's `clear`), so
@@ -234,8 +238,10 @@ the rawler patch is.
    decoder that blocks on a latch and reports its flag; step from 4 to 8:
    the decode of 2 is cancelled, 4 and 5 are kept if still within budget).
 5. `the_cache_evicts_farthest_from_current_first_and_never_the_current`.
-6. `budget_follows_available_memory` (inject a health sample; 40% of 4 GB
-   with 93 MB entries → 17 entries, then 1 GB → 4).
+6. `budget_follows_available_memory_and_filling_the_cache_does_not_shrink_it`
+   (inject a health sample; 40% of 4 GB with 93 MB entries → 17 entries,
+   then another app takes 3 GB → 4; and with the cache holding 1.5 GB and
+   available reported 1.5 GB lower, the budget is unchanged).
 7. `worker_count_follows_cores_and_processor_score` (12 threads: 3 at 4.0,
    2 at 2.0, 1 at 0.5; 4 threads: never above 1… table in the test).
 8. `open_image_awaits_only_the_current_photo_and_an_overtaken_open_says_superseded`
@@ -286,8 +292,8 @@ dependency, CRX checks, test 10. Re-run §4: the cancel latency column.
 - **Q1. Direction bias.** Pure ±1, ±2 (as you said), or lean the list the way
   you've been stepping (after three → presses: +1, +2, −1, +3)? [start pure;
   add the lean only if the forward-stepping case measures slower]
-- **Q2. The 40%** is of *available* memory at recompute time, which rises and
-  falls with other apps. Re-shrinking the cache when another app takes
+- **Q2. The 40%** is of what would be free with an empty cache (§3.2), so
+  only *other apps* move it. Re-shrinking the cache when another app takes
   memory means evicting decodes you may step back to. [evict on recompute
   only, never on a timer, so the cache shrinks when you move, not while you
   look]
