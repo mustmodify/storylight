@@ -1961,7 +1961,7 @@ mod tests {
         // The whole panel at its resting values, as Develop saves it for an untouched PNG.
         save(
             "defaults.png",
-            json!({"exposure": 0, "vignette_midpoint": 50, "vignette_feather": 50, "grain_size": 25,
+            json!({"exposure": 0, "vignette_midpoint": 50, "vignette_feather": 50,
                    "sharpen_amount": 0, "sharpen_radius": 1, "noise_color": 0, "crop_left": 0,
                    "flip_h": false, "rotate_quarters": 0, "profile": null}),
         );
@@ -2005,7 +2005,7 @@ mod tests {
         let store = |file: &std::path::Path, row: Value| cat.develop_set(&file.to_string_lossy(), &row.to_string()).unwrap();
         // The whole panel, as Develop saves it for a photo whose sliders were not touched.
         let panel = |sharpen: f64, color: f64| {
-            json!({"exposure": 0, "vignette_midpoint": 50, "vignette_feather": 50, "grain_size": 25,
+            json!({"exposure": 0, "vignette_midpoint": 50, "vignette_feather": 50,
                    "sharpen_amount": sharpen, "sharpen_radius": 1, "noise_color": color,
                    "crop_left": 0, "flip_h": false, "rotate_quarters": 0, "profile": null})
         };

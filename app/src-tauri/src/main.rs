@@ -872,7 +872,8 @@ fn clear_decode_cache(decode_cache: tauri::State<'_, DecodeCacheState>) {
 /// The Basic panel's edit state, in UI units (mostly -100..100). Serde default
 /// means the front end can send only the fields it changed — and that stored
 /// edits stay readable when new sliders are added (they're JSON in the
-/// catalog, not columns, for exactly that reason).
+/// catalog, not columns, for exactly that reason). A key the struct has no
+/// field for is ignored when a stored edit loads.
 #[derive(serde::Deserialize, serde::Serialize, Clone, Default)]
 #[serde(default)]
 pub(crate) struct DevelopEdit {
@@ -898,8 +899,6 @@ pub(crate) struct DevelopEdit {
     vignette_midpoint: f32,
     vignette_feather: f32,
     vignette_roundness: f32,
-    grain_amount: f32,
-    grain_size: f32,
     // ---- Sharpening (Lightroom's units) ---------------------------------
     /// 0..150. `None` — every edit stored before sharpening existed — means
     /// the default for the file: 40 for a raw, as Lightroom applies, and 0 for
@@ -999,8 +998,6 @@ fn apply_edit(v: &mut Viewport, edit: &DevelopEdit) {
     v.params.vignette_midpoint = edit.vignette_midpoint / 100.0;
     v.params.vignette_feather = edit.vignette_feather / 100.0;
     v.params.vignette_roundness = n(edit.vignette_roundness);
-    v.params.grain_amount = edit.grain_amount / 100.0;
-    v.params.grain_size = edit.grain_size / 100.0;
     v.params.sharpen_amount = sharpen_amount_for(edit, v.is_raw()) / 100.0;
     v.params.sharpen_radius = edit.sharpen_radius.unwrap_or(1.0).clamp(0.5, 3.0);
     v.params.sharpen_masking = edit.sharpen_masking.clamp(0.0, 100.0) / 100.0;
@@ -1102,7 +1099,7 @@ struct HistogramResult {
 }
 
 /// 256-bucket RGB+luma histogram of the image as currently graded (the same
-/// pipeline `set_params`/`open_image` render, minus vignette/grain). Callers
+/// pipeline `set_params`/`open_image` render, minus the vignette). Callers
 /// should throttle this — it is a GPU readback (~96 ms) on the render thread,
 /// which reads it only when nothing else is queued — rather than call it on
 /// every slider-drag tick the way `set_params` is.
