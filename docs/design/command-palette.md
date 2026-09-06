@@ -1,6 +1,6 @@
 # The command palette
 
-**Status:** v1.7 (2026-09-05; v1.6 with the wide search limited to catalog columns, tags deferred to a tag index), planner, for the Code Reviewer and then a
+**Status:** v1.8 (2026-09-05; v1.7 with the target first and no quoting), planner, for the Code Reviewer and then a
 builder. Sequenced **after** @docs/design/commands-and-ops.md Phase B
 (#526): it uses `command_list` and `command_run` and nothing else from the
 registry. JW's decisions from the 2026-09-05 conversation are marked (JW).
@@ -47,38 +47,37 @@ the best match in both placements.
 ## 3. Grammar
 
 ```
-/ <command> [value] [photo]
+/ <command> <target> [value…]
 ```
+
+**Target first** (JW, 2026-09-05: `/caption . misty morning` reads right;
+`/caption "misty morning" .` never did). Putting the target second also
+ends quoting: the value is the rest of the line, because nothing follows it.
 
 - `<command>`: fuzzy over (a) registry ids from `command_list`
   (`photo.flag.set`), (b) the palette's **word table** (§5). The best match
   is pre-selected; ↑/↓ moves.
-- `[value]`: only when the matched command's schema has one required
-  parameter besides the target (`flag`, `name`, `rating`). Typed inline
-  (`/flag pi` → `pick` from the schema's enum) or picked from a second list
-  when Enter is pressed with the value missing. A free-text value (a name)
-  is **one token; quote it only if it has spaces** (JW, 2026-09-05):
-  `/name sunset .`, `/name "golden hour" .`. `/name golden hour .`
-  is refused with "quote a name that has spaces". Nothing else ever needs
-  quotes: `/name 5811 .` names the stack "5811", because the last token
-  is always the target.
-- `[photo]`: **always the last token**: either `.`, meaning the current
-  selection, or a token that fuzzy-matches a filename in the **target
-  space** (§4). More than one photo token is not supported in v1. For a
-  stack command (`name`, `cover`, `sort`) `.` means the open stack when
-  one is open, else the selected stacks.
-- **No implicit target** (JW, 2026-09-05): a command that acts on photos
-  with neither `.` nor a photo token is refused in the strip ("name a photo,
-  or `.` for the selection") and nothing is sent. Commands with no photo
-  parameter (`/undo`, `/sort rating`) take neither. `.` with nothing
-  selected shows the command's `enabled` reason ("nothing selected").
+- `<target>`: the **second token**, required for every command that acts on
+  something: `.` for the current selection, or a token that fuzzy-matches
+  a filename in the **target space** (§4). For a stack command (`name`,
+  `cover`, `sort`) `.` means the open stack when one is open, else the
+  selected stacks. More than one target is not supported in v1.
+- `[value…]`: everything after the target, verbatim, **no quotes ever**:
+  `/caption . misty morning`, `/name . golden hour`, `/cover . 5813`. For
+  an enumerated parameter it is matched against the enum (`/flag . pi` →
+  `pick`); a missing required value opens a second list on Enter.
+- **No implicit target** (JW, 2026-09-05, kept): a command that acts on
+  photos with no second token is refused in the strip ("name a photo, or
+  `.` for the selection") and nothing is sent. Commands with nothing to act
+  on (`/undo`, `/redo`) take no target. `.` with nothing selected shows the
+  command's `enabled` reason ("nothing selected").
 
-Examples: `/pick .` · `/pick 5811` · `/poflse pick 5811` ·
-`/name "golden hour" .` (names the open stack; **Storylight never renames
-files**, and no palette word suggests it) · `/undo` · `/cover 5813 .`
-(sets the open stack's cover to photo 5813: the value is a photo, the
-target is the stack) · `/s 5811` (search). `/pick` and `/name sunset`
-alone are refused.
+Examples: `/pick .` · `/pick 5811` · `/poflse 5811 pick` ·
+`/name . golden hour` (names the open stack; **Storylight never renames
+files**, and no palette word suggests it) · `/caption . misty morning` ·
+`/cover . 5813` (the open stack's cover becomes photo 5813) · `/undo` ·
+`/s 5811` (search; §3a). `/pick` and `/caption misty morning` alone are
+refused.
 
 ### 3a. Search (JW, 2026-09-05: "I also want to be able to search through files")
 
@@ -239,7 +238,7 @@ receipt, so the palette's check is advisory.
 
 1. `slash opens the palette outside text fields and not inside one`.
 0. `a photo command without a photo or a dot is refused and nothing is sent; a dot sends the selection`.
-12. `a value is one token, quoted only when it has spaces; the target is the last token` (`/name sunset .`; `/name "golden hour" .`; `/name golden hour .` refused; `/name 5811 .` names the stack "5811").
+12. `the target is the second token and the value is the rest of the line, never quoted` (`/name . golden hour` → name "golden hour"; `/caption . misty morning`; `/name . 5811` names the stack "5811"; `/caption misty morning` refused: no target).
 13. `/search and /s list matching photos with thumbnails in the target space; Enter scrolls to and selects; in Develop Enter steps to it`.
 14. `elsewhere rows appear only after the configured pause, below a divider, without moving the local rows; a collection row opens it with the search as a session filter` (fake clock; `library_search` stubbed).
 15. (Rust, `library_search`) `matches filenames, collection and stack names and captions, never reads analysis records, is capped by limit, and answers in under 50 ms on a synthetic 10,000-photo / 200-collection catalog built by the test` (timed; no corpus needed, so never SKIPs).
@@ -270,7 +269,7 @@ filename".
 - **Q1.** Shift+Enter as "run and stay open" for repeat culling? [yes]
 - **Q2.** The recent-use list is per machine (`localStorage`), not in the
   catalog? [yes; it is a convenience, not data]
-- **Q3.** Decided (JW): the target is the last token; a value is one token,
-  quoted only when it has spaces. Test 12.
+- **Q3.** Decided (JW): the target is the second token; the value is the
+  rest of the line, no quoting. Test 12.
 - **Q1/Q2.** Decided (JW): Shift+Enter runs and stays open; recent-use
   ranking per machine.
