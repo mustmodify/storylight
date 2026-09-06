@@ -204,16 +204,22 @@ fn local_contrast_ratio(raw_luma: f32, suv: vec2<f32>, lod: f32) -> f32 {
     return clamp((raw_luma + 0.003) / (bl + 0.003), 0.2, 5.0);
 }
 
-// How hard Texture +100 pushes the local contrast ratio. Texture multiplies the
-// pixel by `pow(r, amount * TEXTURE_GAIN)`, r being the pixel over its blur
-// (clamped 0.2..5): the same slope as a linear mix near r = 1, but always
-// positive, so a thin dark edge gets darker without being cut to black. (Clarity
-// still uses a linear mix, whose multiplier is at most 0.5 so it cannot go
-// negative; if that multiplier is ever raised above 1 it needs this form too.)
+// How hard Texture and Clarity +100 push the local contrast ratio. Each
+// multiplies the pixel by `pow(r, amount * gain)`, r being the pixel over its
+// blur (clamped 0.2..5): the same slope as a linear mix near r = 1, but always
+// positive, so a thin dark edge gets darker, and a bright spot over a dark blur
+// gets softer at a negative amount, without being cut to black (a linear mix
+// toward r = 5 at a negative amount goes below zero). Clarity's gain is also
+// scaled by its midtone weight.
 const TEXTURE_GAIN = 2.0;
+const CLARITY_GAIN = 1.0;
 
 // Texture: fine-radius local contrast, full tonal range. Clarity: wide-radius,
-// weighted toward the midtones so it doesn't crush blacks or blow whites.
+// weighted toward the midtones so it doesn't crush blacks or blow whites. The
+// weight is a triangle on the square root of the luma at this point in the
+// chain (after exposure, tone, contrast and the curve, before a raw's default
+// look), peaking at linear 0.25, which a JPEG shows at about 54% and a raw's
+// default look at about 79%.
 fn texture_clarity(c: vec3<f32>, raw_luma: f32, suv: vec2<f32>, texture_amt: f32, clarity_amt: f32) -> vec3<f32> {
     var col = c;
     if (abs(texture_amt) > 0.001) {
@@ -222,8 +228,9 @@ fn texture_clarity(c: vec3<f32>, raw_luma: f32, suv: vec2<f32>, texture_amt: f32
     }
     if (abs(clarity_amt) > 0.001) {
         let r = local_contrast_ratio(raw_luma, suv, LOD_CLARITY);
-        let midtone_w = clamp(1.0 - abs(luma(col) * 2.0 - 1.0), 0.0, 1.0);
-        col = col * mix(1.0, r, clamp(clarity_amt, -1.0, 1.0) * 0.5 * midtone_w);
+        let p = sqrt(clamp(luma(col), 0.0, 1.0));
+        let midtone_w = clamp(1.0 - abs(p * 2.0 - 1.0), 0.0, 1.0);
+        col = col * pow(r, clamp(clarity_amt, -1.0, 1.0) * CLARITY_GAIN * midtone_w);
     }
     return max(col, vec3<f32>(0.0));
 }

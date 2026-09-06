@@ -3499,6 +3499,104 @@ mod tests {
         );
     }
 
+    /// Clarity's weight is a triangle on the square root of the luma (#519), so
+    /// shadows and ordinary mid-tones get a real share of it and light tones get
+    /// less. One 64×64 pattern with the same relative detail at every level
+    /// (fine waves and two waves of 32 px, as in the zoom test above) is drawn
+    /// without a default look, with its whole mip chain, around linear 0.5,
+    /// 0.18 and 0.02, Clarity at 0 and +1. Relative to its own level, the
+    /// pattern around 0.5 changes at most 0.9 times what the one around 0.18
+    /// does, and the one around 0.02 at least 0.15 times what the 0.18 one
+    /// does.
+    #[test]
+    fn clarity_weights_shadows_and_midtones_not_only_light_tones() {
+        let Some((device, queue)) = gpu_device() else {
+            eprintln!("skipping: no DX12 adapter");
+            return;
+        };
+        let wave = |period: f32, at: f32| (std::f32::consts::TAU * at / period).sin();
+        let side = 64u32;
+        // How much each pixel of the pattern around linear `level` changes, as a
+        // share of its own value, at Clarity +1 (edges left out).
+        let change = |level: f32| -> Vec<f32> {
+            let rgb: Vec<[f32; 3]> = (0..side * side)
+                .map(|i| {
+                    let (x, y) = ((i % side) as f32, (i / side) as f32);
+                    let waves = wave(10.0, x) + wave(13.0, y) + wave(5.0, x + y) + wave(32.0, x) + wave(32.0, y);
+                    [level * (1.0 + 0.15 * waves); 3]
+                })
+                .collect();
+            let render = |value: f32| -> Vec<f32> {
+                let overrides = [(P_CLARITY, value)];
+                render_rgb_shown(&device, &queue, &rgb, side, side, (side, side), mip_count_for(side, side), [0.0; 4], 0, &overrides)
+                    .iter()
+                    .map(|px| px[1])
+                    .collect()
+            };
+            let (off, on) = (render(0.0), render(1.0));
+            (8..side - 8)
+                .flat_map(|y| (8..side - 8).map(move |x| (y * side + x) as usize))
+                .map(|i| (on[i] - off[i]) / off[i])
+                .collect()
+        };
+        let mean = |v: &[f32]| v.iter().map(|d| d.abs()).sum::<f32>() / v.len() as f32;
+
+        let (half_mean, grey_mean, shadow_mean) = (mean(&change(0.5)), mean(&change(0.18)), mean(&change(0.02)));
+        assert!(half_mean > 0.01, "Clarity +1 barely changes the pattern around 0.5 ({half_mean}), so this test shows nothing");
+        assert!(
+            half_mean <= 0.9 * grey_mean,
+            "Clarity +1 changes the pattern around linear 0.5 by {half_mean} of its value on average, but the one around 0.18 by {grey_mean}"
+        );
+        assert!(
+            shadow_mean >= 0.15 * grey_mean,
+            "Clarity +1 changes the pattern around linear 0.02 by {shadow_mean} of its value on average, but the one around 0.18 by {grey_mean}"
+        );
+    }
+
+    /// Negative Clarity must soften a bright spot, not blacken it (#519). The
+    /// ratio of a bright pixel to its wide blur reaches 5, and a linear mix
+    /// toward that ratio at a negative amount goes below zero there, so the
+    /// pixel was cut to black. A 64×64 picture at linear 0.04 with 4×4 spots of
+    /// 0.3 every 16 px (a mid-tone spot on a dark ground, where the midtone
+    /// weight is high) is drawn with Clarity at -1: each spot's centre is
+    /// softened (below its Clarity-0 value) but keeps at least a tenth of it
+    /// instead of being cut to 0. At +1 it brightens.
+    #[test]
+    fn negative_clarity_softens_a_bright_spot_instead_of_blackening_it() {
+        let Some((device, queue)) = gpu_device() else {
+            eprintln!("skipping: no DX12 adapter");
+            return;
+        };
+        let side = 64u32;
+        let spot = |x: u32, y: u32| (6..10).contains(&(x % 16)) && (6..10).contains(&(y % 16));
+        let rgb: Vec<[f32; 3]> = (0..side * side).map(|i| [if spot(i % side, i / side) { 0.3 } else { 0.04 }; 3]).collect();
+        let render = |value: f32| -> Vec<f32> {
+            let overrides = [(P_CLARITY, value)];
+            render_rgb_shown(&device, &queue, &rgb, side, side, (side, side), mip_count_for(side, side), [0.0; 4], 0, &overrides)
+                .iter()
+                .map(|px| px[1])
+                .collect()
+        };
+        let (off, soft, hard) = (render(0.0), render(-1.0), render(1.0));
+        // The centres of the spots away from the edge of the picture.
+        let centres: Vec<usize> = (16..side - 16)
+            .flat_map(|y| (16..side - 16).map(move |x| (y, x)))
+            .filter(|&(y, x)| (7..=8).contains(&(x % 16)) && (7..=8).contains(&(y % 16)))
+            .map(|(y, x)| (y * side + x) as usize)
+            .collect();
+        assert!(!centres.is_empty());
+        let mut wrong = Vec::new();
+        for &i in &centres {
+            if soft[i] < off[i] / 10.0 || soft[i] >= off[i] {
+                wrong.push(format!("pixel {i}: Clarity -1 gives {} against {} at 0", soft[i], off[i]));
+            }
+            if hard[i] <= off[i] {
+                wrong.push(format!("pixel {i}: Clarity +1 gives {} against {} at 0", hard[i], off[i]));
+            }
+        }
+        assert!(wrong.is_empty(), "negative Clarity:\n{}", wrong.join("\n"));
+    }
+
     /// A profile with its own tone curve (Camera Standard and the other
     /// camera-matching DCPs) must not get the default look on top: two
     /// S-curves (review of 0d74819 #1).
