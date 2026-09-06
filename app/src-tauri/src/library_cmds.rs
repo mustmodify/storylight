@@ -2003,18 +2003,21 @@ mod grouping_marker_tests {
     use super::*;
 
     /// Removes a test's folder when it goes out of scope (declared before the
-    /// catalog, so the catalog's file is closed first).
-    struct TempRoot(std::path::PathBuf);
+    /// catalog, so the catalog's file is closed first), then lets go of the
+    /// cache folder inside it.
+    struct TempRoot(std::path::PathBuf, #[allow(dead_code)] storylight_ingest::localdata::LocalDataRedirect);
     impl Drop for TempRoot {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.0);
         }
     }
 
-    /// A folder of two small textured JPEGs and its catalog.
+    /// A folder of two small textured JPEGs and its catalog, with the caches
+    /// in a folder of the test's own.
     fn setup(name: &str) -> (TempRoot, storylight_catalog::Catalog, std::path::PathBuf, String) {
         let root = std::env::temp_dir().join(format!("sl-groupdone-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
+        let cache = storylight_ingest::localdata::redirect_local_data(root.join("cache"));
         let dir = root.join("shoot");
         std::fs::create_dir_all(&dir).unwrap();
         for (i, f) in ["a.jpg", "b.jpg"].iter().enumerate() {
@@ -2025,7 +2028,7 @@ mod grouping_marker_tests {
         let (cat, _) = storylight_catalog::Catalog::open_at(&root.join("catalog.slcat"), None, None).unwrap();
         let path = dir.to_string_lossy().into_owned();
         cat.collection_add(&path, "shoot", "registered").unwrap();
-        (TempRoot(root), cat, dir, path)
+        (TempRoot(root, cache), cat, dir, path)
     }
 
     /// A scan of the whole folder.
@@ -2495,6 +2498,7 @@ mod new_collection_tests {
     fn a_scan_after_a_move_keeps_the_rest_of_the_stack() {
         let root = std::env::temp_dir().join(format!("sl-scandrafts-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
+        let _cache = storylight_ingest::localdata::redirect_local_data(root.join("cache"));
         let dir = root.join("shoot");
         let dest = root.join("moved");
         std::fs::create_dir_all(&dir).unwrap();

@@ -4,6 +4,7 @@
 //! names, import history) lives app-side, keyed by volume + group anchor.
 
 pub mod capture;
+pub mod localdata;
 pub mod pathkey;
 
 use std::collections::BTreeMap;
@@ -590,10 +591,7 @@ pub fn orientation_of(p: &Path) -> u32 {
 /// On-disk thumbnail cache. Keyed by path + mtime + size + requested size, so
 /// an edited or replaced file misses the cache rather than showing a stale tile.
 pub fn thumb_cache_dir() -> PathBuf {
-    let base = std::env::var("LOCALAPPDATA")
-        .or_else(|_| std::env::var("APPDATA"))
-        .unwrap_or_else(|_| ".".into());
-    PathBuf::from(base).join("Storylight").join("thumbs")
+    localdata::local_data_dir().join("thumbs")
 }
 
 /// How large the on-disk thumbnail cache may grow before a sweep trims it.

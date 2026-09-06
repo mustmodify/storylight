@@ -29,10 +29,7 @@ const RETENTION_DAYS: i64 = 5;
 static SINK: OnceLock<Mutex<Option<File>>> = OnceLock::new();
 
 fn logs_dir() -> PathBuf {
-    let base = std::env::var("LOCALAPPDATA")
-        .or_else(|_| std::env::var("APPDATA"))
-        .unwrap_or_else(|_| ".".into());
-    PathBuf::from(base).join("Storylight").join("logs")
+    storylight_ingest::localdata::local_data_dir().join("logs")
 }
 
 /// Today's log file path.

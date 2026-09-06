@@ -1841,7 +1841,7 @@ mod tests {
         let out = root.join("elsewhere");
         std::fs::create_dir_all(&coll).unwrap();
         std::fs::create_dir_all(&out).unwrap();
-        std::env::set_var("LOCALAPPDATA", root.join("cache"));
+        let _cache = storylight_ingest::localdata::redirect_local_data(root.join("cache"));
         let pic = |v: u8| image::RgbImage::from_fn(64, 48, |x, y| image::Rgb([v, (x * 3) as u8, (y * 4) as u8]));
         pic(10).save(coll.join("a.jpg")).unwrap(); // a JPEG original
         pic(20).save(coll.join("a.png")).unwrap(); // same stem
@@ -1896,7 +1896,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
         let coll = root.join("shoot");
         std::fs::create_dir_all(&coll).unwrap();
-        std::env::set_var("LOCALAPPDATA", root.join("cache"));
+        let _cache = storylight_ingest::localdata::redirect_local_data(root.join("cache"));
         let pic = |w: u32, h: u32| image::RgbImage::from_fn(w, h, |x, y| image::Rgb([(x % 251) as u8, (y % 241) as u8, 90]));
         pic(120, 80).save(coll.join("small.png")).unwrap();
         pic(512, 200).save(coll.join("big.png")).unwrap();
@@ -2030,7 +2030,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
         let coll = root.join("Shoot");
         std::fs::create_dir_all(&coll).unwrap();
-        std::env::set_var("LOCALAPPDATA", root.join("cache"));
+        let cache = storylight_ingest::localdata::redirect_local_data(root.join("cache"));
         for (f, v) in [("A.png", 90u8), ("b.png", 140)] {
             image::RgbImage::from_fn(64, 48, |x, y| image::Rgb([v, (x * 3) as u8, (y * 4) as u8])).save(coll.join(f)).unwrap();
         }
@@ -2057,6 +2057,7 @@ mod tests {
         let dir = coll.to_string_lossy().into_owned();
         let paths: Vec<String> = ["A.png", "b.png"].iter().map(|f| format!("{dir}/{f}")).collect();
         assert_eq!(sheet_flags(&cat, &paths), vec![1, -1], "the sheet reads each frame's flag");
+        cache.assert_cached_only_here();
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -2070,7 +2071,7 @@ mod tests {
         let coll = root.join("shoot");
         std::fs::create_dir_all(&coll).unwrap();
         // The analysis cache goes to a throwaway folder, never the app's.
-        std::env::set_var("LOCALAPPDATA", root.join("cache"));
+        let cache = storylight_ingest::localdata::redirect_local_data(root.join("cache"));
         // A white block over a quarter of the frame, on mid grey.
         image::RgbImage::from_fn(800, 600, |x, y| if x < 400 && y < 300 { image::Rgb([255, 255, 255]) } else { image::Rgb([90, 90, 90]) })
             .save(coll.join("a.png"))
@@ -2098,10 +2099,9 @@ mod tests {
         let (_, e) = call(&ctx, "get_frame_analysis", json!({"collection_id": cid, "filenames": []}));
         assert!(e, "no filenames is a tool error");
 
-        // Run here, not as its own #[test]: it needs the analysis cache pointed
-        // at this test's folder, and LOCALAPPDATA is process-global.
         analysis_and_search_agree_on_a_frames_tags(&ctx, &coll, &cid);
 
+        cache.assert_cached_only_here();
         drop(ctx);
         let _ = std::fs::remove_dir_all(&root);
     }
