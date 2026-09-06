@@ -85,8 +85,8 @@ Where Storylight is ahead, and should not copy:
 
 Exposure −5..5 step 0.01; Contrast/Highlights/Shadows/Whites/Blacks ±100;
 Vibrance/Saturation ±100; Texture/Clarity/Dehaze ±100; Vignette amount ±100,
-midpoint/feather 0..100 def 50, roundness ±100; Grain amount 0..100, size def
-25; Sharpen amount 0..150, radius 0.5..3 def 1, masking 0..100; NR luminance /
+midpoint/feather 0..100 def 50, roundness ±100; Sharpen amount 0..150, radius
+0.5..3 def 1, masking 0..100; NR luminance /
 colour 0..100; raw defaults sharpen 40, colour NR 25 (same Lightroom-derived
 defaults as `ui/develop.js` `rawDef`). Parametric curve: four regions ±100
 **plus movable splits** (shadows 10..70 def 25, mid 20..80 def 50, highlights
@@ -97,9 +97,9 @@ They also have, and we don't: WB in Kelvin (2000..50000) for raws with a
 matrix, relative mireds otherwise; Tint ±150; Color Mixer 8×3; B&W mix; Color
 Grading wheels; Calibration; Point Color; Optics (distortion/vignetting/CA/
 defringe); Geometry/Upright; HDR headroom + SDR rendition sliders; grain
-roughness; vignette highlight priority; sharpen detail; NR detail/contrast/
-colour detail/smoothness; local adjustments (17 per mask + amount). We have
-Encrisp (adaptive dehaze) which they don't.
+(amount, size, roughness; Storylight has none); vignette highlight priority;
+sharpen detail; NR detail/contrast/colour detail/smoothness; local adjustments
+(17 per mask + amount). We have Encrisp (adaptive dehaze) which they don't.
 
 ### 3.2 The maths worth taking
 
@@ -150,9 +150,8 @@ offset applied as `c *= 2^delta`.
   our shader actually does.
 - **Grain**: cell `= (0.0006 + 0.0024·size)·px_per_long_edge`, two-octave
   smooth value noise blended by roughness, amplitude
-  `0.13·amount·g·(0.35 + 2.6·lum(1−lum))`, hashed per photo. Compare with our
-  #350/#521 grain; the luminance weighting (none in deep shadow or highlight)
-  is the part to check.
+  `0.13·amount·g·(0.35 + 2.6·lum(1−lum))`, hashed per photo. Storylight has no
+  grain.
 - **Vignette**: superellipse distance (roundness → power 2..8), `start = 0.15
   + 0.95·midpoint`, `width = 0.05 + 1.1·feather`, darken `c *= 1 + a·t` with
   a highlight-priority blend, lighten `c += (1−c)·a·t·0.85`.
