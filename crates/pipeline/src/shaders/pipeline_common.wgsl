@@ -213,7 +213,11 @@ fn local_contrast_ratio(raw_luma: f32, suv: vec2<f32>, lod: f32) -> f32 {
 const TEXTURE_GAIN = 2.0;
 
 // Texture: fine-radius local contrast, full tonal range. Clarity: wide-radius,
-// weighted toward the midtones so it doesn't crush blacks or blow whites.
+// weighted toward the midtones so it doesn't crush blacks or blow whites. The
+// weight is a triangle on the square root of the luma at this point in the
+// chain (after exposure, tone, contrast and the curve, before a raw's default
+// look), peaking at linear 0.25, which a JPEG shows at about 54% and a raw's
+// default look at about 79%.
 fn texture_clarity(c: vec3<f32>, raw_luma: f32, suv: vec2<f32>, texture_amt: f32, clarity_amt: f32) -> vec3<f32> {
     var col = c;
     if (abs(texture_amt) > 0.001) {
@@ -222,7 +226,8 @@ fn texture_clarity(c: vec3<f32>, raw_luma: f32, suv: vec2<f32>, texture_amt: f32
     }
     if (abs(clarity_amt) > 0.001) {
         let r = local_contrast_ratio(raw_luma, suv, LOD_CLARITY);
-        let midtone_w = clamp(1.0 - abs(luma(col) * 2.0 - 1.0), 0.0, 1.0);
+        let p = sqrt(clamp(luma(col), 0.0, 1.0));
+        let midtone_w = clamp(1.0 - abs(p * 2.0 - 1.0), 0.0, 1.0);
         col = col * mix(1.0, r, clamp(clarity_amt, -1.0, 1.0) * 0.5 * midtone_w);
     }
     return max(col, vec3<f32>(0.0));
