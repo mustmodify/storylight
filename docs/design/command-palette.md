@@ -1,6 +1,6 @@
 # The command palette
 
-**Status:** v1.3 (2026-09-05; v1.2 plus top/bottom as a toggle, default top), planner, for the Code Reviewer and then a
+**Status:** v1.4 (2026-09-05; v1.3 plus: the target is always the last token, free text is what lies between), planner, for the Code Reviewer and then a
 builder. Sequenced **after** @docs/design/commands-and-ops.md Phase B
 (#526): it uses `command_list` and `command_run` and nothing else from the
 registry. JW's decisions from the 2026-09-05 conversation are marked (JW).
@@ -37,6 +37,13 @@ move/resize/render (~4.5 ms measured, CONTRIBUTING §6b). A sidebar was the
 alternative (JW); it would sit in a different place per view and the Develop
 right column is already full.
 
+**Top or bottom** (JW, 2026-09-05: "I typically see the command palette at
+the bottom but we can try top"): the reflow works at either edge, so the edge
+is one CSS class (`.palette.top` / `.palette.bottom`) and a Settings toggle,
+default **top**. At the bottom the input stays on the bottom row and the
+result list grows upward from it, vim-style, so the row nearest the input is
+the best match in both placements.
+
 ## 3. Grammar
 
 ```
@@ -49,20 +56,25 @@ right column is already full.
 - `[value]`: only when the matched command's schema has one required
   parameter besides the target (`flag`, `name`, `rating`). Typed inline
   (`/flag pi` → `pick` from the schema's enum) or picked from a second list
-  when Enter is pressed with the value missing. Free text (a name) is taken
-  verbatim to the end of the line: `/rename golden hour`.
-- `[photo]`: either `.`, meaning the current selection, or a token that
-  fuzzy-matches a filename in the **target space** (§4). More than one photo
-  token is not supported in v1.
+  when Enter is pressed with the value missing. Free text (a name) is
+  everything between the command and the **last** token, which is the
+  target: `/rename golden hour .`; quote a name that ends in something
+  photo-like: `/rename "sunrise 5811" .`.
+- `[photo]`: **always the last token**: either `.`, meaning the current
+  selection, or a token that fuzzy-matches a filename in the **target
+  space** (§4). More than one photo token is not supported in v1. For a
+  stack command (`rename`, `cover`, `sort`) `.` means the open stack when
+  one is open, else the selected stacks.
 - **No implicit target** (JW, 2026-09-05): a command that acts on photos
   with neither `.` nor a photo token is refused in the strip ("name a photo,
   or `.` for the selection") and nothing is sent. Commands with no photo
   parameter (`/undo`, `/sort rating`) take neither. `.` with nothing
   selected shows the command's `enabled` reason ("nothing selected").
 
-Examples: `/pick .` · `/pick 5811` · `/poflse pick 5811` · `/rename sunset`
-(the open stack; a stack is what is open, not a photo) · `/undo` ·
-`/cover 5813` (sets the open stack's cover). `/pick` alone is refused.
+Examples: `/pick .` · `/pick 5811` · `/poflse pick 5811` ·
+`/rename golden hour .` (the open stack) · `/undo` · `/cover 5813 .` (sets
+the open stack's cover to photo 5813: the value is a photo, the target is
+the stack). `/pick` and `/rename sunset` alone are refused.
 
 ## 4. Target space (JW: "only an open collection or, if a stack is open, the open stack")
 
@@ -170,6 +182,7 @@ receipt, so the palette's check is advisory.
 
 1. `slash opens the palette outside text fields and not inside one`.
 0. `a photo command without a photo or a dot is refused and nothing is sent; a dot sends the selection`.
+12. `the target is the last token and a free-text value is everything before it; a quoted value may end in a photo-like word` (`/rename golden hour .` → name "golden hour", target `.`; `/rename "sunrise 5811" .`; `/rename golden hour 5811` → target 5811).
 2. `poflse ranks photo.flag.set first; pick ranks the pick word first; fs matches flag.set by segment start`.
 3. `a photo token matches only the open stack when one is open, else the collection, never another collection`.
 4. `a narrowed photo shows its thumbnail in the row and borders its tile; Enter is refused while two match`.
@@ -197,7 +210,10 @@ filename".
 - **Q1.** Shift+Enter as "run and stay open" for repeat culling? [yes]
 - **Q2.** The recent-use list is per machine (`localStorage`), not in the
   catalog? [yes; it is a convenience, not data]
-- **Q3.** Should a free-text value (`/rename golden hour`) require quotes
-  when it could also match a filename (`/rename 5811`)? [no: a `name`
-  parameter takes the rest of the line verbatim; only commands whose schema
-  has no free-text parameter look for a photo token]
+- **Q3.** How does a free-text value coexist with the required target?
+  [**the target is always the last token**; a free-text value is everything
+  between the command and that last token: `/rename golden hour .` names
+  the selected stack "golden hour". A name that itself ends in something
+  photo-like is quoted: `/rename "sunrise 5811" .`. `/rename golden hour
+  5811` is therefore unambiguous: name "golden hour", target `5811`.
+  Review's rule; test 12.]
