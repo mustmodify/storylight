@@ -1,6 +1,9 @@
 # Dev tools as a separate program (`storylight-dev-mcp`)
 
-**Status:** plan v1, for the Code Reviewer. Nothing is built. Todo #525. JW (relayed
+**Status:** built. Phase 1 (the crate) and phase 2 (the server, install script) are on main;
+phase 3 (the switch: the app and the relay's tools.json no longer carry the `dev_` tools,
+`.mcp.json` registers `storylight-dev`, the app writes max_builds and worktree_root into the
+store, docs) is staged for landing. Todo #525. Original plan below. JW (relayed
 by the Code Reviewer): "re: second instance, exactly. This is a separate app." and
 "yes let's do it."
 

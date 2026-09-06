@@ -265,15 +265,20 @@ let an assistant reorganise stacks through the same `pile/update` and
 history (or, given a photo, its Develop history) — every assistant write lists
 as "assistant" there. All hosted in the running app (`app/src-tauri/src/mcp.rs`).
 
-**Developer mode** (Settings > Advanced, off by default; 2026-08-29) adds `dev_`
-tools for the Claude sessions building Storylight: the repo's todo list (which
-replaced TODO.md, ids kept), claims on todos, status updates, the build lease
-and schema-number claims, with JW's rules enforced (CONTRIBUTING section 2;
-a waiting build lease whose agent goes an hour without a `dev_` call naming it ends
-`timed_out`).
-While it is off they are neither listed nor callable. Their data is a separate
-SQLite file, `storylight-dev.sqlite` in the repo's `.git` folder, never the
-photo catalog (`app/src-tauri/src/devtools.rs`). Not yet tried in the app.
+**Developer mode** (Settings > Advanced, off by default; 2026-08-29) shows the
+`<dev>` tab, the app's read-only view of the dev store that the Claude sessions
+building Storylight share: the repo's todo list (which replaced TODO.md, ids
+kept), claims on todos, status updates, the build lease and schema-number
+claims. The `dev_` tools themselves are **not served by the app**: they are the
+standalone program `storylight-dev-mcp` (`crates/devtools`), registered in
+`.mcp.json` as `storylight-dev`, so they work while the app is closed
+(2026-09-05; docs/design/dev-mcp.md), with JW's rules enforced (CONTRIBUTING
+section 2; a waiting build lease whose agent goes an hour without a `dev_` call
+naming it ends `timed_out`). The data is a separate SQLite file,
+`storylight-dev.sqlite` in the repo's `.git` folder, never the photo catalog.
+The app's `devtools.rs` keeps the dev-mode setting (catalog `meta`) and the
+tab's read; saving Settings also writes the builds-at-once and worktree-folder
+settings into the store, where the program reads them.
 
 Its tables: `todos`, `sections` (a note per todo section), `claims` (they
 give each todo its status), `status` updates, `leases` (build leases),

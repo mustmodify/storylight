@@ -14,9 +14,9 @@
 //!     answering here we stay connected and pick the pipe up the moment the app
 //!     appears, mid-session.
 //!   * `tools/list` *only while the app is down* — a static fallback copy of the
-//!     app's schemas (less the `dev_` tools, which the app lists only in dev
-//!     mode), so the tools are visible and callable the instant the app
-//!     comes up. When the app is up we forward the real list; and on the first
+//!     app's schemas (the `dev_` tools are not among them: they are the
+//!     standalone server `storylight-dev-mcp`), so the tools are visible and
+//!     callable the instant the app comes up. When the app is up we forward the real list; and on the first
 //!     forward after a down spell we send `notifications/tools/list_changed`, which
 //!     Claude Code honors mid-session, so the fallback is replaced by the app's own
 //!     list. The schemas are not duplicated: this binary and the app both compile
@@ -67,20 +67,11 @@ const APP_DOWN: &str = "Storylight is not running. Open the Storylight app and t
 /// time the app answers.
 const TOOLS_FALLBACK: &str = include_str!("../tools.json");
 
-/// The fallback list, without the `dev_` tools: only the app knows whether
-/// dev mode is on, and it is off by default. When the app answers, the
-/// list_changed refresh brings them in if it is on.
+/// The fallback list: every tool in `tools.json`. The `dev_` tools are not in
+/// it; they are the standalone server `storylight-dev-mcp` (crates/devtools),
+/// which answers without the app.
 fn fallback_tools() -> Value {
-    let tools: Value = serde_json::from_str(TOOLS_FALLBACK).expect("tools.json is valid JSON");
-    Value::Array(
-        tools
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter(|t| !t["name"].as_str().unwrap_or("").starts_with("dev_"))
-            .cloned()
-            .collect(),
-    )
+    serde_json::from_str(TOOLS_FALLBACK).expect("tools.json is valid JSON")
 }
 
 /// A duplex connection to the app's pipe: a buffered reader for line-framed replies
@@ -467,15 +458,14 @@ mod tests {
         }
     }
 
-    /// While the app is down the relay can't know whether dev mode is on, so
-    /// its fallback list leaves the dev_ tools out (dev mode is off by default).
+    /// The dev_ tools moved to `storylight-dev-mcp`; neither the relay's list
+    /// nor the app's (they share this file) may offer them a second time.
     #[test]
-    fn the_fallback_list_hides_dev_tools() {
-        let all: Value = serde_json::from_str(TOOLS_FALLBACK).unwrap();
-        assert!(all.as_array().unwrap().iter().any(|t| t["name"].as_str().unwrap().starts_with("dev_")));
+    fn the_relay_lists_no_dev_tools() {
         let shown = fallback_tools();
         let shown = shown.as_array().unwrap();
-        assert!(shown.iter().all(|t| !t["name"].as_str().unwrap().starts_with("dev_")));
+        let dev: Vec<&str> = shown.iter().map(|t| t["name"].as_str().unwrap()).filter(|n| n.starts_with("dev_")).collect();
+        assert!(dev.is_empty(), "dev_ tools belong to storylight-dev-mcp, not tools.json: {dev:?}");
         assert!(shown.iter().any(|t| t["name"] == "list_collections"));
     }
 }

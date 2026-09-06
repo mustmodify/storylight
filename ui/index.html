@@ -1450,11 +1450,14 @@
       <div class="checkline">
         <input type="checkbox" id="dev-mode" />
         <label for="dev-mode" style="margin:0">Developer mode
-          <small>For building Storylight itself. Adds the <code>dev_</code> tools to the MCP server: the
-            repo's todo list, claims on todos, status updates and the build lease that the Claude sessions
-            working on this code share. A Claude session sees them if this was on when it started.</small>
+          <small>For building Storylight itself. Shows the <code>&lt;dev&gt;</code> tab: the repo's todo list,
+            claims on todos, status updates and the build lease that the Claude sessions working on this
+            code share. The <code>dev_</code> tools those sessions call are a separate program
+            (<code>storylight-dev-mcp</code>), so they work with this app closed. The two settings below are
+            saved into the dev store, where that program reads them.</small>
         </label>
       </div>
+      <div class="dest" id="dev-server-note" hidden style="margin:4px 0 8px 0"></div>
       <label for="dev-repo">Repo folder</label>
       <input type="text" id="dev-repo" />
       <label for="dev-wt-root" style="margin-top:6px">Worktree folder (claims must name a worktree inside it)</label>

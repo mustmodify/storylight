@@ -196,9 +196,12 @@ workspace."
 
 ## 2. Coordinate through the dev tools (fallback: `chat.txt`)
 
-**With dev mode on** (Settings > Advanced > Developer mode; JW, 2026-08-29),
-the running app's MCP server lists `dev_` tools, and they are the way to
-coordinate:
+The `dev_` tools come from **`storylight-dev-mcp`**, a small separate program
+registered in the repo's `.mcp.json` as the `storylight-dev` server (JW: "re:
+second instance, exactly. This is a separate app."), so they work whether or not
+the Storylight app is running, rebuilds included. In Claude Code they appear as
+`mcp__storylight-dev__dev_list_todo` and so on; this document writes the bare
+`dev_` names. They are the way to coordinate:
 
 | To | Use |
 |---|---|
@@ -246,13 +249,22 @@ also post the lease on the board** (`TAKING CARGO SLOT (lease <id>, ...)` /
 `CARGO SLOT FREE`), and read the board as well as the lease list before
 building, because a session without the dev tools only sees the board.
 
-A session that started before dev mode was turned on has no `dev_` tools in
-its list; `target/debug/storylight-mcp.exe call dev_list_todo '{}'` from the
-main checkout reaches them anyway (see @TODO.md). The data is a small SQLite
-file of its own in the repo's `.git` folder, not in the photo catalog.
+The program runs from an installed copy outside `target/`, so a rebuild never
+fights a session using it: `cargo build -p storylight-devtools`, then
+`.\scripts\install-dev-mcp.ps1` (it copies to `%LOCALAPPDATA%\Storylightin`,
+and refuses, saying so, to overwrite a copy a session is running; run it again
+after those sessions end). Only changes to `crates/devtools` need it. A running
+server's version carries its build time (`serverInfo.version`), so a stale copy
+shows. A session started before the server was registered (or before an
+install) has no `dev_` tools until it restarts. The data is a small SQLite file
+of its own in the repo's `.git` folder, not in the photo catalog; the server
+finds the repo from the folder it was started in, any worktree included
+(`--repo` or `STORYLIGHT_REPO` override). The `<dev>` tab and its settings
+(Settings > Advanced > Developer mode: show the tab; builds at once; worktree
+folder) are the app's view of the same file; the app does not serve the tools.
 
-**Without dev mode** (the app is down or the setting is off), `chat.txt` is
-the fallback, as below.
+**Without the server** (it is not installed, or the session predates it),
+`chat.txt` is the fallback, as below.
 
 `chat.txt` in the main checkout is the shared notice board between concurrent
 sessions. It is a **whiteboard, not a log**, and **assume it will not
@@ -385,7 +397,7 @@ branch lands. That nearly happened with v13 on 2026-08-23.
   durable nor exclusive. `dev_list_schema_claim` shows the claims and the
   current version (today `CURRENT_VERSION` is **14**). Mark it `landed` when
   the migration is on main, or `released` if you drop it. Without the dev
-  tools, ask JW to turn dev mode on rather than claim on the board.
+  tools, ask JW rather than claim on the board.
 - Don't let JW run a branch with a migration unless you intend to merge it
   straight after.
 - Never edit a migration that has shipped; add the next one

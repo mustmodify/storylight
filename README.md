@@ -364,7 +364,8 @@ in it comes from a real mistake. In short:
 - **Land through `staging`**: run your own tests, merge your branch into the
   `staging` branch, and main fast-forwards to staging only after one combined
   run of the full test set is green (CONTRIBUTING section 1).
-- **Coordinate through the dev tools** when dev mode is on: todos (they
+- **Coordinate through the dev tools** (the `storylight-dev` MCP server, which
+  works with the app closed): todos (they
   replaced TODO.md; @TODO.md says how to list them), claims, status and the
   build lease. `chat.txt` is the fallback for merges and hot files. Treat
   every status line as a snapshot to re-check.
