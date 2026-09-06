@@ -2937,17 +2937,20 @@ impl Catalog {
     /// clean, since their content CAME from the sidecar. Returns
     /// (flags seeded, edits seeded).
     pub fn seed_dir_from_sidecars(&self, dir: &Path) -> Result<(usize, usize)> {
-        let mut flags = 0usize;
-        let mut edits = 0usize;
         let Ok(rd) = std::fs::read_dir(dir) else { return Ok((0, 0)) };
-        // One transaction for the whole directory (findings #21/#86). The first
-        // open of a sidecar'd collection used to autocommit up to two writes per
-        // photo — a separate fsync each, plus a fresh writer-mutex lock — which
-        // made a fully-culled 4000-frame folder take tens of seconds to open.
-        // Now it's one lock and one commit; the per-photo freshness checks are
-        // unchanged, so nothing is seeded that wasn't before.
-        let mut conn = self.writer();
-        let tx = conn.transaction()?;
+        // Phase 1, with NO lock held (#215): list, stat and XML-parse every
+        // sidecar. The window's own commands (the recents, the saved location, a
+        // develop save) wait on the single writer lock, so holding it across
+        // this file work froze the window for as long as the directory took to
+        // read (hundreds of ms warm, seconds on a cold cache or a USB stick).
+        struct Found {
+            media: PathBuf,
+            path: String,
+            key: String,
+            side_ms: i64,
+            read: xmp::SidecarRead,
+        }
+        let mut found: Vec<Found> = Vec::new();
         for entry in rd.filter_map(|e| e.ok()) {
             let media = entry.path();
             if !media.is_file() || !ing::is_media_path(&media) {
@@ -2961,10 +2964,29 @@ impl Catalog {
                 .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
                 .map(|d| d.as_millis() as i64)
                 .unwrap_or(0);
+            #[cfg(test)]
+            seed_hook::at_sidecar_read(self);
             let Some(read) = xmp::read_sidecar(&media) else { continue };
             let path = pathkey::from_path(&media);
             let key = pathkey::canon(&path);
-
+            found.push(Found { media, path, key, side_ms, read });
+        }
+        if found.is_empty() {
+            return Ok((0, 0));
+        }
+        // Phase 2: one transaction for the whole directory (findings #21/#86),
+        // holding the lock only for the freshness checks and the writes. The first
+        // open of a sidecar'd collection used to autocommit up to two writes per
+        // photo (a separate fsync each, plus a fresh writer-mutex lock), which made a
+        // fully-culled 4000-frame folder take tens of seconds to open. The per-photo
+        // freshness checks are unchanged, so nothing is seeded that wasn't before.
+        // (A sidecar rewritten between phase 1 and the commit is read at its
+        // earlier content; the window is the length of this transaction.)
+        let mut flags = 0usize;
+        let mut edits = 0usize;
+        let mut conn = self.writer();
+        let tx = conn.transaction()?;
+        for Found { media, path, key, side_ms, read } in found {
             if read.flag.is_some() || read.label.is_some() {
                 // edited_at is REAL seconds, so this compares at the sidecar's
                 // own millisecond resolution rather than rounding both to the
@@ -3450,9 +3472,64 @@ fn exif_captured_at(col: &str) -> String {
     format!("(CASE WHEN json_valid({col}) THEN json_extract({col}, '$.captured_at') END)")
 }
 
+/// Test hook: runs just before each sidecar is read in `seed_dir_from_sidecars`.
+#[cfg(test)]
+pub(crate) mod seed_hook {
+    use super::Catalog;
+    pub(crate) static AT_READ: std::sync::Mutex<Option<fn(&Catalog)>> = std::sync::Mutex::new(None);
+
+    pub(crate) fn at_sidecar_read(c: &Catalog) {
+        let hook = *AT_READ.lock().unwrap();
+        if let Some(f) = hook {
+            f(c);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{pathkey, prefix_upper};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    static LOCK_HELD_AT_READ: AtomicUsize = AtomicUsize::new(0);
+    static LOCK_FREE_AT_READ: AtomicUsize = AtomicUsize::new(0);
+
+    /// #215. Seeding a directory from its sidecars listed, stat'ed and XML-parsed
+    /// every sidecar while holding the single writer lock, and the window's own
+    /// commands (the recents, the saved location, a develop save) wait on that
+    /// lock: opening a Lightroom-culled collection froze the window until the
+    /// whole directory was read. The files are now read with no lock held; only
+    /// the short transaction that compares and writes takes it.
+    #[test]
+    fn the_writer_lock_is_not_held_while_sidecars_are_read() {
+        let dir = std::env::temp_dir().join(format!("sl-seed-lock-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let shoot = dir.join("shoot");
+        std::fs::create_dir_all(&shoot).unwrap();
+        let (cat, _) = super::Catalog::open_at(&dir.join("t.slcat"), None, None).unwrap();
+        for i in 1..=3 {
+            let media = shoot.join(format!("IMG_000{i}.CR3"));
+            std::fs::write(&media, b"raw").unwrap();
+            super::xmp::write_sidecar(&media, &super::xmp::SidecarState { flag: 1, label: None, params_json: None, params_version: 1 }).unwrap();
+        }
+        LOCK_HELD_AT_READ.store(0, Ordering::SeqCst);
+        LOCK_FREE_AT_READ.store(0, Ordering::SeqCst);
+        *super::seed_hook::AT_READ.lock().unwrap() = Some(|c| {
+            // A different thread would block on the writer lock here if it were held.
+            if c.conn.try_lock().is_ok() {
+                LOCK_FREE_AT_READ.fetch_add(1, Ordering::SeqCst);
+            } else {
+                LOCK_HELD_AT_READ.fetch_add(1, Ordering::SeqCst);
+            }
+        });
+        let seeded = cat.seed_dir_from_sidecars(&shoot);
+        *super::seed_hook::AT_READ.lock().unwrap() = None;
+        let (flags, _) = seeded.unwrap();
+        assert_eq!(flags, 3, "the three picks are still seeded");
+        assert_eq!(LOCK_HELD_AT_READ.load(Ordering::SeqCst), 0, "a sidecar was read while the writer lock was held");
+        assert_eq!(LOCK_FREE_AT_READ.load(Ordering::SeqCst), 3, "every sidecar was read with the lock free");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn prefix_range_bounds_a_directory_subtree() {
