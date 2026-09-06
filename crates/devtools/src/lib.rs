@@ -25,6 +25,8 @@ use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
+pub mod serve;
+
 /// The hard cap on `max_builds` (JW: default 1, never more than 3).
 pub const MAX_BUILDS_CAP: u32 = 3;
 const MAX_ACTIVE_CLAIMS_PER_AGENT: i64 = 2;
@@ -80,6 +82,46 @@ pub struct Paths {
     pub db: PathBuf,
 }
 
+/// How long one git call may take before it is killed. Every dev tool call
+/// resolves the repo through git, so a hung git would hang every session's
+/// tools (audit lead U15).
+const GIT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
+
+/// Run `cmd` to completion, or kill it after `limit` and say so. Both pipes are
+/// drained on threads so a chatty child cannot block on a full pipe.
+fn output_within(mut cmd: std::process::Command, limit: std::time::Duration, what: &str) -> Result<std::process::Output, String> {
+    use std::io::Read;
+    use std::process::Stdio;
+    cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut child = cmd.spawn().map_err(|e| format!("could not run {what}: {e}"))?;
+    let drain = |pipe: Option<Box<dyn Read + Send>>| {
+        std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            if let Some(mut p) = pipe {
+                let _ = p.read_to_end(&mut buf);
+            }
+            buf
+        })
+    };
+    let out = drain(child.stdout.take().map(|p| Box::new(p) as Box<dyn Read + Send>));
+    let err = drain(child.stderr.take().map(|p| Box::new(p) as Box<dyn Read + Send>));
+    let start = std::time::Instant::now();
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                return Ok(std::process::Output { status, stdout: out.join().unwrap_or_default(), stderr: err.join().unwrap_or_default() });
+            }
+            Ok(None) if start.elapsed() >= limit => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(format!("{what} timed out after {} s and was stopped", limit.as_secs_f32()));
+            }
+            Ok(None) => std::thread::sleep(std::time::Duration::from_millis(10)),
+            Err(e) => return Err(format!("could not wait for {what}: {e}")),
+        }
+    }
+}
+
 /// Run git in `dir` with no console window (the app is a GUI process).
 fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
     let mut cmd = std::process::Command::new("git");
@@ -90,7 +132,7 @@ fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         cmd.creation_flags(CREATE_NO_WINDOW);
     }
-    let out = cmd.output().map_err(|e| format!("could not run git: {e}"))?;
+    let out = output_within(cmd, GIT_TIMEOUT, &format!("git {}", args.join(" ")))?;
     if !out.status.success() {
         return Err(format!(
             "git {} failed in {}: {}",
@@ -1416,7 +1458,7 @@ fn create_schema_claim(conn: &Connection, paths: &Paths, args: &Args) -> Result<
     let todo_id = args.int("todo_id");
     let shipped = shipped_schema(&paths.repo)?;
     if number <= shipped {
-        return Err(format!("Refused: schema v{number} has shipped (this app is at v{shipped}). Claim v{} or later.", shipped + 1));
+        return Err(format!("Refused: schema v{number} has shipped (main is at v{shipped}). Claim v{} or later.", shipped + 1));
     }
     let taken: Option<(String, String)> = conn
         .query_row(
@@ -1537,7 +1579,24 @@ pub fn is_dev_tool(name: &str) -> bool {
 pub fn call(s: &DevSettings, name: &str, args: Option<&Value>) -> Result<Value, String> {
     let s = s.normalised();
     let paths = resolve(&s)?;
+    call_at(&paths, s.max_builds, name, args)
+}
+
+/// How many build leases may hold at once: the store's own `max_builds` (so the
+/// app, which writes it, and every server read one number) or `default`.
+fn max_builds_of(conn: &Connection, default: u32) -> u32 {
+    conn.query_row("SELECT value FROM meta WHERE key='max_builds'", [], |r| r.get::<_, String>(0))
+        .ok()
+        .and_then(|v| v.trim().parse::<u32>().ok())
+        .unwrap_or(default)
+        .clamp(1, MAX_BUILDS_CAP)
+}
+
+/// [`call`] with the paths already worked out, for a caller that resolved them
+/// itself (the standalone server, which words a resolve failure its own way).
+pub fn call_at(paths: &Paths, default_max_builds: u32, name: &str, args: Option<&Value>) -> Result<Value, String> {
     let conn = open(&paths.db)?;
+    let max_builds = max_builds_of(&conn, default_max_builds);
     let args = Args(args);
     if let Some(agent) = caller(name, &args) {
         check_in(&conn, agent)?;
@@ -1546,18 +1605,18 @@ pub fn call(s: &DevSettings, name: &str, args: Option<&Value>) -> Result<Value, 
         "dev_add_todo" => add_todo(&conn, args.text("text").unwrap_or(""), args.text("section").unwrap_or(""), args.text("priority")),
         "dev_list_todo" => list_todo(&conn, &args),
         "dev_update_todo" => update_todo(&conn, &args),
-        "dev_create_claim" => create_claim(&conn, &paths, &args),
+        "dev_create_claim" => create_claim(&conn, paths, &args),
         "dev_update_claim" => update_claim(&conn, &args),
         "dev_list_claim" => list_claim(&conn, &args),
         "dev_add_status" => add_status(&conn, &args),
         "dev_list_status" => list_status(&conn, &args),
-        "dev_create_build_lease" => create_lease(&conn, s.max_builds, &args),
-        "dev_update_build_lease" => update_lease(&conn, s.max_builds, &args),
-        "dev_list_build_lease" => list_lease(&conn, s.max_builds, &args),
-        "dev_create_schema_claim" => create_schema_claim(&conn, &paths, &args),
+        "dev_create_build_lease" => create_lease(&conn, max_builds, &args),
+        "dev_update_build_lease" => update_lease(&conn, max_builds, &args),
+        "dev_list_build_lease" => list_lease(&conn, max_builds, &args),
+        "dev_create_schema_claim" => create_schema_claim(&conn, paths, &args),
         "dev_update_schema_claim" => update_schema_claim(&conn, &args),
-        "dev_list_schema_claim" => list_schema_claim(&conn, &paths),
-        _ => Err(format!("Unknown dev tool {name}. tools/list shows the dev_ tools while dev mode is on.")),
+        "dev_list_schema_claim" => list_schema_claim(&conn, paths),
+        _ => Err(format!("Unknown dev tool {name}. tools/list shows the dev_ tools.")),
     }
 }
 
@@ -2146,6 +2205,20 @@ mod tests {
         w.ok("dev_update_schema_claim", json!({"number": next, "agent": "a", "state": "released"}));
         w.ok("dev_create_schema_claim", json!({"number": next, "agent": "b"}));
         assert!(w.ok("dev_list_schema_claim", json!({})).contains(&format!("v{next} | b |")));
+    }
+
+    #[test]
+    fn a_hung_child_is_killed_after_its_time_and_a_quick_one_is_not() {
+        let mut slow = std::process::Command::new("ping");
+        slow.args(["-n", "8", "127.0.0.1"]);
+        let t = std::time::Instant::now();
+        let e = output_within(slow, std::time::Duration::from_millis(300), "ping").unwrap_err();
+        assert!(e.contains("timed out"), "{e}");
+        assert!(t.elapsed() < std::time::Duration::from_secs(3), "it was stopped, not waited for: {:?}", t.elapsed());
+        let mut quick = std::process::Command::new("git");
+        quick.arg("--version");
+        let out = output_within(quick, std::time::Duration::from_secs(20), "git --version").unwrap();
+        assert!(out.status.success() && String::from_utf8_lossy(&out.stdout).starts_with("git version"));
     }
 
     #[test]

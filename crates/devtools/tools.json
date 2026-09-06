@@ -1,0 +1,376 @@
+[
+  {
+    "name": "dev_list_todo",
+    "description": "Dev mode (for sessions building Storylight). List the repo's todos, the list that replaced TODO.md; ids are the old TODO numbers (#164 etc.). Returns 'id | status | priority | title | section' lines, most urgent first (critical, high, med, low, then unset, shown as '-'); status is derived from claims: open, claimed by <agent> (claim N), done, dropped. Pass id for one todo's full text and its claim history. Pass status 'all' + format 'markdown' to export the whole list as a markdown document. Fast (a local SQLite read).",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "integer",
+          "description": "One todo's number: returns its full text and claims."
+        },
+        "status": {
+          "type": "string",
+          "description": "active (default: open + claimed), open, claimed, done, dropped, or all."
+        },
+        "query": {
+          "type": "string",
+          "description": "Only todos whose text or section contains this (case-insensitive)."
+        },
+        "priority": {
+          "type": "string",
+          "description": "Only this priority: critical, high, med, low, or unset (no priority). Default: any."
+        },
+        "format": {
+          "type": "string",
+          "description": "'markdown' for the full text grouped by section (the export); default is one line per todo."
+        },
+        "limit": {
+          "type": "integer",
+          "description": "How many (default 200)."
+        },
+        "offset": {
+          "type": "integer",
+          "description": "Skip this many, for paging."
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "dev_add_todo",
+    "description": "Dev mode. Add a todo to the repo's list and get its number (the next after the highest). Use for work found, planned or left on purpose (what TODO.md used to hold). First line of text = a short title; the rest is detail, markdown. Give a priority, or start the title with CRITICAL:, HIGH:, MED: or LOW: and it is taken from there.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "text": {
+          "type": "string",
+          "description": "Title line, then any detail."
+        },
+        "section": {
+          "type": "string",
+          "description": "Which area, e.g. 'MCP', 'Library / grouping', 'Develop / pipeline' (dev_list_todo shows the existing ones)."
+        },
+        "priority": {
+          "type": "string",
+          "description": "critical, high, med or low. Optional: left out, it is taken from a leading CRITICAL:/HIGH:/MED:/LOW: in the text, else none; \"\" means none even then."
+        }
+      },
+      "required": [
+        "text"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "dev_update_todo",
+    "description": "Dev mode. Edit a todo's text, section or priority, or drop it (drop: true; drop: false restores it). Its status (open/claimed/done) is not set here: it follows its claims (dev_create_claim, dev_update_claim).",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "integer",
+          "description": "The todo's number."
+        },
+        "text": {
+          "type": "string",
+          "description": "Replaces the whole text."
+        },
+        "section": {
+          "type": "string",
+          "description": "Moves it to this section."
+        },
+        "priority": {
+          "type": "string",
+          "description": "critical, high, med or low; \"\" clears it. Replacing the text does not change it."
+        },
+        "drop": {
+          "type": "boolean",
+          "description": "true drops the todo (no longer wanted); false restores a dropped one."
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "dev_create_claim",
+    "description": "Dev mode. Claim a todo before working on it. The claim starts 'active'. Refused, with the reason, when: the todo is claimed, done or dropped; the agent already has 2 active claims; branch is main; worktree_path is not an existing git worktree of the repo under the worktree root (C:\\Users\\jw\\storylight-wt by default), or its checked-out branch isn't branch; or the branch already has 3 claims (every state counts: land the branch, delete it, start fresh). Returns the claim id.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "todo_id": {
+          "type": "integer",
+          "description": "The todo's number (dev_list_todo)."
+        },
+        "agent": {
+          "type": "string",
+          "description": "Your session's name, as you sign chat.txt."
+        },
+        "worktree_path": {
+          "type": "string",
+          "description": "Your worktree, e.g. C:\\Users\\jw\\storylight-wt\\devmode."
+        },
+        "branch": {
+          "type": "string",
+          "description": "The branch checked out there, e.g. wt/devmode."
+        }
+      },
+      "required": [
+        "todo_id",
+        "agent",
+        "worktree_path",
+        "branch"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "dev_update_claim",
+    "description": "Dev mode. Finish or give up a claim: state 'done' (the work landed; the todo becomes done) or 'released' (you stop; the todo is open again). Only active -> done and active -> released are allowed, and both are final: to resume, create a new claim. Only the agent that made the claim can update it.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "integer",
+          "description": "The claim id."
+        },
+        "agent": {
+          "type": "string",
+          "description": "The agent that made the claim."
+        },
+        "state": {
+          "type": "string",
+          "enum": [
+            "done",
+            "released"
+          ],
+          "description": "done or released."
+        }
+      },
+      "required": [
+        "id",
+        "agent",
+        "state"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "dev_list_claim",
+    "description": "Dev mode. List claims, newest first: claim | todo | agent | branch | worktree | state | since. Default: every active claim; filter by agent to see what you hold.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "state": {
+          "type": "string",
+          "description": "active (default), done, released, or all."
+        },
+        "agent": {
+          "type": "string",
+          "description": "Only this agent's claims."
+        },
+        "limit": {
+          "type": "integer",
+          "description": "How many (default 50)."
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "dev_add_status",
+    "description": "Dev mode. Post a status update for the other sessions: what you are doing, have finished, or are waiting on. Append-only; this is the durable replacement for a chat.txt status line.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "agent": {
+          "type": "string",
+          "description": "Your session's name."
+        },
+        "text": {
+          "type": "string",
+          "description": "The update. Name shas and times; it is a snapshot."
+        }
+      },
+      "required": [
+        "agent",
+        "text"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "dev_list_status",
+    "description": "Dev mode. Recent status updates, newest first: id | at | agent | text. By default the updates of the last hour, at most 10 (whichever is fewer); widen with minutes and limit.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "minutes": {
+          "type": "integer",
+          "description": "How far back (default 60)."
+        },
+        "limit": {
+          "type": "integer",
+          "description": "At most this many (default 10)."
+        },
+        "agent": {
+          "type": "string",
+          "description": "Only this agent's updates."
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "dev_create_build_lease",
+    "description": "Dev mode. Ask for the build lease before running cargo (it replaces chat.txt's cargo slot). Advisory: Storylight runs no builds. If a place is free and nobody is queued, the lease is 'holding' at once: build now. Otherwise it is 'waiting' in first-come order: poll dev_list_build_lease {agent} until it says holding. A holding lease lapses at its estimate ('expired'), so estimate generously (a cold -j 2 build is ~13 min) and renew with dev_update_build_lease. A waiting lease whose agent doesn't check in for 60 min ends 'timed_out' and is never promoted; checking in is any dev_ call with you as its agent (dev_list_build_lease {agent}, dev_update_build_lease, dev_add_status, a claim; not dev_list_status or dev_list_claim, where agent is only a filter). expired, timed_out and released are final. One live lease per agent. How many can hold at once is the 'max concurrent builds' setting (default 1, at most 3).",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "agent": {
+          "type": "string",
+          "description": "Your session's name."
+        },
+        "worktree_path": {
+          "type": "string",
+          "description": "Where the build runs."
+        },
+        "command": {
+          "type": "string",
+          "description": "The cargo command, e.g. cargo test -j 2 -p storylight."
+        },
+        "estimate_min": {
+          "type": "integer",
+          "description": "Minutes the command will take (1-240)."
+        }
+      },
+      "required": [
+        "agent",
+        "worktree_path",
+        "command",
+        "estimate_min"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "dev_update_build_lease",
+    "description": "Dev mode. Renew your lease (estimate_min: it now expires that many minutes from now) or give it up (state 'released', from holding or waiting). Releasing hands the place to the next waiting lease. Every call is also a check-in for a waiting lease. Expired, timed_out and released leases are final: create a new one. Only the agent that took the lease can update it.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "integer",
+          "description": "The lease id."
+        },
+        "agent": {
+          "type": "string",
+          "description": "The agent that took it."
+        },
+        "state": {
+          "type": "string",
+          "enum": [
+            "released"
+          ],
+          "description": "released, to give it up."
+        },
+        "estimate_min": {
+          "type": "integer",
+          "description": "Renew: minutes from now (1-240)."
+        }
+      },
+      "required": [
+        "id",
+        "agent"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "dev_list_build_lease",
+    "description": "Dev mode. Who holds the build lease and who waits, in queue order: lease | agent | state | when | command | worktree. Poll this with your agent name while your lease is waiting: it starts holding by itself when it reaches the front and a place frees up, and each poll naming you is a check-in (60 min without one and a waiting lease ends 'timed_out', never promoted). all: true also shows finished leases: released, expired (lapsed at its estimate) and timed_out.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "agent": {
+          "type": "string",
+          "description": "Your session's name: checks your waiting lease in. The list is the same with or without it."
+        },
+        "all": {
+          "type": "boolean",
+          "description": "Include finished leases (the last 50)."
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "dev_create_schema_claim",
+    "description": "Dev mode. Claim the next catalog schema number before writing its migration (CONTRIBUTING section 4). Refused if the number has shipped in this app or is already claimed or landed; two sessions can't both get one number.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "number": {
+          "type": "integer",
+          "description": "The schema version your migration moves to."
+        },
+        "agent": {
+          "type": "string",
+          "description": "Your session's name."
+        },
+        "todo_id": {
+          "type": "integer",
+          "description": "The todo the migration is for."
+        }
+      },
+      "required": [
+        "number",
+        "agent"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "dev_update_schema_claim",
+    "description": "Dev mode. Mark your schema-number claim 'landed' (the migration is on main) or 'released' (you no longer need it; the number is free again). Both are final. Only the claiming agent can update it.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "number": {
+          "type": "integer",
+          "description": "The schema number."
+        },
+        "agent": {
+          "type": "string",
+          "description": "The agent that claimed it."
+        },
+        "state": {
+          "type": "string",
+          "enum": [
+            "landed",
+            "released"
+          ],
+          "description": "landed or released."
+        }
+      },
+      "required": [
+        "number",
+        "agent",
+        "state"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "dev_list_schema_claim",
+    "description": "Dev mode. Schema-number claims, newest number first, with this app's current catalog schema version, so you can pick the next free number.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {},
+      "additionalProperties": false
+    }
+  }
+]
