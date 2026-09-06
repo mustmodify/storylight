@@ -1021,13 +1021,13 @@
   }
   render();
 
-  // --- the splash health gate (#136), which needs real frames ------------
+  // --- the splash stops animating on a busy machine (#136), which needs real frames ------------
   // The only asynchronous check here, because the thing being asserted IS
   // time: that the animation loop stops. `loading.js` keeps its state inside
   // an IIFE, so this watches the observable consequence instead — the frame
   // counter the stub installs — which is also the thing that actually matters.
   //
-  // One page load can only test one branch: the gate decides on the FIRST
+  // One page load can only test one branch: the check decides on the FIRST
   // sample and never re-judges. This takes the branch worth proving, since the
   // healthy one is just "nothing changes".
   (async () => {
@@ -1039,7 +1039,7 @@
     WRITE_SETTLE_MS = 250;
     try {
       if (!document.getElementById("sl-loading")) {
-        ok("splash gate: splash still up to test", false, "the splash was already removed");
+        ok("splash stops on a busy machine: splash still up to test", false, "the splash was already removed");
       } else {
         const before = window.__SL_RAF;
         await wait(120);
@@ -1050,7 +1050,7 @@
           // here would make this check depend on whether the window happened to
           // be in front — which is exactly how a suite earns being ignored.
           skip(
-            "splash gate",
+            "splash stops on a busy machine",
             "no frames drawn at all — the page is probably not visible (rAF is paused in a background tab). Bring it to the front and reload."
           );
         } else {
@@ -1062,12 +1062,12 @@
           const mid = window.__SL_RAF;
           await wait(160);
           const after = window.__SL_RAF - mid;
-          ok("a health sample below 1.5 stops the animation", after === 0, `${after} frames still drawn after the gate`);
+          ok("a health sample below 1.5 stops the animation", after === 0, `${after} frames still drawn after it stopped`);
           ok("...and the splash is still on screen, not removed", !!document.getElementById("sl-loading"));
         }
       }
     } catch (e) {
-      results.push({ name: "splash gate (threw)", pass: false, detail: String((e && e.stack) || e) });
+      results.push({ name: "splash stops on a busy machine (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
     // --- Settings over Develop ----------------------------------------------
@@ -2612,7 +2612,7 @@
     }
 
     // --- the red-for-15-minutes banner (tasks::red_notice via health://tick) --
-    // Here, after the splash gate, because loading.js judges only the FIRST
+    // Here, after the splash check, because loading.js judges only the FIRST
     // health tick and these ticks must not be it. Checked by what is drawn.
     try {
       const el = document.getElementById("red-notice");

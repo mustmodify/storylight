@@ -753,7 +753,7 @@ function onViewportPointer(e) {
   const p = pointerToFrame(e);
   if (e.kind === "hover") {
     // Hovers only arrive while the crop tool is open (the window procedure
-    // gates them), and only change the cursor.
+    // only passes them on then), and only change the cursor.
     setViewportCursor(ZONE_CURSOR[cropZone(p)] || "default");
     return;
   }
@@ -1934,7 +1934,7 @@ if (window.Bus) window.Bus.on("develop/changed", (p) => {
   pushDevelop();
 });
 
-// Ctrl+Z / Ctrl+Shift+Z (or Ctrl+Y). Deliberately not gated on
+// Ctrl+Z / Ctrl+Shift+Z (or Ctrl+Y). Deliberately not skipped for
 // "e.target.matches('input, textarea')" the way other Develop shortcuts are —
 // a slider (an <input>) typically HAS focus right after you drag it, and
 // that's exactly when undo is most likely to be reached for.

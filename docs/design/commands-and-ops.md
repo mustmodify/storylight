@@ -554,7 +554,7 @@ with an outcome subscription for failures (§3.5b). Tests 9–12 + ui-smoke
 as `Run::Reply` rows as they are touched, not ahead of need.
 
 Builder notes: schema and the history table are "larger change" per
-CONTRIBUTING (schema claim via `dev_create_schema_claim`); no migration of
+CONTRIBUTING (schema claim via `schema_claim_add`); no migration of
 old history rows (JW); the bus's one-receiver-per-topic rule is kept, so
 registration order does not matter.
 

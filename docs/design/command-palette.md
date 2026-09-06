@@ -127,7 +127,7 @@ not in the catalog, and `search_by_tag` over 50k frames measured 5–12 s warm
 a tag index exists in the catalog, written when a record is stored — filed
 as #530, not a palette prerequisite. One read-only query,
 `library_search {text, limit}`, an async Tauri command whose body runs in
-`tasks::run_blocking` (never a sync command, CONTRIBUTING §6b): `LIKE` over
+`tasks::run_job` (never a sync command, CONTRIBUTING §6b): `LIKE` over
 `photos.filename`, `collections.name`, `piles.name`, the caption columns;
 indexed, a few milliseconds; debounced to the pause.
 

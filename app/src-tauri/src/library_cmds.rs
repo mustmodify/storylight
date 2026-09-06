@@ -1273,7 +1273,7 @@ pub async fn library_quality(
     crate::applog::proc(&format!("sharpness pass START: {label}"));
     let t0 = std::time::Instant::now();
     let piles_from = catalog.clone();
-    let scored = crate::tasks::run_blocking(
+    let scored = crate::tasks::run_job(
         crate::tasks::Spec {
             kind: "sharpness",
             label: format!("Sharpness {label}"),
@@ -1351,7 +1351,7 @@ fn spawn_raw_check(catalog: std::sync::Arc<storylight_catalog::Catalog>, path: S
         let label = crate::applog::base(&path).to_string();
         let dir = path.clone();
         let t0 = std::time::Instant::now();
-        let outcome = crate::tasks::run_blocking(
+        let outcome = crate::tasks::run_job(
             crate::tasks::Spec {
                 kind: "rawcheck",
                 label: format!("Checking raws for blown highlights {label}"),
@@ -1462,7 +1462,7 @@ pub async fn library_exif(cat: tauri::State<'_, CatalogState>, path: String) -> 
     crate::applog::proc(&format!("exif pass START: {label}"));
     let t0 = std::time::Instant::now();
     let dir = path.clone();
-    let n = crate::tasks::run_blocking(
+    let n = crate::tasks::run_job(
         crate::tasks::Spec {
             kind: "exif",
             label: format!("Reading camera info {label}"),
@@ -1471,7 +1471,7 @@ pub async fn library_exif(cat: tauri::State<'_, CatalogState>, path: String) -> 
             total: 0,
         },
         move || {
-            // Gate on stored dimensions (v12), not exif: images indexed before
+            // Decide by the stored dimensions (v12), not exif: images indexed before
             // v12 have exif but no width, so this re-reads them once to backfill.
             let skip = catalog.paths_with_dims(&dir).unwrap_or_default();
             let rows: Vec<storylight_catalog::ExifRow> = lib::read_exif_under(&dir, &skip)
@@ -1530,7 +1530,7 @@ pub async fn library_image_stats(
     crate::applog::proc(&format!("image-stats pass START: {label}"));
     let t0 = std::time::Instant::now();
     let dir = path.clone();
-    let n = crate::tasks::run_blocking(
+    let n = crate::tasks::run_job(
         crate::tasks::Spec {
             kind: "stats",
             label: format!("Analyzing photos {label}"),
@@ -1667,7 +1667,7 @@ pub(crate) async fn move_in_turn(
 ) -> Result<lib::Collection, String> {
     let turn = take_turn(&source_path).await;
     let total = files.len();
-    crate::tasks::run_blocking(
+    crate::tasks::run_job(
         crate::tasks::Spec {
             kind: "move-photos",
             label,

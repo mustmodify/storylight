@@ -1,7 +1,7 @@
 # Dev tools as a separate program (`storylight-dev-mcp`)
 
 **Status:** built. Phase 1 (the crate) and phase 2 (the server, install script) are on main;
-phase 3 (the switch: the app and the relay's tools.json no longer carry the `dev_` tools,
+phase 3 (the switch: the app and the relay's tools.json no longer carry the dev tools,
 `.mcp.json` registers `storylight-dev`, the app writes max_builds and worktree_root into the
 store, docs) is staged for landing. Todo #525. Original plan below. JW (relayed
 by the Code Reviewer): "re: second instance, exactly. This is a separate app." and
@@ -9,7 +9,7 @@ by the Code Reviewer): "re: second instance, exactly. This is a separate app." a
 
 ## 1. The problem
 
-The `dev_` MCP tools (todos, claims, build leases, status, schema claims) are served by the
+The dev MCP tools (todos, claims, build leases, status, schema claims) are served by the
 running Storylight app (`app/src-tauri/src/devtools.rs`, called from `mcp.rs`). So they are
 down whenever the app is closed, which includes every rebuild: exactly when a session wants
 a build lease. Today a session either waits or reads `.git/storylight-dev.sqlite` by hand and
@@ -40,7 +40,7 @@ works without a lease (which has happened).
 
 ### 3.1 `crates/devtools` (library, no Tauri, no catalog)
 
-Moved out of `devtools.rs` unchanged: `open`, the schema and upgrades, every `dev_` tool, `call`,
+Moved out of `devtools.rs` unchanged: `open`, the schema and upgrades, every dev tool, `call`,
 `overview`, `Args`, `parse_todo_md`, the 25 tests. The move is mechanical and its test is "the
 same 25 tests pass in the new crate".
 
@@ -51,7 +51,7 @@ What changes:
 | `call(cat: &Catalog, name, args)` reads settings from the catalog | `call(ctx: &Ctx, name, args)`, `Ctx { paths: Paths, max_builds: u32 }` |
 | `DevSettings` in the catalog's `meta` | `max_builds` and `worktree_root` live in the dev store's own `meta` table (keys `max_builds`, `worktree_root`), so the server and the app read one source |
 | `resolve(&DevSettings)` falls back to the exe's checkout | `resolve_repo(start: &Path)` runs `git -C start rev-parse --path-format=absolute --git-common-dir`; `start` is the process's cwd, `--repo <dir>` or `STORYLIGHT_REPO` |
-| `dev_mode` gate inside `call` | no gate in the crate: finding a repo is the gate (4) |
+| `dev_mode` check inside `call` | no check in the crate: finding a repo is the check (4) |
 | `TODO_MD` path | `include_str!("../../../docs/old/TODO-2026-08-29.md")` from `crates/devtools/src` |
 
 The crate depends on `rusqlite`, `serde`, `serde_json`. Not on `storylight-catalog`.
@@ -61,7 +61,7 @@ The crate depends on `rusqlite`, `serde`, `serde_json`. Not on `storylight-catal
 
 MCP over stdio, newline-delimited JSON-RPC like the relay: `initialize`, `ping`,
 `notifications/initialized` (ignored), `tools/list`, `tools/call`. Tool schemas come from
-`crates/devtools/tools.json` (the `dev_` entries moved out of `crates/mcp-proxy/tools.json`),
+`crates/devtools/tools.json` (the dev-tool entries moved out of `crates/mcp-proxy/tools.json`),
 compiled in with `include_str!`. It opens the store per call, as the app does now (a tool call
 is one short transaction; per-call open keeps a long-lived server from holding the WAL).
 It exits when stdin closes. It never talks to the app, so app up or down makes no difference.
@@ -77,15 +77,17 @@ separate `crates/dev-mcp` would only add a manifest. Recommendation: one crate, 
   Its `repo` and `worktree_root` fields stay (the tab needs to find the store); `max_builds` is
   written through the crate into the store's `meta`.
 - Drops `devtools::call` from `mcp.rs` and the `dev` filter in `tools/list`.
-- `crates/mcp-proxy/tools.json` loses its `dev_` entries; the relay's fallback list and the app's
+- `crates/mcp-proxy/tools.json` loses its dev-tool entries; the relay's fallback list and the app's
   list no longer mention them. Nothing is served twice.
 
-### 3.4 Registration and the gate
+### 3.4 Registration and the `dev_mode` setting
 
 `.mcp.json` gets a second server, `storylight-dev`, so dev tool names become
-`mcp__storylight-dev__dev_list_todo` etc. (today `mcp__storylight__dev_list_todo`). The
-`dev_` prefix stays, so docs that say "`dev_create_claim`" stay true; only the client-side prefix
-changes. **Every running Claude session must restart once** to see the new server (Claude Code
+`mcp__storylight-dev__todo_list` etc. (today `mcp__storylight__todo_list`). JW (2026-09-06,
+"yes consistency") then named the 14 tools noun first, verb last, with no `dev_` prefix:
+`todo_list` / `todo_add` / `todo_set`, `claim_add` / `claim_set` / `claim_list`, `status_add` /
+`status_list`, `build_lease_add` / `_set` / `_list`, `schema_claim_add` / `_set` / `_list`.
+The old `dev_` names stop working; the client-side prefix changes too. **Every running Claude session must restart once** to see the new server (Claude Code
 does not hot-add servers).
 
 Where the executable lives: a worktree's `target/debug` is the wrong place (relative path in a
@@ -100,12 +102,12 @@ If the copy is locked when the script runs, it reports that and leaves the old o
 away from every session for the length of the build, which is the failure this exists to remove;
 and a worktree's own `target/` is the wrong source for a path shared by all sessions. The cost is
 one explicit install step when the server itself changes (rare: the tool set changes, the store
-logic does not move often); `dev_` tool calls report the server's build stamp so a stale copy
+logic does not move often); dev tool calls report the server's build stamp so a stale copy
 is visible.
 
-The old `dev_mode` gate disappears from the server: it starts, finds the repo from its cwd, and
+The old `dev_mode` check disappears from the server: it starts, finds the repo from its cwd, and
 creates the store on first use. A cwd outside any git repo gives each call a clear error naming
-`--repo` and `STORYLIGHT_REPO`. The store is private to the repo's `.git`, so the gate bought nothing.
+`--repo` and `STORYLIGHT_REPO`. The store is private to the repo's `.git`, so the check bought nothing.
 
 ### 3.5 Concurrency
 
@@ -116,13 +118,13 @@ in 5 shows it. Open per call stays; no process keeps a connection between calls.
 ## 4. Phases (each stageable)
 
 1. **Extract.** `crates/devtools`; the app calls it; behaviour identical; the 25 tests move.
-   Gate: workspace tests green, ui-smoke green, the dev tab and the tools unchanged in the app.
+   Done when: workspace tests green, ui-smoke green, the dev tab and the tools unchanged in the app.
 2. **The server.** Binary, `tools.json` move (both copies exist for this phase), integration
    tests, startup measurement, install script. The app still serves the tools too.
-   Gate: tests in 5; the Code Reviewer's session talks to the new server.
-3. **Switch.** App drops `dev_` from its MCP surface and the relay's `tools.json`;
+   Done when: tests in 5; the Code Reviewer's session talks to the new server.
+3. **Switch.** App drops the dev tools from its MCP surface and the relay's `tools.json`;
    `.mcp.json` registers the server; docs; sessions restart. The Code Reviewer chooses the day
-   (every session restarts). Gate: no tool listed twice; a rebuild of the app with the app closed
+   (every session restarts). Done when: no tool listed twice; a rebuild of the app with the app closed
    leaves the dev tools answering.
 
 ## 5. Tests (fail first) and measurements
@@ -132,15 +134,15 @@ Written before the code, shown failing:
 1. **Crate**: `resolve_repo_finds_main_store_from_a_worktree` (a temp git repo with a worktree:
    a call from the worktree and from main read the same file). Fails: no crate.
 2. **Server protocol** (`tests/server.rs`, spawns the built bin, no app, no catalog): `initialize`
-   returns the tool capability; `tools/list` names all 14 `dev_` tools; `dev_add_todo` then
-   `dev_list_todo` returns the todo; a call with a cwd outside any repo returns the `--repo`
+   returns the tool capability; `tools/list` names all 14 dev tools; `todo_add` then
+   `todo_list` returns the todo; a call with a cwd outside any repo returns the `--repo`
    error; EOF on stdin exits 0. Fails: no binary.
-3. **Two processes claim at once**: N=8 server processes, each `dev_create_claim` on the same
+3. **Two processes claim at once**: N=8 server processes, each `claim_add` on the same
    todo with its own agent name and branch (worktrees made in the temp repo). Exactly one
    succeeds, seven get the "already claimed" refusal, none gets "database is locked", and a
    second round of 8 build-lease requests with `max_builds = 1` ends with exactly one
    `holding` and seven `waiting`. Run 20 times in a loop for flake detection.
-4. **App no longer serves them**: `tools/list` from the app contains no `dev_` name; a `dev_` call
+4. **App no longer serves them**: `tools/list` from the app contains no tool names; a dev-tool call
    to the app is "unknown tool". Fails until phase 3.
 5. **Startup time**: spawn to first `initialize` reply, 50 runs, p50 and p95, against the relay as
    the baseline (the relay is the bar for "starts instantly"). Reported in the commit; target under
@@ -149,13 +151,13 @@ Written before the code, shown failing:
 
 Docs updated in phase 3: `docs/app.md` "Developer mode", `CONTRIBUTING.md` section 2 (the new tool
 prefix, "tools work with the app closed", the install step), `docs/architecture/` if it names
-`devtools.rs`, and `crates/mcp-proxy` header comments that mention `dev_`.
+`devtools.rs`, and `crates/mcp-proxy` header comments that mention the old dev_ names.
 
 ## 6. Questions
 
 Recommendations in bold; none blocks phase 1 and 2.
 
-- **Q1.** Server name `storylight-dev` (tools `mcp__storylight-dev__dev_*`)? **Yes.**
+- **Q1.** Server name `storylight-dev` (tools `mcp__storylight-dev__todo_list` and so on, no `dev_` prefix)? **Yes.**
 - **Q2.** `dev_mode` in Settings keeps only the `<dev>` tab? **Yes.** (Or remove the setting and
   show the tab whenever a repo is found. That makes the tab appear for anyone who runs the app
   from a checkout, which is JW's case only.)

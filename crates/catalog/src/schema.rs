@@ -596,7 +596,7 @@ fn v11_image_stats(tx: &Transaction) -> Result<()> {
 /// not a user edit — like `captured_at`/`exif`, kept out of v6's `EDITED_BY`).
 /// The EXIF pass fills them from the file's header, never a pixel decode
 /// (rawler's EXIF struct carries no dimensions); existing images backfill
-/// because the pass now gates on `width IS NULL`, not `exif IS NULL`.
+/// because the pass now skips on `width IS NULL`, not `exif IS NULL`.
 fn v12_dimensions(tx: &Transaction) -> Result<()> {
     if !has_column(tx, "photos", "width")? {
         tx.execute("ALTER TABLE photos ADD COLUMN width INTEGER", [])?;
