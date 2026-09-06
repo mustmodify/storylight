@@ -180,6 +180,8 @@ const expandedBrackets = new Set(); // bracket ids the user opened
 const bracketOf = (f) => bracketMap[(f.path || "").toLowerCase()];
 // A file Storylight cannot read (Lightroom's merged -HDR.dng): pretend it is not there.
 const isIgnored = (f) => (bracketOf(f) || {}).role === "ignored";
+/// Adobe's DNG, Lightroom's or a camera's: it gets a "DNG" label (JW, 2026-09-06).
+const isDngPath = (p) => /\.dng$/i.test(p || "");
 function loadBrackets(dir, still) {
   invoke("library_brackets", { dir })
     .then((m) => {
@@ -1178,7 +1180,10 @@ function pileSheets(g0) {
 /// out so the full render and the live streaming update build identical cards.
 function groupingInnerHtml(g) {
   // Up to 5 sheets so a big pile reads as a stack; cover = the ranked winner.
-  const pile = stackSheets(pileSheets(g), g.seed);
+  const sheets = pileSheets(g);
+  const pile = stackSheets(sheets, g.seed);
+  // The cover is the last sheet (on top): a DNG cover says so, like its frame in the drawer.
+  const dngCover = isDngPath(sheets[sheets.length - 1]) ? `<span class="dng-badge" title="Adobe DNG file">DNG</span>` : "";
   // A pile shows its count as the label (naming one keeps it); a single image
   // needs no "1 image" label.
   const label = g.name
@@ -1191,6 +1196,7 @@ function groupingInnerHtml(g) {
   return `
       <div class="stack" data-act="open">
         ${g.count > 1 ? `<span class="count">${g.count}</span>` : ""}
+        ${dngCover}
         ${pile}
       </div>
       <div class="grouping-cap">
@@ -1796,6 +1802,14 @@ function bracketBadge(f) {
             title="HDR bracket: ${raws} raws${extra ? ` + ${extra} finished` : ""}. Click to ${open ? "tuck away" : "show"} the other frames.">HDR ${raws}${extra ? `+${extra}` : ""}</button>`;
 }
 
+/// The labels on a frame's tile, side by side: DNG (for any .dng) and, when the
+/// frame is the base of a bracket, the HDR badge beside it. Empty when neither.
+function badgeRow(f) {
+  const dng = isDngPath(f.filename || f.path) ? `<span class="dng-badge" title="Adobe DNG file">DNG</span>` : "";
+  const hdr = bracketBadge(f);
+  return dng || hdr ? `<span class="badge-row">${dng}${hdr}</span>` : "";
+}
+
 function framePanel(g) {
   return `
     <div class="frame-panel" data-panel="${esc(g.key)}">
@@ -1804,7 +1818,7 @@ function framePanel(g) {
           .map(
             (f) =>
               `<figure data-path="${esc(f.path)}" data-file="${esc(f.filename)}" data-ar="1.5"${bracketAttrs(f)}>
-                 <span class="flag-badge" aria-hidden="true"></span>${bracketBadge(f)}
+                 <span class="flag-badge" aria-hidden="true"></span>${badgeRow(f)}
                  <img class="thumb ph" loading="lazy" decoding="async" src="${esc(thumbSrc(f.path))}" draggable="false" data-path="${esc(f.path)}" alt="">
                  ${decodeBadge(f.filename)}
                  <figcaption>${esc(f.filename)}</figcaption>

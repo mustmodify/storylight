@@ -16,12 +16,14 @@
 //! - `Result`: everything else in the set that Storylight can read (the camera's
 //!   JPG, a Photoshop file). Already a finished picture, never merged again.
 //! - `Ignored`: a file Storylight cannot read, so it pretends the file does not
-//!   exist (JW, 2026-09-05). Today that is Lightroom's merged `-HDR.dng` /
-//!   `-Pano.dng`: rawler 0.8 reads their header and 256 px thumbnail but not the
-//!   JPEG XL half-float pixels Lightroom 14 and later writes, so Develop and a
-//!   merge cannot open them. It is in no set, counts toward no set's size, and
-//!   the UI hides it. When the decoder can read them, drop
-//!   [`is_unreadable_output`] and they become ordinary `Result` frames.
+//!   exist (JW, 2026-09-05). Today that is a Lightroom merged `-HDR.dng` /
+//!   `-Pano.dng` whose pixels rawler 0.8 cannot decode: rawler reads their header
+//!   and 256 px thumbnail but not the JPEG XL half-float pixels Lightroom 14 and
+//!   later writes, so Develop and a merge cannot open them. It is in no set,
+//!   counts toward no set's size, and the UI hides it. JW (2026-09-06: "show it")
+//!   wants one that CAN be read, such as a Lightroom 12.5 merge (Deflate float),
+//!   shown: the caller checks the file's header ([`Shot::unreadable`]) and a
+//!   readable one is an ordinary `Result`.
 
 use std::collections::HashMap;
 
@@ -66,6 +68,9 @@ pub struct Shot {
     pub raw: bool,
     /// Metered EV at ISO 100 ([`crate::rawcheck::ev100`]); None when unknown.
     pub ev: Option<f64>,
+    /// The caller checked the file and Storylight cannot read its pixels (see
+    /// [`is_unreadable_output`]). Only meaningful for a derived `.dng`.
+    pub unreadable: bool,
 }
 
 /// A merged or edited output that sits beside its inputs by name
@@ -75,12 +80,19 @@ fn is_derived_name(filename: &str) -> bool {
     stem.ends_with("-hdr") || stem.ends_with("-pano") || stem.contains("-edit")
 }
 
-/// A Lightroom-style merged DNG: a derived name with a DNG extension. Storylight
-/// cannot decode the pixels of the ones Lightroom 14 and later writes (JPEG XL,
-/// half-float: rawler 0.8 fails on them), so it treats them as not there at all.
-/// A derived name with a readable extension (`-HDR.jpg`) is an ordinary `Result`.
-pub fn is_unreadable_output(filename: &str) -> bool {
+/// A Lightroom-style merged DNG: a derived name with a DNG extension. Whether
+/// Storylight can read its pixels is not known from the name; the caller asks the
+/// file (`ingest::capture::dng_pixels_readable`) and sets [`Shot::unreadable`].
+pub fn is_derived_dng(filename: &str) -> bool {
     is_derived_name(filename) && filename.to_ascii_lowercase().ends_with(".dng")
+}
+
+/// A derived DNG whose pixels Storylight cannot read: the ones Lightroom 14 and
+/// later write (JPEG XL, half-float: rawler 0.8 fails on them). It is treated as
+/// not there at all. One it CAN read (a Lightroom 12.5 merge) and any derived file
+/// with a readable extension (`-HDR.jpg`) is an ordinary `Result`.
+pub fn is_unreadable_output(shot: &Shot) -> bool {
+    shot.unreadable && is_derived_dng(&shot.filename)
 }
 
 /// Tag every bracket among `shots`. Frames in no bracket are absent from the
@@ -89,7 +101,7 @@ pub fn detect(shots: &[Shot], window: i64, min_span: f64) -> HashMap<String, Bra
     let mut out = HashMap::new();
     let mut sorted: Vec<&Shot> = Vec::new();
     for s in shots {
-        if is_unreadable_output(&s.filename) {
+        if is_unreadable_output(s) {
             // Ignored, and not part of any run: it must not bridge or pad a set.
             out.insert(s.filename.clone(), BracketTag { id: String::new(), role: Role::Ignored, size: 0 });
         } else {
@@ -156,7 +168,12 @@ mod tests {
     use super::*;
 
     fn shot(name: &str, epoch: i64, raw: bool, ev: Option<f64>) -> Shot {
-        Shot { filename: name.into(), epoch, raw, ev }
+        Shot { filename: name.into(), epoch, raw, ev, unreadable: false }
+    }
+
+    /// A derived DNG whose pixels the caller found unreadable (Lightroom 14+'s JPEG XL).
+    fn unreadable(name: &str, epoch: i64) -> Shot {
+        Shot { unreadable: true, ..shot(name, epoch, true, Some(8.0)) }
     }
 
     /// Three raws two stops apart plus the camera's JPG: one set of four.
@@ -199,9 +216,9 @@ mod tests {
     }
 
     #[test]
-    fn a_lightroom_merged_dng_is_ignored_not_counted_and_never_merged() {
+    fn a_lightroom_merged_dng_that_cannot_be_read_is_ignored_not_counted_and_never_merged() {
         let mut shots = r5_set(5937, 1000, 8.0);
-        shots.push(shot("_T1A5937-HDR.dng", 1002, true, Some(8.0)));
+        shots.push(unreadable("_T1A5937-HDR.dng", 1002));
         let tags = detect(&shots, 2, 1.0);
         assert_eq!(tags["_T1A5937-HDR.dng"].role, Role::Ignored);
         assert!(!tags["_T1A5937-HDR.dng"].mergeable());
@@ -219,9 +236,38 @@ mod tests {
 
     #[test]
     fn an_ignored_file_alone_does_not_make_a_bracket() {
-        let tags = detect(&[shot("A-HDR.dng", 1000, true, Some(8.0))], 2, 1.0);
+        let tags = detect(&[unreadable("A-HDR.dng", 1000)], 2, 1.0);
         assert_eq!(tags.len(), 1);
         assert_eq!(tags["A-HDR.dng"].role, Role::Ignored);
+    }
+
+    /// JW, 2026-09-06: "show it". A derived DNG that Storylight CAN read (a Lightroom
+    /// 12.5 merge: DNG 1.4, Deflate float) is hidden by nothing but its name before.
+    #[test]
+    fn a_lightroom_merged_dng_that_can_be_read_is_an_ordinary_result_in_its_bracket() {
+        let mut shots = r5_set(5937, 1000, 8.0);
+        shots.push(shot("_T1A5937-HDR.dng", 1002, true, Some(8.0)));
+        let tags = detect(&shots, 2, 1.0);
+        assert_eq!(tags["_T1A5937-HDR.dng"].role, Role::Result, "readable: shown as a finished picture of the set");
+        assert!(!tags["_T1A5937-HDR.dng"].mergeable(), "a merged DNG is never merge input");
+        assert_eq!(tags["_T1A5937-HDR.dng"].size, 5, "it counts in the set: three raws, the JPG and the DNG");
+        assert_eq!(tags["_T1A5937.CR3"].size, 5);
+        assert_eq!(tags.values().filter(|t| t.mergeable()).count(), 3, "still only the three raws are merge input");
+        assert_eq!(tags["_T1A5937.CR3"].role, Role::Base, "the base is unchanged");
+    }
+
+    #[test]
+    fn a_readable_derived_dng_alone_is_in_no_bracket() {
+        assert!(detect(&[shot("A-HDR.dng", 1000, true, Some(8.0))], 2, 1.0).is_empty());
+    }
+
+    #[test]
+    fn the_unreadable_flag_only_matters_for_a_derived_name() {
+        // An ordinary raw the caller could not read is not "Ignored" by this module.
+        let mut shots = r5_set(5811, 1000, 8.0);
+        shots[3] = Shot { unreadable: true, ..shot("_T1A5814.JPG", 1002, false, None) };
+        let tags = detect(&shots, 2, 1.0);
+        assert_eq!(tags["_T1A5814.JPG"].role, Role::Result);
     }
 
     #[test]

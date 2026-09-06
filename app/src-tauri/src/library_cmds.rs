@@ -938,11 +938,17 @@ pub fn library_brackets(
         };
         let Some(epoch) = facts.captured_at else { continue };
         by_name.insert(rest.to_string(), path.clone());
+        // A derived DNG (Lightroom's -HDR.dng) is hidden only when its pixels
+        // really cannot be read: its header says (a few bytes, no decode), and a
+        // file that has no readable header counts as unreadable (JW, 2026-09-06).
+        let unreadable =
+            lib::brackets::is_derived_dng(rest) && !ing::capture::dng_pixels_readable(Path::new(&path)).unwrap_or(false);
         shots.push(lib::brackets::Shot {
             filename: rest.to_string(),
             epoch,
             raw: ing::is_raw_path(Path::new(rest)),
             ev: lib::rawcheck::ev100(&facts),
+            unreadable,
         });
     }
     // 2 s between a set's frames and a 1-stop spread, as slcli uses.
