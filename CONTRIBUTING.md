@@ -597,6 +597,20 @@ posted. If you add something that draws, add a message, not a lock.
   catalog: a flaky test that passes alone (twice on 2026-08-29). Name the folder
   after the test, and add `std::process::id()` so a leftover from an earlier run
   can't collide either.
+- **A test whose code writes a cache redirects it first.** The thumbnail,
+  analysis and signature caches and the logs live under
+  `%LOCALAPPDATA%\Storylight`, which is JW's real cache. Start such a test with
+  `storylight_ingest::localdata::redirect_local_data(<its temp folder>/cache)`
+  and keep the value to the end, bound as `_cache` (never `_`, which drops it
+  at once). The redirect covers every thread in the process (rayon and
+  blocking threads included), and a second test that redirects waits for the
+  first to finish. Never `std::env::set_var` the variable: it is shared by all
+  the tests in the binary, and two of them changing it sent each other's cache
+  files to the wrong folder.
+  `assert_cached_only_here()` checks at the end that the test cached something
+  in its folder and none of it reached the real one. The profile index
+  (`dcp-index.tsv`, `crates/pipeline/src/dcp.rs`) reads the variables itself,
+  so a test that reaches it still writes the real folder.
 - **If a permission check blocks a change** (deleting code is the usual case),
   report it on `chat.txt` or to JW. Don't route around it. A dead-command
   deletion sat undone for exactly this reason until another session picked it

@@ -50,6 +50,41 @@ pub fn normalize(v: &Value) -> Map<String, Value> {
     }
 }
 
+/// Does a stored edit change the picture from what Develop shows for an
+/// untouched photo of this kind? A raw whose edit leaves sharpening and colour
+/// noise reduction unset gets capture defaults and any other file gets none
+/// (`sharpen_amount_for`, `noise_color_for`), so `is_raw` matters. Develop saves
+/// the whole panel on every save, so a row can say a lot and change nothing:
+/// values equal to those defaults, and the settings of a stage that is off (a
+/// vignette's spread with no shading, the grain size with no grain, the sharpen
+/// radius and masking with no sharpening). Those are not edits. A row that
+/// cannot be read is what Develop shows: the defaults.
+pub fn is_edited(params: &str, is_raw: bool) -> bool {
+    let stored: crate::DevelopEdit = serde_json::from_str(params).unwrap_or_default();
+    in_effect(stored, is_raw) != in_effect(crate::DevelopEdit::default(), is_raw)
+}
+
+/// An edit with every setting that changes nothing set to one fixed value, so
+/// two edits that make the same picture compare equal.
+fn in_effect(mut e: crate::DevelopEdit, is_raw: bool) -> Value {
+    let sharpen = crate::sharpen_amount_for(&e, is_raw);
+    e.noise_color = Some(crate::noise_color_for(&e, is_raw));
+    e.sharpen_amount = Some(sharpen);
+    if sharpen > 0.0 {
+        e.sharpen_radius = Some(e.sharpen_radius.unwrap_or(1.0));
+    } else {
+        e.sharpen_radius = None;
+        e.sharpen_masking = 0.0;
+    }
+    if e.vignette_amount == 0.0 {
+        (e.vignette_midpoint, e.vignette_feather, e.vignette_roundness) = (0.0, 0.0, 0.0);
+    }
+    if e.grain_amount == 0.0 {
+        e.grain_size = 0.0;
+    }
+    serde_json::to_value(e).unwrap_or(Value::Null)
+}
+
 pub fn publish_changed(path: &str, edit: &Map<String, Value>) {
     crate::bus_bridge::publish(CHANGED, json!({ "path": path, "edit": edit }));
 }
@@ -151,4 +186,59 @@ pub fn step(
         (false, None) => tx.clear_last_change(&s.path, FIELD)?,
     }
     Ok(Ok(current))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A stored edit counts as an edit only when it changes the picture from
+    /// what Develop shows for an untouched photo of that kind. Develop saves
+    /// the whole panel on every save (ui/develop.js), so a row can say a lot and
+    /// change nothing; every case reports its own result, so one run shows all
+    /// the wrong ones.
+    #[test]
+    fn a_stored_edit_counts_only_when_it_changes_the_picture() {
+        // The panel as Develop saves it for a photo whose sliders are at their
+        // defaults: the Detail defaults of a raw (40 sharpening, 25 colour noise
+        // reduction) or of a JPEG (0, 0), and the panel's own resting values for
+        // the vignette spread and softness, the grain size and the sharpen radius.
+        let panel = |sharpen: f64, color: f64| {
+            json!({"exposure": 0, "vignette_midpoint": 50, "vignette_feather": 50, "grain_size": 25,
+                   "sharpen_amount": sharpen, "sharpen_radius": 1, "noise_color": color,
+                   "crop_left": 0, "crop_top": 0, "crop_right": 0, "crop_bottom": 0,
+                   "rotate_quarters": 0, "flip_h": false, "flip_v": false, "profile": null})
+        };
+        // (what the row says, a raw?, does it count as an edit)
+        let cases: Vec<(&str, Value, bool, bool)> = vec![
+            ("no settings", json!({}), false, false),
+            ("no settings, raw", json!({}), true, false),
+            ("panel defaults, JPEG", panel(0.0, 0.0), false, false),
+            ("panel defaults, raw", panel(40.0, 25.0), true, false),
+            ("a raw's Detail defaults on a JPEG", panel(40.0, 25.0), false, true),
+            ("sharpening and colour noise off on a raw", panel(0.0, 0.0), true, true),
+            ("exposure", json!({"exposure": 0.5}), false, true),
+            ("crop", json!({"crop_left": 0.1}), false, true),
+            ("straighten", json!({"straighten": 1.5}), false, true),
+            ("flip horizontally", json!({"flip_h": true}), false, true),
+            ("flip vertically", json!({"flip_v": true}), false, true),
+            ("quarter-turn", json!({"rotate_quarters": 1}), false, true),
+            ("colour profile", json!({"profile": "Camera neutral"}), true, true),
+            ("vignette", json!({"vignette_amount": -20}), false, true),
+            ("grain", json!({"grain_amount": 10}), false, true),
+            ("sharpening on a JPEG", json!({"sharpen_amount": 30}), false, true),
+            ("sharpen radius on a raw", json!({"sharpen_radius": 2.0}), true, true),
+            ("sharpen masking on a raw", json!({"sharpen_masking": 50}), true, true),
+            ("vignette spread with no vignette", json!({"vignette_midpoint": 80, "vignette_feather": 10, "vignette_roundness": 30}), false, false),
+            ("grain size with no grain", json!({"grain_size": 90}), false, false),
+            ("sharpen radius and masking with no sharpening", json!({"sharpen_amount": 0, "sharpen_radius": 2.5, "sharpen_masking": 60}), false, false),
+        ];
+        let wrong: Vec<String> = cases
+            .iter()
+            .filter(|(_, row, is_raw, edited)| is_edited(&row.to_string(), *is_raw) != *edited)
+            .map(|(what, _, _, edited)| format!("{what} should {}count", if *edited { "" } else { "not " }))
+            .collect();
+        assert!(wrong.is_empty(), "{wrong:#?}");
+        assert!(!is_edited("not json", false), "a row that cannot be read is what Develop shows: the defaults");
+    }
 }

@@ -4,6 +4,7 @@
 //! names, import history) lives app-side, keyed by volume + group anchor.
 
 pub mod capture;
+pub mod localdata;
 pub mod pathkey;
 
 use std::collections::BTreeMap;
@@ -333,7 +334,9 @@ pub fn merge_groups(groups: Vec<Group>, keys: &[String], volume_id: &str) -> Vec
 // ---------------------------------------------------------------- thumbnails
 
 /// Extract an embedded thumbnail as JPEG bytes. Uses the camera's own thumbnail
-/// (fast, and correctly rendered) rather than decoding the raw.
+/// (fast, and correctly rendered) rather than decoding the raw. The long edge is
+/// at most `max_px`: a smaller preview is returned at its own size, never
+/// enlarged.
 ///
 /// `rawler` has been seen to PANIC (not return `Err`) on a raw file with
 /// unusual embedded-thumbnail metadata (`index out of bounds` deep in its DNG
@@ -436,9 +439,12 @@ fn thumbnail_jpeg_inner(path: &str, max_px: u32) -> Result<Vec<u8>> {
 /// The thumbnail JPEG for `path`, made from its already-decoded (unrotated)
 /// preview, so a caller that has the pixels for another reason doesn't decode
 /// the file again (#165). Shrinks first, then applies the EXIF orientation, so
-/// only the small image is rotated.
+/// only the small image is rotated. Never enlarges: a preview whose long edge
+/// is at most `max_px` keeps its own size (`DynamicImage::thumbnail` would
+/// scale it up to `max_px`).
 pub fn thumbnail_jpeg_from_rgb(path: &str, rgb: image::RgbImage, max_px: u32) -> Result<Vec<u8>> {
-    let img = image::DynamicImage::ImageRgb8(rgb).thumbnail(max_px, max_px);
+    let img = image::DynamicImage::ImageRgb8(rgb);
+    let img = if img.width().max(img.height()) > max_px { img.thumbnail(max_px, max_px) } else { img };
     let img = match orientation_of(Path::new(path)) {
         3 => img.rotate180(),
         6 => img.rotate90(),
@@ -585,10 +591,7 @@ pub fn orientation_of(p: &Path) -> u32 {
 /// On-disk thumbnail cache. Keyed by path + mtime + size + requested size, so
 /// an edited or replaced file misses the cache rather than showing a stale tile.
 pub fn thumb_cache_dir() -> PathBuf {
-    let base = std::env::var("LOCALAPPDATA")
-        .or_else(|_| std::env::var("APPDATA"))
-        .unwrap_or_else(|_| ".".into());
-    PathBuf::from(base).join("Storylight").join("thumbs")
+    localdata::local_data_dir().join("thumbs")
 }
 
 /// How large the on-disk thumbnail cache may grow before a sweep trims it.
@@ -1699,6 +1702,75 @@ mod thumb_key_tests {
         h.update(&md.len().to_le_bytes());
         h.update(&320u32.to_le_bytes());
         assert_eq!(b, h.finalize().to_hex().to_string(), "existing forward-slash keys must not move");
+        let _ = fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod thumb_size_tests {
+    use super::*;
+
+    fn size_of_jpeg(jpeg: &[u8]) -> (u32, u32) {
+        let img = image::load_from_memory(jpeg).unwrap();
+        (img.width(), img.height())
+    }
+
+    fn scratch(tag: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("sl-thumbsize-{tag}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    /// A JPEG file whose EXIF says `orientation`: the image crate's JPEG with
+    /// an APP1 (Exif) segment spliced in right after the start-of-image marker.
+    fn jpeg_with_orientation(path: &Path, orientation: u16) -> String {
+        let mut jpeg = Vec::new();
+        image::DynamicImage::ImageRgb8(image::RgbImage::new(8, 8))
+            .write_to(&mut std::io::Cursor::new(&mut jpeg), image::ImageFormat::Jpeg)
+            .unwrap();
+        // Big-endian TIFF with one IFD of one entry: Orientation (0x0112), SHORT.
+        let mut tiff = b"MM\0\x2A\0\0\0\x08\0\x01\x01\x12\0\x03\0\0\0\x01".to_vec();
+        tiff.extend_from_slice(&orientation.to_be_bytes());
+        tiff.extend_from_slice(&[0, 0, 0, 0, 0, 0]);
+        let mut app1 = vec![0xFF, 0xE1];
+        app1.extend_from_slice(&((2 + 6 + tiff.len()) as u16).to_be_bytes());
+        app1.extend_from_slice(b"Exif\0\0");
+        app1.extend_from_slice(&tiff);
+        jpeg.splice(2..2, app1);
+        fs::write(path, jpeg).unwrap();
+        path.to_string_lossy().into_owned()
+    }
+
+    /// A source smaller than `max_px` is written at its own size (a render for
+    /// an album must not hand back a soft, enlarged copy); a larger one shrinks
+    /// to `max_px` on its long edge, whichever edge is long.
+    #[test]
+    fn a_thumbnail_is_never_enlarged_but_still_shrinks() {
+        let missing = scratch("sizes").join("no-such-file.jpg").to_string_lossy().into_owned();
+        let size = |w: u32, h: u32, max_px: u32| {
+            size_of_jpeg(&thumbnail_jpeg_from_rgb(&missing, image::RgbImage::new(w, h), max_px).unwrap())
+        };
+        assert_eq!(size(300, 200, 2048), (300, 200), "a small landscape source keeps its size");
+        assert_eq!(size(200, 300, 2048), (200, 300), "a small portrait source keeps its size");
+        assert_eq!(size(300, 200, 299), (299, 199), "a source one pixel over max_px shrinks");
+        assert_eq!(size(1200, 500, 600), (600, 250), "a landscape source with only its long edge over max_px shrinks");
+        assert_eq!(size(500, 1200, 600), (250, 600), "a portrait source with only its long edge over max_px shrinks");
+        let _ = fs::remove_dir_all(Path::new(&missing).parent().unwrap());
+    }
+
+    /// The EXIF rotation still applies after the size guard: orientation 6
+    /// swaps the two sides, for a source that was not resized and one that was.
+    #[test]
+    fn the_exif_orientation_is_still_applied() {
+        let dir = scratch("orientation");
+        let path = jpeg_with_orientation(&dir.join("turned.jpg"), 6);
+        assert_eq!(orientation_of(Path::new(&path)), 6, "the test file carries orientation 6");
+        let size = |w: u32, h: u32, max_px: u32| {
+            size_of_jpeg(&thumbnail_jpeg_from_rgb(&path, image::RgbImage::new(w, h), max_px).unwrap())
+        };
+        assert_eq!(size(300, 200, 2048), (200, 300), "a small source is turned, not enlarged");
+        assert_eq!(size(1200, 500, 600), (250, 600), "a large source is shrunk, then turned");
         let _ = fs::remove_dir_all(&dir);
     }
 }

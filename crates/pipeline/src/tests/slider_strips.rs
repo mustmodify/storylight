@@ -338,6 +338,31 @@ fn slider_strips() {
         "texture" => (P_TEXTURE, vec![], vec![-1.0, -0.5, 0.0, 0.5, 1.0]),
         "clarity" => (P_CLARITY, vec![], vec![-1.0, -0.5, 0.0, 0.5, 1.0]),
         "encrisp" => (P_ENCRISP, vec![], vec![-1.0, -0.5, 0.0, 0.25, 0.5, 1.0]),
+        "temp" => (P_TEMP, vec![], vec![-1.0, -0.5, 0.0, 0.5, 1.0]),
+        "tint" => (P_TINT, vec![], vec![-1.0, -0.5, 0.0, 0.5, 1.0]),
+        "saturation" => (P_SATURATION, vec![], vec![-1.0, -0.5, 0.0, 0.5, 1.0]),
+        "vibrance" => (P_VIBRANCE, vec![], vec![-1.0, -0.5, 0.0, 0.5, 1.0]),
+        "highlights" => (P_HIGHLIGHTS, vec![], vec![-1.0, -0.5, 0.0, 0.5, 1.0]),
+        "shadows" => (P_SHADOWS, vec![], vec![-1.0, -0.5, 0.0, 0.5, 1.0]),
+        "whites" => (P_WHITES, vec![], vec![-1.0, -0.5, 0.0, 0.5, 1.0]),
+        "blacks" => (P_BLACKS, vec![], vec![-1.0, -0.5, 0.0, 0.5, 1.0]),
+        "curve_highlights" => (P_CURVE_HIGHLIGHTS, vec![], vec![-1.0, -0.5, 0.0, 0.5, 1.0]),
+        "curve_lights" => (P_CURVE_LIGHTS, vec![], vec![-1.0, -0.5, 0.0, 0.5, 1.0]),
+        "curve_darks" => (P_CURVE_DARKS, vec![], vec![-1.0, -0.5, 0.0, 0.5, 1.0]),
+        "curve_shadows" => (P_CURVE_SHADOWS, vec![], vec![-1.0, -0.5, 0.0, 0.5, 1.0]),
+        // The vignette and grain rows set the other floats of their group to the UI's defaults
+        // (midpoint and feather 50, grain size 25) and the slider being looked at needs the
+        // group's amount on: -100 shading, grain 50.
+        "vignette" => (P_VIGNETTE_AMOUNT, vec![(P_VIGNETTE_MIDPOINT, 0.5), (P_VIGNETTE_FEATHER, 0.5)], vec![-1.0, -0.5, 0.0, 0.5, 1.0]),
+        "vignette_midpoint" => (P_VIGNETTE_MIDPOINT, vec![(P_VIGNETTE_AMOUNT, -1.0), (P_VIGNETTE_FEATHER, 0.5)], vec![0.0, 0.25, 0.5, 0.75, 1.0]),
+        "vignette_feather" => (P_VIGNETTE_FEATHER, vec![(P_VIGNETTE_AMOUNT, -1.0), (P_VIGNETTE_MIDPOINT, 0.5)], vec![0.0, 0.25, 0.5, 0.75, 1.0]),
+        "vignette_roundness" => (
+            P_VIGNETTE_ROUNDNESS,
+            vec![(P_VIGNETTE_AMOUNT, -1.0), (P_VIGNETTE_MIDPOINT, 0.5), (P_VIGNETTE_FEATHER, 0.5)],
+            vec![-1.0, -0.5, 0.0, 0.5, 1.0],
+        ),
+        "grain" => (P_GRAIN_AMOUNT, vec![(P_GRAIN_SIZE, 0.25)], vec![0.0, 0.25, 0.5, 0.75, 1.0]),
+        "grain_size" => (P_GRAIN_SIZE, vec![(P_GRAIN_AMOUNT, 0.5)], vec![0.0, 0.25, 0.5, 0.75, 1.0]),
         other => panic!("no strip is set up for the slider {other:?}: add it to the table in slider_strips"),
     };
     if let Ok(list) = std::env::var("STORYLIGHT_STRIP_VALUES") {

@@ -51,20 +51,23 @@ Workflow:
    misreading the scene - skip `min_score` and look at the frames yourself
    (`get_sheet` with their filenames). Otherwise ~2.0 (a C) is a sensible bar. It reports
    what it skipped and why; tell the user rather than silently dropping a frame
-   they asked for.
+   they asked for. A frame whose source is smaller than `long_edge` is never
+   enlarged: it is written at its own size and the reply names it with that
+   size, so say so to the user rather than presenting it as 2048 px.
 
    **`render_frames` exports the camera's own rendition** of each frame (the
    preview JPEG embedded in the raw file, or the file itself for a JPEG, PNG or
    TIFF). It **ignores the user's Develop edits** (for example exposure, white
    balance, noise reduction, their own rotation or straightening) **and their
-   crop**. So before you render for anything that will be shared, check the
-   picks for Develop edits: `list_history` with `collection_id` and `filename`
-   gives one photo's Develop history (its slider and crop gestures), so call it
-   for each pick. It is a log, so a photo whose edits were later undone or reset
-   can still list entries, and an empty list is good evidence, not proof. If any
-   pick has entries, tell the user which ones and that `render_frames` will
-   export them unedited and uncropped, and let them decide before anything is
-   published. Ask the user instead only if the check cannot be made. An export
+   crop**. The reply tells you which frames that affects: when a frame it wrote
+   has a Develop edit stored (a slider, crop, straighten, flip or rotation off
+   its default), the reply ends with "N of these M frames have Develop edits
+   that were not applied: <names>", and says nothing when none do. If you see
+   that line, tell the user which ones and that they were exported unedited and
+   uncropped, and let them decide before anything is published. The line reads
+   each photo's edit as it is now, so a photo whose edits were all undone or
+   reset is not named. `list_history` with `collection_id` and `filename` gives
+   one named photo's Develop history (its slider and crop gestures). An export
    that applies the edits is not built yet.
 
 **Groupings.** Storylight's piles are real sub-scenes of the shoot. They are a

@@ -2893,13 +2893,32 @@ mod tests {
 
     // Float positions in the Params uniform that the tests set:
     // `Viewport::write_params` packs the fields in the order the `Params`
-    // struct in pipeline_common.wgsl declares them, four to a row.
+    // struct in pipeline_common.wgsl declares them, four to a row. The
+    // `each_*_index_*` tests pin most of them against the shader (the contrast,
+    // orientation and grain tests pin Contrast, Orientation and Grain);
+    // `write_params_packs_*` pins all of them against `write_params`.
     const P_EXPOSURE: usize = 0;
     const P_CONTRAST: usize = 1;
     /// The EXIF orientation, 1..8.
     const P_ORIENTATION: usize = 4;
+    const P_TEMP: usize = 5;
+    const P_TINT: usize = 6;
+    const P_SATURATION: usize = 7;
+    const P_VIBRANCE: usize = 8;
     const P_HIGHLIGHTS: usize = 9;
+    const P_SHADOWS: usize = 10;
     const P_WHITES: usize = 11;
+    const P_BLACKS: usize = 12;
+    const P_CURVE_HIGHLIGHTS: usize = 13;
+    const P_CURVE_LIGHTS: usize = 14;
+    const P_CURVE_DARKS: usize = 15;
+    const P_CURVE_SHADOWS: usize = 16;
+    const P_VIGNETTE_AMOUNT: usize = 17;
+    const P_VIGNETTE_MIDPOINT: usize = 18;
+    const P_VIGNETTE_FEATHER: usize = 19;
+    const P_VIGNETTE_ROUNDNESS: usize = 20;
+    const P_GRAIN_AMOUNT: usize = 21;
+    const P_GRAIN_SIZE: usize = 22;
     const P_TEXTURE: usize = 24;
     const P_CLARITY: usize = 25;
     const P_DEHAZE: usize = 26;
@@ -3133,6 +3152,399 @@ mod tests {
             }
         }
         shown
+    }
+
+    /// Each `P_*` position above is the Params float the shader reads for its own
+    /// slider (#504). The tests set floats by hand, so a position that is off by
+    /// one, or a `Params` struct that was reordered, makes a test (or a
+    /// `slider_strips` picture) move a neighbour's slider without anything failing.
+    /// One row per slider: the amounts to try (what the UI sends, the slider
+    /// over 100) and what that slider alone does to a linear colour, from the
+    /// shader's maths. A row is drawn over the same probe colours with every
+    /// other float neutral, and every probe has to come out as the row says: the
+    /// slider moves the probes it acts on and leaves the rest alone, so a
+    /// position that reaches a neighbour's float is wrong on some probe of its
+    /// own row. Highlights and Whites overlap by design, so they are told apart
+    /// by 0.5 (Whites does nothing there) and by their strengths. Dehaze and
+    /// Encrisp are drawn at -100, where each blends towards its own haze colour;
+    /// a single mip level makes Encrisp's atmosphere the pixel itself. Every
+    /// wrong row is listed at once. Texture and Clarity have a table of their own
+    /// below; Contrast, Grain and Orientation are pinned by the tests that draw them.
+    #[test]
+    fn each_params_index_moves_its_own_slider() {
+        let Some((device, queue)) = gpu_device() else {
+            eprintln!("skipping: no DX12 adapter");
+            return;
+        };
+        type Colour = [f32; 3];
+        struct Row {
+            name: &'static str,
+            index: usize,
+            amounts: &'static [f32],
+            /// The colour `c` as it comes out at `amount`, before the clamp to 0..1.
+            want: fn(f32, Colour) -> Colour,
+        }
+        fn scale(c: Colour, g: Colour) -> Colour {
+            [c[0] * g[0], c[1] * g[1], c[2] * g[2]]
+        }
+        fn toward(c: Colour, target: Colour, share: f32) -> Colour {
+            [0, 1, 2].map(|k| c[k] + (target[k] - c[k]) * share)
+        }
+        // Each channel's distance from the colour's luma, times `k`: Saturation and
+        // Vibrance, with a different `k`.
+        fn about_luma(c: Colour, k: f32) -> Colour {
+            let l = luma_of(c);
+            c.map(|v| l + (v - l) * k)
+        }
+        // How much of the parametric curve's band (0 highlights, 1 lights, 2 darks,
+        // 3 shadows) acts at luma `l`; `curve` is the colour with that band at `amount`.
+        fn band(which: usize, l: f32) -> f32 {
+            let l = l.clamp(0.0, 1.0);
+            match which {
+                0 => smoothstep01(0.6, 1.0, l),
+                1 => smoothstep01(0.35, 0.65, l) * (1.0 - smoothstep01(0.65, 0.9, l)),
+                2 => smoothstep01(0.0, 0.3, l) * (1.0 - smoothstep01(0.3, 0.6, l)),
+                _ => 1.0 - smoothstep01(0.0, 0.35, l),
+            }
+        }
+        fn curve(c: Colour, which: usize, amount: f32) -> Colour {
+            c.map(|v| v * (0.8 * amount * band(which, luma_of(c))).exp2())
+        }
+        const BOTH: &[f32] = &[1.0, -1.0];
+        let rows = [
+            Row { name: "Exposure", index: P_EXPOSURE, amounts: BOTH, want: |a, c| c.map(|v| v * a.exp2()) },
+            Row { name: "Temp", index: P_TEMP, amounts: BOTH, want: |a, c| scale(c, [1.0 + 0.3 * a, 1.0, 1.0 - 0.3 * a]) },
+            Row { name: "Tint", index: P_TINT, amounts: BOTH, want: |a, c| scale(c, [1.0 + 0.045 * a, 1.0 - 0.3 * a, 1.0 + 0.045 * a]) },
+            Row { name: "Saturation", index: P_SATURATION, amounts: BOTH, want: |a, c| about_luma(c, 1.0 + a) },
+            Row {
+                name: "Vibrance",
+                index: P_VIBRANCE,
+                amounts: BOTH,
+                want: |a, c| {
+                    let (hi, lo) = (c[0].max(c[1]).max(c[2]), c[0].min(c[1]).min(c[2]));
+                    let chroma = if hi > 1e-4 { (hi - lo) / hi } else { 0.0 };
+                    about_luma(c, 1.0 + a * (1.0 - chroma))
+                },
+            },
+            Row {
+                name: "Highlights",
+                index: P_HIGHLIGHTS,
+                amounts: BOTH,
+                want: |a, c| c.map(|v| v * (1.2 * a * smoothstep01(0.35, 1.0, luma_of(c))).exp2()),
+            },
+            Row {
+                name: "Shadows",
+                index: P_SHADOWS,
+                amounts: BOTH,
+                want: |a, c| c.map(|v| v * (1.2 * a * (1.0 - smoothstep01(0.0, 0.55, luma_of(c)))).exp2()),
+            },
+            Row {
+                name: "Whites",
+                index: P_WHITES,
+                amounts: BOTH,
+                want: |a, c| c.map(|v| v * (1.0 + 0.6 * a * smoothstep01(0.5, 1.0, luma_of(c)))),
+            },
+            Row {
+                name: "Blacks",
+                index: P_BLACKS,
+                amounts: BOTH,
+                want: |a, c| c.map(|v| v + 0.12 * a * (1.0 - smoothstep01(0.0, 0.35, luma_of(c)))),
+            },
+            Row { name: "Curve highlights", index: P_CURVE_HIGHLIGHTS, amounts: BOTH, want: |a, c| curve(c, 0, a) },
+            Row { name: "Curve lights", index: P_CURVE_LIGHTS, amounts: BOTH, want: |a, c| curve(c, 1, a) },
+            Row { name: "Curve darks", index: P_CURVE_DARKS, amounts: BOTH, want: |a, c| curve(c, 2, a) },
+            Row { name: "Curve shadows", index: P_CURVE_SHADOWS, amounts: BOTH, want: |a, c| curve(c, 3, a) },
+            Row { name: "Dehaze", index: P_DEHAZE, amounts: &[-1.0], want: |a, c| toward(c, [0.9, 0.92, 0.97], -0.35 * a) },
+            Row {
+                name: "Encrisp",
+                index: P_ENCRISP,
+                amounts: &[-1.0],
+                want: |a, c| toward(c, c.map(|v| (1.35 * v).clamp(0.15, 1.0)), -0.5 * a),
+            },
+        ];
+
+        // Black, greys from deep shadow to white (0.3 and 0.65 are where the curve's darks and
+        // lights peak, 0.5 is where Highlights acts and Whites does not), a muted colour and
+        // a fully saturated one (which Vibrance spares and Saturation does not).
+        let probes: [Colour; 11] = [
+            [0.0; 3],
+            [0.02; 3],
+            [0.05; 3],
+            [0.18; 3],
+            [0.3; 3],
+            [0.5; 3],
+            [0.65; 3],
+            [0.8; 3],
+            [1.0; 3],
+            [0.3, 0.22, 0.18],
+            [0.4, 0.0, 0.0],
+        ];
+        let show = |c: Colour| format!("({:.3}, {:.3}, {:.3})", c[0], c[1], c[2]);
+        let render = |index: usize, amount: f32| {
+            render_rgb_with(&device, &queue, &probes, probes.len() as u32, 1, [0.0; 4], 0, &[(index, amount)])
+        };
+        let mut wrong = Vec::new();
+        for (c, got) in probes.iter().zip(render(P_EXPOSURE, 0.0)) {
+            if (0..3).any(|k| (got[k] - c[k]).abs() > 1e-4 + 0.005 * c[k]) {
+                wrong.push(format!("neutral Params: probe {} came out {}", show(*c), show(got)));
+            }
+        }
+        for row in &rows {
+            for &amount in row.amounts {
+                let want: Vec<Colour> = probes.iter().map(|&c| (row.want)(amount, c).map(|v| v.clamp(0.0, 1.0))).collect();
+                // A row that asks for no change anywhere would pass whatever it is wired to.
+                if probes.iter().zip(&want).all(|(c, w)| (0..3).all(|k| (w[k] - c[k]).abs() <= 0.01)) {
+                    wrong.push(format!("{} {amount:+}: the row asks for no change on any probe", row.name));
+                    continue;
+                }
+                let got = render(row.index, amount);
+                let off: Vec<usize> = (0..probes.len())
+                    .filter(|&i| (0..3).any(|k| (got[i][k] - want[i][k]).abs() > 1e-4 + 0.005 * want[i][k]))
+                    .collect();
+                if let Some(&i) = off.first() {
+                    wrong.push(format!(
+                        "{} {amount:+} (float {}): {} of {} probes wrong, e.g. {} came out {}, wanted {}",
+                        row.name,
+                        row.index,
+                        off.len(),
+                        probes.len(),
+                        show(probes[i]),
+                        show(got[i]),
+                        show(want[i]),
+                    ));
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "a Params float does not move its own slider:\n{}", wrong.join("\n"));
+    }
+
+    /// The four vignette floats each shape their own part of the vignette
+    /// (#504). They need a picture of their own: the shading depends on where a
+    /// pixel is, and with Amount at 0 nothing shows, so every row but the first
+    /// two sets Amount to -100 as well. A flat grey 33×33 is drawn 1:1 for each
+    /// row and compared, pixel by pixel, with the shading the shader gives. A
+    /// row writes only the floats it needs (0 is the neutral value, and an
+    /// unwritten float reads 0), and each slider's own value is one that makes
+    /// the picture differ from the one without it, so a float that is not
+    /// reached shows. Roundness at 0 is neutral, so it is tried at -100 and +100.
+    #[test]
+    fn each_vignette_index_shapes_its_own_part_of_the_vignette() {
+        let Some((device, queue)) = gpu_device() else {
+            eprintln!("skipping: no DX12 adapter");
+            return;
+        };
+        // The factor the display shader gives the pixel at frame position `t` (0..1 across
+        // and down) for [amount, midpoint, feather, roundness].
+        fn shading(t: [f32; 2], s: [f32; 4]) -> f32 {
+            let [amount, midpoint, feather, roundness] = s;
+            let p = t.map(|v| (v - 0.5) * 2.0);
+            let n = 4.0 - 2.0 * (roundness * 0.5 + 0.5).clamp(0.0, 1.0);
+            let d = (p[0].abs().powf(n) + p[1].abs().powf(n)).powf(1.0 / n);
+            let start = 0.2 + 1.2 * midpoint.clamp(0.0, 1.0);
+            let soft = feather.max(0.01) * 0.9;
+            1.0 + amount * smoothstep01(start - soft, start + soft, d)
+        }
+        // (row, the slider it is about: 0 Amount, 1 Midpoint, 2 Feather, 3 Roundness,
+        // [amount, midpoint, feather, roundness])
+        let rows: [(&str, usize, [f32; 4]); 8] = [
+            ("Amount -100", 0, [-1.0, 0.0, 0.0, 0.0]),
+            ("Amount +100", 0, [1.0, 0.0, 0.0, 0.0]),
+            ("Midpoint 50", 1, [-1.0, 0.5, 0.0, 0.0]),
+            ("Midpoint 75", 1, [-1.0, 0.75, 0.0, 0.0]),
+            ("Feather 50", 2, [-1.0, 0.0, 0.5, 0.0]),
+            ("Feather 100", 2, [-1.0, 0.0, 1.0, 0.0]),
+            ("Roundness -100", 3, [-1.0, 1.0, 0.5, -1.0]),
+            ("Roundness +100", 3, [-1.0, 1.0, 0.5, 1.0]),
+        ];
+        let indices = [P_VIGNETTE_AMOUNT, P_VIGNETTE_MIDPOINT, P_VIGNETTE_FEATHER, P_VIGNETTE_ROUNDNESS];
+        let (side, grey) = (33u32, 0.4f32);
+        let flat = vec![[grey; 3]; (side * side) as usize];
+        let picture = |s: [f32; 4]| -> Vec<f32> {
+            (0..side * side)
+                .map(|i| grey * shading([((i % side) as f32 + 0.5) / side as f32, ((i / side) as f32 + 0.5) / side as f32], s))
+                .collect()
+        };
+        let mut wrong = Vec::new();
+        for (name, slider, s) in rows {
+            let want = picture(s);
+            let mut without = s;
+            without[slider] = 0.0;
+            if want.iter().zip(picture(without)).all(|(a, b)| (a - b).abs() <= 0.02) {
+                wrong.push(format!("{name}: its own float changes nothing in the picture, so the row shows nothing"));
+                continue;
+            }
+            let written: Vec<(usize, f32)> = (0..4).filter(|&k| s[k] != 0.0).map(|k| (indices[k], s[k])).collect();
+            let got = render_rgb_with(&device, &queue, &flat, side, side, [0.0; 4], 0, &written);
+            let off: Vec<usize> = (0..want.len()).filter(|&i| (got[i][1] - want[i]).abs() > 1e-4 + 0.005 * want[i]).collect();
+            if let Some(&i) = off.first() {
+                wrong.push(format!(
+                    "{name}: {} of {} pixels are not the shader's shading, e.g. ({}, {}) came out {:.3}, wanted {:.3}",
+                    off.len(),
+                    want.len(),
+                    i as u32 % side,
+                    i as u32 / side,
+                    got[i][1],
+                    want[i],
+                ));
+            }
+        }
+        assert!(wrong.is_empty(), "a vignette float does not shape its own part of the vignette:\n{}", wrong.join("\n"));
+    }
+
+    /// Texture and Clarity read the mip chain, so they get a picture with one
+    /// and a table of their own (#504). A 16×16 checkerboard of 0.25 and 0.35 is
+    /// drawn 1:1 with its whole chain. Every level from the second up is the
+    /// plain mean, 0.3, so each pixel's ratio to its blur is (pixel + 0.003) /
+    /// (0.3 + 0.003) whichever level a slider reads, and Texture raises it to
+    /// twice the amount, Clarity to the amount times its midtone weight. The two
+    /// sliders differ on every pixel, so a float that reaches the other (or
+    /// Dehaze, which reads the same blur) is wrong.
+    #[test]
+    fn each_texture_and_clarity_index_moves_its_own_slider() {
+        let Some((device, queue)) = gpu_device() else {
+            eprintln!("skipping: no DX12 adapter");
+            return;
+        };
+        let side = 16u32;
+        let rgb: Vec<[f32; 3]> = (0..side * side).map(|i| [if (i % side + i / side) % 2 == 0 { 0.25 } else { 0.35 }; 3]).collect();
+        let ratio = |v: f32| (v + 0.003) / (0.3 + 0.003);
+        // The weight Clarity gives a pixel: a triangle on the square root of its luma.
+        let midtone = |v: f32| (1.0 - (2.0 * v.sqrt() - 1.0).abs()).clamp(0.0, 1.0);
+        // (slider, its float, the power of the ratio per unit of amount at a pixel)
+        let rows: [(&str, usize, &dyn Fn(f32) -> f32); 2] =
+            [("Texture", P_TEXTURE, &|_| 2.0), ("Clarity", P_CLARITY, &|v| midtone(v))];
+        let mut wrong = Vec::new();
+        for (name, index, power) in rows {
+            for amount in [1.0f32, -1.0] {
+                let levels = mip_count_for(side, side);
+                let got = render_rgb_shown(&device, &queue, &rgb, side, side, (side, side), levels, [0.0; 4], 0, &[(index, amount)]);
+                let want = |v: f32| v * ratio(v).powf(amount * power(v));
+                let off = rgb.iter().zip(&got).filter(|&(c, g)| (g[1] - want(c[1])).abs() > 1e-4 + 0.005 * want(c[1])).count();
+                if off > 0 {
+                    wrong.push(format!(
+                        "{name} {amount:+} (float {index}): {off} of {} pixels wrong, 0.25 came out {:.3} (wanted {:.3}), \
+                         0.35 came out {:.3} (wanted {:.3})",
+                        rgb.len(),
+                        got[0][1],
+                        want(0.25),
+                        got[1][1],
+                        want(0.35),
+                    ));
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "a Texture or Clarity float does not move its own slider:\n{}", wrong.join("\n"));
+    }
+
+    /// `Viewport::write_params` puts each slider's float where its `P_*` position
+    /// says (#504), so the pictures the tests above draw by those positions are
+    /// the ones the app draws. The tests above pin the positions against the
+    /// shader's `Params` struct; this pins them against what `write_params`
+    /// writes. Each slider's field gets a value of its own (0.1, 0.2, ...) and
+    /// the orientation, which is an argument, gets 3. A compute pass of the
+    /// test's own then copies the uniform into a buffer that can be mapped, and
+    /// every float has to be the value its position says, so a swapped pair and
+    /// a changed expression (`p.texture * 2.0`) both show, with the values.
+    #[test]
+    fn write_params_packs_each_slider_at_its_p_position() {
+        let Some(mut vp) = test_viewport(64, 64) else {
+            eprintln!("skipping: no GPU window");
+            return;
+        };
+        let p = &mut vp.params;
+        let sliders = [
+            (P_EXPOSURE, "exposure_ev", &mut p.exposure_ev),
+            (P_CONTRAST, "contrast", &mut p.contrast),
+            (P_TEMP, "temp", &mut p.temp),
+            (P_TINT, "tint", &mut p.tint),
+            (P_SATURATION, "saturation", &mut p.saturation),
+            (P_VIBRANCE, "vibrance", &mut p.vibrance),
+            (P_HIGHLIGHTS, "highlights", &mut p.highlights),
+            (P_SHADOWS, "shadows", &mut p.shadows),
+            (P_WHITES, "whites", &mut p.whites),
+            (P_BLACKS, "blacks", &mut p.blacks),
+            (P_CURVE_HIGHLIGHTS, "curve_highlights", &mut p.curve_highlights),
+            (P_CURVE_LIGHTS, "curve_lights", &mut p.curve_lights),
+            (P_CURVE_DARKS, "curve_darks", &mut p.curve_darks),
+            (P_CURVE_SHADOWS, "curve_shadows", &mut p.curve_shadows),
+            (P_VIGNETTE_AMOUNT, "vignette_amount", &mut p.vignette_amount),
+            (P_VIGNETTE_MIDPOINT, "vignette_midpoint", &mut p.vignette_midpoint),
+            (P_VIGNETTE_FEATHER, "vignette_feather", &mut p.vignette_feather),
+            (P_VIGNETTE_ROUNDNESS, "vignette_roundness", &mut p.vignette_roundness),
+            (P_GRAIN_AMOUNT, "grain_amount", &mut p.grain_amount),
+            (P_GRAIN_SIZE, "grain_size", &mut p.grain_size),
+            (P_TEXTURE, "texture", &mut p.texture),
+            (P_CLARITY, "clarity", &mut p.clarity),
+            (P_DEHAZE, "dehaze", &mut p.dehaze),
+            (P_ENCRISP, "dehaze_adaptive", &mut p.dehaze_adaptive),
+        ];
+        let mut want = vec![(P_ORIENTATION, "orientation", 3.0f32)];
+        for (n, (index, name, field)) in sliders.into_iter().enumerate() {
+            *field = 0.1 * (n + 1) as f32;
+            want.push((index, name, *field));
+        }
+        vp.write_params(3.0, 1.0, 1.0, false, 1.0, &PaneUniform::WHOLE);
+
+        let (device, queue) = (&vp.device, &vp.queue);
+        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("test-params-copy"),
+            source: wgpu::ShaderSource::Wgsl(
+                "@group(0) @binding(0) var<uniform> p: array<vec4<f32>, 15>;
+                 @group(0) @binding(1) var<storage, read_write> o: array<vec4<f32>, 15>;
+                 @compute @workgroup_size(15)
+                 fn main(@builtin(local_invocation_id) i: vec3<u32>) { o[i.x] = p[i.x]; }"
+                    .into(),
+            ),
+        });
+        let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: Some("test-params-copy"),
+            layout: None,
+            module: &shader,
+            entry_point: Some("main"),
+            compilation_options: Default::default(),
+            cache: None,
+        });
+        let size = (PARAMS_FLOATS * 4) as u64;
+        let copy = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("test-params-copy"),
+            size,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
+            mapped_at_creation: false,
+        });
+        let readback = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("test-readback"),
+            size,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("test-params-copy"),
+            layout: &pipeline.get_bind_group_layout(0),
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: vp.params_buf.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 1, resource: copy.as_entire_binding() },
+            ],
+        });
+        let mut encoder = device.create_command_encoder(&Default::default());
+        {
+            let mut pass = encoder.begin_compute_pass(&Default::default());
+            pass.set_pipeline(&pipeline);
+            pass.set_bind_group(0, &bind, &[]);
+            pass.dispatch_workgroups(1, 1, 1);
+        }
+        encoder.copy_buffer_to_buffer(&copy, 0, &readback, 0, size);
+        queue.submit([encoder.finish()]);
+        let slice = readback.slice(..);
+        slice.map_async(wgpu::MapMode::Read, |r| r.expect("map readback"));
+        device.poll(wgpu::PollType::Wait).expect("poll");
+        let floats = bytemuck::cast_slice::<u8, f32>(&slice.get_mapped_range()[..]).to_vec();
+
+        let wrong: Vec<String> = want
+            .iter()
+            .filter(|&&(index, _, value)| floats[index] != value)
+            .map(|&(index, name, value)| format!("{name} was set to {value}, but float {index} reads {}", floats[index]))
+            .collect();
+        assert!(wrong.is_empty(), "write_params and the P_* positions disagree:\n{}", wrong.join("\n"));
     }
 
     /// Positive Dehaze is variant B, the relative veil (JW, 2026-08-30: "A and B
@@ -3497,6 +3909,275 @@ mod tests {
              times smaller, and +1 moves the small picture the way it moves 1:1 on {alike}",
             busy.len()
         );
+    }
+
+    /// The grain on each pixel of a flat grey 0.3 picture, `pic` (width,
+    /// height) texels and drawn into `out`: the picture with Grain at 1 and
+    /// the given size, less the same without grain. `extra` sets more Params
+    /// floats (a zoomed view, an orientation).
+    fn flat_grain(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        pic: (u32, u32),
+        out: (u32, u32),
+        size: f32,
+        extra: &[(usize, f32)],
+    ) -> Vec<f32> {
+        let flat = vec![[0.3f32; 3]; (pic.0 * pic.1) as usize];
+        let draw = |amount: f32| {
+            let mut set = vec![(P_GRAIN_AMOUNT, amount), (P_GRAIN_SIZE, size)];
+            set.extend_from_slice(extra);
+            render_rgb_shown(device, queue, &flat, pic.0, pic.1, out, 1, [0.0; 4], 0, &set)
+        };
+        draw(1.0).iter().zip(draw(0.0)).map(|(on, off)| on[1] - off[1]).collect()
+    }
+
+    /// Film grain belongs to the photo, not the screen (#350). It is a function
+    /// of the working image's texel position under the pixel, so the same photo
+    /// point has the same grain wherever and however big it is drawn, and the
+    /// grain turns with the photo. A flat 64×64 grey with Grain 1 at size 0 is
+    /// drawn 1:1; the same picture drawn three times as big into 192×192,
+    /// zoomed in on its middle (the view a pan and zoom set) three times into
+    /// 96×96, and turned by EXIF orientation 3 must show that grain on the
+    /// pixels that sit on a texel centre (the middle pixel of each 3×3 block;
+    /// between centres the grain is blended and has no 1:1 pixel to match).
+    /// So must a flat 64×32 picture, which is not square, turned a quarter by
+    /// orientation 6 into 32×64: a turn that swaps the axes, which a square
+    /// picture cannot tell from a hash on the wrong axes. A hash of the screen
+    /// pixel would slide the photo under a fixed noise field when panned, and
+    /// change the grain with the zoom.
+    #[test]
+    fn grain_belongs_to_the_photo_not_the_screen() {
+        let Some((device, queue)) = gpu_device() else {
+            eprintln!("skipping: no DX12 adapter");
+            return;
+        };
+        const P_VIEW: usize = 36;
+        let at = |pic: (u32, u32), out: (u32, u32), extra: &[(usize, f32)]| flat_grain(&device, &queue, pic, out, 0.0, extra);
+        let base = at((64, 64), (64, 64), &[]);
+        let strength = base.iter().map(|d| d.abs()).sum::<f32>() / base.len() as f32;
+        assert!(strength > 0.02, "Grain 1 should disturb a flat grey by about 0.05, it moved it by {strength} on average");
+
+        // The worst difference between a picture and the 1:1 pixel (of `base`) each of its pixels
+        // sits on; `sits_on` is None for a pixel between texel centres.
+        let worst = |pic: &[f32], width: usize, base: &[f32], sits_on: &dyn Fn(usize, usize) -> Option<usize>| {
+            (0..pic.len())
+                .filter_map(|i| sits_on(i % width, i / width).map(|b| (pic[i] - base[b]).abs()))
+                .fold(0.0f32, f32::max)
+        };
+        // Three output pixels to a texel: the middle one of each 3×3 block is at the texel centre.
+        let centre = |x: usize, y: usize| x % 3 == 1 && y % 3 == 1;
+        let magnified = worst(&at((64, 64), (192, 192), &[]), 192, &base, &|x, y| centre(x, y).then(|| y / 3 * 64 + x / 3));
+        // View: the middle quarter of the frame, so output pixel x of 96 shows photo texel 16 + (x + 0.5) / 3.
+        let middle = [(P_VIEW, 0.25), (P_VIEW + 1, 0.25), (P_VIEW + 2, 0.5), (P_VIEW + 3, 0.5)];
+        let zoomed =
+            worst(&at((64, 64), (96, 96), &middle), 96, &base, &|x, y| centre(x, y).then(|| (16 + y / 3) * 64 + 16 + x / 3));
+        let turned =
+            worst(&at((64, 64), (64, 64), &[(P_ORIENTATION, 3.0)]), 64, &base, &|x, y| Some((63 - y) * 64 + 63 - x));
+        // Orientation 6 shows stored texel column y and row 31 - x at output pixel (x, y) of the 32×64 frame.
+        let flat_wide = at((64, 32), (64, 32), &[]);
+        let quarter =
+            worst(&at((64, 32), (32, 64), &[(P_ORIENTATION, 6.0)]), 32, &flat_wide, &|x, y| Some((31 - x) * 64 + y));
+        let wrong: Vec<String> = [
+            ("drawn three times as big", magnified),
+            ("zoomed in on the middle", zoomed),
+            ("turned 180 degrees", turned),
+            ("turned a quarter on a 64x32 picture", quarter),
+        ]
+        .into_iter()
+        .filter(|&(_, err)| err > 2e-3)
+        .map(|(what, err)| format!("{what}: its grain differs from the photo's by up to {err}"))
+        .collect();
+        assert!(wrong.is_empty(), "the grain is not part of the picture: {}", wrong.join("; "));
+    }
+
+    /// The Grain size slider is a size over its whole range (#350). The
+    /// correlation of a pixel's grain with its right neighbour's, on a flat
+    /// 128×128 grey drawn 1:1: a size-0 grain is a fresh value every texel
+    /// (below 0.25), size 33 makes cells of about 2.7 texels (above 0.4), and
+    /// size 100 cells of 6, which stay together longer still. A cell size that
+    /// did not follow the slider below 33 would leave sizes 0 to 33 the same
+    /// per-pixel noise.
+    #[test]
+    fn grain_size_is_a_size_over_the_whole_slider() {
+        let Some((device, queue)) = gpu_device() else {
+            eprintln!("skipping: no DX12 adapter");
+            return;
+        };
+        let side = 128usize;
+        let lag1 = |size: f32| {
+            let square = (side as u32, side as u32);
+            let d = flat_grain(&device, &queue, square, square, size, &[]);
+            let mean = d.iter().sum::<f32>() / d.len() as f32;
+            let (mut cov, mut var) = (0.0f32, 0.0f32);
+            for (i, v) in d.iter().enumerate() {
+                let a = v - mean;
+                var += a * a;
+                if i % side + 1 < side {
+                    cov += a * (d[i + 1] - mean);
+                }
+            }
+            cov / var
+        };
+        let (fine, medium, coarse) = (lag1(0.0), lag1(0.33), lag1(1.0));
+        assert!(fine < 0.25, "size 0 grain should be per-texel noise, but a pixel matches its neighbour at {fine}");
+        assert!(medium > 0.4, "size 33 grain should be cells of a few texels, but a pixel matches its neighbour at {medium}");
+        assert!(coarse > medium + 0.1, "size 100 grain should hold together longer than size 33: {coarse} against {medium}");
+    }
+
+    /// Big grain is smooth, not a grid of square blocks (#521). On a flat
+    /// 192×192 grey drawn 1:1 at Grain 1 and size 100 (cells of six texels),
+    /// neighbouring texels differ gently: a block grain steps by up to the
+    /// whole swing of the grain (0.20 here) at the edge of a block, value
+    /// noise by at most 0.09. And the grain is not one value per block
+    /// either: between neighbours inside what would be a six-texel block they
+    /// differ by 0.011 on average, not 0. The steps of the whole picture
+    /// count, its first rows and columns too, where the lattice point before
+    /// the first texel has a negative index (read as an unsigned 0 it steps by
+    /// 0.17 there).
+    #[test]
+    fn big_grain_has_no_steps_at_the_cell_edges() {
+        let Some((device, queue)) = gpu_device() else {
+            eprintln!("skipping: no DX12 adapter");
+            return;
+        };
+        let side = 192usize;
+        let square = (side as u32, side as u32);
+        let d = flat_grain(&device, &queue, square, square, 1.0, &[]);
+        // |texel - its right neighbour| with the texel's column, and |texel - the one below|.
+        let across: Vec<(usize, f32)> =
+            (0..d.len()).filter(|i| i % side + 1 < side).map(|i| (i % side, (d[i + 1] - d[i]).abs())).collect();
+        let down = (0..d.len() - side).map(|i| (d[i + side] - d[i]).abs());
+        let step = across.iter().map(|&(_, s)| s).chain(down).fold(0.0f32, f32::max);
+        let in_cell: Vec<f32> = across.iter().filter(|&&(x, _)| x % 6 != 5).map(|&(_, s)| s).collect();
+        let inside = in_cell.iter().sum::<f32>() / in_cell.len() as f32;
+        assert!(step < 0.12, "size 100 grain steps by {step} between two neighbouring texels, which is a block edge");
+        assert!(inside > 0.004, "size 100 grain changes by only {inside} on average between neighbours inside a cell: it is one value per cell");
+    }
+
+    /// Grain means the same strength at every size (#521). A plain blend
+    /// between the cell centres lowers the noise to half where four cells
+    /// meet (to 0.74 of size 0 over a flat grey), so the blend is normalised:
+    /// the grain's root mean square at sizes 25 to 100 is that of size 0 (a
+    /// fresh value every texel) to within 15%.
+    #[test]
+    fn grain_is_as_strong_at_every_size() {
+        let Some((device, queue)) = gpu_device() else {
+            eprintln!("skipping: no DX12 adapter");
+            return;
+        };
+        let square = (192u32, 192u32);
+        let rms = |size: f32| {
+            let d = flat_grain(&device, &queue, square, square, size, &[]);
+            (d.iter().map(|v| v * v).sum::<f32>() / d.len() as f32).sqrt()
+        };
+        let fine = rms(0.0);
+        assert!(fine > 0.02, "Grain 1 should disturb a flat grey by about 0.06, but its root mean square is {fine}");
+        let off: Vec<String> = [0.25f32, 0.5, 0.75, 1.0]
+            .into_iter()
+            .map(|size| (size, rms(size)))
+            .filter(|&(_, r)| !(0.85 * fine..=1.15 * fine).contains(&r))
+            .map(|(size, r)| format!("size {}: {r}", size * 100.0))
+            .collect();
+        assert!(off.is_empty(), "grain strength differs from size 0's {fine} by more than 15%: {}", off.join("; "));
+    }
+
+    /// Clarity's weight is a triangle on the square root of the luma (#519), so
+    /// shadows and ordinary mid-tones get a real share of it and light tones get
+    /// less. One 64×64 pattern with the same relative detail at every level
+    /// (fine waves and two waves of 32 px, as in the zoom test above) is drawn
+    /// without a default look, with its whole mip chain, around linear 0.5,
+    /// 0.18 and 0.02, Clarity at 0 and +1. Relative to its own level, the
+    /// pattern around 0.5 changes at most 0.9 times what the one around 0.18
+    /// does, and the one around 0.02 at least 0.15 times what the 0.18 one
+    /// does.
+    #[test]
+    fn clarity_weights_shadows_and_midtones_not_only_light_tones() {
+        let Some((device, queue)) = gpu_device() else {
+            eprintln!("skipping: no DX12 adapter");
+            return;
+        };
+        let wave = |period: f32, at: f32| (std::f32::consts::TAU * at / period).sin();
+        let side = 64u32;
+        // How much each pixel of the pattern around linear `level` changes, as a
+        // share of its own value, at Clarity +1 (edges left out).
+        let change = |level: f32| -> Vec<f32> {
+            let rgb: Vec<[f32; 3]> = (0..side * side)
+                .map(|i| {
+                    let (x, y) = ((i % side) as f32, (i / side) as f32);
+                    let waves = wave(10.0, x) + wave(13.0, y) + wave(5.0, x + y) + wave(32.0, x) + wave(32.0, y);
+                    [level * (1.0 + 0.15 * waves); 3]
+                })
+                .collect();
+            let render = |value: f32| -> Vec<f32> {
+                let overrides = [(P_CLARITY, value)];
+                render_rgb_shown(&device, &queue, &rgb, side, side, (side, side), mip_count_for(side, side), [0.0; 4], 0, &overrides)
+                    .iter()
+                    .map(|px| px[1])
+                    .collect()
+            };
+            let (off, on) = (render(0.0), render(1.0));
+            (8..side - 8)
+                .flat_map(|y| (8..side - 8).map(move |x| (y * side + x) as usize))
+                .map(|i| (on[i] - off[i]) / off[i])
+                .collect()
+        };
+        let mean = |v: &[f32]| v.iter().map(|d| d.abs()).sum::<f32>() / v.len() as f32;
+
+        let (half_mean, grey_mean, shadow_mean) = (mean(&change(0.5)), mean(&change(0.18)), mean(&change(0.02)));
+        assert!(half_mean > 0.01, "Clarity +1 barely changes the pattern around 0.5 ({half_mean}), so this test shows nothing");
+        assert!(
+            half_mean <= 0.9 * grey_mean,
+            "Clarity +1 changes the pattern around linear 0.5 by {half_mean} of its value on average, but the one around 0.18 by {grey_mean}"
+        );
+        assert!(
+            shadow_mean >= 0.15 * grey_mean,
+            "Clarity +1 changes the pattern around linear 0.02 by {shadow_mean} of its value on average, but the one around 0.18 by {grey_mean}"
+        );
+    }
+
+    /// Negative Clarity must soften a bright spot, not blacken it (#519). The
+    /// ratio of a bright pixel to its wide blur reaches 5, and a linear mix
+    /// toward that ratio at a negative amount goes below zero there, so the
+    /// pixel was cut to black. A 64×64 picture at linear 0.04 with 4×4 spots of
+    /// 0.3 every 16 px (a mid-tone spot on a dark ground, where the midtone
+    /// weight is high) is drawn with Clarity at -1: each spot's centre is
+    /// softened (below its Clarity-0 value) but keeps at least a tenth of it
+    /// instead of being cut to 0. At +1 it brightens.
+    #[test]
+    fn negative_clarity_softens_a_bright_spot_instead_of_blackening_it() {
+        let Some((device, queue)) = gpu_device() else {
+            eprintln!("skipping: no DX12 adapter");
+            return;
+        };
+        let side = 64u32;
+        let spot = |x: u32, y: u32| (6..10).contains(&(x % 16)) && (6..10).contains(&(y % 16));
+        let rgb: Vec<[f32; 3]> = (0..side * side).map(|i| [if spot(i % side, i / side) { 0.3 } else { 0.04 }; 3]).collect();
+        let render = |value: f32| -> Vec<f32> {
+            let overrides = [(P_CLARITY, value)];
+            render_rgb_shown(&device, &queue, &rgb, side, side, (side, side), mip_count_for(side, side), [0.0; 4], 0, &overrides)
+                .iter()
+                .map(|px| px[1])
+                .collect()
+        };
+        let (off, soft, hard) = (render(0.0), render(-1.0), render(1.0));
+        // The centres of the spots away from the edge of the picture.
+        let centres: Vec<usize> = (16..side - 16)
+            .flat_map(|y| (16..side - 16).map(move |x| (y, x)))
+            .filter(|&(y, x)| (7..=8).contains(&(x % 16)) && (7..=8).contains(&(y % 16)))
+            .map(|(y, x)| (y * side + x) as usize)
+            .collect();
+        assert!(!centres.is_empty());
+        let mut wrong = Vec::new();
+        for &i in &centres {
+            if soft[i] < off[i] / 10.0 || soft[i] >= off[i] {
+                wrong.push(format!("pixel {i}: Clarity -1 gives {} against {} at 0", soft[i], off[i]));
+            }
+            if hard[i] <= off[i] {
+                wrong.push(format!("pixel {i}: Clarity +1 gives {} against {} at 0", hard[i], off[i]));
+            }
+        }
+        assert!(wrong.is_empty(), "negative Clarity:\n{}", wrong.join("\n"));
     }
 
     /// A profile with its own tone curve (Camera Standard and the other
