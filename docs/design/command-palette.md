@@ -1,6 +1,6 @@
 # The command palette
 
-**Status:** v1.9 (2026-09-05; v1.8 plus the implicit selection target, on trial), planner, for the Code Reviewer and then a
+**Status:** v1.10 (2026-09-05; v1.9 with the dot required again, final), planner, for the Code Reviewer and then a
 builder. Sequenced **after** @docs/design/commands-and-ops.md Phase B
 (#526): it uses `command_list` and `command_run` and nothing else from the
 registry. JW's decisions from the 2026-09-05 conversation are marked (JW).
@@ -57,33 +57,31 @@ ends quoting: the value is the rest of the line, because nothing follows it.
 - `<command>`: fuzzy over (a) registry ids from `command_list`
   (`photo.flag.set`), (b) the palette's **word table** (§5). The best match
   is pre-selected; ↑/↓ moves.
-- `<target>`: the **second token when it is one**: `.` for the current
-  selection, or a token that fuzzy-matches a filename in the **target
-  space** (§4). **Otherwise the selection is the target and the value starts
-  at the second token** (JW, 2026-09-05: "let's do that and if it becomes an
-  issue we'll get rid of the implicit option"). So `/caption misty morning`,
-  `/caption . misty morning` and `/caption 5811 misty morning` all work. For a stack command (`name`,
+- `<target>`: the **second token, required** for every command that acts on
+  something: `.` for the current selection, or a token that fuzzy-matches a
+  filename in the **target space** (§4). `/caption . misty morning`,
+  `/caption 5811 misty morning`. For a stack command (`name`,
   `cover`, `sort`) `.` means the open stack when one is open, else the
   selected stacks. More than one target is not supported in v1.
 - `[value…]`: everything after the target, verbatim, **no quotes ever**:
   `/caption . misty morning`, `/name . golden hour`, `/cover . 5813`. For
   an enumerated parameter it is matched against the enum (`/flag . pi` →
   `pick`); a missing required value opens a second list on Enter.
-- **Implicit target, on trial** (JW, 2026-09-05): the known edge is a value
-  that *starts* with something filename-like (`/caption 5811 was the best`
-  would target 5811). The strip shows which it chose — the target row's
-  thumbnail, or "selection" — before Enter, which is the safeguard. If it
-  bites, the fix is one line: require `.`. Commands with nothing to act on
-  (`/undo`, `/redo`) take no target. A command on the selection with
-  nothing selected shows the command's `enabled` reason ("nothing
-  selected").
+- **No implicit target** (JW, 2026-09-05, final after trying the
+  alternative on paper: a value that starts with something filename-like,
+  `/caption 5811 was the best`, would silently target 5811 — "ok I see how
+  that's an issue. Go ahead and require the dot"). A command that acts on
+  something with no second token is refused in the strip ("name a photo,
+  or `.` for the selection") and nothing is sent. Commands with nothing to
+  act on (`/undo`, `/redo`) take no target. `.` with nothing selected shows
+  the command's `enabled` reason ("nothing selected").
 
 Examples: `/pick .` · `/pick 5811` · `/poflse 5811 pick` ·
 `/name . golden hour` (names the open stack; **Storylight never renames
 files**, and no palette word suggests it) · `/caption . misty morning` ·
 `/cover . 5813` (the open stack's cover becomes photo 5813) · `/undo` ·
-`/s 5811` (search; §3a) · `/pick` (the selection) · `/caption misty morning`
-(the selection).
+`/s 5811` (search; §3a). `/pick` and `/caption misty morning` alone are
+refused.
 
 ### 3a. Search (JW, 2026-09-05: "I also want to be able to search through files")
 
@@ -243,8 +241,8 @@ receipt, so the palette's check is advisory.
 ## 10. Tests (ui-smoke, fail first)
 
 1. `slash opens the palette outside text fields and not inside one`.
-0. `a command with no target token acts on the selection; with nothing selected it shows the enabled reason and sends nothing`.
-12. `the second token is the target when it is a dot or a filename match, else the selection is the target; the value is the rest, never quoted` (`/name . golden hour`; `/caption misty morning` → selection; `/caption 5811 misty morning` → photo 5811; the strip shows the chosen target before Enter).
+0. `a command that acts on something is refused without a dot or a photo token and nothing is sent; a dot sends the selection`.
+12. `the target is the second token and the value is the rest of the line, never quoted` (`/name . golden hour`; `/caption 5811 misty morning` → photo 5811; `/caption misty morning` refused: no target).
 13. `/search and /s list matching photos with thumbnails in the target space; Enter scrolls to and selects; in Develop Enter steps to it`.
 14. `elsewhere rows appear only after the configured pause, below a divider, without moving the local rows; a collection row opens it with the search as a session filter` (fake clock; `library_search` stubbed).
 15. (Rust, `library_search`) `matches filenames, collection and stack names and captions, never reads analysis records, is capped by limit, and answers in under 50 ms on a synthetic 10,000-photo / 200-collection catalog built by the test` (timed; no corpus needed, so never SKIPs).
@@ -275,8 +273,7 @@ filename".
 - **Q1.** Shift+Enter as "run and stay open" for repeat culling? [yes]
 - **Q2.** The recent-use list is per machine (`localStorage`), not in the
   catalog? [yes; it is a convenience, not data]
-- **Q3.** Decided (JW): the target is the second token when it is `.` or a
-  filename match, else the selection; the value is the rest of the line, no
-  quoting. Implicit target on trial. Test 12.
+- **Q3.** Decided (JW): the target is the second token, always required
+  (`.` or a photo); the value is the rest of the line, no quoting. Test 12.
 - **Q1/Q2.** Decided (JW): Shift+Enter runs and stays open; recent-use
   ranking per machine.
