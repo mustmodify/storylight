@@ -1,6 +1,6 @@
 # Decoding what you're about to look at: the wanted list
 
-**Status:** v1.2 (2026-09-06; v1.1 plus JW's forward bias in the order), planner, for the Code Reviewer and then a
+**Status:** v1.3 (2026-09-06; every question decided; names pending JW's picks in §10), planner, for the Code Reviewer and then a
 builder. JW's design, relayed by the Code Reviewer on 2026-09-06, his words
 quoted. Replaces the photo-open decode limit (`OPEN_GATE` / `run_gated`) and
 the decode-ahead threads. Names in this document are **proposals**; JW names
@@ -300,15 +300,15 @@ dependency, CRX checks, test 10. Re-run §4: the cancel latency column.
 - **Q1. Direction bias.** Decided (JW, 2026-09-06): ±1, ±2, then two
   forward for one back (§3.1). Fixed, not learned from how he has been
   stepping.
-- **Q2. The 40%** is of what would be free with an empty cache (§3.2), so
-  only *other apps* move it. Re-shrinking the cache when another app takes
-  memory means evicting decodes you may step back to. [evict on recompute
+- **Q2.** Decided (JW, 2026-09-06: "yes"): when another app takes memory
+  the cache shrinks on the next recompute only, never on a timer, so it
+  shrinks when you move, not while you look. [evict on recompute
   only, never on a timer, so the cache shrinks when you move, not while you
   look]
-- **Q3. Worker priority**: normal for ±1, below-normal beyond, or all normal?
-  [as written: beyond ±1 below-normal, since nobody is waiting for it yet]
-- **Q4. The fork's home**: a `rawler` fork under your GitHub account, branch
-  `cancel`, public (LGPL). [yes; the PR cites it]
+- **Q3.** Decided (JW: "fine"): ±1 at normal priority, beyond that
+  below-normal.
+- **Q4.** Decided (JW: "yes"): the rawler fork lives under JW's GitHub
+  account, public (LGPL-2.1), branch `cancel`.
 
 ## 10. Names for JW to pick (proposals, 2–3 each; builders use none until he does)
 
