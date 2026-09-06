@@ -186,6 +186,29 @@ Three rules follow, none of them satisfied today (2026-08-09):
 
 The reasoning, and what these cost today, is in @docs/async.md.
 
+## Engineering standards
+
+We can only elevate photography by excellence and efficiency in coding. Extra
+time should be devoted to refactoring, creating efficient pipelines and
+workflows, providing stakeholder visibility, creating reusable pieces,
+verifying we have an efficient process. Specific practices we want to follow
+are:
+
+1. **An edit is a recipe, and the preview is worked out at the size you see.**
+   The recipe is the slider numbers (`storylight:Params`), replayable at any
+   size. An edit that treats each pixel on its own looks the same at any size,
+   so a screen-size preview basically predicts the full-size result; one that
+   reads its neighbours says what its radius is measured in, and is judged at
+   100% where a smaller preview can't show it. Export of edited pixels is not
+   built yet. Each stage: @docs/architecture/pipeline.md, "Working at the size
+   you see".
+2. **The graphics card is an implementation detail.** Other cards, or none,
+   should be workable behind a narrow interface; the app reaches the GPU only
+   through the pipeline's `Viewport`. Built: wgpu and WGSL with no vendor code,
+   on DX12 in a Win32 window, run on one NVIDIA card. Not built: other backends
+   or systems, or a CPU version of the edits. See @docs/SPEC.md §3 and §4
+   (P-4.6).
+
 ## The big pieces
 
 - **A Rust core in a crate workspace** does all the real work: `pipeline` (raw
