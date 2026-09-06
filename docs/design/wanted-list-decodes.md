@@ -1,6 +1,6 @@
 # Decoding what you're about to look at: the wanted list
 
-**Status:** v1.1 (2026-09-06; v1 with the budget measured against an empty cache), planner, for the Code Reviewer and then a
+**Status:** v1.2 (2026-09-06; v1.1 plus JW's forward bias in the order), planner, for the Code Reviewer and then a
 builder. JW's design, relayed by the Code Reviewer on 2026-09-06, his words
 quoted. Replaces the photo-open decode limit (`OPEN_GATE` / `run_gated`) and
 the decode-ahead threads. Names in this document are **proposals**; JW names
@@ -67,8 +67,13 @@ pub fn wanted(pos: &Position, decoded: &dyn Fn(&PathKey) -> Option<usize> /* byt
               budget_bytes: usize, bytes_of: &dyn Fn(&PathKey) -> usize) -> Vec<PathKey>
 ```
 
-Order: `current`, then `index+1`, `index−1`, `index+2`, `index−2`, … (JW: ±1,
-±2, …), skipping entries already decoded; stop when the bytes of the kept
+Order (JW, 2026-09-06: "I'm much more likely to go forward than back so
+once we get past −2, it should probably be 2 forward for every one
+backward, ie −2, −1, 1, 2, 3, 4 / −3, −2, −1, 1, 2, 3, 4, 5, 6"): `current`,
+then `+1, −1, +2, −2`, then two forward for one back: `+3, +4, −3, +5, +6,
+−4, +7, +8, −5, …`. Check: six entries beyond current are {−2…+4}, nine
+are {−3…+6}, his two examples. "Forward" is the pile's order (next = +1).
+Entries already decoded are skipped; stop when the bytes of the kept
 entries (cached ones count, they stay) plus the next candidate would exceed
 `budget_bytes`. On `Screen::Library` with no stack open the list is empty
 beyond `current` (no decode-ahead for a grid; thumbnails are the grid's
@@ -230,8 +235,11 @@ the rawler patch is.
 
 ## 6. Tests (fail first)
 
-1. `wanted_orders_current_then_plus_minus_outward_and_stops_at_the_budget`
-   (pure: a sequence of 9, index 4, budget for 3 → [4, 5, 3]).
+1. `wanted_orders_current_then_two_forward_for_one_back_and_stops_at_the_budget`
+   (pure: a sequence of 20, index 8: the first 10 are [8, 9, 7, 10, 6, 11,
+   12, 5, 13, 14] — i.e. after 6 beyond current the set is {−2…+4}, after 9
+   it is {−3…+6}; a budget for 3 → [8, 9, 7]; at an edge of the sequence
+   the missing side is skipped, not padded).
 2. `wanted_skips_what_is_already_decoded_and_counts_it_against_the_budget`.
 3. `wanted_is_empty_beyond_current_in_the_library_grid_and_empty_on_home`.
 4. `recomputing_the_list_cancels_in_flight_decodes_that_fell_off_it` (fake
@@ -289,9 +297,9 @@ dependency, CRX checks, test 10. Re-run §4: the cancel latency column.
 
 ## 9. For JW (recommendations in brackets)
 
-- **Q1. Direction bias.** Pure ±1, ±2 (as you said), or lean the list the way
-  you've been stepping (after three → presses: +1, +2, −1, +3)? [start pure;
-  add the lean only if the forward-stepping case measures slower]
+- **Q1. Direction bias.** Decided (JW, 2026-09-06): ±1, ±2, then two
+  forward for one back (§3.1). Fixed, not learned from how he has been
+  stepping.
 - **Q2. The 40%** is of what would be free with an empty cache (§3.2), so
   only *other apps* move it. Re-shrinking the cache when another app takes
   memory means evicting decodes you may step back to. [evict on recompute
