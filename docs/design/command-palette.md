@@ -1,6 +1,6 @@
 # The command palette
 
-**Status:** v1.2 (2026-09-05; v1.1 plus JW: Develop = the open photo only, `.` is the selection, no implicit target), planner, for the Code Reviewer and then a
+**Status:** v1.3 (2026-09-05; v1.2 plus top/bottom as a toggle, default top), planner, for the Code Reviewer and then a
 builder. Sequenced **after** @docs/design/commands-and-ops.md Phase B
 (#526): it uses `command_list` and `command_run` and nothing else from the
 registry. JW's decisions from the 2026-09-05 conversation are marked (JW).
