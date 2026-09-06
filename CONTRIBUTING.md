@@ -193,6 +193,15 @@ workspace."
 - **JW's questions go into the todo, with a recommendation, and the builder
   moves on,** but only when JW has said to work unattended. His words:
   "that's only when I specify to work unattended." Otherwise ask him.
+- **JW is in charge of requirements** (JW, 2026-09-06). His words: "I want
+  to be in charge of requirements. Don't add requirements I don't (at least
+  broad strokes) approve. We assume, perhaps incorrectly, that the
+  requirements in the list are already approved unless otherwise noted. I
+  only need to re-evaluate if a plan is hugely modified afterward by
+  discussion or investigation of the code. Then I will give a second
+  approval once I check functionality after it lands in main." For a builder:
+  a requirement JW hasn't approved goes to him as a question, not into the
+  build, and a plan that changes a lot after his approval goes back to him.
 
 ## 2. Coordinate through the dev tools (fallback: `chat.txt`)
 
@@ -449,6 +458,12 @@ branch lands. That nearly happened with v13 on 2026-08-23.
 
 ## 6. Say exactly what is true
 
+- **Don't call anything a "gate"** (JW, 2026-09-06). His words: "stop using the
+  word "gates" for approval / check / anything that prevents something or holds
+  something or controls something. It means both too little and too much." It
+  covers names in the code too (JW: "yes. I have no idea what those mean so
+  they are bad choices."). Say the specific thing: waits for JW's approval,
+  refuses, pauses, limits to N, checks.
 - **Don't overclaim what was converted.** In 2026-09 "the actions are converted
   to messaging" turned out to mean "announcements are published after direct
   calls". JW found out and was rightly disappointed. Name which paths really do
