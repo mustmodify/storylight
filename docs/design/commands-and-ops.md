@@ -457,6 +457,18 @@ send-and-wait at all". Answer: not inside the app.
   `list_history` would be worse for them. **Tests wait** because they must
   know when to assert. Those two are the whole list.
 
+**Idempotency** (JW asked, 2026-09-05): three identical
+`photo.flag.set {123, pick}` requests carry three message ids. The first
+applies, records one history row, publishes one `photo.flag.changed` and
+answers its sender `done {changes: [123]}`. The second and third find the
+flag already set: the Op returns the empty `Batch`, so **no history row, no
+fact, no `last_change` stamp** (the undo chain is untouched), but each
+sender still gets its own outcome `done {changes: []}` — the outcome is per
+request, the fact is per actual change. Test 10 covers it. The same message
+id delivered twice cannot happen on this bus (requests are never dropped,
+so nothing retries); if a retry path is ever added, the receiver dedupes by
+id (CONTRIBUTING §6b: the receiver owns dedupe).
+
 Today's UI has 15 `Bus.request` sites, 11 of them `await`ed
 (`library.js` 121, 603, 749, 1564, 2569, 2677, 3286, 3298, 3353, 3361;
 `develop.js` 1908). Phase B converts them: send, paint, repaint on the fact;
