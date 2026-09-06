@@ -25,6 +25,13 @@
 // compute pass (denoise.wgsl) over both the window and the working image, so
 // the centre pixel and sharpening's neighbours are the same denoised pixels
 // at every zoom.
+//
+// Film grain is part of the picture, not of the screen: it is hashed on the
+// working image's texel position (`texels` in fs_main, after the orientation
+// swizzle), in cells of 1 to 6 texels set by Grain size. It pans, zooms and
+// turns with the photo and is the same in every pane. At fit view one screen
+// pixel covers several texels and shows the grain of the cell under its
+// centre, so judge grain at 1:1 or zoomed in.
 
 // Part of the sensor demosaiced at full resolution (Rust's `Detail`), for a
 // pane that shows the photo bigger than the half-resolution working image.
@@ -137,17 +144,28 @@ fn vignette(c: vec3<f32>, uv: vec2<f32>, amount: f32, midpoint: f32, feather: f3
     return c * (1.0 + amount * v);
 }
 
-fn hash21(p: vec2<f32>) -> f32 {
-    return fract(sin(dot(p, vec2<f32>(127.1, 311.7))) * 43758.5453123);
+// PCG integer hash (O'Neill; Jarzynski and Olano's 32-bit variant): exact on
+// integers, unlike fract(sin()) of a large float.
+fn pcg(v: u32) -> u32 {
+    let s = v * 747796405u + 2891336453u;
+    let w = ((s >> ((s >> 28u) + 4u)) ^ s) * 277803737u;
+    return (w >> 22u) ^ w;
 }
 
-// Film-like grain: strongest in the midtones, coarsened by size.
-fn grain(c: vec3<f32>, frag: vec2<f32>, amount: f32, size: f32) -> vec3<f32> {
+// Film-like grain: strongest in the midtones. It belongs to the photo:
+// `texels` is the position on the stored working image (fs_main's `texels`:
+// the texture coordinate after the orientation swizzle, times the image
+// size), and the noise is one value per cell of 1 texel at size 0 up to 6 at
+// size 1. So the grain pans, zooms and turns with the picture and is the same
+// in every pane. At fit view a screen pixel covers several texels and shows
+// the cell under its centre.
+fn grain(c: vec3<f32>, texels: vec2<f32>, amount: f32, size: f32) -> vec3<f32> {
     if (amount < 0.001) {
         return c;
     }
-    let scale = max(size, 0.05) * 3.0;
-    let n = hash21(floor(frag / scale)) - 0.5;
+    let cell = mix(1.0, 6.0, clamp(size, 0.0, 1.0));
+    let q = vec2<u32>(floor(texels / cell));
+    let n = f32(pcg(q.x + pcg(q.y))) / 4294967296.0 - 0.5;
     let l = luma(c);
     let weight = 4.0 * l * (1.0 - l);
     return max(c + n * amount * 0.25 * weight, vec3<f32>(0.0));
@@ -366,7 +384,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     // corner and the shading follows the new edges, which is what a vignette is
     // for. `t` is that frame; `uv` was the whole picture.
     c = vignette(c, t, params.curve_vig.y, params.curve_vig.z, params.curve_vig.w, params.vig_grain.x);
-    c = grain(c, in.pos.xy, params.vig_grain.y, params.vig_grain.z);
+    c = grain(c, texels, params.vig_grain.y, params.vig_grain.z);
 
     c = display_encode(c);
     // Sharpening changes brightness only, like Lightroom's, and in the encoded

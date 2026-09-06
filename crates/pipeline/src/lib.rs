@@ -2898,8 +2898,24 @@ mod tests {
     const P_CONTRAST: usize = 1;
     /// The EXIF orientation, 1..8.
     const P_ORIENTATION: usize = 4;
+    const P_TEMP: usize = 5;
+    const P_TINT: usize = 6;
+    const P_SATURATION: usize = 7;
+    const P_VIBRANCE: usize = 8;
     const P_HIGHLIGHTS: usize = 9;
+    const P_SHADOWS: usize = 10;
     const P_WHITES: usize = 11;
+    const P_BLACKS: usize = 12;
+    const P_CURVE_HIGHLIGHTS: usize = 13;
+    const P_CURVE_LIGHTS: usize = 14;
+    const P_CURVE_DARKS: usize = 15;
+    const P_CURVE_SHADOWS: usize = 16;
+    const P_VIGNETTE_AMOUNT: usize = 17;
+    const P_VIGNETTE_MIDPOINT: usize = 18;
+    const P_VIGNETTE_FEATHER: usize = 19;
+    const P_VIGNETTE_ROUNDNESS: usize = 20;
+    const P_GRAIN_AMOUNT: usize = 21;
+    const P_GRAIN_SIZE: usize = 22;
     const P_TEXTURE: usize = 24;
     const P_CLARITY: usize = 25;
     const P_DEHAZE: usize = 26;
@@ -3497,6 +3513,110 @@ mod tests {
              times smaller, and +1 moves the small picture the way it moves 1:1 on {alike}",
             busy.len()
         );
+    }
+
+    /// The grain on each pixel of a flat grey 0.3 picture, `pic` (width,
+    /// height) texels and drawn into `out`: the picture with Grain at 1 and
+    /// the given size, less the same without grain. `extra` sets more Params
+    /// floats (a zoomed view, an orientation).
+    fn flat_grain(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        pic: (u32, u32),
+        out: (u32, u32),
+        size: f32,
+        extra: &[(usize, f32)],
+    ) -> Vec<f32> {
+        let flat = vec![[0.3f32; 3]; (pic.0 * pic.1) as usize];
+        let draw = |amount: f32| {
+            let mut set = vec![(P_GRAIN_AMOUNT, amount), (P_GRAIN_SIZE, size)];
+            set.extend_from_slice(extra);
+            render_rgb_shown(device, queue, &flat, pic.0, pic.1, out, 1, [0.0; 4], 0, &set)
+        };
+        draw(1.0).iter().zip(draw(0.0)).map(|(on, off)| on[1] - off[1]).collect()
+    }
+
+    /// Film grain belongs to the photo, not the screen (#350). It is hashed on
+    /// the working image's texel under the pixel, so the same photo pixel has
+    /// the same grain wherever and however big it is drawn, and the grain turns
+    /// with the photo. A flat 64×64 grey with Grain 1 at size 0 is drawn 1:1;
+    /// the same picture drawn twice as big into 128×128, zoomed in on its
+    /// middle (the view a pan and zoom set) into 64×64, and turned by EXIF
+    /// orientation 3 must show that grain on the pixels it covers. So must a
+    /// flat 64×32 picture, which is not square, turned a quarter by
+    /// orientation 6 into 32×64: a turn that swaps the axes, which a square
+    /// picture cannot tell from a hash on the wrong axes. A hash of the screen
+    /// pixel would slide the photo under a fixed noise field when panned, and
+    /// change the grain with the zoom.
+    #[test]
+    fn grain_belongs_to_the_photo_not_the_screen() {
+        let Some((device, queue)) = gpu_device() else {
+            eprintln!("skipping: no DX12 adapter");
+            return;
+        };
+        const P_VIEW: usize = 36;
+        let at = |pic: (u32, u32), out: (u32, u32), extra: &[(usize, f32)]| flat_grain(&device, &queue, pic, out, 0.0, extra);
+        let base = at((64, 64), (64, 64), &[]);
+        let strength = base.iter().map(|d| d.abs()).sum::<f32>() / base.len() as f32;
+        assert!(strength > 0.02, "Grain 1 should disturb a flat grey by about 0.05, it moved it by {strength} on average");
+
+        // The worst difference between a picture and the 1:1 pixel (of `base`) each of its pixels covers.
+        let worst = |pic: &[f32], width: usize, base: &[f32], covers: &dyn Fn(usize, usize) -> usize| {
+            (0..pic.len()).map(|i| (pic[i] - base[covers(i % width, i / width)]).abs()).fold(0.0f32, f32::max)
+        };
+        let magnified = worst(&at((64, 64), (128, 128), &[]), 128, &base, &|x, y| y / 2 * 64 + x / 2);
+        // View: the middle quarter of the frame, so output pixel x shows photo texel 16 + x / 2.
+        let middle = [(P_VIEW, 0.25), (P_VIEW + 1, 0.25), (P_VIEW + 2, 0.5), (P_VIEW + 3, 0.5)];
+        let zoomed = worst(&at((64, 64), (64, 64), &middle), 64, &base, &|x, y| (16 + y / 2) * 64 + 16 + x / 2);
+        let turned = worst(&at((64, 64), (64, 64), &[(P_ORIENTATION, 3.0)]), 64, &base, &|x, y| (63 - y) * 64 + 63 - x);
+        // Orientation 6 shows stored texel column y and row 31 - x at output pixel (x, y) of the 32×64 frame.
+        let flat_wide = at((64, 32), (64, 32), &[]);
+        let quarter = worst(&at((64, 32), (32, 64), &[(P_ORIENTATION, 6.0)]), 32, &flat_wide, &|x, y| (31 - x) * 64 + y);
+        let wrong: Vec<String> = [
+            ("drawn twice as big", magnified),
+            ("zoomed in on the middle", zoomed),
+            ("turned 180 degrees", turned),
+            ("turned a quarter on a 64x32 picture", quarter),
+        ]
+        .into_iter()
+        .filter(|&(_, err)| err > 2e-3)
+        .map(|(what, err)| format!("{what}: its grain differs from the photo's by up to {err}"))
+        .collect();
+        assert!(wrong.is_empty(), "the grain is not part of the picture: {}", wrong.join("; "));
+    }
+
+    /// The Grain size slider is a size over its whole range (#350). The
+    /// correlation of a pixel's grain with its right neighbour's, on a flat
+    /// 128×128 grey drawn 1:1: a size-0 grain is a fresh value every texel
+    /// (below 0.25), size 33 makes cells of about 2.7 texels (above 0.4), and
+    /// size 100 cells of 6, which stay together longer still. A cell size that
+    /// did not follow the slider below 33 would leave sizes 0 to 33 the same
+    /// per-pixel noise.
+    #[test]
+    fn grain_size_is_a_size_over_the_whole_slider() {
+        let Some((device, queue)) = gpu_device() else {
+            eprintln!("skipping: no DX12 adapter");
+            return;
+        };
+        let side = 128usize;
+        let lag1 = |size: f32| {
+            let square = (side as u32, side as u32);
+            let d = flat_grain(&device, &queue, square, square, size, &[]);
+            let mean = d.iter().sum::<f32>() / d.len() as f32;
+            let (mut cov, mut var) = (0.0f32, 0.0f32);
+            for (i, v) in d.iter().enumerate() {
+                let a = v - mean;
+                var += a * a;
+                if i % side + 1 < side {
+                    cov += a * (d[i + 1] - mean);
+                }
+            }
+            cov / var
+        };
+        let (fine, medium, coarse) = (lag1(0.0), lag1(0.33), lag1(1.0));
+        assert!(fine < 0.25, "size 0 grain should be per-texel noise, but a pixel matches its neighbour at {fine}");
+        assert!(medium > 0.4, "size 33 grain should be cells of a few texels, but a pixel matches its neighbour at {medium}");
+        assert!(coarse > medium + 0.1, "size 100 grain should hold together longer than size 33: {coarse} against {medium}");
     }
 
     /// Clarity's weight is a triangle on the square root of the luma (#519), so

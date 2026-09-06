@@ -152,6 +152,20 @@ instead, which keeps its hue. The ratio has a soft limit (close to linear up
 to about a stop, easing to ±2). The histogram ignores it, like vignette and
 grain.
 
+**Film grain** (`grain` in display.wgsl; Grain / Grain size, `params.vig_grain`)
+belongs to the photo, not the screen. A PCG integer hash is taken of the
+working image's texel under the pixel (`texels` in `fs_main`, after the
+orientation swizzle), so the grain pans, zooms and turns with the picture, is
+the same in every pane, and stays on the working image's texels when the
+full-resolution window draws. The noise is one value per cell of
+`mix(1, 6, size)` texels: size 0 is a fresh value every texel, size 1 cells of
+six (a raw's working image is half-resolution, so a texel is two photosites).
+It is added in linear light, scaled by `amount · 0.25` and by `4l(1 − l)`, so
+it is strongest in the midtones. At fit view one screen pixel covers several
+texels and shows the grain of the one under its centre, so there it reads as
+noise per screen pixel, not as a finer grain: judge it at 1:1 or zoomed in.
+The cell-size range is a taste setting.
+
 **Noise reduction** (denoise.wgsl, a compute pass; Luminance / Color) runs
 over what the display samples, not per fragment, so the centre pixel and
 every one of sharpening's and Masking's taps are the same denoised pixels:
