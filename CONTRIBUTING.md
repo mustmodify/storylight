@@ -202,6 +202,11 @@ workspace."
   approval once I check functionality after it lands in main." For a builder:
   a requirement JW hasn't approved goes to him as a question, not into the
   build, and a plan that changes a lot after his approval goes back to him.
+- **JW names things** (JW, 2026-09-06). His words: "I want to be most involved
+  in naming things, you can add that to the discussion we had earlier. Names
+  matter." For a builder: a new user-visible name, or a new public name in the
+  code (a type, function, command, tool or setting), is proposed to JW with a
+  line on what it does, and he picks.
 
 ## 2. Coordinate through the dev tools (fallback: `chat.txt`)
 
