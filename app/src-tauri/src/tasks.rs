@@ -546,22 +546,39 @@ pub fn red_notice(health: &Health) -> Option<RedNotice> {
 /// ([`red_notice`]). Runs on the caller's blocking thread (it sleeps); never
 /// call it on the async runtime.
 fn gate(resource: Resource, class: Class, task: u64) {
+    gate_with(resource, class, task, &|| match crate::health::latest() {
+        Some(h) => gate_score(&h, resource).band(),
+        // No sample yet (startup) — don't gate on missing data (review O5).
+        None => Band::Unknown,
+    }, GATE_STEP, GATE_TRICKLE);
+}
+
+/// The same gate, **per item**: call it before each frame of a long chore pass
+/// so a pass admitted at green parks when the machine goes red (and trickles at
+/// orange), instead of being checked only once when it starts (#381). `task` is
+/// the pass's task id, so the Tasks panel shows it waiting; a parked item
+/// counts as a red waiter, so the 15-minute on-hold banner still appears. Runs
+/// on the pass's own worker thread (it sleeps): safe on the chore pool, whose
+/// threads nothing else waits on, and not on a pool a grouping scan shares.
+pub fn gate_item(resource: Resource, task: u64) {
+    gate(resource, Class::Chore, task);
+}
+
+/// How long to sleep between health re-checks while red.
+const GATE_STEP: Duration = Duration::from_millis(250);
+/// Orange spacing — the "slow trickle" that keeps scans converging (design §7).
+const GATE_TRICKLE: Duration = Duration::from_millis(200);
+
+/// [`gate`] with the health band and the two sleeps passed in, so a test can
+/// drive it with a band it controls.
+fn gate_with(resource: Resource, class: Class, task: u64, band_now: &dyn Fn() -> Band, step: Duration, trickle: Duration) {
     if matches!(class, Class::Action) {
         return; // actions jump ahead of the health check — principle 3 over 2
     }
-    /// How long to sleep between health re-checks while red.
-    const STEP: Duration = Duration::from_millis(250);
-    /// Orange spacing — the "slow trickle" that keeps scans converging (design §7).
-    const TRICKLE: Duration = Duration::from_millis(200);
-
     let start = Instant::now();
     let mut waiter: Option<RedWaiter> = None;
     loop {
-        let band = match crate::health::latest() {
-            Some(h) => gate_score(&h, resource).band(),
-            // No sample yet (startup) — don't gate on missing data (review O5).
-            None => Band::Unknown,
-        };
+        let band = band_now();
         match gate_action(band) {
             GateAction::WaitRed => {
                 if waiter.is_none() {
@@ -572,11 +589,11 @@ fn gate(resource: Resource, class: Class, task: u64) {
                         serde_json::json!({ "resource": resource, "band": "red" }),
                     );
                 }
-                std::thread::sleep(STEP);
+                std::thread::sleep(step);
                 // Re-check: capacity may have returned.
             }
             GateAction::Trickle => {
-                std::thread::sleep(TRICKLE);
+                std::thread::sleep(trickle);
                 break;
             }
             GateAction::Admit => break,
@@ -640,6 +657,16 @@ where
     F: FnOnce() -> anyhow::Result<T> + Send + 'static,
     T: Send + 'static,
 {
+    run_blocking_task(spec, move |_| f()).await
+}
+
+/// As [`run_blocking`], handing the closure the task's id, so a long pass can
+/// report [`progress`] and call [`gate_item`] per item.
+pub async fn run_blocking_task<T, F>(spec: Spec, f: F) -> Result<T, String>
+where
+    F: FnOnce(u64) -> anyhow::Result<T> + Send + 'static,
+    T: Send + 'static,
+{
     let (resource, class) = (spec.resource, spec.class);
     let active = Active::start(&spec);
     let task = active.id();
@@ -650,7 +677,7 @@ where
         // async runtime. The task is already registered above; while the gate
         // holds it at red it is marked `waiting`, so the panel says so.
         gate(resource, class, task);
-        let r = f();
+        let r = f(task);
         (active, r)
     })
     .await;
@@ -674,6 +701,53 @@ where
 mod gate_tests {
     use super::*;
     use storylight_metrics::{Band, Health, Metric, Score};
+
+    /// #381: the gate is asked before every item, so a pass admitted at green
+    /// parks between two items when the machine goes red and resumes when it
+    /// clears; an action never waits. (Uses `Resource::Io`: no other test parks
+    /// a chore on it.)
+    #[test]
+    fn gate_item_parks_between_items_at_red_and_resumes() {
+        use std::sync::atomic::{AtomicU8, AtomicUsize};
+        const GREEN: u8 = 0;
+        const RED: u8 = 1;
+        let band = std::sync::Arc::new(AtomicU8::new(GREEN));
+        let items = std::sync::Arc::new(AtomicUsize::new(0));
+        let (b, n) = (band.clone(), items.clone());
+        let worker = std::thread::spawn(move || {
+            let now = || if b.load(Relaxed) == RED { Band::Red } else { Band::Green };
+            for _ in 0..6 {
+                gate_with(Resource::Io, Class::Chore, u64::MAX, &now, Duration::from_millis(5), Duration::from_millis(1));
+                n.fetch_add(1, Relaxed);
+                std::thread::sleep(Duration::from_millis(10)); // the item's work
+            }
+        });
+        let wait_until = |f: &dyn Fn() -> bool| {
+            let t = Instant::now();
+            while !f() && t.elapsed() < Duration::from_secs(5) {
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            assert!(f(), "timed out");
+        };
+        wait_until(&|| items.load(Relaxed) >= 3);
+        band.store(RED, Relaxed);
+        // Let any item already past the gate finish, then the worker must stop
+        // starting new ones and sit at the gate as a red waiter.
+        wait_until(&|| RED_WAITERS[slot(Resource::Io)].load(Relaxed) == 1);
+        let parked_at = items.load(Relaxed);
+        assert!((3..=4).contains(&parked_at), "parked after item 3 or the one in flight: {parked_at}");
+        std::thread::sleep(Duration::from_millis(150));
+        assert_eq!(items.load(Relaxed), parked_at, "no item starts while the band is red");
+        // An action is never held.
+        let t = Instant::now();
+        gate_with(Resource::Io, Class::Action, u64::MAX, &|| Band::Red, Duration::from_millis(5), Duration::from_millis(1));
+        assert!(t.elapsed() < Duration::from_millis(100));
+        // Green again: the rest of the items run.
+        band.store(GREEN, Relaxed);
+        worker.join().unwrap();
+        assert_eq!(items.load(Relaxed), 6);
+        assert_eq!(RED_WAITERS[slot(Resource::Io)].load(Relaxed), 0, "the waiter slot is released");
+    }
 
     fn metric(kind: &'static str, p: f32) -> Metric {
         Metric { kind, score: Score::from_points(p), detail: String::new() }

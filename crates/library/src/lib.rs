@@ -393,6 +393,45 @@ impl Drop for ScanRunning {
     }
 }
 
+/// What the app hands an analysis pass to run around each frame: `before` is
+/// called ahead of every frame (the health gate, #381: a pass admitted at green
+/// parks when the machine goes red) and `after` with the number of frames done
+/// so far (task progress, #223). The library knows nothing of either.
+///
+/// `before` runs on a worker thread of the pass's pool and may sleep.
+/// [`chore_pool`] workers are safe to park (nothing waits on them but the chore
+/// itself); the EXIF pass runs on [`index_pool`], which a grouping scan also
+/// uses, so it is given no gate.
+#[derive(Clone, Copy)]
+pub struct FrameHooks<'a> {
+    pub before: &'a (dyn Fn() + Sync),
+    pub after: &'a (dyn Fn(usize) + Sync),
+}
+
+impl FrameHooks<'static> {
+    /// No gate, no progress.
+    pub const NONE: FrameHooks<'static> = FrameHooks { before: &|| {}, after: &|_| {} };
+}
+
+/// The media files directly under `dir`, minus those whose canonical path is in
+/// `skip`: what an incremental pass has left to do.
+fn media_under(dir: &str, skip: &std::collections::HashSet<String>) -> Vec<PathBuf> {
+    walkdir::WalkDir::new(PathBuf::from(dir))
+        .max_depth(1)
+        .into_iter()
+        .filter_map(|e| e.ok())
+        .filter(|e| e.file_type().is_file() && is_media(e.path()))
+        .map(|e| e.into_path())
+        .filter(|p| !skip.contains(&storylight_ingest::pathkey::key_from_path(p)))
+        .collect()
+}
+
+/// How many frames a pass over `dir` would visit with this `skip`: the
+/// denominator for its task's progress.
+pub fn media_count_under(dir: &str, skip: &std::collections::HashSet<String>) -> usize {
+    media_under(dir, skip).len()
+}
+
 /// Park a chore-pool worker while a grouping scan runs. Only ever called on
 /// [`chore_pool`] threads: parking an [`index_pool`] worker would hold up the
 /// very scan it waits for.
@@ -619,23 +658,27 @@ pub fn read_exif_under(
     dir: &str,
     skip: &std::collections::HashSet<String>,
 ) -> Vec<(String, storylight_ingest::capture::ExifFacts)> {
-    let root = PathBuf::from(dir);
-    let todo: Vec<PathBuf> = walkdir::WalkDir::new(&root)
-        .max_depth(1)
-        .into_iter()
-        .filter_map(|e| e.ok())
-        .filter(|e| e.file_type().is_file() && is_media(e.path()))
-        .map(|e| e.into_path())
-        .filter(|p| !skip.contains(&storylight_ingest::pathkey::key_from_path(p)))
-        .collect();
+    read_exif_under_with(dir, skip, &|_| {})
+}
+
+/// As [`read_exif_under`], calling `after` with the number of frames read so
+/// far. No health gate: this pass runs on [`index_pool`] (see [`FrameHooks`]).
+pub fn read_exif_under_with(
+    dir: &str,
+    skip: &std::collections::HashSet<String>,
+    after: &(dyn Fn(usize) + Sync),
+) -> Vec<(String, storylight_ingest::capture::ExifFacts)> {
+    let todo = media_under(dir, skip);
     if todo.is_empty() {
         return Vec::new();
     }
+    let done = std::sync::atomic::AtomicUsize::new(0);
     index_pool().install(|| {
         todo.par_iter()
             .filter_map(|p| {
-                let facts = storylight_ingest::capture::read_exif(p)?;
-                Some((storylight_ingest::pathkey::key_from_path(p), facts))
+                let facts = storylight_ingest::capture::read_exif(p);
+                after(done.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1);
+                Some((storylight_ingest::pathkey::key_from_path(p), facts?))
             })
             .collect()
     })
@@ -1163,26 +1206,31 @@ pub fn image_stats_under(
     dir: &str,
     skip: &std::collections::HashSet<String>,
 ) -> Vec<(String, ImageStats)> {
-    let root = PathBuf::from(dir);
-    let todo: Vec<PathBuf> = walkdir::WalkDir::new(&root)
-        .max_depth(1)
-        .into_iter()
-        .filter_map(|e| e.ok())
-        .filter(|e| e.file_type().is_file() && is_media(e.path()))
-        .map(|e| e.into_path())
-        .filter(|p| !skip.contains(&storylight_ingest::pathkey::key_from_path(p)))
-        .collect();
+    image_stats_under_with(dir, skip, &FrameHooks::NONE)
+}
+
+/// As [`image_stats_under`], running `hooks` around each frame.
+pub fn image_stats_under_with(
+    dir: &str,
+    skip: &std::collections::HashSet<String>,
+    hooks: &FrameHooks,
+) -> Vec<(String, ImageStats)> {
+    let todo = media_under(dir, skip);
     if todo.is_empty() {
         return Vec::new();
     }
+    let done = std::sync::atomic::AtomicUsize::new(0);
     let _chore = ChoreRunning::start();
     chore_pool().install(|| {
         todo.par_iter()
             .filter_map(|p| {
                 wait_for_scans();
+                (hooks.before)();
                 let key = storylight_ingest::pathkey::key_from_path(p);
                 let want = analysis::Want { stats: true, blown: true, subjects: true, ..Default::default() };
-                analysis::measure(p, want).stats.map(|s| (key, s))
+                let stats = analysis::measure(p, want).stats.map(|s| (key, s));
+                (hooks.after)(done.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1);
+                stats
             })
             .collect()
     })
@@ -1195,19 +1243,21 @@ pub fn image_stats_under(
 /// On the chore pool, pausing while any grouping scan runs. Returns how many
 /// frames it looked at.
 pub fn analyse_folder(dir: &str) -> usize {
-    let paths: Vec<PathBuf> = walkdir::WalkDir::new(dir)
-        .max_depth(1)
-        .into_iter()
-        .filter_map(|e| e.ok())
-        .filter(|e| e.file_type().is_file() && is_media(e.path()))
-        .map(|e| e.into_path())
-        .collect();
+    analyse_folder_with(dir, &FrameHooks::NONE)
+}
+
+/// As [`analyse_folder`], running `hooks` around each frame.
+pub fn analyse_folder_with(dir: &str, hooks: &FrameHooks) -> usize {
+    let paths = media_under(dir, &Default::default());
     let want = analysis::Want { sharp: true, stats: true, blown: true, subjects: true };
+    let done = std::sync::atomic::AtomicUsize::new(0);
     let _chore = ChoreRunning::start();
     chore_pool().install(|| {
         paths.par_iter().for_each(|p| {
             wait_for_scans();
+            (hooks.before)();
             analysis::measure(p, want);
+            (hooks.after)(done.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1);
         })
     });
     paths.len()
@@ -1646,7 +1696,7 @@ pub fn put_subjects_probe(path: &str, s: subjects::Subjects) -> bool {
 /// Every frame is judged alone; [`collection_quality_in_piles`] weighs closed
 /// eyes against the frames beside them.
 pub fn collection_quality(dir: &str) -> std::collections::BTreeMap<String, FrameQuality> {
-    collection_quality_in_piles(dir, &[], &std::sync::atomic::AtomicUsize::new(0))
+    collection_quality_in_piles(dir, &[], &FrameHooks::NONE)
 }
 
 /// One frame of a pile, for judging it in its burst: its file name and its
@@ -1657,23 +1707,17 @@ pub type PileFrame = (String, Option<i64>);
 /// is judged in its burst (the pile's frames a second or less apart,
 /// [`rubric::face::burst_at`]), so lowered lids held across the burst are a
 /// pose and a brief blink is penalised; a frame in no pile, or with no
-/// neighbours, is judged alone. Bumps `progress` per frame measured. Runs on
-/// the chore pool, pausing while any grouping scan runs. The burst reads only
+/// neighbours, is judged alone. Runs `hooks` around each frame measured. Runs
+/// on the chore pool, pausing while any grouping scan runs. The burst reads only
 /// what the frames' records hold: no decode beyond the per-frame one.
 pub fn collection_quality_in_piles(
     dir: &str,
     piles: &[Vec<PileFrame>],
-    progress: &std::sync::atomic::AtomicUsize,
+    hooks: &FrameHooks,
 ) -> std::collections::BTreeMap<String, FrameQuality> {
     use std::sync::atomic::Ordering::Relaxed;
-    let root = PathBuf::from(dir);
-    let paths: Vec<PathBuf> = walkdir::WalkDir::new(&root)
-        .max_depth(1)
-        .into_iter()
-        .filter_map(|e| e.ok())
-        .filter(|e| e.file_type().is_file() && is_media(e.path()))
-        .map(|e| e.into_path())
-        .collect();
+    let paths = media_under(dir, &Default::default());
+    let done = std::sync::atomic::AtomicUsize::new(0);
 
     let _chore = ChoreRunning::start();
     let measured: std::collections::BTreeMap<String, analysis::Measured> = chore_pool().install(|| {
@@ -1681,9 +1725,10 @@ pub fn collection_quality_in_piles(
             .par_iter()
             .filter_map(|p| {
                 wait_for_scans();
+                (hooks.before)();
                 let name = p.file_name()?.to_string_lossy().into_owned();
                 let m = quality_inputs(p, true);
-                progress.fetch_add(1, Relaxed);
+                (hooks.after)(done.fetch_add(1, Relaxed) + 1);
                 Some((name, m))
             })
             .collect()
@@ -1758,5 +1803,60 @@ mod grouping_key_tests {
         assert_eq!(grouping_key(r"E:\Photography\Shoot\", "IMG_1.CR3"), k);
         assert_eq!(grouping_key("E:/Photography/Shoot/", "IMG_1.CR3"), k);
         assert_ne!(grouping_key("e:/photography/shoot", "img_1.cr3"), k, "the file name keeps its case");
+    }
+}
+
+#[cfg(test)]
+mod frame_hook_tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+
+    /// A folder of three frames, with the caches and models pointed at throwaway
+    /// places (the analysis tests' setup).
+    fn three_frames(name: &str) -> String {
+        let first = analysis::tests::frame(name);
+        let dir = first.parent().unwrap().to_path_buf();
+        for n in ["b", "c"] {
+            std::fs::copy(&first, dir.join(format!("{n}.jpg"))).unwrap();
+        }
+        dir.to_string_lossy().into_owned()
+    }
+
+    /// #381 and #223: the three analysis passes call `before` ahead of every
+    /// frame (the health gate) and `after` with the running count (progress),
+    /// and the EXIF pass reports progress too.
+    #[test]
+    fn the_passes_run_the_frame_hooks_around_every_frame() {
+        let dir = three_frames("frame-hooks");
+        let none = std::collections::HashSet::new();
+        assert_eq!(media_count_under(&dir, &none), 3);
+        let one: std::collections::HashSet<String> = [storylight_ingest::pathkey::key_from_path(&Path::new(&dir).join("b.jpg"))].into();
+        assert_eq!(media_count_under(&dir, &one), 2, "the incremental skip is honoured");
+
+        let (before, last) = (AtomicUsize::new(0), AtomicUsize::new(0));
+        let b = || {
+            before.fetch_add(1, SeqCst);
+        };
+        let a = |n: usize| {
+            last.fetch_max(n, SeqCst);
+        };
+        let hooks = FrameHooks { before: &b, after: &a };
+        let reset = || {
+            before.store(0, SeqCst);
+            last.store(0, SeqCst);
+        };
+        let seen = |pass: &str| assert_eq!((before.load(SeqCst), last.load(SeqCst)), (3, 3), "{pass}: gate before each frame, progress to 3 of 3");
+
+        assert_eq!(image_stats_under_with(&dir, &none, &hooks).len(), 3);
+        seen("stats");
+        reset();
+        assert_eq!(collection_quality_in_piles(&dir, &[], &hooks).len(), 3);
+        seen("quality");
+        reset();
+        assert_eq!(analyse_folder_with(&dir, &hooks), 3);
+        seen("analysis");
+        reset();
+        read_exif_under_with(&dir, &none, &a);
+        assert_eq!((before.load(SeqCst), last.load(SeqCst)), (0, 3), "exif: progress only, no gate on the shared index pool");
     }
 }

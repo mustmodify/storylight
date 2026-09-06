@@ -363,15 +363,21 @@ pub async fn ingest_import(
         tauri::async_runtime::spawn(async move {
             let label = crate::applog::base(&dir).to_string();
             let t0 = std::time::Instant::now();
-            let n = crate::tasks::run_blocking(
+            let total = storylight_library::media_count_under(&dir, &Default::default());
+            let n = crate::tasks::run_blocking_task(
                 crate::tasks::Spec {
                     kind: "analysis",
                     label: format!("Analyzing new photos {label}"),
                     resource: crate::tasks::Resource::IndexCpu,
                     class: crate::tasks::Class::Chore,
-                    total: 0,
+                    total,
                 },
-                move || Ok(storylight_library::analyse_folder(&dir)),
+                move |task| {
+                    // The health gate ahead of each frame (#381), progress after.
+                    let gate = || crate::tasks::gate_item(crate::tasks::Resource::IndexCpu, task);
+                    let progress = |n: usize| crate::tasks::progress(task, n);
+                    Ok(storylight_library::analyse_folder_with(&dir, &storylight_library::FrameHooks { before: &gate, after: &progress }))
+                },
             )
             .await;
             match n {
