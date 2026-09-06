@@ -149,10 +149,7 @@ impl Measured {
 }
 
 fn cache_dir() -> PathBuf {
-    let base = std::env::var("LOCALAPPDATA")
-        .or_else(|_| std::env::var("APPDATA"))
-        .unwrap_or_else(|_| ".".into());
-    PathBuf::from(base).join("Storylight").join("analysis")
+    storylight_ingest::localdata::local_data_dir().join("analysis")
 }
 
 fn stamp(p: &Path) -> Option<(u64, u64)> {
@@ -392,13 +389,24 @@ pub(crate) mod tests {
         DECODED.lock().unwrap().iter().filter(|d| **d == canon).count()
     }
 
+    fn root() -> PathBuf {
+        std::env::temp_dir().join(format!("sl-analysis-test-{}", std::process::id()))
+    }
+
+    /// The folder every test in this binary caches into, held for the whole run
+    /// (so no test here can take a redirect of its own).
+    fn cache() -> &'static storylight_ingest::localdata::LocalDataRedirect {
+        static CACHE: std::sync::OnceLock<storylight_ingest::localdata::LocalDataRedirect> = std::sync::OnceLock::new();
+        CACHE.get_or_init(|| storylight_ingest::localdata::redirect_local_data(root().join("cache")))
+    }
+
     /// A textured JPEG in its own folder, with the caches pointed at a
     /// throwaway folder too (never the app's).
     pub(crate) fn frame(name: &str) -> PathBuf {
         static ONCE: std::sync::Once = std::sync::Once::new();
-        let root = std::env::temp_dir().join(format!("sl-analysis-test-{}", std::process::id()));
+        let root = root();
+        cache();
         ONCE.call_once(|| {
-            std::env::set_var("LOCALAPPDATA", root.join("cache"));
             // No detector in these tests: a folder without the models.
             std::env::set_var("STORYLIGHT_MODELS", root.join("no-models"));
         });
@@ -437,6 +445,18 @@ pub(crate) mod tests {
         let got = got.expect("measure waited for the claim although the record already answered");
         assert_eq!(got.sharp, stored.sharp);
         assert_eq!(decodes_of(&p), 1, "no second decode");
+    }
+
+    /// What `measure` caches goes to the folder these tests share, and none of
+    /// it to the app's own.
+    #[test]
+    fn what_measure_caches_goes_to_the_tests_folder_and_not_the_apps() {
+        let p = frame("cache-folder");
+        measure(&p, ALL);
+        let files = cache().files();
+        let in_dir = |d: &str| files.iter().filter(|f| f.starts_with(d)).count();
+        assert!(in_dir("analysis") > 0 && in_dir("thumbs") > 0, "the record and the thumbnail are in the tests' folder: {files:?}");
+        cache().assert_cached_only_here();
     }
 
     #[test]

@@ -251,7 +251,10 @@ alongside `search_by_tag`/`list_collections`/`list_catalog_sheets`/`get_sheet`:
 best-first — both reuse the library's existing `rank_score`/acceptability scoring,
 @docs/design/best-of-stack.md; `get_frame_metrics` opens with a grade histogram),
 and `render_frames` (export orientation-corrected, web-sized JPEGs from the raws
-as the camera renders them, without Develop edits,
+as the camera renders them, without Develop edits, never enlarged: a source
+smaller than `long_edge` is written at its own size and named in the reply,
+which also names the frames it wrote that have a stored Develop edit (any
+slider, crop, straighten, flip or rotation off its default) as not applied;
 with an optional `min_score` quality gate). `get_sheet` shows a pile, chosen
 frames, or a stride sample of a whole collection, capped and paged at 30 tiles. `update_frame` is the first **write** — set/clear a
 frame's pick/reject flag by sending the same `flag/set` request the culling UI

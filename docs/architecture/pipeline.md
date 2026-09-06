@@ -110,6 +110,15 @@ dark-channel reads keep their fixed levels: they estimate haze in image terms.
 The histogram has no screen and leaves `view_lod` at 0, so it stays at the
 working-image level.
 
+Clarity multiplies the pixel by `pow(r, amount * CLARITY_GAIN * weight)` (Texture
+the same with `TEXTURE_GAIN` and no weight): always positive, so a negative
+amount softens a bright spot over a dark blur and never cuts it to black. The
+weight is a triangle on the square root of the pixel's luma at that point in
+the chain (after exposure, tone, contrast and the curve, before a raw's default
+look). It peaks at linear 0.25, which a JPEG shows at about 54% and a raw's
+default look at about 79%, and is about 0.28 at linear 0.02, 0.85 at 0.18, 0.59
+at 0.5 and 0.21 at 0.8.
+
 Dehaze itself is one rule for every pixel, not an estimate of the haze.
 Positive amounts use `dehaze_relative_veil` (JW chose this variant, 2026-08-30):
 the haze in a pixel is taken as a share of its own darkest channel, so a
@@ -142,6 +151,30 @@ near-clipped colour past 0 or 1, the colour is scaled to the new brightness
 instead, which keeps its hue. The ratio has a soft limit (close to linear up
 to about a stop, easing to ±2). The histogram ignores it, like vignette and
 grain.
+
+**Film grain** (`grain` in display.wgsl; Grain / Grain size, `params.vig_grain`)
+belongs to the photo, not the screen. It is value noise over the working
+image's texel position under the pixel (`texels` in `fs_main`, after the
+orientation swizzle), so the grain pans, zooms and turns with the picture, is
+the same in every pane, and stays on the working image's texels when the
+full-resolution window draws. A PCG integer hash gives one value in
+[−0.5, 0.5) at each point of a lattice with one point per cell, at the cell
+centres, cells of `mix(1, 6, size)` texels: at size 0 every texel centre is a
+lattice point, so the grain is a fresh value every texel, and at size 1 the
+cells are six texels across (a raw's working image is half-resolution, so a
+texel is two photosites). The grain at a pixel is the bilinear blend of the
+four lattice values around it with a smoothstep on the fraction, so it varies
+smoothly across a cell and has no square blocks. The blend is divided by the
+root of the sum of its squared weights, so its standard deviation is the same
+everywhere and at every size (a plain blend has half of it where four cells
+meet); that keeps Grain's strength the same at every size, at the price of
+larger peaks: a single hashed value stays within ±0.5, the blend reaches ±1
+(about 6% of pixels pass ±0.5 above size 0). It is added in linear light,
+scaled by `amount · 0.25` and by `4l(1 − l)`, so it is strongest in the
+midtones. At fit view one screen pixel covers several texels and shows the
+grain at its centre, so there it reads as noise per screen pixel, not as a
+finer grain: judge it at 1:1 or zoomed in. The cell-size range is a taste
+setting.
 
 **Noise reduction** (denoise.wgsl, a compute pass; Luminance / Color) runs
 over what the display samples, not per fragment, so the centre pixel and

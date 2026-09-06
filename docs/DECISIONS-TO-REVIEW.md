@@ -57,6 +57,31 @@ This is a queue, not a log.
   `app/src-tauri/src/library_cmds.rs`. Reverse: refuse it again with a
   try-lock.
 
+- **Film grain is value noise over the working image's texels, with a
+  lattice point per cell of `mix(1, 6, size)` texels, and at fit view it reads
+  as full-strength noise per screen pixel** (the #350 grain session,
+  2026-09-05; smoothed by #521, the Code Reviewer's call). Why: grain belongs
+  to the photo, so it pans, zooms and turns with it and is the same in every
+  pane (audit DEV-34, COL-23). The cell size now follows the whole Grain size
+  slider; it used to be per-pixel noise at every size below 33. The smallest
+  cell is one texel, which is two photosites on a raw (the working image is
+  half-resolution), and the largest is six. The grain between the cell
+  centres is a smoothstep blend of the four hashed values around it, scaled
+  to the strength of a single value (its peaks reach twice a single value's,
+  about 6% of pixels pass it), so large grain is soft rather than a grid of
+  square blocks and Grain means the same strength at every size. At fit
+  view one screen pixel covers several texels and shows the grain at its
+  centre, so the grain there looks as it did before: fresh noise per screen
+  pixel, not a finer grain. The 1 to 6 range and the fit-view look are taste
+  calls made while JW was away. Described in
+  `docs/architecture/pipeline.md` (Film grain). Reverse: change the `cell`
+  expression in `grain()` in `display.wgsl`; for a fit view that shows finer
+  grain, scale `cell` by the screen's texels per pixel (as `view_lod`
+  measures it) or fade the amount as the view zooms out; for blocks again,
+  hash `floor(texels / cell)` and drop the blend; for lower peaks at the cost
+  of weaker large grain, drop or soften the `/ sqrt(...)` normalisation in
+  `grain()` (a plain blend is 0.74 of size 0's strength at size 100).
+
 ## JW's own decisions, relayed by sessions (2026-08-23) — recorded, being built
 
 - **Develop slider rulings** (JW, 2026-08-30, relayed by the Code Reviewer session, which numbered the
