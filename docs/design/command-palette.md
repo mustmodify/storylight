@@ -1,6 +1,6 @@
 # The command palette
 
-**Status:** v1 (2026-09-05), planner, for the Code Reviewer and then a
+**Status:** v1.1 (2026-09-05; v1 plus the Code Reviewer's three points), planner, for the Code Reviewer and then a
 builder. Sequenced **after** @docs/design/commands-and-ops.md Phase B
 (#526): it uses `command_list` and `command_run` and nothing else from the
 registry. JW's decisions from the 2026-09-05 conversation are marked (JW).
@@ -75,9 +75,21 @@ and the camera JPG `_T1A5814.JPG` is a different photo).
 every photo candidate row shows the filename **with its thumbnail**
 (`thumbSrc`, cached) — this works in Develop too, where there is no grid.
 In Library, when the match has narrowed to one, its tile also gets a
-`.palette-target` border and is scrolled into view; if it is inside a
-collapsed stack the stack opens. Enter is refused while more than one photo
-still matches (the strip says "2 photos match: …").
+`.palette-target` border and is scrolled into view. If the photo is inside a
+collapsed stack, the **stack's tile** gets the border while typing; the
+stack is opened only when the token is accepted with Tab or Enter, never on
+a keystroke (review: opening and closing drawers as the match narrows and
+widens would reflow the grid under the strip). Enter is refused while more
+than one photo still matches (the strip says "2 photos match: …").
+
+**What "the selection" sends** (review): the palette passes the selection
+*as it is* and never expands it — in Library `{ stacks: [keys of
+selectedGroupings], frames: [paths of frameSelection] }`, in Develop
+`{ frames: [the open photo] }`. Whether a selected stack means all its
+frames (as flagging a rubber-banded stack does today) or its cover is the
+**command's** rule, applied in its `enabled` and `run`, so the palette, the
+keyboard and MCP get the same answer. Test 10 pins that the palette sends
+the selection verbatim.
 
 ## 5. The word table (the palette's own aliases; the commands know nothing of it)
 
@@ -115,7 +127,20 @@ receipt, so the palette's check is advisory.
 ## 8. Keys and focus
 
 - `/` opens, when focus is not in an input, textarea or contenteditable and
-  no dialog is up. In Develop the same.
+  no dialog is up. In Develop the same — **with one check first** (review):
+  after a click on the photo, keyboard focus may sit in the native viewport
+  window, not the WebView, and a keydown would never reach JS. The viewport
+  WNDPROC (`main.rs` `viewport_wndproc`) handles mouse messages only; it
+  already forwards the mouse back button as `viewport://mouse-back` for a
+  related reason. Develop's existing key handlers (`develop.js` ~1090 the R
+  key, ~1943 arrows/P/X/U) have the same exposure, so Phase B's first step
+  is a by-eye check on the real app: click the photo, press `/`, `→`, `P`.
+  If they reach JS, nothing to do. If not, the fix is one of: on
+  `WM_LBUTTONDOWN` hand focus back to the WebView (`SetFocus` on the
+  WebView2 child, found by class name under the main window), or forward
+  `WM_KEYDOWN`/`WM_CHAR` from the WNDPROC as `viewport://key` the way the
+  back button is. Prefer returning focus: it fixes every key at once and
+  keeps the keyboard in one place. Record the result in the PR.
 - Esc closes and restores focus to where it was; the page moves back up.
 - ↑/↓ move; Tab accepts the highlighted command and moves to the value or
   photo; Enter runs; Shift+Enter runs and keeps the strip open with the
@@ -146,13 +171,16 @@ receipt, so the palette's check is advisory.
 7. `Shift+Enter keeps the palette open with the text cleared`.
 8. `opening the palette in Develop shrinks the viewport placeholder and closing restores it` (assert on the placeholder's rect, not the native window).
 9. `every word-table entry names a registry id and its params validate against the schema`.
+10. `the palette sends the selection verbatim (stacks and frames) and never expands a stack into frames`.
+11. `a photo inside a collapsed stack borders the stack tile while typing and opens it only on Tab or Enter`.
 
 ## 11. Phases
 
 **A (2 days).** Library: strip, grammar, commands + words, photo targets
 with thumbnail rows and the tile border, enabled greying, run. Tests 1–7, 9.
-**B (½ day).** Develop: `paletteTargets()` from the context, test 8; confirm
-the viewport reflow by eye on the real app. **C (later, JW).** Not typing
+**B (½–1 day).** Develop: first the focus check from §8 (and its fix if
+needed), then `paletteTargets()` from the context, test 8; confirm the
+viewport reflow and the keys by eye on the real app. **C (later, JW).** Not typing
 the whole filename: a picker that shows the target space's thumbnails and
 lets you click one into the token — JW: "for now let's say you do type the
 filename".
