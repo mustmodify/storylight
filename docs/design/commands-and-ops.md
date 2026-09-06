@@ -1,7 +1,7 @@
 # Commands and Ops: one list of actions, one vocabulary of changes, undo by inverse
 
-**Status:** v1.5 (2026-09-05; nothing designed around later requirements,
-the naming stress test, and how messages carry commands), planner, for the
+**Status:** v1.6 (2026-09-05; v1.5 plus fact verbs, two-sided `enabled`,
+and send-and-forget as the UI's default), planner, for the
 Code Reviewer and then a builder. JW decided to do this on 2026-09-05 ("love it. Let's do it") after the LightCraft
 comparison (@docs/design/lightcraft-comparison.md §12). Whatever UI comes
 later (a palette, a menu) reads the registry as it is; nothing here is
@@ -435,6 +435,36 @@ reply suffix; they travel on different channels (a reply carries
 the same change as the request topics (one grep, the same files).
 `Op::facts()` produces them.
 
+### 3.5b Send-and-forget is the default; only MCP and tests wait (JW, 2026-09-05)
+
+JW's question was not "should replies be reliable" but "do we *need*
+send-and-wait at all". Answer: not inside the app.
+
+- **The UI never awaits a request.** It sends, paints optimistically, and
+  repaints from the fact (`photo.flag.changed`, `pile.changed`…) like every
+  other screen. Ordering needs no wait: a topic's receiver serves its inbox
+  FIFO, so P then X on one photo lands in that order.
+- **State that a reply used to carry comes from the fact.** `pile.set`
+  today returns the new piles to its caller; after this, `pile.changed`
+  carries them and the caller reads them from the fact.
+- **Failure must still reach the sender**, or an optimistic paint lies
+  forever. The sender subscribes to the outcome for *its own message id*
+  before sending (`Bus.onOutcome(id, cb)` in JS: fires once on the
+  `<id>/done` or `<id>/failed` addressed to it, never dropped). That is the
+  only "waiting" there is: a subscription, not a blocked caller. On
+  `failed` the UI reverts its optimistic paint and shows the reason.
+- **MCP tools wait** (`bus().call`, off the UI thread) because MCP is
+  request/response by protocol; returning "accepted" and making agents poll
+  `list_history` would be worse for them. **Tests wait** because they must
+  know when to assert. Those two are the whole list.
+
+Today's UI has 15 `Bus.request` sites, 11 of them `await`ed
+(`library.js` 121, 603, 749, 1564, 2569, 2677, 3286, 3298, 3353, 3361;
+`develop.js` 1908). Phase B converts them: send, paint, repaint on the fact;
+the `history.undo` sites show the conflict/nothing outcome from the outcome
+subscription instead of the awaited value. `docs/design/messaging.md`
+gets this as its rule ("the UI never awaits; MCP and tests do").
+
 ### 3.6 Interaction bracket (for Develop drags and, later, HDR region edits)
 
 Today Develop sends `develop/set {before, after}` per gesture from the UI's
@@ -465,7 +495,7 @@ for builders: `assert_eq!(history_len_after, before, "not an undo step")`.
 | `app/src-tauri/src/mcp.rs` | tools = `tools.json` + generated; mutation arms → `commands::execute`; `command_list`, `command_run` |
 | `crates/mcp-proxy/tools.json` | the named mutation tools (name, description) gain `"command": "photo.flag.set"` naming the command they call; schemas move to the specs |
 | `ui/library.js` | `KEYMAP` seeded from `command_list`; `KEYMAP_LABELS` removed |
-| `docs/design/messaging.md` | §"A mutation, end to end" rewritten around `execute`; §Undo gains "apply returns the inverse; state check by re-deriving" |
+| `docs/design/messaging.md` | §"A mutation, end to end" rewritten around `execute`; §Undo gains "apply returns the inverse; state check by re-deriving"; new rule: the UI never awaits a request, MCP and tests do (§3.5b) |
 | `docs/app.md`, `docs/async.md` | one paragraph each |
 
 ## 5. Tests (fail first)
@@ -503,7 +533,10 @@ of each, MCP `undo`.
 
 **B. Registry (1–2 days).** `commands/`, `execute`, `init` from `COMMANDS`,
 MCP generation + `command_list`/`command_run`, `KEYMAP` seeded from the
-registry. Tests 9–12 + ui-smoke.
+registry; the UI's `await Bus.request` sites become send + repaint-on-fact
+with an outcome subscription for failures (§3.5b). Tests 9–12 + ui-smoke
+(add: `a failed request reverts the optimistic paint and shows the reason`;
+`a pile edit repaints from pile.changed without awaiting the reply`).
 
 **C.** Non-mutating actions (open photo, navigate, scan) join the registry
 as `Run::Reply` rows as they are touched, not ahead of need.
