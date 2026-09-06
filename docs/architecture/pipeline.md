@@ -31,7 +31,7 @@ Two traps, both learned the hard way and worth not re-learning:
    decode-ahead cache for a frame's neighbours, raw or not) skips the decode
    entirely. Non-raws (JPEG/TIFF/PNG) decode to pixels (`decode_rgb_image`, off
    the render thread like a raw's decode) and `load_decoded_image` puts them into
-   the same working texture
+   the same working texture, converted to linear light on the GPU
    (@app/src-tauri/src/main.rs `open_preview`/`open_image`).
 
 Measured end-to-end: **0.5 ms core render, 2.4 ms round-trip** against a 50 ms
@@ -217,8 +217,28 @@ profile, written straight into the Rgba16Float working texture. ~950 ms of seria
 the ~225 MB of transient CPU buffers per photo open are gone; `open_image` is
 now dominated by the raw decode. The device requests
 `max_texture_dimension_2d = 16384` (the default 8192 is narrower than a 45 MP
-Bayer plane; `using_resolution` keeps software adapters working). Linear-DNG
+Bayer plane; `using_resolution` keeps software adapters working, and takes the
+adapter's own limit, which `Viewport::max_texture_side` reports). Linear-DNG
 RGB raws (`cpp > 1`) are rejected honestly rather than demosaiced to garbage.
+
+**Non-raw images** (JPEG/TIFF/PNG) reach the same working texture without the
+demosaic. `load_decoded_image` uploads the decoded pixels as stored, up to 8 MiB
+of rows at a time, through one reusable band texture (Rgba8Uint, or Rgba16Uint
+for a 16-bit file: formats every wgpu device has, so nothing optional such as
+16-bit normalised textures is required), and a compute pass
+(@crates/pipeline/src/shaders/convert.wgsl) writes each band into mip 0 of the
+Rgba16Float working texture as linear light. The shader applies the sRGB curve
+to the integers at either depth, and alpha is carried as it is. It does not
+leave the 8-bit curve to the texture unit (an Rgba8UnormSrgb band): that decode
+is only as exact as the card makes it, and on the RTX 2060 it comes out coarser
+than f16 near black (code 1 off by 0.55%). No table and no copy of the whole
+image in another format is held; the upload is submitted without waiting, and
+the mip chain's wait covers the GPU finishing it. A texture the GPU will not
+give fails that open and nothing else: sizes are checked against
+`max_texture_side` before anything is made (a non-raw wider than it is shrunk
+by `decode_rgb_image`, a raw is refused), and every allocation sits in an error
+scope (`allocate_texture`) because an uncaptured GPU error marks the whole
+viewport lost.
 
 ## Colour (in the demosaic)
 
@@ -294,7 +314,7 @@ every pixel of a real raw (worst channel difference 0.0019 on an R5, 0.0005 on a
 
 Read @docs/design/color-profiles.md before touching any of this: it records
 three traps that shipped-looking-plausible in the first attempt, including that
-`RawImage::xyz_to_cam` is vestigial in rawler 0.6.0 and returns all-NaN.
+`RawImage::xyz_to_cam` is vestigial in rawler 0.8.0 and returns all-NaN.
 
 The quad-collapse is simple (not AMaZE/RCD-grade interpolation) and is the
 whole-image working texture: what fit view, the context panes, the histogram

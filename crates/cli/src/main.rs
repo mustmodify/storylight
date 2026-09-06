@@ -154,10 +154,9 @@ struct RawExtra {
 /// Metadata for raw formats via rawler (kamadak-exif can't parse CR3's
 /// ISO-BMFF container). Reads headers only — no pixel decode.
 fn raw_extra(path: &Path) -> Option<RawExtra> {
-    let input = std::io::BufReader::new(fs::File::open(path).ok()?);
-    let mut rawfile = rawler::RawFile::new(path, input);
-    let decoder = rawler::get_decoder(&mut rawfile).ok()?;
-    let md = decoder.raw_metadata(&mut rawfile, Default::default()).ok()?;
+    let rawfile = rawler::rawsource::RawSource::new(path).ok()?;
+    let decoder = rawler::get_decoder(&rawfile).ok()?;
+    let md = decoder.raw_metadata(&rawfile, &Default::default()).ok()?;
     let e = &md.exif;
     let time = e
         .date_time_original
@@ -648,14 +647,8 @@ fn load_rgb(path: &Path, orientation: u32) -> Result<RgbImage> {
         .unwrap_or_default();
     let img = if RAW_EXTS.contains(&ext.as_str()) {
         // Fast path: camera-rendered embedded JPEG preview.
-        match rawler::analyze::extract_preview_pixels(path, Default::default()) {
-            Ok(preview) => {
-                // rawler re-exports an older `image`; rebuild via raw bytes.
-                let rgb = preview.to_rgb8();
-                let (w, h) = (rgb.width(), rgb.height());
-                RgbImage::from_raw(w, h, rgb.into_raw())
-                    .context("preview buffer size mismatch")?
-            }
+        match rawler::analyze::extract_preview_pixels(path, &Default::default()) {
+            Ok(preview) => preview.into_rgb8(),
             Err(_) => {
                 // Fallback: full raw decode + quick demosaic.
                 let raw = rawler::decode_file(path)

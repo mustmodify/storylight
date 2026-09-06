@@ -1,13 +1,15 @@
-//! Dev mode: the `dev_` MCP tools the Claude sessions building Storylight use
-//! to share work — todos, claims on them, status updates and the build lease.
+//! The dev store and the dev MCP tools the Claude sessions building Storylight
+//! use to share work: todos, claims on them, status updates, the build lease and
+//! schema-number claims.
 //!
-//! Off by default. The setting lives in the catalog's `meta` table (like the
-//! keymap) and shows in Settings > Advanced; while it is off, `tools/list`
-//! hides every `dev_` tool and a call to one is refused. The data itself is
-//! not in the photo catalog: it is a small SQLite file of its own,
-//! `storylight-dev.sqlite` in the repo's shared git directory
-//! (`<repo>\.git\`), so catalog migrations and backups never carry it, every
-//! worktree of the repo reaches the same file, and `git clean` can't delete it.
+//! The tools are served by the standalone program `storylight-dev-mcp`
+//! (`src/bin`, [`serve`]), not by the app, so they work while the app is closed;
+//! the app only shows the `<dev>` tab ([`overview`]) and saves two settings into
+//! the store ([`save_store_settings`]). The data is not in the photo catalog: it
+//! is a small SQLite file of its own, `storylight-dev.sqlite` in the repo's
+//! shared git directory (`<repo>\.git\`), so catalog migrations and backups
+//! never carry it, every worktree of the repo reaches the same file, and
+//! `git clean` can't delete it. docs/design/dev-mcp.md has the design.
 //!
 //! The rules the tools enforce are JW's (2026-08-29): a claim is its own
 //! resource whose state goes `active` -> `done` | `released` and nowhere else;
@@ -25,6 +27,8 @@ use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
+pub mod serve;
+
 /// The hard cap on `max_builds` (JW: default 1, never more than 3).
 pub const MAX_BUILDS_CAP: u32 = 3;
 const MAX_ACTIVE_CLAIMS_PER_AGENT: i64 = 2;
@@ -32,7 +36,7 @@ const MAX_CLAIMS_PER_BRANCH: i64 = 3;
 const DB_FILE: &str = "storylight-dev.sqlite";
 /// How long a waiting build lease keeps its place in the queue after its
 /// agent last checked in (JW, 2026-08-29: about an hour). Checking in is any
-/// `dev_` call naming the agent as its caller (see [`caller`]).
+/// dev-tool call naming the agent as its caller (see [`caller`]).
 pub const WAIT_TIMEOUT_SECS: i64 = 60 * 60;
 
 /// The dev-mode settings, stored as one JSON row in the catalog's `meta`.
@@ -80,6 +84,46 @@ pub struct Paths {
     pub db: PathBuf,
 }
 
+/// How long one git call may take before it is killed. Every dev tool call
+/// resolves the repo through git, so a hung git would hang every session's
+/// tools (audit lead U15).
+const GIT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
+
+/// Run `cmd` to completion, or kill it after `limit` and say so. Both pipes are
+/// drained on threads so a chatty child cannot block on a full pipe.
+fn output_within(mut cmd: std::process::Command, limit: std::time::Duration, what: &str) -> Result<std::process::Output, String> {
+    use std::io::Read;
+    use std::process::Stdio;
+    cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut child = cmd.spawn().map_err(|e| format!("could not run {what}: {e}"))?;
+    let drain = |pipe: Option<Box<dyn Read + Send>>| {
+        std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            if let Some(mut p) = pipe {
+                let _ = p.read_to_end(&mut buf);
+            }
+            buf
+        })
+    };
+    let out = drain(child.stdout.take().map(|p| Box::new(p) as Box<dyn Read + Send>));
+    let err = drain(child.stderr.take().map(|p| Box::new(p) as Box<dyn Read + Send>));
+    let start = std::time::Instant::now();
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                return Ok(std::process::Output { status, stdout: out.join().unwrap_or_default(), stderr: err.join().unwrap_or_default() });
+            }
+            Ok(None) if start.elapsed() >= limit => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(format!("{what} timed out after {} s and was stopped", limit.as_secs_f32()));
+            }
+            Ok(None) => std::thread::sleep(std::time::Duration::from_millis(10)),
+            Err(e) => return Err(format!("could not wait for {what}: {e}")),
+        }
+    }
+}
+
 /// Run git in `dir` with no console window (the app is a GUI process).
 fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
     let mut cmd = std::process::Command::new("git");
@@ -90,7 +134,7 @@ fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         cmd.creation_flags(CREATE_NO_WINDOW);
     }
-    let out = cmd.output().map_err(|e| format!("could not run git: {e}"))?;
+    let out = output_within(cmd, GIT_TIMEOUT, &format!("git {}", args.join(" ")))?;
     if !out.status.success() {
         return Err(format!(
             "git {} failed in {}: {}",
@@ -123,16 +167,57 @@ pub fn resolve(s: &DevSettings) -> Result<Paths, String> {
     let git_dir = PathBuf::from(
         git(&repo, &["rev-parse", "--path-format=absolute", "--git-common-dir"])?.trim(),
     );
-    let worktree_root = if s.worktree_root.is_empty() {
+    let db = git_dir.join(DB_FILE);
+    let worktree_root = if !s.worktree_root.is_empty() {
+        PathBuf::from(&s.worktree_root)
+    } else if let Some(saved) = store_value(&db, "worktree_root") {
+        // What the app saved in the store, so every server reads the same one.
+        PathBuf::from(saved)
+    } else {
         // `<main checkout>-wt`, beside the main checkout.
         let main = git_dir.parent().ok_or("the repo's git directory has no parent")?;
         let name = main.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         main.with_file_name(format!("{name}-wt"))
-    } else {
-        PathBuf::from(&s.worktree_root)
     };
-    let db = git_dir.join(DB_FILE);
     Ok(Paths { repo, git_dir, worktree_root, db })
+}
+
+/// A value from the store's `meta` table, read without creating or migrating
+/// anything: `None` when there is no store, no such key, or an empty value.
+pub fn store_value(db: &Path, key: &str) -> Option<String> {
+    if !db.exists() {
+        return None;
+    }
+    let conn = Connection::open_with_flags(db, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).ok()?;
+    conn.busy_timeout(std::time::Duration::from_secs(5)).ok()?;
+    conn.query_row("SELECT value FROM meta WHERE key=?1", [key], |r| r.get::<_, String>(0))
+        .optional()
+        .ok()
+        .flatten()
+        .filter(|v| !v.trim().is_empty())
+}
+
+/// Write the settings the app and every server share into the store's `meta`
+/// (`max_builds`, and `worktree_root` unless empty, which removes it), creating
+/// the store if the first dev tool has not yet. The app calls this when its
+/// Settings are saved; the tools read them back with each call.
+pub fn save_store_settings(s: &DevSettings) -> Result<(), String> {
+    let s = s.normalised();
+    let paths = resolve(&s)?;
+    let conn = open(&paths.db)?;
+    let tx = immediate(&conn)?;
+    let put = |k: &str, v: &str| {
+        tx.execute("INSERT INTO meta(key, value) VALUES(?1, ?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value", params![k, v])
+            .map(|_| ())
+            .map_err(|e| e.to_string())
+    };
+    put("max_builds", &s.max_builds.to_string())?;
+    if s.worktree_root.is_empty() {
+        tx.execute("DELETE FROM meta WHERE key='worktree_root'", []).map_err(|e| e.to_string())?;
+    } else {
+        put("worktree_root", &s.worktree_root)?;
+    }
+    tx.commit().map_err(|e| e.to_string())
 }
 
 // ------------------------------------------------------------------ clock
@@ -646,7 +731,7 @@ fn add_todo(conn: &Connection, text: &str, section: &str, priority: Option<&str>
     .map_err(|e| e.to_string())?;
     let id = conn.last_insert_rowid();
     Ok(reply(format!(
-        "Added todo #{id}: {}. Refer to it as #{id} in commits and docs; claim it with dev_create_claim.",
+        "Added todo #{id}: {}. Refer to it as #{id} in commits and docs; claim it with claim_add.",
         title(text, 80)
     )))
 }
@@ -711,7 +796,7 @@ fn list_todo(conn: &Connection, args: &Args) -> Result<Value, String> {
         // The export: the whole text, grouped by section, in id order within it.
         let mut out = format!(
             "# Todos\n\nExported from Storylight's dev store {} ({total} item(s), status: {want}). \
-             The live list is the dev store (dev_list_todo); this is a copy.\n",
+             The live list is the dev store (todo_list); this is a copy.\n",
             hhmm(now())
         );
         let mut sections: Vec<&str> = Vec::new();
@@ -747,7 +832,7 @@ fn list_todo(conn: &Connection, args: &Args) -> Result<Value, String> {
     if offset + page.len() < total {
         out.push_str(&format!("... {} more: call again with offset {}.\n", total - offset - page.len(), offset + page.len()));
     }
-    out.push_str("\nOne todo's full text and claims: dev_list_todo {id}. Export all: {status:'all', format:'markdown'}.\n");
+    out.push_str("\nOne todo's full text and claims: todo_list {id}. Export all: {status:'all', format:'markdown'}.\n");
     Ok(reply(out))
 }
 
@@ -765,7 +850,7 @@ fn get_todo(conn: &Connection, id: i64) -> Result<Value, String> {
         .optional()
         .map_err(|e| e.to_string())?;
     let Some(row) = row else {
-        return Err(format!("No todo #{id}. Use dev_list_todo."));
+        return Err(format!("No todo #{id}. Use todo_list."));
     };
     let status = todo_status(conn, id, row.dropped)?;
     let mut out = format!(
@@ -806,13 +891,13 @@ fn get_todo(conn: &Connection, id: i64) -> Result<Value, String> {
 }
 
 fn update_todo(conn: &Connection, args: &Args) -> Result<Value, String> {
-    let id = args.int("id").ok_or("id is required: the todo's number (dev_list_todo).")?;
+    let id = args.int("id").ok_or("id is required: the todo's number (todo_list).")?;
     let exists: bool = conn
         .query_row("SELECT COUNT(*) FROM todos WHERE id=?1", [id], |r| r.get::<_, i64>(0))
         .map_err(|e| e.to_string())?
         > 0;
     if !exists {
-        return Err(format!("No todo #{id}. Use dev_list_todo."));
+        return Err(format!("No todo #{id}. Use todo_list."));
     }
     let text = args.text("text").map(str::trim);
     let section = args.text("section").map(str::trim);
@@ -893,7 +978,7 @@ fn worktrees(repo: &Path) -> Result<Vec<(String, Option<String>)>, String> {
 }
 
 fn create_claim(conn: &Connection, paths: &Paths, args: &Args) -> Result<Value, String> {
-    let todo_id = args.int("todo_id").ok_or("todo_id is required (dev_list_todo).")?;
+    let todo_id = args.int("todo_id").ok_or("todo_id is required (todo_list).")?;
     let agent = args.req("agent", "your session's name, as you sign chat.txt")?;
     let wt = args.req("worktree_path", "your worktree's folder, e.g. C:\\Users\\jw\\storylight-wt\\<name>")?;
     let branch = args.req("branch", "the branch checked out in that worktree, e.g. wt/<name>")?;
@@ -933,14 +1018,14 @@ fn create_claim(conn: &Connection, paths: &Paths, args: &Args) -> Result<Value, 
         .optional()
         .map_err(|e| e.to_string())?;
     let Some(dropped) = todo else {
-        return Err(format!("No todo #{todo_id}. Use dev_list_todo, or add one with dev_add_todo."));
+        return Err(format!("No todo #{todo_id}. Use todo_list, or add one with todo_add."));
     };
     let status = todo_status(&tx, todo_id, dropped)?;
     if status == "dropped" {
-        return Err(format!("Refused: todo #{todo_id} was dropped. Restore it first (dev_update_todo drop:false) if it is wanted again."));
+        return Err(format!("Refused: todo #{todo_id} was dropped. Restore it first (todo_set drop:false) if it is wanted again."));
     }
     if status == "done" {
-        return Err(format!("Refused: todo #{todo_id} is done. If there is more to do, add a new todo (dev_add_todo) that refers to #{todo_id}."));
+        return Err(format!("Refused: todo #{todo_id} is done. If there is more to do, add a new todo (todo_add) that refers to #{todo_id}."));
     }
     if status.starts_with("claimed") {
         return Err(format!("Refused: todo #{todo_id} is already {status}. One active claim per todo; talk to that agent, or pick another."));
@@ -951,7 +1036,7 @@ fn create_claim(conn: &Connection, paths: &Paths, args: &Args) -> Result<Value, 
     if active >= MAX_ACTIVE_CLAIMS_PER_AGENT {
         let ids = ids_where(&tx, "SELECT id FROM claims WHERE agent=?1 AND state='active' ORDER BY id", agent)?;
         return Err(format!(
-            "Refused: {agent} already has {active} active claims (claims {ids}); the limit is {MAX_ACTIVE_CLAIMS_PER_AGENT}. Finish or release one first (dev_update_claim state done|released)."
+            "Refused: {agent} already has {active} active claims (claims {ids}); the limit is {MAX_ACTIVE_CLAIMS_PER_AGENT}. Finish or release one first (claim_set state done|released)."
         ));
     }
     let on_branch: i64 = tx
@@ -971,7 +1056,7 @@ fn create_claim(conn: &Connection, paths: &Paths, args: &Args) -> Result<Value, 
     let id = tx.last_insert_rowid();
     tx.commit().map_err(|e| e.to_string())?;
     Ok(reply(format!(
-        "Claim {id}: {agent} has todo #{todo_id} on {branch} ({wt}), state active. When finished: dev_update_claim {{id:{id}, agent, state:'done'}}; to give it up: state 'released'."
+        "Claim {id}: {agent} has todo #{todo_id} on {branch} ({wt}), state active. When finished: claim_set {{id:{id}, agent, state:'done'}}; to give it up: state 'released'."
     )))
 }
 
@@ -987,7 +1072,7 @@ fn ids_where(conn: &Connection, sql: &str, p: &str) -> Result<String, String> {
 }
 
 fn update_claim(conn: &Connection, args: &Args) -> Result<Value, String> {
-    let id = args.int("id").ok_or("id is required: the claim id (dev_list_claim).")?;
+    let id = args.int("id").ok_or("id is required: the claim id (claim_list).")?;
     let agent = args.req("agent", "the agent that made the claim")?;
     let state = args.req("state", "done or released")?;
     let row: Option<(String, String, i64)> = conn
@@ -995,7 +1080,7 @@ fn update_claim(conn: &Connection, args: &Args) -> Result<Value, String> {
         .optional()
         .map_err(|e| e.to_string())?;
     let Some((owner, cur, todo_id)) = row else {
-        return Err(format!("No claim {id}. Use dev_list_claim."));
+        return Err(format!("No claim {id}. Use claim_list."));
     };
     if owner != agent {
         return Err(format!("Refused: claim {id} belongs to {owner}; only the claiming agent can update it."));
@@ -1011,7 +1096,7 @@ fn update_claim(conn: &Connection, args: &Args) -> Result<Value, String> {
         .execute("UPDATE claims SET state=?2, ended_at=?3 WHERE id=?1 AND state='active'", params![id, state, now()])
         .map_err(|e| e.to_string())?;
     if n == 0 {
-        return Err(format!("Claim {id} changed while this update ran; read it again with dev_list_claim."));
+        return Err(format!("Claim {id} changed while this update ran; read it again with claim_list."));
     }
     let dropped = is_dropped(conn, todo_id)?;
     Ok(reply(format!("Claim {id}: active -> {state}. Todo #{todo_id} is now {}.", todo_status(conn, todo_id, dropped)?)))
@@ -1183,11 +1268,11 @@ fn promote(conn: &Connection, max: u32, at: i64) -> Result<(), String> {
 }
 
 /// The agent a call is made by, for checking in: the `agent` argument of
-/// every dev_ tool except the two lists where `agent` is only a filter that
+/// every dev tool except the two lists where `agent` is only a filter that
 /// any session may pass.
 fn caller<'a>(name: &str, args: &Args<'a>) -> Option<&'a str> {
     match name {
-        "dev_list_status" | "dev_list_claim" => None,
+        "status_list" | "claim_list" => None,
         _ => args.text("agent").map(str::trim).filter(|a| !a.is_empty()),
     }
 }
@@ -1209,7 +1294,7 @@ fn estimate(args: &Args) -> Result<Option<i64>, String> {
     match args.int("estimate_min") {
         None => Ok(None),
         Some(m) if (1..=240).contains(&m) => Ok(Some(m)),
-        Some(m) => Err(format!("estimate_min {m} is out of range: 1 to 240 minutes. Estimate generously; renew with dev_update_build_lease.")),
+        Some(m) => Err(format!("estimate_min {m} is out of range: 1 to 240 minutes. Estimate generously; renew with build_lease_set.")),
     }
 }
 
@@ -1277,7 +1362,7 @@ fn create_lease(conn: &Connection, max: u32, args: &Args) -> Result<Value, Strin
         .map_err(|e| e.to_string())?;
     if let Some((id, state)) = live {
         return Err(format!(
-            "Refused: {agent} already has lease {id} ({state}). Renew it with dev_update_build_lease {{id:{id}, agent, estimate_min}}, or release it first."
+            "Refused: {agent} already has lease {id} ({state}). Renew it with build_lease_set {{id:{id}, agent, estimate_min}}, or release it first."
         ));
     }
     tx.execute(
@@ -1291,10 +1376,10 @@ fn create_lease(conn: &Connection, max: u32, args: &Args) -> Result<Value, Strin
     let state: String = tx.query_row("SELECT state FROM leases WHERE id=?1", [id], |r| r.get(0)).map_err(|e| e.to_string())?;
     tx.commit().map_err(|e| e.to_string())?;
     let next = if state == "holding" {
-        format!("You hold the build lease: run your command now. Renew before it lapses (dev_update_build_lease {{id:{id}, agent, estimate_min}}) and release it when done (state:'released').")
+        format!("You hold the build lease: run your command now. Renew before it lapses (build_lease_set {{id:{id}, agent, estimate_min}}) and release it when done (state:'released').")
     } else {
         format!(
-            "Every place is taken (max concurrent builds). Poll dev_list_build_lease {{agent:'{agent}'}}; your lease starts holding by itself when it reaches the front and a place frees up. Don't build until it says holding. Each poll naming you (or any dev_ call with you as agent) is a check-in: after {} min without one, a waiting lease ends timed_out, which is final.",
+            "Every place is taken (max concurrent builds). Poll build_lease_list {{agent:'{agent}'}}; your lease starts holding by itself when it reaches the front and a place frees up. Don't build until it says holding. Each poll naming you (or any dev-tool call with you as agent) is a check-in: after {} min without one, a waiting lease ends timed_out, which is final.",
             WAIT_TIMEOUT_SECS / 60
         )
     };
@@ -1302,7 +1387,7 @@ fn create_lease(conn: &Connection, max: u32, args: &Args) -> Result<Value, Strin
 }
 
 fn update_lease(conn: &Connection, max: u32, args: &Args) -> Result<Value, String> {
-    let id = args.int("id").ok_or("id is required: the lease id (dev_list_build_lease).")?;
+    let id = args.int("id").ok_or("id is required: the lease id (build_lease_list).")?;
     let agent = args.req("agent", "the agent that took the lease")?;
     let est = estimate(args)?;
     let state = args.text("state").map(str::trim);
@@ -1316,7 +1401,7 @@ fn update_lease(conn: &Connection, max: u32, args: &Args) -> Result<Value, Strin
         .optional()
         .map_err(|e| e.to_string())?;
     let Some((owner, cur)) = row else {
-        return Err(format!("No lease {id}. Use dev_list_build_lease."));
+        return Err(format!("No lease {id}. Use build_lease_list."));
     };
     if owner != agent {
         return Err(format!("Refused: lease {id} belongs to {owner}; only the agent that took it can update it."));
@@ -1328,7 +1413,7 @@ fn update_lease(conn: &Connection, max: u32, args: &Args) -> Result<Value, Strin
             _ => String::new(),
         };
         return Err(format!(
-            "Refused: lease {id} is {cur}{why}, which is final. Create a new lease (dev_create_build_lease); it joins the queue like anyone else's."
+            "Refused: lease {id} is {cur}{why}, which is final. Create a new lease (build_lease_add); it joins the queue like anyone else's."
         ));
     }
     let t = now();
@@ -1385,7 +1470,7 @@ fn list_lease_lines(conn: &Connection, max: u32, args: &Args) -> Result<Value, S
         .map_err(|e| e.to_string())?;
     let mut out = format!("Build leases: {holding} of {max} place(s) taken (max concurrent builds, Settings > Advanced).\n");
     if ids.is_empty() {
-        out.push_str(if all { "No leases yet.\n" } else { "Nobody holds or waits: dev_create_build_lease starts holding at once.\n" });
+        out.push_str(if all { "No leases yet.\n" } else { "Nobody holds or waits: build_lease_add starts holding at once.\n" });
         return Ok(reply(out));
     }
     out.push_str("\nlease | agent | state | when | command | worktree\n");
@@ -1416,7 +1501,7 @@ fn create_schema_claim(conn: &Connection, paths: &Paths, args: &Args) -> Result<
     let todo_id = args.int("todo_id");
     let shipped = shipped_schema(&paths.repo)?;
     if number <= shipped {
-        return Err(format!("Refused: schema v{number} has shipped (this app is at v{shipped}). Claim v{} or later.", shipped + 1));
+        return Err(format!("Refused: schema v{number} has shipped (main is at v{shipped}). Claim v{} or later.", shipped + 1));
     }
     let taken: Option<(String, String)> = conn
         .query_row(
@@ -1427,16 +1512,16 @@ fn create_schema_claim(conn: &Connection, paths: &Paths, args: &Args) -> Result<
         .optional()
         .map_err(|e| e.to_string())?;
     if let Some((who, st)) = taken {
-        return Err(format!("Refused: schema v{number} is already {st} by {who}. Take the next free number (dev_list_schema_claim)."));
+        return Err(format!("Refused: schema v{number} is already {st} by {who}. Take the next free number (schema_claim_list)."));
     }
     // The unique index on live numbers makes a race lose here, not twice.
     conn.execute(
         "INSERT INTO schema_claims(number, agent, todo_id, state, claimed_at) VALUES (?1, ?2, ?3, 'claimed', ?4)",
         params![number, agent, todo_id, now()],
     )
-    .map_err(|e| format!("Refused: schema v{number} was just claimed by someone else ({e}). Use dev_list_schema_claim."))?;
+    .map_err(|e| format!("Refused: schema v{number} was just claimed by someone else ({e}). Use schema_claim_list."))?;
     Ok(reply(format!(
-        "Schema v{number} claimed by {agent}. When the migration lands on main: dev_update_schema_claim {{number:{number}, agent, state:'landed'}}; if you give it up: 'released'."
+        "Schema v{number} claimed by {agent}. When the migration lands on main: schema_claim_set {{number:{number}, agent, state:'landed'}}; if you give it up: 'released'."
     )))
 }
 
@@ -1453,7 +1538,7 @@ fn update_schema_claim(conn: &Connection, args: &Args) -> Result<Value, String> 
         .optional()
         .map_err(|e| e.to_string())?;
     let Some((id, owner)) = row else {
-        return Err(format!("No open claim on schema v{number} (claimed is the only state that changes). Use dev_list_schema_claim."));
+        return Err(format!("No open claim on schema v{number} (claimed is the only state that changes). Use schema_claim_list."));
     };
     if owner != agent {
         return Err(format!("Refused: schema v{number} is claimed by {owner}; only that agent can update it."));
@@ -1527,37 +1612,49 @@ impl<'a> Args<'a> {
     }
 }
 
-/// Whether a tool is one of the dev-mode tools.
-pub fn is_dev_tool(name: &str) -> bool {
-    name.starts_with("dev_")
-}
-
-/// Answer one `dev_` tool call. Whether dev mode is on is the caller's
-/// business (the app checks it; the standalone server has no such gate).
+/// Answer one dev tool call. Whether dev mode is on is the caller's
+/// business (the app checks it; the standalone server has no such check).
 pub fn call(s: &DevSettings, name: &str, args: Option<&Value>) -> Result<Value, String> {
     let s = s.normalised();
     let paths = resolve(&s)?;
+    call_at(&paths, s.max_builds, name, args)
+}
+
+/// How many build leases may hold at once: the store's own `max_builds` (so the
+/// app, which writes it, and every server read one number) or `default`.
+fn max_builds_of(conn: &Connection, default: u32) -> u32 {
+    conn.query_row("SELECT value FROM meta WHERE key='max_builds'", [], |r| r.get::<_, String>(0))
+        .ok()
+        .and_then(|v| v.trim().parse::<u32>().ok())
+        .unwrap_or(default)
+        .clamp(1, MAX_BUILDS_CAP)
+}
+
+/// [`call`] with the paths already worked out, for a caller that resolved them
+/// itself (the standalone server, which words a resolve failure its own way).
+pub fn call_at(paths: &Paths, default_max_builds: u32, name: &str, args: Option<&Value>) -> Result<Value, String> {
     let conn = open(&paths.db)?;
+    let max_builds = max_builds_of(&conn, default_max_builds);
     let args = Args(args);
     if let Some(agent) = caller(name, &args) {
         check_in(&conn, agent)?;
     }
     match name {
-        "dev_add_todo" => add_todo(&conn, args.text("text").unwrap_or(""), args.text("section").unwrap_or(""), args.text("priority")),
-        "dev_list_todo" => list_todo(&conn, &args),
-        "dev_update_todo" => update_todo(&conn, &args),
-        "dev_create_claim" => create_claim(&conn, &paths, &args),
-        "dev_update_claim" => update_claim(&conn, &args),
-        "dev_list_claim" => list_claim(&conn, &args),
-        "dev_add_status" => add_status(&conn, &args),
-        "dev_list_status" => list_status(&conn, &args),
-        "dev_create_build_lease" => create_lease(&conn, s.max_builds, &args),
-        "dev_update_build_lease" => update_lease(&conn, s.max_builds, &args),
-        "dev_list_build_lease" => list_lease(&conn, s.max_builds, &args),
-        "dev_create_schema_claim" => create_schema_claim(&conn, &paths, &args),
-        "dev_update_schema_claim" => update_schema_claim(&conn, &args),
-        "dev_list_schema_claim" => list_schema_claim(&conn, &paths),
-        _ => Err(format!("Unknown dev tool {name}. tools/list shows the dev_ tools while dev mode is on.")),
+        "todo_add" => add_todo(&conn, args.text("text").unwrap_or(""), args.text("section").unwrap_or(""), args.text("priority")),
+        "todo_list" => list_todo(&conn, &args),
+        "todo_set" => update_todo(&conn, &args),
+        "claim_add" => create_claim(&conn, paths, &args),
+        "claim_set" => update_claim(&conn, &args),
+        "claim_list" => list_claim(&conn, &args),
+        "status_add" => add_status(&conn, &args),
+        "status_list" => list_status(&conn, &args),
+        "build_lease_add" => create_lease(&conn, max_builds, &args),
+        "build_lease_set" => update_lease(&conn, max_builds, &args),
+        "build_lease_list" => list_lease(&conn, max_builds, &args),
+        "schema_claim_add" => create_schema_claim(&conn, paths, &args),
+        "schema_claim_set" => update_schema_claim(&conn, &args),
+        "schema_claim_list" => list_schema_claim(&conn, paths),
+        _ => Err(format!("Unknown dev tool {name}. tools/list shows the dev tools.")),
     }
 }
 
@@ -1567,7 +1664,7 @@ pub fn call(s: &DevSettings, name: &str, args: Option<&Value>) -> Result<Value, 
 fn open_read(db: &Path) -> Result<Connection, String> {
     if !db.exists() {
         return Err(format!(
-            "The dev store {} does not exist yet. The first dev_ tool call from a Claude session creates it.",
+            "The dev store {} does not exist yet. The first dev tool call from a Claude session creates it.",
             db.display()
         ));
     }
@@ -1590,7 +1687,7 @@ fn collect<T>(
 }
 
 /// What the dev tab shows: every todo matching `query` (its text or section)
-/// with its derived status, filtered to `status` (the `dev_list_todo` words:
+/// with its derived status, filtered to `status` (the `todo_list` words:
 /// active, open, claimed, done, dropped, all), and the counts per state of
 /// that query for the filter chips; plus the claims, status posts, build
 /// leases and schema claims, newest first and all of them (a list that hid
@@ -1700,23 +1797,56 @@ pub fn overview(s: &DevSettings, status: &str, query: &str, priority: &str) -> R
         "schema_claims": schema_claims,
         "sections": sections,
         "schema_version": shipped_schema(&paths.repo)?,
-        "max_builds": s.max_builds,
+        "max_builds": max_builds_of(&conn, s.max_builds),
     }))
 }
 
-/// The settings screen's view: the stored settings and what they resolve to.
+/// Where the dev-tools MCP server stands on this machine, for the settings
+/// screen's reminder: Claude Code needs it added as its own MCP server.
+#[derive(Serialize, Clone, Debug, PartialEq)]
+pub struct ServerStatus {
+    /// Where `scripts/install-dev-mcp.ps1` puts the exe (empty if the local
+    /// app data folder is unknown).
+    pub path: String,
+    /// The exe is there.
+    pub installed: bool,
+    /// The repo's `.mcp.json` lists a `storylight-dev` server.
+    pub registered: bool,
+}
+
+/// [`ServerStatus`] for the install folder under `local_app_data` and the repo.
+pub fn server_status(local_app_data: Option<&Path>, repo: Option<&Path>) -> ServerStatus {
+    let exe = local_app_data.map(|d| d.join("Storylight").join("bin").join("storylight-dev-mcp.exe"));
+    let registered = repo
+        .and_then(|r| std::fs::read_to_string(r.join(".mcp.json")).ok())
+        .and_then(|j| serde_json::from_str::<Value>(&j).ok())
+        .is_some_and(|v| v["mcpServers"]["storylight-dev"].is_object());
+    ServerStatus {
+        path: exe.as_ref().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default(),
+        installed: exe.as_ref().is_some_and(|p| p.is_file()),
+        registered,
+    }
+}
+
+/// The settings screen's view: the stored settings, what they resolve to, and
+/// the server's install state.
 #[derive(Serialize)]
 pub struct SettingsView {
     pub settings: DevSettings,
     pub paths: Option<Paths>,
     pub problem: Option<String>,
+    pub server: ServerStatus,
 }
 
 pub fn view(s: &DevSettings) -> SettingsView {
     let s = s.normalised();
+    let local = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
     match resolve(&s) {
-        Ok(p) => SettingsView { settings: s, paths: Some(p), problem: None },
-        Err(e) => SettingsView { settings: s, paths: None, problem: Some(e) },
+        Ok(p) => {
+            let server = server_status(local.as_deref(), Some(&p.repo));
+            SettingsView { settings: s, paths: Some(p), problem: None, server }
+        }
+        Err(e) => SettingsView { settings: s, paths: None, problem: Some(e), server: server_status(local.as_deref(), None) },
     }
 }
 
@@ -1804,11 +1934,11 @@ mod tests {
             assert!(t.contains(says), "{name}'s refusal should say {says:?}: {t}");
         }
         fn new_todo(&self, text: &str) -> i64 {
-            let t = self.ok("dev_add_todo", json!({"text": text}));
+            let t = self.ok("todo_add", json!({"text": text}));
             t.split('#').nth(1).and_then(|s| s.split(':').next()).and_then(|n| n.parse().ok()).unwrap_or_else(|| panic!("no id in {t}"))
         }
         fn claim(&self, todo: i64, agent: &str, wt: &str, branch: &str) -> (String, bool) {
-            self.call("dev_create_claim", json!({"todo_id": todo, "agent": agent, "worktree_path": wt, "branch": branch}))
+            self.call("claim_add", json!({"todo_id": todo, "agent": agent, "worktree_path": wt, "branch": branch}))
         }
     }
 
@@ -1818,10 +1948,10 @@ mod tests {
         }
     }
 
-    /// A todo's status, from the first line of `dev_list_todo {id}` (the claim
+    /// A todo's status, from the first line of `todo_list {id}` (the claim
     /// lines below it name states too, so the whole text would not do).
     fn status_of(w: &World, id: i64) -> String {
-        let t = w.ok("dev_list_todo", json!({"id": id}));
+        let t = w.ok("todo_list", json!({"id": id}));
         t.lines().next().and_then(|l| l.split(" | ").nth(1)).unwrap_or("").to_string()
     }
 
@@ -1834,7 +1964,7 @@ mod tests {
     }
 
     fn lease_state(w: &World, id: i64) -> String {
-        let t = w.ok("dev_list_build_lease", json!({"all": true}));
+        let t = w.ok("build_lease_list", json!({"all": true}));
         t.lines()
             .find(|l| l.starts_with(&format!("{id} | ")))
             .and_then(|l| l.split(" | ").nth(2))
@@ -1844,9 +1974,9 @@ mod tests {
 
     /// The tools the server lists (docs/design/dev-mcp.md); each must dispatch.
     const TOOLS: [&str; 14] = [
-        "dev_add_todo", "dev_list_todo", "dev_update_todo", "dev_create_claim", "dev_update_claim", "dev_list_claim",
-        "dev_add_status", "dev_list_status", "dev_create_build_lease", "dev_update_build_lease", "dev_list_build_lease",
-        "dev_create_schema_claim", "dev_update_schema_claim", "dev_list_schema_claim",
+        "todo_add", "todo_list", "todo_set", "claim_add", "claim_set", "claim_list",
+        "status_add", "status_list", "build_lease_add", "build_lease_set", "build_lease_list",
+        "schema_claim_add", "schema_claim_set", "schema_claim_list",
     ];
 
     #[test]
@@ -1865,7 +1995,7 @@ mod tests {
     #[test]
     fn todos_keep_the_old_numbers_and_take_their_status_from_claims() {
         let w = World::new("todos");
-        let t = w.ok("dev_list_todo", json!({"id": 164}));
+        let t = w.ok("todo_list", json!({"id": 164}));
         assert!(t.contains("Focus map"), "{t}");
         assert_eq!(status_of(&w, 164), "open");
         assert_eq!(status_of(&w, 42), "done", "a struck-through TODO.md item imports as done");
@@ -1873,21 +2003,21 @@ mod tests {
         assert!(id > 170, "new todos continue after the imported numbers, got {id}");
 
         let wt = w.worktree("alpha");
-        let c = claim_id(&w.ok("dev_create_claim", json!({"todo_id": id, "agent": "a1", "worktree_path": wt, "branch": "wt/alpha"})));
+        let c = claim_id(&w.ok("claim_add", json!({"todo_id": id, "agent": "a1", "worktree_path": wt, "branch": "wt/alpha"})));
         assert!(status_of(&w, id).starts_with("claimed by a1"));
-        assert!(w.ok("dev_list_todo", json!({"status": "claimed"})).contains(&format!("#{id} |")));
-        w.refused("dev_create_claim", json!({"todo_id": id, "agent": "a2", "worktree_path": wt, "branch": "wt/alpha"}), "already claimed");
-        w.ok("dev_update_claim", json!({"id": c, "agent": "a1", "state": "done"}));
+        assert!(w.ok("todo_list", json!({"status": "claimed"})).contains(&format!("#{id} |")));
+        w.refused("claim_add", json!({"todo_id": id, "agent": "a2", "worktree_path": wt, "branch": "wt/alpha"}), "already claimed");
+        w.ok("claim_set", json!({"id": c, "agent": "a1", "state": "done"}));
         assert_eq!(status_of(&w, id), "done");
-        assert!(!w.ok("dev_list_todo", json!({})).contains(&format!("#{id} |")), "done drops out of the default list");
+        assert!(!w.ok("todo_list", json!({})).contains(&format!("#{id} |")), "done drops out of the default list");
 
         let d = w.new_todo("Not wanted");
-        w.ok("dev_update_todo", json!({"id": d, "drop": true}));
-        assert!(w.ok("dev_list_todo", json!({"status": "dropped"})).contains(&format!("#{d} |")));
-        w.ok("dev_update_todo", json!({"id": d, "text": "Wanted after all", "drop": false}));
-        assert!(w.ok("dev_list_todo", json!({"id": d})).contains("Wanted after all"));
+        w.ok("todo_set", json!({"id": d, "drop": true}));
+        assert!(w.ok("todo_list", json!({"status": "dropped"})).contains(&format!("#{d} |")));
+        w.ok("todo_set", json!({"id": d, "text": "Wanted after all", "drop": false}));
+        assert!(w.ok("todo_list", json!({"id": d})).contains("Wanted after all"));
 
-        let md = w.ok("dev_list_todo", json!({"status": "all", "format": "markdown"}));
+        let md = w.ok("todo_list", json!({"status": "all", "format": "markdown"}));
         assert!(md.starts_with("# Todos") && md.contains("164. ") && md.contains(&format!("{id}. [done] A new thing")), "the export");
     }
 
@@ -1897,16 +2027,16 @@ mod tests {
         let wt = w.worktree("beta");
         let a = w.new_todo("one");
         let c = claim_id(&w.claim(a, "agent-b", &wt, "wt/beta").0);
-        w.refused("dev_update_claim", json!({"id": c, "agent": "someone-else", "state": "done"}), "only the claiming agent");
-        w.refused("dev_update_claim", json!({"id": c, "agent": "agent-b", "state": "active"}), "Allowed from active: done, released");
-        w.ok("dev_update_claim", json!({"id": c, "agent": "agent-b", "state": "released"}));
+        w.refused("claim_set", json!({"id": c, "agent": "someone-else", "state": "done"}), "only the claiming agent");
+        w.refused("claim_set", json!({"id": c, "agent": "agent-b", "state": "active"}), "Allowed from active: done, released");
+        w.ok("claim_set", json!({"id": c, "agent": "agent-b", "state": "released"}));
         assert_eq!(status_of(&w, a), "open", "a released claim leaves the todo open");
-        w.refused("dev_update_claim", json!({"id": c, "agent": "agent-b", "state": "done"}), "final");
+        w.refused("claim_set", json!({"id": c, "agent": "agent-b", "state": "done"}), "final");
         // Resuming is a new claim.
         let c2 = claim_id(&w.claim(a, "agent-b", &wt, "wt/beta").0);
         assert_ne!(c, c2);
-        w.ok("dev_update_claim", json!({"id": c2, "agent": "agent-b", "state": "done"}));
-        w.refused("dev_update_claim", json!({"id": c2, "agent": "agent-b", "state": "released"}), "Allowed from done: nothing");
+        w.ok("claim_set", json!({"id": c2, "agent": "agent-b", "state": "done"}));
+        w.refused("claim_set", json!({"id": c2, "agent": "agent-b", "state": "released"}), "Allowed from done: nothing");
     }
 
     #[test]
@@ -1916,41 +2046,41 @@ mod tests {
         let g = w.worktree("gamma");
         let h = w.worktree("delta");
 
-        w.refused("dev_create_claim", json!({"todo_id": t[0], "agent": "x", "worktree_path": w.repo.to_string_lossy(), "branch": "main"}), "no claim on main");
+        w.refused("claim_add", json!({"todo_id": t[0], "agent": "x", "worktree_path": w.repo.to_string_lossy(), "branch": "main"}), "no claim on main");
         // A folder under the root that is not a worktree.
         let plain = w.wt_root.join("plain");
         std::fs::create_dir_all(&plain).unwrap();
-        w.refused("dev_create_claim", json!({"todo_id": t[0], "agent": "x", "worktree_path": plain.to_string_lossy(), "branch": "wt/plain"}), "not a git worktree");
+        w.refused("claim_add", json!({"todo_id": t[0], "agent": "x", "worktree_path": plain.to_string_lossy(), "branch": "wt/plain"}), "not a git worktree");
         // A worktree outside the root.
         let outside = w.root.join("elsewhere");
         sh(&w.repo, &["worktree", "add", "-q", &outside.to_string_lossy(), "-b", "wt/elsewhere", "main"]);
-        w.refused("dev_create_claim", json!({"todo_id": t[0], "agent": "x", "worktree_path": outside.to_string_lossy(), "branch": "wt/elsewhere"}), "not under the worktree root");
+        w.refused("claim_add", json!({"todo_id": t[0], "agent": "x", "worktree_path": outside.to_string_lossy(), "branch": "wt/elsewhere"}), "not under the worktree root");
         // The worktree has another branch checked out.
-        w.refused("dev_create_claim", json!({"todo_id": t[0], "agent": "x", "worktree_path": g, "branch": "wt/delta"}), "not wt/delta");
+        w.refused("claim_add", json!({"todo_id": t[0], "agent": "x", "worktree_path": g, "branch": "wt/delta"}), "not wt/delta");
         // The path compares like Windows does: separators and case.
         let (r, e) = w.claim(t[0], "x", &g.replace('\\', "/").to_uppercase(), "wt/gamma");
         assert!(!e, "{r}");
 
         // Two active claims per agent.
         w.claim(t[1], "x", &g, "wt/gamma");
-        w.refused("dev_create_claim", json!({"todo_id": t[2], "agent": "x", "worktree_path": h, "branch": "wt/delta"}), "already has 2 active claims");
+        w.refused("claim_add", json!({"todo_id": t[2], "agent": "x", "worktree_path": h, "branch": "wt/delta"}), "already has 2 active claims");
         let (_, e) = w.claim(t[2], "y", &h, "wt/delta");
         assert!(!e, "another agent is not limited by x's claims");
 
         // Three claims per branch, whatever their state.
-        let ids = w.ok("dev_list_claim", json!({"agent": "x"}));
+        let ids = w.ok("claim_list", json!({"agent": "x"}));
         let first = ids.lines().filter_map(|l| l.split(" | ").next()?.trim().parse::<i64>().ok()).min().unwrap();
-        w.ok("dev_update_claim", json!({"id": first, "agent": "x", "state": "done"}));
+        w.ok("claim_set", json!({"id": first, "agent": "x", "state": "done"}));
         let (r, e) = w.claim(t[3], "x", &g, "wt/gamma");
         assert!(!e, "third claim on wt/gamma: {r}");
-        w.refused("dev_create_claim", json!({"todo_id": t[4], "agent": "z", "worktree_path": g, "branch": "wt/gamma"}), "already has 3 claims");
+        w.refused("claim_add", json!({"todo_id": t[4], "agent": "z", "worktree_path": g, "branch": "wt/gamma"}), "already has 3 claims");
     }
 
     #[test]
     fn build_leases_queue_first_come_first_served_and_lapse_at_their_estimate() {
         let w = World::new("leases");
         let lease = |agent: &str, est: i64| {
-            w.ok("dev_create_build_lease", json!({"agent": agent, "worktree_path": "C:/wt/x", "command": "cargo test -j 2", "estimate_min": est}))
+            w.ok("build_lease_add", json!({"agent": agent, "worktree_path": "C:/wt/x", "command": "cargo test -j 2", "estimate_min": est}))
         };
         let a = lease("a", 10);
         assert!(a.contains("| holding |"), "a free place holds at once: {a}");
@@ -1958,18 +2088,18 @@ mod tests {
         let b = lease_id(&lease("b", 20));
         let c = lease_id(&lease("c", 5));
         assert_eq!(lease_state(&w, b), "waiting");
-        assert!(w.ok("dev_list_build_lease", json!({})).contains("position 2 in the queue"), "c is second in line");
-        w.refused("dev_create_build_lease", json!({"agent": "b", "worktree_path": "x", "command": "y", "estimate_min": 3}), "already has lease");
+        assert!(w.ok("build_lease_list", json!({})).contains("position 2 in the queue"), "c is second in line");
+        w.refused("build_lease_add", json!({"agent": "b", "worktree_path": "x", "command": "y", "estimate_min": 3}), "already has lease");
 
         // a gives it up: b, the first in line, holds; c still waits.
-        w.ok("dev_update_build_lease", json!({"id": a, "agent": "a", "state": "released"}));
+        w.ok("build_lease_set", json!({"id": a, "agent": "a", "state": "released"}));
         assert_eq!(lease_state(&w, b), "holding");
         assert_eq!(lease_state(&w, c), "waiting");
-        w.refused("dev_update_build_lease", json!({"id": a, "agent": "a", "estimate_min": 5}), "final");
-        w.refused("dev_update_build_lease", json!({"id": b, "agent": "c", "state": "released"}), "belongs to b");
+        w.refused("build_lease_set", json!({"id": a, "agent": "a", "estimate_min": 5}), "final");
+        w.refused("build_lease_set", json!({"id": b, "agent": "c", "state": "released"}), "belongs to b");
 
         // b renews to 30 min; 25 min on it still holds; at 31 it has lapsed and c holds.
-        w.ok("dev_update_build_lease", json!({"id": b, "agent": "b", "estimate_min": 30}));
+        w.ok("build_lease_set", json!({"id": b, "agent": "b", "estimate_min": 30}));
         advance_clock(25 * 60);
         assert_eq!(lease_state(&w, b), "holding");
         advance_clock(6 * 60);
@@ -1990,54 +2120,54 @@ mod tests {
         assert_eq!(lease_state(&w, f), "waiting", "never more than 3 hold");
     }
 
-    /// Whether the active queue (`dev_list_build_lease` without `all`) lists lease `id`.
+    /// Whether the active queue (`build_lease_list` without `all`) lists lease `id`.
     fn queued(w: &World, id: i64) -> bool {
-        w.ok("dev_list_build_lease", json!({})).lines().any(|l| l.starts_with(&format!("{id} | ")))
+        w.ok("build_lease_list", json!({})).lines().any(|l| l.starts_with(&format!("{id} | ")))
     }
 
     #[test]
     fn a_waiting_lease_times_out_after_an_hour_without_a_check_in_and_is_never_promoted() {
         let w = World::new("leasetimeout");
         let lease = |agent: &str, est: i64| {
-            w.ok("dev_create_build_lease", json!({"agent": agent, "worktree_path": "C:/wt/x", "command": "cargo test -j 2", "estimate_min": est}))
+            w.ok("build_lease_add", json!({"agent": agent, "worktree_path": "C:/wt/x", "command": "cargo test -j 2", "estimate_min": est}))
         };
         let a = lease_id(&lease("a", 240));
         let b = lease_id(&lease("b", 10));
         let c = lease_id(&lease("c", 10));
         // c checks in by polling the queue with its name; b says nothing.
         advance_clock(40 * 60);
-        w.ok("dev_list_build_lease", json!({"agent": "c"}));
+        w.ok("build_lease_list", json!({"agent": "c"}));
         advance_clock(19 * 60);
         assert_eq!(lease_state(&w, b), "waiting", "59 min of silence is not yet an hour");
         advance_clock(2 * 60);
         assert_eq!(lease_state(&w, b), "timed_out", "61 min of silence");
         assert_eq!(lease_state(&w, c), "waiting", "c checked in 21 min ago");
         assert!(!queued(&w, b), "a timed-out lease leaves the queue");
-        assert!(w.ok("dev_list_build_lease", json!({})).contains("position 1 in the queue"), "c moves up");
-        w.refused("dev_update_build_lease", json!({"id": b, "agent": "b", "estimate_min": 5}), "timed_out");
-        // Any dev_ call naming c as its agent is a check-in, not only polling.
+        assert!(w.ok("build_lease_list", json!({})).contains("position 1 in the queue"), "c moves up");
+        w.refused("build_lease_set", json!({"id": b, "agent": "b", "estimate_min": 5}), "timed_out");
+        // Any dev-tool call naming c as its agent is a check-in, not only polling.
         advance_clock(30 * 60);
-        w.ok("dev_add_status", json!({"agent": "c", "text": "still here, waiting"}));
+        w.ok("status_add", json!({"agent": "c", "text": "still here, waiting"}));
         advance_clock(50 * 60);
         assert_eq!(lease_state(&w, c), "waiting", "80 min since c polled, 50 since its status");
 
         // a gives up its place: c, the next live waiter, holds; b never does.
-        w.ok("dev_update_build_lease", json!({"id": a, "agent": "a", "state": "released"}));
+        w.ok("build_lease_set", json!({"id": a, "agent": "a", "state": "released"}));
         assert_eq!(lease_state(&w, c), "holding");
         assert_eq!(lease_state(&w, b), "timed_out");
-        w.ok("dev_update_build_lease", json!({"id": c, "agent": "c", "estimate_min": 240}));
+        w.ok("build_lease_set", json!({"id": c, "agent": "c", "estimate_min": 240}));
 
         // Other agents' calls, even ones that name c in a filter, don't check d in.
         let d = lease_id(&lease("d", 10));
         advance_clock(30 * 60);
-        w.ok("dev_add_status", json!({"agent": "e", "text": "busy"}));
-        w.ok("dev_list_status", json!({"agent": "d"}));
-        w.ok("dev_list_build_lease", json!({"agent": "c"}));
+        w.ok("status_add", json!({"agent": "e", "text": "busy"}));
+        w.ok("status_list", json!({"agent": "d"}));
+        w.ok("build_lease_list", json!({"agent": "c"}));
         advance_clock(31 * 60);
         assert_eq!(lease_state(&w, d), "timed_out");
-        w.ok("dev_update_build_lease", json!({"id": c, "agent": "c", "state": "released"}));
+        w.ok("build_lease_set", json!({"id": c, "agent": "c", "state": "released"}));
         assert_eq!(lease_state(&w, d), "timed_out", "a timed-out lease is never promoted");
-        assert!(w.ok("dev_list_build_lease", json!({})).contains("0 of 1 place(s) taken"));
+        assert!(w.ok("build_lease_list", json!({})).contains("0 of 1 place(s) taken"));
         // d may queue again: timed_out is final, a new lease is a new place in line.
         let d2 = lease("d", 10);
         assert!(d2.contains("| holding |"), "{d2}");
@@ -2047,7 +2177,7 @@ mod tests {
     fn a_waiter_alive_when_a_place_frees_is_promoted_even_if_nobody_looks_until_later() {
         let w = World::new("leaselazy");
         let lease = |agent: &str, est: i64| {
-            w.ok("dev_create_build_lease", json!({"agent": agent, "worktree_path": "C:/wt/x", "command": "cargo build -j 2", "estimate_min": est}))
+            w.ok("build_lease_add", json!({"agent": agent, "worktree_path": "C:/wt/x", "command": "cargo build -j 2", "estimate_min": est}))
         };
         let a = lease_id(&lease("a", 20));
         let b = lease_id(&lease("b", 30));
@@ -2069,14 +2199,14 @@ mod tests {
     fn a_poll_never_promotes_past_the_limit() {
         let w = World::new("leaselimit");
         let lease = |agent: &str| {
-            w.ok("dev_create_build_lease", json!({"agent": agent, "worktree_path": "C:/wt/x", "command": "cargo build -j 2", "estimate_min": 10}))
+            w.ok("build_lease_add", json!({"agent": agent, "worktree_path": "C:/wt/x", "command": "cargo build -j 2", "estimate_min": 10}))
         };
         let a = lease_id(&lease("a"));
         let b = lease_id(&lease("b"));
         let c = lease_id(&lease("c"));
-        w.ok("dev_update_build_lease", json!({"id": a, "agent": "a", "state": "released"}));
+        w.ok("build_lease_set", json!({"id": a, "agent": "a", "state": "released"}));
         for agent in ["b", "c", "b"] {
-            w.ok("dev_list_build_lease", json!({"agent": agent}));
+            w.ok("build_lease_list", json!({"agent": agent}));
         }
         assert_eq!(lease_state(&w, b), "holding");
         assert_eq!(lease_state(&w, c), "waiting", "one place: polls promote one waiter, never two");
@@ -2112,7 +2242,7 @@ mod tests {
             .unwrap();
         }
         assert_eq!(lease_state(&w, 1), "holding", "the old row survives the upgrade");
-        let n = lease_id(&w.ok("dev_create_build_lease", json!({"agent": "new", "worktree_path": "x", "command": "y", "estimate_min": 10})));
+        let n = lease_id(&w.ok("build_lease_add", json!({"agent": "new", "worktree_path": "x", "command": "y", "estimate_min": 10})));
         advance_clock(61 * 60);
         assert_eq!(lease_state(&w, n), "timed_out");
     }
@@ -2121,31 +2251,106 @@ mod tests {
     fn status_lists_the_last_hour_or_the_last_ten_whichever_is_fewer() {
         let w = World::new("status");
         for i in 0..12 {
-            w.ok("dev_add_status", json!({"agent": "s", "text": format!("update {i}")}));
+            w.ok("status_add", json!({"agent": "s", "text": format!("update {i}")}));
         }
-        let t = w.ok("dev_list_status", json!({}));
+        let t = w.ok("status_list", json!({}));
         assert!(t.starts_with("10 status update(s)"), "12 in the hour, capped at 10: {t}");
         assert!(t.contains("update 11") && !t.contains("update 1\n"), "newest first: {t}");
         advance_clock(2 * 3600);
-        w.ok("dev_add_status", json!({"agent": "s", "text": "later"}));
-        let t = w.ok("dev_list_status", json!({}));
+        w.ok("status_add", json!({"agent": "s", "text": "later"}));
+        let t = w.ok("status_list", json!({}));
         assert!(t.starts_with("1 status update(s)"), "only one in the last hour: {t}");
-        let t = w.ok("dev_list_status", json!({"minutes": 600, "limit": 100}));
+        let t = w.ok("status_list", json!({"minutes": 600, "limit": 100}));
         assert!(t.starts_with("13 status update(s)"), "widened: {t}");
-        assert!(w.ok("dev_list_status", json!({"agent": "nobody"})).starts_with("No status"));
+        assert!(w.ok("status_list", json!({"agent": "nobody"})).starts_with("No status"));
     }
 
     #[test]
     fn a_schema_number_is_claimed_once() {
         let w = World::new("schema");
         let next = SHIPPED + 1;
-        w.refused("dev_create_schema_claim", json!({"number": next - 1, "agent": "a"}), "has shipped");
-        w.ok("dev_create_schema_claim", json!({"number": next, "agent": "a", "todo_id": 152}));
-        w.refused("dev_create_schema_claim", json!({"number": next, "agent": "b"}), "already claimed by a");
-        w.refused("dev_update_schema_claim", json!({"number": next, "agent": "b", "state": "released"}), "claimed by a");
-        w.ok("dev_update_schema_claim", json!({"number": next, "agent": "a", "state": "released"}));
-        w.ok("dev_create_schema_claim", json!({"number": next, "agent": "b"}));
-        assert!(w.ok("dev_list_schema_claim", json!({})).contains(&format!("v{next} | b |")));
+        w.refused("schema_claim_add", json!({"number": next - 1, "agent": "a"}), "has shipped");
+        w.ok("schema_claim_add", json!({"number": next, "agent": "a", "todo_id": 152}));
+        w.refused("schema_claim_add", json!({"number": next, "agent": "b"}), "already claimed by a");
+        w.refused("schema_claim_set", json!({"number": next, "agent": "b", "state": "released"}), "claimed by a");
+        w.ok("schema_claim_set", json!({"number": next, "agent": "a", "state": "released"}));
+        w.ok("schema_claim_add", json!({"number": next, "agent": "b"}));
+        assert!(w.ok("schema_claim_list", json!({})).contains(&format!("v{next} | b |")));
+    }
+
+    #[test]
+    fn the_settings_view_says_whether_the_dev_server_is_installed_and_registered() {
+        let w = World::new("server-status");
+        let local = w.root.join("localappdata");
+        let exe = local.join("Storylight").join("bin").join("storylight-dev-mcp.exe");
+        // Nothing installed, nothing registered.
+        let none = server_status(Some(&local), Some(&w.repo));
+        assert_eq!(none, ServerStatus { path: exe.to_string_lossy().into_owned(), installed: false, registered: false });
+        // Installed.
+        std::fs::create_dir_all(exe.parent().unwrap()).unwrap();
+        std::fs::write(&exe, b"x").unwrap();
+        assert!(server_status(Some(&local), Some(&w.repo)).installed);
+        // A repo whose .mcp.json lists only the app's relay is not registered; one that lists it is.
+        std::fs::write(w.repo.join(".mcp.json"), r#"{"mcpServers":{"storylight":{"command":"x"}}}"#).unwrap();
+        assert!(!server_status(Some(&local), Some(&w.repo)).registered);
+        std::fs::write(w.repo.join(".mcp.json"), r#"{"mcpServers":{"storylight-dev":{"command":"x"}}}"#).unwrap();
+        assert!(server_status(Some(&local), Some(&w.repo)).registered);
+        // No local app data folder or no repo: still an answer, never an error.
+        let lost = server_status(None, None);
+        assert!(!lost.installed && !lost.registered && lost.path.is_empty(), "{lost:?}");
+        // And the settings view carries it.
+        let v = view(&w.stored());
+        assert!(v.server.path.ends_with("storylight-dev-mcp.exe") || v.server.path.is_empty());
+    }
+
+    #[test]
+    fn the_places_setting_saved_by_the_app_is_the_one_every_server_reads() {
+        // The server has no settings of its own (its default is one place); the
+        // app writes the number into the store, so both read one source.
+        let w = World::new("store-places");
+        let lease = |agent: &str| w.ok("build_lease_add", json!({"agent": agent, "worktree_path": "C:/x", "command": "cargo", "estimate_min": 10}));
+        let a = lease_id(&lease("a"));
+        let b = lease_id(&lease("b"));
+        assert_eq!(lease_state(&w, a), "holding");
+        assert_eq!(lease_state(&w, b), "waiting", "one place by default");
+        save_store_settings(&DevSettings { max_builds: 2, ..w.stored() }).unwrap();
+        // Any caller, whatever default it passes, now sees two places.
+        let c = lease_id(&lease("c"));
+        assert_eq!(lease_state(&w, b), "holding", "the waiter is promoted into the second place");
+        assert_eq!(lease_state(&w, c), "waiting");
+        save_store_settings(&DevSettings { max_builds: 9, ..w.stored() }).unwrap();
+        assert_eq!(max_builds_of(&open(&resolve(&w.stored()).unwrap().db).unwrap(), 1), MAX_BUILDS_CAP, "capped at 3 however high it is asked");
+    }
+
+    #[test]
+    fn the_worktree_folder_saved_by_the_app_is_the_one_claims_are_checked_against() {
+        let w = World::new("store-wtroot");
+        let todo = w.new_todo("**MED: claim me**");
+        let wt = w.worktree("x"); // under <root>/wt, not the default <main>-wt beside the repo
+        w.set_settings(&DevSettings { worktree_root: String::new(), ..w.stored() });
+        w.refused("claim_add", json!({"todo_id": todo, "agent": "a", "worktree_path": wt, "branch": "wt/x"}), "not under the worktree root");
+        save_store_settings(&DevSettings { worktree_root: w.wt_root.to_string_lossy().into_owned(), ..w.stored() }).unwrap();
+        w.set_settings(&DevSettings { worktree_root: String::new(), ..w.stored() }); // the server passes none
+        w.ok("claim_add", json!({"todo_id": todo, "agent": "a", "worktree_path": wt, "branch": "wt/x"}));
+        // Saved empty again: back to the default, so the claim is refused once more.
+        save_store_settings(&DevSettings { worktree_root: String::new(), ..w.stored() }).unwrap();
+        let t2 = w.new_todo("**MED: and again**");
+        let wt2 = w.worktree("y");
+        w.refused("claim_add", json!({"todo_id": t2, "agent": "b", "worktree_path": wt2, "branch": "wt/y"}), "not under the worktree root");
+    }
+
+    #[test]
+    fn a_hung_child_is_killed_after_its_time_and_a_quick_one_is_not() {
+        let mut slow = std::process::Command::new("ping");
+        slow.args(["-n", "8", "127.0.0.1"]);
+        let t = std::time::Instant::now();
+        let e = output_within(slow, std::time::Duration::from_millis(300), "ping").unwrap_err();
+        assert!(e.contains("timed out"), "{e}");
+        assert!(t.elapsed() < std::time::Duration::from_secs(3), "it was stopped, not waited for: {:?}", t.elapsed());
+        let mut quick = std::process::Command::new("git");
+        quick.arg("--version");
+        let out = output_within(quick, std::time::Duration::from_secs(20), "git --version").unwrap();
+        assert!(out.status.success() && String::from_utf8_lossy(&out.stdout).starts_with("git version"));
     }
 
     #[test]
@@ -2204,8 +2409,8 @@ mod tests {
         assert!(!w.claim(c, "agent-c", &wc, "wt/c").1);
         let (r, e) = w.claim(d, "agent-d", &wd, "wt/d");
         assert!(!e, "{r}");
-        w.ok("dev_update_claim", json!({"id": claim_id(&r), "agent": "agent-d", "state": "done"}));
-        w.ok("dev_update_todo", json!({"id": x, "drop": true}));
+        w.ok("claim_set", json!({"id": claim_id(&r), "agent": "agent-d", "state": "done"}));
+        w.ok("todo_set", json!({"id": x, "drop": true}));
         (o, c, d, x)
     }
 
@@ -2237,9 +2442,9 @@ mod tests {
     fn overview_carries_claims_status_leases_and_schema() {
         let w = World::new("ov-tables");
         let (_, c, _, _) = four_states(&w);
-        w.ok("dev_add_status", json!({"agent": "agent-s", "text": "zzq status text"}));
-        w.ok("dev_create_build_lease", json!({"agent": "agent-l", "worktree_path": "C:/wt/x", "command": "cargo test", "estimate_min": 5}));
-        w.ok("dev_create_schema_claim", json!({"number": SHIPPED + 1, "agent": "agent-m"}));
+        w.ok("status_add", json!({"agent": "agent-s", "text": "zzq status text"}));
+        w.ok("build_lease_add", json!({"agent": "agent-l", "worktree_path": "C:/wt/x", "command": "cargo test", "estimate_min": 5}));
+        w.ok("schema_claim_add", json!({"number": SHIPPED + 1, "agent": "agent-m"}));
         let v = overview(&w.stored(), "active", "zzq", "").unwrap();
 
         let claims = v["claims"].as_array().expect("claims");
@@ -2259,12 +2464,12 @@ mod tests {
     #[test]
     fn overview_flags_a_lapsed_lease_without_ticking_it() {
         let w = World::new("ov-lapse");
-        w.ok("dev_create_build_lease", json!({"agent": "agent-l", "worktree_path": "C:/wt/x", "command": "cargo test", "estimate_min": 1}));
+        w.ok("build_lease_add", json!({"agent": "agent-l", "worktree_path": "C:/wt/x", "command": "cargo test", "estimate_min": 1}));
         advance_clock(600);
         let v = overview(&w.stored(), "active", "", "").unwrap();
         assert_eq!(v["leases"][0]["state"], json!("holding"), "a read changes nothing");
         assert_eq!(v["leases"][0]["lapsed"], json!(true), "...but says the estimate has run out");
-        // The real state is still 'holding' in the store: only a dev_ call ticks it.
+        // The real state is still 'holding' in the store: only a dev-tool call ticks it.
         let conn = open(&resolve(&w.stored()).unwrap().db).unwrap();
         let st: String = conn.query_row("SELECT state FROM leases ORDER BY id DESC LIMIT 1", [], |r| r.get(0)).unwrap();
         assert_eq!(st, "holding");
@@ -2383,14 +2588,14 @@ mod tests {
     fn an_old_store_gains_the_priority_column_and_is_backfilled_once() {
         let w = World::new("prio-migrate");
         let db = old_store(&w);
-        w.ok("dev_list_todo", json!({})); // the first tool call opens, and so migrates, the store
+        w.ok("todo_list", json!({})); // the first tool call opens, and so migrates, the store
         assert_eq!(priority_of(&db, 1).as_deref(), Some("high"));
         assert_eq!(priority_of(&db, 2).as_deref(), Some("med"));
         assert_eq!(priority_of(&db, 3), None, "no word in the text, no priority");
 
         // Someone clears one on purpose; the next open must not put it back.
         Connection::open(&db).unwrap().execute("UPDATE todos SET priority=NULL WHERE id=1", []).unwrap();
-        w.ok("dev_list_todo", json!({}));
+        w.ok("todo_list", json!({}));
         assert_eq!(priority_of(&db, 1), None, "the backfill ran once, guarded by a meta key");
         let marked: i64 = Connection::open(&db)
             .unwrap()
@@ -2401,7 +2606,7 @@ mod tests {
 
     /// The lines of a list reply as (id, priority column).
     fn listed_priorities(w: &World, args: Value) -> Vec<(i64, String)> {
-        w.ok("dev_list_todo", args)
+        w.ok("todo_list", args)
             .lines()
             .filter(|l| l.starts_with('#'))
             .map(|l| {
@@ -2419,7 +2624,7 @@ mod tests {
             if let Some(p) = p {
                 a["priority"] = json!(p);
             }
-            let t = w.ok("dev_add_todo", a);
+            let t = w.ok("todo_add", a);
             t.split('#').nth(1).and_then(|s| s.split(':').next()).and_then(|n| n.parse().ok()).unwrap()
         };
         let unset = add("zzp plain", None);
@@ -2447,25 +2652,25 @@ mod tests {
             listed_priorities(&w, json!({"query": "zzp", "priority": "unset"})),
             vec![(unset, "-".to_string())]
         );
-        w.refused("dev_list_todo", json!({"priority": "urgent"}), "critical, high, med, low");
-        w.refused("dev_add_todo", json!({"text": "x", "priority": "urgent"}), "critical, high, med, low");
+        w.refused("todo_list", json!({"priority": "urgent"}), "critical, high, med, low");
+        w.refused("todo_add", json!({"text": "x", "priority": "urgent"}), "critical, high, med, low");
 
         // One todo: shown, changed, cleared.
-        let first = |id: i64| w.ok("dev_list_todo", json!({"id": id})).lines().next().unwrap().to_string();
+        let first = |id: i64| w.ok("todo_list", json!({"id": id})).lines().next().unwrap().to_string();
         assert!(first(unset).contains("priority: unset"), "{}", first(unset));
-        w.ok("dev_update_todo", json!({"id": unset, "priority": "med"}));
+        w.ok("todo_set", json!({"id": unset, "priority": "med"}));
         assert!(first(unset).contains("priority: med"), "{}", first(unset));
-        w.ok("dev_update_todo", json!({"id": unset, "priority": ""}));
+        w.ok("todo_set", json!({"id": unset, "priority": ""}));
         assert!(first(unset).contains("priority: unset"), "{}", first(unset));
-        w.refused("dev_update_todo", json!({"id": unset, "priority": "urgent"}), "critical, high, med, low");
+        w.refused("todo_set", json!({"id": unset, "priority": "urgent"}), "critical, high, med, low");
         // Replacing the text does not re-derive it.
-        w.ok("dev_update_todo", json!({"id": crit, "text": "zzp critical, retitled"}));
+        w.ok("todo_set", json!({"id": crit, "text": "zzp critical, retitled"}));
         assert_eq!(listed_priorities(&w, json!({"query": "retitled"})), vec![(crit, "critical".to_string())]);
 
         // A done todo keeps its priority.
         let wt = w.worktree("prio");
         let (c, _) = w.claim(high, "agent-p", &wt, "wt/prio");
-        w.ok("dev_update_claim", json!({"id": claim_id(&c), "agent": "agent-p", "state": "done"}));
+        w.ok("claim_set", json!({"id": claim_id(&c), "agent": "agent-p", "state": "done"}));
         let done = listed_priorities(&w, json!({"query": "zzp high one", "status": "done"}));
         assert_eq!(done, vec![(high, "high".to_string())]);
     }
@@ -2474,7 +2679,7 @@ mod tests {
     fn overview_carries_priority_filters_and_sorts_by_it() {
         let w = World::new("prio-ov");
         let add = |text: &str, p: &str| -> i64 {
-            let t = w.ok("dev_add_todo", json!({"text": text, "priority": p}));
+            let t = w.ok("todo_add", json!({"text": text, "priority": p}));
             t.split('#').nth(1).and_then(|s| s.split(':').next()).and_then(|n| n.parse().ok()).unwrap()
         };
         let unset = add("zzo plain", "");

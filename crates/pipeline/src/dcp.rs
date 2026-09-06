@@ -1,9 +1,9 @@
 //! Reading Adobe DCP camera profiles.
 //!
 //! A `.dcp` is a TIFF container with a private magic number (0x4352), one IFD
-//! and no image data. rawler's TIFF reader parses one as-is — see the warning
-//! below — and rawler's `DngTag` enum already names every tag we need, so this
-//! costs no new dependency.
+//! and no image data. rawler's TIFF reader parses one once its magic is
+//! rewritten — see the warning below — and rawler's `DngTag` enum already names
+//! every tag we need, so this costs no new dependency.
 //!
 //! ## Why bother
 //!
@@ -19,14 +19,13 @@
 //! used the default, reading DCPs would not have reproduced his edits and this
 //! whole approach would have been the wrong tool.
 //!
-//! ## ⚠ This depends on a commented-out line in rawler
+//! ## ⚠ rawler refuses a DCP's magic
 //!
-//! `formats/tiff/reader.rs:131-134` reads the TIFF magic and then does *not*
-//! act on it — the `return Err(...)` is commented out. That is the only reason
-//! a DCP (magic 0x4352, not 42) parses. A rawler upgrade that uncomments it
-//! breaks profile loading silently, so `parses_a_real_adobe_profile` exists to
-//! fail loudly instead. If it ever does break, the fix is one line: read the
-//! file into memory, overwrite bytes 2..4 with `2A 00`, and parse the buffer.
+//! `formats/tiff/reader.rs` accepts only the TIFF magic 42 (and a few camera
+//! makers' own), and a DCP's is 0x4352. [`tiff_of`] reads the file into memory,
+//! overwrites bytes 2..4 with `2A 00`, and parses that copy. If a rawler
+//! upgrade stops that working, profile loading breaks silently, so
+//! `parses_a_real_adobe_profile` exists to fail loudly instead.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -429,11 +428,21 @@ fn apply_curve(curve: &[[f32; 2]], x: f32) -> f32 {
     a[1] + (b[1] - a[1]) * (x - a[0]) / span
 }
 
+/// The TIFF structure of a `.dcp`: the file read into memory with its private
+/// magic (`49 49 52 43`, "II" then 0x4352) rewritten to the TIFF one (`2A 00`),
+/// which is the only magic rawler's reader accepts.
+pub fn tiff_of(path: &Path) -> Result<GenericTiffReader> {
+    let mut bytes = std::fs::read(path)?;
+    if bytes.starts_with(&[0x49, 0x49, 0x52, 0x43]) {
+        bytes[2..4].copy_from_slice(&[0x2A, 0x00]);
+    }
+    GenericTiffReader::new_with_buffer(&bytes, 0, 0, None)
+        .map_err(|e| anyhow!("{} is not a readable profile: {e:?}", path.display()))
+}
+
 /// Parse a `.dcp`.
 pub fn read(path: &Path) -> Result<Dcp> {
-    let mut file = std::fs::File::open(path)?;
-    let tiff = GenericTiffReader::new(&mut file, 0, 0, None, &[])
-        .map_err(|e| anyhow!("{} is not a readable profile: {e:?}", path.display()))?;
+    let tiff = tiff_of(path)?;
     let ifd = tiff.root_ifd();
 
     let text = |tag: DngTag| -> Option<String> {
@@ -988,16 +997,16 @@ mod tests {
         }
     }
 
-    /// Guards the commented-out magic check in rawler's TIFF reader. If a
-    /// rawler upgrade restores it, profile loading breaks silently — this makes
-    /// it break loudly instead.
+    /// Guards the magic rewrite in [`tiff_of`]. If rawler's TIFF reader stops
+    /// parsing the rewritten header, profile loading breaks silently — this
+    /// makes it break loudly instead.
     #[test]
     fn parses_a_real_adobe_profile() {
         let Some(p) = any_profile() else {
             eprintln!("no Adobe profiles installed; skipping");
             return;
         };
-        let d = read(&p).expect("rawler should still parse a DCP despite its 0x4352 magic");
+        let d = read(&p).expect("rawler should parse a DCP despite its 0x4352 magic");
         assert!(!d.camera_model.is_empty(), "no UniqueCameraModel in {}", p.display());
         assert!(!d.name.is_empty(), "no ProfileName in {}", p.display());
         assert!(
@@ -1005,6 +1014,29 @@ mod tests {
             "a profile with no usable matrix at all: {}",
             p.display()
         );
+    }
+
+    /// A DCP in miniature, so the magic rewrite is tested where no Adobe
+    /// profile is installed: the private magic, one IFD, two inline strings.
+    #[test]
+    fn a_dcp_with_adobes_private_magic_parses_without_an_adobe_install() {
+        let mut b: Vec<u8> = vec![0x49, 0x49, 0x52, 0x43, 8, 0, 0, 0];
+        b.extend(2u16.to_le_bytes());
+        // (tag, ASCII count, inline text), in tag order: UniqueCameraModel, ProfileName.
+        for (tag, count, text) in [(50708u16, 3u32, *b"R5\0\0"), (50936, 4, *b"Std\0")] {
+            b.extend(tag.to_le_bytes());
+            b.extend(2u16.to_le_bytes());
+            b.extend(count.to_le_bytes());
+            b.extend(text);
+        }
+        b.extend(0u32.to_le_bytes());
+        let dir = temp_dir("magic");
+        let p = dir.join("Tiny.dcp");
+        std::fs::write(&p, &b).unwrap();
+        let d = read(&p);
+        std::fs::remove_dir_all(&dir).ok();
+        let d = d.expect("a DCP's private magic must not stop it parsing");
+        assert_eq!((d.camera_model.as_str(), d.name.as_str()), ("R5", "Std"));
     }
 
     /// The composed matrix must keep a white-balanced neutral neutral, or every

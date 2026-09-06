@@ -108,6 +108,7 @@ const CANNED = {
       db: "C:/Users/jw/storylight/.git/storylight-dev.sqlite",
     },
     problem: null,
+    server: { path: "C:/Users/jw/AppData/Local/Storylight/bin/storylight-dev-mcp.exe", installed: false, registered: true },
   },
 };
 

@@ -14,9 +14,8 @@ const selectedGroupings = new Set();
 let groupingParams = { gap_secs: 120, max_distance: 22 };
 
 // Files in the open collection the decoder refused: lowercased FILENAME ->
-// reason. Populated per collection; empty for everything else. Lightroom's
-// HDR-merged DNGs are the common case — rawler 0.6 cannot read them at all,
-// so no thumbnail will ever appear and a bare placeholder just looks broken.
+// reason. Populated per collection; empty for everything else. No thumbnail
+// will ever appear for these, and a bare placeholder just looks broken.
 let undecodable = {};
 
 /// Plain-language explanation for a file we can't open, and an honest guess at
@@ -26,8 +25,8 @@ let undecodable = {};
 ///
 /// The two cases differ in who can fix them, which is the only part a user
 /// actually needs: our raw decoder is the weak link for camera files (rawler
-/// cannot read Lightroom's HDR-merged DNGs at all), whereas JPEG and PNG
-/// decoding is well-trodden, so a failure there really is a damaged file.
+/// cannot decode the pixels of Lightroom's JPEG XL HDR DNGs), whereas JPEG and
+/// PNG decoding is well-trodden, so a failure there really is a damaged file.
 function decodeExcuse(path) {
   const ext = String(path).split(".").pop().toLowerCase();
   const lines = ["I'm having trouble opening this file."];
@@ -181,6 +180,8 @@ const expandedBrackets = new Set(); // bracket ids the user opened
 const bracketOf = (f) => bracketMap[(f.path || "").toLowerCase()];
 // A file Storylight cannot read (Lightroom's merged -HDR.dng): pretend it is not there.
 const isIgnored = (f) => (bracketOf(f) || {}).role === "ignored";
+/// Adobe's DNG, Lightroom's or a camera's: it gets a "DNG" label (JW, 2026-09-06).
+const isDngPath = (p) => /\.dng$/i.test(p || "");
 function loadBrackets(dir, still) {
   invoke("library_brackets", { dir })
     .then((m) => {
@@ -1179,7 +1180,10 @@ function pileSheets(g0) {
 /// out so the full render and the live streaming update build identical cards.
 function groupingInnerHtml(g) {
   // Up to 5 sheets so a big pile reads as a stack; cover = the ranked winner.
-  const pile = stackSheets(pileSheets(g), g.seed);
+  const sheets = pileSheets(g);
+  const pile = stackSheets(sheets, g.seed);
+  // The cover is the last sheet (on top): a DNG cover says so, like its frame in the drawer.
+  const dngCover = isDngPath(sheets[sheets.length - 1]) ? `<span class="dng-badge" title="Adobe DNG file">DNG</span>` : "";
   // A pile shows its count as the label (naming one keeps it); a single image
   // needs no "1 image" label.
   const label = g.name
@@ -1192,6 +1196,7 @@ function groupingInnerHtml(g) {
   return `
       <div class="stack" data-act="open">
         ${g.count > 1 ? `<span class="count">${g.count}</span>` : ""}
+        ${dngCover}
         ${pile}
       </div>
       <div class="grouping-cap">
@@ -1797,6 +1802,14 @@ function bracketBadge(f) {
             title="HDR bracket: ${raws} raws${extra ? ` + ${extra} finished` : ""}. Click to ${open ? "tuck away" : "show"} the other frames.">HDR ${raws}${extra ? `+${extra}` : ""}</button>`;
 }
 
+/// The labels on a frame's tile, side by side: DNG (for any .dng) and, when the
+/// frame is the base of a bracket, the HDR badge beside it. Empty when neither.
+function badgeRow(f) {
+  const dng = isDngPath(f.filename || f.path) ? `<span class="dng-badge" title="Adobe DNG file">DNG</span>` : "";
+  const hdr = bracketBadge(f);
+  return dng || hdr ? `<span class="badge-row">${dng}${hdr}</span>` : "";
+}
+
 function framePanel(g) {
   return `
     <div class="frame-panel" data-panel="${esc(g.key)}">
@@ -1805,7 +1818,7 @@ function framePanel(g) {
           .map(
             (f) =>
               `<figure data-path="${esc(f.path)}" data-file="${esc(f.filename)}" data-ar="1.5"${bracketAttrs(f)}>
-                 <span class="flag-badge" aria-hidden="true"></span>${bracketBadge(f)}
+                 <span class="flag-badge" aria-hidden="true"></span>${badgeRow(f)}
                  <img class="thumb ph" loading="lazy" decoding="async" src="${esc(thumbSrc(f.path))}" draggable="false" data-path="${esc(f.path)}" alt="">
                  ${decodeBadge(f.filename)}
                  <figcaption>${esc(f.filename)}</figcaption>
@@ -2450,8 +2463,8 @@ async function applyFlag(flag) {
   paintFlags(panel);
   slog(`flag ${flag === 1 ? "pick" : flag === -1 ? "reject" : "clear"}: ${paths.length} frame${paths.length === 1 ? "" : "s"}`);
   // Auto-advance (#83): culling a pile becomes P P X P instead of alternating
-  // with the arrow keys. Gated on having flagged exactly ONE frame, not on the
-  // selection being empty — `moveFocus` sets the selection to the focused
+  // with the arrow keys. Only when exactly ONE frame was flagged, not when the
+  // selection is empty — `moveFocus` sets the selection to the focused
   // frame, so after the first advance the selection is never empty again.
   // Flagging a real multi-frame selection is a deliberate batch, and moving the
   // cursor afterwards would be surprising.
@@ -2798,7 +2811,7 @@ function paintDevelopFlag() {
 
 // Keyboard on the collection grid (no drawer open): pick/reject/clear flags
 // every frame in the selected piles/singles (#130). The loupe owns keys while
-// a drawer is open, and Develop is a different view, so gate on both.
+// a drawer is open, and Develop is a different view, so check both.
 window.addEventListener("keydown", (e) => {
   if (document.querySelector(".stack-loupe")) return; // drawer handler owns keys
   const lib = document.getElementById("view-library");
@@ -3527,7 +3540,8 @@ async function loadDevelopPhoto(path) {
     slog(`open ${path.split(/[\\/]/).pop()}: picture ready after ${(performance.now() - t0).toFixed(0)} ms`);
     // (The filename is in the Info card and the window title — renderDevelopNav.)
     statsEl.textContent =
-      `Image: ${res.width}×${res.height} (half-res preview)\nDecode: ${res.decode_ms.toFixed(0)} ms`;
+      `Image: ${res.width}×${res.height} (half-res preview)\nDecode: ${res.decode_ms.toFixed(0)} ms` +
+      (res.notice ? `\n${res.notice}` : "");
     refreshHistogram();
     prefetchNeighbors(); // decode-ahead prev/next so stepping is instant (#128)
   } catch (e) {
@@ -4307,7 +4321,7 @@ function renderHome() {
   // filler — but Welcome is a shop window: a tile with NO displayable image is a
   // blank slot, so one whose whole preview set is unsupported/undecodable
   // (e.g. an all-DNG pile) is left off rather than shown empty. `hasFrame`
-  // gates on showability, not test-loaded status, so a good-but-not-yet-
+  // checks showability, not test-loaded status, so a good-but-not-yet-
   // validated tile is never wrongly dropped on first paint.
   const hasFrame = (...lists) => lists.some((l) => (l || []).some(homeShowable));
   const essential = [{ type: "import" }];

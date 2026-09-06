@@ -24,7 +24,7 @@ fn main() {
     for i in 0..5 {
         std::thread::sleep(std::time::Duration::from_millis(1000));
         let h = mon.sample();
-        let mm = h.gate_min();
+        let mm = h.low_score();
         println!(
             "--- sample {i} — machine score {:?} (grade {:?}, {:?}) ---",
             mm.points(),

@@ -8,17 +8,17 @@
 //! This is a **service, not a task** (design §2): long-lived, no completion, it
 //! *schedules/informs* work rather than being work. And it is deliberately only
 //! the *observable* half of the health story. It does **not** throttle anything:
-//! the dispatch gate that consumes health to gate chores (design §7, the
+//! the throttle that consumes health to hold back chores (design §7, the
 //! scheduler pass, `TODO.md` #46) is a separate, design-heavy step. What this
-//! adds for that later gate is the seam it will read — [`latest`] holds the most
-//! recent sample cheaply — so the gate lands without touching this service, just
+//! adds for that later throttle is the seam it will read — [`latest`] holds the most
+//! recent sample cheaply — so the throttle lands without touching this service, just
 //! as `tasks.rs` already records `Resource`/`Class` for it.
 //!
 //! Publishing policy: sample every ~1.5 s (driver/`sysinfo` reads have real
 //! cost, so not faster — principle 2), but publish only when the whole-machine
 //! **band** changes (green/yellow/orange/red), plus one sample at startup. A
 //! message per tick would flood the bus and the log; a message per *transition*
-//! is the milestone-shaped signal that belongs here. The scheduler's gate will
+//! is the milestone-shaped signal that belongs here. The scheduler's throttle will
 //! read [`latest`] on every dispatch — it does not need a message per sample.
 
 use std::sync::{Mutex, OnceLock};
@@ -32,7 +32,7 @@ use tauri::Emitter;
 const SAMPLE_EVERY: Duration = Duration::from_millis(1500);
 
 /// The most recent health sample, for a cheap synchronous read. The (future)
-/// dispatch gate reads this per dispatch; the monitor thread is the only writer.
+/// throttle reads this per dispatch; the monitor thread is the only writer.
 static LATEST: OnceLock<Mutex<Option<Health>>> = OnceLock::new();
 
 fn latest_cell() -> &'static Mutex<Option<Health>> {
@@ -42,8 +42,8 @@ fn latest_cell() -> &'static Mutex<Option<Health>> {
 /// The most recent whole-machine health sample, or `None` before the first one.
 /// Cheap and non-blocking — never triggers a fresh sample (design §7).
 ///
-/// No caller yet: this is the seam the dispatch gate reads once it lands (the
-/// scheduler pass, TODO #46). Declared now so that gate arrives without touching
+/// No caller yet: this is the seam the throttle reads once it lands (the
+/// scheduler pass, TODO #46). Declared now so that throttle arrives without touching
 /// this service — the same forward-looking shape as `tasks::Resource`/`Class`.
 #[allow(dead_code)]
 pub fn latest() -> Option<Health> {
@@ -96,12 +96,12 @@ fn run(app: tauri::AppHandle, working_path: std::path::PathBuf) {
         }
 
         let health = mon.sample();
-        let band = health.gate_min().band();
+        let band = health.low_score().band();
         if let Ok(mut cell) = latest_cell().lock() {
             *cell = Some(health.clone());
         }
 
-        // Is background work on hold, and why? (tasks::gate never runs a chore
+        // Is background work on hold, and why? (tasks::throttle_for never runs a chore
         // at red — JW 2026-08-23 — so the UI says why it isn't happening: a
         // nearly-full disk at once, other pressure after 15 minutes.) Logged on
         // each change only.
@@ -109,14 +109,14 @@ fn run(app: tauri::AppHandle, working_path: std::path::PathBuf) {
         if red_notice != last_red_notice {
             match red_notice {
                 Some(crate::tasks::RedNotice::DiskFull) => crate::applog::warn(
-                    "gate",
+                    "throttle",
                     "the disk is nearly full and disk work is waiting; background work is on hold",
                 ),
                 Some(crate::tasks::RedNotice::Busy) => crate::applog::warn(
-                    "gate",
+                    "throttle",
                     "a waiting chore's resource has been red for 15+ min; background work is on hold",
                 ),
-                None => crate::applog::sys("gate: on-hold notice cleared"),
+                None => crate::applog::sys("throttle: on-hold notice cleared"),
             }
             last_red_notice = red_notice;
         }
@@ -130,7 +130,7 @@ fn run(app: tauri::AppHandle, working_path: std::path::PathBuf) {
         let _ = app.emit(
             "health://tick",
             serde_json::json!({
-                "score": health.gate_min().points(),
+                "score": health.low_score().points(),
                 "band": band,
                 "health": serde_json::to_value(&health).unwrap_or(serde_json::Value::Null),
                 "redNotice": red_notice.is_some(),
@@ -145,7 +145,7 @@ fn run(app: tauri::AppHandle, working_path: std::path::PathBuf) {
                 "health/sample",
                 serde_json::json!({
                     "band": band,
-                    "score": health.gate_min().points(),
+                    "score": health.low_score().points(),
                     "from": last_band,
                     "health": serde_json::to_value(&health).unwrap_or(serde_json::Value::Null),
                 }),

@@ -5,7 +5,7 @@
 //! as blocking calls that await a return value. A publisher emits a message; any
 //! number of subscribers — Rust code *and* the JS UI — react to it. Nobody
 //! awaits anybody. This is the substrate that the fan-out/completion accounting
-//! (§5) and the scheduler gate (§7) will later plug into; on its own it is just
+//! (§5) and the scheduler's throttle (§7) will later plug into; on its own it is just
 //! the transport.
 //!
 //! ## What it is, precisely
@@ -875,13 +875,13 @@ mod tests {
     fn a_reply_survives_a_broadcast_flood() {
         let bus = Bus::new();
         // Stall the dispatcher on its first message so the queue fills.
-        let (gate_tx, gate_rx) = std::sync::mpsc::channel::<()>();
-        let gate_rx = Mutex::new(gate_rx);
+        let (start_signal_tx, start_signal_rx) = std::sync::mpsc::channel::<()>();
+        let start_signal_rx = Mutex::new(start_signal_rx);
         let (done_tx, done_rx) = std::sync::mpsc::channel::<String>();
         let done_tx = Mutex::new(done_tx);
         let _sub = bus.subscribe(Filter::All, move |m| {
             if m.topic == "flood/first" {
-                let _ = gate_rx.lock().unwrap().recv();
+                let _ = start_signal_rx.lock().unwrap().recv();
             }
             if m.topic == "work/x/done" {
                 let _ = done_tx.lock().unwrap().send(m.reply_to.clone().unwrap_or_default());
@@ -896,7 +896,7 @@ mod tests {
         assert!(bus.stats().dropped > 0, "the flood overflowed the broadcast bound");
         let id = bus.request(Message::frontend("work/x", Value::Null)).unwrap();
         std::thread::sleep(Duration::from_millis(100)); // the receiver answers
-        gate_tx.send(()).unwrap();
+        start_signal_tx.send(()).unwrap();
         let got = done_rx.recv_timeout(Duration::from_secs(10)).expect("the reply arrived");
         assert_eq!(got, id);
     }

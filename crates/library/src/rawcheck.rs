@@ -117,7 +117,8 @@ pub fn preview_flags(a: &BlownArea) -> bool {
 }
 
 /// Exposure value at ISO 100 from a frame's camera facts: higher is less
-/// light. `None` when the shutter, aperture or ISO is missing.
+/// light. `None` when the shutter, aperture or ISO is missing, or the facts make
+/// no finite exposure (a shutter of 1/0, an infinite aperture).
 pub fn ev100(f: &storylight_ingest::capture::ExifFacts) -> Option<f64> {
     let shutter = f.shutter.as_deref()?;
     let t = match shutter.split_once('/') {
@@ -126,7 +127,7 @@ pub fn ev100(f: &storylight_ingest::capture::ExifFacts) -> Option<f64> {
     };
     let n = f.aperture? as f64;
     let iso = f.iso?.max(1) as f64;
-    (t > 0.0 && n > 0.0).then(|| (n * n / t).log2() - (iso / 100.0).log2())
+    (t > 0.0 && n > 0.0).then(|| (n * n / t).log2() - (iso / 100.0).log2()).filter(|ev| ev.is_finite())
 }
 
 /// One frame of a pile, as the plan sees it.
@@ -481,6 +482,29 @@ mod tests {
         let slow = storylight_ingest::capture::ExifFacts { shutter: Some("2s".into()), aperture: Some(8.0), iso: Some(400), ..Default::default() };
         assert!((ev100(&slow).unwrap() - ((64.0f64 / 2.0).log2() - 2.0)).abs() < 1e-6);
         assert_eq!(ev100(&storylight_ingest::capture::ExifFacts::default()), None);
+    }
+
+    /// A shutter written as a fraction over zero ("1/0", a camera that reports
+    /// nothing) or an aperture of infinity is not an exposure: None, never +/-inf
+    /// or NaN (it once reached bracket detection and panicked it, #527).
+    #[test]
+    fn ev100_is_none_when_the_camera_facts_make_no_exposure() {
+        let facts = |shutter: &str, aperture: f32| storylight_ingest::capture::ExifFacts {
+            shutter: Some(shutter.into()),
+            aperture: Some(aperture),
+            iso: Some(100),
+            ..Default::default()
+        };
+        for (shutter, aperture, why) in [
+            ("1/0", 2.8, "a shutter of 1/0 is infinite"),
+            ("0/0", 2.8, "0/0 is not a number"),
+            ("1/125", f32::INFINITY, "an infinite aperture"),
+            ("1/125", f32::NAN, "a NaN aperture"),
+            ("0", 2.8, "a zero shutter"),
+        ] {
+            assert_eq!(ev100(&facts(shutter, aperture)), None, "{why}");
+        }
+        assert!(ev100(&facts("1/125", 2.8)).is_some(), "a real exposure still reads");
     }
 
     fn measured_with(blown: Option<BlownArea>, raw: Option<RawBlown>) -> analysis::Measured {

@@ -154,7 +154,7 @@ fn main() -> Result<()> {
     }
 
     // The camera's own JPEG, as an outside reference (not Lightroom's look).
-    let jpeg = rawler::analyze::extract_preview_pixels(std::path::Path::new(&path), Default::default())?.into_rgb8();
+    let jpeg = rawler::analyze::extract_preview_pixels(std::path::Path::new(&path), &Default::default())?.into_rgb8();
     let jpeg = image::RgbImage::from_raw(jpeg.width(), jpeg.height(), jpeg.into_raw()).unwrap();
     let jpeg = image::imageops::resize(&jpeg, sw as u32, sh as u32, image::imageops::FilterType::Triangle);
     let px: Vec<[u8; 3]> = jpeg.pixels().map(|p| p.0).collect();

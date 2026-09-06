@@ -11,7 +11,7 @@ at a file you can open; follow them down as far as you need.
 - The headless CLI companion: @docs/slcli.md
 - Async / background work / memory model (and the Lightroom research behind it): @docs/async.md
 - Observed-but-deferred issues, with real data, for when there's appetite to revisit: @docs/concerns.md
-- What's not done yet: the todo list in the dev store (`dev_list_todo`; @TODO.md says how)
+- What's not done yet: the todo list in the dev store (`todo_list`; @TODO.md says how)
 - Landed plans, kept only for their reasoning — **not needed on init, skip them**: @docs/old/README.md
 - Start here if you are new: @README.md
 - How to change the code safely alongside other sessions (worktrees, merges, `chat.txt`, verifying): @CONTRIBUTING.md
@@ -188,8 +188,8 @@ The old JSON ledger migrates automatically on first run.
   background-work model (isolated index pool, live partial grouping, task
   registry + Tasks button — @docs/async.md); the catalog's crash-safety paths
   (migration retry, corruption rebuild, a `catch_unwind` boundary around every
-  third-party raw/thumbnail decode after `rawler` was found to *panic*, not
-  return `Err`, on an in-camera HDR-merged DNG) — all verified against real
+  third-party raw/thumbnail decode, since `rawler` can *panic*, not return
+  `Err`, on an unusual real file) — all verified against real
   user data, not just tests, after a real incident (@docs/concerns.md).
 - **Scaffolding / placeholder:** the demosaic is a WGSL compute pass, simple-quad
   at half resolution for the whole image and Malvar-He-Cutler at full

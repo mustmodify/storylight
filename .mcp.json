@@ -3,6 +3,10 @@
     "storylight": {
       "command": "target/debug/storylight-mcp.exe",
       "args": []
+    },
+    "storylight-dev": {
+      "command": "${LOCALAPPDATA}/Storylight/bin/storylight-dev-mcp.exe",
+      "args": []
     }
   }
 }

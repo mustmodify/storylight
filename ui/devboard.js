@@ -4,7 +4,7 @@
 // stretch of unattended work and review what happened.
 //
 // Shown only in dev mode (Settings > Advanced). Nothing here writes: the data
-// is changed through the dev_ tools. Every field is written by an agent or
+// is changed through the dev tools. Every field is written by an agent or
 // pasted from markdown, so it is DATA: it reaches the page through esc() or
 // textContent, never as markup.
 //
@@ -13,7 +13,7 @@
 // newer request was made is dropped, so a slow old read can't overwrite a new one.
 
 const devBoard = {
-  status: "active", // the todo filter, in dev_list_todo's words
+  status: "active", // the todo filter, in todo_list's words
   priority: "any", // the priority filter: any, critical, high, med, low, unset
   query: "",
   gen: 0, // the newest request; older replies are ignored

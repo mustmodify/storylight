@@ -78,16 +78,11 @@ fn tools() -> Value {
     serde_json::from_str(TOOLS_JSON).expect("crates/mcp-proxy/tools.json is valid JSON")
 }
 
-/// The tools a session is offered: every tool, less the `dev_` ones while dev
-/// mode is off (crate::devtools).
-fn listed_tools(cat: &Catalog) -> Value {
-    let dev = crate::devtools::enabled(cat);
-    let all = tools().as_array().cloned().unwrap_or_default();
-    Value::Array(
-        all.into_iter()
-            .filter(|t| dev || !t["name"].as_str().is_some_and(crate::devtools::is_dev_tool))
-            .collect(),
-    )
+/// The tools a session is offered: every tool in `tools.json`. The dev tools
+/// are not among them: they are the standalone server `storylight-dev-mcp`
+/// (crates/devtools), which works while this app is closed.
+fn listed_tools() -> Value {
+    tools()
 }
 
 /// The history of changes in a scope, newest first — the list a history panel
@@ -1171,7 +1166,7 @@ fn render_frames(
     if filenames.is_empty() {
         return Err("filenames is required (one or more frame filenames to render).".into());
     }
-    // The quality gate (TODO #156): score every requested frame first, so the
+    // The minimum-score check (TODO #156): score every requested frame first, so the
     // reply can show the whole spread and name exactly what was held back —
     // a soft frame once reached an album because nothing checked.
     let mut scores: Vec<f32> = Vec::new();
@@ -1269,10 +1264,10 @@ fn render_frames(
     if let Some(bar) = min_score {
         out_txt.push('\n');
         if held_back.is_empty() {
-            out_txt.push_str(&format!("Quality gate: every frame met min_score {bar:.1}.\n"));
+            out_txt.push_str(&format!("Minimum-score check: every frame met min_score {bar:.1}.\n"));
         } else {
             out_txt.push_str(&format!(
-                "Held back by the quality gate (acceptability below min_score {bar:.1}) - NOT written. \
+                "Held back: acceptability below min_score {bar:.1}, NOT written. \
                  Tell the user; render these without min_score only if they still want them:\n"
             ));
             for (n, s, why) in &held_back {
@@ -1393,7 +1388,7 @@ pub(crate) fn respond(msg: &Value, ctx: &McpCtx) -> Option<Value> {
                 "serverInfo": { "name": "storylight", "version": env!("CARGO_PKG_VERSION") }
             }))
         }
-        "tools/list" => ok(json!({ "tools": listed_tools(&ctx.catalog) })),
+        "tools/list" => ok(json!({ "tools": listed_tools() })),
         "tools/call" => {
             let params = msg.get("params");
             let name = params.and_then(|p| p.get("name")).and_then(|n| n.as_str());
@@ -1646,7 +1641,6 @@ pub(crate) fn respond(msg: &Value, ctx: &McpCtx) -> Option<Value> {
                     Some(id) => delete_pile(&ctx.catalog, id),
                     None => Err("stack_id is required (see list_catalog_sheets).".into()),
                 },
-                Some(n) if crate::devtools::is_dev_tool(n) => crate::devtools::call(&ctx.catalog, n, args),
                 other => {
                     return err(-32602, format!("Unknown tool: {}", other.unwrap_or("<none>")))
                 }
