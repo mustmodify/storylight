@@ -58,14 +58,14 @@ the best match in both placements.
   (`/flag pi` → `pick` from the schema's enum) or picked from a second list
   when Enter is pressed with the value missing. A free-text value (a name)
   is **one token; quote it only if it has spaces** (JW, 2026-09-05):
-  `/rename sunset .`, `/rename "golden hour" .`. `/rename golden hour .`
+  `/name sunset .`, `/name "golden hour" .`. `/name golden hour .`
   is refused with "quote a name that has spaces". Nothing else ever needs
-  quotes: `/rename 5811 .` names the stack "5811", because the last token
+  quotes: `/name 5811 .` names the stack "5811", because the last token
   is always the target.
 - `[photo]`: **always the last token**: either `.`, meaning the current
   selection, or a token that fuzzy-matches a filename in the **target
   space** (§4). More than one photo token is not supported in v1. For a
-  stack command (`rename`, `cover`, `sort`) `.` means the open stack when
+  stack command (`name`, `cover`, `sort`) `.` means the open stack when
   one is open, else the selected stacks.
 - **No implicit target** (JW, 2026-09-05): a command that acts on photos
   with neither `.` nor a photo token is refused in the strip ("name a photo,
@@ -74,9 +74,10 @@ the best match in both placements.
   selected shows the command's `enabled` reason ("nothing selected").
 
 Examples: `/pick .` · `/pick 5811` · `/poflse pick 5811` ·
-`/rename "golden hour" .` (the open stack) · `/undo` · `/cover 5813 .`
+`/name "golden hour" .` (names the open stack; **Storylight never renames
+files**, and no palette word suggests it) · `/undo` · `/cover 5813 .`
 (sets the open stack's cover to photo 5813: the value is a photo, the
-target is the stack) · `/s 5811` (search). `/pick` and `/rename sunset`
+target is the stack) · `/s 5811` (search). `/pick` and `/name sunset`
 alone are refused.
 
 ### 3a. Search (JW, 2026-09-05: "I also want to be able to search through files")
@@ -129,7 +130,8 @@ the selection verbatim.
 
 `ui/palette-words.js`: `[{ words: ["pick"], command: "photo.flag.set", params: { flag: "pick" }, label: "Pick" }, …]`.
 Several words may point at one command; a word may carry a value. Starting
-set: pick, reject, unflag, flag; rename, name; cover; sort time, sort
+set: pick, reject, unflag, flag; name (a stack's name; not "rename", which
+reads as a file rename and Storylight has none); cover; sort time, sort
 rating; keep; dissolve; reset drafts; undo, redo; open; close. Labels come
 from the registry row unless the word entry gives one. A test checks every
 entry's `command` is a registry id and its `params` validate against the
@@ -198,7 +200,7 @@ receipt, so the palette's check is advisory.
 
 1. `slash opens the palette outside text fields and not inside one`.
 0. `a photo command without a photo or a dot is refused and nothing is sent; a dot sends the selection`.
-12. `a value is one token, quoted only when it has spaces; the target is the last token` (`/rename sunset .`; `/rename "golden hour" .`; `/rename golden hour .` refused; `/rename 5811 .` names the stack "5811").
+12. `a value is one token, quoted only when it has spaces; the target is the last token` (`/name sunset .`; `/name "golden hour" .`; `/name golden hour .` refused; `/name 5811 .` names the stack "5811").
 13. `/search and /s list matching photos with thumbnails in the target space; Enter scrolls to and selects; in Develop Enter steps to it`.
 2. `poflse ranks photo.flag.set first; pick ranks the pick word first; fs matches flag.set by segment start`.
 3. `a photo token matches only the open stack when one is open, else the collection, never another collection`.
