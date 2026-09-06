@@ -416,12 +416,24 @@ Undo is itself a command (`history.undo`): the request carries no Ops; the
 receiver reads the stored inverse from the history row and applies it.
 
 **Fact topics follow the same rule** so a log reads as one language:
-`resource[.property].changed`, with `changed` the one fact verb.
-`flag/changed` → `photo.flag.changed`, `pile/changed` → `pile.changed`
-(with its `cause`), `develop/changed` → `develop.changed`,
-`collection/cover` → `collection.cover.changed`. Renamed in the same change
-as the request topics (one grep, the same files). `Op::facts()` produces
-them.
+`resource[.property].<past verb>`, with **three fact verbs mirroring the
+three write verbs** — `added` / `changed` / `removed` for `add` / `set` /
+`remove` (JW, 2026-09-05: one `changed` would hide "it is gone" from a
+listener; a screen showing a pile must tell a rename from a dissolve without
+reading a `cause` field). `reset` announces as `changed`. A batch is one
+fact carrying a list, as today. Queries (`get`, `list`) announce nothing;
+they reply.
+
+`flag/changed` → `photo.flag.changed`; `pile/changed` with `cause` →
+`pile.added` / `pile.changed` / `pile.removed` as the case is;
+`develop/changed` → `develop.changed`; `collection/cover` →
+`collection.cover.changed`. Jobs (`run`) keep their lifecycle family, which
+already exists for scans: `started` / `progressed` / `done` / `failed`
+(`collection.group.started`…). Noted, not solved here: `done` is also the
+reply suffix; they travel on different channels (a reply carries
+`reply_to`), which is part of the reply discussion JW deferred. Renamed in
+the same change as the request topics (one grep, the same files).
+`Op::facts()` produces them.
 
 ### 3.6 Interaction bracket (for Develop drags and, later, HDR region edits)
 
