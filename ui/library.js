@@ -2416,7 +2416,7 @@ function expandStack(g, stackEl) {
       <button class="icon-btn loupe-rename" title="Rename this stack">✎</button>
       <span class="loupe-sub">${g.count} photo${g.count === 1 ? "" : "s"}</span>
       <button class="link" data-act="dissolve" style="display:none"
-              title="Un-keep this pile: return its frames to draft piles">Dissolve pile</button>
+              title="Break this pile apart: its frames become single photos (Ctrl+Z brings it back)">Dissolve pile</button>
       <span style="flex:1"></span>
       <span class="sel-count" data-sel-count></span>
       <span class="flag-legend"><b class="pick">⚑</b>&nbsp;P&nbsp;pick&nbsp;&nbsp;<b class="rej">✕</b>&nbsp;X&nbsp;reject&nbsp;&nbsp;U&nbsp;clear</span>
@@ -2472,11 +2472,12 @@ function expandStack(g, stackEl) {
     if (loupe.querySelector(".loupe-title")) beginLoupeRename(g, loupe);
   };
   const dissolve = loupe.querySelector('[data-act="dissolve"]');
-  if (g.is_pile) {
+  if (g.uuid) {                       // a kept pile and an automatic one both have a uuid
     dissolve.style.display = "";
     dissolve.onclick = async () => {
-      // Delete the pile; its frames become unpiled (a later re-cluster can
-      // re-group them). pileUpdate re-renders, which tears the loupe down.
+      // Delete the pile; its frames become single photos and stay that way
+      // (grouping does not take them back). One Ctrl+Z restores the pile.
+      // pileUpdate re-renders, which tears the loupe down.
       await pileUpdate({ uuid: g.uuid, images: null });
     };
   }

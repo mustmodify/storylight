@@ -86,7 +86,12 @@ separate `crates/dev-mcp` would only add a manifest. Recommendation: one crate, 
 `mcp__storylight-dev__todo_list` etc. (today `mcp__storylight__todo_list`). JW (2026-09-06,
 "yes consistency") then named the 14 tools noun first, verb last, with no `dev_` prefix:
 `todo_list` / `todo_add` / `todo_set`, `claim_add` / `claim_set` / `claim_list`, `status_add` /
-`status_list`, `build_lease_add` / `_set` / `_list`, `schema_claim_add` / `_set` / `_list`.
+`status_list`, `build_lease_add` / `_set` / `_list`, `schema_claim_add` / `_set` / `_list`. Three more
+came with #569 (2026-09-12), JW's open questions as rows instead of prose in todo #537:
+`question_add` / `_list` / `_set`. The answer is recorded with `question_set` (the verb list allows only
+add, set and list, 2026-09-06): `{id, answer, by?}`; a second answer is refused unless `reopen: true`.
+Numbers are `AUTOINCREMENT`, so a dropped question's number is never reused; the table was seeded
+once from #537's items, keeping their numbers (`crates/devtools/seed/questions-2026-09-12.json`).
 The old `dev_` names stop working; the client-side prefix changes too. **Every running Claude session must restart once** to see the new server (Claude Code
 does not hot-add servers).
 
@@ -98,6 +103,27 @@ if not, the script writes an absolute path into a git-ignored `.mcp.local.json` 
 config). A rebuild of the app never touches that copy, so the tools stay up through app rebuilds,
 which is the point. `build.ps1`'s stop-the-relay loop keeps its single target, `storylight-mcp`.
 If the copy is locked when the script runs, it reports that and leaves the old one.
+
+**Which build is a session running? (#567)** The version names the commit and the
+build time: `storylight-dev 0.1.0 (a1b2c3d+dirty, built 2026-09-12 19:54 UTC)`. Ask the
+exe (`storylight-dev-mcp --version`) or read `serverInfo.version` from the handshake.
+`a1b2c3d` is `git rev-parse --short HEAD` where it was built; `+dirty` means the working
+tree had uncommitted changes then; `unknown sha` means git was missing or it was not a
+checkout (the build never fails for that). `build.rs` reruns when this crate's sources
+change and when the worktree's HEAD or the branch it names moves (a linked worktree keeps
+HEAD under `.git/worktrees/<name>` and the branch in the main `.git`), so a commit alone
+re-stamps the next build. `+dirty` is as of the last run of that script, so an edit
+to another crate between builds is not seen until this crate rebuilds. Claude desktop is a
+packaged app: its sessions read `%LOCALAPPDATA%` through a private copy under
+`%LOCALAPPDATA%\Packages\Claude_<id>\LocalCache\Local\`, so a new build has to reach that
+copy too for a session to see it. `scripts/install-dev-mcp.ps1` updates each such copy that
+already exists (`Packages\Claude_*\LocalCache\Local\Storylight\bin`; it creates none),
+each on its own. Sessions hold the exe open, and Windows allows renaming a running exe but not
+overwriting it, so a copy in use is renamed to `storylight-dev-mcp.exe.old-<stamp>` and the new
+exe moved into place (#572): running sessions keep the old process, new ones get the new exe.
+Each run deletes `.old-*` files no longer locked. A copy that cannot be replaced even so is
+left as it was and reported, the others are still installed, and the exit code is 2.
+`scripts/test-install-dev-mcp.ps1` checks this against a throwaway folder (#570).
 **Why a copy, not a stop-list entry:** stopping the server before a build would take the tools
 away from every session for the length of the build, which is the failure this exists to remove;
 and a worktree's own `target/` is the wrong source for a path shared by all sessions. The cost is
@@ -134,7 +160,7 @@ Written before the code, shown failing:
 1. **Crate**: `resolve_repo_finds_main_store_from_a_worktree` (a temp git repo with a worktree:
    a call from the worktree and from main read the same file). Fails: no crate.
 2. **Server protocol** (`tests/server.rs`, spawns the built bin, no app, no catalog): `initialize`
-   returns the tool capability; `tools/list` names all 14 dev tools; `todo_add` then
+   returns the tool capability; `tools/list` names all 17 dev tools (14 at the start; #569 added three); `todo_add` then
    `todo_list` returns the todo; a call with a cwd outside any repo returns the `--repo`
    error; EOF on stdin exits 0. Fails: no binary.
 3. **Two processes claim at once**: N=8 server processes, each `claim_add` on the same

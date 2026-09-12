@@ -488,6 +488,8 @@ fn sheet_list(cat: &Catalog, collection_id: &str) -> Result<Value, String> {
         })
         .collect();
     piles.sort_by(|a, b| a.2.first().cmp(&b.2.first()));
+    let piled: std::collections::HashSet<String> =
+        piles.iter().flat_map(|p| p.2.iter().map(|f| f.to_ascii_lowercase())).collect();
     let (multi, singles): (Vec<_>, Vec<_>) = piles.into_iter().partition(|p| p.2.len() > 1);
     let mut out = format!(
         "{} stack(s) for collection {collection_id}, in shoot order (+ {} single frame(s) below):\n\
@@ -509,6 +511,25 @@ fn sheet_list(cat: &Catalog, collection_id: &str) -> Result<Value, String> {
         for (uuid, _, files) in &singles {
             out.push_str(&format!("{uuid} | {}\n", files.first().map(String::as_str).unwrap_or("")));
         }
+    }
+    // Frames in no stack: a dissolved stack leaves its frames loose, and
+    // grouping does not take them back. They have no stack_id, so list the
+    // filenames; pile_set with collection_id + filenames stacks them again.
+    let mut loose: Vec<String> = collection_dir(cat, collection_id)
+        .and_then(|dir| cat.images_of(&dir).map_err(|e| e.to_string()))
+        .unwrap_or_default()
+        .into_iter()
+        .map(|i| i.filename)
+        .filter(|f| !piled.contains(&f.to_ascii_lowercase()))
+        .collect();
+    loose.sort();
+    if !loose.is_empty() {
+        out.push_str(&format!(
+            "\n{} unstacked frame(s), in no stack and with no stack_id (a dissolved stack leaves its frames here); \
+             make a stack of them with pile_set (collection_id + filenames): {}\n",
+            loose.len(),
+            loose.join(", ")
+        ));
     }
     Ok(text_reply(out))
 }
@@ -2368,6 +2389,18 @@ mod tests {
         assert_eq!(piles()[0].2.len(), 4);
         call(&ctx, "history_undo", json!({}));
         assert_eq!(piles().len(), 2, "undo splits the merge back out");
+
+        // A dissolved stack's frames stay visible: sheet_list lists them as
+        // unstacked, and one undo brings the stack back (#563).
+        let c = piles().into_iter().find(|p| p.2.len() == 1).unwrap().0;
+        let (t, e) = call(&ctx, "pile_set", json!({"stack_id": c, "dissolve": true}));
+        assert!(!e, "{t}");
+        let (t, _) = call(&ctx, "sheet_list", json!({"collection_id": cid}));
+        assert!(t.contains("2 unstacked frame(s)") && t.contains("c.jpg, d.jpg"), "dissolved frame is listed beside d: {t}");
+        call(&ctx, "history_undo", json!({}));
+        assert_eq!(piles().len(), 2, "undo restores the dissolved stack");
+        let (t, _) = call(&ctx, "sheet_list", json!({"collection_id": cid}));
+        assert!(!t.contains("c.jpg, d.jpg"), "c is back in its stack, not loose: {t}");
 
         // --- the other five commands, as an assistant uses them ---
         let ab = piles().into_iter().find(|p| p.2.len() == 2).unwrap().0;

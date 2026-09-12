@@ -12,10 +12,24 @@ pub const TOOLS_JSON: &str = include_str!("../tools.json");
 
 pub const SERVER_NAME: &str = "storylight-dev";
 
-/// The server's version with its build stamp (`DEVMCP_BUILT`, set by build.rs),
-/// so a copy installed long ago shows its age in the handshake.
+/// The server's version with the commit it was built from and its build stamp
+/// (`DEVMCP_GIT_SHA`, `DEVMCP_GIT_DIRTY` and `DEVMCP_BUILT`, set by build.rs), so a
+/// copy installed long ago shows its age and its commit in the handshake:
+/// `0.1.0 (a1b2c3d+dirty, built 2026-09-12 19:54 UTC)`.
 pub fn server_version() -> String {
-    format!("{} (built {})", env!("CARGO_PKG_VERSION"), env!("DEVMCP_BUILT"))
+    let git = git_label(Some(env!("DEVMCP_GIT_SHA")), env!("DEVMCP_GIT_DIRTY") == "1");
+    format!("{} ({git}, built {})", env!("CARGO_PKG_VERSION"), env!("DEVMCP_BUILT"))
+}
+
+/// The short sha, with `+dirty` when the working tree had uncommitted changes, or
+/// `unknown sha` when the build found none (no git, not a checkout): anything that
+/// is not 7 to 40 lowercase hex digits is no sha.
+pub fn git_label(sha: Option<&str>, dirty: bool) -> String {
+    match sha.filter(|s| (7..=40).contains(&s.len()) && s.chars().all(|c| matches!(c, '0'..='9' | 'a'..='f'))) {
+        Some(s) if dirty => format!("{s}+dirty"),
+        Some(s) => s.to_string(),
+        None => "unknown sha".to_string(),
+    }
 }
 
 pub fn tools() -> Value {
@@ -96,11 +110,22 @@ mod tests {
     #[test]
     fn every_tool_name_is_noun_first_and_verb_last() {
         let names: Vec<String> = tools().as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap().to_string()).collect();
-        assert_eq!(names.len(), 14, "{names:?}");
+        assert_eq!(names.len(), 17, "{names:?}");
         let bad: Vec<&String> = names.iter().filter(|n| !is_tool_name_shape(n)).collect();
         assert!(bad.is_empty(), "tool names must match ^[a-z]+(_[a-z]+)*_(add|set|list)$: {bad:?}");
         let mut seen = std::collections::HashSet::new();
         assert!(names.iter().all(|n| seen.insert(n)), "a tool is listed twice: {names:?}");
+    }
+
+    /// #567: what the version says about the checkout it was built from.
+    #[test]
+    fn the_git_label_names_the_sha_and_whether_the_tree_was_dirty() {
+        assert_eq!(git_label(Some("a1b2c3d"), false), "a1b2c3d");
+        assert_eq!(git_label(Some("a1b2c3d"), true), "a1b2c3d+dirty");
+        assert_eq!(git_label(Some("A1B2C3D4E5F6"), false), "unknown sha", "a sha is lowercase hex");
+        for not_a_sha in [None, Some(""), Some("abc"), Some("not a sha"), Some("a1b2c3dzz")] {
+            assert_eq!(git_label(not_a_sha, true), "unknown sha", "{not_a_sha:?}: nothing to say about a tree with no sha");
+        }
     }
 
     #[test]

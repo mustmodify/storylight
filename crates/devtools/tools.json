@@ -376,5 +376,115 @@
       "properties": {},
       "additionalProperties": false
     }
+  },
+  {
+    "name": "question_add",
+    "description": "For the sessions building Storylight. Add a question for JW (something he decides, or something he does) to the shared list and get its number. The number is never reused; quote it when you ask him. These are the items that used to be prose in todo #537.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "agent": {
+          "type": "string",
+          "description": "Your session's name."
+        },
+        "kind": {
+          "type": "string",
+          "enum": [
+            "do",
+            "decide"
+          ],
+          "description": "do = JW does something; decide = JW picks."
+        },
+        "text": {
+          "type": "string",
+          "description": "The question, or what JW is to do, in plain words he can answer without the code open."
+        },
+        "recommendation": {
+          "type": "string",
+          "description": "What you would do, if you have a view."
+        },
+        "todo": {
+          "type": "integer",
+          "description": "The todo it belongs to, if any."
+        }
+      },
+      "required": [
+        "agent",
+        "kind",
+        "text"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "question_list",
+    "description": "For the sessions building Storylight. JW's questions, by number. Default: the open ones. Pass id for one question in full (recommendation, answer, who and when). The Code Reviewer reads this at session start and tells JW the next one.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "integer",
+          "description": "One question's number: returns it in full, whatever its status."
+        },
+        "status": {
+          "type": "string",
+          "description": "open (default), answered, dropped, or all."
+        },
+        "todo": {
+          "type": "integer",
+          "description": "Only the questions on this todo."
+        },
+        "query": {
+          "type": "string",
+          "description": "Only questions whose text or answer contains this (case-insensitive)."
+        },
+        "limit": {
+          "type": "integer",
+          "description": "How many (default 200)."
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "question_set",
+    "description": "For the sessions building Storylight. This is how you record JW's answer: pass answer with his words, quoted verbatim, and by (who relayed it). Any session may do this when JW answers it, not only the one that asked. An already-answered question is refused unless reopen is true. Also rewords a question, changes its recommendation, drops it (the number stays used) or restores it.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "integer",
+          "description": "The question's number (question_list)."
+        },
+        "answer": {
+          "type": "string",
+          "description": "JW's answer, quoted verbatim."
+        },
+        "by": {
+          "type": "string",
+          "description": "Your session's name, as the one who recorded it."
+        },
+        "reopen": {
+          "type": "boolean",
+          "description": "true allows replacing an existing answer; with no answer it reopens the question."
+        },
+        "text": {
+          "type": "string",
+          "description": "Replaces the question's text."
+        },
+        "recommendation": {
+          "type": "string",
+          "description": "Replaces the recommendation."
+        },
+        "drop": {
+          "type": "boolean",
+          "description": "true drops the question (its number is never reused); false restores a dropped one."
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "additionalProperties": false
+    }
   }
 ]

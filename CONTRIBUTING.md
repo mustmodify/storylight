@@ -83,8 +83,11 @@ first build is just cold.
 - **Our own tooling obeys principle 2 too.** JW is using this machine while we
   build. On 2026-08-23 a session copied the main `target/` (gigabytes) into a
   new worktree while other work was running, and JW reported the computer had
-  locked up (the second time that day). Build with limited parallelism
-  (`cargo build -j 2`, or `CARGO_BUILD_JOBS=2`), hold a build lease while any
+  locked up (the second time that day). Build with limited parallelism:
+  `.cargo/config.toml` sets `jobs = 2` for every cargo in every worktree (#278,
+  2026-09-12), so a plain `cargo build` is already `-j 2`; the explicit `-j 2`
+  in the commands here is harmless and stays (a `-j N` or `CARGO_BUILD_JOBS`
+  overrides the setting, so don't raise it). Hold a build lease while any
   cargo command runs (**two leases may hold at once** since 2026-09-12, JW:
   "let's shoot for 2 and see how that affects the machine", **but never two
   cold builds**: say `cold: true` on the lease when the worktree is new or
@@ -233,6 +236,7 @@ no prefix (JW, 2026-09-06: "yes consistency"). They are the way to coordinate:
 | Say what you are doing | `status_add`, and read others' with `status_list` |
 | Build (the cargo slot) | `build_lease_add`, renew / release with `build_lease_set`, watch the queue with `build_lease_list` |
 | Claim a schema number | `schema_claim_add` (section 4) |
+| Ask JW something, or record an answer he gave you | `question_add`; `question_list` (open by default); `question_set {id, answer, by}` with his words verbatim. Any session may record an answer JW gave it; the Code Reviewer reads the open list at session start and relays |
 
 The tools enforce JW's rules and refuse with the reason: a claim is `active`
 until it becomes `done` or `released`, and both are final (resuming is a new
@@ -286,9 +290,10 @@ the board's; a lease holder need not post on the board.
 
 The program runs from an installed copy outside `target/`, so a rebuild never
 fights a session using it: `cargo build -p storylight-devtools`, then
-`.\scripts\install-dev-mcp.ps1` (it copies to `%LOCALAPPDATA%\Storylightin`,
-and refuses, saying so, to overwrite a copy a session is running; run it again
-after those sessions end). Only changes to `crates/devtools` need it. A running
+`.\scripts\install-dev-mcp.ps1` (it copies to `%LOCALAPPDATA%\Storylight\bin`,
+and renames aside a copy a session is running, `.old-<stamp>`, then installs the
+new one; running sessions keep their old exe, new sessions get the new one, and a
+later run deletes the `.old-*` files once they end, #572). Only changes to `crates/devtools` need it. A running
 server's version carries its build time (`serverInfo.version`), so a stale copy
 shows. A session started before the server was registered (or before an
 install) has no dev tools until it restarts. The data is a small SQLite file

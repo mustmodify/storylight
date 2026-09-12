@@ -140,10 +140,17 @@ fn it_answers_the_handshake_and_lists_the_dev_tools_with_no_app_and_no_catalog()
     assert_eq!(init["result"]["serverInfo"]["name"], json!("storylight-dev"));
     let version = init["result"]["serverInfo"]["version"].as_str().unwrap();
     assert!(version.contains("built"), "the version carries the build stamp so a stale copy shows: {version}");
+    // ... and the git sha it was built from (#567): "0.1.0 (a1b2c3d+dirty, built ...)".
+    let git = version.split_once(" (").and_then(|(_, rest)| rest.split_once(", built ")).map(|(g, _)| g);
+    let sha = git.map(|g| g.strip_suffix("+dirty").unwrap_or(g));
+    assert!(
+        sha.is_some_and(|s| s == "unknown sha" || (s.len() >= 7 && s.len() <= 40 && s.chars().all(|c| c.is_ascii_hexdigit()))),
+        "the version names the git sha or says it is unknown: {version}"
+    );
     assert_eq!(s.rpc("ping", json!({}))["result"], json!({}));
     let list = s.rpc("tools/list", json!({}));
     let names: Vec<&str> = list["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
-    assert_eq!(names.len(), 14, "{names:?}");
+    assert_eq!(names.len(), 17, "{names:?}");
     for n in &names {
         assert!(storylight_devtools::serve::is_tool_name_shape(n), "{n} is not noun-first, verb-last: {names:?}");
     }
