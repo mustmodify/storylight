@@ -1,6 +1,6 @@
 # Compare: choosing the best frames of a stack side by side
 
-**Status:** v0.3 draft (2026-09-12; 124 answered: Survey; JW's Lightroom Survey screenshot folded into §3.2 and §3.3), planner. JW's
+**Status:** v0.4 draft (2026-09-12; 124 answered: Survey; JW's Lightroom Survey screenshot for the layout; stacks are near-duplicates, JW, so the matching point is a small registration), planner. JW's
 requirement, open questions in §6 (asked one at a time). Not ready to build
 until they are answered.
 
@@ -81,18 +81,17 @@ limit) for the overview; above 1024 px the embedded preview through a new
      in the corresponding face of each other frame (the face nearest the same
      place, matched by position and size), so the eyes line up even when the
      subject moved or the camera turned. This is the common case for people.
-  2. Otherwise, register each frame to the held one with a **similarity
-     transform** (shift, scale, rotation) fitted to matched image features on
-     the overview images, and map the point through it. JW's screenshot shows
-     why a plain shift is not enough: a stack holds the same waterfall at
-     different focal lengths, angles and tilts. The HDR spike's alignment
-     (`crates/pipeline/examples/hdr_spike.rs`) is shift-only and suits
-     tripod brackets, not this. The feature matcher (a crate or our own) is
-     the builder's choice, measured: time per pair on 1024 px images, and
-     the share of the screenshot's kind of stack it registers. Registration
-     also answers orientation: a portrait and a landscape frame of the same
-     scene register with a rotation, so JW's "what happens with different
-     orientations" is handled whenever the frames overlap.
+  2. Otherwise, the same point after a small registration of each frame to
+     the held one. **A stack is a set of near-duplicates** (JW, 2026-09-12:
+     "assume that stacks are VERY similar"; his screenshot's stack of ten
+     different compositions is what stacks should NOT be, #580). So frames
+     differ by handheld drift: a shift of a few percent, maybe a little
+     rotation or zoom. Start with the shift-only alignment the HDR spike
+     uses (`crates/pipeline/examples/hdr_spike.rs`), on the overview images;
+     measure on JW's stacks after #580 how far the zoomed points land from
+     each other, and add scale/rotation only if the numbers show it is
+     needed. Mixed orientations should be rare in a tight stack; a frame of
+     the other orientation is treated as not matched (rule 3).
   3. A frame that does not register (too little overlap, or a different
      scene) falls back to the same point as fractions of its upright frame,
      and a point that maps outside a frame shows that frame's nearest edge.
