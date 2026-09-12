@@ -1,6 +1,6 @@
 # Import: go to the collection right away, cull while the files land
 
-**Status:** v1.1 (2026-09-12; multi-select dropped by JW), planner, for the
+**Status:** v1.2 (2026-09-12; review: rows written per 250 ms batch in one transaction, the fact after the commit. v1.1: multi-select dropped by JW), planner, for the
 Code Reviewer, then a builder. JW's words (2026-09-12): "once we start an
 import, moving to the collection screen and showing images as they appear so
 I can get started with filtering / grouping / etc." and "Let's just not worry
@@ -63,11 +63,14 @@ collection the same way; `collection_add` already dedupes by path.
 After a file is committed (copied, size and header checked, renamed from
 temp; #558), the import:
 
-- writes its `photos` row (path, capture time from the file's mtime, as the
-  scan would) and
-- publishes a fact, `photo.added { collection, paths: [...] }` (name: §7),
-  batched to at most one fact every 250 ms carrying the files committed since
-  the last one, so a fast card does not raise 1,800 events.
+- is collected into a **250 ms batch**; the batch writes its `photos` rows
+  in **one transaction** (`photo_add` takes a list; path and capture time
+  from the file's mtime, as the scan would) and, after that commit,
+  publishes one fact, `photo.added { collection, paths: [...] }` (name:
+  §7). So a fast card raises at most four facts and four transactions a
+  second, not 1,800 of each, and a P press never queues behind a run of
+  single-row writes on the one writer (review; the contention #45 exists to
+  cut).
 
 The grid's receiver for `photo.added` appends the new frames to the open
 collection in capture order (card files copy in filename order, which is
@@ -119,7 +122,7 @@ missing capture times).
 |---|---|
 | `app/src-tauri/src/ingest_cmds.rs` | `ingest_import` returns after creating the folder, record and collection row; the job continues; per-file `photos` row + `photo.added` fact from the progress callback (batched) |
 | `crates/ingest/src/lib.rs` | `import_group`'s per-file callback gains the committed file's path and mtime (it has them) |
-| `crates/catalog/src/lib.rs` | `photo_add(path, captured_at)` (one row; `load_images` already upserts, this is its single-row form) |
+| `crates/catalog/src/lib.rs` | `photo_add(&[(path, captured_at)])`: one transaction per batch (`load_images` already upserts a list; this is that, called per batch) |
 | `app/src-tauri/src/library_cmds.rs` | receiver for `photo.added`: append + incremental rescan (Phase A), later the Phase D push |
 | `ui/main.js` (Import screen) | navigate to the collection on the reply instead of awaiting the copy |
 | `ui/library.js` | append frames on `photo.added`; the "importing N of M" header |
@@ -129,7 +132,7 @@ missing capture times).
 
 1. `the_collection_row_exists_before_the_first_file_is_copied` (app; a slow fake copy, the row is readable while it runs).
 2. `ingest_import_returns_before_the_copy_ends` (app).
-3. `each_committed_file_gets_a_photos_row_and_a_photo_added_fact_in_capture_order` (app; batched: three files in 100 ms are one fact).
+3. `each_committed_file_gets_a_photos_row_and_a_photo_added_fact_in_capture_order` (app; batched: three files in 100 ms are **one transaction and one fact**, the fact published after the commit; a flag written during the batch does not wait behind more than one transaction).
 4. `a_flag_set_during_the_import_survives_the_import_finishing` (app).
 5. `a_second_event_into_the_same_folder_grows_the_same_collection` (app).
 6. ui-smoke: `starting an import opens the collection and the header reads importing 0 of N`; `a photo.added fact appends a tile at the end of the grid without moving the first tile`.
