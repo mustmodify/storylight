@@ -654,10 +654,10 @@ data whose `apply` returns the Op that reverses it. Design:
   enforce the id and tool-name rules.
 - **A command records its change with `history::record`** (forward Op, inverse
   Op) in the same transaction that made it, and publishes the fact. Undo and
-  redo are one function, `history::step`: it checks JW's `last_change` message
-  ids, applies the stored Op, and requires the Op that comes back to have the
-  same effect as the entry's other Op (`Op::same_effect`), else the entry is
-  dropped and reported. A feature never writes its own undo. An Op reads and
+  redo are one function, `history::step`: it checks that each target's
+  `last_change` message id is still the one the entry recorded, applies the
+  stored Op, and requires the Op that comes back to have the same effect as the
+  entry's other Op (`Op::same_effect`), else the entry is dropped and reported. A feature never writes its own undo. An Op reads and
   writes the catalog and nothing else: no bus, no UI, no files.
 - **A new kind of change is a new `Op` variant with its inverse**, in one place,
   with a round-trip test (apply, apply the inverse, back where it started).
