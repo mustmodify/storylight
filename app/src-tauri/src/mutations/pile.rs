@@ -119,11 +119,6 @@ pub fn publish(path: &str, by: &str, cause: &str, kinds: &PileKinds) {
     }
 }
 
-/// A change that names no pile in particular (a rename, a reorder).
-pub fn publish_changed(path: &str, by: &str, cause: &str) {
-    publish(path, by, cause, &PileKinds::default());
-}
-
 /// Which piles a change took from `before` to `after` added, changed or removed.
 pub fn kinds_of(before: &[PileSnap], after: &[PileSnap]) -> PileKinds {
     let mut k = PileKinds::default();

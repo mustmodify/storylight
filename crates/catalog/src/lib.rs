@@ -692,17 +692,7 @@ impl CatalogTx<'_> {
     /// Place `order`'s elements in that order, spaced so a later insert has
     /// room. Elements not listed keep their position.
     pub fn set_order(&self, coll: i64, order: &[Element]) -> Result<()> {
-        let mut items: Vec<(Element, Option<i64>)> =
-            order.iter().enumerate().map(|(i, el)| (el.clone(), Some((i as i64 + 1) * ORDER_GAP))).collect();
-        // Placed elements the list left out follow it in their own order, so
-        // no two positions tie.
-        let mut rest: Vec<(i64, Element)> = positions_in(&self.tx, coll)?
-            .into_iter()
-            .filter_map(|(el, p)| p.filter(|_| !order.contains(&el)).map(|p| (p, el)))
-            .collect();
-        rest.sort();
-        let n = items.len() as i64;
-        items.extend(rest.into_iter().enumerate().map(|(i, (_, el))| (el, Some((n + i as i64 + 1) * ORDER_GAP))));
+        let items = order_positions(&positions_in(&self.tx, coll)?, order);
         set_positions_in(&self.tx, coll, &items)
     }
 
@@ -3357,6 +3347,23 @@ pub const ORDER_GAP: i64 = 1024;
 pub enum Element {
     Pile(String),
     Photo(String),
+}
+
+/// The positions that placing `order` gives a collection whose elements stand at
+/// `current`: the listed elements in that order, spaced so a later insert has
+/// room, then the placed elements the list left out, after them in their own
+/// order (so no two positions tie). Pure: nothing is read or written.
+pub fn order_positions(current: &[(Element, Option<i64>)], order: &[Element]) -> Vec<(Element, Option<i64>)> {
+    let mut items: Vec<(Element, Option<i64>)> =
+        order.iter().enumerate().map(|(i, el)| (el.clone(), Some((i as i64 + 1) * ORDER_GAP))).collect();
+    let mut rest: Vec<(i64, Element)> = current
+        .iter()
+        .filter_map(|(el, p)| p.filter(|_| !order.contains(el)).map(|p| (p, el.clone())))
+        .collect();
+    rest.sort();
+    let n = items.len() as i64;
+    items.extend(rest.into_iter().enumerate().map(|(i, (_, el))| (el, Some((n + i as i64 + 1) * ORDER_GAP))));
+    items
 }
 
 /// The positions of a collection's top-level elements (its piles and loose

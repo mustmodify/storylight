@@ -652,13 +652,20 @@ data whose `apply` returns the Op that reverses it. Design:
   `pile.changed`; the others still use `changed`). Jobs keep their own topics
   (`scan/start`, `scan/done`, `task/progress`); they are not commands. Tests
   enforce the id and tool-name rules.
-- **A command records its change with `history::record`** (forward Op, inverse
-  Op) in the same transaction that made it, and publishes the fact. Undo and
-  redo are one function, `history::step`: it checks that each target's
-  `last_change` message id is still the one the entry recorded, applies the
-  stored Op, and requires the Op that comes back to have the same effect as the
-  entry's other Op (`Op::same_effect`), else the entry is dropped and reported. A feature never writes its own undo. An Op reads and
-  writes the catalog and nothing else: no bus, no UI, no files.
+- **A command's `run` answers with the change it asks for**, as `Run::Ops`
+  (the Ops to apply), and `commands::execute` makes it: one transaction applies
+  the Ops, keeps only what changed, records that with `history::record`
+  (forward Op, inverse Op) and stamps each target's `last_change`; then it
+  publishes the facts and replies. A change that changes nothing records nothing
+  and publishes nothing. A command that has to apply its own change (it needs
+  the groupings back, or records less than it writes) answers `Run::Done` and
+  calls `history::record` itself; today `pile.set`, `pile.reset`, `develop.set`
+  and `history.undo|redo`. Undo and redo are one function, `history::step`: it
+  checks that each target's `last_change` message id is still the one the
+  entry recorded, applies the stored Op, and requires the Op that comes back to
+  have the same effect as the entry's other Op (`Op::same_effect`), else the
+  entry is dropped and reported. A feature never writes its own undo. An Op
+  reads and writes the catalog and nothing else: no bus, no UI, no files.
 - **A new kind of change is a new `Op` variant with its inverse**, in one place,
   with a round-trip test (apply, apply the inverse, back where it started).
 - **`enabled` has one definition, on the row**, and `execute` checks it when a

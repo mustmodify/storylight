@@ -24,7 +24,7 @@ use serde_json::{json, Value};
 use storylight_bus::Message;
 use storylight_catalog::{ops::By, Actor, Catalog, CatalogTx, Conflict, Fact, NewHistory, Op, PrevMsg, SeqId};
 
-use super::{cover, develop, flag, pile};
+use super::{develop, flag};
 
 pub const UNDO: &str = "history.undo";
 pub const REDO: &str = "history.redo";
@@ -59,25 +59,17 @@ pub fn handle(cat: &Catalog, msg: &Message, redo: bool) -> Result<Value, String>
     match step(cat, scope, redo, actor).map_err(|e| e.to_string())? {
         Outcome::Nothing => Ok(json!({ "status": "nothing", "scope": scope })),
         Outcome::Applied { label, facts } => {
+            crate::commands::publish_facts(&facts, &msg.id, actor, cause);
             let mut reply = json!({ "status": "applied", "scope": scope, "label": label, "redo": redo });
             for fact in &facts {
                 match fact {
-                    Fact::Flags(changes) => {
-                        flag::publish_changed(changes, &msg.id, actor);
-                        reply["changes"] = json!(changes);
-                    }
-                    Fact::Piles { collection, kinds } => {
-                        pile::publish(collection, &msg.id, cause, kinds);
-                        reply["collection"] = json!(collection);
+                    Fact::Flags(changes) => reply["changes"] = json!(changes),
+                    Fact::Piles { collection, .. } | Fact::Cover { collection, .. } => {
+                        reply["collection"] = json!(collection)
                     }
                     Fact::Develop { path, edit } => {
-                        develop::publish_changed(path, edit);
                         reply["path"] = json!(path);
                         reply["edit"] = json!(edit);
-                    }
-                    Fact::Cover { collection, cover } => {
-                        cover::publish_changed(collection, cover.as_deref());
-                        reply["collection"] = json!(collection);
                     }
                 }
             }
@@ -215,7 +207,7 @@ pub fn step(cat: &Catalog, scope: &str, redo: bool, actor: Actor) -> anyhow::Res
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::mutations::{name, order};
+    use crate::mutations::{cover, name, order, pile};
     use storylight_catalog::Catalog;
 
     fn cat(name: &str) -> Catalog {
