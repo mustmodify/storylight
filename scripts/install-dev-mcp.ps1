@@ -14,14 +14,14 @@
 # Build first:   cargo build -p storylight-devtools
 # Install:       .\scripts\install-dev-mcp.ps1
 #
-# -Source        the built exe   (default: <this checkout>	arget\debug\storylight-dev-mcp.exe)
-# -Dest          the install dir (default: %LOCALAPPDATA%\Storylightin)
+# -Source        the built exe   (default: <this checkout>\target\debug\storylight-dev-mcp.exe)
+# -Dest          the install dir (default: %LOCALAPPDATA%\Storylight\bin)
 # -PackagesRoot  where packaged apps keep their private copies (default: %LOCALAPPDATA%\Packages)
 #
 # Exit: 0 every copy installed, 1 no built server, 2 at least one copy left as it was.
 param(
     [string]$Source = (Join-Path (Split-Path -Parent $PSScriptRoot) 'target\debug\storylight-dev-mcp.exe'),
-    [string]$Dest = (Join-Path $env:LOCALAPPDATA 'Storylightin'),
+    [string]$Dest = (Join-Path $env:LOCALAPPDATA 'Storylight\bin'),
     [string]$PackagesRoot = (Join-Path $env:LOCALAPPDATA 'Packages')
 )
 
@@ -35,7 +35,7 @@ if (-not (Test-Path -LiteralPath $Source)) {
 # Every folder to install into: the real one, then each existing private copy of
 # it (same path under the packaged app's LocalCache\Local).
 $dirs = @($Dest)
-$localRoot = [System.IO.Path]::GetFullPath($env:LOCALAPPDATA).TrimEnd('') + ''
+$localRoot = [System.IO.Path]::GetFullPath($env:LOCALAPPDATA).TrimEnd('\') + '\'
 $fullDest = [System.IO.Path]::GetFullPath($Dest)
 if ($fullDest.StartsWith($localRoot, [System.StringComparison]::OrdinalIgnoreCase) -and (Test-Path -LiteralPath $PackagesRoot)) {
     $rel = $fullDest.Substring($localRoot.Length)

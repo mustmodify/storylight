@@ -112,7 +112,7 @@ to another crate between builds is not seen until this crate rebuilds. Claude de
 packaged app: its sessions read `%LOCALAPPDATA%` through a private copy under
 `%LOCALAPPDATA%\Packages\Claude_<id>\LocalCache\Local\`, so a new build has to reach that
 copy too for a session to see it. `scripts/install-dev-mcp.ps1` updates each such copy that
-already exists (`Packages\Claude_*\LocalCache\Local\Storylightin`; it creates none),
+already exists (`Packages\Claude_*\LocalCache\Local\Storylight\bin`; it creates none),
 each on its own: one in use is left as it was and reported, the others are still installed,
 and the exit code is 2. Sessions hold the exe open, so run it again after they end.
 `scripts/test-install-dev-mcp.ps1` checks this against a throwaway folder (#570).

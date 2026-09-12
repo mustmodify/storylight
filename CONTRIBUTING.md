@@ -286,7 +286,7 @@ the board's; a lease holder need not post on the board.
 
 The program runs from an installed copy outside `target/`, so a rebuild never
 fights a session using it: `cargo build -p storylight-devtools`, then
-`.\scripts\install-dev-mcp.ps1` (it copies to `%LOCALAPPDATA%\Storylightin`,
+`.\scripts\install-dev-mcp.ps1` (it copies to `%LOCALAPPDATA%\Storylight\bin`,
 and refuses, saying so, to overwrite a copy a session is running; run it again
 after those sessions end). Only changes to `crates/devtools` need it. A running
 server's version carries its build time (`serverInfo.version`), so a stale copy

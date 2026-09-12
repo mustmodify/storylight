@@ -44,13 +44,17 @@ function Reset-Old {
     New-Item -ItemType Directory -Force -Path $bare | Out-Null
 }
 function Hash([string]$dir) { (Get-FileHash (Join-Path $dir 'storylight-dev-mcp.exe')).Hash }
-function Run-Installer {
+function Run-Installer([switch]$Defaults) {
     $saved = $env:LOCALAPPDATA
     $env:LOCALAPPDATA = $local
     try {
         # Its output (and stderr, e.g. from the stand-in exe's --version) goes to files.
+        # -Defaults leaves out -Dest and -PackagesRoot, so the script's own defaults
+        # (built from LOCALAPPDATA) are what runs, as when JW runs it with no arguments.
+        $args = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$Script`"", '-Source', "`"$newExe`"")
+        if (-not $Defaults) { $args += @('-Dest', "`"$real`"", '-PackagesRoot', "`"$pkgs`"") }
         $p = Start-Process powershell -Wait -PassThru -WindowStyle Hidden `
-            -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$Script`"", '-Source', "`"$newExe`"", '-Dest', "`"$real`"", '-PackagesRoot', "`"$pkgs`"") `
+            -ArgumentList $args `
             -RedirectStandardOutput (Join-Path $tmp 'installer.out') -RedirectStandardError (Join-Path $tmp 'installer.err')
         return $p.ExitCode
     } finally { $env:LOCALAPPDATA = $saved }
@@ -70,6 +74,17 @@ try {
     Check 'a Claude package with no copy gets none' (-not (Test-Path (Join-Path $bare 'Storylight')))
     Check 'a package that is not Claude is left alone' ((Hash $copies.other) -eq $oldHash)
     Check 'no .new file is left behind' (@(Get-ChildItem $tmp -Recurse -Filter '*.new' -ErrorAction SilentlyContinue).Count -eq 0)
+
+    # 1b. The same with the script's DEFAULT -Dest and -PackagesRoot (no arguments but
+    # -Source), which every other check here passes explicitly. A backslash lost in the
+    # script (a \b turned into a backspace byte, CONTRIBUTING 7) shows only here.
+    Reset-Old
+    $code = Run-Installer -Defaults
+    Check 'defaults: exit 0' ($code -eq 0)
+    Check 'defaults: the real copy is updated' ((Hash $copies.real) -eq $newHash)
+    Check 'defaults: a Claude package copy is updated' ((Hash $copies.a) -eq $newHash)
+    $odd = @(Get-ChildItem $local -Recurse -Directory | Where-Object { $_.Name -match '[\x00-\x1f]' })
+    Check 'defaults: no folder with a control character in its name' ($odd.Count -eq 0)
 
     # 2. One private copy is in use: it is left, the others are still updated, exit 2.
     Reset-Old
