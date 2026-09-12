@@ -1,6 +1,6 @@
 # Import: go to the collection right away, cull while the files land
 
-**Status:** v1.4 (2026-09-12; JW: arrive first as singles, group a moment later, both visible. v1.3: JW: new tiles fade in staggered, 200 ms each, 50 ms apart. v1.2: review: rows written per 250 ms batch in one transaction, the fact after the commit. v1.1: multi-select dropped by JW), planner, for the
+**Status:** v1.5 (2026-09-12; JW: the first grouping pass waits for 10 photos. v1.4: JW: arrive first as singles, group a moment later, both visible. v1.3: JW: new tiles fade in staggered, 200 ms each, 50 ms apart. v1.2: review: rows written per 250 ms batch in one transaction, the fact after the commit. v1.1: multi-select dropped by JW), planner, for the
 Code Reviewer, then a builder. JW's words (2026-09-12): "once we start an
 import, moving to the collection screen and showing images as they appear so
 I can get started with filtering / grouping / etc." and "Let's just not worry
@@ -105,7 +105,13 @@ only the appended ones animate. **Arrive first, group second** (JW,
 once I have seen them arrive. Feels like progress."): a new photo lands as a
 loose single at the end of the grid; the grouping pass that follows (the
 throttled rescan now, Phase D's push later) folds it into a draft pile a
-moment later, with the pile's usual slide-and-merge. The two steps are meant
+moment later, with the pile's usual slide-and-merge. **The first grouping
+pass waits for the first 10 photos** (JW, 2026-09-12: "grouping happens
+before anything else which doesn't make sense. Maybe it should start after
+the 5th or 10th image"): opening the empty collection runs no scan; the
+first pass runs once 10 photos have landed (or the import ends sooner), and
+after that at most once every 2 s. The 10 is a constant beside the 2 s. The
+two steps are meant
 to be seen as two steps; do not hide the single by waiting for its pile. The
 Develop and stack views ignore the fact
 (a photo arriving behind the one you are editing changes nothing there).
