@@ -1406,7 +1406,7 @@ fn create_lease(conn: &Connection, max: u32, args: &Args) -> Result<Value, Strin
     let state: String = tx.query_row("SELECT state FROM leases WHERE id=?1", [id], |r| r.get(0)).map_err(|e| e.to_string())?;
     tx.commit().map_err(|e| e.to_string())?;
     let next = if state == "holding" {
-        format!("You hold the build lease: run your command now. It lapses at its estimate, or {} min after your last dev-tool call naming you as agent: a run longer than that needs a call in between (build_lease_set {{id:{id}, agent, estimate_min}} renews it). Release it when done (state:'released').", HOLD_IDLE_SECS / 60)
+        format!("You hold the build lease: run your command now. It lapses at its estimate, or {} min after your last dev-tool call naming you as agent: run long commands through `storylight-dev-mcp lease-run --agent <you> -- <command>`, which checks you in while it runs. Release the lease when done (state:'released').", HOLD_IDLE_SECS / 60)
     } else {
         format!(
             "Every place is taken (max concurrent builds). Poll build_lease_list {{agent:'{agent}'}}; your lease starts holding by itself when it reaches the front and a place frees up. Don't build until it says holding. Each poll naming you (or any dev-tool call with you as agent) is a check-in: after {} min without one, a waiting lease ends timed_out, which is final. To wait without polling by hand, run `storylight-dev-mcp lease-wait --agent <you>` in the background: it checks you in every minute and exits when the lease holds.",
@@ -1727,6 +1727,46 @@ pub fn lease_step(s: &DevSettings, agent: &str) -> Result<LeaseStep, String> {
         }
         Some((id, state)) => LeaseStep::Ended { id, state },
     })
+}
+
+/// Run `program args` while `agent` holds a build lease, checking the agent in
+/// every `every` while it runs, and return its exit code. A foreground build
+/// cannot make a dev-tool call until it ends, so without this a run longer than
+/// [`HOLD_IDLE_SECS`] would lose its place to the next waiter in the middle of
+/// the build. It refuses to start unless the lease is holding. A session that
+/// dies takes the process down with it (or leaves it to end), and the place
+/// frees [`HOLD_IDLE_SECS`] after the check-ins stop.
+pub fn run_with_lease(
+    s: &DevSettings,
+    agent: &str,
+    program: &str,
+    args: &[String],
+    every: std::time::Duration,
+) -> Result<i32, String> {
+    match lease_step(s, agent)? {
+        LeaseStep::Holding { .. } => {}
+        other => {
+            return Err(format!(
+                "{agent} does not hold a build lease ({other:?}). Take one with build_lease_add and wait for it to hold (storylight-dev-mcp lease-wait --agent <you>) before running a command under it."
+            ))
+        }
+    }
+    let mut child = std::process::Command::new(program)
+        .args(args)
+        .spawn()
+        .map_err(|e| format!("could not start {program}: {e}"))?;
+    let mut last = std::time::Instant::now();
+    loop {
+        if let Some(status) = child.try_wait().map_err(|e| e.to_string())? {
+            return Ok(status.code().unwrap_or(1));
+        }
+        if last.elapsed() >= every {
+            // A store that is briefly busy must not stop the build.
+            let _ = lease_step(s, agent);
+            last = std::time::Instant::now();
+        }
+        std::thread::sleep(std::time::Duration::from_millis(200));
+    }
 }
 
 /// Open the dev store to read it. Unlike [`open`] this creates nothing and
@@ -2270,15 +2310,15 @@ mod tests {
         let lease = |agent: &str, est: i64| {
             w.ok("build_lease_add", json!({"agent": agent, "worktree_path": "C:/wt/x", "command": "cargo build -j 2", "estimate_min": est}))
         };
-        let a = lease_id(&lease("a", 20));
+        let a = lease_id(&lease("a", 10));
         let b = lease_id(&lease("b", 30));
         let c = lease_id(&lease("c", 10));
-        // Nobody calls for three hours. a lapsed at 20 min, when b had been
-        // silent 20 min: b was promoted then, not timed out at 60 (c, silent
-        // too, timed out at 60).
+        // Nobody calls for three hours. a lapsed at 10 min, when b had been
+        // silent 10 min: b was promoted then, not timed out at 15 (c, silent
+        // too, timed out at 15).
         advance_clock(3 * 3600);
         assert_eq!(lease_state(&w, a), "expired");
-        assert_eq!(lease_state(&w, b), "holding", "promoted at 20 min, and its 30 min run from when it was first seen");
+        assert_eq!(lease_state(&w, b), "holding", "promoted at 10 min, and its 30 min run from when it was first seen");
         assert_eq!(lease_state(&w, c), "timed_out");
         // It says it has held since it was first seen, not since three hours
         // ago, when nobody was there to run anything.
@@ -2332,6 +2372,48 @@ mod tests {
         assert_eq!(lease_state(&w, c), "expired", "claim_list only filters by agent");
     }
 
+    /// A build that outlasts the silence limit keeps its place when it runs
+    /// under `run_with_lease`, which checks the agent in; it passes the exit code
+    /// through and refuses to run without the lease.
+    #[test]
+    fn a_command_run_under_the_lease_keeps_it_and_passes_its_exit_code_through() {
+        let w = World::new("leaserun");
+        let lease = |agent: &str, est: i64| {
+            w.ok("build_lease_add", json!({"agent": agent, "worktree_path": "C:/wt/x", "command": "cargo test -j 2", "estimate_min": est}))
+        };
+        let a = lease_id(&lease("a", 120));
+        let b = lease_id(&lease("b", 30));
+        let s = w.settings.borrow().clone();
+        let every = std::time::Duration::from_millis(50);
+        let cmd = |code: &str| vec!["/C".to_string(), format!("exit {code}")];
+        assert_eq!(run_with_lease(&s, "a", "cmd", &cmd("7"), every).unwrap(), 7, "the exit code comes through");
+        assert_eq!(run_with_lease(&s, "a", "cmd", &cmd("0"), every).unwrap(), 0);
+        let refused = run_with_lease(&s, "b", "cmd", &cmd("0"), every).unwrap_err();
+        assert!(refused.contains("does not hold"), "b is still waiting: {refused}");
+        assert!(run_with_lease(&s, "nobody", "cmd", &cmd("0"), every).is_err());
+        assert!(run_with_lease(&s, "a", "no-such-program-xyz", &[], every).unwrap_err().contains("could not start"));
+        // While the command runs the loop checks the agent in: the lease's
+        // last-seen time moves on during a ~3 s command.
+        let seen = || -> i64 {
+            Connection::open(w.repo.join(".git").join(DB_FILE))
+                .unwrap()
+                .query_row("SELECT seen_at FROM leases WHERE id=?1", [a], |r| r.get(0))
+                .unwrap()
+        };
+        let before = seen();
+        let slow = vec!["/C".to_string(), "ping -n 4 127.0.0.1 >nul".to_string()];
+        assert_eq!(run_with_lease(&s, "a", "cmd", &slow, every).unwrap(), 0);
+        assert!(seen() >= before + 2, "checked in while the command ran: {before} -> {}", seen());
+        // The loop's check-in is what keeps a long run: a holder checked in every
+        // ten minutes is still there at forty, one that is not is gone at sixteen.
+        for _ in 0..4 {
+            advance_clock(10 * 60);
+            assert_eq!(lease_step(&s, "a").unwrap(), LeaseStep::Holding { id: a });
+        }
+        assert_eq!(lease_state(&w, a), "holding", "40 min on, checked in throughout");
+        assert_eq!(lease_state(&w, b), "timed_out", "b said nothing for 40 min");
+    }
+
     /// `lease_step` is one turn of waiting in line from the command line: it
     /// checks the agent in, so waiting a long time keeps the place.
     #[test]
@@ -2355,7 +2437,9 @@ mod tests {
         assert_eq!(step("nobody"), LeaseStep::None);
         // Silence still ends a place: c waits, then says nothing.
         let c = lease_id(&lease("c", 5));
-        advance_clock(16 * 60);
+        advance_clock(8 * 60);
+        w.ok("build_lease_list", json!({"agent": "b"}));
+        advance_clock(8 * 60);
         w.ok("build_lease_list", json!({"agent": "b"}));
         assert_eq!(step("c"), LeaseStep::Ended { id: c, state: "timed_out".into() });
     }

@@ -249,11 +249,15 @@ checked in for **15 minutes** (JW, 2026-09-12; it was an hour) ends
 `timed_out` and is never promoted. Checking in is any dev-tool call that names
 you as its `agent` (polling the queue with `agent`, renewing, a status, a
 claim); `status_list` and `claim_list` only filter by `agent`, so they don't
-count. A run longer than 15 minutes needs a check-in in between (a status
-line will do), and to wait in line without polling by hand, run
-`storylight-dev-mcp lease-wait --agent <you>` in the background: it checks you
-in every minute and exits when the lease holds. A background poll of the
-sqlite file does not check you in. `expired`, `timed_out` and `released` are
+count. A foreground build cannot make a dev-tool call until it ends, so
+**run every long command through the lease**: `storylight-dev-mcp lease-run
+--agent <you> -- cargo test -j 2 ...` runs it, checks you in every minute while
+it runs, and exits with its exit code (it refuses to run unless your lease is
+holding). A dead session's place then frees 15 minutes after its process is
+gone. To wait in line without polling by hand, run `storylight-dev-mcp
+lease-wait --agent <you>` in the background: it checks you in every minute and
+exits when the lease holds. A background poll of the sqlite file does not check
+you in. `expired`, `timed_out` and `released` are
 final; queue again with a new lease.
 **A batch run is one lease** under your own agent name, its estimate
 covering the whole full test set (section 1), with no claim (claims are for
