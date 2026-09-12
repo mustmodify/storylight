@@ -1,6 +1,6 @@
 # Import: go to the collection right away, cull while the files land
 
-**Status:** v1.3 (2026-09-12; JW: new tiles fade in staggered, 200 ms each, 50 ms apart. v1.2: review: rows written per 250 ms batch in one transaction, the fact after the commit. v1.1: multi-select dropped by JW), planner, for the
+**Status:** v1.4 (2026-09-12; JW: arrive first as singles, group a moment later, both visible. v1.3: JW: new tiles fade in staggered, 200 ms each, 50 ms apart. v1.2: review: rows written per 250 ms batch in one transaction, the fact after the commit. v1.1: multi-select dropped by JW), planner, for the
 Code Reviewer, then a builder. JW's words (2026-09-12): "once we start an
 import, moving to the collection screen and showing images as they appear so
 I can get started with filtering / grouping / etc." and "Let's just not worry
@@ -100,7 +100,14 @@ five, the stagger shrinks to `250 ms / n` so the batch is fully in before the
 next arrives; nothing queues up. The numbers live as CSS custom properties
 (`--arrive-fade: 200ms; --arrive-step: 50ms`) so they can be tuned without a
 rebuild. Tiles already on screen never move or re-fade when a batch lands;
-only the appended ones animate. The Develop and stack views ignore the fact
+only the appended ones animate. **Arrive first, group second** (JW,
+2026-09-12: "I _like_ the idea of photos arriving and then being grouped
+once I have seen them arrive. Feels like progress."): a new photo lands as a
+loose single at the end of the grid; the grouping pass that follows (the
+throttled rescan now, Phase D's push later) folds it into a draft pile a
+moment later, with the pile's usual slide-and-merge. The two steps are meant
+to be seen as two steps; do not hide the single by waiting for its pile. The
+Develop and stack views ignore the fact
 (a photo arriving behind the one you are editing changes nothing there).
 
 Flags, names and piles made meanwhile are ordinary catalog state keyed by
