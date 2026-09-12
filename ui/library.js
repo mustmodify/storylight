@@ -1842,13 +1842,19 @@ function rankFrames(frames) {
   return { frames: ordered, winner: w != null ? ordered[0].filename : null };
 }
 
-// How the open stack orders its frames: "time" (capture order, the default) or
-// "rating" (best-first by rank_score). g.frames is always in capture order.
+// How the open stack orders its frames: "time" (capture order, the default),
+// "rating" (best-first by rank_score) or "flag" (normal photos first, then
+// picks, then rejects, capture order inside each: the ones still to decide come
+// first). g.frames is always in capture order.
 let loupeSort = "time";
-try { loupeSort = localStorage.getItem("loupeSort") === "rating" ? "rating" : "time"; } catch (e) {}
+try { const s = localStorage.getItem("loupeSort"); loupeSort = s === "rating" || s === "flag" ? s : "time"; } catch (e) {}
+function flagFirst(frames) {
+  const group = (f) => { const v = flagOf(f.path); return v === 0 ? 0 : v === 1 ? 1 : 2; };
+  return frames.map((f, i) => ({ f, i, g: group(f) })).sort((a, b) => a.g - b.g || a.i - b.i).map((x) => x.f);
+}
 function drawerFrames(frames) {
   frames = frames.filter((f) => !isIgnored(f));
-  const ordered = loupeSort === "rating" ? rankFrames(frames).frames : frames;
+  const ordered = loupeSort === "rating" ? rankFrames(frames).frames : loupeSort === "flag" ? flagFirst(frames) : frames;
   // Tuck a bracket's other frames behind its base, unless the user opened it.
   // A bracket whose base is not in this stack (it was split) stays as it is.
   const bases = new Set();
@@ -2390,6 +2396,7 @@ function expandStack(g, stackEl) {
       <span class="sort-picker" title="Order the photos">
         <button class="sort-btn" data-sort="time">Time</button>
         <button class="sort-btn" data-sort="rating">Rating</button>
+        <button class="sort-btn" data-sort="flag" title="Photos not flagged yet first, then picks, then rejects">Flag</button>
       </span>
       <span class="size-picker">
         <button class="size-btn" data-size="s" title="Small photos"><i></i></button>

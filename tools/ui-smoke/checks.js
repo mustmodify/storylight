@@ -841,6 +841,29 @@
   const sent = (topic) =>
     window.__SL_CALLS.filter((c) => c.cmd === "bus_request" && c.args && c.args.topic === topic);
 
+  // --- the open pile's "Flag" sort (#561) --------------------------------
+  section("drawer flag sort", () => {
+    const savedFlags = { ...flagMap };
+    const savedSort = loupeSort;
+    try {
+      // Capture order f0..f5; f1 and f4 are picked, f2 rejected, the rest normal.
+      const frames = Array.from({ length: 6 }, (_, i) => ({ filename: `f${i}.cr3`, path: `E:/x/f${i}.cr3` }));
+      for (const k of Object.keys(flagMap)) delete flagMap[k];
+      flagMap["e:/x/f1.cr3"] = 1;
+      flagMap["e:/x/f4.cr3"] = 1;
+      flagMap["e:/x/f2.cr3"] = -1;
+      loupeSort = "flag";
+      const names = (fs) => fs.map((f) => f.filename).join(" ");
+      ok("Flag sort: normal photos first, then picks, then rejects, capture order inside each", names(drawerFrames(frames)) === "f0.cr3 f3.cr3 f5.cr3 f1.cr3 f4.cr3 f2.cr3", names(drawerFrames(frames)));
+      loupeSort = "time";
+      ok("...and Time is still capture order", names(drawerFrames(frames)) === names(frames));
+    } finally {
+      loupeSort = savedSort;
+      for (const k of Object.keys(flagMap)) delete flagMap[k];
+      Object.assign(flagMap, savedFlags);
+    }
+  });
+
   // --- the pile tile's flag bar, badge and caption (#557) ----------------
   section("pile flag bar", () => {
     const savedFlags = { ...flagMap };
