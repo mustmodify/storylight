@@ -421,23 +421,46 @@ impl Bus {
     pub fn receive(
         &self,
         topic: impl Into<String>,
-        mut handler: impl FnMut(&Message) -> Reply + Send + 'static,
+        handler: impl FnMut(&Message) -> Reply + Send + 'static,
     ) -> Receiver {
         let topic = topic.into();
+        self.receive_lane(&[topic.as_str()], handler).pop().expect("one topic, one receiver")
+    }
+
+    /// Register one receiver for several request topics that share a **lane**:
+    /// one inbox and one thread, so requests are handled in the order they were
+    /// sent whichever topic they name. Use it for changes that must not overtake
+    /// each other (a flag, then an undo of it); separate receivers run on separate
+    /// threads and could not promise that. `handler` tells the topics apart by
+    /// `Message::topic`; each is answered on its own `<topic>/done` or `/failed`.
+    /// Returns one [`Receiver`] per topic; drop them to unregister.
+    ///
+    /// Panics if any topic already has a receiver.
+    pub fn receive_lane(
+        &self,
+        topics: &[&str],
+        mut handler: impl FnMut(&Message) -> Reply + Send + 'static,
+    ) -> Vec<Receiver> {
         let (inbox_tx, inbox) = channel::<Message>();
         {
             let mut m = self.receivers.lock().unwrap_or_else(|p| p.into_inner());
-            assert!(!m.contains_key(&topic), "two receivers registered for request topic '{topic}'");
-            m.insert(topic.clone(), inbox_tx);
+            for topic in topics {
+                assert!(!m.contains_key(*topic), "two receivers registered for request topic '{topic}'");
+            }
+            for topic in topics {
+                m.insert((*topic).to_string(), inbox_tx.clone());
+            }
         }
+        drop(inbox_tx);
         let dispatch = self.dispatch.clone();
         let health = self.health.clone();
         let pending = self.pending.clone();
-        let t = topic.clone();
+        let name = topics.join("+");
         std::thread::Builder::new()
-            .name(format!("storylight-recv:{topic}"))
+            .name(format!("storylight-recv:{name}"))
             .spawn(move || {
                 while let Ok(req) = inbox.recv() {
+                    let t = req.topic.clone();
                     let t0 = std::time::Instant::now();
                     let reply = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| handler(&req)))
                         .unwrap_or_else(|_| Err(format!("the '{t}' receiver panicked")));
@@ -462,7 +485,10 @@ impl Bus {
                 }
             })
             .expect("spawn storylight receiver");
-        Receiver { topic, receivers: Arc::downgrade(&self.receivers) }
+        topics
+            .iter()
+            .map(|t| Receiver { topic: (*t).to_string(), receivers: Arc::downgrade(&self.receivers) })
+            .collect()
     }
 
     /// Send a request to its topic's receiver and return at once with the
@@ -788,6 +814,49 @@ mod tests {
         // The last reply means everything before it was handled.
         bus.call(Message::backend("seq/push", serde_json::json!(50)), WAIT).unwrap();
         assert_eq!(*seen.lock().unwrap(), (0..=50).collect::<Vec<_>>());
+    }
+
+    /// Requests on different topics that must not overtake each other share a
+    /// lane: one inbox, one thread, so they are handled in the order they were
+    /// sent whichever topic they name. Separate receivers could not promise it.
+    #[test]
+    fn a_lane_handles_its_topics_in_the_order_the_requests_were_sent() {
+        let bus = Bus::new();
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let s2 = seen.clone();
+        let _lane = bus.receive_lane(&["lane/a", "lane/b"], move |m| {
+            // The first is slow: on separate threads the second would pass it.
+            if m.payload.as_i64() == Some(0) {
+                std::thread::sleep(Duration::from_millis(60));
+            }
+            s2.lock().unwrap().push((m.topic.clone(), std::thread::current().name().map(str::to_string)));
+            Ok(Value::Null)
+        });
+        bus.request(Message::backend("lane/a", serde_json::json!(0))).unwrap();
+        bus.request(Message::backend("lane/b", serde_json::json!(1))).unwrap();
+        bus.call(Message::backend("lane/a", serde_json::json!(2)), WAIT).unwrap();
+        let seen = seen.lock().unwrap().clone();
+        let topics: Vec<&str> = seen.iter().map(|(t, _)| t.as_str()).collect();
+        assert_eq!(topics, ["lane/a", "lane/b", "lane/a"], "sent order, across topics");
+        assert!(seen.windows(2).all(|w| w[0].1 == w[1].1), "one thread served the lane: {seen:?}");
+    }
+
+    /// Each topic still answers on its own `<topic>/done`, and dropping the
+    /// lane's receivers unregisters every topic.
+    #[test]
+    fn a_lane_replies_on_each_topics_own_reply_and_unregisters_with_its_receivers() {
+        let bus = Bus::new();
+        let lane = bus.receive_lane(&["lane2/a", "lane2/b"], |m| Ok(serde_json::json!(m.topic)));
+        assert_eq!(bus.call(Message::backend("lane2/b", Value::Null), WAIT).unwrap(), serde_json::json!("lane2/b"));
+        let (tx, rx) = std::sync::mpsc::channel();
+        let _sub = bus.subscribe(Filter::exact("lane2/a/done"), move |m| {
+            let _ = tx.send(m.topic.clone());
+        });
+        bus.request(Message::backend("lane2/a", Value::Null)).unwrap();
+        assert_eq!(rx.recv_timeout(WAIT).unwrap(), "lane2/a/done");
+        drop(lane);
+        assert!(bus.request(Message::backend("lane2/a", Value::Null)).is_err(), "unregistered");
+        assert!(bus.request(Message::backend("lane2/b", Value::Null)).is_err());
     }
 
     #[test]

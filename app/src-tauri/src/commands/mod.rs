@@ -369,16 +369,24 @@ pub fn list() -> Value {
 /// The receivers live for the life of the process.
 static RECEIVERS: OnceLock<Vec<Receiver>> = OnceLock::new();
 
-/// Register one receiver per row. Call once, after the catalog is open.
+/// Register the receivers for every row. Call once, after the catalog is open.
 pub fn init(cat: Arc<Catalog>) {
-    let receivers = COMMANDS
-        .iter()
-        .map(|spec| {
-            let cat = cat.clone();
-            bus().receive(spec.id, move |m| execute(spec, &cat, m))
-        })
-        .collect();
-    let _ = RECEIVERS.set(receivers);
+    let _ = RECEIVERS.set(init_on(bus(), cat));
+}
+
+/// [`init`] on a given bus. All the commands share **one lane** (one inbox, one
+/// thread): they change the user's data and undo steps through the same history,
+/// so they must be served in the order they were sent. With a receiver each, an
+/// undo sent right after an edit could be served first, find nothing to undo,
+/// and the edit would commit after it (audit MSG-2). The cost is that a long
+/// command (`pile.reset` re-clusters a collection) holds the others for its
+/// duration.
+pub fn init_on(bus: &storylight_bus::Bus, cat: Arc<Catalog>) -> Vec<Receiver> {
+    let ids: Vec<&str> = COMMANDS.iter().map(|c| c.id).collect();
+    bus.receive_lane(&ids, move |m| match find(&m.topic) {
+        Some(spec) => execute(spec, &cat, m),
+        None => Err(format!("{} is not a command", m.topic)),
+    })
 }
 
 #[cfg(test)]
@@ -510,6 +518,26 @@ mod tests {
             }
         }
         assert_eq!(seen, 4, "pick, reject, unflag and cover are the bound actions");
+    }
+
+    /// A flag and the undo sent right after it are served in that order, every
+    /// time: the undo finds the flag's step and takes it back. (On a receiver
+    /// each they raced, and an undo could find nothing and be followed by the edit.)
+    #[test]
+    fn an_undo_sent_right_after_an_edit_never_overtakes_it() {
+        let d = std::env::temp_dir().join(format!("sl-cmd-lane-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let cat = Arc::new(Catalog::open_at(&d.join("c.slcat"), None, None).unwrap().0);
+        let bus = storylight_bus::Bus::new();
+        let _lane = init_on(&bus, cat.clone());
+        let wait = std::time::Duration::from_secs(10);
+        for i in 0..150 {
+            bus.request(Message::backend("photo.flag.set", json!({"paths": ["c:/shoot/a.cr3"], "flag": "pick"}))).unwrap();
+            let undo = bus.call(Message::backend("history.undo", json!({"scope": "library"})), wait).unwrap();
+            assert_eq!(undo["status"], "applied", "round {i}: the undo ran before the edit: {undo}");
+            assert_eq!(cat.transaction(|tx| tx.flag_of("c:/shoot/a.cr3")).unwrap(), 0, "round {i}: the flag is back off");
+        }
     }
 
     #[test]
