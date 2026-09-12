@@ -41,7 +41,20 @@ fn change(path: &str, order: Vec<Element>, actor: Actor, reply: Reply) -> Change
     Change {
         build: Box::new(move |tx| {
             let coll = tx.collection_row(&collection)?;
-            let positions = order_positions(&tx.positions(coll)?, &order);
+            let current = tx.positions(coll)?;
+            // The Op is the collection's whole position table as it will stand:
+            // the placed elements take their new positions, every other element
+            // (one grouping has not handled yet has no entry, so is simply not
+            // here) keeps what it has. That is what is written, so the undo's
+            // state check compares like with like.
+            let placed = order_positions(&current, &order);
+            let positions: Vec<_> = current
+                .iter()
+                .map(|(el, old)| {
+                    let new = placed.iter().find(|(p, _)| p == el).map(|(_, pos)| *pos).unwrap_or(*old);
+                    (el.clone(), new)
+                })
+                .collect();
             Ok(vec![Op::SetOrder { collection, positions }])
         }),
         scope: history::LIBRARY.into(),

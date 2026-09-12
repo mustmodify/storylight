@@ -723,13 +723,15 @@ mod tests {
         let end = snapshot(&c);
         assert_ne!(start, end);
 
-        for _ in 0..5 {
-            assert!(matches!(step(&c, LIBRARY, false, Actor::User).unwrap(), Outcome::Applied { .. }));
+        for n in 0..5 {
+            let out = step(&c, LIBRARY, false, Actor::User).unwrap();
+            assert!(matches!(out, Outcome::Applied { .. }), "undo {n}: {out:?}");
         }
         assert_eq!(snapshot(&c), start, "five undos put everything back");
         assert_eq!(step(&c, LIBRARY, false, Actor::User).unwrap(), Outcome::Nothing);
-        for _ in 0..5 {
-            assert!(matches!(step(&c, LIBRARY, true, Actor::User).unwrap(), Outcome::Applied { .. }));
+        for n in 0..5 {
+            let out = step(&c, LIBRARY, true, Actor::User).unwrap();
+            assert!(matches!(out, Outcome::Applied { .. }), "redo {n}: {out:?}");
         }
         assert_eq!(snapshot(&c), end, "five redos put everything back");
     }
