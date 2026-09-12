@@ -2010,11 +2010,12 @@ impl Viewport {
     /// result to `load_decoded`.
     ///
     /// `mapped` picks how the file is read. True: rawler maps the file and reads
-    /// it as it decodes, which nothing can interrupt, so `cancel` is looked at
-    /// only once the decompress is over. False: the file is read here in 10 MiB
-    /// chunks (a CR3 only where the decode touches it, see [`rawread`]) and
-    /// `cancel` is looked at between the chunks and the stages, so a decode
-    /// whose flag is set returns `Err(Cancelled)` there.
+    /// it as it decodes, which nothing can interrupt. False: the file is read
+    /// here in 10 MiB chunks (a CR3 only where the decode touches it, see
+    /// [`rawread`]) and `cancel` is looked at between the chunks. Either way
+    /// `cancel` is looked at between the stages, and a CR3's decompress looks at
+    /// it once per decoded line (rawler's `RawDecodeParams::cancel`), so a
+    /// decode whose flag is set returns `Err(Cancelled)` within a line of it.
     pub fn decode_raw(path: &Path, profile: Option<&str>, cancel: &CancelFlag, mapped: bool) -> Result<DecodedRaw> {
         let t = Instant::now();
         // Corrupt/zeroed-header files make rawler read bogus dimensions and attempt
@@ -2036,9 +2037,11 @@ impl Viewport {
         // real EXIF orientation lives in the decoder's metadata, so read it the
         // same way the import grid does. Falls back to 1 (no rotation).
         let (raw, orientation) = if mapped {
-            let raw = rawler::decode_file(path)
+            let source = rawler::rawsource::RawSource::new(path)
+                .with_context(|| format!("failed to open {}", path.display()))?;
+            let (raw, exif) = rawread::decode_source(&source, cancel)
                 .with_context(|| format!("failed to decode {}", path.display()))?;
-            (raw, exif_orientation(path).unwrap_or(1))
+            (raw, exif.orientation.map_or(1, |o| o as u32))
         } else {
             let (raw, exif) = rawread::decode_chunked(path, cancel)?;
             (raw, exif.orientation.map_or(1, |o| o as u32))
@@ -2931,6 +2934,9 @@ impl Viewport {
 /// Public so slcli can reuse it for contact-sheet thumbnails.
 /// EXIF orientation (1..8) read from the raw's metadata. The RawImage's own
 /// `orientation` field is unreliable (Normal on CR3), so go through the decoder.
+/// Only the tests read it this way now; `decode_raw` takes the orientation from
+/// the EXIF `decode_source` already read.
+#[cfg(test)]
 fn exif_orientation(path: &Path) -> Option<u32> {
     let rf = rawler::rawsource::RawSource::new(path).ok()?;
     let dec = rawler::get_decoder(&rf).ok()?;

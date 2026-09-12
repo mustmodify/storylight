@@ -359,6 +359,52 @@ fn a_real_cr3_decode_stops_at_each_stop_point() {
     decode_source(&source, &never).expect("the same bytes decode with the flag clear");
 }
 
+/// Plan test 10, on a real CR3: a flag set while the decompress is running stops
+/// it within a line of each plane (rawler's `RawDecodeParams::cancel`), not at the
+/// end of the plane or of the decode. Timed against the same bytes decoded to the
+/// end: the flag is set 60 ms in (a third of the way in, if that is sooner), and
+/// the decode must be back, with `Cancelled`, in under a quarter of the full time.
+/// Without the patch it runs on to the end, most of the full time later.
+#[test]
+fn a_crx_decode_cancelled_mid_way_returns_within_one_plane() {
+    let Some(path) = corpus_raw(true) else {
+        eprintln!("{SKIP_CR3}");
+        return;
+    };
+    let never = CancelFlag::default();
+    let bytes = read_for_decode(&mut File::open(&path).unwrap(), &never).unwrap();
+    let source = RawSource::new_from_shared_vec(Arc::new(bytes));
+
+    // The decode run to the end, the quickest of three.
+    let full = (0..3)
+        .map(|_| {
+            let t = std::time::Instant::now();
+            decode_source(&source, &never).expect("the bytes decode with the flag clear");
+            t.elapsed()
+        })
+        .min()
+        .unwrap();
+    if full < std::time::Duration::from_millis(100) {
+        eprintln!("SKIP: a decode of {full:?} is too quick to stop part way and time");
+        return;
+    }
+
+    let flag = CancelFlag::default();
+    let (result, latency) = std::thread::scope(|s| {
+        let decode = s.spawn(|| decode_source(&source, &flag));
+        // A third of the way in, or 60 ms if that is later: the other tests of this
+        // module decode at the same time, so `full` can be measured under load.
+        std::thread::sleep((full / 3).min(std::time::Duration::from_millis(60)));
+        let set_at = std::time::Instant::now();
+        flag.set();
+        let result = decode.join().expect("the decode thread does not panic");
+        (result, set_at.elapsed())
+    });
+    let e = result.err().expect("the flag was set during the decompress, but the decode ran to the end");
+    assert!(is_cancelled(&e), "{e:#}");
+    assert!(latency < full / 4, "the decode took {latency:?} to stop after the flag, of {full:?} in all");
+}
+
 /// Plan test 13, on a real CR3 that is spoiled: cut inside the head, inside the
 /// raw track's sample, inside the CTMD sample, cut just after the head so that
 /// the sample table points past the end of the file, and with the CTMD sample

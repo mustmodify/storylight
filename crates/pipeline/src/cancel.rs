@@ -25,6 +25,12 @@ impl CancelFlag {
         self.0.load(Ordering::Relaxed)
     }
 
+    /// The flag itself, for a library that takes an `Arc<AtomicBool>` (rawler's
+    /// `RawDecodeParams::cancel`): setting this flag sets it for every clone.
+    pub fn shared(&self) -> Arc<AtomicBool> {
+        self.0.clone()
+    }
+
     /// `Err(Cancelled)` once the flag is set. A decode calls this at each stop
     /// point and passes the error up (`?`); the caller recognises it with
     /// `downcast_ref::<Cancelled>()` on the `anyhow::Error`.
