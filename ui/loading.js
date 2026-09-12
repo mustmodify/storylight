@@ -213,19 +213,27 @@
   // machine that has nothing to spare. It cannot decide at frame one — no health
   // sample exists yet, and a splash that appears late is worse than one that
   // animates for a second too long — so it starts alive and stands down on the
-  // FIRST sample below the floor.
+  // SECOND sample below the floor. The first is the launch spike (the catalog
+  // opens and thumbnails warm, and sysinfo's first cpu reading needs two
+  // refreshes to mean anything), so it is ignored (#562).
   //
   // The floor is 1.5, not the 2.5 first proposed: JW was seeing low-2.0 scores
   // driven by ~3 GB free RAM and did not accept that as a C. (That reading has
   // since been fixed at the source — #47(d) — so 1.5 now means genuinely tight.)
   const HEALTH_FLOOR = 1.5;
-  let isAnimating = true, healthDecided = false, unlistenHealth = null;
+  let isAnimating = true, healthDecided = false, healthTicks = 0, unlistenHealth = null;
 
   function stopAnimationIfBusy(score) {
     if (healthDecided || done) return;
-    healthDecided = true;                 // first sample decides; later ones don't re-judge
+    if (++healthTicks < 2) return;        // the first sample is the launch spike: ignore it
+    healthDecided = true;                 // the second decides; later ones don't re-judge
     if (unlistenHealth) { try { unlistenHealth(); } catch (_) {} unlistenHealth = null; }
-    if (typeof score !== "number" || score >= HEALTH_FLOOR) return;  // healthy enough: carry on
+    const busy = typeof score === "number" && score < HEALTH_FLOOR;
+    try {
+      const inv = window.__TAURI__ && window.__TAURI__.core && window.__TAURI__.core.invoke;
+      if (inv) inv("log_ui", { level: "info", msg: `splash: health ${score} on the second sample, ${busy ? "standing down" : "animating"}` }).catch(() => {});
+    } catch (_) {}
+    if (!busy) return;                    // healthy enough: carry on
     isAnimating = false;
     cancelAnimationFrame(raf);
     raf = 0;

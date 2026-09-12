@@ -98,6 +98,20 @@ if not, the script writes an absolute path into a git-ignored `.mcp.local.json` 
 config). A rebuild of the app never touches that copy, so the tools stay up through app rebuilds,
 which is the point. `build.ps1`'s stop-the-relay loop keeps its single target, `storylight-mcp`.
 If the copy is locked when the script runs, it reports that and leaves the old one.
+
+**Which build is a session running? (#567)** The version names the commit and the
+build time: `storylight-dev 0.1.0 (a1b2c3d+dirty, built 2026-09-12 19:54 UTC)`. Ask the
+exe (`storylight-dev-mcp --version`) or read `serverInfo.version` from the handshake.
+`a1b2c3d` is `git rev-parse --short HEAD` where it was built; `+dirty` means the working
+tree had uncommitted changes then; `unknown sha` means git was missing or it was not a
+checkout (the build never fails for that). `build.rs` reruns when this crate's sources
+change and when the worktree's HEAD or the branch it names moves (a linked worktree keeps
+HEAD under `.git/worktrees/<name>` and the branch in the main `.git`), so a commit alone
+re-stamps the next build. `+dirty` is as of the last run of that script, so an edit
+to another crate between builds is not seen until this crate rebuilds. Claude desktop is a
+packaged app: its sessions read `%LOCALAPPDATA%` through a private copy under
+`%LOCALAPPDATA%\Packages\Claude_<id>\LocalCache\Local\`, so the installer has to update
+that copy too for a session to see a new build (not done; JW has not asked).
 **Why a copy, not a stop-list entry:** stopping the server before a build would take the tools
 away from every session for the length of the build, which is the failure this exists to remove;
 and a worktree's own `target/` is the wrong source for a path shared by all sessions. The cost is
