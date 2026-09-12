@@ -48,7 +48,11 @@
   {"id": 106, "kind": "decide", "status": "answered", "todo_id": 558, "text": "Should the sidebar use the sentence case or the title case?", "answer": "Fine either way; pick the simpler one."},
   {"id": 107, "kind": "decide", "status": "answered", "todo_id": 558, "text": "Should the color picker use the sentence case or the title case?", "answer": "Yes, keep it as it is."},
   {"id": 109, "kind": "decide", "status": "answered", "todo_id": 569, "text": "Should the status line use the short labels or the full labels?", "answer": "Yes, keep it as it is."},
-  {"id": 110, "kind": "do", "status": "open", "text": "Please tidy up the menu order."},
-  {"id": 111, "kind": "decide", "status": "open", "todo_id": 548, "text": "Should the toolbar use the blue accent or the green accent?"},
-  {"id": 112, "kind": "decide", "status": "open", "todo_id": 564, "text": "Should the welcome card use the round corners or the square corners?"}
+  {"id": 108, "kind": "decide", "status": "dropped", "text": "Should the status line use the compact layout or the roomy layout?", "answer": "Agreed."},
+  {"id": 110, "kind": "decide", "status": "open", "text": "Should the menu order use the one column or the two columns?"},
+  {"id": 111, "kind": "do", "status": "answered", "text": "Please review the toolbar.", "answer": "Not now; revisit after the next release."},
+  {"id": 112, "kind": "decide", "status": "dropped", "text": "Should the welcome card use the round corners or the square corners?", "answer": "No, leave it."},
+  {"id": 113, "kind": "do", "status": "open", "text": "Please tidy up the settings page."},
+  {"id": 114, "kind": "decide", "status": "open", "todo_id": 548, "text": "Should the sort order use the one column or the two columns?"},
+  {"id": 115, "kind": "decide", "status": "open", "todo_id": 564, "text": "Should the help page use the short labels or the full labels?"}
 ]

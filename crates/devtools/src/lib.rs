@@ -1459,7 +1459,8 @@ fn update_question(conn: &Connection, args: &Args) -> Result<Value, String> {
     if answer == Some("") || text == Some("") {
         return Err("answer and text can't be empty.".into());
     }
-    let by = args.text("by").or_else(|| args.text("agent")).map(str::trim).filter(|b| !b.is_empty()).unwrap_or("unknown");
+    let agent = args.req("agent", "your session's name")?;
+    let by = args.text("by").map(str::trim).filter(|b| !b.is_empty()).unwrap_or(agent);
     let tx = immediate(conn)?;
     let row: Option<(String, Option<String>, Option<String>)> = tx
         .query_row("SELECT status, answer, answered_by FROM questions WHERE id=?1", [id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
@@ -3537,7 +3538,7 @@ mod tests {
         let one = w.ok("question_list", json!({"id": a}));
         assert!(one.contains("Recommendation: colour") && one.contains("asked by a1"), "{one}");
 
-        w.ok("question_set", json!({"id": a, "answer": "\"colour, please\"", "by": "Planner"}));
+        w.ok("question_set", json!({"agent": "a1", "id": a, "answer": "\"colour, please\"", "by": "Planner"}));
         assert!(!w.ok("question_list", json!({"query": "zzq"})).contains(&format!("{a} |")), "answered leaves the open list");
         let done = w.ok("question_list", json!({"status": "answered", "query": "zzq"}));
         assert!(done.contains(&format!("{a} |")) && !done.contains(&format!("{b} |")), "{done}");
@@ -3546,14 +3547,14 @@ mod tests {
         w.refused("question_list", json!({"status": "pending"}), "status must be");
 
         // Dropping keeps the row, so its number is never handed out again.
-        w.ok("question_set", json!({"id": b, "drop": true}));
+        w.ok("question_set", json!({"agent": "a1", "id": b, "drop": true}));
         assert!(w.ok("question_list", json!({"status": "dropped"})).contains(&format!("{b} |")));
         let c = question_id(&w.ok("question_add", json!({"agent": "a1", "kind": "do", "text": "zzq next"})));
         assert!(c > b, "a dropped number is not reused: {c} after {b}");
-        w.ok("question_set", json!({"id": c, "text": "zzq next, reworded", "recommendation": "now"}));
+        w.ok("question_set", json!({"agent": "a1", "id": c, "text": "zzq next, reworded", "recommendation": "now"}));
         assert!(w.ok("question_list", json!({"id": c})).contains("reworded"));
-        w.refused("question_set", json!({"id": 99999, "drop": true}), "No question 99999");
-        w.refused("question_set", json!({"id": c}), "Nothing to change");
+        w.refused("question_set", json!({"agent": "a1", "id": 99999, "drop": true}), "No question 99999");
+        w.refused("question_set", json!({"agent": "a1", "id": c}), "Nothing to change");
     }
 
     /// #569: a second answer would overwrite JW's word silently, so it is refused.
@@ -3561,15 +3562,15 @@ mod tests {
     fn a_question_answered_twice_is_refused_unless_reopened() {
         let w = World::new("questions-double");
         let q = question_id(&w.ok("question_add", json!({"agent": "a1", "kind": "decide", "text": "zzq which?"})));
-        w.ok("question_set", json!({"id": q, "answer": "first", "by": "Code Reviewer"}));
-        w.refused("question_set", json!({"id": q, "answer": "second"}), "already answered");
+        w.ok("question_set", json!({"agent": "a1", "id": q, "answer": "first", "by": "Code Reviewer"}));
+        w.refused("question_set", json!({"agent": "a1", "id": q, "answer": "second"}), "already answered");
         assert!(w.ok("question_list", json!({"id": q})).contains("first"), "the first answer stands");
-        w.ok("question_set", json!({"id": q, "answer": "second", "reopen": true}));
+        w.ok("question_set", json!({"agent": "a1", "id": q, "answer": "second", "reopen": true}));
         assert!(w.ok("question_list", json!({"id": q})).contains("second"));
-        w.ok("question_set", json!({"id": q, "reopen": true}));
+        w.ok("question_set", json!({"agent": "a1", "id": q, "reopen": true}));
         assert!(w.ok("question_list", json!({"query": "zzq"})).contains(&format!("{q} |")), "reopened with no answer: open again");
-        w.ok("question_set", json!({"id": q, "drop": true}));
-        w.refused("question_set", json!({"id": q, "answer": "late"}), "dropped");
+        w.ok("question_set", json!({"agent": "a1", "id": q, "drop": true}));
+        w.refused("question_set", json!({"agent": "a1", "id": q, "answer": "late"}), "dropped");
     }
 
     /// #569: the numbers in #537 keep their meaning, and new ones continue after them.
@@ -3580,8 +3581,11 @@ mod tests {
         assert!(t.contains("Analysis view"), "34 (#535) keeps its number: {t}");
         assert!(w.ok("question_list", json!({"id": 32, "status": "all"})).contains("HDR 2/4"), "answered items import as answered");
         assert!(w.ok("question_list", json!({"status": "answered", "limit": 500})).contains("32 |"));
+        assert!(w.ok("question_list", json!({"id": 108})).contains("dropped"), "108 was withdrawn twice and stays used");
+        assert!(w.ok("question_list", json!({"id": 111})).contains("you do it"), "numbers handed out after #537 was last copied");
+        w.refused("question_set", json!({"id": 34, "answer": "x"}), "agent is required");
         let q = question_id(&w.ok("question_add", json!({"agent": "a", "kind": "do", "text": "zzq fresh"})));
-        assert!(q >= 110, "{q}");
+        assert_eq!(q, 116, "the next new number follows the seeded ones");
         // Opening the store again does not import a second time.
         let n1 = w.ok("question_list", json!({"status": "all", "limit": 500})).lines().count();
         let _ = w.ok("question_list", json!({}));
@@ -3593,7 +3597,7 @@ mod tests {
     fn overview_carries_the_questions() {
         let w = World::new("ov-questions");
         let q = question_id(&w.ok("question_add", json!({"agent": "agent-q", "kind": "decide", "text": "zzq tab?", "recommendation": "yes"})));
-        w.ok("question_set", json!({"id": q, "answer": "yes", "by": "JW"}));
+        w.ok("question_set", json!({"agent": "a1", "id": q, "answer": "yes", "by": "JW"}));
         let v = overview(&w.stored(), "active", "", "").unwrap();
         let row = v["questions"].as_array().expect("questions").iter().find(|r| r["id"] == json!(q)).expect("the new one");
         assert_eq!((row["status"].as_str(), row["answer"].as_str(), row["asked_by"].as_str()), (Some("answered"), Some("yes"), Some("agent-q")));
