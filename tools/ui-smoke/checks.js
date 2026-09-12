@@ -453,6 +453,48 @@
     }
   });
 
+  // --- HDR WP2: the stack tile says it holds brackets; thumbnails version by mtime
+  section("collection tile HDR badge", () => {
+    const mapWas = bracketMap;
+    const fr = (name) => ({ path: `C:/p/${name}`, filename: name });
+    const tag = (id, role, size) => ({ id, role, size });
+    try {
+      // Bracket x: three raws and a JPG; bracket y: three raws.
+      const x = ["x1.CR3", "x2.CR3", "x3.CR3", "x.JPG"].map(fr);
+      const y = ["y1.CR3", "y2.CR3", "y3.CR3"].map(fr);
+      bracketMap = {
+        "c:/p/x1.cr3": tag("x", "base", 4), "c:/p/x2.cr3": tag("x", "wing", 4), "c:/p/x3.cr3": tag("x", "wing", 4), "c:/p/x.jpg": tag("x", "result", 4),
+        "c:/p/y1.cr3": tag("y", "base", 3), "c:/p/y2.cr3": tag("y", "wing", 3), "c:/p/y3.cr3": tag("y", "wing", 3),
+        "c:/p/n-hdr.dng": tag("", "ignored", 0),
+      };
+      const tile = (frames) => {
+        const h = document.createElement("div");
+        h.innerHTML = groupingInnerHtml({ key: "t" + frames[0].filename, name: null, count: frames.length, seed: 1, frames, start: 1000, end: 1000 });
+        return h.querySelector(".stack .tile-hdr");
+      };
+      const one = tile([fr("L.CR3"), ...x]);
+      ok("a stack holding one whole bracket says HDR 3+1", !!one && one.textContent.trim() === "HDR 3+1", one && one.outerHTML);
+      ok("...and is a label, not the drawer's toggle button", !!one && one.tagName !== "BUTTON");
+      const two = tile([...x, ...y]);
+      ok("a stack holding two brackets says HDR \u00d72", !!two && two.textContent.trim() === "HDR \u00d72", two && two.outerHTML);
+      const cut = tile([x[0], x[1], fr("L.CR3")]);
+      ok("a stack holding part of a bracket says HDR 2/4, marked split", !!cut && cut.textContent.trim() === "HDR 2/4" && cut.classList.contains("split"), cut && cut.outerHTML);
+      ok("a stack with no bracket has no badge", !tile([fr("L.CR3"), fr("M.CR3")]));
+      ok("an unreadable DNG in the stack is not counted", !tile([fr("L.CR3"), fr("n-HDR.dng")]));
+    } finally {
+      bracketMap = mapWas;
+    }
+  });
+
+  section("thumbnail URLs version by mtime", () => {
+    // A scan's epoch is the capture time now, which does not change when the file
+    // is edited; the mtime does (#99). A frame read back from the catalog has no
+    // mtime and falls back to its epoch.
+    noteThumbVersions([{ path: "C:/v/a.CR3", epoch: 111, mtime: 222 }, { path: "C:/v/b.CR3", epoch: 333, mtime: 0 }]);
+    ok("the URL carries the mtime when the frame has one", thumbSrc("C:/v/a.CR3").endsWith("&v=222"), thumbSrc("C:/v/a.CR3"));
+    ok("...the epoch when it has none", thumbSrc("C:/v/b.CR3").endsWith("&v=333"), thumbSrc("C:/v/b.CR3"));
+  });
+
   // --- the dots ---------------------------------------------------------
   section("dots", () => {
     applyDevelop(null); // everything at defaults
@@ -840,6 +882,19 @@
   // "requests settle on their reply message".
   const sent = (topic) =>
     window.__SL_CALLS.filter((c) => c.cmd === "bus_request" && c.args && c.args.topic === topic);
+  // The Develop edit saves (`develop.edit.set`), shaped like the `develop_save`
+  // call they replaced: { args: { path, edit } }.
+  const devSaves = () => sent("develop.edit.set").map((c) => ({ args: c.args.payload, id: c.args.id }));
+  // Hold the saves' replies, as a writer that is still busy, and later let them land.
+  const holdSaves = () => {
+    window.__SL_BUS_SILENT = { ...(window.__SL_BUS_SILENT || {}), "develop.edit.set": true };
+  };
+  const landSaves = () => {
+    delete window.__SL_BUS_SILENT["develop.edit.set"];
+    devSaves().forEach((c) =>
+      window.__SL_EMIT("bus://message", { topic: "develop.edit.set/done", reply_to: c.id, payload: null, origin: "backend" })
+    );
+  };
 
   // --- the open pile's "Flag" sort (#561) --------------------------------
   section("drawer flag sort", () => {
@@ -861,6 +916,31 @@
       loupeSort = savedSort;
       for (const k of Object.keys(flagMap)) delete flagMap[k];
       Object.assign(flagMap, savedFlags);
+    }
+  });
+
+  // --- "Dissolve pile" on every pile with a uuid (#563) --------------------
+  section("dissolve pile link", () => {
+    const savedColl = openCollection, savedKey = openGrouping, savedG = openLoupeG;
+    try {
+      openCollection = openCollection || { name: "c", path: "E:/x" };
+      const mk = (is_pile, uuid) => ({
+        key: `k${uuid}`, uuid, is_pile, count: 2, start: 0, end: 0,
+        frames: ["a", "b"].map((n) => ({ filename: `${n}.cr3`, path: `E:/x/${n}.cr3` })),
+      });
+      const shown = (g) => {
+        expandStack(g, null);
+        const b = document.querySelector('.stack-loupe [data-act="dissolve"]');
+        const r = !!b && b.style.display !== "none";
+        removeLoupe();
+        return r;
+      };
+      ok("a kept pile offers Dissolve pile", shown(mk(true, "u-kept")));
+      ok("an automatic pile offers it too", shown(mk(false, "u-draft")));
+      ok("a loose photo (no uuid) does not", !shown({ ...mk(false, null), uuid: null, count: 1, frames: [mk(false, 1).frames[0]] }));
+    } finally {
+      removeLoupe();
+      openCollection = savedColl; openGrouping = savedKey; openLoupeG = savedG;
     }
   });
 
@@ -1682,6 +1762,32 @@
       results.push({ name: "Develop position (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
+    // --- an older answer to "where would this event land" is not shown (#166(d)) --
+    // ingest_destination is async, so renaming an event (which asks again) can be
+    // answered newest first; the older answer must not overwrite the newer.
+    try {
+      const held = [];
+      Object.defineProperty(CANNED, "ingest_destination", {
+        configurable: true,
+        enumerable: true,
+        get: () => new Promise((resolve) => held.push(resolve)),
+      });
+      const g = { key: "event-1", name: "Garden", start: 1000 };
+      const el = document.createElement("div");
+      const first = askDestination(g, el);
+      g.name = "Garden 2";
+      const second = askDestination(g, el);
+      held[1]("D:/Photos/Garden 2"); // the newer question is answered first
+      await second;
+      held[0]("D:/Photos/Garden"); // the older one last
+      await first;
+      ok("an older answer does not overwrite a newer one", el.textContent === "→ D:/Photos/Garden 2", el.textContent);
+    } catch (e) {
+      results.push({ name: "event destination answers (threw)", pass: false, detail: String((e && e.stack) || e) });
+    } finally {
+      delete CANNED.ingest_destination;
+    }
+
     // --- an overtaken open is not a failure (review of 5f1558f #5) -----------
     // A, B, A: the first open of A is superseded by the second, and the screen
     // belongs to that one. It used to say "Open failed: superseded".
@@ -1760,7 +1866,7 @@
       const pathB = "E:/Photography/b-open-wipe.cr3";
       const opening = loadDevelopPhoto(pathB);
       const forB = (cmd) => window.__SL_CALLS.filter((c) => c.cmd === cmd && c.args && (c.args.path === pathB || (c.args.payload && c.args.payload.path === pathB)));
-      const nSave = forB("develop_save").length;
+      const nSave = devSaves().filter((c) => c.args.path === pathB).length;
       const nSet = window.__SL_CALLS.filter((c) => c.cmd === "bus_request" && c.args.topic === "develop.set" && c.args.payload.path === pathB).length;
       // What a slider release / double-click / section reset does.
       commitUndoSnapshot({ ...developState });
@@ -1768,7 +1874,7 @@
       saveDevelop();
       sendGesture();
       await wait(450);
-      ok("no develop_save for a photo whose edit has not loaded", forB("develop_save").length === nSave, JSON.stringify(forB("develop_save").slice(nSave)));
+      ok("no develop.edit.set for a photo whose edit has not loaded", devSaves().filter((c) => c.args.path === pathB).length === nSave, JSON.stringify(devSaves().filter((c) => c.args.path === pathB).slice(nSave)));
       ok("no develop.set for a photo whose edit has not loaded",
         window.__SL_CALLS.filter((c) => c.cmd === "bus_request" && c.args.topic === "develop.set" && c.args.payload.path === pathB).length === nSet);
       reply({ ...real, edit: { exposure: 0.7, crop_left: 0.2 } });
@@ -1778,8 +1884,8 @@
       developState.exposure = 0.9;
       saveDevelop();
       await wait(450);
-      ok("after the open replies, a change is saved", forB("develop_save").length === nSave + 1);
-      const saved = forB("develop_save").pop();
+      ok("after the open replies, a change is saved", devSaves().filter((c) => c.args.path === pathB).length === nSave + 1);
+      const saved = devSaves().filter((c) => c.args.path === pathB).pop();
       ok("...and keeps the crop", saved && saved.args.edit.crop_left === 0.2);
     } catch (e) {
       results.push({ name: "change during open (threw)", pass: false, detail: String((e && e.stack) || e) });
@@ -1820,7 +1926,7 @@
       ok("a change before the picture is ready is not rendered yet", calls("set_params").length === nParams, String(calls("set_params").length - nParams));
       saveDevelop();
       await wait(450);
-      const saved = calls("develop_save").filter((c) => c.args.path === P).pop();
+      const saved = devSaves().filter((c) => c.args.path === P).pop();
       ok("...but it is saved on top of the stored edit (the crop is kept)", !!saved && saved.args.edit.exposure === 0.9 && saved.args.edit.crop_left === 0.25,
         JSON.stringify(saved && saved.args.edit));
 
@@ -1937,17 +2043,12 @@
       const calls = (cmd) => window.__SL_CALLS.filter((c) => c.cmd === cmd);
       const real = CANNED_OPEN_REAL;
       const heldOpens = [];
-      const heldSaves = [];
       Object.defineProperty(CANNED, "open_image", {
         configurable: true,
         enumerable: true,
         get: () => new Promise((resolve) => heldOpens.push(resolve)),
       });
-      Object.defineProperty(CANNED, "develop_save", {
-        configurable: true,
-        enumerable: true,
-        get: () => new Promise((resolve) => heldSaves.push(resolve)),
-      });
+      holdSaves();
       const A = "E:/Photography/race-a.cr3";
       const B = "E:/Photography/race-b.cr3";
       window.__SL_PEEK = (a) => (a.path === A ? { exposure: 0.1 } : null); // A's OLD edit
@@ -1959,7 +2060,7 @@
       saveDevelop();
       const o2 = loadDevelopPhoto(B); // leaves A: its save goes out, and stays out
       await wait(40);
-      ok("leaving A sends its save", calls("develop_save").some((c) => c.args.path === A && c.args.edit.exposure === 0.9));
+      ok("leaving A sends its save", devSaves().some((c) => c.args.path === A && c.args.edit.exposure === 0.9));
       const nA = calls("develop_peek").filter((c) => c.args.path === A).length;
       prefetchEdits([A]); // what prefetchNeighbors does from B
       await wait(40);
@@ -1972,7 +2073,7 @@
         JSON.stringify([developState.exposure, developEditLoaded]));
       heldOpens[2]({ ...real, edit: { exposure: 0.9 } });
       window.__SL_PEEK = (a) => (a.path === A ? { exposure: 0.9 } : null); // the save lands: the store has the new edit
-      heldSaves.forEach((r) => r(null));
+      landSaves();
       await o3;
       ok("the open reply carries A's new edit", developState.exposure === 0.9, String(developState.exposure));
       await wait(20);
@@ -1984,7 +2085,7 @@
       results.push({ name: "step A-B-A during a save (threw)", pass: false, detail: String((e && e.stack) || e) });
     } finally {
       delete window.__SL_PEEK;
-      delete CANNED.develop_save;
+      delete window.__SL_BUS_SILENT["develop.edit.set"];
       Object.defineProperty(CANNED, "open_image", { configurable: true, enumerable: true, writable: true, value: CANNED_OPEN_REAL });
     }
 
@@ -1996,17 +2097,12 @@
     try {
       const calls = (cmd) => window.__SL_CALLS.filter((c) => c.cmd === cmd);
       const heldOpens = [];
-      const heldSaves = [];
       Object.defineProperty(CANNED, "open_image", {
         configurable: true,
         enumerable: true,
         get: () => new Promise((resolve) => heldOpens.push(resolve)),
       });
-      Object.defineProperty(CANNED, "develop_save", {
-        configurable: true,
-        enumerable: true,
-        get: () => new Promise((resolve) => heldSaves.push(resolve)),
-      });
+      holdSaves();
       const A = "E:/Photography/old-a.cr3";
       const B = "E:/Photography/old-b.cr3";
       let stored = { exposure: 0.1 }; // what the store says about A
@@ -2029,7 +2125,7 @@
         String(developState.exposure));
       const nParams = calls("set_params").length;
       stored = { exposure: 0.9 }; // the save lands
-      heldSaves.forEach((r) => r(null));
+      landSaves();
       await o3;
       ok("once the save has landed, A shows its new edit", developState.exposure === 0.9, String(developState.exposure));
       const rendered = calls("set_params").slice(nParams);
@@ -2040,7 +2136,7 @@
       results.push({ name: "old edit in the open reply (threw)", pass: false, detail: String((e && e.stack) || e) });
     } finally {
       delete window.__SL_PEEK;
-      delete CANNED.develop_save;
+      delete window.__SL_BUS_SILENT["develop.edit.set"];
       Object.defineProperty(CANNED, "open_image", { configurable: true, enumerable: true, writable: true, value: CANNED_OPEN_REAL });
     }
 
@@ -2314,7 +2410,7 @@
       Object.defineProperty(CANNED, "open_image", { configurable: true, enumerable: true, writable: true, value: CANNED_OPEN_REAL });
     const pathC = "E:/Photography/c-open-gap.cr3";
     const storedC = { exposure: 0.4, crop_left: 0.25 };
-    const savesFor = (path) => window.__SL_CALLS.filter((c) => c.cmd === "develop_save" && c.args.path === path);
+    const savesFor = (path) => devSaves().filter((c) => c.args.path === path);
     const setsFor = (path) =>
       window.__SL_CALLS.filter((c) => c.cmd === "bus_request" && c.args.topic === "develop.set" && c.args.payload.path === path);
 
@@ -2514,6 +2610,188 @@
       window.render();
     } catch (e) {
       results.push({ name: "already importing (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
+    // --- the background verify of a fresh import (#558): the done card and the row follow it ----
+    // The import's reply says a fresh copy is not verified yet; the verify runs afterwards
+    // and ends with ingest://verified, after which the record is read again.
+    const realImportReply = Object.getOwnPropertyDescriptor(CANNED, "ingest_import");
+    const savedVerifyState = { groups, settings, device, alert: window.alert, scan: CANNED.ingest_scan };
+    try {
+      const alerts = [];
+      window.alert = (m) => alerts.push(String(m));
+      settings = { ...(settings || {}), library_root: "E:/Photography", verify_after_copy: true };
+      device = { root: "D:\\", volume_id: "smoke", label: "Card" };
+      const dest = "E:/Photography/2026/Verify Smoke";
+      const shot = { path: "D:/DCIM/100CANON/_T1A0100.CR3", filename: "_T1A0100.CR3", captured: "2026-10-05 10:00:00", epoch: 1, size: 10, is_raw: true };
+      const rec = (o) => ({ destination: dest, imported_at: "2026-10-24 12:00:00", file_count: 3, verified: false, content_hash: "h", copies: [], ...o });
+      const mk = (key, imported) => ({ key, name: "Verify Smoke", start: shot.captured, end: shot.captured, count: 3, total_bytes: 30, shots: [shot], content_hash: "h", imported, changed_since_import: false });
+      const outcome = (o) => ({ destination: dest, copied: 3, skipped: 0, verified: false, failures: [], warnings: [], ...o });
+      const sel = (key) => `.event[data-key="${key}"]`;
+      const part = (key, what) => document.querySelector(`${sel(key)} ${what}`);
+      const text = (key, what) => (part(key, what) || { textContent: "" }).textContent;
+      const imports = () => window.__SL_CALLS.filter((c) => c.cmd === "ingest_import");
+      const replyWith = (reply) => Object.defineProperty(CANNED, "ingest_import", { configurable: true, enumerable: true, get: () => reply });
+      // The catalog as the next re-read returns it: this event, with this record.
+      const scanGives = (g, imported) => (CANNED.ingest_scan = [{ ...g, imported }]);
+      const emitVerified = (key, o) => window.__SL_EMIT("ingest://verified", { key, destination: dest, ok: true, checked: 3, bad: [], moved: [], ...o });
+      // Press Import on a new event and let the reply land.
+      const freshImport = async (key, reply) => {
+        const g = mk(key, null);
+        groups = [g];
+        window.render();
+        replyWith(reply);
+        part(key, '[data-act="import"]').click();
+        await wait(30);
+        return g;
+      };
+
+      // A clean import, the setting on: copied, and the verify still to come.
+      const K1 = "smoke|vf|1";
+      const g1 = await freshImport(K1, { outcome: outcome({}), record: rec({}) });
+      ok("a clean fresh import says Copied, not problems", text(K1, ".done-card b") === "Copied", text(K1, ".done-card"));
+      ok("...and that the verify is on file 1 of 3", /verifying file 1 of 3/.test(text(K1, ".done-card")), text(K1, ".done-card"));
+      ok("...with no Delete from card yet", !part(K1, '[data-done="delete"]'));
+      window.__SL_EMIT("ingest://verify-progress", { key: K1, destination: dest, done: 1, total: 3, current: "_T1A0101.CR3" });
+      ok("the verify's progress moves the line", /verifying file 2 of 3/.test(text(K1, ".done-card")), text(K1, ".done-card"));
+      const doneBtn = part(K1, '[data-done="done"]');
+      window.__SL_EMIT("ingest://verify-progress", { key: K1, destination: dest, done: 2, total: 3, current: "_T1A0102.CR3" });
+      ok("...and the card is not rebuilt as it moves (a click in progress is not lost)", part(K1, '[data-done="done"]') === doneBtn);
+      window.__SL_EMIT("ingest://verify-progress", { key: K1, destination: "F:/Backup/Other", done: 0, total: 9, current: "x" });
+      ok("a verify of another folder (an extra copy) does not move this card's line", /verifying file 3 of 3/.test(text(K1, ".done-card")), text(K1, ".done-card"));
+      doneBtn.click();
+      ok("the row of an event being verified says so", /Copied, verifying…/.test(text(K1, ".event-meta")), text(K1, ".event-meta"));
+      ok("...and does not offer Verify (it is running)", !part(K1, '[data-act="verify"]'));
+
+      // The verify ends clean and the record is marked: the card and the row follow.
+      scanGives(g1, rec({ verified: true }));
+      const scans0 = window.__SL_CALLS.filter((c) => c.cmd === "ingest_scan").length;
+      emitVerified(K1, {});
+      await wait(30);
+      ok("a verified event re-reads the record", window.__SL_CALLS.filter((c) => c.cmd === "ingest_scan").length === scans0 + 1);
+      ok("...and the row says Imported & verified", /Imported & verified/.test(text(K1, ".event-meta")), text(K1, ".event-meta"));
+      ok("...with no Verify button", !part(K1, '[data-act="verify"]'));
+      window.__SL_CONFIRM_ANSWER = false;
+      window.__SL_CONFIRMS = [];
+      part(K1, '[data-act="delete"]').click();
+      await wait(20);
+      ok("...and its Delete from card is not refused by the old record", window.__SL_CONFIRMS.length === 1 && alerts.length === 0, JSON.stringify([window.__SL_CONFIRMS.length, alerts]));
+      window.__SL_CONFIRM_ANSWER = undefined;
+
+      // The same on the done card, which is still on screen when the verify ends.
+      const K1b = "smoke|vf|1b";
+      const g1b = await freshImport(K1b, { outcome: outcome({}), record: rec({}) });
+      scanGives(g1b, rec({ verified: true }));
+      emitVerified(K1b, {});
+      await wait(30);
+      ok("the done card says Imported and verified once the record says so", text(K1b, ".done-card b") === "Imported and verified", text(K1b, ".done-card"));
+      ok("...offers Delete from card", !!part(K1b, '[data-done="delete"]'));
+      ok("...and no longer says it is verifying", !/verifying/.test(text(K1b, ".done-card")), text(K1b, ".done-card"));
+
+      // A copy that is not what came off the card.
+      const K2 = "smoke|vf|2";
+      const g2 = await freshImport(K2, { outcome: outcome({}), record: rec({}) });
+      scanGives(g2, rec({ verified: false }));
+      emitVerified(K2, { ok: false, bad: [`${dest}/_T1A0102.CR3`, `${dest}/_T1A0103.CR3`] });
+      await wait(30);
+      ok("bad copies make it Imported with problems", text(K2, ".done-card b") === "Imported with problems", text(K2, ".done-card"));
+      ok("...name them and how many", /2 copies failed verification: _T1A0102\.CR3, _T1A0103\.CR3/.test(text(K2, ".done-card")), text(K2, ".done-card"));
+      ok("...offer Copy again, not Delete from card", !!part(K2, '[data-done="again"]') && !part(K2, '[data-done="delete"]'));
+      const againTitle = part(K2, '[data-done="again"]')?.title || "";
+      ok("...and say Copy again writes a numbered copy of a file that differs", /-2|numbered/.test(againTitle), againTitle);
+      ok("the row of an event with bad copies says NOT verified and offers Verify", /Imported, NOT verified/.test(text(K2, ".event-meta")) && !!part(K2, '[data-act="verify"]'), text(K2, ".event-meta"));
+      const n2 = imports().length;
+      part(K2, '[data-done="again"]')?.click();
+      await wait(20);
+      const again = imports().slice(n2).pop();
+      ok("Copy again imports into the same folder (the finish path)", !!again && again.args.overrideDest === dest && again.args.extraCopy === false, JSON.stringify(again && again.args));
+      ok("...and its card is verifying again, not showing the earlier bad copies", /verifying file 1 of 3/.test(text(K2, ".done-card")) && !/failed verification/.test(text(K2, ".done-card")), text(K2, ".done-card"));
+
+      // The verify read nothing: not verified, and the card does not say it is.
+      const K3 = "smoke|vf|3";
+      const g3 = await freshImport(K3, { outcome: outcome({}), record: rec({}) });
+      scanGives(g3, rec({ verified: false }));
+      emitVerified(K3, { ok: true, checked: 0, moved: [`${dest}/a.CR3`, `${dest}/b.CR3`, `${dest}/c.CR3`] });
+      await wait(30);
+      ok("a verify that read nothing does not show verified", !/Imported and verified/.test(text(K3, ".done-card")) && !part(K3, '[data-done="delete"]'), text(K3, ".done-card"));
+      ok("...and says the copies moved away and were not checked", /3 moved or removed since the copy, not checked/.test(text(K3, ".done-card")), text(K3, ".done-card"));
+
+      // A file on the card that is itself broken: shown as a warning, three and a count.
+      const K4 = "smoke|vf|4";
+      const warnings = ["a.CR3: the file on the card is itself broken (empty); copied as it is", "b.CR3: w2", "c.CR3: w3", "d.CR3: w4", "e.CR3: w5"];
+      await freshImport(K4, { outcome: outcome({ warnings }), record: rec({}) });
+      const card4 = text(K4, ".done-card");
+      ok("warnings show on the done card: the first three", warnings.slice(0, 3).every((w) => card4.includes(w)) && !card4.includes("d.CR3"), card4);
+      ok("...then how many more", /and 2 more/.test(card4), card4);
+
+      // A file that failed to copy.
+      const K5 = "smoke|vf|5";
+      await freshImport(K5, { outcome: outcome({ copied: 2, failures: ["_T1A0104.CR3: no free name left for this photo"] }), record: rec({ file_count: 2 }) });
+      ok("a failed file makes it Imported with problems and names it", text(K5, ".done-card b") === "Imported with problems" && /no free name left/.test(text(K5, ".done-card")), text(K5, ".done-card"));
+      ok("...with no Delete from card", !part(K5, '[data-done="delete"]'));
+
+      // The setting off: nothing will verify, and the card does not say it will.
+      settings.verify_after_copy = false;
+      const K6 = "smoke|vf|6";
+      await freshImport(K6, { outcome: outcome({}), record: rec({}) });
+      ok("with the setting off a clean import says Copied, without a verifying line", text(K6, ".done-card b") === "Copied" && !/verifying/.test(text(K6, ".done-card")), text(K6, ".done-card"));
+      settings.verify_after_copy = true;
+
+      // Everything was already there and compared with the card: verified at once.
+      const K7 = "smoke|vf|7";
+      await freshImport(K7, { outcome: outcome({ copied: 0, skipped: 3, verified: true }), record: rec({ verified: true }) });
+      ok("an import that found every file already there is Imported and verified, with Delete from card", text(K7, ".done-card b") === "Imported and verified" && !!part(K7, '[data-done="delete"]'), text(K7, ".done-card"));
+
+      // The verify ends before the import's reply is handled: the record it marked is newer.
+      const K8 = "smoke|vf|8";
+      const g8 = mk(K8, null);
+      groups = [g8];
+      window.render();
+      let release;
+      replyWith(new Promise((r) => (release = r)));
+      part(K8, '[data-act="import"]').click();
+      await wait(10);
+      scanGives(g8, rec({ verified: true }));
+      emitVerified(K8, {});
+      await wait(30);
+      release({ outcome: outcome({}), record: rec({ verified: false }) });
+      await wait(30);
+      ok("a verify that ends before the import's reply still shows verified", text(K8, ".done-card b") === "Imported and verified" && !!part(K8, '[data-done="delete"]'), text(K8, ".done-card"));
+
+      // An extra copy never changes the record, so its card follows its own verify.
+      const K9 = "smoke|vf|9";
+      const g9 = await freshImport(K9, { outcome: outcome({}), record: rec({}) });
+      showDone(g9, part(K9, ""), outcome({ destination: "F:/Backup/Shoot" }), true);
+      window.__SL_EMIT("ingest://verified", { key: K9, destination: "F:/Backup/Shoot", ok: true, checked: 3, bad: [], moved: [] });
+      await wait(30);
+      ok("an extra copy's card follows its own verify but never offers Delete from card", text(K9, ".done-card b") === "Imported and verified" && !part(K9, '[data-done="delete"]'), text(K9, ".done-card"));
+
+      // A finished import nobody verified (setting off, the app closed, a held verify): a way back.
+      const K10 = "smoke|vf|10";
+      groups = [mk(K10, rec({ verified: false }))];
+      window.render();
+      ok("a finished, complete, unverified record says NOT verified and offers Verify", /Imported, NOT verified/.test(text(K10, ".event-meta")) && !!part(K10, '[data-act="verify"]'), text(K10, ".event-meta"));
+      ok("...and is not called unfinished", !/didn't finish/.test(text(K10, ".actions")) && !part(K10, '[data-act="finish"]'));
+      const n10 = imports().length;
+      part(K10, '[data-act="verify"]')?.click();
+      await wait(20);
+      const verifyCall = imports().slice(n10).pop();
+      ok("Verify imports into the same folder, so every file is compared and none copied twice", !!verifyCall && verifyCall.args.overrideDest === dest && verifyCall.args.extraCopy === false, JSON.stringify(verifyCall && verifyCall.args));
+      groups = [mk("smoke|vf|11", rec({ verified: true }))];
+      window.render();
+      ok("a verified record offers no Verify", !part("smoke|vf|11", '[data-act="verify"]') && /Imported & verified/.test(text("smoke|vf|11", ".event-meta")));
+    } catch (e) {
+      results.push({ name: "the background verify (threw)", pass: false, detail: String((e && e.stack) || e) });
+    } finally {
+      if (realImportReply) Object.defineProperty(CANNED, "ingest_import", realImportReply);
+      else delete CANNED.ingest_import;
+      CANNED.ingest_scan = savedVerifyState.scan;
+      window.alert = savedVerifyState.alert;
+      window.__SL_CONFIRM_ANSWER = undefined;
+      settings = savedVerifyState.settings;
+      device = savedVerifyState.device;
+      groups = savedVerifyState.groups;
+      window.render();
     }
 
     // --- questions that guard deletes really ask, and default to no --------
@@ -2822,7 +3100,7 @@
       await timed;
       await new Promise((r) => setTimeout(r, 120));
       const mine = window.__SL_CALLS.slice(tn1);
-      const treq = mine.find((c) => c.cmd === "bus_request");
+      const treq = mine.find((c) => c.cmd === "bus_request" && c.args.topic === "test/echo");
       ok("a timed request carries initiated and sent stamps in unix seconds",
         !!treq && treq.args.initiatedAt > 1e9 && treq.args.sentAt >= treq.args.initiatedAt + 0.2, JSON.stringify(treq && treq.args));
       const rep = mine.find((c) => c.cmd === "timing_report");
@@ -2844,7 +3122,7 @@
       window.dispatchEvent(new KeyboardEvent("keydown", { key: "F24" }));
       await new Promise((r) => setTimeout(r, 40));
       await Bus.request("test/echo", { x: 4 });
-      const kreq = window.__SL_CALLS.slice(tn3).find((c) => c.cmd === "bus_request");
+      const kreq = window.__SL_CALLS.slice(tn3).find((c) => c.cmd === "bus_request" && c.args.topic === "test/echo");
       ok("a request right after a key press is initiated at the key press",
         !!kreq && kreq.args.initiatedAt >= keyAt && kreq.args.initiatedAt < keyAt + 0.03 && kreq.args.sentAt - kreq.args.initiatedAt >= 0.03,
         JSON.stringify(kreq && kreq.args) + " keyAt=" + keyAt);
@@ -2884,8 +3162,8 @@
       ok("...and the id is a UUID", /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(lateReq && lateReq.args.id), lateReq && lateReq.args.id);
       const n2 = window.__SL_CALLS.length;
       window.__SL_EMIT("bus://message", { topic: "test/silent/done", reply_to: lateReq.args.id, payload: null, origin: "backend" });
-      const logged = window.__SL_CALLS.slice(n2).find((c) => c.cmd === "log_ui");
-      ok("a reply after the give-up is logged", !!logged && /late reply/.test(logged.args.msg), JSON.stringify(logged && logged.args));
+      const logged = window.__SL_CALLS.slice(n2).find((c) => c.cmd === "bus_request" && c.args.topic === "ui.log.add");
+      ok("a reply after the give-up is logged", !!logged && /late reply/.test(logged.args.payload.msg), JSON.stringify(logged && logged.args));
       window.__SL_BUS_FAIL = {};
       window.__SL_BUS_SILENT = {};
     } catch (e) {

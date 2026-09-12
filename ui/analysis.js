@@ -195,7 +195,7 @@ function stepAnalysis(delta) {
   const next = developContext.index + delta;
   if (next < 0 || next >= developContext.frames.length) return;
   developContext.index = next;
-  invoke("record_recent_photo", { path: developContext.frames[next].path }).catch(() => {});
+  Bus.send("recent.photo.add", { path: developContext.frames[next].path });
   renderAnalysis();
 }
 

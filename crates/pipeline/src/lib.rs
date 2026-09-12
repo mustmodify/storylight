@@ -1916,9 +1916,9 @@ impl Viewport {
                 // wgpu frees a dropped texture only once it has retired the
                 // submissions that used it. A non-blocking poll retires the
                 // finished ones, so the old window is usually gone before the
-                // new one is made. Not a wait: this is the window thread
-                // (CONTRIBUTING 6b), and if the last frame is still on the GPU
-                // the old window outlives it by that frame.
+                // new one is made. Not a wait: a stall here holds up the render
+                // thread's next frame (CONTRIBUTING 6b), and if the last frame
+                // is still on the GPU the old window outlives it by that frame.
                 let _ = self.device.poll(wgpu::PollType::Poll);
             }
             // The cap counts the window once, so it — and noise reduction
@@ -3054,14 +3054,14 @@ pub fn crop_to_visible_frame(raw: &mut rawler::RawImage) {
 /// The (red, green, blue) of the 2x2 quad whose top-left is (`qx`, `qy`) in a plane
 /// `stride` wide: red and blue at the quad offsets, green the mean of the other
 /// two, each pixel first mapped through `norm`.
-fn quad_rgb_with(
-    data: &[u16],
+fn quad_rgb_with<T: Copy>(
+    data: &[T],
     stride: usize,
     qx: usize,
     qy: usize,
     r_off: (usize, usize),
     b_off: (usize, usize),
-    norm: impl Fn(u16) -> f32,
+    norm: impl Fn(T) -> f32,
 ) -> [f32; 3] {
     let px = |dx: usize, dy: usize| norm(data[(qy + dy) * stride + qx + dx]);
     let mut gsum = 0.0f32;
@@ -3126,16 +3126,9 @@ pub fn demosaic_half_with(
 ) -> Result<(Vec<f32>, u32, u32)> {
     use rawler::RawImageData;
 
-    // Borrow the integer data (the common case) instead of cloning ~90MB of
-    // sensor data per open; only float raws (rare) pay for a conversion.
-    let converted: Vec<u16>;
-    let data: &[u16] = match &raw.data {
-        RawImageData::Integer(d) => &d[..],
-        RawImageData::Float(d) => {
-            converted = d.iter().map(|f| *f as u16).collect();
-            &converted[..]
-        }
-    };
+    // The plane as it is: integer (the common case) or float (an HDR merge's
+    // output, in units of the white level, with values above 1.0 its headroom).
+    // Neither is copied.
 
     // The picture, not the whole sensor (#219): read through the visible rectangle
     // without copying, with the colour pattern shifted to its origin. A raw already
@@ -3171,19 +3164,28 @@ pub fn demosaic_half_with(
     );
 
     let mut out = vec![0f32; (w * h * 3) as usize];
-    let norm = |v: u16| ((v as f32 - black) / range).max(0.0);
+    let norm = |v: f32| ((v - black) / range).max(0.0);
 
     for y in 0..h as usize {
         for x in 0..w as usize {
             // The two greens are the other two positions of the quad.
-            let [r, gval, b] = quad_rgb_with(data, full_w, ox + x * 2, oy + y * 2, r_off, b_off, norm);
+            let [r, gval, b] = match &raw.data {
+                RawImageData::Integer(d) => quad_rgb_with(d, full_w, ox + x * 2, oy + y * 2, r_off, b_off, |v| norm(v as f32)),
+                RawImageData::Float(d) => quad_rgb_with(d, full_w, ox + x * 2, oy + y * 2, r_off, b_off, norm),
+            };
 
             // White balance, highlight reconstruction, then the camera profile.
             // No clamp: the working buffer is f32 and the display/histogram
             // stages clamp for themselves, so clipping here would permanently
             // discard out-of-gamut saturated colour (and skew the histogram).
+            // A float raw has no clipped sensor values to reconstruct: above 1.0
+            // is recovered headroom, kept as it is.
             let i = (y * w as usize + x) * 3;
-            let cam = reconstruct_highlights([r * wr, gval * wg, b * wb_], [r, gval, b]);
+            let cam = if matches!(raw.data, RawImageData::Float(_)) {
+                [r * wr, gval * wg, b * wb_]
+            } else {
+                reconstruct_highlights([r * wr, gval * wg, b * wb_], [r, gval, b])
+            };
             let srgb = profile.apply(cam);
             out[i] = srgb[0];
             out[i + 1] = srgb[1];
@@ -5046,7 +5048,7 @@ mod tests {
     }
 
     /// How long one denoise rebuild takes on the largest window it can get
-    /// (DETAIL_MAX_PX). It is submitted from the window thread when a noise
+    /// (DETAIL_MAX_PX). It is submitted from the render thread when a noise
     /// slider moves, so its GPU time has to stay short.
     /// `cargo test -p storylight-pipeline --lib denoise_pass_timing -- --ignored --nocapture`
     #[test]
@@ -6146,5 +6148,59 @@ mod geometry_tests {
         assert_eq!(compose_quarter_turns(7, 1), 4);
         assert_eq!(compose_quarter_turns(4, 1), 5);
         assert_eq!(compose_quarter_turns(5, 1), 2);
+    }
+}
+
+#[cfg(test)]
+mod float_raw_tests {
+    use super::*;
+    use rawler::RawImageData;
+
+    /// A 4x4 RGGB raw with the given plane and white level, black 0.
+    fn raw_of(data: RawImageData, white: u32) -> rawler::RawImage {
+        use rawler::decoders::Camera;
+        use rawler::pixarray::PixU16;
+        use rawler::rawimage::{RawPhotometricInterpretation, WhiteLevel};
+        let mut raw = rawler::RawImage::new(
+            Camera::default(),
+            PixU16::new_with(vec![0; 16], 4, 4),
+            1,
+            [2.0, 1.0, 1.5, f32::NAN],
+            RawPhotometricInterpretation::BlackIsZero,
+            None,
+            Some(WhiteLevel::new(vec![white])),
+            false,
+        );
+        raw.camera.cfa = rawler::CFA::new("RGGB");
+        raw.data = data;
+        raw
+    }
+
+    fn passthrough() -> color::ColorProfile {
+        color::ColorProfile { name: "test".into(), cam_to_srgb: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]], look: None }
+    }
+
+    /// The CPU path reads a float raw as what it is (HDR WP3): the same picture as
+    /// the integer plane it was made from, not the plane truncated to whole numbers.
+    #[test]
+    fn a_float_raw_demosaics_like_the_integer_raw_it_was_made_from() {
+        let ints: Vec<u16> = (0..16).map(|i| 200 + 40 * i as u16).collect();
+        let floats: Vec<f32> = ints.iter().map(|v| *v as f32 / 1000.0).collect();
+        let (a, ..) = demosaic_half_with(&raw_of(RawImageData::Integer(ints), 1000), &passthrough()).unwrap();
+        let (b, w, h) = demosaic_half_with(&raw_of(RawImageData::Float(floats), 1), &passthrough()).unwrap();
+        assert_eq!((w, h), (2, 2));
+        for (x, y) in a.iter().zip(&b) {
+            assert!((x - y).abs() < 1e-5, "{a:?} vs {b:?}");
+        }
+    }
+
+    /// Values above the white point are the recovered headroom of a merge: they
+    /// stay as they are, and are not treated as clipped sensor values.
+    #[test]
+    fn a_float_raw_keeps_the_values_above_one() {
+        let (out, ..) = demosaic_half_with(&raw_of(RawImageData::Float(vec![3.0; 16]), 1), &passthrough()).unwrap();
+        // White balance (2.0, 1.0, 1.5) on a flat 3.0: green stays 3.0.
+        assert!((out[1] - 3.0).abs() < 1e-5, "green {out:?}");
+        assert!((out[0] - 6.0).abs() < 1e-5, "red {out:?}");
     }
 }

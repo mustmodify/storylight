@@ -17,6 +17,7 @@ mod library_cmds;
 mod render;
 mod tasks;
 mod timing;
+mod ui_writes;
 #[cfg(test)]
 mod sync_commands;
 #[cfg(test)]
@@ -953,27 +954,9 @@ async fn histogram(app: tauri::AppHandle) -> Result<HistogramResult, String> {
     Ok(HistogramResult { r: h.r.to_vec(), g: h.g.to_vec(), b: h.b.to_vec(), luma: h.luma.to_vec() })
 }
 
-/// Persist a develop edit for one photo (fired by the UI on slider release,
-/// debounced). Rendering already happened via `set_params`; this is storage
-/// only — and it queues the XMP sidecar refresh via the xmp_dirty flag.
-#[tauri::command]
-fn develop_save(
-    cat: tauri::State<'_, CatalogState>,
-    path: String,
-    edit: DevelopEdit,
-) -> Result<(), String> {
-    let json = serde_json::to_string(&edit).map_err(|e| e.to_string())?;
-    cat.0.develop_set(&path, &json).map_err(|e| e.to_string())?;
-    bus_bridge::publish("develop.saved", serde_json::json!({ "path": path }));
-    Ok(())
-}
-
-/// A UI action or error forwarded from the WebView, written under the `ui`
-/// bucket. Fire-and-forget from the frontend's `slog()` helper.
-#[tauri::command]
-fn log_ui(level: String, msg: String) {
-    applog::ui_line(&level, &msg);
-}
+// Saving a develop edit (`develop.edit.set`), the UI's log lines (`ui.log.add`),
+// the key bindings, the UI's location and the recent lists are requests now:
+// @app/src-tauri/src/ui_writes.rs.
 
 /// Is Lightroom Classic running right now?
 ///
@@ -1197,11 +1180,6 @@ fn keymap_get(cat: tauri::State<'_, CatalogState>) -> Result<Option<String>, Str
     cat.0.meta_get("keymap").map_err(|e| e.to_string())
 }
 
-#[tauri::command]
-fn keymap_set(cat: tauri::State<'_, CatalogState>, json: String) -> Result<(), String> {
-    cat.0.meta_set("keymap", &json).map_err(|e| e.to_string())
-}
-
 /// Dev mode's settings for Settings > Advanced, with the folders they resolve
 /// to (or why they don't). Runs git once, so off the window's thread.
 #[tauri::command(async)]
@@ -1256,11 +1234,6 @@ async fn dev_overview(
 #[tauri::command(async)]
 fn ui_location_get(cat: tauri::State<'_, CatalogState>) -> Result<Option<String>, String> {
     cat.0.meta_get("ui_location").map_err(|e| e.to_string())
-}
-
-#[tauri::command]
-fn ui_location_set(cat: tauri::State<'_, CatalogState>, json: String) -> Result<(), String> {
-    cat.0.meta_set("ui_location", &json).map_err(|e| e.to_string())
 }
 
 /// Every registered background task, for the tasks button/panel.
@@ -1644,6 +1617,7 @@ fn main() {
                 // Changes to the user's data are requests with one receiver
                 // each; register them before anything can send one.
                 commands::init(catalog.clone());
+                ui_writes::init(catalog.clone());
                 // Command timing (dev mode only): the collector and the bus sink.
                 timing::init();
                 timing::configure(&devtools::settings(&catalog));
@@ -1676,8 +1650,6 @@ fn main() {
             set_window_title,
             set_viewport_cursor,
             histogram,
-            develop_save,
-            log_ui,
             startup_error,
             quit_app,
             build_info,
@@ -1687,12 +1659,10 @@ fn main() {
             claude_code_setup,
             command_list,
             keymap_get,
-            keymap_set,
             dev_settings_get,
             dev_settings_save,
             dev_overview,
             ui_location_get,
-            ui_location_set,
             tasks_list,
             bus_bridge::bus_publish,
             bus_bridge::bus_request,
@@ -1702,9 +1672,7 @@ fn main() {
             timing::dev_timings_export,
             ingest_cmds::ingest_devices,
             ingest_cmds::ingest_settings,
-            ingest_cmds::ingest_save_settings,
             ingest_cmds::ingest_scan,
-            ingest_cmds::ingest_set_name,
             ingest_cmds::ingest_merge,
             ingest_cmds::ingest_unmerge,
             ingest_cmds::ingest_split,
@@ -1726,8 +1694,6 @@ fn main() {
             library_cmds::library_brackets,
             library_cmds::home_data,
             library_cmds::collection_image_counts,
-            library_cmds::record_recent_collection,
-            library_cmds::record_recent_photo,
             library_cmds::library_quality,
             library_cmds::library_exif,
             library_cmds::library_image_stats,

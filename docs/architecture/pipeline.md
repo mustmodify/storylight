@@ -373,7 +373,7 @@ correctly at any zoom yet).
   `a_refused_window_is_none_not_a_panic`,
   `only_a_bayer_mosaic_is_demosaiced_at_full_resolution`,
   `display_pipeline_matches_its_bind_layout`. Not tested: `sample_raw`'s rect
-  mapping in a real render, or the window being built on the window thread
+  mapping in a real render, or the window being built on the render thread
   (TODO #166).
 
 The CPU `demosaic_half` remains `pub` because `slcli` reuses it for

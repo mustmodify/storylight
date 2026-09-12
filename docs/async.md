@@ -301,8 +301,9 @@ pause pipe was a stopgap for.
   broadcast of where it is, for the wanted list's decodes, no reply; the latest
   supersedes. **Still direct Tauri commands, not requests:** the grouping scan
   (`library_scan_progress` carries its progress), `library_recycle_file`,
-  `ingest_import`, `library_add_collection` and the `develop_save` live save; they
-  announce afterwards. All milestone transitions: one message per user gesture (a
+  `ingest_import` and `library_add_collection`; they
+  announce afterwards. (The `develop_save` live save is the `develop.edit.set`
+  request now.) All milestone transitions: one message per user gesture (a
   whole rubber-band flag is one `photo.flag.set`), never per-frame; the ~12 fps
   progress firehose stays on its own dedicated `library://scan-progress` event.
   Topics are `/`- or `.`-delimited and hierarchical; a subscriber takes a family

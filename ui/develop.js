@@ -1790,8 +1790,8 @@ function saveDevelop() {
   saveTimer = setTimeout(() => {
     saveTimer = null;
     if (!developEditLoaded || path !== currentDevelopPath) return;
-    trackWrite(path, invoke("develop_save", { path, edit: { ...developState } })).catch((e) =>
-      slog(`develop_save failed: ${e}`, "warn")
+    trackWrite(path, Bus.request("develop.edit.set", { path, edit: { ...developState } })).catch((e) =>
+      slog(`develop.edit.set failed: ${e}`, "warn")
     );
   }, 400);
 }
@@ -1810,7 +1810,7 @@ function flushDevelopSave() {
   clearTimeout(saveTimer);
   saveTimer = null;
   if (currentDevelopPath && developEditLoaded) {
-    trackWrite(currentDevelopPath, invoke("develop_save", { path: currentDevelopPath, edit: { ...developState } })).catch(() => {});
+    trackWrite(currentDevelopPath, Bus.request("develop.edit.set", { path: currentDevelopPath, edit: { ...developState } })).catch(() => {});
   }
 }
 

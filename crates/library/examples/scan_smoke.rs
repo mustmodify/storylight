@@ -39,6 +39,37 @@ fn main() {
         t.elapsed().as_secs_f64()
     );
 
+    // HDR WP2: how the brackets landed.
+    let all: Vec<storylight_library::Frame> = groupings.iter().flat_map(|g| g.frames.iter().cloned()).collect();
+    let tags = storylight_library::brackets::detect(
+        &storylight_library::brackets::shots_of_frames(&all),
+        storylight_library::brackets::WINDOW_SECS,
+        storylight_library::brackets::MIN_SPAN_EV,
+    );
+    let mut homes: std::collections::BTreeMap<&str, std::collections::BTreeSet<usize>> = Default::default();
+    for (gi, g) in groupings.iter().enumerate() {
+        for f in &g.frames {
+            if let Some(tag) = tags.get(&f.filename).filter(|t| !t.id.is_empty()) {
+                homes.entry(tag.id.as_str()).or_default().insert(gi);
+            }
+        }
+    }
+    let split = homes.values().filter(|h| h.len() > 1).count();
+    let units = |g: &storylight_library::Grouping| {
+        let ids: std::collections::BTreeSet<&str> =
+            g.frames.iter().filter_map(|f| tags.get(&f.filename)).filter(|t| !t.id.is_empty()).map(|t| t.id.as_str()).collect();
+        ids.len() + g.frames.iter().filter(|f| tags.get(&f.filename).is_none_or(|t| t.id.is_empty())).count()
+    };
+    let no_ev = all.iter().filter(|f| f.raw && f.ev.is_none()).count();
+    println!(
+        "brackets: {} found, {} split across stacks; biggest stack {} pictures; {} raws without an EV; {:.1} ms/frame",
+        homes.len(),
+        split,
+        groupings.iter().map(units).max().unwrap_or(0),
+        no_ev,
+        t.elapsed().as_secs_f64() * 1000.0 / total.max(1) as f64
+    );
+
     let Some((a, b)) = pair else { return };
     println!(
         "\nthresholds: gap_secs={} max_distance={} pass-2 reach={} s ({:.1} min)",
