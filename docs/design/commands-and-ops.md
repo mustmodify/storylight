@@ -1,6 +1,6 @@
 # Commands and Ops: one list of actions, one vocabulary of changes, undo by inverse
 
-**Status:** v1.12 (2026-09-12; v1.11 plus §6 "as built": B1 landed ec4b41e with the topic rename, flag values and the fact split moved to B4, `Run::Ops` through `execute` is B6), planner, for the
+**Status:** v1.13 (2026-09-12; item 94: pile.set and pile.reset keep replying with the groupings until #45; v1.12, 2026-09-12; v1.11 plus §6 "as built": B1 landed ec4b41e with the topic rename, flag values and the fact split moved to B4, `Run::Ops` through `execute` is B6), planner, for the
 Code Reviewer and then a builder. JW decided to do this on 2026-09-05 ("love it. Let's do it") after the LightCraft
 comparison (@docs/design/lightcraft-comparison.md §12). Whatever UI comes
 later (a palette, a menu) reads the registry as it is; nothing here is
@@ -483,7 +483,13 @@ send-and-wait at all". Answer: not inside the app.
   FIFO, so P then X on one photo lands in that order.
 - **State that a reply used to carry comes from the fact.** `pile.set`
   today returns the new piles to its caller; after this, `pile.changed`
-  carries them and the caller reads them from the fact.
+  carries them and the caller reads them from the fact. **Deferred (JW,
+  item 94, 2026-09-12: "ok with your recommendation: keeping pile edits
+  waiting for now, and doing #45 first"):** `pile.set` and `pile.reset`
+  stay commands that return the new groupings to their sender and the UI
+  keeps awaiting them; they convert to send-and-forget later, once the
+  facts carry the groupings and #45 (batched background catalog writes) has
+  made the wait short. #554 measures that wait first.
 - **Failure must still reach the sender**, or an optimistic paint lies
   forever. The sender subscribes to the outcome for *its own message id*
   before sending (`Bus.onOutcome(id, cb)` in JS: fires once on the

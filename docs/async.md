@@ -246,7 +246,7 @@ interface, in `app/src-tauri/src/tasks.rs`:
   (the old `THUMB_GEN_SEM`, now named by its resource).
 
 `Resource`/`Class` are recorded on every task and shown in the panel, and
-`run_job` also feeds them to the throttle (`tasks::throttle_for`, built with the
+`run_job` also feeds them to the throttle (`tasks::throttle_for_job`, built with the
 bus — see "Throttling" below) with no call-site changes. What is
 deliberately **not** here yet (the scheduler pass — design §7, `TODO.md`
 #45–#46, held until a real collection cycle): the AIMD cap and per-resource
@@ -281,25 +281,32 @@ pause pipe was a stopgap for.
   not a poll loop), delivers off the publisher's thread, so a slow subscriber
   never stalls an action and a callback may itself publish with no re-entrant
   deadlock.
-- **Producers.** The grouping scan publishes its lifecycle (`scan/start`,
-  `scan/paused`, `scan/resumed`, `scan/done`, `scan/failed`), the task registry
-  publishes `task/started`, `task/progress` (at most four per task, one per
-  20 % step) and `task/{done,error}`, and the library actions
-  publish their completion. **These are announcements after a direct call, not
-  messaging** — the action itself is still a Tauri command that does the work.
-  The exception, since 2026-08-23, is flags: `photo.flag.set` is a *request* handled
-  by one receiver, which publishes the `photo.flag.changed` fact and records undo
-  (@docs/design/messaging.md); the rest move the same way. The announcements:
-  `pile/updated`, `pile/named`,
-  `pile/merged`, `pile/split`, `pile/created`, `pile/dissolved`, `pile.reset`,
-  `collection.cover.changed`, `file/recycled`, and `develop.saved`. (`attention/set` goes
-  the other way: the UI's broadcast of where it is, for the wanted list's
-  decodes, no reply; the latest supersedes.) All milestone
-  transitions — one message per user gesture (a whole rubber-band flag is one
-  `photo.flag.set`), never per-frame; the ~12 fps progress firehose stays on its own
-  dedicated `library://scan-progress` event. Topics are `/`-delimited and
-  hierarchical; a subscriber takes a family by prefix (`scan/`) or one topic
-  exactly.
+- **Producers.** Two kinds of traffic share the bus.
+  **Requests** (work that must happen, one receiver each, never dropped;
+  the UI does not wait for the reply, except for `pile.set` and `pile.reset`,
+  whose reply carries the groupings (CONTRIBUTING 6b)): the nine commands in
+  `app/src-tauri/src/commands/mod.rs`, whose ids are the topics:
+  `photo.flag.set`, `pile.set`, `pile.name.set`, `pile.order.set`, `pile.reset`,
+  `pile.cover.set`, `develop.set`, `history.undo` and `history.redo`. Each
+  receiver makes the change, records it for undo and publishes the fact
+  (@docs/design/messaging.md).
+  **Facts** (announcements, best effort, any number of listeners): the changes
+  those requests made (`photo.flag.changed`, `pile.added`, `pile.changed`,
+  `pile.removed`, `collection.cover.changed`, `develop.changed`), the grouping
+  scan's lifecycle (`scan/start`, `scan/paused`, `scan/resumed`, `scan/done`,
+  `scan/failed`), the task registry (`task/started`, `task/progress`, at most four
+  per task, one per 20 % step, and `task/{done,error}`), `develop.saved` (the live
+  save), `file/recycled`, `quality/ranked`, `quality/stale`, `analysis/raw-blown`,
+  `health/sample` and `bus/warning`. `attention/set` goes the other way: the UI's
+  broadcast of where it is, for the wanted list's decodes, no reply; the latest
+  supersedes. **Still direct Tauri commands, not requests:** the grouping scan
+  (`library_scan_progress` carries its progress), `library_recycle_file`,
+  `ingest_import`, `library_add_collection` and the `develop_save` live save; they
+  announce afterwards. All milestone transitions: one message per user gesture (a
+  whole rubber-band flag is one `photo.flag.set`), never per-frame; the ~12 fps
+  progress firehose stays on its own dedicated `library://scan-progress` event.
+  Topics are `/`- or `.`-delimited and hierarchical; a subscriber takes a family
+  by prefix (`scan/`) or one topic exactly.
 - **Health on the bus.** A monitor **service** (`app/src-tauri/src/health.rs`)
   samples `crates/metrics` every ~1.5 s and publishes `health/sample` on the bus
   whenever the whole-machine band changes (teal = A / green / yellow / orange /
@@ -308,7 +315,7 @@ pause pipe was a stopgap for.
   of "what's happening" without flooding. It also parks the latest sample behind
   `health::latest()`, the cheap read the throttle uses.
 - **Throttling.** `tasks::run_job` now passes every **chore** through
-  a per-resource throttle (`tasks::throttle_for`) before its work runs; **actions**
+  a per-resource throttle (`tasks::throttle_for_job`) before its work runs; **actions**
   skip it (principle 3 over principle 2). The throttle reads the score for the
   resource the chore needs — `min(that resource, memory)`, unknowns excluded
   (review O1/O5) — and runs at teal/green/yellow, **trickles** at orange (brief

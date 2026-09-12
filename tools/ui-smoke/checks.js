@@ -841,6 +841,117 @@
   const sent = (topic) =>
     window.__SL_CALLS.filter((c) => c.cmd === "bus_request" && c.args && c.args.topic === topic);
 
+  // --- the pile tile's flag bar, badge and caption (#557) ----------------
+  section("pile flag bar", () => {
+    const savedFlags = { ...flagMap };
+    const mk = (n, key) => ({
+      key, uuid: `u-${key}`, count: n, start: 0, end: 0,
+      frames: Array.from({ length: n }, (_, i) => ({ filename: `${key}${i}.cr3`, path: `E:/x/${key}${i}.cr3` })),
+    });
+    const flag = (g, picks, rejs) =>
+      g.frames.forEach((f, i) => {
+        const k = f.path.toLowerCase();
+        delete flagMap[k];
+        if (i < picks) flagMap[k] = 1;
+        else if (i < picks + rejs) flagMap[k] = -1;
+      });
+    const tile = (g) => {
+      const d = document.createElement("div");
+      d.innerHTML = groupingInnerHtml(g);
+      return d;
+    };
+    const bar = (d) => [...d.querySelectorAll(".flag-bar > i")].map((s) => `${s.className} ${Math.round(parseFloat(s.style.width))}`);
+    try {
+      const a = mk(20, "a");
+      flag(a, 7, 13);
+      let d = tile(a);
+      ok("7 picks, 13 rejects, no normal: a green and a red segment, none grey", JSON.stringify(bar(d)) === '["pk 35","rj 65"]', JSON.stringify(bar(d)));
+      ok("...the badge is a green check and the pick count", d.querySelector(".count").textContent.trim() === "✓ 7" && d.querySelector(".count").classList.contains("done"), d.querySelector(".count").outerHTML);
+      ok("...and the caption reads the counts", d.querySelector(".grouping-cap small").textContent.startsWith("7 picked · 13 rejected"), d.querySelector(".grouping-cap small").textContent);
+
+      const b = mk(2, "b");
+      flag(b, 0, 2);
+      d = tile(b);
+      ok("every photo rejected: one full red segment, a dim x", JSON.stringify(bar(d)) === '["rj 100"]' &&
+        d.querySelector(".count").textContent.trim() === "✕" && d.querySelector(".count").classList.contains("rejected"), JSON.stringify(bar(d)) + d.querySelector(".count").outerHTML);
+
+      const c = mk(18, "c");
+      flag(c, 2, 15);
+      d = tile(c);
+      ok("2 picks, 15 rejects, 1 normal: all three segments", JSON.stringify(bar(d)) === '["pk 11","rj 83","nm 6"]', JSON.stringify(bar(d)));
+      ok("...the badge says what is left to decide", d.querySelector(".count").textContent.trim() === "1 normal" && d.querySelector(".count").classList.contains("normal"), d.querySelector(".count").outerHTML);
+      ok("...and the caption has all three, coloured", d.querySelectorAll(".grouping-cap small .pk, .grouping-cap small .rj, .grouping-cap small .nm").length === 3);
+
+      const e = mk(5, "e");
+      flag(e, 0, 0);
+      d = tile(e);
+      ok("a pile with nothing flagged is all grey and says 5 normal", JSON.stringify(bar(d)) === '["nm 100"]' && d.querySelector(".count").textContent.trim() === "5 normal");
+      ok("a single photo keeps its own glyph and has no bar", !tile(mk(1, "s")).querySelector(".flag-bar"));
+
+      // The tile repaints from the flag map: flag a normal photo and the bar and badge follow.
+      const holder = document.getElementById("library-body");
+      const saved = { html: holder.innerHTML, groupings };
+      groupings = [e];
+      holder.innerHTML = `<div class="grouping" data-key="${e.key}">${groupingInnerHtml(e)}</div>`;
+      e.frames.forEach((f) => (flagMap[f.path.toLowerCase()] = 1));
+      paintGridFlags();
+      const card = holder.querySelector(".grouping");
+      ok("flagging every photo turns the badge to a check and the bar green", card.querySelector(".count").textContent.trim() === "✓ 5" &&
+        JSON.stringify(bar(card)) === '["pk 100"]', card.querySelector(".count").outerHTML + JSON.stringify(bar(card)));
+      ok("the old corner chips are gone from a pile", !card.querySelector(".stack-flags"));
+      holder.innerHTML = saved.html;
+      groupings = saved.groupings;
+    } finally {
+      for (const k of Object.keys(flagMap)) delete flagMap[k];
+      Object.assign(flagMap, savedFlags);
+    }
+  });
+
+  section("picks first", () => {
+    const savedFlags = { ...flagMap };
+    const mk = (n, key) => ({
+      key, uuid: `u-${key}`, count: n, start: 0, end: 0,
+      frames: Array.from({ length: n }, (_, i) => ({ filename: `${key}${i}.cr3`, path: `E:/x/${key}${i}.cr3` })),
+    });
+    const flag = (g, picks, rejs) =>
+      g.frames.forEach((f, i) => {
+        const k = f.path.toLowerCase();
+        delete flagMap[k];
+        if (i < picks) flagMap[k] = 1;
+        else if (i < picks + rejs) flagMap[k] = -1;
+      });
+    const holder = document.getElementById("library-body");
+    const saved = { html: holder.innerHTML, groupings, picksFirst };
+    try {
+      // In capture order: A has only normal photos, B has a pick, C is all rejected, D has a pick.
+      const A = mk(3, "a"), B = mk(3, "b"), C = mk(2, "c"), D = mk(2, "d");
+      flag(A, 0, 0); flag(B, 1, 0); flag(C, 0, 2); flag(D, 2, 0);
+      groupings = [A, B, C, D];
+      holder.innerHTML = groupings.map(groupingCardHtml).join("");
+      const order = () => [...holder.querySelectorAll(".grouping")].sort((x, y) => Number(x.style.order || 0) - Number(y.style.order || 0)).map((n) => n.dataset.key).join();
+      picksFirst = false;
+      applyPicksFirst();
+      ok("off: no card is moved or dimmed", order() === "a,b,c,d" && !holder.querySelector(".all-rejected") && [...holder.querySelectorAll(".grouping")].every((n) => n.style.order === ""));
+      picksFirst = true;
+      applyPicksFirst();
+      ok("on: piles with a pick first, then normal ones, then all-rejected; capture order inside each", order() === "b,d,a,c", order());
+      const cardC = holder.querySelector('.grouping[data-key="c"]');
+      ok("on: an all-rejected pile is dimmed to about 40%", cardC.classList.contains("all-rejected") && Math.abs(parseFloat(getComputedStyle(cardC).opacity) - 0.4) < 0.05, getComputedStyle(cardC).opacity);
+      ok("...and no other pile is", holder.querySelectorAll(".all-rejected").length === 1);
+      // A flag change moves a pile: pick one of C's photos and it leaves the bottom group.
+      flag(C, 1, 1);
+      applyPicksFirst();
+      ok("flagging a pick moves the pile up and lifts the dimming", order() === "b,c,d,a" && !cardC.classList.contains("all-rejected"), order());
+      ok("the toggle is in the filter row and says Picks first", /Picks first/.test(flagFilterHtml()));
+    } finally {
+      holder.innerHTML = saved.html;
+      groupings = saved.groupings;
+      picksFirst = saved.picksFirst;
+      for (const k of Object.keys(flagMap)) delete flagMap[k];
+      Object.assign(flagMap, savedFlags);
+    }
+  });
+
   section("flag request", () => {
     const n = sent("photo.flag.set").length;
     applyGridFlag(1, []); // no selection → nothing sent
@@ -971,10 +1082,14 @@
       qualityScores = { "e:/x/a.cr3": { score: 1 } };
       body.innerHTML = groupingCardHtml(g);
       paintGridFlags();
-      const badge = () => body.querySelector(".stack-flags")?.textContent || "";
-      ok("the card shows its pick and reject counts", badge().includes("⚑1") && badge().includes("✕1"), badge());
+      // The pile tile shows its counts in the caption and a bar (#557); the corner chips are gone.
+      const shown = () =>
+        (body.querySelector(".grouping-cap small")?.textContent || "") +
+        ` | bar:${body.querySelectorAll(".flag-bar > i").length} | ${body.querySelector(".count")?.textContent || ""}`;
+      const right = () => shown().includes("1 picked") && shown().includes("1 rejected") && shown().includes("bar:3") && shown().includes("1 normal");
+      ok("the card shows its pick and reject counts", right(), shown());
       refreshRanking("E:/x");
-      ok("...and still does after the covers are repainted", badge().includes("⚑1") && badge().includes("✕1"), badge());
+      ok("...and still does after the covers are repainted", right(), shown());
     } finally {
       body.innerHTML = saved.html;
       groupings = saved.groupings;
@@ -2584,10 +2699,61 @@
       await new Promise((r) => setTimeout(r, 60));
       ok("a refused pin goes back to the old cover", openCollection.cover === `${path}/a.cr3` && collections[0].cover === `${path}/a.cr3`,
         `${openCollection.cover} ${collections[0].cover}`);
+      // The user leaves the collection before the refusal arrives: the list
+      // still goes back.
+      loupeFrames = [{ filename: "c.cr3", path: `${path}/c.cr3` }];
+      setCoverFromFrame("c.cr3");
+      openCollection = null;
+      await new Promise((r) => setTimeout(r, 60));
+      ok("a refused pin goes back in the list even after leaving the collection", collections[0].cover === `${path}/a.cr3`, String(collections[0].cover));
       window.__SL_BUS_FAIL = saved.fail;
       openCollection = saved.coll; loupeFrames = saved.frames; collections = saved.colls;
     } catch (e) {
       results.push({ name: "cover pin (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
+    // --- a reorder the catalog refuses is put back -----------------------
+    try {
+      const saved = { coll: openCollection, g: groupings, scan: scanActive, fail: window.__SL_BUS_FAIL };
+      openCollection = { path: "E:/Photography/2026/Shoot", name: "Shoot" };
+      scanActive = false;
+      const G = (key, file, uuid) => ({ key, uuid, count: 1, frames: [{ filename: file, path: `E:/x/${file}` }] });
+      const list = [G("a", "a.cr3", "u-a"), G("b", "b.cr3", "u-b")];
+      const keys = () => groupings.map((g) => g.key).join();
+      groupings = list;
+      await reorderTo([list[1], list[0]]);
+      ok("a reorder shows at once", keys() === "b,a", keys());
+      await new Promise((r) => setTimeout(r, 60));
+      ok("...and stays when the request is accepted", keys() === "b,a", keys());
+      window.__SL_BUS_FAIL = { "pile.order.set": "no such pile" };
+      groupings = list;
+      await reorderTo([list[1], list[0]]);
+      await new Promise((r) => setTimeout(r, 60));
+      ok("a refused reorder goes back to the old order", keys() === "a,b", keys());
+      window.__SL_BUS_FAIL = saved.fail;
+      // Two drops in a row. The first one's fact arrives while the second is
+      // still painted and unsaved: reading the catalog now would show the first
+      // order again for a moment. A fact caused by this screen's own request
+      // that is still in flight is not reloaded from.
+      groupings = list;
+      const G3 = G("c", "c.cr3", "u-c");
+      const list3 = [list[0], list[1], G3];
+      const orders = () => window.__SL_CALLS.filter((c) => c.cmd === "bus_request" && c.args.topic === "pile.order.set");
+      const opens = () => window.__SL_CALLS.filter((c) => c.cmd === "library_open").length;
+      const o0 = orders().length;
+      reorderTo([list3[1], list3[0], list3[2]]); // drop A
+      reorderTo([list3[2], list3[1], list3[0]]); // drop B, before A has settled
+      const [idA, idB] = orders().slice(o0).map((c) => c.args.id);
+      const n = opens();
+      window.__SL_EMIT("bus://message", { topic: "pile.changed", origin: "backend", payload: { path: openCollection.path, by: idA, cause: "order", uuids: [] } });
+      await new Promise((r) => setTimeout(r, 5));
+      ok("the fact of this screen's own drop does not reload while it is in flight", !!idA && !!idB && opens() === n, `${opens() - n} reloads`);
+      window.__SL_EMIT("bus://message", { topic: "pile.changed", origin: "backend", payload: { path: openCollection.path, by: "someone-else", cause: "order", uuids: [] } });
+      await new Promise((r) => setTimeout(r, 40));
+      ok("...but another sender's order change still does", opens() === n + 1, `${opens() - n} reloads`);
+      openCollection = saved.coll; groupings = saved.g; scanActive = saved.scan;
+    } catch (e) {
+      results.push({ name: "failed reorder (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
     // --- requests settle on their reply message; nothing waits (TODO #169) --

@@ -654,6 +654,19 @@ function reconcileMidScan(local, persisted) {
 // While one of ours is in flight, its own pile.changed fact is ignored — the
 // reply already carries the state and the caller renders it.
 let pileRequestsInFlight = 0;
+// Ids of this screen's own requests whose reply has not arrived. A fact whose
+// `by` is one of them was caused by this screen, which has already painted it;
+// reading the catalog for it could show an older state of a later, unsaved
+// change (two quick drops: A's fact arrives while B is painted but not yet
+// committed). The fact is published before the reply, so the id is still here.
+const ownPileRequests = new Set();
+function sendOwnPileRequest(topic, payload) {
+  const p = Bus.request(topic, payload);
+  ownPileRequests.add(p.id);
+  const forget = () => ownPileRequests.delete(p.id);
+  p.then(forget, forget);
+  return p;
+}
 async function pileRequest({ path, uuid = null, images = null }) {
   pileRequestsInFlight++;
   try {
@@ -681,6 +694,7 @@ let lastPileFact = { by: null, path: null };
 async function onPileFact(p) {
   if (!p || !openCollection || !samePath(p.path, openCollection.path)) return;
   if ((p.cause === "update" || p.cause === "order") && pileRequestsInFlight > 0) return;
+  if (p.by && ownPileRequests.has(p.by)) return;
   if (p.by && p.by === lastPileFact.by && samePath(p.path, lastPileFact.path)) return;
   lastPileFact = { by: p.by || null, path: p.path };
   try {
@@ -800,6 +814,7 @@ async function reorderTo(next) {
   if (!openCollection) return;
   const path = openCollection.path;
   if (next.length === groupings.length && next.every((g, i) => g.key === groupings[i].key)) return; // dropped where it was
+  const prev = groupings;
   groupings = next;
   groupingsCache.set(path, groupings);
   renderCollectionLive();
@@ -807,25 +822,24 @@ async function reorderTo(next) {
     heldOrders.set(heldKey(path), next.map((g) => g.frames.map((f) => f.filename)));
     return;
   }
-  await sendOrder(path, next);
+  sendOrder(path, next, prev);
 }
 
-/// Send `list`'s order as one `pile.order.set` request and adopt the reply.
-async function sendOrder(path, list) {
+/// Send `list`'s order as one `pile.order.set` request, without waiting. The
+/// screen already shows `list`; the pile.changed fact the receiver publishes
+/// reloads the collection from the catalog, which is the order that was kept.
+/// If the request is refused the order before the drop (`prev`) goes back, unless
+/// the screen has moved on since.
+function sendOrder(path, list, prev) {
   const order = list.map(orderElement).filter(Boolean);
-  pileRequestsInFlight++;
-  try {
-    const persisted = await Bus.request("pile.order.set", { path, order, actor: "user" });
-    if (Array.isArray(persisted) && openCollection && samePath(openCollection.path, path) && !scanActive) {
-      groupings = persisted;
-      groupingsCache.set(path, groupings);
+  sendOwnPileRequest("pile.order.set", { path, order, actor: "user" }).catch((e) => {
+    if (prev && openCollection && samePath(openCollection.path, path) && groupings === list) {
+      groupings = prev;
+      groupingsCache.set(path, prev);
       renderCollectionLive();
     }
-  } catch (e) {
-    slog(`reorder failed: ${e}`, "error");
-  } finally {
-    pileRequestsInFlight--;
-  }
+    slog(`reorder failed, order put back: ${e}`, "error");
+  });
 }
 
 /// The frame whose pile a visit to a collection wants opened, by collection path,
@@ -1246,6 +1260,48 @@ function pileSheets(g0) {
 
 /// The inside of a `.grouping` card — the pile visual and its caption. Factored
 /// out so the full render and the live streaming update build identical cards.
+/// How many of a pile's photos are picked, rejected, and not flagged yet
+/// ("normal", JW's word for a photo with no flag).
+function pileFlagCounts(g) {
+  let pick = 0, rej = 0;
+  for (const f of g.frames) {
+    const v = flagOf(f.path);
+    if (v === 1) pick++;
+    else if (v === -1) rej++;
+  }
+  return { pick, rej, normal: g.frames.length - pick - rej };
+}
+
+/// The thin bar under a pile: green picks, red rejects, grey normal, each as wide
+/// as its share of the pile.
+function pileBarHtml(c) {
+  const total = c.pick + c.rej + c.normal;
+  if (!total) return "";
+  const seg = (cls, n) => (n ? `<i class="${cls}" style="width:${((n / total) * 100).toFixed(2)}%"></i>` : "");
+  return seg("pk", c.pick) + seg("rj", c.rej) + seg("nm", c.normal);
+}
+
+/// The corner badge says what still needs a decision: how many are normal; once
+/// every photo is flagged, a check and the pick count; if every one is rejected,
+/// a dim x.
+function pileBadge(c) {
+  if (c.normal > 0) return { text: `${c.normal} normal`, cls: "normal" };
+  if (c.pick > 0) return { text: `\u2713 ${c.pick}`, cls: "done" };
+  return { text: "\u2715", cls: "rejected" };
+}
+
+/// The caption's second line: the counts, in the bar's colours, then the time.
+/// A named pile has no "N images" label above it, so it leads with the total.
+function pileMetaHtml(g, c, tr) {
+  const parts = [];
+  if (g.name) parts.push(esc(`${g.count} photos`));
+  if (c.pick) parts.push(`<span class="pk">${c.pick} picked</span>`);
+  if (c.rej) parts.push(`<span class="rj">${c.rej} rejected</span>`);
+  if (c.normal) parts.push(`<span class="nm">${c.normal} normal</span>`);
+  if (tr) parts.push(esc(tr));
+  return parts.join(" \u00b7 ");
+}
+
 function groupingInnerHtml(g) {
   // Up to 5 sheets so a big pile reads as a stack; cover = the ranked winner.
   const sheets = pileSheets(g);
@@ -1260,16 +1316,20 @@ function groupingInnerHtml(g) {
       ? `<span class="grouping-name unnamed" title="Draft pile — naming it keeps it">${plural(g.count, "image")}</span>`
       : "";
   const tr = timeRange(g.start, g.end);
-  const meta = g.count > 1 ? `${tr ? tr + " · " : ""}${g.count} photos` : tr;
+  const isPile = g.count > 1;
+  const c = pileFlagCounts(g);
+  const badge = pileBadge(c);
+  const meta = isPile ? pileMetaHtml(g, c, tr) : esc(tr);
   return `
       <div class="stack" data-act="open">
-        ${g.count > 1 ? `<span class="count">${g.count}</span>` : ""}
+        ${isPile ? `<span class="count ${badge.cls}" title="${g.count} photos">${badge.text}</span>` : ""}
         ${dngCover}
         ${pile}
       </div>
+      ${isPile ? `<div class="flag-bar">${pileBarHtml(c)}</div>` : ""}
       <div class="grouping-cap">
         <span data-act="rename">${label}</span>
-        <small>${esc(meta)}</small>
+        <small>${meta}</small>
       </div>`;
 }
 
@@ -1659,6 +1719,8 @@ function renderCollection(keepLoupe = false) {
   $("reveal-collection").onclick = () => invoke("ingest_reveal", { path: c.path });
   // The flag filter (#82). Delegated on the group so the three buttons share
   // one listener and a re-render re-wires in one line.
+  const pf = $("picks-first");
+  if (pf) pf.onclick = togglePicksFirst;
   const ff = $("flag-filter");
   if (ff) ff.onclick = (e) => {
     const b = e.target.closest("[data-filter]");
@@ -2464,7 +2526,33 @@ function flagFilterHtml() {
   return `<div class="flag-filter" id="flag-filter" role="group" aria-label="Filter by flag">${FLAG_FILTERS.map(
     ([label, v]) =>
       `<button type="button" data-filter="${v}" class="${v === flagFilter ? "on" : ""}">${esc(label)}</button>`
-  ).join("")}</div>`;
+  ).join("")}</div><button type="button" id="picks-first" class="flag-toggle${picksFirst ? " on" : ""}" title="Show the piles with picks first, then the ones with normal photos, then the all-rejected ones">Picks first</button>`;
+}
+
+/// "Picks first": the grid shows piles with at least one pick, then piles with
+/// normal photos, then all-rejected piles, capture order inside each group, and
+/// dims the all-rejected ones. Display only (CSS order, not the saved order); a
+/// toggle while JW decides whether it should be automatic. Session state like
+/// the filter.
+let picksFirst = false;
+function applyPicksFirst() {
+  const byKey = new Map(groupings.map((g, i) => [g.key, [g, i]]));
+  document.querySelectorAll("#library-body .grouping").forEach((n) => {
+    const e = byKey.get(n.dataset.key);
+    if (!e) return;
+    const [g, i] = e;
+    const c = pileFlagCounts(g);
+    const allRejected = g.frames.length > 0 && c.rej === g.frames.length;
+    n.classList.toggle("all-rejected", picksFirst && allRejected);
+    n.style.order = picksFirst ? String((c.pick > 0 ? 0 : c.normal > 0 ? 1 : 2) * 1000000 + i) : "";
+  });
+}
+
+function togglePicksFirst() {
+  picksFirst = !picksFirst;
+  $("picks-first")?.classList.toggle("on", picksFirst);
+  applyPicksFirst();
+  slog(`picks first: ${picksFirst ? "on" : "off"}`);
 }
 
 function setFlagFilter(v) {
@@ -2585,12 +2673,23 @@ function paintGridFlags() {
     const g = byKey.get(n.dataset.key);
     const stack = n.querySelector(".stack");
     if (!g || !stack) return;
-    let pick = 0, rej = 0;
-    for (const f of g.frames) {
-      const v = flagOf(f.path);
-      if (v === 1) pick++;
-      else if (v === -1) rej++;
+    const { pick, rej, normal } = pileFlagCounts(g);
+    if (g.count > 1) {
+      // A pile: the bar, the corner badge and the caption's counts.
+      const badge = pileBadge({ pick, rej, normal });
+      const count = stack.querySelector(".count");
+      if (count) {
+        count.textContent = badge.text;
+        count.className = `count ${badge.cls}`;
+      }
+      const bar = n.querySelector(".flag-bar");
+      if (bar) bar.innerHTML = pileBarHtml({ pick, rej, normal });
+      const small = n.querySelector(".grouping-cap small");
+      if (small) small.innerHTML = pileMetaHtml(g, { pick, rej, normal }, timeRange(g.start, g.end));
+      stack.querySelector(".stack-flags")?.remove();
+      return;
     }
+    // A single photo: its own glyph.
     let holder = stack.querySelector(".stack-flags");
     if (!pick && !rej) {
       if (holder) holder.remove();
@@ -2601,14 +2700,9 @@ function paintGridFlags() {
       holder.className = "stack-flags";
       stack.appendChild(holder);
     }
-    if (g.count === 1) {
-      holder.innerHTML = pick ? `<b class="pick">⚑</b>` : `<b class="rej">✕</b>`;
-    } else {
-      holder.innerHTML =
-        (pick ? `<b class="pick">⚑${pick}</b>` : "") +
-        (rej ? `<b class="rej">✕${rej}</b>` : "");
-    }
+    holder.innerHTML = pick ? `<b class="pick">⚑</b>` : `<b class="rej">✕</b>`;
   });
+  applyPicksFirst();
 }
 
 /// Flag every frame in the given grouping keys (default: the grid selection) as
@@ -2770,15 +2864,20 @@ function setCoverFromFrame(filename) {
   if (!frame) return;
   const path = openCollection.path;
   const was = openCollection.cover || null;
-  const setCopies = (cover) => {
-    openCollection.cover = cover;
-    for (const c of collections) if (samePath(c.path, path)) c.cover = cover;
+  // Each copy takes `cover` only if it still holds what this send expects, so a
+  // refusal never undoes a newer pin, and still reaches the list after the user
+  // has left the collection.
+  const setCopies = (cover, expect) => {
+    if (openCollection && samePath(openCollection.path, path) && (expect === undefined || openCollection.cover === expect)) {
+      openCollection.cover = cover;
+    }
+    for (const c of collections) if (samePath(c.path, path) && (expect === undefined || c.cover === expect)) c.cover = cover;
   };
   setCopies(frame.path);
   Bus.request("pile.cover.set", { collection: path, cover: frame.path, actor: "user" }).then(
     () => slog(`cover set: ${filename}`),
     (e) => {
-      if (openCollection && samePath(openCollection.path, path) && openCollection.cover === frame.path) setCopies(was);
+      setCopies(was, frame.path);
       slog(`set cover failed, cover put back: ${e}`, "error");
     }
   );

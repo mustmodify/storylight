@@ -42,7 +42,7 @@ fn latest_cell() -> &'static Mutex<Option<Health>> {
 /// The most recent whole-machine health sample, or `None` before the first one.
 /// Cheap and non-blocking — never triggers a fresh sample (design §7).
 ///
-/// The seam the throttle reads on every dispatch (`tasks::throttle_for`), and the
+/// The seam the throttle reads on every dispatch (`tasks::throttle_for_job`), and the
 /// wanted list reads for the processor score (how many decoders run) and the
 /// available memory (the decode store's budget) whenever it is recomputed.
 pub fn latest() -> Option<Health> {
@@ -100,7 +100,7 @@ fn run(app: tauri::AppHandle, working_path: std::path::PathBuf) {
             *cell = Some(health.clone());
         }
 
-        // Is background work on hold, and why? (tasks::throttle_for never runs a chore
+        // Is background work on hold, and why? (tasks::throttle_for_job never runs a chore
         // at red — JW 2026-08-23 — so the UI says why it isn't happening: a
         // nearly-full disk at once, other pressure after 15 minutes.) Logged on
         // each change only.
