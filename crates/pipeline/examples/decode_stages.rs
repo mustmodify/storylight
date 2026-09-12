@@ -12,7 +12,7 @@
 //! - 3  header and metadata: rawler's `get_decoder` + `raw_metadata`, on the bytes from 2
 //! - 4  the CRX decompress: `raw_image` on the same decoder (4s: the same call
 //!      with `dummy`, which skips the decompress, i.e. what is not the decompressor)
-//! - E  `Viewport::decode_raw(path)` as the app calls it today, rawler mapping the file
+//! - E  `Viewport::decode_raw` on the mapped read (`mapped = true`), rawler mapping the file
 //! - 5  EXIF orientation, as `decode_raw` reads it: open and map the file again,
 //!      `get_decoder`, `raw_metadata` (the same four calls as `ingest::orientation_of`)
 //! - 6  the profile: `dcp::read` of the camera's Adobe Standard and the blend for
@@ -22,9 +22,10 @@
 //!      what a decode with a chunked read costs, against E where rawler maps the
 //!      file and reads it as it decodes
 //! - 2t the file read in 10 MiB reads, but only the bytes a decode touches (a
-//!      different file from 2's): the head (everything before the first `mdat`'s
-//!      data), the raw track's sample and the CTMD track's sample, found as
-//!      rawler's CR3 decoder finds them. The embedded JPEG previews are not read.
+//!      different file from 2's), by the pipeline's `rawread::read_needed`: the
+//!      head (everything before the first `mdat`'s data), the raw track's sample
+//!      and the CTMD track's sample, found as rawler's CR3 decoder finds them.
+//!      The embedded JPEG previews are not read.
 //!      Decoding those bytes alone must give the pixels of decoding the whole
 //!      file, and its white balance, levels, areas, orientation and exif
 //!      (which rawler reads from the head and the CTMD sample, not from the
@@ -52,22 +53,18 @@
 //! [--unbuffered] [--runs 5] [--warmup CR3] [--warmup-jpeg JPG] CR3... [--jpeg JPG...]`
 
 use std::fs::File;
-use std::io::{self, Cursor, Read, Seek, SeekFrom};
+use std::io::{self, Read};
 use std::os::windows::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
 
-use anyhow::{anyhow, bail, ensure, Context, Result};
+use anyhow::{anyhow, bail, Context, Result};
 use rawler::decoders::RawDecodeParams;
-use rawler::exif::Exif;
-use rawler::formats::bmff::Bmff;
 use rawler::rawsource::RawSource;
-use rawler::RawImage;
-use storylight_pipeline::{color, dcp, Viewport};
+use storylight_pipeline::rawread::{metadata_differences, read_needed, CHUNK};
+use storylight_pipeline::{color, dcp, CancelFlag, Viewport};
 
-/// The plan's read size: 10 MiB.
-const CHUNK: usize = 10 * 1024 * 1024;
 /// What an unbuffered read's size, offset and address must be a multiple of
 /// (the largest sector size in use).
 const SECTOR: usize = 4096;
@@ -132,106 +129,6 @@ fn read_whole(path: &Path, unbuffered: bool) -> io::Result<Loaded> {
         let len = buf.len();
         Ok(Loaded { buf, off: 0, len })
     }
-}
-
-/// Where the data of a BMFF file's first `mdat` starts, found by walking the
-/// top-level boxes by their headers.
-fn mdat_data_start<R: Read + Seek>(f: &mut R) -> Result<u64> {
-    let len = f.seek(SeekFrom::End(0))?;
-    let mut pos = 0;
-    while len.saturating_sub(pos) >= 8 {
-        f.seek(SeekFrom::Start(pos))?;
-        let mut h = vec![];
-        f.by_ref().take(16).read_to_end(&mut h)?;
-        let (header, size) = match u32::from_be_bytes(h[0..4].try_into()?) {
-            1 => {
-                let wide: [u8; 8] = h.get(8..16).context("a box header cut short")?.try_into()?;
-                (16, u64::from_be_bytes(wide))
-            }
-            0 => (8, len - pos),
-            n => (8, u64::from(n)),
-        };
-        if &h[4..8] == b"mdat" {
-            return Ok(pos + header);
-        }
-        ensure!(size >= header, "the box at {pos} is {size} bytes");
-        pos = pos.checked_add(size).with_context(|| format!("the box at {pos} is {size} bytes"))?;
-    }
-    bail!("no mdat box")
-}
-
-/// Reads each `(offset, length)` range of `f` into `buf` at the same offset,
-/// in reads of at most `chunk` bytes.
-fn read_ranges<R: Read + Seek>(f: &mut R, buf: &mut [u8], ranges: &[(u64, u64)], chunk: usize) -> io::Result<()> {
-    for &(offset, len) in ranges {
-        let Some(end) = offset.checked_add(len).filter(|e| *e <= buf.len() as u64) else {
-            let msg = format!("the range {offset}+{len} is past the {} bytes of the buffer", buf.len());
-            return Err(io::Error::new(io::ErrorKind::InvalidInput, msg));
-        };
-        f.seek(SeekFrom::Start(offset))?;
-        let mut at = offset as usize;
-        while at < end as usize {
-            let n = chunk.min(end as usize - at);
-            f.read_exact(&mut buf[at..at + n])?;
-            at += n;
-        }
-    }
-    Ok(())
-}
-
-/// The raw track's and the CTMD track's first sample (offset, length), found as
-/// rawler's CR3 decoder finds them: the raw through the Canon box's CCDT record
-/// of image type 0 (`CrxBix`), the CTMD as the track whose sample description is one.
-fn sample_ranges(bmff: &Bmff) -> Result<Vec<(u64, u64)>> {
-    let moov = &bmff.filebox.moov;
-    let desc = moov.cr3desc.as_ref().context("the moov box has no Canon description")?;
-    let raw = desc.cctp.ccdts.iter().find(|c| c.image_type == 0).context("no raw track record")?;
-    let raw = (raw.trak_index as usize).checked_sub(1).and_then(|i| moov.traks.get(i));
-    let ctmd = moov.traks.iter().find(|t| t.mdia.minf.stbl.stsd.ctmd.is_some());
-    [raw.context("no raw track")?, ctmd.context("no CTMD track")?]
-        .into_iter()
-        .map(|trak| {
-            let (offset, len) = trak.mdia.minf.stbl.get_sample_offset(1).context("the track has no sample")?;
-            Ok((offset as u64, len as u64))
-        })
-        .collect()
-}
-
-/// A CR3's file with only the bytes a decode touches read, at their own offsets
-/// in a buffer the size of the file (the rest stays zero), in [`CHUNK`] reads:
-/// the head, then the samples that rawler finds from it. Also how many bytes
-/// were read.
-fn read_needed(path: &Path) -> Result<(Loaded, u64)> {
-    let mut f = File::open(path)?;
-    let len = f.metadata()?.len();
-    let mut buf = vec![0u8; len as usize];
-    let head = mdat_data_start(&mut f)?;
-    read_ranges(&mut f, &mut buf, &[(0, head)], CHUNK)?;
-    let bmff = Bmff::new(Cursor::new(&buf[..head as usize])).map_err(rawler_err("bmff"))?;
-    let samples = sample_ranges(&bmff)?;
-    read_ranges(&mut f, &mut buf, &samples, CHUNK)?;
-    let read = head + samples.iter().map(|s| s.1).sum::<u64>();
-    Ok((Loaded { buf, off: 0, len: len as usize }, read))
-}
-
-/// The names of the fields, other than the pixels, in which two decodes of
-/// one CR3 differ: the white balance, levels, areas, orientation and exif,
-/// which rawler reads from the CTMD sample and the head, not from the raw track.
-fn metadata_differences((a, a_exif): (&RawImage, &Exif), (b, b_exif): (&RawImage, &Exif)) -> Vec<&'static str> {
-    // A NaN channel is not `==` itself, so the white balance is compared by its bits.
-    let wb = |r: &RawImage| r.wb_coeffs.map(f32::to_bits);
-    [
-        ("wb_coeffs", wb(a) != wb(b)),
-        ("blacklevel", a.blacklevel != b.blacklevel),
-        ("whitelevel", a.whitelevel != b.whitelevel),
-        ("active_area", a.active_area != b.active_area),
-        ("crop_area", a.crop_area != b.crop_area),
-        ("orientation", a.orientation != b.orientation),
-        ("exif", a_exif != b_exif),
-    ]
-    .into_iter()
-    .filter_map(|(name, differs)| differs.then_some(name))
-    .collect()
 }
 
 fn since(t: Instant) -> f64 {
@@ -413,17 +310,17 @@ fn run_raw(cold: bool, o: &Opts, f: &Files, vp: &mut Viewport) -> Result<(Times,
     drop(setup);
 
     let t0 = Instant::now();
-    let decoded = Viewport::decode_raw(&f.e2e, None)?;
+    let decoded = Viewport::decode_raw(&f.e2e, None, &CancelFlag::default(), true)?;
     t.put("E", since(t0));
 
     let mut ranged = None;
     if let Some(p) = &f.ranged {
         let t0 = Instant::now();
-        let (l, read) = read_needed(p)?;
+        let (bytes, read) = read_needed(&mut File::open(p)?, &CancelFlag::default())?;
         t.put("2t", since(t0));
         // Untimed: the bytes read must be all the decode needs, for the pixels
         // and for what rawler reads from the head and the CTMD sample.
-        let src = RawSource::new_from_shared_vec(Arc::new(l.into_vec()));
+        let src = RawSource::new_from_shared_vec(Arc::new(bytes));
         let dec = rawler::get_decoder(&src).map_err(rawler_err("get_decoder (ranged)"))?;
         let part = dec.raw_image(&src, &params, false).map_err(rawler_err("raw_image (ranged)"))?;
         let part_exif = dec.raw_metadata(&src, &params).map_err(rawler_err("raw_metadata (ranged)"))?.exif;
@@ -505,7 +402,7 @@ fn run_jpeg(cold: bool, o: &Opts, p: &Path, vp: &mut Viewport) -> Result<(Times,
         std::fs::read(p)?;
     }
     let t0 = Instant::now();
-    let img = Viewport::decode_rgb_image(p, 1, vp.max_texture_side())?;
+    let img = Viewport::decode_rgb_image(p, 1, vp.max_texture_side(), &CancelFlag::default())?;
     t.put("8b", since(t0));
     let t0 = Instant::now();
     vp.load_decoded_image(&img)?;
@@ -614,11 +511,11 @@ fn main() -> Result<()> {
     // The first load in a process pays one-time GPU costs the app pays once per
     // launch; load once, untimed, so the runs below are the steady state.
     if let Some(w) = &o.warmup {
-        let d = Viewport::decode_raw(w, None)?;
+        let d = Viewport::decode_raw(w, None, &CancelFlag::default(), true)?;
         vp.load_decoded(&d)?;
     }
     if let Some(w) = &o.warmup_jpeg {
-        let d = Viewport::decode_rgb_image(w, 1, vp.max_texture_side())?;
+        let d = Viewport::decode_rgb_image(w, 1, vp.max_texture_side(), &CancelFlag::default())?;
         vp.load_decoded_image(&d)?;
     }
 
@@ -699,182 +596,5 @@ mod tests {
             }
         }
         std::fs::remove_dir_all(&dir).ok();
-    }
-
-    /// A box: its size and type, then `body` bytes (the 64-bit size form when `wide`).
-    fn bmff_box(typ: &[u8; 4], body: usize, wide: bool) -> Vec<u8> {
-        let mut b = vec![];
-        if wide {
-            b.extend(1u32.to_be_bytes());
-            b.extend(typ);
-            b.extend((16 + body as u64).to_be_bytes());
-        } else {
-            b.extend((8 + body as u32).to_be_bytes());
-            b.extend(typ);
-        }
-        b.resize(b.len() + body, 7);
-        b
-    }
-
-    /// The data of the first `mdat` starts after every box before it and after
-    /// its own header, whichever size form that header has; no `mdat`, or a box
-    /// too small to hold its own header, is an error rather than a loop.
-    #[test]
-    fn the_mdat_data_starts_after_the_boxes_before_it_and_its_header() {
-        for wide in [false, true] {
-            let mut file = [bmff_box(b"ftyp", 16, false), bmff_box(b"moov", 1000, false), bmff_box(b"uuid", 3000, false)].concat();
-            let header = if wide { 16 } else { 8 };
-            let want = file.len() as u64 + header;
-            file.extend(bmff_box(b"mdat", 5000, wide));
-            file.extend(bmff_box(b"mdat", 10, false));
-            let got = mdat_data_start(&mut Cursor::new(&file)).unwrap();
-            assert_eq!(got, want, "wide header {wide}");
-        }
-        let no_mdat = [bmff_box(b"ftyp", 16, false), bmff_box(b"moov", 100, false)].concat();
-        assert!(mdat_data_start(&mut Cursor::new(&no_mdat)).is_err(), "a file with no mdat");
-        let mut stuck = bmff_box(b"ftyp", 16, false);
-        stuck.extend([0, 0, 0, 1, b'f', b'r', b'e', b'e', 0, 0, 0, 0, 0, 0, 0, 0]);
-        stuck.extend(bmff_box(b"mdat", 10, false));
-        assert!(mdat_data_start(&mut Cursor::new(&stuck)).is_err(), "a box of size 0 that never moves on");
-    }
-
-    /// Only the given ranges are read, each at its own offset and none in a
-    /// read larger than `chunk` (the plan's cancel granularity); a range past
-    /// the end of the buffer is an error.
-    #[test]
-    fn ranges_are_read_in_chunks_and_nothing_else_is() {
-        struct Spy<R> {
-            inner: R,
-            largest: usize,
-        }
-        impl<R: Read> Read for Spy<R> {
-            fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
-                self.largest = self.largest.max(out.len());
-                self.inner.read(out)
-            }
-        }
-        impl<R: Seek> Seek for Spy<R> {
-            fn seek(&mut self, to: SeekFrom) -> io::Result<u64> {
-                self.inner.seek(to)
-            }
-        }
-        let bytes: Vec<u8> = (0..10_000usize).map(|i| (i % 251 + 1) as u8).collect();
-        let ranges = [(0u64, 100u64), (2_000, 3_001), (9_990, 10)];
-        let mut f = Spy { inner: Cursor::new(bytes.clone()), largest: 0 };
-        let mut buf = vec![0u8; bytes.len()];
-        read_ranges(&mut f, &mut buf, &ranges, 1_000).unwrap();
-        for (i, b) in buf.iter().enumerate() {
-            let wanted = ranges.iter().any(|&(o, n)| (o..o + n).contains(&(i as u64)));
-            assert_eq!(*b, if wanted { bytes[i] } else { 0 }, "byte {i}");
-        }
-        assert!(f.largest <= 1_000, "a read of {} bytes", f.largest);
-        let mut f = Cursor::new(bytes);
-        assert!(read_ranges(&mut f, &mut buf, &[(9_990, 11)], 1_000).is_err(), "a range past the end");
-    }
-
-    /// What is not a whole CR3 (empty, cut inside a box header, no `moov`, a
-    /// `moov` of junk, a `moov` that is only a header box, an `mdat` header and
-    /// nothing else, a box that claims more than the file holds, a 64-bit box
-    /// size that wraps the position or lands within 8 of the top of the integers) is an
-    /// error from the ranged read: none of these inputs panics.
-    #[test]
-    fn a_file_that_is_not_a_whole_cr3_is_an_error_from_the_ranged_read_and_not_a_panic() {
-        let dir = std::env::temp_dir().join(format!("decode_stages_not_a_cr3_{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let ftyp = bmff_box(b"ftyp", 16, false);
-        // The one box inside a `moov` that rawler needs to parse it (zeroed:
-        // it asserts the version is 0): the BMFF of an MP4 or HEIF, with no
-        // Canon description.
-        let mut mvhd = bmff_box(b"mvhd", 20, false);
-        mvhd[8..].fill(0);
-        let mut moov = 36u32.to_be_bytes().to_vec();
-        moov.extend(b"moov");
-        moov.extend(mvhd);
-        let cases: Vec<(&str, Vec<u8>)> = vec![
-            ("empty", vec![]),
-            ("cut inside a box header", ftyp[..7].to_vec()),
-            ("no moov and no mdat", ftyp.clone()),
-            ("no moov", [ftyp.clone(), bmff_box(b"mdat", 100, false)].concat()),
-            ("a moov of junk", [ftyp.clone(), bmff_box(b"moov", 1000, false), bmff_box(b"mdat", 100, false)].concat()),
-            ("an mdat header and nothing else", [ftyp.clone(), bmff_box(b"mdat", 0, true)].concat()),
-            ("a moov with a header box and nothing else", [ftyp.clone(), moov, bmff_box(b"mdat", 100, false)].concat()),
-            ("a box larger than the file", [ftyp.clone(), 1_000_000u32.to_be_bytes().to_vec(), b"moov".to_vec()].concat()),
-            (
-                "a 64-bit box size that wraps",
-                [ftyp.clone(), 1u32.to_be_bytes().to_vec(), b"moov".to_vec(), (u64::MAX - 8).to_be_bytes().to_vec()].concat(),
-            ),
-            (
-                "a 64-bit box size that lands the position at the top of the integers",
-                [ftyp.clone(), 1u32.to_be_bytes().to_vec(), b"moov".to_vec(), (u64::MAX - 24).to_be_bytes().to_vec()].concat(),
-            ),
-        ];
-        for (name, bytes) in cases {
-            let p = dir.join(format!("{}.cr3", name.replace(' ', "_")));
-            std::fs::write(&p, &bytes).unwrap();
-            match std::panic::catch_unwind(|| read_needed(&p).map(|_| ())) {
-                Ok(Err(_)) => {}
-                Ok(Ok(())) => panic!("{name}: read as if it were a CR3"),
-                Err(_) => panic!("{name}: the ranged read panicked"),
-            }
-        }
-        std::fs::remove_dir_all(&dir).ok();
-    }
-
-    /// A one-pixel raw whose white balance has a NaN fourth channel, enough for [`RawImage::new`].
-    fn tiny_raw() -> RawImage {
-        use rawler::decoders::Camera;
-        use rawler::pixarray::PixU16;
-        use rawler::rawimage::{RawPhotometricInterpretation, WhiteLevel};
-        RawImage::new(
-            Camera::default(),
-            PixU16::new_with(vec![7], 1, 1),
-            1,
-            [2.0, 1.0, 1.5, f32::NAN],
-            RawPhotometricInterpretation::BlackIsZero,
-            None,
-            Some(WhiteLevel::new(vec![16383])),
-            false,
-        )
-    }
-
-    /// Two decodes of one photo that agree report nothing (a NaN white balance
-    /// channel, which is `!=` itself, included); each field the decode takes
-    /// from the metadata is reported by name when it alone differs, and
-    /// several at once are all reported.
-    #[test]
-    fn a_ranged_decode_that_misses_metadata_is_told_apart_from_the_whole_file_decode() {
-        use rawler::imgop::{Dim2, Point, Rect};
-        use rawler::rawimage::{BlackLevel, WhiteLevel};
-        use rawler::Orientation;
-        let (raw, exif) = (tiny_raw(), Exif::default());
-        assert_eq!(metadata_differences((&raw, &exif), (&raw.clone(), &exif.clone())), Vec::<&str>::new(), "the same decode");
-
-        // What rawler's CR3 decoder falls back to when the CTMD it parses holds no white balance.
-        let mut fallback = raw.clone();
-        fallback.wb_coeffs = [1.0, 1.0, 1.0, f32::NAN];
-        assert_eq!(metadata_differences((&fallback, &exif), (&raw, &exif)), ["wb_coeffs"]);
-
-        let rect = Some(Rect::new(Point::new(1, 2), Dim2::new(3, 4)));
-        let mut other = raw.clone();
-        other.blacklevel = BlackLevel::new(&[512u16], 1, 1, 1);
-        assert_eq!(metadata_differences((&other, &exif), (&raw, &exif)), ["blacklevel"]);
-        let mut other = raw.clone();
-        other.whitelevel = WhiteLevel::new(vec![15000]);
-        assert_eq!(metadata_differences((&other, &exif), (&raw, &exif)), ["whitelevel"]);
-        let mut other = raw.clone();
-        other.active_area = rect;
-        assert_eq!(metadata_differences((&other, &exif), (&raw, &exif)), ["active_area"]);
-        let mut other = raw.clone();
-        other.crop_area = rect;
-        assert_eq!(metadata_differences((&other, &exif), (&raw, &exif)), ["crop_area"]);
-        let mut other = raw.clone();
-        other.orientation = Orientation::Rotate90;
-        assert_eq!(metadata_differences((&other, &exif), (&raw, &exif)), ["orientation"]);
-        let rotated = Exif { orientation: Some(6), ..Exif::default() };
-        assert_eq!(metadata_differences((&raw, &rotated), (&raw, &exif)), ["exif"]);
-
-        let mut several = fallback.clone();
-        several.crop_area = rect;
-        assert_eq!(metadata_differences((&several, &rotated), (&raw, &exif)), ["wb_coeffs", "crop_area", "exif"]);
     }
 }

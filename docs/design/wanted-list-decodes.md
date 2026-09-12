@@ -1,6 +1,6 @@
 # Decoding what you're about to look at: the wanted list
 
-**Status:** v1.4 (2026-09-06; every question decided but Q5, names picked), planner, for the Code Reviewer and then a
+**Status:** v1.4 (2026-09-06; every question decided, names picked), planner, for the Code Reviewer and then a
 builder. JW's design, relayed by the Code Reviewer on 2026-09-06, his words
 quoted. Replaces the photo-open decode limit (`OPEN_GATE` / `run_gated`) and
 the decode-ahead threads. Names are JW's, §10.
@@ -98,7 +98,9 @@ involved (review). `available_memory` is the health monitor's last sample
 (`health::latest().memory`, sysinfo, every ~1.5 s); `cache_bytes_now` is
 the cache's own sum. Recomputed with the list. The cache keeps decoded results
 within that budget; eviction is "farthest from the current index first"
-(not LRU: the list *is* the recency), never the current photo. On leaving
+(not LRU: the list *is* the recency, so farthest means last in the list's
+order, which puts the photo behind before the one ahead at the same
+distance), never the current photo. On leaving
 Develop the budget drops to the current photo only (today's `clear`), so
 memory does not linger while browsing. Floor 1 entry; cap = the budget, not
 a constant. Replaces `DECODE_CACHE_BYTES`.
@@ -141,7 +143,7 @@ sequence, so it is cancelled the same way). The decode checks the flag at
 | Stop point | Where | Granularity |
 |---|---|---|
 | file read | our own read loop into a `Vec<u8>`, **10 MB chunks** (JW: "Can we do like 10mb at a time?"), then `RawSource::new_from_shared_vec`; for a CR3, only the bytes the decode touches (§4). The entry that is `current` when its worker starts it reads through rawler's mapped read instead, which has no read stop point: rawler reads the pages inside the one decode call (§4, Q5) | per chunk for every other entry; matters most on USB/HDD where the read is the long stage |
-| between stages | `decode_raw`: after read (a chunked read only: the mapped read happens inside the decompress call), after header/metadata, after decompress, after profile; non-raw: before the decode (the read and the one `image` decode are all a worker runs) | per stage |
+| between stages | `decode_raw`: before the read and between its chunks (a chunked read only: the mapped read happens inside the decompress call), after header/metadata (so before the decompress), after the decompress (before the profile; the mapped read has this one only); non-raw: before the decode (the read and the one `image` decode are all a worker runs) | per stage |
 | inside the decompressor | rawler CRX: per tile, then per plane (§3.5) | per plane ≈ ¼ of the decode |
 | none: the render thread's loads | `load_decoded*`: the raw plane upload (one call, ~60 ms) and the non-raw convert + banded upload (`convert_into`, #334) | not stop points of a wanted-list entry: only the render thread runs them, for the opened photo (§4). A band check there could only abandon an open overtaken mid-load (the `OPEN_GEN` mechanism) |
 
@@ -390,9 +392,11 @@ chunked read and the stage checks (free), and no band checks.
 
 | File | Change |
 |---|---|
-| `app/src-tauri/src/decodes.rs` (new) | `Position`, `next_to_decode()` → `DecodeQueue`, `DecodeStore` (byte budget, farthest-first eviction), `DecodePool` (count from health), `CancelFlag`, `Cancelled`, the per-path result channel, `attention/set` subscriber |
+| `app/src-tauri/src/decodes.rs` (new) | `Position`, `next_to_decode()` → `DecodeQueue`, `DecodeStore` (byte budget, farthest-first eviction), `DecodePool` (count from health), the per-path result channel, `attention/set` subscriber |
+| `crates/pipeline/src/cancel.rs` (new) | `CancelFlag`, `Cancelled`: `decode_raw` takes them, so they live in its crate |
+| `crates/pipeline/src/rawread.rs` (new) | the chunked and ranged reads (`read_whole`, `read_needed`, `read_for_decode`, `decode_chunked`, `decode_source`, moved out of `decode_stages`) and the guard that turns a rawler panic into an error |
 | `app/src-tauri/src/main.rs` | `open_image`/`open_decode` use the scheduler; delete the retired items (§3.7); `decode_guarded` takes a `&CancelFlag` |
-| `crates/pipeline/src/lib.rs` | `decode_raw(path, profile, cancel, mapped)`: the worker sets `mapped` when it starts the entry, true for `Position::current` (rawler's own mapped read, no read stop point, §4), false for every other entry (a chunked read, for a CR3 the ranged one, §4 → `RawSource::new_from_shared_vec`); if Q5 is decided for the ranged read of every entry, `mapped` goes; stage checks, `Err(Cancelled)`; `decode_rgb_image` the same, with one check before the decode; the convert/upload loops (the render thread's) get none |
+| `crates/pipeline/src/lib.rs` | `decode_raw(path, profile, cancel, mapped)`: the worker sets `mapped` when it starts the entry, true for `Position::current` (rawler's own mapped read, no read stop point, §4), false for every other entry (a chunked read, for a CR3 the ranged one, §4 → `RawSource::new_from_shared_vec`); if every entry moves to the ranged read (Q5, switch-over condition), `mapped` goes; stage checks, `Err(Cancelled)`; `decode_rgb_image` the same, with one check before the decode; the convert/upload loops (the render thread's) get none |
 | `crates/pipeline/examples/decode_stages.rs` | §4 |
 | `ui/library.js`, `ui/main.js` | `prefetch_decode` call removed; `attention/set` carries the Develop position (pile + index) — the same message per-photo-scheduling.md adds; `clear_decode_cache` → part of the position change |
 | `Cargo.toml` (workspace) | Phase 2: `[patch.crates-io] rawler = { git = …, branch = "cancel" }` |
@@ -421,41 +425,73 @@ chunked read and the stage checks (free), and no band checks.
 8. `open_image_awaits_only_the_current_photo_and_an_overtaken_open_says_superseded`
    (the existing #505/#507 tests re-pointed at the scheduler; A-B-A and the
    held arrow key).
-9. `a_decode_stops_at_each_stop_point` (pipeline: a fake 50 MB file read
-   through the chunked reader with the flag set after chunk 2 reads ≤ 30 MB;
-   a flag set between stages returns `Cancelled` before the profile stage;
-   a flag set before the decode of a non-raw returns `Cancelled` without
-   decoding).
+9. The stop points (pipeline), four tests:
+   - `a_read_stops_within_a_chunk_of_the_flag_being_set` (`rawread`: a fake
+     50 MB file read through the chunked reader with the flag set after
+     chunk 2 reads ≤ 30 MB; the same for the ranges of a CR3; a flag set
+     before the first read reads nothing).
+   - `a_decode_stops_before_the_profile_when_the_flag_is_set` (a flag set
+     between stages returns `Cancelled` before the profile stage).
+   - `a_decode_of_an_image_stops_before_the_decode_when_the_flag_is_set` (a
+     flag set before the decode of a non-raw returns `Cancelled` without
+     decoding).
+   - `a_real_cr3_decode_stops_at_each_stop_point` (a mapped decode with the
+     flag set is cancelled once the decompress is over, a chunked one reads
+     nothing, and on bytes already read the decode stops before the
+     decompress; SKIP without a CR3 in the corpus).
 10. Phase 2: `a_crx_decode_cancelled_mid_way_returns_within_one_plane`
     (timed against the five-run baseline; SKIP without a CR3 in the corpus).
 11. `a_moved_photo_leaves_the_list_and_its_decode_is_cancelled`.
 12. ui-smoke: `the UI sends attention/set with the Develop position and never
     calls prefetch_decode`.
-13. The two reads (§4), four tests:
+13. The two reads (§4), seven tests:
     - `a_ranged_decode_of_a_cr3_equals_the_mapped_decode` (pipeline: one CR3
       decoded from the ranged bytes and by rawler's mapped read; the pixels,
       the white balance as bits (a NaN channel is not `==` itself), the black
       and white levels, active and crop area, orientation and exif all equal,
-      so a wrong CTMD range cannot pass on its pixels; the example's
-      `metadata_differences` is the model; SKIP without a CR3 in the corpus).
-    - `a_bad_cr3_is_an_error_from_the_ranged_read_and_not_a_panic` (a 0-byte
-      file, a CR3 cut inside the head, inside the raw track's sample and
-      inside the CTMD sample, a sample table that points past the end of the
-      file: each returns `Err`, none panics out of `decode_raw`, all inside
-      the poison-file guards (rawler 0.8 itself panics on a CTMD sample that
-      is zeroed, §4, and in `Bmff::new`, which the ranged read runs first on
-      the head, on an ftyp box of 0, 4, 8 or 12 bytes and on an mvhd box of
-      version 2 or more: `FtypBox::read_box` subtracts 16 from the box size
-      (a panic in a build with overflow checks, as the dev and test profiles
-      are) and `MvhdBox::read_box` asserts the version; a head with each must
-      come back `Err` from `decode_raw`, not abort the worker);
-      `read_ranges` already returns an error for a range past the buffer and
-      the builder keeps that; the example's
-      `a_file_that_is_not_a_whole_cr3_is_an_error_from_the_ranged_read_and_not_a_panic`
-      covers the head cases that rawler rejects with an `Err`, not those two).
+      so a wrong CTMD range cannot pass on its pixels;
+      `rawread::metadata_differences` is the model; the orientation is
+      also checked on a copy whose EXIF says it is rotated; SKIP without a CR3
+      in the corpus).
+    - `a_bad_cr3_is_an_error_from_the_ranged_read_and_not_a_panic` (synthetic
+      heads, so it runs on a fresh clone: a 0-byte file and a file cut inside
+      a box header, which `decode_raw`'s 16-byte header check refuses before
+      the ranged read starts, so `rawread`'s own tests put those two to
+      `mdat_data_start` and `read_needed`; no `moov` (with and without an
+      `mdat`), a `moov` of junk or with only a header box, an `mdat` header
+      and nothing else, a box larger than the file, 64-bit box sizes that wrap;
+      and the heads that panic rawler 0.8 in `Bmff::new`, which the ranged
+      read runs first on the head: an ftyp box of 8 or 12 bytes (and the
+      shorter ones of 0 and 4, which the walk over the box headers refuses
+      first) and an mvhd box of version 2 or more. `FtypBox::read_box`
+      subtracts 16 from the box size (a panic in a build with overflow
+      checks, as the dev and test profiles are) and `MvhdBox::read_box`
+      asserts the version. Each case returns `Err` from `decode_raw` and
+      none panics out of it, all inside the poison-file guards; a range past
+      the end of the buffer is `read_ranges`' own error, held in `rawread`'s
+      tests).
+    - `a_spoiled_real_cr3_is_an_error_from_decode_raw_and_not_a_panic` (a real
+      CR3, spoiled in copies in the temp folder: cut inside the head, inside
+      the raw track's sample, inside the CTMD sample, and cut just after the
+      head, so that the sample table points past the end of the file; and
+      with the CTMD sample zeroed, which panics rawler 0.8 (§4); each
+      returns `Err` from `decode_raw`, none panics; SKIP without a CR3 in the
+      corpus).
+    - `a_bad_tiff_based_raw_is_an_error_from_the_whole_file_read_and_not_a_panic`
+      (a TIFF-based raw, either byte order, that is only a header, and a
+      Canon CR2 whose maker note holds a camera-settings array of one value,
+      which panics rawler 0.8 in `get_lens_description` (`settings[22]`): the
+      file is read whole and handed to rawler inside `decode_source`'s guard;
+      each returns `Err` from `decode_raw`, none panics).
     - `a_raw_that_is_not_a_cr3_takes_the_whole_file_chunked_read` (a DNG or
       other non-CR3 raw and a `.CR3` that is not a BMFF container: a spy
       reader sees the whole file in reads of at most 10 MB, never a range).
+    - `a_decode_of_a_non_cr3_raw_read_whole_equals_the_mapped_decode` (pipeline:
+      a CR2 or DNG is read whole, every byte once, in reads of at most 10 MB,
+      and `decode_raw` on that read gives what rawler's mapped read gives:
+      the pixels, size, orientation, levels, crop, demosaic uniform, camera
+      and profile, also on a copy whose EXIF says it is rotated; SKIP without
+      a CR2 or DNG in the corpus).
     - `a_worker_starts_current_on_the_mapped_read_and_every_other_entry_on_the_chunked_one`
       (decodes.rs, fake decoder that records the `mapped` it is given: true
       for `Position::current`, false for the rest, and a photo that was
@@ -511,7 +547,10 @@ card too and for a decode on the mapped read (Q5).
   below-normal.
 - **Q4.** Decided (JW: "yes"): the rawler fork lives under JW's GitHub
   account, public (LGPL-2.1), branch `cancel`.
-- **Q5. Which read for the photo being opened?** Open. §8's two USB
+- **Q5. Which read for the photo being opened?** Decided (Code Reviewer,
+  2026-09-06, a technical call): (a), the mapped read for `current` only and
+  the ranged read for every other entry; switch everything to ranged if Phase 2
+  slips or a held key on the card proves bad. §8's two USB
   criteria pull apart; the numbers are §4's. (a) Rawler's mapped read
   for the entry that is `current` when its worker starts it, a chunked or
   ranged read for the rest (§4 as written): the first open from a card is as

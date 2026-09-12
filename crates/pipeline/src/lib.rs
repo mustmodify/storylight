@@ -9,6 +9,10 @@ pub mod acr3_curve;
 pub mod base_tone;
 pub mod color;
 pub mod dcp;
+mod cancel;
+pub mod rawread;
+
+pub use cancel::{CancelFlag, Cancelled};
 
 /// Drop the calling thread to below-normal OS priority. Used for startup/index
 /// chores (the DCP scan warm-up) so they yield their core to any interactive
@@ -1988,9 +1992,14 @@ impl Viewport {
     /// orientation + colour-profile resolution), ~800 ms and no GPU. Takes no
     /// `&self`, so a background thread can decode a frame *ahead* of the user
     /// opening it (decode-ahead, #128) and hand the result to `load_decoded`.
-    pub fn decode_raw(path: &Path, profile: Option<&str>) -> Result<DecodedRaw> {
-        use rawler::RawImageData;
-
+    ///
+    /// `mapped` picks how the file is read. True: rawler maps the file and reads
+    /// it as it decodes, which nothing can interrupt, so `cancel` is looked at
+    /// only once the decompress is over. False: the file is read here in 10 MiB
+    /// chunks (a CR3 only where the decode touches it, see [`rawread`]) and
+    /// `cancel` is looked at between the chunks and the stages, so a decode
+    /// whose flag is set returns `Err(Cancelled)` there.
+    pub fn decode_raw(path: &Path, profile: Option<&str>, cancel: &CancelFlag, mapped: bool) -> Result<DecodedRaw> {
         let t = Instant::now();
         // Corrupt/zeroed-header files make rawler read bogus dimensions and attempt
         // a multi-GB allocation that ABORTS the process (uncatchable) — refuse any
@@ -2007,13 +2016,32 @@ impl Viewport {
                 anyhow::bail!("unrecognizable or corrupt raw header: {}", path.display());
             }
         }
-        let mut raw = rawler::decode_file(path)
-            .with_context(|| format!("failed to decode {}", path.display()))?;
         // The RawImage's own `orientation` is Normal for CR3 (and others); the
         // real EXIF orientation lives in the decoder's metadata, so read it the
         // same way the import grid does. Falls back to 1 (no rotation).
-        let orientation = exif_orientation(path).unwrap_or(1);
+        let (raw, orientation) = if mapped {
+            let raw = rawler::decode_file(path)
+                .with_context(|| format!("failed to decode {}", path.display()))?;
+            (raw, exif_orientation(path).unwrap_or(1))
+        } else {
+            let (raw, exif) = rawread::decode_chunked(path, cancel)?;
+            (raw, exif.orientation.map_or(1, |o| o as u32))
+        };
         let decode_ms = t.elapsed().as_secs_f32() * 1000.0;
+        Self::finish_raw(raw, orientation, profile, decode_ms, cancel)
+    }
+
+    /// The half of [`Viewport::decode_raw`] after rawler: the crop to the visible
+    /// frame, the colour profile and the packing of the plane.
+    fn finish_raw(
+        mut raw: rawler::RawImage,
+        orientation: u32,
+        profile: Option<&str>,
+        decode_ms: f32,
+        cancel: &CancelFlag,
+    ) -> Result<DecodedRaw> {
+        use rawler::RawImageData;
+        cancel.check()?;
 
         // The compute pass reads a single-component Bayer mosaic; a linear-DNG
         // style RGB raw (cpp > 1) would demosaic to garbage.
@@ -2157,7 +2185,12 @@ impl Viewport {
     /// [`Viewport::max_texture_side`]) is shrunk to it, keeping its shape, and
     /// `full_w`/`full_h` still say its own size. A file that would decode to
     /// over a gigabyte is refused before it is decoded.
-    pub fn decode_rgb_image(path: &Path, orientation: u32, max_side: u32) -> Result<DecodedImage> {
+    ///
+    /// `cancel` is looked at once, after the file's header is read and before
+    /// the decode; a flag that is set by then returns `Err(Cancelled)`. The
+    /// decode itself is one call into the `image` crate, which nothing can
+    /// interrupt.
+    pub fn decode_rgb_image(path: &Path, orientation: u32, max_side: u32, cancel: &CancelFlag) -> Result<DecodedImage> {
         use image::ImageDecoder;
         let t = Instant::now();
         let failed = || format!("failed to decode image {}", path.display());
@@ -2174,6 +2207,7 @@ impl Viewport {
                 Self::MAX_DECODE_BYTES >> 20
             );
         }
+        cancel.check()?;
         let mut img = image::DynamicImage::from_decoder(decoder).with_context(failed)?;
         if full_w.max(full_h) > max_side {
             // Shrunk in the file's own depth, before the copy to RGBA.
@@ -2201,7 +2235,7 @@ impl Viewport {
 
     /// Decode a raw and load it — the ~800 ms decode then the fast GPU upload.
     pub fn load_image_with(&mut self, path: &Path, profile: Option<&str>) -> Result<LoadStats> {
-        let d = Self::decode_raw(path, profile)?;
+        let d = Self::decode_raw(path, profile, &CancelFlag::default(), true)?;
         self.load_decoded(&d)
     }
 
@@ -3141,6 +3175,7 @@ mod tests {
     use super::*;
 
     mod non_raw_open;
+    mod raw_reads;
     mod slider_strips;
 
     // --- highlight reconstruction (the magenta-sky fix) ---------------------
@@ -4602,7 +4637,7 @@ mod tests {
             eprintln!("skipping: no DX12 adapter");
             return;
         };
-        let d = Viewport::decode_raw(Path::new(&raw_path), None).expect("decode the raw");
+        let d = Viewport::decode_raw(Path::new(&raw_path), None, &CancelFlag::default(), true).expect("decode the raw");
         let lr = image::open(&lr_path).expect("open the export").into_rgb8();
         let (lw, lh) = (lr.width() as usize, lr.height() as usize);
         let lr: Vec<[f32; 3]> = lr.pixels().map(|p| p.0.map(|v| v as f32 / 255.0)).collect();
@@ -5923,7 +5958,7 @@ mod visible_frame_tests {
             .unwrap_or_else(|_| "C:/Users/jw/storylight/crates/pipeline/live-tests/_T1A8048.CR3".into());
         let raw = rawler::decode_file(Path::new(&path)).expect("decode the raw");
         eprintln!("sensor plane {}x{}, crop_area {:?}, active_area {:?}", raw.width, raw.height, raw.crop_area, raw.active_area);
-        let d = Viewport::decode_raw(Path::new(&path), None).expect("decode_raw");
+        let d = Viewport::decode_raw(Path::new(&path), None, &CancelFlag::default(), true).expect("decode_raw");
         eprintln!("working frame {}x{} (half-size {}x{})", d.full_w, d.full_h, d.w, d.h);
         assert_eq!((d.full_w, d.full_h), (8192, 5464), "the frame Lightroom reports for an R5");
         assert!((d.full_w as usize) < raw.width && (d.full_h as usize) < raw.height, "the optical-black border is gone");
