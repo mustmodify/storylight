@@ -313,7 +313,7 @@ and is written there first:
 | What | Where |
 |---|---|
 | A decision made while JW is away | docs/DECISIONS-TO-REVIEW.md |
-| A merge that needs a reviewer, and review findings | docs/REVIEWS-WANTED.md, then a todo or fixes |
+| A branch that needs review, and review findings | send the sha to the Code Reviewer (section 1, Landing), then a todo or fixes |
 | Work found, planned or left on purpose | a todo: `todo_add` (@TODO.md says how) |
 | A rule or lesson for everyone | this file |
 | A claimed schema number | `schema_claim_add` (section 4) |
