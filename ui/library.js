@@ -112,17 +112,19 @@ function openDecodeMenu(badge) {
   menu.style.top = `${r.bottom + 4}px`;
   document.body.appendChild(menu);
 
-  menu.querySelector('[data-act="reject"]')?.addEventListener("click", async (ev) => {
+  menu.querySelector('[data-act="reject"]')?.addEventListener("click", (ev) => {
     ev.stopPropagation();
     menu.remove();
-    try {
-      // The photo.flag.changed fact repaints it (see the Bus.on("photo.flag.changed") below).
-      await Bus.request("photo.flag.set", { paths: [full], flag: flagForRequest(-1) });
-      slog(`flagged undecodable file as rejected: ${file}`);
-      if (openCollection) renderCollectionLive(true);
-    } catch (err) {
-      alert(`Could not flag it: ${err}`);
-    }
+    // The photo.flag.changed fact repaints it (see the Bus.on("photo.flag.changed") below).
+    Bus.request("photo.flag.set", { paths: [full], flag: flagForRequest(-1) }).then(
+      () => {
+        slog(`flagged undecodable file as rejected: ${file}`);
+        if (openCollection) renderCollectionLive(true);
+      },
+      (err) => {
+        alert(`Could not flag it: ${err}`);
+      }
+    );
   });
 
   menu.querySelector('[data-act="delete"]')?.addEventListener("click", async (ev) => {
@@ -224,6 +226,27 @@ const KEYMAP = {
 /// "reject", or null for none.
 function flagForRequest(n) {
   return n === 1 ? "pick" : n === -1 ? "reject" : null;
+}
+
+/// What the flag map holds for these paths now, to put back if the catalog
+/// refuses the change: path (lower-cased, the map's key) -> flag or undefined.
+function flagSnapshot(paths) {
+  return new Map(paths.map((p) => [p.toLowerCase(), flagMap[p.toLowerCase()]]));
+}
+
+/// Send a flag change the caller has already painted. Nothing waits for the
+/// answer; if the request fails, every flag goes back as it was, the screen is
+/// repainted with `repaint`, and the reason is logged. Otherwise the screen
+/// would keep showing a flag the catalog never took.
+function sendFlag(paths, flag, was, repaint, what) {
+  Bus.request("photo.flag.set", { paths, flag: flagForRequest(flag) }).catch((e) => {
+    for (const [k, v] of was) {
+      if (v === undefined) delete flagMap[k];
+      else flagMap[k] = v;
+    }
+    repaint();
+    slog(`${what} failed, flags put back: ${e}`, "error");
+  });
 }
 
 // The compiled-in table above works from the first frame. The command registry
@@ -2497,6 +2520,7 @@ async function applyFlag(flag) {
   const everyFrame = openLoupeG ? openLoupeG.frames : loupeFrames;
   const byFile = new Map(everyFrame.map((f) => [f.filename, f.path]));
   const paths = withBracketMates(files).map((f) => byFile.get(f)).filter(Boolean);
+  const was = flagSnapshot(paths);
   for (const p of paths) {
     if (flag === 0) delete flagMap[p.toLowerCase()];
     else flagMap[p.toLowerCase()] = flag;
@@ -2513,7 +2537,7 @@ async function applyFlag(flag) {
   // A request, not a call: the flag receiver applies it and records it for
   // undo. The optimistic paint above is what you see; the receiver's
   // photo.flag.changed fact confirms it.
-  Bus.request("photo.flag.set", { paths, flag: flagForRequest(flag) }).catch((e) => slog(`flag set failed: ${e}`, "error"));
+  sendFlag(paths, flag, was, () => paintFlags(panel), "flag set");
 }
 
 // --- auto-advance culling (#83) -------------------------------------------
@@ -2595,6 +2619,7 @@ async function applyGridFlag(flag, keys) {
     if (g) for (const f of g.frames) paths.push(f.path);
   }
   if (!paths.length) return;
+  const was = flagSnapshot(paths);
   for (const p of paths) {
     if (flag === 0) delete flagMap[p.toLowerCase()];
     else flagMap[p.toLowerCase()] = flag;
@@ -2602,7 +2627,7 @@ async function applyGridFlag(flag, keys) {
   paintGridFlags();
   applyFlagFilter();
   slog(`flag ${flag === 1 ? "pick" : flag === -1 ? "reject" : "clear"}: ${paths.length} frame${paths.length === 1 ? "" : "s"} (grid)`);
-  Bus.request("photo.flag.set", { paths, flag: flagForRequest(flag) }).catch((e) => slog(`grid flag set failed: ${e}`, "error"));
+  sendFlag(paths, flag, was, () => { paintGridFlags(); applyFlagFilter(); }, "grid flag set");
 }
 
 // Every flag change, whoever made it — this screen, Claude over MCP, an undo or
@@ -2823,11 +2848,12 @@ window.addEventListener("keydown", (e) => {
   if (flag === null) return;
   e.preventDefault();
   const path = currentDevelopPath;
+  const was = flagSnapshot([path]);
   if (flag === 0) delete flagMap[path.toLowerCase()];
   else flagMap[path.toLowerCase()] = flag;
   paintDevelopFlag();
   slog(`flag ${act} in Develop: ${path.split(/[\\/]/).pop()}`);
-  Bus.request("photo.flag.set", { paths: [path], flag: flagForRequest(flag) }).catch((err) => slog(`flag set failed: ${err}`, "error"));
+  sendFlag([path], flag, was, paintDevelopFlag, "flag set in Develop");
 });
 
 /// A photo outside the open collection (a Home filler) has no entry in flagMap

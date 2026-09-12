@@ -2500,6 +2500,31 @@
       results.push({ name: "pile facts (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
+    // --- a flag the catalog refuses is put back --------------------------
+    // The flag is painted before the request is answered (nothing waits); if
+    // the request then fails, the screen must not keep showing a flag the
+    // catalog never took.
+    try {
+      const savedG = groupings, savedFail = window.__SL_BUS_FAIL;
+      const key = "k-flag-fails", path = "e:/x/zz.cr3";
+      groupings = [{ key, uuid: null, count: 1, frames: [{ filename: "zz.cr3", path: "E:/x/zz.cr3" }] }];
+      delete flagMap[path];
+      window.__SL_BUS_FAIL = { "photo.flag.set": "disk full" };
+      await applyGridFlag(1, [key]);
+      ok("a flag shows at once, before the request is answered", flagMap[path] === 1, String(flagMap[path]));
+      await new Promise((r) => setTimeout(r, 60));
+      ok("...and goes back when the request fails", flagMap[path] === undefined, String(flagMap[path]));
+      flagMap[path] = -1; // it was a reject before
+      await applyGridFlag(0, [key]);
+      await new Promise((r) => setTimeout(r, 60));
+      ok("a failed clear puts the old flag back", flagMap[path] === -1, String(flagMap[path]));
+      window.__SL_BUS_FAIL = savedFail;
+      delete flagMap[path];
+      groupings = savedG;
+    } catch (e) {
+      results.push({ name: "failed flag (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
     // --- requests settle on their reply message; nothing waits (TODO #169) --
     try {
       const n0 = window.__SL_CALLS.length;
