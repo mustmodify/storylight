@@ -16,7 +16,7 @@
 //! recorded (JW: auto piles are not undoable).
 
 use serde_json::{json, Value};
-use storylight_bus::Message;
+use storylight_bus::{Bus, Message};
 use storylight_catalog::{ops, pathkey, Actor, Catalog, CatalogTx, Op, PileKinds, PileSnap};
 
 use super::{flag, history};
@@ -56,49 +56,92 @@ pub const RESET: &str = "pile.reset";
 
 /// Reset is the one pile action that throws away the user's own curation, so
 /// it is recorded like any pile edit — the whole collection's piles before and
-/// after — and one Ctrl+Z brings every kept pile back with its own uuid. It
-/// runs the full re-cluster on this receiver's thread; only its inbox waits.
+/// after — and one Ctrl+Z brings every kept pile back with its own uuid.
+///
+/// The re-cluster takes seconds, and every command shares one lane (see
+/// `commands::init_on`), so the scan must not run on it. Reset is three steps:
+/// two quick ones on the lane, one slow one off it. [`RESET_BEGIN`] (on the
+/// lane) snapshots the piles and forgets the kept ones; the scan runs here, on
+/// this receiver's own thread, while flags, renames and undo are served as usual;
+/// [`RESET_FINISH`] (on the lane) snapshots again and records the history
+/// entry. The "before" snapshot is taken in the first step, so what the reset
+/// removed is exactly what undo restores.
+pub const RESET_BEGIN: &str = "pile.reset.begin";
+pub const RESET_FINISH: &str = "pile.reset.finish";
+
+/// How long this receiver waits for its turn on the lane: the steps are quick,
+/// but a long command may be ahead of them.
+const LANE_TURN: std::time::Duration = std::time::Duration::from_secs(300);
+
 pub fn handle_reset(
+    bus: &Bus,
     cat: &Catalog,
     msg: &Message,
     scan: &dyn Fn(&Catalog, &str, Option<&Value>) -> Result<Value, String>,
 ) -> Result<Value, String> {
     let path = msg.payload.get("path").and_then(Value::as_str).ok_or("path (the collection) is required")?;
     let actor = flag::actor_of(&msg.payload);
+    let begun = bus.call(Message::backend(RESET_BEGIN, json!({ "path": path })), LANE_TURN)?;
+    let scanned = scan(cat, path, msg.payload.get("params"));
+    // Recorded even if the scan failed: the kept piles are gone either way, and
+    // the entry is what lets undo bring them back.
+    bus.call(
+        Message::backend(RESET_FINISH, json!({ "path": path, "before": begun["before"], "by": msg.id, "actor": actor })),
+        LANE_TURN,
+    )?;
+    Ok(json!({ "groupings": scanned? }))
+}
+
+fn all_piles(tx: &CatalogTx, collection: &str) -> anyhow::Result<Vec<PileSnap>> {
+    let coll = tx.collection_row(collection)?;
+    snaps(tx, &tx.pile_uuids(coll)?)
+}
+
+/// Reset, first step (on the lane): the piles as they are, then forget the kept ones.
+pub fn reset_begin(cat: &Catalog, msg: &Message) -> Result<Value, String> {
+    let path = msg.payload.get("path").and_then(Value::as_str).ok_or("path (the collection) is required")?;
     let collection = pathkey::canon_keep_case(path);
-    let all = |tx: &CatalogTx| -> anyhow::Result<Vec<PileSnap>> {
-        let coll = tx.collection_row(&collection)?;
-        snaps(tx, &tx.pile_uuids(coll)?)
-    };
-    let before = cat.transaction(|tx| all(tx)).map_err(|e| e.to_string())?;
+    let before = cat.transaction(|tx| all_piles(tx, &collection)).map_err(|e| e.to_string())?;
     cat.reset_collection_structure(path, super::name::SCOPE).map_err(|e| e.to_string())?;
-    let groupings = scan(cat, path, msg.payload.get("params"))?;
-    let kinds = cat.transaction(|tx| {
-        let after = all(tx)?;
-        if before == after {
-            return Ok(PileKinds::default());
-        }
-        let kinds = kinds_of(&before, &after);
-        let kept = before.iter().filter(|p| !p.draft).count();
-        let (forward, inverse) = ops_of(&collection, &before, &after, Vec::new());
-        history::record(
-            tx,
-            &history::Entry {
-                scope: history::LIBRARY,
-                msg_id: &msg.id,
-                // Undone exactly like a pile edit: put the "before" piles back.
-                topic: TOPIC,
-                actor,
-                label: format!("Reset to drafts ({kept} kept pile{})", if kept == 1 { "" } else { "s" }),
-            },
-            &forward,
-            &inverse,
-        )?;
-        Ok(kinds)
-    })
-    .map_err(|e| e.to_string())?;
-    publish(path, &msg.id, "update", &kinds);
-    Ok(json!({ "groupings": groupings }))
+    Ok(json!({ "before": before }))
+}
+
+/// Reset, last step (on the lane): record what the reset did, as one history
+/// entry under the original request's id, and say so.
+pub fn reset_finish(cat: &Catalog, msg: &Message) -> Result<Value, String> {
+    let path = msg.payload.get("path").and_then(Value::as_str).ok_or("path (the collection) is required")?;
+    let by = msg.payload.get("by").and_then(Value::as_str).ok_or("by (the reset's request id) is required")?;
+    let before: Vec<PileSnap> =
+        serde_json::from_value(msg.payload.get("before").cloned().unwrap_or(Value::Null)).map_err(|e| format!("before: {e}"))?;
+    let actor = flag::actor_of(&msg.payload);
+    let collection = pathkey::canon_keep_case(path);
+    let kinds = cat
+        .transaction(|tx| {
+            let after = all_piles(tx, &collection)?;
+            if before == after {
+                return Ok(PileKinds::default());
+            }
+            let kinds = kinds_of(&before, &after);
+            let kept = before.iter().filter(|p| !p.draft).count();
+            let (forward, inverse) = ops_of(&collection, &before, &after, Vec::new());
+            history::record(
+                tx,
+                &history::Entry {
+                    scope: history::LIBRARY,
+                    msg_id: by,
+                    // Undone exactly like a pile edit: put the "before" piles back.
+                    topic: TOPIC,
+                    actor,
+                    label: format!("Reset to drafts ({kept} kept pile{})", if kept == 1 { "" } else { "s" }),
+                },
+                &forward,
+                &inverse,
+            )?;
+            Ok(kinds)
+        })
+        .map_err(|e| e.to_string())?;
+    publish(path, by, "update", &kinds);
+    Ok(Value::Null)
 }
 
 /// The facts for a change to a collection's piles, one per kind that happened:

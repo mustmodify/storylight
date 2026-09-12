@@ -79,7 +79,7 @@ mod tests {
             TOPIC,
             json!({"key": r"E:\Photography\Shoot\|a.cr3", "name": "Sunset"}),
         );
-        crate::commands::execute(crate::commands::find(TOPIC).unwrap(), &cat, &msg).unwrap();
+        crate::commands::execute(crate::commands::find(TOPIC).unwrap(), &cat, storylight_bus::bus(), &msg).unwrap();
         assert_eq!(cat.names(SCOPE).unwrap().into_iter().collect::<Vec<_>>(), vec![("e:/photography/shoot|a.cr3".to_string(), "Sunset".to_string())]);
         let _ = std::fs::remove_dir_all(&dir);
     }

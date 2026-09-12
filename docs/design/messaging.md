@@ -67,8 +67,11 @@ MCP photo_flag_set ── bus().call("photo.flag.set", …) ──────�
 **All the commands share one lane** (`Bus::receive_lane`): one inbox and one thread,
 so a change and an undo sent right after it are served in the order they were
 sent. With a receiver per command an undo could be served first, find nothing,
-and the edit would commit after it (audit MSG-2). A long command (`pile.reset`
-re-clusters a collection) holds the others while it runs.
+and the edit would commit after it (audit MSG-2). The one long command,
+`pile.reset` (it re-clusters a collection), is off the lane: it sends the lane
+two quick steps (`pile.reset.begin` snapshots and forgets the kept piles,
+`pile.reset.finish` records the history entry) and runs the scan between them on
+its own thread, so flags, renames and undo are served while it runs.
 
 A row whose command applies and records its own change answers `Run::Done(reply)`
 instead (`pile.set`, `pile.reset`, `develop.set`, `history.undo|redo`); `execute`
