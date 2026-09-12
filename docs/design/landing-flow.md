@@ -138,9 +138,15 @@ full run that needs a clean checkout (below) and for the seed.
 Every **third landing, or two hours after the last green run if anything
 landed**, whichever comes first, the builder who landed last runs the full
 set on main in the staging worktree: `git merge --ff-only main` there,
-`cargo test -j 2 --no-fail-fast --workspace` plus headless ui-smoke, then
-`.\scripts\worktree.ps1 seed`. (Docs-only landings do not count toward the
-three.)
+`cargo test -j 2 --no-fail-fast --workspace` plus headless ui-smoke
+(`node tools/ui-smoke/build.js target/ui-smoke.html`, then `chrome.exe
+--headless=new --disable-gpu --virtual-time-budget=40000 --dump-dom
+file:///<staging>/target/ui-smoke.html`, read "N/M passed" from the dump),
+then the seed from a shell, `powershell -File scripts/worktree.ps1 seed`
+(not through the PowerShell tool, which turns cargo's "Blocking waiting for
+file lock" into an error; Todos 1, 2026-09-12). (Docs-only landings do not
+count toward the three.) First batch run: GREEN at 1648ad8, 2026-09-12; the
+`green` tag exists from then.
 
 - **Green:** the reviewer moves the tag (`git tag -f green <sha>` in the main
   checkout); the runner posts `GREEN <sha>` with `status_add`.
@@ -174,6 +180,21 @@ going; a rustc job is 0.5–2 GB, linking the app crate 2–3 GB). The risk is
 CPU: one `-j 2` run already shows 96% load in bursts, so two will make the
 machine sluggish for JW while both are in rustc. Hence "see how that affects
 the machine".
+
+**Cold and warm** (JW, 2026-09-12, after the §2 measurements: "sounds like we
+should only run one if we think it's 'cold'"). A build is **warm** when the
+worktree's `target/` already holds compiled output for the current sources,
+so cargo rebuilds the touched crate and relinks: the measured warm run used
+17% of the cores on average. **Cold** is compiling from scratch: a new or
+freshly seeded worktree (our 11 crates, ~10 min), a changed `Cargo.lock` or
+toolchain, or a touched crate low in the dependency order (`bus`,
+`catalog`, `ingest`), which rebuilds everything above it; those runs hit
+100%. The rule: **the second place is for warm builds. Two cold builds never
+hold together.** The builder says which when taking the lease
+(`build_lease_add { cold: true|false }`; omitted counts as cold), and the
+queue admits a lease into the second place only if it or the current holder
+is warm (#556). The builder knows before running: did I just make the
+worktree, touch `Cargo.lock`, or edit a low crate?
 
 **Measuring a build** (JW's question). Yes: sample the machine while one
 build runs and keep the peaks. Windows has no `/usr/bin/time -v`, so a
