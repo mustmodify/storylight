@@ -1,4 +1,4 @@
-//! The per-collection facts `list_collections` reports (#163): photo count,
+//! The per-collection facts `collection_list` reports (#163): photo count,
 //! EXIF coverage and capture range for a folder's own photos, and pile counts.
 
 use storylight_catalog::{Catalog, ExifRow, LoadedImage, NewDraftPile, PhotoSummary};

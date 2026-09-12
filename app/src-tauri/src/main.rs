@@ -1004,7 +1004,7 @@ fn lightroom_running() -> bool {
     false
 }
 
-/// Publish which screen the UI is on, for the `current_screen_type` MCP tool.
+/// Publish which screen the UI is on, for the `screen_get` MCP tool.
 /// Fire-and-forget from `reportScreen()` in ui/main.js on every view change.
 ///
 /// This only updates memory; the in-process MCP server reads the cell directly

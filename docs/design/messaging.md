@@ -36,14 +36,14 @@ log and the Ctrl+Shift+M panel see it.
 - **JS:** `Bus.request(topic, payload)` returns a promise of the reply. Under
   it, `bus_request` is a *synchronous* Tauri command (they run in call order,
   which is what keeps P-then-X in order) and `bus_await` collects the reply.
-- **MCP** tools send the same requests the UI does (`update_frame` →
+- **MCP** tools send the same requests the UI does (`photo_flag_set` →
   `photo.flag.set`), so there is one code path per change.
 
 ## A mutation, end to end (flags)
 
 ```
 UI (P key) ── Bus.request("photo.flag.set", {paths, flag}) ──┐   paints optimistically
-MCP update_frame ── bus().call("photo.flag.set", …) ─────────┤
+MCP photo_flag_set ── bus().call("photo.flag.set", …) ─────────┤
                                                         ▼
                       mutations::flag receiver (own thread, FIFO)
                         one catalog transaction:
@@ -88,7 +88,7 @@ MCP update_frame ── bus().call("photo.flag.set", …) ───────�
   code"). Assistant entries are labelled ("Claude: Reject 12 frames").
 - **Auto (draft) piles are not undoable** (JW: fine). Draft piles are not
   normally rebuilt (JW's correction).
-- **No history panel yet, but on MCP now** (JW): `list_history`, `undo`, `redo`.
+- **No history panel yet, but on MCP now** (JW): `history_list`, `undo`, `redo`.
 - Redo: Ctrl+Shift+Z / Ctrl+Y; any new change ends the redo stack.
 
 ## Not done yet (in order)

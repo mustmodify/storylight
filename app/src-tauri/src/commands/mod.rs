@@ -45,8 +45,28 @@ pub struct CommandSpec {
     pub enabled: fn(&Ctx) -> Result<(), String>,
     /// Do it and reply.
     pub run: fn(&Ctx) -> Result<Value, String>,
-    /// Offered to agents (MCP).
-    pub mcp: bool,
+    /// How agents see it: `None` = not offered over MCP.
+    pub mcp: Option<Agent>,
+}
+
+/// A command as an MCP tool. The tool is named from the id (`photo_flag_set`);
+/// its arguments are the agent's, who knows collection ids and filenames, not
+/// the bus payload's absolute paths, and `mcp.rs` translates one into the other.
+pub struct Agent {
+    /// The tool description.
+    pub about: &'static str,
+    /// JSON Schema (as JSON text) for the tool's arguments.
+    pub params: &'static str,
+}
+
+/// The MCP tool name for a command id: noun first, dots as underscores.
+pub fn tool_name(id: &str) -> String {
+    id.replace('.', "_")
+}
+
+/// The command a tool name stands for, if it is offered to agents.
+pub fn for_tool(tool: &str) -> Option<&'static CommandSpec> {
+    COMMANDS.iter().find(|c| c.mcp.is_some() && tool_name(c.id) == tool)
 }
 
 fn always(_: &Ctx) -> Result<(), String> {
@@ -62,6 +82,26 @@ const COVER_PARAMS: &str = r#"{"type":"object","properties":{"collection":{"type
 const DEVELOP_PARAMS: &str = r#"{"type":"object","properties":{"path":{"type":"string"},"before":{"type":"object","description":"The edit before the gesture."},"after":{"type":"object","description":"The edit after it."},"actor":{"type":"string"}},"required":["path","before","after"]}"#;
 const HISTORY_PARAMS: &str = r#"{"type":"object","properties":{"scope":{"type":"string","description":"'library' (default)."},"image":{"type":"string","description":"A photo path: that photo's Develop history instead."},"actor":{"type":"string"}}}"#;
 
+const FLAG_AGENT: Agent = Agent {
+    about: "Set, or clear, the pick/reject flag on frames of one collection - the P/X/U cull, from an assistant. Pass `flag`: 'pick', 'reject', or null (also 'clear') to remove the flag. Sends the same request the culling UI does: the catalog flag is written (queued for the XMP sidecar), a running app repaints, and the change is recorded in the library history so history_undo (or Ctrl+Z) reverses it. Frames already at that flag are left alone. This changes your library - use it only when you mean to.",
+    params: r#"{"type":"object","properties":{"collection_id":{"type":"string","description":"The collection's id from collection_list (a uuid)."},"filenames":{"type":"array","description":"Frame filenames within the collection.","items":{"type":"string"}},"flag":{"type":["string","null"],"description":"'pick', 'reject', or null (also 'clear'/'unflagged') to remove the flag."},"sequence_id":{"type":"string","description":"Optional: a GUID sequence id (from a prior photo_flag_set reply) to chain related changes onto one sequence; if omitted, a fresh one is minted."}},"required":["collection_id","filenames"],"additionalProperties":false}"#,
+};
+
+const PILE_AGENT: Agent = Agent {
+    about: "Make, change or dissolve a stack (pile). Without stack_id: make a new stack from `filenames` of one collection (collection_id), optionally named. With stack_id: change that stack - `filenames` replaces the whole membership, or add_filenames / remove_filenames adjust it, merge_stacks folds other stacks of the same collection into it (they disappear), `name` renames it (an empty name clears it). With stack_id and dissolve: true: dissolve the stack, its frames become unstacked (no photo is deleted, moved or changed). A frame is in one stack at most, so frames leave the stack they were in. Membership changes in one call are ONE undoable step in the library history (a name change is a second step), tagged as from the assistant ('Claude: ...'); undo with history_undo or Ctrl+Z. An empty result is refused - dissolve instead. Changes the user's library - use it when they asked you to organise their stacks.",
+    params: r#"{"type":"object","properties":{"collection_id":{"type":"string","description":"To make a new stack: the collection's id from collection_list (a uuid)."},"stack_id":{"type":"string","description":"To change or dissolve a stack: its id from sheet_list (a uuid)."},"filenames":{"type":"array","description":"The frames of a new stack; with stack_id, the whole new membership.","items":{"type":"string"}},"add_filenames":{"type":"array","description":"Frames to add.","items":{"type":"string"}},"remove_filenames":{"type":"array","description":"Frames to take out (they become unstacked).","items":{"type":"string"}},"merge_stacks":{"type":"array","description":"Other stack ids (same collection) whose frames join this one; those stacks cease to exist.","items":{"type":"string"}},"name":{"type":"string","description":"The stack's name; with stack_id an empty string clears it."},"dissolve":{"type":"boolean","description":"With stack_id: dissolve the stack."}},"additionalProperties":false}"#,
+};
+
+const UNDO_AGENT: Agent = Agent {
+    about: "Undo the newest applied change in the library history - whoever made it, you or the user - exactly as Ctrl+Z in the app does. Refuses (and drops that step) if anything it touches was changed since by something outside the history, rather than overwrite the newer change. This changes the library. Pass collection_id + filename to undo one photo's newest Develop edit instead.",
+    params: r#"{"type":"object","properties":{"scope":{"type":"string","description":"Which history: 'library' (default)."},"collection_id":{"type":"string","description":"With filename: address that one photo's Develop history (its slider edits) instead of the library's."},"filename":{"type":"string","description":"With collection_id: the photo whose Develop history to use."}},"additionalProperties":false}"#,
+};
+
+const REDO_AGENT: Agent = Agent {
+    about: "Re-apply the most recently undone change in the library history, as Ctrl+Shift+Z does. Only possible until a new change is made. This changes the library. Pass collection_id + filename to redo on one photo's Develop history instead.",
+    params: r#"{"type":"object","properties":{"scope":{"type":"string","description":"Which history: 'library' (default)."},"collection_id":{"type":"string","description":"With filename: address that one photo's Develop history (its slider edits) instead of the library's."},"filename":{"type":"string","description":"With collection_id: the photo whose Develop history to use."}},"additionalProperties":false}"#,
+};
+
 /// Every command. One row per thing the app can be told to do.
 pub static COMMANDS: &[CommandSpec] = &[
     CommandSpec {
@@ -72,7 +112,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         params: FLAG_PARAMS,
         enabled: always,
         run: |c| flag::handle(c.cat, c.msg),
-        mcp: false,
+        mcp: Some(FLAG_AGENT),
     },
     CommandSpec {
         id: "pile.set",
@@ -82,7 +122,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         params: PILE_SET_PARAMS,
         enabled: always,
         run: |c| pile::handle(c.cat, c.msg, &crate::mutations::read_piles),
-        mcp: false,
+        mcp: Some(PILE_AGENT),
     },
     CommandSpec {
         id: "pile.name.set",
@@ -92,7 +132,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         params: PILE_NAME_PARAMS,
         enabled: always,
         run: |c| name::handle(c.cat, c.msg),
-        mcp: false,
+        mcp: None,
     },
     CommandSpec {
         id: "pile.order.set",
@@ -102,7 +142,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         params: PILE_ORDER_PARAMS,
         enabled: always,
         run: |c| order::handle(c.cat, c.msg, &crate::mutations::read_piles),
-        mcp: false,
+        mcp: None,
     },
     CommandSpec {
         id: "pile.reset",
@@ -112,7 +152,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         params: PILE_RESET_PARAMS,
         enabled: always,
         run: |c| pile::handle_reset(c.cat, c.msg, &crate::mutations::scan),
-        mcp: false,
+        mcp: None,
     },
     CommandSpec {
         id: "pile.cover.set",
@@ -122,7 +162,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         params: COVER_PARAMS,
         enabled: always,
         run: |c| cover::handle(c.cat, c.msg, &crate::mutations::describe),
-        mcp: false,
+        mcp: None,
     },
     CommandSpec {
         id: "develop.set",
@@ -132,7 +172,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         params: DEVELOP_PARAMS,
         enabled: always,
         run: |c| develop::handle(c.cat, c.msg),
-        mcp: false,
+        mcp: None,
     },
     CommandSpec {
         id: "history.undo",
@@ -142,7 +182,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         params: HISTORY_PARAMS,
         enabled: always,
         run: |c| history::handle(c.cat, c.msg, false),
-        mcp: false,
+        mcp: Some(UNDO_AGENT),
     },
     CommandSpec {
         id: "history.redo",
@@ -152,7 +192,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         params: HISTORY_PARAMS,
         enabled: always,
         run: |c| history::handle(c.cat, c.msg, true),
-        mcp: false,
+        mcp: Some(REDO_AGENT),
     },
 ];
 
@@ -180,7 +220,7 @@ pub fn list() -> Value {
                     "menu": c.menu,
                     "keys": c.keys,
                     "params": serde_json::from_str::<Value>(c.params).unwrap_or(Value::Null),
-                    "mcp": c.mcp,
+                    "mcp": c.mcp.as_ref().map(|a| json!({ "tool": tool_name(c.id), "about": a.about })),
                 })
             })
             .collect(),
@@ -251,6 +291,50 @@ mod tests {
         assert!(orphans.is_empty(), "UI requests that are not commands: {orphans:?}");
     }
 
+    const TOOL_VERBS: &str = "set add remove open close toggle select undo redo reset list get run search render";
+
+    fn tool_well_named(name: &str) -> bool {
+        let parts: Vec<&str> = name.split('_').collect();
+        parts.len() >= 2
+            && TOOL_VERBS.split(' ').any(|v| v == *parts.last().unwrap())
+            && parts.iter().all(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_lowercase()))
+    }
+
+    /// The query tools (tools.json) and the tools generated from the registry
+    /// all follow the one rule, noun first and the verb last, and no verb_noun
+    /// mutation tool survives.
+    #[test]
+    fn every_tool_name_follows_the_rule_and_no_retired_name_remains() {
+        let tools: Value = serde_json::from_str(include_str!("../../../../crates/mcp-proxy/tools.json")).unwrap();
+        let mut names: Vec<String> =
+            tools.as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap().to_string()).collect();
+        names.extend(COMMANDS.iter().filter(|c| c.mcp.is_some()).map(|c| tool_name(c.id)));
+        let bad: Vec<&String> = names.iter().filter(|n| !tool_well_named(n)).collect();
+        assert!(bad.is_empty(), "tool names off the rule: {bad:?}");
+        for retired in ["update_frame", "create_pile", "update_pile", "delete_pile", "undo", "redo"] {
+            assert!(!names.iter().any(|n| n == retired), "{retired} was retired");
+        }
+        let mut sorted = names.clone();
+        sorted.sort();
+        sorted.dedup();
+        assert_eq!(sorted.len(), names.len(), "a tool name appears twice: {names:?}");
+    }
+
+    #[test]
+    fn a_generated_tool_is_its_commands_id_with_dots_as_underscores() {
+        assert_eq!(tool_name("photo.flag.set"), "photo_flag_set");
+        let c = for_tool("history_undo").expect("history.undo is offered to agents");
+        assert_eq!(c.id, "history.undo");
+        assert!(for_tool("pile_reset").is_none(), "a command with no agent face is not a tool");
+        assert!(for_tool("undo").is_none());
+        for c in COMMANDS.iter().filter(|c| c.mcp.is_some()) {
+            let a = c.mcp.as_ref().unwrap();
+            let v: Value = serde_json::from_str(a.params).unwrap_or_else(|e| panic!("{}: {e}", c.id));
+            assert_eq!(v["type"], "object", "{}", c.id);
+            assert!(!a.about.is_empty(), "{}", c.id);
+        }
+    }
+
     #[test]
     fn every_spec_schema_is_valid_json_and_an_object_schema() {
         for c in COMMANDS {
@@ -267,7 +351,7 @@ mod tests {
         fn boom(_: &Ctx) -> Result<Value, String> {
             panic!("ran a disabled command")
         }
-        let spec = CommandSpec { id: "x.y.set", label: "", menu: &[], keys: &[], params: "{}", enabled: never, run: boom, mcp: false };
+        let spec = CommandSpec { id: "x.y.set", label: "", menu: &[], keys: &[], params: "{}", enabled: never, run: boom, mcp: None };
         let d = std::env::temp_dir().join(format!("sl-cmd-disabled-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();

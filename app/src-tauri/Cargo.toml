@@ -32,7 +32,7 @@ base64 = "0.22"
 # Only the sync primitives (the thumb-generation semaphore); tokio itself is
 # already in the tree via tauri.
 tokio = { version = "1", features = ["sync", "time"] }
-# Reads the written JPEG's size in mcp.rs render_frames; also builds the test
+# Reads the written JPEG's size in mcp.rs frame_render; also builds the test
 # fixtures (the grouping-marker tests write small JPEGs).
 image = "0.25"
 

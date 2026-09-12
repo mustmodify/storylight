@@ -33,7 +33,7 @@ the Storylight repo.
     clips first: a preview-blown frame can still have a stop left in the raw. Raw
     checks run in the background for frames the preview flags (the worst frame of
     each pile and exposure first; its siblings get an inference that names its
-    source frame), and for any frame opened in Develop. `get_frame_analysis` says
+    source frame), and for any frame opened in Develop. `frame_analysis_get` says
     which one a frame is judged on; until its raw is checked, a blown grade may be
     too harsh.
   - *rank_score* = "which of these usable frames is best?" - sharpness .60,
@@ -47,37 +47,38 @@ the Storylight repo.
 
 | Tool | Use it to | Cost |
 |---|---|---|
-| `current_screen_type` | see what the user is looking at in the app | instant |
-| `list_collections` | get `collection_id`s, with each shoot's frame count, dates, stacks and whether tags are ready (start here) | instant |
-| `list_frames` | enumerate a collection's filenames, flags, camera-fact tags; filter `flag:"pick"` etc. | catalog only, fast |
-| `list_catalog_sheets` | a collection's stacks in shoot order: `stack_id`, name, size, first-last frame (singles listed apart) | fast |
-| `get_sheet` | **see** frames as a numbered contact sheet (image + key) - a pile (`stack_id`), chosen `filenames`, or a whole-shoot sample (`collection_id` + `stride`) | ~10 s cold, 2-4 s warm |
-| `get_crop` | **loupe**: a 100% crop of one frame at x/y, to check focus by eye | embedded JPEG, ~1 s |
-| `rank_stack` | order a pile by sharpness + tone, mark the winner or a tie | ~1-1.5 s per frame cold; fast warm |
-| `get_frame_metrics` | quality of named frames + a grade histogram of them | decodes (cached) |
-| `get_frame_analysis` | every measurement of named frames, grouped (tags, light, blown-out area, tone (the one brightness/contrast/colour measurement the rank's exposure, contrast and colour grades and the develop-state tags all read, each number with its grade and the tag it feeds), detail, colour, people and faces, person, face, shot, library, quality) with grades; its Tags lines are exactly what `search_by_tag` finds the frame by, per kind; why a frame scores as it does (a dark or unevenly lit face, sun blown out on the subject) | decodes once if not stored |
-| `search_by_tag` | find frames by tag (`night`, `underexposed`, `blown-highlights`, `telephoto`, `person`, `people`, `face`, `no-people`...) | fast |
-| `list_capture_times` | diagnose a wrong date (EXIF vs file time) | fast |
-| `render_frames` | export oriented, web-sized JPEGs of the camera's own rendition (Develop edits and crops are not applied, and the reply names the frames that have them); `min_score` skips soft frames | decodes; seconds per frame on a cold raw |
-| `update_frame` | set/clear pick/reject flags | **writes the user's catalog** (one undoable step) |
-| `create_pile` / `update_pile` / `delete_pile` | make a stack from frames; add, remove, merge stacks, rename; dissolve one (photos untouched) | **writes** (each call one undoable step) |
-| `list_history` | see recent library changes, who made them, applied or undone; with `collection_id` + `filename`, one photo's Develop edits | fast |
-| `undo` / `redo` | step the library history, exactly like Ctrl+Z / Ctrl+Shift+Z; with `collection_id` + `filename`, that photo's Develop history | **writes** - undoes the newest change whoever made it, the user's included |
+| `screen_get` | see what the user is looking at in the app | instant |
+| `collection_list` | get `collection_id`s, with each shoot's frame count, dates, stacks and whether tags are ready (start here) | instant |
+| `frame_list` | enumerate a collection's filenames, flags, camera-fact tags; filter `flag:"pick"` etc. | catalog only, fast |
+| `sheet_list` | a collection's stacks in shoot order: `stack_id`, name, size, first-last frame (singles listed apart) | fast |
+| `sheet_get` | **see** frames as a numbered contact sheet (image + key) - a pile (`stack_id`), chosen `filenames`, or a whole-shoot sample (`collection_id` + `stride`) | ~10 s cold, 2-4 s warm |
+| `crop_get` | **loupe**: a 100% crop of one frame at x/y, to check focus by eye | embedded JPEG, ~1 s |
+| `stack_rank_get` | order a pile by sharpness + tone, mark the winner or a tie | ~1-1.5 s per frame cold; fast warm |
+| `frame_metrics_get` | quality of named frames + a grade histogram of them | decodes (cached) |
+| `frame_analysis_get` | every measurement of named frames, grouped (tags, light, blown-out area, tone (the one brightness/contrast/colour measurement the rank's exposure, contrast and colour grades and the develop-state tags all read, each number with its grade and the tag it feeds), detail, colour, people and faces, person, face, shot, library, quality) with grades; its Tags lines are exactly what `photo_search` finds the frame by, per kind; why a frame scores as it does (a dark or unevenly lit face, sun blown out on the subject) | decodes once if not stored |
+| `photo_search` | find frames by tag (`night`, `underexposed`, `blown-highlights`, `telephoto`, `person`, `people`, `face`, `no-people`...) | fast |
+| `capture_time_list` | diagnose a wrong date (EXIF vs file time) | fast |
+| `frame_render` | export oriented, web-sized JPEGs of the camera's own rendition (Develop edits and crops are not applied, and the reply names the frames that have them); `min_score` skips soft frames | decodes; seconds per frame on a cold raw |
+| `photo_flag_set` | set/clear pick/reject flags (`collection_id`, `filenames`, `flag`: `pick`, `reject` or null) | **writes the user's catalog** (one undoable step) |
+| `pile_set` | make a stack from frames (`collection_id`, `filenames`); with `stack_id`: add, remove, merge stacks, rename, or `dissolve: true` (photos untouched) | **writes** (each call one undoable step) |
+| `command_list` / `command_run` | every command the app runs, with its raw request schema; run one by id (only those with an agent tool) | `command_run` **writes** the way the command does |
+| `history_list` | see recent library changes, who made them, applied or undone; with `collection_id` + `filename`, one photo's Develop edits | fast |
+| `history_undo` / `history_redo` | step the library history, exactly like Ctrl+Z / Ctrl+Shift+Z; with `collection_id` + `filename`, that photo's Develop history | **writes** - undoes the newest change whoever made it, the user's included |
 
 Tags only exist after the collection has been opened in the app once.
 
 ## Workflow: survey -> cull -> rank -> render
 
-1. **Survey without opening files.** `get_sheet {collection_id, stride}` shows
-   every Nth frame of the shoot; `list_catalog_sheets` (stacks in shoot order,
-   first-last frame each) + `get_sheet {stack_id}` walks it pile by pile. A
+1. **Survey without opening files.** `sheet_get {collection_id, stride}` shows
+   every Nth frame of the shoot; `sheet_list` (stacks in shoot order,
+   first-last frame each) + `sheet_get {stack_id}` walks it pile by pile. A
    collection nobody has opened in the app has **no stacks**: survey it by
-   stride and skip step 2's `rank_stack`. ~20-tile sheets map the shoot and
+   stride and skip step 2's `stack_rank_get`. ~20-tile sheets map the shoot and
    show obvious rejects; they do **not** show eyes or expressions reliably (a
    20-tile sheet hid closed eyes). A vision model downscales each image to
    ~1.15 MP, so for detail use few tiles and a big tile: **4-8 tiles at
    `tile` 700-1100**.
-2. **Cull bursts.** `rank_stack` per pile orders frames by sharpness and tone
+2. **Cull bursts.** `stack_rank_get` per pile orders frames by sharpness and tone
    and marks near-ties (within 0.05 - noise) as `[tied for top]`. For
    landscapes and still subjects its winner is a good default. **For people
    and events, expression and gesture decide** - the score sees the main
@@ -86,13 +87,13 @@ Tags only exist after the collection has been opened in the app once.
    with a photographer's eye in 4 of 5 piles. Use it to break ties between
    moments you already like, and to drop blinks. It is slow cold (~1-1.5 s per frame; a 40-frame pile can
    take a minute), so rank the piles you care about, not all of them.
-3. **Check finalists.** `get_frame_metrics` on the chosen filenames. Its
+3. **Check finalists.** `frame_metrics_get` on the chosen filenames. Its
    acceptability grade is sharpness-only and **misreads two kinds of photo**:
    low-texture scenes (fog, haze, sky) and **shallow depth of field or shots
    through a crowd** (the blurred foreground drags it down) - sharp frames
-   grade D/F. When a grade is in doubt, look: `get_crop` on the eyes or the
+   grade D/F. When a grade is in doubt, look: `crop_get` on the eyes or the
    subject shows it at 100%, and your eyes outrank the grade.
-4. **Render.** `render_frames {collection_id, filenames, out_dir, long_edge}`,
+4. **Render.** `frame_render {collection_id, filenames, out_dir, long_edge}`,
    plus `min_score` only when step 3's histogram says the grades mean something
    for this shoot. Report skipped frames to the user; don't drop silently. A
    frame whose source is smaller than `long_edge` is never enlarged: it is
@@ -101,17 +102,17 @@ Tags only exist after the collection has been opened in the app once.
    edits or crops. When a frame it wrote has a stored Develop edit, the reply
    ends with "N of these M frames have Develop edits that were not applied:
    <names>" (nothing when none do): tell the user which ones, and if they will
-   be shared let them decide first. `list_history` (`collection_id` +
+   be shared let them decide first. `history_list` (`collection_id` +
    `filename`) shows what a named photo's edits were.
 
 **Respect the user's culling.** Existing picks and rejects are drawn on sheets
-and listed by `list_frames`; the user's judgement outranks a score. Only call
-`update_frame` when the user asked you to flag - each call is one step in the
+and listed by `frame_list`; the user's judgement outranks a score. Only call
+`photo_flag_set` when the user asked you to flag - each call is one step in the
 library history (shown as "Claude: ..."), so it can be undone, but it is their
-catalog. Before `undo`, check `list_history`: the newest step may be the
+catalog. Before `history_undo`, check `history_list`: the newest step may be the
 user's, not yours. The same goes for stacks: reorganise them
-(`create_pile` / `update_pile` / `delete_pile`) only when asked, and prefer
-one `update_pile` call per intended change (e.g. `merge_stacks` plus a rename)
+(`pile_set`) only when asked, and prefer
+one `pile_set` call per intended change (e.g. `merge_stacks` plus a rename)
 so the user can undo it as a unit. A frame lives in one stack at most, so adding
 it to a stack takes it out of its old one.
 
@@ -128,8 +129,8 @@ where it was when this skill was installed:
 
 ```
 "{{STORYLIGHT_MCP}}" list                 # every tool, one line each
-"{{STORYLIGHT_MCP}}" list get_sheet       # one tool: full description + arguments
-"{{STORYLIGHT_MCP}}" call get_sheet '{"collection_id":"...","stride":10}'
+"{{STORYLIGHT_MCP}}" list sheet_get       # one tool: full description + arguments
+"{{STORYLIGHT_MCP}}" call sheet_get '{"collection_id":"...","stride":10}'
 ```
 
 `call` prints text replies and saves images to temp files, printing their

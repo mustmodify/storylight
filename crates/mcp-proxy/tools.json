@@ -1,6 +1,6 @@
 [
   {
-    "name": "current_screen_type",
+    "name": "screen_get",
     "description": "Report which screen the running Storylight app is currently showing: 'welcome' (Home), 'import', 'collections' (the library root list), 'collection' (one collection open), 'stack' (a pile drawer open over a collection), 'develop', 'analysis' (the measurements of the open photo), or 'dev' (the dev-mode tab that lists todos, claims and status posts). Returns 'unknown' with the reason when the app is not running or has not reported yet.",
     "inputSchema": {
       "type": "object",
@@ -9,7 +9,7 @@
     }
   },
   {
-    "name": "list_collections",
+    "name": "collection_list",
     "description": "List the collections (shoots) in the Storylight catalog with the id each is addressed by, plus what makes one usable: frame count, EXIF date range, stack count, and whether tags are ready. Catalog-only and fast. A collection that has never been opened in the app shows '-' for all of those. Start here to get a collection_id.",
     "inputSchema": {
       "type": "object",
@@ -18,14 +18,14 @@
     }
   },
   {
-    "name": "list_catalog_sheets",
-    "description": "List a collection's stacks (piles) in shoot order, each with its stack_id, name, frame count and first-last frame; single-frame stacks are listed separately at the end. Pass a stack_id to get_sheet to see the images, or to rank_stack to order it. A collection nobody has opened in the app yet has no stacks - survey it with get_sheet {collection_id, stride} instead.",
+    "name": "sheet_list",
+    "description": "List a collection's stacks (piles) in shoot order, each with its stack_id, name, frame count and first-last frame; single-frame stacks are listed separately at the end. Pass a stack_id to sheet_get to see the images, or to stack_rank_get to order it. A collection nobody has opened in the app yet has no stacks - survey it with sheet_get {collection_id, stride} instead.",
     "inputSchema": {
       "type": "object",
       "properties": {
         "collection_id": {
           "type": "string",
-          "description": "The collection's id from list_collections (a uuid)."
+          "description": "The collection's id from collection_list (a uuid)."
         }
       },
       "required": [
@@ -35,14 +35,14 @@
     }
   },
   {
-    "name": "list_capture_times",
+    "name": "capture_time_list",
     "description": "For one collection, compare each frame's EXIF capture time against its filesystem mtime, and say whether any difference looks like a copy or like a camera set to another clock. Storylight shows a collection's dates from EXIF capture time once its camera-info pass has run, and falls back to mtime before that; mtime is correct for anything imported from a card (the camera stamps it) and wrong for anything that arrived by a plain copy, a Lightroom export or a restore. Pile time-ordering still uses mtime. Read-only: this diagnoses a wrong date on a tile, it does not change any file.",
     "inputSchema": {
       "type": "object",
       "properties": {
         "collection_id": {
           "type": "string",
-          "description": "The collection's id from list_collections (a uuid)."
+          "description": "The collection's id from collection_list (a uuid)."
         },
         "limit": {
           "type": "integer",
@@ -56,18 +56,18 @@
     }
   },
   {
-    "name": "get_sheet",
-    "description": "Render a contact sheet and return it as an image plus a text key mapping each numbered tile to its filename. Three ways to choose the frames: a stack (stack_id, from list_catalog_sheets); chosen frames (collection_id + filenames); or a sample across a whole collection (collection_id alone, optionally with stride = every Nth frame) - the fast way to survey a shoot without opening files. Tiles are numbered in reading order; refer to frames by that number or by filename. Existing pick/reject flags are drawn on each tile. At most `count` tiles per sheet; when more remain, the key prints the exact offset for the next sheet - pass that. For detail (eyes, expressions, rough focus) use few tiles and a big `tile`: 4-8 tiles at tile 700-1100; a 20-tile sheet can hide closed eyes. Cost: ~10 s for a cold 20-tile sheet, 2-4 s warm.",
+    "name": "sheet_get",
+    "description": "Render a contact sheet and return it as an image plus a text key mapping each numbered tile to its filename. Three ways to choose the frames: a stack (stack_id, from sheet_list); chosen frames (collection_id + filenames); or a sample across a whole collection (collection_id alone, optionally with stride = every Nth frame) - the fast way to survey a shoot without opening files. Tiles are numbered in reading order; refer to frames by that number or by filename. Existing pick/reject flags are drawn on each tile. At most `count` tiles per sheet; when more remain, the key prints the exact offset for the next sheet - pass that. For detail (eyes, expressions, rough focus) use few tiles and a big `tile`: 4-8 tiles at tile 700-1100; a 20-tile sheet can hide closed eyes. Cost: ~10 s for a cold 20-tile sheet, 2-4 s warm.",
     "inputSchema": {
       "type": "object",
       "properties": {
         "stack_id": {
           "type": "string",
-          "description": "A stack's id from list_catalog_sheets (a uuid). Use this OR collection_id."
+          "description": "A stack's id from sheet_list (a uuid). Use this OR collection_id."
         },
         "collection_id": {
           "type": "string",
-          "description": "A collection's id from list_collections (a uuid). Alone it samples the collection; with filenames it shows exactly those."
+          "description": "A collection's id from collection_list (a uuid). Alone it samples the collection; with filenames it shows exactly those."
         },
         "filenames": {
           "type": "array",
@@ -97,14 +97,14 @@
     }
   },
   {
-    "name": "get_crop",
-    "description": "A loupe: a 100% (pixel-for-pixel) square crop of one frame, returned as an image, to check focus by eye - on eyes, a face, or whatever should be sharp. Use it when a sharpness grade is in doubt (a D/F on a shallow-depth-of-field portrait may be a sharp subject on a soft background) or before picking a winner from a stack. Comes from the camera's full-size embedded JPEG, so about a second, no raw decode. Place it with x/y as fractions of the upright frame; find the spot on a get_sheet tile first.",
+    "name": "crop_get",
+    "description": "A loupe: a 100% (pixel-for-pixel) square crop of one frame, returned as an image, to check focus by eye - on eyes, a face, or whatever should be sharp. Use it when a sharpness grade is in doubt (a D/F on a shallow-depth-of-field portrait may be a sharp subject on a soft background) or before picking a winner from a stack. Comes from the camera's full-size embedded JPEG, so about a second, no raw decode. Place it with x/y as fractions of the upright frame; find the spot on a sheet_get tile first.",
     "inputSchema": {
       "type": "object",
       "properties": {
         "collection_id": {
           "type": "string",
-          "description": "The collection's id from list_collections (a uuid)."
+          "description": "The collection's id from collection_list (a uuid)."
         },
         "filename": {
           "type": "string",
@@ -131,14 +131,14 @@
     }
   },
   {
-    "name": "search_by_tag",
+    "name": "photo_search",
     "description": "Find photos carrying a tag, derived from what Storylight's index passes read — no model needed. CAMERA-FACT tags (from EXIF): 'wide'/'tall' (orientation), 'wide-angle'/'telephoto' (focal length), 'low-light' (high ISO), 'long-exposure'/'action' (shutter), 'daylight'/'night' (capture hour). DEVELOP-STATE tags (measured from the preview, i.e. how the frame looks as shot): 'underexposed'/'overexposed', 'blown-highlights'/'crushed-blacks', 'flat'/'high-contrast', 'low-key'/'high-key', 'muted'/'vivid', 'warm-cast'/'cool-cast'. SUBJECT tags (from the person and face detectors, once a frame has been measured with them): 'person' (one or more people), 'people' (two or more), 'face' (a face found), 'no-people' (the detectors ran and found nobody). OBJECT tags (from the same detector run as the people, once a frame has been measured with it): 'animal' plus its kind (bird, cat, dog, horse, sheep, cow, elephant, bear, zebra, giraffe), and, by their own names, bicycle, car, motorbike, aeroplane, train, truck, boat, tie, frisbee, skis, snowboard, sports-ball, kite, skateboard, surfboard, wine-glass, book. No butterfly: that needs a different model. Pass a collection_id to scope to one shoot, or omit it for the whole catalog. Read-only. Tags exist only for collections opened in the app at least once (the passes run in the background on open).",
     "inputSchema": {
       "type": "object",
       "properties": {
         "collection_id": {
           "type": "string",
-          "description": "Optional collection uuid (from list_collections) to scope the search; omit to search every collection."
+          "description": "Optional collection uuid (from collection_list) to scope the search; omit to search every collection."
         },
         "limit": {
           "type": "integer",
@@ -156,7 +156,7 @@
     }
   },
   {
-    "name": "rank_stack",
+    "name": "stack_rank_get",
     "description": "Rank one stack's (pile's) frames best-first by their composite rank_score and flag the suggested winner. rank_score (0-4) weights sharpness .60 / exposure .20 / contrast .12 / colourfulness .08 (docs/design/best-of-stack.md); for a frame with a judged face the sharpness is the face's, capped when the eyes look closed (a blink sinks the frame). Each frame is judged in its burst: lids lowered on 3 or more frames in a row, a second or less apart, are a held pose (looking down, or eyes closed on purpose) and cost nothing; a shorter run beside open eyes is a blink. A frame with no burst neighbours counts lowered lids on a head bowed 8 degrees or more as looking down. It separates two acceptable frames ('which is best?'), unlike the acceptability score ('is it usable?'), which is shown alongside. Use it to pick the keeper out of a burst. Frames whose top scores are within 0.05 are marked [tied for top] - that gap is noise, so choose by eye. The score sees sharpness, tone, the main face's focus and whether its eyes look closed, not expression or gesture: for people and events it breaks ties and drops blinks, it does not pick the moment. Cost: about 1-1.5 s per frame on a cold cache (a 40-frame pile can take a minute), near-instant once warm.",
     "inputSchema": {
       "type": "object",
@@ -167,7 +167,7 @@
         },
         "stack_id": {
           "type": "string",
-          "description": "The stack's id from list_catalog_sheets (a uuid)."
+          "description": "The stack's id from sheet_list (a uuid)."
         }
       },
       "required": [
@@ -177,14 +177,14 @@
     }
   },
   {
-    "name": "get_frame_metrics",
-    "description": "Report the quality metrics for one or more named frames in a collection: the acceptability score (0-4, the weakest-issue 'is it usable?' number) with its issue breakdown (e.g. 'soft'), plus the ranking sub-scores (sharpness, exposure, contrast, colourfulness) and the composite rank_score. Use it to check whether a specific frame is sharp/usable before adding it to a selection. The 'blown' issue's detail says what it was measured on: the frame's raw, another frame's raw (named, an inference), or the camera preview. Decodes each frame (cached). With several frames the reply opens with a grade histogram of their acceptability, useful for choosing render_frames' min_score.",
+    "name": "frame_metrics_get",
+    "description": "Report the quality metrics for one or more named frames in a collection: the acceptability score (0-4, the weakest-issue 'is it usable?' number) with its issue breakdown (e.g. 'soft'), plus the ranking sub-scores (sharpness, exposure, contrast, colourfulness) and the composite rank_score. Use it to check whether a specific frame is sharp/usable before adding it to a selection. The 'blown' issue's detail says what it was measured on: the frame's raw, another frame's raw (named, an inference), or the camera preview. Decodes each frame (cached). With several frames the reply opens with a grade histogram of their acceptability, useful for choosing frame_render' min_score.",
     "inputSchema": {
       "type": "object",
       "properties": {
         "collection_id": {
           "type": "string",
-          "description": "The collection's id from list_collections (a uuid)."
+          "description": "The collection's id from collection_list (a uuid)."
         },
         "filenames": {
           "type": "array",
@@ -202,14 +202,14 @@
     }
   },
   {
-    "name": "get_frame_analysis",
-    "description": "Everything Storylight measures or derives about one or more named frames, grouped the way the app's Analysis view shows it: Tags (every search tag the frame has, one line per kind - camera facts, develop state, people and faces - with '-' for a kind it has none of; exactly the tags search_by_tag finds it by), Light (the rank's exposure score; blown out - first which measure the frame is judged on: 'raw (measured on this frame's sensor data)', 'raw, inferred from <frame> (not measured on this frame)' or 'camera preview' (possibly noting the raw is likely clipped too, inferred from <frame>) - then blown pixels and the largest connected blown region on that measure, the raw's per-channel clipping (R, G1, G2, B, any channel) when this frame's raw was counted, the preview's own blown numbers ungraded when the raw is used, and the preview's near-white band), Tone (the one brightness, contrast and colour measurement, on the 320 px thumbnail, that the rank's exposure, contrast and colour grades and the develop-state tags all read: clipped highlights and shadows, mean brightness, brightness spread and deviation, bright and dark area, colourfulness, each beside the grade it feeds and naming the tag that reads it), Detail (sharpness), Colour (saturation, mean red/green/blue, cast, from the same measurement), People and faces (whether the detectors are available, how many people and faces they found), Person and Face (only when one was detected: each person's confidence, box and blown area inside the box; each face's confidence, size, brightness, brightness against the rest of the frame, light spread, left vs right and top vs bottom in stops, sharpness, the sharpness the rank uses for the judged face, eyes closed 0-1 with the eye readings, and landmarks; people are '-' when the person model isn't installed), Shot (camera, lens, ISO, shutter, aperture, size), In your library (flag, colour label, decode error) and a Quality summary (rank, acceptability, issues). One line per value: name, value with unit, and a 0-4 grade or '-' where nothing grades it. Pixel measures are from the camera's embedded preview, except the blown area, which uses the raw's sensor data when it has been counted: blown there means every colour channel clipped. Only frames whose preview is flagged as blown get their raw checked (a background chore, worst frame of each pile and exposure first, its result carried to similar siblings as an inference that names its source frame); any frame opened in Develop gets its raw counted too. Blown area counts toward get_frame_metrics' acceptability (as the issue 'blown') and the rank's exposure, and so do the main person's and face's light (issues 'subject-blown', 'face-dark', 'face-bright', 'face-darker-than-background', 'face-uneven-light'; 'face-soft' and 'eyes-closed' count toward acceptability; the judged face's sharpness replaces the frame's in the rank and 'eyes-closed' caps it). Use it to see WHY a frame scores as it does, or to check for blown highlights that the 5% blown-highlights tag misses. Decodes a frame once if its measurements are not yet stored (cached after).",
+    "name": "frame_analysis_get",
+    "description": "Everything Storylight measures or derives about one or more named frames, grouped the way the app's Analysis view shows it: Tags (every search tag the frame has, one line per kind - camera facts, develop state, people and faces - with '-' for a kind it has none of; exactly the tags photo_search finds it by), Light (the rank's exposure score; blown out - first which measure the frame is judged on: 'raw (measured on this frame's sensor data)', 'raw, inferred from <frame> (not measured on this frame)' or 'camera preview' (possibly noting the raw is likely clipped too, inferred from <frame>) - then blown pixels and the largest connected blown region on that measure, the raw's per-channel clipping (R, G1, G2, B, any channel) when this frame's raw was counted, the preview's own blown numbers ungraded when the raw is used, and the preview's near-white band), Tone (the one brightness, contrast and colour measurement, on the 320 px thumbnail, that the rank's exposure, contrast and colour grades and the develop-state tags all read: clipped highlights and shadows, mean brightness, brightness spread and deviation, bright and dark area, colourfulness, each beside the grade it feeds and naming the tag that reads it), Detail (sharpness), Colour (saturation, mean red/green/blue, cast, from the same measurement), People and faces (whether the detectors are available, how many people and faces they found), Person and Face (only when one was detected: each person's confidence, box and blown area inside the box; each face's confidence, size, brightness, brightness against the rest of the frame, light spread, left vs right and top vs bottom in stops, sharpness, the sharpness the rank uses for the judged face, eyes closed 0-1 with the eye readings, and landmarks; people are '-' when the person model isn't installed), Shot (camera, lens, ISO, shutter, aperture, size), In your library (flag, colour label, decode error) and a Quality summary (rank, acceptability, issues). One line per value: name, value with unit, and a 0-4 grade or '-' where nothing grades it. Pixel measures are from the camera's embedded preview, except the blown area, which uses the raw's sensor data when it has been counted: blown there means every colour channel clipped. Only frames whose preview is flagged as blown get their raw checked (a background chore, worst frame of each pile and exposure first, its result carried to similar siblings as an inference that names its source frame); any frame opened in Develop gets its raw counted too. Blown area counts toward frame_metrics_get' acceptability (as the issue 'blown') and the rank's exposure, and so do the main person's and face's light (issues 'subject-blown', 'face-dark', 'face-bright', 'face-darker-than-background', 'face-uneven-light'; 'face-soft' and 'eyes-closed' count toward acceptability; the judged face's sharpness replaces the frame's in the rank and 'eyes-closed' caps it). Use it to see WHY a frame scores as it does, or to check for blown highlights that the 5% blown-highlights tag misses. Decodes a frame once if its measurements are not yet stored (cached after).",
     "inputSchema": {
       "type": "object",
       "properties": {
         "collection_id": {
           "type": "string",
-          "description": "The collection's id from list_collections (a uuid)."
+          "description": "The collection's id from collection_list (a uuid)."
         },
         "filenames": {
           "type": "array",
@@ -227,14 +227,14 @@
     }
   },
   {
-    "name": "list_frames",
-    "description": "List a collection's frames with their pick/reject flag and camera-fact tags (wide/tall/low-light/night), optionally filtered by flag. Fast - catalog only, no image decode - so use it to enumerate or filter a shoot programmatically, then get per-frame quality from get_frame_metrics or rank_stack. Flags and tags exist only after the collection has been opened in the app at least once.",
+    "name": "frame_list",
+    "description": "List a collection's frames with their pick/reject flag and camera-fact tags (wide/tall/low-light/night), optionally filtered by flag. Fast - catalog only, no image decode - so use it to enumerate or filter a shoot programmatically, then get per-frame quality from frame_metrics_get or stack_rank_get. Flags and tags exist only after the collection has been opened in the app at least once.",
     "inputSchema": {
       "type": "object",
       "properties": {
         "collection_id": {
           "type": "string",
-          "description": "The collection's id from list_collections (a uuid)."
+          "description": "The collection's id from collection_list (a uuid)."
         },
         "flag": {
           "type": "string",
@@ -252,14 +252,14 @@
     }
   },
   {
-    "name": "render_frames",
-    "description": "Export named frames as orientation-corrected JPEGs at a chosen size, written to a directory, returning the written file paths. This is an image-processing verb (there is no resource behind 'render at this size'). Uses the preview JPEG embedded in the raw (a raw with none fails and is listed as failed). This is the camera's own rendition: the user's Develop edits and crops are NOT applied, so edited picks come out unedited and uncropped. The reply says which: when a frame it wrote has a stored Develop edit (a slider, crop, straighten, flip or rotation off its default) the reply ends with 'N of these M frames have Develop edits that were not applied: <names>'. Tell the user which ones, and if the output will be published or shared (an album, a gallery) let them decide before it is. list_history with collection_id + filename gives one named photo's Develop history. Handy for pulling web-ready copies of your picks straight out of the raws. Pass min_score to hold back frames whose acceptability score (0-4, the weakest-issue 'is it usable?' number - today sharpness and blown highlights) is below it: they are not written, the reply names each one and why, and shows a grade histogram of all the requested frames. Check the spread with get_frame_metrics first: 2.0 (a C) suits most shoots, but fog, haze, sky and other low-texture scenes read as soft, so if most of a good set grades D/F, skip min_score and judge by eye.",
+    "name": "frame_render",
+    "description": "Export named frames as orientation-corrected JPEGs at a chosen size, written to a directory, returning the written file paths. This is an image-processing verb (there is no resource behind 'render at this size'). Uses the preview JPEG embedded in the raw (a raw with none fails and is listed as failed). This is the camera's own rendition: the user's Develop edits and crops are NOT applied, so edited picks come out unedited and uncropped. The reply says which: when a frame it wrote has a stored Develop edit (a slider, crop, straighten, flip or rotation off its default) the reply ends with 'N of these M frames have Develop edits that were not applied: <names>'. Tell the user which ones, and if the output will be published or shared (an album, a gallery) let them decide before it is. history_list with collection_id + filename gives one named photo's Develop history. Handy for pulling web-ready copies of your picks straight out of the raws. Pass min_score to hold back frames whose acceptability score (0-4, the weakest-issue 'is it usable?' number - today sharpness and blown highlights) is below it: they are not written, the reply names each one and why, and shows a grade histogram of all the requested frames. Check the spread with frame_metrics_get first: 2.0 (a C) suits most shoots, but fog, haze, sky and other low-texture scenes read as soft, so if most of a good set grades D/F, skip min_score and judge by eye.",
     "inputSchema": {
       "type": "object",
       "properties": {
         "collection_id": {
           "type": "string",
-          "description": "The collection's id from list_collections (a uuid)."
+          "description": "The collection's id from collection_list (a uuid)."
         },
         "filenames": {
           "type": "array",
@@ -289,145 +289,7 @@
     }
   },
   {
-    "name": "update_frame",
-    "description": "Update fields on one or more frames, given as an `updates` patch object so the tool stays extensible (more fields later without a new signature). Today `updates` supports flag: 'pick', 'reject', or null to clear - the P/X/U cull, from an assistant; any other key is reported, not applied. Sends the same request the culling UI does: the catalog flag is written (queued for the XMP sidecar), a running app repaints, and the change is recorded in the library history so `undo` (or Ctrl+Z) reverses it. This is the one MCP tool that changes your library - use it only when you mean to.",
-    "inputSchema": {
-      "type": "object",
-      "properties": {
-        "collection_id": {
-          "type": "string",
-          "description": "The collection's id from list_collections (a uuid)."
-        },
-        "filenames": {
-          "type": "array",
-          "description": "Frame filenames within the collection to update.",
-          "items": {
-            "type": "string"
-          }
-        },
-        "sequence_id": {
-          "type": "string",
-          "description": "Optional: a GUID sequence id (from a prior update_frame reply) to chain related changes onto one sequence; if omitted, a fresh one is minted."
-        },
-        "updates": {
-          "type": "object",
-          "description": "Fields to set on each frame. Supported now: flag. Unknown fields are reported, not applied.",
-          "properties": {
-            "flag": {
-              "type": [
-                "string",
-                "null"
-              ],
-              "description": "'pick', 'reject', or null (also 'clear'/'unflagged') to remove the flag."
-            }
-          }
-        }
-      },
-      "required": [
-        "collection_id",
-        "filenames",
-        "updates"
-      ],
-      "additionalProperties": false
-    }
-  },
-  {
-    "name": "create_pile",
-    "description": "Make a new stack (pile) from named frames in one collection, optionally naming it. A frame is in one stack at most, so the frames leave any stack they were in (an emptied stack disappears). Sends the same request the app's culling UI does, tagged as from the assistant: it is ONE step in the library history (list_history shows 'Claude: ...'), undoable with the undo tool or Ctrl+Z. Changes the user's library - use it when they asked you to organise their stacks.",
-    "inputSchema": {
-      "type": "object",
-      "properties": {
-        "collection_id": {
-          "type": "string",
-          "description": "The collection's id from list_collections (a uuid)."
-        },
-        "filenames": {
-          "type": "array",
-          "description": "The frames that make up the new stack.",
-          "items": {
-            "type": "string"
-          }
-        },
-        "name": {
-          "type": "string",
-          "description": "Optional name for the stack."
-        }
-      },
-      "required": [
-        "collection_id",
-        "filenames"
-      ],
-      "additionalProperties": false
-    }
-  },
-  {
-    "name": "update_pile",
-    "description": "Change an existing stack (pile): its frames and/or its name. Frames: pass filenames to replace the whole membership, or add_filenames / remove_filenames to adjust it, and merge_stacks to fold other stacks of the same collection into this one (they disappear). A frame is in one stack at most, so added frames leave the stack they were in. All membership changes in one call are ONE undoable step in the library history (a name change is a second step); undo with the undo tool or Ctrl+Z. An empty result is refused - use delete_pile. Changes the user's library.",
-    "inputSchema": {
-      "type": "object",
-      "properties": {
-        "stack_id": {
-          "type": "string",
-          "description": "The stack's id from list_catalog_sheets (a uuid)."
-        },
-        "filenames": {
-          "type": "array",
-          "description": "Replace the membership with exactly these frames.",
-          "items": {
-            "type": "string"
-          }
-        },
-        "add_filenames": {
-          "type": "array",
-          "description": "Frames to add.",
-          "items": {
-            "type": "string"
-          }
-        },
-        "remove_filenames": {
-          "type": "array",
-          "description": "Frames to take out (they become unstacked).",
-          "items": {
-            "type": "string"
-          }
-        },
-        "merge_stacks": {
-          "type": "array",
-          "description": "Other stack ids (same collection) whose frames join this one; those stacks cease to exist.",
-          "items": {
-            "type": "string"
-          }
-        },
-        "name": {
-          "type": "string",
-          "description": "New name; an empty string clears it."
-        }
-      },
-      "required": [
-        "stack_id"
-      ],
-      "additionalProperties": false
-    }
-  },
-  {
-    "name": "delete_pile",
-    "description": "Dissolve a stack (pile): its frames become unstacked. No photo is deleted, moved or changed - only the grouping goes. One undoable step in the library history (undo tool or Ctrl+Z brings the stack back as itself). Changes the user's library.",
-    "inputSchema": {
-      "type": "object",
-      "properties": {
-        "stack_id": {
-          "type": "string",
-          "description": "The stack's id from list_catalog_sheets (a uuid)."
-        }
-      },
-      "required": [
-        "stack_id"
-      ],
-      "additionalProperties": false
-    }
-  },
-  {
-    "name": "list_history",
+    "name": "history_list",
     "description": "List the undo history of the library, newest first: each change (e.g. 'Pick 3 frames', 'Claude: Reject 12 frames'), who made it, and whether it is applied or undone (redo-able). Kept across restarts. Today it covers pick/reject flags; more kinds of change join as they move onto messaging. Pass collection_id + filename for one photo's Develop history (its slider edits) instead of the library's.",
     "inputSchema": {
       "type": "object",
@@ -453,46 +315,33 @@
     }
   },
   {
-    "name": "undo",
-    "description": "Undo the newest applied change in the library history - whoever made it, you or the user - exactly as Ctrl+Z in the app does. Refuses (and drops that step) if any photo it touches was changed since by something outside the history, rather than overwrite the newer change. This changes the library. Pass collection_id + filename to undo one photo's newest Develop edit instead.",
+    "name": "command_list",
+    "description": "List every command the app can run: its id, label, default keys, the JSON schema of its raw request payload, and (for the ones offered to agents) the tool that runs it. Read-only.",
     "inputSchema": {
       "type": "object",
-      "properties": {
-        "scope": {
-          "type": "string",
-          "description": "Which history: 'library' (default)."
-        },
-        "collection_id": {
-          "type": "string",
-          "description": "With filename: address that one photo's Develop history (its slider edits) instead of the library's."
-        },
-        "filename": {
-          "type": "string",
-          "description": "With collection_id: the photo whose Develop history to use."
-        }
-      },
+      "properties": {},
       "additionalProperties": false
     }
   },
   {
-    "name": "redo",
-    "description": "Re-apply the most recently undone change in the library history, as Ctrl+Shift+Z does. Only possible until a new change is made. This changes the library. Pass collection_id + filename to redo on one photo's Develop history instead.",
+    "name": "command_run",
+    "description": "Run one command by id with its raw request payload (see command_list) - the same request the app's own UI sends, tagged as from the assistant. Only commands that command_list shows an agent tool for can be run this way; prefer that tool (it takes collection ids and filenames, not absolute paths). Changes the library the way the command does, and is recorded in the history.",
     "inputSchema": {
       "type": "object",
       "properties": {
-        "scope": {
+        "id": {
           "type": "string",
-          "description": "Which history: 'library' (default)."
+          "description": "The command id, e.g. photo.flag.set."
         },
-        "collection_id": {
-          "type": "string",
-          "description": "With filename: address that one photo's Develop history (its slider edits) instead of the library's."
-        },
-        "filename": {
-          "type": "string",
-          "description": "With collection_id: the photo whose Develop history to use."
+        "params": {
+          "type": "object",
+          "description": "The command's payload, per command_list."
         }
       },
+      "required": [
+        "id"
+      ],
       "additionalProperties": false
     }
-  }]
+  }
+]

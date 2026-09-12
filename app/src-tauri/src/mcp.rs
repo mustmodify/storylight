@@ -38,7 +38,7 @@ pub struct McpCtx {
 const SCREENS: [&str; 8] =
     ["welcome", "import", "collections", "collection", "stack", "develop", "analysis", "dev"];
 
-/// The answer to `current_screen_type`, as a sentence. Never fails: "the app
+/// The answer to `screen_get`, as a sentence. Never fails: "the app
 /// isn't running" is a normal answer, not an error. Because the answer comes
 /// off a live pipe rather than a file, there is no staleness to reason about
 /// — either the running app replies, or nothing is listening.
@@ -78,22 +78,35 @@ fn tools() -> Value {
     serde_json::from_str(TOOLS_JSON).expect("crates/mcp-proxy/tools.json is valid JSON")
 }
 
-/// The tools a session is offered: every tool in `tools.json`. The dev tools
-/// are not among them: they are the standalone server `storylight-dev-mcp`
-/// (crates/devtools), which works while this app is closed.
+/// The tools a session is offered: every tool in `tools.json` (the queries and
+/// `command_list`/`command_run`) plus one per command the registry offers to
+/// agents, named from its id (`photo_flag_set`). The dev tools are not among
+/// them: they are the standalone server `storylight-dev-mcp` (crates/devtools),
+/// which works while this app is closed.
 fn listed_tools() -> Value {
-    tools()
+    let mut all = tools();
+    let list = all.as_array_mut().expect("tools.json is an array");
+    for c in crate::commands::COMMANDS {
+        if let Some(a) = &c.mcp {
+            list.push(json!({
+                "name": crate::commands::tool_name(c.id),
+                "description": a.about,
+                "inputSchema": serde_json::from_str::<Value>(a.params).expect("a command's agent schema is JSON"),
+            }));
+        }
+    }
+    all
 }
 
 /// The history of changes in a scope, newest first — the list a history panel
 /// would show (JW: available over MCP now, the panel later).
-fn list_history(cat: &Catalog, scope: &str, limit: usize) -> Result<Value, String> {
+fn history_list(cat: &Catalog, scope: &str, limit: usize) -> Result<Value, String> {
     let rows = cat.history_list(scope, limit).map_err(|e| e.to_string())?;
     if rows.is_empty() {
         return Ok(text_reply(format!("No history in '{scope}' yet.")));
     }
     let mut out = format!(
-        "History for '{scope}', newest first. `undo` reverses the newest applied step; `redo` re-applies the most recently undone.
+        "History for '{scope}', newest first. `history_undo` reverses the newest applied step; `history_redo` re-applies the most recently undone.
 
 id | when (unix) | who | what | state
 "
@@ -118,7 +131,7 @@ fn history_scope(
         (Some(id), Some(f)) => {
             let dir = collection_dir(cat, id)?;
             let Some(p) = frame_file(&dir, f) else {
-                return Err(format!("{f} is not in this collection. Use list_frames."));
+                return Err(format!("{f} is not in this collection. Use frame_list."));
             };
             Ok(crate::mutations::develop::scope(&p.to_string_lossy()))
         }
@@ -134,7 +147,7 @@ fn history_scope(
 // Assistant pile edits (TODO #55b) send exactly the requests the culling UI
 // sends — `pile.set` and `pile.name.set` — tagged `actor: assistant`. So each is
 // one step in the library history ("Claude: …"), undoable by Ctrl+Z or the
-// `undo` tool, and every screen showing the collection repaints from the
+// `history_undo` tool, and every screen showing the collection repaints from the
 // `pile.changed` fact. Nothing here writes the catalog directly.
 
 fn bus_request(topic: &str, payload: Value) -> Result<Value, String> {
@@ -179,7 +192,7 @@ fn check_members(dir: &str, names: &[String]) -> Result<(), String> {
     if missing.is_empty() {
         Ok(())
     } else {
-        Err(format!("Not found in this collection: {}. Use list_frames.", missing.join(", ")))
+        Err(format!("Not found in this collection: {}. Use frame_list.", missing.join(", ")))
     }
 }
 
@@ -219,7 +232,7 @@ fn update_pile(
     name: Option<&str>,
 ) -> Result<Value, String> {
     let Some(pile) = cat.pile_by_uuid(stack_id).map_err(|e| e.to_string())? else {
-        return Err(format!("No stack with id {stack_id}. Use list_catalog_sheets."));
+        return Err(format!("No stack with id {stack_id}. Use sheet_list."));
     };
     let dir = pile_dir(&pile)?;
     let membership_change =
@@ -237,7 +250,7 @@ fn update_pile(
                 continue;
             }
             let Some(o) = cat.pile_by_uuid(other).map_err(|e| e.to_string())? else {
-                return Err(format!("No stack with id {other} to merge. Use list_catalog_sheets."));
+                return Err(format!("No stack with id {other} to merge. Use sheet_list."));
             };
             if pile_dir(&o)? != dir {
                 return Err(format!("Stack {other} is in a different collection; stacks only merge within one."));
@@ -250,7 +263,7 @@ fn update_pile(
         set.sort();
         set.dedup();
         if set.is_empty() {
-            return Err("That would leave the stack empty. To dissolve it, use delete_pile.".into());
+            return Err("That would leave the stack empty. To dissolve it, use pile_set with dissolve: true.".into());
         }
         check_members(&dir, &set)?;
         bus_request(
@@ -274,7 +287,7 @@ fn update_pile(
 
 fn delete_pile(cat: &Catalog, stack_id: &str) -> Result<Value, String> {
     let Some(pile) = cat.pile_by_uuid(stack_id).map_err(|e| e.to_string())? else {
-        return Err(format!("No stack with id {stack_id}. Use list_catalog_sheets."));
+        return Err(format!("No stack with id {stack_id}. Use sheet_list."));
     };
     let dir = pile_dir(&pile)?;
     bus_request(
@@ -384,7 +397,7 @@ fn sheet_flags(cat: &Catalog, paths: &[String]) -> Vec<i8> {
     paths.iter().map(|p| flag_in(&flags, p)).collect()
 }
 
-fn list_collections(cat: &Catalog) -> Result<Value, String> {
+fn collection_list(cat: &Catalog) -> Result<Value, String> {
     let rows = cat.collections_with_ids().map_err(|e| e.to_string())?;
     if rows.is_empty() {
         return Ok(text_reply("The catalog has no collections yet.".into()));
@@ -421,7 +434,7 @@ fn list_collections(cat: &Catalog) -> Result<Value, String> {
          collection has been opened in Storylight: '-' means not yet. frames counts the photos \
          the catalog has seen, which is fewer than the folder holds until it has been opened \
          (a 1 is usually a flag carried in from a sidecar). dates = EXIF capture range. tags = \
-         whether the index pass has read every frame (list_frames and search_by_tag need it).\n",
+         whether the index pass has read every frame (frame_list and photo_search need it).\n",
     );
     if unopened > 0 {
         out.push_str(&format!("{unopened} collection(s) have not been opened yet.\n"));
@@ -445,9 +458,9 @@ fn fmt_date_range(range: Option<(i64, i64)>) -> String {
     }
 }
 
-fn list_catalog_sheets(cat: &Catalog, collection_id: &str) -> Result<Value, String> {
+fn sheet_list(cat: &Catalog, collection_id: &str) -> Result<Value, String> {
     let Some(row) = cat.collection_row_for_uuid(collection_id).map_err(|e| e.to_string())? else {
-        return Err(format!("No collection with id {collection_id}. Use list_collections."));
+        return Err(format!("No collection with id {collection_id}. Use collection_list."));
     };
     let piles = cat.piles_with_ids(row).map_err(|e| e.to_string())?;
     if piles.is_empty() {
@@ -506,7 +519,7 @@ fn fmt_stamp(secs: Option<i64>) -> String {
     }
 }
 
-fn list_capture_times(cat: &Catalog, collection_id: &str, limit: usize) -> Result<Value, String> {
+fn capture_time_list(cat: &Catalog, collection_id: &str, limit: usize) -> Result<Value, String> {
     use storylight_ingest::capture;
 
     let dir = collection_dir(cat, collection_id)?;
@@ -583,7 +596,7 @@ fn tags_for(path: &str, exif: Option<&str>, stats: Option<&str>) -> Vec<String> 
 /// Find photos carrying a tag ([`tags_for`]: camera-fact, develop-state or
 /// subject). Scoped to one collection if given, else the whole catalog.
 /// Read-only.
-fn search_by_tag(
+fn photo_search(
     cat: &Catalog,
     collection_id: Option<&str>,
     tag: &str,
@@ -671,11 +684,11 @@ fn collection_row(cat: &Catalog, collection_id: &str) -> Result<(String, String)
     rows.into_iter()
         .find(|(uuid, ..)| uuid == collection_id)
         .map(|(_, path, name)| (path, name))
-        .ok_or_else(|| format!("No collection with id {collection_id}. Use list_collections."))
+        .ok_or_else(|| format!("No collection with id {collection_id}. Use collection_list."))
 }
 
 /// A collection folder's media files, in filename order — the order
-/// `list_frames` shows, so a sample's "every 10th" matches what it lists.
+/// `frame_list` shows, so a sample's "every 10th" matches what it lists.
 fn collection_media(dir: &str) -> Result<Vec<std::path::PathBuf>, String> {
     let mut files: Vec<std::path::PathBuf> = std::fs::read_dir(dir)
         .map_err(|e| format!("could not read {}: {e}", pathkey::display(dir)))?
@@ -687,7 +700,7 @@ fn collection_media(dir: &str) -> Result<Vec<std::path::PathBuf>, String> {
     Ok(files)
 }
 
-fn get_sheet(cat: &Catalog, source: SheetSource, tile: u32, count: usize, offset: usize) -> Result<Value, String> {
+fn sheet_get(cat: &Catalog, source: SheetSource, tile: u32, count: usize, offset: usize) -> Result<Value, String> {
     use base64::Engine;
     let count = count.clamp(1, SHEET_MAX_TILES);
 
@@ -697,7 +710,7 @@ fn get_sheet(cat: &Catalog, source: SheetSource, tile: u32, count: usize, offset
     let (paths, title, total, more): (Vec<String>, String, usize, Option<usize>) = match source {
         SheetSource::Stack(id) => {
             let Some(pile) = cat.pile_by_uuid(&id).map_err(|e| e.to_string())? else {
-                return Err(format!("No stack with id {id}. Use list_catalog_sheets."));
+                return Err(format!("No stack with id {id}. Use sheet_list."));
             };
             if pile.paths.is_empty() {
                 return Err(format!("Stack {id} has no frames."));
@@ -725,7 +738,7 @@ fn get_sheet(cat: &Catalog, source: SheetSource, tile: u32, count: usize, offset
                 }
             }
             if !missing.is_empty() {
-                return Err(format!("Not found in this collection: {}. Use list_frames.", missing.join(", ")));
+                return Err(format!("Not found in this collection: {}. Use frame_list.", missing.join(", ")));
             }
             let next = offset + page.len();
             (page, format!("{name} - {total} chosen frames"), total, (next < total).then_some(next))
@@ -804,9 +817,9 @@ fn ordinal(n: usize) -> String {
 /// issue acceptability score. Reuses `storylight_library`'s scoring (the same the
 /// drawer's trophy/auto-order use); the sharpness read is disk-cached, so a warm
 /// collection is fast and a cold one costs one preview decode per frame.
-fn rank_stack(cat: &Catalog, stack_id: &str, limit: usize) -> Result<Value, String> {
+fn stack_rank_get(cat: &Catalog, stack_id: &str, limit: usize) -> Result<Value, String> {
     let Some(pile) = cat.pile_by_uuid(stack_id).map_err(|e| e.to_string())? else {
-        return Err(format!("No stack with id {stack_id}. Use list_catalog_sheets."));
+        return Err(format!("No stack with id {stack_id}. Use sheet_list."));
     };
     if pile.paths.is_empty() {
         return Err(format!("Stack {stack_id} has no frames."));
@@ -896,7 +909,7 @@ fn rank_stack(cat: &Catalog, stack_id: &str, limit: usize) -> Result<Value, Stri
 /// Per-frame quality for named frames: acceptability score + its issue breakdown,
 /// plus the ranking sub-scores and composite. Answers "is this specific frame
 /// sharp/usable?" before a frame is added to a selection.
-fn get_frame_metrics(cat: &Catalog, collection_id: &str, filenames: &[String]) -> Result<Value, String> {
+fn frame_metrics_get(cat: &Catalog, collection_id: &str, filenames: &[String]) -> Result<Value, String> {
     let dir = collection_dir(cat, collection_id)?;
     if filenames.is_empty() {
         return Err("filenames is required (one or more frame filenames in the collection).".into());
@@ -937,7 +950,7 @@ fn get_frame_metrics(cat: &Catalog, collection_id: &str, filenames: &[String]) -
         }
         out.push('\n');
     }
-    // The spread first, so a caller choosing a render_frames min_score sees the
+    // The spread first, so a caller choosing a frame_render min_score sees the
     // distribution before the per-frame detail.
     let mut head = format!("Frame metrics - {}\n\n", pathkey::display(&dir));
     if accepts.len() > 1 {
@@ -951,7 +964,7 @@ fn get_frame_metrics(cat: &Catalog, collection_id: &str, filenames: &[String]) -
 /// Everything measured or derived about named frames, grouped as the Analysis
 /// view shows it (storylight_library::presenter): name | value (unit) | grade
 /// per row. The same report the app draws, as text.
-fn get_frame_analysis(cat: &Catalog, collection_id: &str, filenames: &[String]) -> Result<Value, String> {
+fn frame_analysis_get(cat: &Catalog, collection_id: &str, filenames: &[String]) -> Result<Value, String> {
     let dir = collection_dir(cat, collection_id)?;
     if filenames.is_empty() {
         return Err("filenames is required (one or more frame filenames in the collection).".into());
@@ -968,15 +981,15 @@ fn get_frame_analysis(cat: &Catalog, collection_id: &str, filenames: &[String]) 
         out.push_str(&format!("{name}\n{}\n", report.to_text()));
     }
     out.push_str(
-        "Grades are 0 (worst) to 4 (best); '-' means nothing grades that value or it could not be measured. Pixel measures are on the camera's embedded preview, not the raw. Blown area counts toward get_frame_metrics' acceptability (as the issue 'blown') and the rank's exposure once a frame has been measured for it.\n",
+        "Grades are 0 (worst) to 4 (best); '-' means nothing grades that value or it could not be measured. Pixel measures are on the camera's embedded preview, not the raw. Blown area counts toward frame_metrics_get' acceptability (as the issue 'blown') and the rank's exposure once a frame has been measured for it.\n",
     );
     Ok(text_reply(out))
 }
 
 /// Enumerate a collection's frames with flag + camera-fact tags, optionally
 /// filtered by flag. Catalog-only (no decode), so it stays fast on a big shoot;
-/// per-frame quality is `get_frame_metrics` / `rank_stack`.
-fn list_frames(
+/// per-frame quality is `frame_metrics_get` / `stack_rank_get`.
+fn frame_list(
     cat: &Catalog,
     collection_id: &str,
     flag_filter: Option<i8>,
@@ -989,7 +1002,7 @@ fn list_frames(
     }
     let flags = cat.flags_under(&dir).unwrap_or_default();
     // Tags come from the stored EXIF + develop-state analysis, same as
-    // list_capture_times / search_by_tag (post-#120 refactor).
+    // capture_time_list / photo_search (post-#120 refactor).
     let tag_map: std::collections::HashMap<String, Vec<String>> = cat
         .analysis_under(&dir)
         .unwrap_or_default()
@@ -1039,18 +1052,18 @@ fn list_frames(
         out.push_str(&format!("... and {} more\n", total - limit));
     }
     out.push_str(
-        "\nPer-frame quality is in get_frame_metrics / rank_stack. Flags and tags come from the app's index pass - open the collection once if they are blank.\n",
+        "\nPer-frame quality is in frame_metrics_get / stack_rank_get. Flags and tags come from the app's index pass - open the collection once if they are blank.\n",
     );
     Ok(text_reply(out))
 }
 
 /// The loupe (#162): a 100% crop of one frame, so focus can be checked by eye
 /// rather than taken from a sharpness grade.
-fn get_crop(cat: &Catalog, collection_id: &str, filename: &str, x: f32, y: f32, size: u32) -> Result<Value, String> {
+fn crop_get(cat: &Catalog, collection_id: &str, filename: &str, x: f32, y: f32, size: u32) -> Result<Value, String> {
     use base64::Engine;
     let dir = collection_dir(cat, collection_id)?;
     let Some(src) = frame_file(&dir, filename) else {
-        return Err(format!("{filename} is not in this collection (see list_frames)."));
+        return Err(format!("{filename} is not in this collection (see frame_list)."));
     };
     let (jpeg, (w, h), (left, top)) =
         storylight_ingest::preview_crop_jpeg(&src.to_string_lossy(), x, y, size).map_err(|e| e.to_string())?;
@@ -1081,7 +1094,7 @@ fn plain_absolute(p: &std::path::Path) -> String {
     s.strip_prefix(r"\\?\").map(str::to_string).unwrap_or(s)
 }
 
-/// render_frames writes files the assistant chose a folder for; that folder must
+/// frame_render writes files the assistant chose a folder for; that folder must
 /// not be one where photos live, or a re-encode could replace an original (a
 /// JPEG, or the JPEG half of a RAW+JPEG pair). Refused: any registered
 /// collection, and the library root, with everything under them.
@@ -1154,7 +1167,7 @@ fn has_develop_edit(cat: &Catalog, src: &std::path::Path) -> bool {
 /// Writes files (never the catalog), so it keeps the server's catalog-read-only
 /// stance; the decode is `storylight_ingest`'s embedded-preview path (nothing is
 /// demosaiced), orientation applied.
-fn render_frames(
+fn frame_render(
     cat: &Catalog,
     collection_id: &str,
     filenames: &[String],
@@ -1280,7 +1293,7 @@ fn render_frames(
     if !edited.is_empty() {
         out_txt.push_str(&format!(
             "\n{} of these {} frames have Develop edits that were not applied: {} \
-             (render_frames exports the camera's own rendition; an export that applies the edits is todo #84).\n",
+             (frame_render exports the camera's own rendition; an export that applies the edits is todo #84).\n",
             edited.len(),
             written.len(),
             edited.join(", ")
@@ -1323,7 +1336,7 @@ fn update_frame(
     }
     // The same `photo.flag.set` request the culling UI sends, so the one flag receiver
     // applies it (one transaction, all-or-nothing), records it in the library
-    // history (undoable with the `undo` tool or Ctrl+Z), and publishes the
+    // history (undoable with the `history_undo` tool or Ctrl+Z), and publishes the
     // `photo.flag.changed` fact a running app repaints from.
     let reply = storylight_bus::bus().call(
         storylight_bus::Message::backend(
@@ -1357,9 +1370,82 @@ fn update_frame(
         ));
     }
     out.push_str(&format!(
-        "\n{changed} frame(s) actually changed (frames already at '{word}' are left alone). Wrote the catalog flag and queued it for the XMP sidecar. Undoable: the `undo` tool (or Ctrl+Z in the app) reverses this as one step. Pass sequence_id to chain more updates onto this sequence.\n"
+        "\n{changed} frame(s) actually changed (frames already at '{word}' are left alone). Wrote the catalog flag and queued it for the XMP sidecar. Undoable: the `history_undo` tool (or Ctrl+Z in the app) reverses this as one step. Pass sequence_id to chain more updates onto this sequence.\n"
     ));
     Ok(text_reply(out))
+}
+
+/// Run a command the registry offers to agents, translating the tool's
+/// arguments (collection ids, filenames, stack ids) into the command's request.
+fn agent_call(ctx: &McpCtx, spec: &crate::commands::CommandSpec, args: Option<&Value>) -> Result<Value, String> {
+    let text = |k: &str| args.and_then(|a| a.get(k)).and_then(|v| v.as_str());
+    let strings = |k: &str| -> Vec<String> {
+        args.and_then(|a| a.get(k))
+            .and_then(|v| v.as_array())
+            .map(|arr| arr.iter().filter_map(|x| x.as_str().map(String::from)).collect())
+            .unwrap_or_default()
+    };
+    match spec.id {
+        "photo.flag.set" => {
+            let Some(id) = text("collection_id") else {
+                return Err("collection_id is required (see collection_list).".into());
+            };
+            let names = strings("filenames");
+            if names.is_empty() {
+                return Err("filenames is required (one or more frame filenames).".into());
+            }
+            // Present and null (or 'clear') removes the flag; absent is an error.
+            let flag = match args.and_then(|a| a.get("flag")) {
+                None => return Err("flag is required: 'pick', 'reject', or null (clear).".into()),
+                Some(Value::Null) => 0,
+                Some(v) => match v.as_str().map(|s| s.trim().to_ascii_lowercase()).as_deref() {
+                    Some("pick" | "picked" | "p") => 1,
+                    Some("reject" | "rejected" | "x") => -1,
+                    Some("clear" | "none" | "unflagged" | "u" | "") => 0,
+                    _ => return Err("flag must be 'pick', 'reject', or null (clear).".into()),
+                },
+            };
+            let seq = SeqId::or_new(text("sequence_id").and_then(SeqId::parse));
+            update_frame(&ctx.catalog, id, &names, flag, seq, &[])
+        }
+        "pile.set" => match (text("stack_id"), args.and_then(|a| a.get("dissolve")).and_then(Value::as_bool)) {
+            (Some(id), Some(true)) => delete_pile(&ctx.catalog, id),
+            (Some(id), _) => update_pile(
+                &ctx.catalog,
+                id,
+                args.and_then(|a| a.get("filenames")).map(|_| strings("filenames")),
+                &strings("add_filenames"),
+                &strings("remove_filenames"),
+                &strings("merge_stacks"),
+                text("name"),
+            ),
+            (None, Some(true)) => Err("dissolve needs a stack_id (see sheet_list).".into()),
+            (None, _) => match text("collection_id") {
+                Some(id) => create_pile(&ctx.catalog, id, &strings("filenames"), text("name")),
+                None => Err("collection_id is required to make a stack (see collection_list); to change one, pass stack_id (see sheet_list).".into()),
+            },
+        },
+        "history.undo" | "history.redo" => {
+            history_scope(&ctx.catalog, text("scope"), text("collection_id"), text("filename"))
+                .and_then(|scope| history_step(&scope, spec.id == "history.redo"))
+        }
+        other => Err(format!("{other} has no agent tool.")),
+    }
+}
+
+/// `command_run`: send one command's raw request, as from the assistant. Only
+/// commands the registry offers to agents.
+fn command_run(args: Option<&Value>) -> Result<Value, String> {
+    let id = args.and_then(|a| a.get("id")).and_then(Value::as_str).ok_or("id is required (see command_list).")?;
+    let Some(spec) = crate::commands::find(id).filter(|c| c.mcp.is_some()) else {
+        return Err(format!("{id} is not a command agents can run (see command_list)."));
+    };
+    let mut payload = args.and_then(|a| a.get("params")).cloned().unwrap_or_else(|| json!({}));
+    if let Some(obj) = payload.as_object_mut() {
+        obj.insert("actor".into(), json!(Actor::Assistant));
+    }
+    let reply = bus_request(spec.id, payload)?;
+    Ok(text_reply(serde_json::to_string_pretty(&reply).map_err(|e| e.to_string())?))
 }
 
 /// Build the reply to one request, or `None` for a notification (which must
@@ -1409,26 +1495,26 @@ pub(crate) fn respond(msg: &Value, ctx: &McpCtx) -> Option<Value> {
             static HEAVY: std::sync::Mutex<()> = std::sync::Mutex::new(());
             let _heavy = matches!(
                 name,
-                Some("get_sheet" | "get_crop" | "rank_stack" | "get_frame_metrics" | "get_frame_analysis" | "render_frames")
+                Some("sheet_get" | "crop_get" | "stack_rank_get" | "frame_metrics_get" | "frame_analysis_get" | "frame_render")
             )
             .then(|| HEAVY.lock().unwrap_or_else(|p| p.into_inner()));
 
             let result = match name {
-                Some("current_screen_type") => Ok(text_reply(current_screen(&ctx.screen))),
-                Some("list_collections") => list_collections(&ctx.catalog),
-                Some("list_catalog_sheets") => match text("collection_id") {
-                    Some(id) => list_catalog_sheets(&ctx.catalog, id),
-                    None => Err("collection_id is required (see list_collections).".into()),
+                Some("screen_get") => Ok(text_reply(current_screen(&ctx.screen))),
+                Some("collection_list") => collection_list(&ctx.catalog),
+                Some("sheet_list") => match text("collection_id") {
+                    Some(id) => sheet_list(&ctx.catalog, id),
+                    None => Err("collection_id is required (see collection_list).".into()),
                 },
-                Some("list_capture_times") => match text("collection_id") {
-                    Some(id) => list_capture_times(
+                Some("capture_time_list") => match text("collection_id") {
+                    Some(id) => capture_time_list(
                         &ctx.catalog,
                         id,
                         int("limit").unwrap_or(20).clamp(1, 500) as usize,
                     ),
-                    None => Err("collection_id is required (see list_collections).".into()),
+                    None => Err("collection_id is required (see collection_list).".into()),
                 },
-                Some("get_sheet") => {
+                Some("sheet_get") => {
                     let names = strings("filenames");
                     let source = match (text("stack_id"), text("collection_id")) {
                         (Some(_), Some(_)) => Err(
@@ -1444,12 +1530,12 @@ pub(crate) fn respond(msg: &Value, ctx: &McpCtx) -> Option<Value> {
                             stride: int("stride").unwrap_or(0).max(0) as usize,
                         }),
                         (None, None) => Err(
-                            "Pass a stack_id (from list_catalog_sheets), or a collection_id (from list_collections) with optional filenames or stride."
+                            "Pass a stack_id (from sheet_list), or a collection_id (from collection_list) with optional filenames or stride."
                                 .to_string(),
                         ),
                     };
                     source.and_then(|src| {
-                        get_sheet(
+                        sheet_get(
                             &ctx.catalog,
                             src,
                             int("tile").unwrap_or(420).clamp(120, 1024) as u32,
@@ -1458,8 +1544,8 @@ pub(crate) fn respond(msg: &Value, ctx: &McpCtx) -> Option<Value> {
                         )
                     })
                 }
-                Some("search_by_tag") => match text("tag") {
-                    Some(tag) => search_by_tag(
+                Some("photo_search") => match text("tag") {
+                    Some(tag) => photo_search(
                         &ctx.catalog,
                         text("collection_id"),
                         tag,
@@ -1467,35 +1553,35 @@ pub(crate) fn respond(msg: &Value, ctx: &McpCtx) -> Option<Value> {
                     ),
                     None => Err("tag is required (camera-fact: wide/tall/wide-angle/telephoto/low-light/long-exposure/action/daylight/night; develop-state: underexposed/overexposed/blown-highlights/crushed-blacks/flat/high-contrast/low-key/high-key/muted/vivid/warm-cast/cool-cast; subject: person/people/face/no-people; object: animal/bird/cat/dog/horse/sheep/cow/elephant/bear/zebra/giraffe/bicycle/car/motorbike/aeroplane/train/truck/boat/tie/frisbee/skis/snowboard/sports-ball/kite/skateboard/surfboard/wine-glass/book).".into()),
                 },
-                Some("rank_stack") => match text("stack_id") {
+                Some("stack_rank_get") => match text("stack_id") {
                     Some(id) => {
-                        rank_stack(&ctx.catalog, id, int("limit").unwrap_or(100).clamp(1, 1000) as usize)
+                        stack_rank_get(&ctx.catalog, id, int("limit").unwrap_or(100).clamp(1, 1000) as usize)
                     }
-                    None => Err("stack_id is required (see list_catalog_sheets).".into()),
+                    None => Err("stack_id is required (see sheet_list).".into()),
                 },
-                Some("get_frame_metrics") => match text("collection_id") {
-                    Some(id) => {
-                        let names = strings("filenames");
-                        if names.is_empty() {
-                            Err("filenames is required (one or more frame filenames).".into())
-                        } else {
-                            get_frame_metrics(&ctx.catalog, id, &names)
-                        }
-                    }
-                    None => Err("collection_id is required (see list_collections).".into()),
-                },
-                Some("get_frame_analysis") => match text("collection_id") {
+                Some("frame_metrics_get") => match text("collection_id") {
                     Some(id) => {
                         let names = strings("filenames");
                         if names.is_empty() {
                             Err("filenames is required (one or more frame filenames).".into())
                         } else {
-                            get_frame_analysis(&ctx.catalog, id, &names)
+                            frame_metrics_get(&ctx.catalog, id, &names)
                         }
                     }
-                    None => Err("collection_id is required (see list_collections).".into()),
+                    None => Err("collection_id is required (see collection_list).".into()),
                 },
-                Some("list_frames") => match text("collection_id") {
+                Some("frame_analysis_get") => match text("collection_id") {
+                    Some(id) => {
+                        let names = strings("filenames");
+                        if names.is_empty() {
+                            Err("filenames is required (one or more frame filenames).".into())
+                        } else {
+                            frame_analysis_get(&ctx.catalog, id, &names)
+                        }
+                    }
+                    None => Err("collection_id is required (see collection_list).".into()),
+                },
+                Some("frame_list") => match text("collection_id") {
                     Some(id) => {
                         let flag_filter = match text("flag").map(|s| s.trim().to_ascii_lowercase()) {
                             Some(s) if s == "pick" || s == "picked" || s == "p" => Some(1i8),
@@ -1505,21 +1591,21 @@ pub(crate) fn respond(msg: &Value, ctx: &McpCtx) -> Option<Value> {
                             }
                             _ => None, // "any" / unset
                         };
-                        list_frames(
+                        frame_list(
                             &ctx.catalog,
                             id,
                             flag_filter,
                             int("limit").unwrap_or(200).clamp(1, 5000) as usize,
                         )
                     }
-                    None => Err("collection_id is required (see list_collections).".into()),
+                    None => Err("collection_id is required (see collection_list).".into()),
                 },
-                Some("get_crop") => match (text("collection_id"), text("filename")) {
+                Some("crop_get") => match (text("collection_id"), text("filename")) {
                     (Some(id), Some(name)) => {
                         let frac = |k: &str| {
                             args.and_then(|a| a.get(k)).and_then(|v| v.as_f64()).unwrap_or(0.5).clamp(0.0, 1.0) as f32
                         };
-                        get_crop(
+                        crop_get(
                             &ctx.catalog,
                             id,
                             name,
@@ -1528,16 +1614,16 @@ pub(crate) fn respond(msg: &Value, ctx: &McpCtx) -> Option<Value> {
                             int("size").unwrap_or(1024).clamp(64, 1600) as u32,
                         )
                     }
-                    (None, _) => Err("collection_id is required (see list_collections).".into()),
+                    (None, _) => Err("collection_id is required (see collection_list).".into()),
                     (_, None) => Err("filename is required (one frame, e.g. '_T1A7392.CR3').".into()),
                 },
-                Some("render_frames") => match text("collection_id") {
+                Some("frame_render") => match text("collection_id") {
                     Some(id) => {
                         let names = strings("filenames");
                         if names.is_empty() {
                             Err("filenames is required (one or more frame filenames).".into())
                         } else {
-                            render_frames(
+                            frame_render(
                                 &ctx.catalog,
                                 id,
                                 &names,
@@ -1549,98 +1635,20 @@ pub(crate) fn respond(msg: &Value, ctx: &McpCtx) -> Option<Value> {
                             )
                         }
                     }
-                    None => Err("collection_id is required (see list_collections).".into()),
+                    None => Err("collection_id is required (see collection_list).".into()),
                 },
-                Some("update_frame") => match text("collection_id") {
-                    Some(id) => {
-                        let names = strings("filenames");
-                        // The updates hash keeps the tool extensible: today `flag`,
-                        // more fields later without a new signature. Reuse a caller
-                        // sequence_id (a GUID) or mint one (the "create if not set" rule).
-                        let seq = SeqId::or_new(text("sequence_id").and_then(SeqId::parse));
-                        match args.and_then(|a| a.get("updates")).and_then(|v| v.as_object()) {
-                            None => Err(
-                                "updates is required: an object of fields to set, e.g. {\"flag\":\"pick\"}."
-                                    .into(),
-                            ),
-                            Some(obj) => {
-                                // Parse known fields; collect the rest to report.
-                                let mut flag: Option<i8> = None;
-                                let mut ignored: Vec<String> = Vec::new();
-                                for (k, v) in obj {
-                                    match k.as_str() {
-                                        "flag" => {
-                                            flag = if v.is_null() {
-                                                Some(0)
-                                            } else {
-                                                match v.as_str().map(|s| s.trim().to_ascii_lowercase()) {
-                                                    Some(s) if s == "pick" || s == "picked" || s == "p" => Some(1),
-                                                    Some(s) if s == "reject" || s == "rejected" || s == "x" => Some(-1),
-                                                    Some(s)
-                                                        if s == "clear" || s == "none"
-                                                            || s == "unflagged" || s == "u" || s.is_empty() =>
-                                                    {
-                                                        Some(0)
-                                                    }
-                                                    _ => Some(i8::MIN), // present but unrecognized
-                                                }
-                                            };
-                                        }
-                                        other => ignored.push(other.to_string()),
-                                    }
-                                }
-                                if names.is_empty() {
-                                    Err("filenames is required (one or more frame filenames).".into())
-                                } else {
-                                    match flag {
-                                        Some(v) if v == i8::MIN => {
-                                            Err("updates.flag must be 'pick', 'reject', or null (clear).".into())
-                                        }
-                                        Some(v) => update_frame(&ctx.catalog, id, &names, v, seq, &ignored),
-                                        None => Err(format!(
-                                            "updates has no supported field to apply. Supported today: flag.{}",
-                                            if ignored.is_empty() {
-                                                String::new()
-                                            } else {
-                                                format!(" Ignored: {}.", ignored.join(", "))
-                                            }
-                                        )),
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    None => Err("collection_id is required (see list_collections).".into()),
-                },
-                Some("list_history") => {
+                Some("history_list") => {
                     history_scope(&ctx.catalog, text("scope"), text("collection_id"), text("filename")).and_then(
-                        |scope| list_history(&ctx.catalog, &scope, int("limit").unwrap_or(20).clamp(1, 500) as usize),
+                        |scope| history_list(&ctx.catalog, &scope, int("limit").unwrap_or(20).clamp(1, 500) as usize),
                     )
                 }
-                Some(t @ ("undo" | "redo")) => {
-                    history_scope(&ctx.catalog, text("scope"), text("collection_id"), text("filename"))
-                        .and_then(|scope| history_step(&scope, t == "redo"))
+                Some("command_list") => serde_json::to_string_pretty(&crate::commands::list())
+                    .map(text_reply)
+                    .map_err(|e| e.to_string()),
+                Some("command_run") => command_run(args),
+                Some(tool) if crate::commands::for_tool(tool).is_some() => {
+                    agent_call(ctx, crate::commands::for_tool(tool).expect("checked"), args)
                 }
-                Some("create_pile") => match text("collection_id") {
-                    Some(id) => create_pile(&ctx.catalog, id, &strings("filenames"), text("name")),
-                    None => Err("collection_id is required (see list_collections).".into()),
-                },
-                Some("update_pile") => match text("stack_id") {
-                    Some(id) => update_pile(
-                        &ctx.catalog,
-                        id,
-                        args.and_then(|a| a.get("filenames")).map(|_| strings("filenames")),
-                        &strings("add_filenames"),
-                        &strings("remove_filenames"),
-                        &strings("merge_stacks"),
-                        text("name"),
-                    ),
-                    None => Err("stack_id is required (see list_catalog_sheets).".into()),
-                },
-                Some("delete_pile") => match text("stack_id") {
-                    Some(id) => delete_pile(&ctx.catalog, id),
-                    None => Err("stack_id is required (see list_catalog_sheets).".into()),
-                },
                 other => {
                     return err(-32602, format!("Unknown tool: {}", other.unwrap_or("<none>")))
                 }
@@ -1758,7 +1766,7 @@ pub fn serve_pipe(_ctx: McpCtx) {}
 mod tests {
     use super::*;
 
-    /// A screen the app ships is a screen current_screen_type knows: the dev
+    /// A screen the app ships is a screen screen_get knows: the dev
     /// tab reports "dev", and an agent asking where JW is must not be told it
     /// is unrecognized.
     #[test]
@@ -1782,7 +1790,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let (cat, _) = Catalog::open_at(&dir.join("t.slcat"), None, None).unwrap();
         let ctx = McpCtx { catalog: Arc::new(cat), screen: Default::default() };
-        for t in tools().as_array().unwrap() {
+        for t in listed_tools().as_array().unwrap() {
             let name = t["name"].as_str().unwrap();
             let call = json!({"jsonrpc":"2.0","id":1,"method":"tools/call",
                               "params":{"name":name,"arguments":{}}});
@@ -1793,8 +1801,30 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
 
         // Run here, not as its own #[test]: the bus is process-global, and the
-        // no-argument `undo` above must not reach receivers registered below.
+        // no-argument `history_undo` above must not reach receivers registered below.
         assistant_pile_edits_round_trip_through_history();
+    }
+
+    #[test]
+    fn command_list_names_every_command_and_command_run_refuses_one_agents_may_not_run() {
+        let dir = std::env::temp_dir().join(format!("sl-mcp-cmdlist-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (cat, _) = Catalog::open_at(&dir.join("t.slcat"), None, None).unwrap();
+        let ctx = McpCtx { catalog: Arc::new(cat), screen: Default::default() };
+        let (listing, is_err) = call(&ctx, "command_list", json!({}));
+        assert!(!is_err, "{listing}");
+        for c in crate::commands::COMMANDS {
+            assert!(listing.contains(&format!("\"{}\"", c.id)), "command_list leaves out {}", c.id);
+        }
+        assert!(listing.contains("photo_flag_set"), "the agent tool is named in the listing");
+        let (t, is_err) = call(&ctx, "command_run", json!({"id": "pile.reset", "params": {"path": "x"}}));
+        assert!(is_err && t.contains("not a command agents can run"), "{t}");
+        let (t, is_err) = call(&ctx, "command_run", json!({"id": "no.such.set"}));
+        assert!(is_err, "{t}");
+        let (t, is_err) = call(&ctx, "photo_flag_set", json!({"collection_id": "x", "filenames": ["a.jpg"]}));
+        assert!(is_err && t.contains("flag is required"), "a flag must be said, not defaulted: {t}");
+        drop(ctx);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// A tool's filename reaches only files directly in the collection folder.
@@ -1824,7 +1854,7 @@ mod tests {
         (res["content"][0]["text"].as_str().unwrap_or("").to_string(), res["isError"] == json!(true))
     }
 
-    /// What render_frames may write, and where: never into a collection or the
+    /// What frame_render may write, and where: never into a collection or the
     /// library root, never over a file that is already there, and one frame per
     /// output name even when two frames share a stem.
     #[test]
@@ -1851,7 +1881,7 @@ mod tests {
         let (cid, ..) = cat.collections_with_ids().unwrap().into_iter().next().unwrap();
         let ctx = McpCtx { catalog: cat.clone(), screen: Default::default() };
         let render = |files: Value, dir: &std::path::Path| {
-            call(&ctx, "render_frames", json!({"collection_id": cid, "filenames": files, "out_dir": dir.to_string_lossy()}))
+            call(&ctx, "frame_render", json!({"collection_id": cid, "filenames": files, "out_dir": dir.to_string_lossy()}))
         };
 
         // Into the collection itself, or anywhere in the library: refused, nothing touched.
@@ -1902,7 +1932,7 @@ mod tests {
         let ctx = McpCtx { catalog: cat.clone(), screen: Default::default() };
         let render = |files: Value, out: &str| {
             let dir = root.join(out);
-            call(&ctx, "render_frames", json!({"collection_id": cid, "filenames": files, "long_edge": 256, "out_dir": dir.to_string_lossy()}))
+            call(&ctx, "frame_render", json!({"collection_id": cid, "filenames": files, "long_edge": 256, "out_dir": dir.to_string_lossy()}))
         };
         let written = |out: &str, name: &str| image::image_dimensions(root.join(out).join(name)).unwrap();
 
@@ -1923,7 +1953,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
-    /// render_frames writes the camera's rendition, so the reply names the
+    /// frame_render writes the camera's rendition, so the reply names the
     /// frames it wrote whose stored Develop edit would have changed the
     /// picture: an unedited frame, a row holding only the panel's defaults and
     /// a frame that was not written are not named, and with none to name the
@@ -1961,7 +1991,7 @@ mod tests {
         );
         let warning = |files: Value, out: &str| {
             let dir = root.join(out);
-            let (t, e) = call(&ctx, "render_frames", json!({"collection_id": cid, "filenames": files, "out_dir": dir.to_string_lossy()}));
+            let (t, e) = call(&ctx, "frame_render", json!({"collection_id": cid, "filenames": files, "out_dir": dir.to_string_lossy()}));
             assert!(!e, "{t}");
             t.lines().find(|l| l.contains("Develop edits")).map(str::to_string)
         };
@@ -2036,18 +2066,18 @@ mod tests {
         cat.set_flag(&pathkey::canon(&coll.join("A.png").to_string_lossy()), 1, Actor::User, SeqId::next()).unwrap();
         cat.set_flag(&pathkey::canon(&coll.join("b.png").to_string_lossy()), -1, Actor::User, SeqId::next()).unwrap();
 
-        let (t, e) = call(&ctx, "list_frames", json!({"collection_id": cid, "flag": "pick"}));
+        let (t, e) = call(&ctx, "frame_list", json!({"collection_id": cid, "flag": "pick"}));
         assert!(!e, "{t}");
         assert!(t.contains("A.png | pick"), "the pick is listed as a pick: {t}");
         assert!(!t.contains("b.png"), "a filter on picks leaves the reject out: {t}");
-        let (t, _) = call(&ctx, "list_frames", json!({"collection_id": cid}));
+        let (t, _) = call(&ctx, "frame_list", json!({"collection_id": cid}));
         assert!(t.contains("A.png | pick") && t.contains("b.png | reject"), "both flags show without a filter: {t}");
 
-        let (t, e) = call(&ctx, "get_frame_metrics", json!({"collection_id": cid, "filenames": ["A.png", "b.png"]}));
+        let (t, e) = call(&ctx, "frame_metrics_get", json!({"collection_id": cid, "filenames": ["A.png", "b.png"]}));
         assert!(!e, "{t}");
         assert!(t.contains("flag: pick") && t.contains("flag: reject"), "the metrics carry the flags: {t}");
 
-        // The sheet's tiles are drawn with their marks (get_sheet in sample mode).
+        // The sheet's tiles are drawn with their marks (sheet_get in sample mode).
         let dir = coll.to_string_lossy().into_owned();
         let paths: Vec<String> = ["A.png", "b.png"].iter().map(|f| format!("{dir}/{f}")).collect();
         assert_eq!(sheet_flags(&cat, &paths), vec![1, -1], "the sheet reads each frame's flag");
@@ -2055,7 +2085,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
-    /// `get_frame_analysis` returns the grouped report for a real frame: the
+    /// `frame_analysis_get` returns the grouped report for a real frame: the
     /// blown-area rows measure the patch in it, the catalog's flag shows, and a
     /// missing file is named rather than failing the call.
     #[test]
@@ -2075,7 +2105,7 @@ mod tests {
         let (cid, ..) = cat.collections_with_ids().unwrap().into_iter().next().unwrap();
         let ctx = McpCtx { catalog: cat.clone(), screen: Default::default() };
 
-        let (t, e) = call(&ctx, "get_frame_analysis", json!({"collection_id": cid, "filenames": ["a.png", "gone.png"]}));
+        let (t, e) = call(&ctx, "frame_analysis_get", json!({"collection_id": cid, "filenames": ["a.png", "gone.png"]}));
         assert!(!e, "{t}");
         let largest: f64 = t
             .lines()
@@ -2090,7 +2120,7 @@ mod tests {
         }
         assert!(t.contains("gone.png: not found"), "{t}");
         assert!(t.contains("Flag: unflagged"), "{t}");
-        let (_, e) = call(&ctx, "get_frame_analysis", json!({"collection_id": cid, "filenames": []}));
+        let (_, e) = call(&ctx, "frame_analysis_get", json!({"collection_id": cid, "filenames": []}));
         assert!(e, "no filenames is a tool error");
 
         analysis_and_search_agree_on_a_frames_tags(&ctx, &coll, &cid);
@@ -2131,14 +2161,14 @@ mod tests {
         let (p, exif, stats) = cat.analysis_under(&coll.to_string_lossy()).unwrap().into_iter().next().expect("the frame's row");
         assert_eq!(shown, tags_for(&p, exif.as_deref(), stats.as_deref()), "the report and search's tags_for agree");
         for tag in &shown {
-            let (t, e) = call(ctx, "search_by_tag", json!({"collection_id": cid, "tag": tag}));
+            let (t, e) = call(ctx, "photo_search", json!({"collection_id": cid, "tag": tag}));
             assert!(!e && t.starts_with("1 photo(s)") && t.contains("a.png"), "search by {tag}: {t}");
         }
         for tag in ["face", "no-people", "overexposed", "wide"] {
-            let (t, _) = call(ctx, "search_by_tag", json!({"collection_id": cid, "tag": tag}));
+            let (t, _) = call(ctx, "photo_search", json!({"collection_id": cid, "tag": tag}));
             assert!(t.starts_with("0 photo(s)"), "{tag} isn't in the report, so search mustn't find it: {t}");
         }
-        let (t, _) = call(ctx, "get_frame_analysis", json!({"collection_id": cid, "filenames": ["a.png"]}));
+        let (t, _) = call(ctx, "frame_analysis_get", json!({"collection_id": cid, "filenames": ["a.png"]}));
         assert!(t.contains("People and faces: person, people  (grade -)") && t.contains("Develop state: underexposed, flat"), "{t}");
     }
 
@@ -2161,40 +2191,40 @@ mod tests {
         let ctx = McpCtx { catalog: cat.clone(), screen: Default::default() };
         let piles = || cat.piles_with_ids(cat.collection_row_for_uuid(&cid).unwrap().unwrap()).unwrap();
 
-        let (t, e) = call(&ctx, "create_pile", json!({"collection_id": cid, "filenames": ["a.jpg", "b.jpg"]}));
-        assert!(!e, "create_pile failed: {t}");
-        let (t, e) = call(&ctx, "create_pile", json!({"collection_id": cid, "filenames": ["c.jpg"]}));
+        let (t, e) = call(&ctx, "pile_set", json!({"collection_id": cid, "filenames": ["a.jpg", "b.jpg"]}));
+        assert!(!e, "pile_set (make) failed: {t}");
+        let (t, e) = call(&ctx, "pile_set", json!({"collection_id": cid, "filenames": ["c.jpg"]}));
         assert!(!e, "{t}");
         assert_eq!(piles().len(), 2);
         let ab = piles().into_iter().find(|p| p.2.len() == 2).unwrap().0;
         let c = piles().into_iter().find(|p| p.2.len() == 1).unwrap().0;
 
         // Merge c in and add d, in one call -> one pile of four.
-        let (t, e) = call(&ctx, "update_pile", json!({"stack_id": ab, "merge_stacks": [c], "add_filenames": ["d.jpg"]}));
-        assert!(!e, "update_pile failed: {t}");
+        let (t, e) = call(&ctx, "pile_set", json!({"stack_id": ab, "merge_stacks": [c], "add_filenames": ["d.jpg"]}));
+        assert!(!e, "pile_set (change) failed: {t}");
         assert_eq!(piles().len(), 1);
         assert_eq!(piles()[0].2.len(), 4);
 
-        let (_, e) = call(&ctx, "update_pile", json!({"stack_id": ab, "remove_filenames": ["a.jpg","b.jpg","c.jpg","d.jpg"]}));
-        assert!(e, "emptying a pile must be refused (use delete_pile)");
+        let (_, e) = call(&ctx, "pile_set", json!({"stack_id": ab, "remove_filenames": ["a.jpg","b.jpg","c.jpg","d.jpg"]}));
+        assert!(e, "emptying a pile must be refused (dissolve it instead)");
 
-        let (t, e) = call(&ctx, "update_pile", json!({"stack_id": ab, "name": "Sunset"}));
+        let (t, e) = call(&ctx, "pile_set", json!({"stack_id": ab, "name": "Sunset"}));
         assert!(!e, "rename failed: {t}");
         assert_eq!(piles()[0].1.as_deref(), Some("Sunset"));
-        call(&ctx, "undo", json!({}));
+        call(&ctx, "history_undo", json!({}));
         assert_eq!(piles()[0].1, None, "undo clears the name again");
 
-        let (t, e) = call(&ctx, "delete_pile", json!({"stack_id": ab}));
+        let (t, e) = call(&ctx, "pile_set", json!({"stack_id": ab, "dissolve": true}));
         assert!(!e, "{t}");
         assert!(piles().is_empty());
 
         // The history names the assistant, and undo walks it back step by step.
-        let (t, _) = call(&ctx, "list_history", json!({}));
+        let (t, _) = call(&ctx, "history_list", json!({}));
         assert!(t.contains("assistant"), "history should attribute the edits: {t}");
-        call(&ctx, "undo", json!({}));
+        call(&ctx, "history_undo", json!({}));
         assert_eq!(piles().len(), 1, "undo restores the dissolved pile");
         assert_eq!(piles()[0].2.len(), 4);
-        call(&ctx, "undo", json!({}));
+        call(&ctx, "history_undo", json!({}));
         assert_eq!(piles().len(), 2, "undo splits the merge back out");
 
         drop(ctx);
