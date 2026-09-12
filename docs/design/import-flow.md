@@ -170,8 +170,6 @@ the per-file push; no change to this plan's behaviour, only its cost.
 
 ## 7. Names for JW (one at a time, via the Code Reviewer)
 
-- **N1** the fact a committed file publishes: `photo.added` (the naming
-  rule's `resource.added`; the import is the only publisher for now) |
-  `import.photo.added`. [photo.added]
+- **N1** the fact a committed file publishes: **`photo.added`** (JW, item 101, 2026-09-12: "Hm... ok photo.added is fine").
 - **N2** the collection header while copying: "importing 412 of 1797" |
   "412 of 1797 copied". [importing 412 of 1797]
