@@ -233,6 +233,7 @@ no prefix (JW, 2026-09-06: "yes consistency"). They are the way to coordinate:
 | Say what you are doing | `status_add`, and read others' with `status_list` |
 | Build (the cargo slot) | `build_lease_add`, renew / release with `build_lease_set`, watch the queue with `build_lease_list` |
 | Claim a schema number | `schema_claim_add` (section 4) |
+| Ask JW something, or record an answer he gave you | `question_add`; `question_list` (open by default); `question_set {id, answer, by}` with his words verbatim. Any session may record an answer JW gave it; the Code Reviewer reads the open list at session start and relays |
 
 The tools enforce JW's rules and refuse with the reason: a claim is `active`
 until it becomes `done` or `released`, and both are final (resuming is a new

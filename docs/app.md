@@ -366,7 +366,8 @@ settings into the store, where the program reads them.
 
 Its tables: `todos`, `sections` (a note per todo section), `claims` (they
 give each todo its status), `status` updates, `leases` (build leases),
-`schema_claims`, `commands` and `stamps` (command timing, written by the app
+`schema_claims`, `questions` (JW's open questions and his answers; #569),
+`commands` and `stamps` (command timing, written by the app
 in dev mode: one row per request and one per log event, stamped in unix seconds
 with fractions; shown in the tab's Efficiency section,
 docs/design/command-timing.md), and `meta` (the schema version and one-time markers).
