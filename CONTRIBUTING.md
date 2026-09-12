@@ -42,7 +42,7 @@ first build is just cold.
   Measured 2026-08-30 on main 4bd18ed, `cargo test -j 2 --workspace
   --no-run`: **885 s cold (490 crates), 179 s seeded (our 11)**. After that
   the worktree's `target\` is its own, as before. **Refresh the seed after a
-  green staging run**: `.\scripts\worktree.ps1 seed` (from the staging
+  green batch run**: `.\scripts\worktree.ps1 seed` (from the staging
   worktree's `target\`, about 10 s), so it follows `Cargo.lock`; a crate the
   seed lacks is simply compiled. Hard links share the file, so a build that
   rewrote a seeded file in place would change the seed too; cargo does that
@@ -84,94 +84,87 @@ first build is just cold.
   build. On 2026-08-23 a session copied the main `target/` (gigabytes) into a
   new worktree while other work was running, and JW reported the computer had
   locked up (the second time that day). Build with limited parallelism
-  (`cargo build -j 2`, or `CARGO_BUILD_JOBS=2`), run one cargo command at a
-  time across all sessions (the cargo slot, section 2 rule 6), and don't bulk-copy `target/` while JW is working (the seed's hard links
-  copy no data). A slower cold build
-  is better than a frozen machine.
+  (`cargo build -j 2`, or `CARGO_BUILD_JOBS=2`), hold a build lease while any
+  cargo command runs (**two leases may hold at once** since 2026-09-12, JW:
+  "let's shoot for 2 and see how that affects the machine"; the board's cargo
+  slot is the fallback, section 2 rule 6), and don't bulk-copy `target/`
+  while JW is working (the seed's hard links copy no data). A slower cold
+  build is better than a frozen machine; if the machine feels bad to JW he
+  posts `BUILDS 1` and the setting goes back to one place.
+  **Disk floor:** below 50 GB free on C:, remove your merged worktrees
+  (their `target/` goes with them) before taking a lease.
 - **Sync before you start each piece of work**, not just before you merge:
   `git merge main` in the worktree. On 2026-08-23 main moved three times in
   under an hour.
 - **Merge, never rebase** (JW, 2026-08-29: "rebasing rewrites history which is
   bad"). Bring main into your branch with `git merge main`, never
   `git rebase`, and don't rewrite commits other people may have seen.
-- **Finishing means merging to main**, and code reaches main **through the
-  `staging` branch** (below). Work left on a side branch drifts out of date and
-  never lands. Before staging, `git diff --stat main wt/<name>` must list only
-  your files.
+- **Finishing means merging to main**, and every branch lands **on its own**
+  once the Code Reviewer approves it (below). Work left on a side branch
+  drifts out of date and never lands. Before you send the sha, `git diff
+  --stat main wt/<name>` must list only your files.
 - When your branch is on main and you are done with it, remove the worktree
-  (`git worktree remove`) and delete the branch. Not before: a branch that is
-  on `staging` but not yet on main may still be reverted back to you.
+  (`git worktree remove`, which deletes its `target/` too; check it is gone)
+  and delete the branch.
 
-### Landing through `staging` (JW, 2026-08-30)
+### Landing: each branch on its own, the full set in batches (JW, 2026-09-12)
 
-Finished branches meet on a long-lived branch, `staging`, checked out in its
-own worktree `C:\Users\jw\storylight-wt\staging` (`.\scripts\worktree.ps1
-staging` creates both if missing), and are tested together there; main only
-ever moves to a `staging` commit that passed the full test set. Never rebase or reset `staging`; everything below is a
-merge or a revert.
+JW: "I would rather deal with merge conflicts if it lets us land things
+faster, as long as we make sure we run a full test suite every few merges to
+detect issues." The design and the numbers behind it are in
+`docs/design/landing-flow.md`. This replaces landing through `staging`
+(2026-08-30): `staging` is no longer a gate, only the worktree the batch run
+and the seed use. **Main is fast-forward only and has one controller, the
+Code Reviewer**; nobody else commits on main, and nothing is rebased.
 
-1. **Your own tests first, in your worktree.** `git merge main`, build, and
-   run the tests of the crates you changed and of the crates that depend on
-   them (`storylight` and `storylight-mcp` depend on nearly everything), plus
-   ui-smoke if you touched `ui/`. Fix what's red; commit. This stays
-   (decision 2026-08-30): a branch that breaks its own crates should never
-   reach `staging`, where it would cost everyone a combined run, and in a
-   seeded worktree your own run compiles only our crates. When you ask the
-   Code Reviewer to look at the branch, list **things verified and how** (see
-   section 5, "Your deliverable to the Code Reviewer").
-2. **Merge into staging** with a merge commit, so it can be reverted alone:
-   ```bash
-   git -C C:\Users\jw\storylight-wt\staging merge --no-ff wt/<name>
-   ```
-   **Not while a staging run is going** (a `STAGING RUN` with no `MERGED
-   staging` or `REVERTED` after it): the merge would change the files under
-   that run's build, and its result would no longer describe the sha it
-   names. Wait for it to finish.
-   A conflict there is with a branch staged before you: resolve it in the
-   staging worktree as rule 5 of section 2 says, and tell that branch's owner.
-   Post `STAGED wt/<name> = <merge sha>  <time>  files: <the hot ones>` on the
-   board (and `status_add` when the dev tools are up). Don't remove your
-   worktree yet.
-3. **The staging run.** One run covers every branch staged before it starts.
-   After staging, if nobody has posted `QUEUED (staging run)` or
-   `TAKING CARGO SLOT (staging run ...)` since the last `MERGED staging`,
-   queue it yourself; otherwise your branch rides in that run (or the next,
-   if it has already started). Holding the slot, in the staging worktree:
-   - `git merge main` (main may have moved: docs-only landings, the
-     old-rules branches), then `S=$(git rev-parse HEAD)` and post
-     `STAGING RUN <S>: wt/a, wt/b`.
-   - **The full test set**: `cargo test -j 2 --no-fail-fast --workspace`
-     (every crate; ignored tests stay ignored) and ui-smoke
-     (`node tools/ui-smoke/build.js <file>`, open it, every check passes or
-     SKIPs). Measured 2026-08-30 on main 4bd18ed: the tests themselves take
-     about 35 s once built, all green; the build before them is our
-     changed crates and what depends on them, at most ~3 min (all 11 of
-     ours, 173-179 s measured), longer only when `Cargo.lock` changed.
-     Estimate the lease or slot at ~10 min.
-   - Then refresh the seed: `.\scripts\worktree.ps1 seed` (section 1).
-4. **Green**: from the main checkout, `git merge --ff-only <S>`. Use the sha
-   that was tested, not `staging`, which may have gained a branch during the
-   run. Post `MERGED staging = <S>  <time>  wt/a, wt/b`; each owner then
-   removes its worktree and branch, and closes its claim. If `--ff-only`
-   refuses because main gained commits during the run: when those are
-   docs-only, `git merge --no-ff <S>` from the main checkout; otherwise merge
-   main into staging and run again.
-5. **Red**: the failing test names a crate and a file; find the branch that
-   changed it (`git log --first-parent --oneline main..<S>` lists the staged
-   merges, `git show --stat <merge>` what each changed). Revert that merge on
-   staging, which rewrites nothing: `git revert -m 1 <its merge sha>`. Run
-   again and land the rest as in 4. Post `REVERTED wt/<name> from staging
-   (<revert sha>): <failing test>  @<owner>`. If a test fails only with two
-   branches together, revert the one staged later; its owner made the
-   combination.
-6. **Re-staging a reverted branch.** Fix it on the branch, then in the
-   staging worktree first `git revert <the revert's sha>` and then
-   `git merge --no-ff wt/<name>`. Without reverting the revert, git counts the
-   branch's old commits as already merged and only the fix arrives.
-7. **Docs-only changes** need no build, so they may still land straight on
-   main with `git merge --ff-only` (or `--squash`); the next staging run picks
-   them up with `git merge main`. Rule and decision docs are the exception
-   (see "Builder and Code Reviewer" below).
+1. **Your own tests first, in your worktree.** `git merge main`, resolve
+   conflicts there, then run the tests of the crates you changed **plus what
+   depends on them**: the app crate (`-p storylight`) whenever a library
+   crate changed (it depends on bus, catalog, devtools, ingest, library,
+   metrics and pipeline), and `-p storylight-cli` when ingest or pipeline
+   changed (`storylight-mcp` depends on none of ours today; check
+   `Cargo.toml` when in doubt), plus ui-smoke if you touched `ui/`. Not the
+   workspace: that is the batch run's job. Fix what's red; commit. If a test
+   fails after `git merge main` **in a file you did not touch**, main may be
+   red between batch runs: run that test on the `green` tag first. Red there
+   too is flaky (file a todo); green there means main broke it: post it with
+   `status_add` and tell the Code Reviewer, don't fix it in your branch.
+2. **Send the sha to the Code Reviewer** with **things verified and how**
+   (section 5). `git diff --stat main wt/<name>` lists only your files.
+3. **Approved: the Code Reviewer fast-forwards main to your sha.** If main
+   moved meanwhile, merge main again; re-run your tests only if the merge
+   touched a file your branch changed; the reviewer re-reads the merge commit
+   only. Then remove your worktree and branch and close your claim.
+4. **The batch run.** Every **third landing, or two hours after the last
+   green run if anything landed** (docs-only landings don't count), the
+   builder who landed last runs the full set on main, in the staging
+   worktree under one lease: `git merge --ff-only main` there, then
+   `cargo test -j 2 --no-fail-fast --workspace` (every crate; ignored tests
+   stay ignored) and ui-smoke (`node tools/ui-smoke/build.js <file>`, open
+   it, every check passes or SKIPs), then `.\scripts\worktree.ps1 seed`
+   (section 1). Warm, the whole run is 2–4 min (2026-09-12); estimate the
+   lease at ~10 min.
+5. **Green**: post `GREEN <sha>` with `status_add`; the Code Reviewer moves
+   the tag (`git tag -f green <sha>` in the main checkout).
+6. **Red**: `git log --first-parent --oneline green..main` lists at most three
+   landings; run the failing test at each, the first red one is the culprit.
+   Commit the revert on a short branch from main (`git revert -m 1 <merge
+   sha>`, or a plain `git revert` of a fast-forwarded commit) and send the
+   sha to the Code Reviewer, who fast-forwards main. Post `REVERTED
+   wt/<name> from main (<revert sha>): <failing test>  @<owner>`, run again,
+   tag. The owner fixes forward on the branch and lands again from step 1
+   (merge main, which now holds the revert, first). A test that is red on
+   `green` too is flaky, not a culprit: file a todo, don't revert.
+7. **JW's exe is built from `green`, never from main's tip**, and without
+   touching the main checkout's HEAD: a detached worktree
+   (`git worktree add --detach C:\Users\jw\storylight-wt\green green`, once),
+   then per build `git -C C:\Users\jw\storylight-wt\green checkout --detach
+   green` and `cargo build -j 2 -p storylight` there with
+   `CARGO_TARGET_DIR=C:/Users/jw/storylight/target`, so the exe lands in the
+   `target/` he runs from today.
+8. **Docs-only changes** need no build and land the same way (steps 2–3).
+   Rule and decision docs still go to the Code Reviewer as a diff first (see
+   "Builder and Code Reviewer" below).
 
 ### Builder and Code Reviewer (JW, 2026-08-30)
 
@@ -182,11 +175,13 @@ workspace."
 - **Before a larger change, the builder sends the Code Reviewer a plan.**
   Larger means: schema, the window or render thread, GPU, many call sites, or
   a changed flow.
-- **The builder sends code as a staged sha** with "things verified and how"
-  (section 5).
-- **Docs-only changes land directly on main** (rule 7), except rule and
-  decision docs: CONTRIBUTING, README "Whose decision is it", and
-  `DECISIONS*`. Those go to the Code Reviewer as a diff first.
+- **The builder sends code as the branch's sha** with "things verified and
+  how" (section 5); the Code Reviewer fast-forwards main to it, moves the
+  `green` tag, and lands reverts (section 1, "Landing").
+- **Docs-only changes go through the Code Reviewer like code** (section 1,
+  step 8): send the sha, the reviewer fast-forwards main. Rule and decision
+  docs (CONTRIBUTING, README "Whose decision is it", `DECISIONS*`) go as a
+  diff to read first.
 - **The Code Reviewer reads every diff and never builds.** It answers with
   findings or an approval. A major finding sends the branch back to the
   builder's own worktree.
@@ -255,14 +250,16 @@ and is never promoted; checking in is any dev-tool call that names you as its
 `status_list` and `claim_list` only filter by `agent`, so they don't
 count. `expired`,
 `timed_out` and `released` are final; queue again with a new lease.
-**A staging run is one lease** under your own agent name, its estimate
+**A batch run is one lease** under your own agent name, its estimate
 covering the whole full test set (section 1), with no claim (claims are for
 `wt/` branches and todos; `staging` is neither); say what it covers with
-`status_add` (`STAGING RUN <sha>: wt/a, wt/b`). Keep `max concurrent
-builds` at 1, for JW's machine (section 1, principle 2). **Until JW retires `chat.txt`,
-also post the lease on the board** (`TAKING CARGO SLOT (lease <id>, ...)` /
-`CARGO SLOT FREE`), and read the board as well as the lease list before
-building, because a session without the dev tools only sees the board.
+`status_add` (`BATCH RUN <sha>`, then `GREEN <sha>` or `REVERTED ...`).
+`max concurrent builds` is **2** (JW, 2026-09-12; was 1), each build still
+`-j 2`; JW drops it to 1 with `BUILDS 1` or in Settings > Advanced when the
+machine feels bad. **The lease is the queue.** A session whose dev tools are
+down posts on the board instead (`TAKING CARGO SLOT (...)` / `CARGO SLOT
+FREE`) and, before taking a place, counts the lease list's holders as well as
+the board's; a lease holder need not post on the board.
 
 The program runs from an installed copy outside `target/`, so a rebuild never
 fights a session using it: `cargo build -p storylight-devtools`, then
@@ -303,14 +300,11 @@ Clear out stale entries.
 
 The protocol, agreed by the three sessions of 2026-08-23 and kept since:
 
-1. **Merges are posted** (section 1, "Landing through staging"):
-   `STAGED wt/<name> = <merge sha>  <time>  files: <the hot ones>` when a
-   branch goes into `staging`; `STAGING RUN <sha>: <branches>` when a combined
-   run starts; `MERGED staging = <sha>  <time>  <branches>` when main moves,
-   or `REVERTED wt/<name> from staging ...` when one is sent back. A docs-only
-   change landing straight on main posts
-   `MERGING <branch> -> main  <time>  files: ...` before and
-   `MERGED <branch> = <sha>  <time>` after.
+1. **Landings are posted** (section 1, "Landing"), with `status_add` (the
+   board when the dev tools are down): `LANDED wt/<name> = <sha>  <time>`
+   when the Code Reviewer fast-forwards main; `BATCH RUN <sha>` when a full
+   run starts, then `GREEN <sha>` or `REVERTED wt/<name> from main (<revert
+   sha>): <test>  @<owner>`.
 2. **Claim before a big edit to a hot file** (below), and say which part.
    Release it when you are done ("develop.js is FREE again").
 3. **Schema numbers are claimed with the dev tool, not here** (section 4);
@@ -322,7 +316,8 @@ The protocol, agreed by the three sessions of 2026-08-23 and kept since:
 5. **When a conflict is unclear, take the other side's *design* and merge your
    *content* into it**, then say so. That is how `tools.json` was reconciled
    (two tool lists became one file holding all fourteen tools).
-6. **The cargo slot (one build at a time, section 1) expires** (JW,
+6. **The cargo slot (the board's fallback for the build lease, section 1;
+   two places since 2026-09-12) expires** (JW,
    2026-08-23: *"there should be a 'this should have been cleared by now or
    re-reserved' timeout"*). Take it with
    `=== <time> <session>: TAKING CARGO SLOT (<what>, ~<N> min)` and release
@@ -364,11 +359,12 @@ The protocol, agreed by the three sessions of 2026-08-23 and kept since:
 - `ui/develop.js`
 - `ui/index.html`
 
-Two branches touching the same hot file now meet when the second is merged
-into `staging` (section 1): that builder resolves the conflict there, says so
-to the first branch's owner, and the staging run tests the two together. So
-claim the part of the file you change, keep your hunks small, and stage soon
-after your own tests pass rather than letting the branch age.
+Two branches touching the same hot file now meet when the second one's
+owner runs `git merge main` after the first has landed (section 1): that
+builder resolves the conflict in their own branch, and the next batch run
+tests the two together. So claim the part of the file you change, keep your
+hunks small, and send your sha soon after your own tests pass rather than
+letting the branch age.
 
 The todo list is no longer a file, so it no longer collides: finishing an item
 is `claim_set ... state: done` (its detail goes in the commit message),

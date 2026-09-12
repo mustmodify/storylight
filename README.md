@@ -378,9 +378,14 @@ in it comes from a real mistake. In short:
   through **sccache** (the repo's `.cargo/config.toml`); if cargo says it
   can't execute `sccache`, install it with
   `cargo install --locked sccache --no-default-features`.
-- **Land through `staging`**: run your own tests, merge your branch into the
-  `staging` branch, and main fast-forwards to staging only after one combined
-  run of the full test set is green (CONTRIBUTING section 1).
+- **Each branch lands on its own**: merge main, run the tests of the crates
+  you changed and of what depends on them (the app crate when a library
+  crate changed, `storylight-cli` for ingest or pipeline), send the sha
+  to the Code Reviewer, who fast-forwards main. The full test set runs on main
+  every third landing or two hours; its last green sha is the `green` tag,
+  which JW's exe is built from (CONTRIBUTING section 1,
+  `docs/design/landing-flow.md`). Two build leases may hold at once, each
+  `-j 2`.
 - **Coordinate through the dev tools** (the `storylight-dev` MCP server, which
   works with the app closed): todos (they
   replaced TODO.md; @TODO.md says how to list them), claims, status and the
