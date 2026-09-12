@@ -241,11 +241,7 @@ function flagSnapshot(paths) {
 /// it still holds the flag this send painted: press P then X fast and let the P
 /// fail, and the photo keeps the X.
 function sendFlag(paths, flag, was, repaint, what) {
-  const sent = Bus.request("photo.flag.set", { paths, flag: flagForRequest(flag) });
-  // The paint was done before the send; the frame after the reply is what the
-  // timing log's ui_paint events measure.
-  sent.then(() => Bus.timing.painted(sent.id), () => {});
-  sent.catch((e) => {
+  Bus.request("photo.flag.set", { paths, flag: flagForRequest(flag) }).catch((e) => {
     for (const [k, v] of was) {
       const stillThisSend = flag === 0 ? flagMap[k] === undefined : flagMap[k] === flag;
       if (!stillThisSend) continue;
@@ -674,9 +670,7 @@ function sendOwnPileRequest(topic, payload) {
 async function pileRequest({ path, uuid = null, images = null }) {
   pileRequestsInFlight++;
   try {
-    const sent = Bus.request("pile.set", { path, actor: "user", uuid, images });
-    const r = await sent;
-    Bus.timing.painted(sent.id);
+    const r = await Bus.request("pile.set", { path, actor: "user", uuid, images });
     return r.groupings;
   } finally {
     pileRequestsInFlight--;

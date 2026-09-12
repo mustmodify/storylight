@@ -388,6 +388,7 @@ fn upgrade_leases(conn: &Connection) -> Result<(), String> {
     tx.commit().map_err(|e| e.to_string())
 }
 
+pub mod timings;
 // ------------------------------------------------------------------ timings
 
 /// One log event of a request, as stored: its name and its stamp.

@@ -66,6 +66,7 @@ async function devBoardRefresh() {
   devBoard.data = data;
   devBoardError(null);
   renderDevBoard();
+  devEffRefresh();
 }
 
 function devChipCount(counts, chip) {
@@ -198,3 +199,189 @@ function renderDevBoard() {
   renderDevPrioChips();
   refreshDevTab();
 })();
+
+
+// -- Efficiency: where a command's time went (docs/design/command-timing.md 3.5) --
+//
+// Per span and hop: count, median, 95th percentile and worst case, from the
+// timings the app writes to the dev store in dev mode. Spans are pairs of log
+// events; a hop is the gap between two spans. A negative gap is shown as it is.
+
+const devEff = { command: "", window: "today", focus: "end to end", data: null, gen: 0 };
+const DEV_EFF_WINDOWS = [
+  ["hour", "Last hour", 3600],
+  ["today", "Today", 0],
+  ["week", "7 days", 7 * 86400],
+  ["all", "All", -1],
+];
+const DEV_EFF_COLORS = ["#4f8cff", "#8a8f98", "#e5a13b", "#e5603b", "#3bb273", "#b07cff", "#2aa6a6", "#c9c34a", "#d667a8", "#6a7bd1", "#9a6b3b", "#5fae5f", "#a0a0e0", "#e08a8a"];
+
+function devEffSince() {
+  const w = DEV_EFF_WINDOWS.find((x) => x[0] === devEff.window) || DEV_EFF_WINDOWS[1];
+  if (w[2] < 0) return 0;
+  if (w[0] === "today") {
+    const d = new Date();
+    d.setHours(0, 0, 0, 0);
+    return d.getTime() / 1000;
+  }
+  return Date.now() / 1000 - w[2];
+}
+
+async function devEffRefresh() {
+  const host = document.querySelector("#view-dev [data-efficiency]");
+  if (!host) return;
+  const mine = ++devEff.gen;
+  try {
+    const data = await invoke("dev_timings", { command: devEff.command, since: devEffSince() });
+    if (mine !== devEff.gen) return;
+    devEff.data = data;
+  } catch (e) {
+    if (mine !== devEff.gen) return;
+    host.innerHTML = `<section class="dev-section"><h3>Efficiency</h3><p class="dev-empty">Could not read the timings: ${esc(String(e))}</p></section>`;
+    return;
+  }
+  renderDevEff();
+}
+
+const devMs = (v) => (v == null ? "-" : Math.abs(v) >= 100 ? v.toFixed(0) : v.toFixed(1));
+
+function renderDevEff() {
+  const host = document.querySelector("#view-dev [data-efficiency]");
+  const d = devEff.data;
+  if (!host || !d) return;
+  const opts = (items, cur) => items.map(([v, l]) => `<option value="${esc(v)}"${v === cur ? " selected" : ""}>${esc(l)}</option>`).join("");
+  const rows = d.rows
+    .map(
+      (r) => `<tr data-row="${esc(r.name)}" class="dev-eff-${esc(r.kind)}"><td>${r.kind === "hop" ? "&nbsp;&nbsp;hop: " : ""}${esc(r.name)}</td>
+        <td>${Number(r.count)}</td><td>${devMs(r.median_ms)}</td><td>${devMs(r.p95_ms)}</td><td>${devMs(r.max_ms)}</td></tr>`
+    )
+    .join("");
+  host.innerHTML = `<section class="dev-section" data-eff-section><h3>Efficiency <small>${Number(d.count)} requests</small></h3>
+    <div class="dev-toolbar">
+      <select data-eff-command aria-label="Command">${opts([["", "All commands"], ...d.commands.map((c) => [c, c])], devEff.command)}</select>
+      <select data-eff-window aria-label="Window">${opts(DEV_EFF_WINDOWS.map((w) => [w[0], w[1]]), devEff.window)}</select>
+      <select data-eff-focus aria-label="Span, hop or end to end">${opts(d.rows.map((r) => [r.name, r.name]), devEff.focus)}</select>
+      <button type="button" class="icon-btn" data-eff-export>Export CSV</button>
+      <button type="button" class="icon-btn" data-eff-clear>Clear timings</button>
+      <span data-eff-note class="dev-store"></span>
+    </div>
+    <table data-eff-table><tr><th>Span or hop (ms)</th><th>Count</th><th>Median</th><th>95th</th><th>Worst</th></tr>${rows}</table>
+    <p class="dev-empty" data-eff-empty ${d.count ? "hidden" : ""}>No timings yet. Turn on dev mode, use the app, then Refresh.</p>
+    <div class="dev-eff-graphs">
+      <canvas data-eff-timeline width="560" height="160" aria-label="Timeline"></canvas>
+      <canvas data-eff-dist width="560" height="160" aria-label="Distribution"></canvas>
+      <canvas data-eff-stack width="560" height="220" aria-label="Where the time went, newest requests"></canvas>
+    </div></section>`;
+  const q = (s) => host.querySelector(s);
+  q("[data-eff-command]").onchange = (e) => ((devEff.command = e.target.value), devEffRefresh());
+  q("[data-eff-window]").onchange = (e) => ((devEff.window = e.target.value), devEffRefresh());
+  q("[data-eff-focus]").onchange = (e) => ((devEff.focus = e.target.value), renderDevEff());
+  q("[data-eff-export]").onclick = async () => {
+    try {
+      q("[data-eff-note]").textContent = `Wrote ${await invoke("dev_timings_export", { command: devEff.command, since: devEffSince() })}`;
+    } catch (e) {
+      q("[data-eff-note]").textContent = String(e);
+    }
+  };
+  q("[data-eff-clear]").onclick = async () => {
+    try {
+      await invoke("dev_timings_clear");
+    } catch (e) {
+      q("[data-eff-note]").textContent = String(e);
+      return;
+    }
+    devEffRefresh();
+  };
+  drawDevEffTimeline(q("[data-eff-timeline]"), d);
+  drawDevEffDistribution(q("[data-eff-dist]"), d);
+  drawDevEffStack(q("[data-eff-stack]"), d);
+}
+
+function devEffAxes(ctx, w, h, title) {
+  const fg = getComputedStyle(document.documentElement).getPropertyValue("--fg").trim() || "#ccc";
+  ctx.clearRect(0, 0, w, h);
+  ctx.fillStyle = fg;
+  ctx.globalAlpha = 0.6;
+  ctx.font = "11px sans-serif";
+  ctx.fillText(title, 6, 12);
+  ctx.globalAlpha = 1;
+  return fg;
+}
+
+/// x = when the command began, y = the chosen span's ms, one dot per request, failures red.
+function drawDevEffTimeline(cv, d) {
+  const ctx = cv.getContext("2d");
+  const fg = devEffAxes(ctx, cv.width, cv.height, `${devEff.focus} over time (ms)`);
+  const pts = d.requests.filter((r) => r.values[devEff.focus] != null);
+  if (!pts.length) return;
+  const t0 = pts[0].initiated_at;
+  const t1 = pts[pts.length - 1].initiated_at;
+  const ys = pts.map((r) => r.values[devEff.focus]);
+  const lo = Math.min(0, ...ys);
+  const hi = Math.max(...ys, lo + 1);
+  const X = (t) => 36 + ((t - t0) / Math.max(t1 - t0, 1e-6)) * (cv.width - 46);
+  const Y = (v) => cv.height - 14 - ((v - lo) / (hi - lo)) * (cv.height - 30);
+  ctx.globalAlpha = 0.5;
+  ctx.fillText(devMs(hi), 2, 24);
+  ctx.fillText(devMs(lo), 2, cv.height - 12);
+  ctx.globalAlpha = 1;
+  for (const r of pts) {
+    ctx.fillStyle = r.ok ? "#4f8cff" : "#e5453b";
+    ctx.fillRect(X(r.initiated_at) - 1, Y(r.values[devEff.focus]) - 1, 3, 3);
+  }
+  ctx.fillStyle = fg;
+}
+
+/// A histogram of the chosen span on log-spaced buckets, with the median, 95th and worst marked.
+function drawDevEffDistribution(cv, d) {
+  const ctx = cv.getContext("2d");
+  devEffAxes(ctx, cv.width, cv.height, `${devEff.focus}: distribution`);
+  const row = d.rows.find((r) => r.name === devEff.focus);
+  const vals = d.requests.map((r) => r.values[devEff.focus]).filter((v) => v != null && v > 0);
+  if (!vals.length || !row) return;
+  const edges = [0.1, 0.2, 0.5, 1, 2, 5, 10, 20, 50, 100, 200, 500, 1000, 2000, 5000, 1e9];
+  const counts = edges.map(() => 0);
+  for (const v of vals) counts[edges.findIndex((e) => v <= e)]++;
+  const max = Math.max(...counts);
+  const bw = (cv.width - 20) / edges.length;
+  edges.forEach((e, i) => {
+    const h = (counts[i] / max) * (cv.height - 44);
+    ctx.fillStyle = "#4f8cff";
+    ctx.fillRect(10 + i * bw + 1, cv.height - 22 - h, bw - 2, h);
+    ctx.fillStyle = "#999";
+    ctx.fillText(e >= 1e9 ? ">5s" : e >= 1000 ? `${e / 1000}s` : String(e), 10 + i * bw + 1, cv.height - 8);
+  });
+  const mark = (v, label, color, row_) => {
+    if (v == null || v <= 0) return;
+    const i = Math.max(0, edges.findIndex((e) => v <= e));
+    const x = 10 + i * bw + bw / 2;
+    ctx.fillStyle = color;
+    ctx.fillRect(x - 1, 18, 2, cv.height - 40);
+    ctx.fillText(label, x + 3, 24 + row_ * 12);
+  };
+  mark(row.median_ms, "median", "#3bb273", 0);
+  mark(row.p95_ms, "95th", "#e5a13b", 1);
+  mark(row.max_ms, "worst", "#e5453b", 2);
+}
+
+/// The newest requests, one bar each, segments coloured by span and hop in order.
+function drawDevEffStack(cv, d) {
+  const ctx = cv.getContext("2d");
+  devEffAxes(ctx, cv.width, cv.height, "newest requests: where the time went (spans and hops in order)");
+  const names = d.rows.filter((r) => r.kind !== "end_to_end").map((r) => r.name);
+  const reqs = d.requests.slice(-24);
+  if (!reqs.length) return;
+  const totals = reqs.map((r) => names.reduce((a, n) => a + Math.max(r.values[n] || 0, 0), 0));
+  const maxT = Math.max(...totals, 1e-6);
+  const barH = Math.max(4, Math.floor((cv.height - 24) / reqs.length) - 2);
+  reqs.forEach((r, i) => {
+    let x = 6;
+    const y = 20 + i * (barH + 2);
+    names.forEach((n, k) => {
+      const w = (Math.max(r.values[n] || 0, 0) / maxT) * (cv.width - 12);
+      ctx.fillStyle = DEV_EFF_COLORS[k % DEV_EFF_COLORS.length];
+      ctx.fillRect(x, y, w, barH);
+      x += w;
+    });
+  });
+}

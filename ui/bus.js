@@ -65,6 +65,14 @@
   // one `timing_report`; Rust merges them with the bus's half by id.
   const stampNow = () => (performance.timeOrigin + performance.now()) / 1000;
   const logEvents = new Map(); // request id -> [{ log_event, at }]
+  // The last key press or drop, so a request it caused is stamped from the
+  // input and not from the moment the handler got round to sending it.
+  const INPUT_WINDOW_S = 0.25;
+  let lastInputAt = 0;
+  const recentInput = () => (stampNow() - lastInputAt <= INPUT_WINDOW_S ? lastInputAt : 0);
+  for (const type of ["keydown", "drop"]) {
+    window.addEventListener(type, () => (lastInputAt = stampNow()), true);
+  }
   const LOG_EVENTS_KEEP_MS = 10000; // a request nobody paints for is forgotten
   let timingOn = false;
   function logEvent(id, log_event, at = stampNow()) {
@@ -87,9 +95,14 @@
     logEvent(msg.reply_to, "ui_received");
     if (msg.topic === `${p.topic}/done`) p.finish(true, msg.payload);
     else if (msg.topic === `${p.topic}/failed`) p.finish(false, (msg.payload && msg.payload.error) || "failed");
-    // After the promise's own reactions (the caller's .then, queued first) ran.
+    // After the promise's own reactions (the caller's .then, queued first) ran;
+    // then the next frame is the paint, for every request, so no screen has to
+    // remember to ask.
     const id = msg.reply_to;
-    queueMicrotask(() => logEvent(id, "ui_synced"));
+    queueMicrotask(() => {
+      logEvent(id, "ui_synced");
+      paintLog(id);
+    });
   }
 
   // Deliver one message to every subscriber whose prefix matches its topic. A
@@ -150,9 +163,9 @@
       const t = String(topic);
       const id = newId();
       const sent = Date.now();
-      // `opts.initiated`: when the command was decided (the key press or the
-      // drop, from `Bus.timing.now()`), never a drag's start.
-      const initiatedAt = timingOn ? (opts && opts.initiated) || stampNow() : undefined;
+      // `opts.initiated`: when the command was decided, if the caller knows. Else
+      // the key press or drop that just happened (never a drag's start), else now.
+      const initiatedAt = timingOn ? (opts && opts.initiated) || recentInput() || stampNow() : undefined;
       if (timingOn) {
         logEvents.set(id, []);
         setTimeout(() => logEvents.delete(id), LOG_EVENTS_KEEP_MS);
@@ -193,26 +206,26 @@
     },
   };
 
-  // Command timing. `now()` stamps a moment in the one format (pass it as
-  // `{ initiated }` from a key or drop handler); `painted(id)` is called by the
-  // screen after the repaint that answers request `id`: it logs the next frame's
-  // start and end, then sends the request's log events to Rust.
+  // Command timing. `now()` stamps a moment in the one format. After a request's
+  // reply is handled, the next frame's start and end are logged for it and its
+  // log events go to Rust in one `timing_report`.
+  function paintLog(id) {
+    const l = logEvents.get(id);
+    if (!timingOn || !l) return;
+    requestAnimationFrame(() => {
+      l.push({ log_event: "ui_paint_started", at: stampNow() });
+      requestAnimationFrame(() => {
+        l.push({ log_event: "ui_painted", at: stampNow() });
+        logEvents.delete(id);
+        invoke("timing_report", { report: { id, log_events: l } }).catch(() => {});
+      });
+    });
+  }
+
   window.Bus.timing = {
     now: stampNow,
     set on(v) {
       timingOn = !!v;
-    },
-    painted(id) {
-      const l = logEvents.get(id);
-      if (!timingOn || !l) return;
-      requestAnimationFrame(() => {
-        l.push({ log_event: "ui_paint_started", at: stampNow() });
-        requestAnimationFrame(() => {
-          l.push({ log_event: "ui_painted", at: stampNow() });
-          logEvents.delete(id);
-          invoke("timing_report", { report: { id, log_events: l } }).catch(() => {});
-        });
-      });
     },
   };
 

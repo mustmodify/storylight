@@ -1395,6 +1395,23 @@
       ok("changing the status keeps the priority", calls("dev_overview").slice(-1)[0].args.priority === "high", JSON.stringify(calls("dev_overview").slice(-1)[0].args));
       view.querySelector("[data-prio=any]").click();
       await wait(20);
+      // The Efficiency section (command timing): a table with median, 95th and
+      // worst per span and hop, and three graphs.
+      const eff = view.querySelector("[data-eff-section]");
+      ok("the dev tab shows the Efficiency section with a table, a timeline, a distribution and the stacked bars",
+        !!eff && eff.querySelectorAll("[data-eff-table] tr[data-row]").length === 3 &&
+          !!eff.querySelector("[data-eff-timeline]") && !!eff.querySelector("[data-eff-dist]") && !!eff.querySelector("[data-eff-stack]"),
+        eff && eff.innerHTML.slice(0, 300));
+      const hopRow = eff && eff.querySelector("[data-row='bus transit and inbox wait']");
+      ok("...a hop is marked as one and a negative gap is shown as it is", !!hopRow && /hop:/.test(hopRow.textContent) && /-1\.5/.test(hopRow.textContent), hopRow && hopRow.textContent);
+      ok("...it asked for the window's timings", calls("dev_timings").length >= 1 && typeof calls("dev_timings")[0].args.since === "number", JSON.stringify(calls("dev_timings").map((c) => c.args)));
+      eff.querySelector("[data-eff-command]").value = "pile.set";
+      eff.querySelector("[data-eff-command]").dispatchEvent(new Event("change"));
+      await wait(20);
+      ok("choosing a command asks for that command", calls("dev_timings").slice(-1)[0].args.command === "pile.set", JSON.stringify(calls("dev_timings").slice(-1)[0].args));
+      view.querySelector("[data-eff-clear]").click();
+      await wait(20);
+      ok("Clear timings calls the backend", calls("dev_timings_clear").length === 1);
       window.__SL_DEV_OVERVIEW = (a) => ({ ...fixture, todos: a.status === "done" ? [{ id: 9, status: "done", title: "Nine", section: "S", text: "Nine" }] : fixture.todos });
 
       // The search box goes to the backend too.
@@ -2773,7 +2790,6 @@
       const raf0 = window.__SL_RAF;
       const timed = Bus.request("test/echo", { x: 2 }, { initiated: Bus.timing.now() - 0.25 });
       await timed;
-      Bus.timing.painted(timed.id);
       await new Promise((r) => setTimeout(r, 120));
       const mine = window.__SL_CALLS.slice(tn1);
       const treq = mine.find((c) => c.cmd === "bus_request");
@@ -2792,11 +2808,20 @@
             rep.args.report.log_events.every((e, i, a) => i === 0 || e.at >= a[i - 1].at),
           JSON.stringify(rep && rep.args));
       }
+      // A request a key press caused is stamped from the key, not from the send.
+      const tn3 = window.__SL_CALLS.length;
+      const keyAt = Bus.timing.now();
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "F24" }));
+      await new Promise((r) => setTimeout(r, 40));
+      await Bus.request("test/echo", { x: 4 });
+      const kreq = window.__SL_CALLS.slice(tn3).find((c) => c.cmd === "bus_request");
+      ok("a request right after a key press is initiated at the key press",
+        !!kreq && kreq.args.initiatedAt >= keyAt && kreq.args.initiatedAt < keyAt + 0.03 && kreq.args.sentAt - kreq.args.initiatedAt >= 0.03,
+        JSON.stringify(kreq && kreq.args) + " keyAt=" + keyAt);
       Bus.timing.on = false;
       const tn2 = window.__SL_CALLS.length;
       const quiet = Bus.request("test/echo", { x: 3 });
       await quiet;
-      Bus.timing.painted(quiet.id);
       await new Promise((r) => setTimeout(r, 60));
       ok("off dev mode a request sends no stamps and no timing report",
         !window.__SL_CALLS.slice(tn2).some((c) => c.cmd === "timing_report" || (c.cmd === "bus_request" && c.args.initiatedAt !== undefined)));

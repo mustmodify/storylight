@@ -250,6 +250,59 @@ pub fn timing_report(report: UiReport) {
     }
 }
 
+/// The dev store's file, if dev mode is on.
+fn store_of(cat: &storylight_catalog::Catalog) -> Result<PathBuf, String> {
+    let s = crate::devtools::settings(cat);
+    if !s.dev_mode {
+        return Err("The Efficiency tab needs dev mode, and dev mode is off. Turn it on in Settings > Advanced (Developer mode).".into());
+    }
+    Ok(storylight_devtools::resolve(&s)?.db)
+}
+
+/// The Efficiency tab's table and graph data for one command ("" = all) since
+/// `since` (unix seconds, 0 = all time); see `storylight_devtools::timings`.
+#[tauri::command(async)]
+pub async fn dev_timings(cat: tauri::State<'_, crate::CatalogState>, command: String, since: f64) -> Result<serde_json::Value, String> {
+    let cat = cat.0.clone();
+    crate::tasks::run_job(timing_job("dev-timings", "Reading command timings"), move || {
+        let db = store_of(&cat).map_err(anyhow::Error::msg)?;
+        storylight_devtools::timings::report(&db, &command, since, 2000).map_err(anyhow::Error::msg)
+    })
+    .await
+}
+
+/// Delete every recorded timing ("Clear timings").
+#[tauri::command(async)]
+pub async fn dev_timings_clear(cat: tauri::State<'_, crate::CatalogState>) -> Result<(), String> {
+    let cat = cat.0.clone();
+    crate::tasks::run_job(timing_job("dev-timings-clear", "Clearing command timings"), move || {
+        let db = store_of(&cat).map_err(anyhow::Error::msg)?;
+        storylight_devtools::timings::clear(&db).map_err(anyhow::Error::msg)
+    })
+    .await
+}
+
+/// Write the window's requests to a CSV beside the store; returns its path.
+#[tauri::command(async)]
+pub async fn dev_timings_export(cat: tauri::State<'_, crate::CatalogState>, command: String, since: f64) -> Result<String, String> {
+    let cat = cat.0.clone();
+    crate::tasks::run_job(timing_job("dev-timings-export", "Exporting command timings"), move || {
+        let db = store_of(&cat).map_err(anyhow::Error::msg)?;
+        storylight_devtools::timings::export_csv(&db, &command, since).map_err(anyhow::Error::msg)
+    })
+    .await
+}
+
+fn timing_job(kind: &'static str, label: &str) -> crate::tasks::Spec {
+    crate::tasks::Spec {
+        kind,
+        label: label.to_string(),
+        resource: crate::tasks::Resource::Io,
+        class: crate::tasks::Class::Action,
+        total: 1,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
