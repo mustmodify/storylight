@@ -203,6 +203,31 @@ const REDO_AGENT: Agent = Agent {
     params: r#"{"type":"object","properties":{"scope":{"type":"string","description":"Which history: 'library' (default)."},"collection_id":{"type":"string","description":"With filename: address that one photo's Develop history (its slider edits) instead of the library's."},"filename":{"type":"string","description":"With collection_id: the photo whose Develop history to use."}},"additionalProperties":false}"#,
 };
 
+const NAME_AGENT: Agent = Agent {
+    about: "Name a stack (pile), or clear its name with an empty string. One undoable step in the library history, tagged as from the assistant. Changes the user's library - use it when they asked you to name their stacks.",
+    params: r#"{"type":"object","properties":{"stack_id":{"type":"string","description":"The stack's id from sheet_list (a uuid)."},"name":{"type":"string","description":"The name; an empty string clears it."}},"required":["stack_id","name"],"additionalProperties":false}"#,
+};
+
+const ORDER_AGENT: Agent = Agent {
+    about: "Set the order of a collection's grid: list stacks and loose frames in the order they should appear, first to last. Anything you leave out keeps its place after the ones you list. A stack is {stack_id}, a loose frame is {filename}. One undoable step in the library history. Changes the user's library - use it when they asked you to arrange their stacks.",
+    params: r#"{"type":"object","properties":{"collection_id":{"type":"string","description":"The collection's id from collection_list (a uuid)."},"order":{"type":"array","description":"Items first to last.","items":{"type":"object","properties":{"stack_id":{"type":"string"},"filename":{"type":"string"}},"additionalProperties":false}}},"required":["collection_id","order"],"additionalProperties":false}"#,
+};
+
+const COVER_AGENT: Agent = Agent {
+    about: "Pin the frame a collection's tile shows on Home and the Library, or unpin it with filename: null (the tile goes back to its automatic pick). One undoable step in the library history. Changes the user's library.",
+    params: r#"{"type":"object","properties":{"collection_id":{"type":"string","description":"The collection's id from collection_list (a uuid)."},"filename":{"type":["string","null"],"description":"The frame to show, or null to unpin."}},"required":["collection_id","filename"],"additionalProperties":false}"#,
+};
+
+const RESET_AGENT: Agent = Agent {
+    about: "Reset a collection to fresh draft stacks: every stack the user kept is forgotten and the frames are re-grouped from scratch (no photo is changed or deleted). One undoable step - history_undo brings every kept stack back as itself - but it throws away the user's curation of that collection, so use it only when they asked for it.",
+    params: r#"{"type":"object","properties":{"collection_id":{"type":"string","description":"The collection's id from collection_list (a uuid)."}},"required":["collection_id"],"additionalProperties":false}"#,
+};
+
+const DEVELOP_AGENT: Agent = Agent {
+    about: "Set Develop settings on one photo, e.g. {\"exposure\": 0.5, \"contrast\": 10}: the settings you give are merged into the photo's current edit and everything else stays. Unknown settings are refused by name. One undoable step in that photo's own Develop history (history_undo with collection_id + filename). The photo's file is not touched; the edit is the catalog's, and goes to the Lightroom sidecar like any other. If the photo is open in Develop, reopen it to see the change. Changes the user's edit - use it only when they asked.",
+    params: r#"{"type":"object","properties":{"collection_id":{"type":"string","description":"The collection's id from collection_list (a uuid)."},"filename":{"type":"string","description":"The photo within the collection."},"settings":{"type":"object","description":"Develop settings by name (the list is filled in when tools are listed)."}},"required":["collection_id","filename","settings"],"additionalProperties":false}"#,
+};
+
 /// Every command. One row per thing the app can be told to do.
 pub static COMMANDS: &[CommandSpec] = &[
     CommandSpec {
@@ -237,7 +262,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         params: PILE_NAME_PARAMS,
         enabled: always,
         run: |c| name::run(c.msg),
-        mcp: None,
+        mcp: Some(NAME_AGENT),
     },
     CommandSpec {
         id: "pile.order.set",
@@ -247,7 +272,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         params: PILE_ORDER_PARAMS,
         enabled: always,
         run: |c| order::run(c.msg),
-        mcp: None,
+        mcp: Some(ORDER_AGENT),
     },
     CommandSpec {
         id: "pile.reset",
@@ -257,7 +282,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         params: PILE_RESET_PARAMS,
         enabled: always,
         run: |c| pile::handle_reset(c.cat, c.msg, &crate::mutations::scan).map(Run::Done),
-        mcp: None,
+        mcp: Some(RESET_AGENT),
     },
     CommandSpec {
         id: "pile.cover.set",
@@ -267,7 +292,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         params: COVER_PARAMS,
         enabled: always,
         run: |c| cover::run(c.msg),
-        mcp: None,
+        mcp: Some(COVER_AGENT),
     },
     CommandSpec {
         id: "develop.set",
@@ -277,7 +302,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         params: DEVELOP_PARAMS,
         enabled: always,
         run: |c| develop::handle(c.cat, c.msg).map(Run::Done),
-        mcp: None,
+        mcp: Some(DEVELOP_AGENT),
     },
     CommandSpec {
         id: "history.undo",
@@ -439,7 +464,8 @@ mod tests {
         assert_eq!(tool_name("photo.flag.set"), "photo_flag_set");
         let c = for_tool("history_undo").expect("history.undo is offered to agents");
         assert_eq!(c.id, "history.undo");
-        assert!(for_tool("pile_reset").is_none(), "a command with no agent face is not a tool");
+        assert!(for_tool("pile_nonesuch").is_none(), "only a command with an agent face is a tool");
+        assert_eq!(for_tool("develop_set").unwrap().id, "develop.set");
         assert!(for_tool("undo").is_none());
         for c in COMMANDS.iter().filter(|c| c.mcp.is_some()) {
             let a = c.mcp.as_ref().unwrap();

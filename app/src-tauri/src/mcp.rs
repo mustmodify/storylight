@@ -95,6 +95,13 @@ fn listed_tools() -> Value {
             }));
         }
     }
+    // develop_set's setting names are DevelopEdit's own fields, so the list
+    // cannot drift from the struct.
+    let names: Vec<String> = crate::mutations::develop::normalize(&Value::Null).keys().cloned().collect();
+    if let Some(tool) = all.as_array_mut().and_then(|l| l.iter_mut().find(|t| t["name"] == "develop_set")) {
+        tool["inputSchema"]["properties"]["settings"]["description"] =
+            json!(format!("Develop settings by name, in the units Develop shows. One or more of: {}.", names.join(", ")));
+    }
     all
 }
 
@@ -1425,6 +1432,143 @@ fn agent_call(ctx: &McpCtx, spec: &crate::commands::CommandSpec, args: Option<&V
                 None => Err("collection_id is required to make a stack (see collection_list); to change one, pass stack_id (see sheet_list).".into()),
             },
         },
+        "pile.name.set" => {
+            let id = text("stack_id").ok_or("stack_id is required (see sheet_list).")?;
+            let name = text("name").ok_or("name is required (an empty string clears it).")?;
+            let Some(pile) = ctx.catalog.pile_by_uuid(id).map_err(|e| e.to_string())? else {
+                return Err(format!("No stack with id {id}. Use sheet_list."));
+            };
+            name_pile(&ctx.catalog, &pile_dir(&pile)?, id, name)?;
+            Ok(text_reply(format!(
+                "Stack {id}: {}. One undoable step in the library history.",
+                if name.trim().is_empty() { "name cleared".to_string() } else { format!("named \"{}\"", name.trim()) }
+            )))
+        }
+        "pile.order.set" => {
+            let dir = collection_dir(&ctx.catalog, text("collection_id").ok_or("collection_id is required (see collection_list).")?)?;
+            let items = args
+                .and_then(|a| a.get("order"))
+                .and_then(Value::as_array)
+                .ok_or("order is required: a list of {stack_id} or {filename}, first to last.")?;
+            let mut order = Vec::with_capacity(items.len());
+            for item in items {
+                if let Some(u) = item.get("stack_id").and_then(Value::as_str) {
+                    if ctx.catalog.pile_by_uuid(u).map_err(|e| e.to_string())?.is_none() {
+                        return Err(format!("No stack with id {u}. Use sheet_list."));
+                    }
+                    order.push(json!({ "pile": u }));
+                } else if let Some(f) = item.get("filename").and_then(Value::as_str) {
+                    check_members(&dir, &[f.to_string()])?;
+                    order.push(json!({ "photo": f }));
+                } else {
+                    return Err(format!("Each order entry names a stack or a frame, {{\"stack_id\": ...}} or {{\"filename\": ...}}; got {item}."));
+                }
+            }
+            bus_request(
+                crate::mutations::order::TOPIC,
+                json!({ "path": dir, "order": order, "actor": Actor::Assistant }),
+            )?;
+            Ok(text_reply(format!(
+                "Placed {} item(s) first to last; anything not listed keeps its place after them. One undoable step in the library history.",
+                order.len()
+            )))
+        }
+        "pile.cover.set" => {
+            let dir = collection_dir(&ctx.catalog, text("collection_id").ok_or("collection_id is required (see collection_list).")?)?;
+            let file = match args.and_then(|a| a.get("filename")) {
+                None => return Err("filename is required: a frame to show, or null to unpin.".into()),
+                Some(Value::Null) => None,
+                Some(v) => {
+                    let name = v.as_str().ok_or("filename must be a string or null.")?;
+                    Some(frame_file(&dir, name).ok_or_else(|| format!("Not found in this collection: {name}. Use frame_list."))?)
+                }
+            };
+            bus_request(
+                crate::mutations::cover::TOPIC,
+                json!({
+                    "collection": dir,
+                    "cover": file.as_ref().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default(),
+                    "actor": Actor::Assistant
+                }),
+            )?;
+            Ok(text_reply(match file {
+                Some(p) => format!("Pinned {} as the collection's cover. One undoable step.", p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()),
+                None => "Unpinned the collection's cover: its tile is back to the automatic pick. One undoable step.".to_string(),
+            }))
+        }
+        "pile.reset" => {
+            let dir = collection_dir(&ctx.catalog, text("collection_id").ok_or("collection_id is required (see collection_list).")?)?;
+            bus_request(
+                crate::mutations::pile::RESET,
+                json!({ "path": dir, "actor": Actor::Assistant }),
+            )?;
+            Ok(text_reply(
+                "Reset the collection to fresh draft stacks. One undoable step: history_undo brings every kept stack back as itself.".to_string(),
+            ))
+        }
+        "develop.set" => {
+            let dir = collection_dir(&ctx.catalog, text("collection_id").ok_or("collection_id is required (see collection_list).")?)?;
+            let filename = text("filename").ok_or("filename is required.")?;
+            let file = frame_file(&dir, filename).ok_or_else(|| format!("Not found in this collection: {filename}. Use frame_list."))?;
+            let path = file.to_string_lossy().into_owned();
+            let settings = args
+                .and_then(|a| a.get("settings"))
+                .and_then(Value::as_object)
+                .filter(|m| !m.is_empty())
+                .ok_or("settings is required: an object of Develop settings, e.g. {\"exposure\": 0.5}.")?;
+            // The photo's edit as the catalog holds it, with the given settings
+            // on top. Both go through the same normalisation Develop uses, so a
+            // setting that is not one (or has the wrong type) drops out and is
+            // named instead of being silently ignored.
+            // Each setting on its own: a known name and a value of its type. One
+            // bad field must not make the whole merged edit fail to read (it
+            // would come back as all defaults and reset every slider), so every
+            // bad one is refused by name before anything is merged.
+            let known = crate::mutations::develop::normalize(&Value::Null);
+            let bad: Vec<String> = settings
+                .iter()
+                .filter_map(|(k, v)| {
+                    if !known.contains_key(k) {
+                        Some(format!("{k} (not a Develop setting)"))
+                    } else if serde_json::from_value::<crate::DevelopEdit>(json!({ k: v })).is_err() {
+                        Some(format!("{k} (wrong type: {v})"))
+                    } else {
+                        None
+                    }
+                })
+                .collect();
+            if !bad.is_empty() {
+                let names: Vec<&str> = known.keys().map(String::as_str).collect();
+                return Err(format!("Not applied: {}. Develop settings are: {}.", bad.join(", "), names.join(", ")));
+            }
+            let stored: Value = ctx
+                .catalog
+                .develop_get(&path)
+                .ok()
+                .flatten()
+                .and_then(|(j, _)| serde_json::from_str(&j).ok())
+                .unwrap_or(Value::Null);
+            let before = crate::mutations::develop::normalize(&stored);
+            let mut merged = match &stored {
+                Value::Object(m) => m.clone(),
+                _ => serde_json::Map::new(),
+            };
+            for (k, v) in settings {
+                merged.insert(k.clone(), v.clone());
+            }
+            let after = crate::mutations::develop::normalize(&Value::Object(merged));
+            if before == after {
+                return Ok(text_reply(format!("{filename} already has those settings; nothing changed.")));
+            }
+            let reply = bus_request(
+                crate::mutations::develop::TOPIC,
+                json!({ "path": path, "before": before, "after": after, "actor": Actor::Assistant }),
+            )?;
+            let changed = reply.get("changed").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(", ")).unwrap_or_default();
+            Ok(text_reply(format!(
+                "Set {changed} on {filename}. One undoable step in that photo's Develop history (history_undo with collection_id + filename). If the photo is open in Develop, reopen it to see the change."
+            )))
+        }
         "history.undo" | "history.redo" => {
             history_scope(&ctx.catalog, text("scope"), text("collection_id"), text("filename"))
                 .and_then(|scope| history_step(&scope, spec.id == "history.redo"))
@@ -1806,7 +1950,7 @@ mod tests {
     }
 
     #[test]
-    fn command_list_names_every_command_and_command_run_refuses_one_agents_may_not_run() {
+    fn command_list_names_every_command_and_command_run_refuses_an_unknown_one() {
         let dir = std::env::temp_dir().join(format!("sl-mcp-cmdlist-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let (cat, _) = Catalog::open_at(&dir.join("t.slcat"), None, None).unwrap();
@@ -1817,8 +1961,6 @@ mod tests {
             assert!(listing.contains(&format!("\"{}\"", c.id)), "command_list leaves out {}", c.id);
         }
         assert!(listing.contains("photo_flag_set"), "the agent tool is named in the listing");
-        let (t, is_err) = call(&ctx, "command_run", json!({"id": "pile.reset", "params": {"path": "x"}}));
-        assert!(is_err && t.contains("not a command agents can run"), "{t}");
         let (t, is_err) = call(&ctx, "command_run", json!({"id": "no.such.set"}));
         assert!(is_err, "{t}");
         let (t, is_err) = call(&ctx, "photo_flag_set", json!({"collection_id": "x", "filenames": ["a.jpg"]}));
@@ -2226,6 +2368,83 @@ mod tests {
         assert_eq!(piles()[0].2.len(), 4);
         call(&ctx, "history_undo", json!({}));
         assert_eq!(piles().len(), 2, "undo splits the merge back out");
+
+        // --- the other five commands, as an assistant uses them ---
+        let ab = piles().into_iter().find(|p| p.2.len() == 2).unwrap().0;
+        let c = piles().into_iter().find(|p| p.2.len() == 1).unwrap().0;
+        let name_of = |u: &str| piles().into_iter().find(|p| p.0 == u).unwrap().1;
+
+        // pile_name_set
+        let (t, e) = call(&ctx, "pile_name_set", json!({"stack_id": ab, "name": "Dawn"}));
+        assert!(!e, "pile_name_set failed: {t}");
+        assert_eq!(name_of(&ab).as_deref(), Some("Dawn"));
+        let (t, e) = call(&ctx, "pile_name_set", json!({"stack_id": ab, "name": ""}));
+        assert!(!e && name_of(&ab).is_none(), "an empty name clears it: {t}");
+        assert!(call(&ctx, "pile_name_set", json!({"stack_id": "no-such-stack", "name": "x"})).1, "unknown stack refused");
+
+        // pile_order_set: c, then ab, then a loose photo
+        let (t, e) = call(
+            &ctx,
+            "pile_order_set",
+            json!({"collection_id": cid, "order": [{"stack_id": c}, {"stack_id": ab}]}),
+        );
+        assert!(!e, "pile_order_set failed: {t}");
+        let pos = cat.positions_of(&coll_path).unwrap();
+        let at = |u: &str| pos.iter().find(|(el, _)| *el == storylight_catalog::Element::Pile(u.into())).and_then(|(_, p)| *p);
+        assert!(at(&c).unwrap() < at(&ab).unwrap(), "c is placed before ab: {pos:?}");
+        assert!(call(&ctx, "pile_order_set", json!({"collection_id": cid, "order": [{"nonsense": 1}]})).1, "an entry must name a stack or a file");
+        assert!(call(&ctx, "pile_order_set", json!({"collection_id": cid, "order": [{"stack_id": "no-such-stack"}]})).1);
+
+        // pile_cover_set: pin b.jpg, unpin, and a file that is not there
+        let (t, e) = call(&ctx, "pile_cover_set", json!({"collection_id": cid, "filename": "b.jpg"}));
+        assert!(!e, "pile_cover_set failed: {t}");
+        let cover = || cat.transaction(|tx| tx.cover_of(&coll_path)).unwrap();
+        assert!(cover().is_some_and(|p| p.ends_with("b.jpg")), "{:?}", cover());
+        let (t, e) = call(&ctx, "pile_cover_set", json!({"collection_id": cid, "filename": null}));
+        assert!(!e && cover().is_none(), "null unpins: {t}");
+        assert!(call(&ctx, "pile_cover_set", json!({"collection_id": cid, "filename": "nope.jpg"})).1);
+        assert!(call(&ctx, "pile_cover_set", json!({"collection_id": cid})).1, "filename must be said, even if null");
+
+        // develop_set: merge the settings given into the photo's edit, one undoable step
+        let a_path = coll.join("a.jpg").to_string_lossy().into_owned();
+        let exposure = || {
+            let j = cat.develop_get(&a_path).unwrap().map(|(j, _)| j).unwrap_or_default();
+            serde_json::from_str::<Value>(&j).ok().and_then(|v| v.get("exposure").cloned())
+        };
+        let (t, e) = call(&ctx, "develop_set", json!({"collection_id": cid, "filename": "a.jpg", "settings": {"exposure": 0.5}}));
+        assert!(!e, "develop_set failed: {t}");
+        assert_eq!(exposure(), Some(json!(0.5)));
+        let (t, e) = call(&ctx, "develop_set", json!({"collection_id": cid, "filename": "a.jpg", "settings": {"wibble": 1}}));
+        assert!(e && t.contains("wibble"), "an unknown setting is named, not ignored: {t}");
+        // A wrongly typed setting is refused by name and changes nothing: the
+        // photo keeps every setting it had (it used to reset them all).
+        let contrast = || {
+            let j = cat.develop_get(&a_path).unwrap().map(|(j, _)| j).unwrap_or_default();
+            serde_json::from_str::<Value>(&j).ok().and_then(|v| v.get("contrast").cloned())
+        };
+        let (_, e) = call(&ctx, "develop_set", json!({"collection_id": cid, "filename": "a.jpg", "settings": {"contrast": 10}}));
+        assert!(!e);
+        let before = cat.develop_get(&a_path).unwrap();
+        let (t, e) = call(&ctx, "develop_set", json!({"collection_id": cid, "filename": "a.jpg", "settings": {"exposure": "high", "wibble": 1, "contrast": 20}}));
+        assert!(e && t.contains("exposure") && t.contains("wibble"), "every bad setting is named: {t}");
+        assert_eq!(cat.develop_get(&a_path).unwrap(), before, "a refused call changes nothing");
+        assert_eq!(exposure(), Some(json!(0.5)));
+        assert_eq!(contrast(), Some(json!(10.0)));
+        let (t, e) = call(&ctx, "history_undo", json!({"collection_id": cid, "filename": "a.jpg"}));
+        assert!(!e, "{t}");
+        assert_eq!(contrast(), Some(json!(0.0)), "undo takes the last accepted call back");
+        let (_, e) = call(&ctx, "history_undo", json!({"collection_id": cid, "filename": "a.jpg"}));
+        assert!(!e);
+        assert_ne!(exposure(), Some(json!(0.5)), "undo puts the exposure back");
+        // The tool lists the real setting names, from DevelopEdit's own fields.
+        let tools = listed_tools();
+        let schema = tools.as_array().unwrap().iter().find(|t| t["name"] == "develop_set").unwrap().to_string();
+        assert!(schema.contains("temp") && schema.contains("dehaze") && !schema.contains("temperature"), "{schema}");
+
+        // pile_reset: forget the kept piles; the history can bring them back
+        let (t, e) = call(&ctx, "pile_reset", json!({"collection_id": cid}));
+        assert!(!e, "pile_reset failed: {t}");
+        assert!(call(&ctx, "pile_reset", json!({"collection_id": "no-such-collection"})).1);
 
         drop(ctx);
         let _ = std::fs::remove_dir_all(&root);
