@@ -580,7 +580,8 @@ So:
   comparing the fact's `by` with the ids it sent. An `await Bus.request(...)`
   is (c) and needs the same justification as `Bus::call`; today that is
   `pile.set` and `pile.reset`, whose reply carries the groupings the screen
-  needs next.
+  needs next. They stay awaited until the facts carry the groupings (JW,
+  2026-09-12: "keeping pile edits waiting for now").
 - **"It's faster without messaging" must be measured, not assumed.** JW,
   2026-08-29: "the objection 'this will take less time if we do not use
   messaging' must be tested thoroughly. Much was done under that flag but
