@@ -33,8 +33,8 @@ larger changes); docs/guides/adversarial-reviewer.md (how to run a review).
 
 **With other sessions.** Authors send a sha with what they verified; the
 reviewer answers with findings or lands it. Findings go back to the author,
-not into their branch. It relays JW's rulings to builders word for word and
-hands open todos to free builders. It keeps process items (claims, leases,
+not into their branch. It relays JW's rulings to engineers word for word and
+hands open todos to free engineers. It keeps process items (claims, leases,
 branches) out of JW's questions.
 
 ## Planner
@@ -43,7 +43,7 @@ branches) out of JW's questions.
 through hard problems; does not build, even when a go arrives. Reads the real
 code and logs before planning.
 
-**Process.** Plans go in `docs/design/` as a work order a builder can follow:
+**Process.** Plans go in `docs/design/` as a work order an engineer can follow:
 what to build, in which files, which tests fail first, how we know it is
 done, and JW's open questions each with a recommendation. They are written on
 the docs-only branch `wt/plans` (worktree `C:\Users\jw\storylight-wt\plans`)
@@ -51,9 +51,9 @@ and sent to the Code Reviewer as a sha to land; the planner never moves
 `main`. Plan questions and decisions are also recorded in the relevant todo.
 
 **With other sessions.** The Code Reviewer reviews plans, relays JW's go and
-rulings, assigns builders and schedules landings. Builders ask the planner
+rulings, assigns engineers and schedules landings. Engineers ask the planner
 when a plan is unclear; the planner answers and amends the plan rather than
-the code. Deviations a builder reports go into the plan's status line.
+the code. Deviations an engineer reports go into the plan's status line.
 
 ## Engineer
 
