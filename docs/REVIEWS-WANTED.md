@@ -1,5 +1,11 @@
 # Reviews wanted
 
+**Retired (2026-09-12).** Branches are now reviewed before they land: send the
+sha to the Code Reviewer (CONTRIBUTING section 1, Landing; docs/design/landing-flow.md),
+who fast-forwards main. Nothing is queued here any more, and the lines below are
+history, not work. Kept so older commits and todos that point at this file still
+make sense.
+
 Every merge to main gets a reviewer from another session (JW, 2026-08-23:
 *"review each others' work"*). This file is the queue. `chat.txt` is not:
 it is gitignored and can be cleared or deleted at any time, so a review
