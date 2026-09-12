@@ -24,9 +24,9 @@ use rawler::decoders::RawDecodeParams;
 use rawler::exif::Exif;
 use rawler::formats::bmff::Bmff;
 use rawler::rawsource::RawSource;
-use rawler::RawImage;
+use rawler::{RawImage, RawlerError};
 
-use crate::CancelFlag;
+use crate::{CancelFlag, Cancelled};
 
 /// The size of one read: 10 MiB. A decode checks its [`CancelFlag`] between reads,
 /// so it stops within this many bytes of the flag being set.
@@ -202,7 +202,11 @@ pub fn decode_source(source: &RawSource, cancel: &CancelFlag) -> Result<(RawImag
         let decoder = rawler::get_decoder(source)?;
         let exif = decoder.raw_metadata(source, &params).map(|m| m.exif).unwrap_or_default();
         cancel.check()?;
-        let raw = decoder.raw_image(source, &params, false)?;
+        let token = rawler::cancel::CancellationToken::from_atomic(cancel.shared());
+        let raw = match decoder.raw_image_cancellable(source, &params, false, &token) {
+            Err(RawlerError::Cancelled) => return Err(Cancelled.into()),
+            raw => raw?,
+        };
         Ok((raw, exif))
     })
 }
