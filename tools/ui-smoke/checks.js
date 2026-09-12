@@ -2519,10 +2519,46 @@
       await new Promise((r) => setTimeout(r, 60));
       ok("a failed clear puts the old flag back", flagMap[path] === -1, String(flagMap[path]));
       window.__SL_BUS_FAIL = savedFail;
+      // Pick, then reject at once; the pick is refused after the reject was
+      // painted. The refusal must not take the reject away.
+      delete flagMap[path];
+      window.__SL_BUS_FAIL_NEXT = { "photo.flag.set": "refused" };
+      await applyGridFlag(1, [key]);
+      await applyGridFlag(-1, [key]);
+      await new Promise((r) => setTimeout(r, 60));
+      ok("a refused pick does not undo the reject painted after it", flagMap[path] === -1, String(flagMap[path]));
       delete flagMap[path];
       groupings = savedG;
     } catch (e) {
       results.push({ name: "failed flag (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
+    // --- a rename the catalog refuses is put back ------------------------
+    try {
+      const savedFail = window.__SL_BUS_FAIL;
+      const g = { key: "e:/x|a.cr3", name: "Old name", frames: [] };
+      const names = () => window.__SL_CALLS.filter((c) => c.cmd === "bus_request" && c.args.topic === "pile.name.set");
+      const n0 = names().length;
+      let repaints = 0;
+      renameGrouping(g, "New name", () => repaints++);
+      ok("a rename shows at once and sends the new name", g.name === "New name" && names().length === n0 + 1 &&
+        names()[n0].args.payload.name === "New name" && names()[n0].args.payload.key === g.key, JSON.stringify(names()[n0] && names()[n0].args.payload));
+      await new Promise((r) => setTimeout(r, 60));
+      ok("...and stays when the request is accepted", g.name === "New name" && repaints === 0);
+      window.__SL_BUS_FAIL = { "pile.name.set": "no such pile" };
+      renameGrouping(g, "Other", () => repaints++);
+      await new Promise((r) => setTimeout(r, 60));
+      ok("...and goes back, repainted, when it fails", g.name === "New name" && repaints === 1, `${g.name} ${repaints}`);
+      // A refused rename does not undo a newer one.
+      window.__SL_BUS_FAIL = null;
+      window.__SL_BUS_FAIL_NEXT = { "pile.name.set": "refused" };
+      renameGrouping(g, "First", () => repaints++);
+      renameGrouping(g, "Second", () => repaints++);
+      await new Promise((r) => setTimeout(r, 60));
+      ok("a refused rename does not undo the one made after it", g.name === "Second", g.name);
+      window.__SL_BUS_FAIL = savedFail;
+    } catch (e) {
+      results.push({ name: "failed rename (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
     // --- requests settle on their reply message; nothing waits (TODO #169) --

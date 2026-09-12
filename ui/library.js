@@ -235,12 +235,16 @@ function flagSnapshot(paths) {
 }
 
 /// Send a flag change the caller has already painted. Nothing waits for the
-/// answer; if the request fails, every flag goes back as it was, the screen is
+/// answer; if the request fails, the flags go back as they were, the screen is
 /// repainted with `repaint`, and the reason is logged. Otherwise the screen
-/// would keep showing a flag the catalog never took.
+/// would keep showing a flag the catalog never took. A path is put back only if
+/// it still holds the flag this send painted: press P then X fast and let the P
+/// fail, and the photo keeps the X.
 function sendFlag(paths, flag, was, repaint, what) {
   Bus.request("photo.flag.set", { paths, flag: flagForRequest(flag) }).catch((e) => {
     for (const [k, v] of was) {
+      const stillThisSend = flag === 0 ? flagMap[k] === undefined : flagMap[k] === flag;
+      if (!stillThisSend) continue;
       if (v === undefined) delete flagMap[k];
       else flagMap[k] = v;
     }
@@ -3354,6 +3358,21 @@ function mountCompactHeader(c) {
   compactObserver.observe(sentinel);
 }
 
+/// Rename a grouping without waiting for the receiver: the screen's copy takes
+/// the new name at once, and if the request fails the old name goes back (unless
+/// a newer rename has replaced it since), `repaint` redraws, and the reason is
+/// logged. The receiver trims and clears an empty name.
+function renameGrouping(g, name, repaint) {
+  const was = g.name;
+  const set = name || null;
+  g.name = set;
+  Bus.request("pile.name.set", { key: g.key, name, actor: "user" }).catch((e) => {
+    if (g.name === set) g.name = was;
+    repaint();
+    slog(`rename failed, name put back: ${e}`, "error");
+  });
+}
+
 function beginGroupingRename(g, root) {
   const holder = root.querySelector('[data-act="rename"]');
   const input = document.createElement("input");
@@ -3384,8 +3403,7 @@ function beginGroupingRename(g, root) {
           slog(`promote to pile failed: ${e}`, "error");
         }
       } else {
-        await Bus.request("pile.name.set", { key: g.key, name: input.value, actor: "user" });
-        g.name = name || null;
+        renameGrouping(g, name, () => renderCollection());
       }
     }
     renderCollection();
@@ -3410,6 +3428,15 @@ function beginLoupeRename(g, loupe) {
   h2.replaceWith(input);
   input.focus();
   input.select();
+
+  // After a refused rename: the title and crumb show the name that came back.
+  const repaintTitle = () => {
+    const shown = g.name || timeRange(g.start, g.end);
+    const h = loupe.querySelector(".loupe-title");
+    if (h) h.textContent = shown;
+    const last = document.querySelector("#library-crumbs > span:last-child");
+    if (last) last.textContent = shown;
+  };
 
   const restoreTitle = (shown) => {
     const nh = document.createElement("h2");
@@ -3446,10 +3473,10 @@ function beginLoupeRename(g, loupe) {
             images: g.frames.map((f) => f.filename),
           });
           groupingsCache.set(openCollection.path, groupings);
+          g.name = name;
         } else {
-          await Bus.request("pile.name.set", { key: g.key, name: input.value, actor: "user" });
+          renameGrouping(g, name, repaintTitle);
         }
-        g.name = name || null;
         slog(`stack renamed: ${name || "(cleared)"}`);
       } catch (e) {
         slog(`stack rename failed: ${e}`, "error");

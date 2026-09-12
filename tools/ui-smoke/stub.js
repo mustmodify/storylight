@@ -155,7 +155,14 @@ window.__TAURI__ = {
       if (cmd === "bus_request" && args && args.id) {
         const t = args.topic;
         if (!(window.__SL_BUS_SILENT || {})[t]) {
-          const err = (window.__SL_BUS_FAIL || {})[t];
+          // __SL_BUS_FAIL_NEXT[topic] = "why" fails only the next request of
+          // that topic, then clears itself (an earlier request failing while a
+          // later one is accepted).
+          let err = (window.__SL_BUS_FAIL || {})[t];
+          if (window.__SL_BUS_FAIL_NEXT && window.__SL_BUS_FAIL_NEXT[t]) {
+            err = window.__SL_BUS_FAIL_NEXT[t];
+            delete window.__SL_BUS_FAIL_NEXT[t];
+          }
           setTimeout(() =>
             window.__SL_EMIT("bus://message", {
               topic: `${t}/${err ? "failed" : "done"}`,
