@@ -96,13 +96,14 @@ The old `dev_` names stop working; the client-side prefix changes too. **Every r
 does not hot-add servers).
 
 Where the executable lives: a worktree's `target/debug` is the wrong place (relative path in a
-worktree, locked while running). Plan: `scripts/install-dev-mcp.ps1` copies the built exe to
-`%LOCALAPPDATA%\Storylight\bin\storylight-dev-mcp.exe`, and `.mcp.json` points at it with
+worktree, locked while running). `scripts/dev-mcp-install.cmd` copies the built exe to
+`%LOCALAPPDATA%\Storylight\bin\storylight-dev-mcp.exe` (and the Claude package copies of that
+folder, see "Install and the Claude package"), and `.mcp.json` points at it with
 `${LOCALAPPDATA}` (to verify in phase 2 that Claude Code expands the variable in `command`;
 if not, the script writes an absolute path into a git-ignored `.mcp.local.json` or the user-level
 config). A rebuild of the app never touches that copy, so the tools stay up through app rebuilds,
 which is the point. `build.ps1`'s stop-the-relay loop keeps its single target, `storylight-mcp`.
-If the copy is locked when the script runs, it reports that and leaves the old one.
+A copy a session is running is renamed aside, not overwritten (below).
 
 **Which build is a session running? (#567)** The version names the commit and the
 build time: `storylight-dev 0.1.0 (a1b2c3d+dirty, built 2026-09-12 19:54 UTC)`. Ask the
@@ -113,17 +114,59 @@ checkout (the build never fails for that). `build.rs` reruns when this crate's s
 change and when the worktree's HEAD or the branch it names moves (a linked worktree keeps
 HEAD under `.git/worktrees/<name>` and the branch in the main `.git`), so a commit alone
 re-stamps the next build. `+dirty` is as of the last run of that script, so an edit
-to another crate between builds is not seen until this crate rebuilds. Claude desktop is a
-packaged app: its sessions read `%LOCALAPPDATA%` through a private copy under
-`%LOCALAPPDATA%\Packages\Claude_<id>\LocalCache\Local\`, so a new build has to reach that
-copy too for a session to see it. `scripts/install-dev-mcp.ps1` updates each such copy that
-already exists (`Packages\Claude_*\LocalCache\Local\Storylight\bin`; it creates none),
-each on its own. Sessions hold the exe open, and Windows allows renaming a running exe but not
-overwriting it, so a copy in use is renamed to `storylight-dev-mcp.exe.old-<stamp>` and the new
-exe moved into place (#572): running sessions keep the old process, new ones get the new exe.
-Each run deletes `.old-*` files no longer locked. A copy that cannot be replaced even so is
-left as it was and reported, the others are still installed, and the exit code is 2.
-`scripts/test-install-dev-mcp.ps1` checks this against a throwaway folder (#570).
+to another crate between builds is not seen until this crate rebuilds.
+
+### Install and the Claude package (#573, measured 2026-09-12)
+
+**To install:** build under a lease, then run the launcher (it sets `-ExecutionPolicy Bypass`,
+which this machine needs; double-click it or run it from any shell):
+
+```
+storylight-dev-mcp lease-run --agent <you> -- cargo build -j 2 -p storylight-devtools
+scripts\dev-mcp-install.cmd            (-Source <exe> for another build)
+```
+
+It writes the real `%LOCALAPPDATA%\Storylight\bin` and every
+`Packages\Claude_*\LocalCache\Local\Storylight\bin` (made if missing), renames a running exe
+aside (`.old-<stamp>`: Windows allows renaming a running exe, not overwriting it), deletes
+`.old-*` / `.keep-*` files nothing holds any more (it says which it kept), then verifies each
+target by sha256 and by starting that exact file and doing an MCP `initialize` + `tools/list`,
+printing per target the path, file id, sha, version and tool count. It exits nonzero if any
+target fails. It does all of this from a process started OUTSIDE the package through WMI, so
+a run from a Claude session and one from a normal shell behave the same. **It cannot see
+what a session started afterwards runs: the proof of an install is a session started after
+it that reports the new `serverInfo.version`.** `scripts/dev-mcp-facts.ps1` is the read-only
+diagnostic (per folder: file id, size, sha, `--version`, handshake; which copy a running
+server holds; the process chain), for running from each context when something looks wrong;
+`scripts/test-dev-mcp-install.ps1` checks the installer against a throwaway folder with real
+server builds.
+
+**Why it is built this way.** Claude desktop is an MSIX package (`Claude_pzs8sxrjxfjjc`). A
+session starts the server from `${LOCALAPPDATA}\Storylight\bin` *as the package sees it*:
+inside the package that path is `Packages\Claude_<id>\LocalCache\Local\Storylight\bin`
+whenever a file exists there, and falls through to the real folder only when none does.
+From a session's shell the two paths are one object (same folder and file ids); from outside
+the package they are different files. So an install from JW's own shell reached no session
+(he saw the new build, the sessions kept the stale private copy), and an install from a
+session could never reach the real folder. The experiment (Dev-2, 2026-09-12, writes from
+outside via WMI with a marker build `1f602bd`, a fresh session started after each step, the
+file each new server held read from outside by a write-open lock probe):
+
+| step | real folder | Packages copy | a fresh session ran | what the probe saw |
+|---|---|---|---|---|
+| A | new build | old build | the OLD one (Packages) | new real file stayed free; Packages file locked by the new servers |
+| C | new build | no exe (renamed aside) | the NEW one (real folder) | real file locked by the new session's server |
+| B | new build | new build | the NEW one (Packages) | Packages file locked by the new servers; real file free |
+
+All three came out as predicted, and A would have come out differently if a session read the
+real folder first. Earlier installs were not wrong about the script, only about where the file
+had to go: JW's successful run wrote the real folder.
+
+Plain-language notes that came with it: a script run from this machine's PowerShell without
+`-ExecutionPolicy Bypass` is refused ("running scripts is disabled"); `target\debug` of the main
+checkout has no dev-mcp exe unless someone built it on purpose; `cargo test` builds one in
+whichever worktree it runs in, which is not a known file to install.
+
 **Why a copy, not a stop-list entry:** stopping the server before a build would take the tools
 away from every session for the length of the build, which is the failure this exists to remove;
 and a worktree's own `target/` is the wrong source for a path shared by all sessions. The cost is
