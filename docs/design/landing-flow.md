@@ -60,6 +60,23 @@ the slot, together.
 and 11:04 on 09-12, both for the same branch: the second only because main
 had moved).
 
+### Measured builds (`scripts/measure-build.ps1`, 2026-09-12, one build, no other build running)
+
+| Shape | Wall | Peak build RSS | Lowest available RAM | Mean / peak CPU | Disk used |
+|---|---|---|---|---|---|
+| Seeded first build of a worktree (`cargo test -j 2 -p storylight --no-run`) | 10.3 min | 4.1 GB | 13.8 GB | 73% / 100% | 6.4 GB |
+| Warm app-crate test run after touching `tasks.rs` (`cargo test -j 2 -p storylight`) | 18 s | 4.5 GB | 13.2 GB | 71% / 100% | 0.2 GB |
+| Full workspace batch run (`cargo test -j 2 --no-fail-fast --workspace`) | 12.7 min | 6.2 GB | 12.4 GB | 84% / 100% | 17.4 GB |
+
+Memory is not the limit: even the workspace run leaves 12 GB free. CPU is: a
+single `-j 2` build already averages 71–84% of the machine, above §4.3's 70%
+rule of thumb for "a second build does not fit". Two at once should therefore
+be expected to run each build slower, not twice as fast; the two-at-once check
+in §4.3 (needs JW away from the keyboard) is what settles it. The workspace run
+took 12.7 min here (a cold first run in a freshly seeded worktree), not the
+2–4 min of a warm staging worktree. The 18 s run is a lower bound: it
+recompiled one crate of the app, not everything.
+
 ## 3. What serializes work today
 
 1. **The cargo slot: one cargo command at a time, `-j 2`** (CONTRIBUTING §1

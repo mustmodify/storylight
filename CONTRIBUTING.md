@@ -144,6 +144,9 @@ Code Reviewer**; nobody else commits on main, and nothing is rebased.
    it, every check passes or SKIPs), then `.\scripts\worktree.ps1 seed`
    (section 1). Warm, the whole run is 2–4 min (2026-09-12); estimate the
    lease at ~10 min.
+   To see what a build costs the machine (peak memory, CPU, disk), wrap the
+   command: `.\scripts\measure-build.ps1 -- cargo test -j 2 -p storylight`
+   (numbers in `docs/design/landing-flow.md` section 2).
 5. **Green**: post `GREEN <sha>` with `status_add`; the Code Reviewer moves
    the tag (`git tag -f green <sha>` in the main checkout).
 6. **Red**: `git log --first-parent --oneline green..main` lists at most three
