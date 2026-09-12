@@ -153,9 +153,10 @@ The old JSON ledger migrates automatically on first run.
 ## How a photo flows through the system
 
 1. **Import** (@docs/architecture/ingest.md): a card is detected, its media
-   grouped into events by capture-time gaps, copied to the library with
-   per-file hash verification, and recorded in the catalog. Originals are never
-   modified; a card is never written to.
+   grouped into events by capture-time gaps, copied to the library (hashed as
+   it comes off the card, each copy's size and header checked, then by default
+   verified by a background re-read), and recorded in the catalog. Originals are
+   never modified; a card is never written to.
 2. **Library** (@docs/architecture/library.md): a collection's frames are
    clustered into draft piles by a two-pass similarity algorithm — streamed
    live to the screen while the scan runs (@docs/async.md). Clicking a pile

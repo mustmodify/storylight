@@ -295,7 +295,7 @@ async function setKeyBinding(action, keys) {
   try {
     const existing = await invoke("keymap_get");
     const merged = { ...(existing ? JSON.parse(existing) : {}), ...overrides };
-    await invoke("keymap_set", { json: JSON.stringify(merged) });
+    await Bus.request("keymap.set", { json: JSON.stringify(merged) });
   } catch (e) {
     slog(`keymap save failed: ${e}`, "error");
   }
@@ -465,7 +465,7 @@ let restoredLocation = false;
 
 function rememberLocation() {
   const path = openCollection && openCollection.path;
-  invoke("ui_location_set", { json: JSON.stringify(path ? { path } : {}) }).catch(() => {});
+  Bus.send("ui.location.set", { json: JSON.stringify(path ? { path } : {}) });
 }
 
 async function restoreLocationOnce() {
@@ -935,7 +935,7 @@ async function enterCollection(c, focusFrame) {
   // Still looking at this collection? Replies can arrive after the user has
   // moved on; they still finish their work, but only paint while this is true.
   const here = () => gen === scanGen && openCollection && openCollection.path === c.path;
-  invoke("record_recent_collection", { path: c.path }).catch(() => {});
+  Bus.send("recent.collection.add", { path: c.path });
   showKnownOrProgress();
   loadChildStrip(c);
 
@@ -1302,6 +1302,32 @@ function pileMetaHtml(g, c, tr) {
   return parts.join(" \u00b7 ");
 }
 
+/// The HDR badge on a stack tile (the open drawer has its own, per bracket): one
+/// bracket says `HDR 3+1` like the drawer, several say `HDR ×N`, and a stack
+/// holding only some of a bracket's frames says `HDR 2/4`, marked split, so a pile
+/// made by hand that divides a bracket is visible without being rewritten. Empty
+/// until the brackets are loaded, and for a stack with none.
+function stackHdrBadge(g) {
+  const held = new Map(); // bracket id -> { tag, frames, raws } in this stack
+  for (const f of g.frames) {
+    const b = bracketOf(f);
+    if (!b || !b.id || b.role === "ignored") continue;
+    const h = held.get(b.id) || { tag: b, frames: 0, raws: 0 };
+    h.frames++;
+    if (b.role !== "result") h.raws++;
+    held.set(b.id, h);
+  }
+  const all = [...held.values()];
+  if (!all.length) return "";
+  const cut = all.find((h) => h.frames < h.tag.size);
+  const badge = (cls, text, title) => `<span class="bracket-badge tile-hdr${cls}" title="${esc(title)}">${text}</span>`;
+  if (cut) return badge(" split", `HDR ${cut.frames}/${cut.tag.size}`, "This bracket is split across stacks");
+  if (all.length > 1) return badge("", `HDR ×${all.length}`, `${all.length} exposure brackets`);
+  const [h] = all;
+  const extra = h.frames - h.raws;
+  return badge("", `HDR ${h.raws}${extra ? `+${extra}` : ""}`, `HDR bracket: ${h.raws} raws${extra ? ` + ${extra} finished` : ""}`);
+}
+
 function groupingInnerHtml(g) {
   // Up to 5 sheets so a big pile reads as a stack; cover = the ranked winner.
   const sheets = pileSheets(g);
@@ -1324,6 +1350,7 @@ function groupingInnerHtml(g) {
       <div class="stack" data-act="open">
         ${isPile ? `<span class="count ${badge.cls}" title="${g.count} photos">${badge.text}</span>` : ""}
         ${dngCover}
+        ${isPile ? stackHdrBadge(g) : ""}
         ${pile}
       </div>
       ${isPile ? `<div class="flag-bar">${pileBarHtml(c)}</div>` : ""}
@@ -3649,7 +3676,7 @@ let developContext = null;
 
 async function openInDevelop(path, grouping) {
   slog(`develop open: ${path.split(/[\\/]/).pop()}`);
-  invoke("record_recent_photo", { path }).catch(() => {});
+  Bus.send("recent.photo.add", { path });
   if (grouping) {
     developContext = {
       collection: openCollection,
@@ -3862,7 +3889,7 @@ async function stepDevelop(delta) {
   if (next < 0 || next >= developContext.frames.length) return;
   developContext.index = next;
   const frame = developContext.frames[next];
-  invoke("record_recent_photo", { path: frame.path }).catch(() => {});
+  Bus.send("recent.photo.add", { path: frame.path });
   renderDevelopNav();
   await loadDevelopPhoto(frame.path);
 }
@@ -3884,7 +3911,7 @@ function stepDevelopHeld(delta) {
     if (!developContext) return;
     const frame = developContext.frames[developContext.index];
     if (!frame || frame.path === currentDevelopPath) return;
-    invoke("record_recent_photo", { path: frame.path }).catch(() => {});
+    Bus.send("recent.photo.add", { path: frame.path });
     loadDevelopPhoto(frame.path);
   }, HELD_STEP_MS);
 }

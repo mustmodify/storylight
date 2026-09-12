@@ -53,8 +53,10 @@
   }
 
   function log(level, msg) {
-    // invoke rejects rather than throws; logging must never surface an error.
-    invoke("log_ui", { level, msg }).catch(() => {});
+    // A request nobody waits for (`Bus.send`, below, which is not defined yet when
+    // the first line is logged). invoke rejects rather than throws; logging must
+    // never surface an error.
+    invoke("bus_request", { topic: "ui.log.add", payload: { level, msg }, id: newId() }).catch(() => {});
   }
 
   // -- command timing (dev mode; docs/design/command-timing.md) -------------
@@ -149,6 +151,13 @@
       dispatch({ topic: String(topic), payload, origin: "frontend" });
       // The UI must never surface an error from a publish.
       invoke("bus_publish", { topic: String(topic), payload }).catch(() => {});
+    },
+
+    /// Send a request nobody waits for (a log line, a recent-list entry): handed
+    /// over in call order like `request`, but no promise, no timers and no
+    /// answer to hear. Nothing is surfaced if the hand-over fails.
+    send(topic, payload = null) {
+      invoke("bus_request", { topic: String(topic), payload, id: newId() }).catch(() => {});
     },
 
     /// Send a request — work that must happen, done by the one receiver for

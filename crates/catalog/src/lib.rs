@@ -187,6 +187,9 @@ pub struct StoredImage {
     pub filename: String,
     /// EXIF capture time, unix seconds — `None` until the Load pass has run.
     pub captured_at: Option<i64>,
+    /// The file's mtime, unix seconds, as the last scan saw it — what thumbnails
+    /// are versioned by. `None` until a scan has noted it.
+    pub mtime: Option<i64>,
 }
 
 /// What the Load pass writes for one image.
@@ -895,10 +898,12 @@ impl CatalogTx<'_> {
     /// label, or develop edit — and the `edited_at` version token — are
     /// untouched (`captured_at` is deliberately not a `content` column, v6).
     ///
-    /// The caller's `captured_at` is the grouping scan's file-mtime guess. It
-    /// never replaces a real EXIF capture time: when the EXIF pass has stored
-    /// one in `exif` (see [`exif_captured_at`]), that wins (TODO #165(a): the
-    /// scan used to overwrite it on every open, undoing #60).
+    /// The caller's `captured_at` is the grouping scan's capture time: the EXIF
+    /// time its fingerprint read, or the file's mtime when the header has none. It
+    /// never replaces a real EXIF capture time the EXIF pass has stored: when the
+    /// EXIF pass has stored one in `exif` (see [`exif_captured_at`]), that wins
+    /// (TODO #165(a): the scan used to write its mtime guess over it on every open,
+    /// undoing #60).
     pub fn load_image(&self, path: &str, captured_at: Option<i64>) -> Result<()> {
         let key = pathkey::canon(path);
         let filename = Path::new(&key)
@@ -1862,9 +1867,9 @@ impl Catalog {
 
     /// Every image the catalog knows directly in a collection folder (not in its
     /// subfolders, which are collections of their own), with its stored capture
-    /// time. `captured_at` comes from the grouping scan's file-mtime guess
-    /// (`load_images`, via `persist_and_read`) and is replaced by the real EXIF
-    /// time once the EXIF pass has stored it (`set_exif_rows`); `None` means
+    /// time. `captured_at` comes from the grouping scan (`load_images`, via
+    /// `persist_and_read`: EXIF, mtime when the header has none) and is replaced by
+    /// the EXIF pass's once it has stored it (`set_exif_rows`); `None` means
     /// neither has run for that image. Keyed by path prefix, so it includes rows whose
     /// `collection_id` was never linked (e.g. flagged before the first load).
     pub fn images_of(&self, collection_path: &str) -> Result<Vec<StoredImage>> {
@@ -1877,13 +1882,13 @@ impl Catalog {
         // index, then no further `/` in what follows the prefix. (A subfolder
         // is its own collection, and its photos are not tiles of this one.)
         let mut st = conn.prepare(
-            "SELECT path, filename, captured_at FROM photos
+            "SELECT path, filename, captured_at, mtime FROM photos
              WHERE path >= ?1 AND path < ?2 AND instr(substr(path, ?3), '/') = 0",
         )?;
         let rows = st
             // substr counts characters, not bytes.
             .query_map(params![prefix.as_str(), &upper, prefix.as_str().chars().count() as i64 + 1], |r| {
-                Ok(StoredImage { path: r.get(0)?, filename: r.get(1)?, captured_at: r.get(2)? })
+                Ok(StoredImage { path: r.get(0)?, filename: r.get(1)?, captured_at: r.get(2)?, mtime: r.get(3)? })
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         Ok(rows.into_iter().map(|mut s| { s.path = pathkey::canon(&s.path); s }).collect())
@@ -1895,6 +1900,17 @@ impl Catalog {
         self.transaction(|tx| {
             for img in images {
                 tx.load_image(&img.path, img.captured_at)?;
+            }
+            Ok(())
+        })
+    }
+
+    /// Note the files' mtimes (path, unix seconds) on rows that already exist: the
+    /// scan's, so a reopened collection can version its thumbnails by them.
+    pub fn set_mtimes(&self, rows: &[(String, i64)]) -> Result<()> {
+        self.transaction(|tx| {
+            for (path, mtime) in rows {
+                tx.tx.execute("UPDATE photos SET mtime = ?2 WHERE path = ?1", params![pathkey::canon(path), mtime])?;
             }
             Ok(())
         })
@@ -2003,8 +2019,8 @@ impl Catalog {
     }
 
     /// Put back the real EXIF capture time on photos under `dir` whose
-    /// `captured_at` was overwritten by the grouping scan's file-mtime guess
-    /// (TODO #165(a)). Reads only what the EXIF pass already stored in `exif`,
+    /// `captured_at` was overwritten by the grouping scan's old file-mtime guess
+    /// (TODO #165(a); the scan reads the EXIF time itself now). Reads only what the EXIF pass already stored in `exif`,
     /// with no file access, so it is cheap and idempotent. Run after the EXIF
     /// pass. Returns how many rows changed.
     pub fn restore_exif_capture_times(&self, dir: &str) -> Result<usize> {
@@ -2162,6 +2178,21 @@ impl Catalog {
             ],
         )?;
         Ok(())
+    }
+
+    /// Mark an import verified: one conditional UPDATE, with no read first, so
+    /// only the flag is written and a field another writer changed meanwhile
+    /// (an extra copy, the count) is left as it is. It marks the record only if
+    /// it is still the one the verify began with: the same event, destination
+    /// and finish time, finished (an unfinished record has an empty one) and not
+    /// already verified. True when a row changed.
+    pub fn import_mark_verified(&self, key: &str, destination: &str, imported_at: &str) -> Result<bool> {
+        let changed = self.writer().execute(
+            "UPDATE imports SET verified=1
+             WHERE key=?1 AND destination=?2 AND imported_at=?3 AND imported_at<>'' AND verified=0",
+            params![key, destination, imported_at],
+        )?;
+        Ok(changed > 0)
     }
 
     // ------------------------------------------------------------------ names

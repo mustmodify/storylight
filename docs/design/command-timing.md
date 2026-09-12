@@ -149,8 +149,8 @@ per request, flipped when Settings save). **No bus facts** (JW, 2026-09-12:
 nobody listens for them, and a fact exists for listeners): the bus receiver
 loop hands its stamps for a finished request to the collector over a plain
 `mpsc` channel (`timing::report(Stamps)`), and the UI sends its stamps with
-one Tauri call, `timing_report` (N3), the way `log_ui` already sends log
-lines. A `storylight-timing` thread merges the two halves by message id (a
+one Tauri call, `timing_report` (N3), the way the UI already sends log
+lines (`ui.log.add`). A `storylight-timing` thread merges the two halves by message id (a
 60 s window; a request missing its UI half is written without it) and
 inserts in batches of up to 100 requests or every 2 s. The dispatcher thread
 and the receiver threads do no I/O for this. Off dev mode nothing is sent and

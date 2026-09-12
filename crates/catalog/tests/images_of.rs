@@ -50,3 +50,24 @@ fn a_parent_collection_lists_only_its_own_photos() {
     );
     assert!(names(&cat, "e:/photography/never-opened").is_empty());
 }
+
+/// The scan notes each file's mtime next to its capture time (HDR WP2: the
+/// capture time no longer changes when a file is edited, so the UI versions
+/// thumbnails by the mtime, and a reopened collection must still have it).
+#[test]
+fn the_files_mtime_is_kept_beside_its_capture_time() {
+    let (cat, _) = Catalog::open_at(&tmp("mtime"), None, None).unwrap();
+    cat.collection_add("e:/photography/shoot", "Shoot", "registered").unwrap();
+    load(&cat, &["e:/photography/shoot/a.cr3", "e:/photography/shoot/b.cr3"]);
+    let mtime_of = |name: &str| {
+        cat.images_of("e:/photography/shoot").unwrap().into_iter().find(|i| i.filename == name).unwrap().mtime
+    };
+    assert_eq!(mtime_of("a.cr3"), None, "unknown until a scan notes it");
+
+    cat.set_mtimes(&[("E:/Photography/Shoot/a.CR3".into(), 777)]).unwrap();
+    assert_eq!(mtime_of("a.cr3"), Some(777), "any spelling of the path finds the row");
+    assert_eq!(mtime_of("b.cr3"), None);
+
+    cat.set_mtimes(&[("e:/photography/shoot/a.cr3".into(), 888)]).unwrap();
+    assert_eq!(mtime_of("a.cr3"), Some(888), "an edited file's new mtime replaces the old");
+}

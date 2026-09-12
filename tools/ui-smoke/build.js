@@ -62,13 +62,19 @@ const invoked = [
 // request with no receiver fails at runtime exactly like a missing command
 // ("nothing receives 'x' requests"), so the same two lists are scraped: the
 // registry's ids, and every quoted topic in the first argument of
-// `Bus.request(` across ui/*.js (which catches both arms of a
+// `Bus.request(` or `Bus.send(` across ui/*.js (which catches both arms of a
 // `redo ? "history.redo" : "history.undo"`).
 const registryRs = fs.readFileSync(path.join(root, "app/src-tauri/src/commands/mod.rs"), "utf8");
-const receivers = [...new Set([...registryRs.matchAll(/^\s+id: "([a-z.]+)",/gm)].map((m) => m[1]))].sort();
+// The UI's own writes (ui.log.add, keymap.set, ...) are received on a lane of
+// their own, one `pub const NAME: &str = "topic";` each in ui_writes.rs.
+const writesRs = fs.readFileSync(path.join(root, "app/src-tauri/src/ui_writes.rs"), "utf8");
+const writeTopics = [...writesRs.matchAll(/^pub const [A-Z_]+: &str = "([a-z.]+)";/gm)].map((m) => m[1]);
+const receivers = [
+  ...new Set([...registryRs.matchAll(/^\s+id: "([a-z.]+)",/gm)].map((m) => m[1]).concat(writeTopics)),
+].sort();
 const requested = [
   ...new Set(
-    [...uiSource.matchAll(/Bus\.request\(\s*([^,]+),/g)].flatMap(([, arg]) =>
+    [...uiSource.matchAll(/Bus\.(?:request|send)\(\s*([^,]+),/g)].flatMap(([, arg]) =>
       [...arg.matchAll(/"([a-z]+(?:\.[a-z]+)+)"/g)].map((m) => m[1])
     )
   ),

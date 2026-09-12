@@ -134,14 +134,98 @@ On a real card, 90 s gave 77 events where an hour gave 11.)
   parsing EXIF for thousands of files.
 - Import copies with a 1 MB streaming loop, **preserves mtime** (a plain copy
   stamps today's date on every file — this bit us once already), hashes the
-  source as it streams, flushes the copy (a flush error fails the frame; a
-  timestamp that cannot be set is ignored), then re-reads it and compares
-  blake3. The re-read comes from the OS cache: it proves the bytes written
-  match the bytes streamed, not that they reached the media.
+  source as it streams (blake3), and flushes the copy (a flush error fails the
+  frame; a timestamp that cannot be set is ignored). Before the copy is
+  published under its real name, `copycheck` compares its size with the
+  source's and reads its header: the box sizes of a CR3/MP4/MOV (a movie may
+  begin with any box whose type is text), the byte-order mark, magic number and
+  first IFD of a TIFF-based raw or tif (a later IFD that points out of the file
+  ends the check, accepted), the signature of a RAF, JPEG, PNG or AVI. It reads
+  a few small pieces of the file and rejects only what is certainly broken (a
+  copy cut short, a zeroed or wrong header, a box or the first IFD pointing past
+  the end), so the command returns as soon as the copy is done. A file that
+  fails is reported in `failures` and nothing is left at its name. The one
+  exception is a file on the card that is itself broken (0 bytes, or cut short
+  because the card was pulled or the battery died): when the card's own file
+  fails the same header rule in the same way, the copy is faithful to a file
+  nothing can make whole, so it is published exactly as it is and named in
+  `ImportOutcome.warnings` (returned with the import result: one sentence per
+  file, naming it and what is wrong with the card's own copy) instead of
+  `failures`. It counts as copied, its hash is kept and verified like any fresh
+  copy, and the rest of the event is unaffected: the record can be verified,
+  Finish import has nothing left to copy, and Delete from card works by the
+  usual rule (a file leaves the card only once a file with its size and hash is
+  found at the destination). A wrong size, or a header that fails differently
+  from the card file's own, is still a failure: the copy is damaged. The quick
+  check adds nothing to the progress event's `bytes_verified`, which counts only
+  bytes whose hash has been compared: a file found already there and, when the
+  verify runs inside the import, each copy as that pass reaches it.
+- That quick check cannot see a flipped bit inside the picture data. When the
+  **After import, re-read and verify every file before deleting?** setting
+  (`verify_after_copy`, on by default) is on, a background chore of kind
+  `verify` (Io resource, class chore: it waits at red like the other chores and
+  never delays an import) hashes each freshly copied file from the library
+  drive, one at a time, and compares it with the hash taken while copying. The
+  hashing runs on a thread of its own at the lowest OS priority, like the
+  library's chore pools, so its CPU use yields to culling; its disk reads keep
+  normal I/O priority. It runs whenever files were freshly copied, also when other files of
+  the import failed. When at least one copy was checked, none is bad and no
+  file of the import failed, the import's record is marked verified (one
+  conditional UPDATE of the row, only if it is still the record the import
+  wrote), `ingest://verify-progress` (`key`, `destination`, `done`, `total`,
+  `current`: the file it is about to hash, counted from 0) is emitted ahead of
+  every file, and `ingest://verified` (`key`, `destination`, `ok`, `checked`,
+  `bad`, `moved`) says how it went. A bad copy (there, and not what came off
+  the card) is logged and named in the event; it is not moved or deleted. A
+  copy that is no longer there (moved to a new collection, or recycled, since
+  the import) is not bad: it is logged and listed in `moved`, not checked, and
+  does not keep the record from being marked as long as at least one copy was
+  checked, because Delete from card hashes every card file against its copy
+  again and keeps any file that has none. When every copy is gone (the library
+  drive unplugged, the folder renamed) nothing was read: `checked` is 0 and the
+  record stays unverified. With the setting off the record stays unverified
+  when files were freshly copied, and Delete from card is not offered.
+  `import_group(verify: true)` runs the same verification before it returns
+  (tests, `rawler_check`); the app passes `false` and starts the chore.
+- **The Import screen follows the verify** (`ui/main.js`). The import's reply
+  comes before the verify, so a fresh copy is never verified in it. The **done
+  card** says what was copied and, in its headline, where things stand:
+  *Copied* with a line "verifying file N of M" (moved by
+  `ingest://verify-progress`: only the line is rewritten, never the card) while
+  the verify runs, which is when the setting is on and files were copied;
+  *Imported and verified* with **Delete from card** (not for an extra copy,
+  which never changes the record) once the record, read again after
+  `ingest://verified`, says verified, or at once when every file was found
+  already there (compared with the card during the import); *Imported with
+  problems* when a file failed (`failures`, red, the first three) or a copy
+  failed the verify ("N copies failed verification: names", red, with
+  **Copy again**: the finish path, Finish import into the same folder, which
+  hashes both sides of every file and, because it never overwrites, writes a
+  numbered copy such as `IMG_0001-2.CR3` of a file that differs; offered for a
+  primary import only, since the finish path rewrites the record's
+  destination); *Copied, not verified* when the verify ended without marking
+  the record (every copy was gone, so nothing was read); and *Copied* alone,
+  with no verifying line, when the setting is off. Under the headline, amber:
+  `outcome.warnings`, one line per broken card file (the first three, then "and
+  N more"), and dim: "N moved or removed since the copy, not checked". An
+  event's row has the badge **Imported & verified**, **Copied, verifying…**
+  (this session knows a verify is running for that folder: an import's reply
+  that copied files with the setting on, or a progress event, starts it;
+  `ingest://verified` ends it), or **Imported, NOT verified** with a
+  **Verify** button for a finished, complete record that is not verified (the
+  verify never ran, or ended with a bad copy or without marking it, or the
+  setting is off): it runs the same finish path, so every file is compared
+  with the card's and only what is missing or differs is copied. **Finish
+  import** stays for an import that broke off. When `ingest://verified` ends a
+  verify the screen reads the event's record again (`ingest_scan`, the only
+  command that returns it) and redraws that event's row and done card in place,
+  so Delete from card is not refused by the record from before the verify.
+  There is no per-photo badge in the Library grid: it needs a catalog flag.
 - A file already present is **not** assumed good: both sides are hashed before
   it counts, and a different photo of the same name gets a numbered name rather
-  than being overwritten. That flag controls deleting originals, so it must never
-  over-claim.
+  than being overwritten. A file found that way was compared with the source
+  during the import, so it needs no verify of its own. The record's flag
+  controls deleting originals, so it must never over-claim.
 - Delete from card refuses unless a verified import of the event exists, and
   then removes only the frames that are on the attached card (found by the
   volume id in the event's key, under its `DCIM`) and whose identical copy
@@ -221,7 +305,7 @@ works here (individual frames) and on the collection grid (whole stacks, the
 same selection the merge bar and drag-to-merge use) — wired once via
 `document`-level delegation since both grids get replaced wholesale on every
 render. Bindings live in a `KEYMAP` table in `library.js`, persisted to the
-catalog (`keymap_get`/`keymap_set`) though there's no settings UI to drive it
+catalog (`keymap_get` and the `keymap.set` request) though there's no settings UI to drive it
 yet — see @TODO.md. Esc / Back / the crumb / the mouse's side button return to
 the collection (the last one needs a native `WM_XBUTTONUP` forward from
 Develop's viewport — see `viewport_wndproc` — since that view's photo area
