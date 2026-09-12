@@ -1,6 +1,6 @@
 # Command timing: when a command started, where its time went, in dev mode
 
-**Status:** v1.4 (2026-09-12; JW named N1–N10: the interval is a span, the UI span is ui_sync, the store is the dev store, the two bus facts are dropped for a channel and `timing_report`, tab label "Efficiency". v1.3: review: `initiated_at` is the drop or key
+**Status:** v1.5 (2026-09-12; in-code stamp fields follow the table's shape, span.started_at / span.ended_at, no coined participles (review). v1.4: JW named N1–N10: the interval is a span, the UI span is ui_sync, the store is the dev store, the two bus facts are dropped for a channel and `timing_report`, tab label "Efficiency". v1.3: review: `initiated_at` is the drop or key
 press, never a drag's start; B6 is landed, so the apply/read-back split is
 there to stamp. v1.2: JW's follow-ups: every span records a start and an end
 stamp in one format, hops are the gaps between spans, plain wall clock,
@@ -100,8 +100,8 @@ span's own time is `end(x) − start(x)`. Both are computed at analysis time
 | **read back** | `readback_started_at`: `reply()` entered | `readback_at`: the reply and facts are built (the pile snaps a `pile.set` returns) | `execute` |
 | **reply** | `handled_at`: the handler returned to the bus | `replied_at`: the `<topic>/done` or `/failed` reply delivered | the bus |
 | *hop: bridge to the UI* | | | |
-| **ui sync** | `ui_syncd_at`: `settle()` saw the request's own reply | `ui_handled_at`: the screen's handler for the reply or the fact returned | `ui/bus.js`, the screen |
-| **ui paint** | `ui_paint_started_at`: the `requestAnimationFrame` callback ran | `ui_painted_at`: the frame after it (`requestAnimationFrame` twice, the second fires once the first frame is on screen) | the screen that sent it, via `Bus.timing.painted(id)` |
+| **ui sync** | `ui_sync.started_at`: `settle()` saw the request's own reply | `ui_sync.ended_at`: the screen's handler for the reply or the fact returned | `ui/bus.js`, the screen |
+| **ui paint** | `ui_paint.started_at`: the `requestAnimationFrame` callback ran | `ui_paint.ended_at`: the frame after it (`requestAnimationFrame` twice, the second fires once the first frame is on screen) | the screen that sent it, via `Bus.timing.painted(id)` |
 
 Plus per request: `ok` (`done` or `failed`) and `size`, an integer the
 handler may report (`ctx.size(n)`: photos flagged, pile members moved) so a
@@ -180,7 +180,7 @@ and window:
 
 - **the table**: one line per **span** (`ended_at − started_at`) and one per
   **hop** (`started_at(seq+1) − ended_at(seq)`), in order, plus **end to end**
-  (`ui_paint.ended_at − initiate.started_at`, or `reply.ended_at − …` when the
+  (`ui_paint.ended_at − send.started_at`, or `reply.ended_at − …` when the
   UI half is missing): count, median, p95, max, in ms. Percentiles by sorting
   the column (nearest-rank); at the sizes involved (≤ 100 k requests) that is
   instant. A negative gap is shown as it is (JW).
@@ -224,7 +224,7 @@ shown; the dev checks in ui-smoke get one row for the section.
 | `app/src-tauri/src/timing.rs` (new) | the collector thread (the bus sink and the `timing_report` Tauri command feed it), the two dev-store tables, `dev_timings`, `dev_timings_clear`, `dev_timings_export` commands, retention |
 | `crates/devtools/src/lib.rs` | the `commands` and `stamps` tables in the store's schema (the standalone server creates them too, so one schema) |
 | `app/src-tauri/src/devtools.rs`, `main.rs` | dev-mode flag into the collector's `AtomicBool`; register commands; start the thread |
-| `ui/bus.js` | `request(topic, payload, { initiated })` stamps `initiated_at`/`sent_at`; `settle()` stamps `ui_syncd_at` and, after the pending handler returns, `ui_handled_at`; `Bus.timing.painted(id)` stamps `ui_paint_started_at`/`ui_painted_at` over two frames and sends the UI's stamps with `invoke("timing_report", …)` |
+| `ui/bus.js` | `request(topic, payload, { initiated })` stamps `initiated_at`/`sent_at`; `settle()` stamps the ui_sync span's start and, after the pending handler returns, its end; `Bus.timing.painted(id)` stamps the ui_paint span's start and end over two frames and sends the UI's stamps with `invoke("timing_report", …)` |
 | `ui/library.js`, `ui/develop.js` | call `Bus.timing.painted(id)` after the repaint that answers a request they sent (pile drag, flag, develop.set) |
 | `ui/devboard.js`, `ui/index.html` | the section (N6): table, timeline, distribution, stacked view, controls |
 | `tools/ui-smoke/checks.js` | the dev-tab row for the section; `request` carries `initiated_at` |
