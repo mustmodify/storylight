@@ -181,6 +181,21 @@ CPU: one `-j 2` run already shows 96% load in bursts, so two will make the
 machine sluggish for JW while both are in rustc. Hence "see how that affects
 the machine".
 
+**Cold and warm** (JW, 2026-09-12, after the §2 measurements: "sounds like we
+should only run one if we think it's 'cold'"). A build is **warm** when the
+worktree's `target/` already holds compiled output for the current sources,
+so cargo rebuilds the touched crate and relinks: the measured warm run used
+17% of the cores on average. **Cold** is compiling from scratch: a new or
+freshly seeded worktree (our 11 crates, ~10 min), a changed `Cargo.lock` or
+toolchain, or a touched crate low in the dependency order (`bus`,
+`catalog`, `ingest`), which rebuilds everything above it; those runs hit
+100%. The rule: **the second place is for warm builds. Two cold builds never
+hold together.** The builder says which when taking the lease
+(`build_lease_add { cold: true|false }`; omitted counts as cold), and the
+queue admits a lease into the second place only if it or the current holder
+is warm (#556). The builder knows before running: did I just make the
+worktree, touch `Cargo.lock`, or edit a low crate?
+
 **Measuring a build** (JW's question). Yes: sample the machine while one
 build runs and keep the peaks. Windows has no `/usr/bin/time -v`, so a
 wrapper does it: `scripts/measure-build.ps1 -- <cargo command>` starts the
