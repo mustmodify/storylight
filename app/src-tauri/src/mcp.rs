@@ -1341,7 +1341,7 @@ fn update_frame(
     let reply = storylight_bus::bus().call(
         storylight_bus::Message::backend(
             crate::mutations::flag::TOPIC,
-            json!({ "paths": paths, "flag": flag, "actor": Actor::Assistant, "seq": seq.to_string() }),
+            json!({ "paths": paths, "flag": crate::mutations::flag::word_of_flag(flag), "actor": Actor::Assistant, "seq": seq.to_string() }),
         ),
         std::time::Duration::from_secs(30),
     )?;

@@ -17,14 +17,17 @@
 
 use serde_json::{json, Value};
 use storylight_bus::Message;
-use storylight_catalog::{ops, pathkey, Actor, Catalog, CatalogTx, Op, PileSnap};
+use storylight_catalog::{ops, pathkey, Actor, Catalog, CatalogTx, Op, PileKinds, PileSnap};
 
 use super::{flag, history};
 
 pub const TOPIC: &str = "pile.set";
-/// The fact: `{ "path": <collection>, "by": <message id>, "cause": "update" |
-/// "undo" | "redo" }`.
+/// The facts, one per kind of change to a collection's piles, each
+/// `{ "path": <collection>, "by": <message id>, "cause": "update" | "undo" |
+/// "redo" | "order", "uuids": [..] }`.
+pub const ADDED: &str = "pile.added";
 pub const CHANGED: &str = "pile.changed";
+pub const REMOVED: &str = "pile.removed";
 
 /// `read_piles` lives in the shell (it decorates piles with stored names), so
 /// the receiver is handed it rather than depending on `library_cmds`.
@@ -40,8 +43,9 @@ pub fn handle(
         Some(v) => Some(serde_json::from_value(v.clone()).map_err(|_| "images must be a list of filenames")?),
     };
     let actor = flag::actor_of(&msg.payload);
-    let new_uuid = update(cat, &msg.id, path, uuid, images.as_deref(), actor).map_err(|e| e.to_string())?;
-    publish_changed(path, &msg.id, "update");
+    let (new_uuid, kinds) =
+        update_with_kinds(cat, &msg.id, path, uuid, images.as_deref(), actor).map_err(|e| e.to_string())?;
+    publish(path, &msg.id, "update", &kinds);
     Ok(json!({ "uuid": new_uuid, "groupings": read_piles(cat, path)? }))
 }
 
@@ -68,11 +72,12 @@ pub fn handle_reset(
     let before = cat.transaction(|tx| all(tx)).map_err(|e| e.to_string())?;
     cat.reset_collection_structure(path, super::name::SCOPE).map_err(|e| e.to_string())?;
     let groupings = scan(cat, path, msg.payload.get("params"))?;
-    cat.transaction(|tx| {
+    let kinds = cat.transaction(|tx| {
         let after = all(tx)?;
         if before == after {
-            return Ok(());
+            return Ok(PileKinds::default());
         }
+        let kinds = kinds_of(&before, &after);
         let kept = before.iter().filter(|p| !p.draft).count();
         let (forward, inverse) = ops_of(&collection, &before, &after, Vec::new());
         history::record(
@@ -88,15 +93,49 @@ pub fn handle_reset(
             &forward,
             &inverse,
         )?;
-        Ok(())
+        Ok(kinds)
     })
     .map_err(|e| e.to_string())?;
-    publish_changed(path, &msg.id, "update");
+    publish(path, &msg.id, "update", &kinds);
     Ok(json!({ "groupings": groupings }))
 }
 
+/// The facts for a change to a collection's piles, one per kind that happened:
+/// `pile.added`, `pile.removed` and `pile.changed`, each
+/// `{ path, by, cause, uuids }`. A change that names no pile (a rename, a
+/// reorder) is a `pile.changed` with no uuids, so a screen always hears one.
+pub fn publish(path: &str, by: &str, cause: &str, kinds: &PileKinds) {
+    let say = |topic: &str, uuids: &[String]| {
+        crate::bus_bridge::publish(topic, json!({ "path": path, "by": by, "cause": cause, "uuids": uuids }));
+    };
+    if !kinds.added.is_empty() {
+        say(ADDED, &kinds.added);
+    }
+    if !kinds.removed.is_empty() {
+        say(REMOVED, &kinds.removed);
+    }
+    if !kinds.changed.is_empty() || (kinds.added.is_empty() && kinds.removed.is_empty()) {
+        say(CHANGED, &kinds.changed);
+    }
+}
+
+/// A change that names no pile in particular (a rename, a reorder).
 pub fn publish_changed(path: &str, by: &str, cause: &str) {
-    crate::bus_bridge::publish(CHANGED, json!({ "path": path, "by": by, "cause": cause }));
+    publish(path, by, cause, &PileKinds::default());
+}
+
+/// Which piles a change took from `before` to `after` added, changed or removed.
+pub fn kinds_of(before: &[PileSnap], after: &[PileSnap]) -> PileKinds {
+    let mut k = PileKinds::default();
+    for a in after {
+        match before.iter().find(|b| b.uuid == a.uuid) {
+            None => k.added.push(a.uuid.clone()),
+            Some(b) if b != a => k.changed.push(a.uuid.clone()),
+            Some(_) => {}
+        }
+    }
+    k.removed = before.iter().filter(|b| !after.iter().any(|a| a.uuid == b.uuid)).map(|b| b.uuid.clone()).collect();
+    k
 }
 
 /// Apply one membership edit and, unless the algorithm made it or it changed
@@ -110,6 +149,18 @@ pub fn update(
     images: Option<&[String]>,
     actor: Actor,
 ) -> anyhow::Result<Option<String>> {
+    update_with_kinds(cat, msg_id, path, uuid, images, actor).map(|(u, _)| u)
+}
+
+/// [`update`], and which piles the edit added, changed and removed.
+pub fn update_with_kinds(
+    cat: &Catalog,
+    msg_id: &str,
+    path: &str,
+    uuid: Option<&str>,
+    images: Option<&[String]>,
+    actor: Actor,
+) -> anyhow::Result<(Option<String>, PileKinds)> {
     let collection = pathkey::canon_keep_case(path);
     cat.transaction(|tx| {
         let coll = tx.collection_row(&collection)?;
@@ -128,8 +179,9 @@ pub fn update(
             }
         }
         let after = snaps(tx, &touched)?;
+        let kinds = kinds_of(&before, &after);
         if actor == Actor::Algorithm || before == after {
-            return Ok(result);
+            return Ok((result, kinds));
         }
         let label = label(&before, &after, uuid, images);
         let (forward, inverse) = ops_of(&collection, &before, &after, ungrouped);
@@ -139,7 +191,7 @@ pub fn update(
             &forward,
             &inverse,
         )?;
-        Ok(result)
+        Ok((result, kinds))
     })
 }
 
@@ -198,5 +250,62 @@ fn label(before: &[PileSnap], after: &[PileSnap], uuid: Option<&str>, images: Op
             }
         }
         (None, None) => "Edit piles".into(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn cat(tag: &str) -> Catalog {
+        let d = std::env::temp_dir().join(format!("storylight-pile-test-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        Catalog::open_at(&d.join("catalog.slcat"), None, None).unwrap().0
+    }
+
+    const COLL: &str = "e:/photography/shoot";
+
+    fn files(v: &[&str]) -> Vec<String> {
+        v.iter().map(|s| s.to_string()).collect()
+    }
+
+    /// An edit says which piles it added, changed and removed, so a screen
+    /// showing a pile can tell a new stack from a dissolved one.
+    #[test]
+    fn an_edit_reports_which_piles_it_added_changed_and_removed() {
+        let c = cat("kinds");
+        c.collection_add(COLL, "Shoot", "import").unwrap();
+        c.replace_draft_piles(
+            COLL,
+            &[
+                storylight_catalog::NewDraftPile { name: None, files: files(&["a.cr3", "b.cr3"]) },
+                storylight_catalog::NewDraftPile { name: None, files: files(&["c.cr3", "d.cr3"]) },
+            ],
+        )
+        .unwrap();
+        let piles = c.piles_of(COLL).unwrap();
+        let (x, y) = (piles[0].uuid.clone(), piles[1].uuid.clone());
+
+        // A new stack from one frame of each: it is added, both sources shrink.
+        let (new, k) = update_with_kinds(&c, "m1", COLL, None, Some(&files(&["a.cr3", "c.cr3"])), Actor::User).unwrap();
+        let new = new.unwrap();
+        assert_eq!(k.added, vec![new.clone()]);
+        let mut changed = k.changed.clone();
+        changed.sort();
+        let mut want = vec![x.clone(), y.clone()];
+        want.sort();
+        assert_eq!(changed, want, "the piles the frames came from changed");
+        assert!(k.removed.is_empty());
+
+        // Dissolving removes it.
+        let (_, k) = update_with_kinds(&c, "m2", COLL, Some(&new), None, Actor::User).unwrap();
+        assert_eq!(k.removed, vec![new]);
+        assert!(k.added.is_empty());
+
+        // Folding y's frames into x removes y (emptied) and changes x.
+        let (_, k) = update_with_kinds(&c, "m3", COLL, Some(&x), Some(&files(&["a.cr3", "b.cr3", "c.cr3", "d.cr3"])), Actor::User).unwrap();
+        assert_eq!(k.changed, vec![x]);
+        assert_eq!(k.removed, vec![y]);
     }
 }

@@ -22,7 +22,7 @@ mod migrate;
 pub mod ops;
 pub mod xmp;
 
-pub use ops::{Conflict, Fact, FlagChange, Op, PileName, PrevMsg};
+pub use ops::{Conflict, Fact, FlagChange, Op, PileKinds, PileName, PrevMsg};
 
 /// A nameable color label (JW requirement): the color is the swatch, the name
 /// is the meaning ("Good", "Come back to this"). Per-catalog; seeded from

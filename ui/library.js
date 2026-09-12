@@ -117,7 +117,7 @@ function openDecodeMenu(badge) {
     menu.remove();
     try {
       // The photo.flag.changed fact repaints it (see the Bus.on("photo.flag.changed") below).
-      await Bus.request("photo.flag.set", { paths: [full], flag: -1 });
+      await Bus.request("photo.flag.set", { paths: [full], flag: flagForRequest(-1) });
       slog(`flagged undecodable file as rejected: ${file}`);
       if (openCollection) renderCollectionLive(true);
     } catch (err) {
@@ -220,6 +220,12 @@ const KEYMAP = {
   back: ["Escape"],
   cover: ["c"],
 };
+/// How a flag value (1, -1, 0) is named in a `photo.flag.set` request: "pick",
+/// "reject", or null for none.
+function flagForRequest(n) {
+  return n === 1 ? "pick" : n === -1 ? "reject" : null;
+}
+
 // The compiled-in table above works from the first frame. The command registry
 // (Rust, `command_list`) is its source: when its reply arrives it overlays the
 // defaults and labels, then the user's own rebinds go back on top. If the call
@@ -635,8 +641,12 @@ const samePath = (a, b) =>
   String(a || "").replace(/\\/g, "/").toLowerCase() === String(b || "").replace(/\\/g, "/").toLowerCase();
 
 // Piles changed by anything else — an undo or redo (Ctrl+Z), or Claude — reload
-// the open collection from the catalog (a cheap read, no clustering).
-if (window.Bus) window.Bus.on("pile.changed", async (p) => {
+// the open collection from the catalog (a cheap read, no clustering). A change
+// to a collection's piles is announced as the kinds that happened: pile.added,
+// pile.removed, pile.changed (a rename or a reorder is a pile.changed naming no
+// pile). This screen repaints the same for all three; the topics are listed
+// out, not a "pile." prefix, which would also hear the pile.set request.
+async function onPileFact(p) {
   if (!p || !openCollection || !samePath(p.path, openCollection.path)) return;
   if ((p.cause === "update" || p.cause === "order") && pileRequestsInFlight > 0) return;
   try {
@@ -647,7 +657,8 @@ if (window.Bus) window.Bus.on("pile.changed", async (p) => {
   } catch (e) {
     slog(`reload after pile change failed: ${e}`, "error");
   }
-});
+}
+if (window.Bus) for (const topic of ["pile.added", "pile.changed", "pile.removed"]) window.Bus.on(topic, onPileFact);
 
 // A cover change from anywhere (an undo, Claude) — keep the in-memory copies
 // in step; the tiles themselves refetch whenever Home / the library root open.
@@ -2495,7 +2506,7 @@ async function applyFlag(flag) {
   // A request, not a call: the flag receiver applies it and records it for
   // undo. The optimistic paint above is what you see; the receiver's
   // photo.flag.changed fact confirms it.
-  Bus.request("photo.flag.set", { paths, flag }).catch((e) => slog(`flag set failed: ${e}`, "error"));
+  Bus.request("photo.flag.set", { paths, flag: flagForRequest(flag) }).catch((e) => slog(`flag set failed: ${e}`, "error"));
 }
 
 // --- auto-advance culling (#83) -------------------------------------------
@@ -2584,7 +2595,7 @@ async function applyGridFlag(flag, keys) {
   paintGridFlags();
   applyFlagFilter();
   slog(`flag ${flag === 1 ? "pick" : flag === -1 ? "reject" : "clear"}: ${paths.length} frame${paths.length === 1 ? "" : "s"} (grid)`);
-  Bus.request("photo.flag.set", { paths, flag }).catch((e) => slog(`grid flag set failed: ${e}`, "error"));
+  Bus.request("photo.flag.set", { paths, flag: flagForRequest(flag) }).catch((e) => slog(`grid flag set failed: ${e}`, "error"));
 }
 
 // Every flag change, whoever made it — this screen, Claude over MCP, an undo or
@@ -2809,7 +2820,7 @@ window.addEventListener("keydown", (e) => {
   else flagMap[path.toLowerCase()] = flag;
   paintDevelopFlag();
   slog(`flag ${act} in Develop: ${path.split(/[\\/]/).pop()}`);
-  Bus.request("photo.flag.set", { paths: [path], flag }).catch((err) => slog(`flag set failed: ${err}`, "error"));
+  Bus.request("photo.flag.set", { paths: [path], flag: flagForRequest(flag) }).catch((err) => slog(`flag set failed: ${err}`, "error"));
 });
 
 /// A photo outside the open collection (a Home filler) has no entry in flagMap

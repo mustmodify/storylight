@@ -1,6 +1,6 @@
 //! `photo.flag.set` — set or clear the pick/reject flag on photos.
 //!
-//! Request payload: `{ "paths": [..], "flag": 1 | -1 | 0, "actor"?: "user" |
+//! Request payload: `{ "paths": [..], "flag": "pick" | "reject" | null, "actor"?: "user" |
 //! "assistant", "seq"?: "<guid>" }`. The reply lists what actually changed.
 //! Every flag change, whatever caused it (this request, an undo, a redo),
 //! publishes [`CHANGED`] so any screen showing those photos repaints.
@@ -20,18 +20,33 @@ pub const FIELD: &str = storylight_catalog::ops::FLAG;
 /// One photo's flag change. `path` is canonical (the UI's flag-map key).
 pub use storylight_catalog::FlagChange as Change;
 
+/// The request's `flag`: `"pick"`, `"reject"`, or `null` to clear. Nothing else:
+/// a missing or misspelt flag is an error, never a silent clear.
+pub fn flag_of_word(v: Option<&Value>) -> Result<i8, String> {
+    match v {
+        Some(Value::String(s)) if s == "pick" => Ok(1),
+        Some(Value::String(s)) if s == "reject" => Ok(-1),
+        Some(Value::Null) => Ok(0),
+        _ => Err("flag is required: \"pick\", \"reject\" or null (clear)".into()),
+    }
+}
+
+/// The word for a flag value, as a request carries it.
+pub fn word_of_flag(f: i8) -> Value {
+    match f {
+        1 => json!("pick"),
+        -1 => json!("reject"),
+        _ => Value::Null,
+    }
+}
+
 pub fn handle(cat: &Catalog, msg: &Message) -> Result<Value, String> {
     let paths: Vec<String> = msg
         .payload
         .get("paths")
         .and_then(|v| serde_json::from_value(v.clone()).ok())
         .ok_or("paths is required (a list of photo paths)")?;
-    let flag = msg
-        .payload
-        .get("flag")
-        .and_then(Value::as_i64)
-        .ok_or("flag is required (1 pick, -1 reject, 0 clear)")?
-        .clamp(-1, 1) as i8;
+    let flag = flag_of_word(msg.payload.get("flag"))?;
     let actor = actor_of(&msg.payload);
     let seq = SeqId::or_new(msg.payload.get("seq").and_then(Value::as_str).and_then(SeqId::parse));
 
@@ -44,7 +59,7 @@ pub fn handle(cat: &Catalog, msg: &Message) -> Result<Value, String> {
     if ms > 20.0 {
         crate::applog::perf("photo.flag.set", ms, 20.0);
     }
-    Ok(json!({ "changes": changes, "count": changes.len(), "flag": flag, "actor": actor, "seq": seq.to_string() }))
+    Ok(json!({ "changes": changes, "count": changes.len(), "flag": word_of_flag(flag), "actor": actor, "seq": seq.to_string() }))
 }
 
 /// Apply the flag to every path that doesn't already have it, in one
@@ -126,4 +141,25 @@ pub fn actor_name(actor: Actor) -> String {
         .ok()
         .and_then(|v| v.as_str().map(str::to_string))
         .unwrap_or_else(|| "user".into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The request names the flag in words, with null for none; a number or a
+    /// missing flag is refused rather than read as a clear.
+    #[test]
+    fn the_flag_is_pick_reject_or_null_and_nothing_else() {
+        assert_eq!(flag_of_word(Some(&json!("pick"))), Ok(1));
+        assert_eq!(flag_of_word(Some(&json!("reject"))), Ok(-1));
+        assert_eq!(flag_of_word(Some(&Value::Null)), Ok(0));
+        for bad in [json!(1), json!(-1), json!(0), json!("clear"), json!("Pick"), json!("")] {
+            assert!(flag_of_word(Some(&bad)).is_err(), "{bad} must be refused");
+        }
+        assert!(flag_of_word(None).is_err(), "a missing flag must not clear");
+        for f in [1, -1, 0] {
+            assert_eq!(flag_of_word(Some(&word_of_flag(f))), Ok(f));
+        }
+    }
 }

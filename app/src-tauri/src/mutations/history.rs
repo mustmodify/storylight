@@ -66,8 +66,8 @@ pub fn handle(cat: &Catalog, msg: &Message, redo: bool) -> Result<Value, String>
                         flag::publish_changed(changes, &msg.id, actor);
                         reply["changes"] = json!(changes);
                     }
-                    Fact::Piles { collection } => {
-                        pile::publish_changed(collection, &msg.id, cause);
+                    Fact::Piles { collection, kinds } => {
+                        pile::publish(collection, &msg.id, cause, kinds);
                         reply["collection"] = json!(collection);
                     }
                     Fact::Develop { path, edit } => {

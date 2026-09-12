@@ -110,13 +110,39 @@ pub struct FlagChange {
     pub after: i8,
 }
 
+/// Which piles an Op added, changed or removed (uuids). A rename or a reorder
+/// names none: the collection's piles changed, but not which.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PileKinds {
+    pub added: Vec<String>,
+    pub changed: Vec<String>,
+    pub removed: Vec<String>,
+}
+
+impl PileKinds {
+    fn merge(&mut self, other: PileKinds) {
+        for (mine, theirs) in [
+            (&mut self.added, other.added),
+            (&mut self.changed, other.changed),
+            (&mut self.removed, other.removed),
+        ] {
+            for u in theirs {
+                if !mine.contains(&u) {
+                    mine.push(u);
+                }
+            }
+        }
+    }
+}
+
 /// Something that is now true because an Op applied.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Fact {
     /// Flags, before → after.
     Flags(Vec<FlagChange>),
-    /// The piles (or their order or names) of this collection.
-    Piles { collection: String },
+    /// The piles (or their order or names) of this collection, and which of
+    /// them were added, changed or removed.
+    Piles { collection: String, kinds: PileKinds },
     /// This collection's pinned cover, now `cover`.
     Cover { collection: String, cover: Option<String> },
     /// This photo's whole develop edit, now `edit`.
@@ -373,11 +399,16 @@ impl Op {
             .collect();
         let mut flags: Vec<FlagChange> = Vec::new();
         let mut out: Vec<Fact> = Vec::new();
-        let piles_of = |out: &mut Vec<Fact>, c: &str| {
-            let f = Fact::Piles { collection: c.to_string() };
-            if !out.contains(&f) {
-                out.push(f);
+        let piles_of = |out: &mut Vec<Fact>, c: &str, k: PileKinds| {
+            for f in out.iter_mut() {
+                if let Fact::Piles { collection, kinds } = f {
+                    if collection == c {
+                        kinds.merge(k);
+                        return;
+                    }
+                }
             }
+            out.push(Fact::Piles { collection: c.to_string(), kinds: k });
         };
         let mut flags_at: Option<usize> = None;
         for op in self.flat() {
@@ -391,9 +422,33 @@ impl Op {
                 }
                 Op::SetName { key, .. } => {
                     let dir = key.rsplit_once('|').map(|(d, _)| d).unwrap_or("");
-                    piles_of(&mut out, dir);
+                    piles_of(&mut out, dir, PileKinds::default());
                 }
-                Op::SetPiles { collection, .. } | Op::SetOrder { collection, .. } => piles_of(&mut out, collection),
+                Op::SetOrder { collection, .. } => piles_of(&mut out, collection, PileKinds::default()),
+                Op::SetPiles { collection, piles, remove, .. } => {
+                    // `back` is the inverse of what this applied: its `remove`
+                    // lists the piles that did not exist before, and its
+                    // `piles` the ones that did.
+                    let (existed, created): (Vec<&str>, Vec<&str>) = match back.flat().into_iter().find_map(|o| match o {
+                        Op::SetPiles { collection: c, piles, remove, .. } if pathkey::canon(c) == pathkey::canon(collection) => {
+                            Some((piles.iter().map(|p| p.uuid.as_str()).collect(), remove.iter().map(String::as_str).collect()))
+                        }
+                        _ => None,
+                    }) {
+                        Some(x) => x,
+                        None => (Vec::new(), Vec::new()),
+                    };
+                    let kinds = PileKinds {
+                        added: created.iter().map(|u| u.to_string()).collect(),
+                        changed: piles
+                            .iter()
+                            .filter(|p| !created.contains(&p.uuid.as_str()))
+                            .map(|p| p.uuid.clone())
+                            .collect(),
+                        removed: remove.iter().filter(|u| existed.contains(&u.as_str())).cloned().collect(),
+                    };
+                    piles_of(&mut out, collection, kinds);
+                }
                 Op::SetCover { collection, cover } => {
                     out.push(Fact::Cover { collection: collection.clone(), cover: cover.clone() })
                 }
@@ -626,6 +681,54 @@ mod tests {
         assert!(flags(&[(A, 1), (B, 1)]).same_effect(&flags(&[(B, 1), (A, 1)])), "a batch compares by target");
         assert!(!flags(&[(A, 1), (B, 1)]).same_effect(&flags(&[(A, 1), (B, -1)])));
         assert!(!flags(&[(A, 1)]).same_effect(&Op::SetCover { collection: COLL.into(), cover: None }));
+    }
+
+    /// A pile fact says which piles came, changed and went, not only that
+    /// something did, so a screen can tell a rename from a dissolve.
+    #[test]
+    fn a_pile_op_says_which_piles_were_added_changed_and_removed() {
+        let c = with_piles("pile-kinds");
+        let facts = |op: &Op| {
+            c.transaction(|tx| {
+                let back = op.apply(tx, &by())?;
+                op.facts(&back, tx)
+            })
+            .unwrap()
+        };
+        let kinds_of = |f: Vec<Fact>| match f.into_iter().next() {
+            Some(Fact::Piles { kinds, .. }) => kinds,
+            other => panic!("expected a pile fact, got {other:?}"),
+        };
+        let snap = |u: &str, files: &[&str]| PileSnap {
+            uuid: u.into(),
+            name: None,
+            draft: false,
+            files: files.iter().map(|s| s.to_string()).collect(),
+        };
+        // p1 shrinks to {a}, a new p2 takes {b, c}.
+        let k = kinds_of(facts(&Op::SetPiles {
+            collection: COLL.into(),
+            piles: vec![snap("p1", &["a.cr3"]), snap("p2", &["b.cr3", "c.cr3"])],
+            remove: vec![],
+            ungroup: vec![],
+        }));
+        assert_eq!((k.added, k.changed, k.removed), (vec!["p2".to_string()], vec!["p1".to_string()], vec![]));
+        // p1 goes; "p9" never existed, so it is not reported as removed.
+        let k = kinds_of(facts(&Op::SetPiles {
+            collection: COLL.into(),
+            piles: vec![],
+            remove: vec!["p1".into(), "p9".into()],
+            ungroup: vec![],
+        }));
+        assert_eq!((k.added, k.changed, k.removed), (vec![], vec![], vec!["p1".to_string()]));
+        // A rename names no pile: the collection's piles changed, not which.
+        let k = kinds_of(facts(&Op::SetName {
+            scope: "grouping".into(),
+            key: "c:/shoot|b.cr3".into(),
+            name: Some("x".into()),
+            pile: None,
+        }));
+        assert_eq!(k, PileKinds::default());
     }
 
     /// A pile edit made, the catalog closed and reopened, the pile untouched:
