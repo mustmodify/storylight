@@ -1445,3 +1445,206 @@ rules. Each says what reversing it takes.
   `catch_unwind` cannot catch. 1 GiB holds a 45 MP 16-bit TIFF (360 MB) with
   room to spare. Reverse: change `Viewport::MAX_DECODE_BYTES`
   (`crates/pipeline/src/lib.rs`); the half-again is in `open_decoder`.
+
+## 2026-09-12 - import: size and header at once, the verify as a background job (todos 2, for JW)
+
+Todo #558, the backend half. JW's words: verify by size and header at once
+during the import; the full re-read becomes a setting that runs after the
+import as a background job. The calls below are the builder's, except the one
+marked DECIDED (JW has ruled) and the one marked OPEN, which is JW's to rule:
+the code does what is said there until he does.
+
+- **The header check accepts what it cannot judge.** A movie (mp4, mov) may
+  begin with any box whose 4-byte type is printable ASCII and whose size fits
+  (`ftyp`, `wide`, `free`, `uuid`, `junk`, ...); a zeroed or garbage header is
+  refused. Only a CR3 must begin with `ftyp` (the plan said `ftyp` for all
+  three). A `3fr` or `iiq` is checked for its byte-order mark only; an `rw2`
+  for its magic and that its first IFD offset is inside the file. The other
+  TIFF-based raws and tif have the header and the first IFD checked (its
+  offset, and its entry table inside the file); from the second IFD on, a
+  pointer or table that leaves the file ends the walk and the file is
+  accepted, though a chain that loops back is still refused. Why: a valid
+  photo refused is worse than a damaged one missed; some readers tolerate a
+  bad later pointer; a copy cut short is already caught by the size check, and
+  a source cut short is the card file's own problem (DECIDED, next bullet); and
+  most of these formats have no sample in the library to prove a stricter
+  rule. Run read-only over all 31,985 files of the library on E:
+  (`cargo run -p storylight-ingest --example copycheck_sweep -- E:/Photography
+  100000`, 2026-09-12), with the rules above:
+
+  | extension | files | checked | refused |
+  |---|---|---|---|
+  | cr3 | 18,433 | 18,433 | 5 |
+  | cr2 | 3,353 | 3,353 | 0 |
+  | jpg | 1,972 | 1,972 | 0 |
+  | dng | 153 | 153 | 0 |
+  | mov | 13 | 13 | 0 |
+  | mp4 | 11 | 11 | 0 |
+  | no header rule (xmp 5,983, on1 2,062, and one each of onphoto, ctg, txt, 735, 736) | 8,050 | 8,050 | 0 |
+
+  The five refused CR3s: `_card-backup-2026-08-29\101CANON\_T1A8573.CR3` (a
+  zeroed header) and, in `_check-for-originals`, `_T1A1179.CR3`,
+  `_T1A1194.CR3`, `_T1A1239.CR3` and `_T1A1251.CR3` (each has a box that claims
+  more bytes than the file holds: cut short). **No real file exists in the
+  library for these extensions, so their rules are tested on built samples
+  only:** nef, nrw, arw, srf, sr2, srw, pef, tif, tiff, 3fr, iiq, orf, rw2,
+  raf, jpeg (only `.jpg` occurs), png and avi. All 24 real movies pass, and
+  the old list of seven first boxes accepted them too, so the uuid-first mp4
+  and the later-IFD cases are tested on built samples only. Reverse: the match
+  arms and `check_bmff` / `check_tiff` in `crates/ingest/src/copycheck.rs`.
+- **DECIDED by JW (item 106, 2026-09-12, option b; his words: "Interesting.
+  Sure."): a card file that is itself broken (0 bytes, or the last frame cut
+  short when the card was pulled early or the battery died) is copied exactly
+  as it is, and shown as a warning.** The rest of the event stays verified and
+  Delete from card still works. The question was (a) refuse such a file, which
+  traps the event in "Finish import" (`importUnfinished` in `ui/main.js`: fewer
+  files recorded than the event holds, so it can never succeed) and withholds
+  Delete from card for every other file in it, or (b) copy it faithfully and
+  warn. Built (b), in `import_group_via` (`crates/ingest/src/lib.rs`): when a
+  staged copy has the right length and fails the header rule
+  (`copycheck::CopyFault::Header`), the card's own file is read, read-only, with
+  `copycheck::check_header`; if it fails with the same reason text, the copy is
+  published as it is, its hash is kept in `copied_files` (so the verify hashes
+  it like any fresh copy) and it is named in the new `ImportOutcome.warnings`,
+  one sentence per file: the file, and what is wrong with the card's own copy.
+  It counts in `copied`, is never in `failures` and does not stop `verified`,
+  so the record verifies by the usual rule, Finish import has nothing left to
+  copy, and Delete from card is offered. The delete itself is unchanged
+  (`delete_verified_from_card` still removes a card file only once a file with
+  its size and blake3 is found at the destination; tested for a warned file).
+  Still failures: a wrong size (`CopyFault::Size`), a copy whose header fails
+  while the card's file passes (the copy is damaged), and a copy whose header
+  fails differently from the card file's. Tests in `crates/ingest/src/lib.rs`:
+  `a_broken_card_file_is_copied_as_it_is_and_warned_about`,
+  `a_broken_card_file_whose_copy_is_damaged_further_is_still_a_failure`,
+  `a_warned_file_is_deleted_from_the_card_only_after_its_copy_hashes_identical`;
+  in `app/src-tauri/src/ingest_cmds.rs`:
+  `a_broken_card_file_is_warned_about_and_the_event_still_verifies`. What stays:
+  the header rule runs only on a fresh copy, never on a file found already at
+  the destination (that one had both sides hashed whole, so no warning is
+  raised for it on a second import), and the broken file now sits in the
+  library folder at its own name, as it does on the card. Not built here: the
+  on-screen show of `warnings` on the done card, which is the UI half's.
+  Whether broken card files really occur is not shown: the 5 broken CR3s of the
+  sweep above were found in the library, not on a card (one in a `_card-backup`
+  folder, four in `_check-for-originals`), and the four cut-short ones could be
+  leftovers of the old aborted-copy bug (the 110 empty `_T1A83xx.CR3` stubs
+  that the `copy_to_temp` doc comment names). Reverse (a): in `import_group_via`
+  drop the `Err(copycheck::CopyFault::Header(why)) if ...` arm of the
+  `copycheck::check_copy` match, so a header fault is a failure again, remove
+  `ImportOutcome.warnings` and `copycheck::check_header`, turn the three
+  crate tests above into the failure each expects (the first used to be
+  `a_zero_byte_card_file_fails_the_header_check`), and word the failure so the
+  done card says the card's own file is broken and stop `importUnfinished`
+  offering "Finish import" for it.
+- **OPEN, for JW: with the setting off, an import that finds every file
+  already there is verified, and offers Delete from card.** The rule is
+  `verified: failures.is_empty() && fresh_read` in `import_group_via`, where
+  `fresh_read` is true when no file was freshly copied, or when `verify` ran
+  and hashed at least one of the fresh copies. Why: a file found at the destination had both sides
+  hashed during the import (`slot_status`), so it needs no verify of its own,
+  and that does not depend on the setting. The old rule
+  (`verify && all_verified && failures.is_empty()`) was never true with the
+  setting off, so this widens when Delete from card is offered: with the
+  setting off, re-importing an event whose files are all there offers it
+  (fresh copies stay unverified, so a first import with the setting off does
+  not). It changes only WHEN Delete from card is offered, never what gets
+  deleted: the delete itself (`ingest_delete_from_card`, which calls
+  `delete_verified_from_card`) hashes every card file again against its copy
+  (size and blake3, `slot_status` Match) before removing it, and keeps any
+  file that has no copy at the destination. Please confirm. Reverse: in
+  `finish_import` (`app/src-tauri/src/ingest_cmds.rs`) store
+  `outcome.verified && verify_after_copy`, add a setting-off case with every
+  file found there to `verify_tests` in that file, and leave the crate's rule
+  alone: the app passes `verify = false` to `import_group` always, so putting
+  `verify` into the rule would leave every app import unverified.
+- **A copy that fails the verify is reported, never moved or deleted** (the
+  background job, and `import_group(verify: true)`). The visible badge and the
+  re-copy offer are landing b. Until then the record stays unverified, the log
+  names the files, and `ingest://verified` carries them.
+- **A fresh copy that is gone when the verify reaches it is not a bad copy.**
+  `verify_copies` lists it in `VerifyReport.moved` (not in `bad`); it is not
+  checked, does not fail the verify, and does not keep the record from being
+  marked verified as long as at least one copy was checked. The log says
+  "moved or removed since the copy, not checked", and `ingest://verified`
+  carries `moved`. A copy that is there and differs, or cannot be read, is
+  still bad. When every copy is gone (the library drive unplugged, the folder
+  renamed, the whole event moved) nothing was read, so `checked` is 0 and the
+  record stays unverified: a verified badge would claim a read that did not
+  happen (`may_mark_verified` and `import_group_via` both require a copy
+  hashed). Why: the job can wait a long time
+  at red, and the import-flow plan invites working in the collection at once,
+  so Move to new collection (which removes its sources) or recycling an
+  undecodable file can land in the window, and one such move would leave the
+  whole event unverified, with a log that says the copies "are not what came
+  off the card" for a file that is not there. It is safe because
+  `delete_verified_from_card` hashes every card file against its copy again
+  and keeps any file with no copy at the destination. Reverse: return
+  `Verdict::Bad` for a missing file in `verify_copy`
+  (`crates/ingest/src/lib.rs`); to mark a verify that read nothing, drop
+  `report.checked > 0` from `may_mark_verified`
+  (`app/src-tauri/src/ingest_cmds.rs`) and `fresh_read` from the rule in
+  `import_group_via`.
+- **`bytes_verified` counts only bytes whose hash was compared:** a file found
+  already at the destination (both sides hashed) and, with `verify`, each
+  fresh copy as the verify pass reaches it. The size-and-header check adds
+  nothing; a fresh copy shows as copied (`bytes_done`). The app imports with
+  `verify = false`, so the Import screen's "verified X of Y" covers only files
+  found already there until the background job reports. Why: audit IMP-15
+  (the second bar and "verified X of Y" claimed a verification that had not
+  happened). Reverse: add `shot.size` to `bytes_verified` in the
+  `Ok(Some(fresh))` arm of `import_group_via`.
+- **The verify job also runs when other files of the import failed,** and then
+  never marks the record verified (`VerifyJob.had_failures`); it still logs and
+  reports a bad copy. Why: the todo's step 3 makes no exception for failures,
+  and an event with one failed file would otherwise never get its other copies
+  hashed in the background. Reverse: add `&& outcome.failures.is_empty()` to
+  the job condition in `finish_import` (`app/src-tauri/src/ingest_cmds.rs`).
+- **The verify marks the record with one conditional UPDATE,**
+  `Catalog::import_mark_verified(key, destination, imported_at)`: it sets
+  `verified=1` where the key, destination and finish time still match, the
+  finish time is not empty and the flag is not already set, and says whether a
+  row changed. Why: the verify holds no import key, so reading the row and
+  writing all of it back could lose a write that landed in between (an extra
+  copy's, a new import's `started` write) or lose the mark itself. What stays:
+  the finish time is a text stamp to the second, so two imports of one event to
+  one destination that finish in the same second look like the same record to
+  it; an extra copy's `finish_import` and `ingest_relink` are still a read and
+  a whole-row write. Reverse: read with `import_get`, test the record in the
+  app and `import_put` it, as the first version did.
+- **The `verify` job is an `Io` chore,** as the plan said, so like the other
+  chores it waits while the storage score or the memory score is red, and the
+  record stays unverified until that clears. The storage score is the free
+  space of the drive the catalog and caches live on (`health::init`'s working
+  path in `main.rs`), not of the library drive the verify reads, and reading a
+  file needs no free space, so a nearly full catalog drive holds the verify up
+  for no reason. Reverse: pass another `Resource` or `Class` in
+  `start_verify` (`app/src-tauri/src/ingest_cmds.rs`).
+- **The verify hashes on a thread of its own at the lowest OS priority.**
+  `start_verify` hashes through `verify_job_copies`, which runs
+  `ing::verify_copies` through `on_lowest_priority_thread`
+  (`app/src-tauri/src/ingest_cmds.rs`): a plain `std::thread::scope` thread
+  whose first act is `storylight_library::lowest_current_thread_priority()`
+  (made `pub` for this; it was `pub(crate)`), the call the library's chore
+  pools make for their workers. Why: the Verify setting's help text says the
+  re-read "runs in the background at low priority", and on an 86 GB shoot it is
+  minutes of single-core blake3, which on the tokio blocking-pool thread at
+  normal priority would compete with the user culling; every other chore
+  already runs on the library's lowest-priority pools. The lowering ends with
+  the thread, so no pooled blocking thread is left lowered. It lowers CPU
+  scheduling only, as for the other chores: the disk reads keep normal I/O
+  priority. Windows only; elsewhere the call does nothing. The test
+  `the_verify_chore_hashes_every_file_on_a_thread_of_its_own_at_the_lowest_priority`
+  calls `verify_job_copies` and sees each file hashed on a thread that is not
+  the caller's, at the lowest priority. Reverse: call `ing::verify_copies`
+  directly in `verify_job_copies` (that test then fails) and make
+  `lowest_current_thread_priority` `pub(crate)` again.
+- **New public names, for JW to confirm** (he has already named the setting,
+  `verify_after_copy`, and the on-screen words, "verifying file"): the module
+  `copycheck` with `check_copy`, `check_header` and `CopyFault`; `CopiedFile`;
+  `ImportOutcome.copied_files` and `ImportOutcome.warnings`; `VerifyReport` (`checked`, `bad`, `moved`), `BadCopy` and `verify_copies`;
+  `Catalog::import_mark_verified`; the event `ingest://verified` (`key`,
+  `destination`, `ok`, `checked`, `bad`, `moved`); the task kind `verify`, with
+  the label "Verifying <event>". Reverse: rename them in `crates/ingest`,
+  `crates/catalog`, `app/src-tauri/src/ingest_cmds.rs` and the docs that name
+  them (@docs/app.md, @docs/architecture/ingest.md).

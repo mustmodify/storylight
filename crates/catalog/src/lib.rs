@@ -2160,6 +2160,21 @@ impl Catalog {
         Ok(())
     }
 
+    /// Mark an import verified: one conditional UPDATE, with no read first, so
+    /// only the flag is written and a field another writer changed meanwhile
+    /// (an extra copy, the count) is left as it is. It marks the record only if
+    /// it is still the one the verify began with: the same event, destination
+    /// and finish time, finished (an unfinished record has an empty one) and not
+    /// already verified. True when a row changed.
+    pub fn import_mark_verified(&self, key: &str, destination: &str, imported_at: &str) -> Result<bool> {
+        let changed = self.writer().execute(
+            "UPDATE imports SET verified=1
+             WHERE key=?1 AND destination=?2 AND imported_at=?3 AND imported_at<>'' AND verified=0",
+            params![key, destination, imported_at],
+        )?;
+        Ok(changed > 0)
+    }
+
     // ------------------------------------------------------------------ names
 
     pub fn names(&self, scope: &str) -> Result<BTreeMap<String, String>> {

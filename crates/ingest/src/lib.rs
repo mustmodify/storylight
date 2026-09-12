@@ -4,6 +4,7 @@
 //! names, import history) lives app-side, keyed by volume + group anchor.
 
 pub mod capture;
+pub mod copycheck;
 pub mod localdata;
 pub mod pathkey;
 
@@ -710,8 +711,13 @@ fn store_thumb(key: &str, bytes: &[u8]) {
 #[derive(Serialize, Clone, Debug)]
 pub struct ImportProgress {
     pub key: String,
-    /// "copy" or "verify" — copying and verifying interleave per file (the data
-    /// is still in cache right after the write), so both bars advance together.
+    /// "copy" while a file is copied and its size and header checked; "verify"
+    /// while a file already at the destination is compared with the source, and
+    /// per file in the verify pass that follows the last copy (when `verify`);
+    /// "done" at the end. `bytes_done` is what has been copied (or found);
+    /// `bytes_verified` counts only bytes whose hash has been compared: a file
+    /// found already there, and, with `verify`, each fresh copy as the verify
+    /// pass reaches it. The size-and-header check adds nothing to it.
     pub phase: String,
     pub done: usize,
     pub total: usize,
@@ -728,20 +734,69 @@ pub struct ImportOutcome {
     pub skipped: usize,
     pub verified: bool,
     pub failures: Vec<String>,
+    /// Files copied exactly as they are although the file on the card is itself
+    /// broken (0 bytes, or cut short because the card was pulled or the battery
+    /// died): one sentence each, naming the file and what is wrong with the
+    /// card's own copy. Not failures: such a file is in `copied`, in
+    /// `copied_files`, and does not keep `verified` from being true.
+    pub warnings: Vec<String>,
+    /// The files this run copied (not the ones found already there), with the
+    /// hash taken as their bytes came off the source: what [`verify_copies`]
+    /// checks later.
+    #[serde(skip)]
+    pub copied_files: Vec<CopiedFile>,
 }
 
-/// Copy a group's files to `dest_dir`, preserving modification times, verifying
-/// each by content hash. Never touches the source. `pace` is called before
-/// each file; the app uses it to slow an import while the machine is under
-/// pressure (it may sleep).
+/// One file this import freshly copied.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CopiedFile {
+    /// The file's name on the source.
+    pub name: String,
+    /// Where it was published (a full path; may carry a numbered name).
+    pub dest: String,
+    pub size: u64,
+    /// blake3 of the bytes read from the source, as hex.
+    pub hash: String,
+}
+
+/// Copy a group's files to `dest_dir`, preserving modification times. Never
+/// touches the source. Each copy is hashed as it streams off the source, and its
+/// size and header are checked before it is published ([`copycheck`]); a copy
+/// that fails is a failure, unless its header fails exactly as the card's own
+/// file's does (a file of 0 bytes, or cut short), when it is published as it is
+/// and named in `warnings`. `verify` also runs [`verify_copies`] on the fresh copies before returning; a
+/// run without it leaves them in `copied_files` for the caller to verify, and
+/// they count as verified only once they have been. A copy that fails
+/// [`verify_copies`] is reported in `failures`, not moved or deleted. `pace` is
+/// called before each file; the app uses it to slow an import while the machine
+/// is under pressure (it may sleep).
 pub fn import_group<F: FnMut(ImportProgress), P: FnMut()>(
+    key: &str,
+    shots: &[Shot],
+    dest_dir: &Path,
+    verify: bool,
+    on_progress: F,
+    pace: P,
+) -> Result<ImportOutcome> {
+    import_group_via(key, shots, dest_dir, verify, on_progress, pace, copy_to_temp)
+}
+
+/// [`import_group`] with the staging step passed in, so a test can make a copy
+/// go wrong between the write and the check.
+fn import_group_via<F, P, S>(
     key: &str,
     shots: &[Shot],
     dest_dir: &Path,
     verify: bool,
     mut on_progress: F,
     mut pace: P,
-) -> Result<ImportOutcome> {
+    stage: S,
+) -> Result<ImportOutcome>
+where
+    F: FnMut(ImportProgress),
+    P: FnMut(),
+    S: Fn(&Path, &Path) -> Result<(PathBuf, blake3::Hash, u64)>,
+{
     fs::create_dir_all(dest_dir)
         .with_context(|| format!("cannot create {}", dest_dir.display()))?;
     sweep_stale_temps(dest_dir);
@@ -752,7 +807,8 @@ pub fn import_group<F: FnMut(ImportProgress), P: FnMut()>(
     let mut copied = 0usize;
     let mut skipped = 0usize;
     let mut failures = Vec::new();
-    let mut all_verified = true;
+    let mut warnings = Vec::new();
+    let mut copied_files: Vec<CopiedFile> = Vec::new();
 
     let total = shots.len();
     let plan = plan_slots(shots, dest_dir, |shot| {
@@ -790,13 +846,15 @@ pub fn import_group<F: FnMut(ImportProgress), P: FnMut()>(
         let mut slot = match &plan[i] {
             Ok(n) => *n,
             Err(e) => {
-                all_verified = false;
                 failures.push(format!("{}: {e}", shot.filename));
                 bytes_done += shot.size;
                 continue;
             }
         };
         let mut src_hash: Option<blake3::Hash> = None;
+        let ext = ext_of(Path::new(&shot.filename)).unwrap_or_default();
+        // Set while the copy that is about to be published is of a broken card file.
+        let mut warning: Option<String> = None;
 
         // Publish at the planned slot, but look again right before writing:
         // another import into this folder may have taken the name since the
@@ -809,7 +867,7 @@ pub fn import_group<F: FnMut(ImportProgress), P: FnMut()>(
             }
             let dest = dest_dir.join(slot_name(&shot.filename, slot));
             match slot_status(src, shot.size, &mut src_hash, &dest) {
-                Slot::Match => break Ok(false),
+                Slot::Match => break Ok(None),
                 Slot::Diff => {
                     slot += 1;
                     races = 0;
@@ -826,29 +884,37 @@ pub fn import_group<F: FnMut(ImportProgress), P: FnMut()>(
                 }
                 Slot::Free => {}
             }
-            match copy_to_temp(src, &dest) {
-                Ok((tmp, copied_hash)) => {
-                    // When verifying, read the temp back and confirm it matches
-                    // the bytes we streamed *before* publishing it at its real
-                    // name, so a file that ever appears at `dest` is a complete
-                    // and verified copy. Unverified imports skip the read-back
-                    // but still publish only a fully-written temp.
-                    if verify {
-                        emit("verify", i, bytes_done, bytes_verified, &shot.filename, &mut on_progress);
-                        match hash_file(&tmp) {
-                            Ok(h) if h == copied_hash => {}
-                            Ok(_) => {
-                                let _ = fs::remove_file(&tmp);
-                                break Err("verification mismatch".to_string());
-                            }
-                            Err(e) => {
-                                let _ = fs::remove_file(&tmp);
-                                break Err(e.to_string());
-                            }
+            match stage(src, &dest) {
+                Ok((tmp, copied_hash, len)) => {
+                    // Check the staged copy's size and header *before*
+                    // publishing it at its real name, so a copy cut short or
+                    // with a broken header never appears at `dest`. Only a few
+                    // bytes are read; the whole file is read again by
+                    // `verify_copies`. The exception is a header that fails
+                    // exactly as the card's own file does (0 bytes, or cut
+                    // short when the card was pulled): the copy is faithful to
+                    // a file nothing can make whole, so it is published as it
+                    // is and warned about. A wrong size, or a header that fails
+                    // differently from the source's, is a damaged copy.
+                    warning = match copycheck::check_copy(&tmp, len, &ext) {
+                        Ok(()) => None,
+                        Err(copycheck::CopyFault::Header(why)) if copycheck::check_header(src, &ext).is_err_and(|s| s == why) => {
+                            Some(format!("{}: the file on the card is itself broken ({why}); copied as it is", shot.filename))
                         }
-                    }
+                        Err(e) => {
+                            let _ = fs::remove_file(&tmp);
+                            break Err(e.to_string());
+                        }
+                    };
                     match commit_temp(&tmp, &dest) {
-                        Ok(()) => break Ok(true),
+                        Ok(()) => {
+                            break Ok(Some(CopiedFile {
+                                name: shot.filename.clone(),
+                                dest: dest.to_string_lossy().into_owned(),
+                                size: len,
+                                hash: copied_hash.to_hex().to_string(),
+                            }))
+                        }
                         // Another import got here first. Read this slot again:
                         // its copy of this same photo is a match, a different
                         // one sends us on to the next slot.
@@ -867,19 +933,53 @@ pub fn import_group<F: FnMut(ImportProgress), P: FnMut()>(
         };
         bytes_done += shot.size;
         match outcome {
-            Ok(true) => {
+            // Copied, and its size and header checked: that adds nothing to
+            // `bytes_verified`, which counts only bytes whose hash has been
+            // compared. With `verify` the verify pass below counts it.
+            Ok(Some(fresh)) => {
                 copied += 1;
-                bytes_verified += shot.size;
+                copied_files.push(fresh);
+                if let Some(w) = warning {
+                    warnings.push(w);
+                }
             }
-            Ok(false) => {
+            // Found already there, and both sides hashed.
+            Ok(None) => {
                 skipped += 1;
                 bytes_verified += shot.size;
             }
-            Err(e) => {
-                all_verified = false;
-                failures.push(format!("{}: {e}", shot.filename));
-            }
+            Err(e) => failures.push(format!("{}: {e}", shot.filename)),
         }
+    }
+
+    // Whether the fresh copies, if there are any, were read back: the verify
+    // hashed at least one of them.
+    let mut fresh_read = copied_files.is_empty();
+    if verify && !copied_files.is_empty() {
+        let (base, mut verified_so_far) = (bytes_verified, 0u64);
+        let report = verify_copies(&copied_files, |i, c| {
+            if i > 0 {
+                verified_so_far += copied_files[i - 1].size;
+            }
+            on_progress(ImportProgress {
+                key: key.to_string(),
+                phase: "verify".into(),
+                done: i,
+                total: copied_files.len(),
+                current: c.name.clone(),
+                bytes_done,
+                bytes_verified: base + verified_so_far,
+                bytes_total,
+            })
+        });
+        for bad in &report.bad {
+            let name = copied_files.iter().find(|c| c.dest == bad.dest).map_or(bad.dest.as_str(), |c| c.name.as_str());
+            failures.push(format!("{name}: {}", bad.reason));
+        }
+        // A copy that is bad, or no longer there, was not verified.
+        let hashed = |c: &&CopiedFile| !report.bad.iter().any(|b| b.dest == c.dest) && !report.moved.contains(&c.dest);
+        bytes_verified = base + copied_files.iter().filter(hashed).map(|c| c.size).sum::<u64>();
+        fresh_read = report.checked > 0;
     }
 
     on_progress(ImportProgress {
@@ -897,20 +997,102 @@ pub fn import_group<F: FnMut(ImportProgress), P: FnMut()>(
         destination: dest_dir.to_string_lossy().into_owned(),
         copied,
         skipped,
-        verified: verify && all_verified && failures.is_empty(),
+        // Fresh copies count as verified once `verify_copies` has read at least
+        // one back and found none bad; files found already there were compared
+        // with the source.
+        verified: failures.is_empty() && fresh_read,
         failures,
+        warnings,
+        copied_files,
     })
 }
 
+/// What [`verify_copies`] found.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct VerifyReport {
+    /// Files read and compared (`bad` and the good ones; not `moved`).
+    pub checked: usize,
+    /// Copies that are there and are not what came off the source.
+    pub bad: Vec<BadCopy>,
+    /// Paths of copies no longer at the path they were published at: moved or
+    /// removed since the copy (Move to new collection, recycling a file). Not
+    /// checked, and not bad: a copy that is gone is no copy of a wrong file.
+    pub moved: Vec<String>,
+}
+
+/// A fresh copy that is there and is not, or cannot be shown to be, what was
+/// read off the source.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BadCopy {
+    pub dest: String,
+    pub reason: String,
+}
+
+/// Read each of `files` back from the library drive, one file at a time, and
+/// compare it with the hash and size taken while it was copied. A file that is
+/// there and differs, or cannot be read, is bad; one that is no longer at its
+/// path is listed in `moved` and is neither. That is safe because deleting from
+/// the card (`delete_verified_from_card`) hashes every card file against its
+/// copy again and keeps any file that has none. `before_each` is called with
+/// the file's index before each one (the app throttles and reports progress
+/// there).
+pub fn verify_copies(files: &[CopiedFile], mut before_each: impl FnMut(usize, &CopiedFile)) -> VerifyReport {
+    let (mut checked, mut bad, mut moved) = (0, Vec::new(), Vec::new());
+    for (i, c) in files.iter().enumerate() {
+        before_each(i, c);
+        match verify_copy(c) {
+            Verdict::Moved => moved.push(c.dest.clone()),
+            Verdict::Match => checked += 1,
+            Verdict::Bad(reason) => {
+                checked += 1;
+                bad.push(BadCopy { dest: c.dest.clone(), reason });
+            }
+        }
+    }
+    VerifyReport { checked, bad, moved }
+}
+
+/// What verifying one fresh copy found.
+enum Verdict {
+    /// Not at its path any more.
+    Moved,
+    /// There, and the bytes that came off the source.
+    Match,
+    /// There, and not (or not provably) those bytes.
+    Bad(String),
+}
+
+fn verify_copy(c: &CopiedFile) -> Verdict {
+    let not_found = |e: &std::io::Error| e.kind() == std::io::ErrorKind::NotFound;
+    let dest = Path::new(&c.dest);
+    let len = match fs::metadata(dest) {
+        Ok(m) => m.len(),
+        Err(e) if not_found(&e) => return Verdict::Moved,
+        Err(e) => return Verdict::Bad(format!("the copy cannot be read ({e})")),
+    };
+    if len != c.size {
+        return Verdict::Bad(format!("the copy is {len} bytes, not the {} that came off the card", c.size));
+    }
+    match hash_file(dest) {
+        Ok(h) if h.to_hex().as_str() == c.hash => Verdict::Match,
+        Ok(_) => Verdict::Bad("the copy differs from the bytes read from the card".to_string()),
+        Err(e) if e.downcast_ref::<std::io::Error>().is_some_and(not_found) => Verdict::Moved,
+        Err(e) => Verdict::Bad(format!("the copy cannot be read ({e})")),
+    }
+}
+
 /// Stream `src` to a uniquely-named `.tmp` sibling of `dest`, preserving mtime,
-/// returning the temp path and the blake3 of the bytes written. The temp is
-/// fully written, flushed, and fsync'd on return, but is **not** yet at `dest`'s
-/// real name — the caller verifies it (see [`commit_temp`]) and publishes it
-/// only on success. Nothing ever exists at the destination's real name until it
-/// is both complete and (when verifying) read-back-checked, so an interrupted or
-/// corrupt import leaves a stray `.tmp` — never a 0-byte, half-written, or
-/// unverified file wearing a real photo's name that a later scan mistakes for
-/// the genuine frame. That exact failure produced the 110 empty `_T1A83xx.CR3`
+/// returning the temp path, the blake3 of the bytes written and the source's
+/// length when it was opened. The temp is fully written, flushed, and fsync'd on
+/// return, but is **not** yet at `dest`'s real name: the caller checks it
+/// ([`copycheck::check_copy`], against that length) and publishes it
+/// ([`commit_temp`]) only on success. Nothing ever exists at the destination's
+/// real name until it is complete and has passed that check (or failed its
+/// header rule only as the card's own file does; `import_group` warns about
+/// that), so an interrupted or corrupt import leaves a stray `.tmp`, never a
+/// 0-byte, half-written, or damaged file that the card did not hold wearing a
+/// real photo's name that a later scan mistakes for the genuine frame. That
+/// exact failure produced the 110 empty `_T1A83xx.CR3`
 /// stubs in a partial import. `.tmp.*` is not a media extension, so a leftover
 /// is ignored by the scanner, catalog, and thumbnailer.
 ///
@@ -918,12 +1100,14 @@ pub fn import_group<F: FnMut(ImportProgress), P: FnMut()>(
 /// same-volume atomic metadata op. A per-process counter + pid keeps two threads
 /// (or two processes) copying the same dest from racing on one temp name — the
 /// discipline [`write_atomic`] documents (CODE-REVIEW-FINDINGS.md #5).
-fn copy_to_temp(src: &Path, dest: &Path) -> Result<(PathBuf, blake3::Hash)> {
+fn copy_to_temp(src: &Path, dest: &Path) -> Result<(PathBuf, blake3::Hash, u64)> {
     use std::sync::atomic::{AtomicU64, Ordering};
     static SEQ: AtomicU64 = AtomicU64::new(0);
 
     let mut reader = fs::File::open(src)?;
-    let mtime = reader.metadata()?.modified().unwrap_or(SystemTime::now());
+    let src_meta = reader.metadata()?;
+    let mtime = src_meta.modified().unwrap_or(SystemTime::now());
+    let src_len = src_meta.len();
 
     let seq = SEQ.fetch_add(1, Ordering::Relaxed);
     let mut tmp_name = dest.file_name().unwrap_or_default().to_os_string();
@@ -950,7 +1134,7 @@ fn copy_to_temp(src: &Path, dest: &Path) -> Result<(PathBuf, blake3::Hash)> {
     };
 
     match write() {
-        Ok(hash) => Ok((tmp, hash)),
+        Ok(hash) => Ok((tmp, hash, src_len)),
         Err(e) => {
             let _ = fs::remove_file(&tmp);
             Err(e)
@@ -1251,10 +1435,10 @@ fn publish_no_replace(tmp: &Path, dest: &Path) -> std::io::Result<()> {
 /// re-reading the staged copy and comparing blake3 *before* it is published at
 /// `dest`. On any mismatch it errors and leaves `dest` untouched (the unverified
 /// bytes never reach the real name), so a caller may safely delete the source
-/// only after this returns Ok. This is the discipline the import path uses; anything
-/// that moves a user's originals must use it too.
+/// only after this returns Ok. Used by the library's new-collection move, which
+/// deletes its sources; anything that moves a user's originals must use it too.
 pub fn copy_verified(src: &Path, dest: &Path) -> Result<()> {
-    let (tmp, src_hash) = copy_to_temp(src, dest)?;
+    let (tmp, src_hash, _) = copy_to_temp(src, dest)?;
     // Read the temp back and confirm it before renaming it into place, so `dest`
     // is never briefly occupied by an unverified copy — a failed check drops the
     // temp and leaves `dest` untouched.
@@ -1407,8 +1591,8 @@ pub fn delete_verified_from_card(shots: &[Shot], dest_dir: &Path, card_roots: &[
 }
 
 /// Push a finished copy to the drive and give it the original's timestamp.
-/// A flush that fails makes the copy a failure: swallowed, the read-back would
-/// verify against the cache and call a photo safe that never reached the media.
+/// A flush that fails makes the copy a failure: swallowed, a later verify could
+/// be served by the OS cache and call a photo safe that never reached the media.
 /// A timestamp that cannot be set is ignored, silently (JW's ruling: the copy
 /// still counts as copied and verified): the photo's content is what matters.
 fn flush_and_stamp(writer: &fs::File, mtime: SystemTime) -> std::io::Result<()> {
@@ -1498,6 +1682,9 @@ pub struct Settings {
     /// shoot - the thing you name and import once - so this is hour-scale.
     /// Fine-grained scene grouping for culling happens later, in the library.
     pub gap_secs: i64,
+    /// After an import, verify every freshly copied file from the library drive
+    /// in a background job ([`verify_copies`]). Off, a fresh copy stays
+    /// unverified, and Storylight will not offer to delete the originals.
     pub verify_after_copy: bool,
     /// Write XMP sidecars next to each raw, so Lightroom (and anything else
     /// that reads XMP) sees Storylight's picks, labels and develop settings.
@@ -1769,6 +1956,7 @@ mod thumb_size_tests {
 #[cfg(test)]
 mod copy_atomicity_tests {
     use super::*;
+    use crate::copycheck::sample;
 
     fn scratch(tag: &str) -> std::path::PathBuf {
         let mut d = std::env::temp_dir();
@@ -1802,10 +1990,11 @@ mod copy_atomicity_tests {
         let bytes = vec![7u8; 3 * (1 << 20) + 123];
         fs::write(&src, &bytes).unwrap();
 
-        let (tmp, hash) = copy_to_temp(&src, &dest).unwrap();
+        let (tmp, hash, len) = copy_to_temp(&src, &dest).unwrap();
         assert!(!dest.exists(), "dest must not exist before commit");
         assert!(tmp.exists(), "the staged temp must exist");
         assert_eq!(hash, blake3::hash(&bytes), "streamed hash matches source");
+        assert_eq!(len, bytes.len() as u64, "the source's length is returned");
 
         commit_temp(&tmp, &dest).unwrap();
         assert!(dest.exists(), "dest exists after commit");
@@ -1824,7 +2013,7 @@ mod copy_atomicity_tests {
         for i in 0u8..3 {
             let name = format!("_T1A000{i}.CR3");
             let p = src_dir.join(&name);
-            let bytes = vec![i.wrapping_add(1); 1024 * (i as usize + 1)];
+            let bytes = sample::file("cr3", &vec![i.wrapping_add(1); 1024 * (i as usize + 1)]);
             fs::write(&p, &bytes).unwrap();
             shots.push(Shot {
                 path: p.to_string_lossy().into_owned(),
@@ -1859,6 +2048,7 @@ mod copy_atomicity_tests {
 #[cfg(test)]
 mod same_name_tests {
     use super::*;
+    use crate::copycheck::sample;
 
     fn scratch(tag: &str) -> std::path::PathBuf {
         let nanos = SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
@@ -1867,10 +2057,14 @@ mod same_name_tests {
         d
     }
 
-    fn shot(dir: &Path, name: &str, bytes: &[u8]) -> Shot {
+    /// A card file called `name` whose picture data is `body`: a minimal valid
+    /// file of its extension's kind (see [`sample::file`]), since an import
+    /// refuses a file whose header is not a photo's.
+    fn shot(dir: &Path, name: &str, body: &[u8]) -> Shot {
         let p = dir.join(name);
         fs::create_dir_all(p.parent().unwrap()).unwrap();
-        fs::write(&p, bytes).unwrap();
+        let bytes = sample::file(&ext_of(&p).unwrap_or_default(), body);
+        fs::write(&p, &bytes).unwrap();
         Shot {
             path: p.to_string_lossy().into_owned(),
             filename: p.file_name().unwrap().to_string_lossy().into_owned(),
@@ -1906,7 +2100,7 @@ mod same_name_tests {
         assert_eq!(fs::read(dest.join("IMG_0001.CR3")).unwrap(), b"february original", "original untouched");
         assert_eq!(out.copied, 1, "the new photo was copied");
         assert!(out.failures.is_empty(), "{:?}", out.failures);
-        assert_eq!(fs::read(dest.join("IMG_0001-2.CR3")).unwrap(), b"november photo, other size");
+        assert_eq!(fs::read(dest.join("IMG_0001-2.CR3")).unwrap(), sample::file("cr3", b"november photo, other size"));
         fs::remove_dir_all(&src).ok();
         fs::remove_dir_all(&dest).ok();
     }
@@ -1923,7 +2117,9 @@ mod same_name_tests {
         assert!(out.verified);
         let mut got: Vec<Vec<u8>> = fs::read_dir(&dest).unwrap().map(|e| fs::read(e.unwrap().path()).unwrap()).collect();
         got.sort();
-        assert_eq!(got, vec![b"first".to_vec(), b"second!".to_vec()]);
+        let mut want = vec![sample::file("cr3", b"first"), sample::file("cr3", b"second!")];
+        want.sort();
+        assert_eq!(got, want);
 
         // Re-running is idempotent: both are found by content, nothing new written.
         let a = shot(&src, "100CANON/IMG_0001.CR3", b"first");
@@ -1941,12 +2137,12 @@ mod same_name_tests {
     fn unverified_same_size_different_bytes_is_not_skipped() {
         let src = scratch("src3");
         let dest = scratch("dest3");
-        fs::write(dest.join("IMG_0001.CR3"), b"AAAA").unwrap();
+        fs::write(dest.join("IMG_0001.CR3"), sample::file("cr3", b"AAAA")).unwrap();
         let incoming = shot(&src, "IMG_0001.CR3", b"BBBB");
         let out = import_group("k", &[incoming], &dest, false, |_| {}, || {}).unwrap();
         assert_eq!((out.copied, out.skipped), (1, 0));
-        assert_eq!(fs::read(dest.join("IMG_0001.CR3")).unwrap(), b"AAAA");
-        assert_eq!(fs::read(dest.join("IMG_0001-2.CR3")).unwrap(), b"BBBB");
+        assert_eq!(fs::read(dest.join("IMG_0001.CR3")).unwrap(), sample::file("cr3", b"AAAA"));
+        assert_eq!(fs::read(dest.join("IMG_0001-2.CR3")).unwrap(), sample::file("cr3", b"BBBB"));
         fs::remove_dir_all(&src).ok();
         fs::remove_dir_all(&dest).ok();
     }
@@ -1960,7 +2156,7 @@ mod same_name_tests {
         fs::write(&dest, b"the other import's photo").unwrap();
         let src = d.join("src.bin");
         fs::write(&src, b"mine").unwrap();
-        let (tmp, _) = copy_to_temp(&src, &dest).unwrap();
+        let (tmp, _, _) = copy_to_temp(&src, &dest).unwrap();
         let r = commit_temp(&tmp, &dest);
         assert!(r.is_err(), "publishing onto an existing file must fail");
         assert_eq!(fs::read(&dest).unwrap(), b"the other import's photo", "untouched");
@@ -1991,7 +2187,7 @@ mod same_name_tests {
         }
         let mut bodies: Vec<String> = fs::read_dir(&dest)
             .unwrap()
-            .map(|e| String::from_utf8(fs::read(e.unwrap().path()).unwrap()).unwrap())
+            .map(|e| String::from_utf8_lossy(&fs::read(e.unwrap().path()).unwrap()).into_owned())
             .collect();
         bodies.sort();
         bodies.dedup();
@@ -2003,7 +2199,8 @@ mod same_name_tests {
     /// part of this very file) is repaired in place.
     #[test]
     fn an_aborted_stub_is_repaired_in_place() {
-        for stub in [&b""[..], &b"full pho"[..]] {
+        let full = sample::file("cr3", b"full photo bytes");
+        for stub in [&b""[..], &full[..full.len() / 2]] {
             let src = scratch("stub-src");
             let dest = scratch("stub-dest");
             fs::write(dest.join("IMG_0001.CR3"), stub).unwrap();
@@ -2011,7 +2208,7 @@ mod same_name_tests {
             let out = import_group("k", &[incoming], &dest, true, |_| {}, || {}).unwrap();
             assert!(out.verified, "{:?}", out.failures);
             assert_eq!(names(&dest), vec!["IMG_0001.CR3"], "no -2 next to a stub");
-            assert_eq!(fs::read(dest.join("IMG_0001.CR3")).unwrap(), b"full photo bytes");
+            assert_eq!(fs::read(dest.join("IMG_0001.CR3")).unwrap(), full);
             fs::remove_dir_all(&src).ok();
             fs::remove_dir_all(&dest).ok();
         }
@@ -2040,7 +2237,7 @@ mod same_name_tests {
     fn an_earlier_numbered_copy_is_found_past_a_gap() {
         let src = scratch("gap-src");
         let dest = scratch("gap-dest");
-        fs::write(dest.join("IMG_0001-2.CR3"), b"Y").unwrap();
+        fs::write(dest.join("IMG_0001-2.CR3"), sample::file("cr3", b"Y")).unwrap();
         let incoming = shot(&src, "IMG_0001.CR3", b"Y");
         let out = import_group("k", &[incoming], &dest, true, |_| {}, || {}).unwrap();
         assert_eq!((out.copied, out.skipped), (0, 1));
@@ -2058,7 +2255,7 @@ mod same_name_tests {
         let src = scratch("lock-src");
         let dest = scratch("lock-dest");
         let locked = dest.join("IMG_0001.CR3");
-        fs::write(&locked, b"same size!").unwrap();
+        fs::write(&locked, sample::file("cr3", b"same size!")).unwrap();
         let _hold = fs::OpenOptions::new().read(true).write(true).share_mode(0).open(&locked).unwrap();
         let incoming = shot(&src, "IMG_0001.CR3", b"same size!");
         let out = import_group("k", &[incoming], &dest, true, |_| {}, || {}).unwrap();
@@ -2075,7 +2272,7 @@ mod same_name_tests {
     fn comparing_an_existing_file_reports_the_verify_phase() {
         let src = scratch("ph-src");
         let dest = scratch("ph-dest");
-        fs::write(dest.join("IMG_0001.CR3"), b"same").unwrap();
+        fs::write(dest.join("IMG_0001.CR3"), sample::file("cr3", b"same")).unwrap();
         let incoming = shot(&src, "IMG_0001.CR3", b"same");
         let mut phases = Vec::new();
         import_group("k", &[incoming], &dest, false, |p| phases.push(p.phase), || {}).unwrap();
@@ -2127,8 +2324,8 @@ mod same_name_tests {
         let out = import_group("k", &[a, b_raw, b_jpg], &dest, true, |_| {}, || {}).unwrap();
         assert!(out.verified, "{:?}", out.failures);
         assert_eq!(names(&dest), vec!["IMG_0001-2.CR3", "IMG_0001-2.JPG", "IMG_0001.CR3"]);
-        assert_eq!(fs::read(dest.join("IMG_0001.CR3")).unwrap(), b"A raw");
-        assert_eq!(fs::read(dest.join("IMG_0001-2.JPG")).unwrap(), b"B jpeg");
+        assert_eq!(fs::read(dest.join("IMG_0001.CR3")).unwrap(), sample::file("cr3", b"A raw"));
+        assert_eq!(fs::read(dest.join("IMG_0001-2.JPG")).unwrap(), sample::file("jpg", b"B jpeg"));
         fs::remove_dir_all(&src).ok();
         fs::remove_dir_all(&dest).ok();
     }
@@ -2147,7 +2344,7 @@ mod same_name_tests {
         let incoming = shot(&src, "IMG_0001.CR3", b"long path photo");
         let out = import_group("k", &[incoming], &dest, true, |_| {}, || {}).unwrap();
         assert!(out.verified, "{:?}", out.failures);
-        assert_eq!(fs::read(dest.join("IMG_0001.CR3")).unwrap(), b"long path photo");
+        assert_eq!(fs::read(dest.join("IMG_0001.CR3")).unwrap(), sample::file("cr3", b"long path photo"));
         fs::remove_dir_all(&src).ok();
         let mut root = dest.clone();
         for _ in 0..9 {
@@ -2166,9 +2363,409 @@ mod same_name_tests {
         let out = import_group("k", &[incoming], &dest, true, |_| {}, || {}).unwrap();
         assert!(out.verified, "{:?}", out.failures);
         assert!(dest.join("IMG_0001.CR3").is_dir(), "the folder is untouched");
-        assert_eq!(fs::read(dest.join("IMG_0001-2.CR3")).unwrap(), b"photo");
+        assert_eq!(fs::read(dest.join("IMG_0001-2.CR3")).unwrap(), sample::file("cr3", b"photo"));
         fs::remove_dir_all(&src).ok();
         fs::remove_dir_all(&dest).ok();
+    }
+}
+
+/// The size-and-header check at import, and the later verify of what was copied.
+#[cfg(test)]
+mod copy_check_tests {
+    use super::*;
+    use crate::copycheck::sample;
+
+    /// A fresh folder named after the test and the process (tests run in
+    /// parallel), removed when dropped.
+    struct Scratch(PathBuf);
+    impl std::ops::Deref for Scratch {
+        type Target = Path;
+        fn deref(&self) -> &Path {
+            &self.0
+        }
+    }
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+    fn scratch(tag: &str) -> Scratch {
+        let d = std::env::temp_dir().join(format!("sl-copychk-{tag}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(&d).unwrap();
+        Scratch(d)
+    }
+
+    /// A card file with exactly `bytes` in it.
+    fn card_file(dir: &Path, name: &str, bytes: &[u8]) -> Shot {
+        let p = dir.join(name);
+        fs::write(&p, bytes).unwrap();
+        Shot {
+            path: p.to_string_lossy().into_owned(),
+            filename: name.to_string(),
+            captured: String::new(),
+            epoch: 0,
+            size: bytes.len() as u64,
+            is_raw: true,
+        }
+    }
+
+    /// The real staging step, then `damage` done to the staged file: a drive
+    /// that lost or changed something between the write and the publish.
+    fn staged_then(damage: impl Fn(&Path)) -> impl Fn(&Path, &Path) -> Result<(PathBuf, blake3::Hash, u64)> {
+        move |src, dest| {
+            let staged = copy_to_temp(src, dest)?;
+            damage(&staged.0);
+            Ok(staged)
+        }
+    }
+
+    fn names(dir: &Path) -> Vec<String> {
+        let mut v: Vec<String> = fs::read_dir(dir).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+        v.sort();
+        v
+    }
+
+    #[test]
+    fn a_copy_cut_short_fails_the_size_check_and_nothing_lands() {
+        let (src, dest) = (scratch("cut-src"), scratch("cut-dest"));
+        // A JPEG, whose header does not reach the end: only the size check can see the loss.
+        let shot = card_file(&src, "IMG_0001.JPG", &sample::file("jpg", &[3u8; 4000]));
+        let cut_one_byte = |tmp: &Path| {
+            let f = fs::OpenOptions::new().write(true).open(tmp).unwrap();
+            f.set_len(f.metadata().unwrap().len() - 1).unwrap();
+        };
+        let out = import_group_via("k", &[shot], &dest, false, |_| {}, || {}, staged_then(cut_one_byte)).unwrap();
+        assert_eq!(out.failures.len(), 1, "{:?}", out.failures);
+        assert!(out.failures[0].starts_with("IMG_0001.JPG: ") && out.failures[0].contains("bytes"), "{:?}", out.failures);
+        assert_eq!((out.copied, out.skipped, out.verified), (0, 0, false));
+        assert!(out.copied_files.is_empty());
+        assert_eq!(names(&dest), Vec::<String>::new(), "nothing at the real name, and no staged file left");
+    }
+
+    #[test]
+    fn a_damaged_header_fails_the_header_check_and_nothing_lands() {
+        for (name, ext) in [("IMG_0001.CR3", "cr3"), ("IMG_0002.DNG", "dng"), ("IMG_0003.JPG", "jpg"), ("IMG_0004.PNG", "png")] {
+            let (src, dest) = (scratch(&format!("hdr-src-{ext}")), scratch(&format!("hdr-dest-{ext}")));
+            let valid = sample::file(ext, &[3u8; 4000]);
+            // A valid file of its kind is copied...
+            let out = import_group("k", &[card_file(&src, name, &valid)], &dest, false, |_| {}, || {}).unwrap();
+            assert_eq!((out.copied, out.failures.len()), (1, 0), ".{ext}: {:?}", out.failures);
+            assert_eq!(fs::read(dest.join(name)).unwrap(), valid);
+            // ...and the same file with its first bytes zeroed on the way is not.
+            let zero_head = |tmp: &Path| {
+                let mut b = fs::read(tmp).unwrap();
+                b[..16].fill(0);
+                fs::write(tmp, b).unwrap();
+            };
+            let (src, dest) = (scratch(&format!("hdr2-src-{ext}")), scratch(&format!("hdr2-dest-{ext}")));
+            let out = import_group_via("k", &[card_file(&src, name, &valid)], &dest, false, |_| {}, || {}, staged_then(zero_head)).unwrap();
+            assert_eq!(out.failures.len(), 1, ".{ext}: {:?}", out.failures);
+            assert!(out.failures[0].starts_with(&format!("{name}: ")), "{:?}", out.failures);
+            assert_eq!((out.copied, out.verified), (0, false), ".{ext}");
+            assert!(out.warnings.is_empty(), ".{ext}: the card's own file is fine, so the damaged copy is a failure, not a warning: {out:?}");
+            assert_eq!(names(&dest), Vec::<String>::new(), ".{ext}: nothing at the real name, no staged file left");
+        }
+    }
+
+    /// The check is per file: one that fails does not stop the import, and only
+    /// the files that landed are counted and listed.
+    #[test]
+    fn a_file_that_fails_the_check_does_not_stop_the_others_of_its_group() {
+        let (src, dest) = (scratch("mix-src"), scratch("mix-dest"));
+        let shots: Vec<Shot> = (0..3u8).map(|i| card_file(&src, &format!("IMG_000{i}.CR3"), &sample::file("cr3", &[i + 1; 2000]))).collect();
+        // Only the middle file's staged copy is damaged (the staged name is the real name plus ".tmp...").
+        let zero_the_middle = |tmp: &Path| {
+            if tmp.file_name().unwrap().to_string_lossy().starts_with("IMG_0001.CR3") {
+                let mut b = fs::read(tmp).unwrap();
+                b[..16].fill(0);
+                fs::write(tmp, b).unwrap();
+            }
+        };
+        let out = import_group_via("k", &shots, &dest, false, |_| {}, || {}, staged_then(zero_the_middle)).unwrap();
+        assert_eq!(out.copied, 2, "the files either side of the bad one are copied");
+        assert_eq!(out.failures.len(), 1, "{:?}", out.failures);
+        assert!(out.failures[0].starts_with("IMG_0001.CR3: "), "{:?}", out.failures);
+        let listed: Vec<&str> = out.copied_files.iter().map(|c| c.name.as_str()).collect();
+        assert_eq!(listed, vec!["IMG_0000.CR3", "IMG_0002.CR3"], "a failed file is not in `copied_files`");
+        assert!(!out.verified, "one failure and the import is not verified");
+        assert_eq!(names(&dest), vec!["IMG_0000.CR3", "IMG_0002.CR3"], "the bad one left nothing, not even a staged file");
+    }
+
+    /// A card file that is itself broken (0 bytes, or cut short because the card
+    /// was pulled or the battery died) has a faithful copy that fails the same
+    /// header rule. Nothing can make the card's file whole, so the copy is
+    /// published exactly as it is and reported as a warning, not a failure; the
+    /// rest of the event is unaffected and `verified` follows the usual rule.
+    #[test]
+    fn a_broken_card_file_is_copied_as_it_is_and_warned_about() {
+        let good = sample::file("cr3", &[7u8; 3000]);
+        let cut_short = good[..good.len() - 500].to_vec(); // its mdat box claims more than the file holds
+        for (what, broken) in [("zero", Vec::new()), ("cut", cut_short)] {
+            for verify in [false, true] {
+                let tag = format!("{what}-{verify}");
+                let (src, dest) = (scratch(&format!("warn-src-{tag}")), scratch(&format!("warn-dest-{tag}")));
+                let shots = [card_file(&src, "IMG_0001.CR3", &broken), card_file(&src, "IMG_0002.CR3", &good)];
+                let out = import_group("k", &shots, &dest, verify, |_| {}, || {}).unwrap();
+                let why = format!("{what}, verify {verify}: {out:?}");
+
+                assert!(out.failures.is_empty(), "{why}");
+                assert_eq!((out.copied, out.skipped), (2, 0), "{why}");
+                assert_eq!(out.warnings.len(), 1, "{why}");
+                let w = &out.warnings[0];
+                assert!(w.starts_with("IMG_0001.CR3: ") && w.contains("card") && w.contains("header"), "names the file and what is wrong: {w}");
+                assert_eq!(fs::read(dest.join("IMG_0001.CR3")).unwrap(), broken, "copied exactly as it is: {why}");
+                assert_eq!(names(&dest), vec!["IMG_0001.CR3", "IMG_0002.CR3"], "{why}");
+                let kept: Vec<(&str, String)> = out.copied_files.iter().map(|c| (c.name.as_str(), c.hash.clone())).collect();
+                let want = [("IMG_0001.CR3", blake3::hash(&broken)), ("IMG_0002.CR3", blake3::hash(&good))].map(|(n, h)| (n, h.to_hex().to_string()));
+                assert_eq!(kept, want, "its hash is kept like any fresh copy's: {why}");
+                // A warning does not block `verified`: it follows whether the verify pass read the copies back.
+                assert_eq!(out.verified, verify, "{why}");
+                let report = verify_copies(&out.copied_files, |_, _| {});
+                assert_eq!((report.checked, report.bad.len()), (2, 0), "the verify pass hashes the broken file like any other: {report:?}");
+            }
+        }
+    }
+
+    /// Only a copy that is faithful to its broken card file is kept. Anything
+    /// else is a failure with nothing left at the real name: a copy whose header
+    /// fails differently from the card file's, a copy of a different size, and
+    /// (the other tests above) a copy of a good file that was damaged.
+    #[test]
+    fn a_broken_card_file_whose_copy_is_damaged_further_is_still_a_failure() {
+        let good = sample::file("cr3", &[7u8; 3000]);
+        let cut_short = good[..good.len() - 500].to_vec();
+        let mut no_byte_order = sample::file("dng", &[5u8; 2000]); // a TIFF raw with its header zeroed: "no byte-order mark"
+        no_byte_order[..16].fill(0);
+        let zero_head = |tmp: &Path| {
+            let mut b = fs::read(tmp).unwrap();
+            b[..16].fill(0);
+            fs::write(tmp, b).unwrap();
+        };
+        let one_byte_more = |tmp: &Path| {
+            let mut b = fs::read(tmp).unwrap();
+            b.push(0);
+            fs::write(tmp, b).unwrap();
+        };
+        type Damage = Box<dyn Fn(&Path)>;
+        let cases: [(&str, &str, Vec<u8>, Damage); 2] = [
+            ("header fails differently", "IMG_0001.CR3", cut_short, Box::new(zero_head)),
+            ("header fails alike, size differs", "IMG_0002.DNG", no_byte_order, Box::new(one_byte_more)),
+        ];
+        for (i, (what, name, broken, damage)) in cases.into_iter().enumerate() {
+            let (src, dest) = (scratch(&format!("further-src-{i}")), scratch(&format!("further-dest-{i}")));
+            let out = import_group_via("k", &[card_file(&src, name, &broken)], &dest, false, |_| {}, || {}, staged_then(damage)).unwrap();
+            assert_eq!(out.failures.len(), 1, "{what}: {out:?}");
+            assert!(out.failures[0].starts_with(&format!("{name}: ")), "{what}: {:?}", out.failures);
+            assert!(out.warnings.is_empty(), "{what}: {out:?}");
+            assert_eq!((out.copied, out.verified), (0, false), "{what}");
+            assert!(out.copied_files.is_empty(), "{what}");
+            assert_eq!(names(&dest), Vec::<String>::new(), "{what}: nothing at the real name, and no staged file left");
+        }
+    }
+
+    /// A warned file leaves the card by the same gate as any other: only when a
+    /// file with its size and its blake3 is found in the destination.
+    #[test]
+    fn a_warned_file_is_deleted_from_the_card_only_after_its_copy_hashes_identical() {
+        let (card, dest) = (scratch("warn-del-card"), scratch("warn-del-dest"));
+        let good = sample::file("cr3", &[7u8; 3000]);
+        let cut_short = good[..good.len() - 500].to_vec();
+        let shots = [
+            card_file(&card, "IMG_0001.CR3", &good),
+            card_file(&card, "IMG_0002.CR3", b""),
+            card_file(&card, "IMG_0003.CR3", &cut_short),
+        ];
+        let out = import_group("k", &shots, &dest, true, |_| {}, || {}).unwrap();
+        assert_eq!((out.copied, out.failures.len(), out.warnings.len(), out.verified), (3, 0, 2, true), "{out:?}");
+
+        // One byte of the cut-short file's copy is not what the card holds (same size, other bytes).
+        let mut damaged = fs::read(dest.join("IMG_0003.CR3")).unwrap();
+        damaged[100] ^= 1;
+        fs::write(dest.join("IMG_0003.CR3"), damaged).unwrap();
+
+        let r = delete_verified_from_card(&shots, &dest, &[card.to_path_buf()]);
+        assert_eq!((r.deleted, r.missing.clone(), r.failed.len()), (2, vec!["IMG_0003.CR3".to_string()], 0), "{r:?}");
+        assert!(!Path::new(&shots[0].path).exists(), "the good file left the card");
+        assert!(!Path::new(&shots[1].path).exists(), "the 0-byte file left the card: its copy is identical");
+        assert!(Path::new(&shots[2].path).exists(), "the file whose copy differs stays on the card");
+    }
+
+    /// One flipped byte in the picture data is what the quick check cannot see:
+    /// it passes at import and is found by verifying the copies.
+    #[test]
+    fn a_flipped_byte_passes_the_import_and_is_caught_by_verify_copies() {
+        let (src, dest) = (scratch("flip-src"), scratch("flip-dest"));
+        let at = sample::file("cr3", b"").len() + 100; // inside the picture data
+        let flip = move |tmp: &Path| {
+            let mut b = fs::read(tmp).unwrap();
+            b[at] ^= 1;
+            fs::write(tmp, b).unwrap();
+        };
+        let shot = || card_file(&src, "IMG_0001.CR3", &sample::file("cr3", &[0x55u8; 4096]));
+
+        let out = import_group_via("k", &[shot()], &dest, false, |_| {}, || {}, staged_then(flip)).unwrap();
+        assert!(out.failures.is_empty(), "the size and header look right: {:?}", out.failures);
+        assert_eq!(out.copied, 1);
+        assert!(!out.verified, "a fresh copy is not verified until it has been verified");
+        assert_eq!(out.copied_files.len(), 1);
+        let report = verify_copies(&out.copied_files, |_, _| {});
+        assert_eq!(report.checked, 1);
+        assert_eq!(report.bad.len(), 1, "{report:?}");
+        assert_eq!(report.bad[0].dest, dest.join("IMG_0001.CR3").to_string_lossy());
+        assert!(report.bad[0].reason.contains("card"), "{}", report.bad[0].reason);
+        assert!(report.moved.is_empty(), "a file that is there and differs is bad, not moved: {report:?}");
+
+        // The same, verifying inside the import: the import reports the file and is not verified.
+        let dest2 = scratch("flip-dest2");
+        let out = import_group_via("k", &[shot()], &dest2, true, |_| {}, || {}, staged_then(flip)).unwrap();
+        assert_eq!(out.failures.len(), 1, "{:?}", out.failures);
+        assert!(out.failures[0].starts_with("IMG_0001.CR3: "), "{:?}", out.failures);
+        assert!(!out.verified);
+        assert!(dest2.join("IMG_0001.CR3").exists(), "a bad copy is reported, not moved or deleted");
+    }
+
+    #[test]
+    fn verify_copies_goes_one_file_at_a_time_and_names_each_bad_one() {
+        let (src, dest) = (scratch("vc-src"), scratch("vc-dest"));
+        let shots: Vec<Shot> = (0..4u8).map(|i| card_file(&src, &format!("IMG_000{i}.CR3"), &sample::file("cr3", &[i + 1; 2000]))).collect();
+        let out = import_group("k", &shots, &dest, false, |_| {}, || {}).unwrap();
+        assert_eq!(out.copied_files.len(), 4);
+
+        let mut seen = Vec::new();
+        let clean = verify_copies(&out.copied_files, |i, c| seen.push((i, c.name.clone())));
+        assert_eq!((clean.checked, clean.bad.len(), clean.moved.len()), (4, 0, 0), "{clean:?}");
+        let order: Vec<(usize, String)> = (0..4).map(|i| (i, format!("IMG_000{i}.CR3"))).collect();
+        assert_eq!(seen, order, "before_each runs once per file, in order");
+
+        fs::remove_file(dest.join("IMG_0001.CR3")).unwrap(); // moved away
+        let f = fs::OpenOptions::new().write(true).open(dest.join("IMG_0002.CR3")).unwrap();
+        f.set_len(100).unwrap(); // cut short
+        drop(f);
+        let mut b = fs::read(dest.join("IMG_0003.CR3")).unwrap();
+        let last = b.len() - 1;
+        b[last] ^= 0x80; // one bit
+        fs::write(dest.join("IMG_0003.CR3"), b).unwrap();
+
+        let report = verify_copies(&out.copied_files, |_, _| {});
+        let name = |p: &String| Path::new(p).file_name().unwrap().to_string_lossy().into_owned();
+        assert_eq!(report.checked, 3, "a copy that is gone is not looked at: {report:?}");
+        assert_eq!(report.moved.iter().map(name).collect::<Vec<_>>(), vec!["IMG_0001.CR3"], "{report:?}");
+        let bad: Vec<String> = report.bad.iter().map(|b| name(&b.dest)).collect();
+        assert_eq!(bad, vec!["IMG_0002.CR3", "IMG_0003.CR3"], "a copy that is there and differs is bad: {report:?}");
+        assert!(report.bad[0].reason.contains("100 bytes"), "{}", report.bad[0].reason);
+    }
+
+    /// A fresh copy the user moves out of the folder before the verify reaches it
+    /// (Move to new collection, recycling an undecodable file) is not a bad copy:
+    /// it does not fail the verify or keep the import from counting as verified.
+    #[test]
+    fn a_copy_moved_away_before_the_verify_does_not_fail_it() {
+        let (src, dest) = (scratch("gone-src"), scratch("gone-dest"));
+        let shots: Vec<Shot> = (0..3u8).map(|i| card_file(&src, &format!("IMG_000{i}.CR3"), &sample::file("cr3", &[i + 1; 1000]))).collect();
+        // `pace` runs before each file; the first file is moved away before the third.
+        let mut calls = 0;
+        let pace = || {
+            calls += 1;
+            if calls == 3 {
+                fs::remove_file(dest.join("IMG_0000.CR3")).unwrap();
+            }
+        };
+        let out = import_group("k", &shots, &dest, true, |_| {}, pace).unwrap();
+        assert!(out.failures.is_empty(), "{:?}", out.failures);
+        assert!(out.verified, "the copy that was moved away does not keep the import from being verified");
+        assert_eq!(out.copied, 3);
+        assert_eq!(names(&dest), vec!["IMG_0001.CR3", "IMG_0002.CR3"]);
+    }
+
+    /// Every fresh copy gone when the verify reaches it (the library drive
+    /// unplugged, the folder renamed): nothing was read back, so nothing is
+    /// verified, though no copy is bad.
+    #[test]
+    fn a_verify_that_reads_no_copy_does_not_verify_the_import() {
+        let (src, dest) = (scratch("none-src"), scratch("none-dest"));
+        let shots: Vec<Shot> = (0..3u8).map(|i| card_file(&src, &format!("IMG_000{i}.CR3"), &sample::file("cr3", &[i + 1; 1000]))).collect();
+        let clear_the_folder = |p: ImportProgress| {
+            if p.phase == "verify" {
+                for e in fs::read_dir(&*dest).unwrap() {
+                    fs::remove_file(e.unwrap().path()).unwrap();
+                }
+            }
+        };
+        let out = import_group("k", &shots, &dest, true, clear_the_folder, || {}).unwrap();
+        assert_eq!((out.copied, out.failures.len()), (3, 0), "{:?}", out.failures);
+        assert_eq!(names(&dest), Vec::<String>::new(), "the copies are gone when the verify reaches them");
+        assert!(!out.verified, "no copy was hashed, so none is verified");
+    }
+
+    /// The hash kept from the copy is the source's, and `verified` says what has
+    /// been checked: a fresh copy only once it has been verified, a file found
+    /// already there (and compared with the source) already.
+    #[test]
+    fn copies_keep_the_hash_and_verified_follows_whether_the_verify_ran() {
+        let (src, dest) = (scratch("kept-src"), scratch("kept-dest"));
+        let bytes: Vec<Vec<u8>> = (0..3u8).map(|i| sample::file("cr3", &vec![i + 7; 1500 + 100 * i as usize])).collect();
+        let shots: Vec<Shot> = bytes.iter().enumerate().map(|(i, b)| card_file(&src, &format!("IMG_000{i}.CR3"), b)).collect();
+
+        let first = import_group("k", &shots, &dest, false, |_| {}, || {}).unwrap();
+        assert!(!first.verified, "fresh copies, not yet verified");
+        let want: Vec<CopiedFile> = bytes
+            .iter()
+            .enumerate()
+            .map(|(i, b)| CopiedFile {
+                name: format!("IMG_000{i}.CR3"),
+                dest: dest.join(format!("IMG_000{i}.CR3")).to_string_lossy().into_owned(),
+                size: b.len() as u64,
+                hash: blake3::hash(b).to_hex().to_string(),
+            })
+            .collect();
+        assert_eq!(first.copied_files, want);
+
+        // Everything is there now: found, compared, verified, nothing copied.
+        let again = import_group("k", &shots, &dest, false, |_| {}, || {}).unwrap();
+        assert_eq!((again.copied, again.skipped), (0, 3));
+        assert!(again.copied_files.is_empty(), "only fresh copies are listed");
+        assert!(again.verified, "files compared with the source need no further verify");
+
+        let dest2 = scratch("kept-dest2");
+        let done = import_group("k", &shots, &dest2, true, |_| {}, || {}).unwrap();
+        assert!(done.verified && done.failures.is_empty(), "{:?}", done.failures);
+        assert_eq!(done.copied_files.len(), 3);
+    }
+
+    /// `bytes_verified` is bytes whose hash has been compared: a file found
+    /// already at the destination (both sides hashed), and, with `verify`, each
+    /// fresh copy as the verify pass reaches it. The size-and-header check at
+    /// copy time adds nothing: a fresh copy is shown as copied (`bytes_done`).
+    #[test]
+    fn the_verified_bar_counts_only_bytes_that_were_hashed_back() {
+        let (src, dest, dest2) = (scratch("bar-src"), scratch("bar-dest"), scratch("bar-dest2"));
+        let shots: Vec<Shot> = (0..3u8).map(|i| card_file(&src, &format!("IMG_000{i}.CR3"), &sample::file("cr3", &[i; 1000]))).collect();
+        let total: u64 = shots.iter().map(|s| s.size).sum();
+        let last = |events: &[ImportProgress]| events.last().map(|p| (p.phase.clone(), p.bytes_done, p.bytes_verified));
+
+        // Verify off, the first file already there: it was compared with the source, so it
+        // counts; the two fresh copies were only checked for size and header, so they do not.
+        fs::write(dest.join("IMG_0000.CR3"), fs::read(&shots[0].path).unwrap()).unwrap();
+        let mut events = Vec::new();
+        let out = import_group("k", &shots, &dest, false, |p| events.push(p), || {}).unwrap();
+        assert_eq!((out.copied, out.skipped), (2, 1));
+        let copying: Vec<u64> = events.iter().filter(|p| p.phase == "copy").map(|p| p.bytes_verified).collect();
+        assert_eq!(copying, vec![0, shots[0].size, shots[0].size], "{events:?}");
+        assert_eq!(last(&events), Some(("done".to_string(), total, shots[0].size)), "{events:?}");
+
+        // Verify on, nothing there: the copy pass verifies nothing; the verify pass does, file by file.
+        let mut events = Vec::new();
+        import_group("k", &shots, &dest2, true, |p| events.push(p), || {}).unwrap();
+        assert!(events.iter().filter(|p| p.phase == "copy").all(|p| p.bytes_verified == 0), "{events:?}");
+        let verifying: Vec<(String, u64)> = events.iter().filter(|p| p.phase == "verify").map(|p| (p.current.clone(), p.bytes_verified)).collect();
+        let want: Vec<(String, u64)> = vec![
+            ("IMG_0000.CR3".into(), 0),
+            ("IMG_0001.CR3".into(), shots[0].size),
+            ("IMG_0002.CR3".into(), shots[0].size + shots[1].size),
+        ];
+        assert_eq!(verifying, want, "{events:?}");
+        assert_eq!(last(&events), Some(("done".to_string(), total, total)));
     }
 }
 

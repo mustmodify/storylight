@@ -7,7 +7,7 @@ I can get started with filtering / grouping / etc." and "Let's just not worry
 about multi-select. As long as I can import a second group of images into the
 same folder, which is rare, I would rather focus on the 'moving to the
 collection right away' part since that annoys me every time." Pairs with
-#558 (size-and-header check during import; the read-back as a background job)
+#558 (size-and-header check during import; the verify of every copy as a background job)
 and with #45 / per-photo-scheduling.md Phase D (import pushes each committed
 file).
 
@@ -18,7 +18,7 @@ takes you to that collection in the Library. Photos appear in the grid as
 each file is copied and checked, in capture order, so they append at the end
 and never move what you are already looking at; draft piles form around them
 as they arrive. You flag and group while the card is still copying. The
-header shows how far the copy is, and the full read-back (#558) runs behind
+header shows how far the copy is, and the full verify (#558) runs behind
 it if the setting is on. A second event can still go into the same folder,
 rarely, by choosing that folder as the destination; the collection is the
 folder, so it simply grows.
@@ -27,7 +27,7 @@ folder, so it simply grows.
 
 | Piece | Where | Today |
 |---|---|---|
-| Import | `ingest_cmds.rs` `ingest_import` | one event per call; runs `ing::import_group` as an `Action` job; emits `ingest://progress` per file; **the catalog's collection row and the post-import analysis are created only after the whole copy** |
+| Import | `ingest_cmds.rs` `ingest_import` | one event per call; runs `ing::import_group` as an `Action` job; emits `ingest://progress` per file; **the catalog's collection row and the post-import analysis are created only after the whole copy**; the `verify` chore (#558) starts after the record is written |
 | The screen | `ui/main.js` `runImport` (~935) | `await invoke("ingest_import")`, buttons disabled meanwhile, `showDone` with "Open collection" at the end; `overrideDest` already lets an import go into a chosen folder (Finish import uses it) |
 | Photos in the catalog | `library_cmds.rs` `persist_and_read` → `Catalog::load_images` | written by the first Library scan of the folder, not by the import |
 | The grid | `library_cmds.rs` scan, `ui/library.js` | opening a collection scans the folder and **streams partial piles** as fingerprinting continues; `persist_draft_piles(..., incremental)` exists |
@@ -120,16 +120,22 @@ Flags, names and piles made meanwhile are ordinary catalog state keyed by
 path; nothing the import does later touches them (`load_images` only fills
 missing capture times).
 
-### 3.3 Progress, done, and the read-back
+### 3.3 Progress, done, and the verify
 
 - The header's Tasks pill shows the import as today; the collection header
   shows "importing 412 of 1797" from the same `ingest://progress` events and
   switches to the photo count when the job ends.
 - When the copy ends, the import record is finished (today's code), the
   post-import analysis chore starts (today's code; Phase D makes it
-  redundant later), and, when the #558 setting is on, the read-back job
+  redundant later), and, when the #558 setting is on, the `verify` job
   starts. The Import screen's "done" card shows the same outcome as today
   for anyone who returns to it.
+- A file on the card that is itself broken (0 bytes, or cut short because the
+  card was pulled or the battery died) is not refused (JW, item 106): its
+  faithful copy is published as it is and listed in the outcome's `warnings`
+  (what the "done" card is built from), not in `failures`. It is one of the
+  files that landed, so the event can still be verified and Finish import has
+  nothing left to copy.
 - An import that dies part-way is already handled ("imported, NOT verified",
   Finish import): with the collection created up front, the Library shows the
   files that did land, and Finish import appends the rest the same way.

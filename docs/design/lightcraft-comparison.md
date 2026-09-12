@@ -301,10 +301,13 @@ Storylight calibrated sharpening/NR against a Lightroom export
   a file only when its size is non-zero and unchanged since the last 3 s scan.
   Cancel keeps what was added and says so. **No thumbnails at import**; the
   grid makes them lazily from embedded JPEGs.
-- Against Storylight's ingest: ours streams blake3 while copying, re-reads the
-  copy, preserves mtime, and refuses to delete from a card unless an identical
-  verified copy exists — at least as careful, and faster (one read, not two
-  plus a verify). Theirs reads every byte of every file even for Add-in-place.
+- Against Storylight's ingest: ours streams blake3 while copying, checks each
+  copy's size and header before it is published, reads every copy back from the
+  library drive afterwards in a background job (a setting, on by default),
+  preserves mtime, and refuses to delete from a card unless an identical
+  verified copy exists. At least as careful, and the import itself is done
+  after one read of the card, with the verify running behind it. Theirs
+  reads every byte of every file even for Add-in-place.
   Worth taking: the name-family rule, the "size unchanged since last scan"
   check for files still being copied (we have the equivalent in
   `analysis.rs` for undecodable marks), per-camera import presets, and Move

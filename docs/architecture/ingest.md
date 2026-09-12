@@ -29,15 +29,60 @@ why this is deliberately not the minute-scale threshold used for library scenes.
 
 `import_group` copies each file with a streaming 1 MB loop that **preserves
 mtime** (a plain copy stamps today's date on every file — this bit us once),
-hashes the source as it streams, flushes the copy to the drive (a flush error
-fails that frame; a timestamp that cannot be set is ignored), then re-reads it
-and compares blake3. That re-read is served by the operating system's file
-cache, so it proves the bytes
-written are the bytes streamed, not that they reached the media; the flush
-error is what catches a drive that failed. A file already present at the right
-size is **not** assumed good: both sides are hashed before it counts, and a
-different photo with the same name is never overwritten (the new one gets
-`IMG_0001-2.CR3`), because the `verified` flag must never over-claim.
+hashes the source as it streams (blake3), and flushes the copy to the drive (a
+flush error fails that frame; a timestamp that cannot be set is ignored). The
+staged copy is checked by `copycheck::check_copy` before it is published: its
+length equals the source's, and its header looks like its extension's (the box
+sizes of a CR3/MP4/MOV, a movie beginning with any box whose type is text;
+byte-order mark, magic number and first IFD of the TIFF-based raws and tif, a
+later IFD that leaves the file ending the walk, accepted; the signature of a
+RAF, JPEG, PNG or AVI). The check reads a few small pieces of the file, rejects
+only what is certainly broken and accepts a file it cannot judge. A copy that
+fails is removed, nothing appears at its real name, and the file is reported
+in `failures`. The exception is a file on the card that is itself broken (0
+bytes, or cut short because the card was pulled or the battery died): when the
+header check fails the copy (the right length, a wrong header) and fails the
+card's own file in the same way (`copycheck::check_header` on the source,
+read-only; the same reason text), the copy is faithful to a file nothing can
+make whole. It is published as it is, kept in `copied_files` with its hash like
+any fresh copy, and reported in `ImportOutcome.warnings` (one sentence per
+file) rather than `failures`, so the event can still be verified and Delete
+from card works for it by the rule below. A copy of the wrong size, a copy
+whose header fails where the card's file passes, and one whose header fails
+differently from the card file's are damaged copies and stay failures. The
+size-and-header check adds nothing to `bytes_verified`, the progress figure
+that counts only bytes whose hash has been compared.
+
+The hash taken while copying is kept: `ImportOutcome.copied_files` lists the
+files this run freshly copied (name, destination, size, hash). `verify_copies`
+hashes those files again from the library drive, one at a time, and reports
+any that is there and the wrong size or not the hash that came off the source
+(`bad`). One that is no longer there, moved to a new collection or recycled
+since the copy, is listed apart (`moved`), neither checked nor bad: deleting
+from the card hashes every card file against its copy again and keeps any file
+that has none. It is the only thing that catches a flipped bit inside the
+picture data, and it is what lets a fresh copy count as verified:
+`import_group(verify: true)` runs it before returning, and the app passes
+`false` and runs it as a background `verify` chore after the import record is
+written (@app/src-tauri/src/ingest_cmds.rs), also when other files of the
+import failed. The chore hashes on a thread of its own at the lowest OS
+priority, like the library's chore pools (CPU scheduling only: its disk reads
+keep normal I/O priority). A report that hashed at least one
+copy and found no bad one marks that record verified, by one
+conditional UPDATE of its row (`import_mark_verified`) that applies only while
+the row is still the record the import wrote; it does not when the import had
+a failed file, and an extra copy never changes the primary record. A report
+whose copies were all gone (`checked` 0) marks nothing: nothing was read. A bad
+copy is logged and named in `ingest://verified`, and is not moved or deleted. With
+`verify_after_copy` off no chore runs, so `verified` stays false when files
+were freshly copied. The reads of a small import may be served by the
+operating system's file cache, so they prove the
+bytes written are the bytes streamed, not that they reached the media; the
+flush error is what catches a drive that failed. A file already present at the
+right size is **not** assumed good: both sides are hashed before it counts
+(and then needs no verify of its own), and a different photo with the same
+name is never overwritten (the new one gets `IMG_0001-2.CR3`), because the
+`verified` flag must never over-claim.
 
 Deleting from the card refuses unless a verified import of the event exists,
 and then removes only the frames that are **on the card** and whose identical
@@ -58,8 +103,8 @@ Removable media has no Recycle Bin. The check is the crate's
 (@app/src-tauri/src/ingest_cmds.rs), which runs it as a task; there is no
 delete that skips it.
 
-`copy_verified` (public) is the reusable form of this discipline; the library's
-"new collection" move uses it too (@docs/architecture/library.md).
+`copy_verified` (public) re-reads the staged copy before publishing it; the
+library's "new collection" move uses it (@docs/architecture/library.md).
 
 ## State
 

@@ -240,8 +240,11 @@ touches it; skip it unless you're building an album.
 
 - The **native-viewport seam** — the highest-risk architectural bet — is proven:
   **0.5 ms core render, 2.4 ms round-trip** against a 50 ms budget.
-- **Verified import**: copies off a card with per-file blake3 verification,
-  preserves capture times, never writes to the card, and won't delete an
+- **Verified import**: copies off a card hashing every byte as it comes off
+  (blake3), checks each copy's size and header before it is published (a
+  card file that is itself broken, 0 bytes or cut short, is copied as it is
+  and warned about), then verifies the copies from the library drive in a
+  background job (a setting), preserves capture times, never writes to the card, and won't delete an
   original it hasn't confirmed. This discipline was hardened by an adversarial
   code review that found (and we fixed) real data-loss bugs.
 - **Similarity grouping**: a two-pass clustering that turns a shoot into piles
