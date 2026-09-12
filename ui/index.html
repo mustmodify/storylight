@@ -1438,8 +1438,8 @@
     </div>
     <div class="checkline">
       <input type="checkbox" id="verify" />
-      <label for="verify" style="margin:0">Verify every file after copying
-        <small>Re-reads each copy and compares content hashes. Required before Storylight will offer to delete originals.</small>
+      <label for="verify" style="margin:0">After import, re-read and verify every file before deleting?
+        <small>While copying, Storylight already checks every byte that comes off the card, and each copy's size and header. This option also reads each file back from your library drive after the import and checks it again, so you know the copy on disk is exactly what the card held before you delete the originals. Without it, Storylight will not offer to delete the originals of files it has just copied. It runs in the background at low CPU priority, so it does not hold up the import, and turning it off saves a full re-read of every file. The check during import already stops a copy that was cut short, a copy with a bad header and a full disk, and warns you when a file on the card is itself empty or cut short (it is copied as it is). Only the re-read catches a single flipped bit inside the picture data, which modern drives and cables make very rare.</small>
       </label>
     </div>
     <div class="checkline">

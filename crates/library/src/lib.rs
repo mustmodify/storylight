@@ -598,8 +598,11 @@ fn wait_for_other_work() {
     }
 }
 
+/// Drop the calling thread to the lowest OS priority: what every chore thread
+/// runs at, so the machine's other apps come first. Non-fatal if it fails; the
+/// app also calls it for the verify's own thread.
 #[cfg(windows)]
-pub(crate) fn lowest_current_thread_priority() {
+pub fn lowest_current_thread_priority() {
     use windows::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_LOWEST};
     // SAFETY: as in lower_current_thread_priority.
     unsafe {
@@ -608,7 +611,7 @@ pub(crate) fn lowest_current_thread_priority() {
 }
 
 #[cfg(not(windows))]
-pub(crate) fn lowest_current_thread_priority() {}
+pub fn lowest_current_thread_priority() {}
 
 /// Drop the calling thread to below-normal OS priority (principle 4/2 — a chore
 /// yields to actions and stays a good neighbour). Applied to every index-pool
