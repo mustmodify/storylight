@@ -453,6 +453,48 @@
     }
   });
 
+  // --- HDR WP2: the stack tile says it holds brackets; thumbnails version by mtime
+  section("collection tile HDR badge", () => {
+    const mapWas = bracketMap;
+    const fr = (name) => ({ path: `C:/p/${name}`, filename: name });
+    const tag = (id, role, size) => ({ id, role, size });
+    try {
+      // Bracket x: three raws and a JPG; bracket y: three raws.
+      const x = ["x1.CR3", "x2.CR3", "x3.CR3", "x.JPG"].map(fr);
+      const y = ["y1.CR3", "y2.CR3", "y3.CR3"].map(fr);
+      bracketMap = {
+        "c:/p/x1.cr3": tag("x", "base", 4), "c:/p/x2.cr3": tag("x", "wing", 4), "c:/p/x3.cr3": tag("x", "wing", 4), "c:/p/x.jpg": tag("x", "result", 4),
+        "c:/p/y1.cr3": tag("y", "base", 3), "c:/p/y2.cr3": tag("y", "wing", 3), "c:/p/y3.cr3": tag("y", "wing", 3),
+        "c:/p/n-hdr.dng": tag("", "ignored", 0),
+      };
+      const tile = (frames) => {
+        const h = document.createElement("div");
+        h.innerHTML = groupingInnerHtml({ key: "t" + frames[0].filename, name: null, count: frames.length, seed: 1, frames, start: 1000, end: 1000 });
+        return h.querySelector(".stack .tile-hdr");
+      };
+      const one = tile([fr("L.CR3"), ...x]);
+      ok("a stack holding one whole bracket says HDR 3+1", !!one && one.textContent.trim() === "HDR 3+1", one && one.outerHTML);
+      ok("...and is a label, not the drawer's toggle button", !!one && one.tagName !== "BUTTON");
+      const two = tile([...x, ...y]);
+      ok("a stack holding two brackets says HDR \u00d72", !!two && two.textContent.trim() === "HDR \u00d72", two && two.outerHTML);
+      const cut = tile([x[0], x[1], fr("L.CR3")]);
+      ok("a stack holding part of a bracket says HDR 2/4, marked split", !!cut && cut.textContent.trim() === "HDR 2/4" && cut.classList.contains("split"), cut && cut.outerHTML);
+      ok("a stack with no bracket has no badge", !tile([fr("L.CR3"), fr("M.CR3")]));
+      ok("an unreadable DNG in the stack is not counted", !tile([fr("L.CR3"), fr("n-HDR.dng")]));
+    } finally {
+      bracketMap = mapWas;
+    }
+  });
+
+  section("thumbnail URLs version by mtime", () => {
+    // A scan's epoch is the capture time now, which does not change when the file
+    // is edited; the mtime does (#99). A frame read back from the catalog has no
+    // mtime and falls back to its epoch.
+    noteThumbVersions([{ path: "C:/v/a.CR3", epoch: 111, mtime: 222 }, { path: "C:/v/b.CR3", epoch: 333, mtime: 0 }]);
+    ok("the URL carries the mtime when the frame has one", thumbSrc("C:/v/a.CR3").endsWith("&v=222"), thumbSrc("C:/v/a.CR3"));
+    ok("...the epoch when it has none", thumbSrc("C:/v/b.CR3").endsWith("&v=333"), thumbSrc("C:/v/b.CR3"));
+  });
+
   // --- the dots ---------------------------------------------------------
   section("dots", () => {
     applyDevelop(null); // everything at defaults

@@ -95,6 +95,23 @@ pub fn is_unreadable_output(shot: &Shot) -> bool {
     shot.unreadable && is_derived_dng(&shot.filename)
 }
 
+/// The detection constants, shared by the scan's clustering and `library_brackets`
+/// so the two cannot drift: at most this many seconds between neighbours of one
+/// set, and at least this many stops between its darkest and brightest raw.
+pub const WINDOW_SECS: i64 = 2;
+pub const MIN_SPAN_EV: f64 = 1.0;
+
+/// A `Shot` from the facts the catalog or the fingerprint cache holds.
+pub fn shot_of(filename: &str, epoch: i64, raw: bool, ev: Option<f64>, unreadable: bool) -> Shot {
+    Shot { filename: filename.to_string(), epoch, raw, ev, unreadable }
+}
+
+/// The `Shot`s of a scan's frames (capture time, raw flag and metered EV come
+/// from the fingerprint).
+pub fn shots_of_frames(frames: &[crate::Frame]) -> Vec<Shot> {
+    frames.iter().map(|f| shot_of(&f.filename, f.epoch, f.raw, f.ev, f.unreadable)).collect()
+}
+
 /// Tag every bracket among `shots`. Frames in no bracket are absent from the
 /// result. `window` is the most seconds between neighbours of one set.
 pub fn detect(shots: &[Shot], window: i64, min_span: f64) -> HashMap<String, BracketTag> {

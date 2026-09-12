@@ -205,6 +205,17 @@ fn apply_stored(mut groupings: Vec<lib::Grouping>, path: &str, d: &Decoration) -
     // Splits first: a split can create the anchor a later merge refers to.
     for (key, filename) in &d.splits {
         if key.starts_with(prefix.as_str()) {
+            // A cut inside an exposure bracket moves to its edge (split_grouping
+            // does it); say so once, so a split that did not land where it was
+            // asked can be found in the log.
+            let moved = groupings.iter().find(|g| &g.key == key).and_then(|g| {
+                let at = g.frames.iter().position(|f| &f.filename == filename)?;
+                let to = lib::bracket_snap(&g.frames, at);
+                (to != at).then(|| g.frames.get(to).map_or("the end".to_string(), |f| f.filename.clone()))
+            });
+            if let Some(to) = moved {
+                applog::proc(&format!("split inside a bracket at {filename} moved to {to}"));
+            }
             groupings = lib::split_grouping(groupings, key, filename, path);
         }
     }
@@ -385,6 +396,13 @@ fn persist_and_read(
     if let Err(e) = cat.load_images(&captures) {
         applog::warn("proc", &format!("persist capture times failed: {e}"));
     }
+    // The mtimes go beside them: the capture time does not change when a file is
+    // edited, the mtime does, and the UI versions thumbnails by it (#99).
+    let mtimes: Vec<(String, i64)> =
+        decorated.iter().flat_map(|g| g.frames.iter()).filter(|f| f.mtime != 0).map(|f| (f.path.clone(), f.mtime)).collect();
+    if let Err(e) = cat.set_mtimes(&mtimes) {
+        applog::warn("proc", &format!("persist mtimes failed: {e}"));
+    }
     let stored = persist_draft_piles(cat, path, &decorated, attempted, incremental);
     let groupings = match read_piles(cat, path) {
         Ok(g) if !g.is_empty() => g,
@@ -397,7 +415,7 @@ fn persist_and_read(
 /// is the collection folder + filename (always resolvable — a pile member need
 /// not have a `photos` row yet); `captured_at` is optional. `size`/`phash` are
 /// clustering inputs, not display data, so they're left empty here.
-fn frame_of(collection_path: &str, filename: &str, captured_at: Option<i64>) -> lib::Frame {
+fn frame_of(collection_path: &str, filename: &str, captured_at: Option<i64>, mtime: Option<i64>) -> lib::Frame {
     use chrono::TimeZone;
     let captured = captured_at
         .and_then(|s| chrono::Local.timestamp_opt(s, 0).single())
@@ -408,8 +426,12 @@ fn frame_of(collection_path: &str, filename: &str, captured_at: Option<i64>) -> 
         filename: filename.to_string(),
         captured,
         epoch: captured_at.unwrap_or(0),
+        mtime: mtime.unwrap_or(0),
         size: 0,
         phash: String::new(),
+        raw: ing::is_raw_path(Path::new(filename)),
+        ev: None,
+        unreadable: false,
     }
 }
 
@@ -467,8 +489,8 @@ pub(crate) fn read_piles(cat: &storylight_catalog::Catalog, path: &str) -> Resul
     let imgs = cat.images_of(path).map_err(err)?;
     // Pile members are stored original-case; photos.filename is lowercased. Key
     // capture times case-insensitively so a member always finds its time.
-    let cap_by: std::collections::HashMap<String, Option<i64>> =
-        imgs.iter().map(|i| (i.filename.to_ascii_lowercase(), i.captured_at)).collect();
+    let cap_by: std::collections::HashMap<String, (Option<i64>, Option<i64>)> =
+        imgs.iter().map(|i| (i.filename.to_ascii_lowercase(), (i.captured_at, i.mtime))).collect();
 
     let mut out: Vec<lib::Grouping> = Vec::new();
     let mut piled: std::collections::HashSet<String> = std::collections::HashSet::new();
@@ -481,7 +503,8 @@ pub(crate) fn read_piles(cat: &storylight_catalog::Catalog, path: &str) -> Resul
             .map(|fname| {
                 let lower = fname.to_ascii_lowercase();
                 piled.insert(lower.clone());
-                frame_of(path, fname, cap_by.get(&lower).copied().flatten())
+                let (captured_at, mtime) = cap_by.get(&lower).copied().unwrap_or_default();
+                frame_of(path, fname, captured_at, mtime)
             })
             .collect();
         if let Some(g) =
@@ -496,7 +519,7 @@ pub(crate) fn read_piles(cat: &storylight_catalog::Catalog, path: &str) -> Resul
         if !piled.contains(&img.filename.to_ascii_lowercase()) {
             if let Some(g) = lib::grouping_from_stored(
                 path,
-                vec![frame_of(path, &img.filename, img.captured_at)],
+                vec![frame_of(path, &img.filename, img.captured_at, img.mtime)],
                 None,
                 false,
                 None,
@@ -967,16 +990,15 @@ fn brackets_of(
         // file that has no readable header counts as unreadable (JW, 2026-09-06).
         let unreadable =
             lib::brackets::is_derived_dng(rest) && !ing::capture::dng_pixels_readable(Path::new(&path)).unwrap_or(false);
-        shots.push(lib::brackets::Shot {
-            filename: rest.to_string(),
+        shots.push(lib::brackets::shot_of(
+            rest,
             epoch,
-            raw: ing::is_raw_path(Path::new(rest)),
-            ev: lib::rawcheck::ev100(&facts),
+            ing::is_raw_path(Path::new(rest)),
+            lib::rawcheck::ev100(&facts),
             unreadable,
-        });
+        ));
     }
-    // 2 s between a set's frames and a 1-stop spread, as slcli uses.
-    Ok(lib::brackets::detect(&shots, 2, 1.0)
+    Ok(lib::brackets::detect(&shots, lib::brackets::WINDOW_SECS, lib::brackets::MIN_SPAN_EV)
         .into_iter()
         .filter_map(|(name, tag)| by_name.get(&name).map(|p| (p.clone(), tag)))
         .collect())
@@ -2201,7 +2223,7 @@ mod grouping_marker_tests {
             seed: 0,
             is_pile: false,
             uuid: uuid.map(str::to_string),
-            frames: vec![frame_of("e:/shoot", file, None)],
+            frames: vec![frame_of("e:/shoot", file, None, None)],
         }
     }
 

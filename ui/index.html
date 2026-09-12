@@ -1055,6 +1055,9 @@
     .badge-row { position: absolute; left: 50%; top: 6px; transform: translateX(-50%); z-index: 6; display: flex; gap: 4px; }
     .bracket-badge, .dng-badge { border: 0; border-radius: 4px; padding: 1px 6px; font: inherit; font-size: 11px; font-weight: 600; background: rgba(0,0,0,.6); color: #fff; white-space: nowrap; }
     .bracket-badge { cursor: pointer; }
+    /* On a stack tile (a label, not the drawer's toggle), top centre like the drawer's. */
+    .stack .tile-hdr { position: absolute; left: 50%; top: 8px; transform: translateX(-50%); z-index: 20; cursor: default; box-shadow: 0 2px 6px rgba(0,0,0,.5); }
+    .stack .tile-hdr.split { background: rgba(0,0,0,.4); color: #ddd; font-weight: 500; }
     .bracket-badge:hover, .bracket-badge.open { background: var(--accent); color: #000; }
     .dng-badge { cursor: default; }
     /* On a stack tile (the cover is a DNG): the bottom-left corner, clear of the

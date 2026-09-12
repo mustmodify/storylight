@@ -187,6 +187,9 @@ pub struct StoredImage {
     pub filename: String,
     /// EXIF capture time, unix seconds — `None` until the Load pass has run.
     pub captured_at: Option<i64>,
+    /// The file's mtime, unix seconds, as the last scan saw it — what thumbnails
+    /// are versioned by. `None` until a scan has noted it.
+    pub mtime: Option<i64>,
 }
 
 /// What the Load pass writes for one image.
@@ -1877,13 +1880,13 @@ impl Catalog {
         // index, then no further `/` in what follows the prefix. (A subfolder
         // is its own collection, and its photos are not tiles of this one.)
         let mut st = conn.prepare(
-            "SELECT path, filename, captured_at FROM photos
+            "SELECT path, filename, captured_at, mtime FROM photos
              WHERE path >= ?1 AND path < ?2 AND instr(substr(path, ?3), '/') = 0",
         )?;
         let rows = st
             // substr counts characters, not bytes.
             .query_map(params![prefix.as_str(), &upper, prefix.as_str().chars().count() as i64 + 1], |r| {
-                Ok(StoredImage { path: r.get(0)?, filename: r.get(1)?, captured_at: r.get(2)? })
+                Ok(StoredImage { path: r.get(0)?, filename: r.get(1)?, captured_at: r.get(2)?, mtime: r.get(3)? })
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         Ok(rows.into_iter().map(|mut s| { s.path = pathkey::canon(&s.path); s }).collect())
@@ -1895,6 +1898,17 @@ impl Catalog {
         self.transaction(|tx| {
             for img in images {
                 tx.load_image(&img.path, img.captured_at)?;
+            }
+            Ok(())
+        })
+    }
+
+    /// Note the files' mtimes (path, unix seconds) on rows that already exist: the
+    /// scan's, so a reopened collection can version its thumbnails by them.
+    pub fn set_mtimes(&self, rows: &[(String, i64)]) -> Result<()> {
+        self.transaction(|tx| {
+            for (path, mtime) in rows {
+                tx.tx.execute("UPDATE photos SET mtime = ?2 WHERE path = ?1", params![pathkey::canon(path), mtime])?;
             }
             Ok(())
         })

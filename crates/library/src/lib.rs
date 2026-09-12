@@ -34,11 +34,30 @@ use serde::{Deserialize, Serialize};
 pub struct Frame {
     pub path: String,
     pub filename: String,
+    /// Capture time as text (local): EXIF DateTimeOriginal, the mtime when absent.
     pub captured: String,
+    /// Capture time, unix seconds (EXIF; the mtime when absent). Clustering sorts
+    /// and measures gaps on this (HDR WP2: it was the mtime).
     pub epoch: i64,
+    /// The file's mtime, unix seconds: what the UI versions thumbnail URLs by
+    /// (#99). 0 for a frame read back from the catalog, where the UI falls back
+    /// to `epoch`.
+    #[serde(default)]
+    pub mtime: i64,
     pub size: u64,
     /// 64-bit difference hash of the thumbnail, as a hex string for the UI.
     pub phash: String,
+    /// A raw file (CR3, DNG, ...) as opposed to a camera JPG and the like.
+    #[serde(default)]
+    pub raw: bool,
+    /// Metered EV at ISO 100 ([`rawcheck::ev100`]); None when the header lacks
+    /// shutter, aperture or ISO. Clustering input, not sent to the UI.
+    #[serde(skip)]
+    pub ev: Option<f64>,
+    /// A Lightroom-style merged DNG whose pixels Storylight cannot read (see
+    /// [`brackets::Shot::unreadable`]). Clustering input, not sent to the UI.
+    #[serde(skip)]
+    pub unreadable: bool,
 }
 
 #[derive(Serialize, Clone, Debug)]
@@ -168,7 +187,7 @@ pub fn describe_collection(dir: &str, name: &str, cover_override: Option<&str>) 
 /// A difference hash alone proved too twitchy on a dim stage — small movement
 /// or a lighting shift flips many bits — so it is paired with a coarse colour
 /// grid, which stays stable while the camera points at the same thing.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Signature {
     /// 64-bit difference hash of the luma image.
     pub dhash: u64,
@@ -254,11 +273,46 @@ fn sig_cache_dir() -> PathBuf {
     storylight_ingest::localdata::local_data_dir().join("signatures")
 }
 
-/// A frame's signature, from an on-disk cache keyed by path+mtime+size. The
-/// first visit to a collection still decodes every preview (to build the shared
-/// thumbnail cache and the signature); after that, grouping is 56 bytes/frame
-/// off disk with no image work at all.
-fn cached_signature(path: &str, mtime_secs: u64, size: u64) -> Signature {
+/// What the fingerprint reads from a file's header besides its look: the capture
+/// time and the metered exposure bracket detection needs (HDR WP2).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct CaptureFacts {
+    /// EXIF DateTimeOriginal, unix seconds (local time, like the mtime).
+    captured_at: Option<i64>,
+    /// [`rawcheck::ev100`] of the header; raws only.
+    ev: Option<f64>,
+}
+
+/// One signature-cache record: a frame's look and its header facts.
+struct CachedRecord {
+    sig: Signature,
+    facts: CaptureFacts,
+}
+
+/// A raw's capture time and EV from its header (no pixel decode); a JPG's
+/// capture time (it has no EV: it is a result, never a bracket's input).
+fn read_facts(p: &Path) -> CaptureFacts {
+    if storylight_ingest::is_raw_path(p) {
+        let exif = storylight_ingest::capture::read_exif(p);
+        let captured_at = exif
+            .as_ref()
+            .and_then(|e| e.captured_at)
+            .or_else(|| storylight_ingest::capture::capture_time(p));
+        CaptureFacts { captured_at, ev: exif.as_ref().and_then(rawcheck::ev100) }
+    } else {
+        CaptureFacts { captured_at: storylight_ingest::capture::capture_time(p), ev: None }
+    }
+}
+
+/// Record layout, by length. Both are keyed by blake3(canon path, mtime, size);
+/// the key did not change when v2 arrived.
+/// - 56 bytes, v1: dhash (8) + colour (48).
+/// - 73 bytes, v2: the 56, then captured_at i64 LE (0 = none), ev f64 LE (NaN =
+///   none), raw u8.
+const RECORD_V1: usize = 56;
+const RECORD_V2: usize = 73;
+
+fn record_file(dir: &Path, path: &str, mtime_secs: u64, size: u64) -> PathBuf {
     let mut h = blake3::Hasher::new();
     // Canonical, so any spelling of the path finds the same signature. For the
     // canonical spelling the one caller passes, this is the same bytes as a
@@ -266,30 +320,58 @@ fn cached_signature(path: &str, mtime_secs: u64, size: u64) -> Signature {
     h.update(storylight_ingest::pathkey::canon(path).as_bytes());
     h.update(&mtime_secs.to_le_bytes());
     h.update(&size.to_le_bytes());
-    let key = h.finalize().to_hex().to_string();
-    let f = sig_cache_dir().join(format!("{key}.sig"));
+    dir.join(format!("{}.sig", h.finalize().to_hex()))
+}
 
+fn encode_record(r: &CachedRecord, raw: bool) -> Vec<u8> {
+    let mut out = Vec::with_capacity(RECORD_V2);
+    out.extend_from_slice(&r.sig.dhash.to_le_bytes());
+    out.extend_from_slice(&r.sig.color);
+    out.extend_from_slice(&r.facts.captured_at.unwrap_or(0).to_le_bytes());
+    out.extend_from_slice(&r.facts.ev.unwrap_or(f64::NAN).to_le_bytes());
+    out.push(raw as u8);
+    out
+}
+
+/// A frame's signature and header facts, from an on-disk cache keyed by
+/// path+mtime+size. The first visit to a collection still decodes every preview
+/// (to build the shared thumbnail cache and the signature); after that, grouping
+/// is 73 bytes/frame off disk with no image work at all. A v1 record (every
+/// existing one) costs one header read the first time and is rewritten as v2.
+/// `dir` is the cache folder (tests use a throwaway one).
+fn cached_record_in(dir: &Path, p: &Path, path: &str, mtime_secs: u64, size: u64) -> CachedRecord {
+    let f = record_file(dir, path, mtime_secs, size);
+    let raw = storylight_ingest::is_raw_path(p);
+
+    let mut known: Option<Signature> = None;
     if let Ok(bytes) = fs::read(&f) {
-        if bytes.len() == 56 {
+        if bytes.len() == RECORD_V1 || bytes.len() == RECORD_V2 {
             let dhash = u64::from_le_bytes(bytes[..8].try_into().unwrap());
             let mut color = [0u8; 48];
             color.copy_from_slice(&bytes[8..56]);
-            return Signature { dhash, color };
+            let sig = Signature { dhash, color };
+            if bytes.len() == RECORD_V2 {
+                let at = i64::from_le_bytes(bytes[56..64].try_into().unwrap());
+                let ev = f64::from_le_bytes(bytes[64..72].try_into().unwrap());
+                let facts = CaptureFacts { captured_at: (at != 0).then_some(at), ev: (!ev.is_nan()).then_some(ev) };
+                return CachedRecord { sig, facts };
+            }
+            known = Some(sig);
         }
     }
-    // Thumbnail only, not the full analysis::measure: the user is waiting for
-    // these piles, and measuring everything doubles a cold frame's decode time
-    // (443 -> 884 ms on a CR3, #165). Sharpness and stats share one later decode.
-    let sig = storylight_ingest::thumbnail_cached(path, analysis::THUMB_PX)
-        .ok()
-        .and_then(|b| signature(&b))
-        .unwrap_or_default();
-    let _ = fs::create_dir_all(sig_cache_dir());
-    let mut out = Vec::with_capacity(56);
-    out.extend_from_slice(&sig.dhash.to_le_bytes());
-    out.extend_from_slice(&sig.color);
-    let _ = fs::write(&f, out);
-    sig
+    let sig = known.unwrap_or_else(|| {
+        // Thumbnail only, not the full analysis::measure: the user is waiting for
+        // these piles, and measuring everything doubles a cold frame's decode time
+        // (443 -> 884 ms on a CR3, #165). Sharpness and stats share one later decode.
+        storylight_ingest::thumbnail_cached(path, analysis::THUMB_PX)
+            .ok()
+            .and_then(|b| signature(&b))
+            .unwrap_or_default()
+    });
+    let rec = CachedRecord { sig, facts: read_facts(p) };
+    let _ = fs::create_dir_all(dir);
+    let _ = fs::write(&f, encode_record(&rec, raw));
+    rec
 }
 
 /// Read a collection folder and cluster its frames into groupings.
@@ -752,6 +834,13 @@ fn fingerprint_one(p: &PathBuf) -> Option<(Frame, Signature)> {
 }
 
 fn fingerprint_one_inner(p: &PathBuf) -> Option<(Frame, Signature)> {
+    fingerprint_in(&sig_cache_dir(), p)
+}
+
+/// [`fingerprint_one_inner`] against a given signature-cache folder. `epoch` is
+/// the EXIF capture time when the header has one, the mtime otherwise; the mtime
+/// is kept as `mtime`.
+fn fingerprint_in(cache: &Path, p: &Path) -> Option<(Frame, Signature)> {
     let md = fs::metadata(p).ok()?;
     let mtime: DateTime<Local> = md.modified().ok()?.into();
     let mtime_secs = md
@@ -761,17 +850,28 @@ fn fingerprint_one_inner(p: &PathBuf) -> Option<(Frame, Signature)> {
         .map(|d| d.as_secs())
         .unwrap_or(0);
     let path = storylight_ingest::pathkey::from_path(p);
-    let sig = cached_signature(&path, mtime_secs, md.len());
+    let rec = cached_record_in(cache, p, &path, mtime_secs, md.len());
+    let epoch = rec.facts.captured_at.unwrap_or(mtime.timestamp());
+    let captured: DateTime<Local> = DateTime::from_timestamp(epoch, 0)?.with_timezone(&Local);
+    let filename = p.file_name()?.to_string_lossy().into_owned();
+    // A Lightroom merged DNG is checked by its header (a few bytes), not cached:
+    // there are only ever a handful of them.
+    let unreadable = brackets::is_derived_dng(&filename)
+        && !storylight_ingest::capture::dng_pixels_readable(p).unwrap_or(false);
     Some((
         Frame {
-            filename: p.file_name()?.to_string_lossy().into_owned(),
-            captured: mtime.naive_local().format("%Y-%m-%d %H:%M:%S").to_string(),
-            epoch: mtime.timestamp(),
+            captured: captured.naive_local().format("%Y-%m-%d %H:%M:%S").to_string(),
+            epoch,
+            mtime: mtime.timestamp(),
             size: md.len(),
-            phash: format!("{:016x}", sig.dhash),
+            phash: format!("{:016x}", rec.sig.dhash),
+            raw: storylight_ingest::is_raw_path(p),
+            ev: rec.facts.ev,
+            unreadable,
+            filename,
             path,
         },
-        sig,
+        rec.sig,
     ))
 }
 
@@ -780,37 +880,83 @@ fn fingerprint_one_inner(p: &PathBuf) -> Option<(Frame, Signature)> {
 /// a frame joins only when it is basically identical to the stack, so a pile of
 /// 50 true duplicates stays one stack but similar-looking frames are never
 /// pulled in to raise the count. The user can still merge stacks by hand.
+/// It counts pictures: an exposure bracket (3 raws and a JPG) is one.
 pub const MAX_STACK: usize = 12;
 
 /// "Basically identical", on the same 0..64 scale as `max_distance` (22).
 const IDENTICAL: f32 = 4.0;
 
+/// One thing the clustering places: a loose frame, or a whole exposure bracket
+/// (HDR WP2). A bracket is one picture, so it is placed as one: by its Base
+/// frame's look, never split across stacks, counting once toward `MAX_STACK`.
+struct Unit {
+    /// In capture order; one member for a loose frame.
+    members: Vec<(Frame, Signature)>,
+    /// What the unit looks like: the Base frame's signature for a bracket.
+    rep: Signature,
+    /// Capture times of the first and last member.
+    first: i64,
+    last: i64,
+}
+
+/// Detect the brackets among `items` and collapse each into one [`Unit`]. Frames
+/// in no bracket, and the unreadable ones detection ignores, stay single units.
+/// Returns the units in capture order.
+fn collapse_brackets(mut items: Vec<(Frame, Signature)>) -> Vec<Unit> {
+    items.sort_by(|a, b| a.0.epoch.cmp(&b.0.epoch).then(a.0.filename.cmp(&b.0.filename)));
+    let frames: Vec<Frame> = items.iter().map(|(f, _)| f.clone()).collect();
+    let tags = brackets::detect(&brackets::shots_of_frames(&frames), brackets::WINDOW_SECS, brackets::MIN_SPAN_EV);
+    let mut units: Vec<Unit> = Vec::new();
+    let mut open: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    for item in items {
+        let tag = tags.get(&item.0.filename).filter(|t| t.role != brackets::Role::Ignored && !t.id.is_empty());
+        let at = match tag {
+            Some(t) => *open.entry(t.id.clone()).or_insert_with(|| {
+                units.push(Unit { members: Vec::new(), rep: item.1, first: item.0.epoch, last: item.0.epoch });
+                units.len() - 1
+            }),
+            None => {
+                units.push(Unit { members: Vec::new(), rep: item.1, first: item.0.epoch, last: item.0.epoch });
+                units.len() - 1
+            }
+        };
+        let u = &mut units[at];
+        if tag.is_some_and(|t| t.role == brackets::Role::Base) {
+            u.rep = item.1;
+        }
+        u.last = item.0.epoch;
+        u.members.push(item);
+    }
+    units.sort_by(|a, b| a.first.cmp(&b.first).then_with(|| a.members[0].0.filename.cmp(&b.members[0].0.filename)));
+    units
+}
+
 /// The two clustering passes, as a pure function of fingerprinted frames — so
 /// partial snapshots can be clustered live during a scan, and the final result
-/// is just the same function over the complete set.
-pub fn cluster_items(dir: &str, mut items: Vec<(Frame, Signature)>, params: &GroupingParams) -> Vec<Grouping> {
-    items.sort_by(|a, b| a.0.epoch.cmp(&b.0.epoch).then(a.0.filename.cmp(&b.0.filename)));
+/// is just the same function over the complete set. Brackets are found first and
+/// placed as units (see [`Unit`]), then expanded back into their frames.
+pub fn cluster_items(dir: &str, items: Vec<(Frame, Signature)>, params: &GroupingParams) -> Vec<Grouping> {
+    let units = collapse_brackets(items);
 
     let threshold = params.max_distance as f32;
 
     // --- pass 1: grow runs, comparing against the run so far -------------
-    let mut runs: Vec<Vec<(Frame, Signature)>> = Vec::new();
+    let mut runs: Vec<Vec<Unit>> = Vec::new();
     let mut run_sigs: Vec<Vec<Signature>> = Vec::new();
-    for item in items {
+    for unit in units {
         let joins = match (runs.last(), run_sigs.last()) {
             (Some(run), Some(sigs)) => {
-                let prev: &(Frame, Signature) = run.last().unwrap();
-                let apart = item.0.epoch - prev.0.epoch;
+                let prev: &Unit = run.last().unwrap();
+                let apart = unit.first - prev.last;
                 if apart > params.gap_secs {
                     false
                 } else if run.len() >= MAX_STACK {
                     // A full stack takes only true duplicates.
-                    distance(&centroid(sigs), &item.1) <= IDENTICAL && distance(&prev.1, &item.1) <= IDENTICAL
+                    distance(&centroid(sigs), &unit.rep) <= IDENTICAL && distance(&prev.rep, &unit.rep) <= IDENTICAL
                 } else {
                     // Close to the pile as a whole, or to the frame just before
                     // it — either is enough, so one odd frame cannot split a run.
-                    distance(&centroid(sigs), &item.1) <= threshold
-                        || distance(&prev.1, &item.1) <= threshold
+                    distance(&centroid(sigs), &unit.rep) <= threshold || distance(&prev.rep, &unit.rep) <= threshold
                 }
             }
             _ => false,
@@ -819,8 +965,8 @@ pub fn cluster_items(dir: &str, mut items: Vec<(Frame, Signature)>, params: &Gro
             runs.push(Vec::new());
             run_sigs.push(Vec::new());
         }
-        run_sigs.last_mut().unwrap().push(item.1);
-        runs.last_mut().unwrap().push(item);
+        run_sigs.last_mut().unwrap().push(unit.rep);
+        runs.last_mut().unwrap().push(unit);
     }
 
     // --- pass 2: merge lookalike runs that are near each other in time ----
@@ -848,8 +994,8 @@ pub fn cluster_items(dir: &str, mut items: Vec<(Frame, Signature)>, params: &Gro
     let reach = params.gap_secs * 4;
     for i in 0..runs.len() {
         for j in (i + 1)..runs.len() {
-            let a_end = runs[i].last().unwrap().0.epoch;
-            let b_start = runs[j].first().unwrap().0.epoch;
+            let a_end = runs[i].last().unwrap().last;
+            let b_start = runs[j].first().unwrap().first;
             if b_start - a_end > reach {
                 break;
             }
@@ -868,13 +1014,13 @@ pub fn cluster_items(dir: &str, mut items: Vec<(Frame, Signature)>, params: &Gro
     let mut merged: BTreeMap<usize, Vec<(Frame, Signature)>> = BTreeMap::new();
     for (i, run) in runs.into_iter().enumerate() {
         let root_i = find(&mut parent, i);
-        merged.entry(root_i).or_default().extend(run);
+        merged.entry(root_i).or_default().extend(run.into_iter().flat_map(|u| u.members));
     }
 
     let mut out: Vec<Grouping> = merged
         .into_values()
         .map(|mut g| {
-            g.sort_by_key(|(f, _)| f.epoch);
+            g.sort_by(|a, b| a.0.epoch.cmp(&b.0.epoch).then(a.0.filename.cmp(&b.0.filename)));
             build_grouping(dir, g.into_iter().map(|(f, _)| (f, 0u64)).collect())
         })
         .collect();
@@ -957,7 +1103,31 @@ pub fn merge_groupings(groupings: Vec<Grouping>, keys: &[String], dir: &str) -> 
     all
 }
 
-/// Split a grouping immediately before `filename`, producing two groupings.
+/// Where a split asked for before `frames[idx]` really goes: a cut between two
+/// members of one exposure bracket would divide a picture, so it moves to the
+/// bracket's edge on the side its Base is on (before the bracket when the Base is
+/// at or after the cut, after it otherwise). Any other cut is returned as is.
+pub fn bracket_snap(frames: &[Frame], idx: usize) -> usize {
+    if idx == 0 || idx >= frames.len() {
+        return idx;
+    }
+    let tags = brackets::detect(&brackets::shots_of_frames(frames), brackets::WINDOW_SECS, brackets::MIN_SPAN_EV);
+    let id_of = |f: &Frame| tags.get(&f.filename).filter(|t| t.role != brackets::Role::Ignored && !t.id.is_empty());
+    let (Some(a), Some(b)) = (id_of(&frames[idx - 1]), id_of(&frames[idx])) else { return idx };
+    if a.id != b.id {
+        return idx;
+    }
+    let members: Vec<usize> = (0..frames.len()).filter(|&k| id_of(&frames[k]).is_some_and(|t| t.id == a.id)).collect();
+    let base = members.iter().copied().find(|&k| id_of(&frames[k]).is_some_and(|t| t.role == brackets::Role::Base));
+    if base.is_some_and(|k| k >= idx) {
+        *members.first().unwrap()
+    } else {
+        *members.last().unwrap() + 1
+    }
+}
+
+/// Split a grouping immediately before `filename`, producing two groupings. A
+/// cut inside an exposure bracket moves to its edge (see [`bracket_snap`]).
 pub fn split_grouping(groupings: Vec<Grouping>, key: &str, filename: &str, dir: &str) -> Vec<Grouping> {
     let mut out: Vec<Grouping> = Vec::new();
     for g in groupings {
@@ -965,7 +1135,7 @@ pub fn split_grouping(groupings: Vec<Grouping>, key: &str, filename: &str, dir: 
             out.push(g);
             continue;
         }
-        let idx = g.frames.iter().position(|f| f.filename == filename);
+        let idx = g.frames.iter().position(|f| f.filename == filename).map(|i| bracket_snap(&g.frames, i));
         match idx {
             Some(i) if i > 0 && i < g.frames.len() => {
                 let (a, b) = g.frames.split_at(i);
@@ -1889,9 +2059,13 @@ mod grouping_key_tests {
                     filename: format!("IMG_{i:03}.CR3"),
                     captured: String::new(),
                     epoch: 1_000 + i,
+                    mtime: 0,
                     size: 1,
                     phash: String::new(),
                     path: format!("c:/x/IMG_{i:03}.CR3"),
+                    raw: true,
+                    ev: None,
+                    unreadable: false,
                 };
                 (f, sig(i))
             })
@@ -1914,6 +2088,235 @@ mod grouping_key_tests {
         let sizes = run_of(30, |i| Signature { dhash: if i % 2 == 0 { 0 } else { (1u64 << 20) - 1 }, color: [0; 48] });
         assert_eq!(sizes.iter().sum::<usize>(), 30);
         assert!(sizes.iter().all(|&n| n <= MAX_STACK), "{sizes:?}");
+    }
+
+    // ---- brackets as units (HDR WP2) --------------------------------------
+
+    /// Two looks far apart (distance ~45 on the 0..64 scale), and a third ~12
+    /// from X: alike enough to join a stack, not identical.
+    fn look_x() -> Signature {
+        Signature::default()
+    }
+    fn look_y() -> Signature {
+        Signature { dhash: (1u64 << 32) - 1, color: [40; 48] }
+    }
+    fn look_near_x() -> Signature {
+        Signature { dhash: (1u64 << 20) - 1, color: [0; 48] }
+    }
+
+    fn frame(name: &str, epoch: i64, raw: bool, ev: Option<f64>) -> Frame {
+        Frame {
+            filename: name.into(),
+            captured: String::new(),
+            epoch,
+            mtime: epoch,
+            size: 1,
+            phash: String::new(),
+            path: format!("c:/x/{name}"),
+            raw,
+            ev,
+            unreadable: false,
+        }
+    }
+
+    /// One camera set as the R5 writes it: the metered frame, the dark and the
+    /// bright one (a second apart), then the camera's own JPG. `base_first`
+    /// puts the metered frame first in time, else second. The wings look like
+    /// `wing`, the base and the JPG like `base`.
+    fn bracketed(name: &str, t: i64, base_first: bool, base: Signature, wing: Signature) -> Vec<(Frame, Signature)> {
+        let (b, d, l) = (format!("{name}_base.CR3"), format!("{name}_dark.CR3"), format!("{name}_light.CR3"));
+        let (base_t, dark_t) = if base_first { (t, t + 1) } else { (t + 1, t) };
+        vec![
+            (frame(&b, base_t, true, Some(10.0)), base),
+            (frame(&d, dark_t, true, Some(12.0)), wing),
+            (frame(&l, t + 2, true, Some(8.0)), wing),
+            (frame(&format!("{name}.JPG"), t + 3, false, None), base),
+        ]
+    }
+
+    fn loose(name: &str, t: i64, sig: Signature) -> (Frame, Signature) {
+        (frame(&format!("{name}.CR3"), t, true, None), sig)
+    }
+
+    fn names(g: &Grouping) -> Vec<&str> {
+        g.frames.iter().map(|f| f.filename.as_str()).collect()
+    }
+
+    fn group_of<'a>(gs: &'a [Grouping], file: &str) -> &'a Grouping {
+        gs.iter().find(|g| g.frames.iter().any(|f| f.filename == file)).unwrap()
+    }
+
+    /// A bracket's wings look nothing like its base, yet the set is one picture.
+    #[test]
+    fn a_bracket_whose_wings_look_different_stays_one_stack() {
+        let mut items = vec![loose("L0", 900, look_x())];
+        items.extend(bracketed("B", 1000, true, look_x(), look_y()));
+        items.push(loose("L1", 1030, look_y()));
+        let gs = cluster_items("c:/x", items, &GroupingParams::default());
+        let g = group_of(&gs, "B_base.CR3");
+        for f in ["B_dark.CR3", "B_light.CR3", "B.JPG"] {
+            assert!(g.frames.iter().any(|x| x.filename == f), "{f} left the bracket: {:?}", gs.iter().map(names).collect::<Vec<_>>());
+        }
+        assert!(g.frames.iter().any(|x| x.filename == "L0.CR3"), "the base's look-alike joined it");
+        assert!(!g.frames.iter().any(|x| x.filename == "L1.CR3"), "the wings' look-alike did not");
+    }
+
+    /// Run A looks like the base, run B like the wings: the bracket goes whole
+    /// with its base's look.
+    #[test]
+    fn a_bracket_straddling_two_lookalike_runs_lands_whole() {
+        let mut items: Vec<_> = (0..6).map(|i| loose(&format!("A{i}"), 100 + i * 5, look_x())).collect();
+        items.extend(bracketed("B", 140, true, look_x(), look_y()));
+        items.extend((0..6).map(|i| loose(&format!("C{i}"), 160 + i * 5, look_y())));
+        let gs = cluster_items("c:/x", items, &GroupingParams::default());
+        let owners = gs
+            .iter()
+            .filter(|g| g.frames.iter().any(|f| f.filename.starts_with("B")))
+            .count();
+        assert_eq!(owners, 1, "{:?}", gs.iter().map(names).collect::<Vec<_>>());
+        assert!(group_of(&gs, "B_dark.CR3").frames.iter().any(|f| f.filename == "A0.CR3"));
+    }
+
+    /// The picture a file belongs to: its name up to the first `_` or `.`.
+    fn pictures(g: &Grouping) -> usize {
+        let ids: std::collections::BTreeSet<&str> =
+            g.frames.iter().map(|f| f.filename.split(['_', '.']).next().unwrap()).collect();
+        ids.len()
+    }
+
+    /// 13 brackets of alike-but-not-identical sets make two stacks, 12 + 1
+    /// pictures, 48 + 4 files; 12 make one.
+    #[test]
+    fn max_stack_counts_pictures_not_files() {
+        let set = |n: i64| {
+            let sig = if n % 2 == 0 { look_x() } else { look_near_x() };
+            bracketed(&format!("B{n:02}"), 1_000 + n * 10, true, sig, sig)
+        };
+        let sizes = |n: i64| {
+            let items: Vec<_> = (0..n).flat_map(set).collect();
+            cluster_items("c:/x", items, &GroupingParams::default()).iter().map(|g| g.frames.len()).collect::<Vec<_>>()
+        };
+        assert_eq!(sizes(12), vec![48]);
+        let mut s = sizes(13);
+        s.sort();
+        assert_eq!(s, vec![4, 48]);
+
+        // The cap counts loose frames in the same units.
+        let mut items: Vec<_> = (0..10).flat_map(set).collect();
+        items.extend((0..5).map(|i| loose(&format!("L{i}"), 1_200 + i * 10, if i % 2 == 0 { look_x() } else { look_near_x() })));
+        let gs = cluster_items("c:/x", items, &GroupingParams::default());
+        assert!(gs.len() >= 2, "{:?}", gs.iter().map(names).collect::<Vec<_>>());
+        assert!(gs.iter().all(|g| pictures(g) <= MAX_STACK), "{:?}", gs.iter().map(pictures).collect::<Vec<_>>());
+    }
+
+    /// The scan clusters every second or so while frames are still arriving: a
+    /// bracket seen a frame at a time is whole once its last frame is in, and
+    /// the last snapshot is the final answer.
+    #[test]
+    fn a_partial_snapshot_regroups_a_bracket_once_complete() {
+        let mut items = vec![loose("L0", 900, look_x())];
+        items.extend(bracketed("B", 1000, true, look_x(), look_y()));
+        let buf = ScanBuffer::default();
+        let mut last = Vec::new();
+        for item in items.clone() {
+            buf.push(item);
+            last = buf.cluster("c:/x", &GroupingParams::default());
+        }
+        let g = group_of(&last, "B_base.CR3");
+        assert_eq!(g.frames.iter().filter(|f| f.filename.starts_with('B')).count(), 4, "{:?}", last.iter().map(names).collect::<Vec<_>>());
+        let whole = cluster_items("c:/x", items, &GroupingParams::default());
+        assert_eq!(last.iter().map(names).collect::<Vec<_>>(), whole.iter().map(names).collect::<Vec<_>>());
+    }
+
+    /// A user's split between two members of one bracket moves to the
+    /// bracket's edge on the Base's side; a split at a loose frame is as before.
+    #[test]
+    fn a_split_inside_a_bracket_moves_to_its_edge() {
+        let one_stack = |base_first: bool| {
+            let mut items = vec![loose("L0", 900, look_x())];
+            items.extend(bracketed("B", 1000, base_first, look_x(), look_x()));
+            items.push(loose("L1", 1030, look_x()));
+            let gs = cluster_items("c:/x", items, &GroupingParams::default());
+            assert_eq!(gs.len(), 1, "{:?}", gs.iter().map(names).collect::<Vec<_>>());
+            gs
+        };
+        let split = |gs: Vec<Grouping>, at: &str| {
+            let key = gs[0].key.clone();
+            split_grouping(gs, &key, at, "c:/x").iter().map(|g| names(g).join(" ")).collect::<Vec<_>>()
+        };
+        // Base first: the cut goes after the bracket's JPG (the Base is before it).
+        assert_eq!(
+            split(one_stack(true), "B_dark.CR3"),
+            vec!["L0.CR3 B_base.CR3 B_dark.CR3 B_light.CR3 B.JPG", "L1.CR3"]
+        );
+        // Base second (dark, base, light): the cut at the Base goes before the bracket.
+        assert_eq!(
+            split(one_stack(false), "B_base.CR3"),
+            vec!["L0.CR3", "B_dark.CR3 B_base.CR3 B_light.CR3 B.JPG L1.CR3"]
+        );
+        // The control: a split at a loose frame is the split asked for.
+        assert_eq!(
+            split(one_stack(true), "L1.CR3"),
+            vec!["L0.CR3 B_base.CR3 B_dark.CR3 B_light.CR3 B.JPG", "L1.CR3"]
+        );
+    }
+
+    fn scratch(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("sl-wp2-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    /// The frame's epoch is the capture time in the cache record, its mtime is
+    /// kept apart for thumbnail versioning, and the EV travels with the frame.
+    #[test]
+    fn epoch_is_capture_time_and_mtime_is_kept() {
+        let dir = scratch("epoch");
+        let file = dir.join("a.cr3");
+        fs::write(&file, b"not really a raw").unwrap();
+        let md = fs::metadata(&file).unwrap();
+        let mtime = md.modified().unwrap().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+        let cache = dir.join("cache");
+        fs::create_dir_all(&cache).unwrap();
+        let path = storylight_ingest::pathkey::from_path(&file);
+        let rec = CachedRecord { sig: Signature { dhash: 7, color: [3; 48] }, facts: CaptureFacts { captured_at: Some(1_234_567), ev: Some(9.5) } };
+        fs::write(record_file(&cache, &path, mtime, md.len()), encode_record(&rec, true)).unwrap();
+
+        let (f, sig) = fingerprint_in(&cache, &file).unwrap();
+        assert_eq!(f.epoch, 1_234_567);
+        assert_eq!(f.mtime, mtime as i64);
+        assert_eq!(f.ev, Some(9.5));
+        assert!(f.raw);
+        assert_eq!(sig.dhash, 7);
+    }
+
+    /// A 56-byte record (every cache that exists today) keeps its signature and
+    /// grows into a 73-byte one holding the header facts.
+    #[test]
+    fn a_v1_signature_record_upgrades_to_v2_in_place() {
+        let dir = scratch("v1");
+        let file = dir.join("a.jpg");
+        fs::write(&file, b"no exif in here").unwrap();
+        let md = fs::metadata(&file).unwrap();
+        let mtime = md.modified().unwrap().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+        let cache = dir.join("cache");
+        fs::create_dir_all(&cache).unwrap();
+        let path = storylight_ingest::pathkey::from_path(&file);
+        let rf = record_file(&cache, &path, mtime, md.len());
+        let mut v1 = Vec::new();
+        v1.extend_from_slice(&42u64.to_le_bytes());
+        v1.extend_from_slice(&[9u8; 48]);
+        fs::write(&rf, &v1).unwrap();
+
+        let rec = cached_record_in(&cache, &file, &path, mtime, md.len());
+        assert_eq!(rec.sig, Signature { dhash: 42, color: [9; 48] });
+        assert_eq!(rec.facts, CaptureFacts::default(), "no EXIF in a text file: the mtime stands in later");
+        let after = fs::read(&rf).unwrap();
+        assert_eq!(after.len(), RECORD_V2);
+        assert_eq!(&after[..56], &v1[..], "the signature bytes are untouched");
+        // A second read is served from the v2 record.
+        assert_eq!(cached_record_in(&cache, &file, &path, mtime, md.len()).sig, rec.sig);
     }
 }
 
