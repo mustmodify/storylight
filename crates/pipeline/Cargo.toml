@@ -25,6 +25,7 @@ features = ["Win32_Foundation", "Win32_System_Threading"]
 half = { version = "2", features = ["bytemuck"] }
 rayon = "1"
 walkdir = "2"
+mimalloc = { version = "0.1", default-features = false }
 # The HDR merge spike (examples/hdr_spike.rs) takes roles and exposure from the
 # library's bracket detection and the header reader.
 storylight-library = { path = "../library" }
