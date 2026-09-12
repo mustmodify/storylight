@@ -172,17 +172,16 @@ It is a ranking, not a list of goals — the point is what yields to what.
    chore. What *triggered* work does not set its rank; whether someone is
    waiting on it does.
 
-Three rules follow, none of them satisfied today (2026-08-09):
+Three rules follow (the reasoning and what each costs today are in
+@docs/async.md):
 
 - **A chore is pausable, not merely cancellable.** The scan yields to keep the
-  machine usable, and yields again so an action can be served — merging two
-  stacks must not wait behind fingerprinting.
-- **Never show an empty image frame.** A tile is not rendered until its
-  thumbnail is in hand; a stack appears when it has a picture to show. So the
-  grid fills in as images arrive instead of laying out grey rectangles.
-- **A bounded image window is one strategy, not a requirement** — roughly three
-  screens loaded ahead, dropped five behind. Worth reaching for if memory or
-  scroll performance demands it; not a promise being made.
+  machine usable, and yields again so an action can be served.
+- **Never a completely blank tile.** A visible loading state is acceptable
+  (JW: "pretty unfortunate but I could live with it"), a real picture is
+  better, nothing at all is not.
+- **A bounded image window is one strategy, not a requirement** — worth
+  reaching for if memory or scroll performance demands it; not a promise.
 
 The reasoning, and what these cost today, is in @docs/async.md.
 
