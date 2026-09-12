@@ -8,5 +8,11 @@
 # build with "could not execute process `sccache ...`": install it with
 #   cargo install --locked sccache --no-default-features
 # (CONTRIBUTING section 1).
+#
+# jobs = 2: every cargo command in every checkout and worktree runs at most two
+# rustc jobs at a time (#278). The landing flow lets two build leases hold at
+# once, and an unlimited build takes every core (CONTRIBUTING section 1). A
+# command line `-j N` or CARGO_BUILD_JOBS still overrides it.
 [build]
 rustc-wrapper = "sccache"
+jobs = 2

@@ -468,6 +468,7 @@ mod tests {
         let dev_tools = [
             "todo_list", "todo_add", "todo_set", "claim_add", "claim_set", "claim_list", "status_add", "status_list",
             "build_lease_add", "build_lease_set", "build_lease_list", "schema_claim_add", "schema_claim_set", "schema_claim_list",
+            "question_add", "question_list", "question_set",
         ];
         let dev: Vec<&str> = shown.iter().map(|t| t["name"].as_str().unwrap()).filter(|n| dev_tools.contains(n)).collect();
         assert!(dev.is_empty(), "the dev tools belong to storylight-dev-mcp, not tools.json: {dev:?}");

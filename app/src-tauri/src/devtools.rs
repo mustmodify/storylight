@@ -116,7 +116,7 @@ mod tests {
             w.set(on, 1);
             let names = w.listed();
             let dev_names: Vec<String> = storylight_devtools::serve::tools().as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap().to_string()).collect();
-            assert_eq!(dev_names.len(), 14);
+            assert_eq!(dev_names.len(), 17);
             assert!(names.iter().all(|n| !dev_names.contains(n)), "dev mode {on}: no dev tool is listed: {names:?}");
             assert!(names.iter().any(|n| n == "collection_list"), "the app's own tools are still listed");
             let r = w.rpc("tools/call", json!({"name": "todo_list", "arguments": {}}));

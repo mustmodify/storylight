@@ -319,6 +319,21 @@ CREATE TABLE IF NOT EXISTS stamps (
     PRIMARY KEY (id, log_event)
 );
 CREATE INDEX IF NOT EXISTS commands_by_command ON commands(command, initiated_at);
+-- JW's open questions (#569), one row each. AUTOINCREMENT: a number is never
+-- handed out twice, even after a drop.
+CREATE TABLE IF NOT EXISTS questions (
+    id             INTEGER PRIMARY KEY AUTOINCREMENT,
+    kind           TEXT NOT NULL CHECK (kind IN ('do','decide')),
+    todo_id        INTEGER,
+    text           TEXT NOT NULL,
+    recommendation TEXT,
+    status         TEXT NOT NULL CHECK (status IN ('open','answered','dropped')),
+    answer         TEXT,
+    asked_by       TEXT NOT NULL,
+    answered_by    TEXT,
+    created        INTEGER NOT NULL,
+    answered_at    INTEGER
+);
 ";
 
 /// The build leases. `seen_at` is when the agent last checked in.
@@ -472,7 +487,53 @@ pub fn open(db: &Path) -> Result<Connection, String> {
         import_todo_md(&conn, TODO_MD)?;
     }
     backfill_priority(&conn)?;
+    seed_questions(&conn)?;
     Ok(conn)
+}
+
+/// JW's items from todo #537 as they stood on 2026-09-12, hand-copied into
+/// JSON: each keeps its number (ids are inserted explicitly).
+const QUESTIONS_SEED: &str = include_str!("../seed/questions-2026-09-12.json");
+
+/// Fill an empty `questions` table from [`QUESTIONS_SEED`], once per store.
+fn seed_questions(conn: &Connection) -> Result<(), String> {
+    let seeded = |c: &Connection| -> Result<bool, String> {
+        c.query_row("SELECT COUNT(*) FROM meta WHERE key='questions_seeded'", [], |r| r.get::<_, i64>(0))
+            .map(|n| n > 0)
+            .map_err(|e| e.to_string())
+    };
+    if seeded(conn)? {
+        return Ok(());
+    }
+    let tx = immediate(conn)?;
+    if seeded(&tx)? {
+        return Ok(()); // another session seeded it first
+    }
+    let items: Vec<Value> = serde_json::from_str(QUESTIONS_SEED).map_err(|e| format!("questions seed: {e}"))?;
+    let t = now();
+    for it in &items {
+        let status = it["status"].as_str().unwrap_or("open");
+        tx.execute(
+            "INSERT INTO questions(id, kind, todo_id, text, recommendation, status, answer, asked_by, answered_by, created, answered_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'todo #537', ?8, ?9, ?10)",
+            params![
+                it["id"].as_i64(),
+                it["kind"].as_str(),
+                it["todo_id"].as_i64(),
+                it["text"].as_str(),
+                it["recommendation"].as_str(),
+                status,
+                it["answer"].as_str(),
+                (status == "answered").then_some("todo #537"),
+                t,
+                (status == "answered").then_some(t),
+            ],
+        )
+        .map_err(|e| format!("seeding question {}: {e}", it["id"]))?;
+    }
+    tx.execute("INSERT INTO meta(key, value) VALUES ('questions_seeded', ?1)", [format!("{} items at {}", items.len(), hhmm(t))])
+        .map_err(|e| e.to_string())?;
+    tx.commit().map_err(|e| e.to_string())
 }
 
 /// One numbered item of the old TODO.md.
@@ -1293,6 +1354,172 @@ fn list_status(conn: &Connection, args: &Args) -> Result<Value, String> {
     )))
 }
 
+// ------------------------------------------------------------------ questions
+
+const QUESTION_STATUSES: [&str; 3] = ["open", "answered", "dropped"];
+
+fn add_question(conn: &Connection, args: &Args) -> Result<Value, String> {
+    let agent = args.req("agent", "your session's name")?;
+    let text = args.req("text", "the question, or the thing JW is to do")?;
+    let kind = args.text("kind").map(str::trim).unwrap_or("");
+    if !["do", "decide"].contains(&kind) {
+        return Err("kind is required: do (JW does something) or decide (JW picks).".into());
+    }
+    let todo = args.int("todo");
+    if let Some(t) = todo {
+        let known: i64 = conn.query_row("SELECT COUNT(*) FROM todos WHERE id=?1", [t], |r| r.get(0)).map_err(|e| e.to_string())?;
+        if known == 0 {
+            return Err(format!("No todo #{t}. Use todo_list, or leave todo out."));
+        }
+    }
+    let rec = args.text("recommendation").map(str::trim).filter(|r| !r.is_empty());
+    conn.execute(
+        "INSERT INTO questions(kind, todo_id, text, recommendation, status, asked_by, created) VALUES (?1, ?2, ?3, ?4, 'open', ?5, ?6)",
+        params![kind, todo, text, rec, agent, now()],
+    )
+    .map_err(|e| e.to_string())?;
+    let id = conn.last_insert_rowid();
+    Ok(reply(format!("Added question {id}: {}. Refer to it as {id} when you ask JW; it stays open until question_set records his answer.", title(text, 80))))
+}
+
+fn list_question(conn: &Connection, args: &Args) -> Result<Value, String> {
+    if let Some(id) = args.int("id") {
+        type Row = (String, Option<i64>, String, Option<String>, String, Option<String>, String, Option<String>, i64, Option<i64>);
+        let row: Option<Row> = conn
+            .query_row(
+                "SELECT kind, todo_id, text, recommendation, status, answer, asked_by, answered_by, created, answered_at FROM questions WHERE id=?1",
+                [id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?, r.get(8)?, r.get(9)?)),
+            )
+            .optional()
+            .map_err(|e| e.to_string())?;
+        let Some((kind, todo, text, rec, status, answer, by, answered_by, created, answered_at)) = row else {
+            return Err(format!("No question {id}. Use question_list."));
+        };
+        let mut out = format!("Question {id} | {status} | {kind}{}\nasked by {by} at {}\n", todo.map(|t| format!(" | todo #{t}")).unwrap_or_default(), hhmm(created));
+        if let Some(r) = rec {
+            out += &format!("Recommendation: {r}\n");
+        }
+        if let Some(a) = answer {
+            out += &format!(
+                "Answer ({} at {}): {a}\n",
+                answered_by.unwrap_or_else(|| "-".into()),
+                answered_at.map(hhmm).unwrap_or_else(|| "-".into())
+            );
+        }
+        return Ok(reply(format!("{out}\n{text}\n")));
+    }
+    let status = args.text("status").unwrap_or("open").to_ascii_lowercase();
+    if status != "all" && !QUESTION_STATUSES.contains(&status.as_str()) {
+        return Err("status must be open (the default), answered, dropped or all.".into());
+    }
+    let todo = args.int("todo");
+    let query = args.text("query").map(|q| format!("%{}%", q.to_lowercase()));
+    let limit = args.int("limit").unwrap_or(200).max(1);
+    let mut stmt = conn
+        .prepare(
+            "SELECT id, kind, status, todo_id, text FROM questions
+             WHERE (?1 = 'all' OR status = ?1) AND (?2 IS NULL OR todo_id = ?2)
+               AND (?3 IS NULL OR lower(text) LIKE ?3 OR lower(COALESCE(answer, '')) LIKE ?3)
+             ORDER BY id LIMIT ?4",
+        )
+        .map_err(|e| e.to_string())?;
+    let rows: Vec<String> = stmt
+        .query_map(params![status, todo, query, limit], |r| {
+            Ok(format!(
+                "{} | {} | {} | {} | {}",
+                r.get::<_, i64>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, Option<i64>>(3)?.map(|t| format!("#{t}")).unwrap_or_else(|| "-".into()),
+                title(&r.get::<_, String>(4)?, 100)
+            ))
+        })
+        .map_err(|e| e.to_string())?
+        .collect::<Result<_, _>>()
+        .map_err(|e| e.to_string())?;
+    if rows.is_empty() {
+        return Ok(reply(format!("No {status} questions.")));
+    }
+    Ok(reply(format!("{} {status} question(s), by number:\n\nid | kind | status | todo | text\n{}\n", rows.len(), rows.join("\n"))))
+}
+
+/// Change a question: record JW's answer, reopen, reword, or drop. A second
+/// answer is refused unless `reopen` is true, so JW's word is never replaced by
+/// accident.
+fn update_question(conn: &Connection, args: &Args) -> Result<Value, String> {
+    let id = args.int("id").ok_or("id is required: the question's number (question_list).")?;
+    let answer = args.text("answer").map(str::trim);
+    let text = args.text("text").map(str::trim);
+    let rec = args.text("recommendation").map(str::trim);
+    let (drop, reopen) = (args.bool("drop"), args.bool("reopen") == Some(true));
+    if answer.is_none() && text.is_none() && rec.is_none() && drop.is_none() && !reopen {
+        return Err("Nothing to change: pass answer (JW's answer, quoted verbatim), reopen (true allows a second answer, or reopens with none), text, recommendation and/or drop (true drops it, false restores it).".into());
+    }
+    if answer == Some("") || text == Some("") {
+        return Err("answer and text can't be empty.".into());
+    }
+    let agent = args.req("agent", "your session's name")?;
+    let by = args.text("by").map(str::trim).filter(|b| !b.is_empty()).unwrap_or(agent);
+    let tx = immediate(conn)?;
+    let row: Option<(String, Option<String>, Option<String>)> = tx
+        .query_row("SELECT status, answer, answered_by FROM questions WHERE id=?1", [id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+        .optional()
+        .map_err(|e| e.to_string())?;
+    let Some((mut status, mut ans, mut ans_by)) = row else {
+        return Err(format!("No question {id}. Use question_list."));
+    };
+    let mut did = Vec::new();
+    let mut answered_at: Option<i64> = None;
+    match drop {
+        Some(true) => {
+            status = "dropped".into();
+            did.push("dropped");
+        }
+        Some(false) if status == "dropped" => {
+            status = if ans.is_some() { "answered".into() } else { "open".into() };
+            did.push("restored");
+        }
+        _ => {}
+    }
+    if let Some(a) = answer {
+        if status == "dropped" {
+            return Err(format!("Refused: question {id} is dropped; restore it with drop: false first."));
+        }
+        if status == "answered" && !reopen {
+            return Err(format!(
+                "Refused: question {id} is already answered by {}: {}. Pass reopen: true to replace the answer.",
+                ans_by.as_deref().unwrap_or("-"),
+                title(ans.as_deref().unwrap_or(""), 120)
+            ));
+        }
+        status = "answered".into();
+        ans = Some(a.to_string());
+        ans_by = Some(by.to_string());
+        answered_at = Some(now());
+        did.push("answered");
+    } else if reopen && status != "open" {
+        status = "open".into();
+        ans = None;
+        ans_by = None;
+        did.push("reopened");
+    }
+    tx.execute(
+        "UPDATE questions SET status=?2, answer=?3, answered_by=?4, answered_at=CASE WHEN ?3 IS NULL THEN NULL ELSE COALESCE(?5, answered_at) END,
+                text=COALESCE(?6, text), recommendation=COALESCE(?7, recommendation) WHERE id=?1",
+        params![id, status, ans, ans_by, answered_at, text, rec.map(|r| r.to_string())],
+    )
+    .map_err(|e| e.to_string())?;
+    if text.is_some() {
+        did.push("text replaced");
+    }
+    if rec.is_some() {
+        did.push("recommendation replaced");
+    }
+    tx.commit().map_err(|e| e.to_string())?;
+    Ok(reply(format!("Question {id}: {}. Status now: {status}.", did.join(", "))))
+}
+
 // ------------------------------------------------------------------ build lease
 
 /// Bring the leases up to `now`, replaying what happened since the last look
@@ -1798,6 +2025,9 @@ pub fn call_at(paths: &Paths, default_max_builds: u32, name: &str, args: Option<
         "claim_list" => list_claim(&conn, &args),
         "status_add" => add_status(&conn, &args),
         "status_list" => list_status(&conn, &args),
+        "question_add" => add_question(&conn, &args),
+        "question_list" => list_question(&conn, &args),
+        "question_set" => update_question(&conn, &args),
         "build_lease_add" => create_lease(&conn, max_builds, &args),
         "build_lease_set" => update_lease(&conn, max_builds, &args),
         "build_lease_list" => list_lease(&conn, max_builds, &args),
@@ -2020,8 +2250,31 @@ pub fn overview(s: &DevSettings, status: &str, query: &str, priority: &str) -> R
                 "state": r.get::<_, String>(3)?, "at": hhmm(r.get(4)?)}))
         },
     )?;
+    // A store made before the questions existed has no such table until the
+    // first dev tool call of a newer server; this read-only view shows none.
+    let has_questions: i64 = conn
+        .query_row("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='questions'", [], |r| r.get(0))
+        .map_err(|e| e.to_string())?;
+    let questions = if has_questions == 0 {
+        Vec::new()
+    } else {
+        collect(
+            &conn,
+            "SELECT id, kind, todo_id, text, recommendation, status, answer, asked_by, answered_by, created, answered_at
+             FROM questions ORDER BY id DESC",
+            [],
+            |r| {
+                Ok(json!({"id": r.get::<_, i64>(0)?, "kind": r.get::<_, String>(1)?, "todo_id": r.get::<_, Option<i64>>(2)?,
+                    "text": r.get::<_, String>(3)?, "recommendation": r.get::<_, Option<String>>(4)?,
+                    "status": r.get::<_, String>(5)?, "answer": r.get::<_, Option<String>>(6)?,
+                    "asked_by": r.get::<_, String>(7)?, "answered_by": r.get::<_, Option<String>>(8)?,
+                    "at": hhmm(r.get(9)?), "answered": r.get::<_, Option<i64>>(10)?.map(hhmm)}))
+            },
+        )?
+    };
     Ok(json!({
         "store": paths.db.to_string_lossy(),
+        "questions": questions,
         "status": posts,
         "todos": rows,
         "counts": counts,
@@ -2207,10 +2460,11 @@ mod tests {
     }
 
     /// The tools the server lists (docs/design/dev-mcp.md); each must dispatch.
-    const TOOLS: [&str; 14] = [
+    const TOOLS: [&str; 17] = [
         "todo_add", "todo_list", "todo_set", "claim_add", "claim_set", "claim_list",
         "status_add", "status_list", "build_lease_add", "build_lease_set", "build_lease_list",
         "schema_claim_add", "schema_claim_set", "schema_claim_list",
+        "question_add", "question_list", "question_set",
     ];
 
     #[test]
@@ -3259,5 +3513,94 @@ mod tests {
         assert_eq!(count("SELECT COUNT(*) FROM commands"), 1);
         assert_eq!(count("SELECT COUNT(*) FROM stamps WHERE id='old'"), 0, "its events go with it");
         assert_eq!(count("SELECT COUNT(*) FROM stamps WHERE id='new'"), 2);
+    }
+
+    /// The id a `question_add` reply names ("Added question 7: ...").
+    fn question_id(reply: &str) -> i64 {
+        reply.strip_prefix("Added question ").and_then(|s| s.split(':').next()).and_then(|n| n.parse().ok()).unwrap_or_else(|| panic!("no question id in {reply}"))
+    }
+
+    /// #569: add, list, answer round trip; the list filters; a drop keeps its number.
+    #[test]
+    fn questions_round_trip_filter_and_never_reuse_a_number() {
+        let w = World::new("questions-roundtrip");
+        let todo = w.new_todo("zzq a todo");
+        let a = question_id(&w.ok("question_add", json!({"agent": "a1", "kind": "decide", "text": "zzq colour or colour?", "recommendation": "colour", "todo": todo})));
+        let b = question_id(&w.ok("question_add", json!({"agent": "a2", "kind": "do", "text": "zzq plug in the drive"})));
+        assert!(a > 107 && b == a + 1, "new numbers continue after the imported ones: {a}, {b}");
+        w.refused("question_add", json!({"agent": "a1", "kind": "maybe", "text": "x"}), "kind");
+        w.refused("question_add", json!({"agent": "a1", "kind": "do", "text": "  "}), "text is required");
+
+        let open = w.ok("question_list", json!({"query": "zzq"}));
+        assert!(open.contains(&format!("{a} | decide")) && open.contains(&format!("{b} | do")), "{open}");
+        assert!(w.ok("question_list", json!({"todo": todo, "query": "zzq"})).contains("colour or colour"));
+        assert!(!w.ok("question_list", json!({"todo": todo, "query": "zzq"})).contains("plug in"), "the todo filter");
+        let one = w.ok("question_list", json!({"id": a}));
+        assert!(one.contains("Recommendation: colour") && one.contains("asked by a1"), "{one}");
+
+        w.ok("question_set", json!({"agent": "a1", "id": a, "answer": "\"colour, please\"", "by": "Planner"}));
+        assert!(!w.ok("question_list", json!({"query": "zzq"})).contains(&format!("{a} |")), "answered leaves the open list");
+        let done = w.ok("question_list", json!({"status": "answered", "query": "zzq"}));
+        assert!(done.contains(&format!("{a} |")) && !done.contains(&format!("{b} |")), "{done}");
+        assert!(w.ok("question_list", json!({"id": a})).contains("colour, please"));
+        assert!(w.ok("question_list", json!({"status": "all", "query": "zzq"})).contains(&format!("{b} |")));
+        w.refused("question_list", json!({"status": "pending"}), "status must be");
+
+        // Dropping keeps the row, so its number is never handed out again.
+        w.ok("question_set", json!({"agent": "a1", "id": b, "drop": true}));
+        assert!(w.ok("question_list", json!({"status": "dropped"})).contains(&format!("{b} |")));
+        let c = question_id(&w.ok("question_add", json!({"agent": "a1", "kind": "do", "text": "zzq next"})));
+        assert!(c > b, "a dropped number is not reused: {c} after {b}");
+        w.ok("question_set", json!({"agent": "a1", "id": c, "text": "zzq next, reworded", "recommendation": "now"}));
+        assert!(w.ok("question_list", json!({"id": c})).contains("reworded"));
+        w.refused("question_set", json!({"agent": "a1", "id": 99999, "drop": true}), "No question 99999");
+        w.refused("question_set", json!({"agent": "a1", "id": c}), "Nothing to change");
+    }
+
+    /// #569: a second answer would overwrite JW's word silently, so it is refused.
+    #[test]
+    fn a_question_answered_twice_is_refused_unless_reopened() {
+        let w = World::new("questions-double");
+        let q = question_id(&w.ok("question_add", json!({"agent": "a1", "kind": "decide", "text": "zzq which?"})));
+        w.ok("question_set", json!({"agent": "a1", "id": q, "answer": "first", "by": "Code Reviewer"}));
+        w.refused("question_set", json!({"agent": "a1", "id": q, "answer": "second"}), "already answered");
+        assert!(w.ok("question_list", json!({"id": q})).contains("first"), "the first answer stands");
+        w.ok("question_set", json!({"agent": "a1", "id": q, "answer": "second", "reopen": true}));
+        assert!(w.ok("question_list", json!({"id": q})).contains("second"));
+        w.ok("question_set", json!({"agent": "a1", "id": q, "reopen": true}));
+        assert!(w.ok("question_list", json!({"query": "zzq"})).contains(&format!("{q} |")), "reopened with no answer: open again");
+        w.ok("question_set", json!({"agent": "a1", "id": q, "drop": true}));
+        w.refused("question_set", json!({"agent": "a1", "id": q, "answer": "late"}), "dropped");
+    }
+
+    /// #569: the numbers in #537 keep their meaning, and new ones continue after them.
+    #[test]
+    fn the_open_items_of_537_are_seeded_once_with_their_own_numbers() {
+        let w = World::new("questions-seed");
+        let t = w.ok("question_list", json!({"id": 34}));
+        assert!(t.contains("Analysis view"), "34 (#535) keeps its number: {t}");
+        assert!(w.ok("question_list", json!({"id": 32, "status": "all"})).contains("HDR 2/4"), "answered items import as answered");
+        assert!(w.ok("question_list", json!({"status": "answered", "limit": 500})).contains("32 |"));
+        assert!(w.ok("question_list", json!({"id": 108})).contains("dropped"), "108 was withdrawn twice and stays used");
+        assert!(w.ok("question_list", json!({"id": 111})).contains("you do it"), "numbers handed out after #537 was last copied");
+        w.refused("question_set", json!({"id": 34, "answer": "x"}), "agent is required");
+        let q = question_id(&w.ok("question_add", json!({"agent": "a", "kind": "do", "text": "zzq fresh"})));
+        assert_eq!(q, 116, "the next new number follows the seeded ones");
+        // Opening the store again does not import a second time.
+        let n1 = w.ok("question_list", json!({"status": "all", "limit": 500})).lines().count();
+        let _ = w.ok("question_list", json!({}));
+        assert_eq!(w.ok("question_list", json!({"status": "all", "limit": 500})).lines().count(), n1);
+    }
+
+    /// #569: the `<dev>` tab shows what the store holds.
+    #[test]
+    fn overview_carries_the_questions() {
+        let w = World::new("ov-questions");
+        let q = question_id(&w.ok("question_add", json!({"agent": "agent-q", "kind": "decide", "text": "zzq tab?", "recommendation": "yes"})));
+        w.ok("question_set", json!({"agent": "a1", "id": q, "answer": "yes", "by": "JW"}));
+        let v = overview(&w.stored(), "active", "", "").unwrap();
+        let row = v["questions"].as_array().expect("questions").iter().find(|r| r["id"] == json!(q)).expect("the new one");
+        assert_eq!((row["status"].as_str(), row["answer"].as_str(), row["asked_by"].as_str()), (Some("answered"), Some("yes"), Some("agent-q")));
+        assert_eq!(row["recommendation"], json!("yes"));
     }
 }

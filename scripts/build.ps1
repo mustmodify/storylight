@@ -46,6 +46,7 @@ foreach ($p in Get-Process storylight-mcp -ErrorAction SilentlyContinue) {
 }
 Start-Sleep -Milliseconds 300  # let the file locks release before cargo touches the exe
 
+# jobs = 2 comes from .cargo/config.toml (#278); hold a build lease first.
 if ($CargoArgs) { cargo build @CargoArgs } else { cargo build }
 $built = $LASTEXITCODE
 
