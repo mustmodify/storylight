@@ -58,7 +58,7 @@ docs/architecture/data.md): a photo is in one pile, loose in the collection
 (placed: a single, or dissolved/dragged out), or has no entry yet (not
 grouped). Opening a collection *reads* its piles (no re-cluster); clustering is
 incremental (groups only photos with no entry). Every membership edit is
-`update_pile`; the grid's order is `pile/order`. (Code and catalog scopes still
+`update_pile`; the grid's order is `pile.order.set`. (Code and catalog scopes still
 say `grouping` for compatibility.)
 
 ## Views
@@ -195,7 +195,7 @@ frame dragged out stays apart: grouping never re-piles a photo the user placed.
 **Reordering the grid** (#131/#140): dragging a stack to the outer quarter of
 another card, or into the gap beside it, shows an insertion bar and moves it
 there; its middle still merges (`dropZoneAt`). A drop sends the collection's
-whole new order as one undoable `pile/order` request, and the order persists
+whole new order as one undoable `pile.order.set` request, and the order persists
 per collection. The grid shows placed elements by position, then never-placed
 ones by capture time (new piles are appended; JW), then photos grouping
 hasn't reached yet. After a reorder, an edit stays where it happens: a stack
@@ -242,26 +242,26 @@ frame once and store it in the catalog: a **metadata pass** (`library_exif` →
 camera/lens/ISO/shutter/focal/orientation/capture time) and an
 **image-analysis pass** (`library_image_stats` → exposure/contrast/clipping/
 chroma/colour balance from the preview). Both feed the auto-tags (#120) and the
-MCP `search_by_tag`; neither blocks anything on screen.
+MCP `photo_search`; neither blocks anything on screen.
 
 The **assistant (MCP) surface** over the library now spans the cull cycle,
-alongside `search_by_tag`/`list_collections`/`list_catalog_sheets`/`get_sheet`:
-`list_frames` (enumerate a collection's frames with flag + camera-fact tags),
-`get_frame_metrics` and `rank_stack` (per-frame quality, and a pile ordered
+alongside `photo_search`/`collection_list`/`sheet_list`/`sheet_get`:
+`frame_list` (enumerate a collection's frames with flag + camera-fact tags),
+`frame_metrics_get` and `stack_rank_get` (per-frame quality, and a pile ordered
 best-first — both reuse the library's existing `rank_score`/acceptability scoring,
-@docs/design/best-of-stack.md; `get_frame_metrics` opens with a grade histogram),
-and `render_frames` (export orientation-corrected, web-sized JPEGs from the raws
+@docs/design/best-of-stack.md; `frame_metrics_get` opens with a grade histogram),
+and `frame_render` (export orientation-corrected, web-sized JPEGs from the raws
 as the camera renders them, without Develop edits, never enlarged: a source
 smaller than `long_edge` is written at its own size and named in the reply,
 which also names the frames it wrote that have a stored Develop edit (any
 slider, crop, straighten, flip or rotation off its default) as not applied;
-with an optional `min_score` check). `get_sheet` shows a pile, chosen
-frames, or a stride sample of a whole collection, capped and paged at 30 tiles. `update_frame` is the first **write** — set/clear a
-frame's pick/reject flag by sending the same `flag/set` request the culling UI
+with an optional `min_score` check). `sheet_get` shows a pile, chosen
+frames, or a stride sample of a whole collection, capped and paged at 30 tiles. `photo_flag_set` is the first **write** — set/clear a
+frame's pick/reject flag by sending the same `photo.flag.set` request the culling UI
 sends, so it is recorded in the library history and undoable — and it carries an `Actor`/`SeqId` origin (attribution + a chaining id;
-@docs/design/task-system.md §5). `create_pile` / `update_pile` / `delete_pile`
-let an assistant reorganise stacks through the same `pile/update` and
-`pile/name` requests, and `list_history` / `undo` / `redo` step the library
+@docs/design/task-system.md §5). `pile_set` (make, change, rename or dissolve a stack)
+lets an assistant reorganise stacks through the same `pile.set` and
+`pile.name.set` requests, and `history_list` / `history_undo` / `history_redo` step the library
 history (or, given a photo, its Develop history) — every assistant write lists
 as "assistant" there. All hosted in the running app (`app/src-tauri/src/mcp.rs`).
 
@@ -494,7 +494,7 @@ report without knowing any section, so a new section or row is a change to
 crushed and dark), Tone, Detail, Colour, People and faces, Person and Face
 (only when one was detected), Shot, In your library, Quality summary. The command
 is `photo_analysis(path)` (async); the same report is the MCP tool
-`get_frame_analysis`. A value nothing grades, or that could not be measured,
+`frame_analysis_get`. A value nothing grades, or that could not be measured,
 shows a dash. A row's value is a number with a unit, text, or a list of tags
 (`Value::Tags`, a JSON array), which the view draws as chips.
 
@@ -505,8 +505,8 @@ Develop state (`tags_from_stats` on the catalog's stored image stats, not the
 analysis record's, because that is what search reads), People and faces
 (`subjects::tags_of` on the analysis record's detections) and Objects and
 animals (`subjects::object_tags_of`, same record). A kind with no
-tags shows a dash. `FrameTags::of` is the one derivation: `search_by_tag`,
-`list_frames` and `list_capture_times` reach it through `FrameTags::stored`
+tags shows a dash. `FrameTags::of` is the one derivation: `photo_search`,
+`frame_list` and `capture_time_list` reach it through `FrameTags::stored`
 (the MCP server's `tags_for`), and the report calls it with the same stored
 inputs, so the report and search can't disagree about a frame (tested in
 mcp.rs). The analysis record is keyed by the path's lowercased canonical key,
@@ -572,16 +572,16 @@ Mesh is 0.5 sure of the face). In the
 rank, the judged face's sharpness replaces the whole frame's
 (`rubric::face::FaceSharpnessRank`) and the eyes' grade caps it. Lowered lids
 are told apart by the burst (`rubric::face::burst_at`): the collection's
-quality pass (`library_quality`) and MCP `rank_stack` judge each pile's frames
+quality pass (`library_quality`) and MCP `stack_rank_get` judge each pile's frames
 with their capture times, and lids lowered for 3 frames in a row or more
 (each within a second of the last) are a held pose, not penalised, while a
 shorter run beside open eyes is a blink. A frame in no pile or with no
-neighbours, and every single-frame view (Analysis, `get_frame_metrics`,
+neighbours, and every single-frame view (Analysis, `frame_metrics_get`,
 `frame_issues`), is judged alone: lowered lids on a head bowed 8 degrees or
 more (`Eyes.pitch`) look down, otherwise they are closed. A frame with
 nobody, or a person and no judged face, or not measured, or measured without
 the person or eye models, is not penalised. Tags `person`, `people` (2+),
-`face` and `no-people` come from the record for `search_by_tag`, and show in
+`face` and `no-people` come from the record for `photo_search`, and show in
 the report's Tags section; without the person model a frame gets only `face`
 (no people tags, not `no-people`). The same RT-DETR run scores all 80 COCO
 classes, and 27 are kept (`rtdetr::OBJECT_CLASSES`, JW 2026-09-05, todo #512):
@@ -743,7 +743,7 @@ of here — this list is what's built but incomplete or approximate.
   reads). Tags are *derived on read* from those — camera-fact
   (`wide`/`tall`, `telephoto`, `low-light`, `night`, …) and develop-state
   (`underexposed`, `flat`, `muted`, `warm-cast`, …), searchable via the MCP
-  `search_by_tag`. Two limits: the develop-state tags read the camera JPEG
+  `photo_search`. Two limits: the develop-state tags read the camera JPEG
   preview, so they describe how a frame looks *as shot* (coarse for absolute raw
   latitude), their thresholds are first-pass, and the **scene tags** (`face`,
   `landscape`, `silhouette`, …) aren't built — they need the local model (#80).

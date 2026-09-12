@@ -644,7 +644,7 @@ the same idea one level down: `develop.set {control: "light.exposure",
 value}` against a `CONTROLS` table that also answers `develop.controls`
 (range, default, step, current) to the MCP client.
 
-For Storylight: we have the bus requests (`flag/set`, `pile/name`…) and the
+For Storylight: we have the bus requests (`photo.flag.set`, `pile.name.set`…) and the
 MCP tools, but they are separate lists kept in step by hand, and there is no
 "why is this disabled" or "where is it in the menu" on either. Porting the
 shape means one Rust table of specs, with the Tauri commands, the MCP tool

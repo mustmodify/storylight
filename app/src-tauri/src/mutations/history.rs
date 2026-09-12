@@ -1,32 +1,33 @@
-//! `history/undo` and `history/redo` — step a history scope back or forward.
+//! `history.undo` and `history.redo` — step a history scope back or forward.
 //!
 //! JW's decisions (2026-08-23): one history for the library and one per image
 //! (Develop; not moved here yet); kept across restarts; Ctrl+Z undoes the last
 //! entry whoever made it; no history panel yet, but reachable over MCP.
 //!
+//! A change is recorded as the [`Op`] that made it and the Op that reverses it
+//! (docs/design/commands-and-ops.md), so one [`step`] undoes or redoes every
+//! kind: apply the stored Op for the direction, and check what it found.
+//!
 //! The conflict check is JW's: each photo remembers the id of the last message
-//! that changed it (`last_change`), and an entry only applies if every photo it
-//! touches still names the entry's message. If something else changed one of
-//! them since, the entry can never apply again, so it is dropped and reported
-//! rather than overwriting the newer change.
+//! that changed it (`last_change`), and an entry only applies if every target it
+//! touches still names the entry's message. A second check covers changes made
+//! outside the history (a re-cluster, a rename): applying an Op returns the Op
+//! that would reverse *it*, and that must have the same effect as the Op the
+//! entry holds for the other direction. If either check fails, the entry can
+//! never apply again, so it is dropped and reported rather than overwriting the
+//! newer change.
 //!
 //! Request payload: `{ "scope"?: "library", "actor"?: "user" | "assistant" }`.
 //! Reply: `{ "status": "applied" | "nothing" | "conflict", "label", … }`.
 
-use anyhow::bail;
 use serde_json::{json, Value};
 use storylight_bus::Message;
-use storylight_catalog::{Actor, Catalog, SeqId};
+use storylight_catalog::{ops::By, Actor, Catalog, CatalogTx, Conflict, Fact, NewHistory, Op, PrevMsg, SeqId};
 
-use super::flag::{self, Change, Recorded};
-use super::cover::{self, CoverEdit};
-use super::develop::{self, DevelopStep};
-use super::name::{self, Rename};
-use super::order;
-use super::pile::{self, PileEdit};
+use super::{cover, develop, flag, pile};
 
-pub const UNDO: &str = "history/undo";
-pub const REDO: &str = "history/redo";
+pub const UNDO: &str = "history.undo";
+pub const REDO: &str = "history.redo";
 /// The library's history scope: flags and pile edits.
 pub const LIBRARY: &str = "library";
 
@@ -34,24 +35,11 @@ pub const LIBRARY: &str = "library";
 pub enum Outcome {
     /// Nothing to undo (or redo) in this scope.
     Nothing,
-    /// Stepped.
-    Applied { label: String, effect: Effect },
-    /// These photos (or piles) changed since the entry was recorded; the entry
-    /// was dropped.
+    /// Stepped; these things are now true.
+    Applied { label: String, facts: Vec<Fact> },
+    /// These targets changed since the entry was recorded; the entry was
+    /// dropped.
     Conflict { label: String, paths: Vec<String> },
-}
-
-/// What a step changed, so the right fact is published.
-#[derive(Debug, PartialEq)]
-pub enum Effect {
-    /// Flags, before → after as of this step.
-    Flags(Vec<Change>),
-    /// The piles of this collection.
-    Piles { collection: String },
-    /// This collection's pinned cover, now `cover`.
-    Cover { collection: String, cover: Option<String> },
-    /// This photo's whole develop edit, now `edit`.
-    Develop { path: String, edit: serde_json::Map<String, Value> },
 }
 
 /// The scope a request names: `{ "image": <photo path> }` for that photo's
@@ -70,21 +58,30 @@ pub fn handle(cat: &Catalog, msg: &Message, redo: bool) -> Result<Value, String>
     let cause = if redo { "redo" } else { "undo" };
     match step(cat, scope, redo, actor).map_err(|e| e.to_string())? {
         Outcome::Nothing => Ok(json!({ "status": "nothing", "scope": scope })),
-        Outcome::Applied { label, effect: Effect::Flags(changes) } => {
-            flag::publish_changed(&changes, &msg.id, actor);
-            Ok(json!({ "status": "applied", "scope": scope, "label": label, "redo": redo, "changes": changes }))
-        }
-        Outcome::Applied { label, effect: Effect::Piles { collection } } => {
-            pile::publish_changed(&collection, &msg.id, cause);
-            Ok(json!({ "status": "applied", "scope": scope, "label": label, "redo": redo, "collection": collection }))
-        }
-        Outcome::Applied { label, effect: Effect::Develop { path, edit } } => {
-            develop::publish_changed(&path, &edit);
-            Ok(json!({ "status": "applied", "scope": scope, "label": label, "redo": redo, "path": path, "edit": edit }))
-        }
-        Outcome::Applied { label, effect: Effect::Cover { collection, cover } } => {
-            cover::publish_changed(&collection, cover.as_deref());
-            Ok(json!({ "status": "applied", "scope": scope, "label": label, "redo": redo, "collection": collection }))
+        Outcome::Applied { label, facts } => {
+            let mut reply = json!({ "status": "applied", "scope": scope, "label": label, "redo": redo });
+            for fact in &facts {
+                match fact {
+                    Fact::Flags(changes) => {
+                        flag::publish_changed(changes, &msg.id, actor);
+                        reply["changes"] = json!(changes);
+                    }
+                    Fact::Piles { collection } => {
+                        pile::publish_changed(collection, &msg.id, cause);
+                        reply["collection"] = json!(collection);
+                    }
+                    Fact::Develop { path, edit } => {
+                        develop::publish_changed(path, edit);
+                        reply["path"] = json!(path);
+                        reply["edit"] = json!(edit);
+                    }
+                    Fact::Cover { collection, cover } => {
+                        cover::publish_changed(collection, cover.as_deref());
+                        reply["collection"] = json!(collection);
+                    }
+                }
+            }
+            Ok(reply)
         }
         Outcome::Conflict { label, paths } => Ok(json!({
             "status": "conflict", "scope": scope, "label": label, "paths": paths,
@@ -93,203 +90,132 @@ pub fn handle(cat: &Catalog, msg: &Message, redo: bool) -> Result<Value, String>
     }
 }
 
-/// Undo (or redo) the next entry in `scope`. Photos go back to naming the
+/// What a command tells the history about the change it just made.
+pub struct Entry<'a> {
+    pub scope: &'a str,
+    pub msg_id: &'a str,
+    /// The command (`photo.flag.set`); for filtering and display.
+    pub topic: &'a str,
+    pub actor: Actor,
+    pub label: String,
+}
+
+/// Record a change in the history: its Op and the Op that reverses it. Each
+/// target takes the message id as its last change, and the id it had before is
+/// kept in the entry so an undo can put it back. Call it inside the same
+/// transaction that made the change.
+pub fn record(tx: &CatalogTx, e: &Entry, forward: &Op, inverse: &Op) -> anyhow::Result<()> {
+    let mut targets = forward.targets();
+    for t in inverse.targets() {
+        if !targets.contains(&t) {
+            targets.push(t);
+        }
+    }
+    let mut prev = Vec::with_capacity(targets.len());
+    for (key, field) in targets {
+        prev.push(PrevMsg { key: key.clone(), field: field.to_string(), msg: tx.last_change(&key, field)? });
+        tx.set_last_change(&key, field, e.msg_id)?;
+    }
+    tx.history_push(&NewHistory {
+        scope: e.scope.into(),
+        msg_id: e.msg_id.into(),
+        topic: e.topic.into(),
+        actor: flag::actor_name(e.actor),
+        label: e.label.clone(),
+        op: serde_json::to_string(forward)?,
+        inverse: serde_json::to_string(inverse)?,
+        prev: serde_json::to_string(&prev)?,
+    })?;
+    Ok(())
+}
+
+/// An entry that can never apply again: rolled back, then removed.
+#[derive(Debug)]
+struct Dropped {
+    id: i64,
+    label: String,
+    paths: Vec<String>,
+}
+
+impl std::fmt::Display for Dropped {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "history entry {} ({}) changed since", self.id, self.label)
+    }
+}
+
+impl std::error::Error for Dropped {}
+
+/// Undo (or redo) the next entry in `scope`. Targets go back to naming the
 /// message whose state they now show — the one below on undo, the entry's own
 /// on redo — so a stack of changes to one photo unwinds step by step.
 pub fn step(cat: &Catalog, scope: &str, redo: bool, actor: Actor) -> anyhow::Result<Outcome> {
-    cat.transaction(|tx| {
+    let tried = cat.transaction(|tx| {
         let entry = if redo { tx.history_redo_next(scope)? } else { tx.history_undo_next(scope)? };
         let Some(e) = entry else { return Ok(Outcome::Nothing) };
-        match e.topic.as_str() {
-            flag::TOPIC => {
-                let recorded: Vec<Recorded> = serde_json::from_str(&e.changes)?;
-                // JW's check. Undo: each photo must still name this entry's
-                // message. Redo: each must still name the message from before it.
-                let mut stale = Vec::new();
-                for r in &recorded {
-                    let now = tx.last_change(&r.change.path, flag::FIELD)?;
-                    let expect = if redo { r.prev_msg.as_deref() } else { Some(e.msg_id.as_str()) };
-                    // A photo that is no longer there (moved, removed) cannot be
-                    // flagged: writing would create a row for a file that does not exist.
-                    if now.as_deref() != expect || !tx.photo_exists(&r.change.path)? {
-                        stale.push(r.change.path.clone());
-                    }
-                }
-                if !stale.is_empty() {
-                    tx.history_remove(e.id)?;
-                    return Ok(Outcome::Conflict { label: e.label, paths: stale });
-                }
-                let seq = SeqId::next();
-                let mut applied = Vec::with_capacity(recorded.len());
-                for r in &recorded {
-                    let c = &r.change;
-                    let (from, to) = if redo { (c.before, c.after) } else { (c.after, c.before) };
-                    tx.set_flag(&c.path, to, actor, seq)?;
-                    // The photo now names whichever message's state it shows.
-                    match (redo, &r.prev_msg) {
-                        (true, _) => tx.set_last_change(&c.path, flag::FIELD, &e.msg_id)?,
-                        (false, Some(prev)) => tx.set_last_change(&c.path, flag::FIELD, prev)?,
-                        (false, None) => tx.clear_last_change(&c.path, flag::FIELD)?,
-                    }
-                    applied.push(Change { path: c.path.clone(), before: from, after: to });
-                }
-                tx.history_set_state(e.id, !redo)?;
-                Ok(Outcome::Applied { label: e.label, effect: Effect::Flags(applied) })
+        let (to_apply, expected) = if redo { (&e.op, &e.inverse) } else { (&e.inverse, &e.op) };
+        let dropped =
+            |paths: Vec<String>| -> anyhow::Error { Dropped { id: e.id, label: e.label.clone(), paths }.into() };
+        // JW's check. Undo: each target must still name this entry's message.
+        // Redo: each must still name the message from before it.
+        let mut stale = Vec::new();
+        for p in &e.prev {
+            let now = tx.last_change(&p.key, &p.field)?;
+            let want = if redo { p.msg.as_deref() } else { Some(e.msg_id.as_str()) };
+            if now.as_deref() != want {
+                stale.push(p.key.clone());
             }
-            pile::TOPIC => {
-                let edit: PileEdit = serde_json::from_str(&e.changes)?;
-                let uuids = edit.uuids();
-                // JW's message-id check, per pile...
-                let mut stale = Vec::new();
-                for u in &uuids {
-                    let now = tx.last_change(&pile::key(u), pile::FIELD)?;
-                    let expect = if redo {
-                        edit.prev_msg.get(u).cloned().flatten()
-                    } else {
-                        Some(e.msg_id.clone())
-                    };
-                    if now != expect {
-                        stale.push(u.clone());
-                    }
-                }
-                // ...and a state check, because re-clustering and "Reset to
-                // drafts" rewrite piles without going through this history: the
-                // piles must still look exactly as this step expects to find them.
-                let (expect, target) = if redo { (&edit.before, &edit.after) } else { (&edit.after, &edit.before) };
-                if pile::snaps(tx, &uuids)? != *expect {
-                    for u in &uuids {
-                        if !stale.contains(u) {
-                            stale.push(u.clone());
-                        }
-                    }
-                }
-                if !stale.is_empty() {
-                    tx.history_remove(e.id)?;
-                    return Ok(Outcome::Conflict {
-                        label: e.label,
-                        paths: stale.iter().map(|u| pile::key(u)).collect(),
-                    });
-                }
-                let coll = tx.collection_row(&edit.collection)?;
-                // A member that is no longer in the collection (moved out) cannot
-                // be put back: that would create a row for a file that is gone.
-                let gone = tx.members_missing(coll, target.iter().flat_map(|p| p.files.iter()))?;
-                if !gone.is_empty() {
-                    tx.history_remove(e.id)?;
-                    return Ok(Outcome::Conflict { label: e.label, paths: gone });
-                }
-                let remove: Vec<String> =
-                    expect.iter().filter(|p| !target.iter().any(|t| t.uuid == p.uuid)).map(|p| p.uuid.clone()).collect();
-                tx.restore_piles(coll, target, &remove)?;
-                if !redo {
-                    tx.clear_entries(coll, &edit.ungrouped)?;
-                }
-                for u in &uuids {
-                    match (redo, edit.prev_msg.get(u).cloned().flatten()) {
-                        (true, _) => tx.set_last_change(&pile::key(u), pile::FIELD, &e.msg_id)?,
-                        (false, Some(prev)) => tx.set_last_change(&pile::key(u), pile::FIELD, &prev)?,
-                        (false, None) => tx.clear_last_change(&pile::key(u), pile::FIELD)?,
-                    }
-                }
-                tx.history_set_state(e.id, !redo)?;
-                Ok(Outcome::Applied { label: e.label, effect: Effect::Piles { collection: edit.collection } })
+        }
+        // A photo that is no longer there (moved, removed) cannot be flagged:
+        // writing would create a row for a file that does not exist.
+        for path in to_apply.photos() {
+            let key = storylight_catalog::canon(path);
+            if !tx.photo_exists(path)? && !stale.contains(&key) {
+                stale.push(key);
             }
-            order::TOPIC => {
-                let edit: order::OrderEdit = serde_json::from_str(&e.changes)?;
-                let key = order::key(&edit.collection);
-                let coll = tx.collection_row(&edit.collection)?;
-                // JW's message-id check, and a state check: the positions must
-                // still be exactly what this step left (a regroup or a later
-                // pile edit changes them without this history).
-                let now = tx.last_change(&key, order::FIELD)?;
-                let expect_msg = if redo { edit.prev_msg.clone() } else { Some(e.msg_id.clone()) };
-                let (expect, target) = if redo { (&edit.before, &edit.after) } else { (&edit.after, &edit.before) };
-                if now != expect_msg || tx.positions(coll)? != *expect {
-                    tx.history_remove(e.id)?;
-                    return Ok(Outcome::Conflict { label: e.label, paths: vec![key] });
-                }
-                tx.set_positions(coll, target)?;
-                match (redo, edit.prev_msg) {
-                    (true, _) => tx.set_last_change(&key, order::FIELD, &e.msg_id)?,
-                    (false, Some(prev)) => tx.set_last_change(&key, order::FIELD, &prev)?,
-                    (false, None) => tx.clear_last_change(&key, order::FIELD)?,
-                }
-                tx.history_set_state(e.id, !redo)?;
-                Ok(Outcome::Applied { label: e.label, effect: Effect::Piles { collection: edit.collection } })
-            }
-            name::TOPIC => {
-                let r: Rename = serde_json::from_str(&e.changes)?;
-                let now_msg = tx.last_change(&name::key(&r.key), name::FIELD)?;
-                let (expect_msg, expect_name, to) = if redo {
-                    (r.prev_msg.clone(), &r.before, &r.after)
-                } else {
-                    (Some(e.msg_id.clone()), &r.after, &r.before)
-                };
-                // JW's id check, plus the stored name still being what this step
-                // left (a rename outside the history would show here).
-                if now_msg != expect_msg || tx.name_of(name::SCOPE, &r.key)? != *expect_name {
-                    tx.history_remove(e.id)?;
-                    return Ok(Outcome::Conflict { label: e.label, paths: vec![r.key.clone()] });
-                }
-                tx.set_name(name::SCOPE, &r.key, to.as_deref())?;
-                if let Some((uuid, pile_before)) = &r.pile {
-                    let pile_to = if redo { r.after.as_deref() } else { pile_before.as_deref() };
-                    tx.pile_set_name(uuid, pile_to)?;
-                }
-                match (redo, &r.prev_msg) {
-                    (true, _) => tx.set_last_change(&name::key(&r.key), name::FIELD, &e.msg_id)?,
-                    (false, Some(prev)) => tx.set_last_change(&name::key(&r.key), name::FIELD, prev)?,
-                    (false, None) => tx.clear_last_change(&name::key(&r.key), name::FIELD)?,
-                }
-                tx.history_set_state(e.id, !redo)?;
-                Ok(Outcome::Applied { label: e.label, effect: Effect::Piles { collection: r.collection().to_string() } })
-            }
-            develop::TOPIC => {
-                let s: DevelopStep = serde_json::from_str(&e.changes)?;
-                match develop::step(tx, &e.msg_id, &s, redo)? {
-                    Err(keys) => {
-                        tx.history_remove(e.id)?;
-                        Ok(Outcome::Conflict { label: e.label, paths: keys })
-                    }
-                    Ok(edit) => {
-                        tx.history_set_state(e.id, !redo)?;
-                        Ok(Outcome::Applied { label: e.label, effect: Effect::Develop { path: s.path, edit } })
-                    }
-                }
-            }
-            cover::TOPIC => {
-                let c: CoverEdit = serde_json::from_str(&e.changes)?;
-                let (expect_msg, expect_cover, to) = if redo {
-                    (c.prev_msg.clone(), &c.before, &c.after)
-                } else {
-                    (Some(e.msg_id.clone()), &c.after, &c.before)
-                };
-                if tx.last_change(&cover::key(&c.collection), cover::FIELD)? != expect_msg
-                    || tx.cover_of(&c.collection)? != *expect_cover
-                {
-                    tx.history_remove(e.id)?;
-                    return Ok(Outcome::Conflict { label: e.label, paths: vec![c.collection.clone()] });
-                }
-                tx.set_cover(&c.collection, to.as_deref())?;
-                match (redo, &c.prev_msg) {
-                    (true, _) => tx.set_last_change(&cover::key(&c.collection), cover::FIELD, &e.msg_id)?,
-                    (false, Some(prev)) => tx.set_last_change(&cover::key(&c.collection), cover::FIELD, prev)?,
-                    (false, None) => tx.clear_last_change(&cover::key(&c.collection), cover::FIELD)?,
-                }
-                tx.history_set_state(e.id, !redo)?;
-                Ok(Outcome::Applied {
-                    label: e.label,
-                    effect: Effect::Cover { collection: c.collection, cover: to.clone() },
+        }
+        if !stale.is_empty() {
+            return Err(dropped(stale));
+        }
+        let back = match to_apply.apply(tx, &By { actor, seq: SeqId::next() }) {
+            Ok(back) => back,
+            Err(err) => {
+                return Err(match err.downcast::<Conflict>() {
+                    Ok(c) => dropped(c.paths),
+                    Err(err) => err,
                 })
             }
-            other => bail!("history entry {} is a '{other}', which has no undo", e.id),
+        };
+        // The state check: what the Op replaced must be what this entry left.
+        if !back.same_effect(expected) {
+            return Err(dropped(expected.targets().into_iter().map(|(k, _)| k).collect()));
         }
-    })
+        let facts = to_apply.facts(&back, tx)?;
+        for p in &e.prev {
+            match (redo, &p.msg) {
+                (true, _) => tx.set_last_change(&p.key, &p.field, &e.msg_id)?,
+                (false, Some(prev)) => tx.set_last_change(&p.key, &p.field, prev)?,
+                (false, None) => tx.clear_last_change(&p.key, &p.field)?,
+            }
+        }
+        tx.history_set_state(e.id, !redo)?;
+        Ok(Outcome::Applied { label: e.label, facts })
+    });
+    match tried {
+        Err(err) => match err.downcast::<Dropped>() {
+            Ok(d) => {
+                cat.transaction(|tx| tx.history_remove(d.id))?;
+                Ok(Outcome::Conflict { label: d.label, paths: d.paths })
+            }
+            Err(err) => Err(err),
+        },
+        ok => ok,
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::mutations::{name, order};
     use storylight_catalog::Catalog;
 
     fn cat(name: &str) -> Catalog {
@@ -299,7 +225,7 @@ mod tests {
         Catalog::open_at(&d.join("catalog.slcat"), None, None).unwrap().0
     }
 
-    fn set(c: &Catalog, id: &str, paths: &[&str], f: i8) -> Vec<Change> {
+    fn set(c: &Catalog, id: &str, paths: &[&str], f: i8) -> Vec<flag::Change> {
         let paths: Vec<String> = paths.iter().map(|s| s.to_string()).collect();
         flag::set(c, id, &paths, f, Actor::User, SeqId::next()).unwrap()
     }
@@ -336,7 +262,9 @@ mod tests {
                 topic: flag::TOPIC.into(),
                 actor: "user".into(),
                 label: "Pick".into(),
-                changes: format!(r#"[{{"path":"{path}","before":0,"after":1,"prev_msg":null}}]"#),
+                op: format!(r#"{{"op":"set_flag","path":"{path}","flag":1}}"#),
+                inverse: format!(r#"{{"op":"set_flag","path":"{path}","flag":0}}"#),
+                prev: format!(r#"[{{"key":"{path}","field":"flag","msg":null}}]"#),
             })?;
             Ok(())
         })
@@ -344,6 +272,31 @@ mod tests {
         let out = step(&c, LIBRARY, false, Actor::User).unwrap();
         assert!(matches!(out, Outcome::Conflict { .. }), "{out:?}");
         assert!(!c.photo_exists(path).unwrap(), "undo must not create a row for a photo that is not there");
+    }
+
+    /// Redo writes a flag, so for a photo that is gone it would create a row (a
+    /// phantom frame): the existence check turns it into a conflict.
+    #[test]
+    fn redo_of_a_flag_whose_photo_is_gone_is_a_conflict_not_a_new_row() {
+        let c = cat("redo-gone");
+        let path = "c:/shoot/never-a-row.cr3";
+        c.transaction(|tx| {
+            let id = tx.history_push(&storylight_catalog::NewHistory {
+                scope: LIBRARY.into(),
+                msg_id: "m1".into(),
+                topic: flag::TOPIC.into(),
+                actor: "user".into(),
+                label: "Pick".into(),
+                op: format!(r#"{{"op":"set_flag","path":"{path}","flag":1}}"#),
+                inverse: format!(r#"{{"op":"set_flag","path":"{path}","flag":0}}"#),
+                prev: format!(r#"[{{"key":"{path}","field":"flag","msg":null}}]"#),
+            })?;
+            tx.history_set_state(id, true)
+        })
+        .unwrap();
+        let out = step(&c, LIBRARY, true, Actor::User).unwrap();
+        assert!(matches!(out, Outcome::Conflict { .. }), "{out:?}");
+        assert!(!c.photo_exists(path).unwrap(), "redo must not create a row for a photo that is not there");
     }
 
     const MOVED: &str = "e:/photography/moved";
@@ -619,35 +572,6 @@ mod tests {
         assert_eq!(stored(&c), Some("Sunset".into()));
     }
 
-    /// A rename (and a pile merge) made under the old key spelling still undoes
-    /// after the keys move to the canonical dir, and lands on the canonical key
-    /// (#509).
-    #[test]
-    fn an_old_rename_and_merge_undo_onto_the_canonical_key_after_the_rekey() {
-        let (c, x, _y) = two_piles("rename-rekey");
-        let start = state(&c);
-        let old = r"e:\photography\shoot|a.cr3".to_string(); // the old spelling: backslashes
-        let canon = format!("{COLL}|a.cr3");
-        let stored = |k: &str| c.transaction(|tx| tx.name_of(name::SCOPE, k)).unwrap();
-
-        edit(&c, "m1", Some(&x), Some(&["a.cr3", "b.cr3", "c.cr3", "d.cr3"])); // a merge
-        assert!(name::rename(&c, "n1", &old, Some("Sunset"), Actor::User).unwrap());
-        assert_eq!(stored(&old), Some("Sunset".into()));
-
-        // The next open of the catalog by the new exe.
-        c.meta_set("grouping_keys_history_rekeyed", "0").unwrap();
-        c.rekey_grouping_keys().unwrap();
-        assert_eq!((stored(&old), stored(&canon)), (None, Some("Sunset".into())), "the name moved to the canonical key");
-
-        assert!(matches!(step(&c, LIBRARY, false, Actor::User).unwrap(), Outcome::Applied { .. }), "the old rename undoes");
-        assert_eq!((stored(&old), stored(&canon)), (None, None), "...onto the canonical key, leaving nothing at the old one");
-        assert!(matches!(step(&c, LIBRARY, false, Actor::User).unwrap(), Outcome::Applied { .. }), "the old merge undoes");
-        assert_eq!(state(&c), start);
-        assert!(matches!(step(&c, LIBRARY, true, Actor::User).unwrap(), Outcome::Applied { .. }));
-        assert!(matches!(step(&c, LIBRARY, true, Actor::User).unwrap(), Outcome::Applied { .. }), "and redoes");
-        assert_eq!((stored(&old), stored(&canon)), (None, Some("Sunset".into())));
-    }
-
     #[test]
     fn a_rename_made_outside_the_history_blocks_undo() {
         let (c, _x, _y) = two_piles("rename-conflict");
@@ -757,6 +681,65 @@ mod tests {
         assert_eq!(cover_now(&c), None);
         step(&c, LIBRARY, true, Actor::User).unwrap();
         assert_eq!(cover_now(&c), Some(f1));
+    }
+
+    /// A cover pinned and then changed outside the history is not put back over
+    /// the newer pin; a reorder likewise (the state check, one code path).
+    #[test]
+    fn a_state_change_outside_the_history_is_a_conflict_for_cover_and_order() {
+        use storylight_catalog::Element;
+        let (c, x, y) = two_piles("outside-state");
+        let f1 = format!("{COLL}/a.cr3");
+        cover::set(&c, "c1", COLL, Some(&f1), Actor::User).unwrap();
+        c.transaction(|tx| tx.set_cover(COLL, Some(&format!("{COLL}/d.cr3")))).unwrap();
+        assert!(matches!(step(&c, LIBRARY, false, Actor::User).unwrap(), Outcome::Conflict { .. }));
+        assert_eq!(c.transaction(|tx| tx.cover_of(COLL)).unwrap(), Some(format!("{COLL}/d.cr3")), "the newer pin stands");
+
+        order::set(&c, "o1", COLL, &[Element::Pile(y.clone()), Element::Pile(x.clone())], Actor::User).unwrap();
+        c.transaction(|tx| {
+            let coll = tx.collection_row(COLL)?;
+            tx.set_positions(coll, &[(Element::Pile(x.clone()), Some(1)), (Element::Pile(y.clone()), Some(2))])
+        })
+        .unwrap();
+        assert!(matches!(step(&c, LIBRARY, false, Actor::User).unwrap(), Outcome::Conflict { .. }));
+        assert_eq!(step(&c, LIBRARY, false, Actor::User).unwrap(), Outcome::Nothing, "both dead entries are gone");
+    }
+
+    /// One history, one step: a change of every kind undoes newest-first back to
+    /// the start and redoes oldest-first back to the end.
+    #[test]
+    fn every_kind_of_change_undoes_and_redoes_through_the_one_step() {
+        use storylight_catalog::Element;
+        let (c, x, y) = two_piles("every-kind");
+        let k = format!("{COLL}|a.cr3");
+        let snapshot = |c: &Catalog| {
+            (
+                flag_of(c, &format!("{COLL}/a.cr3")),
+                state(c),
+                c.positions_of(COLL).unwrap(),
+                c.transaction(|tx| tx.name_of(name::SCOPE, &k)).unwrap(),
+                c.transaction(|tx| tx.cover_of(COLL)).unwrap(),
+                c.transaction(|tx| tx.develop_params(IMG)).unwrap(),
+            )
+        };
+        let start = snapshot(&c);
+        set(&c, "e1", &[&format!("{COLL}/a.cr3")], 1);
+        edit(&c, "e2", Some(&x), Some(&["a.cr3", "b.cr3"]));
+        order::set(&c, "e3", COLL, &[Element::Pile(y.clone()), Element::Pile(x.clone())], Actor::User).unwrap();
+        name::rename(&c, "e4", &k, Some("Sunset"), Actor::User).unwrap();
+        cover::set(&c, "e5", COLL, Some(&format!("{COLL}/d.cr3")), Actor::User).unwrap();
+        let end = snapshot(&c);
+        assert_ne!(start, end);
+
+        for _ in 0..5 {
+            assert!(matches!(step(&c, LIBRARY, false, Actor::User).unwrap(), Outcome::Applied { .. }));
+        }
+        assert_eq!(snapshot(&c), start, "five undos put everything back");
+        assert_eq!(step(&c, LIBRARY, false, Actor::User).unwrap(), Outcome::Nothing);
+        for _ in 0..5 {
+            assert!(matches!(step(&c, LIBRARY, true, Actor::User).unwrap(), Outcome::Applied { .. }));
+        }
+        assert_eq!(snapshot(&c), end, "five redos put everything back");
     }
 
     #[test]

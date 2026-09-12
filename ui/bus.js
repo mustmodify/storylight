@@ -120,7 +120,7 @@
     },
 
     /// Send a request — work that must happen, done by the one receiver for
-    /// `topic` (e.g. "flag/set"). The request is handed over before this
+    /// `topic` (e.g. "photo.flag.set"). The request is handed over before this
     /// returns, in call order, so P then X on one frame lands as X. Nothing
     /// waits for the answer: the returned promise settles when the receiver's
     /// reply message arrives, with its payload, or rejects with its error. The

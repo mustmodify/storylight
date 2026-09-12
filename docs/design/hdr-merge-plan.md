@@ -329,7 +329,7 @@ entry** `hdr/merge`; undo per D1 asks "Are you sure? This can't be undone."
 (with "Don't show this again", a Settings toggle under the gear, on by
 default), then permanently deletes the file and removes rows and recipe; redo
 re-runs from the recipe. Register the topic in `app/src-tauri/src/mutations/`
-alongside `flag/set`; `history.rs` tests get: undo deletes the file and rows;
+alongside `photo.flag.set`; `history.rs` tests get: undo deletes the file and rows;
 with the confirm on, cancelling it leaves file, rows and recipe untouched; and
 undo-after-the-output-was-moved is a conflict (mirror
 `undoing_a_dissolve_after_a_member_moved_is_a_conflict_not_a_ghost`).

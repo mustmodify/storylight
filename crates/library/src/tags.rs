@@ -13,7 +13,7 @@
 //!   record.
 //!
 //! [`FrameTags::of`] is the one place they are put together. Search
-//! (`search_by_tag` and the frame listings in the app's MCP server) reaches it
+//! (`photo_search` and the frame listings in the app's MCP server) reaches it
 //! through [`FrameTags::stored`], and the Analysis report's Tags section
 //! (`crate::presenter`) calls it with the same stored inputs, so the two can't
 //! disagree about a frame.

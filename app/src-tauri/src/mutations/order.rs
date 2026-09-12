@@ -1,4 +1,4 @@
-//! `pile/order` — the user reorders a collection's piles and loose photos
+//! `pile.order.set` — the user reorders a collection's piles and loose photos
 //! (TODO #131/#140; JW, 2026-08-29: the order persists per collection and
 //! overrides capture order).
 //!
@@ -12,26 +12,11 @@
 
 use serde_json::Value;
 use storylight_bus::Message;
-use storylight_catalog::{pathkey, Actor, Catalog, Element, NewHistory};
+use storylight_catalog::{pathkey, Actor, Catalog, Element, Op};
 
 use super::{flag, history, pile};
 
-pub const TOPIC: &str = "pile/order";
-pub const FIELD: &str = "order";
-
-pub fn key(collection: &str) -> String {
-    format!("order:{}", pathkey::canon(collection))
-}
-
-/// What the history stores for one reorder: every top-level position before
-/// and after (positions are relative, so a move can shift many).
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
-pub struct OrderEdit {
-    pub collection: String,
-    pub before: Vec<(Element, Option<i64>)>,
-    pub after: Vec<(Element, Option<i64>)>,
-    pub prev_msg: Option<String>,
-}
+pub const TOPIC: &str = "pile.order.set";
 
 pub fn handle(
     cat: &Catalog,
@@ -59,17 +44,14 @@ pub fn set(cat: &Catalog, msg_id: &str, path: &str, order: &[Element], actor: Ac
         if before == after {
             return Ok(false);
         }
-        let prev_msg = tx.last_change(&key(&collection), FIELD)?;
-        tx.set_last_change(&key(&collection), FIELD, msg_id)?;
-        let edit = OrderEdit { collection: collection.clone(), before, after, prev_msg };
-        tx.history_push(&NewHistory {
-            scope: history::LIBRARY.into(),
-            msg_id: msg_id.into(),
-            topic: TOPIC.into(),
-            actor: flag::actor_name(actor),
-            label: "Reorder".into(),
-            changes: serde_json::to_string(&edit)?,
-        })?;
+        let forward = Op::SetOrder { collection: collection.clone(), positions: after };
+        let inverse = Op::SetOrder { collection: collection.clone(), positions: before };
+        history::record(
+            tx,
+            &history::Entry { scope: history::LIBRARY, msg_id, topic: TOPIC, actor, label: "Reorder".into() },
+            &forward,
+            &inverse,
+        )?;
         Ok(true)
     })
 }

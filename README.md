@@ -404,11 +404,11 @@ the reads happen in the user's own app process (so no MSIX %APPDATA%
 redirection). So an assistant can ask the app about itself. Tools are named and
 shaped like a REST API, not like a remote procedure call:
 
-- **`verb_noun`**, and prefer the small set of verbs a resource actually
-  supports: `list_collections`, `get_sheet`, `list_frames`, `update_frame`
-  (real tools; `create_pile`/`update_pile`/`delete_pile` show the pattern a
-  future pile surface would follow — not built). The noun is the resource; the
-  verb is what you are doing to it. Not `sheet_for_stack` or `do_grouping_scan`.
+- **Noun first, verb last** (`resource[_property]_verb`), the verb from the
+  small fixed list in docs/design/commands-and-ops.md §3.3a:
+  `collection_list`, `sheet_get`, `frame_list`, `photo_flag_set`, `pile_set`.
+  The noun is the resource; the verb is what you are doing to it. Not
+  `sheet_for_stack` or `do_grouping_scan`, and not verb-first (`list_frames`).
 - **Address resources by their public id — the `uuid`, never the rowid.**
   Integers are a position in one catalog; they collide the moment two catalogs
   meet and mean nothing in a URL.

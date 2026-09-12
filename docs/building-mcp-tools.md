@@ -40,13 +40,13 @@ Their handlers and tests live in `crates/devtools`.
 
 A handler's `Err(String)` becomes tool output with `isError: true` — the model
 reads it and adapts — so write errors as instructions ("No stack with id X. Use
-list_catalog_sheets."), not codes.
+sheet_list."), not codes.
 
 ## Reply shapes
 
 ```rust
 text_reply(String)                      // { content: [{ type: "text", text }] }
-json!({ "content": [                    // text + image, as get_sheet does
+json!({ "content": [                    // text + image, as sheet_get does
     { "type": "text", "text": key },
     { "type": "image", "mimeType": "image/jpeg",
       "data": base64::engine::general_purpose::STANDARD.encode(&jpeg) } ] })
@@ -93,14 +93,14 @@ don't collapse them (@docs/design/best-of-stack.md).
 
 | Call | Gives |
 |---|---|
-| `storylight_ingest::thumbnail_jpeg(path, max_px)` | oriented JPEG bytes: the raw's embedded preview JPEG (a raw without one fails; nothing is demosaiced) or a JPEG/PNG/TIFF itself, shrunk to `max_px` on the long edge and never enlarged (a smaller source comes back at its own size); no Develop edits or crop applied (what `render_frames` writes) |
+| `storylight_ingest::thumbnail_jpeg(path, max_px)` | oriented JPEG bytes: the raw's embedded preview JPEG (a raw without one fails; nothing is demosaiced) or a JPEG/PNG/TIFF itself, shrunk to `max_px` on the long edge and never enlarged (a smaller source comes back at its own size); no Develop edits or crop applied (what `frame_render` writes) |
 | `storylight_ingest::thumbnail_cached(path, max_px)` | the same through the on-disk thumbnail cache |
 | `storylight_library::sheet::{frames_from_paths, default_cols, render}` | a numbered contact sheet: `Sheet { jpeg, cols, rows, index, undecodable }` |
 
 **Writes.** A tool that changes the user's library is a different kind of
 thing from a read: it needs attribution (`Actor::Assistant`), a sequence id
 (`SeqId::or_new`, so writes can chain and be undone together), and must reach
-the app's live state and the XMP drain. Copy `update_frame` rather than
+the app's live state and the XMP drain. Copy `photo_flag_set` rather than
 calling a catalog write directly, and check @docs/design/task-system.md §5 and
 whatever the current mutation path is (the messaging work of 2026-08-23 moves
 flag writes to requests on the bus).
@@ -116,7 +116,7 @@ relay's one-shot mode:
 ```
 cargo build -p storylight -p storylight-mcp
 target/debug/storylight-mcp.exe list
-target/debug/storylight-mcp.exe call get_sheet '{"collection_id":"<uuid>","stride":20}'
+target/debug/storylight-mcp.exe call sheet_get '{"collection_id":"<uuid>","stride":20}'
 ```
 
 `call` prints the text blocks and saves images to temp files (open them with
