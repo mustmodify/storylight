@@ -1,6 +1,6 @@
 # Compare: choosing the best frames of a stack side by side
 
-**Status:** v0.2 draft (2026-09-12; 124 answered: Survey), planner. JW's
+**Status:** v0.3 draft (2026-09-12; 124 answered: Survey; JW's Lightroom Survey screenshot folded into §3.2 and §3.3), planner. JW's
 requirement, open questions in §6 (asked one at a time). Not ready to build
 until they are answered.
 
@@ -52,9 +52,13 @@ returns to the grid. [Q: always, sometimes, or remembered per stack; §6.]
 ### 3.2 Layout
 
 All frames of the stack (or the selected ones, when two or more are
-selected), each as large as the drawer allows, in rows that fill the width,
-landscape and portrait frames each at their own aspect ratio and the same
-height per row. Each frame shows its flag, rating and the trophy. The
+selected), each as large as the space allows. JW's reference is Lightroom's
+Survey (his screenshot, 2026-09-12: ten portrait frames of Greenland Creek
+Falls in two rows of five, filling the whole centre area, thin gaps, no
+captions). So: pick the rows x columns that make the frames largest for this
+count and their aspect ratios; frames of one orientation get equal cells;
+mixed landscape and portrait frames share a row height and keep their own
+aspect. Survey takes the drawer's full height (the drawer's "full" state). Each frame shows its flag, rating and the trophy. The
 current-image cursor and P / X / U work exactly as in the grid; X dims a
 rejected frame in place rather than removing it, so the layout does not jump.
 **Survey, not 2-up** (JW, item 124: "it's the 'survey' view that I'm thinking
@@ -77,14 +81,23 @@ limit) for the overview; above 1024 px the embedded preview through a new
      in the corresponding face of each other frame (the face nearest the same
      place, matched by position and size), so the eyes line up even when the
      subject moved or the camera turned. This is the common case for people.
-  2. Otherwise, the same point as fractions of the frame, in each frame's own
-     upright orientation, after a global shift estimate between frames (the
-     HDR spike's alignment, `crates/pipeline/examples/hdr_spike.rs`, found
-     tripod frames exact; handheld bursts shift a few percent).
-  3. A frame whose orientation differs from the held one (portrait vs
-     landscape) uses rule 1 when there is a face; without one it shows its
-     centre and says "different orientation". This is JW's "IDK" case; the
-     plan keeps it honest rather than guessing.
+  2. Otherwise, register each frame to the held one with a **similarity
+     transform** (shift, scale, rotation) fitted to matched image features on
+     the overview images, and map the point through it. JW's screenshot shows
+     why a plain shift is not enough: a stack holds the same waterfall at
+     different focal lengths, angles and tilts. The HDR spike's alignment
+     (`crates/pipeline/examples/hdr_spike.rs`) is shift-only and suits
+     tripod brackets, not this. The feature matcher (a crate or our own) is
+     the builder's choice, measured: time per pair on 1024 px images, and
+     the share of the screenshot's kind of stack it registers. Registration
+     also answers orientation: a portrait and a landscape frame of the same
+     scene register with a rotation, so JW's "what happens with different
+     orientations" is handled whenever the frames overlap.
+  3. A frame that does not register (too little overlap, or a different
+     scene) falls back to the same point as fractions of its upright frame,
+     and a point that maps outside a frame shows that frame's nearest edge.
+     Either way the frame carries a small note ("not matched"), so a
+     mismatched zoom is never mistaken for a matched one.
 - Speed: a crop needs the frame's full embedded preview decoded (about
   200 ms per 45 MP frame, measured for Develop's preview, #128). For a stack
   of N frames, decode all N previews when Compare opens, in the background,
