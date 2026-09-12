@@ -2058,8 +2058,8 @@ mod same_name_tests {
     }
 
     /// A card file called `name` whose picture data is `body`: a minimal valid
-    /// file of its extension's kind (see [`sample::file`]), since an import
-    /// refuses a file whose header is not a photo's.
+    /// file of its extension's kind (see [`sample::file`]), so these tests copy
+    /// a sound file and raise no broken-card-file warning.
     fn shot(dir: &Path, name: &str, body: &[u8]) -> Shot {
         let p = dir.join(name);
         fs::create_dir_all(p.parent().unwrap()).unwrap();

@@ -72,8 +72,11 @@ copy and found no bad one marks that record verified, by one
 conditional UPDATE of its row (`import_mark_verified`) that applies only while
 the row is still the record the import wrote; it does not when the import had
 a failed file, and an extra copy never changes the primary record. A report
-whose copies were all gone (`checked` 0) marks nothing: nothing was read. A bad
-copy is logged and named in `ingest://verified`, and is not moved or deleted. With
+whose copies were all gone (`checked` 0) marks nothing: nothing was read. The
+chore emits `ingest://verify-progress` (`key`, `destination`, `done`, `total`,
+`current`) ahead of every file, for the Import screen's "verifying file N of
+M". A bad copy is logged and named in `ingest://verified`, and is not moved or
+deleted; the screen lists it and offers Copy again (@docs/app.md, Import). With
 `verify_after_copy` off no chore runs, so `verified` stays false when files
 were freshly copied. The reads of a small import may be served by the
 operating system's file cache, so they prove the

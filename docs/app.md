@@ -172,7 +172,9 @@ On a real card, 90 s gave 77 events where an hour gave 11.)
   the import failed. When at least one copy was checked, none is bad and no
   file of the import failed, the import's record is marked verified (one
   conditional UPDATE of the row, only if it is still the record the import
-  wrote), and `ingest://verified` (`key`, `destination`, `ok`, `checked`,
+  wrote), `ingest://verify-progress` (`key`, `destination`, `done`, `total`,
+  `current`: the file it is about to hash, counted from 0) is emitted ahead of
+  every file, and `ingest://verified` (`key`, `destination`, `ok`, `checked`,
   `bad`, `moved`) says how it went. A bad copy (there, and not what came off
   the card) is logged and named in the event; it is not moved or deleted. A
   copy that is no longer there (moved to a new collection, or recycled, since
@@ -185,6 +187,40 @@ On a real card, 90 s gave 77 events where an hour gave 11.)
   when files were freshly copied, and Delete from card is not offered.
   `import_group(verify: true)` runs the same verification before it returns
   (tests, `rawler_check`); the app passes `false` and starts the chore.
+- **The Import screen follows the verify** (`ui/main.js`). The import's reply
+  comes before the verify, so a fresh copy is never verified in it. The **done
+  card** says what was copied and, in its headline, where things stand:
+  *Copied* with a line "verifying file N of M" (moved by
+  `ingest://verify-progress`: only the line is rewritten, never the card) while
+  the verify runs, which is when the setting is on and files were copied;
+  *Imported and verified* with **Delete from card** (not for an extra copy,
+  which never changes the record) once the record, read again after
+  `ingest://verified`, says verified, or at once when every file was found
+  already there (compared with the card during the import); *Imported with
+  problems* when a file failed (`failures`, red, the first three) or a copy
+  failed the verify ("N copies failed verification: names", red, with
+  **Copy again**: the finish path, Finish import into the same folder, which
+  hashes both sides of every file and, because it never overwrites, writes a
+  numbered copy such as `IMG_0001-2.CR3` of a file that differs; offered for a
+  primary import only, since the finish path rewrites the record's
+  destination); *Copied, not verified* when the verify ended without marking
+  the record (every copy was gone, so nothing was read); and *Copied* alone,
+  with no verifying line, when the setting is off. Under the headline, amber:
+  `outcome.warnings`, one line per broken card file (the first three, then "and
+  N more"), and dim: "N moved or removed since the copy, not checked". An
+  event's row has the badge **Imported & verified**, **Copied, verifying…**
+  (this session knows a verify is running for that folder: an import's reply
+  that copied files with the setting on, or a progress event, starts it;
+  `ingest://verified` ends it), or **Imported, NOT verified** with a
+  **Verify** button for a finished, complete record that is not verified (the
+  verify never ran, or ended with a bad copy or without marking it, or the
+  setting is off): it runs the same finish path, so every file is compared
+  with the card's and only what is missing or differs is copied. **Finish
+  import** stays for an import that broke off. When `ingest://verified` ends a
+  verify the screen reads the event's record again (`ingest_scan`, the only
+  command that returns it) and redraws that event's row and done card in place,
+  so Delete from card is not refused by the record from before the verify.
+  There is no per-photo badge in the Library grid: it needs a catalog flag.
 - A file already present is **not** assumed good: both sides are hashed before
   it counts, and a different photo of the same name gets a numbered name rather
   than being overwritten. A file found that way was compared with the source

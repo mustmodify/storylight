@@ -1448,11 +1448,10 @@ rules. Each says what reversing it takes.
 
 ## 2026-09-12 - import: size and header at once, the verify as a background job (todos 2, for JW)
 
-Todo #558, the backend half. JW's words: verify by size and header at once
-during the import; the full re-read becomes a setting that runs after the
-import as a background job. The calls below are the builder's, except the one
-marked DECIDED (JW has ruled) and the one marked OPEN, which is JW's to rule:
-the code does what is said there until he does.
+Todo #558, the backend and the Import screen that follows it. JW's words:
+verify by size and header at once during the import; the full re-read becomes
+a setting that runs after the import as a background job. The calls below are
+the builder's, except the two marked DECIDED (JW has ruled).
 
 - **The header check accepts what it cannot judge.** A movie (mp4, mov) may
   begin with any box whose 4-byte type is printable ASCII and whose size fits
@@ -1523,8 +1522,8 @@ the code does what is said there until he does.
   the header rule runs only on a fresh copy, never on a file found already at
   the destination (that one had both sides hashed whole, so no warning is
   raised for it on a second import), and the broken file now sits in the
-  library folder at its own name, as it does on the card. Not built here: the
-  on-screen show of `warnings` on the done card, which is the UI half's.
+  library folder at its own name, as it does on the card. The done card shows
+  `warnings` in amber, one line per file (the first three, then "and N more").
   Whether broken card files really occur is not shown: the 5 broken CR3s of the
   sweep above were found in the library, not on a card (one in a `_card-backup`
   folder, four in `_check-for-originals`), and the four cut-short ones could be
@@ -1537,31 +1536,50 @@ the code does what is said there until he does.
   `a_zero_byte_card_file_fails_the_header_check`), and word the failure so the
   done card says the card's own file is broken and stop `importUnfinished`
   offering "Finish import" for it.
-- **OPEN, for JW: with the setting off, an import that finds every file
-  already there is verified, and offers Delete from card.** The rule is
-  `verified: failures.is_empty() && fresh_read` in `import_group_via`, where
-  `fresh_read` is true when no file was freshly copied, or when `verify` ran
-  and hashed at least one of the fresh copies. Why: a file found at the destination had both sides
-  hashed during the import (`slot_status`), so it needs no verify of its own,
-  and that does not depend on the setting. The old rule
+- **DECIDED by JW (item 107, 2026-09-12, option a; his words: "Yes, offer
+  it." after the Code Reviewer explained that the confirm dialog stays the
+  same and the button re-hashes every file before deleting): with the setting
+  off, an import that finds every file already there is verified, and offers
+  Delete from card.** Built: the rule is
+  `verified: failures.is_empty() && fresh_read` in `import_group_via`
+  (`crates/ingest/src/lib.rs`), where `fresh_read` is true when no file was
+  freshly copied, or when `verify` ran and hashed at least one of the fresh
+  copies. Why: a file found at the destination had both sides hashed during
+  the import (`slot_status`), so it needs no verify of its own, and that does
+  not depend on the setting. The old rule
   (`verify && all_verified && failures.is_empty()`) was never true with the
   setting off, so this widens when Delete from card is offered: with the
-  setting off, re-importing an event whose files are all there offers it
-  (fresh copies stay unverified, so a first import with the setting off does
-  not). It changes only WHEN Delete from card is offered, never what gets
-  deleted: the delete itself (`ingest_delete_from_card`, which calls
-  `delete_verified_from_card`) hashes every card file again against its copy
-  (size and blake3, `slot_status` Match) before removing it, and keeps any
-  file that has no copy at the destination. Please confirm. Reverse: in
-  `finish_import` (`app/src-tauri/src/ingest_cmds.rs`) store
+  setting off, re-importing an event whose files are all there (the Import
+  screen's Verify and Finish import buttons do exactly that) gives a verified
+  record and offers it; fresh copies stay unverified, so a first import with
+  the setting off does not. It changes only WHEN Delete from card is offered,
+  never what gets deleted: the confirm dialog is unchanged, and the delete
+  itself (`ingest_delete_from_card`, which calls `delete_verified_from_card`)
+  hashes every card file again against its copy (size and blake3,
+  `slot_status` Match) before removing it, and keeps any file that has no copy
+  at the destination. The tests that pin it:
+  `copies_keep_the_hash_and_verified_follows_whether_the_verify_ran` in
+  `crates/ingest/src/lib.rs` (a second import of everything already there is
+  verified with `verify = false`) and `no_job_when_nothing_was_copied` in
+  `app/src-tauri/src/ingest_cmds.rs` (that record is stored verified, and no
+  verify job starts). Reverse: in `finish_import`
+  (`app/src-tauri/src/ingest_cmds.rs`) store
   `outcome.verified && verify_after_copy`, add a setting-off case with every
   file found there to `verify_tests` in that file, and leave the crate's rule
   alone: the app passes `verify = false` to `import_group` always, so putting
   `verify` into the rule would leave every app import unverified.
 - **A copy that fails the verify is reported, never moved or deleted** (the
-  background job, and `import_group(verify: true)`). The visible badge and the
-  re-copy offer are landing b. Until then the record stays unverified, the log
-  names the files, and `ingest://verified` carries them.
+  background job, and `import_group(verify: true)`). The record stays
+  unverified, the log names the files, and `ingest://verified` carries them.
+  The Import screen shows them: the done card lists them in red ("N copies
+  failed verification: names") with a Copy again button, which is the finish
+  path (`runImport` into the same folder: both sides are hashed, and because
+  nothing is overwritten a file that differs gets a numbered copy,
+  `IMG_0001-2.CR3`), and the event's row reads "Imported, NOT verified" with
+  a Verify button that does the same. Copy again is offered for the primary
+  import only: pointing the finish path at an extra copy's folder would
+  rewrite the primary record's destination. Reverse: drop `data-done="again"`
+  and `data-act="verify"` from `ui/main.js` (`showDone`, `groupHtml`).
 - **A fresh copy that is gone when the verify reaches it is not a bad copy.**
   `verify_copies` lists it in `VerifyReport.moved` (not in `bad`); it is not
   checked, does not fail the verify, and does not keep the record from being
@@ -1639,12 +1657,38 @@ the code does what is said there until he does.
   the caller's, at the lowest priority. Reverse: call `ing::verify_copies`
   directly in `verify_job_copies` (that test then fails) and make
   `lowest_current_thread_priority` `pub(crate)` again.
+- **The Import screen follows the verify** (`ui/main.js`; the words are in
+  @docs/app.md, Import). The builder's calls: (1) the verify's per-file
+  progress was only in the Tasks pill, which knows no event, so the chore
+  emits `ingest://verify-progress`, and it carries `destination` too, so the
+  verify of an extra copy cannot move the line of the primary's card; (2) when
+  `ingest://verified` arrives the screen reads the event's record again with
+  `ingest_scan`, the only command that returns it, which rescans the card
+  (async, and the scan reads file times, not pictures); (3) **Copy again** is
+  offered on the primary import's card only: the finish path rewrites the
+  record's destination, so aimed at an extra copy's folder it would point the
+  primary record there, and an extra copy's bad files can be fixed by Make
+  another copy into the same folder; (4) the row's **Verify** shows for every
+  finished, complete, unverified record that has no verify running here, not
+  only after a bad copy; (5) a verify task that panics emits no event (the log
+  says so), so the row would say "Copied, verifying…" until the page is
+  reloaded; not handled. Not built: a per-photo "not verified"
+  badge in the Library grid, which needs a catalog flag (a separate todo).
+  Reverse: remove the two listeners, `verifies`, `doneCards`, `refreshImported`
+  and `repaintEvent` from `ui/main.js` and let `showDone` read
+  `outcome.verified` again.
 - **New public names, for JW to confirm** (he has already named the setting,
   `verify_after_copy`, and the on-screen words, "verifying file"): the module
   `copycheck` with `check_copy`, `check_header` and `CopyFault`; `CopiedFile`;
   `ImportOutcome.copied_files` and `ImportOutcome.warnings`; `VerifyReport` (`checked`, `bad`, `moved`), `BadCopy` and `verify_copies`;
-  `Catalog::import_mark_verified`; the event `ingest://verified` (`key`,
-  `destination`, `ok`, `checked`, `bad`, `moved`); the task kind `verify`, with
-  the label "Verifying <event>". Reverse: rename them in `crates/ingest`,
-  `crates/catalog`, `app/src-tauri/src/ingest_cmds.rs` and the docs that name
-  them (@docs/app.md, @docs/architecture/ingest.md).
+  `Catalog::import_mark_verified`; the events `ingest://verified` (`key`,
+  `destination`, `ok`, `checked`, `bad`, `moved`) and
+  `ingest://verify-progress` (`key`, `destination`, `done`, `total`,
+  `current`); the task kind `verify`, with the label "Verifying <event>"; on
+  the Import screen, the words "Copied", "Copied, verifying…", "Copied, not
+  verified", "Copy again" and "Verify" (the done card's headline, the row's
+  badge and two buttons; "Imported and verified", "Imported & verified",
+  "Imported with problems" and "Imported, NOT verified" were already there).
+  Reverse: rename them in `crates/ingest`, `crates/catalog`,
+  `app/src-tauri/src/ingest_cmds.rs`, `ui/main.js` and the docs that name them
+  (@docs/app.md, @docs/architecture/ingest.md, @docs/design/import-flow.md).

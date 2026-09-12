@@ -28,7 +28,7 @@ folder, so it simply grows.
 | Piece | Where | Today |
 |---|---|---|
 | Import | `ingest_cmds.rs` `ingest_import` | one event per call; runs `ing::import_group` as an `Action` job; emits `ingest://progress` per file; **the catalog's collection row and the post-import analysis are created only after the whole copy**; the `verify` chore (#558) starts after the record is written |
-| The screen | `ui/main.js` `runImport` (~935) | `await invoke("ingest_import")`, buttons disabled meanwhile, `showDone` with "Open collection" at the end; `overrideDest` already lets an import go into a chosen folder (Finish import uses it) |
+| The screen | `ui/main.js` `runImport` (~1030) | `await invoke("ingest_import")`, buttons disabled meanwhile, `showDone` with "Open collection" at the end; `overrideDest` already lets an import go into a chosen folder (Finish import uses it) |
 | Photos in the catalog | `library_cmds.rs` `persist_and_read` → `Catalog::load_images` | written by the first Library scan of the folder, not by the import |
 | The grid | `library_cmds.rs` scan, `ui/library.js` | opening a collection scans the folder and **streams partial piles** as fingerprinting continues; `persist_draft_piles(..., incremental)` exists |
 | Planned | per-photo-scheduling.md (#45) Phase D | "Import pushes each committed file at Background with the full Want" |
@@ -127,9 +127,24 @@ missing capture times).
   switches to the photo count when the job ends.
 - When the copy ends, the import record is finished (today's code), the
   post-import analysis chore starts (today's code; Phase D makes it
-  redundant later), and, when the #558 setting is on, the `verify` job
-  starts. The Import screen's "done" card shows the same outcome as today
-  for anyone who returns to it.
+  redundant later), and, when the #558 setting is on and files were copied,
+  the `verify` job starts. The import's reply comes before the verify, so the
+  Import screen's "done" card says "Copied" with a line "verifying file N of
+  M" (from `ingest://verify-progress`) until the job ends. Then, once the
+  record read again after `ingest://verified` says verified, it says
+  "Imported and verified" with Delete from card (not for an extra copy); a
+  copy that failed the check is listed in red ("N copies failed
+  verification: names") with a Copy again button (Finish import into the same
+  folder: both sides are hashed and a file that differs gets a numbered
+  copy); copies moved away since are counted, dim, as not checked. With the
+  setting off, or nothing copied, there is no verifying line: "Copied", or
+  "Imported and verified" when every file was already there. The event's row
+  reads "Imported & verified", "Copied, verifying…" while this session knows
+  the job runs, or "Imported, NOT verified" with a Verify button for a
+  finished, complete record that is not verified (it works with the setting
+  off too, and is the way back when the job never ran or was cut off). The
+  card and the row repaint in place when `ingest://verified` arrives
+  (docs/app.md, Import).
 - A file on the card that is itself broken (0 bytes, or cut short because the
   card was pulled or the battery died) is not refused (JW, item 106): its
   faithful copy is published as it is and listed in the outcome's `warnings`

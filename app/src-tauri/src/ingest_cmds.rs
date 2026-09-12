@@ -525,16 +525,37 @@ fn verify_job_copies(files: &[ing::CopiedFile], each: impl FnMut(usize, &ing::Co
     on_lowest_priority_thread(|| ing::verify_copies(files, each))
 }
 
+/// The `ingest://verify-progress` event: the verify of the copies in
+/// `destination` (event `key`) is about to hash file `done` (0-based) of
+/// `total`, named `current`.
+fn verify_progress_event(key: &str, destination: &str, done: usize, total: usize, current: &str) -> serde_json::Value {
+    serde_json::json!({ "key": key, "destination": destination, "done": done, "total": total, "current": current })
+}
+
+/// [`verify_job_copies`] over a job's files. `announce` is given the
+/// `ingest://verify-progress` event ahead of every file; `each` runs after it
+/// with the file's index (the chore reports its task progress and takes its
+/// health throttle there).
+fn verify_job_report(job: &VerifyJob, mut announce: impl FnMut(serde_json::Value) + Send, mut each: impl FnMut(usize) + Send) -> ing::VerifyReport {
+    let total = job.files.len();
+    verify_job_copies(&job.files, |i, file| {
+        announce(verify_progress_event(&job.key, &job.destination, i, total, &file.name));
+        each(i);
+    })
+}
+
 /// Verify an import's fresh copies as a background chore: one file at a time on
 /// a thread of its own at the lowest OS priority ([`verify_job_copies`]),
 /// held at red and trickled at orange like the other chores, and waiting on no
-/// import. When it ends the record is marked verified if at least one copy was
-/// hashed and none was bad ([`finish_verify`]) and `ingest://verified` says how
-/// it went. A bad copy is left where it is.
+/// import. `ingest://verify-progress` names each file ahead of its hashing
+/// ([`verify_job_report`]). When it ends the record is marked verified if at
+/// least one copy was hashed and none was bad ([`finish_verify`]) and
+/// `ingest://verified` says how it went. A bad copy is left where it is.
 fn start_verify(app: tauri::AppHandle, cat: std::sync::Arc<storylight_catalog::Catalog>, job: VerifyJob, event: String) {
     tauri::async_runtime::spawn(async move {
         let t0 = std::time::Instant::now();
         let total = job.files.len();
+        let announce_to = app.clone();
         let done = crate::tasks::run_job_task(
             crate::tasks::Spec {
                 kind: "verify",
@@ -545,10 +566,16 @@ fn start_verify(app: tauri::AppHandle, cat: std::sync::Arc<storylight_catalog::C
             },
             move |task| {
                 // The health throttle runs ahead of each file (#381), progress after.
-                let report = verify_job_copies(&job.files, |i, _| {
-                    crate::tasks::progress(task, i);
-                    crate::tasks::throttle_for_item(crate::tasks::Resource::Io, task);
-                });
+                let report = verify_job_report(
+                    &job,
+                    |p| {
+                        let _ = announce_to.emit("ingest://verify-progress", p);
+                    },
+                    |i| {
+                        crate::tasks::progress(task, i);
+                        crate::tasks::throttle_for_item(crate::tasks::Resource::Io, task);
+                    },
+                );
                 crate::tasks::progress(task, total);
                 Ok(finish_verify(&cat, &job, &report))
             },
@@ -962,6 +989,12 @@ mod verify_tests {
         let job = job.expect("fresh copies with the setting on get a verify job");
         assert!(!job.had_failures, "a warning is not a failed file");
 
+        // What the command returns to the screen: the done card reads the warning from it.
+        let sent = serde_json::to_value(ImportResult { outcome: out.clone(), record: record.clone() }).unwrap();
+        assert!(sent["outcome"]["warnings"][0].as_str().is_some_and(|w| w.starts_with("DSCF0009.RAF: ")), "{sent}");
+        assert_eq!(sent["outcome"]["warnings"].as_array().map(|w| w.len()), Some(1), "{sent}");
+        assert_eq!(sent["outcome"]["failures"], serde_json::json!([]), "{sent}");
+
         let event = finish_verify(&cat, &job, &verify_job_copies(&job.files, |_, _| {}));
         assert!(stored(&cat).verified, "the broken file's copy was hashed like the others");
         assert_eq!((event["ok"].as_bool(), event["checked"].as_u64()), (Some(true), Some(4)));
@@ -1050,6 +1083,31 @@ mod verify_tests {
         assert_eq!(event["bad"], serde_json::json!([]));
         assert_eq!(event["moved"].as_array().map(|m| m.len()), Some(3));
         std::fs::remove_dir_all(dir).ok();
+    }
+
+    /// The chore tells the screen which file it is about to hash, as
+    /// `ingest://verify-progress`: the event, the folder, the file's 0-based
+    /// number and how many there are, and its name, ahead of each file in turn
+    /// (the Import screen's "verifying file N of M").
+    #[test]
+    fn the_verify_chore_announces_each_file_ahead_of_hashing_it() {
+        let (cat, dir) = catalog("announce");
+        let (job, dest) = imported("announce-files", &cat);
+        let (mut events, mut each) = (Vec::new(), Vec::new());
+        let report = verify_job_report(&job, |e| events.push(e), |i| each.push(i));
+        assert_eq!((report.checked, each), (3, vec![0, 1, 2]));
+        let want: Vec<serde_json::Value> = (0..3)
+            .map(|i| serde_json::json!({
+                "key": KEY,
+                "destination": dest.to_string_lossy(),
+                "done": i,
+                "total": 3,
+                "current": format!("DSCF000{i}.RAF"),
+            }))
+            .collect();
+        assert_eq!(events, want);
+        std::fs::remove_dir_all(dir).ok();
+        std::fs::remove_dir_all(dest.parent().unwrap()).ok();
     }
 
     /// The mark is one conditional UPDATE of the row: whatever else changed in
