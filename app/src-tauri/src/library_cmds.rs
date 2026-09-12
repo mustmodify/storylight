@@ -1303,15 +1303,17 @@ pub async fn library_quality(
     crate::applog::proc(&format!("sharpness pass START: {label}"));
     let t0 = std::time::Instant::now();
     let piles_from = catalog.clone();
-    let scored = crate::tasks::run_job(
+    // The denominator for the Tasks panel (#223); the pass reports each frame.
+    let total = lib::media_count_under(&path, &Default::default());
+    let scored = crate::tasks::run_job_task(
         crate::tasks::Spec {
             kind: "sharpness",
             label: format!("Sharpness {label}"),
             resource: crate::tasks::Resource::IndexCpu,
             class: crate::tasks::Class::Chore,
-            total: 0,
+            total,
         },
-        move || {
+        move |task| {
             // The piles with their frames' capture times; a catalog that
             // can't be read judges every frame alone.
             let times: std::collections::HashMap<String, Option<i64>> =
@@ -1323,7 +1325,10 @@ pub async fn library_quality(
                 .into_iter()
                 .map(|p| p.files.into_iter().map(|f| { let t = time_of(&f); (f, t) }).collect())
                 .collect();
-            Ok(lib::collection_quality_in_piles(&path, &piles, &std::sync::atomic::AtomicUsize::new(0)))
+            // Ahead of each frame, the health throttle (#381); after each, progress.
+            let throttle = || crate::tasks::throttle_for_item(crate::tasks::Resource::IndexCpu, task);
+            let progress = |n: usize| crate::tasks::progress(task, n);
+            Ok(lib::collection_quality_in_piles(&path, &piles, &lib::FrameHooks { before: &throttle, after: &progress }))
         },
     )
     .await?;
@@ -1492,19 +1497,22 @@ pub async fn library_exif(cat: tauri::State<'_, CatalogState>, path: String) -> 
     crate::applog::proc(&format!("exif pass START: {label}"));
     let t0 = std::time::Instant::now();
     let dir = path.clone();
-    let n = crate::tasks::run_job(
+    // Decide by the stored dimensions (v12), not exif: images indexed before
+    // v12 have exif but no width, so this re-reads them once to backfill.
+    let skip = catalog.paths_with_dims(&dir).unwrap_or_default();
+    let total = lib::media_count_under(&dir, &skip);
+    let n = crate::tasks::run_job_task(
         crate::tasks::Spec {
             kind: "exif",
             label: format!("Reading camera info {label}"),
             resource: crate::tasks::Resource::IndexCpu,
             class: crate::tasks::Class::Chore,
-            total: 0,
+            total,
         },
-        move || {
-            // Decide by the stored dimensions (v12), not exif: images indexed before
-            // v12 have exif but no width, so this re-reads them once to backfill.
-            let skip = catalog.paths_with_dims(&dir).unwrap_or_default();
-            let rows: Vec<storylight_catalog::ExifRow> = lib::read_exif_under(&dir, &skip)
+        move |task| {
+            // Progress only: this pass shares the index pool with grouping, so
+            // it takes no per-frame throttle (see `lib::FrameHooks`).
+            let rows: Vec<storylight_catalog::ExifRow> = lib::read_exif_under_with(&dir, &skip, &|n| crate::tasks::progress(task, n))
                 .into_iter()
                 .map(|(p, f)| storylight_catalog::ExifRow {
                     model: f.model.clone(),
@@ -1560,26 +1568,30 @@ pub async fn library_image_stats(
     crate::applog::proc(&format!("image-stats pass START: {label}"));
     let t0 = std::time::Instant::now();
     let dir = path.clone();
-    let n = crate::tasks::run_job(
+    // Frames whose stored stats are current; one measured another way
+    // (the 512 px stats image) is measured again, from its cached
+    // thumbnail.
+    let skip: std::collections::HashSet<String> = catalog
+        .analysis_under(&dir)
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|(_, _, stats)| stats.as_deref().is_some_and(lib::stats_json_is_current))
+        .map(|(p, _, _)| p)
+        .collect();
+    let total = lib::media_count_under(&dir, &skip);
+    let n = crate::tasks::run_job_task(
         crate::tasks::Spec {
             kind: "stats",
             label: format!("Analyzing photos {label}"),
             resource: crate::tasks::Resource::IndexCpu,
             class: crate::tasks::Class::Chore,
-            total: 0,
+            total,
         },
-        move || {
-            // Frames whose stored stats are current; one measured another way
-            // (the 512 px stats image) is measured again, from its cached
-            // thumbnail.
-            let skip: std::collections::HashSet<String> = catalog
-                .analysis_under(&dir)
-                .unwrap_or_default()
-                .into_iter()
-                .filter(|(_, _, stats)| stats.as_deref().is_some_and(lib::stats_json_is_current))
-                .map(|(p, _, _)| p)
-                .collect();
-            let rows: Vec<storylight_catalog::StatsRow> = lib::image_stats_under(&dir, &skip)
+        move |task| {
+            // Ahead of each frame, the health throttle (#381); after each, progress.
+            let throttle = || crate::tasks::throttle_for_item(crate::tasks::Resource::IndexCpu, task);
+            let progress = |n: usize| crate::tasks::progress(task, n);
+            let rows: Vec<storylight_catalog::StatsRow> = lib::image_stats_under_with(&dir, &skip, &lib::FrameHooks { before: &throttle, after: &progress })
                 .into_iter()
                 .filter_map(|(p, s)| {
                     serde_json::to_string(&s).ok().map(|stats_json| storylight_catalog::StatsRow {

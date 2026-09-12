@@ -271,12 +271,31 @@ fn needs_subjects(m: &Measured, id: &str) -> bool {
     m.subjects.as_ref().map_or(true, |s| s.models != id) && m.subjects_failed.as_deref() != Some(id)
 }
 
+/// Whether the stored record `m` already holds everything `want` asks for, so
+/// [`measure`] would change nothing and decode nothing. Conservative: a frame
+/// that still needs the old sharpness cache or a thumbnail read is not
+/// answered here, and goes through the full path.
+fn answers(m: &Measured, want: Want) -> bool {
+    (!want.sharp || m.sharp.is_some())
+        && (!want.stats || m.current_stats().is_some())
+        && (!want.blown || m.blown.is_some())
+        && (!want.subjects || crate::subjects::availability().map_or(true, |id| !needs_subjects(m, &id)))
+}
+
 /// The stored measurements for `path`, decoding its preview only when
 /// something in `want` is missing. A decode measures everything and stores the
 /// thumbnail too. `path` may be any spelling.
+///
+/// A record that already answers `want` is returned **before** the frame's
+/// claim is taken: a chore holds the claim across its whole decode and
+/// detection at the lowest thread priority, and a user action (rank_stack, the
+/// Analysis view) must not wait for that when the record has the answer (#270).
 pub(crate) fn measure(path: &Path, want: Want) -> Measured {
     let Some((mtime, len)) = stamp(path) else { return Measured::default() };
     let file = record_file(path, mtime, len);
+    if let Some(m) = read_record(&file).filter(|m| answers(m, want)) {
+        return m;
+    }
     let _claim = Claim::take(&file.to_string_lossy());
     // Everything under the claim runs off the caller's pool (#208): see
     // `off_pool_for_claim` for why a holder must never take other pool jobs.
@@ -423,6 +442,30 @@ pub(crate) mod tests {
     }
 
     const ALL: Want = Want { sharp: true, stats: true, blown: false, subjects: false };
+
+    /// #270: a chore holds a frame's claim across its decode and detection, and
+    /// an action asking for the same frame must not wait for it when the stored
+    /// record already holds the answer.
+    #[test]
+    fn measure_reads_the_record_before_taking_the_claim() {
+        let p = frame("claim-first");
+        let stored = measure(&p, ALL);
+        assert!(stored.sharp.is_some() && stored.current_stats().is_some(), "{stored:?}");
+        let (mtime, len) = stamp(&p).unwrap();
+        // A chore mid-decode on this frame.
+        let held = Claim::take(&record_file(&p, mtime, len).to_string_lossy());
+        let (tx, rx) = std::sync::mpsc::channel();
+        let q = p.clone();
+        let worker = std::thread::spawn(move || {
+            let _ = tx.send(measure(&q, ALL));
+        });
+        let got = rx.recv_timeout(std::time::Duration::from_secs(5));
+        drop(held); // so the thread ends even when it was stuck behind the claim
+        worker.join().unwrap();
+        let got = got.expect("measure waited for the claim although the record already answered");
+        assert_eq!(got.sharp, stored.sharp);
+        assert_eq!(decodes_of(&p), 1, "no second decode");
+    }
 
     /// What `measure` caches goes to the folder these tests share, and none of
     /// it to the app's own.
