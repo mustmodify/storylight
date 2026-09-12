@@ -209,7 +209,8 @@ display-aspect swap covers every quarter-turn (5/6/7/8).
 
 ## The demosaic (GPU, half-resolution)
 
-`load_image` demosaics on the GPU: the full Bayer plane is uploaded as an
+`load_image` demosaics on the GPU: the Bayer plane of the visible frame (the
+camera's default crop, not the sensor's masked border; #219) is uploaded as an
 R16Uint texture and a WGSL compute pass (@crates/pipeline/src/shaders/demosaic.wgsl,
 built once as `DemosaicPass`) collapses each 2×2 quad into one linear **sRGB**
 pixel — black-level subtracted, white-balanced, put through the camera's colour
