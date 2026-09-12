@@ -9,6 +9,10 @@ pub mod acr3_curve;
 pub mod base_tone;
 pub mod color;
 pub mod dcp;
+mod cancel;
+pub mod rawread;
+
+pub use cancel::{CancelFlag, Cancelled};
 
 /// Drop the calling thread to below-normal OS priority. Used for startup/index
 /// chores (the DCP scan warm-up) so they yield their core to any interactive
@@ -1988,9 +1992,14 @@ impl Viewport {
     /// orientation + colour-profile resolution), ~800 ms and no GPU. Takes no
     /// `&self`, so a background thread can decode a frame *ahead* of the user
     /// opening it (decode-ahead, #128) and hand the result to `load_decoded`.
-    pub fn decode_raw(path: &Path, profile: Option<&str>) -> Result<DecodedRaw> {
-        use rawler::RawImageData;
-
+    ///
+    /// `mapped` picks how the file is read. True: rawler maps the file and reads
+    /// it as it decodes, which nothing can interrupt, so `cancel` is looked at
+    /// only once the decompress is over. False: the file is read here in 10 MiB
+    /// chunks (a CR3 only where the decode touches it, see [`rawread`]) and
+    /// `cancel` is looked at between the chunks and the stages, so a decode
+    /// whose flag is set returns `Err(Cancelled)` there.
+    pub fn decode_raw(path: &Path, profile: Option<&str>, cancel: &CancelFlag, mapped: bool) -> Result<DecodedRaw> {
         let t = Instant::now();
         // Corrupt/zeroed-header files make rawler read bogus dimensions and attempt
         // a multi-GB allocation that ABORTS the process (uncatchable) — refuse any
@@ -2007,13 +2016,32 @@ impl Viewport {
                 anyhow::bail!("unrecognizable or corrupt raw header: {}", path.display());
             }
         }
-        let raw = rawler::decode_file(path)
-            .with_context(|| format!("failed to decode {}", path.display()))?;
         // The RawImage's own `orientation` is Normal for CR3 (and others); the
         // real EXIF orientation lives in the decoder's metadata, so read it the
         // same way the import grid does. Falls back to 1 (no rotation).
-        let orientation = exif_orientation(path).unwrap_or(1);
+        let (raw, orientation) = if mapped {
+            let raw = rawler::decode_file(path)
+                .with_context(|| format!("failed to decode {}", path.display()))?;
+            (raw, exif_orientation(path).unwrap_or(1))
+        } else {
+            let (raw, exif) = rawread::decode_chunked(path, cancel)?;
+            (raw, exif.orientation.map_or(1, |o| o as u32))
+        };
         let decode_ms = t.elapsed().as_secs_f32() * 1000.0;
+        Self::finish_raw(raw, orientation, profile, decode_ms, cancel)
+    }
+
+    /// The half of [`Viewport::decode_raw`] after rawler: the crop to the visible
+    /// frame, the colour profile and the packing of the plane.
+    fn finish_raw(
+        mut raw: rawler::RawImage,
+        orientation: u32,
+        profile: Option<&str>,
+        decode_ms: f32,
+        cancel: &CancelFlag,
+    ) -> Result<DecodedRaw> {
+        use rawler::RawImageData;
+        cancel.check()?;
 
         // The compute pass reads a single-component Bayer mosaic; a linear-DNG
         // style RGB raw (cpp > 1) would demosaic to garbage.
@@ -2024,6 +2052,10 @@ impl Viewport {
             ));
         }
 
+        // The picture, not the whole sensor: its masked optical-black border (about
+        // 160 columns and 122 rows on an R5) is cropped away before anything reads
+        // the plane (#219).
+        crop_to_visible_frame(&mut raw);
         let full_w = raw.width as u32;
         let full_h = raw.height as u32;
         let w = full_w / 2;
@@ -2153,7 +2185,12 @@ impl Viewport {
     /// [`Viewport::max_texture_side`]) is shrunk to it, keeping its shape, and
     /// `full_w`/`full_h` still say its own size. A file that would decode to
     /// over a gigabyte is refused before it is decoded.
-    pub fn decode_rgb_image(path: &Path, orientation: u32, max_side: u32) -> Result<DecodedImage> {
+    ///
+    /// `cancel` is looked at once, after the file's header is read and before
+    /// the decode; a flag that is set by then returns `Err(Cancelled)`. The
+    /// decode itself is one call into the `image` crate, which nothing can
+    /// interrupt.
+    pub fn decode_rgb_image(path: &Path, orientation: u32, max_side: u32, cancel: &CancelFlag) -> Result<DecodedImage> {
         use image::ImageDecoder;
         let t = Instant::now();
         let failed = || format!("failed to decode image {}", path.display());
@@ -2170,6 +2207,7 @@ impl Viewport {
                 Self::MAX_DECODE_BYTES >> 20
             );
         }
+        cancel.check()?;
         let mut img = image::DynamicImage::from_decoder(decoder).with_context(failed)?;
         if full_w.max(full_h) > max_side {
             // Shrunk in the file's own depth, before the copy to RGBA.
@@ -2197,7 +2235,7 @@ impl Viewport {
 
     /// Decode a raw and load it — the ~800 ms decode then the fast GPU upload.
     pub fn load_image_with(&mut self, path: &Path, profile: Option<&str>) -> Result<LoadStats> {
-        let d = Self::decode_raw(path, profile)?;
+        let d = Self::decode_raw(path, profile, &CancelFlag::default(), true)?;
         self.load_decoded(&d)
     }
 
@@ -2924,6 +2962,99 @@ fn cfa_quad_offsets(cfa: &rawler::CFA) -> ((u32, u32), (u32, u32)) {
     (r_off, b_off)
 }
 
+/// The rectangle `[x, y, w, h]` of a sensor plane that is the picture: the
+/// camera's default crop (`crop_area`), else the active area (the sensor without
+/// its masked optical-black border), else the whole plane. That is the frame
+/// Lightroom shows (8192x5464 on an R5, not the 8352x5586 plane). Clamped into the
+/// plane and made an even SIZE (the half-size demosaic works on 2x2 quads); an odd
+/// ORIGIN is kept and the colour pattern shifted to it ([`rawler::CFA::shift`]),
+/// so the frame is exactly the camera's. A degenerate rectangle is the whole plane.
+pub(crate) fn visible_rect_of(
+    crop: Option<rawler::imgop::Rect>,
+    active: Option<rawler::imgop::Rect>,
+    fw: usize,
+    fh: usize,
+) -> [usize; 4] {
+    let whole = [0, 0, fw & !1, fh & !1];
+    let Some(r) = crop.or(active) else { return whole };
+    let x = r.p.x.min(fw.saturating_sub(2));
+    let y = r.p.y.min(fh.saturating_sub(2));
+    let w = r.d.w.min(fw - x) & !1;
+    let h = r.d.h.min(fh - y) & !1;
+    if w < 2 || h < 2 {
+        whole
+    } else {
+        [x, y, w, h]
+    }
+}
+
+/// [`visible_rect_of`] for a decoded raw.
+pub fn visible_rect(raw: &rawler::RawImage) -> [usize; 4] {
+    visible_rect_of(raw.crop_area, raw.active_area, raw.width, raw.height)
+}
+
+/// `rect` of a row-major plane `full_w` wide, as its own plane.
+fn crop_plane<T: Copy>(data: &[T], full_w: usize, rect: [usize; 4]) -> Vec<T> {
+    let [x, y, w, h] = rect;
+    let mut out = Vec::with_capacity(w * h);
+    for row in y..y + h {
+        out.extend_from_slice(&data[row * full_w + x..row * full_w + x + w]);
+    }
+    out
+}
+
+/// Crop a decoded raw, in place, to the picture ([`visible_rect`]): the sensor's
+/// masked optical-black border no longer reaches the working image, the histogram,
+/// the zoom window or the crop readout (#219). Its pattern is shifted to the new
+/// origin, and its crop and active areas are cleared (the plane IS the frame now),
+/// so cropping again does nothing.
+pub fn crop_to_visible_frame(raw: &mut rawler::RawImage) {
+    use rawler::RawImageData;
+    let rect = visible_rect(raw);
+    if raw.crop_area.is_none() && raw.active_area.is_none() && rect == [0, 0, raw.width, raw.height] {
+        return;
+    }
+    let (x, y, w, h) = (rect[0], rect[1], rect[2], rect[3]);
+    let full_w = raw.width;
+    raw.data = match std::mem::replace(&mut raw.data, RawImageData::Integer(Vec::new())) {
+        RawImageData::Integer(d) => RawImageData::Integer(crop_plane(&d, full_w, rect)),
+        RawImageData::Float(d) => RawImageData::Float(crop_plane(&d, full_w, rect)),
+    };
+    raw.camera.cfa = raw.camera.cfa.shift(x, y);
+    raw.width = w;
+    raw.height = h;
+    raw.crop_area = None;
+    raw.active_area = None;
+}
+
+/// The (red, green, blue) of the 2x2 quad whose top-left is (`qx`, `qy`) in a plane
+/// `stride` wide: red and blue at the quad offsets, green the mean of the other
+/// two, each pixel first mapped through `norm`.
+fn quad_rgb_with(
+    data: &[u16],
+    stride: usize,
+    qx: usize,
+    qy: usize,
+    r_off: (usize, usize),
+    b_off: (usize, usize),
+    norm: impl Fn(u16) -> f32,
+) -> [f32; 3] {
+    let px = |dx: usize, dy: usize| norm(data[(qy + dy) * stride + qx + dx]);
+    let mut gsum = 0.0f32;
+    for (dx, dy) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+        if (dx, dy) != r_off && (dx, dy) != b_off {
+            gsum += px(dx, dy);
+        }
+    }
+    [px(r_off.0, r_off.1), gsum * 0.5, px(b_off.0, b_off.1)]
+}
+
+/// [`quad_rgb_with`] on the raw values themselves.
+#[cfg(test)]
+fn quad_rgb(data: &[u16], stride: usize, qx: usize, qy: usize, r_off: (usize, usize), b_off: (usize, usize)) -> [f32; 3] {
+    quad_rgb_with(data, stride, qx, qy, r_off, b_off, |v| v as f32)
+}
+
 fn smoothstep01(e0: f32, e1: f32, x: f32) -> f32 {
     let t = ((x - e0) / (e1 - e0)).clamp(0.0, 1.0);
     t * t * (3.0 - 2.0 * t)
@@ -2982,10 +3113,13 @@ pub fn demosaic_half_with(
         }
     };
 
+    // The picture, not the whole sensor (#219): read through the visible rectangle
+    // without copying, with the colour pattern shifted to its origin. A raw already
+    // cropped by `crop_to_visible_frame` has the whole plane as its rectangle.
     let full_w = raw.width;
-    let full_h = raw.height;
-    let w = (full_w / 2) as u32;
-    let h = (full_h / 2) as u32;
+    let [ox, oy, crop_w, crop_h] = visible_rect(raw);
+    let w = (crop_w / 2) as u32;
+    let h = (crop_h / 2) as u32;
 
     let black = raw.blacklevel.levels.first().map(|b| b.as_f32()).unwrap_or(0.0);
     let white = raw.whitelevel.0.first().copied().unwrap_or(u16::MAX as u32) as f32;
@@ -3006,7 +3140,7 @@ pub fn demosaic_half_with(
     // rendered with red and blue swapped on the CPU path (slcli). Invisible on
     // an RGGB Canon, wrong for everyone else. Deriving from `CFA::color_at`
     // also handles shifted pattern origins the four-case table could not.
-    let (r_off, b_off) = cfa_quad_offsets(&raw.camera.cfa);
+    let (r_off, b_off) = cfa_quad_offsets(&raw.camera.cfa.shift(ox, oy));
     let (r_off, b_off) = (
         (r_off.0 as usize, r_off.1 as usize),
         (b_off.0 as usize, b_off.1 as usize),
@@ -3017,20 +3151,8 @@ pub fn demosaic_half_with(
 
     for y in 0..h as usize {
         for x in 0..w as usize {
-            let x0 = x * 2;
-            let y0 = y * 2;
-            let px = |dx: usize, dy: usize| data[(y0 + dy) * full_w + (x0 + dx)];
-
-            let r = norm(px(r_off.0, r_off.1));
-            let b = norm(px(b_off.0, b_off.1));
             // The two greens are the other two positions of the quad.
-            let mut gsum = 0.0f32;
-            for (dx, dy) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
-                if (dx, dy) != r_off && (dx, dy) != b_off {
-                    gsum += norm(px(dx, dy));
-                }
-            }
-            let gval = gsum * 0.5;
+            let [r, gval, b] = quad_rgb_with(data, full_w, ox + x * 2, oy + y * 2, r_off, b_off, norm);
 
             // White balance, highlight reconstruction, then the camera profile.
             // No clamp: the working buffer is f32 and the display/histogram
@@ -3053,6 +3175,7 @@ mod tests {
     use super::*;
 
     mod non_raw_open;
+    mod raw_reads;
     mod slider_strips;
 
     // --- highlight reconstruction (the magenta-sky fix) ---------------------
@@ -4514,7 +4637,7 @@ mod tests {
             eprintln!("skipping: no DX12 adapter");
             return;
         };
-        let d = Viewport::decode_raw(Path::new(&raw_path), None).expect("decode the raw");
+        let d = Viewport::decode_raw(Path::new(&raw_path), None, &CancelFlag::default(), true).expect("decode the raw");
         let lr = image::open(&lr_path).expect("open the export").into_rgb8();
         let (lw, lh) = (lr.width() as usize, lr.height() as usize);
         let lr: Vec<[f32; 3]> = lr.pixels().map(|p| p.0.map(|v| v as f32 / 255.0)).collect();
@@ -5599,7 +5722,8 @@ mod tests {
             return;
         };
 
-        let raw = rawler::decode_file(Path::new(&path)).expect("decode test raw");
+        let mut raw = rawler::decode_file(Path::new(&path)).expect("decode test raw");
+        crop_to_visible_frame(&mut raw); // as decode_raw does: both paths see the picture
         assert_eq!(raw.cpp, 1, "test raw must be a Bayer mosaic");
         let (cpu_rgb, w, h) = demosaic_half(&raw).expect("cpu demosaic");
 
@@ -5669,7 +5793,8 @@ mod tests {
 
         for path in &raws {
             let name = path.file_name().unwrap().to_string_lossy().into_owned();
-            let raw = rawler::decode_file(path).expect("decode live-test raw");
+            let mut raw = rawler::decode_file(path).expect("decode live-test raw");
+            crop_to_visible_frame(&mut raw); // as decode_raw does: both paths see the picture
             if raw.cpp != 1 {
                 eprintln!("skip (not Bayer): {name}");
                 continue;
@@ -5736,7 +5861,8 @@ mod tests {
             eprintln!("skipping: no DX12 adapter");
             return;
         };
-        let raw = rawler::decode_file(Path::new(&path)).expect("decode test raw");
+        let mut raw = rawler::decode_file(Path::new(&path)).expect("decode test raw");
+        crop_to_visible_frame(&mut raw); // as decode_raw does: both paths see the picture
         let model = format!("{} {}", raw.clean_make, raw.clean_model);
         let profiles = dcp::for_camera(&model);
         let Some(p) = profiles.get("Adobe Standard").or_else(|| profiles.values().next()) else {
@@ -5775,6 +5901,108 @@ mod tests {
             }
         }
         eprintln!("adobe-profile parity ({}): worst channel diff {worst}", profile.name);
+    }
+}
+
+#[cfg(test)]
+mod visible_frame_tests {
+    use super::*;
+    use rawler::imgop::{Dim2, Point, Rect};
+
+    /// #219. A plane with a 2-pixel optical-black border of zeros and a gradient
+    /// inside: the crop is exactly the gradient.
+    #[test]
+    fn cropping_a_plane_keeps_exactly_the_rectangle() {
+        let (fw, fh) = (12usize, 8usize);
+        let mut plane = vec![0u16; fw * fh];
+        for y in 2..fh - 2 {
+            for x in 2..fw - 2 {
+                plane[y * fw + x] = (100 + y * 20 + x) as u16;
+            }
+        }
+        let c = crop_plane(&plane, fw, [2, 2, 8, 4]);
+        assert_eq!(c.len(), 8 * 4);
+        for y in 0..4 {
+            for x in 0..8 {
+                assert_eq!(c[y * 8 + x], plane[(y + 2) * fw + x + 2], "pixel ({x},{y})");
+            }
+        }
+        assert!(c.iter().all(|v| *v != 0), "no optical-black pixel is left in the crop");
+    }
+
+    /// The crop's rectangle: the camera's default crop, else the active area, else
+    /// the whole plane; clamped to the plane and made an even size (the half-size
+    /// demosaic works on 2x2 quads). An odd ORIGIN is kept: the pattern is shifted
+    /// instead (see the test below).
+    #[test]
+    fn the_visible_rectangle_is_the_crop_then_the_active_area_then_the_plane() {
+        let r = |x: usize, y: usize, w: usize, h: usize| Rect::new(Point::new(x, y), Dim2::new(w, h));
+        let (crop, active) = (r(8, 4, 80, 50), r(6, 2, 90, 56));
+        assert_eq!(visible_rect_of(Some(crop), Some(active), 100, 60), [8, 4, 80, 50], "the camera's crop wins");
+        assert_eq!(visible_rect_of(None, Some(active), 100, 60), [6, 2, 90, 56], "else the active area");
+        assert_eq!(visible_rect_of(None, None, 100, 60), [0, 0, 100, 60], "else the whole plane");
+        assert_eq!(visible_rect_of(Some(r(5, 3, 81, 51)), None, 100, 60), [5, 3, 80, 50], "an odd origin is kept; the size is made even");
+        let big = visible_rect_of(Some(r(90, 50, 40, 40)), None, 100, 60);
+        assert!(big[0] + big[2] <= 100 && big[1] + big[3] <= 60 && big[2] % 2 == 0 && big[3] % 2 == 0, "clamped into the plane: {big:?}");
+        assert_eq!(visible_rect_of(Some(r(10, 10, 0, 0)), None, 100, 60), [0, 0, 100, 60], "a degenerate rectangle is the whole plane");
+        assert_eq!(visible_rect_of(None, None, 101, 61), [0, 0, 100, 60], "an odd plane loses its last column and row");
+    }
+
+    /// The R5 frame, by hand (the raw lives on JW's drive; set STORYLIGHT_TEST_RAW to
+    /// a CR3, default the main checkout's `_T1A8048.CR3`): the working image is the
+    /// frame Lightroom reports for it, 8192x5464, not the 8352x5586 sensor plane.
+    #[test]
+    #[ignore]
+    fn a_real_r5_frame_decodes_to_the_frame_lightroom_shows() {
+        let path = std::env::var("STORYLIGHT_TEST_RAW")
+            .unwrap_or_else(|_| "C:/Users/jw/storylight/crates/pipeline/live-tests/_T1A8048.CR3".into());
+        let raw = rawler::decode_file(Path::new(&path)).expect("decode the raw");
+        eprintln!("sensor plane {}x{}, crop_area {:?}, active_area {:?}", raw.width, raw.height, raw.crop_area, raw.active_area);
+        let d = Viewport::decode_raw(Path::new(&path), None, &CancelFlag::default(), true).expect("decode_raw");
+        eprintln!("working frame {}x{} (half-size {}x{})", d.full_w, d.full_h, d.w, d.h);
+        assert_eq!((d.full_w, d.full_h), (8192, 5464), "the frame Lightroom reports for an R5");
+        assert!((d.full_w as usize) < raw.width && (d.full_h as usize) < raw.height, "the optical-black border is gone");
+    }
+
+    /// An odd origin keeps the frame exactly the camera's (what Lightroom crops
+    /// to): the 2x2 pattern is SHIFTED to the origin instead. Each half-size quad of
+    /// the cropped plane, read with the shifted pattern, equals the quad over the
+    /// same four sensor pixels read from the full plane with its own pattern, for
+    /// every phase a Bayer sensor can have.
+    #[test]
+    fn a_pattern_shifted_to_an_odd_origin_demosaics_to_the_same_colours_as_the_uncropped_plane() {
+        for pattern in ["RGGB", "GRBG", "GBRG", "BGGR"] {
+            let cfa = rawler::CFA::new(pattern);
+            let (fw, fh) = (24usize, 16usize);
+            // Every pixel a different value, so a mixed-up pixel shows.
+            let plane: Vec<u16> = (0..fw * fh).map(|i| 1000 + i as u16).collect();
+            for (ox, oy) in [(0usize, 0usize), (1, 0), (0, 1), (1, 1), (3, 5), (6, 2)] {
+                let rect = [ox, oy, 12, 8];
+                let cropped = crop_plane(&plane, fw, rect);
+                let shifted = cfa.shift(ox, oy);
+                let (r_off, b_off) = cfa_quad_offsets(&shifted);
+                let (r_off, b_off) = ((r_off.0 as usize, r_off.1 as usize), (b_off.0 as usize, b_off.1 as usize));
+                for qy in 0..rect[3] / 2 {
+                    for qx in 0..rect[2] / 2 {
+                        let got = quad_rgb(&cropped, rect[2], qx * 2, qy * 2, r_off, b_off);
+                        // The same four sensor pixels, classified by the FULL plane's own pattern.
+                        let (sx, sy) = (ox + qx * 2, oy + qy * 2);
+                        let mut r = 0.0f32;
+                        let mut b = 0.0f32;
+                        let mut g = 0.0f32;
+                        for (dx, dy) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+                            let v = plane[(sy + dy) * fw + sx + dx] as f32;
+                            match cfa.color_at(sy + dy, sx + dx) {
+                                0 => r = v,
+                                2 => b = v,
+                                _ => g += v * 0.5,
+                            }
+                        }
+                        assert_eq!(got, [r, g, b], "{pattern} origin ({ox},{oy}) quad ({qx},{qy})");
+                    }
+                }
+            }
+        }
     }
 }
 

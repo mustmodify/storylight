@@ -29,3 +29,9 @@ walkdir = "2"
 [dev-dependencies.windows]
 version = "0.61"
 features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging", "Win32_System_LibraryLoader", "Win32_Graphics_Gdi"]
+
+# cargo test only builds examples; this one has a unit test (its chunked file
+# readers, the buffered and the unbuffered), which runs with the crate's tests.
+[[example]]
+name = "decode_stages"
+test = true

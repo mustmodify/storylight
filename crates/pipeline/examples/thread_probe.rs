@@ -141,7 +141,7 @@ fn main() -> anyhow::Result<()> {
     pump();
 
     let t = Instant::now();
-    let decoded = std::sync::Arc::new(Viewport::decode_raw(&path, None)?);
+    let decoded = std::sync::Arc::new(Viewport::decode_raw(&path, None, &storylight_pipeline::CancelFlag::default(), true)?);
     println!("raw decode (CPU, any thread): {:.0} ms", ms(t));
 
     // ---------------------------------------------------------------- 1

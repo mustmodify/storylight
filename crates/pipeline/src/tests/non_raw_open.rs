@@ -41,7 +41,7 @@ fn a_portrait_jpeg_opens_turned_once() {
     let dir = scratch("turned");
     let path = dir.join("portrait.jpg");
     jpeg_with_orientation(&path, 16, 8, 6);
-    let d = Viewport::decode_rgb_image(&path, 6, ROOMY).expect("decode");
+    let d = Viewport::decode_rgb_image(&path, 6, ROOMY, &CancelFlag::default()).expect("decode");
     assert_eq!((d.w, d.h, d.orientation), (16, 8, 6), "the pixels stay 16 wide; the orientation is recorded");
     assert_eq!(d.bytes(), 16 * 8 * 4, "RGBA, 8 bits a channel");
 
@@ -157,7 +157,7 @@ fn a_16_bit_png_keeps_its_bits_through_the_open() {
     // The red channel as linear light, and the largest step between neighbours
     // once Exposure +2 has lifted it, in display codes (sRGB x 255).
     let mut open = |path: &Path| -> (usize, f32) {
-        let d = Viewport::decode_rgb_image(path, 1, ROOMY).expect("decode");
+        let d = Viewport::decode_rgb_image(path, 1, ROOMY, &CancelFlag::default()).expect("decode");
         vp.load_decoded_image(&d).expect("load");
         let rgb: Vec<[f32; 3]> = working_image(&vp).iter().map(|p| [p[0], p[1], p[2]]).collect();
         let mut distinct: Vec<u32> = rgb.iter().map(|p| p[0].to_bits()).collect();
@@ -249,7 +249,8 @@ fn every_code_converts_to_the_srgb_formula_across_upload_bands() {
 #[test]
 fn the_decode_keeps_the_depth_and_shrinks_to_fit() {
     let dir = scratch("decode");
-    let decode = |name: &str, max_side: u32| Viewport::decode_rgb_image(&dir.join(name), 1, max_side).expect("decode");
+    let decode =
+        |name: &str, max_side: u32| Viewport::decode_rgb_image(&dir.join(name), 1, max_side, &CancelFlag::default()).expect("decode");
     image::ImageBuffer::<image::Rgb<u16>, _>::from_fn(8, 4, |x, _| image::Rgb([x as u16 * 9000, 1, 65535])).save(dir.join("deep.png")).unwrap();
     image::ImageBuffer::<image::Luma<u16>, _>::from_fn(8, 4, |x, _| image::Luma([x as u16 * 9000])).save(dir.join("grey16.png")).unwrap();
     image::RgbImage::new(8, 4).save(dir.join("plain.png")).unwrap();
@@ -287,7 +288,7 @@ fn the_decode_keeps_the_depth_and_shrinks_to_fit() {
 #[test]
 fn a_float_tiff_is_clamped_to_16_bit_samples() {
     let dir = scratch("float");
-    let decode = |name: &str| Viewport::decode_rgb_image(&dir.join(name), 1, ROOMY).expect("decode");
+    let decode = |name: &str| Viewport::decode_rgb_image(&dir.join(name), 1, ROOMY, &CancelFlag::default()).expect("decode");
     let rgb = image::Rgb32FImage::from_raw(3, 1, vec![2.0, 0.5, -1.0, f32::NAN, 0.25, 1.0, 0.0, 7.0, 0.75]).unwrap();
     image::DynamicImage::ImageRgb32F(rgb).save(dir.join("hdr.tif")).unwrap();
     let rgba = image::Rgba32FImage::from_raw(1, 1, vec![0.0, 1.5, 0.5, 0.5]).unwrap();
@@ -313,7 +314,7 @@ fn the_codec_follows_the_extension_not_the_content() {
     let dir = scratch("extension");
     let path = dir.join("png-in-disguise.jpg");
     image::RgbImage::new(8, 4).save_with_format(&path, image::ImageFormat::Png).unwrap();
-    assert!(Viewport::decode_rgb_image(&path, 1, ROOMY).is_err(), "decoded as the PNG it is");
+    assert!(Viewport::decode_rgb_image(&path, 1, ROOMY, &CancelFlag::default()).is_err(), "decoded as the PNG it is");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -350,7 +351,7 @@ fn a_file_that_would_decode_to_over_a_gigabyte_is_refused_from_its_header() {
     let dir = scratch("huge");
     let path = dir.join("huge.png");
     std::fs::write(&path, png_header_only(40_000, 40_000)).unwrap(); // 4.8 GB as 8-bit RGB
-    let e = Viewport::decode_rgb_image(&path, 1, ROOMY).err().expect("refused");
+    let e = Viewport::decode_rgb_image(&path, 1, ROOMY, &CancelFlag::default()).err().expect("refused");
     assert!(format!("{e:#}").contains("40000x40000 is too large to open"), "{e:#}");
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -451,7 +452,7 @@ fn a_non_raw_wider_than_the_gpu_opens_without_losing_the_viewport() {
     image::RgbImage::from_fn(limit + 1, 1, |x, _| image::Rgb([if x < limit / 2 { 250 } else { 5 }, 40, 40]))
         .save(&path)
         .unwrap();
-    let d = Viewport::decode_rgb_image(&path, 1, limit).expect("decode");
+    let d = Viewport::decode_rgb_image(&path, 1, limit, &CancelFlag::default()).expect("decode");
     assert_eq!((d.w, d.h, d.full_w, d.full_h), (limit, 1, limit + 1, 1), "shrunk to the limit, still one pixel high");
     let loaded = vp.load_decoded_image(&d);
     assert!(vp.lost().is_none(), "the viewport survives a too-wide image: {:?}", vp.lost());
@@ -472,7 +473,7 @@ fn a_non_raw_wider_than_the_gpu_opens_without_losing_the_viewport() {
 
     let small = dir.join("small.png");
     image::RgbImage::new(16, 8).save(&small).unwrap();
-    let d = Viewport::decode_rgb_image(&small, 1, limit).expect("decode");
+    let d = Viewport::decode_rgb_image(&small, 1, limit, &CancelFlag::default()).expect("decode");
     vp.load_decoded_image(&d).expect("a photo opened next shows");
     vp.render().expect("render");
     let _ = std::fs::remove_dir_all(&dir);
@@ -549,7 +550,7 @@ fn non_raw_open_timing() {
         .save(&path)
         .unwrap();
         let t = Instant::now();
-        let d8 = Viewport::decode_rgb_image(&path, 1, ROOMY).expect("decode");
+        let d8 = Viewport::decode_rgb_image(&path, 1, ROOMY, &CancelFlag::default()).expect("decode");
         let decode_wall = t.elapsed().as_secs_f32() * 1000.0;
         let Samples::Rgba8(px) = &d8.samples else { unreachable!("a JPEG is 8-bit") };
         let samples = Samples::Rgba16(px.iter().map(|&v| v as u16 * 257).collect());

@@ -1,6 +1,6 @@
 # Decoding what you're about to look at: the wanted list
 
-**Status:** v1.4 (2026-09-06; final: every question decided, names picked), planner, for the Code Reviewer and then a
+**Status:** v1.4 (2026-09-06; every question decided, names picked), planner, for the Code Reviewer and then a
 builder. JW's design, relayed by the Code Reviewer on 2026-09-06, his words
 quoted. Replaces the photo-open decode limit (`OPEN_GATE` / `run_gated`) and
 the decode-ahead threads. Names are JW's, §10.
@@ -23,8 +23,8 @@ list of photos worth decoding next: the current one, then ±1, ±2, … until
 the memory budget runs out. It is recomputed every time the position changes.
 Two or three decoder workers take the top entry that nobody is decoding yet.
 A decode whose photo falls off the list is **cancelled**, at the next stop
-point — between stages, between 10 MB chunks of the file read, between row
-bands, and, once rawler is patched, between tiles inside the decompressor.
+point — between stages, between 10 MB chunks of the file read and, once
+rawler is patched, between tiles inside the decompressor.
 The cache is sized from the machine's free memory, not a constant.
 
 "I think we have a method to determine which if any images should be decoded
@@ -42,10 +42,10 @@ develop or otherwise.)" — JW.
 | `decode_for_cache`, `decode_guarded` | 111–175 | decode with panic guard, `offer_raw_clip`, insert unless the cache was cleared meanwhile (epoch) |
 | `prefetch_decode` / `start_decode_ahead` | 878–922 | one `sl-decode-ahead` thread per path at below-normal priority; the UI sends ±1 (ui/library.js:3650–3654) |
 | `Viewport::decode_raw` (pipeline lib.rs:1991) | | header check → `rawler::decode_file` (mmap of the whole file, then CRX decompress) → EXIF orientation → profile (DCP read + blend) → pack; **one call, no stop points** |
-| `decode_rgb_image` (pipeline lib.rs:2156) | | the non-raw path from #334: decode, then banded convert + upload (`load_decoded_image`, 2386) |
+| `decode_rgb_image` (pipeline lib.rs:2156) | | the non-raw path from #334, CPU half: one `image` decode, then the copy to RGBA, no GPU, so a worker can run it; `load_decoded_image` (2386) then converts and uploads it in bands (`convert_into`, 2472), on the render thread (`Target::load`, render.rs:107) for the opened photo only |
 | rawler 0.8 CRX (`decompressors/crx/mod.rs`) | | single-threaded loops: `process_tiles` → per tile → per plane → per subband (lines 190–262), then the decode proper in `decompress_crx_image` (419) over the same structure; no rayon in CR3 |
 | `RawSource::new_from_shared_vec(Arc<Vec<u8>>)` (rawler 0.8 `rawsource.rs:43`) | | lets us read the file ourselves and hand rawler the bytes — the chunked read needs no patch |
-| measured | logs | raw decode 515–835 ms for an R5 CR3 from the internal drive; a 45 MP JPEG 1994 ms (#334 moved it off the render thread) |
+| measured | §4 | `decode_raw` of an R5 CR3 0.58–0.70 s from the internal drives and 1.63 s cold from the USB card (medians); a 45 MP JPEG 0.33–0.36 s to decode on a worker, then 0.26–0.33 s to convert and upload on the render thread |
 
 ## 3. Design
 
@@ -98,7 +98,9 @@ involved (review). `available_memory` is the health monitor's last sample
 (`health::latest().memory`, sysinfo, every ~1.5 s); `cache_bytes_now` is
 the cache's own sum. Recomputed with the list. The cache keeps decoded results
 within that budget; eviction is "farthest from the current index first"
-(not LRU: the list *is* the recency), never the current photo. On leaving
+(not LRU: the list *is* the recency, so farthest means last in the list's
+order, which puts the photo behind before the one ahead at the same
+distance), never the current photo. On leaving
 Develop the budget drops to the current photo only (today's `clear`), so
 memory does not linger while browsing. Floor 1 entry; cap = the budget, not
 a constant. Replaces `DECODE_CACHE_BYTES`.
@@ -140,22 +142,26 @@ sequence, so it is cancelled the same way). The decode checks the flag at
 
 | Stop point | Where | Granularity |
 |---|---|---|
-| file read | our own read loop into a `Vec<u8>`, **10 MB chunks** (JW: "Can we do like 10mb at a time?"), then `RawSource::new_from_shared_vec` | per chunk; matters most on USB/HDD where the read is the long stage |
-| between stages | `decode_raw`: after read, after header/metadata, after decompress, after profile; non-raw: after decode, before convert | per stage |
-| row bands | the non-raw convert + banded upload (#334), our own CPU loops | per band |
+| file read | our own read loop into a `Vec<u8>`, **10 MB chunks** (JW: "Can we do like 10mb at a time?"), then `RawSource::new_from_shared_vec`; for a CR3, only the bytes the decode touches (§4). The entry that is `current` when its worker starts it reads through rawler's mapped read instead, which has no read stop point: rawler reads the pages inside the one decode call (§4, Q5) | per chunk for every other entry; matters most on USB/HDD where the read is the long stage |
+| between stages | `decode_raw`: before the read and between its chunks (a chunked read only: the mapped read happens inside the decompress call), after header/metadata (so before the decompress), after the decompress (before the profile; the mapped read has this one only); non-raw: before the decode (the read and the one `image` decode are all a worker runs) | per stage |
 | inside the decompressor | rawler CRX: per tile, then per plane (§3.5) | per plane ≈ ¼ of the decode |
-| GPU upload | the banded `write_texture` in `load_decoded*` | per band (already banded for non-raws; the raw plane upload is one call today — leave it, it is ~60 ms) |
+| none: the render thread's loads | `load_decoded*`: the raw plane upload (one call, ~60 ms) and the non-raw convert + banded upload (`convert_into`, #334) | not stop points of a wanted-list entry: only the render thread runs them, for the opened photo (§4). A band check there could only abandon an open overtaken mid-load (the `OPEN_GEN` mechanism) |
 
 A cancelled decode returns `Err(Cancelled)`; the worker drops it, publishes
-nothing, and takes the next entry. A cancelled *current* photo cannot happen
-(it is always wanted) unless the user moved on, in which case the open was
-superseded anyway.
+nothing, and takes the next entry. A photo cannot be cancelled while it is
+`current` (it is always wanted). Once the user moves on its open is
+superseded (§3.3) and it is an ordinary entry that falls off the list like
+any other, but the worker chose its read when it started it: a decode that
+started on the mapped read has no read stop point and the first stage check
+after it comes when the decompress is over, so in Phase 1 it runs to the end,
+and from Phase 2 the plane check stops it (§4, Q5).
 
 ### 3.5 The rawler patch
 
 The decompressor has no stop point, and it is the big stage (most of the
-515–835 ms). JW: patch rawler, "We'll submit it as a PR but for now keep our
-branch."
+0.58–0.70 s of `decode_raw`; the decompress alone is 0.56–0.69 s on the
+internal drives, §4). JW: patch rawler, "We'll submit it as a PR but for now
+keep our branch."
 
 - **After HDR WP1 lands** (rawler 0.8; Todos 2 is on it). Fork
   `storytold`-style: a public repo `rawler` under JW's GitHub, branch
@@ -208,25 +214,190 @@ deleted, not renamed. `OPEN_GEN`/`SUPERSEDED` stay and are not gate-named.
 
 ## 4. Measure first (JW: rank the stop points)
 
-Before Phase 1, a pipeline example `decode_stages` prints per-stage times
-for one real R5 CR3, five runs each, from the internal NVMe and from a USB
-drive (JW has both): read (whole-file, and 10 MB-chunked), header +
-metadata, CRX decompress, EXIF orientation, profile (DCP read + blend),
-demosaic + upload (GPU, from the existing load path), and the 45 MP JPEG
-path for comparison. Cold cache (a fresh file each run, or `FILE_FLAG_NO_
-BUFFERING` on Windows) and warm. The table goes into this document's §4 and
-decides which stop points Phase 1 ships: if the USB read is 1–3 s, the
-chunked read is the stop point that matters; if decompress is 70% on NVMe,
-the rawler patch is.
+Measured 2026-09-06 (Phase 0) with the pipeline example
+`crates/pipeline/examples/decode_stages.rs`, which takes one real R5 CR3
+through the stages `decode_raw` and `load_decoded` go through and times each
+on its own: read (the whole file; in 10 MiB chunks into a `Vec` for
+`RawSource::new_from_shared_vec`; and, as a control, only the bytes the decode
+touches), header + metadata (`get_decoder`, `raw_metadata`), CRX decompress
+(`raw_image`), EXIF orientation (open and map the file again, `get_decoder`,
+`raw_metadata`: what `decode_raw` does), profile (`dcp::read` +
+`from_dcp_for_light`), demosaic + upload (`load_decoded` on a real DX12
+viewport, an RTX 2060), and for comparison the 45 MP JPEG path
+(`decode_rgb_image` + `load_decoded_image`, real 8192x5464 R5 JPEGs). **E** is `Viewport::decode_raw(path)` as the app calls it today
+(rawler maps the file and reads it as it decodes); **S** is stages 2–6 added
+up (chunked read, then decode). Dev profile, as the app runs. The machine was
+JW's, in use (i5-11600KF, 12 threads, 32 GB), other sessions compiling at
+times; the numbers are the set started in a quiet window (no cargo or rustc
+running, CPU under 25%; a build started during the NVMe set, probably in its
+run 3, whose decompress took 755 ms cold and 786 warm; the SATA and USB sets
+ended quiet), five runs per condition, median with min–max in parentheses.
+
+**Sources.** NVMe: C: (CT4000P3PSSD8), five copies of R5 CR3s written with
+`robocopy /J` and read with `FILE_FLAG_NO_BUFFERING` for the read stages (so
+those are truly cold); whether E, which maps the file, found them cold could
+not be shown. SATA: E: (CT2000MX500), JW's library read in place. USB: D: (WDC
+SanDisk CFexpress card in the USB reader, exFAT), read in place. In place,
+cold means three files this process had never read per run (whole-file read;
+chunked read and stages 3–7; E), within 0.4 MB of each other in size; the
+check is that the cold buffered read runs at the same speed as an unbuffered
+read of a file (stage 0): SATA 441 against 466 MB/s, USB 36.7 against 40.4.
+Warm is the same files read again at once. File sizes (MB): NVMe 38.8–56.0,
+SATA 31.7–54.5, USB 42.8–53.8; every raw 8352x5586.
+
+| ms (MB/s for rates) | NVMe cold | NVMe warm | SATA cold | SATA warm | USB cold | USB warm |
+|---|---|---|---|---|---|---|
+| 0 read whole file, cache bypassed | – | – | 105 (69–170) | – | 1256 (1183–1332) | – |
+| 1 read whole file | 33 (26–52) | 19 (14–24) | 114 (75–121) | 17.5 (12–20) | 1338 (1185–1432) | 16 (14–18) |
+| 1 …in MB/s | 1503 (1078–1687) | 2638 (2257–3100) | 441 (393–449) | 2553 (2250–3208) | 36.7 (35.3–40.2) | 3073 (2898–3313) |
+| 2 read in 10 MiB chunks | 20 (15–103) | 14 (13–24) | 98 (68–163) | 16 (13–21) | 1278 (1201–1368) | 15 (13–18) |
+| 2 …in MB/s | 2659 (544–2683) | 3106 (2342–3779) | 505 (276–507) | 2611 (2123–3364) | 39.3 (35.7–39.7) | 3441 (2728–3505) |
+| 3 header + metadata | 0.26 (0.22–1.08) | 0.25 (0.22–0.28) | 0.31 (0.27–0.64) | 0.38 (0.27–0.47) | 0.32 (0.24–0.59) | 0.24 (0.22–0.73) |
+| 4 CRX decompress | 621 (544–755) | 556 (514–786) | 597 (528–2698) | 691 (534–830) | 545 (526–583) | 538 (522–565) |
+| 5 EXIF orientation | 0.51 (0.45–0.79) | 0.49 (0.45–0.89) | 0.56 (0.51–1.27) | 0.73 (0.45–1.17) | 0.68 (0.42–0.87) | 0.42 (0.38–0.80) |
+| 6 profile (DCP read + blend) | 0.10 (0.10–0.30) | 0.10 (0.10–0.16) | 0.12 (0.10–0.17) | 0.11 (0.10–0.15) | 0.15 (0.10–0.17) | 0.11 (0.10–0.16) |
+| 7 demosaic + upload (GPU) | 131 (119–149) | 150 (147–156) | 173 (124–749) | 165 (96–299) | 317 (297–343) | 108 (95–127) |
+| S stages 2–6 in a row | 639 (565–858) | 581 (530–805) | 677 (636–2863) | 706 (551–853) | 1813 (1747–1927) | 551 (538–581) |
+| E `decode_raw`, as today | 634 (585–804) | 579 (506–704) | 702 (637–2677) | 624 (560–756) | 1626 (1445–1764) | 536 (505–577) |
+| 8 JPEG read | 7.8 (7.4–8.3) | 5.3 (4.4–5.8) | 39 (38–56) | 5.5 (4.0–9.8) | – | – |
+| 8 JPEG decode (`decode_rgb_image`) | 326 (313–344) | 345 (334–430) | 341 (333–462) | 360 (311–456) | – | – |
+| 8 JPEG convert + upload | 330 (245–425) | 267 (260–316) | 260 (253–495) | 296 (248–548) | – | – |
+
+Share of stages 2–7, from the medians:
+
+| | NVMe cold | NVMe warm | SATA cold | SATA warm | USB cold | USB warm |
+|---|---|---|---|---|---|---|
+| 2 read, chunked | 3% | 2% | 11% | 2% | 60% | 2% |
+| 3, 5, 6 header, orientation, profile | 0% | 0% | 0% | 0% | 0% | 0% |
+| 4 CRX decompress | 80% | 77% | 69% | 79% | 25% | 81% |
+| 7 demosaic + upload | 17% | 21% | 20% | 19% | 15% | 16% |
+| sum of the medians (ms) | 773 | 721 | 869 | 873 | 2140 | 661 |
+| decompress, of the CPU half (2–6) | 97% | 97% | 86% | 97% | 30% | 97% |
+
+Notes. `raw_image` called without the decompress (its `dummy` flag) takes 0.1
+ms, so stage 4 is the decompressor and nothing else. The JPEG rows are five
+R5 JPEGs (12.8–22.0 MB on SATA; two files of 14.9 and 16.4 MB, cycled, on
+NVMe); the card holds only two, read in an earlier set (8.4 MB in 243 and 252
+ms, 34 MB/s). Right after the 1.6 s wait for the card the GPU passes ran
+about 4x slower (demosaic 152 ms, mip chain 113, against 33 and 26 on NVMe);
+the GPU clocking down while idle is the likely cause, not measured. Two
+earlier sets of five (other files, some with builds running, CPU 8–100%)
+show the same stage shares, but with sessions compiling the decompress ran
+0.6–1.2 s (medians 667 ms NVMe, 1071 ms USB) and single runs reached 2.3–2.7 s
+(the 2698 ms SATA run above), so a held arrow key on a busy machine is worse
+than the table.
+
+**Ranking.** On NVMe and SATA the CRX decompress is the stop point that
+matters: 0.56–0.69 s, 69–80% of stages 2–7 and 86–97% of the CPU half. All
+that comes before it takes 0.02 s (NVMe) to 0.1 s (SATA) and all that comes
+after it under 1 ms, so a check between stages only catches a decode in its
+first 0.1 s; only the rawler patch (Phase 2) stops a skipped photo costing
+0.6 s of a core, and it should follow Phase 1 at once. On the card the read
+is the long stage, 1.28 s at 39 MB/s, 60% of the total and 70% of the CPU
+half, so there the chunked read is the stop point that matters (a cancel
+within 10 MiB is 0.27 s); on SATA the read is 98 ms (11%) and on NVMe 20 ms
+(3%), where chunking buys little, and 39 MB/s is USB 2 speed, so the port or
+cable is worth checking. Stage 7 (0.13–0.17 s) is the render thread's, for
+the opened photo only and never a wanted-list entry, so it needs no stop
+point.
+
+**The mapped decode against the chunked read.** On the card today's mapped
+`decode_raw` (E) takes 1.63 s against 1.81 s for the whole-file chunked read
+plus decode (S): E faster in all five runs, by 0.12–0.39 s (paired median
+0.16 s), and S 11% slower than today against §8's "the first open of a photo
+is not slower than today". Two things differ. S reads the whole file and E
+reads only what the decode touches: the mapped pages fault in lazily (rawler
+asks memmap2 to populate, which it ignores on Windows) and rawler's CR3
+`raw_image` takes the raw track's bytes alone, so the embedded JPEG previews
+stay unread; on 19 R5 CR3s the raw track is 81–92% of the file and the
+previews are 2.6–9.6 MB, 0.07–0.25 s at 39 MB/s, and the five ranged files
+of the second USB set below left 5.8–10.3 MB unread, 0.15–0.26 s at 39 MB/s.
+And E can overlap the card's read with the decompressor, which a read followed
+by a decode cannot. Stage 2t of `decode_stages` separates the two: it reads in
+10 MiB reads only the bytes the decode touches (the head of the file, the raw
+track's sample and the CTMD sample, located as rawler locates them; the head,
+0.2–0.9 MB, is mostly two uuid boxes the decode only skips over), then decodes
+them (T), the pixels checked against a decode of the whole file. A CR3's white
+balance, black and white levels, active and crop area, orientation and exif do
+not come from the raw track but from the CTMD sample and the head, so equal
+pixels do not show that those bytes were enough; the example also stops on any
+difference in them (`metadata_differences`), outside 2t's timing, and one
+pass of two runs on eight files from the card (ranged files of 43.7 and 47.0
+MB, 40.8 and 40.2 MB of them read; cold and warm) found none. Dropping the CTMD
+range on purpose made rawler 0.8 panic in `Ctmd::new` (`attempt to subtract
+with overflow`, cr3.rs:658, a dev build) instead of falling back to a default
+white balance: a missing CTMD sample is loud, so the ranged decode belongs
+inside the poison-file guards, and the metadata check is for a CTMD that parses
+but holds other bytes. A second USB set of five, on 20
+other files from the card (four per run, none read by an earlier set;
+42.5–52.7 MB, the read covering 80–87% of each file), started and ended quiet
+(CPU 19% and 24%, no builds); the cold buffered read ran at the device's
+speed, 36.0–40.2 MB/s against 36.3–40.4 unbuffered:
+
+| USB cold, ms | median (min–max) |
+|---|---|
+| 2 whole file, 10 MiB reads | 1257 (1124–1331) |
+| 2t only the bytes the decode touches | 1038 (997–1158) |
+| 4 CRX decompress | 567 (535–612) |
+| E `decode_raw`, as today | 1414 (1256–1533) |
+| S whole-file read, then decode | 1837 (1671–1945) |
+| T ranged read, then decode | 1606 (1543–1772) |
+
+T is faster than S in all five runs, by 0.13–0.27 s (paired median 0.17 s,
+the previews' share of the gap), and slower than E in all five, by 0.07–0.32
+s (paired median 0.29 s, 5–24%). E, 1.41 s, is less than the ranged read plus
+the decompress, 1.04 + 0.57 = 1.61 s, which fits the OS reading ahead while
+the decompressor runs; that overlap is not measured on its own. (E ran 1.41 s
+here against 1.63 s in the table's set, on other files; S ran 1.84 s against
+1.81 s.) So reading only the raw track's range does not meet §8 on the card
+by itself: Phase 1 should use the ranged chunked read for the background
+entries (it stops within 10 MiB, and takes 0.17 s less than the whole file)
+and keep the mapped `decode_raw` for the photo being opened. That one has no
+read stop point: rawler reads the mapped file inside the one decode call, and
+the worker fixes the path when it starts the entry. §3.3 makes `current` entry
+0 of every recompute and a worker starts it at once, so on a held arrow key
+every photo passes through `current` and starts a mapped decode. Once the user
+moves on, that photo is an ordinary entry and can fall off the list (a far
+jump, the 8-entry budget of a 2 GB machine, a long hold), but in Phase 1 its
+decode runs to the end: on the card a skipped photo costs its full 1.4–1.6 s
+(E above), reads its 36–42 MB from the card's 39 MB/s and holds one of at most
+three workers (§3.2) meanwhile, which is reasoned and not measured. The
+Phase 2 per-plane check should stop it, since the mapped pages fault in during
+the decompress (not measured). One ranged path for everything would cost 0.29 s
+on the first open from a USB card and cancel every skipped photo within
+10 MiB: it trades §8's first-open criterion for its skipped-photo one (Q5,
+§9). That choice rests on E being faster than T, not on why. A
+ranged read needs the container's sample table, so it is a CR3 path; other
+raw formats would read the whole file in chunks.
+
+In the second earlier USB set, the one disturbed by builds, E was not faster
+than S (slower in 4 of 5 runs; medians E 2638 ms, S 2415 ms), so E faster
+than S is shown by the table's set, the first earlier set (whose stage medians
+add up to 1.87 s against E's 1.67 s) and this one.
+
+**The JPEG path.** The 45 MP JPEG takes 0.64–0.66 s cold on the internal
+drives, about a raw's cost, but only its decode is a worker's job. A
+wanted-list entry runs `decode_rgb_image` alone: the read (8 ms NVMe, 39 ms
+SATA) and the 0.33–0.36 s decode inside one `image` call, then the resize and
+the copy to RGBA, with no band loop and no stop point except a check before
+the decode: 0.33–0.38 s that nothing cancels on NVMe and SATA, and the
+rawler patch does not reach it. The convert + upload (8c, 0.26–0.33 s) is
+`load_decoded_image` → `convert_into`, on the render thread for the opened
+photo only, like stage 7: it takes the GPU viewport, which a worker does not
+have. A band check there could only abandon an open overtaken mid-load (the
+`OPEN_GEN` mechanism), not cancel a wanted-list entry, so Phase 1 ships the
+chunked read and the stage checks (free), and no band checks.
 
 ## 5. Files
 
 | File | Change |
 |---|---|
-| `app/src-tauri/src/decodes.rs` (new) | `Position`, `next_to_decode()` → `DecodeQueue`, `DecodeStore` (byte budget, farthest-first eviction), `DecodePool` (count from health), `CancelFlag`, `Cancelled`, the per-path result channel, `attention/set` subscriber |
+| `app/src-tauri/src/decodes.rs` (new) | `Position`, `next_to_decode()` → `DecodeQueue`, `DecodeStore` (byte budget, farthest-first eviction), `DecodePool` (count from health), the per-path result channel, `attention/set` subscriber |
+| `crates/pipeline/src/cancel.rs` (new) | `CancelFlag`, `Cancelled`: `decode_raw` takes them, so they live in its crate |
+| `crates/pipeline/src/rawread.rs` (new) | the chunked and ranged reads (`read_whole`, `read_needed`, `read_for_decode`, `decode_chunked`, `decode_source`, moved out of `decode_stages`) and the guard that turns a rawler panic into an error |
 | `app/src-tauri/src/main.rs` | `open_image`/`open_decode` use the scheduler; delete the retired items (§3.7); `decode_guarded` takes a `&CancelFlag` |
-| `crates/pipeline/src/lib.rs` | `decode_raw(path, profile, cancel)`: chunked read → `RawSource::new_from_shared_vec`, stage checks, `Err(Cancelled)`; `decode_rgb_image` the same; band checks in the convert/upload loops |
-| `crates/pipeline/examples/decode_stages.rs` (new) | §4 |
+| `crates/pipeline/src/lib.rs` | `decode_raw(path, profile, cancel, mapped)`: the worker sets `mapped` when it starts the entry, true for `Position::current` (rawler's own mapped read, no read stop point, §4), false for every other entry (a chunked read, for a CR3 the ranged one, §4 → `RawSource::new_from_shared_vec`); if every entry moves to the ranged read (Q5, switch-over condition), `mapped` goes; stage checks, `Err(Cancelled)`; `decode_rgb_image` the same, with one check before the decode; the convert/upload loops (the render thread's) get none |
+| `crates/pipeline/examples/decode_stages.rs` | §4 |
 | `ui/library.js`, `ui/main.js` | `prefetch_decode` call removed; `attention/set` carries the Develop position (pile + index) — the same message per-photo-scheduling.md adds; `clear_decode_cache` → part of the position change |
 | `Cargo.toml` (workspace) | Phase 2: `[patch.crates-io] rawler = { git = …, branch = "cancel" }` |
 | fork `rawler` branch `cancel` | Phase 2: `RawDecodeParams.cancel`, `RawlerError::Cancelled`, CRX tile/plane checks; Phase 3: the PR |
@@ -254,29 +425,93 @@ the rawler patch is.
 8. `open_image_awaits_only_the_current_photo_and_an_overtaken_open_says_superseded`
    (the existing #505/#507 tests re-pointed at the scheduler; A-B-A and the
    held arrow key).
-9. `a_decode_stops_at_each_stop_point` (pipeline: a fake 50 MB file read
-   through the chunked reader with the flag set after chunk 2 reads ≤ 30 MB;
-   a flag set between stages returns `Cancelled` before the profile stage;
-   a band loop stops within one band).
+9. The stop points (pipeline), four tests:
+   - `a_read_stops_within_a_chunk_of_the_flag_being_set` (`rawread`: a fake
+     50 MB file read through the chunked reader with the flag set after
+     chunk 2 reads ≤ 30 MB; the same for the ranges of a CR3; a flag set
+     before the first read reads nothing).
+   - `a_decode_stops_before_the_profile_when_the_flag_is_set` (a flag set
+     between stages returns `Cancelled` before the profile stage).
+   - `a_decode_of_an_image_stops_before_the_decode_when_the_flag_is_set` (a
+     flag set before the decode of a non-raw returns `Cancelled` without
+     decoding).
+   - `a_real_cr3_decode_stops_at_each_stop_point` (a mapped decode with the
+     flag set is cancelled once the decompress is over, a chunked one reads
+     nothing, and on bytes already read the decode stops before the
+     decompress; SKIP without a CR3 in the corpus).
 10. Phase 2: `a_crx_decode_cancelled_mid_way_returns_within_one_plane`
     (timed against the five-run baseline; SKIP without a CR3 in the corpus).
 11. `a_moved_photo_leaves_the_list_and_its_decode_is_cancelled`.
 12. ui-smoke: `the UI sends attention/set with the Develop position and never
     calls prefetch_decode`.
+13. The two reads (§4), seven tests:
+    - `a_ranged_decode_of_a_cr3_equals_the_mapped_decode` (pipeline: one CR3
+      decoded from the ranged bytes and by rawler's mapped read; the pixels,
+      the white balance as bits (a NaN channel is not `==` itself), the black
+      and white levels, active and crop area, orientation and exif all equal,
+      so a wrong CTMD range cannot pass on its pixels;
+      `rawread::metadata_differences` is the model; the orientation is
+      also checked on a copy whose EXIF says it is rotated; SKIP without a CR3
+      in the corpus).
+    - `a_bad_cr3_is_an_error_from_the_ranged_read_and_not_a_panic` (synthetic
+      heads, so it runs on a fresh clone: a 0-byte file and a file cut inside
+      a box header, which `decode_raw`'s 16-byte header check refuses before
+      the ranged read starts, so `rawread`'s own tests put those two to
+      `mdat_data_start` and `read_needed`; no `moov` (with and without an
+      `mdat`), a `moov` of junk or with only a header box, an `mdat` header
+      and nothing else, a box larger than the file, 64-bit box sizes that wrap;
+      and the heads that panic rawler 0.8 in `Bmff::new`, which the ranged
+      read runs first on the head: an ftyp box of 8 or 12 bytes (and the
+      shorter ones of 0 and 4, which the walk over the box headers refuses
+      first) and an mvhd box of version 2 or more. `FtypBox::read_box`
+      subtracts 16 from the box size (a panic in a build with overflow
+      checks, as the dev and test profiles are) and `MvhdBox::read_box`
+      asserts the version. Each case returns `Err` from `decode_raw` and
+      none panics out of it, all inside the poison-file guards; a range past
+      the end of the buffer is `read_ranges`' own error, held in `rawread`'s
+      tests).
+    - `a_spoiled_real_cr3_is_an_error_from_decode_raw_and_not_a_panic` (a real
+      CR3, spoiled in copies in the temp folder: cut inside the head, inside
+      the raw track's sample, inside the CTMD sample, and cut just after the
+      head, so that the sample table points past the end of the file; and
+      with the CTMD sample zeroed, which panics rawler 0.8 (§4); each
+      returns `Err` from `decode_raw`, none panics; SKIP without a CR3 in the
+      corpus).
+    - `a_bad_tiff_based_raw_is_an_error_from_the_whole_file_read_and_not_a_panic`
+      (a TIFF-based raw, either byte order, that is only a header, and a
+      Canon CR2 whose maker note holds a camera-settings array of one value,
+      which panics rawler 0.8 in `get_lens_description` (`settings[22]`): the
+      file is read whole and handed to rawler inside `decode_source`'s guard;
+      each returns `Err` from `decode_raw`, none panics).
+    - `a_raw_that_is_not_a_cr3_takes_the_whole_file_chunked_read` (a DNG or
+      other non-CR3 raw and a `.CR3` that is not a BMFF container: a spy
+      reader sees the whole file in reads of at most 10 MB, never a range).
+    - `a_decode_of_a_non_cr3_raw_read_whole_equals_the_mapped_decode` (pipeline:
+      a CR2 or DNG is read whole, every byte once, in reads of at most 10 MB,
+      and `decode_raw` on that read gives what rawler's mapped read gives:
+      the pixels, size, orientation, levels, crop, demosaic uniform, camera
+      and profile, also on a copy whose EXIF says it is rotated; SKIP without
+      a CR2 or DNG in the corpus).
+    - `a_worker_starts_current_on_the_mapped_read_and_every_other_entry_on_the_chunked_one`
+      (decodes.rs, fake decoder that records the `mapped` it is given: true
+      for `Position::current`, false for the rest, and a photo that was
+      `current` when started keeps `true` after the user moves on).
 
 ## 7. Phases
 
-**0. Measure (½ day).** §4. Numbers into this document.
+**0. Measure (done).** §4.
 
 **1. The list, the cache, the workers, stage-level cancel (3 days).**
-`decodes.rs`, `open_image` on it, the retirements, chunked read and stage/
-band stop points in pipeline, the UI's position message. No rawler change.
-Tests 1–9, 11, 12. Run the app: arrow through a pile forwards and backwards,
+`decodes.rs`, `open_image` on it, the retirements, the chunked read (§4:
+ranged for a CR3, every entry but `current`, unless Q5 says every entry) and
+stage stop points in pipeline, the UI's position message. No rawler change.
+Tests 1–9, 11–13. Run the app: arrow through a pile forwards and backwards,
 hold the key, A-B-A, a profile switch mid-open, leave and re-enter Develop;
 watch memory in Task Manager stay under the budget.
 
 **2. The rawler cancel patch (1 day, after HDR WP1).** Fork, branch, patch
-dependency, CRX checks, test 10. Re-run §4: the cancel latency column.
+dependency, CRX checks, test 10. Re-run §4: the cancel latency column, on the
+card too and for a decode on the mapped read (Q5).
 
 **3. Upstream (½ day).** The PR, with the fork pinned until it merges.
 
@@ -287,12 +522,16 @@ dependency, CRX checks, test 10. Re-run §4: the cancel latency column.
   plus the upload).
 - Holding →: the decodes of photos skipped over are cancelled within one
   stage (Phase 1) or one plane (Phase 2); the log shows `cancelled` lines and
-  CPU in Task Manager does not pile up as it does today.
+  CPU in Task Manager does not pile up as it does today. A decode that started
+  on the mapped read (§4, Q5) has no read stop point: in Phase 1 it finishes
+  its decompress, on the card 1.4–1.6 s.
 - Memory: with 8 GB available the cache holds ~34 raw decodes' worth of
   budget and never exceeds 40% of available; with 2 GB available, 8; the
   numbers are logged at each recompute.
-- USB drive: the first open of a photo is not slower than today, and a
-  skipped photo stops reading within 10 MB.
+- USB drive: the first open of a photo is not slower than today (the opened
+  photo keeps the mapped decode, §4), and a skipped background entry stops
+  reading within 10 MB. A photo that was `current` when its worker started it
+  is not a background entry: it reads to the end in Phase 1 (Q5).
 
 ## 9. For JW (recommendations in brackets)
 
@@ -308,6 +547,26 @@ dependency, CRX checks, test 10. Re-run §4: the cancel latency column.
   below-normal.
 - **Q4.** Decided (JW: "yes"): the rawler fork lives under JW's GitHub
   account, public (LGPL-2.1), branch `cancel`.
+- **Q5. Which read for the photo being opened?** Decided (Code Reviewer,
+  2026-09-06, a technical call): (a), the mapped read for `current` only and
+  the ranged read for every other entry; switch everything to ranged if Phase 2
+  slips or a held key on the card proves bad. §8's two USB
+  criteria pull apart; the numbers are §4's. (a) Rawler's mapped read
+  for the entry that is `current` when its worker starts it, a chunked or
+  ranged read for the rest (§4 as written): the first open from a card is as
+  fast as today, but the mapped decode has no read stop point, so a photo that
+  was `current` and then skipped (every photo on a held arrow key) runs its
+  full 1.4–1.6 s from the card in Phase 1. (b) The ranged read for every
+  entry: every skipped photo stops reading within 10 MiB, but the first open
+  from a card is 0.29 s slower (paired median, 5–24%), which gives up "the
+  first open of a photo is not slower than today". On NVMe and SATA the read
+  is 3–11% of a decode and the two choices do not differ; the decompress runs
+  to the end under both until Phase 2. [(a): Phase 2 follows Phase 1 at once
+  (§7) and its plane check should stop a mapped decode too, which Phase 2
+  measures on the card; (b) would give up a criterion for a gap of one phase.
+  Take (b) if Phase 2 slips, or if a held arrow key on the card proves bad
+  under (a): the unmeasured risk is that abandoned mapped decodes hold all
+  three workers and share the card's 39 MB/s with the photo finally opened.]
 
 ## 10. Names (JW, 2026-09-06: "fine" to the recommendations; final)
 
