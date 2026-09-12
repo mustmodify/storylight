@@ -15,3 +15,6 @@ blake3 = "1"
 image = "0.25"
 rawler = "0.8"
 kamadak-exif = "0.6"
+
+[dev-dependencies]
+jxl-oxide = "0.12.6"

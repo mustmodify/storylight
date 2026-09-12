@@ -5255,6 +5255,7 @@ dependencies = [
  "blake3",
  "chrono",
  "image",
+ "jxl-oxide",
  "kamadak-exif",
  "rawler",
  "rayon",
