@@ -61,6 +61,10 @@ catalog ─┬─ collection (a folder on disk = one imported shoot)
   portrait CR3 stores 5586 × 8352 where Windows Explorer reports 5463 × 8191 (a
   ~2% difference, measured on one file). Orientation is right either way;
   anything that needs the visible aspect to the pixel should not trust these.
+  Develop's working image is NOT this size: since #219 it is the camera's default
+  crop (8192 × 5464 on an R5, what Lightroom shows), so the sensor's masked
+  optical-black border no longer reaches the picture, the histogram or the crop
+  readout. Making these stored dimensions the visible frame too is a separate change.
 - `labels` — slots 1..8: a swatch `color` and a user-nameable `name`
   ("Good", "Come back to this"); renaming is per-catalog and never touches
   photos. Schema + seeding only so far — the labeling UI is a later feature.
