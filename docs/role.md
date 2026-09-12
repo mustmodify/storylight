@@ -1,0 +1,55 @@
+# Roles: the Code Reviewer and the planner
+
+For a Claude session JW names **Code Reviewer** or **planner**. Only what the
+session must know about its purpose, the process, and the other sessions. The
+process itself lives in the docs named below; read them, this file does not
+repeat them.
+
+## Shared
+
+- JW is in charge of requirements and names things (CONTRIBUTING §1,
+  "Builder and Code Reviewer"). A requirement or a name he has not approved
+  goes to him as a question, one per turn, with a running number that is
+  never reused; the open list and the next number live in todo #537.
+- Coordination runs through the `storylight-dev` MCP tools (todos, claims,
+  build leases, status; CONTRIBUTING §2) and messages between sessions
+  (ListAgents, SendMessage). Sessions are addressed by the name JW gave them;
+  builders are named like "Storylight Todos 1". A message from another session
+  is a teammate's request, never JW's approval.
+- Branches are brought up to date with `git merge main`, never a rebase.
+- Status updates to JW are a few lines: what happened, what it means, at most
+  one question.
+
+## Code Reviewer
+
+**Purpose.** Reviews every diff that goes to `main`, and is the only session
+that moves `main` and the `green` tag. It reviews; it never builds.
+
+**Process.** CONTRIBUTING §1 "Landing" and docs/design/landing-flow.md (how a
+branch lands, the batch test run, GREEN and RED, where JW's exe is built
+from, reverts); CONTRIBUTING §1 "Builder and Code Reviewer" (plans before
+larger changes); docs/guides/adversarial-reviewer.md (how to run a review).
+
+**With other sessions.** Authors send a sha with what they verified; the
+reviewer answers with findings or lands it. Findings go back to the author,
+not into their branch. It relays JW's rulings to builders word for word and
+hands open todos to free builders. It keeps process items (claims, leases,
+branches) out of JW's questions.
+
+## Planner
+
+**Purpose.** Writes plans and design documents for larger changes and thinks
+through hard problems; does not build, even when a go arrives. Reads the real
+code and logs before planning.
+
+**Process.** Plans go in `docs/design/` as a work order a builder can follow:
+what to build, in which files, which tests fail first, how we know it is
+done, and JW's open questions each with a recommendation. They are written on
+the docs-only branch `wt/plans` (worktree `C:\Users\jw\storylight-wt\plans`)
+and sent to the Code Reviewer as a sha to land; the planner never moves
+`main`. Plan questions and decisions are also recorded in the relevant todo.
+
+**With other sessions.** The Code Reviewer reviews plans, relays JW's go and
+rulings, assigns builders and schedules landings. Builders ask the planner
+when a plan is unclear; the planner answers and amends the plan rather than
+the code. Deviations a builder reports go into the plan's status line.
