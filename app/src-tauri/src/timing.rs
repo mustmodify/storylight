@@ -26,12 +26,12 @@ const FLUSH_EVERY: Duration = Duration::from_secs(2);
 /// Requests older than this are deleted at app start.
 const KEEP_DAYS: f64 = 30.0;
 
-/// The events the UI may report (docs/design/command-timing.md section 3.2); a
+/// The log events the UI may report (docs/design/command-timing.md section 3.2); a
 /// name outside this list is ignored, so a typo in the front end cannot grow
 /// the store.
-const UI_EVENTS: [&str; 4] = ["ui_received", "ui_synced", "ui_paint_started", "ui_painted"];
+const UI_LOG_EVENTS: [&str; 4] = ["ui_received", "ui_synced", "ui_paint_started", "ui_painted"];
 
-/// The UI's half of a request: the front end's events for it.
+/// The UI's half of a request: the front end's log events for it.
 #[derive(Debug, Clone, Deserialize)]
 pub struct UiReport {
     pub id: String,
@@ -40,7 +40,7 @@ pub struct UiReport {
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct UiLogEvent {
-    pub event: String,
+    pub log_event: String,
     pub at: f64,
 }
 
@@ -141,12 +141,12 @@ impl Merger {
     }
 }
 
-/// The stored row for a request: its bus events, then the UI's.
+/// The stored row for a request: its bus log events, then the UI's.
 fn row(t: &Timed, ui: Option<&UiReport>) -> CommandRow {
     let mut log_events: Vec<LogEvent> = t.log_events.clone();
     if let Some(u) = ui {
         for e in &u.log_events {
-            if let Some(name) = UI_EVENTS.iter().copied().find(|n| *n == e.event) {
+            if let Some(name) = UI_LOG_EVENTS.iter().copied().find(|n| *n == e.log_event) {
                 log_events.push(LogEvent { name, at: e.at });
             }
         }
@@ -162,7 +162,7 @@ fn row(t: &Timed, ui: Option<&UiReport>) -> CommandRow {
         initiated_at: t.initiated_at,
         ok: t.ok,
         size: t.size.map(|n| n as i64),
-        stamps: log_events.into_iter().map(|e| StampRow { event: e.name.to_string(), at: e.at }).collect(),
+        stamps: log_events.into_iter().map(|e| StampRow { log_event: e.name.to_string(), at: e.at }).collect(),
     }
 }
 
@@ -276,7 +276,7 @@ mod tests {
     }
 
     fn ui(id: &str) -> UiReport {
-        let ev = |event: &str, at| UiLogEvent { event: event.into(), at };
+        let ev = |log_event: &str, at| UiLogEvent { log_event: log_event.into(), at };
         UiReport {
             id: id.into(),
             log_events: vec![
@@ -300,7 +300,7 @@ mod tests {
         assert_eq!(r.id, "a");
         assert_eq!(r.stamps.len(), 11, "seven bus events and four UI events; the unknown name is ignored");
         let painted = r.stamps.last().unwrap();
-        assert_eq!((painted.event.as_str(), painted.at), ("ui_painted", 100.062));
+        assert_eq!((painted.log_event.as_str(), painted.at), ("ui_painted", 100.062));
         assert_eq!((r.command.as_str(), r.origin.as_str(), r.ok, r.size), ("pile.set", "frontend", true, Some(2)));
 
         // The UI half first, then the bus's.

@@ -1,6 +1,6 @@
 //! When a command asked for the catalog's writer and when it got it
 //! (docs/design/command-timing.md: the `writer_requested` and `writer_acquired`
-//! events).
+//! log events).
 //!
 //! A command opens a slot on its thread with [`begin`], and [`Catalog::writer`]
 //! stamps the first request and the first acquisition into it; [`take`] hands

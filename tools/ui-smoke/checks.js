@@ -2780,7 +2780,7 @@
       ok("a timed request carries initiated and sent stamps in unix seconds",
         !!treq && treq.args.initiatedAt > 1e9 && treq.args.sentAt >= treq.args.initiatedAt + 0.2, JSON.stringify(treq && treq.args));
       const rep = mine.find((c) => c.cmd === "timing_report");
-      const evs = rep ? rep.args.report.log_events.map((e) => e.event) : [];
+      const evs = rep ? rep.args.report.log_events.map((e) => e.log_event) : [];
       if (!rep && window.__SL_RAF === raf0) {
         // Same rule as the splash check: no frame was drawn at all, so the page is
         // not visible and "painted" cannot be observed.

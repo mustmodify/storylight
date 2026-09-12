@@ -302,7 +302,7 @@ CREATE TABLE IF NOT EXISTS schema_claims (
 );
 CREATE UNIQUE INDEX IF NOT EXISTS schema_claims_live ON schema_claims(number) WHERE state IN ('claimed','landed');
 -- Command timing (docs/design/command-timing.md): one row per request, one per
--- event (a name and its stamp, unix seconds with fractions). Spans and hops are
+-- log event (a name and its stamp, unix seconds with fractions). Spans and hops are
 -- pairs of events, worked out when read, never stored.
 CREATE TABLE IF NOT EXISTS commands (
     id           TEXT PRIMARY KEY,
@@ -314,9 +314,9 @@ CREATE TABLE IF NOT EXISTS commands (
 );
 CREATE TABLE IF NOT EXISTS stamps (
     id    TEXT NOT NULL REFERENCES commands(id),
-    event TEXT NOT NULL,
+    log_event TEXT NOT NULL,
     at    REAL NOT NULL,
-    PRIMARY KEY (id, event)
+    PRIMARY KEY (id, log_event)
 );
 CREATE INDEX IF NOT EXISTS commands_by_command ON commands(command, initiated_at);
 ";
@@ -368,10 +368,10 @@ fn upgrade_leases(conn: &Connection) -> Result<(), String> {
 
 // ------------------------------------------------------------------ timings
 
-/// One event of a request, as stored: its name and its stamp.
+/// One log event of a request, as stored: its name and its stamp.
 #[derive(Debug, Clone, PartialEq)]
 pub struct StampRow {
-    pub event: String,
+    pub log_event: String,
     pub at: f64,
 }
 
@@ -404,8 +404,8 @@ pub fn write_timings(db: &Path, rows: &[CommandRow]) -> Result<(), String> {
         .map_err(|e| e.to_string())?;
         for st in &r.stamps {
             tx.execute(
-                "INSERT OR REPLACE INTO stamps(id, event, at) VALUES (?1,?2,?3)",
-                rusqlite::params![r.id, st.event, st.at],
+                "INSERT OR REPLACE INTO stamps(id, log_event, at) VALUES (?1,?2,?3)",
+                rusqlite::params![r.id, st.log_event, st.at],
             )
             .map_err(|e| e.to_string())?;
         }
@@ -3094,7 +3094,7 @@ mod tests {
     }
 
     fn timing_row(id: &str, command: &str, at: f64) -> CommandRow {
-        let st = |event: &str, at: f64| StampRow { event: event.into(), at };
+        let st = |log_event: &str, at: f64| StampRow { log_event: log_event.into(), at };
         CommandRow {
             id: id.into(),
             command: command.into(),

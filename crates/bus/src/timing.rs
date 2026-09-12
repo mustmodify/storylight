@@ -2,9 +2,9 @@
 //! (docs/design/command-timing.md section 3.2).
 //!
 //! Every stamp is unix seconds with fractions from the plain wall clock
-//! ([`now`]). An **event** is a named moment in one request's life with its
+//! ([`now`]). A **log event** is a named moment in one request's life with its
 //! stamp (`initiated`, `sent`, `received`, `applied`, ...). A **span** is the
-//! gap between two events of one request, a **hop** the gap between a span's
+//! gap between two log events of one request, a **hop** the gap between a span's
 //! end event and the next span's start event; both are worked out when the
 //! data is read, never stored.
 //!

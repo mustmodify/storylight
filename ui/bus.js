@@ -64,12 +64,12 @@
   // keeps its own log events until it has painted, then sends them to Rust in
   // one `timing_report`; Rust merges them with the bus's half by id.
   const stampNow = () => (performance.timeOrigin + performance.now()) / 1000;
-  const logEvents = new Map(); // request id -> [{ event, at }]
+  const logEvents = new Map(); // request id -> [{ log_event, at }]
   const LOG_EVENTS_KEEP_MS = 10000; // a request nobody paints for is forgotten
   let timingOn = false;
-  function logEvent(id, event, at = stampNow()) {
+  function logEvent(id, log_event, at = stampNow()) {
     const l = logEvents.get(id);
-    if (l) l.push({ event, at });
+    if (l) l.push({ log_event, at });
   }
 
   // Settle the request a reply answers, if this message is one.
@@ -206,9 +206,9 @@
       const l = logEvents.get(id);
       if (!timingOn || !l) return;
       requestAnimationFrame(() => {
-        l.push({ event: "ui_paint_started", at: stampNow() });
+        l.push({ log_event: "ui_paint_started", at: stampNow() });
         requestAnimationFrame(() => {
-          l.push({ event: "ui_painted", at: stampNow() });
+          l.push({ log_event: "ui_painted", at: stampNow() });
           logEvents.delete(id);
           invoke("timing_report", { report: { id, log_events: l } }).catch(() => {});
         });
