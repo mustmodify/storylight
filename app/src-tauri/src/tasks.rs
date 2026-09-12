@@ -709,13 +709,22 @@ where
 mod throttle_tests {
     use super::*;
 
+    /// Held by every test that parks a chore at red, since they all count on the
+    /// process-wide [`RED_WAITERS`]: two such tests running side by side would
+    /// each see the other's waiter. (Today only the test below does; a new one
+    /// takes this lock too.)
+    static RED_WAITERS_TEST: Mutex<()> = Mutex::new(());
+
     /// #381: the throttle is asked before every item, so a pass admitted at
     /// green parks between two items when the machine goes red and resumes when
-    /// it clears; an action never waits. (Uses `Resource::Io`: no other test
-    /// parks a chore on it.)
+    /// it clears; an action never waits. The waiter count is read as a change
+    /// from the reading at the start, under [`RED_WAITERS_TEST`].
     #[test]
     fn throttle_for_item_parks_between_items_at_red_and_resumes() {
         use std::sync::atomic::{AtomicU8, AtomicUsize};
+        let _only_one = RED_WAITERS_TEST.lock().unwrap_or_else(|e| e.into_inner());
+        let waiters = || RED_WAITERS[slot(Resource::Io)].load(Relaxed);
+        let waiting_at_start = waiters();
         const GREEN: u8 = 0;
         const RED: u8 = 1;
         let band = std::sync::Arc::new(AtomicU8::new(GREEN));
@@ -740,7 +749,7 @@ mod throttle_tests {
         band.store(RED, Relaxed);
         // Let any item already past the throttle finish, then the worker must
         // stop starting new ones and sit there as a red waiter.
-        wait_until(&|| RED_WAITERS[slot(Resource::Io)].load(Relaxed) == 1);
+        wait_until(&|| waiters() == waiting_at_start + 1);
         let parked_at = items.load(Relaxed);
         assert!((3..=4).contains(&parked_at), "parked after item 3 or the one in flight: {parked_at}");
         std::thread::sleep(Duration::from_millis(150));
@@ -753,7 +762,7 @@ mod throttle_tests {
         band.store(GREEN, Relaxed);
         worker.join().unwrap();
         assert_eq!(items.load(Relaxed), 6);
-        assert_eq!(RED_WAITERS[slot(Resource::Io)].load(Relaxed), 0, "the waiter slot is released");
+        assert_eq!(waiters(), waiting_at_start, "the waiter slot is released");
     }
     use storylight_metrics::{Band, Health, Metric, Score};
 
