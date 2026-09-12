@@ -225,7 +225,7 @@ const RESET_AGENT: Agent = Agent {
 
 const DEVELOP_AGENT: Agent = Agent {
     about: "Set Develop settings on one photo, e.g. {\"exposure\": 0.5, \"contrast\": 10}: the settings you give are merged into the photo's current edit and everything else stays. Unknown settings are refused by name. One undoable step in that photo's own Develop history (history_undo with collection_id + filename). The photo's file is not touched; the edit is the catalog's, and goes to the Lightroom sidecar like any other. If the photo is open in Develop, reopen it to see the change. Changes the user's edit - use it only when they asked.",
-    params: r#"{"type":"object","properties":{"collection_id":{"type":"string","description":"The collection's id from collection_list (a uuid)."},"filename":{"type":"string","description":"The photo within the collection."},"settings":{"type":"object","description":"Develop settings by name, e.g. exposure, contrast, highlights, shadows, whites, blacks, temperature, tint, vibrance, saturation, clarity."}},"required":["collection_id","filename","settings"],"additionalProperties":false}"#,
+    params: r#"{"type":"object","properties":{"collection_id":{"type":"string","description":"The collection's id from collection_list (a uuid)."},"filename":{"type":"string","description":"The photo within the collection."},"settings":{"type":"object","description":"Develop settings by name (the list is filled in when tools are listed)."}},"required":["collection_id","filename","settings"],"additionalProperties":false}"#,
 };
 
 /// Every command. One row per thing the app can be told to do.

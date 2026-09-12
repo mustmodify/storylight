@@ -95,6 +95,13 @@ fn listed_tools() -> Value {
             }));
         }
     }
+    // develop_set's setting names are DevelopEdit's own fields, so the list
+    // cannot drift from the struct.
+    let names: Vec<String> = crate::mutations::develop::normalize(&Value::Null).keys().cloned().collect();
+    if let Some(tool) = all.as_array_mut().and_then(|l| l.iter_mut().find(|t| t["name"] == "develop_set")) {
+        tool["inputSchema"]["properties"]["settings"]["description"] =
+            json!(format!("Develop settings by name, in the units Develop shows. One or more of: {}.", names.join(", ")));
+    }
     all
 }
 
@@ -1513,6 +1520,27 @@ fn agent_call(ctx: &McpCtx, spec: &crate::commands::CommandSpec, args: Option<&V
             // on top. Both go through the same normalisation Develop uses, so a
             // setting that is not one (or has the wrong type) drops out and is
             // named instead of being silently ignored.
+            // Each setting on its own: a known name and a value of its type. One
+            // bad field must not make the whole merged edit fail to read (it
+            // would come back as all defaults and reset every slider), so every
+            // bad one is refused by name before anything is merged.
+            let known = crate::mutations::develop::normalize(&Value::Null);
+            let bad: Vec<String> = settings
+                .iter()
+                .filter_map(|(k, v)| {
+                    if !known.contains_key(k) {
+                        Some(format!("{k} (not a Develop setting)"))
+                    } else if serde_json::from_value::<crate::DevelopEdit>(json!({ k: v })).is_err() {
+                        Some(format!("{k} (wrong type: {v})"))
+                    } else {
+                        None
+                    }
+                })
+                .collect();
+            if !bad.is_empty() {
+                let names: Vec<&str> = known.keys().map(String::as_str).collect();
+                return Err(format!("Not applied: {}. Develop settings are: {}.", bad.join(", "), names.join(", ")));
+            }
             let stored: Value = ctx
                 .catalog
                 .develop_get(&path)
@@ -1529,13 +1557,6 @@ fn agent_call(ctx: &McpCtx, spec: &crate::commands::CommandSpec, args: Option<&V
                 merged.insert(k.clone(), v.clone());
             }
             let after = crate::mutations::develop::normalize(&Value::Object(merged));
-            let unknown: Vec<&str> = settings.keys().filter(|k| !after.contains_key(*k)).map(String::as_str).collect();
-            if !unknown.is_empty() {
-                return Err(format!(
-                    "Not Develop settings (or the wrong type): {}. Use the names Develop shows, e.g. exposure, contrast, highlights, shadows.",
-                    unknown.join(", ")
-                ));
-            }
             if before == after {
                 return Ok(text_reply(format!("{filename} already has those settings; nothing changed.")));
             }
@@ -2395,9 +2416,30 @@ mod tests {
         assert_eq!(exposure(), Some(json!(0.5)));
         let (t, e) = call(&ctx, "develop_set", json!({"collection_id": cid, "filename": "a.jpg", "settings": {"wibble": 1}}));
         assert!(e && t.contains("wibble"), "an unknown setting is named, not ignored: {t}");
+        // A wrongly typed setting is refused by name and changes nothing: the
+        // photo keeps every setting it had (it used to reset them all).
+        let contrast = || {
+            let j = cat.develop_get(&a_path).unwrap().map(|(j, _)| j).unwrap_or_default();
+            serde_json::from_str::<Value>(&j).ok().and_then(|v| v.get("contrast").cloned())
+        };
+        let (_, e) = call(&ctx, "develop_set", json!({"collection_id": cid, "filename": "a.jpg", "settings": {"contrast": 10}}));
+        assert!(!e);
+        let before = cat.develop_get(&a_path).unwrap();
+        let (t, e) = call(&ctx, "develop_set", json!({"collection_id": cid, "filename": "a.jpg", "settings": {"exposure": "high", "wibble": 1, "contrast": 20}}));
+        assert!(e && t.contains("exposure") && t.contains("wibble"), "every bad setting is named: {t}");
+        assert_eq!(cat.develop_get(&a_path).unwrap(), before, "a refused call changes nothing");
+        assert_eq!(exposure(), Some(json!(0.5)));
+        assert_eq!(contrast(), Some(json!(10.0)));
         let (t, e) = call(&ctx, "history_undo", json!({"collection_id": cid, "filename": "a.jpg"}));
         assert!(!e, "{t}");
+        assert_eq!(contrast(), Some(json!(0.0)), "undo takes the last accepted call back");
+        let (_, e) = call(&ctx, "history_undo", json!({"collection_id": cid, "filename": "a.jpg"}));
+        assert!(!e);
         assert_ne!(exposure(), Some(json!(0.5)), "undo puts the exposure back");
+        // The tool lists the real setting names, from DevelopEdit's own fields.
+        let tools = listed_tools();
+        let schema = tools.as_array().unwrap().iter().find(|t| t["name"] == "develop_set").unwrap().to_string();
+        assert!(schema.contains("temp") && schema.contains("dehaze") && !schema.contains("temperature"), "{schema}");
 
         // pile_reset: forget the kept piles; the history can bring them back
         let (t, e) = call(&ctx, "pile_reset", json!({"collection_id": cid}));
