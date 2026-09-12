@@ -9,8 +9,8 @@ JW's 2026-09-05 decisions).
 
 Rules that apply to every work package: @CONTRIBUTING.md §1 (worktree under
 `C:\Users\jw\storylight-wt\`, branch `wt/<name>`), §2 (claim the todo, take the
-build lease), §5 (run what you changed), §6 (say exactly what is true). One
-cargo at a time. Build with `.\scripts\build.ps1 -p storylight`.
+build lease), §5 (run what you changed), §6 (say exactly what is true).
+Build under the landing flow in CONTRIBUTING §1 (two builds at once, cold/warm lease; the one-cargo rule is retired, 2026-09-12).
 
 Test material: `E:\Photography\2026\Juniper Picnic 91, 2026` — 161 files, 40
 R5 sets of `CR3, CR3, CR3, JPG` (`_T1A5811..5814`, `5815..5818`, ...). Also
@@ -39,7 +39,7 @@ WP4  merge screen: shell → Automatic → Eligibility → Contribution       af
 ```
 
 WP0 and WP1 are independent of each other (separate worktrees allowed, but
-only one cargo at a time). WP2 needs WP0. WP3 needs WP1. WP4 needs WP2 and the
+two builds at once, CONTRIBUTING §1). WP2 needs WP0. WP3 needs WP1. WP4 needs WP2 and the
 WP3 report. Stop after WP3 and report; JW decides whether WP4 proceeds as
 designed.
 

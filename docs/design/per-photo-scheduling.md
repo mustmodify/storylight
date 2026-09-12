@@ -1,6 +1,6 @@
 # Per-photo background scheduling
 
-**Status:** v1.1 (2026-09-05; v1 plus the Code Reviewer's three notes), planner, for the Code Reviewer and JW. Plan for
+**Status:** v1.2 (2026-09-12; JW: "revise the todos so they all work happily together": §3.9 says how this plan, the wanted list (#533), the import flow (#559) and HDR WP2 (#513) fit; Phase A landed 3be7cd7; Phase D is #559 I2; v1.1 2026-09-05, v1 plus the Code Reviewer's three notes), planner, for the Code Reviewer and JW. Plan for
 audit theme 4 ("background work is planned per collection, not per photo") and
 the top speed items of the Code Reviewer's themes draft
 (`storylight-wt/_notes/themes-and-sequencing.md`, Part 2 items 3, 4, 5; items
@@ -251,6 +251,52 @@ collection, open/close drawer, scroll (debounced), Develop open/close.
 - Import stays an action paced by `tasks::pace`.
 - Services (sidecar drain, MCP, health monitor) are not jobs.
 
+### 3.9 Working together: the wanted list, import, HDR WP2 (v1.2)
+
+JW, 2026-09-12: "revise the todos so they all work happily together." The
+four plans touch the same photos; this is who owns what, so no builder
+duplicates another's piece.
+
+| Plan | Owns | Takes from this plan | Gives this plan |
+|---|---|---|---|
+| wanted list, #533 (landed to Phase 2) | **decodes the user is about to look at**: `DecodeQueue`, `DecodeStore`, `DecodePool`, `CancelFlag` in `app/src-tauri/src/decodes.rs`; normal priority; awaited by `open_image` | nothing; it is built | `attention/set` (§3.1 fields join its message), and `DecodeStore` as a warm source (below) |
+| import flow, #559 | the collection row before the copy, `photo.added` per 250 ms batch, the staggered arrival, the throttled rescan (its Phase A version) | **Phase D is #559 I2**: when the queue exists, the import pushes each committed file at `Background` with the full `Want`, and the rescan goes | the per-file hook (`import_group`'s callback carries path and mtime) that Phase D pushes from |
+| HDR WP2, #513 | bracket detection, brackets as units, **`Frame.epoch` = camera capture time** | nothing | the epoch Phase C sorts `Collection`/`Background` lanes by; so **Phase C waits for WP2**, and WP2's builder reads §3.1 so the epoch they set is the one the lanes read |
+| this plan, #45 | the **chores**: `WorkQueue`, lanes, `Workers`, `throttle_for_item`, `CatalogSink`, per-pile publish | | |
+
+Rules that keep them apart:
+
+1. **Two schedulers, one signal.** Decodes (an action, held in memory) and
+   chores (results to the catalog) never share a queue; both follow
+   `attention/set`. Wanted-list §3.6 says the same from its side.
+2. **Cores.** `DecodePool` is sized by the processor score (1–3) at normal
+   or below-normal priority; `Workers` run at the lowest OS priority and
+   park at red. The OS arbitrates; no cross-pool count. If a measurement
+   shows decodes starving behind chores, the fix is in `throttle_for_item`
+   (orange trickle), not a shared pool.
+3. **Do not decode twice.** `analysis::measure` for a photo that is in
+   `DecodeStore` right now takes the decoded plane from there instead of
+   reading the file (`decodes::peek(path) -> Option<Arc<Decoded>>`, a read
+   under the store's lock, never a wait). An `Open`-lane job on the Develop
+   photo therefore costs a measurement, not a decode. Phase B.
+4. **One writer batch rule.** `CatalogSink` (this plan) and the import's
+   250 ms `photo.added` batch (#559 §3.2) are two batchers on one writer.
+   They stay two (the import's is a user action and publishes a fact; the
+   sink is background and publishes per pile) but share the size rule: a
+   batch is one transaction, the fact or publish after the commit. Whether
+   the sink's 500 ms becomes 250 ms is JW's open question (import-flow.md).
+5. **Chores wait for grouping on a fresh import** (#186's ask): with the
+   lanes this is automatic, since `Want::signature` jobs for the open
+   collection are `Collection` lane and the post-import measures are
+   `Background`; until Phase C, the import's Phase A rescan keeps #186's
+   "grouping first" by the 2 s throttle alone. #186's EXIF-reads-the-whole-
+   file question is its own measurement, not part of any phase here.
+
+Order, as of 2026-09-12: Phase A landed (3be7cd7). Next **Phase B** (nothing
+blocks it; JW's §9 answers are the recommendations unless he says
+otherwise). **Phase C** after HDR WP2 lands. **Phase D** when #559 I1 has
+landed and Phase B exists, as #559 I2.
+
 ## 4. Files and functions
 
 | File | Change |
@@ -283,8 +329,7 @@ ui-smoke: `attention/set is published on drawer open with the open stack's frame
 
 ## 6. Phases (each lands alone)
 
-**Phase A — cheap and visible (1 day). Can start now: needs no decision from
-JW.** #223's first fix: `Spec.total = files.len()` and per-frame
+**Phase A — cheap and visible (1 day). LANDED 2026-09-12 (3be7cd7; #381, #270, #223 step 1).** #223's first fix: `Spec.total = files.len()` and per-frame
 `tasks::progress` for quality, stats, EXIF; `throttle_for_item` called inside today's
 `par_iter` loops (closes #381 without the queue); `measure` reads before
 `Claim` (#270 half). No new architecture. Tests: test 5's throttle behaviour
@@ -295,14 +340,14 @@ attention, sink with per-pile publish and batched catalog writes, the UI
 publisher and merge. Quality, stats, EXIF, raw check and post-import analysis
 through it; `push_and_wait` for the action paths. Accept (§7).
 
-**Phase C — grouping on the queue (2–3 days, after WP2 lands).** `Want::signature`
+**Phase C — grouping on the queue (2–3 days, after HDR WP2 (#513) lands; §3.9).** `Want::signature`
 jobs replace `scan_collection_into`'s `par_iter`; the ticker clusters the
 `ScanBuffer` as now; attention makes a left collection's fingerprinting
 `Background` (#224, item 4) and capture order gives the first screen in order
 (item 5). `control/pause` is subsumed (an action in the collection pushes at
 `Action`; nothing needs parking). `index_pool` retires; one pool.
 
-**Phase D — the three post-import passes become one (1 day).** Import pushes
+**Phase D — the three post-import passes become one (1 day). This is #559 I2 (import-flow.md §6); build it under #559 once Phase B exists.** Import pushes
 each committed file at `Background` with the full `Want` (signature included),
 so the first open is cache hits (#186 IMP-7).
 
