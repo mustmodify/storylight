@@ -198,11 +198,12 @@ pub fn decode_chunked(path: &Path, cancel: &CancelFlag) -> Result<(RawImage, Exi
 /// orientation falls back to none), as the mapped decode does.
 pub fn decode_source(source: &RawSource, cancel: &CancelFlag) -> Result<(RawImage, Exif)> {
     guarded("decoding", || {
-        let params = RawDecodeParams { cancel: Some(cancel.shared()), ..Default::default() };
+        let params = RawDecodeParams::default();
         let decoder = rawler::get_decoder(source)?;
         let exif = decoder.raw_metadata(source, &params).map(|m| m.exif).unwrap_or_default();
         cancel.check()?;
-        let raw = match decoder.raw_image(source, &params, false) {
+        let token = rawler::cancel::CancellationToken::from_atomic(cancel.shared());
+        let raw = match decoder.raw_image_cancellable(source, &params, false, &token) {
             Err(RawlerError::Cancelled) => return Err(Cancelled.into()),
             raw => raw?,
         };

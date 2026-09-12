@@ -360,7 +360,7 @@ fn a_real_cr3_decode_stops_at_each_stop_point() {
 }
 
 /// Plan test 10, on a real CR3: a flag set while the decompress is running stops
-/// it within a line of each plane (rawler's `RawDecodeParams::cancel`), not at the
+/// it within a line of each plane (rawler's `CancellationToken`), not at the
 /// end of the plane or of the decode. Timed against the same bytes decoded to the
 /// end: the flag is set 60 ms in (a third of the way in, if that is sooner), and
 /// the decode must be back, with `Cancelled`, in under a quarter of the full time.
@@ -400,6 +400,7 @@ fn a_crx_decode_cancelled_mid_way_returns_within_one_plane() {
         let result = decode.join().expect("the decode thread does not panic");
         (result, set_at.elapsed())
     });
+    eprintln!("cancel latency {latency:?}, of {full:?} for the whole decode");
     let e = result.err().expect("the flag was set during the decompress, but the decode ran to the end");
     assert!(is_cancelled(&e), "{e:#}");
     assert!(latency < full / 4, "the decode took {latency:?} to stop after the flag, of {full:?} in all");

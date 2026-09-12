@@ -26,7 +26,7 @@ impl CancelFlag {
     }
 
     /// The flag itself, for a library that takes an `Arc<AtomicBool>` (rawler's
-    /// `RawDecodeParams::cancel`): setting this flag sets it for every clone.
+    /// `CancellationToken::from_atomic`): setting this flag sets it for every clone.
     pub fn shared(&self) -> Arc<AtomicBool> {
         self.0.clone()
     }

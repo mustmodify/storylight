@@ -2014,7 +2014,7 @@ impl Viewport {
     /// here in 10 MiB chunks (a CR3 only where the decode touches it, see
     /// [`rawread`]) and `cancel` is looked at between the chunks. Either way
     /// `cancel` is looked at between the stages, and a CR3's decompress looks at
-    /// it once per decoded line (rawler's `RawDecodeParams::cancel`), so a
+    /// it once per decoded line (rawler's `CancellationToken`), so a
     /// decode whose flag is set returns `Err(Cancelled)` within a line of it.
     pub fn decode_raw(path: &Path, profile: Option<&str>, cancel: &CancelFlag, mapped: bool) -> Result<DecodedRaw> {
         let t = Instant::now();

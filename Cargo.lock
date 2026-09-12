@@ -4421,8 +4421,7 @@ checksum = "20675572f6f24e9e76ef639bc5552774ed45f1c30e2951e1e99c59888861c539"
 [[package]]
 name = "rawler"
 version = "0.8.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "51cb9d46a5b34946878eb236d1180adec0806eee260738ce299517b083a232e8"
+source = "git+https://github.com/mustmodify/dnglab?rev=26b924f03f32f5f91a69db44f901f79a588cde65#26b924f03f32f5f91a69db44f901f79a588cde65"
 dependencies = [
  "backtrace",
  "bitstream-io",
