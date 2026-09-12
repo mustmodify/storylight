@@ -117,7 +117,7 @@ function openDecodeMenu(badge) {
     menu.remove();
     try {
       // The photo.flag.changed fact repaints it (see the Bus.on("photo.flag.changed") below).
-      await Bus.request("photo.flag.set", { paths: [full], flag: -1 });
+      await Bus.request("photo.flag.set", { paths: [full], flag: flagForRequest(-1) });
       slog(`flagged undecodable file as rejected: ${file}`);
       if (openCollection) renderCollectionLive(true);
     } catch (err) {
@@ -220,6 +220,12 @@ const KEYMAP = {
   back: ["Escape"],
   cover: ["c"],
 };
+/// How a flag value (1, -1, 0) is named in a `photo.flag.set` request: "pick",
+/// "reject", or null for none.
+function flagForRequest(n) {
+  return n === 1 ? "pick" : n === -1 ? "reject" : null;
+}
+
 // The compiled-in table above works from the first frame. The command registry
 // (Rust, `command_list`) is its source: when its reply arrives it overlays the
 // defaults and labels, then the user's own rebinds go back on top. If the call
@@ -2495,7 +2501,7 @@ async function applyFlag(flag) {
   // A request, not a call: the flag receiver applies it and records it for
   // undo. The optimistic paint above is what you see; the receiver's
   // photo.flag.changed fact confirms it.
-  Bus.request("photo.flag.set", { paths, flag }).catch((e) => slog(`flag set failed: ${e}`, "error"));
+  Bus.request("photo.flag.set", { paths, flag: flagForRequest(flag) }).catch((e) => slog(`flag set failed: ${e}`, "error"));
 }
 
 // --- auto-advance culling (#83) -------------------------------------------
@@ -2584,7 +2590,7 @@ async function applyGridFlag(flag, keys) {
   paintGridFlags();
   applyFlagFilter();
   slog(`flag ${flag === 1 ? "pick" : flag === -1 ? "reject" : "clear"}: ${paths.length} frame${paths.length === 1 ? "" : "s"} (grid)`);
-  Bus.request("photo.flag.set", { paths, flag }).catch((e) => slog(`grid flag set failed: ${e}`, "error"));
+  Bus.request("photo.flag.set", { paths, flag: flagForRequest(flag) }).catch((e) => slog(`grid flag set failed: ${e}`, "error"));
 }
 
 // Every flag change, whoever made it — this screen, Claude over MCP, an undo or
@@ -2809,7 +2815,7 @@ window.addEventListener("keydown", (e) => {
   else flagMap[path.toLowerCase()] = flag;
   paintDevelopFlag();
   slog(`flag ${act} in Develop: ${path.split(/[\\/]/).pop()}`);
-  Bus.request("photo.flag.set", { paths: [path], flag }).catch((err) => slog(`flag set failed: ${err}`, "error"));
+  Bus.request("photo.flag.set", { paths: [path], flag: flagForRequest(flag) }).catch((err) => slog(`flag set failed: ${err}`, "error"));
 });
 
 /// A photo outside the open collection (a Home filler) has no entry in flagMap

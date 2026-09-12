@@ -2013,15 +2013,15 @@
       press("p");
       await wait(20);
       const last = () => reqs().slice(-1)[0];
-      ok("P picks the open photo", reqs().length === n0 + 1 && last().args.payload.flag === 1 && last().args.payload.paths[0] === frames[0].path,
+      ok("P picks the open photo", reqs().length === n0 + 1 && last().args.payload.flag === "pick" && last().args.payload.paths[0] === frames[0].path,
         JSON.stringify(last() && last().args.payload));
       ok("...and the Info card says so", shown() === "pick", shown());
       press("x");
       await wait(20);
-      ok("X rejects it", last().args.payload.flag === -1 && shown() === "reject", `${JSON.stringify(last().args.payload)} ${shown()}`);
+      ok("X rejects it", last().args.payload.flag === "reject" && shown() === "reject", `${JSON.stringify(last().args.payload)} ${shown()}`);
       press("u");
       await wait(20);
-      ok("U clears it", last().args.payload.flag === 0 && shown() === "none", `${JSON.stringify(last().args.payload)} ${shown()}`);
+      ok("U clears it", last().args.payload.flag === null && shown() === "none", `${JSON.stringify(last().args.payload)} ${shown()}`);
 
       const n1 = reqs().length;
       const field = document.createElement("input");
@@ -2044,7 +2044,7 @@
       ok("the next photo starts with its own flag", shown() === "none", shown());
       press("x");
       await wait(20);
-      ok("...and X rejects that photo, not the first", last().args.payload.paths[0] === frames[1].path && last().args.payload.flag === -1, JSON.stringify(last().args.payload));
+      ok("...and X rejects that photo, not the first", last().args.payload.paths[0] === frames[1].path && last().args.payload.flag === "reject", JSON.stringify(last().args.payload));
       // A photo from a folder other than the open collection (a Home filler): its
       // flag is read from the catalog, not assumed to be none.
       const elsewhere = "E:/Photography/Elsewhere/z.cr3";

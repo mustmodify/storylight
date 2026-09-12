@@ -86,7 +86,7 @@ fn always(_: &Ctx) -> Result<(), String> {
     Ok(())
 }
 
-const FLAG_PARAMS: &str = r#"{"type":"object","properties":{"paths":{"type":"array","items":{"type":"string"},"description":"Photo paths."},"flag":{"type":"integer","description":"1 pick, -1 reject, 0 clear."},"actor":{"type":"string"},"seq":{"type":"string"}},"required":["paths","flag"]}"#;
+const FLAG_PARAMS: &str = r#"{"type":"object","properties":{"paths":{"type":"array","items":{"type":"string"},"description":"Photo paths."},"flag":{"type":["string","null"],"enum":["pick","reject",null],"description":"pick, reject, or null to clear."},"actor":{"type":"string"},"seq":{"type":"string"}},"required":["paths","flag"]}"#;
 const PILE_SET_PARAMS: &str = r#"{"type":"object","properties":{"path":{"type":"string","description":"The collection."},"uuid":{"type":["string","null"],"description":"The pile; null makes a new one."},"images":{"type":["array","null"],"items":{"type":"string"},"description":"Its frames (filenames); null dissolves the pile."},"actor":{"type":"string"}},"required":["path"]}"#;
 const PILE_NAME_PARAMS: &str = r#"{"type":"object","properties":{"key":{"type":"string","description":"The grouping key, <collection dir>|<anchor filename>."},"name":{"type":["string","null"],"description":"Empty or null clears the name."},"actor":{"type":"string"}},"required":["key"]}"#;
 const PILE_ORDER_PARAMS: &str = r#"{"type":"object","properties":{"path":{"type":"string","description":"The collection."},"order":{"type":"array","items":{"type":"object"},"description":"Top-level elements in their new order: {\"pile\": uuid} or {\"photo\": filename}."},"actor":{"type":"string"}},"required":["path","order"]}"#;
@@ -122,9 +122,9 @@ pub static COMMANDS: &[CommandSpec] = &[
         label: "Set flag",
         menu: &[],
         bindings: &[
-            Binding { action: "pick", label: "Pick", keys: &["p"], params: r#"{"flag":1}"# },
-            Binding { action: "reject", label: "Reject", keys: &["x"], params: r#"{"flag":-1}"# },
-            Binding { action: "unflag", label: "Clear flag", keys: &["u"], params: r#"{"flag":0}"# },
+            Binding { action: "pick", label: "Pick", keys: &["p"], params: r#"{"flag":"pick"}"# },
+            Binding { action: "reject", label: "Reject", keys: &["x"], params: r#"{"flag":"reject"}"# },
+            Binding { action: "unflag", label: "Clear flag", keys: &["u"], params: r#"{"flag":null}"# },
         ],
         params: FLAG_PARAMS,
         enabled: always,
@@ -418,16 +418,16 @@ mod tests {
         std::fs::create_dir_all(&d).unwrap();
         let cat = Catalog::open_at(&d.join("c.slcat"), None, None).unwrap().0;
         let spec = find("photo.flag.set").unwrap();
-        let send = |flag: i64| {
+        let send = |flag: Value| {
             let m = Message::backend("photo.flag.set", json!({"paths": ["c:/shoot/a.cr3"], "flag": flag}));
             execute(spec, &cat, &m).unwrap()
         };
         let n = |c: &Catalog| c.history_list("library", 10).unwrap().len();
-        assert_eq!(send(1)["count"], 1);
+        assert_eq!(send(json!("pick"))["count"], 1);
         assert_eq!(n(&cat), 1);
-        assert_eq!(send(1)["count"], 0, "the second identical request changes nothing");
+        assert_eq!(send(json!("pick"))["count"], 0, "the second identical request changes nothing");
         assert_eq!(n(&cat), 1, "...and is not an undo step");
-        assert_eq!(send(-1)["count"], 1);
+        assert_eq!(send(json!("reject"))["count"], 1);
         assert_eq!(n(&cat), 2);
     }
 }
