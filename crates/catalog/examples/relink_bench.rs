@@ -35,9 +35,10 @@ fn main() -> anyhow::Result<()> {
     }
     println!("built {} photos in {:.1}s", COLLECTIONS * PER, t.elapsed().as_secs_f64());
 
-    for round in 0..3 {
-        let (old, new) = (format!("e:/photography/2026/shoot-050{}", if round == 0 { "" } else { "-moved" }), "e:/photography/2026/shoot-050-moved".to_string());
-        let (old, new) = if round == 0 { (old, new) } else if round == 1 { ("e:/photography/2026/shoot-050-moved".into(), "e:/photography/2026/shoot-050".into()) } else { ("e:/photography/2026/shoot-050".into(), "e:/photography/2026/shoot-050-moved".into()) };
+    // Move out, back, and out again, so the timing isn't a one-off.
+    const HOME: &str = "e:/photography/2026/shoot-050";
+    const MOVED: &str = "e:/photography/2026/shoot-050-moved";
+    for (old, new) in [(HOME, MOVED), (MOVED, HOME), (HOME, MOVED)] {
         let t = Instant::now();
         cat.collection_relink(&old, &new)?;
         println!("relink {old} -> {new}: {:.1} ms", t.elapsed().as_secs_f64() * 1000.0);
