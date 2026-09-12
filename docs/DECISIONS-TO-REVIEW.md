@@ -57,34 +57,41 @@ This is a queue, not a log.
   `app/src-tauri/src/library_cmds.rs`. Reverse: refuse it again with a
   try-lock.
 
-- **An open with a colour profile can wait behind the default decode of the same
-  photo that it stopped** (wanted-list session, 2026-09-06, #533; for the Code
-  Reviewer to rule on). The pool does not know a photo's remembered profile when
-  `attention/set` arrives (the open reads it from the stored edit, a moment
-  later), so the position queues a default decode of the open photo and a worker
-  may begin it before the open arrives. The open then sets that decode's flag,
-  queues its own decode with the profile, and the list makes no default decode
-  of that photo until the user moves (`State::recompute`, `State::settle`). The
-  cost is more than the start of a decode. The stopped decode is the open
-  photo's own, so it began on rawler's mapped read (`State::take`), which looks
-  at the flag only once the decompress is over: it runs on to the end of
-  rawler's decode, 0.5 to 0.8 s from the internal drives and 1.4 to 1.6 s from
-  the card, the read included (section 4, rows 4 and E of
-  `docs/design/wanted-list-decodes.md`), and it holds its worker all that time.
-  Right after `attention/set` the list is usually the open photo and one
-  neighbour either side, on all three workers, so the open's own decode is
-  queued until one of them finishes (`Shared::work`, `st.running < allowed`): a
-  cold open of a photo with a remembered profile takes about two decodes in a
-  row (reasoned from the code and those timings, not measured on a cold open),
-  where the open gate before #533 started the open's decode at once. The same
-  again each time the user comes back to the photo; and a photo decoded ahead as
-  a neighbour is decoded again when it is opened with its remembered profile,
-  because the store holds default decodes only. Reverse, two options, either or
-  both: let a job an open is waiting for run beyond the worker cap
-  (`Shared::work`, `st.running < allowed`), so the open never waits for a free
-  worker; and, the complete fix, give the pool each photo's stored profile, so
-  it decodes the neighbours with the profile they will be opened with and keys
-  the store by photo and profile.
+- **Decodes the user left behind hold their workers until they end, and an open
+  with a colour profile decodes its photo again** (wanted-list session,
+  2026-09-06, #533; for the Code Reviewer to rule on). A decode that fell off the
+  list gets its flag set, but a decode that began on rawler's mapped read (the
+  open photo's own, `State::take`) looks at the flag only once the decompress is
+  over: it runs on to the end of rawler's decode, 0.5 to 0.8 s from the internal
+  drives and 1.4 to 1.6 s from the card, the read included (section 4, rows 4 and
+  E of `docs/design/wanted-list-decodes.md`), and counts against the worker cap
+  all that time (`State::running`). A job an open is waiting for does not queue
+  behind them: it starts at once on one decode over the cap (`Shared::work`; the
+  pool has one thread more than the cap, `DecodePool::start`), so at most the cap
+  plus one decodes run at once and never two over it. Only one open can use that
+  place at a time: when the user clicks again before the abandoned decode of the
+  open before has ended, the newest open waits until one of the running decodes
+  ends, whichever is first. What remains is the cost of the stale decodes
+  themselves: they hold their workers for the rest of their decompress, so the
+  neighbours the list queues wait behind them until they end, and the processor
+  time they spend is wasted. The same rule covers an open with a colour profile.
+  The pool does not know a photo's remembered profile when `attention/set`
+  arrives (the open reads it from the stored edit, a moment later), so the
+  position queues a default decode of the open photo and a worker may begin it
+  before the open arrives. The open then sets that decode's flag, starts its own
+  decode with the profile at once, and the list makes no default decode of that
+  photo until the user moves (`State::recompute`, `State::settle`); the stopped
+  default decode runs on as above. A photo decoded ahead as a neighbour is
+  decoded again when it is opened with its remembered profile, because the store
+  holds default decodes only. Reverse, two options, either or both: refuse the
+  extra place: in `Shared::work` take only when `st.running < allowed` (drop the
+  `Ordering::Equal` arm and `State::take`'s `only_waited` argument) and spawn
+  `MOST_WORKERS` threads in `DecodePool::start` again, so an open queues behind
+  abandoned decodes as before (the pool tests that pin the extra place, and the
+  extra `occupy` lines in the `main.rs` open tests, go with it); and, the
+  complete fix for the second decode, give the pool each photo's stored profile,
+  so it decodes the neighbours with the profile they will be opened with and
+  keys the store by photo and profile.
 
 ## JW's own decisions, relayed by sessions (2026-08-23) — recorded, being built
 

@@ -7,10 +7,11 @@
 //! ranks last. [`DecodePool`] ties them together: it keeps the user's
 //! [`Position`] (from `attention/set`, and from every open), recomputes the list
 //! whenever the position changes and whenever a decode finishes, runs the
-//! entries on a few worker threads, stops the decodes that fell off the list
-//! (each has a `CancelFlag`) and hands the photo an open is waiting for to that
-//! open.
+//! entries on a few worker threads (one decode more than that for a photo an
+//! open is waiting for), stops the decodes that fell off the list (each has a
+//! `CancelFlag`) and hands the photo an open is waiting for to that open.
 
+use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
 use std::ops::Deref;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
@@ -324,7 +325,8 @@ struct State {
     /// What the last decode held, the estimate for the next.
     last_bytes: Option<usize>,
     /// Worker threads inside a decode, a cancelled one that has not stopped yet
-    /// included.
+    /// included (one on rawler's mapped read runs to the end of its decompress).
+    /// At most the pool's count, plus one for a job an open waits for.
     running: usize,
     shutdown: bool,
 }
@@ -423,9 +425,9 @@ impl State {
     }
 
     /// The next queued job for a worker, marked running, with how it is to be
-    /// decoded.
-    fn take(&mut self) -> Option<(DecodeJob, CancelFlag, u64)> {
-        let i = self.jobs.iter().position(|j| !j.running)?;
+    /// decoded; with `only_waited`, the next one an open is waiting for.
+    fn take(&mut self, only_waited: bool) -> Option<(DecodeJob, CancelFlag, u64)> {
+        let i = self.jobs.iter().position(|j| !j.running && (!only_waited || !j.waiters.is_empty()))?;
         let (key, profile) = (self.jobs[i].key.clone(), self.jobs[i].profile.clone());
         let is_current = self.pos.current.as_ref() == Some(&key);
         let mapped = is_current;
@@ -510,7 +512,10 @@ impl Shared {
     }
 
     /// A worker thread: take the first queued job when the pool allows another
-    /// decode, decode it, publish it, and look again.
+    /// decode, decode it, publish it, and look again. With the decodes at the
+    /// cap, a job an open is waiting for is still taken, as the one decode over
+    /// the cap: a cancelled decode counts against the cap until it returns, and
+    /// the open must not wait for it.
     fn work(&self) {
         loop {
             // Read afresh each time a worker looks for work, so a busy processor
@@ -521,7 +526,11 @@ impl Shared {
                 if st.shutdown {
                     return;
                 }
-                let taken = if st.running < allowed { st.take() } else { None };
+                let taken = match st.running.cmp(&allowed) {
+                    Ordering::Less => st.take(false),
+                    Ordering::Equal => st.take(true),
+                    Ordering::Greater => None,
+                };
                 if taken.is_none() {
                     drop(self.wake.wait(st).unwrap_or_else(|e| e.into_inner()));
                 }
@@ -582,12 +591,19 @@ impl Drop for Handle {
 /// Position changes ([`DecodePool::set_position`], [`DecodePool::open`]) and
 /// finished decodes each recompute the list. Entries that fell off it are
 /// cancelled, new ones queued, and up to [`DecodePool::workers`] threads decode
-/// them in list order, the current photo first.
+/// them in list order, the current photo first. A cancelled decode stays on its
+/// thread, and counts against that number, until it returns, and one on rawler's
+/// mapped read runs to the end of its decompress. A job an open is waiting for
+/// therefore does not wait for a free place: it starts at once as one decode
+/// over the number, and nothing else does, so at most one more than the number
+/// run at once. While that place is held (by the abandoned decode of an earlier
+/// open, say) the newest open waits for a decode to end.
 #[derive(Clone)]
 pub struct DecodePool(Arc<Handle>);
 
 impl DecodePool {
-    /// The most decoders that run at once, however many cores there are.
+    /// The most decoders the list runs at once, however many cores there are (one
+    /// more may run for a job an open is waiting for).
     pub const MOST_WORKERS: usize = 3;
 
     /// How many decoders to run: `cores / 4 x processor_score / 4`, rounded, at
@@ -602,7 +618,8 @@ impl DecodePool {
 
     /// Start the workers. `decode` makes one decode (it should look at its
     /// `CancelFlag` and return `Err(Cancelled)` when it is set); `workers` says
-    /// how many may run at once and is asked whenever a worker looks for work;
+    /// how many may run at once (one more may, for a job an open is waiting for)
+    /// and is asked whenever a worker looks for work;
     /// `available_memory` is the memory the budget is planned from, asked
     /// whenever the list is recomputed.
     pub fn start(
@@ -617,7 +634,9 @@ impl DecodePool {
             workers: Box::new(workers),
             available_memory: Box::new(available_memory),
         });
-        for n in 0..Self::MOST_WORKERS {
+        // One thread more than the most decodes the cap allows: the one for a job
+        // an open is waiting for, when every other is held by a decode.
+        for n in 0..=Self::MOST_WORKERS {
             let shared = shared.clone();
             std::thread::Builder::new()
                 .name(format!("sl-decode-{n}"))
@@ -1321,6 +1340,52 @@ mod tests {
         assert!(h.fake.most.load(SeqCst) <= 3);
     }
 
+    /// A job an open is waiting for starts at once even when every worker is held
+    /// by decodes the user has left behind (their flags are set, but they are
+    /// inside rawler's mapped decompress and run on): one decode over the cap,
+    /// never two, and only for an open. The neighbours the list queues keep to the
+    /// cap, and an abandoned decode that ends late publishes nothing.
+    #[test]
+    fn an_open_starts_at_once_one_decode_over_the_cap_while_abandoned_decodes_hold_every_worker() {
+        for workers in [1, 3] {
+            let h = harness(workers, 5);
+            for i in [3, 4, 5, 10, 15] {
+                h.fake.stubborn.lock().unwrap().insert(photo(i)); // runs on, flag or no flag
+            }
+            h.pool.set_position(develop(20, 4));
+            wait_for("every worker to take a decode", || h.fake.started().len() >= workers);
+            settle();
+            assert_eq!(h.fake.started().len(), workers, "{workers} workers: the list alone keeps to the cap");
+            let flags: Vec<CancelFlag> = h.fake.started().iter().map(|i| h.fake.flag_of(*i)).collect();
+
+            h.pool.set_position(develop(20, 15)); // the user jumped: those fell off the list
+            wait_for("the decodes the user left to be told to stop", || flags.iter().all(CancelFlag::is_set));
+            settle();
+            assert_eq!(h.fake.started().len(), workers, "{workers} workers: they run on and hold every worker");
+
+            let mut first = h.pool.open(&photo(15), None, 1); // the photo the list had queued
+            wait_for("the open's decode to start beside the abandoned ones", || h.fake.started().contains(&15));
+            settle();
+            assert_eq!(h.fake.started().len(), workers + 1, "{workers} workers: the neighbours wait, the extra is the open's");
+            assert!(poll(&mut first).is_none(), "the open waits for its decode");
+
+            let mut second = h.pool.open(&photo(10), None, 2); // 15 is left behind in turn
+            assert_eq!(poll(&mut first).expect("answered at once").err().as_deref(), Some(SUPERSEDED));
+            settle();
+            assert!(!h.fake.started().contains(&10), "{workers} workers: the extra place is taken: the newest open waits");
+            assert!(poll(&mut second).is_none());
+
+            h.fake.release(15); // the extra decode ends, abandoned, and publishes nothing
+            wait_for("the newest open's decode to take the extra place", || h.fake.started().contains(&10));
+            settle();
+            assert_eq!(h.fake.started().len(), workers + 2, "{workers} workers: only the open's decode took it");
+            assert!(h.pool.stored().is_empty(), "{:?}", h.pool.stored());
+            h.fake.release(10);
+            assert!(!answer(second).ok().expect("the newest open is answered").hit);
+            assert_eq!(h.fake.most.load(SeqCst), workers + 1, "{workers} workers: never more than one over the cap");
+        }
+    }
+
     /// Plan test 8, the open's half: it waits for the current photo only. The
     /// neighbours go on decoding behind it, and the open is answered as soon as
     /// its own photo is made.
@@ -1351,7 +1416,7 @@ mod tests {
         assert!(!first.hit, "it was the current photo when its worker began it");
         wait_for("the only worker to take a neighbour", || h.fake.started().contains(&5));
 
-        let mut slow = h.pool.open(&photo(9), None, 2); // waits for the busy worker
+        let mut slow = h.pool.open(&photo(9), None, 2); // decodes on the place over the cap
         settle();
         assert!(poll(&mut slow).is_none());
         let again = h.pool.open(&photo(4), None, 3);
@@ -1366,18 +1431,22 @@ mod tests {
     #[test]
     fn an_open_overtaken_before_its_photo_arrives_says_superseded_and_never_decodes() {
         let h = harness(1, 20);
-        h.fake.stubborn.lock().unwrap().insert(photo(0)); // it runs on, flag or no flag
+        for i in [0, 1] {
+            h.fake.stubborn.lock().unwrap().insert(photo(i)); // runs on, flag or no flag
+        }
         let x = h.pool.open(&photo(0), None, 1); // the only worker is busy with it
         wait_for("the worker to start it", || h.fake.started() == [0]);
-        let overtaken: Vec<_> = (1..=3).map(|i| h.pool.open(&photo(i), None, 1 + i as u64)).collect();
+        let y = h.pool.open(&photo(1), None, 2); // starts on the one place over the cap
+        wait_for("the extra place to be taken", || h.fake.started() == [0, 1]);
+        let overtaken: Vec<_> = (2..=3).map(|i| h.pool.open(&photo(i), None, 1 + i as u64)).collect();
         let newest = h.pool.open(&photo(4), None, 5);
-        for rx in std::iter::once(x).chain(overtaken) {
+        for rx in [x, y].into_iter().chain(overtaken) {
             assert_eq!(answer(rx).err().as_deref(), Some(SUPERSEDED), "overtaken");
         }
         h.fake.release_all();
         answer(newest).ok().expect("the newest open is answered");
-        assert_eq!(h.fake.started(), [0, 4], "1, 2 and 3 never began; 0 had, and was stopped");
-        assert!(h.fake.flag_of(0).is_set());
+        assert_eq!(h.fake.started(), [0, 1, 4], "2 and 3 never began; 0 and 1 had, and were stopped");
+        assert!(h.fake.flag_of(0).is_set() && h.fake.flag_of(1).is_set());
 
         // An open older than the newest one is turned away at once.
         let late = h.pool.open(&photo(7), None, 3);
@@ -1493,6 +1562,31 @@ mod tests {
         assert_eq!(starts.len(), 2, "the default decode and the profile's, and no default one after: {starts:?}");
         assert_eq!((starts[0].profile.as_deref(), starts[1].profile.as_deref()), (None, Some("Camera Standard")));
         assert!(h.pool.stored().is_empty(), "the profile's decode is not kept");
+    }
+
+    /// The same open when the default decode it stopped still holds the only
+    /// worker (it is inside rawler's mapped decompress and runs on): the open's
+    /// decode does not queue behind it. It starts at once as the one decode over
+    /// the cap, with the profile, and the stopped decode publishes nothing.
+    #[test]
+    fn a_profile_open_does_not_queue_behind_the_default_decode_it_stopped() {
+        let h = harness(1, 20);
+        h.fake.stubborn.lock().unwrap().insert(photo(0)); // runs on, flag or no flag
+        h.pool.set_position(develop(1, 0));
+        wait_for("the default decode to start", || h.fake.started() == [0]);
+        let default = h.fake.flag_of(0);
+        let mut rx = h.pool.open(&photo(0), Some("Camera Standard".into()), 1);
+        wait_for("the open's own decode to start beside the stopped one", || h.fake.starts_of(0).len() == 2);
+        assert!(default.is_set(), "the default decode of the same photo is told to stop");
+        assert!(poll(&mut rx).is_none(), "the open waits for its own decode");
+        h.fake.release(0);
+        assert!(!answer(rx).ok().expect("the open").hit);
+        settle();
+        let starts = h.fake.starts_of(0);
+        assert_eq!(starts.len(), 2, "the default decode and the profile's, and no default one after: {starts:?}");
+        assert_eq!(starts[1].profile.as_deref(), Some("Camera Standard"));
+        assert_eq!(h.fake.most.load(SeqCst), 2, "the stopped decode and the open's, one over the cap");
+        assert!(h.pool.stored().is_empty(), "neither decode is kept");
     }
 
     /// An open where the user already is does not move them: what was settled for

@@ -1948,7 +1948,8 @@ mod tests {
 
     /// The workers are for real decodes: a photo the store holds never waits for
     /// one, even while a decode holds the only worker, and a PNG that is not stored
-    /// waits for the worker, then comes back as an image (#334).
+    /// waits for a free place (the worker and the one extra place for an open both
+    /// held), then comes back as an image (#334).
     #[test]
     fn a_store_hit_never_waits_for_a_worker_and_a_png_needs_one() {
         use std::time::Duration;
@@ -1961,11 +1962,12 @@ mod tests {
         let cat = Arc::new(cat);
         let (pool, held, seen) = pool_of_one();
         occupy(&pool, &held, &seen, &dir.join("busy1.png"));
+        occupy(&pool, &held, &seen, &dir.join("busy1b.png")); // an open takes the one place over the cap
         tauri::async_runtime::block_on(async {
             let mut cold = std::pin::pin!(open(&cat, &pool, &path, None));
             assert!(
                 tokio::time::timeout(Duration::from_millis(200), &mut cold).await.is_err(),
-                "a PNG that is not stored waits for the worker"
+                "a PNG that is not stored waits for a free place"
             );
             held.lock().unwrap().clear();
             let (_, decoded, hit) = tokio::time::timeout(Duration::from_secs(5), &mut cold)
@@ -2059,9 +2061,10 @@ mod tests {
         assert_eq!(shrink_notice(true, 4096, 2731, 8192, 5464), None, "a raw is half-size on purpose");
     }
 
-    /// An open overtaken while it waits for the worker (#507) stops waiting at
-    /// once with SUPERSEDED, without the worker having come free, and its photo is
-    /// never decoded: only the newest open's is.
+    /// An open overtaken while it waits for a free place (#507; the worker and the
+    /// one extra place for an open both held) stops waiting at once with
+    /// SUPERSEDED, without a place having come free, and its photo is never
+    /// decoded: only the newest open's is.
     #[test]
     fn an_open_overtaken_while_it_waits_says_superseded_and_never_decodes() {
         use std::time::Duration;
@@ -2075,6 +2078,7 @@ mod tests {
         let cat = Arc::new(cat);
         let (pool, held, seen) = pool_of_one();
         occupy(&pool, &held, &seen, &dir.join("busy.png"));
+        occupy(&pool, &held, &seen, &dir.join("busy-extra.png")); // an open takes the one place over the cap
         tauri::async_runtime::block_on(async {
             let open_in_background = |path: &std::path::Path| {
                 let (cat, pool, path) = (cat.clone(), pool.clone(), path.to_string_lossy().into_owned());

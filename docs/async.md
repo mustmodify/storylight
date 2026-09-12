@@ -202,12 +202,19 @@ tasks. Capping threads would not have fixed that; isolation does.
   side of it and one below beyond. A decode that fell off the list is
   **cancelled** (`CancelFlag`, looked at between stages and between 10 MB chunks
   of the file read; a raw read through rawler's map has no read stop point),
-  publishes nothing, and its worker takes the next entry. The open photo's decode
-  is never cancelled, nor is a decode an open is waiting for; the one exception is
-  a default decode of the open photo that an open with a colour profile replaces
-  with its own. This is the one place work is cancelled for navigating: a chore
-  banks its result (above), a decode of a photo the user is no longer near has
-  nothing to bank. An open waits only for its own
+  publishes nothing, and its worker takes the next entry once the decode has
+  returned: one inside rawler's mapped read runs on to the end of its decompress
+  (about 0.5 to 1.5 s) and counts against the worker count all that time. A
+  decode an open is waiting for does not queue behind such a one: it starts at
+  once on one decode over the worker count (the pool has one thread more than
+  that count), and nothing else starts beyond the count, so at most the count
+  plus one decode run at once; while an earlier open's abandoned decode still
+  holds that place, the newest open waits until a decode ends. The open photo's
+  decode is never cancelled, nor is a decode an open is waiting for; the one
+  exception is a default decode of the open photo that an open with a colour
+  profile replaces with its own. This is the one place work is cancelled for
+  navigating: a chore banks its result (above), a decode of a photo the user is
+  no longer near has nothing to bank. An open waits only for its own
   photo: `open_image` awaits that photo's decode (a store hit at once), and an
   open overtaken before its decode arrives (`OPEN_GEN`) says `superseded` and
   stops waiting at once. Leaving Develop reports a position that is not Develop,

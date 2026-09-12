@@ -453,8 +453,12 @@ worker threads (fewer when the processor is busy: cores and the health
 monitor's processor score), the open photo first at normal priority and the
 photos beyond +-1 one below normal. A decode that fell off the list is
 cancelled at its next stop point (between stages, between 10 MB chunks of the
-file read; `CancelFlag`) and publishes nothing. `open_image` awaits only the
-open photo's decode (a store hit at once), so arrow-stepping through a pile is
+file read; `CancelFlag`) and publishes nothing; it holds its worker until it
+returns, which for a mapped read is the end of the decompress. A decode an open
+is waiting for starts at once even then, on one decode over the worker count
+(never two: while that place is held the newest open waits for a decode to
+end). `open_image` awaits only the open photo's decode (a store hit at once),
+so arrow-stepping through a pile is
 near-instant (~30–60 ms) instead of paying the full decode each time; a cold
 jump to an un-neighboured frame still pays ~800 ms. The open photo is read the
 way rawler maps the file (no read stop point); every other entry is read in
