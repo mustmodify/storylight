@@ -2777,13 +2777,14 @@ impl Viewport {
     }
 
     /// Write the Params uniform (`PARAMS_FLOATS`) both `render` and `histogram` read.
-    /// `sx`/`sy` (letterbox scale) and the geometry rows only matter to the
+    /// `sx`/`sy` (letterbox scale) and the zoom rows only matter to the
     /// display shader, but writing them here too costs nothing and keeps one
-    /// shared uniform for both passes.
+    /// shared uniform for both passes. The crop, straighten and flip rows are
+    /// read by both: the histogram counts only the pixels inside the crop.
     ///
-    /// `aspect` is the image's display aspect; the histogram path passes 1.0
-    /// and an identity crop, since it reads the whole working texture (the
-    /// histogram does not yet respect the crop — @TODO.md #143).
+    /// `aspect` is the image's display aspect; the histogram passes the same
+    /// composed orientation and aspect `render` does (it maps each pixel back
+    /// into frame space to test it against the crop), with a unit letterbox.
     ///
     /// `u` is the zoom trail's per-draw part (window, outline, label band); the
     /// histogram passes `PaneUniform::WHOLE`.
@@ -2862,9 +2863,10 @@ impl Viewport {
 
     /// Compute a 256-bucket RGB+luma histogram of the current image under the
     /// current params — the same `graded_color` pipeline `render` paints,
-    /// minus vignette/orientation (position-dependent, not part of the
-    /// tonal edit). Blocks on GPU readback, so callers should throttle this
-    /// (it's not meant to run every render-hot-path frame during a drag).
+    /// minus the vignette (position-dependent, not part of the tonal edit),
+    /// and counting only the pixels inside the crop. Blocks on GPU readback,
+    /// so callers should throttle this (it's not meant to run every
+    /// render-hot-path frame during a drag).
     pub fn histogram(&mut self) -> Result<HistogramData> {
         let Some(img) = &self.image else {
             return Ok(HistogramData { r: [0; 256], g: [0; 256], b: [0; 256], luma: [0; 256] });
