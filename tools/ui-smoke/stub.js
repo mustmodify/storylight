@@ -50,6 +50,10 @@ const CANNED = {
   },
   set_params: { latency_ms: 1 },
   ingest_delete_from_card: { deleted: 0, missing: [], failed: [], not_on_card: [], refused: null },
+  // A scan of the card (the Import screen re-reads an event's record with it once
+  // the background verify ends): no events. A check sets CANNED.ingest_scan to
+  // script the next re-read.
+  ingest_scan: [],
   photo_shot_info: [["Aperture", "f/4.5"], ["Shutter", "1/5 s"], ["ISO", "100"]],
   // A small report in the shape of presenter.rs's Report.
   photo_analysis: {

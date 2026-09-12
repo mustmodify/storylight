@@ -472,7 +472,7 @@ chunked read and the stage checks (free), and no band checks.
      flag set is cancelled once the decompress is over, a chunked one reads
      nothing, and on bytes already read the decode stops before the
      decompress; SKIP without a CR3 in the corpus).
-10. Phase 2: `a_crx_decode_cancelled_mid_way_returns_within_one_plane`
+10. Phase 2: `a_crx_decode_cancelled_mid_way_returns_within_one_line` (was `…_one_plane`: the landed check is per decoded line, 811dc23; renamed 2026-09-12 at the Code Reviewer's nit)
     (timed against the five-run baseline; SKIP without a CR3 in the corpus).
 11. `a_moved_photo_leaves_the_list_and_its_decode_is_cancelled`.
 12. ui-smoke: `the UI sends attention/set with the Develop position and never

@@ -52,19 +52,21 @@ function setWindowTitle(...parts) {
   invoke("set_window_title", { title }).catch(() => {});
 }
 
-/// File version per path — the frame's `epoch` (its mtime in seconds), which
-/// every `Frame` the backend sends already carries. Used only to version the
-/// thumbnail URL below; unknown paths simply get no version.
+/// File version per path — the frame's `mtime` (seconds), which a frame from a
+/// scan carries; a frame read back from the catalog has none and falls back to its
+/// `epoch`. (A scan's epoch is the capture time, which an edit does not change.)
+/// Used only to version the thumbnail URL below; unknown paths simply get no version.
 const thumbVersions = new Map();
 
-/// Record the versions of a batch of frames (anything with `path` and `epoch`).
+/// Record the versions of a batch of frames (anything with `path` and `mtime` or `epoch`).
 /// Called wherever a frame list lands, so `thumbSrc` can stay a plain
 /// path-in/URL-out helper at its ~13 call sites instead of every one of them
 /// having to thread a version it mostly doesn't have.
 function noteThumbVersions(frames) {
   if (!frames) return;
   for (const f of frames) {
-    if (f && f.path && f.epoch != null) thumbVersions.set(f.path, f.epoch);
+    const v = f && (f.mtime || f.epoch);
+    if (v != null && f.path) thumbVersions.set(f.path, v);
   }
 }
 
@@ -592,6 +594,7 @@ async function scan() {
 // ------------------------------------------------------------------ render
 
 function render() {
+  doneCards.clear(); // every done card is wiped with the rest of the screen
   if (!groups.length) {
     $("groups").innerHTML = `<div class="empty">No photos on this card.</div>`;
     return;
@@ -602,8 +605,9 @@ function render() {
 
 /// An import of `g` broke off: it never finished (no finish time: the app
 /// closed or crashed mid-copy), or it finished without some of the event's
-/// files (a copy failed). A finished, complete import that just wasn't
-/// verified (verify-after-copy off) is not unfinished.
+/// files (a copy failed). A finished, complete import that just isn't verified
+/// (its verify is still running, or ended without marking it, or the setting is
+/// off) is not unfinished.
 function importUnfinished(g) {
   const r = g.imported;
   return !!r && !r.verified && (!r.imported_at || r.file_count < g.count);
@@ -620,6 +624,8 @@ function groupHtml(g) {
   if (imported) {
     badges += imported.verified
       ? `<span class="badge ok">Imported &amp; verified</span>`
+      : verifyRunning(g.key, imported.destination)
+      ? `<span class="badge">Copied, verifying…</span>`
       : `<span class="badge err">Imported, NOT verified</span>`;
     if (g.changed_since_import)
       badges += `<span class="badge warn">Card changed since import</span>`;
@@ -677,8 +683,17 @@ function groupHtml(g) {
       ${more} ${mergeBox}
       <span class="dest">${esc(imported.destination)}</span>`;
   } else if (imported) {
+    // Finished and complete but not verified, and no verify running: it never
+    // ran (the setting was off, the app closed), ended without marking it, or
+    // found a bad copy. Verifying again compares every file with the card's.
+    const verifiable = !imported.verified && !verifyRunning(g.key, imported.destination);
     actions = `
       <button class="btn" data-act="open">Open collection</button>
+      ${
+        verifiable
+          ? `<button class="btn" data-act="verify" title="Compares every file on the card with its copy in the folder. A copy that differs is copied again under a numbered name; nothing is overwritten.">Verify</button>`
+          : ""
+      }
       <button class="btn" data-act="copy">Make another copy</button>
       <button class="btn danger" data-act="delete">Delete from card</button>
       ${more} ${mergeBox}
@@ -742,6 +757,8 @@ function wireGroup(g) {
   if (imp) imp.onclick = () => runImport(g, root, false);
   const fin = act("finish");
   if (fin) fin.onclick = () => runImport(g, root, false, g.imported.destination);
+  const ver = act("verify");
+  if (ver) ver.onclick = () => runImport(g, root, false, g.imported.destination);
 
   const forget = act("forget");
   if (forget)
@@ -885,6 +902,81 @@ const importing = new Map();
 /// reload): nothing awaits their result, so their "done" rescans the card.
 const resumed = new Set();
 
+/// The background verify of fresh copies, by `verifyKey(key, destination)`:
+/// `{ done, total, ended: null }` while it runs (`done` is the file it is on,
+/// counted from 0), then `{ ended: <the ingest://verified event> }`. An
+/// import's reply starts one when the setting is on and files were copied.
+/// Outlives render().
+const verifies = new Map();
+const verifyKey = (key, destination) => `${key}\n${destination}`;
+const verifyRunning = (key, destination) => {
+  const v = verifies.get(verifyKey(key, destination));
+  return !!v && !v.ended;
+};
+const verifyingText = (v) => `verifying file ${Math.min(v.done + 1, v.total)} of ${v.total}`;
+/// Forget the verifies of `key` that have ended, before it is imported again,
+/// so the new run's reply is not taken for one that already ended.
+function forgetEndedVerifies(key) {
+  for (const [k, v] of verifies) if (v.ended && k.startsWith(`${key}\n`)) verifies.delete(k);
+}
+/// The done card on screen for each event, `{ outcome, wasCopy }`: what is put
+/// back when its verify ends.
+const doneCards = new Map();
+
+listen("ingest://verify-progress", (e) => {
+  const p = e.payload;
+  const k = verifyKey(p.key, p.destination);
+  if (verifies.get(k)?.ended) return;
+  const v = { done: p.done, total: p.total, ended: null };
+  verifies.set(k, v);
+  // Only the line moves: rebuilding the card for every file would lose a click.
+  const card = doneCards.get(p.key);
+  const line =
+    card?.outcome.destination === p.destination &&
+    document.querySelector(`.event[data-key="${CSS.escape(p.key)}"] [data-role="verifying"]`);
+  if (line) line.textContent = verifyingText(v);
+});
+
+listen("ingest://verified", async (e) => {
+  const ev = e.payload;
+  verifies.set(verifyKey(ev.key, ev.destination), { ended: ev });
+  const g = groups.find((x) => x.key === ev.key);
+  if (!g) return;
+  await refreshImported(g);
+  repaintEvent(g);
+});
+
+/// Read `g`'s import record again: the verify marks it after the import's reply
+/// was sent. A scan is the only command that returns it.
+async function refreshImported(g) {
+  if (!device) return;
+  try {
+    const found = (await invoke("ingest_scan", { root: device.root, volumeId: device.volume_id })).find(
+      (x) => x.key === g.key
+    );
+    if (found) {
+      g.imported = found.imported;
+      g.changed_since_import = found.changed_since_import;
+    }
+  } catch (_) {
+    // The card is gone: the next scan shows the record.
+  }
+}
+
+/// Redraw one event in place, with its done card; render() would wipe the done
+/// cards of every event.
+function repaintEvent(g) {
+  const at = () => document.querySelector(`.event[data-key="${CSS.escape(g.key)}"]`);
+  if (!at()) return;
+  at().outerHTML = groupHtml(g);
+  wireGroup(g);
+  const card = doneCards.get(g.key);
+  if (card && at()) {
+    showDone(g, at(), card.outcome, card.wasCopy);
+    if (importing.has(g.key)) at().querySelectorAll("button, input").forEach((b) => (b.disabled = true));
+  }
+}
+
 listen("ingest://progress", (e) => {
   const p = e.payload;
   if (importing.has(p.key)) importing.set(p.key, p);
@@ -938,6 +1030,7 @@ async function runImport(g, root, extraCopy, finishInto = null) {
   }
 
   importing.set(g.key, null);
+  forgetEndedVerifies(g.key);
   root.querySelectorAll("button, input").forEach((b) => (b.disabled = true));
   // The screen may have been re-rendered while this ran: report into the
   // group as it is on screen now.
@@ -966,7 +1059,15 @@ async function runImport(g, root, extraCopy, finishInto = null) {
   if (res) {
     g.imported = group.imported = res.record;
     g.changed_since_import = group.changed_since_import = false;
-    if (now) showDone(group, now, res.outcome, extraCopy);
+    // The fresh copies are verified next, as a background job (a setting).
+    const vk = verifyKey(g.key, res.outcome.destination);
+    if (settings.verify_after_copy && res.outcome.copied > 0 && !verifies.has(vk))
+      verifies.set(vk, { done: 0, total: res.outcome.copied, ended: null });
+    // The verify may have ended before this reply was handled: the record it
+    // marked is newer than the one in the reply.
+    if (verifies.get(vk)?.ended) await refreshImported(group);
+    const shown = live().root;
+    if (shown) showDone(group, shown, res.outcome, extraCopy);
   } else if (String(failed).includes("already importing")) {
     // Started before a reload of this page: the backend is still copying.
     // Keep the event busy; its progress events repaint it, and its "done"
@@ -988,15 +1089,28 @@ async function runImport(g, root, extraCopy, finishInto = null) {
   }
 }
 
+/// The done card of an import: what was copied, what went wrong, and where its
+/// background verify (`verifies`) stands. `outcome` is the import's reply.
+/// A fresh copy is verified once the record says so (an extra copy never
+/// changes the record, so its own verify says); a file found already there was
+/// compared with the card during the import.
 function showDone(g, root, outcome, wasCopy) {
+  doneCards.set(g.key, { outcome, wasCopy });
   root.querySelectorAll(".progress-block").forEach((b) => (b.style.display = "none"));
   root.querySelector(".progress-note").style.display = "none";
-  const ok = outcome.verified;
+  const run = verifies.get(verifyKey(g.key, outcome.destination));
+  const ended = run?.ended || null;
+  const bad = ended ? ended.bad : [];
+  const problems = outcome.failures.length > 0 || bad.length > 0;
+  const verified = !problems && (ended ? (wasCopy ? ended.ok && ended.checked > 0 : !!g.imported?.verified) : outcome.verified);
+  const head = problems ? "Imported with problems" : verified ? "Imported and verified" : ended ? "Copied, not verified" : "Copied";
+  const names = bad.map((p) => p.split(/[\\/]/).pop());
+  const amber = `style="color:var(--accent)"`;
   const slot = root.querySelector(".done-slot");
   slot.innerHTML = `
     <div class="done-card">
       <div class="msg">
-        <b>${ok ? "Imported and verified" : "Imported with problems"}</b>
+        <b>${head}</b>
         <small>${outcome.copied} copied${
     outcome.skipped ? `, ${outcome.skipped} already there` : ""
   } → ${esc(outcome.destination)}</small>
@@ -1005,10 +1119,30 @@ function showDone(g, root, outcome, wasCopy) {
             ? `<small style="color:var(--bad)">${esc(outcome.failures.slice(0, 3).join("; "))}</small>`
             : ""
         }
+        ${
+          bad.length
+            ? `<small style="color:var(--bad)">${bad.length} cop${bad.length === 1 ? "y" : "ies"} failed verification: ${esc(
+                names.slice(0, 5).join(", ")
+              )}${names.length > 5 ? `, and ${names.length - 5} more` : ""}</small>`
+            : ""
+        }
+        ${outcome.warnings.slice(0, 3).map((w) => `<small ${amber}>${esc(w)}</small>`).join("")}
+        ${outcome.warnings.length > 3 ? `<small ${amber}>and ${outcome.warnings.length - 3} more</small>` : ""}
+        ${
+          ended?.moved.length
+            ? `<small>${ended.moved.length} moved or removed since the copy, not checked</small>`
+            : ""
+        }
+        ${run && !ended ? `<small data-role="verifying">${verifyingText(run)}</small>` : ""}
       </div>
       ${
-        ok && !wasCopy
+        verified && !wasCopy
           ? `<button class="btn danger" data-done="delete">Delete from card</button>`
+          : ""
+      }
+      ${
+        bad.length && !wasCopy
+          ? `<button class="btn" data-done="again" title="Compares every file on the card with its copy in the folder again. A copy that differs is copied again under a numbered name (like IMG_0001-2.CR3); nothing is overwritten.">Copy again</button>`
           : ""
       }
       <button class="btn" data-done="copy">Make another copy</button>
@@ -1016,6 +1150,7 @@ function showDone(g, root, outcome, wasCopy) {
     </div>`;
   const q = (n) => slot.querySelector(`[data-done="${n}"]`);
   if (q("delete")) q("delete").onclick = () => confirmDelete(g);
+  if (q("again")) q("again").onclick = () => runImport(g, root, false, outcome.destination);
   q("copy").onclick = () => runImport(g, root, true);
   q("done").onclick = () => render();
 }
