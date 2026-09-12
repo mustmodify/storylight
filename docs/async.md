@@ -282,8 +282,9 @@ pause pipe was a stopgap for.
   never stalls an action and a callback may itself publish with no re-entrant
   deadlock.
 - **Producers.** Two kinds of traffic share the bus.
-  **Requests** (work that must happen, one receiver each, never dropped; the
-  sender may wait for the reply but the UI does not): the nine commands in
+  **Requests** (work that must happen, one receiver each, never dropped;
+  the UI does not wait for the reply, except for `pile.set` and `pile.reset`,
+  whose reply carries the groupings (CONTRIBUTING 6b)): the nine commands in
   `app/src-tauri/src/commands/mod.rs`, whose ids are the topics:
   `photo.flag.set`, `pile.set`, `pile.name.set`, `pile.order.set`, `pile.reset`,
   `pile.cover.set`, `develop.set`, `history.undo` and `history.redo`. Each
