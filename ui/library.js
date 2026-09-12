@@ -641,8 +641,12 @@ const samePath = (a, b) =>
   String(a || "").replace(/\\/g, "/").toLowerCase() === String(b || "").replace(/\\/g, "/").toLowerCase();
 
 // Piles changed by anything else — an undo or redo (Ctrl+Z), or Claude — reload
-// the open collection from the catalog (a cheap read, no clustering).
-if (window.Bus) window.Bus.on("pile.changed", async (p) => {
+// the open collection from the catalog (a cheap read, no clustering). A change
+// to a collection's piles is announced as the kinds that happened: pile.added,
+// pile.removed, pile.changed (a rename or a reorder is a pile.changed naming no
+// pile). This screen repaints the same for all three; the topics are listed
+// out, not a "pile." prefix, which would also hear the pile.set request.
+async function onPileFact(p) {
   if (!p || !openCollection || !samePath(p.path, openCollection.path)) return;
   if ((p.cause === "update" || p.cause === "order") && pileRequestsInFlight > 0) return;
   try {
@@ -653,7 +657,8 @@ if (window.Bus) window.Bus.on("pile.changed", async (p) => {
   } catch (e) {
     slog(`reload after pile change failed: ${e}`, "error");
   }
-});
+}
+if (window.Bus) for (const topic of ["pile.added", "pile.changed", "pile.removed"]) window.Bus.on(topic, onPileFact);
 
 // A cover change from anywhere (an undo, Claude) — keep the in-memory copies
 // in step; the tiles themselves refetch whenever Home / the library root open.

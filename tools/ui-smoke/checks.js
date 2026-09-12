@@ -2467,6 +2467,29 @@
       results.push({ name: "keymap from the registry (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
+    // --- a change to a collection's piles arrives as added / changed / removed
+    try {
+      const savedColl = openCollection, savedG = groupings;
+      const path = "E:/Photography/2026/Shoot";
+      openCollection = { path, name: "Shoot" };
+      const send = (topic, p) => window.__SL_EMIT("bus://message", { topic, origin: "backend", payload: p });
+      const opens = () => window.__SL_CALLS.filter((c) => c.cmd === "library_open").length;
+      for (const topic of ["pile.added", "pile.changed", "pile.removed"]) {
+        const n = opens();
+        send(topic, { path, by: "x", cause: "undo", uuids: ["u-1"] });
+        await new Promise((r) => setTimeout(r, 40));
+        ok(`${topic} reloads the open collection`, opens() === n + 1, `${opens() - n} reloads`);
+      }
+      const n = opens();
+      send("pile.added", { path: "E:/Photography/2026/Other", by: "x", cause: "undo", uuids: ["u-1"] });
+      await new Promise((r) => setTimeout(r, 40));
+      ok("a pile fact for another collection is ignored", opens() === n);
+      openCollection = savedColl;
+      groupings = savedG;
+    } catch (e) {
+      results.push({ name: "pile facts (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
     // --- requests settle on their reply message; nothing waits (TODO #169) --
     try {
       const n0 = window.__SL_CALLS.length;
