@@ -1,6 +1,6 @@
 # Command timing: when a command started, where its time went, in dev mode
 
-**Status:** v1.5 (2026-09-12; in-code stamp fields follow the table's shape, span.started_at / span.ended_at, no coined participles (review). v1.4: JW named N1–N10: the interval is a span, the UI span is ui_sync, the store is the dev store, the two bus facts are dropped for a channel and `timing_report`, tab label "Efficiency". v1.3: review: `initiated_at` is the drop or key
+**Status:** v1.6 (2026-09-12; JW, "go back to intent": a stamps row is one event, name + timestamp; spans and hops are pairs of events at analysis time. v1.5: review nit on field shapes. v1.4: JW named N1–N10: the interval is a span, the UI span is ui_sync, the store is the dev store, the two bus facts are dropped for a channel and `timing_report`, tab label "Efficiency". v1.3: review: `initiated_at` is the drop or key
 press, never a drag's start; B6 is landed, so the apply/read-back split is
 there to stamp. v1.2: JW's follow-ups: every span records a start and an end
 stamp in one format, hops are the gaps between spans, plain wall clock,
@@ -83,39 +83,60 @@ pub initiated_at: Option<f64>,
 - `Bus::request` fills it in when the sender left it empty (MCP, tests, Rust
   callers), so every request has one.
 
-### 3.2 Spans and hops: a start and an end stamp per span
+### 3.2 Events: one name, one stamp; spans and hops are pairs of events
 
-Each span records **two stamps, its start and its end**, in the format
-above. The hop between span x and span x+1 is `start(x+1) − end(x)`; the
-span's own time is `end(x) − start(x)`. Both are computed at analysis time
-(§3.5), never stored. `NULL` when a span did not happen.
+**The intent** (JW, 2026-09-12, "go back to intent"): when a command feels
+slow, know where the time went: waiting for the writer, doing the work,
+sitting in a queue, or painting. Everything here serves that, so the record
+is the simplest thing that does: **one row per event**, an event being a
+named moment in a command's life with its timestamp. A span (JW's word for
+a named interval of work) is the gap between two events of one command, a
+hop (the gap between two spans: bus transit, inbox wait, thread handoff) is
+the same thing between a span's end event and the next span's start event.
+Both are computed when the data is looked at (§3.5), never stored. A new
+event later is a new name, nothing else changes.
 
-| Span (in order) | Start stamp | End stamp | Who writes them |
-|---|---|---|---|
-| **send** | `initiated_at`: the key press, the drop, the tool call or the test began it (not a drag's start, §3.1) | `sent_at`: the request was handed to the bus (UI: `invoke("bus_request")` called; Rust: `Bus::request` entered) | the sender |
-| *hop: bus transit and inbox wait* | | | |
-| **receive** | `received_at`: the receiver thread pulled it from its inbox | `prepared_at`: parsed, `enabled` checked, about to run | the bus (`received_at`), `execute` (`prepared_at`) |
-| **writer wait** | `writer_requested_at`: `Catalog::writer()` called the first time | `writer_at`: the lock acquired | the catalog (thread-local slot while a command is open) |
-| **apply** | `writer_at` (shared: the change starts the moment the lock is held) | `applied_at`: the transaction committed (`execute`'s `apply_change`, #526 B6, landed 306baf3) | `execute` |
-| **read back** | `readback_started_at`: `reply()` entered | `readback_at`: the reply and facts are built (the pile snaps a `pile.set` returns) | `execute` |
-| **reply** | `handled_at`: the handler returned to the bus | `replied_at`: the `<topic>/done` or `/failed` reply delivered | the bus |
-| *hop: bridge to the UI* | | | |
-| **ui sync** | `ui_sync.started_at`: `settle()` saw the request's own reply | `ui_sync.ended_at`: the screen's handler for the reply or the fact returned | `ui/bus.js`, the screen |
-| **ui paint** | `ui_paint.started_at`: the `requestAnimationFrame` callback ran | `ui_paint.ended_at`: the frame after it (`requestAnimationFrame` twice, the second fires once the first frame is on screen) | the screen that sent it, via `Bus.timing.painted(id)` |
+| Event (in order) | Meaning | Who records it |
+|---|---|---|
+| `initiated` | the key press, the drop, the tool call or the test began the command (not a drag's start, §3.1) | the sender |
+| `sent` | the request was handed to the bus (UI: `invoke("bus_request")` called; Rust: `Bus::request` entered) | the sender |
+| `received` | the receiver thread pulled it from its inbox | the bus |
+| `prepared` | parsed, `enabled` checked, about to run | `execute` |
+| `writer_requested` | `Catalog::writer()` called for the first time | the catalog (thread-local slot while a command is open) |
+| `writer_acquired` | the lock held; the change starts | the catalog |
+| `applied` | the transaction committed (`execute`'s `apply_change`, #526 B6, landed 306baf3) | `execute` |
+| `readback_started` | `reply()` entered | `execute` |
+| `readback_done` | the reply and facts are built (the pile snaps a `pile.set` returns) | `execute` |
+| `handled` | the handler returned to the bus | the bus |
+| `replied` | the `<topic>/done` or `/failed` reply delivered | the bus |
+| `ui_received` | `settle()` saw the request's own reply | `ui/bus.js` |
+| `ui_synced` | the screen's handler for the reply or the fact returned: model updated, repaint requested, no pixels drawn | the screen |
+| `ui_paint_started` | the `requestAnimationFrame` callback ran | the screen, via `Bus.timing.painted(id)` |
+| `ui_painted` | the frame after it (`requestAnimationFrame` twice; the second fires once the first frame is on screen) | the screen, via `Bus.timing.painted(id)` |
+
+The spans the tab names from these pairs: **send** (`initiated`→`sent`),
+**receive** (`received`→`prepared`), **writer wait**
+(`writer_requested`→`writer_acquired`), **apply**
+(`writer_acquired`→`applied`), **readback** (`readback_started`→
+`readback_done`), **reply** (`handled`→`replied`), **ui_sync**
+(`ui_received`→`ui_synced`), **ui_paint** (`ui_paint_started`→
+`ui_painted`); the hops are `sent`→`received` (bus transit and inbox wait),
+`prepared`→`writer_requested`, `applied`→`readback_started`,
+`readback_done`→`handled`, `replied`→`ui_received` (the bridge to the UI),
+`ui_synced`→`ui_paint_started`. The three numbers JW asked about are the
+spans writer wait, apply and readback. An event that did not happen is
+simply absent.
 
 Plus per request: `ok` (`done` or `failed`) and `size`, an integer the
 handler may report (`ctx.size(n)`: photos flagged, pile members moved) so a
 graph can tell 3 photos from 300.
 
-Reading a row left to right tells the story JW asked for: this span ended
-here, the next started there, and the gap between them is the hop. The three
-numbers are the spans **writer wait**, **apply** and **read back**. The
-thread-local slot in the catalog crate keeps `catalog` free of any dependency
-on the bus or the app: `execute` calls `catalog::timing::begin()` before
-`run` and `catalog::timing::take()` after, and gets
-`{ writer_requested_at, writer_at }` (the first acquisition) back. Nothing is
-recorded when no slot is open (background chores on other threads pay one
-thread-local read).
+The thread-local slot in the catalog crate keeps `catalog` free of any
+dependency on the bus or the app: `execute` calls `catalog::timing::begin()`
+before `run` and `catalog::timing::take()` after, and gets the
+`writer_requested` and `writer_acquired` events (the first acquisition) back.
+Nothing is recorded when no slot is open (background chores on other threads
+pay one thread-local read).
 
 JW's word for one of these named intervals is **span** (N10, §8), and
 **hop** for the gap between two; the code, the tables and the tab use those
@@ -152,17 +173,17 @@ CREATE TABLE commands (
 );
 CREATE TABLE stamps (
   id TEXT NOT NULL REFERENCES commands(id),
-  span TEXT NOT NULL,         -- send | receive | writer_wait | apply | readback | reply | ui_sync | ui_paint
-  seq INTEGER NOT NULL,        -- the span's place in the order above, so hops pair up
-  started_at REAL,             -- same format as initiated_at
-  ended_at REAL,
-  PRIMARY KEY (id, span)
+  event TEXT NOT NULL,         -- initiated | sent | received | ... (§3.2), any name
+  at REAL NOT NULL,            -- same format as initiated_at
+  PRIMARY KEY (id, event)
 );
 CREATE INDEX commands_by_command ON commands(command, initiated_at);
 ```
 
-One row per span, start and end, in the one format: a new span later is a
-new `span` value, not a schema change. The dev store already has the
+**One row per event: its name and its timestamp**, tied to the command's
+id. That is the whole record (JW: "a 'stamps' entry is basically an event
+and its timestamp"). Spans and hops are pairs of events chosen at analysis
+time; a new event is a new name, not a schema change. The dev store already has the
 `<dev>` tab, the standalone server and the "every table shows in the tab"
 rule, so the two tables join it (the server's `overview` does not need to
 list them; the tab reads them through `dev_timings`, §3.5). Why not the
@@ -178,10 +199,10 @@ A new section (label N6) in `ui/devboard.js`, fed by one Tauri command
 `timing` module in the app; the store is the app's), for the chosen command
 and window:
 
-- **the table**: one line per **span** (`ended_at − started_at`) and one per
-  **hop** (`started_at(seq+1) − ended_at(seq)`), in order, plus **end to end**
-  (`ui_paint.ended_at − send.started_at`, or `reply.ended_at − …` when the
-  UI half is missing): count, median, p95, max, in ms. Percentiles by sorting
+- **the table**: one line per **span** and one per **hop** (each a pair of
+  events from the list in §3.2, the later minus the earlier), in order, plus
+  **end to end** (`ui_painted − initiated`, or `replied − initiated` when
+  the UI half is missing): count, median, p95, max, in ms. Percentiles by sorting
   the column (nearest-rank); at the sizes involved (≤ 100 k requests) that is
   instant. A negative gap is shown as it is (JW).
 - **the timeline**: x = `initiated_at`, y = the chosen span's ms, one dot per
@@ -218,8 +239,8 @@ shown; the dev checks in ui-smoke get one row for the section.
 | File | Change |
 |---|---|
 | `crates/bus/src/lib.rs` | `Message.initiated_at`; `bus::clock::now() -> f64` (wall clock, one helper so every stamp is made the same way); `Bus::request` stamps `sent_at` and fills a missing `initiated_at`; the receiver loop stamps `received_at`, `handled_at`, `replied_at` and hands every stamp the handler left in a per-request slot, plus `ok`, to a `Bus::on_timed(fn)` sink the app installs (a channel send; no fact) |
-| `crates/catalog/src/timing.rs` (new) | thread-local slot: `begin()`, `take() -> Option<(f64, f64)>` (`writer_requested_at`, `writer_at` of the first acquisition); `Catalog::writer()` stamps it when a slot is open; its own two-line wall-clock helper rather than a dependency on bus |
-| `app/src-tauri/src/commands/mod.rs` | `execute` stamps `prepared_at`, opens the slot, stamps `applied_at`, `readback_started_at`, `readback_at` (B6 split), reports `size`; passes the stamps to the bus's per-request slot |
+| `crates/catalog/src/timing.rs` (new) | thread-local slot: `begin()`, `take() -> Vec<(name, f64)>` (the `writer_requested` and `writer_acquired` events of the first acquisition); `Catalog::writer()` stamps it when a slot is open; its own two-line wall-clock helper rather than a dependency on bus |
+| `app/src-tauri/src/commands/mod.rs` | `execute` records `prepared`, opens the slot, records `applied`, `readback_started`, `readback_done` (B6 split), reports `size`; passes the stamps to the bus's per-request slot |
 | `app/src-tauri/src/bus_bridge.rs` | `bus_request` carries `initiated_at` and `sent_at` |
 | `app/src-tauri/src/timing.rs` (new) | the collector thread (the bus sink and the `timing_report` Tauri command feed it), the two dev-store tables, `dev_timings`, `dev_timings_clear`, `dev_timings_export` commands, retention |
 | `crates/devtools/src/lib.rs` | the `commands` and `stamps` tables in the store's schema (the standalone server creates them too, so one schema) |
@@ -233,10 +254,10 @@ shown; the dev checks in ui-smoke get one row for the section.
 ## 5. Tests (fail first)
 
 1. `a_request_carries_the_initiators_stamp_and_gets_one_if_it_had_none` (bus).
-2. `the_bus_stamps_received_handled_and_replied_per_request` (bus; a handler that sleeps 20 ms: `handled_at − received_at ≥ 0.020`, every stamp in the one format, `replied_at` present on `done` and on `failed`).
-3. `writer_wait_is_from_the_first_request_to_the_first_acquisition` (catalog; one thread holds the writer 50 ms, another's `writer_at − writer_requested_at ≥ 0.050`; a command that takes the lock twice reports the first pair only).
-4. `execute_stamps_applied_before_readback_after_b6` (app; a `Run::Ops` command with a slow `facts()` puts the time between `readback_started_at` and `readback_at`, not before `applied_at`).
-5. `the_collector_writes_one_commands_row_and_one_stamps_row_per_span_and_merges_the_ui_half_by_id` (app; one bus report and one `timing_report`, one request, eight span rows at most; the UI half arriving first or second).
+2. `the_bus_stamps_received_handled_and_replied_per_request` (bus; a handler that sleeps 20 ms: `handled − received ≥ 0.020`, every stamp in the one format, `replied_at` present on `done` and on `failed`).
+3. `writer_wait_is_from_the_first_request_to_the_first_acquisition` (catalog; one thread holds the writer 50 ms, another's `writer_acquired − writer_requested ≥ 0.050`; a command that takes the lock twice reports the first pair only).
+4. `execute_stamps_applied_before_readback_after_b6` (app; a `Run::Ops` command with a slow `facts()` puts the time between `readback_started` and `readback_done`, not before `applied`).
+5. `the_collector_writes_one_commands_row_and_one_stamps_row_per_event_and_merges_the_ui_half_by_id` (app; one bus report and one `timing_report`, one request, one row per event recorded; the UI half arriving first or second).
 6. `off_dev_mode_nothing_is_reported_or_written`.
 7. `dev_timings_returns_count_median_p95_max_per_span_hop_and_end_to_end` (known stamps → known gaps; nearest-rank p95 of 20 rows is the 19th; a hop is `start(seq+1) − end(seq)`; a negative gap is returned as it is).
 8. `requests_older_than_thirty_days_go_at_startup`.
@@ -280,7 +301,7 @@ Decided by JW on 2026-09-12 unless marked open.
 - **N2** the store: the dev store (JW; the separate `timings.sqlite` file dropped).
 - **N3** the UI's Tauri call for its stamps: `timing_report` (replaces the two bus facts, which JW asked about and nobody listened for).
 - **N4** retired (was the UI's fact).
-- **N5** the tables: `commands` + `stamps`.
+- **N5** the tables: `commands` + `stamps`; a stamps row is one event (name + timestamp), per JW's "go back to intent" (2026-09-12): the simplest record that answers "where did the time go".
 - **N6** the `<dev>` tab section label: "Efficiency" (JW).
 - **N7** the Tauri command: `dev_timings`.
 - **N8** the JS hook: `Bus.timing.painted(id)`.
