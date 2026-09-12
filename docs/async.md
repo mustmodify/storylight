@@ -246,7 +246,7 @@ interface, in `app/src-tauri/src/tasks.rs`:
   (the old `THUMB_GEN_SEM`, now named by its resource).
 
 `Resource`/`Class` are recorded on every task and shown in the panel, and
-`run_job` also feeds them to the throttle (`tasks::throttle_for`, built with the
+`run_job` also feeds them to the throttle (`tasks::throttle_for_job`, built with the
 bus — see "Throttling" below) with no call-site changes. What is
 deliberately **not** here yet (the scheduler pass — design §7, `TODO.md`
 #45–#46, held until a real collection cycle): the AIMD cap and per-resource
@@ -308,7 +308,7 @@ pause pipe was a stopgap for.
   of "what's happening" without flooding. It also parks the latest sample behind
   `health::latest()`, the cheap read the throttle uses.
 - **Throttling.** `tasks::run_job` now passes every **chore** through
-  a per-resource throttle (`tasks::throttle_for`) before its work runs; **actions**
+  a per-resource throttle (`tasks::throttle_for_job`) before its work runs; **actions**
   skip it (principle 3 over principle 2). The throttle reads the score for the
   resource the chore needs — `min(that resource, memory)`, unknowns excluded
   (review O1/O5) — and runs at teal/green/yellow, **trickles** at orange (brief
