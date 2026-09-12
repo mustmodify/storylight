@@ -6,6 +6,7 @@
 
 mod applog;
 mod bus_bridge;
+mod decodes;
 mod devtools;
 mod health;
 mod mcp;
@@ -158,11 +159,13 @@ fn decode_guarded(path: &str, profile: Option<&str>) -> Result<storylight_pipeli
     let p = PathBuf::from(path);
     let decode = || -> anyhow::Result<Decoded> {
         if decodes_as_raw(&p) {
-            Viewport::decode_raw(&p, profile).map(|d| Decoded::Raw(std::sync::Arc::new(d)))
+            Viewport::decode_raw(&p, profile, &storylight_pipeline::CancelFlag::default(), true)
+                .map(|d| Decoded::Raw(std::sync::Arc::new(d)))
         } else if storylight_ingest::is_raw_path(&p) {
             anyhow::bail!("unrecognizable or corrupt raw header: {}", p.display())
         } else {
-            Viewport::decode_rgb_image(&p, storylight_ingest::orientation_of(&p), render::max_texture_side())
+            let never = storylight_pipeline::CancelFlag::default();
+            Viewport::decode_rgb_image(&p, storylight_ingest::orientation_of(&p), render::max_texture_side(), &never)
                 .map(|d| Decoded::Image(std::sync::Arc::new(d)))
         }
     };
