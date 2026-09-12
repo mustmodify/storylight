@@ -155,11 +155,20 @@ function renderDevBoard() {
     )
     .join("");
 
+  const questions = (d.questions || [])
+    .map(
+      (q) => `<details class="dev-todo" data-question="${Number(q.id)}"${q.status === "open" ? " open" : ""}>
+        <summary><span class="dev-st">${esc(q.status)}</span> ${Number(q.id)} <small>${esc(q.kind)}${q.todo_id == null ? "" : ` #${Number(q.todo_id)}`}</small> ${esc(q.text)}</summary>
+        <pre>${esc(q.text)}${q.recommendation ? `\n\nRecommendation: ${esc(q.recommendation)}` : ""}${q.answer == null ? "" : `\n\nAnswer (${esc(q.answered_by || "-")}, ${esc(q.answered || "-")}): ${esc(q.answer)}`}\n\nAsked by ${esc(q.asked_by)}, ${esc(q.at)}</pre></details>`
+    )
+    .join("");
+
   const sections = (d.sections || [])
     .map((x) => `<details class="dev-todo" data-section="${esc(x.name)}"><summary>${esc(x.name)}</summary><pre>${esc(x.note)}</pre></details>`)
     .join("");
 
   body.innerHTML =
+    devSection("Questions for JW", (d.questions || []).length, questions || `<p class="dev-empty">None.</p>`) +
     devSection("Status updates", (d.status || []).length, `<ul class="dev-posts">${posts}</ul>`) +
     devSection(`Todos (${devBoard.status})`, (d.todos || []).length, todos || `<p class="dev-empty">None.</p>`) +
     devSection(

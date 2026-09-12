@@ -159,6 +159,10 @@ CANNED.dev_overview = {
   claims: [{ id: 3, todo_id: 8, agent: "A", branch: "wt/a", worktree: "C:/wt/a", state: "active", at: "2026-10-09 09:00", ended: null, title: "Eight" }],
   leases: [{ id: 2, agent: "A", worktree: "C:/wt/a", command: "cargo test", estimate_min: 5, state: "holding", at: "x", expires: "y", ended: null, lapsed: true }],
   schema_claims: [{ number: 15, agent: "A", todo_id: null, state: "claimed", at: "x" }],
+  questions: [
+    { id: 34, kind: "decide", todo_id: 535, text: "Q <img src=x onerror=window.__XSS=1>", recommendation: "rec <b>", status: "open", answer: null, asked_by: "A", answered_by: null, at: "x", answered: null },
+    { id: 32, kind: "decide", todo_id: null, text: "Answered one", recommendation: null, status: "answered", answer: "yes", asked_by: "A", answered_by: "JW", at: "x", answered: "y" },
+  ],
   sections: [{ name: "Sec <b>one</b>", note: "note <img src=x onerror=window.__XSS=1>" }],
   schema_version: 14,
   max_builds: 1,

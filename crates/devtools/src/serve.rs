@@ -110,7 +110,7 @@ mod tests {
     #[test]
     fn every_tool_name_is_noun_first_and_verb_last() {
         let names: Vec<String> = tools().as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap().to_string()).collect();
-        assert_eq!(names.len(), 14, "{names:?}");
+        assert_eq!(names.len(), 17, "{names:?}");
         let bad: Vec<&String> = names.iter().filter(|n| !is_tool_name_shape(n)).collect();
         assert!(bad.is_empty(), "tool names must match ^[a-z]+(_[a-z]+)*_(add|set|list)$: {bad:?}");
         let mut seen = std::collections::HashSet::new();

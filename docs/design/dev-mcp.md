@@ -86,7 +86,12 @@ separate `crates/dev-mcp` would only add a manifest. Recommendation: one crate, 
 `mcp__storylight-dev__todo_list` etc. (today `mcp__storylight__todo_list`). JW (2026-09-06,
 "yes consistency") then named the 14 tools noun first, verb last, with no `dev_` prefix:
 `todo_list` / `todo_add` / `todo_set`, `claim_add` / `claim_set` / `claim_list`, `status_add` /
-`status_list`, `build_lease_add` / `_set` / `_list`, `schema_claim_add` / `_set` / `_list`.
+`status_list`, `build_lease_add` / `_set` / `_list`, `schema_claim_add` / `_set` / `_list`. Three more
+came with #569 (2026-09-12), JW's open questions as rows instead of prose in todo #537:
+`question_add` / `_list` / `_set`. The answer is recorded with `question_set` (the verb list allows only
+add, set and list, 2026-09-06): `{id, answer, by?}`; a second answer is refused unless `reopen: true`.
+Numbers are `AUTOINCREMENT`, so a dropped question's number is never reused; the table was seeded
+once from #537's items, keeping their numbers (`crates/devtools/seed/questions-2026-09-12.json`).
 The old `dev_` names stop working; the client-side prefix changes too. **Every running Claude session must restart once** to see the new server (Claude Code
 does not hot-add servers).
 
@@ -155,7 +160,7 @@ Written before the code, shown failing:
 1. **Crate**: `resolve_repo_finds_main_store_from_a_worktree` (a temp git repo with a worktree:
    a call from the worktree and from main read the same file). Fails: no crate.
 2. **Server protocol** (`tests/server.rs`, spawns the built bin, no app, no catalog): `initialize`
-   returns the tool capability; `tools/list` names all 14 dev tools; `todo_add` then
+   returns the tool capability; `tools/list` names all 17 dev tools (14 at the start; #569 added three); `todo_add` then
    `todo_list` returns the todo; a call with a cwd outside any repo returns the `--repo`
    error; EOF on stdin exits 0. Fails: no binary.
 3. **Two processes claim at once**: N=8 server processes, each `claim_add` on the same
