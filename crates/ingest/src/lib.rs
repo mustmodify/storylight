@@ -334,10 +334,13 @@ pub fn merge_groups(groups: Vec<Group>, keys: &[String], volume_id: &str) -> Vec
 
 // ---------------------------------------------------------------- thumbnails
 
-/// Extract an embedded thumbnail as JPEG bytes. Uses the camera's own thumbnail
-/// (fast, and correctly rendered) rather than decoding the raw. The long edge is
-/// at most `max_px`: a smaller preview is returned at its own size, never
-/// enlarged.
+/// A thumbnail as JPEG bytes, shrunk from a JPEG the camera embedded in the raw
+/// (correctly rendered, and nothing is demosaiced). A CR3 asked for at most
+/// [`CR3_PRVW_PX`] reads its ~1620 x 1080 PRVW JPEG ([`cr3_prvw_jpeg`]); every
+/// other raw and size, and a CR3 whose PRVW is missing or won't decode, reads
+/// rawler's choice, which for a CR3 is the full-size (~45 MP) preview. A
+/// JPEG/PNG/TIFF is the image itself. The long edge is at most `max_px`: a
+/// smaller source is returned at its own size, never enlarged.
 ///
 /// `rawler` has been seen to PANIC (not return `Err`) on a raw file with
 /// unusual embedded-thumbnail metadata (`index out of bounds` deep in its DNG
@@ -423,15 +426,105 @@ fn thumbnail_jpeg_inner(path: &str, max_px: u32) -> Result<Vec<u8>> {
         if !looks_like_raw(p) {
             anyhow::bail!("unrecognizable or corrupt raw header (refusing to decode {path})");
         }
-        rawler::analyze::extract_thumbnail_pixels(p, &Default::default())
-            .map_err(|e| anyhow::anyhow!("thumbnail failed: {e:?}"))?
-            .into_rgb8()
+        let prvw = if ext == "cr3" && max_px <= CR3_PRVW_PX { cr3_prvw_rgb(p, max_px) } else { None };
+        match prvw {
+            Some(rgb) => rgb,
+            None => rawler::analyze::extract_thumbnail_pixels(p, &Default::default())
+                .map_err(|e| anyhow::anyhow!("thumbnail failed: {e:?}"))?
+                .into_rgb8(),
+        }
     } else if IMG_EXTS.contains(&ext.as_str()) {
         image::open(p)?.to_rgb8()
     } else {
         anyhow::bail!("no thumbnail available for .{ext}");
     };
     thumbnail_jpeg_from_rgb(path, rgb, max_px)
+}
+
+/// The long edge of the JPEG in a CR3's PRVW box (1620 x 1080 on an R5).
+const CR3_PRVW_PX: u32 = 1620;
+
+/// The uuid of the top-level CR3 box that holds the PRVW box.
+const CR3_PREVIEW_UUID: [u8; 16] = [0xea, 0xf4, 0x2b, 0x5e, 0x1c, 0x98, 0x4b, 0x88, 0xb9, 0xfb, 0xb7, 0xdc, 0x40, 0x6e, 0x4d, 0x16];
+
+/// A CR3's PRVW JPEG decoded (unrotated), when it is there, decodes, and has a
+/// long edge of at least `max_px`; otherwise `None`, and the caller reads the
+/// full-size preview instead.
+fn cr3_prvw_rgb(p: &Path, max_px: u32) -> Option<image::RgbImage> {
+    let jpeg = cr3_prvw_jpeg(p).ok()??;
+    let rgb = image::load_from_memory_with_format(&jpeg, image::ImageFormat::Jpeg).ok()?.into_rgb8();
+    (rgb.width().max(rgb.height()) >= max_px).then_some(rgb)
+}
+
+/// The JPEG bytes of a CR3's PRVW box: `uuid eaf42b5e-...` at the top level of
+/// the file, then 8 bytes, then `PRVW`, whose body is 16 bytes (width and
+/// height at 6 and 8, the JPEG's length at 12, big-endian) and the JPEG.
+/// Reads box headers only and seeks past everything else (the 45 MB `mdat`
+/// included). `Ok(None)` when the file has no such box. Every size is checked
+/// against the box holding it, and the outermost against the file's length,
+/// so a corrupt file is an `Err`, never a read past the end or an allocation
+/// larger than the file.
+fn cr3_prvw_jpeg(p: &Path) -> Result<Option<Vec<u8>>> {
+    use std::io::Read;
+    let mut f = fs::File::open(p)?;
+    let len = f.metadata()?.len();
+    let mut at = 0;
+    while let Some((kind, body, end)) = bmff_box_at(&mut f, at, len)? {
+        if &kind == b"uuid" && end - body >= 16 {
+            let mut id = [0u8; 16];
+            f.read_exact(&mut id)?;
+            if id == CR3_PREVIEW_UUID {
+                let mut inner = body + 16 + 8;
+                while let Some((kind, body, next)) = bmff_box_at(&mut f, inner, end)? {
+                    if &kind == b"PRVW" {
+                        let mut head = [0u8; 16];
+                        anyhow::ensure!(next - body >= 16, "PRVW box too short for its header");
+                        f.read_exact(&mut head)?;
+                        let size = u32::from_be_bytes([head[12], head[13], head[14], head[15]]) as u64;
+                        anyhow::ensure!(size <= next - body - 16, "PRVW JPEG length {size} runs past its box");
+                        let mut jpeg = vec![0u8; size as usize];
+                        f.read_exact(&mut jpeg)?;
+                        anyhow::ensure!(jpeg.starts_with(&[0xFF, 0xD8]), "PRVW holds no JPEG");
+                        return Ok(Some(jpeg));
+                    }
+                    inner = next;
+                }
+                return Ok(None);
+            }
+        }
+        at = end;
+    }
+    Ok(None)
+}
+
+/// The ISO-BMFF box header at `at`, in a parent that ends at `end`: its type,
+/// where its body starts, and where it ends. The file is left at the body.
+/// `Ok(None)` when no header fits before `end`; `Err` for a box that runs past
+/// its parent.
+fn bmff_box_at(f: &mut fs::File, at: u64, end: u64) -> Result<Option<([u8; 4], u64, u64)>> {
+    use std::io::{Read, Seek, SeekFrom};
+    if end.saturating_sub(at) < 8 {
+        return Ok(None);
+    }
+    f.seek(SeekFrom::Start(at))?;
+    let mut h = [0u8; 8];
+    f.read_exact(&mut h)?;
+    let kind = [h[4], h[5], h[6], h[7]];
+    let (size, body) = match u32::from_be_bytes([h[0], h[1], h[2], h[3]]) {
+        0 => (end - at, at + 8),
+        1 => {
+            let mut big = [0u8; 8];
+            f.read_exact(&mut big)?;
+            (u64::from_be_bytes(big), at + 16)
+        }
+        n => (n as u64, at + 8),
+    };
+    anyhow::ensure!(
+        size >= body - at && size <= end - at,
+        "box {} at {at} (size {size}) runs past its parent",
+        String::from_utf8_lossy(&kind)
+    );
+    Ok(Some((kind, body, at + size)))
 }
 
 /// The thumbnail JPEG for `path`, made from its already-decoded (unrotated)
@@ -1950,6 +2043,140 @@ mod thumb_size_tests {
         assert_eq!(size(300, 200, 2048), (200, 300), "a small source is turned, not enlarged");
         assert_eq!(size(1200, 500, 600), (250, 600), "a large source is shrunk, then turned");
         let _ = fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod cr3_prvw_tests {
+    use super::*;
+    use crate::copycheck::sample::bmff_box;
+
+    fn scratch(tag: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("sl-prvw-{tag}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    fn jpeg(w: u32, h: u32) -> Vec<u8> {
+        let mut out = Vec::new();
+        image::DynamicImage::ImageRgb8(image::RgbImage::from_fn(w, h, |x, y| image::Rgb([(x % 256) as u8, (y % 256) as u8, 128])))
+            .write_to(&mut std::io::Cursor::new(&mut out), image::ImageFormat::Jpeg)
+            .unwrap();
+        out
+    }
+
+    /// `uuid` box with id `id` and `body`.
+    fn uuid_box(id: &[u8; 16], body: &[u8]) -> Vec<u8> {
+        bmff_box(b"uuid", &[id.as_slice(), body].concat())
+    }
+
+    /// The PRVW box as an R5 writes it: 16 bytes (width, height and the JPEG's
+    /// length among them), then `jpeg`, claiming `claimed` bytes of JPEG.
+    fn prvw_box(w: u16, h: u16, jpeg: &[u8], claimed: u32) -> Vec<u8> {
+        let mut head = vec![0, 0, 0, 0, 0, 1];
+        head.extend_from_slice(&w.to_be_bytes());
+        head.extend_from_slice(&h.to_be_bytes());
+        head.extend_from_slice(&[0, 2]);
+        head.extend_from_slice(&claimed.to_be_bytes());
+        bmff_box(b"PRVW", &[head, jpeg.to_vec()].concat())
+    }
+
+    /// A CR3 laid out like an R5's: ftyp, moov (with Canon's metadata uuid),
+    /// the XMP uuid, the preview uuid holding `prvw`, then mdat.
+    fn cr3_with(prvw: &[u8]) -> Vec<u8> {
+        let canon_meta = [0x85, 0xc0, 0xb6, 0x87, 0x82, 0x0f, 0x11, 0xe0, 0x81, 0x11, 0xf4, 0xce, 0x46, 0x2b, 0x6a, 0x48];
+        let xmp = [0xbe, 0x7a, 0xcf, 0xcb, 0x97, 0xa9, 0x42, 0xe8, 0x9c, 0x71, 0x99, 0x94, 0x91, 0xe3, 0xaf, 0xac];
+        [
+            bmff_box(b"ftyp", b"crx \0\0\0\x01crx isom"),
+            bmff_box(b"moov", &uuid_box(&canon_meta, &bmff_box(b"THMB", &jpeg(16, 12)))),
+            uuid_box(&xmp, b"<x:xmpmeta/>"),
+            uuid_box(&CR3_PREVIEW_UUID, &[vec![0, 0, 0, 0, 0, 0, 0, 1], prvw.to_vec()].concat()),
+            bmff_box(b"mdat", &[0x55; 4096]),
+        ]
+        .concat()
+    }
+
+    /// The PRVW JPEG is found past the boxes before it and returned byte for
+    /// byte; `thumbnail_jpeg` shrinks it for a size it covers (the fake file
+    /// has nothing rawler can read, so a thumbnail at all means PRVW was
+    /// used), and falls back to rawler (here an error) for a size it doesn't.
+    #[test]
+    fn the_prvw_jpeg_makes_a_cr3s_thumbnail() {
+        let dir = scratch("read");
+        let big = jpeg(400, 300);
+        let file = dir.join("IMG_0001.CR3");
+        fs::write(&file, cr3_with(&prvw_box(400, 300, &big, big.len() as u32))).unwrap();
+        assert_eq!(cr3_prvw_jpeg(&file).unwrap(), Some(big.clone()), "the PRVW JPEG, exactly");
+
+        let path = file.to_string_lossy();
+        let thumb = image::load_from_memory(&thumbnail_jpeg(&path, 320).unwrap()).unwrap();
+        assert_eq!((thumb.width(), thumb.height()), (320, 240), "shrunk from the PRVW JPEG");
+        assert!(thumbnail_jpeg(&path, 2000).is_err(), "a size over the PRVW's long edge reads the full preview");
+        assert!(thumbnail_jpeg(&path, 401).is_err(), "so does one the PRVW turns out too small for");
+
+        let none = dir.join("IMG_0002.CR3");
+        fs::write(&none, copycheck::sample::file("cr3", b"pixels")).unwrap();
+        assert_eq!(cr3_prvw_jpeg(&none).unwrap(), None, "a CR3 with no preview box");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// A file cut short anywhere, or with a length that lies, is an error or
+    /// no preview: never a panic, never a JPEG, and never an allocation the
+    /// size the file claims.
+    #[test]
+    fn a_cut_short_or_lying_cr3_is_an_error_not_a_panic() {
+        let dir = scratch("broken");
+        let small = jpeg(40, 30);
+        let good = cr3_with(&prvw_box(40, 30, &small, small.len() as u32));
+        let file = dir.join("IMG_0001.CR3");
+        let jpeg_ends = good.len() - (8 + 4096);
+        for cut in 0..good.len() {
+            fs::write(&file, &good[..cut]).unwrap();
+            match cr3_prvw_jpeg(&file) {
+                Ok(Some(j)) => assert!(cut >= jpeg_ends && j == small, "cut at {cut} of {}: a JPEG only once it is all there", good.len()),
+                Ok(None) | Err(_) => assert!(cut < jpeg_ends, "cut at {cut}: the whole PRVW is there, yet no JPEG"),
+            }
+        }
+        let mut huge_box = good.clone();
+        huge_box.splice(24..24, [0xFF, 0xFF, 0xFF, 0xF0, b'f', b'r', b'e', b'e']);
+        for (why, bytes) in [
+            ("a JPEG length past its box", cr3_with(&prvw_box(40, 30, &small, u32::MAX - 16))),
+            ("a box size past the file, before the preview", huge_box),
+            ("no JPEG in the box", cr3_with(&prvw_box(40, 30, &[0u8; 64], 64))),
+        ] {
+            fs::write(&file, &bytes).unwrap();
+            assert!(cr3_prvw_jpeg(&file).is_err(), "{why}");
+        }
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// On real CR3s (`STORYLIGHT_TEST_RAW`, then crates/pipeline/live-tests):
+    /// the PRVW JPEG decodes with a long edge of at most 1620, and the 320 px
+    /// thumbnail made from it has the size and orientation the full-size
+    /// preview gave. SKIP without one. Set `STORYLIGHT_TEST_RAW` to a portrait
+    /// frame to check the turn.
+    #[test]
+    fn a_real_cr3s_thumbnail_keeps_its_shape() {
+        let live = Path::new(env!("CARGO_MANIFEST_DIR")).join("../pipeline/live-tests");
+        let mut raws: Vec<PathBuf> = std::env::var_os("STORYLIGHT_TEST_RAW").map(PathBuf::from).into_iter().collect();
+        raws.extend(fs::read_dir(live).into_iter().flatten().flatten().map(|e| e.path()));
+        raws.retain(|p| p.is_file() && ext_of(p).as_deref() == Some("cr3"));
+        if raws.is_empty() {
+            eprintln!("SKIP: no CR3 (set STORYLIGHT_TEST_RAW to one, or put one in crates/pipeline/live-tests)");
+            return;
+        }
+        for p in &raws {
+            let prvw = image::load_from_memory(&cr3_prvw_jpeg(p).unwrap().expect("an R5 CR3 has a PRVW box")).unwrap();
+            let long = prvw.width().max(prvw.height());
+            assert!((320..=CR3_PRVW_PX).contains(&long), "{}: PRVW long edge {long}", p.display());
+
+            let path = p.to_string_lossy();
+            let size = |j: &[u8]| image::load_from_memory(j).map(|i| (i.width(), i.height())).unwrap();
+            let full = rawler::analyze::extract_thumbnail_pixels(p, &Default::default()).unwrap().into_rgb8();
+            let before = size(&thumbnail_jpeg_from_rgb(&path, full, 320).unwrap());
+            assert_eq!(size(&thumbnail_jpeg(&path, 320).unwrap()), before, "{}: the same size and turn", p.display());
+        }
     }
 }
 
