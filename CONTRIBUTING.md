@@ -83,8 +83,11 @@ first build is just cold.
 - **Our own tooling obeys principle 2 too.** JW is using this machine while we
   build. On 2026-08-23 a session copied the main `target/` (gigabytes) into a
   new worktree while other work was running, and JW reported the computer had
-  locked up (the second time that day). Build with limited parallelism
-  (`cargo build -j 2`, or `CARGO_BUILD_JOBS=2`), hold a build lease while any
+  locked up (the second time that day). Build with limited parallelism:
+  `.cargo/config.toml` sets `jobs = 2` for every cargo in every worktree (#278,
+  2026-09-12), so a plain `cargo build` is already `-j 2`; the explicit `-j 2`
+  in the commands here is harmless and stays (a `-j N` or `CARGO_BUILD_JOBS`
+  overrides the setting, so don't raise it). Hold a build lease while any
   cargo command runs (**two leases may hold at once** since 2026-09-12, JW:
   "let's shoot for 2 and see how that affects the machine", **but never two
   cold builds**: say `cold: true` on the lease when the worktree is new or
