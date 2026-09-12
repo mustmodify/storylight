@@ -1,6 +1,6 @@
 # Commands and Ops: one list of actions, one vocabulary of changes, undo by inverse
 
-**Status:** v1.9 (2026-09-06; v1.8 plus the query tools renamed to the convention and three verbs added), planner, for the
+**Status:** v1.10 (2026-09-06; v1.9 with rank as a property: stack_rank_get; verbs search and render), planner, for the
 Code Reviewer and then a builder. JW decided to do this on 2026-09-05 ("love it. Let's do it") after the LightCraft
 comparison (@docs/design/lightcraft-comparison.md §12). Whatever UI comes
 later (a palette, a menu) reads the registry as it is; nothing here is
@@ -229,13 +229,13 @@ reads as namespaces to an agent. Verb-first (our MCP `update_pile`,
 `create_pile`) scatters them.
 
 The verb list is fixed and grows only by editing it: **`set add remove open
-close toggle select undo redo reset list get run search rank render`**
-(the last three added 2026-09-06 for the query tools, §3.4). No `rename`, `clear`,
+close toggle select undo redo reset list get run search render`**
+(the last two added 2026-09-06 for the query tools, §3.4). No `rename`, `clear`,
 `move`, `pin`: those are `.set` on a property. No two-word verbs
 (`holdView` → `view.hold`), no camelCase, no plurals.
 
 Enforced by a test: every `COMMANDS` id matches
-`^[a-z]+(\.[a-z]+)*\.(set|add|remove|open|close|toggle|select|undo|redo|reset|list|get|run|search|rank|render)$`;
+`^[a-z]+(\.[a-z]+)*\.(set|add|remove|open|close|toggle|select|undo|redo|reset|list|get|run|search|render)$`;
 exceptions live in one `NAMING_EXCEPTIONS` allowlist with a comment each,
 capped at 2 entries (the 2%). None are expected today.
 
@@ -385,14 +385,15 @@ not registry rows (nothing needs them there yet).
 | `get_frame_analysis` | `frame_analysis_get` |
 | `current_screen_type` | `screen_get` |
 | `search_by_tag` | `photo_search` |
-| `rank_stack` | `stack_rank` |
+| `rank_stack` | `stack_rank_get` |
 | `render_frames` | `frame_render` |
 
-The last three need verbs the §3.3a list lacks. Rather than three
-exceptions, **`search`, `rank` and `render` join the verb list** as query
-and job verbs (they will recur: `collection_search`, `pile_rank`); the
-exception list stays empty. The by-the-book alternatives `stack_rank_get`
-and `frame_render_run` were judged messy (JW's word for when to deviate).
+`search` and `render` are verbs the §3.3a list lacked (you search photos,
+you render frames); **they join the verb list** rather than being
+exceptions, and will recur (`collection_search`). `rank` does not: a stack
+*has* a rank, so it is a property and the tool reads it — `stack_rank_get`,
+noun-property-verb like `pile.cover.set` (JW, 2026-09-06: "rank sounds like
+a sub-resource"). The exception list stays empty.
 The skill docs, `docs/building-mcp-tools.md`, the ui-smoke/MCP tests and
 `mcp.rs`'s `match name` are updated together; no old name survives as an
 alias.
