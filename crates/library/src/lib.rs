@@ -437,10 +437,12 @@ impl Drop for ScanRunning {
     }
 }
 
-/// What the app hands an analysis pass to run around each frame: `before` is
-/// called ahead of every frame (the health throttle, #381: a pass admitted at green
+/// What the app hands an analysis pass to run around each frame: `total` is
+/// called once with how many frames the pass will visit (the denominator, #223;
+/// the pass counts them itself, so the caller never walks the folder), `before`
+/// ahead of every frame (the health throttle, #381: a pass admitted at green
 /// parks when the machine goes red) and `after` with the number of frames done
-/// so far (task progress, #223). The library knows nothing of either.
+/// so far (task progress, #223). The library knows nothing of any of them.
 ///
 /// `before` runs on a worker thread of the pass's pool and may sleep.
 /// [`chore_pool`] workers are safe to park (nothing waits on them but the chore
@@ -448,13 +450,14 @@ impl Drop for ScanRunning {
 /// uses, so it is given no throttle.
 #[derive(Clone, Copy)]
 pub struct FrameHooks<'a> {
+    pub total: &'a (dyn Fn(usize) + Sync),
     pub before: &'a (dyn Fn() + Sync),
     pub after: &'a (dyn Fn(usize) + Sync),
 }
 
 impl FrameHooks<'static> {
     /// No throttle, no progress.
-    pub const NONE: FrameHooks<'static> = FrameHooks { before: &|| {}, after: &|_| {} };
+    pub const NONE: FrameHooks<'static> = FrameHooks { total: &|_| {}, before: &|| {}, after: &|_| {} };
 }
 
 /// The media files directly under `dir`, minus those whose canonical path is in
@@ -470,9 +473,8 @@ fn media_under(dir: &str, skip: &std::collections::HashSet<String>) -> Vec<PathB
         .collect()
 }
 
-/// How many frames a pass over `dir` would visit with this `skip`: the
-/// denominator for its task's progress.
-pub fn media_count_under(dir: &str, skip: &std::collections::HashSet<String>) -> usize {
+#[cfg(test)]
+fn media_count_under(dir: &str, skip: &std::collections::HashSet<String>) -> usize {
     media_under(dir, skip).len()
 }
 
@@ -702,17 +704,20 @@ pub fn read_exif_under(
     dir: &str,
     skip: &std::collections::HashSet<String>,
 ) -> Vec<(String, storylight_ingest::capture::ExifFacts)> {
-    read_exif_under_with(dir, skip, &|_| {})
+    read_exif_under_with(dir, skip, &|_| {}, &|_| {})
 }
 
-/// As [`read_exif_under`], calling `after` with the number of frames read so
-/// far. No health throttle: this pass runs on [`index_pool`] (see [`FrameHooks`]).
+/// As [`read_exif_under`], calling `total` once with how many frames it will
+/// read and `after` with the number read so far. No health throttle: this pass
+/// runs on [`index_pool`] (see [`FrameHooks`]).
 pub fn read_exif_under_with(
     dir: &str,
     skip: &std::collections::HashSet<String>,
+    total: &(dyn Fn(usize) + Sync),
     after: &(dyn Fn(usize) + Sync),
 ) -> Vec<(String, storylight_ingest::capture::ExifFacts)> {
     let todo = media_under(dir, skip);
+    total(todo.len());
     if todo.is_empty() {
         return Vec::new();
     }
@@ -1280,6 +1285,7 @@ pub fn image_stats_under_with(
     hooks: &FrameHooks,
 ) -> Vec<(String, ImageStats)> {
     let todo = media_under(dir, skip);
+    (hooks.total)(todo.len());
     if todo.is_empty() {
         return Vec::new();
     }
@@ -1313,6 +1319,7 @@ pub fn analyse_folder(dir: &str) -> usize {
 /// As [`analyse_folder`], running `hooks` around each frame.
 pub fn analyse_folder_with(dir: &str, hooks: &FrameHooks) -> usize {
     let paths = media_under(dir, &Default::default());
+    (hooks.total)(paths.len());
     let want = analysis::Want { sharp: true, stats: true, blown: true, subjects: true };
     let done = std::sync::atomic::AtomicUsize::new(0);
     let _chore = ChoreRunning::start();
@@ -1786,6 +1793,7 @@ pub fn collection_quality_in_piles(
 ) -> std::collections::BTreeMap<String, FrameQuality> {
     use std::sync::atomic::Ordering::Relaxed;
     let paths = media_under(dir, &Default::default());
+    (hooks.total)(paths.len());
     let done = std::sync::atomic::AtomicUsize::new(0);
 
     let _chore = ChoreRunning::start();
@@ -1936,19 +1944,25 @@ mod frame_hook_tests {
         let one: std::collections::HashSet<String> = [storylight_ingest::pathkey::key_from_path(&Path::new(&dir).join("b.jpg"))].into();
         assert_eq!(media_count_under(&dir, &one), 2, "the incremental skip is honoured");
 
-        let (before, last) = (AtomicUsize::new(0), AtomicUsize::new(0));
+        let (before, last, counted) = (AtomicUsize::new(0), AtomicUsize::new(0), AtomicUsize::new(0));
+        let t = |n: usize| {
+            counted.store(n, SeqCst);
+        };
         let b = || {
             before.fetch_add(1, SeqCst);
         };
         let a = |n: usize| {
             last.fetch_max(n, SeqCst);
         };
-        let hooks = FrameHooks { before: &b, after: &a };
+        let hooks = FrameHooks { total: &t, before: &b, after: &a };
         let reset = || {
             before.store(0, SeqCst);
             last.store(0, SeqCst);
+            counted.store(0, SeqCst);
         };
-        let seen = |pass: &str| assert_eq!((before.load(SeqCst), last.load(SeqCst)), (3, 3), "{pass}: throttle before each frame, progress to 3 of 3");
+        let seen = |pass: &str| {
+            assert_eq!((counted.load(SeqCst), before.load(SeqCst), last.load(SeqCst)), (3, 3, 3), "{pass}: counted 3, throttle before each frame, progress to 3 of 3")
+        };
 
         assert_eq!(image_stats_under_with(&dir, &none, &hooks).len(), 3);
         seen("stats");
@@ -1959,7 +1973,7 @@ mod frame_hook_tests {
         assert_eq!(analyse_folder_with(&dir, &hooks), 3);
         seen("analysis");
         reset();
-        read_exif_under_with(&dir, &none, &a);
-        assert_eq!((before.load(SeqCst), last.load(SeqCst)), (0, 3), "exif: progress only, no throttle on the shared index pool");
+        read_exif_under_with(&dir, &none, &t, &a);
+        assert_eq!((counted.load(SeqCst), before.load(SeqCst), last.load(SeqCst)), (3, 0, 3), "exif: count and progress, no throttle on the shared index pool");
     }
 }

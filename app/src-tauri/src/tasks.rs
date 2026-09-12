@@ -164,6 +164,17 @@ pub fn progress(id: u64, done: usize) {
     emit(false);
 }
 
+/// Set a running task's denominator once its pass has counted its frames
+/// (inside the job's closure, off the async runtime). The panel hears it at once.
+pub fn set_total(id: u64, total: usize) {
+    if let Ok(mut v) = TASKS.lock() {
+        if let Some(t) = v.iter_mut().find(|t| t.id == id) {
+            t.total = total;
+        }
+    }
+    emit(true);
+}
+
 /// Mark a running task as held by the throttle (or released from it).
 fn set_waiting(id: u64, waiting: bool) {
     if let Ok(mut v) = TASKS.lock() {
@@ -992,5 +1003,24 @@ mod progress_tests {
             }
         }
         assert_eq!(got, vec![20, 40, 80], "one message per fifth crossed, none at 100");
+    }
+
+    /// #223: a pass that counts its own frames sets the denominator after it
+    /// started with none, and progress steps then follow it.
+    #[test]
+    fn a_pass_sets_its_total_after_the_task_started() {
+        let task = Active::start(&Spec {
+            kind: "test",
+            label: "set_total test".into(),
+            resource: Resource::Io,
+            class: Class::Chore,
+            total: 0,
+        });
+        let id = task.id();
+        let total_of = || list().into_iter().find(|t| t.id == id).map(|t| t.total);
+        assert_eq!(total_of(), Some(0));
+        set_total(id, 7);
+        assert_eq!(total_of(), Some(7));
+        task.finish("ok");
     }
 }
