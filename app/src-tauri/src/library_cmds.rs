@@ -2131,6 +2131,53 @@ mod grouping_marker_tests {
         (TempRoot(root, cache), cat, dir, path)
     }
 
+    /// The app's own scan path on a real bracketed shoot: HDR WP2's "the app was not
+    /// run" check. Photos are only read; the catalog and every cache are the test's
+    /// own. Set `STORYLIGHT_LIVE_SUNRISE` to the folder (JW's Juniper Picnic 91, 2026:
+    /// 40 sets of 3 raws and a camera JPG, files numbered in fours from 5811).
+    #[test]
+    #[ignore = "needs a real bracketed shoot: STORYLIGHT_LIVE_SUNRISE=<folder>"]
+    fn a_real_bracketed_shoot_scans_whole_and_reopens_the_same() {
+        let Ok(shoot) = std::env::var("STORYLIGHT_LIVE_SUNRISE") else { panic!("STORYLIGHT_LIVE_SUNRISE is not set") };
+        let root = std::env::temp_dir().join(format!("sl-live-sunrise-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let cache = storylight_ingest::localdata::redirect_local_data(root.join("cache"));
+        let (cat, _) = storylight_catalog::Catalog::open_at(&root.join("catalog.slcat"), None, None).unwrap();
+        cat.collection_add(&shoot, "Sunrise", "registered").unwrap();
+
+        let t = std::time::Instant::now();
+        let scanned = scan_now(&cat, &shoot, None).expect("the scan");
+        eprintln!("scan_now: {} piles in {:.1}s", scanned.len(), t.elapsed().as_secs_f64());
+        let opened = read_piles(&cat, &shoot).expect("reopen");
+
+        let key = |gs: &[lib::Grouping]| gs.iter().map(|g| g.frames.iter().map(|f| f.filename.clone()).collect::<Vec<_>>()).collect::<Vec<_>>();
+        assert_eq!(key(&scanned), key(&opened), "a reopened collection shows the piles the scan returned");
+
+        // Every set of four files (3 raws + the camera's JPG) is in one pile.
+        let pile_of = |name: &str| opened.iter().position(|g| g.frames.iter().any(|f| f.filename.eq_ignore_ascii_case(name)));
+        let mut sets = 0;
+        for first in (5811..).step_by(4).take(40) {
+            let names = [format!("_T1A{first}.CR3"), format!("_T1A{}.CR3", first + 1), format!("_T1A{}.CR3", first + 2), format!("_T1A{}.JPG", first + 3)];
+            let homes: std::collections::BTreeSet<_> = names.iter().filter_map(|n| pile_of(n)).collect();
+            assert_eq!(homes.len(), 1, "set {first} is split across piles: {homes:?}");
+            sets += 1;
+        }
+        eprintln!("{sets} sets whole, in {} piles", opened.len());
+
+        // Frames read back from the catalog carry both times; the capture time is the
+        // EXIF one, the mtime is kept for thumbnail versions.
+        let frames: Vec<&lib::Frame> = opened.iter().flat_map(|g| g.frames.iter()).collect();
+        assert!(frames.iter().all(|f| f.mtime > 0), "every frame has its mtime for thumbnail versions");
+        let differing = frames.iter().filter(|f| f.mtime != f.epoch).count();
+        eprintln!("{differing} of {} frames have a capture time that is not their mtime", frames.len());
+        assert!(differing > 0, "capture time is not just the mtime");
+        let sorted = opened.iter().all(|g| g.frames.windows(2).all(|w| w[0].epoch <= w[1].epoch));
+        assert!(sorted, "frames in a pile are in capture order");
+        drop((cat, cache));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     /// A scan of the whole folder.
     fn scan_all(cat: &storylight_catalog::Catalog, path: &str, incremental: bool) {
         let skip = if incremental { cat.entered_files(path).unwrap() } else { Default::default() };

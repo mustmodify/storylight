@@ -898,10 +898,12 @@ impl CatalogTx<'_> {
     /// label, or develop edit — and the `edited_at` version token — are
     /// untouched (`captured_at` is deliberately not a `content` column, v6).
     ///
-    /// The caller's `captured_at` is the grouping scan's file-mtime guess. It
-    /// never replaces a real EXIF capture time: when the EXIF pass has stored
-    /// one in `exif` (see [`exif_captured_at`]), that wins (TODO #165(a): the
-    /// scan used to overwrite it on every open, undoing #60).
+    /// The caller's `captured_at` is the grouping scan's capture time: the EXIF
+    /// time its fingerprint read, or the file's mtime when the header has none. It
+    /// never replaces a real EXIF capture time the EXIF pass has stored: when the
+    /// EXIF pass has stored one in `exif` (see [`exif_captured_at`]), that wins
+    /// (TODO #165(a): the scan used to write its mtime guess over it on every open,
+    /// undoing #60).
     pub fn load_image(&self, path: &str, captured_at: Option<i64>) -> Result<()> {
         let key = pathkey::canon(path);
         let filename = Path::new(&key)
@@ -1865,9 +1867,9 @@ impl Catalog {
 
     /// Every image the catalog knows directly in a collection folder (not in its
     /// subfolders, which are collections of their own), with its stored capture
-    /// time. `captured_at` comes from the grouping scan's file-mtime guess
-    /// (`load_images`, via `persist_and_read`) and is replaced by the real EXIF
-    /// time once the EXIF pass has stored it (`set_exif_rows`); `None` means
+    /// time. `captured_at` comes from the grouping scan (`load_images`, via
+    /// `persist_and_read`: EXIF, mtime when the header has none) and is replaced by
+    /// the EXIF pass's once it has stored it (`set_exif_rows`); `None` means
     /// neither has run for that image. Keyed by path prefix, so it includes rows whose
     /// `collection_id` was never linked (e.g. flagged before the first load).
     pub fn images_of(&self, collection_path: &str) -> Result<Vec<StoredImage>> {
@@ -2017,8 +2019,8 @@ impl Catalog {
     }
 
     /// Put back the real EXIF capture time on photos under `dir` whose
-    /// `captured_at` was overwritten by the grouping scan's file-mtime guess
-    /// (TODO #165(a)). Reads only what the EXIF pass already stored in `exif`,
+    /// `captured_at` was overwritten by the grouping scan's old file-mtime guess
+    /// (TODO #165(a); the scan reads the EXIF time itself now). Reads only what the EXIF pass already stored in `exif`,
     /// with no file access, so it is cheap and idempotent. Run after the EXIF
     /// pass. Returns how many rows changed.
     pub fn restore_exif_capture_times(&self, dir: &str) -> Result<usize> {

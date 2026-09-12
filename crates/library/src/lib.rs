@@ -40,8 +40,8 @@ pub struct Frame {
     /// and measures gaps on this (HDR WP2: it was the mtime).
     pub epoch: i64,
     /// The file's mtime, unix seconds: what the UI versions thumbnail URLs by
-    /// (#99). 0 for a frame read back from the catalog, where the UI falls back
-    /// to `epoch`.
+    /// (#99). A scan fills it and the catalog keeps it (`photos.mtime`); 0 only
+    /// for a photo no scan has seen yet, where the UI falls back to `epoch`.
     #[serde(default)]
     pub mtime: i64,
     pub size: u64,
