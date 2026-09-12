@@ -1471,7 +1471,7 @@
 
     // --- stepping runs the WHOLE open sequence (review #34) -----------------
     // The pasted copy in stepDevelop is what kept a dead `#filename` write alive
-    // for nine days, silently skipping the histogram and decode-ahead.
+    // for nine days, silently skipping the histogram and the neighbours' decodes.
     try {
       const saved = developContext;
       developContext = {
@@ -1481,12 +1481,43 @@
       const n0 = window.__SL_CALLS.length;
       await stepDevelop(1);
       const cmds = window.__SL_CALLS.slice(n0).map((c) => c.cmd);
-      ok("a step opens, refreshes the histogram and decodes ahead",
-        ["open_image", "histogram", "prefetch_decode"].every((c) => cmds.includes(c)), cmds.join(","));
+      ok("a step opens and refreshes the histogram",
+        ["open_image", "histogram"].every((c) => cmds.includes(c)), cmds.join(","));
       ok("...and does not report a failed open", !/Open failed/.test(document.getElementById("stats").textContent), document.getElementById("stats").textContent);
       developContext = saved;
     } catch (e) {
       results.push({ name: "step sequence (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
+    // --- the UI says where it is; the backend decides what to decode (#533) --
+    // A step publishes the Develop position (the photo, its pile, where it sits in
+    // it) before it opens the photo, and asks for no decode of a neighbour: which
+    // photos are worth decoding, and which decodes to stop, is the backend's call
+    // (docs/design/wanted-list-decodes.md).
+    try {
+      const saved = developContext;
+      const pile = ["E:/Photos/a.cr3", "E:/Photos/b.cr3", "E:/Photos/c.cr3"];
+      developContext = {
+        collection: { name: "Shoot", path: "E:/P" }, key: "k", title: "t",
+        frames: pile.map((path) => ({ path })), index: 0,
+      };
+      const n0 = window.__SL_CALLS.length;
+      await stepDevelop(1);
+      const since = window.__SL_CALLS.slice(n0);
+      const isPosition = (c) => c.cmd === "bus_publish" && c.args.topic === "attention/set";
+      const sent = since.filter(isPosition);
+      const want = { screen: "develop", current: pile[1], sequence: pile, index: 1 };
+      ok("a step publishes attention/set with the Develop position",
+        sent.length >= 1 && sent.every((c) => JSON.stringify(c.args.payload) === JSON.stringify(want)),
+        JSON.stringify(sent.map((c) => c.args)));
+      ok("...before it opens the photo",
+        since.findIndex(isPosition) >= 0 && since.findIndex(isPosition) < since.findIndex((c) => c.cmd === "open_image"),
+        since.map((c) => c.cmd).join(","));
+      ok("...and never asks the backend to prefetch a decode",
+        !since.some((c) => c.cmd === "prefetch_decode"), since.map((c) => c.cmd).join(","));
+      developContext = saved;
+    } catch (e) {
+      results.push({ name: "Develop position (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
     // --- an overtaken open is not a failure (review of 5f1558f #5) -----------
@@ -1688,7 +1719,9 @@
       host.innerHTML = [1, 2, 3, 4, 5].map((i) => `<figure data-path="E:/Photography/hover-${i}.cr3" data-file="hover-${i}.cr3"><img alt=""></figure>`).join("");
       document.body.appendChild(host);
       const nPeek = calls("develop_peek").length;
-      const nDecode = calls("prefetch_decode").length;
+      const positions = () => calls("bus_publish").filter((c) => c.args.topic === "attention/set").length;
+      const nPositions = positions();
+      const nOpens = calls("open_image").length;
       for (const fig of host.querySelectorAll("figure")) {
         fig.querySelector("img").dispatchEvent(new MouseEvent("mouseover", { bubbles: true }));
         await wait(10);
@@ -1696,7 +1729,7 @@
       await wait(300);
       const hoverPeeks = calls("develop_peek").slice(nPeek).map((c) => c.args.path);
       ok("sweeping the pointer across frames reads only the one it rests on", hoverPeeks.length === 1 && hoverPeeks[0] === "E:/Photography/hover-5.cr3", JSON.stringify(hoverPeeks));
-      ok("...and starts no decode", calls("prefetch_decode").length === nDecode);
+      ok("...and starts no decode (it reports no position)", positions() === nPositions && calls("open_image").length === nOpens);
       host.remove();
 
       // The cache: one read per photo, dropped when its edit changes.
@@ -2462,19 +2495,41 @@
       results.push({ name: "bus requests (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
-    // --- every way out of Develop frees the decode-ahead cache ---------------
+    // --- every way out of Develop reports a position that is not Develop ------
+    // The backend frees the decodes it kept for the neighbours when the position
+    // leaves Develop (all but the photo Develop was on), and starts them again
+    // when it comes back (#533).
     try {
-      showView("develop");
+      const saved = { ctx: developContext, path: currentDevelopPath };
+      const pile = ["E:/Photos/a.cr3", "E:/Photos/b.cr3", "E:/Photos/c.cr3"];
+      developContext = {
+        collection: { name: "Shoot", path: "E:/P" }, key: "k", title: "t",
+        frames: pile.map((path) => ({ path })), index: 1,
+      };
+      currentDevelopPath = pile[1];
+      const positions = (n) =>
+        window.__SL_CALLS.slice(n).filter((c) => c.cmd === "bus_publish" && c.args.topic === "attention/set").map((c) => c.args.payload);
+      showView("library"); // not Develop, whatever the earlier checks left active
       let n0 = window.__SL_CALLS.length;
+      showView("develop");
+      const entered = positions(n0);
+      ok("entering Develop reports the Develop position",
+        entered.length === 1 && entered[0].screen === "develop" && entered[0].current === pile[1] && entered[0].index === 1,
+        JSON.stringify(entered));
+      n0 = window.__SL_CALLS.length;
       showView("import"); // a header tab, not a back link
-      ok("leaving Develop by a tab frees the decode-ahead cache",
-        window.__SL_CALLS.slice(n0).some((c) => c.cmd === "clear_decode_cache"));
+      const left = positions(n0);
+      ok("leaving Develop by a tab reports a position that is not Develop, with the photo it was on",
+        left.length === 1 && left[0].screen !== "develop" && left[0].current === pile[1] && left[0].sequence.length === 0,
+        JSON.stringify(left));
+      ok("...and no command empties a cache", !window.__SL_CALLS.slice(n0).some((c) => c.cmd === "clear_decode_cache"));
       n0 = window.__SL_CALLS.length;
       showView("library");
-      ok("...and moving between other views doesn't",
-        !window.__SL_CALLS.slice(n0).some((c) => c.cmd === "clear_decode_cache"));
+      ok("...and moving between other views reports nothing", positions(n0).length === 0, JSON.stringify(positions(n0)));
+      developContext = saved.ctx;
+      currentDevelopPath = saved.path;
     } catch (e) {
-      results.push({ name: "decode cache on leaving (threw)", pass: false, detail: String((e && e.stack) || e) });
+      results.push({ name: "position on leaving Develop (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
     // --- leave while piles load, then come back: one scan (reviews of 5f1558f

@@ -258,8 +258,8 @@ Storylight calibrated sharpening/NR against a Lightroom export
   view-cache → embedded JPEG (unedited raws only) → thumbnail; the real render
   on `Slot::Main` at 100; then two neighbours on `Slot::Prefetch` at 4, capped
   at preview size (≤2560 px), decoded sources in an LRU of 4. Storylight's
-  decode-ahead keeps three full Bayer planes (~93 MB each) and prefetches
-  neighbours at full size; theirs is cheaper per entry and bounded by bytes.
+  wanted list decodes neighbours at full size (a Bayer plane is ~93 MB) and
+  keeps as many as 40% of the free memory allows; theirs is cheaper per entry.
 - **Dedup and supersession**: one job per slot (a queued job is replaced by a
   newer one), a `request_id` per request so late results are dropped at the
   paint, scrolled-out thumbnail jobs evicted from the queue. This is the shape
@@ -285,7 +285,7 @@ Storylight calibrated sharpening/NR against a Lightroom export
 - **Published numbers** (24 MP, M4 Pro): slider tick ~4 ms, cold 2.5 MP loupe
   ~30 ms, full export ~0.3 s, stand-in within ~0.1 s, full render 0.2–0.5 s,
   ~50 ms per step with prefetch. Storylight: 0.5 ms render, ~800 ms cold
-  decode, 30–60 ms per step from the decode-ahead cache. Comparable; theirs
+  decode, 30–60 ms per step from the decode store. Comparable; theirs
   wins on the first paint (the stand-in), ours on the steady-state render.
 
 ## 6. Import and catalog

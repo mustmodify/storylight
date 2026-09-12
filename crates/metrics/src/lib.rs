@@ -141,6 +141,9 @@ pub struct Health {
     pub memory: Metric,
     pub storage: Metric,
     pub gpu: Metric,
+    /// Bytes of memory the OS reports as available at this sample, the number
+    /// behind `memory`'s score (0 when it could not be read).
+    pub available_memory: u64,
 }
 
 impl Health {
@@ -209,8 +212,8 @@ fn score_processor(busy: f32) -> Score {
 fn score_memory(avail_frac: f32, avail_gib: f32) -> Score {
     let by_frac = 4.0 * ramp(avail_frac, 0.05, 0.40);
     // Knees chosen against what Storylight actually needs at once: a Bayer plane
-    // is ~93 MB and the decode cache holds up to 320 MB, so a couple of gigabytes
-    // is genuine headroom, not a warning. 3 GiB free reads as a B.
+    // is ~93 MB and the decode store takes 40% of what is available, so a couple
+    // of gigabytes is genuine headroom, not a warning. 3 GiB free reads as a B.
     let by_abs = 4.0 * ramp(avail_gib, 0.5, 4.0);
     Score::from_points(by_frac.max(by_abs))
 }
@@ -322,6 +325,7 @@ impl Monitor {
             memory,
             storage,
             gpu,
+            available_memory: avail,
         }
     }
 
@@ -465,5 +469,21 @@ mod tests {
         assert_eq!(score_storage(0.5, 0.0), Score::Points(4.0)); // small drive, plenty %
         assert_eq!(score_storage(0.01, 0.0), Score::Points(0.0)); // tiny, nearly full
         assert_eq!(score_storage(0.01, 500.0), Score::Points(4.0)); // huge, 500 GiB free
+    }
+
+    /// A sample carries the memory the OS reports available, in bytes: the decode
+    /// store plans its budget from it, so 0 (or another unit) would shrink the
+    /// store to the open photo. Read against the machine's own total and against
+    /// the whole GiB the sample's own memory line reports from the same reading.
+    #[test]
+    fn a_sample_carries_the_available_memory_in_bytes() {
+        let health = Monitor::new(std::env::temp_dir()).with_probe(Box::new(gpu::NullProbe)).sample();
+        let mut sys = sysinfo::System::new();
+        sys.refresh_memory();
+        let (available, total) = (health.available_memory, sys.total_memory());
+        assert!(available > 0, "some memory is available");
+        assert!(available <= total, "{available} available of {total}");
+        let line_gib: u64 = health.memory.detail.split(" / ").next().unwrap().parse().unwrap();
+        assert_eq!(available >> 30, line_gib, "the sample's own line: {}", health.memory.detail);
     }
 }

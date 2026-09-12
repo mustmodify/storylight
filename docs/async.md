@@ -184,6 +184,35 @@ tasks. Capping threads would not have fixed that; isolation does.
   results). Everything is mirrored to the on-disk log
   (`%LOCALAPPDATA%\Storylight\logs\`), so status is fully inspectable even for
   what the UI doesn't show.
+- **Decodes follow the position, not a queue of requests**
+  (`app/src-tauri/src/decodes.rs`, @docs/design/wanted-list-decodes.md). Stepping
+  through photos in Develop decodes the open one and, behind it, its neighbours,
+  so the next arrow press is instant. The UI says where it is with one bus
+  message, `attention/set` (`{ screen, current, sequence, index }`: the Develop
+  photo, its pile, where it sits in it), and every `open_image` sets the same
+  position. `next_to_decode` turns the position and what is already decoded into
+  the photos worth decoding, best first (the open photo, then +1, -1, +2, -2,
+  then two ahead for one behind), as far as a memory budget goes: 40% of the
+  memory that would be free if the decode store were empty, read from the health
+  monitor and worked out again with the list, never on a timer. `DecodePool`
+  recomputes the list whenever the position changes and whenever a decode
+  finishes, and up to three worker threads (fewer on a busy processor: cores and
+  the processor score, asked again when a worker goes idle) take its first entry
+  nobody is decoding, at normal priority for the open photo and the one either
+  side of it and one below beyond. A decode that fell off the list is
+  **cancelled** (`CancelFlag`, looked at between stages and between 10 MB chunks
+  of the file read; a raw read through rawler's map has no read stop point),
+  publishes nothing, and its worker takes the next entry. The open photo's decode
+  is never cancelled, nor is a decode an open is waiting for; the one exception is
+  a default decode of the open photo that an open with a colour profile replaces
+  with its own. This is the one place work is cancelled for navigating: a chore
+  banks its result (above), a decode of a photo the user is no longer near has
+  nothing to bank. An open waits only for its own
+  photo: `open_image` awaits that photo's decode (a store hit at once), and an
+  open overtaken before its decode arrives (`OPEN_GEN`) says `superseded` and
+  stops waiting at once. Leaving Develop reports a position that is not Develop,
+  which drops the budget to the open photo alone. A decode that fails is not
+  tried again while its photo stays in the pile; opening it tries it once more.
 
 ### One standard interface for background work (2026-08-15)
 
@@ -256,7 +285,9 @@ pause pipe was a stopgap for.
   (@docs/design/messaging.md); the rest move the same way. The announcements:
   `pile/updated`, `pile/named`,
   `pile/merged`, `pile/split`, `pile/created`, `pile/dissolved`, `pile/reset`,
-  `collection/cover`, `file/recycled`, and `develop/saved`. All milestone
+  `collection/cover`, `file/recycled`, and `develop/saved`. (`attention/set` goes
+  the other way: the UI's broadcast of where it is, for the wanted list's
+  decodes, no reply; the latest supersedes.) All milestone
   transitions — one message per user gesture (a whole rubber-band flag is one
   `flag/set`), never per-frame; the ~12 fps progress firehose stays on its own
   dedicated `library://scan-progress` event. Topics are `/`-delimited and
