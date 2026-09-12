@@ -113,8 +113,11 @@ packaged app: its sessions read `%LOCALAPPDATA%` through a private copy under
 `%LOCALAPPDATA%\Packages\Claude_<id>\LocalCache\Local\`, so a new build has to reach that
 copy too for a session to see it. `scripts/install-dev-mcp.ps1` updates each such copy that
 already exists (`Packages\Claude_*\LocalCache\Local\Storylight\bin`; it creates none),
-each on its own: one in use is left as it was and reported, the others are still installed,
-and the exit code is 2. Sessions hold the exe open, so run it again after they end.
+each on its own. Sessions hold the exe open, and Windows allows renaming a running exe but not
+overwriting it, so a copy in use is renamed to `storylight-dev-mcp.exe.old-<stamp>` and the new
+exe moved into place (#572): running sessions keep the old process, new ones get the new exe.
+Each run deletes `.old-*` files no longer locked. A copy that cannot be replaced even so is
+left as it was and reported, the others are still installed, and the exit code is 2.
 `scripts/test-install-dev-mcp.ps1` checks this against a throwaway folder (#570).
 **Why a copy, not a stop-list entry:** stopping the server before a build would take the tools
 away from every session for the length of the build, which is the failure this exists to remove;

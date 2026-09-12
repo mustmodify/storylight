@@ -1,6 +1,7 @@
 # Checks scripts/install-dev-mcp.ps1 against a throwaway %LOCALAPPDATA% (#570): it
 # updates the real copy and each existing Claude_* private copy, each on its own,
-# creates none, and leaves a copy that is in use as it was.
+# creates none, and a copy that is in use is renamed aside (.old-<stamp>) and
+# replaced, the running server keeping its old file (#572).
 #
 #   .\scripts\test-install-dev-mcp.ps1                 # tests the installer next to this file
 #   .\scripts\test-install-dev-mcp.ps1 -Script <path>  # tests another copy of it
@@ -86,19 +87,39 @@ try {
     $odd = @(Get-ChildItem $local -Recurse -Directory | Where-Object { $_.Name -match '[\x00-\x1f]' })
     Check 'defaults: no folder with a control character in its name' ($odd.Count -eq 0)
 
-    # 2. One private copy is in use: it is left, the others are still updated, exit 2.
+    # 2. One private copy is in use (a running Claude session): Windows lets a
+    # running exe be renamed but not overwritten, so it is renamed aside and the
+    # new one moved into place. Exit 0; the running server keeps its old file.
     Reset-Old
     $busy = Start-Process (Join-Path $copies.b 'storylight-dev-mcp.exe') -ArgumentList '-t', '127.0.0.1' -WindowStyle Hidden -PassThru
     try {
         Start-Sleep -Milliseconds 500
         $code = Run-Installer
-        Check 'exit 2 when a copy is left' ($code -eq 2)
-        Check 'the copy in use is left as it was' ((Hash $copies.b) -eq $oldHash)
-        Check 'the real copy is still updated' ((Hash $copies.real) -eq $newHash)
-        Check 'the other Claude copy is still updated' ((Hash $copies.a) -eq $newHash)
+        Check 'in use: exit 0, every copy installed' ($code -eq 0)
+        Check 'in use: the copy is replaced' ((Hash $copies.b) -eq $newHash)
+        $aside = @(Get-ChildItem $copies.b -Filter 'storylight-dev-mcp.exe.old-*')
+        Check 'in use: the old file is renamed aside, one .old- file' ($aside.Count -eq 1)
+        Check 'in use: the aside file is still the old build' ($aside.Count -eq 1 -and (Get-FileHash $aside[0].FullName).Hash -eq $oldHash)
+        Check 'in use: the running server is still running' (-not $busy.HasExited)
+        Check 'in use: the real copy is updated' ((Hash $copies.real) -eq $newHash)
+        Check 'in use: the other Claude copy is updated' ((Hash $copies.a) -eq $newHash)
+        Check 'not in use: no .old- file is left in the other copies' (@(Get-ChildItem $copies.a -Filter '*.old-*').Count -eq 0)
+
+        # 3. While that server still runs, an .old- file is locked: a second install
+        # leaves it, and installs again (a second .old- file for the new copy is not needed
+        # when nothing runs it, so only the locked one remains).
+        $code = Run-Installer
+        Check 'locked leftover: exit 0' ($code -eq 0)
+        Check 'locked leftover: still one .old- file, the running one' (@(Get-ChildItem $copies.b -Filter '*.old-*').Count -eq 1)
     } finally {
         Stop-Process -Id $busy.Id -Force -ErrorAction SilentlyContinue
     }
+    # 4. Once the server has ended, the next install deletes the stale .old- file.
+    Start-Sleep -Milliseconds 500
+    $code = Run-Installer
+    Check 'stale: exit 0' ($code -eq 0)
+    Check 'stale: the .old- file is deleted when no longer locked' (@(Get-ChildItem $copies.b -Filter '*.old-*').Count -eq 0)
+    Check 'stale: the copy is still the new build' ((Hash $copies.b) -eq $newHash)
 } finally {
     Remove-Item -Recurse -Force $tmp -ErrorAction SilentlyContinue
 }

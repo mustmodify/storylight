@@ -2,8 +2,10 @@
 # target\, so a rebuild of the app never fights a Claude session that is using it
 # (docs/design/dev-mcp.md). The Claude sessions run the installed copy; they
 # keep it open for the whole session, and Windows will not overwrite an exe that
-# is running, so this refuses to touch a copy that is in use and says so instead
-# of failing halfway. Run it again once those sessions have ended.
+# is running but does let it be RENAMED. So a copy in use is renamed aside
+# (storylight-dev-mcp.exe.old-<stamp>) and the new one moved into place: running
+# sessions keep their old process, new sessions get the new exe (#572). Each run
+# first deletes the .old-* files no longer locked; one still locked stays.
 #
 # Claude desktop is a packaged app: its sessions see %LOCALAPPDATA% through a
 # private copy under %LOCALAPPDATA%\Packages\Claude_<id>\LocalCache\Local\. A
@@ -50,29 +52,35 @@ function Install-One([string]$dir) {
     New-Item -ItemType Directory -Force -Path $dir | Out-Null
     $Target = Join-Path (Resolve-Path -LiteralPath $dir).Path 'storylight-dev-mcp.exe'
 
-    # In use: any running storylight-dev-mcp whose file is this copy.
-    $users = @(Get-Process storylight-dev-mcp -ErrorAction SilentlyContinue | Where-Object {
-        $p = $null
-        try { $p = $_.Path } catch {}
-        $p -and ($p -ieq $Target)
-    })
-    if ($users.Count -gt 0) {
-        $ids = ($users | ForEach-Object { $_.Id }) -join ', '
-        Write-Host "Not installing: $Target is in use by $($users.Count) running server(s) (pid $ids), one per open Claude session."
-        Write-Host "That copy is left as it was. Run this again after those sessions end."
-        return 'left'
+    # Earlier renamed-aside copies: delete those no longer running (a running exe
+    # cannot be deleted, so the failure just means "still in use").
+    foreach ($old in Get-ChildItem -LiteralPath (Split-Path -Parent $Target) -Filter 'storylight-dev-mcp.exe.old-*' -ErrorAction SilentlyContinue) {
+        Remove-Item -LiteralPath $old.FullName -Force -ErrorAction SilentlyContinue
     }
 
     # Copy beside it, then move into place: a failure leaves the old copy whole.
     $New = "$Target.new"
     Copy-Item -LiteralPath $Source -Destination $New -Force
+    $aside = $null
     try {
-        Move-Item -LiteralPath $New -Destination $Target -Force
+        try {
+            Move-Item -LiteralPath $New -Destination $Target -Force
+        } catch {
+            # In use (a running Claude session): rename the running exe aside,
+            # then the new one fits into its place.
+            $aside = "$Target.old-$(Get-Date -Format 'yyyyMMdd-HHmmss')"
+            Move-Item -LiteralPath $Target -Destination $aside -Force
+            Move-Item -LiteralPath $New -Destination $Target -Force
+        }
     } catch {
         Remove-Item -LiteralPath $New -Force -ErrorAction SilentlyContinue
-        Write-Host "Could not replace $Target ($($_.Exception.Message)). It is probably in use; the old copy is left as it was."
+        if ($aside -and -not (Test-Path -LiteralPath $Target) -and (Test-Path -LiteralPath $aside)) {
+            Move-Item -LiteralPath $aside -Destination $Target -Force -ErrorAction SilentlyContinue
+        }
+        Write-Host "Could not replace $Target ($($_.Exception.Message)); the old copy is left as it was."
         return 'left'
     }
+    if ($aside) { Write-Host "$Target was in use: the running server keeps $aside (deleted by a later run once it ends)." }
     Write-Host "Installed $Target"
     try { & $Target --version } catch {}
     return 'installed'
