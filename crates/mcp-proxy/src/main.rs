@@ -471,7 +471,7 @@ mod tests {
         ];
         let dev: Vec<&str> = shown.iter().map(|t| t["name"].as_str().unwrap()).filter(|n| dev_tools.contains(n)).collect();
         assert!(dev.is_empty(), "the dev tools belong to storylight-dev-mcp, not tools.json: {dev:?}");
-        assert!(shown.iter().any(|t| t["name"] == "list_collections"));
+        assert!(shown.iter().any(|t| t["name"] == "collection_list"));
     }
 }
 

@@ -1,4 +1,4 @@
-//! `flag/set` — set or clear the pick/reject flag on photos.
+//! `photo.flag.set` — set or clear the pick/reject flag on photos.
 //!
 //! Request payload: `{ "paths": [..], "flag": 1 | -1 | 0, "actor"?: "user" |
 //! "assistant", "seq"?: "<guid>" }`. The reply lists what actually changed.
@@ -7,35 +7,18 @@
 
 use serde_json::{json, Value};
 use storylight_bus::Message;
-use storylight_catalog::{pathkey, Actor, Catalog, NewHistory, SeqId};
+use storylight_catalog::{ops::By, pathkey, Actor, Catalog, Fact, Op, SeqId};
 
 use super::history;
 
-pub const TOPIC: &str = "flag/set";
+pub const TOPIC: &str = "photo.flag.set";
 /// The fact: `{ "changes": [{path, before, after}], "by": <message id>, "actor" }`.
-pub const CHANGED: &str = "flag/changed";
+pub const CHANGED: &str = "photo.flag.changed";
 /// The `last_change` field flags are checked under.
-pub const FIELD: &str = "flag";
+pub const FIELD: &str = storylight_catalog::ops::FLAG;
 
 /// One photo's flag change. `path` is canonical (the UI's flag-map key).
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub struct Change {
-    pub path: String,
-    pub before: i8,
-    pub after: i8,
-}
-
-/// A change as the history stores it: plus the id of the message that last
-/// changed this photo's flag *before* this one (`None` if none did). Undo puts
-/// that id back, so after undoing the newest of several changes to one photo
-/// the photo again names the one below it, and that one can be undone next.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub struct Recorded {
-    #[serde(flatten)]
-    pub change: Change,
-    #[serde(default)]
-    pub prev_msg: Option<String>,
-}
+pub use storylight_catalog::FlagChange as Change;
 
 pub fn handle(cat: &Catalog, msg: &Message) -> Result<Value, String> {
     let paths: Vec<String> = msg
@@ -59,7 +42,7 @@ pub fn handle(cat: &Catalog, msg: &Message) -> Result<Value, String> {
     // log stays quiet unless it doesn't.
     let ms = t0.elapsed().as_secs_f64() * 1000.0;
     if ms > 20.0 {
-        crate::applog::perf("flag/set", ms, 20.0);
+        crate::applog::perf("photo.flag.set", ms, 20.0);
     }
     Ok(json!({ "changes": changes, "count": changes.len(), "flag": flag, "actor": actor, "seq": seq.to_string() }))
 }
@@ -77,31 +60,35 @@ pub fn set(
     seq: SeqId,
 ) -> anyhow::Result<Vec<Change>> {
     cat.transaction(|tx| {
-        let mut recorded: Vec<Recorded> = Vec::new();
+        let mut ops: Vec<Op> = Vec::new();
         for p in paths {
             let key = pathkey::canon(p);
-            if recorded.iter().any(|r| r.change.path == key) {
-                continue;
+            if !ops.iter().any(|o| matches!(o, Op::SetFlag { path, .. } if *path == key)) {
+                ops.push(Op::SetFlag { path: key, flag });
             }
-            let before = tx.flag_of(&key)?;
-            if before == flag {
-                continue;
-            }
-            let prev_msg = tx.last_change(&key, FIELD)?;
-            tx.set_flag(&key, flag, actor, seq)?;
-            tx.set_last_change(&key, FIELD, msg_id)?;
-            recorded.push(Recorded { change: Change { path: key, before, after: flag }, prev_msg });
         }
-        let changes: Vec<Change> = recorded.iter().map(|r| r.change.clone()).collect();
+        let op = Op::batch(ops);
+        let inverse = op.apply(tx, &By { actor, seq })?;
+        let changes: Vec<Change> = match op.facts(&inverse, tx)?.into_iter().next() {
+            Some(Fact::Flags(changes)) => changes,
+            _ => Vec::new(),
+        };
         if !changes.is_empty() {
-            tx.history_push(&NewHistory {
-                scope: history::LIBRARY.into(),
-                msg_id: msg_id.into(),
-                topic: TOPIC.into(),
-                actor: actor_name(actor),
-                label: label(flag, changes.len(), actor),
-                changes: serde_json::to_string(&recorded)?,
-            })?;
+            // Only the photos that changed are recorded: the ones already at
+            // `flag` are not part of this step.
+            let forward = Op::batch(changes.iter().map(|c| Op::SetFlag { path: c.path.clone(), flag }).collect());
+            history::record(
+                tx,
+                &history::Entry {
+                    scope: history::LIBRARY,
+                    msg_id,
+                    topic: TOPIC,
+                    actor,
+                    label: label(flag, changes.len(), actor),
+                },
+                &forward,
+                &inverse,
+            )?;
         }
         Ok(changes)
     })

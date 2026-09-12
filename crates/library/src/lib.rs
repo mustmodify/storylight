@@ -1333,10 +1333,10 @@ pub fn analyse_folder_with(dir: &str, hooks: &FrameHooks) -> usize {
 /// and the rank's tone inputs, from the analysis record (decoding only a frame
 /// nothing has measured yet). The person and face detectors run in the quality
 /// pass (`detect`), the image-stats chore, the post-import `analyse_folder`, and
-/// the Analysis view and MCP `get_frame_analysis` (through
+/// the Analysis view and MCP `frame_analysis_get` (through
 /// `presenter::FrameFacts::gather`, which asks for them): the last two are
 /// actions, so they can wait ~0.35 s a frame for them, or for a chore holding the
-/// detectors. `rank_stack`, `get_frame_metrics` and the `render_frames`
+/// detectors. `stack_rank_get`, `frame_metrics_get` and the `frame_render`
 /// minimum-score check (the callers of this function with `detect` false) read
 /// the detections already stored and never wait.
 fn quality_inputs(path: &Path, detect: bool) -> analysis::Measured {

@@ -1,4 +1,4 @@
-//! `cover/set` — pin (or unpin) the frame a collection's tile shows.
+//! `pile.cover.set` — pin (or unpin) the frame a collection's tile shows.
 //!
 //! Request payload: `{ "collection": <path>, "cover": <frame path> | "" (unpin),
 //! "actor"?: "user" }`. Replies with the re-described collection so the sender
@@ -7,26 +7,14 @@
 
 use serde_json::{json, Value};
 use storylight_bus::Message;
-use storylight_catalog::{pathkey, Actor, Catalog, NewHistory};
+use storylight_catalog::{ops::By, Actor, Catalog, Op, SeqId};
 
 use super::{flag, history};
 
-pub const TOPIC: &str = "cover/set";
-pub const CHANGED: &str = "collection/cover";
-pub const FIELD: &str = "cover";
+pub const TOPIC: &str = "pile.cover.set";
+pub const CHANGED: &str = "collection.cover.changed";
 
-pub fn key(collection: &str) -> String {
-    format!("cover:{}", pathkey::canon(collection))
-}
-
-/// What the history stores for one cover change.
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
-pub struct CoverEdit {
-    pub collection: String,
-    pub before: Option<String>,
-    pub after: Option<String>,
-    pub prev_msg: Option<String>,
-}
+pub use storylight_catalog::ops::cover_key as key;
 
 pub fn handle(
     cat: &Catalog,
@@ -49,28 +37,18 @@ pub fn publish_changed(collection: &str, cover: Option<&str>) {
 /// Pin the cover and record it. Returns whether anything changed.
 pub fn set(cat: &Catalog, msg_id: &str, collection: &str, cover: Option<&str>, actor: Actor) -> anyhow::Result<bool> {
     cat.transaction(|tx| {
-        let before = tx.cover_of(collection)?;
-        if before.as_deref() == cover {
+        let op = Op::SetCover { collection: collection.to_string(), cover: cover.map(str::to_string) };
+        let inverse = op.apply(tx, &By { actor, seq: SeqId::next() })?;
+        if inverse.is_empty() {
             return Ok(false);
         }
-        tx.set_cover(collection, cover)?;
-        let prev_msg = tx.last_change(&key(collection), FIELD)?;
-        tx.set_last_change(&key(collection), FIELD, msg_id)?;
         let label = if cover.is_some() { "Set collection cover" } else { "Clear collection cover" };
-        let edit = CoverEdit {
-            collection: collection.to_string(),
-            before,
-            after: cover.map(str::to_string),
-            prev_msg,
-        };
-        tx.history_push(&NewHistory {
-            scope: history::LIBRARY.into(),
-            msg_id: msg_id.into(),
-            topic: TOPIC.into(),
-            actor: flag::actor_name(actor),
-            label: label.into(),
-            changes: serde_json::to_string(&edit)?,
-        })?;
+        history::record(
+            tx,
+            &history::Entry { scope: history::LIBRARY, msg_id, topic: TOPIC, actor, label: label.into() },
+            &op,
+            &inverse,
+        )?;
         Ok(true)
     })
 }

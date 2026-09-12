@@ -116,8 +116,8 @@ function openDecodeMenu(badge) {
     ev.stopPropagation();
     menu.remove();
     try {
-      // The flag/changed fact repaints it (see the Bus.on("flag/changed") below).
-      await Bus.request("flag/set", { paths: [full], flag: -1 });
+      // The photo.flag.changed fact repaints it (see the Bus.on("photo.flag.changed") below).
+      await Bus.request("photo.flag.set", { paths: [full], flag: -1 });
       slog(`flagged undecodable file as rejected: ${file}`);
       if (openCollection) renderCollectionLive(true);
     } catch (err) {
@@ -595,13 +595,13 @@ function reconcileMidScan(local, persisted) {
 
 // Pile edits are requests (JW, 2026-08-23): the pile receiver applies the
 // edit, records it for undo, and replies with the collection's new pile-state.
-// While one of ours is in flight, its own pile/changed fact is ignored — the
+// While one of ours is in flight, its own pile.changed fact is ignored — the
 // reply already carries the state and the caller renders it.
 let pileRequestsInFlight = 0;
 async function pileRequest({ path, uuid = null, images = null }) {
   pileRequestsInFlight++;
   try {
-    const r = await Bus.request("pile/update", { path, actor: "user", uuid, images });
+    const r = await Bus.request("pile.set", { path, actor: "user", uuid, images });
     return r.groupings;
   } finally {
     pileRequestsInFlight--;
@@ -613,7 +613,7 @@ const samePath = (a, b) =>
 
 // Piles changed by anything else — an undo or redo (Ctrl+Z), or Claude — reload
 // the open collection from the catalog (a cheap read, no clustering).
-if (window.Bus) window.Bus.on("pile/changed", async (p) => {
+if (window.Bus) window.Bus.on("pile.changed", async (p) => {
   if (!p || !openCollection || !samePath(p.path, openCollection.path)) return;
   if ((p.cause === "update" || p.cause === "order") && pileRequestsInFlight > 0) return;
   try {
@@ -628,7 +628,7 @@ if (window.Bus) window.Bus.on("pile/changed", async (p) => {
 
 // A cover change from anywhere (an undo, Claude) — keep the in-memory copies
 // in step; the tiles themselves refetch whenever Home / the library root open.
-if (window.Bus) window.Bus.on("collection/cover", (p) => {
+if (window.Bus) window.Bus.on("collection.cover.changed", (p) => {
   if (!p) return;
   if (openCollection && samePath(p.collection, openCollection.path)) openCollection.cover = p.cover;
   for (const c of collections) if (samePath(c.path, p.collection)) c.cover = p.cover;
@@ -682,9 +682,9 @@ async function mergePiles(keys, preferKey) {
 // ---------------------------------------------------------- manual order (#131/#140)
 // JW, 2026-08-29: the order the user drags the grid into persists per
 // collection and overrides capture order. A drop sends the whole new order of
-// the collection's piles and loose photos as one `pile/order` request.
+// the collection's piles and loose photos as one `pile.order.set` request.
 
-/// How `pile/order` names a grouping: a stored pile by uuid, a loose photo by
+/// How `pile.order.set` names a grouping: a stored pile by uuid, a loose photo by
 /// filename. A cluster the scan hasn't stored yet has neither, so it isn't sent.
 function orderElement(g) {
   if (g.uuid) return { pile: g.uuid };
@@ -742,12 +742,12 @@ async function reorderTo(next) {
   await sendOrder(path, next);
 }
 
-/// Send `list`'s order as one `pile/order` request and adopt the reply.
+/// Send `list`'s order as one `pile.order.set` request and adopt the reply.
 async function sendOrder(path, list) {
   const order = list.map(orderElement).filter(Boolean);
   pileRequestsInFlight++;
   try {
-    const persisted = await Bus.request("pile/order", { path, order, actor: "user" });
+    const persisted = await Bus.request("pile.order.set", { path, order, actor: "user" });
     if (Array.isArray(persisted) && openCollection && samePath(openCollection.path, path) && !scanActive) {
       groupings = persisted;
       groupingsCache.set(path, groupings);
@@ -1562,11 +1562,11 @@ function renderCollection(keepLoupe = false) {
   wireChildCollections();
   $("reset-groupings").onclick = async () => {
     // A request: the reset receiver records every kept pile first, so Ctrl+Z
-    // brings them all back. Counted as in flight so its own pile/changed fact
+    // brings them all back. Counted as in flight so its own pile.changed fact
     // doesn't trigger a second reload.
     pileRequestsInFlight++;
     try {
-      const r = await Bus.request("pile/reset", { path: c.path, params: groupingParams, actor: "user" });
+      const r = await Bus.request("pile.reset", { path: c.path, params: groupingParams, actor: "user" });
       groupings = r.groupings;
       slog("reset to drafts — Ctrl+Z brings the kept piles back");
     } catch (e) {
@@ -2471,8 +2471,8 @@ async function applyFlag(flag) {
   if (autoAdvance && paths.length === 1) advanceAfterFlag();
   // A request, not a call: the flag receiver applies it and records it for
   // undo. The optimistic paint above is what you see; the receiver's
-  // flag/changed fact confirms it.
-  Bus.request("flag/set", { paths, flag }).catch((e) => slog(`flag set failed: ${e}`, "error"));
+  // photo.flag.changed fact confirms it.
+  Bus.request("photo.flag.set", { paths, flag }).catch((e) => slog(`flag set failed: ${e}`, "error"));
 }
 
 // --- auto-advance culling (#83) -------------------------------------------
@@ -2561,14 +2561,14 @@ async function applyGridFlag(flag, keys) {
   paintGridFlags();
   applyFlagFilter();
   slog(`flag ${flag === 1 ? "pick" : flag === -1 ? "reject" : "clear"}: ${paths.length} frame${paths.length === 1 ? "" : "s"} (grid)`);
-  Bus.request("flag/set", { paths, flag }).catch((e) => slog(`grid flag set failed: ${e}`, "error"));
+  Bus.request("photo.flag.set", { paths, flag }).catch((e) => slog(`grid flag set failed: ${e}`, "error"));
 }
 
 // Every flag change, whoever made it — this screen, Claude over MCP, an undo or
-// a redo — arrives as one flag/changed fact. Repaint from it, so the screen
+// a redo — arrives as one photo.flag.changed fact. Repaint from it, so the screen
 // always shows what the catalog now holds. Keys are canonical paths, the same
 // keys library_flags returns.
-if (window.Bus) window.Bus.on("flag/changed", (p) => {
+if (window.Bus) window.Bus.on("photo.flag.changed", (p) => {
   if (!p || !Array.isArray(p.changes)) return;
   for (const c of p.changes) {
     const k = String(c.path).toLowerCase();
@@ -2584,11 +2584,11 @@ if (window.Bus) window.Bus.on("flag/changed", (p) => {
 
 // Undo / redo for the library (JW, 2026-08-23): one history for the library,
 // one per image in Develop (which keeps its own Ctrl+Z there). Ctrl+Z steps back
-// the newest change whoever made it; it's a request, and the flag/changed fact
+// the newest change whoever made it; it's a request, and the photo.flag.changed fact
 // above repaints whatever it touched.
 async function stepLibraryHistory(redo) {
   try {
-    const r = await Bus.request(redo ? "history/redo" : "history/undo", { scope: "library" });
+    const r = await Bus.request(redo ? "history.redo" : "history.undo", { scope: "library" });
     const verb = redo ? "redo" : "undo";
     if (r.status === "applied") slog(`${verb}: ${r.label}`);
     else if (r.status === "conflict") slog(`can't ${verb} "${r.label}": those photos changed since, so it was dropped`, "error");
@@ -2696,7 +2696,7 @@ async function setCoverFromFrame(filename) {
   const frame = loupeFrames.find((f) => f.filename === filename);
   if (!frame) return;
   try {
-    const updated = await Bus.request("cover/set", {
+    const updated = await Bus.request("pile.cover.set", {
       collection: openCollection.path,
       cover: frame.path,
       actor: "user",
@@ -2772,7 +2772,7 @@ listen("app://close-blocked", async () => {
 });
 
 // Keyboard in Develop: the keymap's pick / reject / clear act on the photo that
-// is open, through the same flag/set request the Library uses (undoable and
+// is open, through the same photo.flag.set request the Library uses (undoable and
 // published), and the Info card's Flag row shows the result.
 window.addEventListener("keydown", (e) => {
   if (!views.develop.classList.contains("active") || !currentDevelopPath) return;
@@ -2786,7 +2786,7 @@ window.addEventListener("keydown", (e) => {
   else flagMap[path.toLowerCase()] = flag;
   paintDevelopFlag();
   slog(`flag ${act} in Develop: ${path.split(/[\\/]/).pop()}`);
-  Bus.request("flag/set", { paths: [path], flag }).catch((err) => slog(`flag set failed: ${err}`, "error"));
+  Bus.request("photo.flag.set", { paths: [path], flag }).catch((err) => slog(`flag set failed: ${err}`, "error"));
 });
 
 /// A photo outside the open collection (a Home filler) has no entry in flagMap
@@ -3305,7 +3305,7 @@ function beginGroupingRename(g, root) {
         // draft -> kept, so re-clustering won't dissolve it). update_pile returns
         // the new state with the name re-applied.
         try {
-          await Bus.request("pile/name", { key: g.key, name, actor: "user" });
+          await Bus.request("pile.name.set", { key: g.key, name, actor: "user" });
           groupings = await pileRequest({
             path: openCollection.path,
             uuid: g.uuid,
@@ -3317,7 +3317,7 @@ function beginGroupingRename(g, root) {
           slog(`promote to pile failed: ${e}`, "error");
         }
       } else {
-        await Bus.request("pile/name", { key: g.key, name: input.value, actor: "user" });
+        await Bus.request("pile.name.set", { key: g.key, name: input.value, actor: "user" });
         g.name = name || null;
       }
     }
@@ -3372,7 +3372,7 @@ function beginLoupeRename(g, loupe) {
         if (name && !g.is_pile && g.uuid) {
           // Naming a draft keeps it: record the name and re-set its own members
           // as a user edit (promotes draft → kept), same as beginGroupingRename.
-          await Bus.request("pile/name", { key: g.key, name, actor: "user" });
+          await Bus.request("pile.name.set", { key: g.key, name, actor: "user" });
           groupings = await pileRequest({
             path: openCollection.path,
             uuid: g.uuid,
@@ -3380,7 +3380,7 @@ function beginLoupeRename(g, loupe) {
           });
           groupingsCache.set(openCollection.path, groupings);
         } else {
-          await Bus.request("pile/name", { key: g.key, name: input.value, actor: "user" });
+          await Bus.request("pile.name.set", { key: g.key, name: input.value, actor: "user" });
         }
         g.name = name || null;
         slog(`stack renamed: ${name || "(cleared)"}`);

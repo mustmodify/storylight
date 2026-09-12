@@ -56,38 +56,25 @@ const invoked = [
 ].sort();
 
 // --- the same check for bus REQUESTS -------------------------------------
-// Changes to the user's data are request messages now (flag/set, pile/update,
-// history/undo, …), each handled by exactly one receiver registered in
-// mutations/mod.rs. A request with no receiver fails at runtime exactly like a
-// missing command ("nothing receives 'x' requests"), so the same two lists are
-// scraped: `bus().receive(module::CONST` resolved through that module's
-// `pub const CONST: &str = "topic"`, and every quoted topic in the first
-// argument of `Bus.request(` across ui/*.js (which catches both arms of a
-// `redo ? "history/redo" : "history/undo"`).
-const mutDir = path.join(root, "app/src-tauri/src/mutations");
-const modRs = fs.readFileSync(path.join(mutDir, "mod.rs"), "utf8");
-const receivers = [
-  ...new Set(
-    [...modRs.matchAll(/receive\(\s*([a-z_]+)::([A-Z_]+)/g)].map(([, mod, name]) => {
-      const src = fs.readFileSync(path.join(mutDir, `${mod}.rs`), "utf8");
-      const m = src.match(new RegExp(`pub const ${name}: &str = "([^"]+)"`));
-      if (!m) {
-        console.error(`receive(${mod}::${name}) in mutations/mod.rs: no such const in ${mod}.rs — fix the scrape`);
-        process.exit(1);
-      }
-      return m[1];
-    })
-  ),
-].sort();
+// Changes to the user's data are request messages now (photo.flag.set, pile.set,
+// history.undo, …), each handled by exactly one receiver registered from the
+// command registry (app/src-tauri/src/commands/mod.rs, one `id:` per row). A
+// request with no receiver fails at runtime exactly like a missing command
+// ("nothing receives 'x' requests"), so the same two lists are scraped: the
+// registry's ids, and every quoted topic in the first argument of
+// `Bus.request(` across ui/*.js (which catches both arms of a
+// `redo ? "history.redo" : "history.undo"`).
+const registryRs = fs.readFileSync(path.join(root, "app/src-tauri/src/commands/mod.rs"), "utf8");
+const receivers = [...new Set([...registryRs.matchAll(/^\s+id: "([a-z.]+)",/gm)].map((m) => m[1]))].sort();
 const requested = [
   ...new Set(
     [...uiSource.matchAll(/Bus\.request\(\s*([^,]+),/g)].flatMap(([, arg]) =>
-      [...arg.matchAll(/"([a-z]+\/[a-z]+)"/g)].map((m) => m[1])
+      [...arg.matchAll(/"([a-z]+(?:\.[a-z]+)+)"/g)].map((m) => m[1])
     )
   ),
 ].sort();
 if (receivers.length < 3) {
-  console.error(`only ${receivers.length} receivers scraped from mutations/mod.rs — fix the scrape`);
+  console.error(`only ${receivers.length} receivers scraped from commands/mod.rs — fix the scrape`);
   process.exit(1);
 }
 

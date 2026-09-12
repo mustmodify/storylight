@@ -1,0 +1,661 @@
+//! `Op` — one change to the catalog, as data (docs/design/commands-and-ops.md §3.1).
+//!
+//! An Op says what to write; [`Op::apply`] writes it and hands back the Op that
+//! reverses it, built from what it read before writing. The history stores a
+//! change as its forward Op and that inverse, so undo is "apply the inverse" and
+//! redo is "apply the forward Op" — one code path for every kind of change.
+//!
+//! An Op reads and writes the catalog and nothing else: no bus, no UI, no files.
+//!
+//! The state check older code did by hand for each kind (a pile must still look
+//! as the step left it) is generic here: applying an Op returns the inverse of
+//! what it did, and that must have the same effect as the Op the history holds
+//! for the other direction ([`Op::same_effect`]); if it does not, something
+//! changed the state outside the history and the step is a conflict.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use anyhow::Result;
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
+
+use crate::{pathkey, Actor, CatalogTx, Element, PileSnap, SeqId};
+
+/// The `last_change` fields the undo conflict check runs under.
+pub const FLAG: &str = "flag";
+pub const PILE: &str = "pile";
+pub const ORDER: &str = "order";
+pub const NAME: &str = "name";
+pub const COVER: &str = "cover";
+pub const DEVELOP: &str = "develop";
+
+/// The `last_change` key of a pile (`pile:<uuid>`).
+pub fn pile_key(uuid: &str) -> String {
+    format!("pile:{uuid}")
+}
+
+/// The `last_change` key of a collection's order.
+pub fn order_key(collection: &str) -> String {
+    format!("order:{}", pathkey::canon(collection))
+}
+
+/// The `last_change` key of a grouping's name (`name:<grouping key>`).
+pub fn name_key(grouping_key: &str) -> String {
+    format!("name:{grouping_key}")
+}
+
+/// The `last_change` key of a collection's cover.
+pub fn cover_key(collection: &str) -> String {
+    format!("cover:{}", pathkey::canon(collection))
+}
+
+/// A pile's own name, set alongside the grouping's name.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PileName {
+    pub uuid: String,
+    pub name: Option<String>,
+}
+
+/// One change to the catalog. See the module docs.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case")]
+pub enum Op {
+    /// A photo's pick/reject flag (1, -1, 0).
+    SetFlag { path: String, flag: i8 },
+    /// A grouping's stored name, and the name of the pile it sits in.
+    SetName { scope: String, key: String, name: Option<String>, pile: Option<PileName> },
+    /// A collection's pinned cover frame.
+    SetCover { collection: String, cover: Option<String> },
+    /// Put these piles back exactly as recorded, delete the piles in `remove`
+    /// (uuids), and return the files in `ungroup` to "grouping has not handled
+    /// this yet". `ungroup` is an instruction, not state: applying never
+    /// reports one, so [`Op::same_effect`] leaves it out.
+    SetPiles { collection: String, piles: Vec<PileSnap>, remove: Vec<String>, ungroup: Vec<String> },
+    /// The positions of a collection's top-level elements, exactly as given.
+    SetOrder { collection: String, positions: Vec<(Element, Option<i64>)> },
+    /// Some of a photo's develop settings (only the keys listed). A `null`
+    /// value removes the key.
+    SetDevelop { path: String, keys: Map<String, Value> },
+    /// Several changes, applied in order; the inverse undoes them in reverse.
+    Batch { ops: Vec<Op> },
+}
+
+/// Who applies an Op: the flag write carries them (not yet persisted).
+#[derive(Debug, Clone, Copy)]
+pub struct By {
+    pub actor: Actor,
+    pub seq: SeqId,
+}
+
+/// An Op that cannot be applied because something it names has gone (a photo
+/// moved away, a pile member left the collection). The history drops the entry.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Conflict {
+    pub paths: Vec<String>,
+}
+
+impl std::fmt::Display for Conflict {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "cannot apply: changed since ({})", self.paths.join(", "))
+    }
+}
+
+impl std::error::Error for Conflict {}
+
+/// What an applied Op changed, for the facts that get published.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FlagChange {
+    pub path: String,
+    pub before: i8,
+    pub after: i8,
+}
+
+/// Something that is now true because an Op applied.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Fact {
+    /// Flags, before → after.
+    Flags(Vec<FlagChange>),
+    /// The piles (or their order or names) of this collection.
+    Piles { collection: String },
+    /// This collection's pinned cover, now `cover`.
+    Cover { collection: String, cover: Option<String> },
+    /// This photo's whole develop edit, now `edit`.
+    Develop { path: String, edit: Map<String, Value> },
+}
+
+/// The message id a target had before a change, so an undo can put it back.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PrevMsg {
+    pub key: String,
+    pub field: String,
+    pub msg: Option<String>,
+}
+
+/// The current state of each uuid that still exists, sorted by uuid so two
+/// snapshots of the same piles compare equal.
+pub fn snaps(tx: &CatalogTx, uuids: &[String]) -> Result<Vec<PileSnap>> {
+    let mut out = Vec::new();
+    for u in uuids {
+        if let Some(s) = tx.pile_snap(u)? {
+            out.push(s);
+        }
+    }
+    out.sort_by(|a, b| a.uuid.cmp(&b.uuid));
+    Ok(out)
+}
+
+impl Op {
+    /// The Op that does nothing.
+    pub fn none() -> Op {
+        Op::Batch { ops: Vec::new() }
+    }
+
+    /// Does this Op change nothing? (A flag already set, an empty Batch.)
+    pub fn is_empty(&self) -> bool {
+        matches!(self, Op::Batch { ops } if ops.iter().all(Op::is_empty))
+    }
+
+    /// A Batch of `ops`, with the empty ones left out.
+    pub fn batch(ops: Vec<Op>) -> Op {
+        Op::Batch { ops: ops.into_iter().filter(|o| !o.is_empty()).collect() }
+    }
+
+    /// Every non-Batch Op inside, in order.
+    fn flat(&self) -> Vec<&Op> {
+        match self {
+            Op::Batch { ops } => ops.iter().flat_map(Op::flat).collect(),
+            other => vec![other],
+        }
+    }
+
+    /// Perform the change and return the Op that reverses it. An Op that
+    /// changes nothing returns [`Op::none`] and writes nothing.
+    pub fn apply(&self, tx: &CatalogTx, by: &By) -> Result<Op> {
+        match self {
+            Op::SetFlag { path, flag } => {
+                let before = tx.flag_of(path)?;
+                if before == *flag {
+                    return Ok(Op::none());
+                }
+                tx.set_flag(path, *flag, by.actor, by.seq)?;
+                Ok(Op::SetFlag { path: path.clone(), flag: before })
+            }
+            Op::SetName { scope, key, name, pile } => {
+                let before = tx.name_of(scope, key)?;
+                let pile_before = match pile {
+                    Some(p) => tx.pile_snap(&p.uuid)?.map(|s| PileName { uuid: p.uuid.clone(), name: s.name }),
+                    None => None,
+                };
+                let pile_same = match (pile, &pile_before) {
+                    (Some(want), Some(now)) => want.name == now.name,
+                    _ => true,
+                };
+                if before == *name && pile_same {
+                    return Ok(Op::none());
+                }
+                tx.set_name(scope, key, name.as_deref())?;
+                if let (Some(want), Some(_)) = (pile, &pile_before) {
+                    tx.pile_set_name(&want.uuid, want.name.as_deref())?;
+                }
+                Ok(Op::SetName { scope: scope.clone(), key: key.clone(), name: before, pile: pile_before })
+            }
+            Op::SetCover { collection, cover } => {
+                let before = tx.cover_of(collection)?;
+                if before == *cover {
+                    return Ok(Op::none());
+                }
+                tx.set_cover(collection, cover.as_deref())?;
+                Ok(Op::SetCover { collection: collection.clone(), cover: before })
+            }
+            Op::SetPiles { collection, piles, remove, ungroup } => {
+                let coll = tx.collection_row(collection)?;
+                // A member that is no longer in the collection cannot be put
+                // back: that would create a row for a file that is gone.
+                let gone = tx.members_missing(coll, piles.iter().flat_map(|p| p.files.iter()))?;
+                if !gone.is_empty() {
+                    return Err(Conflict { paths: gone }.into());
+                }
+                let mut touched: Vec<String> = piles.iter().map(|p| p.uuid.clone()).collect();
+                touched.extend(remove.iter().cloned());
+                touched.sort();
+                touched.dedup();
+                let prior = snaps(tx, &touched)?;
+                tx.restore_piles(coll, piles, remove)?;
+                tx.clear_entries(coll, ungroup)?;
+                let mut created: Vec<String> =
+                    piles.iter().filter(|p| !prior.iter().any(|q| q.uuid == p.uuid)).map(|p| p.uuid.clone()).collect();
+                created.sort();
+                Ok(Op::SetPiles { collection: collection.clone(), piles: prior, remove: created, ungroup: Vec::new() })
+            }
+            Op::SetOrder { collection, positions } => {
+                let coll = tx.collection_row(collection)?;
+                let before = tx.positions(coll)?;
+                if positions_map(&before) == positions_map(positions) {
+                    return Ok(Op::none());
+                }
+                tx.set_positions(coll, positions)?;
+                Ok(Op::SetOrder { collection: collection.clone(), positions: before })
+            }
+            Op::SetDevelop { path, keys } => {
+                let mut current: Map<String, Value> = match tx.develop_params(path)? {
+                    Some(j) => match serde_json::from_str::<Value>(&j) {
+                        Ok(Value::Object(m)) => m,
+                        _ => Map::new(),
+                    },
+                    None => Map::new(),
+                };
+                let mut before = Map::new();
+                for (k, v) in keys {
+                    before.insert(k.clone(), current.get(k).cloned().unwrap_or(Value::Null));
+                    if v.is_null() {
+                        current.remove(k);
+                    } else {
+                        current.insert(k.clone(), v.clone());
+                    }
+                }
+                if before == *keys {
+                    return Ok(Op::none());
+                }
+                tx.develop_write(path, &serde_json::to_string(&current)?)?;
+                Ok(Op::SetDevelop { path: path.clone(), keys: before })
+            }
+            Op::Batch { ops } => {
+                let mut inverse = Vec::with_capacity(ops.len());
+                for op in ops {
+                    let inv = op.apply(tx, by)?;
+                    if !inv.is_empty() {
+                        inverse.push(inv);
+                    }
+                }
+                inverse.reverse();
+                Ok(Op::Batch { ops: inverse })
+            }
+        }
+    }
+
+    /// The `(key, field)` pairs JW's `last_change` check runs on: the photo
+    /// path for flags and develop, `pile:<uuid>`, `name:<key>`, `order:<coll>`,
+    /// `cover:<coll>`. A Batch is the union.
+    pub fn targets(&self) -> Vec<(String, &'static str)> {
+        let mut out: Vec<(String, &'static str)> = Vec::new();
+        let mut add = |t: (String, &'static str)| {
+            if !out.contains(&t) {
+                out.push(t);
+            }
+        };
+        for op in self.flat() {
+            match op {
+                Op::SetFlag { path, .. } => add((path.clone(), FLAG)),
+                Op::SetName { key, .. } => add((name_key(key), NAME)),
+                Op::SetCover { collection, .. } => add((cover_key(collection), COVER)),
+                Op::SetPiles { piles, remove, .. } => {
+                    let mut uuids: Vec<&String> = piles.iter().map(|p| &p.uuid).chain(remove).collect();
+                    uuids.sort();
+                    for u in uuids {
+                        add((pile_key(u), PILE));
+                    }
+                }
+                Op::SetOrder { collection, .. } => add((order_key(collection), ORDER)),
+                Op::SetDevelop { path, .. } => add((path.clone(), DEVELOP)),
+                Op::Batch { .. } => {}
+            }
+        }
+        out
+    }
+
+    /// The photo paths that must still exist for this Op to apply: writing a
+    /// flag to a photo that is gone would create a row (a phantom frame).
+    pub fn photos(&self) -> Vec<&str> {
+        self.flat()
+            .into_iter()
+            .filter_map(|op| match op {
+                Op::SetFlag { path, .. } => Some(path.as_str()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Do two Ops have the same effect? Not `==`: a pile list in another order,
+    /// or snapshots taken at another moment, are the same piles.
+    pub fn same_effect(&self, other: &Op) -> bool {
+        let (mut a, mut b) = (self.flat(), other.flat());
+        a.retain(|o| !o.is_empty());
+        b.retain(|o| !o.is_empty());
+        if a.len() != b.len() {
+            return false;
+        }
+        a.sort_by_key(|o| o.sort_key());
+        b.sort_by_key(|o| o.sort_key());
+        a.iter().zip(&b).all(|(x, y)| x.same_leaf(y))
+    }
+
+    fn sort_key(&self) -> String {
+        self.targets().first().map(|(k, f)| format!("{f}\u{0}{k}")).unwrap_or_default()
+    }
+
+    fn same_leaf(&self, other: &Op) -> bool {
+        match (self, other) {
+            (Op::SetFlag { path: p, flag: f }, Op::SetFlag { path: q, flag: g }) => {
+                pathkey::canon(p) == pathkey::canon(q) && f == g
+            }
+            // The pile's own name follows the grouping's name; it is not a
+            // separate state check (a regroup replaces the pile, not the name).
+            (Op::SetName { scope: s, key: k, name: n, .. }, Op::SetName { scope: t, key: l, name: m, .. }) => {
+                s == t && k == l && n == m
+            }
+            (Op::SetCover { collection: c, cover: v }, Op::SetCover { collection: d, cover: w }) => {
+                pathkey::canon(c) == pathkey::canon(d) && v == w
+            }
+            (
+                Op::SetPiles { collection: c, piles: p, remove: r, .. },
+                Op::SetPiles { collection: d, piles: q, remove: s, .. },
+            ) => pathkey::canon(c) == pathkey::canon(d) && pile_set(p) == pile_set(q) && as_set(r) == as_set(s),
+            (Op::SetOrder { collection: c, positions: p }, Op::SetOrder { collection: d, positions: q }) => {
+                pathkey::canon(c) == pathkey::canon(d) && positions_map(p) == positions_map(q)
+            }
+            (Op::SetDevelop { path: p, keys: k }, Op::SetDevelop { path: q, keys: l }) => {
+                pathkey::canon(p) == pathkey::canon(q) && k == l
+            }
+            _ => false,
+        }
+    }
+
+    /// What is now true, once `self` has applied and returned `back`. Read
+    /// inside the transaction, so the develop edit is the stored one.
+    pub fn facts(&self, back: &Op, tx: &CatalogTx) -> Result<Vec<Fact>> {
+        let back_flags: BTreeMap<String, i8> = back
+            .flat()
+            .into_iter()
+            .filter_map(|o| match o {
+                Op::SetFlag { path, flag } => Some((pathkey::canon(path), *flag)),
+                _ => None,
+            })
+            .collect();
+        let mut flags: Vec<FlagChange> = Vec::new();
+        let mut out: Vec<Fact> = Vec::new();
+        let piles_of = |out: &mut Vec<Fact>, c: &str| {
+            let f = Fact::Piles { collection: c.to_string() };
+            if !out.contains(&f) {
+                out.push(f);
+            }
+        };
+        let mut flags_at: Option<usize> = None;
+        for op in self.flat() {
+            match op {
+                Op::SetFlag { path, flag } => {
+                    let key = pathkey::canon(path);
+                    if let Some(before) = back_flags.get(&key) {
+                        flags.push(FlagChange { path: key, before: *before, after: *flag });
+                        flags_at.get_or_insert(out.len());
+                    }
+                }
+                Op::SetName { key, .. } => {
+                    let dir = key.rsplit_once('|').map(|(d, _)| d).unwrap_or("");
+                    piles_of(&mut out, dir);
+                }
+                Op::SetPiles { collection, .. } | Op::SetOrder { collection, .. } => piles_of(&mut out, collection),
+                Op::SetCover { collection, cover } => {
+                    out.push(Fact::Cover { collection: collection.clone(), cover: cover.clone() })
+                }
+                Op::SetDevelop { path, .. } => {
+                    let edit = match tx.develop_params(path)? {
+                        Some(j) => match serde_json::from_str::<Value>(&j) {
+                            Ok(Value::Object(m)) => m,
+                            _ => Map::new(),
+                        },
+                        None => Map::new(),
+                    };
+                    out.push(Fact::Develop { path: pathkey::canon(path), edit });
+                }
+                Op::Batch { .. } => {}
+            }
+        }
+        if let Some(at) = flags_at {
+            out.insert(at, Fact::Flags(flags));
+        }
+        Ok(out)
+    }
+}
+
+fn positions_map(p: &[(Element, Option<i64>)]) -> BTreeMap<Element, Option<i64>> {
+    p.iter().cloned().collect()
+}
+
+fn as_set(v: &[String]) -> BTreeSet<&str> {
+    v.iter().map(String::as_str).collect()
+}
+
+/// Piles by `(uuid, name, draft, files as a set)` — never a timestamp.
+fn pile_set(p: &[PileSnap]) -> BTreeSet<(&str, Option<&str>, bool, BTreeSet<&str>)> {
+    p.iter().map(|s| (s.uuid.as_str(), s.name.as_deref(), s.draft, as_set(&s.files))).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Catalog;
+
+    fn cat(tag: &str) -> Catalog {
+        let d = std::env::temp_dir().join(format!("storylight-ops-test-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        Catalog::open_at(&d.join("catalog.slcat"), None, None).unwrap().0
+    }
+
+    fn by() -> By {
+        By { actor: Actor::User, seq: SeqId::next() }
+    }
+
+    const COLL: &str = "C:/shoot";
+    const A: &str = "c:/shoot/a.cr3";
+    const B: &str = "c:/shoot/b.cr3";
+    const C: &str = "c:/shoot/c.cr3";
+
+    /// A collection of three photos with two kept piles ("p1" holds a and b).
+    fn with_piles(tag: &str) -> Catalog {
+        let c = cat(tag);
+        c.collection_add(COLL, "Shoot", "registered").unwrap();
+        c.transaction(|tx| {
+            for p in [A, B, C] {
+                tx.set_flag(p, 0, Actor::User, SeqId::next())?;
+            }
+            Ok(())
+        })
+        .unwrap();
+        let coll = c.transaction(|tx| tx.collection_row(COLL)).unwrap();
+        c.transaction(|tx| {
+            tx.restore_piles(
+                coll,
+                &[PileSnap { uuid: "p1".into(), name: Some("One".into()), draft: false, files: vec!["a.cr3".into(), "b.cr3".into()] }],
+                &[],
+            )
+        })
+        .unwrap();
+        c
+    }
+
+    /// One Op of every kind, built against `with_piles`, with the state it will change.
+    fn every_kind() -> Vec<Op> {
+        let mut develop = Map::new();
+        develop.insert("exposure".into(), serde_json::json!(0.5));
+        vec![
+            Op::SetFlag { path: A.into(), flag: 1 },
+            Op::SetName {
+                scope: "grouping".into(),
+                key: "c:/shoot|a.cr3".into(),
+                name: Some("Sunset".into()),
+                pile: Some(PileName { uuid: "p1".into(), name: Some("Sunset".into()) }),
+            },
+            Op::SetCover { collection: COLL.into(), cover: Some(B.into()) },
+            Op::SetPiles {
+                collection: COLL.into(),
+                piles: vec![PileSnap { uuid: "p2".into(), name: None, draft: false, files: vec!["c.cr3".into()] }],
+                remove: vec![],
+                ungroup: vec![],
+            },
+            Op::SetOrder {
+                collection: COLL.into(),
+                positions: vec![(Element::Pile("p1".into()), Some(5000))],
+            },
+            Op::SetDevelop { path: A.into(), keys: develop },
+        ]
+    }
+
+    /// For each kind: applying it returns an inverse, applying the inverse
+    /// returns the Op again, and the state is back where it started.
+    #[test]
+    fn every_op_kind_round_trips() {
+        for op in every_kind() {
+            let c = with_piles("roundtrip");
+            let (inv, back, third) = c
+                .transaction(|tx| {
+                    let inv = op.apply(tx, &by())?;
+                    assert!(!inv.is_empty(), "{op:?} changed nothing");
+                    let back = inv.apply(tx, &by())?;
+                    let third = back.apply(tx, &by())?;
+                    Ok((inv, back, third))
+                })
+                .unwrap();
+            assert!(back.same_effect(&op), "applying the inverse of {op:?} gave {back:?}");
+            assert!(third.same_effect(&inv), "and applying that again gave {third:?}, not {inv:?}");
+        }
+    }
+
+    #[test]
+    fn applying_an_op_and_then_its_inverse_leaves_the_state_as_it_was() {
+        let c = with_piles("restores");
+        let read = |c: &Catalog| {
+            c.transaction(|tx| {
+                let coll = tx.collection_row(COLL)?;
+                Ok((
+                    tx.flag_of(A)?,
+                    tx.name_of("grouping", "c:/shoot|a.cr3")?,
+                    tx.cover_of(COLL)?,
+                    snaps(tx, &tx.pile_uuids(coll)?)?,
+                    // Piles only: removing a pile makes its photos loose entries, which
+                    // the pile edit's `ungroup` (not the Op's own inverse) undoes.
+                    tx.positions(coll)?.into_iter().filter(|(e, _)| matches!(e, Element::Pile(_))).collect::<Vec<_>>(),
+                    tx.develop_params(A)?.unwrap_or_else(|| "{}".into()),
+                ))
+            })
+            .unwrap()
+        };
+        let start = read(&c);
+        let batch = Op::batch(every_kind());
+        let inv = c.transaction(|tx| batch.apply(tx, &by())).unwrap();
+        assert_ne!(read(&c), start, "the batch changed something");
+        c.transaction(|tx| inv.apply(tx, &by())).unwrap();
+        assert_eq!(read(&c), start, "the inverse of a batch puts everything back");
+    }
+
+    #[test]
+    fn a_no_op_returns_an_empty_batch() {
+        let c = with_piles("noop");
+        c.transaction(|tx| {
+            tx.set_flag(A, 1, Actor::User, SeqId::next())?;
+            let inv = Op::SetFlag { path: A.into(), flag: 1 }.apply(tx, &by())?;
+            assert!(inv.is_empty(), "a flag already set changes nothing: {inv:?}");
+            assert_eq!(inv, Op::none());
+            let inv = Op::batch(vec![Op::SetFlag { path: A.into(), flag: 1 }]).apply(tx, &by())?;
+            assert!(inv.is_empty(), "{inv:?}");
+            Ok(())
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn batch_inverse_is_reversed_order() {
+        let c = with_piles("batch");
+        let op = Op::batch(vec![
+            Op::SetFlag { path: A.into(), flag: 1 },
+            Op::SetFlag { path: B.into(), flag: -1 },
+            Op::SetFlag { path: C.into(), flag: 1 },
+        ]);
+        let inv = c.transaction(|tx| op.apply(tx, &by())).unwrap();
+        let Op::Batch { ops } = &inv else { panic!("{inv:?}") };
+        let paths: Vec<&str> = ops
+            .iter()
+            .map(|o| match o {
+                Op::SetFlag { path, .. } => path.as_str(),
+                other => panic!("{other:?}"),
+            })
+            .collect();
+        assert_eq!(paths, vec![C, B, A], "undo walks back through the changes last-first");
+    }
+
+    /// The conflict rule keys on these exact strings; a change to one would
+    /// silently stop old history entries from guarding anything.
+    #[test]
+    fn targets_cover_every_key_the_old_arms_checked() {
+        assert_eq!(Op::SetFlag { path: A.into(), flag: 1 }.targets(), vec![(A.to_string(), "flag")]);
+        assert_eq!(
+            Op::SetName { scope: "grouping".into(), key: "c:/shoot|a.cr3".into(), name: None, pile: None }.targets(),
+            vec![("name:c:/shoot|a.cr3".to_string(), "name")]
+        );
+        assert_eq!(
+            Op::SetCover { collection: r"C:\Shoot\".into(), cover: None }.targets(),
+            vec![("cover:c:/shoot".to_string(), "cover")]
+        );
+        assert_eq!(
+            Op::SetOrder { collection: "C:/Shoot".into(), positions: vec![] }.targets(),
+            vec![("order:c:/shoot".to_string(), "order")]
+        );
+        assert_eq!(Op::SetDevelop { path: A.into(), keys: Map::new() }.targets(), vec![(A.to_string(), "develop")]);
+        let snap = |u: &str| PileSnap { uuid: u.into(), name: None, draft: false, files: vec![] };
+        assert_eq!(
+            Op::SetPiles { collection: COLL.into(), piles: vec![snap("b"), snap("a")], remove: vec!["c".into(), "a".into()], ungroup: vec![] }
+                .targets(),
+            vec![("pile:a".to_string(), "pile"), ("pile:b".to_string(), "pile"), ("pile:c".to_string(), "pile")]
+        );
+        let batch = Op::batch(vec![Op::SetFlag { path: A.into(), flag: 1 }, Op::SetFlag { path: A.into(), flag: 0 }, Op::SetFlag { path: B.into(), flag: 1 }]);
+        assert_eq!(batch.targets().len(), 2, "a Batch is the union, each target once");
+    }
+
+    #[test]
+    fn same_effect_ignores_order_and_nothing_else() {
+        let snap = |files: &[&str]| PileSnap {
+            uuid: "p".into(),
+            name: Some("n".into()),
+            draft: false,
+            files: files.iter().map(|s| s.to_string()).collect(),
+        };
+        let piles = |files: &[&str]| Op::SetPiles { collection: COLL.into(), piles: vec![snap(files)], remove: vec![], ungroup: vec![] };
+        assert!(piles(&["a", "b"]).same_effect(&piles(&["b", "a"])), "member order is not state");
+        assert!(!piles(&["a", "b"]).same_effect(&piles(&["a"])));
+        let flags = |ps: &[(&str, i8)]| Op::batch(ps.iter().map(|(p, f)| Op::SetFlag { path: p.to_string(), flag: *f }).collect());
+        assert!(flags(&[(A, 1), (B, 1)]).same_effect(&flags(&[(B, 1), (A, 1)])), "a batch compares by target");
+        assert!(!flags(&[(A, 1), (B, 1)]).same_effect(&flags(&[(A, 1), (B, -1)])));
+        assert!(!flags(&[(A, 1)]).same_effect(&Op::SetCover { collection: COLL.into(), cover: None }));
+    }
+
+    /// A pile edit made, the catalog closed and reopened, the pile untouched:
+    /// undoing it must not report a conflict (timestamps and row order are not state).
+    #[test]
+    fn an_untouched_pile_round_trips_after_a_reload_with_no_false_conflict() {
+        let d = std::env::temp_dir().join(format!("storylight-ops-reload-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let path = d.join("catalog.slcat");
+        let forward = Op::SetPiles {
+            collection: COLL.into(),
+            piles: vec![PileSnap { uuid: "p9".into(), name: Some("Nine".into()), draft: false, files: vec!["a.cr3".into(), "b.cr3".into()] }],
+            remove: vec![],
+            ungroup: vec![],
+        };
+        let inverse = {
+            let c = Catalog::open_at(&path, None, None).unwrap().0;
+            c.collection_add(COLL, "Shoot", "registered").unwrap();
+            c.transaction(|tx| {
+                for p in [A, B] {
+                    tx.set_flag(p, 0, Actor::User, SeqId::next())?;
+                }
+                Ok(())
+            })
+            .unwrap();
+            c.transaction(|tx| forward.apply(tx, &by())).unwrap()
+        };
+        let c = Catalog::open_at(&path, None, None).unwrap().0;
+        let back = c.transaction(|tx| inverse.apply(tx, &by())).unwrap();
+        assert!(back.same_effect(&forward), "{back:?} vs {forward:?}");
+    }
+}

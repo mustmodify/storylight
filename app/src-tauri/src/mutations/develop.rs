@@ -1,4 +1,4 @@
-//! `develop/set` — one Develop gesture on one photo (a slider drag, a click, a
+//! `develop.set` — one Develop gesture on one photo (a slider drag, a click, a
 //! crop drag, a group Reset), recorded in that photo's own history.
 //!
 //! JW (2026-08-23): one history per image for Develop, kept across restarts
@@ -16,27 +16,16 @@
 
 use serde_json::{json, Map, Value};
 use storylight_bus::Message;
-use storylight_catalog::{pathkey, Actor, Catalog, NewHistory};
+use storylight_catalog::{pathkey, Actor, Catalog, Op};
 
-use super::flag;
+use super::{flag, history};
 
-pub const TOPIC: &str = "develop/set";
-pub const CHANGED: &str = "develop/changed";
-/// The `last_change` field Develop edits are checked under (per photo path).
-pub const FIELD: &str = "develop";
+pub const TOPIC: &str = "develop.set";
+pub const CHANGED: &str = "develop.changed";
 
 /// A photo's own history scope.
 pub fn scope(path: &str) -> String {
     format!("image:{}", pathkey::canon(path))
-}
-
-/// What the history stores for one gesture: the settings it changed.
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
-pub struct DevelopStep {
-    pub path: String,
-    pub before: Map<String, Value>,
-    pub after: Map<String, Value>,
-    pub prev_msg: Option<String>,
 }
 
 /// An edit as the catalog stores it: through `DevelopEdit`, so defaults are
@@ -112,20 +101,19 @@ pub fn set(
         if keys.is_empty() {
             return Ok(());
         }
-        let prev_msg = tx.last_change(path, FIELD)?;
-        tx.set_last_change(path, FIELD, msg_id)?;
+        // A setting the "before" edit does not have is put back by removing it (null).
         let pick = |m: &Map<String, Value>| -> Map<String, Value> {
-            keys.iter().filter_map(|k| m.get(k).map(|v| (k.clone(), v.clone()))).collect()
+            keys.iter().map(|k| (k.clone(), m.get(k).cloned().unwrap_or(Value::Null))).collect()
         };
-        let step = DevelopStep { path: pathkey::canon(path), before: pick(before), after: pick(after), prev_msg };
-        tx.history_push(&NewHistory {
-            scope: scope(path),
-            msg_id: msg_id.into(),
-            topic: TOPIC.into(),
-            actor: flag::actor_name(actor),
-            label: label(&keys),
-            changes: serde_json::to_string(&step)?,
-        })?;
+        let canon = pathkey::canon(path);
+        let forward = Op::SetDevelop { path: canon.clone(), keys: pick(after) };
+        let inverse = Op::SetDevelop { path: canon, keys: pick(before) };
+        history::record(
+            tx,
+            &history::Entry { scope: &scope(path), msg_id, topic: TOPIC, actor, label: label(&keys) },
+            &forward,
+            &inverse,
+        )?;
         Ok(())
     })?;
     Ok(keys)
@@ -146,44 +134,6 @@ fn label(keys: &[String]) -> String {
         1 | 2 => shown.join(", "),
         n => format!("{} + {} more", shown.join(", "), n - 2),
     }
-}
-
-/// Apply one step back (undo) or forward (redo) inside a history transaction.
-/// Returns the photo's whole edit afterwards, or `Err(conflict_keys)` when a
-/// setting this step owns was changed since (JW's message-id check, plus the
-/// values themselves).
-pub fn step(
-    tx: &storylight_catalog::CatalogTx,
-    entry_msg: &str,
-    s: &DevelopStep,
-    redo: bool,
-) -> anyhow::Result<Result<Map<String, Value>, Vec<String>>> {
-    let (expect_msg, expect, to) = if redo {
-        (s.prev_msg.clone(), &s.before, &s.after)
-    } else {
-        (Some(entry_msg.to_string()), &s.after, &s.before)
-    };
-    let mut current = match tx.develop_params(&s.path)? {
-        Some(j) => normalize(&serde_json::from_str::<Value>(&j).unwrap_or(Value::Null)),
-        None => normalize(&Value::Null),
-    };
-    let mut stale: Vec<String> = expect.iter().filter(|(k, v)| current.get(*k) != Some(*v)).map(|(k, _)| k.clone()).collect();
-    if tx.last_change(&s.path, FIELD)? != expect_msg && stale.is_empty() {
-        stale.push("(changed since)".into());
-    }
-    if !stale.is_empty() {
-        return Ok(Err(stale));
-    }
-    for (k, v) in to {
-        current.insert(k.clone(), v.clone());
-    }
-    tx.develop_write(&s.path, &serde_json::to_string(&current)?)?;
-    match (redo, &s.prev_msg) {
-        (true, _) => tx.set_last_change(&s.path, FIELD, entry_msg)?,
-        (false, Some(prev)) => tx.set_last_change(&s.path, FIELD, prev)?,
-        (false, None) => tx.clear_last_change(&s.path, FIELD)?,
-    }
-    Ok(Ok(current))
 }
 
 #[cfg(test)]

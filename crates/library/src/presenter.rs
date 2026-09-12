@@ -19,7 +19,7 @@
 //!
 //! Tags: one section listing every search tag the frame has, a row per kind
 //! (camera facts, develop state, people and faces), from the same function and
-//! the same stored inputs as `search_by_tag` ([`crate::tags::FrameTags`]), so
+//! the same stored inputs as `photo_search` ([`crate::tags::FrameTags`]), so
 //! the report and search agree. A kind with no tags shows a dash.
 //!
 //! People and faces: a "People and faces" section on every frame (whether the
