@@ -118,9 +118,10 @@ This is a queue, not a log.
   locking."* (a) is a bus `publish`; (b) a bus `request` to the one receiver
   without waiting, the result arriving later as its own message; (c) is a
   last resort. Also: *"even a messaging bus should seriously avoid locking
-  while waiting for a response."* In CONTRIBUTING 6b. Applied: grouping
-  (TODO #168) sends its request as (b) and everything after it, heartbeats
-  included, as (a); the waiting `Bus.request` in ui/bus.js is TODO #169.
+  while waiting for a response."* In CONTRIBUTING 6b. Planned, not built
+  (TODO #168): grouping will send its request as (b) and everything after it,
+  heartbeats included, as (a). Today the UI awaits the `library_scan_progress`
+  Tauri command.
   And: *"the objection 'this will take less time if we do not use messaging'
   must be tested thoroughly. Much was done under that flag but turned out
   that wasn't true, messaging is VERY fast and blocking is VERY bad."* In
@@ -484,8 +485,8 @@ adversarial pros and cons and make a decision, but don't consider how much
 work it is", then, correcting my first design: "no replies. Send and forget.
 Later you may get a response."
 
-- **Decision: grouping is driven by messages, never awaited** (a direct message for the request, broadcasts for everything after it, per JW's order of preference above)
-  (TODO #168): the UI publishes `grouping/ensure`; one owner per folder does
+- **Decided, not built (2026-09-12: the UI still awaits `library_scan_progress`): grouping is driven by messages, never awaited** (a direct message for the request, broadcasts for everything after it, per JW's order of preference above)
+  (TODO #168): the UI sends `grouping/ensure` as a bus request (not awaited); one owner per folder does
   the work and later publishes progress, partials and `grouping/done`. For:
   one owner per folder makes duplicate scans impossible by construction (the
   race the reviewer found in 57f7e51); the marker's rules live in the one
