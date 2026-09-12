@@ -386,7 +386,7 @@ in it comes from a real mistake. In short:
   every third landing or two hours; its last green sha is the `green` tag,
   which JW's exe is built from (CONTRIBUTING section 1,
   `docs/design/landing-flow.md`). Two build leases may hold at once, each
-  `-j 2`.
+  `-j 2` (set once in `.cargo/config.toml`, so a plain `cargo build` obeys it too).
 - **Coordinate through the dev tools** (the `storylight-dev` MCP server, which
   works with the app closed): todos (they
   replaced TODO.md; @TODO.md says how to list them), claims, status and the

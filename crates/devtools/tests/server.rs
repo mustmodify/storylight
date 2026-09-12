@@ -150,7 +150,7 @@ fn it_answers_the_handshake_and_lists_the_dev_tools_with_no_app_and_no_catalog()
     assert_eq!(s.rpc("ping", json!({}))["result"], json!({}));
     let list = s.rpc("tools/list", json!({}));
     let names: Vec<&str> = list["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
-    assert_eq!(names.len(), 14, "{names:?}");
+    assert_eq!(names.len(), 17, "{names:?}");
     for n in &names {
         assert!(storylight_devtools::serve::is_tool_name_shape(n), "{n} is not noun-first, verb-last: {names:?}");
     }
