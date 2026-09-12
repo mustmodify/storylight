@@ -31,7 +31,8 @@ struct Params {
     crop: vec4<f32>,
     // x: cos(straighten), y: sin(straighten), z: image display aspect (w/h),
     // w: packed flags — bit 0 flip H, bit 1 flip V, bit 2 draw the crop guides.
-    // Geometry is display-shader-only; the histogram ignores it (@TODO.md #143).
+    // The histogram reads the straighten, flip bits and aspect too, to count
+    // only the pixels inside the crop (histogram.wgsl inside_crop).
     geom: vec4<f32>,
     // Zoom (display only). The part of the output frame this pane shows, as
     // origin + size in frame space (0..1); (0,0,1,1) is the whole frame.
