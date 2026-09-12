@@ -91,7 +91,9 @@ fn adopting_rekeys_the_undo_bookkeeping() {
             topic: "flag/set".into(),
             actor: "user".into(),
             label: "Pick".into(),
-            changes: format!(r#"[{{"path":"{old}","before":0,"after":1}}]"#),
+            op: format!(r#"{{"op":"set_flag","path":"{old}","flag":1}}"#),
+            inverse: format!(r#"{{"op":"set_flag","path":"{old}","flag":0}}"#),
+            prev: format!(r#"[{{"key":"{old}","field":"flag","msg":null}}]"#),
         })?;
         tx.history_push(&NewHistory {
             scope: format!("image:{old}"),
@@ -99,7 +101,9 @@ fn adopting_rekeys_the_undo_bookkeeping() {
             topic: "develop/set".into(),
             actor: "user".into(),
             label: "Exposure".into(),
-            changes: "{}".into(),
+            op: r#"{"op":"batch","ops":[]}"#.into(),
+            inverse: r#"{"op":"batch","ops":[]}"#.into(),
+            prev: "[]".into(),
         })?;
         Ok(())
     })
@@ -114,7 +118,10 @@ fn adopting_rekeys_the_undo_bookkeeping() {
     })
     .unwrap();
     let lib = cat.history_list("library", 10).unwrap();
-    assert!(lib[0].changes.contains(&new) && !lib[0].changes.contains(&old), "{}", lib[0].changes);
+    let (op, inverse) = (serde_json::to_string(&lib[0].op).unwrap(), serde_json::to_string(&lib[0].inverse).unwrap());
+    assert!(op.contains(&new) && !op.contains(&old), "{op}");
+    assert!(inverse.contains(&new) && !inverse.contains(&old), "{inverse}");
+    assert_eq!(lib[0].prev[0].key, new, "the entry's own record of what it touched follows the photo");
     assert_eq!(cat.history_list(&format!("image:{new}"), 10).unwrap().len(), 1, "Develop history moved scope");
     assert!(cat.history_list(&format!("image:{old}"), 10).unwrap().is_empty());
 }

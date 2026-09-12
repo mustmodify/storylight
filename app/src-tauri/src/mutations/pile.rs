@@ -15,11 +15,9 @@
 //! redo puts the "after" set back. Edits by the clustering algorithm are not
 //! recorded (JW: auto piles are not undoable).
 
-use std::collections::BTreeMap;
-
 use serde_json::{json, Value};
 use storylight_bus::Message;
-use storylight_catalog::{pathkey, Actor, Catalog, CatalogTx, NewHistory, PileSnap};
+use storylight_catalog::{ops, pathkey, Actor, Catalog, CatalogTx, Op, PileSnap};
 
 use super::{flag, history};
 
@@ -27,38 +25,6 @@ pub const TOPIC: &str = "pile/update";
 /// The fact: `{ "path": <collection>, "by": <message id>, "cause": "update" |
 /// "undo" | "redo" }`.
 pub const CHANGED: &str = "pile/changed";
-/// The `last_change` field piles are checked under; the "path" is `pile:<uuid>`.
-pub const FIELD: &str = "pile";
-
-pub fn key(uuid: &str) -> String {
-    format!("pile:{uuid}")
-}
-
-/// What the history stores for one pile edit.
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
-pub struct PileEdit {
-    /// The collection, canonical keep-case (as the catalog registers it).
-    pub collection: String,
-    /// Every touched pile as it was (absent uuid = it did not exist).
-    pub before: Vec<PileSnap>,
-    /// Every touched pile as the edit left it.
-    pub after: Vec<PileSnap>,
-    /// Per touched uuid, the message that had last changed it before this one.
-    pub prev_msg: BTreeMap<String, Option<String>>,
-    /// Photos the edit took in that grouping hadn't handled yet (no entry).
-    /// Undo returns them to that state, so the next scan groups them.
-    #[serde(default)]
-    pub ungrouped: Vec<String>,
-}
-
-impl PileEdit {
-    pub fn uuids(&self) -> Vec<String> {
-        let mut v: Vec<String> = self.before.iter().chain(&self.after).map(|p| p.uuid.clone()).collect();
-        v.sort();
-        v.dedup();
-        v
-    }
-}
 
 /// `read_piles` lives in the shell (it decorates piles with stored names), so
 /// the receiver is handed it rather than depending on `library_cmds`.
@@ -107,22 +73,21 @@ pub fn handle_reset(
         if before == after {
             return Ok(());
         }
-        let mut prev_msg = BTreeMap::new();
-        for p in before.iter().chain(&after) {
-            prev_msg.insert(p.uuid.clone(), tx.last_change(&key(&p.uuid), FIELD)?);
-            tx.set_last_change(&key(&p.uuid), FIELD, &msg.id)?;
-        }
         let kept = before.iter().filter(|p| !p.draft).count();
-        let edit = PileEdit { collection: collection.clone(), before, after, prev_msg, ungrouped: Vec::new() };
-        tx.history_push(&NewHistory {
-            scope: history::LIBRARY.into(),
-            msg_id: msg.id.clone(),
-            // Undone exactly like a pile edit: put the "before" piles back.
-            topic: TOPIC.into(),
-            actor: flag::actor_name(actor),
-            label: format!("Reset to drafts ({kept} kept pile{})", if kept == 1 { "" } else { "s" }),
-            changes: serde_json::to_string(&edit)?,
-        })?;
+        let (forward, inverse) = ops_of(&collection, &before, &after, Vec::new());
+        history::record(
+            tx,
+            &history::Entry {
+                scope: history::LIBRARY,
+                msg_id: &msg.id,
+                // Undone exactly like a pile edit: put the "before" piles back.
+                topic: TOPIC,
+                actor,
+                label: format!("Reset to drafts ({kept} kept pile{})", if kept == 1 { "" } else { "s" }),
+            },
+            &forward,
+            &inverse,
+        )?;
         Ok(())
     })
     .map_err(|e| e.to_string())?;
@@ -166,56 +131,63 @@ pub fn update(
         if actor == Actor::Algorithm || before == after {
             return Ok(result);
         }
-        let mut prev_msg = BTreeMap::new();
-        for u in &touched {
-            prev_msg.insert(u.clone(), tx.last_change(&key(u), FIELD)?);
-            tx.set_last_change(&key(u), FIELD, msg_id)?;
-        }
-        let edit = PileEdit { collection: collection.clone(), before, after, prev_msg, ungrouped };
-        tx.history_push(&NewHistory {
-            scope: history::LIBRARY.into(),
-            msg_id: msg_id.into(),
-            topic: TOPIC.into(),
-            actor: flag::actor_name(actor),
-            label: label(&edit, uuid, images),
-            changes: serde_json::to_string(&edit)?,
-        })?;
+        let label = label(&before, &after, uuid, images);
+        let (forward, inverse) = ops_of(&collection, &before, &after, ungrouped);
+        history::record(
+            tx,
+            &history::Entry { scope: history::LIBRARY, msg_id, topic: TOPIC, actor, label },
+            &forward,
+            &inverse,
+        )?;
         Ok(result)
     })
 }
 
-/// The current state of each uuid that still exists, sorted by uuid so two
-/// snapshots of the same piles compare equal.
-pub fn snaps(tx: &CatalogTx, uuids: &[String]) -> anyhow::Result<Vec<PileSnap>> {
-    let mut out = Vec::new();
-    for u in uuids {
-        if let Some(s) = tx.pile_snap(u)? {
-            out.push(s);
-        }
-    }
-    out.sort_by(|a, b| a.uuid.cmp(&b.uuid));
-    Ok(out)
+pub use ops::snaps;
+
+/// The Ops for a pile edit that took `before` to `after`. The forward Op puts
+/// the piles as the edit left them and removes the ones it dissolved; the
+/// inverse puts `before` back, removes the ones it created, and returns the
+/// photos grouping had not handled yet (`ungrouped`) to that state, so the
+/// next scan groups them.
+fn ops_of(collection: &str, before: &[PileSnap], after: &[PileSnap], ungrouped: Vec<String>) -> (Op, Op) {
+    let missing = |from: &[PileSnap], other: &[PileSnap]| -> Vec<String> {
+        from.iter().filter(|p| !other.iter().any(|o| o.uuid == p.uuid)).map(|p| p.uuid.clone()).collect()
+    };
+    let forward = Op::SetPiles {
+        collection: collection.to_string(),
+        piles: after.to_vec(),
+        remove: missing(before, after),
+        ungroup: Vec::new(),
+    };
+    let inverse = Op::SetPiles {
+        collection: collection.to_string(),
+        piles: before.to_vec(),
+        remove: missing(after, before),
+        ungroup: ungrouped,
+    };
+    (forward, inverse)
 }
 
 /// "Merge 3 piles", "New pile of 4 frames", "Dissolve pile", "Keep pile",
 /// "Move 2 frames". A pile's name is added when it has one.
-fn label(edit: &PileEdit, uuid: Option<&str>, images: Option<&[String]>) -> String {
+fn label(before: &[PileSnap], after: &[PileSnap], uuid: Option<&str>, images: Option<&[String]>) -> String {
     let frames = |n: usize| if n == 1 { "1 frame".to_string() } else { format!("{n} frames") };
     let named = |u: &str| {
-        edit.before
+        before
             .iter()
-            .chain(&edit.after)
+            .chain(after)
             .find(|p| p.uuid == u)
             .and_then(|p| p.name.clone())
             .map(|n| format!(" \"{n}\""))
             .unwrap_or_default()
     };
-    let gone = edit.before.iter().filter(|b| !edit.after.iter().any(|a| a.uuid == b.uuid)).count();
+    let gone = before.iter().filter(|b| !after.iter().any(|a| a.uuid == b.uuid)).count();
     match (uuid, images) {
         (Some(u), None) => format!("Dissolve pile{}", named(u)),
         (None, Some(f)) => format!("New pile of {}", frames(f.len())),
         (Some(u), Some(f)) => {
-            let was = edit.before.iter().find(|p| p.uuid == u);
+            let was = before.iter().find(|p| p.uuid == u);
             if gone > 0 {
                 format!("Merge {} piles{}", gone + 1, named(u))
             } else if was.map_or(false, |p| p.files == f) {

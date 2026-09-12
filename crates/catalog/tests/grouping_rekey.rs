@@ -23,8 +23,6 @@ fn seeded_with_old_spellings(dir: &std::path::Path) {
     let (cat, _) = Catalog::open_at(&db(dir), None, None).unwrap();
     drop(cat);
     let c = rusqlite::Connection::open(db(dir)).unwrap();
-    // A store the new exe has never opened: the one-time history step has not run.
-    c.execute("DELETE FROM meta WHERE key='grouping_keys_history_rekeyed'", []).unwrap();
     // The same grouping named twice (two spellings): the later write must win.
     c.execute(
         "INSERT INTO names(scope,key,name,updated_at) VALUES('grouping', 'e:\\photography\\shoot|IMG_1.CR3', 'Old name', 100)",
@@ -46,12 +44,6 @@ fn seeded_with_old_spellings(dir: &std::path::Path) {
     .unwrap();
     c.execute("INSERT INTO splits(scope,key,filename) VALUES('grouping', 'e:\\photography\\shoot|IMG_1.CR3', 'IMG_3.CR3')", []).unwrap();
     c.execute("INSERT INTO last_change(path,field,msg_id) VALUES('name:e:\\photography\\shoot|IMG_1.CR3', 'name', 'm-old')", []).unwrap();
-    c.execute(
-        "INSERT INTO history(scope,msg_id,topic,actor,label,changes) VALUES('library','m-old','pile/name','user','Name a pile',
-         '{\"key\":\"e:\\\\photography\\\\shoot|IMG_1.CR3\",\"before\":null,\"after\":\"Old name\",\"pile\":null,\"prev_msg\":null}')",
-        [],
-    )
-    .unwrap();
 }
 
 fn names(dir: &std::path::Path) -> Vec<(String, String)> {
@@ -93,11 +85,6 @@ fn opening_moves_every_grouping_key_to_the_canonical_dir_and_keeps_a_copy() {
     assert_eq!(cat.splits("grouping").unwrap(), vec![("e:/photography/shoot|IMG_1.CR3".to_string(), "IMG_3.CR3".to_string())]);
     let lc = cat.transaction(|tx| tx.last_change("name:e:/photography/shoot|IMG_1.CR3", "name")).unwrap();
     assert_eq!(lc.as_deref(), Some("m-old"), "the undo guard follows the key");
-
-    // The history entry a Ctrl+Z would use now names the canonical key.
-    let entry = cat.transaction(|tx| tx.history_undo_next("library")).unwrap().expect("the rename is still in the history");
-    assert!(entry.changes.contains("e:/photography/shoot|IMG_1.CR3"), "{}", entry.changes);
-    assert!(!entry.changes.contains("\\\\"), "{}", entry.changes);
 
     // The copy holds the rows as they were, losing name included.
     let b = backups(&dir);
@@ -201,35 +188,5 @@ fn a_failing_rekey_does_not_stop_the_catalog_opening_and_is_tried_again() {
     drop(c);
     drop(Catalog::open_at(&db(&dir), None, None).unwrap());
     assert_eq!(names(&dir).len(), 2);
-    let _ = std::fs::remove_dir_all(&dir);
-}
-
-/// How long the one-time history pass takes on a store with many renames.
-#[test]
-fn the_history_pass_over_a_thousand_renames_is_quick() {
-    let dir = scratch("timing");
-    drop(Catalog::open_at(&db(&dir), None, None).unwrap());
-    let mut c = rusqlite::Connection::open(db(&dir)).unwrap();
-    c.execute("DELETE FROM meta WHERE key='grouping_keys_history_rekeyed'", []).unwrap();
-    let tx = c.transaction().unwrap();
-    for i in 0..1000 {
-        tx.execute(
-            "INSERT INTO history(scope,msg_id,topic,actor,label,changes) VALUES('library', ?1, 'pile/name', 'user', 'Rename', ?2)",
-            rusqlite::params![
-                format!("m{i}"),
-                format!("{{\"key\":\"e:\\\\photography\\\\shoot{i}|IMG_{i}.CR3\",\"before\":null,\"after\":\"N{i}\",\"pile\":null,\"prev_msg\":null}}")
-            ],
-        )
-        .unwrap();
-    }
-    tx.commit().unwrap();
-    drop(c);
-    let t = std::time::Instant::now();
-    drop(Catalog::open_at(&db(&dir), None, None).unwrap());
-    let took = t.elapsed();
-    let t = std::time::Instant::now();
-    drop(Catalog::open_at(&db(&dir), None, None).unwrap());
-    eprintln!("open with the history pass over 1000 renames: {took:?}; the same open once it is done: {:?}", t.elapsed());
-    assert!(took < std::time::Duration::from_secs(2), "{took:?}");
     let _ = std::fs::remove_dir_all(&dir);
 }

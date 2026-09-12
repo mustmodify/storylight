@@ -71,6 +71,15 @@ MCP update_frame ── bus().call("flag/set", …) ─────────�
   stack forever, is Claude's choice — reverse it if a stuck-but-visible entry
   reads better.) A sidecar seed that changes a flag stamps that photo
   with a fresh id, so neither an undo nor a redo overwrites it.
+- **Undo is applying the inverse** (schema v15, #526). A history row holds the
+  change as an `Op` (`crates/catalog/src/ops.rs`) and the `Op` that reverses it,
+  plus per target the message id it had before. `history::step` is one function
+  for every kind of change: check the message ids, apply the stored Op for the
+  direction, and require that the Op it gets back (the inverse of what it just
+  did) has the same effect as the one the entry holds for the other direction
+  (`Op::same_effect`). That second check is what catches a change made outside
+  the history (a re-cluster, a rename): the state is not what the step left, so
+  the entry is dropped and reported, exactly as for a message-id mismatch.
 - **Two histories** (JW): one for the **library**, one **per image** for
   Develop (scope `image:<path>`; see item 2 below).
 - **Kept across restarts** (JW): the `history` table, newest 500 per scope

@@ -27,7 +27,7 @@ use anyhow::{bail, Context, Result};
 use rusqlite::{Connection, OptionalExtension, Transaction};
 
 /// The schema this build writes and understands.
-pub const CURRENT_VERSION: i64 = 14;
+pub const CURRENT_VERSION: i64 = 15;
 
 /// Bring `conn` up to [`CURRENT_VERSION`], or explain why it cannot.
 pub fn migrate(conn: &mut Connection, db_path: &std::path::Path) -> Result<()> {
@@ -109,6 +109,7 @@ fn apply(tx: &Transaction, version: i64) -> Result<()> {
         12 => v12_dimensions(tx),
         13 => v13_history(tx),
         14 => v14_entries(tx),
+        15 => v15_ops_history(tx),
         other => bail!("no migration defined for schema v{other}"),
     }
 }
@@ -640,6 +641,42 @@ fn v13_history(tx: &Transaction) -> Result<()> {
           field TEXT NOT NULL,
           msg_id TEXT NOT NULL,
           PRIMARY KEY (path, field)) WITHOUT ROWID;
+        "#,
+    )?;
+    Ok(())
+}
+
+/// v15 — undo history by inverse (docs/design/commands-and-ops.md, #526).
+///
+/// A history row is now the change as an `Op` (`op`), the Op that reverses it
+/// (`inverse`) and, per target, the message that had last changed it before
+/// (`prev`); the per-topic `changes` JSON is gone. `effects_undo` and
+/// `effects_redo` are the after-commit effects a step runs (empty until a
+/// command declares some).
+///
+/// No migration of old rows (JW: nothing is sacred before release, except photo
+/// files): the table is recreated, so the history starts empty.
+fn v15_ops_history(tx: &Transaction) -> Result<()> {
+    tx.execute_batch(
+        r#"
+        DROP TABLE IF EXISTS history;
+        CREATE TABLE history (
+          id INTEGER PRIMARY KEY,
+          scope TEXT NOT NULL,
+          msg_id TEXT NOT NULL,
+          topic TEXT NOT NULL,
+          actor TEXT NOT NULL,
+          label TEXT NOT NULL,
+          op TEXT NOT NULL,
+          inverse TEXT NOT NULL,
+          prev TEXT NOT NULL DEFAULT '[]',
+          effects_undo TEXT NOT NULL DEFAULT '[]',
+          effects_redo TEXT NOT NULL DEFAULT '[]',
+          undone INTEGER NOT NULL DEFAULT 0,
+          created_at REAL NOT NULL DEFAULT (unixepoch('subsec')));
+        CREATE INDEX history_scope ON history(scope, id);
+        DELETE FROM last_change;
+        DELETE FROM meta WHERE key='grouping_keys_history_rekeyed';
         "#,
     )?;
     Ok(())

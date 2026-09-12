@@ -19,7 +19,10 @@ use rusqlite::{params, Connection, OptionalExtension};
 use storylight_ingest as ing;
 
 mod migrate;
+pub mod ops;
 pub mod xmp;
+
+pub use ops::{Conflict, Fact, FlagChange, Op, PileName, PrevMsg};
 
 /// A nameable color label (JW requirement): the color is the swatch, the name
 /// is the meaning ("Good", "Come back to this"). Per-catalog; seeded from
@@ -297,14 +300,18 @@ pub struct NewHistory {
     pub scope: String,
     /// The id of the request message that made the change.
     pub msg_id: String,
-    /// The request topic, which says how to reverse it (`flag/set`).
+    /// The command that made it (`flag/set`); filtering and display only.
     pub topic: String,
     /// `user`, `assistant`, … (see [`Actor`]).
     pub actor: String,
     /// A short human summary: "Pick 3 frames".
     pub label: String,
-    /// JSON of the before/after state, shaped per topic.
-    pub changes: String,
+    /// The change, and the change that reverses it ([`Op`] as JSON).
+    pub op: String,
+    pub inverse: String,
+    /// JSON `[PrevMsg]`: per target, the message that last changed it before
+    /// this one, so an undo can put those ids back.
+    pub prev: String,
 }
 
 /// One pile's full state, as an undo record keeps it.
@@ -325,9 +332,20 @@ pub struct HistoryEntry {
     pub topic: String,
     pub actor: String,
     pub label: String,
-    pub changes: String,
+    pub op: Op,
+    #[serde(skip)]
+    pub inverse: Op,
+    #[serde(skip)]
+    pub prev: Vec<PrevMsg>,
     pub undone: bool,
     pub created_at: f64,
+}
+
+/// A JSON column, parsed.
+fn json_col<T: serde::de::DeserializeOwned>(r: &rusqlite::Row, i: usize) -> rusqlite::Result<T> {
+    let text: String = r.get(i)?;
+    serde_json::from_str(&text)
+        .map_err(|e| rusqlite::Error::FromSqlConversionFailure(i, rusqlite::types::Type::Text, Box::new(e)))
 }
 
 impl HistoryEntry {
@@ -339,9 +357,11 @@ impl HistoryEntry {
             topic: r.get(3)?,
             actor: r.get(4)?,
             label: r.get(5)?,
-            changes: r.get(6)?,
-            undone: r.get::<_, i64>(7)? != 0,
-            created_at: r.get(8)?,
+            op: json_col(r, 6)?,
+            inverse: json_col(r, 7)?,
+            prev: json_col(r, 8)?,
+            undone: r.get::<_, i64>(9)? != 0,
+            created_at: r.get(10)?,
         })
     }
 }
@@ -455,8 +475,8 @@ impl CatalogTx<'_> {
     pub fn history_push(&self, entry: &NewHistory) -> Result<i64> {
         self.tx.execute("DELETE FROM history WHERE scope=?1 AND undone=1", [&entry.scope])?;
         self.tx.execute(
-            "INSERT INTO history(scope, msg_id, topic, actor, label, changes) VALUES(?1, ?2, ?3, ?4, ?5, ?6)",
-            params![entry.scope, entry.msg_id, entry.topic, entry.actor, entry.label, entry.changes],
+            "INSERT INTO history(scope, msg_id, topic, actor, label, op, inverse, prev) VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            params![entry.scope, entry.msg_id, entry.topic, entry.actor, entry.label, entry.op, entry.inverse, entry.prev],
         )?;
         let id = self.tx.last_insert_rowid();
         self.tx.execute(
@@ -480,7 +500,7 @@ impl CatalogTx<'_> {
 
     fn history_one(&self, tail: &str, scope: &str) -> Result<Option<HistoryEntry>> {
         let sql = format!(
-            "SELECT id, scope, msg_id, topic, actor, label, changes, undone, created_at FROM history {tail}"
+            "SELECT id, scope, msg_id, topic, actor, label, op, inverse, prev, undone, created_at FROM history {tail}"
         );
         Ok(self.tx.query_row(&sql, [scope], HistoryEntry::from_row).optional()?)
     }
@@ -1181,11 +1201,11 @@ impl Catalog {
     ///
     /// A grouping key is "<dir>|<anchor file>" with `dir` in `pathkey::canon`
     /// form. It is stored in `names`, `merges` and `splits` (scope 'grouping'), in
-    /// `last_change` as "name:<key>", and in the history entries of renames. This
-    /// rewrites the rows whose dir is not canonical; it runs on every open, is a
-    /// no-op when nothing is stale, and so also catches an older exe still writing
-    /// another spelling. The history entries are scanned once (meta guard
-    /// `grouping_keys_history_rekeyed`).
+    /// `last_change` as "name:<key>". This rewrites the rows whose dir is not
+    /// canonical; it runs on every open, is a no-op when nothing is stale, and so
+    /// also catches an older exe still writing another spelling. History entries
+    /// are not re-keyed: the history was not carried across the schema v15 change
+    /// (JW: nothing is sacred before release), so none holds an old spelling.
     ///
     /// Before any row changes, every row it will rewrite or delete is saved in a
     /// meta row `grouping_keys_backup_<ms>`. When one grouping carries different
@@ -1193,7 +1213,7 @@ impl Catalog {
     /// recorded in the copy and in meta `grouping_keys_collisions` for the log.
     /// All of it is one transaction: on an error nothing changes.
     pub fn rekey_grouping_keys(&self) -> Result<()> {
-        use serde_json::{json, Value};
+        use serde_json::json;
         let canon = pathkey::canon_grouping_key;
         let mut conn = self.writer();
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
@@ -1230,40 +1250,11 @@ impl Catalog {
         let stale_changes: Vec<&(String, String, String)> =
             changes.iter().filter(|(p, ..)| format!("name:{}", canon(&p["name:".len()..])) != *p).collect();
 
-        let history_pending = tx
-            .query_row("SELECT COUNT(*) FROM meta WHERE key='grouping_keys_history_rekeyed' AND value='1'", [], |r| r.get::<_, i64>(0))?
-            == 0;
-        let history: Vec<(i64, String)> = if history_pending {
-            tx.prepare("SELECT id, changes FROM history WHERE topic='pile/name'")?
-                .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
-                .collect::<rusqlite::Result<_>>()?
-        } else {
-            Vec::new()
-        };
-        // Each rename entry's "key", rewritten; only the ones that change.
-        let stale_history: Vec<(i64, String, String)> = history
-            .into_iter()
-            .filter_map(|(id, text)| {
-                let mut v: Value = serde_json::from_str(&text).ok()?;
-                let key = v.get("key")?.as_str()?.to_string();
-                let fixed = canon(&key);
-                if fixed == key {
-                    return None;
-                }
-                v["key"] = Value::String(fixed);
-                Some((id, text, serde_json::to_string(&v).ok()?))
-            })
-            .collect();
-
         if stale_names.is_empty()
             && stale_merges.is_empty()
             && stale_splits.is_empty()
             && stale_changes.is_empty()
-            && stale_history.is_empty()
         {
-            if history_pending {
-                tx.execute("INSERT OR REPLACE INTO meta(key,value) VALUES('grouping_keys_history_rekeyed','1')", [])?;
-            }
             tx.commit()?;
             return Ok(());
         }
@@ -1274,7 +1265,6 @@ impl Catalog {
             "merges": stale_merges.iter().map(|(id, j, _)| json!({"id": id, "keys": j})).collect::<Vec<_>>(),
             "splits": stale_splits.iter().map(|(k, f)| json!({"key": k, "filename": f})).collect::<Vec<_>>(),
             "last_change": stale_changes.iter().map(|(p, f, m)| json!({"path": p, "field": f, "msg_id": m})).collect::<Vec<_>>(),
-            "history": stale_history.iter().map(|(id, before, _)| json!({"id": id, "changes": before})).collect::<Vec<_>>(),
         });
         // (collisions are found below, so the copy is written after the loop that
         // finds them but before any row changes: see `collisions` / `write_backup`.)
@@ -1356,12 +1346,6 @@ impl Catalog {
             tx.execute("DELETE FROM last_change WHERE path=?1 AND field=?2", params![path, field])?;
             // Both spellings carried a guard: the newer message is not knowable, keep what is there.
             tx.execute("INSERT OR IGNORE INTO last_change(path,field,msg_id) VALUES(?1,?2,?3)", params![target, field, msg_id])?;
-        }
-        for (id, _, after) in &stale_history {
-            tx.execute("UPDATE history SET changes=?2 WHERE id=?1", params![id, after])?;
-        }
-        if history_pending {
-            tx.execute("INSERT OR REPLACE INTO meta(key,value) VALUES('grouping_keys_history_rekeyed','1')", [])?;
         }
         tx.commit()?;
         Ok(())
@@ -1736,7 +1720,7 @@ impl Catalog {
     pub fn history_list(&self, scope: &str, limit: usize) -> Result<Vec<HistoryEntry>> {
         let conn = self.reader();
         let mut st = conn.prepare(
-            "SELECT id, scope, msg_id, topic, actor, label, changes, undone, created_at
+            "SELECT id, scope, msg_id, topic, actor, label, op, inverse, prev, undone, created_at
              FROM history WHERE scope=?1 ORDER BY id DESC LIMIT ?2",
         )?;
         let v = st
@@ -2443,11 +2427,13 @@ impl Catalog {
             // `img_1.tiff`; and the Develop scope by its exact name.
             let (q_old, q_new) = (format!("\"{old}\""), format!("\"{new}\""));
             tx.execute(
-                "UPDATE history SET scope=?2, changes=replace(changes, ?3, ?4) WHERE scope=?1",
+                "UPDATE history SET scope=?2, op=replace(op, ?3, ?4), inverse=replace(inverse, ?3, ?4),
+                   prev=replace(prev, ?3, ?4) WHERE scope=?1",
                 params![format!("image:{old}"), format!("image:{new}"), q_old, q_new],
             )?;
             tx.execute(
-                "UPDATE history SET changes=replace(changes, ?1, ?2) WHERE scope='library' AND instr(changes, ?1) > 0",
+                "UPDATE history SET op=replace(op, ?1, ?2), inverse=replace(inverse, ?1, ?2), prev=replace(prev, ?1, ?2)
+                 WHERE scope='library' AND (instr(op, ?1) > 0 OR instr(inverse, ?1) > 0 OR instr(prev, ?1) > 0)",
                 params![q_old, q_new],
             )?;
             // The source's cover must not name a photo that is no longer there.
