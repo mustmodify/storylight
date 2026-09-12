@@ -118,9 +118,12 @@ and the seed use. **Main is fast-forward only and has one controller, the
 Code Reviewer**; nobody else commits on main, and nothing is rebased.
 
 1. **Your own tests first, in your worktree.** `git merge main`, resolve
-   conflicts there, then run the tests of the crates you changed **plus the
-   app crate (`-p storylight`) whenever a library crate changed** (the app
-   depends on all of them), plus ui-smoke if you touched `ui/`. Not the
+   conflicts there, then run the tests of the crates you changed **plus what
+   depends on them**: the app crate (`-p storylight`) whenever a library
+   crate changed (it depends on bus, catalog, devtools, ingest, library,
+   metrics and pipeline), and `-p storylight-cli` when ingest or pipeline
+   changed (`storylight-mcp` depends on none of ours today; check
+   `Cargo.toml` when in doubt), plus ui-smoke if you touched `ui/`. Not the
    workspace: that is the batch run's job. Fix what's red; commit. If a test
    fails after `git merge main` **in a file you did not touch**, main may be
    red between batch runs: run that test on the `green` tag first. Red there
@@ -175,9 +178,10 @@ workspace."
 - **The builder sends code as the branch's sha** with "things verified and
   how" (section 5); the Code Reviewer fast-forwards main to it, moves the
   `green` tag, and lands reverts (section 1, "Landing").
-- **Docs-only changes land directly on main** (rule 7), except rule and
-  decision docs: CONTRIBUTING, README "Whose decision is it", and
-  `DECISIONS*`. Those go to the Code Reviewer as a diff first.
+- **Docs-only changes go through the Code Reviewer like code** (section 1,
+  step 8): send the sha, the reviewer fast-forwards main. Rule and decision
+  docs (CONTRIBUTING, README "Whose decision is it", `DECISIONS*`) go as a
+  diff to read first.
 - **The Code Reviewer reads every diff and never builds.** It answers with
   findings or an approval. A major finding sends the branch back to the
   builder's own worktree.

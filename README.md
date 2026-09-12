@@ -379,7 +379,8 @@ in it comes from a real mistake. In short:
   can't execute `sccache`, install it with
   `cargo install --locked sccache --no-default-features`.
 - **Each branch lands on its own**: merge main, run the tests of the crates
-  you changed (plus the app crate when a library crate changed), send the sha
+  you changed and of what depends on them (the app crate when a library
+  crate changed, `storylight-cli` for ingest or pipeline), send the sha
   to the Code Reviewer, who fast-forwards main. The full test set runs on main
   every third landing or two hours; its last green sha is the `green` tag,
   which JW's exe is built from (CONTRIBUTING section 1,
