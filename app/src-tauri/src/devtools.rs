@@ -1,9 +1,10 @@
 //! Dev mode in the app: the settings (kept in the catalog's `meta`, shown in
-//! Settings > Advanced) and the gate. The store and the `dev_` tools themselves
-//! are `crates/devtools` (`storylight-devtools`), which has no catalog and no
-//! Tauri; this file only reads the setting, refuses while dev mode is off, and
-//! hands the rest over. See docs/design/dev-mcp.md for where this is going (the
-//! tools move to a standalone server, and this gate goes with them).
+//! Settings > Advanced) and the `<dev>` tab's read of the dev store. The store
+//! and the dev tools themselves are `crates/devtools` (`storylight-devtools`).
+//! The tools are NOT served from here: they are the standalone server
+//! `storylight-dev-mcp`, which works while the app is closed (docs/design/dev-mcp.md).
+//! Dev mode now means only "show the `<dev>` tab"; the places and worktree
+//! folder settings are written into the store, where every server reads them.
 
 use serde_json::Value;
 
@@ -22,29 +23,18 @@ pub fn settings(cat: &Catalog) -> DevSettings {
         .normalised()
 }
 
+/// Save the settings: in the catalog (the tab, the repo folder), and the two
+/// that the servers read (`max_builds`, `worktree_root`) into the dev store. The
+/// store write is skipped when there is no repo to put it in yet (the settings
+/// view then says why); a write that fails is an error.
 pub fn save_settings(cat: &Catalog, s: &DevSettings) -> Result<(), String> {
-    let j = serde_json::to_string(&s.normalised()).map_err(|e| e.to_string())?;
-    cat.meta_set(META_KEY, &j).map_err(|e| e.to_string())
-}
-
-pub fn enabled(cat: &Catalog) -> bool {
-    settings(cat).dev_mode
-}
-
-/// Whether a tool is one of the dev-mode tools.
-pub fn is_dev_tool(name: &str) -> bool {
-    name.starts_with("dev_")
-}
-
-/// Answer one `dev_` tool call, or refuse it while dev mode is off.
-pub fn call(cat: &Catalog, name: &str, args: Option<&Value>) -> Result<Value, String> {
-    let s = settings(cat);
-    if !s.dev_mode {
-        return Err(format!(
-            "{name} is a dev-mode tool and dev mode is off. Turn it on in Storylight's Settings > Advanced (Developer mode), then restart this Claude session to see the dev_ tools."
-        ));
+    let s = s.normalised();
+    let j = serde_json::to_string(&s).map_err(|e| e.to_string())?;
+    cat.meta_set(META_KEY, &j).map_err(|e| e.to_string())?;
+    if storylight_devtools::resolve(&s).is_ok() {
+        storylight_devtools::save_store_settings(&s)?;
     }
-    storylight_devtools::call(&s, name, args)
+    Ok(())
 }
 
 /// What the dev tab shows (see `storylight_devtools::overview`); refused while
@@ -103,16 +93,12 @@ mod tests {
             )
             .unwrap();
         }
-        fn listed(&self) -> Vec<String> {
-            let r = respond(&json!({"jsonrpc":"2.0","id":1,"method":"tools/list"}), &self.ctx).unwrap();
-            r["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap().to_string()).collect()
+        fn rpc(&self, method: &str, params: Value) -> Value {
+            respond(&json!({"jsonrpc":"2.0","id":1,"method":method,"params":params}), &self.ctx).unwrap()
         }
-        fn call(&self, name: &str) -> (String, bool) {
-            let msg = json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":name,"arguments":{}}});
-            let r = respond(&msg, &self.ctx).unwrap();
-            assert!(r.get("error").is_none(), "{name} got a protocol error: {r}");
-            let res = &r["result"];
-            (res["content"][0]["text"].as_str().unwrap_or("").to_string(), res["isError"] == json!(true))
+        fn listed(&self) -> Vec<String> {
+            let r = self.rpc("tools/list", json!({}));
+            r["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap().to_string()).collect()
         }
     }
 
@@ -123,25 +109,18 @@ mod tests {
     }
 
     #[test]
-    fn dev_tools_are_hidden_and_refused_while_dev_mode_is_off() {
-        let w = Scratch::new("hidden");
-        w.set(false, 1);
-        assert!(w.listed().iter().all(|n| !n.starts_with("dev_")), "dev mode off lists no dev_ tool");
-        assert!(w.listed().iter().any(|n| n == "list_collections"));
-        let (t, e) = w.call("dev_list_todo");
-        assert!(e && t.contains("dev mode is off"), "{t}");
-        assert!(!w.root.join("repo/.git/storylight-dev.sqlite").exists(), "nothing is created while off");
-
-        w.set(true, 1);
-        let names = w.listed();
-        for t in ["dev_add_todo", "dev_list_todo", "dev_update_todo", "dev_create_claim", "dev_update_claim",
-                  "dev_add_status", "dev_list_status", "dev_create_build_lease", "dev_update_build_lease", "dev_list_build_lease"] {
-            assert!(names.iter().any(|n| n == t), "{t} is listed in dev mode");
+    fn the_app_serves_no_dev_tool_whether_dev_mode_is_on_or_off() {
+        let w = Scratch::new("no-dev-tools");
+        for on in [false, true] {
+            w.set(on, 1);
+            let names = w.listed();
+            let dev_names: Vec<String> = storylight_devtools::serve::tools().as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap().to_string()).collect();
+            assert_eq!(dev_names.len(), 14);
+            assert!(names.iter().all(|n| !dev_names.contains(n)), "dev mode {on}: no dev tool is listed: {names:?}");
+            assert!(names.iter().any(|n| n == "list_collections"), "the app's own tools are still listed");
+            let r = w.rpc("tools/call", json!({"name": "todo_list", "arguments": {}}));
+            assert_eq!(r["error"]["code"], json!(-32602), "dev mode {on}: a dev tool call is an unknown tool here, not served: {r}");
         }
-        // The app still serves them through the crate: a call reaches the store.
-        let (t, e) = w.call("dev_list_todo");
-        assert!(!e, "{t}");
-        assert!(w.root.join("repo/.git/storylight-dev.sqlite").exists(), "the store lives in the repo's .git");
     }
 
     #[test]
@@ -160,9 +139,22 @@ mod tests {
         assert!(s.dev_mode);
         assert_eq!(s.max_builds, storylight_devtools::MAX_BUILDS_CAP, "never more than the cap, however high it is asked");
         assert!(s.repo.ends_with("repo"), "{}", s.repo);
-        assert!(enabled(&w.ctx.catalog));
         w.set(false, 0);
-        assert!(!enabled(&w.ctx.catalog));
+        assert!(!settings(&w.ctx.catalog).dev_mode);
         assert_eq!(settings(&w.ctx.catalog).max_builds, 1, "at least one build place");
+    }
+
+    #[test]
+    fn saving_the_settings_puts_the_places_and_the_worktree_folder_in_the_store_for_the_servers() {
+        let w = Scratch::new("to-store");
+        w.set(true, 2);
+        let db = w.root.join("repo/.git/storylight-dev.sqlite");
+        assert!(db.exists(), "the save created the store");
+        let value = |k: &str| storylight_devtools::store_value(&db, k);
+        assert_eq!(value("max_builds"), Some("2".to_string()));
+        assert_eq!(value("worktree_root"), Some(w.root.join("wt").to_string_lossy().into_owned()));
+        // And a settings save with no repo to write into still saves.
+        save_settings(&w.ctx.catalog, &DevSettings { dev_mode: true, repo: w.root.join("nope").to_string_lossy().into_owned(), ..Default::default() }).unwrap();
+        assert!(settings(&w.ctx.catalog).dev_mode);
     }
 }

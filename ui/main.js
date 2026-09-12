@@ -85,7 +85,7 @@ const thumbSrc = (path, px = 320) => {
   return `http://thumb.localhost/?path=${encodeURIComponent(path)}&px=${px}${v != null ? `&v=${v}` : ""}`;
 };
 
-// Gate for anything that shouldn't kick off during the app's own initial
+// The wait before anything that shouldn't kick off during the app's own initial
 // bootstrap (e.g. a fast collection streaming its first few partials before
 // the screen has visually settled) — the "flying" stack-merge animation
 // waits `flyAnimationDelayMs` past the screen-drawn mark before animating
@@ -115,9 +115,10 @@ document.addEventListener(
   "error",
   (e) => {
     // A thumb:// load failed. Two cases, told apart by the file's extension:
-    //   - a format we don't support (DNG — rawler can't preview in-camera HDR
-    //     merges, and we don't claim DNG support): a labelled placeholder with a
-    //     tooltip that says so. Permanent, so it doesn't shimmer.
+    //   - a format we don't support (a DNG: Storylight does not claim DNG
+    //     support, and the pixels of Lightroom's JPEG XL HDR DNGs cannot be
+    //     decoded): a labelled placeholder with a tooltip that says so.
+    //     Permanent, so it doesn't shimmer.
     //   - anything else (an unplugged card, a transient 404): the neutral "?"
     //     card, which can still come good on a later re-render.
     // Either way keep the src — a 404 isn't cached, so a re-render retries.
@@ -211,7 +212,7 @@ function updateHealthPill(h) {
 listen("health://tick", (ev) => updateHealthPill(ev.payload));
 
 // The "background work is on hold" banner. Chores never run while the resource
-// they need is red (tasks::gate, JW 2026-08-23). When work is waiting, the tick
+// they need is red (tasks::throttle_for, JW 2026-08-23). When work is waiting, the tick
 // carries `redNotice: true` and `redReason`: "disk" (the disk is nearly full,
 // at once) or "busy" (low on resources for 15 minutes). Dismissable; a dismissal
 // lasts until the notice has stayed clear for RED_NOTICE_REARM_MS, or a
@@ -1163,6 +1164,35 @@ async function loadDevSettings() {
   }
 }
 
+// Where the dev-tools MCP server stands on this machine (SettingsView.server).
+let devServer = null;
+
+/// The reminder under "Developer mode" (JW, 2026-09-06): Claude Code needs the
+/// dev tools server added as its own MCP server. Shown only while the box is
+/// ticked, and says what is missing: not installed, or not in this repo's .mcp.json.
+function paintDevServerNote() {
+  const note = $("dev-server-note");
+  if (!note) return;
+  const on = $("dev-mode").checked;
+  note.hidden = !on;
+  if (!on) return;
+  const sv = devServer;
+  const parts = [
+    "Claude Code also needs the dev tools server added as its own MCP server, storylight-dev. It is separate from the Storylight server, so it works with this app closed.",
+  ];
+  if (!sv || !sv.installed) {
+    parts.push("It is not installed yet: run cargo build -p storylight-devtools, then scripts\\install-dev-mcp.ps1.");
+  } else {
+    parts.push(`Installed at ${sv.path}.`);
+  }
+  if (sv && !sv.registered) {
+    parts.push(`This repo's .mcp.json does not list storylight-dev, so sessions started in it won't have the tools. Add it there, or elsewhere with: claude mcp add storylight-dev -- ${sv.path || "<path to storylight-dev-mcp.exe>"}`);
+  } else {
+    parts.push("This repo's .mcp.json lists it, so a Claude session started in the repo has the tools after it restarts.");
+  }
+  note.textContent = parts.join(" ");
+}
+
 /// Fill the fields from a SettingsView; an empty field shows the folder it
 /// resolves to as its placeholder.
 function paintDevSettings(view) {
@@ -1170,6 +1200,9 @@ function paintDevSettings(view) {
   devSettings = s;
   if (typeof applyDevMode === "function") applyDevMode(!!s.dev_mode);
   $("dev-mode").checked = !!s.dev_mode;
+  devServer = view.server || null;
+  $("dev-mode").onchange = paintDevServerNote;
+  paintDevServerNote();
   $("dev-repo").value = s.repo || "";
   $("dev-wt-root").value = s.worktree_root || "";
   $("dev-max-builds").value = s.max_builds || 1;
@@ -1309,7 +1342,7 @@ function renderTasksPanel() {
     .map((t) => {
       const pct = t.total ? Math.round((t.done / t.total) * 100) : 0;
       const secs = (((t.finished_ms || Date.now()) - t.started_ms) / 1000).toFixed(1);
-      // A chore the health gate is holding at red hasn't started its work: say
+      // A chore the throttle is holding at red hasn't started its work: say
       // it is waiting and why, rather than "running 0 / N" (tasks.rs `waiting`).
       const waiting = t.state === "running" && t.waiting;
       const state = waiting

@@ -1,7 +1,7 @@
 [
   {
-    "name": "dev_list_todo",
-    "description": "Dev mode (for sessions building Storylight). List the repo's todos, the list that replaced TODO.md; ids are the old TODO numbers (#164 etc.). Returns 'id | status | priority | title | section' lines, most urgent first (critical, high, med, low, then unset, shown as '-'); status is derived from claims: open, claimed by <agent> (claim N), done, dropped. Pass id for one todo's full text and its claim history. Pass status 'all' + format 'markdown' to export the whole list as a markdown document. Fast (a local SQLite read).",
+    "name": "todo_list",
+    "description": "For the sessions building Storylight. List the repo's todos, the list that replaced TODO.md; ids are the old TODO numbers (#164 etc.). Returns 'id | status | priority | title | section' lines, most urgent first (critical, high, med, low, then unset, shown as '-'); status is derived from claims: open, claimed by <agent> (claim N), done, dropped. Pass id for one todo's full text and its claim history. Pass status 'all' + format 'markdown' to export the whole list as a markdown document. Fast (a local SQLite read).",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -38,8 +38,8 @@
     }
   },
   {
-    "name": "dev_add_todo",
-    "description": "Dev mode. Add a todo to the repo's list and get its number (the next after the highest). Use for work found, planned or left on purpose (what TODO.md used to hold). First line of text = a short title; the rest is detail, markdown. Give a priority, or start the title with CRITICAL:, HIGH:, MED: or LOW: and it is taken from there.",
+    "name": "todo_add",
+    "description": "For the sessions building Storylight. Add a todo to the repo's list and get its number (the next after the highest). Use for work found, planned or left on purpose (what TODO.md used to hold). First line of text = a short title; the rest is detail, markdown. Give a priority, or start the title with CRITICAL:, HIGH:, MED: or LOW: and it is taken from there.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -49,7 +49,7 @@
         },
         "section": {
           "type": "string",
-          "description": "Which area, e.g. 'MCP', 'Library / grouping', 'Develop / pipeline' (dev_list_todo shows the existing ones)."
+          "description": "Which area, e.g. 'MCP', 'Library / grouping', 'Develop / pipeline' (todo_list shows the existing ones)."
         },
         "priority": {
           "type": "string",
@@ -63,8 +63,8 @@
     }
   },
   {
-    "name": "dev_update_todo",
-    "description": "Dev mode. Edit a todo's text, section or priority, or drop it (drop: true; drop: false restores it). Its status (open/claimed/done) is not set here: it follows its claims (dev_create_claim, dev_update_claim).",
+    "name": "todo_set",
+    "description": "For the sessions building Storylight. Edit a todo's text, section or priority, or drop it (drop: true; drop: false restores it). Its status (open/claimed/done) is not set here: it follows its claims (claim_add, claim_set).",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -96,14 +96,14 @@
     }
   },
   {
-    "name": "dev_create_claim",
-    "description": "Dev mode. Claim a todo before working on it. The claim starts 'active'. Refused, with the reason, when: the todo is claimed, done or dropped; the agent already has 2 active claims; branch is main; worktree_path is not an existing git worktree of the repo under the worktree root (C:\\Users\\jw\\storylight-wt by default), or its checked-out branch isn't branch; or the branch already has 3 claims (every state counts: land the branch, delete it, start fresh). Returns the claim id.",
+    "name": "claim_add",
+    "description": "For the sessions building Storylight. Claim a todo before working on it. The claim starts 'active'. Refused, with the reason, when: the todo is claimed, done or dropped; the agent already has 2 active claims; branch is main; worktree_path is not an existing git worktree of the repo under the worktree root (C:\\Users\\jw\\storylight-wt by default), or its checked-out branch isn't branch; or the branch already has 3 claims (every state counts: land the branch, delete it, start fresh). Returns the claim id.",
     "inputSchema": {
       "type": "object",
       "properties": {
         "todo_id": {
           "type": "integer",
-          "description": "The todo's number (dev_list_todo)."
+          "description": "The todo's number (todo_list)."
         },
         "agent": {
           "type": "string",
@@ -128,8 +128,8 @@
     }
   },
   {
-    "name": "dev_update_claim",
-    "description": "Dev mode. Finish or give up a claim: state 'done' (the work landed; the todo becomes done) or 'released' (you stop; the todo is open again). Only active -> done and active -> released are allowed, and both are final: to resume, create a new claim. Only the agent that made the claim can update it.",
+    "name": "claim_set",
+    "description": "For the sessions building Storylight. Finish or give up a claim: state 'done' (the work landed; the todo becomes done) or 'released' (you stop; the todo is open again). Only active -> done and active -> released are allowed, and both are final: to resume, create a new claim. Only the agent that made the claim can update it.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -159,8 +159,8 @@
     }
   },
   {
-    "name": "dev_list_claim",
-    "description": "Dev mode. List claims, newest first: claim | todo | agent | branch | worktree | state | since. Default: every active claim; filter by agent to see what you hold.",
+    "name": "claim_list",
+    "description": "For the sessions building Storylight. List claims, newest first: claim | todo | agent | branch | worktree | state | since. Default: every active claim; filter by agent to see what you hold.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -181,8 +181,8 @@
     }
   },
   {
-    "name": "dev_add_status",
-    "description": "Dev mode. Post a status update for the other sessions: what you are doing, have finished, or are waiting on. Append-only; this is the durable replacement for a chat.txt status line.",
+    "name": "status_add",
+    "description": "For the sessions building Storylight. Post a status update for the other sessions: what you are doing, have finished, or are waiting on. Append-only; this is the durable replacement for a chat.txt status line.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -203,8 +203,8 @@
     }
   },
   {
-    "name": "dev_list_status",
-    "description": "Dev mode. Recent status updates, newest first: id | at | agent | text. By default the updates of the last hour, at most 10 (whichever is fewer); widen with minutes and limit.",
+    "name": "status_list",
+    "description": "For the sessions building Storylight. Recent status updates, newest first: id | at | agent | text. By default the updates of the last hour, at most 10 (whichever is fewer); widen with minutes and limit.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -225,8 +225,8 @@
     }
   },
   {
-    "name": "dev_create_build_lease",
-    "description": "Dev mode. Ask for the build lease before running cargo (it replaces chat.txt's cargo slot). Advisory: Storylight runs no builds. If a place is free and nobody is queued, the lease is 'holding' at once: build now. Otherwise it is 'waiting' in first-come order: poll dev_list_build_lease {agent} until it says holding. A holding lease lapses at its estimate ('expired'), so estimate generously (a cold -j 2 build is ~13 min) and renew with dev_update_build_lease. A waiting lease whose agent doesn't check in for 60 min ends 'timed_out' and is never promoted; checking in is any dev_ call with you as its agent (dev_list_build_lease {agent}, dev_update_build_lease, dev_add_status, a claim; not dev_list_status or dev_list_claim, where agent is only a filter). expired, timed_out and released are final. One live lease per agent. How many can hold at once is the 'max concurrent builds' setting (default 1, at most 3).",
+    "name": "build_lease_add",
+    "description": "For the sessions building Storylight. Ask for the build lease before running cargo (it replaces chat.txt's cargo slot). Advisory: Storylight runs no builds. If a place is free and nobody is queued, the lease is 'holding' at once: build now. Otherwise it is 'waiting' in first-come order: poll build_lease_list {agent} until it says holding. A holding lease lapses at its estimate ('expired'), so estimate generously (a cold -j 2 build is ~13 min) and renew with build_lease_set. A waiting lease whose agent doesn't check in for 60 min ends 'timed_out' and is never promoted; checking in is any dev-tool call with you as its agent (build_lease_list {agent}, build_lease_set, status_add, a claim; not status_list or claim_list, where agent is only a filter). expired, timed_out and released are final. One live lease per agent. How many can hold at once is the 'max concurrent builds' setting (default 1, at most 3).",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -257,8 +257,8 @@
     }
   },
   {
-    "name": "dev_update_build_lease",
-    "description": "Dev mode. Renew your lease (estimate_min: it now expires that many minutes from now) or give it up (state 'released', from holding or waiting). Releasing hands the place to the next waiting lease. Every call is also a check-in for a waiting lease. Expired, timed_out and released leases are final: create a new one. Only the agent that took the lease can update it.",
+    "name": "build_lease_set",
+    "description": "For the sessions building Storylight. Renew your lease (estimate_min: it now expires that many minutes from now) or give it up (state 'released', from holding or waiting). Releasing hands the place to the next waiting lease. Every call is also a check-in for a waiting lease. Expired, timed_out and released leases are final: create a new one. Only the agent that took the lease can update it.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -290,8 +290,8 @@
     }
   },
   {
-    "name": "dev_list_build_lease",
-    "description": "Dev mode. Who holds the build lease and who waits, in queue order: lease | agent | state | when | command | worktree. Poll this with your agent name while your lease is waiting: it starts holding by itself when it reaches the front and a place frees up, and each poll naming you is a check-in (60 min without one and a waiting lease ends 'timed_out', never promoted). all: true also shows finished leases: released, expired (lapsed at its estimate) and timed_out.",
+    "name": "build_lease_list",
+    "description": "For the sessions building Storylight. Who holds the build lease and who waits, in queue order: lease | agent | state | when | command | worktree. Poll this with your agent name while your lease is waiting: it starts holding by itself when it reaches the front and a place frees up, and each poll naming you is a check-in (60 min without one and a waiting lease ends 'timed_out', never promoted). all: true also shows finished leases: released, expired (lapsed at its estimate) and timed_out.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -308,8 +308,8 @@
     }
   },
   {
-    "name": "dev_create_schema_claim",
-    "description": "Dev mode. Claim the next catalog schema number before writing its migration (CONTRIBUTING section 4). Refused if the number has shipped in this app or is already claimed or landed; two sessions can't both get one number.",
+    "name": "schema_claim_add",
+    "description": "For the sessions building Storylight. Claim the next catalog schema number before writing its migration (CONTRIBUTING section 4). Refused if the number has shipped (is at or below the version on main) or is already claimed or landed; two sessions can't both get one number.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -334,8 +334,8 @@
     }
   },
   {
-    "name": "dev_update_schema_claim",
-    "description": "Dev mode. Mark your schema-number claim 'landed' (the migration is on main) or 'released' (you no longer need it; the number is free again). Both are final. Only the claiming agent can update it.",
+    "name": "schema_claim_set",
+    "description": "For the sessions building Storylight. Mark your schema-number claim 'landed' (the migration is on main) or 'released' (you no longer need it; the number is free again). Both are final. Only the claiming agent can update it.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -365,8 +365,8 @@
     }
   },
   {
-    "name": "dev_list_schema_claim",
-    "description": "Dev mode. Schema-number claims, newest number first, with this app's current catalog schema version, so you can pick the next free number.",
+    "name": "schema_claim_list",
+    "description": "For the sessions building Storylight. Schema-number claims, newest number first, with the catalog schema version on main, so you can pick the next free number.",
     "inputSchema": {
       "type": "object",
       "properties": {},

@@ -353,6 +353,52 @@ fn chore_pool() -> &'static rayon::ThreadPool {
     })
 }
 
+/// The pool for the work done while a frame's analysis claim is held (#208):
+/// the preview decode (a CR3's jpeg-decoder uses rayon) and what is measured from
+/// it. Apart from [`chore_pool`] so a worker waiting inside that rayon work can
+/// only take jobs of this pool, never a chore job for the frame it holds. The
+/// same size and the same lowest OS priority as the chore pool.
+fn decode_pool() -> &'static rayon::ThreadPool {
+    use std::sync::OnceLock;
+    static POOL: OnceLock<rayon::ThreadPool> = OnceLock::new();
+    POOL.get_or_init(|| {
+        let cores = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4);
+        let n = (cores / 2).saturating_sub(1).max(1);
+        rayon::ThreadPoolBuilder::new()
+            .num_threads(n)
+            .thread_name(|i| format!("sl-decode-{i}"))
+            .start_handler(|_| lowest_current_thread_priority())
+            .build()
+            .expect("decode pool")
+    })
+}
+
+/// Run `f`, the body of an analysis measure that holds a frame's claim, so that
+/// the claim's holder can never end up waiting on its own claim (#208). A worker
+/// that waits inside rayon work (the decoder's join) takes other queued jobs from
+/// its own pool, and on [`chore_pool`] those include a job for the very frame it
+/// holds: it would wait on itself for ever. So `f` runs on a plain thread, which
+/// blocks without taking jobs. Called from a pool worker (a chore) that thread is
+/// lowered to the lowest OS priority and `f`'s rayon work goes to [`decode_pool`]
+/// (entered from the plain thread, never from a chore worker: a cross-pool
+/// `install` from a worker would steal again); called from anywhere else (an
+/// action) it keeps the caller's priority and rayon's global pool.
+pub(crate) fn off_pool_for_claim<T: Send>(f: impl FnOnce() -> T + Send) -> T {
+    let background = rayon::current_thread_index().is_some();
+    std::thread::scope(|s| {
+        s.spawn(move || {
+            if background {
+                lowest_current_thread_priority();
+                decode_pool().install(f)
+            } else {
+                f()
+            }
+        })
+        .join()
+    })
+    .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+}
+
 /// The raw check's pool ([`rawcheck`]): one thread at the lowest OS priority.
 /// rawler decodes a CR3's tiles in parallel on the calling pool, and on this
 /// machine (6 cores, 12 threads) several raw decodes at once were slower in
@@ -607,7 +653,7 @@ pub fn load_captures(dir: &str, skip: &std::collections::HashSet<String>) -> Vec
 }
 
 /// Read camera facts (EXIF) for the media files directly under `dir`, skipping
-/// canonical paths in `skip` (already done — the incremental gate). Runs on the
+/// canonical paths in `skip` (already done — the incremental skip list). Runs on the
 /// isolated index pool (below-normal priority — a chore), metadata only (no pixel
 /// decode), so it's cheap enough to run in the background when a collection
 /// opens. Returns `(canonical key path, facts)`. Backs #60 (real capture time)
@@ -1065,10 +1111,8 @@ fn preview_luma_inner(p: &Path) -> Option<image::GrayImage> {
         .unwrap_or_default();
     let gray: image::GrayImage = if storylight_ingest::RAW_EXTS.contains(&ext.as_str()) {
         // (The header check lives in `guarded_decode`.)
-        let dynimg = rawler::analyze::extract_preview_pixels(p, Default::default()).ok()?;
-        let luma = dynimg.to_luma8();
-        let (w, h) = (luma.width(), luma.height());
-        image::GrayImage::from_raw(w, h, luma.into_raw())?
+        let rgb = rawler::analyze::extract_preview_pixels(p, &Default::default()).ok()?.into_rgb8();
+        image::imageops::grayscale(&rgb)
     } else {
         image::open(p).ok()?.to_luma8()
     };
@@ -1084,10 +1128,10 @@ fn luma_for_sharpness(gray: &image::GrayImage) -> image::GrayImage {
 
 /// The full-size luma of a decoded preview, made exactly as
 /// [`preview_luma_inner`] makes it, because the sharpness thresholds are fitted
-/// to its numbers. A raw's preview went through rawler's older `image`, whose
-/// `to_luma8` is plain Rec. 709 weights, the same as `imageops::grayscale`.
-/// Anything else went through this crate's `image` 0.25, whose `to_luma8`
-/// converts through the colour space and comes out slightly different.
+/// to its numbers. A raw's preview is made luma with plain Rec. 709 weights
+/// (`imageops::grayscale`), which is what the thresholds were fitted on; `image`
+/// 0.25's `to_luma8` converts through the colour space and comes out slightly
+/// different, so only a non-raw goes through it.
 fn full_luma(path: &str, rgb: &image::RgbImage) -> image::GrayImage {
     let ext = Path::new(path).extension().and_then(|e| e.to_str()).map(|e| e.to_ascii_lowercase()).unwrap_or_default();
     if storylight_ingest::RAW_EXTS.contains(&ext.as_str()) {
@@ -1167,10 +1211,7 @@ fn rgb_for_blown(rgb: &image::RgbImage) -> image::RgbImage {
 fn preview_full_rgb_inner(p: &Path) -> Option<image::RgbImage> {
     let ext = p.extension().and_then(|e| e.to_str()).map(|e| e.to_ascii_lowercase()).unwrap_or_default();
     if storylight_ingest::RAW_EXTS.contains(&ext.as_str()) {
-        // rawler's DynamicImage is from an older `image`, so bridge by raw bytes.
-        let t = rawler::analyze::extract_preview_pixels(p, Default::default()).ok()?.into_rgb8();
-        let (w, h) = (t.width(), t.height());
-        image::RgbImage::from_raw(w, h, t.into_raw())
+        Some(rawler::analyze::extract_preview_pixels(p, &Default::default()).ok()?.into_rgb8())
     } else {
         Some(image::open(p).ok()?.into_rgb8())
     }
@@ -1240,9 +1281,14 @@ pub fn analyse_folder(dir: &str) -> usize {
 
 /// What the quality pass and the MCP metrics read for a frame: its sharpness
 /// and the rank's tone inputs, from the analysis record (decoding only a frame
-/// nothing has measured yet). Only the quality pass, a chore, runs the person
-/// and face detectors (`detect`); an action reads the detections already stored
-/// and never waits ~0.35 s a frame for them, or for a chore holding them.
+/// nothing has measured yet). The person and face detectors run in the quality
+/// pass (`detect`), the image-stats chore, the post-import `analyse_folder`, and
+/// the Analysis view and MCP `get_frame_analysis` (through
+/// `presenter::FrameFacts::gather`, which asks for them): the last two are
+/// actions, so they can wait ~0.35 s a frame for them, or for a chore holding the
+/// detectors. `rank_stack`, `get_frame_metrics` and the `render_frames`
+/// minimum-score check (the callers of this function with `detect` false) read
+/// the detections already stored and never wait.
 fn quality_inputs(path: &Path, detect: bool) -> analysis::Measured {
     analysis::measure(path, analysis::Want { sharp: true, stats: true, blown: true, subjects: detect })
 }

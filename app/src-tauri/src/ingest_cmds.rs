@@ -291,7 +291,7 @@ pub async fn ingest_import(
     } else {
         format!("Import {}", name.trim())
     };
-    let outcome = crate::tasks::run_blocking(
+    let outcome = crate::tasks::run_job(
         crate::tasks::Spec {
             kind: "import",
             label: import_label,
@@ -363,7 +363,7 @@ pub async fn ingest_import(
         tauri::async_runtime::spawn(async move {
             let label = crate::applog::base(&dir).to_string();
             let t0 = std::time::Instant::now();
-            let n = crate::tasks::run_blocking(
+            let n = crate::tasks::run_job(
                 crate::tasks::Spec {
                     kind: "analysis",
                     label: format!("Analyzing new photos {label}"),
@@ -424,7 +424,7 @@ pub async fn ingest_delete_from_card(
     // The probing (a lookup of every lettered drive, a canonicalize) runs inside
     // the task, off the async workers; a refusal comes back as `refused`.
     let volume_id = key.split('|').next().unwrap_or_default().to_string();
-    let report = crate::tasks::run_blocking(
+    let report = crate::tasks::run_job(
         crate::tasks::Spec {
             kind: "delete-from-card",
             label: "Checking copies, then deleting from the card".to_string(),

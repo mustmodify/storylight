@@ -163,7 +163,7 @@ This is a queue, not a log.
   the same 15 minutes for `DiskFull`. Longer term the disk score could also
   measure load (queue depth / active time), not only free space.
 - **Chores never run at red, with no time limit; a banner appears after 15 min
-  of red** (relayed by gate-red, merged in 19415dc).
+  of red** (relayed by the throttle-at-red work, merged in 19415dc).
 
 ## 2026-08-23 — Develop/zoom session ("ui-lhf")
 
@@ -498,7 +498,7 @@ Later you may get a response."
 - **DECIDED by JW (2026-08-29: "it should count toward the score, obv."): blown
   area counts.** `issues_of` adds a "blown" issue (the worse of two rubrics, the
   largest region and the total share) so it can lower acceptability, which
-  `render_frames`' `min_score` gates on; and `rank_parts` caps the exposure
+  `render_frames`' `min_score` checks; and `rank_parts` caps the exposure
   sub-score at the blown score on the same 0..1 scale (`min`, never raises, no
   weights; the existing exposure term only sees 1% of hi-clip in a 320 px
   thumbnail). A frame whose record lacks the measurement is not penalised until
@@ -719,7 +719,7 @@ would reverse it:
 
 ## 2026-08-29 - dev mode session ("devmode")
 
-JW's rulings (dev mode off by default, the `dev_` tools and their rules, the
+JW's rulings (dev mode off by default, the dev tools and their rules, the
 todo store replacing TODO.md, worktrees in `C:\Users\jw\storylight-wt`) are in
 CONTRIBUTING 1-2.
 
@@ -753,13 +753,13 @@ CONTRIBUTING 1-2.
   set `SCCACHE_CACHE_SIZE` as a user environment variable and run
   `sccache --stop-server`.
 - **A waiting build lease times out after an hour without a check-in**, as
-  the final state `timed_out`, listed by `dev_list_build_lease {all:true}`
+  the final state `timed_out`, listed by `build_lease_list {all:true}`
   and never promoted. Built by devfollowup; its own calls inside the ruling
   are in the next list.
 - **One active claim per todo stays**: a second agent claiming a claimed todo
   is refused and told who has it.
 - **The dev store stays un-backed-up** (`storylight-dev.sqlite` in `.git`;
-  the export is `dev_list_todo {status:'all', format:'markdown'}`).
+  the export is `todo_list {status:'all', format:'markdown'}`).
 - **`scripts/build.ps1` stops only the exes built in its own checkout**
   (JW 2026-08-30, "fix those things", after leaving it on 08-30): processes
   whose file is under that checkout's `target\`. The app is asked to close its
@@ -770,11 +770,11 @@ CONTRIBUTING 1-2.
 
 **devfollowup's calls inside the lease ruling (2026-08-29):**
 
-- **Checking in is any `dev_` call that names the lease's agent as its
-  `agent`**: creating or updating the lease, `dev_list_build_lease {agent}`
+- **Checking in is any dev-tool call that names the lease's agent as its
+  `agent`**: creating or updating the lease, `build_lease_list {agent}`
   (the poll a waiting session already makes; `agent` was added to it for
-  this), a status, a claim, a schema claim. `dev_list_status` and
-  `dev_list_claim` are left out because their `agent` is a filter, which any
+  this), a status, a claim, a schema claim. `status_list` and
+  `claim_list` are left out because their `agent` is a filter, which any
   session can pass. Why not only lease calls: a session posting status or
   claiming work is plainly alive. The hour is `WAIT_TIMEOUT_SECS` in
   devtools.rs. Reverse: change `caller` in devtools.rs.
@@ -815,7 +815,7 @@ CONTRIBUTING 1-2.
 - **One live build lease per agent**, and a promoted waiting lease gets its
   full estimate from the moment it starts holding.
 - **Schema-number claims are their own small resource**
-  (`dev_create/update/list_schema_claim`), not a todo kind: a unique index
+  (`schema_claim_add/set/list`), not a todo kind: a unique index
   makes "two sessions can't both claim v15" a database guarantee, which is
   what the commit-to-main rule bought before, and a number below the app's
   `CURRENT_VERSION` is refused.
@@ -827,7 +827,7 @@ CONTRIBUTING 1-2.
 - **No list_changed on toggle.** The app can't push a notification today (the
   relay reads one reply per request), so a session sees the dev tools only if
   dev mode was on when it started, as JW allowed. The relay's
-  while-the-app-is-down list leaves the `dev_` tools out.
+  while-the-app-is-down list leaves the dev tools out.
 
 ## 2026-08-30 - masking trial (masktrial session, for JW)
 
@@ -909,12 +909,21 @@ building it (analysistags', reversible):
 
 ## 2026-08-30 - subjects review fixes (zoom-ui, JW: "fix those things")
 
-- **Actions never run the detectors; only the collection quality pass (a
-  chore) does.** `rank_stack`, `get_frame_metrics` and the `render_frames`
-  gate rank with whatever detections are stored, so a frame the pass hasn't
-  reached ranks without its face and person measures until it does. Reverse:
-  let an action detect (about 0.35 s a frame, waiting behind the chore holding
-  the sessions).
+- **The ranking and metrics actions never run the detectors; the chores and
+  the Analysis view do.** `rank_stack`, `get_frame_metrics` and the
+  `render_frames` minimum-score check work from whatever detections are stored,
+  so a frame the pass hasn't reached ranks without its face and person
+  measures until it does. The detectors run in four places: the collection
+  quality pass, the image-stats chore, `analyse_folder` after an import, and
+  the Analysis view (and MCP `get_frame_analysis`), which detects on demand for
+  the one frame you open, so it can wait (about 0.35 s a frame, longer behind
+  the chore holding the detector sessions, which run at the lowest priority).
+  This entry used to say only the quality pass detects (corrected 2026-09-06,
+  audit DEC-2, #232). **JW to choose:** keep the Analysis view detecting on
+  demand (recommended: it is the "look closely at this frame" view, and the wait
+  is the cost), or have it read only stored detections and say "not measured
+  yet" for a frame no pass has reached. Reverse of the ranking rule: let those
+  actions detect too.
 - **A failed detection is remembered per models id**, so the same models don't
   decode that frame again on every pass; new models (a new id) try once more.
   Reverse: retry after some time instead.
@@ -1105,7 +1114,7 @@ what would reverse it:
   (`library_quality` now reads the catalog's piles and capture times, and
   `collection_quality_in_piles` orders piles and crowns winners from it) and
   MCP `rank_stack` (`rank_pile`). Single-frame views (Analysis,
-  `get_frame_metrics`, the render gate) judge the frame alone with the tilt;
+  `get_frame_metrics`, the minimum-score check) judge the frame alone with the tilt;
   the Analysis tooltip says so. A frame without a capture time yet (the Load
   pass hasn't reached it) is judged alone. Head pitch was stored with the
   eye reading in the first landing, so this needs no re-measure.

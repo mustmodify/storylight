@@ -400,6 +400,59 @@
     }
   });
 
+  // --- the DNG badge (#534) ----------------------------------------------
+  // JW, 2026-09-06: "show it but put a label on any dng (like the HDR label)
+  // saying 'DNG'". A badge on every .dng, Lightroom's or a camera's: on its tile
+  // in the open stack and on a stack tile whose cover it is. A frame that has
+  // both shows both, DNG beside HDR. A raw that is not a DNG has none.
+  section("DNG badge", () => {
+    const mapWas = bracketMap, openWas = openLoupeG;
+    const fr = (name) => ({ path: `C:/p/${name}`, filename: name });
+    try {
+      bracketMap = {};
+      openLoupeG = null;
+      const g = { key: "k", name: null, count: 3, frames: [fr("A.dng"), fr("B.CR3"), fr("C.DNG")] };
+      const host = document.createElement("div");
+      host.innerHTML = framePanel(g);
+      const fig = (name) => host.querySelector(`figure[data-file="${name}"]`);
+      const badge = (name) => fig(name) && fig(name).querySelector(".dng-badge");
+      ok("a .dng frame in the drawer carries a DNG badge", badge("A.dng") && badge("A.dng").textContent.trim() === "DNG", host.innerHTML.slice(0, 300));
+      ok("...whatever the case of the extension", badge("C.DNG") && badge("C.DNG").textContent.trim() === "DNG");
+      ok("a raw that is not a DNG has none", fig("B.CR3") && !badge("B.CR3"));
+      ok("the badge is not a button (it only labels)", badge("A.dng") && badge("A.dng").tagName !== "BUTTON");
+
+      // A DNG that is also the base of a bracket: DNG beside HDR, in one row.
+      const set = [fr("A.dng"), fr("B.CR3"), fr("D.CR3")];
+      bracketMap = {
+        "c:/p/a.dng": { id: "x", role: "base", size: 3 },
+        "c:/p/b.cr3": { id: "x", role: "wing", size: 3 },
+        "c:/p/d.cr3": { id: "x", role: "wing", size: 3 },
+      };
+      openLoupeG = { frames: set };
+      host.innerHTML = framePanel({ key: "k2", name: null, count: 3, frames: set });
+      const both = fig("A.dng");
+      const dng = both && both.querySelector(".dng-badge"), hdr = both && both.querySelector(".bracket-badge");
+      ok("a frame with both labels shows both", !!dng && !!hdr, both && both.innerHTML.slice(0, 300));
+      ok("...side by side in one row, DNG first", !!dng && !!hdr && dng.parentElement === hdr.parentElement && !!(dng.compareDocumentPosition(hdr) & Node.DOCUMENT_POSITION_FOLLOWING), dng && dng.parentElement && dng.parentElement.className);
+      ok("the HDR badge still toggles (it is still a button)", !!hdr && hdr.tagName === "BUTTON");
+
+      // A stack tile whose cover is a DNG.
+      bracketMap = {};
+      openLoupeG = null;
+      const tile = (name) => {
+        const h = document.createElement("div");
+        h.innerHTML = groupingInnerHtml({ key: "t" + name, name: null, count: 1, seed: 1, frames: [fr(name)], start: 1000, end: 1000 });
+        return h;
+      };
+      const d = tile("E.dng"), r = tile("F.CR3");
+      ok("a stack tile whose cover is a .dng carries a DNG badge", !!d.querySelector(".stack .dng-badge"), d.innerHTML.slice(0, 300));
+      ok("a tile whose cover is a raw that is not a DNG has none", !r.querySelector(".dng-badge"));
+    } finally {
+      bracketMap = mapWas;
+      openLoupeG = openWas;
+    }
+  });
+
   // --- the dots ---------------------------------------------------------
   section("dots", () => {
     applyDevelop(null); // everything at defaults
@@ -1021,13 +1074,13 @@
   }
   render();
 
-  // --- the splash health gate (#136), which needs real frames ------------
+  // --- the splash stops animating on a busy machine (#136), which needs real frames ------------
   // The only asynchronous check here, because the thing being asserted IS
   // time: that the animation loop stops. `loading.js` keeps its state inside
   // an IIFE, so this watches the observable consequence instead — the frame
   // counter the stub installs — which is also the thing that actually matters.
   //
-  // One page load can only test one branch: the gate decides on the FIRST
+  // One page load can only test one branch: the check decides on the FIRST
   // sample and never re-judges. This takes the branch worth proving, since the
   // healthy one is just "nothing changes".
   (async () => {
@@ -1039,7 +1092,7 @@
     WRITE_SETTLE_MS = 250;
     try {
       if (!document.getElementById("sl-loading")) {
-        ok("splash gate: splash still up to test", false, "the splash was already removed");
+        ok("splash stops on a busy machine: splash still up to test", false, "the splash was already removed");
       } else {
         const before = window.__SL_RAF;
         await wait(120);
@@ -1050,7 +1103,7 @@
           // here would make this check depend on whether the window happened to
           // be in front — which is exactly how a suite earns being ignored.
           skip(
-            "splash gate",
+            "splash stops on a busy machine",
             "no frames drawn at all — the page is probably not visible (rAF is paused in a background tab). Bring it to the front and reload."
           );
         } else {
@@ -1062,12 +1115,12 @@
           const mid = window.__SL_RAF;
           await wait(160);
           const after = window.__SL_RAF - mid;
-          ok("a health sample below 1.5 stops the animation", after === 0, `${after} frames still drawn after the gate`);
+          ok("a health sample below 1.5 stops the animation", after === 0, `${after} frames still drawn after it stopped`);
           ok("...and the splash is still on screen, not removed", !!document.getElementById("sl-loading"));
         }
       }
     } catch (e) {
-      results.push({ name: "splash gate (threw)", pass: false, detail: String((e && e.stack) || e) });
+      results.push({ name: "splash stops on a busy machine (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
     // --- Settings over Develop ----------------------------------------------
@@ -1121,6 +1174,31 @@
       ok("an empty worktree folder shows where it resolves to",
         document.getElementById("dev-wt-root").placeholder === "C:/Users/jw/storylight-wt",
         document.getElementById("dev-wt-root").placeholder);
+      // The reminder (JW, 2026-09-06): once dev tools are on, the config says
+      // Claude Code needs the storylight-dev MCP server added too.
+      const note = document.getElementById("dev-server-note");
+      ok("there is a dev-server reminder in Settings", !!note);
+      if (note) {
+        const shown = () => !note.hidden && note.offsetParent !== null;
+        ok("the reminder is hidden while developer mode is off", !shown());
+        document.getElementById("dev-mode").checked = true;
+        document.getElementById("dev-mode").dispatchEvent(new Event("change", { bubbles: true }));
+        ok("ticking developer mode shows the reminder", shown());
+        ok("it names the server to add and its installer", /storylight-dev/.test(note.textContent) && note.textContent.includes('scripts\\install-dev-mcp.ps1'), note.textContent);
+        ok("a server that is not installed says so", /not installed/i.test(note.textContent), note.textContent);
+        const canned = window.__SL_CANNED.dev_settings_get;
+        canned.server = { path: "C:/Users/jw/AppData/Local/Storylight/bin/storylight-dev-mcp.exe", installed: true, registered: false };
+        paintDevSettings(canned);
+        document.getElementById("dev-mode").checked = true;
+        document.getElementById("dev-mode").dispatchEvent(new Event("change", { bubbles: true }));
+        ok("an installed server shows where", note.textContent.includes("C:/Users/jw/AppData/Local/Storylight/bin/storylight-dev-mcp.exe") && !/not installed/i.test(note.textContent), note.textContent);
+        ok("a repo whose .mcp.json does not list it says that", /\.mcp\.json/.test(note.textContent), note.textContent);
+        document.getElementById("dev-mode").checked = false;
+        document.getElementById("dev-mode").dispatchEvent(new Event("change", { bubbles: true }));
+        ok("unticking hides it again", !shown());
+        canned.server = { path: "C:/Users/jw/AppData/Local/Storylight/bin/storylight-dev-mcp.exe", installed: false, registered: true };
+        paintDevSettings(canned);
+      }
       document.getElementById("dev-mode").checked = true;
       document.getElementById("dev-max-builds").value = "7";
       const saved = calls("dev_settings_save").length;
@@ -2587,7 +2665,7 @@
     }
 
     // --- the red-for-15-minutes banner (tasks::red_notice via health://tick) --
-    // Here, after the splash gate, because loading.js judges only the FIRST
+    // Here, after the splash check, because loading.js judges only the FIRST
     // health tick and these ticks must not be it. Checked by what is drawn.
     try {
       const el = document.getElementById("red-notice");

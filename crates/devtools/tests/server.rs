@@ -144,7 +144,9 @@ fn it_answers_the_handshake_and_lists_the_dev_tools_with_no_app_and_no_catalog()
     let list = s.rpc("tools/list", json!({}));
     let names: Vec<&str> = list["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
     assert_eq!(names.len(), 14, "{names:?}");
-    assert!(names.iter().all(|n| n.starts_with("dev_")), "{names:?}");
+    for n in &names {
+        assert!(storylight_devtools::serve::is_tool_name_shape(n), "{n} is not noun-first, verb-last: {names:?}");
+    }
     for t in list["result"]["tools"].as_array().unwrap() {
         assert!(t["inputSchema"].is_object() && t["description"].as_str().is_some_and(|d| !d.is_empty()), "{t}");
     }
@@ -156,9 +158,9 @@ fn it_answers_the_handshake_and_lists_the_dev_tools_with_no_app_and_no_catalog()
 fn a_todo_added_through_one_call_is_listed_by_the_next_and_the_store_is_in_the_repos_git_dir() {
     let repo = Repo::new("todo");
     let mut s = Server::start(&repo.repo);
-    let added = s.ok("dev_add_todo", json!({"text": "**HIGH: try the server**\n\nbody", "section": "Test"}));
+    let added = s.ok("todo_add", json!({"text": "**HIGH: try the server**\n\nbody", "section": "Test"}));
     assert!(added.contains("Added todo #"), "{added}");
-    let listed = s.ok("dev_list_todo", json!({"status": "open"}));
+    let listed = s.ok("todo_list", json!({"status": "open"}));
     assert!(listed.contains("try the server"), "{listed}");
     assert!(repo.repo.join(".git/storylight-dev.sqlite").exists(), "the store lives in the repo's .git");
 }
@@ -169,8 +171,8 @@ fn a_session_in_a_worktree_reaches_mains_store() {
     let (wt, _) = repo.worktree("x");
     let mut from_main = Server::start(&repo.repo);
     let mut from_wt = Server::start(Path::new(&wt));
-    from_main.ok("dev_add_todo", json!({"text": "**MED: seen from the worktree**"}));
-    let listed = from_wt.ok("dev_list_todo", json!({"status": "open"}));
+    from_main.ok("todo_add", json!({"text": "**MED: seen from the worktree**"}));
+    let listed = from_wt.ok("todo_list", json!({"status": "open"}));
     assert!(listed.contains("seen from the worktree"), "{listed}");
 }
 
@@ -193,7 +195,7 @@ fn outside_any_repo_every_call_says_how_to_point_it_at_one() {
     let mut s = Server::start(&dir);
     // The handshake still works, or Claude Code would mark the server dead for the session.
     assert!(s.rpc("initialize", json!({"protocolVersion": "2025-06-18"}))["result"].is_object());
-    let (t, is_err) = s.call("dev_list_todo", json!({}));
+    let (t, is_err) = s.call("todo_list", json!({}));
     assert!(is_err, "{t}");
     assert!(t.contains("--repo") && t.contains("STORYLIGHT_REPO"), "{t}");
     let _ = std::fs::remove_dir_all(&dir);
@@ -216,14 +218,14 @@ fn rounds() -> usize {
 /// but released together, and return the results in order.
 fn at_once<T: Send + 'static>(repo: &Path, f: impl Fn(usize, &mut Server) -> T + Send + Sync + 'static) -> Vec<T> {
     let f = std::sync::Arc::new(f);
-    let gate = std::sync::Arc::new(std::sync::Barrier::new(8));
+    let start_together = std::sync::Arc::new(std::sync::Barrier::new(8));
     let handles: Vec<_> = (0..8)
         .map(|i| {
-            let (f, gate, repo) = (f.clone(), gate.clone(), repo.to_path_buf());
+            let (f, start_together, repo) = (f.clone(), start_together.clone(), repo.to_path_buf());
             std::thread::spawn(move || {
                 let mut s = Server::start(&repo);
                 s.rpc("initialize", json!({"protocolVersion": "2025-06-18"}));
-                gate.wait();
+                start_together.wait();
                 f(i, &mut s)
             })
         })
@@ -238,13 +240,13 @@ fn eight_processes_claiming_one_todo_at_once_get_exactly_one_winner_and_never_a_
     let mut first = Server::start(&repo.repo);
     for round in 0..rounds() {
         let todo = {
-            let t = first.ok("dev_add_todo", json!({"text": format!("**MED: race {round}**")}));
+            let t = first.ok("todo_add", json!({"text": format!("**MED: race {round}**")}));
             t.split('#').nth(1).and_then(|s| s.split(':').next()).and_then(|n| n.parse::<i64>().ok()).expect("a todo id")
         };
         let trees: Vec<(String, String)> = (0..8).map(|i| repo.worktree(&format!("r{round}w{i}"))).collect();
         let results = at_once(&repo.repo, move |i, s| {
             let (wt, branch) = &trees[i];
-            s.call("dev_create_claim", json!({"todo_id": todo, "agent": format!("agent-{round}-{i}"), "worktree_path": wt, "branch": branch}))
+            s.call("claim_add", json!({"todo_id": todo, "agent": format!("agent-{round}-{i}"), "worktree_path": wt, "branch": branch}))
         });
         let winners = results.iter().filter(|(_, e)| !*e).count();
         assert_eq!(winners, 1, "round {round}: exactly one claim wins: {results:?}");
@@ -261,11 +263,11 @@ fn eight_processes_claiming_one_todo_at_once_get_exactly_one_winner_and_never_a_
 fn eight_processes_asking_for_the_build_lease_at_once_leave_exactly_one_holding() {
     let repo = Repo::new("lease");
     let mut first = Server::start(&repo.repo);
-    first.ok("dev_list_build_lease", json!({})); // creates the store
+    first.ok("build_lease_list", json!({})); // creates the store
     for round in 0..rounds() {
         let results = at_once(&repo.repo, move |i, s| {
             s.call(
-                "dev_create_build_lease",
+                "build_lease_add",
                 json!({"agent": format!("lease-{round}-{i}"), "worktree_path": "C:/x", "command": "cargo test", "estimate_min": 10}),
             )
         });
@@ -273,7 +275,7 @@ fn eight_processes_asking_for_the_build_lease_at_once_leave_exactly_one_holding(
             assert!(!*e, "round {round}: {t}");
             assert!(!t.contains("locked"), "round {round}: {t}");
         }
-        let listed = first.ok("dev_list_build_lease", json!({}));
+        let listed = first.ok("build_lease_list", json!({}));
         let this_round: Vec<&str> = listed.lines().filter(|l| l.contains(&format!("lease-{round}-"))).collect();
         assert_eq!(this_round.len(), 8, "{listed}");
         let holding_now = listed.lines().filter(|l| l.contains("| holding |")).count();
@@ -282,7 +284,7 @@ fn eight_processes_asking_for_the_build_lease_at_once_leave_exactly_one_holding(
         for l in listed.lines().filter(|l| l.contains("lease-")) {
             let id: i64 = l.split(" | ").next().unwrap().trim().parse().unwrap();
             let agent = l.split(" | ").nth(1).unwrap().trim().to_string();
-            first.call("dev_update_build_lease", json!({"id": id, "agent": agent, "state": "released"}));
+            first.call("build_lease_set", json!({"id": id, "agent": agent, "state": "released"}));
         }
     }
 }
@@ -339,13 +341,13 @@ fn first_call_on_a_fresh_store_and_a_call_on_a_warm_one() {
         let mut s = Server::start(&repo.repo);
         s.rpc("initialize", json!({"protocolVersion": "2025-06-18"}));
         let t = std::time::Instant::now();
-        s.ok("dev_list_todo", json!({"status": "open"}));
+        s.ok("todo_list", json!({"status": "open"}));
         first.push(t.elapsed().as_secs_f64() * 1000.0);
         let t = std::time::Instant::now();
-        s.ok("dev_list_todo", json!({"status": "open"}));
+        s.ok("todo_list", json!({"status": "open"}));
         warm.push(t.elapsed().as_secs_f64() * 1000.0);
     }
     first.sort_by(|a, b| a.total_cmp(b));
     warm.sort_by(|a, b| a.total_cmp(b));
-    println!("first dev_list_todo on a fresh store: median {:.1} ms, worst {:.1} ms (10 runs); a second call: median {:.1} ms, worst {:.1} ms", first[5], first[9], warm[5], warm[9]);
+    println!("first todo_list on a fresh store: median {:.1} ms, worst {:.1} ms (10 runs); a second call: median {:.1} ms, worst {:.1} ms", first[5], first[9], warm[5], warm[9]);
 }

@@ -31,7 +31,7 @@ Where LightCraft is clearly ahead of Storylight and worth copying:
    (path spelling, data left behind on a move) does not exist in LightCraft
    because nothing is keyed by path. Relink is by content hash.
 3. **A memory budget as a weighted semaphore** (§5): background decodes wait on
-   a byte-weighted gate; interactive work never waits but is counted. This is
+   a byte-weighted limit; interactive work never waits but is counted. This is
    the endogenous signal the task-system design wanted for AIMD and never had.
 4. **The quick stand-in on open** (§5): view-cache → embedded JPEG → thumbnail,
    then the real render, with the render's *starting look fitted to the JPEG*
@@ -51,7 +51,7 @@ Where Storylight is ahead, and should not copy:
 - **Camera colour for Canon** (§4): Storylight applies the camera's measured
   matrix with dual-illuminant interpolation and reads Adobe DCPs including the
   taste tables. LightCraft has no Canon profile at all; an R5 gets a per-file
-  fit to its own JPEG or, if the fit's gates reject it, a spectral-sensitivity
+  fit to its own JPEG or, if the fit's checks reject it, a spectral-sensitivity
   matrix with no measured accuracy. Their own number for rejected fits:
   median ΔE 18.5, 11 L* too dark.
 - **CR3 decoding** (§4): rawler (Storylight) versus their own CRX decoder,
@@ -74,7 +74,7 @@ Where Storylight is ahead, and should not copy:
 | Working space | linear Rec.2020 float, OkLab/OkLCh for colour ops, gamut map, sRGB encode, curves and grain in encoded space | linear camera→sRGB f16 after demosaic; per-pixel shader with a mip pyramid for local contrast |
 | Catalog | in-memory struct + append-only JSON op log + snapshots, CRC per op, background compaction, format v9 | SQLite WAL, schema v14, sidecar mirror |
 | Photo key | `PhotoId(u64)` + `content_hash` (SipHash-128 of the whole file) | canonical path (`pathkey`) |
-| Raw decode | own clean-room decoders (`crates/raw`, 26 vendor files) | rawler 0.6 → 0.8 (WP1) |
+| Raw decode | own clean-room decoders (`crates/raw`, 26 vendor files) | rawler 0.8 |
 | Camera colour | per-file fit to the embedded JPEG; 8 bundled profiles (Sony/Fuji/Nikon), none Canon; spectral matrices as fallback | rawler's measured matrix (dual illuminant) + Adobe DCP incl. tone curve / HueSat / LookTable |
 | Background work | one `JobPool` (2–8 threads), slots with dedup, numeric priorities, byte-weighted `WorkGate` | index/chore/raw-check rayon pools at lowered OS priority, health gate; per-photo queue planned (per-photo-scheduling.md) |
 | Everything is a command | yes: one registry drives UI, CLI, control channel and MCP; `develop.controls` lists every slider | MCP tools + bus requests; sliders are data in `develop.js` |
@@ -226,10 +226,10 @@ Storylight calibrated sharpening/NR against a Lightroom export
   fit → spectral matrix (rawtoaces data, 22 Canon models incl. "EOS R5") →
   neutral. The fit: a ≤96×96 sensor proxy vs the colour-managed JPEG, ridge
   3×3 chromaticity matrix + a 5×72×5 HueSat table (DNG ProfileHueSatMap
-  layout), 32-knot quantile tone curve, 8-node chroma curve; gates: ≥30%
+  layout), 32-knot quantile tone curve, 8-node chroma curve; checks: ≥30%
   held-out error reduction, RMS ≤ 0.10; a partial look if the full one fails.
   No lens-distortion correction on the proxy, so strongly corrected Canon
-  JPEGs can fail the gates → neutral matrix (median ΔE 18.5). **No Canon
+  JPEGs can fail the checks → neutral matrix (median ΔE 18.5). **No Canon
   profile is bundled**; R7 and R6 II fits were tried and gave no gain.
 - **For Storylight**: keep the DCP route; it is what makes a Lightroom library
   arrive intact. The one idea to borrow is the *fit as a fallback* for a body
@@ -271,8 +271,8 @@ Storylight calibrated sharpening/NR against a Lightroom export
   a byte-weighted semaphore (thumb decode = 3× file length, larger = 6×,
   probe = 1×); background `acquire` waits, interactive `acquire_urgent` never
   waits but counts. **Take this**: it is the endogenous, actuable signal the
-  task-system design (§7, O2/O3) asked for and gates on health alone cannot
-  give; it slots into `per-photo-scheduling.md` as the worker's second gate.
+  task-system design (§7, O2/O3) asked for and throttling on health alone cannot
+  give; it slots into `per-photo-scheduling.md` as the worker's second limit.
 - **Thumb cache**: `<library>/thumbs/xx/<128-bit>.lcthumb` (not `.jpg`, so
   backups and gallery apps ignore it), key = content hash + settings hash +
   size bucket {128,256,384,512} + render version + camera-profile key; 2 GiB
@@ -306,7 +306,7 @@ Storylight calibrated sharpening/NR against a Lightroom export
   verified copy exists — at least as careful, and faster (one read, not two
   plus a verify). Theirs reads every byte of every file even for Add-in-place.
   Worth taking: the name-family rule, the "size unchanged since last scan"
-  gate for files still being copied (we have the equivalent in
+  check for files still being copied (we have the equivalent in
   `analysis.rs` for undecodable marks), per-camera import presets, and Move
   via hard link on the same volume (free, atomic, and the source is only
   unlinked after the commit).
@@ -342,7 +342,7 @@ First round (§§3–7):
 1. **Guided-filter base plane for Highlights/Shadows/Clarity** (§3.2), one
    compute pass after load, keyed so Exposure never rebuilds it. Highest
    visible quality gain; contained.
-2. **Memory `WorkGate`** (§5) as the second gate in the per-photo scheduler;
+2. **Memory `WorkGate`** (§5) as the second limit in the per-photo scheduler;
    also the signal for AIMD later.
 3. **Slider UI details** (§3.4) in `develop.js`: Shift fine-drag, scrub,
    typed values, arrow/wheel nudges.
@@ -405,8 +405,8 @@ What they do (`merge_hdr` in `hdr.rs`; `stitch` in `pano/`; output via
 | Where the merge happens | **after demosaic**, f32 RGB in camera space, WB not applied; AHD demosaic (bilinear under 1200 px for previews) | on the Bayer plane, demosaic once at the end |
 | Exposure ratio | EXIF `log2(t·ISO/N²)` only for ordering and fallback; the **real ratio is measured**: median of `ln(G_b/G_a)` over ≤400k mutually well-exposed pixels (max channel < 0.8·clip, G > 1% clip, ≥500 samples), chained to the reference | `2^(ev_i − ev_base)` from EXIF, checked to 0.1 EV, with an open question about ISO |
 | Clip level | detected per frame: 1.0, or 0.995·max when values pile up | 2% margin below the per-channel white level |
-| Alignment | MOPS-Harris features (≤1500 on a ≤1200 px luma), ratio-test matching, RANSAC for translation / similarity / homography, plausibility gate (corners move < 12% of the diagonal, area change < 20%), sub-pixel via bilinear warp of the RGB frame | MTB translation on half-res luma, even full-res shifts to keep CFA phase |
-| Weights | `k_i · (1 − smoothstep(0.80·clip, 0.96·clip, max over 3×3))`, k = exposure ratio; no noise model; darkest frame +1e-6, reference +1e-9 as tie-breakers; f64 accumulators | hat(lin) × exposure, usable gate, ghost mask |
+| Alignment | MOPS-Harris features (≤1500 on a ≤1200 px luma), ratio-test matching, RANSAC for translation / similarity / homography, plausibility check (corners move < 12% of the diagonal, area change < 20%), sub-pixel via bilinear warp of the RGB frame | MTB translation on half-res luma, even full-res shifts to keep CFA phase |
+| Weights | `k_i · (1 − smoothstep(0.80·clip, 0.96·clip, max over 3×3))`, k = exposure ratio; no noise model; darkest frame +1e-6, reference +1e-9 as tie-breakers; f64 accumulators | hat(lin) × exposure, usable test, ghost mask |
 | Deghost | reference never masked; per-frame `abs(ln((obs+e)/(pred·k+e)))` in all channels on ≤2048 px, `smoothstep(0.7·thr, thr)`, dilate, Gaussian feather, upsample; levels (1.0, 2) / (0.6, 3) / (0.35, 5) | reference wins; `abs(log2(Y_w/Y_b)) > τ` on half-res, dilate 2, blur 5×5 |
 | Clipped everywhere | darkest frame's value through its 1e-6 weight, else the reference pixel | darkest frame, flagged |
 | Output | **LinearRaw** (3 samples), **16-bit half float**, SampleFormat 3, Deflate (8) with the floating-point predictor (3), 256×256 tiles, zlib level 1, DNGVersion 1.4 / backward 1.3, WhiteLevel 1.0 as a rational, BlackLevel 0, BaselineExposure, ColorMatrix/ForwardMatrix, AsShotNeutral = median of the inputs' vendor WB, OpcodeList3 for lens, XMP; classic TIFF (no BigTIFF: 4 GB ceiling, unguarded) | CFA float via rawler 0.8, Uncompressed 32-bit (~180 MB) |
@@ -459,7 +459,7 @@ Apache-2.0 only and its SAM weights are under Meta's non-OSI licence.
 | Piece | What it is | Verdict | Effort |
 |---|---|---|---|
 | `preview::JobPool<S,R>` + `Lru<K,V>` (`pool.rs` 359 lines, `lru.rs` 117) | generic slot-deduplicated priority job pool with `reprioritize`, stale-result keys, bounded shutdown; cost-bounded LRU; no deps | **vendor** — it is per-photo-scheduling.md §3.2–3.3 already written and tested | S |
-| `engine/memory.rs::WorkGate` (~60 lines) | byte-weighted semaphore (explained in §12) | **vendor** — the second gate for the scheduler and the AIMD signal | S |
+| `engine/memory.rs::WorkGate` (~60 lines) | byte-weighted semaphore (explained in §12) | **vendor** — the second limit for the scheduler and the AIMD signal | S |
 | `meta::xmp_merge` + `meta::xmp` | byte-preserving XMP sidecar merge: replaces only owned properties, keeps `crs:`, history, unknown namespaces, packet padding; backs up an unparsable sidecar as `.xmp.bak-<time>` | **vendor** — our sidecar mirror should never lose Lightroom's own data | S |
 | `meta` as a whole (6k lines, fuzzed) | EXIF/XMP/IPTC/GPX + a CR3 container parser (CMT1–4, CDI1/IAD1, CTMD) | depend if rawler's metadata ever falls short; otherwise only the pieces above | M |
 | `tiff` (1.8k lines, serde+thiserror only) + `raw/dngwrite.rs` (548) | IFD reader/writer; DNG writer with LJ92, Deflate, half/float + predictor 3, opcodes | **port the DNG writer** for WP6 if rawler 0.8's cannot write half-float Deflate | M |
@@ -477,7 +477,7 @@ Apache-2.0 only and its SAM weights are under Meta's non-OSI licence.
 | control protocol + `docs/showcase` | JSON-lines loopback: `engine.execute`, `ui.inspect` (with explicit pending flags), `ui.clickWidget` by stable id, `ui.screenshot` after renders settle | port: our ui-smoke covers logic, not the real app; a loopback bridge in Tauri would let agents drive and screenshot the real UI | M |
 | `xtask parity` / `layers` / `assets` / `ci` report | docs must cite real `cmd:`/`ctl:` ids and paths; crate layering enforced; every asset attributed; CI writes a PR summary with skips | port `parity` (docs drift is our audit theme 8) and the CI report | S–M |
 | activity stack / `TaskGuard` | one registry, RAII row removal on drop/panic, 0.5 s before a row shows, `Cancel::{No,Yes,Flag}`, quit asks only if cancellable work runs | we have `tasks.rs`; take the 0.5 s rule and the drop-guard | S |
-| `faces` / `segment` / `denoise` | own ONNX interpreter (CPU) for YuNet/SFace; SAM 3 on candle (3.4 GB, non-OSI); denoise weights GPL | ignore for now; take only the opt-in model download + licence-gate UX (`fetch`: resume, sha256, mirrors) | — |
+| `faces` / `segment` / `denoise` | own ONNX interpreter (CPU) for YuNet/SFace; SAM 3 on candle (3.4 GB, non-OSI); denoise weights GPL | ignore for now; take only the opt-in model download + licence-prompt UX (`fetch`: resume, sha256, mirrors) | — |
 | `sysmem`, `heif`, `raster` | macOS-only; HEIC via heic-rs; their own image buffers | ignore | — |
 
 ## 11. Culling, undo, export, practices
@@ -538,7 +538,7 @@ region edits in WP4 are exactly an interaction).
 
 - Export is "bytes in, bytes out", shared by app, CLI, MCP, web; writing the
   file is the caller's job. Batch runs `clamp(cores/4, 1, 4)` lanes, each
-  photo under the memory gate, output order preserved, a panic fails one
+  photo under the memory limit, output order preserved, a panic fails one
   photo not the batch. File-size-limited JPEG = 4:2:0 + binary search on
   quality. Naming tokens shared by import, export and batch rename, with
   collisions decided by file identity (case-only renames on case-insensitive
@@ -607,10 +607,10 @@ the bytes when dropped. Two rules on top: one holder may always proceed, so a
 job bigger than the whole budget still runs (alone); and interactive work
 (opening the photo you clicked, an export) calls `acquire_urgent`, which never
 waits but *is counted*, so background work sees less room and waits while the
-user's work is in flight. The effect is the thing our health gate cannot do:
+user's work is in flight. The effect is the thing our throttle cannot do:
 it limits how much decode memory is in flight by *what Storylight itself
 holds*, not by a machine-wide score another app can push around, and the
-"how long did I wait at the gate" number is a signal Storylight can move,
+"how long did I wait for a free slot" number is a signal Storylight can move,
 which is what an adaptive concurrency controller needs (task-system.md §7
 O2/O3). It is about 60 lines, no dependencies.
 

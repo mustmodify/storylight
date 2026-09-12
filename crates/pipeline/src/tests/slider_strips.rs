@@ -335,6 +335,8 @@ fn slider_strips() {
     let (index, companions, mut values): (usize, Vec<(usize, f32)>, Vec<f32>) = match slider.as_str() {
         "contrast" => (P_CONTRAST, vec![], vec![-1.0, -0.75, -0.5, -0.25, 0.0, 0.5, 1.0]),
         "dehaze" => (P_DEHAZE, vec![], vec![-1.0, -0.5, 0.0, 0.25, 0.5, 0.75, 1.0]),
+        "highlights" => (P_HIGHLIGHTS, vec![], vec![-1.0, -0.5, 0.0, 0.5, 1.0]),
+        "whites" => (P_WHITES, vec![], vec![-1.0, -0.5, 0.0, 0.5, 1.0]),
         "texture" => (P_TEXTURE, vec![], vec![-1.0, -0.5, 0.0, 0.5, 1.0]),
         "clarity" => (P_CLARITY, vec![], vec![-1.0, -0.5, 0.0, 0.5, 1.0]),
         "encrisp" => (P_ENCRISP, vec![], vec![-1.0, -0.5, 0.0, 0.25, 0.5, 1.0]),
