@@ -39,7 +39,7 @@ WP4  merge screen: shell → Automatic → Eligibility → Contribution       af
 ```
 
 WP0 and WP1 are independent of each other (separate worktrees allowed, but
-only one cargo at a time). WP2 needs WP0. WP3 needs WP1. WP4 needs WP2 and the
+two builds at once, CONTRIBUTING §1). WP2 needs WP0. WP3 needs WP1. WP4 needs WP2 and the
 WP3 report. Stop after WP3 and report; JW decides whether WP4 proceeds as
 designed.
 
