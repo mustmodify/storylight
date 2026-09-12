@@ -2476,18 +2476,118 @@
       const opens = () => window.__SL_CALLS.filter((c) => c.cmd === "library_open").length;
       for (const topic of ["pile.added", "pile.changed", "pile.removed"]) {
         const n = opens();
-        send(topic, { path, by: "x", cause: "undo", uuids: ["u-1"] });
+        send(topic, { path, by: `by-${topic}`, cause: "undo", uuids: ["u-1"] });
         await new Promise((r) => setTimeout(r, 40));
         ok(`${topic} reloads the open collection`, opens() === n + 1, `${opens() - n} reloads`);
       }
       const n = opens();
-      send("pile.added", { path: "E:/Photography/2026/Other", by: "x", cause: "undo", uuids: ["u-1"] });
+      send("pile.added", { path: "E:/Photography/2026/Other", by: "other", cause: "undo", uuids: ["u-1"] });
       await new Promise((r) => setTimeout(r, 40));
       ok("a pile fact for another collection is ignored", opens() === n);
+      // One change can announce itself as two facts (a stack made from frames
+      // is pile.added and pile.changed): the screen reads once, not twice.
+      const n2 = opens();
+      send("pile.added", { path, by: "one-change", cause: "undo", uuids: ["u-new"] });
+      send("pile.changed", { path, by: "one-change", cause: "undo", uuids: ["u-old"] });
+      await new Promise((r) => setTimeout(r, 80));
+      ok("two facts of one change reload the collection once", opens() === n2 + 1, `${opens() - n2} reloads`);
+      send("pile.changed", { path, by: "the-next-change", cause: "undo", uuids: ["u-old"] });
+      await new Promise((r) => setTimeout(r, 40));
+      ok("...and the next change reloads it again", opens() === n2 + 2, `${opens() - n2} reloads`);
       openCollection = savedColl;
       groupings = savedG;
     } catch (e) {
       results.push({ name: "pile facts (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
+    // --- a flag the catalog refuses is put back --------------------------
+    // The flag is painted before the request is answered (nothing waits); if
+    // the request then fails, the screen must not keep showing a flag the
+    // catalog never took.
+    try {
+      const savedG = groupings, savedFail = window.__SL_BUS_FAIL;
+      const key = "k-flag-fails", path = "e:/x/zz.cr3";
+      groupings = [{ key, uuid: null, count: 1, frames: [{ filename: "zz.cr3", path: "E:/x/zz.cr3" }] }];
+      delete flagMap[path];
+      window.__SL_BUS_FAIL = { "photo.flag.set": "disk full" };
+      await applyGridFlag(1, [key]);
+      ok("a flag shows at once, before the request is answered", flagMap[path] === 1, String(flagMap[path]));
+      await new Promise((r) => setTimeout(r, 60));
+      ok("...and goes back when the request fails", flagMap[path] === undefined, String(flagMap[path]));
+      flagMap[path] = -1; // it was a reject before
+      await applyGridFlag(0, [key]);
+      await new Promise((r) => setTimeout(r, 60));
+      ok("a failed clear puts the old flag back", flagMap[path] === -1, String(flagMap[path]));
+      window.__SL_BUS_FAIL = savedFail;
+      // Pick, then reject at once; the pick is refused after the reject was
+      // painted. The refusal must not take the reject away.
+      delete flagMap[path];
+      window.__SL_BUS_FAIL_NEXT = { "photo.flag.set": "refused" };
+      await applyGridFlag(1, [key]);
+      await applyGridFlag(-1, [key]);
+      await new Promise((r) => setTimeout(r, 60));
+      ok("a refused pick does not undo the reject painted after it", flagMap[path] === -1, String(flagMap[path]));
+      delete flagMap[path];
+      groupings = savedG;
+    } catch (e) {
+      results.push({ name: "failed flag (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
+    // --- a rename the catalog refuses is put back ------------------------
+    try {
+      const savedFail = window.__SL_BUS_FAIL;
+      const g = { key: "e:/x|a.cr3", name: "Old name", frames: [] };
+      const names = () => window.__SL_CALLS.filter((c) => c.cmd === "bus_request" && c.args.topic === "pile.name.set");
+      const n0 = names().length;
+      let repaints = 0;
+      renameGrouping(g, "New name", () => repaints++);
+      ok("a rename shows at once and sends the new name", g.name === "New name" && names().length === n0 + 1 &&
+        names()[n0].args.payload.name === "New name" && names()[n0].args.payload.key === g.key, JSON.stringify(names()[n0] && names()[n0].args.payload));
+      await new Promise((r) => setTimeout(r, 60));
+      ok("...and stays when the request is accepted", g.name === "New name" && repaints === 0);
+      window.__SL_BUS_FAIL = { "pile.name.set": "no such pile" };
+      renameGrouping(g, "Other", () => repaints++);
+      await new Promise((r) => setTimeout(r, 60));
+      ok("...and goes back, repainted, when it fails", g.name === "New name" && repaints === 1, `${g.name} ${repaints}`);
+      // A refused rename does not undo a newer one.
+      window.__SL_BUS_FAIL = null;
+      window.__SL_BUS_FAIL_NEXT = { "pile.name.set": "refused" };
+      renameGrouping(g, "First", () => repaints++);
+      renameGrouping(g, "Second", () => repaints++);
+      await new Promise((r) => setTimeout(r, 60));
+      ok("a refused rename does not undo the one made after it", g.name === "Second", g.name);
+      window.__SL_BUS_FAIL = savedFail;
+    } catch (e) {
+      results.push({ name: "failed rename (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
+    // --- the cover pin: shown at once, put back if refused ---------------
+    try {
+      const saved = { coll: openCollection, frames: loupeFrames, colls: collections, fail: window.__SL_BUS_FAIL };
+      const path = "E:/Photography/2026/Shoot";
+      openCollection = { path, name: "Shoot", cover: null };
+      collections = [{ path, name: "Shoot", cover: null }];
+      loupeFrames = [{ filename: "a.cr3", path: `${path}/a.cr3` }];
+      const covers = () => window.__SL_CALLS.filter((c) => c.cmd === "bus_request" && c.args.topic === "pile.cover.set");
+      const n0 = covers().length;
+      setCoverFromFrame("a.cr3");
+      ok("pinning a cover sends the collection and the frame", covers().length === n0 + 1 &&
+        covers()[n0].args.payload.collection === path && covers()[n0].args.payload.cover === `${path}/a.cr3`,
+        JSON.stringify(covers()[n0] && covers()[n0].args.payload));
+      ok("...and the screen's copies show it at once", openCollection.cover === `${path}/a.cr3` && collections[0].cover === `${path}/a.cr3`,
+        `${openCollection.cover} ${collections[0].cover}`);
+      await new Promise((r) => setTimeout(r, 60));
+      ok("...and keep it when the request is accepted", openCollection.cover === `${path}/a.cr3`);
+      window.__SL_BUS_FAIL = { "pile.cover.set": "gone" };
+      loupeFrames = [{ filename: "b.cr3", path: `${path}/b.cr3` }];
+      setCoverFromFrame("b.cr3");
+      await new Promise((r) => setTimeout(r, 60));
+      ok("a refused pin goes back to the old cover", openCollection.cover === `${path}/a.cr3` && collections[0].cover === `${path}/a.cr3`,
+        `${openCollection.cover} ${collections[0].cover}`);
+      window.__SL_BUS_FAIL = saved.fail;
+      openCollection = saved.coll; loupeFrames = saved.frames; collections = saved.colls;
+    } catch (e) {
+      results.push({ name: "cover pin (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
     // --- requests settle on their reply message; nothing waits (TODO #169) --
