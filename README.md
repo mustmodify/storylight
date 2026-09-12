@@ -172,8 +172,7 @@ It is a ranking, not a list of goals — the point is what yields to what.
    chore. What *triggered* work does not set its rank; whether someone is
    waiting on it does.
 
-Three rules follow (the reasoning and what each costs today are in
-@docs/async.md):
+Three rules follow:
 
 - **A chore is pausable, not merely cancellable.** The scan yields to keep the
   machine usable, and yields again so an action can be served.
