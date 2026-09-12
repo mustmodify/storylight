@@ -919,6 +919,31 @@
     }
   });
 
+  // --- "Dissolve pile" on every pile with a uuid (#563) --------------------
+  section("dissolve pile link", () => {
+    const savedColl = openCollection, savedKey = openGrouping, savedG = openLoupeG;
+    try {
+      openCollection = openCollection || { name: "c", path: "E:/x" };
+      const mk = (is_pile, uuid) => ({
+        key: `k${uuid}`, uuid, is_pile, count: 2, start: 0, end: 0,
+        frames: ["a", "b"].map((n) => ({ filename: `${n}.cr3`, path: `E:/x/${n}.cr3` })),
+      });
+      const shown = (g) => {
+        expandStack(g, null);
+        const b = document.querySelector('.stack-loupe [data-act="dissolve"]');
+        const r = !!b && b.style.display !== "none";
+        removeLoupe();
+        return r;
+      };
+      ok("a kept pile offers Dissolve pile", shown(mk(true, "u-kept")));
+      ok("an automatic pile offers it too", shown(mk(false, "u-draft")));
+      ok("a loose photo (no uuid) does not", !shown({ ...mk(false, null), uuid: null, count: 1, frames: [mk(false, 1).frames[0]] }));
+    } finally {
+      removeLoupe();
+      openCollection = savedColl; openGrouping = savedKey; openLoupeG = savedG;
+    }
+  });
+
   // --- the pile tile's flag bar, badge and caption (#557) ----------------
   section("pile flag bar", () => {
     const savedFlags = { ...flagMap };
@@ -1273,9 +1298,9 @@
   // an IIFE, so this watches the observable consequence instead — the frame
   // counter the stub installs — which is also the thing that actually matters.
   //
-  // One page load can only test one branch: the check decides on the FIRST
-  // sample and never re-judges. This takes the branch worth proving, since the
-  // healthy one is just "nothing changes".
+  // One page load can only test one branch: the check decides on the SECOND
+  // sample (the first is the launch spike) and never re-judges. This takes the
+  // branch worth proving, since the healthy one is just "nothing changes".
   (async () => {
     const wait = (ms) => new Promise((r) => setTimeout(r, ms));
     // The open path waits up to WRITE_SETTLE_MS for a save; several fixtures never
@@ -1302,13 +1327,20 @@
         } else {
           ok("the splash animates by default", true);
 
-          // A sample below the 1.5 floor: the machine is genuinely tight.
+          // The first sample is the launch spike: below the floor, yet ignored.
+          window.__SL_EMIT("health://tick", { score: 0.9, band: "orange" });
+          // The deciding sample is logged, so what was decided is observable
+          // even when no frames fire (headless).
+          const decided = () => window.__SL_CALLS.filter((c) => c.cmd === "log_ui" && /^splash: health/.test(c.args.msg)).length;
+          ok("the first health sample is not judged", decided() === 0);
+
+          // A second sample below the 1.5 floor: the machine is genuinely tight.
           window.__SL_EMIT("health://tick", { score: 0.9, band: "orange" });
           await wait(60);                 // let the in-flight frame finish
           const mid = window.__SL_RAF;
           await wait(160);
           const after = window.__SL_RAF - mid;
-          ok("a health sample below 1.5 stops the animation", after === 0, `${after} frames still drawn after it stopped`);
+          ok("a second health sample below 1.5 stops the animation", after === 0 && decided() === 1, `${after} frames still drawn after it stopped; ${decided()} decisions logged`);
           ok("...and the splash is still on screen, not removed", !!document.getElementById("sl-loading"));
         }
       }
@@ -3363,7 +3395,7 @@
     }
 
     // --- the red-for-15-minutes banner (tasks::red_notice via health://tick) --
-    // Here, after the splash check, because loading.js judges only the FIRST
+    // Here, after the splash check, because loading.js judges only the SECOND
     // health tick and these ticks must not be it. Checked by what is drawn.
     try {
       const el = document.getElementById("red-notice");
