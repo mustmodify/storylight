@@ -52,7 +52,7 @@ the rest of its cluster (`grow_piles_made_mid_scan`). Details: docs/async.md,
 
 Every pile edit — merge, carve, drag-between, drag-to-unpile, dissolve, and
 promoting a named draft — is the one call `Catalog::update_pile(uuid, images,
-actor, collection)` (via the `pile/update` request, which also records it for
+actor, collection)` (via the `pile.set` request, which also records it for
 undo — @docs/design/messaging.md), enforcing
 **exclusive membership**: setting a pile's members pulls those filenames out of
 every other pile in the collection and deletes an emptied one, so a merge is
@@ -149,8 +149,8 @@ per process and shared by the chore threads (one RT-DETR + one YuNet session,
 4 ONNX Runtime threads each at the lowest priority, lent under a mutex; a pair
 whose run panics is dropped and a fresh one opened). Only chores detect: the
 collection quality pass asks for subjects, while actions (`rank_breakdown`,
-`frame_issues`, so MCP `rank_stack`, `get_frame_metrics` and the
-`render_frames` minimum-score check) read the detections already stored. A detection that
+`frame_issues`, so MCP `stack_rank_get`, `frame_metrics_get` and the
+`frame_render` minimum-score check) read the detections already stored. A detection that
 fails is recorded as `Measured.subjects_failed` with the models' id and not
 retried by the same models. Without the models
 (`subjects::models_dir`: `STORYLIGHT_MODELS`, else a `models` folder next to or

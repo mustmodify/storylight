@@ -379,6 +379,91 @@ correctly at any zoom yet).
 The CPU `demosaic_half` remains `pub` because `slcli` reuses it for
 contact-sheet tiles; its math and the shader's must stay in lockstep.
 
+## Working at the size you see
+
+This section describes what is built and adds no rules. The idea behind it is
+@README.md "Engineering standards".
+
+**What the preview does.** No screen-sized, edited copy of the photo is made.
+`load_decoded` (a raw) and `load_decoded_image` (a JPEG/TIFF/PNG) each build the
+pyramid once, from the working image's *unedited* pixels (the half-resolution
+image of a Bayer raw's visible frame, the picture itself otherwise, shrunk only
+if too wide for the card). The display shader then
+runs once per screen pixel: it reads the pyramid at the level the screen needs,
+runs the per-pixel stages on that value, and reads further levels for the
+stages that look at neighbours. On a 2×2 Bayer raw, the full-resolution window
+supplies the pixel instead once a pane enlarges the working image, unless the
+24 MP cap on the window leaves it no room. So the display work follows the
+screen's size, not the photo's, with two passes at working-image size. With
+noise reduction on, a denoised copy of the working image (with its own mips) is
+made, rebuilt when a noise slider moves, and read for the pixel itself outside
+the window; the pyramid that Texture, Clarity and Dehaze read stays the unedited
+one. The histogram is the other (below).
+
+Because the per-pixel stages run on the averaged pixel, the result is the edit
+of the average, not the average of the edits. For the two linear stages on their
+own, white balance and exposure, these are the same. For the others they agree
+where the area under a screen pixel is smooth and differ where it is not: a
+small bright highlight averaged first and clipped after is not what clipping
+first and averaging after gives. This is read from the code, not measured.
+
+| Stage | Kind | What its size is measured in today |
+|---|---|---|
+| Camera white balance, highlight reconstruction, colour profile (in the demosaic) | per pixel | Done before the pyramid is built, so every level averages finished pixels |
+| White balance Temp/Tint, Exposure | per pixel, linear | Nothing: the same at any size |
+| Highlights, Shadows, Whites, Blacks, Contrast, the parametric curve, Vibrance, Saturation, the default look | per pixel | Nothing; close at any size, not exact (above) |
+| Vignette | per pixel | Position in the cropped frame, a fraction of it |
+| Crop, straighten, flips, orientation | geometry | Fractions of the frame and degrees; straighten is resampled by the sampler at the screen's level |
+| Texture | neighbourhood | Blur is the pyramid at level 2 plus `view_lod`: 4 working-image pixels at 1:1 and above, and 4 screen pixels below it (so it grows in the photo as you zoom out), until the picture is shown 64 times smaller |
+| Clarity | neighbourhood | The same at level 5: 32 working-image pixels at 1:1 and above, 32 screen pixels below it, until the picture is shown 8 times smaller |
+| Dehaze (either sign) | per pixel, plus a neighbourhood share | The veil and tone step are per pixel; the local-contrast share uses Clarity's blur |
+| Encrisp | neighbourhood | Fixed levels 6, 3 and 1 (64, 8 and 2 working-image pixels) at every zoom; its Clarity share follows Clarity |
+| Capture sharpening | neighbourhood | Photosites (pixels, for a non-raw), the same at every zoom: at fit view its taps fall closer than a screen pixel and it shows little |
+| Noise reduction (Luminance, Color) | neighbourhood, a separate pass over the working image | Photosites; the UI says to judge it zoomed in |
+
+Four units are in use, then: photosites (sharpening, noise reduction),
+working-image pixels (Encrisp, Texture and Clarity at 1:1 and above),
+screen pixels (Texture and Clarity below 1:1) and fractions of the frame
+(vignette, crop). "1:1" in this file and the code is one screen pixel per
+working-image pixel, which on a raw is two photosites wide: 50% of the sensor's
+resolution. A photographer's 100% is twice that magnification. A 4096 px working
+image shown 1400 px wide (`view_lod` about 1.55) has Clarity's blur at 32 screen
+pixels, 2.3% of the frame's width; at 1:1 it is 32 working-image pixels, 0.8%.
+So a fit-view preview does not predict a larger render of Texture, Clarity or
+Dehaze's local share, nor of sharpening or noise reduction; for the
+per-pixel stages and the geometry it does, as closely as the paragraph above
+allows.
+
+The histogram does not follow the screen either: it counts the working image's
+pixels inside the crop, at their base level, whatever is shown, and leaves out
+sharpening, noise reduction and vignette (`histogram` in lib.rs,
+`histogram.wgsl`).
+
+**What is and is not built for export.**
+- Built: the stored edit. `DevelopEdit` (@app/src-tauri/src/main.rs) is stored as
+  JSON in `develop_edits.params` and mirrored to the sidecar as
+  `storylight:Params` (@docs/architecture/data.md). Nothing in it depends on the
+  preview's pixels.
+- The numbers alone do not fix the picture. Replaying them also needs the Adobe
+  `.dcp` profile the edit names or, when it names none, Adobe Standard if that
+  machine has it installed (a missing one falls back to the camera's matrix); the
+  per-file defaults, because sharpening and
+  colour noise reduction stored as unset mean 40 and 25 for a raw and 0 for
+  anything else; and this shader, since `params_version` is always 1 and
+  nothing stamps which render an edit was made under.
+- Not built: export of edited pixels (TODO #84). `render_frames` (MCP) writes
+  the camera's own rendition (a raw's embedded JPEG, or a JPEG/TIFF/PNG itself)
+  at the size asked for, never enlarged, and applies no Develop edit. The design
+  intent is that export runs this same shader at full resolution
+  (@docs/design/mutations-refactor.md, "Shader vs export").
+- Only the demosaic stages (row 1) and the default look have CPU versions (the
+  demosaic is kept for `slcli` and for the parity tests); every other stage in
+  the table exists only as WGSL. The one fallback is Windows' software DX12
+  adapter (WARP), which the app flags in its log. The backend is DX12 only, the
+  display shader renders offscreen only in tests, and `Viewport::new` needs a
+  Win32 window handle. With no adapter there is no viewport: the render thread
+  answers `viewport not ready` and Develop cannot open a photo.
+
 ## What Develop cannot do yet
 
 (Edits *do* persist now — per photo in the catalog, saved on slider release,

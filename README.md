@@ -186,6 +186,23 @@ Three rules follow, none of them satisfied today (2026-08-09):
 
 The reasoning, and what these cost today, is in @docs/async.md.
 
+## Engineering standards
+
+We can only elevate photography by excellence and efficiency in coding. Extra
+time should be devoted to refactoring, creating efficient pipelines and
+workflows, providing stakeholder visibility, creating reusable pieces,
+verifying we have an efficient process. Specific practices we want to follow
+are:
+
+1. **The preview is worked out at the size you see.** An edit that treats each
+   pixel on its own gives a screen-size preview that basically predicts the
+   full-size result; one that looks at its neighbours depends on scale, which a
+   smaller preview can't show. Export of edited pixels is not built yet. Stage
+   by stage: @docs/architecture/pipeline.md, "Working at the size you see".
+2. **The graphics card is an implementation detail.** Other cards, or none,
+   should be workable behind a narrow interface. What is built today:
+   @docs/SPEC.md §3 (GPU) and §4 (P-4.6).
+
 ## The big pieces
 
 - **A Rust core in a crate workspace** does all the real work: `pipeline` (raw
@@ -387,11 +404,11 @@ the reads happen in the user's own app process (so no MSIX %APPDATA%
 redirection). So an assistant can ask the app about itself. Tools are named and
 shaped like a REST API, not like a remote procedure call:
 
-- **`verb_noun`**, and prefer the small set of verbs a resource actually
-  supports: `list_collections`, `get_sheet`, `list_frames`, `update_frame`
-  (real tools; `create_pile`/`update_pile`/`delete_pile` show the pattern a
-  future pile surface would follow — not built). The noun is the resource; the
-  verb is what you are doing to it. Not `sheet_for_stack` or `do_grouping_scan`.
+- **Noun first, verb last** (`resource[_property]_verb`), the verb from the
+  small fixed list in docs/design/commands-and-ops.md §3.3a:
+  `collection_list`, `sheet_get`, `frame_list`, `photo_flag_set`, `pile_set`.
+  The noun is the resource; the verb is what you are doing to it. Not
+  `sheet_for_stack` or `do_grouping_scan`, and not verb-first (`list_frames`).
 - **Address resources by their public id — the `uuid`, never the rowid.**
   Integers are a position in one catalog; they collide the moment two catalogs
   meet and mean nothing in a URL.
@@ -460,7 +477,8 @@ Windows first (Windows 10 21H2+/11), DX12 GPU, but **portable by construction**
 and headed for open source: Rust, wgpu (abstracts DX12/Vulkan/Metal), Tauri,
 SQLite, ONNX Runtime — the platform-specific bits (DXGI swapchain, folder
 watching, DirectML) sit behind seams so Linux/macOS ports are contributions, not
-rewrites. No NVIDIA/CUDA lock-in. Licensed GPLv3 (it ports algorithm ideas from
+rewrites (the aim: today only DX12, in a Win32 window, is built; @docs/SPEC.md
+§3). No NVIDIA/CUDA lock-in. Licensed GPLv3 (it ports algorithm ideas from
 darktable/RawTherapee lineage; @docs/SPEC.md §14).
 
 If something here contradicts what you see in the code, trust the code and fix

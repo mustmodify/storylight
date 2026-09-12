@@ -69,7 +69,7 @@ circuit breaker per record, and each record saves as it finishes.
 | Post-import analysis | `analyse_folder` (lib.rs:1197) | Whole folder after the import finishes (#186 IMP-7). |
 | Per-frame measurement | `analysis::measure(path, Want)` (analysis.rs:280) | Reads the record, decodes once for everything missing, stores. Takes the per-frame `Claim` **before** reading the record, so an action waits behind a chore's decode even when the record already answers (#270). |
 | Detectors | `subjects::Detectors::with` | One session pair, lowest-priority threads, Condvar with no queue order (#270, #232). |
-| Catalog writes | `set_exif_rows`, `set_stats_rows`, `load_images`, `replace_draft_piles` | One transaction per collection on the single writer; a `flag/set` waits for it (#387, 300–780 ms measured synthetically). |
+| Catalog writes | `set_exif_rows`, `set_stats_rows`, `load_images`, `replace_draft_piles` | One transaction per collection on the single writer; a `photo.flag.set` waits for it (#387, 300–780 ms measured synthetically). |
 | UI | `afterGrouping`, `ensureQuality`, `refreshRanking` (ui/library.js:2000), `quality/ranked` subscriber (:2045) | `ensureQuality` awaits the **whole** map, then `qualityScores = scored`. No "what is visible" signal exists; `compactObserver` (:3064) is the only IntersectionObserver and watches the header sentinel. |
 
 ## 3. Design
@@ -186,7 +186,7 @@ one place work is admitted.
 2. **Catalog rows are batched by a writer**: `CatalogSink` collects rows
    (`ExifRow`, `StatsRow`, capture times) and commits when it holds 200 rows
    **or** 500 ms have passed, whichever first — one short transaction (#387's
-   15–40 ms estimate), so a `flag/set` waits at most one small batch.
+   15–40 ms estimate), so a `photo.flag.set` waits at most one small batch.
 3. **Per-pile publish**: the sink knows the collection's piles (fetched once
    per collection from the catalog, refreshed on `pile/*` messages). When
    every frame of a pile has what the quality pass wants, publish
@@ -324,7 +324,7 @@ records first; name the folder):
 - Start a heavy external load (a build) mid-pass: workers park within **one
   job** (~1 s) of the band going red; the Tasks panel shows them waiting; they
   resume on green.
-- Press P repeatedly during the stats/EXIF passes: `flag/set` perf line stays
+- Press P repeatedly during the stats/EXIF passes: `photo.flag.set` perf line stays
   **< 20 ms** p95 (its budget; #387).
 - The whole pass takes no longer than today ±10% (state both; 617 s baseline on
   Witchy for 1,797 frames).

@@ -842,9 +842,9 @@
     window.__SL_CALLS.filter((c) => c.cmd === "bus_request" && c.args && c.args.topic === topic);
 
   section("flag request", () => {
-    const n = sent("flag/set").length;
+    const n = sent("photo.flag.set").length;
     applyGridFlag(1, []); // no selection → nothing sent
-    ok("flagging nothing sends nothing", sent("flag/set").length === n);
+    ok("flagging nothing sends nothing", sent("photo.flag.set").length === n);
   });
 
   // A fact from the backend, as the bridge delivers it.
@@ -852,15 +852,15 @@
 
   section("library facts", () => {
     const p = "e:/photography/2026/shoot/a.cr3";
-    fact("flag/changed", { changes: [{ path: p, before: 0, after: 1 }], by: "x" });
-    ok("flag/changed from anywhere (e.g. Claude) updates the flag map", flagOf(p) === 1, String(flagOf(p)));
-    fact("flag/changed", { changes: [{ path: p, before: 1, after: 0 }], by: "y" });
+    fact("photo.flag.changed", { changes: [{ path: p, before: 0, after: 1 }], by: "x" });
+    ok("photo.flag.changed from anywhere (e.g. Claude) updates the flag map", flagOf(p) === 1, String(flagOf(p)));
+    fact("photo.flag.changed", { changes: [{ path: p, before: 1, after: 0 }], by: "y" });
     ok("...and a clear removes it", flagOf(p) === 0, String(flagOf(p)));
 
     const coll = { path: "E:/Photography/2026/Shoot", name: "Shoot", cover: null };
     collections.push(coll);
-    fact("collection/cover", { collection: "e:\\photography\\2026\\shoot", cover: "E:/x.cr3" });
-    ok("collection/cover updates the in-memory collection (path case/slash-insensitive)", coll.cover === "E:/x.cr3", String(coll.cover));
+    fact("collection.cover.changed", { collection: "e:\\photography\\2026\\shoot", cover: "E:/x.cr3" });
+    ok("collection.cover.changed updates the in-memory collection (path case/slash-insensitive)", coll.cover === "E:/x.cr3", String(coll.cover));
     collections.pop();
   });
 
@@ -929,19 +929,19 @@
 
       groupings = list;
       scanActive = true;
-      const n = sent("pile/order").length;
+      const n = sent("pile.order.set").length;
       reorderTo([list[1], list[0]]);
       const held = heldOrders.get(heldKey(openCollection.path));
-      ok("while grouping runs, a reorder is held, not sent", sent("pile/order").length === n && held && held[0][0] === "b.cr3",
+      ok("while grouping runs, a reorder is held, not sent", sent("pile.order.set").length === n && held && held[0][0] === "b.cr3",
         JSON.stringify(held));
 
       scanActive = false;
       heldOrders.clear();
       groupings = list;
       reorderTo([list[0], list[1]]);
-      ok("dropping a pile where it was sends nothing", sent("pile/order").length === n);
+      ok("dropping a pile where it was sends nothing", sent("pile.order.set").length === n);
       reorderTo([list[1], list[0]]);
-      const s = sent("pile/order");
+      const s = sent("pile.order.set");
       const last = s.length > n ? s[s.length - 1].args.payload : null;
       ok("once grouping is done, a reorder sends the whole order",
         last && JSON.stringify(last.order) === '[{"photo":"b.cr3"},{"pile":"u-a"}]' && last.actor === "user",
@@ -985,13 +985,13 @@
   });
 
   section("library undo", () => {
-    const before = sent("history/undo").length;
+    const before = sent("history.undo").length;
     stepLibraryHistory(false);
-    const u = sent("history/undo");
+    const u = sent("history.undo");
     ok("library Ctrl+Z asks for an undo of the LIBRARY history", u.length === before + 1 && u[u.length - 1].args.payload.scope === "library",
       u.length ? JSON.stringify(u[u.length - 1].args.payload) : "none");
     stepLibraryHistory(true);
-    const r = sent("history/redo");
+    const r = sent("history.redo");
     ok("...and redo likewise", r.length && r[r.length - 1].args.payload.scope === "library");
   });
 
@@ -1004,38 +1004,38 @@
     commitUndoSnapshot(before);
     developState.exposure = 0.8;
     sendGesture(); // what the next tick would do
-    const reqs = sent("develop/set");
+    const reqs = sent("develop.set");
     const last = reqs[reqs.length - 1];
-    ok("a gesture sends a develop/set request", !!last, "no develop/set sent");
+    ok("a gesture sends a develop.set request", !!last, "no develop.set sent");
     ok(
       "...carrying the state before and after the gesture",
       last && last.args.payload.before.exposure === before.exposure && last.args.payload.after.exposure === 0.8,
       last ? JSON.stringify({ b: last.args.payload.before.exposure, a: last.args.payload.after.exposure }) : ""
     );
     ok("...for this photo", last && last.args.payload.path === currentDevelopPath);
-    const n = sent("develop/set").length;
+    const n = sent("develop.set").length;
     sendGesture();
-    ok("sending again with no new gesture sends nothing", sent("develop/set").length === n);
+    ok("sending again with no new gesture sends nothing", sent("develop.set").length === n);
 
     commitUndoSnapshot({ ...developState });
     commitUndoSnapshot({ ...developState, exposure: 99 });
     developState.contrast = 10;
     sendGesture();
-    const g = sent("develop/set").pop();
+    const g = sent("develop.set").pop();
     ok("two commits in one tick are one gesture, with the earliest before", g && g.args.payload.before.exposure === 0.8);
 
     undoDevelop();
-    const u = sent("history/undo").pop();
+    const u = sent("history.undo").pop();
     ok("Ctrl+Z in Develop asks for an undo of THIS photo", u && u.args.payload.image === currentDevelopPath, u ? JSON.stringify(u.args.payload) : "none");
 
     window.__SL_EMIT("bus://message", {
-      topic: "develop/changed",
+      topic: "develop.changed",
       origin: "backend",
       payload: { path: currentDevelopPath.replace(/\//g, "\\"), edit: { exposure: -1.25 } },
     });
-    ok("develop/changed for this photo applies the edit", developState.exposure === -1.25, String(developState.exposure));
+    ok("develop.changed for this photo applies the edit", developState.exposure === -1.25, String(developState.exposure));
     window.__SL_EMIT("bus://message", {
-      topic: "develop/changed",
+      topic: "develop.changed",
       origin: "backend",
       payload: { path: "E:/other.cr3", edit: { exposure: 3 } },
     });
@@ -1584,7 +1584,7 @@
     // Opening B puts the panel at defaults until open_image replies with B's
     // stored edit. A slider move, reset or double-click in that gap would save
     // "defaults + that one change" as B's whole edit, wiping its crop and white
-    // balance. No save and no develop/set may be made for B until its own edit
+    // balance. No save and no develop.set may be made for B until its own edit
     // has been applied.
     const CANNED_OPEN_REAL = CANNED.open_image;
     try {
@@ -1599,7 +1599,7 @@
       const opening = loadDevelopPhoto(pathB);
       const forB = (cmd) => window.__SL_CALLS.filter((c) => c.cmd === cmd && c.args && (c.args.path === pathB || (c.args.payload && c.args.payload.path === pathB)));
       const nSave = forB("develop_save").length;
-      const nSet = window.__SL_CALLS.filter((c) => c.cmd === "bus_request" && c.args.topic === "develop/set" && c.args.payload.path === pathB).length;
+      const nSet = window.__SL_CALLS.filter((c) => c.cmd === "bus_request" && c.args.topic === "develop.set" && c.args.payload.path === pathB).length;
       // What a slider release / double-click / section reset does.
       commitUndoSnapshot({ ...developState });
       developState.exposure = 0.7;
@@ -1607,8 +1607,8 @@
       sendGesture();
       await wait(450);
       ok("no develop_save for a photo whose edit has not loaded", forB("develop_save").length === nSave, JSON.stringify(forB("develop_save").slice(nSave)));
-      ok("no develop/set for a photo whose edit has not loaded",
-        window.__SL_CALLS.filter((c) => c.cmd === "bus_request" && c.args.topic === "develop/set" && c.args.payload.path === pathB).length === nSet);
+      ok("no develop.set for a photo whose edit has not loaded",
+        window.__SL_CALLS.filter((c) => c.cmd === "bus_request" && c.args.topic === "develop.set" && c.args.payload.path === pathB).length === nSet);
       reply({ ...real, edit: { exposure: 0.7, crop_left: 0.2 } });
       await opening;
       ok("the stored edit is applied after the open", developState.exposure === 0.7 && developState.crop_left === 0.2, JSON.stringify([developState.exposure, developState.crop_left]));
@@ -1742,16 +1742,16 @@
       prefetchEdits([T]);
       await wait(40);
       ok("prefetching the same photo twice reads its edit once", peeks() === p0 + 1, String(peeks() - p0));
-      window.__SL_EMIT("bus://message", { topic: "develop/saved", payload: { path: T }, origin: "backend" });
+      window.__SL_EMIT("bus://message", { topic: "develop.saved", payload: { path: T }, origin: "backend" });
       await wait(20);
       prefetchEdits([T]);
       await wait(40);
       ok("a saved edit drops the cached one", peeks() === p0 + 2, String(peeks() - p0));
-      window.__SL_EMIT("bus://message", { topic: "develop/changed", payload: { path: T.toLowerCase().replace(/\//g, "\\"), edit: { exposure: 0.8 } }, origin: "backend" });
+      window.__SL_EMIT("bus://message", { topic: "develop.changed", payload: { path: T.toLowerCase().replace(/\//g, "\\"), edit: { exposure: 0.8 } }, origin: "backend" });
       await wait(20);
       prefetchEdits([T]);
       await wait(40);
-      ok("...and so does an undo/redo (develop/changed), however the path is spelled", peeks() === p0 + 3, String(peeks() - p0));
+      ok("...and so does an undo/redo (develop.changed), however the path is spelled", peeks() === p0 + 3, String(peeks() - p0));
       const opening5 = loadDevelopPhoto(T);
       await wait(40);
       const hit = peeks();
@@ -2003,7 +2003,7 @@
       window.__SL_PEEK = () => null;
       await openInDevelop(frames[0].path, { key: "k-flags", name: "Flags", frames });
       await wait(30);
-      const reqs = () => window.__SL_CALLS.filter((c) => c.cmd === "bus_request" && c.args.topic === "flag/set");
+      const reqs = () => window.__SL_CALLS.filter((c) => c.cmd === "bus_request" && c.args.topic === "photo.flag.set");
       const press = (k, extra = {}, target = document.body) =>
         target.dispatchEvent(new KeyboardEvent("keydown", { key: k, bubbles: true, cancelable: true, ...extra }));
       const shown = () => ($("info-flag") ? $("info-flag").textContent.trim() : "(no flag row)");
@@ -2013,15 +2013,15 @@
       press("p");
       await wait(20);
       const last = () => reqs().slice(-1)[0];
-      ok("P picks the open photo", reqs().length === n0 + 1 && last().args.payload.flag === 1 && last().args.payload.paths[0] === frames[0].path,
+      ok("P picks the open photo", reqs().length === n0 + 1 && last().args.payload.flag === "pick" && last().args.payload.paths[0] === frames[0].path,
         JSON.stringify(last() && last().args.payload));
       ok("...and the Info card says so", shown() === "pick", shown());
       press("x");
       await wait(20);
-      ok("X rejects it", last().args.payload.flag === -1 && shown() === "reject", `${JSON.stringify(last().args.payload)} ${shown()}`);
+      ok("X rejects it", last().args.payload.flag === "reject" && shown() === "reject", `${JSON.stringify(last().args.payload)} ${shown()}`);
       press("u");
       await wait(20);
-      ok("U clears it", last().args.payload.flag === 0 && shown() === "none", `${JSON.stringify(last().args.payload)} ${shown()}`);
+      ok("U clears it", last().args.payload.flag === null && shown() === "none", `${JSON.stringify(last().args.payload)} ${shown()}`);
 
       const n1 = reqs().length;
       const field = document.createElement("input");
@@ -2034,7 +2034,7 @@
       ok("a key typed in a field, or with Ctrl, flags nothing", reqs().length === n1, String(reqs().length - n1));
 
       // A change from elsewhere (Claude, an undo) shows too.
-      window.__SL_EMIT("bus://message", { topic: "flag/changed", payload: { changes: [{ path: frames[0].path, before: 0, after: 1 }] }, origin: "backend" });
+      window.__SL_EMIT("bus://message", { topic: "photo.flag.changed", payload: { changes: [{ path: frames[0].path, before: 0, after: 1 }] }, origin: "backend" });
       await wait(20);
       ok("a flag changed elsewhere shows on the Info card", shown() === "pick", shown());
 
@@ -2044,7 +2044,7 @@
       ok("the next photo starts with its own flag", shown() === "none", shown());
       press("x");
       await wait(20);
-      ok("...and X rejects that photo, not the first", last().args.payload.paths[0] === frames[1].path && last().args.payload.flag === -1, JSON.stringify(last().args.payload));
+      ok("...and X rejects that photo, not the first", last().args.payload.paths[0] === frames[1].path && last().args.payload.flag === "reject", JSON.stringify(last().args.payload));
       // A photo from a folder other than the open collection (a Home filler): its
       // flag is read from the catalog, not assumed to be none.
       const elsewhere = "E:/Photography/Elsewhere/z.cr3";
@@ -2154,7 +2154,7 @@
     const storedC = { exposure: 0.4, crop_left: 0.25 };
     const savesFor = (path) => window.__SL_CALLS.filter((c) => c.cmd === "develop_save" && c.args.path === path);
     const setsFor = (path) =>
-      window.__SL_CALLS.filter((c) => c.cmd === "bus_request" && c.args.topic === "develop/set" && c.args.payload.path === path);
+      window.__SL_CALLS.filter((c) => c.cmd === "bus_request" && c.args.topic === "develop.set" && c.args.payload.path === path);
 
     // A profile pick during the open overtakes the first open. Its reply carries
     // the whole stored edit, so the photo is loaded and the pick is saved.
@@ -2209,11 +2209,11 @@
     try {
       const held = openHeld();
       const opening = loadDevelopPhoto(pathC);
-      const undos = () => window.__SL_CALLS.filter((c) => c.cmd === "bus_request" && c.args.topic === "history/undo").length;
+      const undos = () => window.__SL_CALLS.filter((c) => c.cmd === "bus_request" && c.args.topic === "history.undo").length;
       const n = undos();
       await stepDevelopHistory(false);
       ok("Ctrl+Z during the open sends no undo", undos() === n);
-      window.__SL_EMIT("bus://message", { topic: "develop/changed", payload: { path: pathC, edit: { exposure: -0.5, crop_left: 0.25 } }, origin: "backend" });
+      window.__SL_EMIT("bus://message", { topic: "develop.changed", payload: { path: pathC, edit: { exposure: -0.5, crop_left: 0.25 } }, origin: "backend" });
       ok("a change from elsewhere is not applied over the defaults", developState.exposure !== -0.5);
       const renders = () => window.__SL_CALLS.filter((c) => c.cmd === "set_params");
       const r0 = renders().length;
@@ -2447,6 +2447,24 @@
       ok("...but not when Develop isn't showing", !window.__SL_CALLS.slice(n1).some((c) => c.cmd === "open_image"));
     } catch (e) {
       results.push({ name: "viewport reset (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
+    // --- the keymap comes from the command registry -----------------------
+    // The compiled-in table works from the first frame; command_list's reply
+    // overlays labels and defaults, and the user's own rebinds stay on top.
+    try {
+      ok("the registry's label replaced the compiled-in one", KEYMAP_LABELS.pick === "Pick (registry)", String(KEYMAP_LABELS.pick));
+      ok("an action the registry does not bind keeps its compiled-in keys", KEYMAP.next.includes("ArrowRight"));
+      const was = KEYMAP.pick;
+      await setKeyBinding("pick", ["q"]);
+      applyKeymap();
+      ok("a rebind survives the registry's defaults being applied again", KEYMAP.pick.join() === "q", KEYMAP.pick.join());
+      delete keymapOverrides.pick;
+      KEYMAP.pick = was;
+      applyKeymap();
+      ok("without the rebind the registry's default returns", KEYMAP.pick.join() === "p", KEYMAP.pick.join());
+    } catch (e) {
+      results.push({ name: "keymap from the registry (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
     // --- requests settle on their reply message; nothing waits (TODO #169) --

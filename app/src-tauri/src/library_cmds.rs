@@ -116,7 +116,7 @@ pub fn library_child_collections(
     Ok(out)
 }
 
-// Pinning a collection's cover is a message now: the `cover/set` request,
+// Pinning a collection's cover is a message now: the `pile.cover.set` request,
 // received by `mutations::cover` (which records it for undo and replies with
 // `describe_with_cover`).
 
@@ -526,7 +526,7 @@ pub fn library_open(
     read_piles(&cat.0, &path)
 }
 
-// A pile-membership edit is a message now: the `pile/update` request, received
+// A pile-membership edit is a message now: the `pile.set` request, received
 // by `mutations::pile` (which records it for undo and replies with the new
 // pile-state — still a cheap `read_piles`, no clustering; the #43 fix).
 
@@ -542,7 +542,7 @@ pub fn library_scan(
 }
 
 /// The synchronous full scan behind `library_scan`, callable without a Tauri
-/// handle (the `pile/reset` receiver re-clusters with it).
+/// handle (the `pile.reset` receiver re-clusters with it).
 pub(crate) fn scan_now(
     cat: &storylight_catalog::Catalog,
     path: &str,
@@ -881,7 +881,7 @@ fn count_media(dir: &str) -> usize {
         .unwrap_or(0)
 }
 
-// Naming a grouping is a message now: the `pile/name` request, received by
+// Naming a grouping is a message now: the `pile.name.set` request, received by
 // `mutations::name` (which writes the names row and the pile's own name, and
 // records both for undo).
 
@@ -982,7 +982,7 @@ fn brackets_of(
         .collect())
 }
 
-// Setting a flag is a message now: the `flag/set` request, received by
+// Setting a flag is a message now: the `photo.flag.set` request, received by
 // `mutations::flag` (which also records it for undo).
 
 // ---------------------------------------------------------------- home screen
@@ -2004,7 +2004,7 @@ fn cleanup(dest: &Path, files: &[String]) {
     }
 }
 
-// "Reset to drafts" is a message now: the `pile/reset` request, received by
+// "Reset to drafts" is a message now: the `pile.reset` request, received by
 // `mutations::pile::handle_reset`, which records every pile first so one undo
 // brings the kept piles back.
 
