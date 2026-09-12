@@ -1,6 +1,6 @@
 # Decoding what you're about to look at: the wanted list
 
-**Status:** v1.6 (2026-09-12; #552: rawler's CRX decode is rayon-parallel per tile and plane, so the Phase 2 check goes per line in `PlaneLineIter::next`, latency microseconds not a plane), planner, for the Code Reviewer and then a
+**Status:** v1.7 (2026-09-12; #536: §3.2 records the one-over-the-cap place for an awaited open, 2d780d1; v1.6, #552: rawler's CRX decode is rayon-parallel per tile and plane, so the Phase 2 check goes per line in `PlaneLineIter::next`, latency microseconds not a plane), planner, for the Code Reviewer and then a
 builder. JW's design, relayed by the Code Reviewer on 2026-09-06, his words
 quoted. Replaces the photo-open decode limit (`OPEN_GATE` / `run_gated`) and
 the decode-ahead threads. Names are JW's, §10.
@@ -112,6 +112,21 @@ processor score (4.0) that is 3, at a busy one (2.0) 2, at a saturated one 1.
 Decoders run at normal thread priority (they are the user's action), one
 below-normal when the list entry is beyond ±1 (the user is not waiting for
 it yet). A decoder never takes an entry outside the list.
+
+**One over the cap for an awaited open** (2d780d1, the Phase 1b follow-up
+the Code Reviewer asked for before Phase 2): a cancelled job keeps counting
+in `running` until its decode ends, and a decode on the mapped read cannot
+stop before its decompress is over (about 0.6 s from an SSD, 1.5 s from the
+card), so fast clicking could leave the newest open waiting behind up to
+three stale decodes. Now a job an open is waiting for may start while
+`running` is at the cap, one over at most: the pool has `MOST_WORKERS + 1`
+threads, `Shared::work` takes any job below the cap and only a waited-for
+job at exactly the cap (`State::take(only_waited)`), nothing above it. Only
+the newest open holds a waiter (`release_waiters` drains the older ones on
+each open), so never more than one extra decode runs. What remains, and is
+listed in DECISIONS-TO-REVIEW for JW: stale decodes still hold their
+workers to the end of their decompress, so neighbour decodes queue behind
+them (#548; the Phase 2 per-line check makes them let go within a line).
 Note (#552): a CRX decode is itself rayon-parallel across its planes
 (§3 table), so up to three workers compete with each other inside the
 rayon pool; the worker count is a count of decodes in flight, not of busy
