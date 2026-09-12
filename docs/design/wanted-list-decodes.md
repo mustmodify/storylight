@@ -1,6 +1,6 @@
 # Decoding what you're about to look at: the wanted list
 
-**Status:** v1.5 (2026-09-12; §3.4 matches Phase 1b as landed, 7b68f95: a profiled open replaces the current decode), planner, for the Code Reviewer and then a
+**Status:** v1.6 (2026-09-12; #552: rawler's CRX decode is rayon-parallel per tile and plane, so the Phase 2 check goes per line in `PlaneLineIter::next`, latency microseconds not a plane), planner, for the Code Reviewer and then a
 builder. JW's design, relayed by the Code Reviewer on 2026-09-06, his words
 quoted. Replaces the photo-open decode limit (`OPEN_GATE` / `run_gated`) and
 the decode-ahead threads. Names are JW's, §10.
@@ -43,7 +43,7 @@ develop or otherwise.)" — JW.
 | `prefetch_decode` / `start_decode_ahead` | 878–922 | one `sl-decode-ahead` thread per path at below-normal priority; the UI sends ±1 (ui/library.js:3650–3654) |
 | `Viewport::decode_raw` (pipeline lib.rs:1991) | | header check → `rawler::decode_file` (mmap of the whole file, then CRX decompress) → EXIF orientation → profile (DCP read + blend) → pack; **one call, no stop points** |
 | `decode_rgb_image` (pipeline lib.rs:2156) | | the non-raw path from #334, CPU half: one `image` decode, then the copy to RGBA, no GPU, so a worker can run it; `load_decoded_image` (2386) then converts and uploads it in bands (`convert_into`, 2472), on the render thread (`Target::load`, render.rs:107) for the opened photo only |
-| rawler 0.8 CRX (`decompressors/crx/mod.rs`) | | single-threaded loops: `process_tiles` → per tile → per plane → per subband (lines 190–262), then the decode proper in `decompress_crx_image` (419) over the same structure; no rayon in CR3 |
+| rawler 0.8 CRX (`decompressors/crx/decoder.rs`) | | **rayon-parallel**: `CodecParams::decode` runs `tiles.par_iter()` and, inside, `planes.par_iter()` → `decode_full_plane` (decoder.rs 181–184), each plane pulling its lines from `PlaneLineIter`; an R5 CR3 is 1 tile × 4 planes, so one decode already uses the rayon pool and the Phase 0 CRX times (0.56–0.69 s) include that parallelism. (v1.6 correction, #552: v1.5 read `crx/mod.rs` only and called it single-threaded.) |
 | `RawSource::new_from_shared_vec(Arc<Vec<u8>>)` (rawler 0.8 `rawsource.rs:43`) | | lets us read the file ourselves and hand rawler the bytes — the chunked read needs no patch |
 | measured | §4 | `decode_raw` of an R5 CR3 0.58–0.70 s from the internal drives and 1.63 s cold from the USB card (medians); a 45 MP JPEG 0.33–0.36 s to decode on a worker, then 0.26–0.33 s to convert and upload on the render thread |
 
@@ -112,6 +112,12 @@ processor score (4.0) that is 3, at a busy one (2.0) 2, at a saturated one 1.
 Decoders run at normal thread priority (they are the user's action), one
 below-normal when the list entry is beyond ±1 (the user is not waiting for
 it yet). A decoder never takes an entry outside the list.
+Note (#552): a CRX decode is itself rayon-parallel across its planes
+(§3 table), so up to three workers compete with each other inside the
+rayon pool; the worker count is a count of decodes in flight, not of busy
+cores. Bear this in mind when weighing #548 ("stale mapped decodes hold
+their workers"): with the Phase 2 patch a stale decode lets go within a
+line.
 
 ### 3.3 Opening a photo
 
@@ -144,7 +150,7 @@ sequence, so it is cancelled the same way). The decode checks the flag at
 |---|---|---|
 | file read | our own read loop into a `Vec<u8>`, **10 MB chunks** (JW: "Can we do like 10mb at a time?"), then `RawSource::new_from_shared_vec`; for a CR3, only the bytes the decode touches (§4). The entry that is `current` when its worker starts it reads through rawler's mapped read instead, which has no read stop point: rawler reads the pages inside the one decode call (§4, Q5) | per chunk for every other entry; matters most on USB/HDD where the read is the long stage |
 | between stages | `decode_raw`: before the read and between its chunks (a chunked read only: the mapped read happens inside the decompress call), after header/metadata (so before the decompress), after the decompress (before the profile; the mapped read has this one only); non-raw: before the decode (the read and the one `image` decode are all a worker runs) | per stage |
-| inside the decompressor | rawler CRX: per tile, then per plane (§3.5) | per plane ≈ ¼ of the decode |
+| inside the decompressor | rawler CRX: per line, in `PlaneLineIter::next` (§3.5) | per line: a relaxed atomic load each, a few thousand lines per plane, so cancel latency is microseconds; an `Err` from any plane short-circuits the rayon `collect`, so the sibling planes stop at their next line |
 | none: the render thread's loads | `load_decoded*`: the raw plane upload (one call, ~60 ms) and the non-raw convert + banded upload (`convert_into`, #334) | not stop points of a wanted-list entry: only the render thread runs them, for the opened photo (§4). A band check there could only abandon an open overtaken mid-load (the `OPEN_GEN` mechanism) |
 
 A cancelled decode returns `Err(Cancelled)`; the worker drops it, publishes
@@ -157,7 +163,7 @@ superseded (§3.3) and it is an ordinary entry that falls off the list like
 any other, but the worker chose its read when it started it: a decode that
 started on the mapped read has no read stop point and the first stage check
 after it comes when the decompress is over, so in Phase 1 it runs to the end,
-and from Phase 2 the plane check stops it (§4, Q5).
+and from Phase 2 the per-line check stops it (§4, Q5).
 
 ### 3.5 The rawler patch
 
@@ -174,8 +180,17 @@ keep our branch."
 - **The change** (small, upstreamable): a `cancel: Option<Arc<AtomicBool>>`
   on `RawDecodeParams` (it already carries per-decode options and is
   threaded to every decoder), a `RawlerError::Cancelled` variant, and a
-  check in the CRX path at the start of each tile and each plane in
-  `decompress_crx_image` (and the LJPEG/other paths later, same shape).
+  check in the CRX path **per line, in `PlaneLineIter::next`** (one relaxed
+  atomic load per line; the LJPEG/other paths later, same shape). Details
+  found by Todos 2 reading the 0.8.0 source (#552): `RawDecodeParams`
+  derives `Hash`/`Eq` (it keys the decoder's cache) and
+  `Option<Arc<AtomicBool>>` is not `Hash`, so the field needs a manual
+  `Hash`/`Eq` that ignores it, or a wrapper type; `CodecParams` is `Copy`,
+  so the flag travels beside it, not inside; keep `decompress_crx_image(buf,
+  cmp1)` as a wrapper over a new `decompress_crx_image_cancellable(buf, cmp1,
+  Option<&AtomicBool>)` so the PR changes no public signature; `cr3.rs` 316
+  stringifies the error (`format!("Failed to decode raw: {}", e)`), so
+  `Cancelled` must be matched before that line.
   `decode_file` keeps its signature; we call `get_decoder` +
   `raw_image(&source, &params, false)` ourselves, which we do anyway for the
   chunked read.
@@ -365,7 +380,7 @@ jump, the 8-entry budget of a 2 GB machine, a long hold), but in Phase 1 its
 decode runs to the end: on the card a skipped photo costs its full 1.4–1.6 s
 (E above), reads its 36–42 MB from the card's 39 MB/s and holds one of at most
 three workers (§3.2) meanwhile, which is reasoned and not measured. The
-Phase 2 per-plane check should stop it, since the mapped pages fault in during
+Phase 2 per-line check should stop it, since the mapped pages fault in during
 the decompress (not measured). One ranged path for everything would cost 0.29 s
 on the first open from a USB card and cancel every skipped photo within
 10 MiB: it trades §8's first-open criterion for its skipped-photo one (Q5,
@@ -403,7 +418,7 @@ chunked read and the stage checks (free), and no band checks.
 | `crates/pipeline/examples/decode_stages.rs` | §4 |
 | `ui/library.js`, `ui/main.js` | `prefetch_decode` call removed; `attention/set` carries the Develop position (pile + index) — the same message per-photo-scheduling.md adds; `clear_decode_cache` → part of the position change |
 | `Cargo.toml` (workspace) | Phase 2: `[patch.crates-io] rawler = { git = …, branch = "cancel" }` |
-| fork `rawler` branch `cancel` | Phase 2: `RawDecodeParams.cancel`, `RawlerError::Cancelled`, CRX tile/plane checks; Phase 3: the PR |
+| fork `rawler` branch `cancel` | Phase 2: `RawDecodeParams.cancel`, `RawlerError::Cancelled`, the CRX per-line check in `PlaneLineIter::next`; Phase 3: the PR |
 | `docs/async.md`, `docs/app.md` | the decode-ahead paragraphs rewritten around the list |
 
 ## 6. Tests (fail first)
@@ -565,7 +580,7 @@ card too and for a decode on the mapped read (Q5).
   first open of a photo is not slower than today". On NVMe and SATA the read
   is 3–11% of a decode and the two choices do not differ; the decompress runs
   to the end under both until Phase 2. [(a): Phase 2 follows Phase 1 at once
-  (§7) and its plane check should stop a mapped decode too, which Phase 2
+  (§7) and its per-line check should stop a mapped decode too, which Phase 2
   measures on the card; (b) would give up a criterion for a gap of one phase.
   Take (b) if Phase 2 slips, or if a held arrow key on the card proves bad
   under (a): the unmeasured risk is that abandoned mapped decodes hold all
