@@ -1,6 +1,6 @@
 # Commands and Ops: one list of actions, one vocabulary of changes, undo by inverse
 
-**Status:** v1.11 (2026-09-12; v1.10 plus the Phase A deviations the reviewer accepted: a fifth `changes` reader (`collection_adopt_files`), `Batch { ops }`, `SetName` carries the pile's name, `ungroup` outside `same_effect`, `Op::label` in Phase B), planner, for the
+**Status:** v1.12 (2026-09-12; v1.11 plus §6 "as built": B1 landed ec4b41e with the topic rename, flag values and the fact split moved to B4, `Run::Ops` through `execute` is B6), planner, for the
 Code Reviewer and then a builder. JW decided to do this on 2026-09-05 ("love it. Let's do it") after the LightCraft
 comparison (@docs/design/lightcraft-comparison.md §12). Whatever UI comes
 later (a palette, a menu) reads the registry as it is; nothing here is
@@ -588,6 +588,21 @@ registry; the UI's `await Bus.request` sites become send + repaint-on-fact
 with an outcome subscription for failures (§3.5b). Tests 9–12 + ui-smoke
 (add: `a failed request reverts the optimistic paint and shows the reason`;
 `a pile edit repaints from pile.changed without awaiting the reply`).
+
+As built (the builder's split, in todo #526): **B1** (landed ec4b41e) is
+the registry with one row per request wrapping today's handlers, and the
+topic rename: request topics are the command ids (`flag/set` →
+`photo.flag.set`, `pile/update` → `pile.set`, `pile/name` →
+`pile.name.set`, `pile/order` → `pile.order.set`, `pile/reset` →
+`pile.reset`, `cover/set` → `pile.cover.set`, `develop/set` →
+`develop.set`, `history/undo|redo` → `history.undo|redo`); facts renamed
+(`flag/changed` → `photo.flag.changed`, `pile/changed` → `pile.changed`,
+`develop/changed` → `develop.changed`, `develop/saved` → `develop.saved`,
+`collection/cover` → `collection.cover.changed`). B1 keeps
+`photo.flag.set` on 1/−1/0 and `pile.changed` with `cause`. **B4** does the
+`pick`/`reject`/null flag values and the `added`/`changed`/`removed` split
+of §3.5a. **B6**, a new last step after B5, routes `Run::Ops` through
+`execute`. The other plan docs were renamed to the new topics with B1.
 
 **C.** Non-mutating actions (open photo, navigate, scan) join the registry
 as `Run::Reply` rows as they are touched, not ahead of need.
