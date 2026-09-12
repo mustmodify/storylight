@@ -84,6 +84,9 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+pub mod timing;
+pub use timing::{LogEvent, Timed};
+
 /// How far the dispatch queue can back up before `publish` starts dropping
 /// (and counting) the newest broadcasts. Replies to requests are never dropped
 /// ([`deliver`]); the bound applies to broadcasts only. Sized for a large safety margin
@@ -167,6 +170,15 @@ pub struct Message {
     #[serde(default)]
     pub payload: Value,
     pub origin: Origin,
+    /// Unix seconds with fractions, stamped by whoever started the command (the
+    /// UI on the key press or the drop, an MCP tool, a test). `Bus::request`
+    /// fills it in when the sender left it empty. `None` on facts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub initiated_at: Option<f64>,
+    /// When the request was handed to the bus (the UI: `invoke("bus_request")`
+    /// called). `Bus::request` fills it in when the sender left it empty.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sent_at: Option<f64>,
 }
 
 fn new_id() -> String {
@@ -177,13 +189,13 @@ impl Message {
     /// A message published by Rust code. These are the ones the shell bridge
     /// forwards to the JS UI.
     pub fn backend(topic: impl Into<String>, payload: Value) -> Message {
-        Message { id: new_id(), reply_to: None, topic: topic.into(), payload, origin: Origin::Backend }
+        Message { id: new_id(), reply_to: None, topic: topic.into(), payload, origin: Origin::Backend, initiated_at: None, sent_at: None }
     }
 
     /// A message that originated in the JS UI (constructed by the `bus_publish`
     /// command from the shell). The bridge does not echo these back to JS.
     pub fn frontend(topic: impl Into<String>, payload: Value) -> Message {
-        Message { id: new_id(), reply_to: None, topic: topic.into(), payload, origin: Origin::Frontend }
+        Message { id: new_id(), reply_to: None, topic: topic.into(), payload, origin: Origin::Frontend, initiated_at: None, sent_at: None }
     }
 }
 
@@ -329,6 +341,8 @@ pub struct Bus {
     receivers: Arc<Mutex<HashMap<String, Sender<Message>>>>,
     /// Request id → where to deliver its reply, for senders that wait.
     pending: Arc<Mutex<HashMap<String, SyncSender<Reply>>>>,
+    /// Where each finished request's stamps go, if the app installed a sink.
+    timed: Arc<Mutex<Option<Arc<dyn Fn(Timed) + Send + Sync>>>>,
 }
 
 impl Bus {
@@ -400,7 +414,16 @@ impl Bus {
             health,
             receivers: Arc::new(Mutex::new(HashMap::new())),
             pending: Arc::new(Mutex::new(HashMap::new())),
+            timed: Arc::new(Mutex::new(None)),
         }
+    }
+
+    /// Install the sink that hears every finished request's stamps ([`Timed`]),
+    /// from the receiver's thread, after the reply has been delivered. It must
+    /// be quick (a channel send): the receiver serves its next request after it.
+    /// One sink; installing again replaces it.
+    pub fn on_timed(&self, sink: impl Fn(Timed) + Send + Sync + 'static) {
+        *self.timed.lock().unwrap_or_else(|p| p.into_inner()) = Some(Arc::new(sink));
     }
 
     /// Publish a message. Returns immediately — never blocks the caller. If the
@@ -456,14 +479,19 @@ impl Bus {
         let health = self.health.clone();
         let pending = self.pending.clone();
         let name = topics.join("+");
+        let timed = self.timed.clone();
         std::thread::Builder::new()
             .name(format!("storylight-recv:{name}"))
             .spawn(move || {
                 while let Ok(req) = inbox.recv() {
                     let t = req.topic.clone();
+                    let received_at = timing::now();
                     let t0 = std::time::Instant::now();
-                    let reply = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| handler(&req)))
-                        .unwrap_or_else(|_| Err(format!("the '{t}' receiver panicked")));
+                    let (reply, handler_log_events, size) = timing::scope(|| {
+                        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| handler(&req)))
+                            .unwrap_or_else(|_| Err(format!("the '{t}' receiver panicked")))
+                    });
+                    let handled_at = timing::now();
                     let took = t0.elapsed();
                     if took > SLOW_REQUEST {
                         health.note_slow(&health.slow_requests, &t, took);
@@ -473,6 +501,7 @@ impl Bus {
                     if let Some(w) = waiter {
                         let _ = w.try_send(reply.clone());
                     }
+                    let ok = reply.is_ok();
                     let (suffix, payload) = match reply {
                         Ok(v) => ("done", v),
                         Err(e) => ("failed", serde_json::json!({ "error": e })),
@@ -482,6 +511,30 @@ impl Bus {
                     // Never dropped: someone may be listening for exactly this
                     // reply, and nothing follows it (CONTRIBUTING 6b).
                     deliver(&dispatch, msg);
+                    let replied_at = timing::now();
+                    let sink = timed.lock().unwrap_or_else(|p| p.into_inner()).clone();
+                    if let Some(sink) = sink {
+                        let mut events = Vec::with_capacity(handler_log_events.len() + 5);
+                        if let Some(at) = req.initiated_at {
+                            events.push(LogEvent { name: "initiated", at });
+                        }
+                        if let Some(at) = req.sent_at {
+                            events.push(LogEvent { name: "sent", at });
+                        }
+                        events.push(LogEvent { name: "received", at: received_at });
+                        events.extend(handler_log_events);
+                        events.push(LogEvent { name: "handled", at: handled_at });
+                        events.push(LogEvent { name: "replied", at: replied_at });
+                        sink(Timed {
+                            id: req.id.clone(),
+                            command: t.clone(),
+                            origin: req.origin,
+                            ok,
+                            initiated_at: req.initiated_at.unwrap_or(received_at),
+                            size,
+                            log_events: events,
+                        });
+                    }
                 }
             })
             .expect("spawn storylight receiver");
@@ -494,7 +547,11 @@ impl Bus {
     /// Send a request to its topic's receiver and return at once with the
     /// request's id. Never dropped (see the module docs). The request is also
     /// broadcast, best-effort, so observers (the log, the bus panel) see it.
-    pub fn request(&self, msg: Message) -> Result<String, RequestError> {
+    pub fn request(&self, mut msg: Message) -> Result<String, RequestError> {
+        // Stamp it here when the sender did not: the request left the sender now,
+        // and began no earlier.
+        let sent_at = *msg.sent_at.get_or_insert_with(timing::now);
+        msg.initiated_at.get_or_insert(sent_at);
         let inbox = self
             .receivers
             .lock()
@@ -975,5 +1032,88 @@ mod tests {
     fn collector_helper_is_wired() {
         let (_tx, cb) = collector();
         cb(&Message::backend("noop", Value::Null));
+    }
+
+    // ------------------------------------------------------- command timing
+
+    /// A receiver that reports each finished request's stamps over a channel.
+    fn timed_bus() -> (Bus, std::sync::mpsc::Receiver<Timed>) {
+        let bus = Bus::new();
+        let (tx, rx) = channel::<Timed>();
+        let tx = Mutex::new(tx);
+        bus.on_timed(move |t| {
+            let _ = tx.lock().unwrap().send(t);
+        });
+        (bus, rx)
+    }
+
+    fn at(t: &Timed, name: &str) -> f64 {
+        t.log_events.iter().find(|e| e.name == name).unwrap_or_else(|| panic!("no {name} event in {:?}", t.log_events)).at
+    }
+
+    #[test]
+    fn a_request_carries_the_initiators_stamp_and_gets_one_if_it_had_none() {
+        let (bus, rx) = timed_bus();
+        let _r = bus.receive("t.set", |_| Ok(Value::Null));
+
+        // The initiator's own stamp (the key press, a little before the send) is kept.
+        let mut m = Message::frontend("t.set", Value::Null);
+        let pressed = timing::now() - 0.5;
+        m.initiated_at = Some(pressed);
+        bus.request(m).unwrap();
+        let t = rx.recv_timeout(WAIT).unwrap();
+        assert_eq!(t.initiated_at, pressed, "the initiator's stamp is not overwritten");
+        assert_eq!(at(&t, "initiated"), pressed);
+        assert!(at(&t, "sent") >= pressed + 0.5 - 0.001, "sent is when the bus got it");
+
+        // A sender that stamped nothing (an MCP tool, a test) gets one.
+        bus.request(Message::backend("t.set", Value::Null)).unwrap();
+        let t = rx.recv_timeout(WAIT).unwrap();
+        assert!(t.initiated_at > 1.0e9, "a unix-seconds stamp: {}", t.initiated_at);
+        assert_eq!(at(&t, "initiated"), t.initiated_at);
+        assert!(at(&t, "sent") >= t.initiated_at);
+    }
+
+    #[test]
+    fn the_bus_stamps_received_handled_and_replied_per_request() {
+        let (bus, rx) = timed_bus();
+        let _ok = bus.receive("t.slow", |_| {
+            timing::log_event("prepared");
+            std::thread::sleep(Duration::from_millis(20));
+            Ok(Value::Null)
+        });
+        let _bad = bus.receive("t.bad", |_| {
+            timing::log_event("prepared");
+            Err("no".into())
+        });
+
+        for (topic, want_ok) in [("t.slow", true), ("t.bad", false)] {
+            bus.request(Message::backend(topic, Value::Null)).unwrap();
+            let t = rx.recv_timeout(WAIT).unwrap();
+            assert_eq!(t.ok, want_ok, "{topic}");
+            let names: Vec<&str> = t.log_events.iter().map(|e| e.name).collect();
+            assert_eq!(names, ["initiated", "sent", "received", "prepared", "handled", "replied"], "{topic}: in order, each once");
+            assert!(at(&t, "received") > 1.0e9, "{topic}: a unix stamp");
+            assert!(at(&t, "replied") >= at(&t, "handled"), "{topic}: replied after handled");
+            if topic == "t.slow" {
+                assert!(at(&t, "handled") - at(&t, "received") >= 0.020, "handler time is between received and handled");
+            }
+        }
+    }
+
+    #[test]
+    fn events_outside_a_request_are_dropped_and_scopes_nest() {
+        timing::log_event("applied"); // no request open: nothing happens
+        assert!(!timing::is_open());
+        let (r, events, size) = timing::scope(|| {
+            timing::log_event_at("applied", 11.0);
+            timing::size(3);
+            let (_, inner, _) = timing::scope(|| timing::log_event_at("readback_done", 21.0));
+            assert_eq!(inner.len(), 1, "an inner scope keeps its own events");
+            7
+        });
+        assert_eq!((r, size), (7, Some(3)));
+        assert_eq!(events, vec![LogEvent { name: "applied", at: 11.0 }]);
+        assert!(!timing::is_open());
     }
 }

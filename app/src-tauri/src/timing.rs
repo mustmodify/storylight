@@ -1,0 +1,406 @@
+//! Command timing in dev mode (docs/design/command-timing.md): the collector.
+//!
+//! The bus hands every finished request's stamps ([`storylight_bus::Timed`]) to
+//! [`report`] through its sink; the UI sends its own half (`ui_sync`,
+//! `ui_paint`) with the [`timing_report`] command. A `storylight-timing` thread
+//! merges the two halves by request id and writes them to the dev store in
+//! batches, so the receiver and the dispatcher do no I/O for this. Off dev mode
+//! nothing is sent and the thread sleeps.
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
+
+use serde::Deserialize;
+use storylight_bus::{LogEvent, Origin, Timed};
+use storylight_devtools::{CommandRow, StampRow};
+
+/// A request waits this long for its UI half before it is written without it.
+const UI_HALF_WAIT: Duration = Duration::from_secs(60);
+/// A batch is written at this many requests, or every [`FLUSH_EVERY`].
+const BATCH: usize = 100;
+const FLUSH_EVERY: Duration = Duration::from_secs(2);
+/// Requests older than this are deleted at app start.
+const KEEP_DAYS: f64 = 30.0;
+
+/// The log events the UI may report (docs/design/command-timing.md section 3.2); a
+/// name outside this list is ignored, so a typo in the front end cannot grow
+/// the store.
+const UI_LOG_EVENTS: [&str; 4] = ["ui_received", "ui_synced", "ui_paint_started", "ui_painted"];
+
+/// The UI's half of a request: the front end's log events for it.
+#[derive(Debug, Clone, Deserialize)]
+pub struct UiReport {
+    pub id: String,
+    pub log_events: Vec<UiLogEvent>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct UiLogEvent {
+    pub log_event: String,
+    pub at: f64,
+}
+
+enum Msg {
+    Bus(Timed),
+    Ui(UiReport),
+}
+
+/// The sending side. Dev mode off: [`Collector::report`] and [`Collector::ui`]
+/// return at once and send nothing.
+pub struct Collector {
+    on: AtomicBool,
+    tx: Mutex<Sender<Msg>>,
+}
+
+impl Collector {
+    fn new() -> (Collector, Receiver<Msg>) {
+        let (tx, rx) = channel();
+        (Collector { on: AtomicBool::new(false), tx: Mutex::new(tx) }, rx)
+    }
+
+    pub fn set_on(&self, on: bool) {
+        self.on.store(on, Relaxed);
+    }
+
+    pub fn report(&self, t: Timed) {
+        if self.on.load(Relaxed) {
+            let _ = self.tx.lock().map(|tx| tx.send(Msg::Bus(t)));
+        }
+    }
+
+    pub fn ui(&self, r: UiReport) {
+        if self.on.load(Relaxed) {
+            let _ = self.tx.lock().map(|tx| tx.send(Msg::Ui(r)));
+        }
+    }
+}
+
+/// Merges the bus half and the UI half of each request by id.
+struct Merger {
+    halves: HashMap<String, (Instant, Option<Timed>, Option<UiReport>)>,
+}
+
+impl Merger {
+    fn new() -> Merger {
+        Merger { halves: HashMap::new() }
+    }
+
+    /// A request made by the UI has a UI half to wait for; any other origin
+    /// (an MCP tool, a test, Rust code) has none.
+    fn waits_for_ui(t: &Timed) -> bool {
+        t.origin == Origin::Frontend
+    }
+
+    /// Take the bus half; the finished row if it is complete.
+    fn bus(&mut self, t: Timed, now: Instant) -> Option<CommandRow> {
+        if !Merger::waits_for_ui(&t) {
+            return Some(row(&t, None));
+        }
+        let id = t.id.clone();
+        let e = self.halves.entry(id.clone()).or_insert((now, None, None));
+        e.1 = Some(t);
+        self.take_if_whole(id)
+    }
+
+    fn ui(&mut self, r: UiReport, now: Instant) -> Option<CommandRow> {
+        let id = r.id.clone();
+        let e = self.halves.entry(id.clone()).or_insert((now, None, None));
+        e.2 = Some(r);
+        self.take_if_whole(id)
+    }
+
+    /// Whichever entry just got its second half, finished.
+    fn take_if_whole(&mut self, id: String) -> Option<CommandRow> {
+        match self.halves.get(&id) {
+            Some((_, Some(_), Some(_))) => {}
+            _ => return None,
+        }
+        let (_, t, u) = self.halves.remove(&id)?;
+        Some(row(&t?, u.as_ref()))
+    }
+
+    /// Requests that have waited long enough for a UI half, written without it.
+    /// A UI half whose bus half never came is dropped on the same clock.
+    fn expire(&mut self, now: Instant) -> Vec<CommandRow> {
+        let old: Vec<String> = self
+            .halves
+            .iter()
+            .filter(|(_, v)| now.duration_since(v.0) >= UI_HALF_WAIT)
+            .map(|(k, _)| k.clone())
+            .collect();
+        old.into_iter()
+            .filter_map(|id| {
+                let (_, t, u) = self.halves.remove(&id)?;
+                t.map(|t| row(&t, u.as_ref()))
+            })
+            .collect()
+    }
+}
+
+/// The stored row for a request: its bus log events, then the UI's.
+fn row(t: &Timed, ui: Option<&UiReport>) -> CommandRow {
+    let mut log_events: Vec<LogEvent> = t.log_events.clone();
+    if let Some(u) = ui {
+        for e in &u.log_events {
+            if let Some(name) = UI_LOG_EVENTS.iter().copied().find(|n| *n == e.log_event) {
+                log_events.push(LogEvent { name, at: e.at });
+            }
+        }
+    }
+    CommandRow {
+        id: t.id.clone(),
+        command: t.command.clone(),
+        origin: match t.origin {
+            Origin::Frontend => "frontend",
+            Origin::Backend => "backend",
+        }
+        .into(),
+        initiated_at: t.initiated_at,
+        ok: t.ok,
+        size: t.size.map(|n| n as i64),
+        stamps: log_events.into_iter().map(|e| StampRow { log_event: e.name.to_string(), at: e.at }).collect(),
+    }
+}
+
+/// The thread's loop: merge, batch, write. Returns when the sending side drops.
+fn run(rx: Receiver<Msg>, db: impl Fn() -> Option<PathBuf>) {
+    let mut merger = Merger::new();
+    let mut ready: Vec<CommandRow> = Vec::new();
+    let mut last_flush = Instant::now();
+    loop {
+        let got = rx.recv_timeout(FLUSH_EVERY);
+        let now = Instant::now();
+        match got {
+            Ok(Msg::Bus(t)) => ready.extend(merger.bus(t, now)),
+            Ok(Msg::Ui(r)) => ready.extend(merger.ui(r, now)),
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => break,
+        }
+        if ready.len() >= BATCH || now.duration_since(last_flush) >= FLUSH_EVERY {
+            ready.extend(merger.expire(now));
+            flush(&mut ready, &db);
+            last_flush = now;
+        }
+    }
+    flush(&mut ready, &db);
+}
+
+fn flush(ready: &mut Vec<CommandRow>, db: &impl Fn() -> Option<PathBuf>) {
+    if ready.is_empty() {
+        return;
+    }
+    if let Some(db) = db() {
+        if let Err(e) = storylight_devtools::write_timings(&db, ready) {
+            crate::applog::warn("proc", &format!("command timings not written: {e}"));
+        }
+    }
+    ready.clear();
+}
+
+static COLLECTOR: OnceLock<Collector> = OnceLock::new();
+static DB: Mutex<Option<PathBuf>> = Mutex::new(None);
+
+/// Start the collector thread and install the bus sink. Call once at startup,
+/// then [`configure`] with the dev settings.
+pub fn init() {
+    let (c, rx) = Collector::new();
+    if COLLECTOR.set(c).is_err() {
+        return;
+    }
+    let _ = std::thread::Builder::new()
+        .name("storylight-timing".into())
+        .spawn(move || run(rx, || DB.lock().ok().and_then(|d| d.clone())));
+    storylight_bus::bus().on_timed(|t| {
+        if let Some(c) = COLLECTOR.get() {
+            c.report(t);
+        }
+    });
+}
+
+/// Dev mode on or off, and where its store is: called at startup and whenever
+/// Settings save. Turning it on also deletes requests older than 30 days.
+pub fn configure(s: &storylight_devtools::DevSettings) {
+    let db = if s.dev_mode { storylight_devtools::resolve(s).ok().map(|p| p.db) } else { None };
+    let on = db.is_some();
+    if let Ok(mut d) = DB.lock() {
+        *d = db.clone();
+    }
+    if let Some(c) = COLLECTOR.get() {
+        c.set_on(on);
+    }
+    if let Some(db) = db {
+        let cutoff = storylight_bus::timing::now() - KEEP_DAYS * 86_400.0;
+        let _ = std::thread::Builder::new().name("storylight-timing-purge".into()).spawn(move || {
+            if let Err(e) = storylight_devtools::purge_timings(&db, cutoff) {
+                crate::applog::warn("proc", &format!("old command timings not purged: {e}"));
+            }
+        });
+    }
+}
+
+/// The UI's half of a request, sent when it has painted (`Bus.timing.painted`).
+#[tauri::command(async)]
+pub fn timing_report(report: UiReport) {
+    if let Some(c) = COLLECTOR.get() {
+        c.ui(report);
+    }
+}
+
+/// The dev store's file, if dev mode is on.
+fn store_of(cat: &storylight_catalog::Catalog) -> Result<PathBuf, String> {
+    let s = crate::devtools::settings(cat);
+    if !s.dev_mode {
+        return Err("The Efficiency tab needs dev mode, and dev mode is off. Turn it on in Settings > Advanced (Developer mode).".into());
+    }
+    Ok(storylight_devtools::resolve(&s)?.db)
+}
+
+/// The Efficiency tab's table and graph data for one command ("" = all) since
+/// `since` (unix seconds, 0 = all time); see `storylight_devtools::timings`.
+#[tauri::command(async)]
+pub async fn dev_timings(cat: tauri::State<'_, crate::CatalogState>, command: String, since: f64) -> Result<serde_json::Value, String> {
+    let cat = cat.0.clone();
+    crate::tasks::run_job(timing_job("dev-timings", "Reading command timings"), move || {
+        let db = store_of(&cat).map_err(anyhow::Error::msg)?;
+        storylight_devtools::timings::report(&db, &command, since, 2000).map_err(anyhow::Error::msg)
+    })
+    .await
+}
+
+/// Delete every recorded timing ("Clear timings").
+#[tauri::command(async)]
+pub async fn dev_timings_clear(cat: tauri::State<'_, crate::CatalogState>) -> Result<(), String> {
+    let cat = cat.0.clone();
+    crate::tasks::run_job(timing_job("dev-timings-clear", "Clearing command timings"), move || {
+        let db = store_of(&cat).map_err(anyhow::Error::msg)?;
+        storylight_devtools::timings::clear(&db).map_err(anyhow::Error::msg)
+    })
+    .await
+}
+
+/// Write the window's requests to a CSV beside the store; returns its path.
+#[tauri::command(async)]
+pub async fn dev_timings_export(cat: tauri::State<'_, crate::CatalogState>, command: String, since: f64) -> Result<String, String> {
+    let cat = cat.0.clone();
+    crate::tasks::run_job(timing_job("dev-timings-export", "Exporting command timings"), move || {
+        let db = store_of(&cat).map_err(anyhow::Error::msg)?;
+        storylight_devtools::timings::export_csv(&db, &command, since).map_err(anyhow::Error::msg)
+    })
+    .await
+}
+
+fn timing_job(kind: &'static str, label: &str) -> crate::tasks::Spec {
+    crate::tasks::Spec {
+        kind,
+        label: label.to_string(),
+        resource: crate::tasks::Resource::Io,
+        class: crate::tasks::Class::Action,
+        total: 1,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn timed(id: &str, origin: Origin) -> Timed {
+        let ev = |name, at| LogEvent { name, at };
+        Timed {
+            id: id.into(),
+            command: "pile.set".into(),
+            origin,
+            ok: true,
+            initiated_at: 100.0,
+            size: Some(2),
+            log_events: vec![
+                ev("initiated", 100.0),
+                ev("sent", 100.001),
+                ev("received", 100.002),
+                ev("prepared", 100.003),
+                ev("applied", 100.02),
+                ev("handled", 100.03),
+                ev("replied", 100.031),
+            ],
+        }
+    }
+
+    fn ui(id: &str) -> UiReport {
+        let ev = |log_event: &str, at| UiLogEvent { log_event: log_event.into(), at };
+        UiReport {
+            id: id.into(),
+            log_events: vec![
+                ev("ui_received", 100.04),
+                ev("ui_synced", 100.045),
+                ev("ui_paint_started", 100.046),
+                ev("ui_painted", 100.062),
+                ev("not_an_event", 100.1),
+            ],
+        }
+    }
+
+    #[test]
+    fn the_collector_writes_one_commands_row_and_one_stamps_row_per_event_and_merges_the_ui_half_by_id() {
+        let now = Instant::now();
+
+        // The bus half first, then the UI's.
+        let mut m = Merger::new();
+        assert!(m.bus(timed("a", Origin::Frontend), now).is_none(), "a UI request waits for its UI half");
+        let r = m.ui(ui("a"), now).expect("complete with the second half");
+        assert_eq!(r.id, "a");
+        assert_eq!(r.stamps.len(), 11, "seven bus events and four UI events; the unknown name is ignored");
+        let painted = r.stamps.last().unwrap();
+        assert_eq!((painted.log_event.as_str(), painted.at), ("ui_painted", 100.062));
+        assert_eq!((r.command.as_str(), r.origin.as_str(), r.ok, r.size), ("pile.set", "frontend", true, Some(2)));
+
+        // The UI half first, then the bus's.
+        assert!(m.ui(ui("b"), now).is_none());
+        assert_eq!(m.bus(timed("b", Origin::Frontend), now).expect("complete").stamps.len(), 11);
+
+        // A request that is not the UI's has no UI half to wait for.
+        assert_eq!(m.bus(timed("c", Origin::Backend), now).expect("written at once").stamps.len(), 7);
+
+        // The row is the store's: written, one commands row and one stamps row per event.
+        let dir = std::env::temp_dir().join(format!("sl-timing-merge-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = dir.join("dev.sqlite");
+        storylight_devtools::write_timings(&db, &[r]).unwrap();
+        let conn = storylight_devtools::open(&db).unwrap();
+        let n = |sql: &str| -> i64 { conn.query_row(sql, [], |r| r.get(0)).unwrap() };
+        assert_eq!(n("SELECT COUNT(*) FROM commands WHERE id='a'"), 1);
+        assert_eq!(n("SELECT COUNT(*) FROM stamps WHERE id='a'"), 11);
+
+        // A UI request whose UI half never comes is written without it after the wait.
+        let mut m = Merger::new();
+        assert!(m.bus(timed("d", Origin::Frontend), now).is_none());
+        assert!(m.expire(now + Duration::from_secs(59)).is_empty());
+        let late = m.expire(now + UI_HALF_WAIT);
+        assert_eq!(late.len(), 1);
+        assert_eq!(late[0].stamps.len(), 7, "without its UI events");
+        assert!(m.halves.is_empty());
+    }
+
+    #[test]
+    fn off_dev_mode_nothing_is_reported_or_written() {
+        let (c, rx) = Collector::new();
+        c.report(timed("a", Origin::Frontend));
+        c.ui(ui("a"));
+        assert!(rx.try_recv().is_err(), "nothing is sent while dev mode is off");
+
+        c.set_on(true);
+        c.report(timed("b", Origin::Frontend));
+        assert!(rx.try_recv().is_ok(), "and it is sent once dev mode is on");
+        c.set_on(false);
+        c.ui(ui("b"));
+        assert!(rx.try_recv().is_err());
+
+        // With no store to write to, a flush drops the rows rather than failing.
+        let mut ready = vec![row(&timed("e", Origin::Backend), None)];
+        flush(&mut ready, &|| None);
+        assert!(ready.is_empty());
+    }
+}

@@ -301,6 +301,24 @@ CREATE TABLE IF NOT EXISTS schema_claims (
     ended_at   INTEGER
 );
 CREATE UNIQUE INDEX IF NOT EXISTS schema_claims_live ON schema_claims(number) WHERE state IN ('claimed','landed');
+-- Command timing (docs/design/command-timing.md): one row per request, one per
+-- log event (a name and its stamp, unix seconds with fractions). Spans and hops are
+-- pairs of events, worked out when read, never stored.
+CREATE TABLE IF NOT EXISTS commands (
+    id           TEXT PRIMARY KEY,
+    command      TEXT NOT NULL,
+    origin       TEXT NOT NULL,
+    initiated_at REAL NOT NULL,
+    ok           INTEGER NOT NULL,
+    size         INTEGER
+);
+CREATE TABLE IF NOT EXISTS stamps (
+    id    TEXT NOT NULL REFERENCES commands(id),
+    log_event TEXT NOT NULL,
+    at    REAL NOT NULL,
+    PRIMARY KEY (id, log_event)
+);
+CREATE INDEX IF NOT EXISTS commands_by_command ON commands(command, initiated_at);
 ";
 
 /// The build leases. `seen_at` is when the agent last checked in.
@@ -368,6 +386,66 @@ fn upgrade_leases(conn: &Connection) -> Result<(), String> {
     ))
     .map_err(|e| format!("upgrading the build-lease table: {e}"))?;
     tx.commit().map_err(|e| e.to_string())
+}
+
+pub mod timings;
+// ------------------------------------------------------------------ timings
+
+/// One log event of a request, as stored: its name and its stamp.
+#[derive(Debug, Clone, PartialEq)]
+pub struct StampRow {
+    pub log_event: String,
+    pub at: f64,
+}
+
+/// One request and its events, as the collector hands them over.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CommandRow {
+    pub id: String,
+    pub command: String,
+    pub origin: String,
+    pub initiated_at: f64,
+    pub ok: bool,
+    pub size: Option<i64>,
+    pub stamps: Vec<StampRow>,
+}
+
+/// Write finished requests into the dev store at `db`, in one transaction. A
+/// request already there (same id) is replaced.
+pub fn write_timings(db: &Path, rows: &[CommandRow]) -> Result<(), String> {
+    if rows.is_empty() {
+        return Ok(());
+    }
+    let mut conn = open(db)?;
+    let tx = conn.transaction().map_err(|e| e.to_string())?;
+    for r in rows {
+        tx.execute("DELETE FROM stamps WHERE id=?1", [&r.id]).map_err(|e| e.to_string())?;
+        tx.execute(
+            "INSERT OR REPLACE INTO commands(id, command, origin, initiated_at, ok, size) VALUES (?1,?2,?3,?4,?5,?6)",
+            rusqlite::params![r.id, r.command, r.origin, r.initiated_at, r.ok as i64, r.size],
+        )
+        .map_err(|e| e.to_string())?;
+        for st in &r.stamps {
+            tx.execute(
+                "INSERT OR REPLACE INTO stamps(id, log_event, at) VALUES (?1,?2,?3)",
+                rusqlite::params![r.id, st.log_event, st.at],
+            )
+            .map_err(|e| e.to_string())?;
+        }
+    }
+    tx.commit().map_err(|e| e.to_string())
+}
+
+/// Delete requests initiated before `before` (unix seconds) with their events.
+/// Returns how many requests went.
+pub fn purge_timings(db: &Path, before: f64) -> Result<usize, String> {
+    let mut conn = open(db)?;
+    let tx = conn.transaction().map_err(|e| e.to_string())?;
+    tx.execute("DELETE FROM stamps WHERE id IN (SELECT id FROM commands WHERE initiated_at < ?1)", [before])
+        .map_err(|e| e.to_string())?;
+    let n = tx.execute("DELETE FROM commands WHERE initiated_at < ?1", [before]).map_err(|e| e.to_string())?;
+    tx.commit().map_err(|e| e.to_string())?;
+    Ok(n)
 }
 
 /// The final TODO.md, imported once into an empty store (ids kept, so
@@ -3150,5 +3228,36 @@ mod tests {
             vec![("zzn A".to_string(), "first note".to_string()), ("zzn B".to_string(), "second note".to_string())],
             "every section note, by name"
         );
+    }
+
+    fn timing_row(id: &str, command: &str, at: f64) -> CommandRow {
+        let st = |log_event: &str, at: f64| StampRow { log_event: log_event.into(), at };
+        CommandRow {
+            id: id.into(),
+            command: command.into(),
+            origin: "frontend".into(),
+            initiated_at: at,
+            ok: true,
+            size: Some(3),
+            stamps: vec![st("initiated", at), st("applied", at + 0.02)],
+        }
+    }
+
+    #[test]
+    fn timings_are_written_and_requests_older_than_the_cutoff_go() {
+        let w = World::new("timings-store");
+        let db = resolve(&w.stored()).unwrap().db;
+        let day = 86_400.0;
+        let now = 1_800_000_000.0;
+        write_timings(&db, &[timing_row("old", "pile.set", now - 31.0 * day), timing_row("new", "pile.set", now - day)]).unwrap();
+        write_timings(&db, &[timing_row("new", "pile.set", now - day)]).unwrap(); // the same id again replaces
+        let conn = open(&db).unwrap();
+        let count = |sql: &str| -> i64 { conn.query_row(sql, [], |r| r.get(0)).unwrap() };
+        assert_eq!(count("SELECT COUNT(*) FROM commands"), 2);
+        assert_eq!(count("SELECT COUNT(*) FROM stamps"), 4, "two events each, not four for the replaced one");
+        assert_eq!(purge_timings(&db, now - 30.0 * day).unwrap(), 1);
+        assert_eq!(count("SELECT COUNT(*) FROM commands"), 1);
+        assert_eq!(count("SELECT COUNT(*) FROM stamps WHERE id='old'"), 0, "its events go with it");
+        assert_eq!(count("SELECT COUNT(*) FROM stamps WHERE id='new'"), 2);
     }
 }

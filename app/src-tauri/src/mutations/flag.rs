@@ -85,6 +85,7 @@ pub fn change(paths: &[String], flag: i8, actor: Actor, seq: SeqId) -> crate::co
         label: Box::new(move |d| label(flag, changes_of(&d.facts).len(), actor)),
         reply: Box::new(move |_, d| {
             let changes = changes_of(&d.facts);
+            storylight_bus::timing::size(changes.len() as u64);
             Ok(json!({
                 "changes": changes, "count": changes.len(), "flag": word_of_flag(flag),
                 "actor": actor, "seq": seq.to_string()

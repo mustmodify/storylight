@@ -18,7 +18,7 @@
 use std::sync::{Arc, OnceLock};
 
 use serde_json::{json, Value};
-use storylight_bus::{bus, Message, Receiver};
+use storylight_bus::{bus, timing, Message, Receiver};
 use storylight_catalog::{ops::By, Actor, Catalog, CatalogTx, Fact, Op, SeqId};
 
 use crate::mutations::{cover, develop, flag, history, name, order, pile};
@@ -114,9 +114,15 @@ pub fn apply_change(cat: &Catalog, topic: &str, msg_id: &str, change: Change) ->
             Ok(facts)
         })
         .map_err(|e| e.to_string())?;
+    // The change is committed; reading the result back is the next piece (command
+    // timing, docs/design/command-timing.md section 3.2).
+    timing::log_event("applied");
     publish_facts(&facts, msg_id, actor, cause);
     let mut done = Done { facts, reply: Value::Null };
-    done.reply = reply(cat, &done)?;
+    timing::log_event("readback_started");
+    let replied = reply(cat, &done);
+    timing::log_event("readback_done");
+    done.reply = replied?;
     // A keystroke-rate command must stay single-digit ms; the log stays quiet
     // unless it doesn't.
     let ms = t0.elapsed().as_secs_f64() * 1000.0;
@@ -336,10 +342,16 @@ pub fn find(id: &str) -> Option<&'static CommandSpec> {
 pub fn execute(spec: &CommandSpec, cat: &Catalog, msg: &Message) -> Result<Value, String> {
     let ctx = Ctx { cat, msg };
     (spec.enabled)(&ctx)?;
-    match (spec.run)(&ctx)? {
+    timing::log_event("prepared");
+    storylight_catalog::timing::begin();
+    let done = (spec.run)(&ctx).and_then(|run| match run {
         Run::Done(reply) => Ok(reply),
         Run::Ops(change) => apply_change(cat, spec.id, &msg.id, change).map(|d| d.reply),
+    });
+    for (name, at) in storylight_catalog::timing::take() {
+        timing::log_event_at(name, at);
     }
+    done
 }
 
 /// What a UI or an agent is told about the commands: id, label, keys, schema.
@@ -575,5 +587,51 @@ mod tests {
         assert_eq!(n(&cat), 1, "...and is not an undo step");
         assert_eq!(send(json!("reject"))["count"], 1);
         assert_eq!(n(&cat), 2);
+    }
+
+    /// After B6 the change and the read-back are separate pieces: a slow
+    /// `reply` lands between `readback_started` and `readback_done`, not before
+    /// `applied`, and the events follow each other in order.
+    #[test]
+    fn execute_stamps_applied_before_readback_after_b6() {
+        fn ok(_: &Ctx) -> Result<(), String> {
+            Ok(())
+        }
+        fn run(_: &Ctx) -> Result<Run, String> {
+            Ok(Run::Ops(Change {
+                build: Box::new(|_| Ok(vec![Op::SetFlag { path: "c:/shoot/a.cr3".into(), flag: 1 }])),
+                scope: "library".into(),
+                actor: Actor::User,
+                seq: SeqId::next(),
+                cause: "update",
+                label: Box::new(|_| "Pick".into()),
+                reply: Box::new(|_, _| {
+                    std::thread::sleep(std::time::Duration::from_millis(40));
+                    Ok(json!({}))
+                }),
+            }))
+        }
+        let spec = CommandSpec { id: "x.y.set", label: "", menu: &[], bindings: &[], params: "{}", enabled: ok, run, mcp: None };
+        let d = std::env::temp_dir().join(format!("sl-cmd-stamps-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let cat = Catalog::open_at(&d.join("c.slcat"), None, None).unwrap().0;
+        let msg = Message::backend("x.y.set", json!({}));
+        let (r, events, _) = timing::scope(|| execute(&spec, &cat, &msg));
+        r.unwrap();
+        // The catalog's writer events are stamped when they happen and handed over
+        // when the command ends, so order the record by its stamps.
+        let mut events = events;
+        events.sort_by(|a, b| a.at.partial_cmp(&b.at).unwrap());
+        let names: Vec<&str> = events.iter().map(|e| e.name).collect();
+        assert_eq!(
+            names,
+            ["prepared", "writer_requested", "writer_acquired", "applied", "readback_started", "readback_done"],
+            "each event once, in the order they happened"
+        );
+        let at = |n: &str| events.iter().find(|e| e.name == n).unwrap().at;
+        assert!(at("readback_done") - at("readback_started") >= 0.040, "the slow reply is the read-back");
+        assert!(at("applied") - at("writer_acquired") < 0.035, "...and not the change");
+        assert!(events.windows(2).all(|w| w[0].at <= w[1].at), "stamps never go backwards here: {events:?}");
     }
 }

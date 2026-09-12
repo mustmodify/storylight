@@ -128,7 +128,7 @@ spans writer wait, apply and readback. An log event that did not happen is
 simply absent.
 
 Plus per request: `ok` (`done` or `failed`) and `size`, an integer the
-handler may report (`ctx.size(n)`: photos flagged, pile members moved) so a
+handler may report (`timing::size(n)`: photos flagged, pile members moved) so a
 graph can tell 3 photos from 300.
 
 The thread-local slot in the catalog crate keeps `catalog` free of any

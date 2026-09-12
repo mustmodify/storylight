@@ -168,6 +168,13 @@
     .dev-block th { text-align: left; color: var(--faint); font-weight: normal; }
     .dev-block td, .dev-block th { padding: 3px 8px 3px 0; overflow-wrap: anywhere; vertical-align: top; }
     .dev-empty { color: var(--faint); }
+    .dev-eff { margin-top: 18px; }
+    .dev-eff table { border-collapse: collapse; margin: 8px 0; }
+    .dev-eff th, .dev-eff td { padding: 2px 10px; text-align: right; }
+    .dev-eff th:first-child, .dev-eff td:first-child { text-align: left; }
+    .dev-eff-hop td { color: var(--faint); }
+    .dev-eff-graphs { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 10px; }
+    .dev-eff-graphs canvas { max-width: 100%; border: 1px solid var(--faint); border-radius: 4px; }
 
     /* develop */
     /* The panel DOCKS RIGHT and stays on screen at any window size. Two halves
@@ -1390,6 +1397,7 @@
       </div>
       <div data-error class="dev-error" role="alert" hidden></div>
       <div data-body></div>
+      <div data-efficiency class="dev-eff"></div>
     </div>
   </section>
 

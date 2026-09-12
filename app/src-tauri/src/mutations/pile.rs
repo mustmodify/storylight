@@ -43,6 +43,7 @@ pub fn handle(
         Some(v) => Some(serde_json::from_value(v.clone()).map_err(|_| "images must be a list of filenames")?),
     };
     let actor = flag::actor_of(&msg.payload);
+    storylight_bus::timing::size(images.as_ref().map_or(0, |i| i.len()) as u64);
     let (new_uuid, kinds) =
         update_with_kinds(cat, &msg.id, path, uuid, images.as_deref(), actor).map_err(|e| e.to_string())?;
     publish(path, &msg.id, "update", &kinds);
