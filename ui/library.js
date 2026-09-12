@@ -2760,24 +2760,28 @@ function moveFocus(delta) {
 /// Pin the collection's tile to show this frame (KEYMAP action "cover",
 /// default `c`) — overrides the auto-picked earliest-in-folder frame until
 /// cleared. Not visible in the drawer itself; takes effect next time Home or
-/// the Library root repaints its tiles (both always refetch on entry).
-async function setCoverFromFrame(filename) {
+/// the Library root repaints its tiles (both always refetch on entry). The
+/// screen's copies take the pin at once and the request is sent without
+/// waiting (the collection.cover.changed fact confirms it); if it is refused
+/// the old cover goes back, unless a newer pin has replaced it.
+function setCoverFromFrame(filename) {
   if (!filename || !openCollection) return;
   const frame = loupeFrames.find((f) => f.filename === filename);
   if (!frame) return;
-  try {
-    const updated = await Bus.request("pile.cover.set", {
-      collection: openCollection.path,
-      cover: frame.path,
-      actor: "user",
-    });
-    openCollection.cover = updated.cover;
-    const i = collections.findIndex((c) => c.path === openCollection.path);
-    if (i >= 0) collections[i] = updated;
-    slog(`cover set: ${filename}`);
-  } catch (e) {
-    slog(`set cover failed: ${e}`, "error");
-  }
+  const path = openCollection.path;
+  const was = openCollection.cover || null;
+  const setCopies = (cover) => {
+    openCollection.cover = cover;
+    for (const c of collections) if (samePath(c.path, path)) c.cover = cover;
+  };
+  setCopies(frame.path);
+  Bus.request("pile.cover.set", { collection: path, cover: frame.path, actor: "user" }).then(
+    () => slog(`cover set: ${filename}`),
+    (e) => {
+      if (openCollection && samePath(openCollection.path, path) && openCollection.cover === frame.path) setCopies(was);
+      slog(`set cover failed, cover put back: ${e}`, "error");
+    }
+  );
 }
 
 function editFocused() {

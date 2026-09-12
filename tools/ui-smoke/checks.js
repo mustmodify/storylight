@@ -2561,6 +2561,35 @@
       results.push({ name: "failed rename (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
+    // --- the cover pin: shown at once, put back if refused ---------------
+    try {
+      const saved = { coll: openCollection, frames: loupeFrames, colls: collections, fail: window.__SL_BUS_FAIL };
+      const path = "E:/Photography/2026/Shoot";
+      openCollection = { path, name: "Shoot", cover: null };
+      collections = [{ path, name: "Shoot", cover: null }];
+      loupeFrames = [{ filename: "a.cr3", path: `${path}/a.cr3` }];
+      const covers = () => window.__SL_CALLS.filter((c) => c.cmd === "bus_request" && c.args.topic === "pile.cover.set");
+      const n0 = covers().length;
+      setCoverFromFrame("a.cr3");
+      ok("pinning a cover sends the collection and the frame", covers().length === n0 + 1 &&
+        covers()[n0].args.payload.collection === path && covers()[n0].args.payload.cover === `${path}/a.cr3`,
+        JSON.stringify(covers()[n0] && covers()[n0].args.payload));
+      ok("...and the screen's copies show it at once", openCollection.cover === `${path}/a.cr3` && collections[0].cover === `${path}/a.cr3`,
+        `${openCollection.cover} ${collections[0].cover}`);
+      await new Promise((r) => setTimeout(r, 60));
+      ok("...and keep it when the request is accepted", openCollection.cover === `${path}/a.cr3`);
+      window.__SL_BUS_FAIL = { "pile.cover.set": "gone" };
+      loupeFrames = [{ filename: "b.cr3", path: `${path}/b.cr3` }];
+      setCoverFromFrame("b.cr3");
+      await new Promise((r) => setTimeout(r, 60));
+      ok("a refused pin goes back to the old cover", openCollection.cover === `${path}/a.cr3` && collections[0].cover === `${path}/a.cr3`,
+        `${openCollection.cover} ${collections[0].cover}`);
+      window.__SL_BUS_FAIL = saved.fail;
+      openCollection = saved.coll; loupeFrames = saved.frames; collections = saved.colls;
+    } catch (e) {
+      results.push({ name: "cover pin (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
     // --- requests settle on their reply message; nothing waits (TODO #169) --
     try {
       const n0 = window.__SL_CALLS.length;
