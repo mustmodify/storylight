@@ -105,7 +105,7 @@ How that fits the machinery (proposed):
 
 - **It is a new tier below chores.** It runs only above the bar and never
   forces its way through. Call it **idle work**. (Ordinary chores never force
-  their way through either since 2026-08-23: `throttle_for()` in
+  their way through either since 2026-08-23: `throttle_for_job()` in
   @app/src-tauri/src/tasks.rs holds a chore at red with no time limit, per JW.
   See TODO #46.)
 - **The bar is a score, not a band.** 3.2 sits inside green (2.5–3.5), and

@@ -398,7 +398,7 @@ impl ScoreFor for Health {
     }
 }
 
-/// What a chore should do for a given health band — factored out of [`throttle_for`] so
+/// What a chore should do for a given health band — factored out of [`throttle_for_job`] so
 /// the stop/resume decision is unit-testable without the health service or the
 /// sleeps. `Execute` at green/yellow/teal (and on `Unknown` — never throttle on missing
 /// data); `Trickle` at orange; `Wait` at red, **however long the chore has
@@ -563,7 +563,7 @@ pub fn red_notice(health: &Health) -> Option<RedNotice> {
 /// [`RED_NOTICE_AFTER`] while a chore waits, the UI shows a banner saying so
 /// ([`red_notice`]). Runs on the caller's blocking thread (it sleeps); never
 /// call it on the async runtime.
-fn throttle_for(resource: Resource, class: Class, task: u64) {
+fn throttle_for_job(resource: Resource, class: Class, task: u64) {
     throttle_with(resource, class, task, &|| match crate::health::latest() {
         Some(h) => h.score_for(resource).band(),
         // No sample yet (startup) — don't throttle on missing data (review O5).
@@ -578,9 +578,9 @@ fn throttle_for(resource: Resource, class: Class, task: u64) {
 /// parked item counts as a red waiter, so the 15-minute on-hold banner still
 /// appears. Runs on the pass's own worker thread (it sleeps): safe on the chore
 /// pool, whose threads nothing else waits on, and not on a pool a grouping scan
-/// shares. (The name is a guess: JW has not named it, see #532.)
+/// shares.
 pub fn throttle_for_item(resource: Resource, task: u64) {
-    throttle_for(resource, Class::Chore, task);
+    throttle_for_job(resource, Class::Chore, task);
 }
 
 /// How long to sleep between health re-checks while red.
@@ -588,7 +588,7 @@ const THROTTLE_STEP: Duration = Duration::from_millis(250);
 /// Orange spacing — the "slow trickle" that keeps scans converging (design §7).
 const THROTTLE_TRICKLE: Duration = Duration::from_millis(200);
 
-/// [`throttle_for`] with the health band and the two sleeps passed in, so a
+/// [`throttle_for_job`] with the health band and the two sleeps passed in, so a
 /// test can drive it with a band it controls.
 fn throttle_with(resource: Resource, class: Class, task: u64, band_now: &dyn Fn() -> Band, step: Duration, trickle: Duration) {
     if matches!(class, Class::Action) {
@@ -630,7 +630,7 @@ fn throttle_with(resource: Resource, class: Class, task: u64, band_now: &dyn Fn(
 
 /// The pause a heavy **action** takes between its units of work (one file of an
 /// import) for a given health band. An action is never held back the way the
-/// [`throttle_for`] holds a chore, because the user asked for it. Under pressure it
+/// [`throttle_for_job`] holds a chore, because the user asked for it. Under pressure it
 /// gives up speed instead (JW 2026-08-23: "Better do it slowly but not as a
 /// chore"). Nothing at green/yellow/teal/unknown, a short pause at orange, and
 /// a longer one at red, so it always finishes, just slower.
@@ -668,7 +668,7 @@ pub fn pace() {
 /// Drop inside the worker thread). Returns the value, or a display string on
 /// failure/panic for a `#[tauri::command]` to surface.
 ///
-/// A chore passes through the health [`throttle_for`] before its closure runs (an action
+/// A chore passes through the health [`throttle_for_job`] before its closure runs (an action
 /// does not) — so a background pass yields when the machine is red and trickles
 /// when it's orange, without the call site knowing anything about health.
 pub async fn run_job<T, F>(spec: Spec, f: F) -> Result<T, String>
@@ -695,7 +695,7 @@ where
         // The throttle runs on the blocking thread (it may sleep), not the
         // async runtime. The task is already registered above; while the throttle
         // holds it at red it is marked `waiting`, so the panel says so.
-        throttle_for(resource, class, task);
+        throttle_for_job(resource, class, task);
         let r = f(task);
         (active, r)
     })

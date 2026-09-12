@@ -60,7 +60,7 @@ circuit breaker per record, and each record saves as it finishes.
 
 | Piece | Where | Today |
 |---|---|---|
-| Task registry + throttle | `app/src-tauri/src/tasks.rs` (`Spec`, `Resource`, `Class`, `run_job`, `throttle_for`, `pace`) | `throttle_for` runs **once** per `run_job` call, before the closure. Actions skip it. `pace()` exists for import only. |
+| Task registry + throttle | `app/src-tauri/src/tasks.rs` (`Spec`, `Resource`, `Class`, `run_job`, `throttle_for_job`, `pace`) | `throttle_for_job` runs **once** per `run_job` call, before the closure. Actions skip it. `pace()` exists for import only. |
 | Pools | `crates/library/src/lib.rs` `index_pool` (below-normal, cores/2−1), `chore_pool` (lowest), `raw_check_pool` (1 thread, lowest) | Rayon `par_iter` over a whole folder; workers take slices of the folder, so the first screen fills from several places at once (item 5). |
 | Grouping scan | `scan_collection_into` (lib.rs:516) + `library_scan_progress` (library_cmds.rs:594) | `par_iter` over all files on `index_pool`; ticker clusters snapshots every ~1.2 s; a `control/pause` bus message parks workers, but only for the collection it names; a left collection runs at full speed (#224). |
 | Quality pass | `library_quality` (library_cmds.rs:1230) → `collection_quality_in_piles` (lib.rs:1663) | Whole folder in walkdir order on `chore_pool`; `Spec.total = 0`; one `quality/ranked` publish at the end (#223). 617 s measured for 1,797 frames. |
@@ -169,7 +169,7 @@ too; `raw_check_pool` becomes a `Want::raw_blown` job at `Lane::Background`
 
 ### 3.4 The throttle, per item
 
-`tasks::throttle_for` today blocks once before a closure. Add `throttle_for_item(resource,
+`tasks::throttle_for_job` today blocks once before a closure. Add `throttle_for_item(resource,
 lane)` with the same `throttle_strategy(band)` table (red → wait, orange → 200 ms
 trickle, else go), called by the worker **before every job**. `Lane::Action`
 returns at once (principle 3). The existing `RedWaiter`/`red_notice` banner

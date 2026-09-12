@@ -2584,10 +2584,61 @@
       await new Promise((r) => setTimeout(r, 60));
       ok("a refused pin goes back to the old cover", openCollection.cover === `${path}/a.cr3` && collections[0].cover === `${path}/a.cr3`,
         `${openCollection.cover} ${collections[0].cover}`);
+      // The user leaves the collection before the refusal arrives: the list
+      // still goes back.
+      loupeFrames = [{ filename: "c.cr3", path: `${path}/c.cr3` }];
+      setCoverFromFrame("c.cr3");
+      openCollection = null;
+      await new Promise((r) => setTimeout(r, 60));
+      ok("a refused pin goes back in the list even after leaving the collection", collections[0].cover === `${path}/a.cr3`, String(collections[0].cover));
       window.__SL_BUS_FAIL = saved.fail;
       openCollection = saved.coll; loupeFrames = saved.frames; collections = saved.colls;
     } catch (e) {
       results.push({ name: "cover pin (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
+    // --- a reorder the catalog refuses is put back -----------------------
+    try {
+      const saved = { coll: openCollection, g: groupings, scan: scanActive, fail: window.__SL_BUS_FAIL };
+      openCollection = { path: "E:/Photography/2026/Shoot", name: "Shoot" };
+      scanActive = false;
+      const G = (key, file, uuid) => ({ key, uuid, count: 1, frames: [{ filename: file, path: `E:/x/${file}` }] });
+      const list = [G("a", "a.cr3", "u-a"), G("b", "b.cr3", "u-b")];
+      const keys = () => groupings.map((g) => g.key).join();
+      groupings = list;
+      await reorderTo([list[1], list[0]]);
+      ok("a reorder shows at once", keys() === "b,a", keys());
+      await new Promise((r) => setTimeout(r, 60));
+      ok("...and stays when the request is accepted", keys() === "b,a", keys());
+      window.__SL_BUS_FAIL = { "pile.order.set": "no such pile" };
+      groupings = list;
+      await reorderTo([list[1], list[0]]);
+      await new Promise((r) => setTimeout(r, 60));
+      ok("a refused reorder goes back to the old order", keys() === "a,b", keys());
+      window.__SL_BUS_FAIL = saved.fail;
+      // Two drops in a row. The first one's fact arrives while the second is
+      // still painted and unsaved: reading the catalog now would show the first
+      // order again for a moment. A fact caused by this screen's own request
+      // that is still in flight is not reloaded from.
+      groupings = list;
+      const G3 = G("c", "c.cr3", "u-c");
+      const list3 = [list[0], list[1], G3];
+      const orders = () => window.__SL_CALLS.filter((c) => c.cmd === "bus_request" && c.args.topic === "pile.order.set");
+      const opens = () => window.__SL_CALLS.filter((c) => c.cmd === "library_open").length;
+      const o0 = orders().length;
+      reorderTo([list3[1], list3[0], list3[2]]); // drop A
+      reorderTo([list3[2], list3[1], list3[0]]); // drop B, before A has settled
+      const [idA, idB] = orders().slice(o0).map((c) => c.args.id);
+      const n = opens();
+      window.__SL_EMIT("bus://message", { topic: "pile.changed", origin: "backend", payload: { path: openCollection.path, by: idA, cause: "order", uuids: [] } });
+      await new Promise((r) => setTimeout(r, 5));
+      ok("the fact of this screen's own drop does not reload while it is in flight", !!idA && !!idB && opens() === n, `${opens() - n} reloads`);
+      window.__SL_EMIT("bus://message", { topic: "pile.changed", origin: "backend", payload: { path: openCollection.path, by: "someone-else", cause: "order", uuids: [] } });
+      await new Promise((r) => setTimeout(r, 40));
+      ok("...but another sender's order change still does", opens() === n + 1, `${opens() - n} reloads`);
+      openCollection = saved.coll; groupings = saved.g; scanActive = saved.scan;
+    } catch (e) {
+      results.push({ name: "failed reorder (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
     // --- requests settle on their reply message; nothing waits (TODO #169) --

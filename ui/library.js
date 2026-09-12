@@ -654,6 +654,19 @@ function reconcileMidScan(local, persisted) {
 // While one of ours is in flight, its own pile.changed fact is ignored — the
 // reply already carries the state and the caller renders it.
 let pileRequestsInFlight = 0;
+// Ids of this screen's own requests whose reply has not arrived. A fact whose
+// `by` is one of them was caused by this screen, which has already painted it;
+// reading the catalog for it could show an older state of a later, unsaved
+// change (two quick drops: A's fact arrives while B is painted but not yet
+// committed). The fact is published before the reply, so the id is still here.
+const ownPileRequests = new Set();
+function sendOwnPileRequest(topic, payload) {
+  const p = Bus.request(topic, payload);
+  ownPileRequests.add(p.id);
+  const forget = () => ownPileRequests.delete(p.id);
+  p.then(forget, forget);
+  return p;
+}
 async function pileRequest({ path, uuid = null, images = null }) {
   pileRequestsInFlight++;
   try {
@@ -681,6 +694,7 @@ let lastPileFact = { by: null, path: null };
 async function onPileFact(p) {
   if (!p || !openCollection || !samePath(p.path, openCollection.path)) return;
   if ((p.cause === "update" || p.cause === "order") && pileRequestsInFlight > 0) return;
+  if (p.by && ownPileRequests.has(p.by)) return;
   if (p.by && p.by === lastPileFact.by && samePath(p.path, lastPileFact.path)) return;
   lastPileFact = { by: p.by || null, path: p.path };
   try {
@@ -800,6 +814,7 @@ async function reorderTo(next) {
   if (!openCollection) return;
   const path = openCollection.path;
   if (next.length === groupings.length && next.every((g, i) => g.key === groupings[i].key)) return; // dropped where it was
+  const prev = groupings;
   groupings = next;
   groupingsCache.set(path, groupings);
   renderCollectionLive();
@@ -807,25 +822,24 @@ async function reorderTo(next) {
     heldOrders.set(heldKey(path), next.map((g) => g.frames.map((f) => f.filename)));
     return;
   }
-  await sendOrder(path, next);
+  sendOrder(path, next, prev);
 }
 
-/// Send `list`'s order as one `pile.order.set` request and adopt the reply.
-async function sendOrder(path, list) {
+/// Send `list`'s order as one `pile.order.set` request, without waiting. The
+/// screen already shows `list`; the pile.changed fact the receiver publishes
+/// reloads the collection from the catalog, which is the order that was kept.
+/// If the request is refused the order before the drop (`prev`) goes back, unless
+/// the screen has moved on since.
+function sendOrder(path, list, prev) {
   const order = list.map(orderElement).filter(Boolean);
-  pileRequestsInFlight++;
-  try {
-    const persisted = await Bus.request("pile.order.set", { path, order, actor: "user" });
-    if (Array.isArray(persisted) && openCollection && samePath(openCollection.path, path) && !scanActive) {
-      groupings = persisted;
-      groupingsCache.set(path, groupings);
+  sendOwnPileRequest("pile.order.set", { path, order, actor: "user" }).catch((e) => {
+    if (prev && openCollection && samePath(openCollection.path, path) && groupings === list) {
+      groupings = prev;
+      groupingsCache.set(path, prev);
       renderCollectionLive();
     }
-  } catch (e) {
-    slog(`reorder failed: ${e}`, "error");
-  } finally {
-    pileRequestsInFlight--;
-  }
+    slog(`reorder failed, order put back: ${e}`, "error");
+  });
 }
 
 /// The frame whose pile a visit to a collection wants opened, by collection path,
@@ -2770,15 +2784,20 @@ function setCoverFromFrame(filename) {
   if (!frame) return;
   const path = openCollection.path;
   const was = openCollection.cover || null;
-  const setCopies = (cover) => {
-    openCollection.cover = cover;
-    for (const c of collections) if (samePath(c.path, path)) c.cover = cover;
+  // Each copy takes `cover` only if it still holds what this send expects, so a
+  // refusal never undoes a newer pin, and still reaches the list after the user
+  // has left the collection.
+  const setCopies = (cover, expect) => {
+    if (openCollection && samePath(openCollection.path, path) && (expect === undefined || openCollection.cover === expect)) {
+      openCollection.cover = cover;
+    }
+    for (const c of collections) if (samePath(c.path, path) && (expect === undefined || c.cover === expect)) c.cover = cover;
   };
   setCopies(frame.path);
   Bus.request("pile.cover.set", { collection: path, cover: frame.path, actor: "user" }).then(
     () => slog(`cover set: ${filename}`),
     (e) => {
-      if (openCollection && samePath(openCollection.path, path) && openCollection.cover === frame.path) setCopies(was);
+      setCopies(was, frame.path);
       slog(`set cover failed, cover put back: ${e}`, "error");
     }
   );

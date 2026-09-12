@@ -159,6 +159,9 @@
         const p = pending.get(id);
         if (p) p.finish(false, e);
       });
+      // The message id, so a sender can tell the facts its own request caused
+      // (their `by` is this id) from everyone else's.
+      settled.id = id;
       return settled;
     },
   };

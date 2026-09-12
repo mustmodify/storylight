@@ -466,7 +466,7 @@ Implementation notes (this session):
   red?"); the **throttle** for a queued task reads `min(score[its resource],
   score[memory])` (only memory is truly global). As built, `crates/metrics`
   ships the per-subsystem scores and a `worst()`/`low_score()` helper *labelled*
-  as the badge, never as the throttle contract — the throttle itself is `tasks::throttle_for`
+  as the badge, never as the throttle contract — the throttle itself is `tasks::throttle_for_job`
   in the shell (built; see the note at the end of this section). (This weakest-link `min` is the same rule the frame score
   uses in §10 — one aggregation idea across both systems.)
 - **Unknown is excluded, not neutralised** (§15, O5). A subsystem that can't be
@@ -543,7 +543,7 @@ health "unknown", and filling in *its* backend is a contribution, not a rewrite.
 > parks the latest `Health` behind `health::latest()`, and publishes
 > `health/sample` on the message bus on each band transition — so machine health
 > is visible in the Ctrl+Shift+M panel and the log. And the **throttle**
-> exists: `tasks::run_job` passes every chore through `tasks::throttle_for` before
+> exists: `tasks::run_job` passes every chore through `tasks::throttle_for_job` before
 > it runs — actions skip it, chores read the per-resource score
 > (`min(resource, memory)`, unknowns excluded — O1/O5), run at green/yellow,
 > trickle at orange, and wait at red with no time limit (the C5/O4 floor was
