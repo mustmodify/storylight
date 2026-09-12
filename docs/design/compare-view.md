@@ -1,8 +1,8 @@
 # Compare: choosing the best frames of a stack side by side
 
-**Status:** v0.1 draft (2026-09-12), planner. JW's requirement, open
-questions in §6 (asked one at a time). Not ready to build until they are
-answered.
+**Status:** v0.2 draft (2026-09-12; 124 answered: Survey), planner. JW's
+requirement, open questions in §6 (asked one at a time). Not ready to build
+until they are answered.
 
 JW (2026-09-12): "We need to either always or sometimes use a 'compare' view
 for images in a stack. Often I use a stack to say 'which one(s) are best' and
@@ -57,8 +57,9 @@ landscape and portrait frames each at their own aspect ratio and the same
 height per row. Each frame shows its flag, rating and the trophy. The
 current-image cursor and P / X / U work exactly as in the grid; X dims a
 rejected frame in place rather than removing it, so the layout does not jump.
-[Q: all frames like Lightroom's Survey, or two at a time like its Compare;
-§6.]
+**Survey, not 2-up** (JW, item 124: "it's the 'survey' view that I'm thinking
+of"): every frame of the stack, or the selected ones when two or more are
+selected.
 
 Images: `thumb://` at the size the layout needs (up to 1024 px, the cache
 limit) for the overview; above 1024 px the embedded preview through a new
@@ -114,9 +115,8 @@ different orientation without a face shows the centre and the note.
 
 ## 6. Questions for JW (one at a time, numbered by the Code Reviewer)
 
-1. All frames of the stack side by side (Lightroom's Survey), or two at a
-   time, a chosen frame against each candidate (Lightroom's Compare)? Rec:
-   all frames, or the selected ones when two or more are selected.
-2. Compare always when a stack opens, a toggle, or remembered per stack?
-3. Matching point: face-first, as in §3.3, acceptable?
-4. Names: the mode's name ("Compare"?) and its key.
+1. (124, answered) Survey: all frames side by side, not Lightroom's 2-up
+   Compare.
+2. (125) Compare always when a stack opens, a toggle, or remembered per stack?
+3. (126) Matching point: face-first, as in §3.3, acceptable?
+4. (127) Names: the mode's name ("Compare"?) and its key.
