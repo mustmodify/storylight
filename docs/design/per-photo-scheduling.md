@@ -88,6 +88,14 @@ attention/set {
 }
 ```
 
+The message exists already, built for the wanted list's decodes (#533,
+@docs/design/wanted-list-decodes.md): `attention/set { screen, current,
+sequence, index }` is the Develop position (the open photo, its pile, where it
+sits in it), sent by `ui/library.js` when Develop opens a photo and when the
+view enters or leaves Develop, and `app/src-tauri/src/decodes.rs` follows it. The
+fields above join that message when this plan lands; one message, two
+consumers.
+
 Backend: `tasks::attention::set(Attention)` stores the latest; `rank_of(collection, file) -> Lane` answers the queue. Lanes, best first:
 
 | Lane | Who | Why |

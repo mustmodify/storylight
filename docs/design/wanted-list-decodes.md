@@ -1,6 +1,6 @@
 # Decoding what you're about to look at: the wanted list
 
-**Status:** v1.4 (2026-09-06; every question decided, names picked), planner, for the Code Reviewer and then a
+**Status:** v1.5 (2026-09-12; §3.4 matches Phase 1b as landed, 7b68f95: a profiled open replaces the current decode), planner, for the Code Reviewer and then a
 builder. JW's design, relayed by the Code Reviewer on 2026-09-06, his words
 quoted. Replaces the photo-open decode limit (`OPEN_GATE` / `run_gated`) and
 the decode-ahead threads. Names are JW's, §10.
@@ -148,8 +148,11 @@ sequence, so it is cancelled the same way). The decode checks the flag at
 | none: the render thread's loads | `load_decoded*`: the raw plane upload (one call, ~60 ms) and the non-raw convert + banded upload (`convert_into`, #334) | not stop points of a wanted-list entry: only the render thread runs them, for the opened photo (§4). A band check there could only abandon an open overtaken mid-load (the `OPEN_GEN` mechanism) |
 
 A cancelled decode returns `Err(Cancelled)`; the worker drops it, publishes
-nothing, and takes the next entry. A photo cannot be cancelled while it is
-`current` (it is always wanted). Once the user moves on its open is
+nothing, and takes the next entry. The current photo's decode is never
+cancelled *by the list* (it is always wanted); it can be replaced by an open
+of the same photo with a colour profile (the profiled decode cancels the
+default one and takes its place: `decodes.rs`, `State::recompute`), and a
+decode an open is waiting for is never dropped. Once the user moves on its open is
 superseded (§3.3) and it is an ordinary entry that falls off the list like
 any other, but the worker chose its read when it started it: a decode that
 started on the mapped read has no read stop point and the first stage check

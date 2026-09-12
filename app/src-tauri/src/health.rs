@@ -42,10 +42,9 @@ fn latest_cell() -> &'static Mutex<Option<Health>> {
 /// The most recent whole-machine health sample, or `None` before the first one.
 /// Cheap and non-blocking — never triggers a fresh sample (design §7).
 ///
-/// No caller yet: this is the seam the throttle reads once it lands (the
-/// scheduler pass, TODO #46). Declared now so that throttle arrives without touching
-/// this service — the same forward-looking shape as `tasks::Resource`/`Class`.
-#[allow(dead_code)]
+/// The seam the throttle reads on every dispatch (`tasks::throttle_for`), and the
+/// wanted list reads for the processor score (how many decoders run) and the
+/// available memory (the decode store's budget) whenever it is recomputed.
 pub fn latest() -> Option<Health> {
     latest_cell().lock().ok().and_then(|g| g.clone())
 }

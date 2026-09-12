@@ -775,6 +775,7 @@ mod throttle_tests {
             memory: metric("memory", mem),
             storage: metric("storage", 4.0),
             gpu: metric("gpu", 4.0),
+            available_memory: 0,
         }
     }
     #[test]

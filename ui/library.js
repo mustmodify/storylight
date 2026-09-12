@@ -3455,7 +3455,7 @@ async function openInDevelop(path, grouping) {
     };
   } else {
     // A photo opened on its own gets its own one-frame context: its title, Info
-    // card, arrows, decode-ahead, Esc target and Analysis photo all refer to it
+    // card, arrows, wanted-list decodes, Esc target and Analysis photo all refer to it
     // (#212).
     developContext = {
       collection: null,
@@ -3476,7 +3476,8 @@ async function openInDevelop(path, grouping) {
 /// the copies drifted — the deleted `#filename` write was removed from one and
 /// survived in the other, throwing on every arrow-step for nine days. The
 /// caller has already set `developContext` and drawn the nav; this owns
-/// everything from banking the old photo's edits to decoding ahead.
+/// everything from banking the old photo's edits to reporting the position the
+/// backend's decodes follow.
 async function loadDevelopPhoto(path) {
   // Anything read of the photo we are leaving is about to be out of date: its
   // pending edit is sent below, and a read that lands before that save does would
@@ -3514,6 +3515,7 @@ async function loadDevelopPhoto(path) {
     if (path === currentDevelopPath && statsEl.textContent === "Decoding…") statsEl.textContent = "Still opening…";
   }, OPEN_SLOW_MS);
   try {
+    publishDevelopPosition(path); // before the open: the open decodes the position's current photo
     let res = await invoke("open_image", { path });
     if (path !== currentDevelopPath) return; // user moved on while this was decoding
     // The backend read this photo's edit (and drew it) possibly before a save of
@@ -3543,7 +3545,7 @@ async function loadDevelopPhoto(path) {
       `Image: ${res.width}×${res.height} (half-res preview)\nDecode: ${res.decode_ms.toFixed(0)} ms` +
       (res.notice ? `\n${res.notice}` : "");
     refreshHistogram();
-    prefetchNeighbors(); // decode-ahead prev/next so stepping is instant (#128)
+    prefetchNeighbors(); // their stored edits, so stepping finds the sliders ready (#251)
   } catch (e) {
     // Overtaken by a newer open: that one owns the screen and the stats line,
     // even when it is this same photo (A, B, A; a profile switch mid-open).
@@ -3562,6 +3564,35 @@ const OPEN_SLOW_MS = 10000;
 /// What `open_image` rejects with when a newer open overtook it (SUPERSEDED
 /// in main.rs). Not a failure; callers drop it silently.
 const OPEN_SUPERSEDED = "superseded";
+
+/// Say where Develop is: the open photo, its pile and where it sits in it. The
+/// backend lists the photos around it, decodes them within a memory budget, and
+/// stops the decodes of the ones the position has left behind
+/// (docs/design/wanted-list-decodes.md). Send and forget; the next position
+/// supersedes this one.
+function publishDevelopPosition(path) {
+  const frames = developContext ? developContext.frames : [];
+  const index = frames.findIndex((f) => f.path === path);
+  Bus.publish("attention/set", {
+    screen: "develop",
+    current: path,
+    sequence: index < 0 ? [path] : frames.map((f) => f.path),
+    index: Math.max(0, index),
+  });
+}
+
+/// A view changed (showView in main.js): tell the backend when that is Develop
+/// being entered or left. Entering says the Develop position again; leaving says
+/// the position is no longer Develop, which keeps only the photo Develop was on
+/// ("home": nothing to decode ahead of) and frees the rest.
+function publishAttention(view, wasDevelop) {
+  if (view === "develop") {
+    const frame = developContext && developContext.frames[developContext.index];
+    if (frame && !wasDevelop) publishDevelopPosition(frame.path);
+  } else if (wasDevelop) {
+    Bus.publish("attention/set", { screen: "home", current: currentDevelopPath, sequence: [], index: null });
+  }
+}
 
 function renderDevelopNav() {
   const el = $("develop-nav");
@@ -3653,21 +3684,13 @@ function stepDevelopHeld(delta) {
   }, HELD_STEP_MS);
 }
 
-/// Decode-ahead (#128): ask the backend to background-decode the frames on
-/// either side of the one now open, so arrow-stepping through a pile lands on an
-/// already-decoded frame (instant, full-fidelity — our own render, no preview
-/// swap). Bounded + below-normal priority in the backend; cleared on leaving
-/// Develop (showView in main.js).
+/// Read the stored edits of the frames one or two arrows from the open one, so
+/// stepping to them finds the sliders ready (#251). Edits only: which photos are
+/// decoded ahead is the backend's call, from the position publishDevelopPosition
+/// reports.
 function prefetchNeighbors() {
   if (!developContext) return;
   const { frames, index } = developContext;
-  const paths = [];
-  if (frames[index + 1]) paths.push(frames[index + 1].path);
-  if (frames[index - 1]) paths.push(frames[index - 1].path);
-  if (paths.length) invoke("prefetch_decode", { paths }).catch(() => {});
-  // Edits only, a little further out: one or two arrows away (#251). A decode
-  // holds ~93 MB (a 45 MP raw) to 180 MB (a 45 MP JPEG), so the decode-ahead
-  // stays at one either side.
   prefetchEdits([-2, -1, 1, 2].map((d) => frames[index + d]).filter(Boolean).map((f) => f.path));
 }
 

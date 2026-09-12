@@ -34,6 +34,22 @@ pub fn lower_current_thread_priority() {
 #[cfg(not(windows))]
 pub fn lower_current_thread_priority() {}
 
+/// Return the calling thread to normal OS priority, for a thread that is below
+/// normal for some of its work ([`lower_current_thread_priority`]) and normal
+/// for the rest (a decoder that takes an entry the user is waiting for after one
+/// they are not). Non-fatal if it fails.
+#[cfg(windows)]
+pub fn restore_current_thread_priority() {
+    use windows::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_NORMAL};
+    // SAFETY: as in lower_current_thread_priority.
+    unsafe {
+        let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_NORMAL);
+    }
+}
+
+#[cfg(not(windows))]
+pub fn restore_current_thread_priority() {}
+
 use std::num::NonZeroIsize;
 use std::path::Path;
 use std::time::Instant;
@@ -521,11 +537,11 @@ pub struct LoadStats {
 /// The CPU-decoded half of a raw load — everything `Viewport::decode_raw`
 /// produces before any GPU work (the Bayer plane, dimensions, the demosaic
 /// uniform + look table, orientation, and profile metadata). Owned and `Send`,
-/// so it can be produced on a background thread and cached, then uploaded by
-/// `Viewport::load_decoded` when the user actually opens the frame. This is the
-/// unit of decode-ahead (#128). Fields are private — callers treat it as an
-/// opaque, cacheable token. Note: holds the full-res Bayer plane (~93 MB for a
-/// 45 MP sensor), so cache it in tight bounds.
+/// so it can be produced on a background thread and kept in the decode store,
+/// then uploaded by `Viewport::load_decoded` when the user actually opens the
+/// frame. This is the unit the decode store keeps. Fields are private — callers
+/// treat it as an opaque, cacheable token. Note: holds the full-res Bayer plane
+/// (~93 MB for a 45 MP sensor), so cache it in tight bounds.
 pub struct DecodedRaw {
     bayer: Vec<u16>,
     full_w: u32,
@@ -600,7 +616,7 @@ pub enum Samples {
 /// The CPU-decoded half of a non-raw load (a JPEG, TIFF or PNG): everything
 /// `Viewport::decode_rgb_image` produces before any GPU work, the counterpart
 /// of [`DecodedRaw`]. Owned and `Send`, so it can be made on a background
-/// thread and cached for decode-ahead, then converted and uploaded by
+/// thread and kept in the decode store, then converted and uploaded by
 /// `Viewport::load_decoded_image` when the frame is opened. Plain data: the
 /// samples are the file's pixels as stored (shrunk if the file was wider than
 /// the GPU takes), not turned by `orientation`.
@@ -630,9 +646,9 @@ impl DecodedImage {
 }
 
 /// What an open decodes to: a raw's Bayer plane or a non-raw's pixels. The
-/// decode-ahead cache holds these, and the render thread uploads them
-/// (`Viewport::load_decoded`, `Viewport::load_decoded_image`). Cloning shares
-/// the decode.
+/// decode store (the app's wanted list) holds these, and the render thread
+/// uploads them (`Viewport::load_decoded`, `Viewport::load_decoded_image`).
+/// Cloning shares the decode.
 #[derive(Clone)]
 pub enum Decoded {
     Raw(std::sync::Arc<DecodedRaw>),
@@ -640,7 +656,7 @@ pub enum Decoded {
 }
 
 impl Decoded {
-    /// Heap bytes held, which the decode-ahead cache is bounded by.
+    /// Heap bytes held, which the decode store is bounded by.
     pub fn bytes(&self) -> usize {
         match self {
             Decoded::Raw(r) => r.bytes(),
@@ -1990,8 +2006,8 @@ impl Viewport {
     /// without a second decode.
     /// Decode a raw to a `DecodedRaw` — the CPU half of a load (rawler decode +
     /// orientation + colour-profile resolution), ~800 ms and no GPU. Takes no
-    /// `&self`, so a background thread can decode a frame *ahead* of the user
-    /// opening it (decode-ahead, #128) and hand the result to `load_decoded`.
+    /// `&self`, so a worker can decode a frame *ahead* of the open and hand the
+    /// result to `load_decoded`.
     ///
     /// `mapped` picks how the file is read. True: rawler maps the file and reads
     /// it as it decodes, which nothing can interrupt, so `cancel` is looked at
@@ -2240,7 +2256,7 @@ impl Viewport {
     }
 
     /// GPU half of a load: upload the already-decoded Bayer plane and demosaic
-    /// it into the working image. Fast (~60 ms) — with decode-ahead the frame
+    /// it into the working image. Fast (~60 ms) — with the wanted list the frame
     /// the user opens has usually already been through `decode_raw`.
     pub fn load_decoded(&mut self, d: &DecodedRaw) -> Result<LoadStats> {
         let (full_w, full_h, w, h, orientation) = (d.full_w, d.full_h, d.w, d.h, d.orientation);
@@ -5901,6 +5917,34 @@ mod tests {
             }
         }
         eprintln!("adobe-profile parity ({}): worst channel diff {worst}", profile.name);
+    }
+
+    /// A thread is lowered to below normal and put back to normal: what the wanted
+    /// list's workers rely on to run the photo the user waits for at normal
+    /// priority after an entry they did not. On a thread of its own, so the test
+    /// thread's priority is not touched.
+    #[cfg(windows)]
+    #[test]
+    fn a_thread_is_lowered_to_below_normal_and_restored_to_normal() {
+        use windows::Win32::System::Threading::{
+            GetCurrentThread, GetThreadPriority, THREAD_PRIORITY_BELOW_NORMAL, THREAD_PRIORITY_NORMAL,
+        };
+        let seen = std::thread::spawn(|| {
+            // SAFETY: GetCurrentThread is a pseudo-handle to the calling thread.
+            let now = || unsafe { GetThreadPriority(GetCurrentThread()) };
+            let start = now();
+            lower_current_thread_priority();
+            let lowered = now();
+            restore_current_thread_priority();
+            (start, lowered, now())
+        })
+        .join()
+        .unwrap();
+        assert_eq!(
+            seen,
+            (THREAD_PRIORITY_NORMAL.0, THREAD_PRIORITY_BELOW_NORMAL.0, THREAD_PRIORITY_NORMAL.0),
+            "(at the start, lowered, restored)"
+        );
     }
 }
 
