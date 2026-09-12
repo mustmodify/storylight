@@ -53,7 +53,8 @@ and sent to the Code Reviewer as a sha to land; the planner never moves
 **With other sessions.** The Code Reviewer reviews plans, relays JW's go and
 rulings, assigns engineers and schedules landings. Engineers ask the planner
 when a plan is unclear; the planner answers and amends the plan rather than
-the code. Deviations an engineer reports go into the plan's status line.
+the code. Deviations and concerns are settled with the engineer together,
+and the outcome goes into the plan's status line.
 
 ## Engineer
 
@@ -69,8 +70,10 @@ checkout; "Landing" for how a branch lands and when the batch run is yours);
 running app is not your build); §4 (schema numbers); §5 (run what you
 changed); §6 (say exactly what is true); §6b and §6c (the window thread,
 commands and ops); §8 (commits and docs). A plan in `docs/design/` is the
-work order: build it as written and report deviations rather than deciding
-them.
+work order. When the code says the plan is wrong, or a concern comes up that
+the plan did not foresee, the engineer raises it with the planner and they
+settle it together: the plan changes, or the concern is answered, before the
+code diverges. A deviation nobody discussed is a defect.
 
 **With other sessions.** Take a todo from the Code Reviewer or claim a free
 one. Before a larger change, send the Code Reviewer a plan. Send finished
