@@ -344,7 +344,7 @@ async function setProfile(name) {
     saveDevelop();
     slog(`colour profile: ${name}`);
     // This open may have overtaken the photo's first one, which then skipped
-    // its histogram and decode-ahead; do them here.
+    // its histogram and the neighbours' edit reads; do them here.
     refreshHistogram();
     if (typeof prefetchNeighbors === "function") prefetchNeighbors();
   } catch (e) {

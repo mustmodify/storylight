@@ -58,7 +58,7 @@ fn a_portrait_jpeg_opens_turned_once() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// The decode-ahead cache is bounded by the bytes a decode holds, so a raw
+/// The decode store is bounded by the bytes a decode holds, so a raw
 /// must report them: its Bayer plane (16 bits a photosite) and its look table
 /// (32 bits a value), and a `Decoded` reports its raw's.
 #[test]

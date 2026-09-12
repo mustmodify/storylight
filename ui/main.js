@@ -363,14 +363,20 @@ const tabs = {
 
 function showView(name) {
   slog(`view → ${name}`);
-  // Leaving Develop by any route (back link, Esc, a header tab) frees the
-  // decode-ahead cache (up to 320 MB of Bayer planes and decoded JPEGs) rather
-  // than keeping it while browsing.
-  if (name !== "develop" && views.develop.classList.contains("active")) {
-    invoke("clear_decode_cache").catch(() => {});
-  }
+  // Leaving Develop by any route (back link, Esc, a header tab) is a new
+  // position (publishAttention in library.js): the backend frees the decodes it
+  // kept for the neighbours rather than holding them while browsing. Coming back
+  // says the Develop position again.
+  const wasDevelop = views.develop.classList.contains("active");
   for (const [k, el] of Object.entries(views)) el.classList.toggle("active", k === name);
   for (const [k, el] of Object.entries(tabs)) el.classList.toggle("active", k === name);
+  if (typeof publishAttention === "function") {
+    try {
+      publishAttention(name, wasDevelop);
+    } catch {
+      // library.js is still loading: its bindings are not there yet, and nothing is open.
+    }
+  }
   // The GPU viewport is a native window: hide it when we leave Develop,
   // otherwise it floats above the import screen.
   if (name === "develop") syncViewportRect();

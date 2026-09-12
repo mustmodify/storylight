@@ -25,8 +25,6 @@ const ALLOWED: &[(&str, &str)] = &[
     ("quit_app", "asks the app to exit"),
     ("build_info", "returns constants"),
     ("ui_screen_report", "stores a string in memory"),
-    ("prefetch_decode", "checks the cache and spawns decode threads; the decodes run off this thread"),
-    ("clear_decode_cache", "empties an in-memory cache"),
     // A read whose replies must arrive in order: renaming an event re-asks for
     // the same row's folder, and async, an older reply could land last and
     // show the old folder. TODO #166(d): a per-row stale guard, then async.

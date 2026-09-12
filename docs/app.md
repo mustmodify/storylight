@@ -320,9 +320,9 @@ agree to within f16 rounding. Verified on a Canon R5 (CR3) and a 5D Mark III
 (CR2), on one GPU. Design and decisions: @docs/design/color-profiles.md.
 
 **Non-raw files** (JPEG, TIFF, PNG) open in Develop too, and go through the
-same open as a raw: `open_decode` takes the decode-ahead copy if there is one,
-or decodes on the blocking pool (`Viewport::decode_rgb_image`, behind the same
-two-at-once limit as a raw) and `prefetch_decode` decodes a neighbour ahead. The
+same open as a raw: `open_decode` takes the decode the wanted list already
+holds, or waits for a worker to make it (`Viewport::decode_rgb_image`, on the
+same workers as a raw), and the list decodes the neighbours ahead. The
 `image` crate decodes it to sRGB pixels as stored, 8 bits a channel, or 16 for
 a 16-bit TIFF/PNG, so a smooth gradient pushed hard in Develop does not band (a
 float TIFF is clamped to 0..1; embedded colour profiles are ignored, every
@@ -358,12 +358,15 @@ open logs its full error chain (`open_image <file> failed: …`) as well as
 returning it to the UI. The EXIF pass reads raws only, so a non-raw has no
 stored dimensions.
 
-The decode-ahead cache holds a raw's Bayer plane (~93 MB at 45 MP) or a
-non-raw's pixels (4 bytes a pixel, 180 MB at 45 MP; 8 bytes, 360 MB, for a
-16-bit file) and is bounded by bytes, not by frames: 320 MB, so three 45 MP raws
-or one 45 MP JPEG and a raw. When a decode would take it over, the least
-recently used go first; the newest always stays, so a 45 MP 16-bit TIFF is held
-alone.
+The decode store (`DecodeStore`, decodes.rs) holds a raw's Bayer plane (~93 MB at
+45 MP) or a non-raw's pixels (4 bytes a pixel, 180 MB at 45 MP; 8 bytes, 360 MB,
+for a 16-bit file) and is bounded by bytes, not by frames: 40% of the memory
+that would be free if the store were empty (what the health monitor last saw
+available, plus what the store holds), worked out again whenever the list is,
+never on a timer, so it shrinks when you move and not while you look. When the
+store is over its budget the decodes the list ranks last go first (the farthest
+from the open photo, the one behind before the one ahead at the same distance),
+never the open photo. Leaving Develop drops the budget to the open photo alone.
 
 The Basic panel runs white balance, exposure, highlights/shadows/whites/blacks,
 contrast, a four-region parametric tone curve, vibrance/saturation and vignette
@@ -439,10 +442,23 @@ returns to Home). There is no standalone file picker into Develop.
 Opening a photo splits into `Viewport::decode_raw` (the ~800 ms CPU raw decode,
 `Send`, so it can run off-thread) and `load_decoded` (the ~60 ms GPU upload); a
 non-raw splits the same way into `decode_rgb_image` and `load_decoded_image`.
-**Decode-ahead**: opening a pile frame kicks off a background decode of its
-neighbours (a small bounded `DecodeCache`, below-normal priority), so
-arrow-stepping through a pile is near-instant (~30–60 ms) instead of paying the
-full decode each time; a cold jump to an un-neighboured frame still pays ~800 ms.
+**The wanted list** (decodes.rs, @docs/design/wanted-list-decodes.md): the UI
+reports where Develop is (`attention/set`: the open photo, its pile, where it
+sits in it) and every open sets the same position. `next_to_decode` turns the
+position and what is already decoded into the photos worth decoding, best first:
+the open photo, then +1, -1, +2, -2, then two ahead for every one behind, as far
+as the memory budget goes. `DecodePool` recomputes that list whenever the
+position changes and whenever a decode finishes, and runs it on up to three
+worker threads (fewer when the processor is busy: cores and the health
+monitor's processor score), the open photo first at normal priority and the
+photos beyond +-1 one below normal. A decode that fell off the list is
+cancelled at its next stop point (between stages, between 10 MB chunks of the
+file read; `CancelFlag`) and publishes nothing. `open_image` awaits only the
+open photo's decode (a store hit at once), so arrow-stepping through a pile is
+near-instant (~30–60 ms) instead of paying the full decode each time; a cold
+jump to an un-neighboured frame still pays ~800 ms. The open photo is read the
+way rawler maps the file (no read stop point); every other entry is read in
+chunks (for a CR3 only the bytes the decode touches).
 (An earlier "show the embedded preview first" open was tried and reverted — the
 camera JPEG differs in colour and crop from our render, so it popped and shifted
 on swap; the viewport preview mechanism it added is left dormant for a future
@@ -639,7 +655,7 @@ show. The raw numbers come from two places:
   each while a grouping scan or any other analysis chore runs
   (`wait_for_other_work`). After each round it publishes
   `quality/stale`, and library.js re-reads the open collection's scores.
-- **Develop**: every raw `decode_raw` produces (an open or a decode-ahead) is
+- **Develop**: every raw `decode_raw` produces (an open or a wanted-list decode) is
   offered to `library_cmds::offer_raw_clip`, which counts it on its own
   below-normal thread and stores it as `measured` (tens of ms against the
   ~1.1 s decode). Send and forget over a one-slot channel: when it is busy the

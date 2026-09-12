@@ -1,20 +1,26 @@
 //! The wanted list: which photos are worth decoding next, where the decodes are
-//! kept and how many workers make them (docs/design/wanted-list-decodes.md).
+//! kept and who makes them (docs/design/wanted-list-decodes.md).
 //!
-//! The pieces here are pure: no I/O, no clock, no thread. [`next_to_decode`] turns
-//! where the user is and what is already decoded into the photos to decode, best
-//! first; [`DecodeStore`] holds the decodes within a byte budget ([`budget_bytes`])
-//! and evicts the ones the list ranks last; [`DecodePool::workers`] says how many
-//! decoders the processor can spare. Nothing outside this module's tests calls
-//! them yet.
-
-// The module is not wired into `open_image` yet, so its items are unused outside the tests.
-#![allow(dead_code)]
+//! [`next_to_decode`] is pure: it turns where the user is and what is already
+//! decoded into the photos to decode, best first. [`DecodeStore`] holds the
+//! decodes within a byte budget ([`budget_bytes`]) and evicts the ones the list
+//! ranks last. [`DecodePool`] ties them together: it keeps the user's
+//! [`Position`] (from `attention/set`, and from every open), recomputes the list
+//! whenever the position changes and whenever a decode finishes, runs the
+//! entries on a few worker threads, stops the decodes that fell off the list
+//! (each has a `CancelFlag`) and hands the photo an open is waiting for to that
+//! open.
 
 use std::collections::{HashMap, HashSet};
 use std::ops::Deref;
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 
-use storylight_pipeline::Decoded;
+use storylight_bus::{Filter, Subscription};
+use storylight_metrics::Health;
+use storylight_pipeline::{CancelFlag, Cancelled, Decoded};
+use tokio::sync::oneshot;
+
+use crate::{applog, SUPERSEDED};
 
 /// A photo's key: its canonical path (`storylight_ingest::pathkey::canon`), so
 /// the same file is one entry however its path was spelled.
@@ -30,7 +36,7 @@ pub enum Screen {
 }
 
 /// Where the user is.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Position {
     pub screen: Screen,
     /// The Develop photo, or the drawer's focus.
@@ -41,15 +47,30 @@ pub struct Position {
     pub index: Option<usize>,
 }
 
+impl Position {
+    /// The position an open of `key` makes: Develop, on `key`, in the pile the
+    /// position already holds when that has it, else alone.
+    fn opened(&self, key: &PathKey) -> Position {
+        match self.sequence.iter().position(|k| k == key) {
+            Some(i) => Position {
+                screen: Screen::Develop,
+                current: Some(key.clone()),
+                sequence: self.sequence.clone(),
+                index: Some(i),
+            },
+            None => Position {
+                screen: Screen::Develop,
+                current: Some(key.clone()),
+                sequence: vec![key.clone()],
+                index: Some(0),
+            },
+        }
+    }
+}
+
 /// What is worth decoding next, best first.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct DecodeQueue(Vec<PathKey>);
-
-impl DecodeQueue {
-    pub fn into_vec(self) -> Vec<PathKey> {
-        self.0
-    }
-}
 
 impl Deref for DecodeQueue {
     type Target = [PathKey];
@@ -177,6 +198,7 @@ impl DecodeStore {
         self.entries.values().map(Decoded::bytes).sum()
     }
 
+    #[cfg(test)]
     pub fn len(&self) -> usize {
         self.entries.len()
     }
@@ -210,8 +232,359 @@ impl DecodeStore {
     }
 }
 
-/// The decoder workers: so far only how many there should be.
-pub struct DecodePool;
+/// The memory budget for the screen the user is on: [`budget_bytes`] while they
+/// step through photos (Develop, an open stack), nothing in the Library and on
+/// Home, where only the current photo stays (the store never evicts it).
+fn budget_for(screen: Screen, available: usize, held: usize) -> usize {
+    match screen {
+        Screen::Develop | Screen::Stack => budget_bytes(available, held),
+        Screen::Library | Screen::Home => 0,
+    }
+}
+
+/// What decoding one photo is taken to hold until a decode has been measured: a
+/// 45 MP raw's Bayer plane is ~93 MB, a 45 MP JPEG's pixels 180 MB.
+const GUESS_BYTES: usize = 100 << 20;
+
+/// What to plan with when the health monitor has not sampled memory yet.
+const UNSAMPLED_AVAILABLE: usize = 1 << 30;
+
+/// A photo a decoder takes: a raw or an image by its extension. A video in a
+/// pile is not one.
+fn is_photo(key: &PathKey) -> bool {
+    storylight_ingest::is_media_path(std::path::Path::new(key))
+}
+
+/// A raw decoded with the camera's matrix only because the profile index was not
+/// ready: not one to keep, the next decode may use another profile.
+fn is_provisional(d: &Decoded) -> bool {
+    matches!(d, Decoded::Raw(raw) if raw.is_provisional())
+}
+
+/// What a worker is asked to decode.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DecodeJob {
+    pub key: PathKey,
+    /// The colour profile to decode a raw with; `None` is the default. A decode
+    /// with a profile (a profile switch) is not kept: the store holds default
+    /// decodes only.
+    pub profile: Option<String>,
+    /// How the file is read (`Viewport::decode_raw`'s `mapped`): true for the
+    /// photo that is the position's current one as its worker starts it, false
+    /// for every other entry. Fixed when the worker starts the entry.
+    pub mapped: bool,
+    /// The entry is more than one photo from the current one, so the user is not
+    /// waiting for it yet: its worker runs one below normal priority.
+    pub below_normal: bool,
+}
+
+/// What an open gets back: the decode, and whether it was already held or being
+/// made when the open asked.
+pub struct Opened {
+    pub decoded: Decoded,
+    pub hit: bool,
+}
+
+type DecodeFn = dyn Fn(&DecodeJob, &CancelFlag) -> anyhow::Result<Decoded> + Send + Sync;
+
+/// An open waiting for a job's decode.
+struct Waiter {
+    reply: oneshot::Sender<Result<Opened, String>>,
+    hit: bool,
+}
+
+/// One decode: queued (`running` false) or on a worker.
+struct Job {
+    id: u64,
+    key: PathKey,
+    profile: Option<String>,
+    flag: CancelFlag,
+    running: bool,
+    /// A worker began it while it was not the current photo: decoded ahead of the
+    /// open that may now be waiting for it.
+    ahead: bool,
+    /// The open waiting for it. A job somebody waits for is never stopped.
+    waiters: Vec<Waiter>,
+}
+
+struct State {
+    pos: Position,
+    store: DecodeStore,
+    /// Running jobs first, then the queued ones in the order they are taken.
+    jobs: Vec<Job>,
+    next_id: u64,
+    /// The newest open's generation; an older one is already overtaken.
+    open_gen: u64,
+    /// Photos whose decode failed: not queued again until the user opens them or
+    /// they leave the pile.
+    failed: HashSet<PathKey>,
+    /// Photos decoded without being kept (provisional, evicted at once, or made
+    /// for an open with a profile): not queued again until the user moves.
+    unkept: HashSet<PathKey>,
+    /// What the last decode held, the estimate for the next.
+    last_bytes: Option<usize>,
+    /// Worker threads inside a decode, a cancelled one that has not stopped yet
+    /// included.
+    running: usize,
+    shutdown: bool,
+}
+
+impl State {
+    fn new() -> State {
+        State {
+            pos: Position { screen: Screen::Home, current: None, sequence: Vec::new(), index: None },
+            store: DecodeStore::new(),
+            jobs: Vec::new(),
+            next_id: 0,
+            open_gen: 0,
+            failed: HashSet::new(),
+            unkept: HashSet::new(),
+            last_bytes: None,
+            running: 0,
+            shutdown: false,
+        }
+    }
+
+    fn new_job(&mut self, key: PathKey, profile: Option<String>, waiters: Vec<Waiter>) -> Job {
+        self.next_id += 1;
+        Job { id: self.next_id, key, profile, flag: CancelFlag::default(), running: false, ahead: false, waiters }
+    }
+
+    /// The position changed: what was settled for the old one is open again.
+    fn moved(&mut self) {
+        self.unkept.clear();
+        let order: HashSet<&PathKey> = wanted_order(&self.pos).into_iter().collect();
+        self.failed.retain(|k| order.contains(k));
+    }
+
+    /// The list again, for the position and the store as they are now: the store
+    /// shrinks to the budget, every job that fell off the list is stopped (a queued
+    /// one is dropped, a running one gets its flag set and is forgotten, so it
+    /// publishes nothing), and the entries that are new are queued. Returns the
+    /// budget and the number of entries on the list.
+    fn recompute(&mut self, available: usize) -> (usize, usize) {
+        let budget = budget_for(self.pos.screen, available, self.store.bytes());
+        let evicted = self.store.recompute(&self.pos, budget);
+        self.unkept.extend(evicted);
+        let estimate = self.last_bytes.unwrap_or(GUESS_BYTES);
+        let queue = {
+            let (store, failed, unkept, jobs) = (&self.store, &self.failed, &self.unkept, &self.jobs);
+            // An open waiting for a decode with a profile is the photo's decode:
+            // nothing keeps it, and the next open of the photo asks for the profile
+            // again, so a default decode beside it would be wasted.
+            let profiled = |k: &PathKey| jobs.iter().any(|j| j.key == *k && j.profile.is_some() && !j.waiters.is_empty());
+            let settled = |k: &PathKey| {
+                store.bytes_of(k).or_else(|| {
+                    (failed.contains(k) || unkept.contains(k) || profiled(k) || !is_photo(k)).then_some(0)
+                })
+            };
+            next_to_decode(&self.pos, &settled, budget, &|_| estimate)
+        };
+        // The current photo heads the list whatever the budget, so its default
+        // decode is not dropped here, except when an open with a profile is
+        // waiting for its own decode of the photo (`profiled` above); a job an
+        // open is waiting for is never dropped.
+        let mut kept = Vec::with_capacity(self.jobs.len());
+        for job in std::mem::take(&mut self.jobs) {
+            let wanted = !job.waiters.is_empty() || (job.profile.is_none() && queue.contains(&job.key));
+            if wanted {
+                kept.push(job);
+            } else if job.running {
+                job.flag.set();
+            }
+        }
+        self.jobs = kept;
+        for key in queue.iter() {
+            if !self.jobs.iter().any(|j| j.profile.is_none() && j.key == *key) {
+                let job = self.new_job(key.clone(), None, Vec::new());
+                self.jobs.push(job);
+            }
+        }
+        let rank: HashMap<&PathKey, usize> = queue.iter().enumerate().map(|(i, k)| (k, i)).collect();
+        self.jobs.sort_by_key(|j| {
+            if j.running {
+                (0, 0)
+            } else if !j.waiters.is_empty() {
+                (1, 0)
+            } else {
+                (2, rank.get(&j.key).copied().unwrap_or(usize::MAX))
+            }
+        });
+        (budget, queue.len())
+    }
+
+    /// A newer open overtakes the older ones: they stop waiting.
+    fn release_waiters(&mut self) {
+        for job in &mut self.jobs {
+            for w in job.waiters.drain(..) {
+                let _ = w.reply.send(Err(SUPERSEDED.to_string()));
+            }
+        }
+    }
+
+    /// The next queued job for a worker, marked running, with how it is to be
+    /// decoded.
+    fn take(&mut self) -> Option<(DecodeJob, CancelFlag, u64)> {
+        let i = self.jobs.iter().position(|j| !j.running)?;
+        let (key, profile) = (self.jobs[i].key.clone(), self.jobs[i].profile.clone());
+        let is_current = self.pos.current.as_ref() == Some(&key);
+        let mapped = is_current;
+        // More than one photo from the current one in the pile.
+        let near = match (self.pos.index, self.pos.sequence.iter().position(|k| *k == key)) {
+            (Some(at), Some(of)) => at.abs_diff(of) <= 1,
+            _ => false,
+        };
+        let below_normal = !is_current && !near;
+        let job = &mut self.jobs[i];
+        job.running = true;
+        job.ahead = !is_current;
+        let taken = (DecodeJob { key, profile, mapped, below_normal }, job.flag.clone(), job.id);
+        self.running += 1;
+        Some(taken)
+    }
+
+    /// A job's decode ended and was not cancelled meanwhile: keep it, remember a
+    /// failure, and tell the opens waiting for it.
+    fn settle(&mut self, done: Job, outcome: std::thread::Result<anyhow::Result<Decoded>>) {
+        let result: Result<Decoded, String> = match outcome {
+            Ok(Ok(d)) => Ok(d),
+            // Cancelled without anyone cancelling it: nothing to keep or blame.
+            Ok(Err(e)) if e.downcast_ref::<Cancelled>().is_some() => Err(SUPERSEDED.to_string()),
+            Ok(Err(e)) => Err(format!("{e:#}")),
+            Err(_) => Err("the decoder crashed on this file".to_string()),
+        };
+        match &result {
+            Ok(d) => {
+                self.last_bytes = Some(d.bytes());
+                // The store holds default-profile decodes only: a decode with a
+                // profile is made for the open that asked and not kept, and the
+                // list does not make the default one after it.
+                if done.profile.is_none() && !is_provisional(d) {
+                    self.store.insert(done.key.clone(), d.clone());
+                } else {
+                    self.unkept.insert(done.key.clone());
+                }
+            }
+            Err(e) if e == SUPERSEDED => {}
+            Err(e) => {
+                applog::warn("open", &format!("decode of {} failed: {e}", applog::base(&done.key)));
+                if done.profile.is_none() {
+                    self.failed.insert(done.key.clone());
+                } else {
+                    self.unkept.insert(done.key.clone());
+                }
+            }
+        }
+        for w in done.waiters {
+            let _ = w.reply.send(result.clone().map(|decoded| Opened { decoded, hit: w.hit }));
+        }
+    }
+
+    /// One line for the log, written after every recompute (a move, an open, a
+    /// finished decode): what the list holds against the memory budget.
+    fn describe(&self, budget: usize, available: usize, wanted: usize) -> String {
+        const MB: usize = 1 << 20;
+        format!(
+            "wanted list: {wanted} to decode, {} decoding, {} MB held; budget {} MB of {} MB available",
+            self.jobs.iter().filter(|j| j.running).count(),
+            self.store.bytes() / MB,
+            budget / MB,
+            available / MB
+        )
+    }
+}
+
+struct Shared {
+    state: Mutex<State>,
+    wake: Condvar,
+    decode: Box<DecodeFn>,
+    workers: Box<dyn Fn() -> usize + Send + Sync>,
+    available_memory: Box<dyn Fn() -> usize + Send + Sync>,
+}
+
+impl Shared {
+    /// The state, whoever panicked while holding it. Never held across a decode
+    /// or an await.
+    fn lock(&self) -> MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// A worker thread: take the first queued job when the pool allows another
+    /// decode, decode it, publish it, and look again.
+    fn work(&self) {
+        loop {
+            // Read afresh each time a worker looks for work, so a busy processor
+            // lets the extra workers rest when they go idle.
+            let allowed = (self.workers)();
+            let taken = {
+                let mut st = self.lock();
+                if st.shutdown {
+                    return;
+                }
+                let taken = if st.running < allowed { st.take() } else { None };
+                if taken.is_none() {
+                    drop(self.wake.wait(st).unwrap_or_else(|e| e.into_inner()));
+                }
+                taken
+            };
+            let Some((job, flag, id)) = taken else { continue };
+            if job.below_normal {
+                storylight_pipeline::lower_current_thread_priority();
+            } else {
+                storylight_pipeline::restore_current_thread_priority();
+            }
+            let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| (self.decode)(&job, &flag)));
+            self.finish(&job, id, outcome);
+        }
+    }
+
+    /// A decode ended: publish it if its job is still wanted, then the list again
+    /// (the store may have grown, the queue shrunk).
+    fn finish(&self, job: &DecodeJob, id: u64, outcome: std::thread::Result<anyhow::Result<Decoded>>) {
+        let available = (self.available_memory)();
+        let mut st = self.lock();
+        st.running -= 1;
+        let cancelled = match st.jobs.iter().position(|j| j.id == id) {
+            Some(i) => {
+                let done = st.jobs.remove(i);
+                st.settle(done, outcome);
+                false
+            }
+            // Stopped while it ran: the work is dropped, nothing is published.
+            None => true,
+        };
+        let (budget, wanted) = st.recompute(available);
+        let line = st.describe(budget, available, wanted);
+        drop(st);
+        if cancelled {
+            applog::proc(&format!("decode {} cancelled", applog::base(&job.key)));
+        }
+        applog::proc(&line);
+        self.wake.notify_all();
+    }
+}
+
+/// Wakes the workers to stop when the last [`DecodePool`] handle is dropped.
+struct Handle {
+    shared: Arc<Shared>,
+}
+
+impl Drop for Handle {
+    fn drop(&mut self) {
+        self.shared.lock().shutdown = true;
+        self.shared.wake.notify_all();
+    }
+}
+
+/// The wanted list at work: the user's position, the store of decodes, and the
+/// worker threads that fill it. Cloning shares the pool.
+///
+/// Position changes ([`DecodePool::set_position`], [`DecodePool::open`]) and
+/// finished decodes each recompute the list. Entries that fell off it are
+/// cancelled, new ones queued, and up to [`DecodePool::workers`] threads decode
+/// them in list order, the current photo first.
+#[derive(Clone)]
+pub struct DecodePool(Arc<Handle>);
 
 impl DecodePool {
     /// The most decoders that run at once, however many cores there are.
@@ -226,6 +599,188 @@ impl DecodePool {
         let free = (cores as f32 / 4.0) * (processor_score.clamp(0.0, 4.0) / 4.0);
         (free.round() as usize).clamp(1, Self::MOST_WORKERS)
     }
+
+    /// Start the workers. `decode` makes one decode (it should look at its
+    /// `CancelFlag` and return `Err(Cancelled)` when it is set); `workers` says
+    /// how many may run at once and is asked whenever a worker looks for work;
+    /// `available_memory` is the memory the budget is planned from, asked
+    /// whenever the list is recomputed.
+    pub fn start(
+        decode: impl Fn(&DecodeJob, &CancelFlag) -> anyhow::Result<Decoded> + Send + Sync + 'static,
+        workers: impl Fn() -> usize + Send + Sync + 'static,
+        available_memory: impl Fn() -> usize + Send + Sync + 'static,
+    ) -> DecodePool {
+        let shared = Arc::new(Shared {
+            state: Mutex::new(State::new()),
+            wake: Condvar::new(),
+            decode: Box::new(decode),
+            workers: Box::new(workers),
+            available_memory: Box::new(available_memory),
+        });
+        for n in 0..Self::MOST_WORKERS {
+            let shared = shared.clone();
+            std::thread::Builder::new()
+                .name(format!("sl-decode-{n}"))
+                .spawn(move || shared.work())
+                .expect("spawn a decode worker");
+        }
+        DecodePool(Arc::new(Handle { shared }))
+    }
+
+    /// The user moved (`attention/set`): the list again for the new position.
+    pub fn set_position(&self, pos: Position) {
+        let shared = &self.0.shared;
+        let available = (shared.available_memory)();
+        let mut st = shared.lock();
+        if st.pos == pos {
+            return;
+        }
+        st.pos = pos;
+        st.moved();
+        let (budget, wanted) = st.recompute(available);
+        let line = st.describe(budget, available, wanted);
+        drop(st);
+        applog::proc(&line);
+        shared.wake.notify_all();
+    }
+
+    /// Open `key` (with `profile`, a profile switch, or `None` for the default):
+    /// the position becomes Develop on this photo, in the pile it already holds
+    /// when that has it (an open where the user already is does not move them);
+    /// the list is recomputed; and the returned receiver gets the photo's decode,
+    /// at once when the store has it. An open overtaken by a newer one (`gen` is
+    /// the open's generation, only ever rising) gets `SUPERSEDED` instead.
+    pub fn open(&self, key: &PathKey, profile: Option<String>, gen: u64) -> oneshot::Receiver<Result<Opened, String>> {
+        let (reply, rx) = oneshot::channel();
+        let shared = &self.0.shared;
+        let available = (shared.available_memory)();
+        let mut st = shared.lock();
+        // Opens reach here in the order they were asked for, or an older one is
+        // late (it waited for a blocking-pool thread): it is already overtaken.
+        if gen < st.open_gen {
+            let _ = reply.send(Err(SUPERSEDED.to_string()));
+            return rx;
+        }
+        st.open_gen = gen;
+        st.release_waiters(); // the older opens stop waiting
+        let opened = st.pos.opened(key);
+        if st.pos != opened {
+            st.pos = opened;
+            st.moved();
+        }
+        st.failed.remove(key);
+        let held = if profile.is_none() { st.store.get(key) } else { None };
+        match held {
+            Some(decoded) => {
+                let _ = reply.send(Ok(Opened { decoded, hit: true }));
+            }
+            None => {
+                match st.jobs.iter_mut().find(|j| j.key == *key && j.profile == profile) {
+                    Some(job) => {
+                        let hit = job.running && job.ahead && job.profile.is_none();
+                        job.waiters.push(Waiter { reply, hit });
+                    }
+                    None => {
+                        let job = st.new_job(key.clone(), profile, vec![Waiter { reply, hit: false }]);
+                        st.jobs.push(job);
+                    }
+                }
+            }
+        }
+        let (budget, wanted) = st.recompute(available);
+        let line = st.describe(budget, available, wanted);
+        drop(st);
+        applog::proc(&line);
+        shared.wake.notify_all();
+        rx
+    }
+
+    /// The keys the store holds, sorted.
+    #[cfg(test)]
+    fn stored(&self) -> Vec<PathKey> {
+        let st = self.0.shared.lock();
+        let mut keys: Vec<PathKey> = st.store.entries.keys().cloned().collect();
+        keys.sort();
+        keys
+    }
+
+    /// The decode the store holds for `key`.
+    #[cfg(test)]
+    fn held(&self, key: &PathKey) -> Option<Decoded> {
+        self.0.shared.lock().store.get(key)
+    }
+}
+
+/// The topic the UI reports its position on (`ui/library.js` `publishAttention`).
+pub const ATTENTION: &str = "attention/set";
+
+/// The position an `attention/set` payload names: `{ screen, current, sequence,
+/// index }` with the paths as the UI spells them. `None` for a payload that names
+/// no screen this module knows or whose sequence is not all paths.
+pub fn position_from(payload: &serde_json::Value) -> Option<Position> {
+    let screen = match payload.get("screen")?.as_str()? {
+        "develop" => Screen::Develop,
+        "stack" => Screen::Stack,
+        "library" => Screen::Library,
+        "home" => Screen::Home,
+        _ => return None,
+    };
+    let key = |v: &serde_json::Value| v.as_str().map(storylight_ingest::pathkey::canon);
+    let current = payload.get("current").and_then(key);
+    let sequence: Vec<PathKey> = match payload.get("sequence").and_then(|s| s.as_array()) {
+        Some(paths) => paths.iter().map(key).collect::<Option<_>>()?,
+        None => Vec::new(),
+    };
+    // `index` is where `current` sits in `sequence`; when the two disagree the
+    // photo is right, as it is the one the user is on.
+    let named = payload.get("index").and_then(|i| i.as_u64()).map(|i| i as usize);
+    let index = match &current {
+        Some(c) if named.map_or(true, |i| sequence.get(i) != Some(c)) => sequence.iter().position(|k| k == c),
+        _ => named,
+    };
+    Some(Position { screen, current, sequence, index })
+}
+
+/// Follow the UI's position: every `attention/set` is a [`DecodePool::set_position`].
+/// Keep the returned subscription alive for as long as it should.
+pub fn follow_attention(pool: &DecodePool) -> Subscription {
+    let pool = pool.clone();
+    storylight_bus::bus().subscribe(Filter::exact(ATTENTION), move |m| {
+        if let Some(pos) = position_from(&m.payload) {
+            pool.set_position(pos);
+        }
+    })
+}
+
+static SUBSCRIPTIONS: Mutex<Vec<Subscription>> = Mutex::new(Vec::new());
+
+/// The app's pool: workers as many as the processor can spare, a budget from the
+/// memory the health monitor last saw, following `attention/set` for the life of
+/// the process.
+pub fn init(decode: impl Fn(&DecodeJob, &CancelFlag) -> anyhow::Result<Decoded> + Send + Sync + 'static) -> DecodePool {
+    let pool = DecodePool::start(decode, workers_now, available_memory_now);
+    SUBSCRIPTIONS.lock().unwrap_or_else(|e| e.into_inner()).push(follow_attention(&pool));
+    pool
+}
+
+/// How many decoders to run now: the processor's last health score, with the
+/// cores.
+fn workers_now() -> usize {
+    let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
+    let score = crate::health::latest().and_then(|h| h.processor.score.points()).unwrap_or(4.0);
+    DecodePool::workers(cores, score)
+}
+
+/// The memory the budget is planned from: what the health monitor last saw
+/// available.
+fn available_memory_now() -> usize {
+    available_from(crate::health::latest().as_ref())
+}
+
+/// The bytes `health` says are available, or [`UNSAMPLED_AVAILABLE`] when there
+/// is no sample yet or the monitor could not read memory.
+fn available_from(health: Option<&Health>) -> usize {
+    health.filter(|h| h.memory.score.points().is_some()).map_or(UNSAMPLED_AVAILABLE, |h| h.available_memory as usize)
 }
 
 #[cfg(test)]
@@ -428,5 +983,631 @@ mod tests {
         for (cores, score, want) in table {
             assert_eq!(DecodePool::workers(cores, score), want, "{cores} cores at a processor score of {score}");
         }
+    }
+
+    /// The budget is planned from the available memory the health monitor saw,
+    /// and from a guess before it has sampled memory (no sample yet, or one that
+    /// could not read it): a 0 here would leave the store the open photo alone.
+    #[test]
+    fn the_budget_plans_from_the_memory_the_monitor_saw_and_from_a_guess_before_it_has() {
+        use storylight_metrics::{Metric, Score};
+        let metric = |kind: &'static str, score: Score| Metric { kind, score, detail: String::new() };
+        let health = |memory: Score, available_memory: u64| Health {
+            processor: metric("processor", Score::from_points(4.0)),
+            memory: metric("memory", memory),
+            storage: metric("storage", Score::from_points(4.0)),
+            gpu: metric("gpu", Score::Unknown),
+            available_memory,
+        };
+        assert_eq!(available_from(None), UNSAMPLED_AVAILABLE, "no sample yet");
+        assert_eq!(available_from(Some(&health(Score::Unknown, 0))), UNSAMPLED_AVAILABLE, "memory could not be read");
+        assert_eq!(available_from(Some(&health(Score::from_points(3.0), 5 << 30))), 5 << 30, "what the monitor saw");
+    }
+
+    // ---- the pool ----------------------------------------------------------
+
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
+    use std::time::{Duration, Instant};
+
+    /// The key of photo `i` in a test pile: a media extension, or the list leaves
+    /// it off (it is not a photo).
+    fn photo(i: usize) -> PathKey {
+        format!("p{i:02}.jpg")
+    }
+
+    /// The number in a pool test's key, `p08.jpg` as 8.
+    fn number(key: &str) -> usize {
+        key[1..3].parse().unwrap()
+    }
+
+    /// A Develop position on photo `index` of a pile of `n`.
+    fn develop(n: usize, index: usize) -> Position {
+        let sequence: Vec<PathKey> = (0..n).map(photo).collect();
+        Position { screen: Screen::Develop, current: Some(sequence[index].clone()), sequence, index: Some(index) }
+    }
+
+    /// Decrements a counter when dropped, panics included.
+    struct Leaving<'a>(&'a AtomicUsize);
+    impl Drop for Leaving<'_> {
+        fn drop(&mut self) {
+            self.0.fetch_sub(1, SeqCst);
+        }
+    }
+
+    /// The decoder a pool test injects. It records every decode it is asked for,
+    /// with the flag the pool gave it, holds each one until it is released, and
+    /// stops with `Cancelled` within a millisecond of its flag being set (the stop
+    /// point of a real decode).
+    #[derive(Default)]
+    struct Fake {
+        started: Mutex<Vec<(DecodeJob, CancelFlag)>>,
+        released: Mutex<HashSet<PathKey>>,
+        everything: AtomicBool,
+        fails: Mutex<HashSet<PathKey>>,
+        panics: Mutex<HashSet<PathKey>>,
+        /// Decodes that do not look at their flag until they are released, as one
+        /// inside rawler's mapped decompress does not.
+        stubborn: Mutex<HashSet<PathKey>>,
+        running: AtomicUsize,
+        most: AtomicUsize,
+        /// The OS priority of the thread each decode ran on, read inside it.
+        #[cfg(windows)]
+        priorities: Mutex<HashMap<PathKey, i32>>,
+    }
+
+    impl Fake {
+        fn decode(&self, job: &DecodeJob, flag: &CancelFlag) -> anyhow::Result<Decoded> {
+            #[cfg(windows)]
+            {
+                use windows::Win32::System::Threading::{GetCurrentThread, GetThreadPriority};
+                // SAFETY: GetCurrentThread is a pseudo-handle to the calling thread.
+                let priority = unsafe { GetThreadPriority(GetCurrentThread()) };
+                self.priorities.lock().unwrap().insert(job.key.clone(), priority);
+            }
+            self.started.lock().unwrap().push((job.clone(), flag.clone()));
+            let now = self.running.fetch_add(1, SeqCst) + 1;
+            self.most.fetch_max(now, SeqCst);
+            let _leaving = Leaving(&self.running);
+            loop {
+                if flag.is_set() && !self.stubborn.lock().unwrap().contains(&job.key) {
+                    return Err(Cancelled.into());
+                }
+                if self.everything.load(SeqCst) || self.released.lock().unwrap().contains(&job.key) {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            if self.panics.lock().unwrap().contains(&job.key) {
+                panic!("the decoder crashed on {}", job.key);
+            }
+            if self.fails.lock().unwrap().contains(&job.key) {
+                anyhow::bail!("bad file {}", job.key);
+            }
+            Ok(image(100))
+        }
+
+        fn release(&self, i: usize) {
+            self.released.lock().unwrap().insert(photo(i));
+        }
+
+        fn release_all(&self) {
+            self.everything.store(true, SeqCst);
+        }
+
+        /// Every decode photo `i` was started as.
+        fn starts_of(&self, i: usize) -> Vec<DecodeJob> {
+            let key = photo(i);
+            self.started.lock().unwrap().iter().filter(|(j, _)| j.key == key).map(|(j, _)| j.clone()).collect()
+        }
+
+        /// The flag of the latest decode of photo `i`.
+        fn flag_of(&self, i: usize) -> CancelFlag {
+            let key = photo(i);
+            let started = self.started.lock().unwrap();
+            started.iter().rev().find(|(j, _)| j.key == key).map(|(_, f)| f.clone()).expect("photo was started")
+        }
+
+        /// The OS priority photo `i`'s latest decode ran at.
+        #[cfg(windows)]
+        fn priority_of(&self, i: usize) -> i32 {
+            self.priorities.lock().unwrap()[&photo(i)]
+        }
+
+        /// The photos decodes were started for, once each, in order of number.
+        fn started(&self) -> Vec<usize> {
+            let mut all: Vec<usize> = self.started.lock().unwrap().iter().map(|(j, _)| number(&j.key)).collect();
+            all.sort();
+            all.dedup();
+            all
+        }
+    }
+
+    struct Harness {
+        fake: Arc<Fake>,
+        pool: DecodePool,
+        workers: Arc<AtomicUsize>,
+        memory: Arc<AtomicUsize>,
+    }
+
+    impl Drop for Harness {
+        /// Let every decode that is still held finish, so no thread outlives its test.
+        fn drop(&mut self) {
+            self.fake.release_all();
+        }
+    }
+
+    /// A pool of `workers` over a [`Fake`], with the memory for `entries` decodes
+    /// at the pool's first guess of their size.
+    fn harness(workers: usize, entries: usize) -> Harness {
+        let fake = Arc::new(Fake::default());
+        let workers = Arc::new(AtomicUsize::new(workers));
+        let memory = Arc::new(AtomicUsize::new(entries * GUESS_BYTES * 5 / 2));
+        let pool = DecodePool::start(
+            {
+                let fake = fake.clone();
+                move |job, flag| fake.decode(job, flag)
+            },
+            {
+                let workers = workers.clone();
+                move || workers.load(SeqCst)
+            },
+            {
+                let memory = memory.clone();
+                move || memory.load(SeqCst)
+            },
+        );
+        Harness { fake, pool, workers, memory }
+    }
+
+    fn wait_for(what: &str, mut ready: impl FnMut() -> bool) {
+        let t = Instant::now();
+        while !ready() {
+            assert!(t.elapsed() < Duration::from_secs(5), "timed out waiting for {what}");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+
+    /// Long enough for something wrong to have happened.
+    fn settle() {
+        std::thread::sleep(Duration::from_millis(80));
+    }
+
+    type Answer = Result<Opened, String>;
+
+    /// The open's answer if it has one, `None` while it waits.
+    fn poll(rx: &mut oneshot::Receiver<Answer>) -> Option<Answer> {
+        match rx.try_recv() {
+            Ok(answer) => Some(answer),
+            Err(oneshot::error::TryRecvError::Empty) => None,
+            Err(oneshot::error::TryRecvError::Closed) => panic!("an open's reply was dropped without an answer"),
+        }
+    }
+
+    fn answer(mut rx: oneshot::Receiver<Answer>) -> Answer {
+        let t = Instant::now();
+        loop {
+            if let Some(a) = poll(&mut rx) {
+                return a;
+            }
+            assert!(t.elapsed() < Duration::from_secs(5), "timed out waiting for an open's answer");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+
+    /// Plan test 4. Three workers hold the first three entries of the list at 4,
+    /// {4, 5, 3}. The list at 8 holds eleven, [8, 9, 7, 10, 6, 11, 12, 5, 13, 14,
+    /// 4]: 5 and 4 are still on it, 3 is not. The decode of 3 is told to stop and
+    /// publishes nothing, the worker it frees takes the current photo, and the ones
+    /// that are still on the list are not touched. With no room at all only the
+    /// current photo stays on the list, and the budget does not cancel it.
+    #[test]
+    fn recomputing_the_queue_cancels_in_flight_decodes_that_fell_off_it() {
+        let h = harness(3, 11);
+        h.pool.set_position(develop(20, 4));
+        wait_for("the first three decodes to start", || h.fake.started() == [3, 4, 5]);
+        let (f3, f4, f5) = (h.fake.flag_of(3), h.fake.flag_of(4), h.fake.flag_of(5));
+
+        h.pool.set_position(develop(20, 8));
+        wait_for("the decode that fell off the list to be told to stop", || f3.is_set());
+        settle();
+        assert!(!f4.is_set() && !f5.is_set(), "4 and 5 are still on the list: not cancelled");
+        wait_for("the freed worker to take the current photo", || h.fake.started().contains(&8));
+        assert!(h.pool.stored().is_empty(), "a cancelled decode publishes nothing: {:?}", h.pool.stored());
+        let f8 = h.fake.flag_of(8);
+
+        h.memory.store(0, SeqCst);
+        h.pool.set_position(develop(20, 5)); // room for nothing: [5], which was in flight as a neighbour
+        wait_for("everything but the current photo to be told to stop", || f4.is_set() && f8.is_set());
+        settle();
+        assert!(!f5.is_set(), "the current photo is never cancelled, whatever the budget");
+    }
+
+    /// Plan test 11. A photo that moved or was removed is no longer in the sequence:
+    /// its decode is cancelled like any other that fell off the list, while the
+    /// photos that are still in the pile go on.
+    #[test]
+    fn a_moved_photo_leaves_the_list_and_its_decode_is_cancelled() {
+        let h = harness(3, 20);
+        h.pool.set_position(develop(20, 4));
+        wait_for("the first three decodes to start", || h.fake.started() == [3, 4, 5]);
+        let (f3, f4, f5) = (h.fake.flag_of(3), h.fake.flag_of(4), h.fake.flag_of(5));
+
+        let mut without_5 = develop(20, 4);
+        without_5.sequence.retain(|k| *k != photo(5));
+        h.pool.set_position(without_5);
+        wait_for("the moved photo's decode to be told to stop", || f5.is_set());
+        settle();
+        assert!(!f3.is_set() && !f4.is_set(), "the photos still in the pile are not cancelled");
+        wait_for("the freed worker to take the next photo of the pile", || h.fake.started().contains(&6));
+    }
+
+    /// Plan test 13, the worker's half. The worker fixes how the file is read when
+    /// it starts the entry: the mapped read for the photo that is current then,
+    /// the chunked one for every other. The user moving on does not restart or
+    /// change either.
+    #[test]
+    fn a_worker_starts_current_on_the_mapped_read_and_every_other_entry_on_the_chunked_one() {
+        let h = harness(3, 20);
+        h.pool.set_position(develop(20, 5));
+        wait_for("the first three decodes to start", || h.fake.started() == [4, 5, 6]);
+        for i in 4..=6 {
+            let starts = h.fake.starts_of(i);
+            assert_eq!(starts.len(), 1, "photo {i} is started once");
+            assert_eq!(starts[0].mapped, i == 5, "photo {i}: only the current photo is read mapped");
+        }
+
+        h.pool.set_position(develop(20, 6)); // 5 is now behind, 6 is now current
+        settle();
+        assert_eq!(h.fake.starts_of(5).len(), 1, "5 is still wanted: it goes on, it is not started again");
+        assert!(h.fake.starts_of(5)[0].mapped, "...on the read it started with");
+        assert_eq!(h.fake.starts_of(6).len(), 1);
+        assert!(!h.fake.starts_of(6)[0].mapped, "6 began as a neighbour: it keeps the chunked read");
+    }
+
+    /// Plan test 3.3. Entries more than one photo from the current one are decoded
+    /// one priority below normal: the user is not waiting for them yet.
+    #[test]
+    fn entries_beyond_one_photo_either_side_run_below_normal() {
+        let h = harness(3, 20);
+        h.pool.set_position(develop(20, 5));
+        wait_for("the first three decodes to start", || h.fake.started() == [4, 5, 6]);
+        h.fake.release(4); // the worker it frees takes the next on the list, 7
+        wait_for("7 to start", || h.fake.started().contains(&7));
+        h.fake.release(6); // and the next, 3
+        wait_for("3 to start", || h.fake.started().contains(&3));
+        for (i, below) in [(5, false), (6, false), (4, false), (7, true), (3, true)] {
+            assert_eq!(h.fake.starts_of(i)[0].below_normal, below, "photo {i}");
+        }
+    }
+
+    /// The same rule as the OS sees it, from inside the decode: one worker takes
+    /// the list in order, so the thread is lowered for 7 and 3 and is back at
+    /// normal when it takes the current photo after them.
+    #[cfg(windows)]
+    #[test]
+    fn a_worker_runs_far_entries_below_normal_and_the_current_photo_at_normal_after_them() {
+        use windows::Win32::System::Threading::{THREAD_PRIORITY_BELOW_NORMAL, THREAD_PRIORITY_NORMAL};
+        let (normal, below) = (THREAD_PRIORITY_NORMAL.0, THREAD_PRIORITY_BELOW_NORMAL.0);
+        let h = harness(1, 20);
+        h.pool.set_position(develop(20, 5));
+        for (i, want) in [(5, normal), (6, normal), (4, normal), (7, below), (3, below)] {
+            wait_for("the entry to start", || h.fake.started().contains(&i));
+            assert_eq!(h.fake.priority_of(i), want, "photo {i}");
+            if i != 3 {
+                h.fake.release(i);
+            }
+        }
+        h.pool.set_position(develop(20, 15)); // the user jumps while the worker is on 3
+        h.fake.release(3);
+        wait_for("the current photo to start", || h.fake.started().contains(&15));
+        assert_eq!(h.fake.priority_of(15), normal, "the thread is back at normal for the photo the user waits for");
+    }
+
+    /// At most the pool's count of decodes run at once, and the count is asked
+    /// again when a worker goes idle.
+    #[test]
+    fn only_as_many_decodes_run_at_once_as_the_pool_allows() {
+        let h = harness(2, 20);
+        h.pool.set_position(develop(20, 8));
+        wait_for("two decodes to start", || h.fake.started().len() >= 2);
+        settle();
+        assert_eq!(h.fake.started().len(), 2, "many are listed, two may run");
+
+        h.workers.store(3, SeqCst);
+        h.fake.release(8);
+        wait_for("the pool to run three at once", || h.fake.started().len() == 4);
+        settle();
+        assert_eq!(h.fake.started().len(), 4, "one finished, three run");
+        assert!(h.fake.most.load(SeqCst) <= 3);
+    }
+
+    /// Plan test 8, the open's half: it waits for the current photo only. The
+    /// neighbours go on decoding behind it, and the open is answered as soon as
+    /// its own photo is made.
+    #[test]
+    fn an_open_awaits_only_the_current_photo() {
+        let h = harness(3, 20);
+        h.pool.set_position(develop(10, 4));
+        wait_for("the current photo and its neighbours to start", || h.fake.started() == [3, 4, 5]);
+        let mut rx = h.pool.open(&photo(4), None, 1);
+        settle();
+        assert!(poll(&mut rx).is_none(), "nothing is made yet");
+        h.fake.release(4);
+        let opened = answer(rx).ok().expect("the open is answered");
+        assert!(!opened.hit, "it was decoded for this open");
+        assert_eq!(h.pool.stored(), [photo(4)], "the neighbours are still decoding: only the current photo is made");
+    }
+
+    /// A photo the store holds opens at once, however busy the workers are, and a
+    /// newer open ends the wait of an older one at once.
+    #[test]
+    fn a_stored_photo_opens_at_once_and_a_newer_open_ends_the_older_ones_wait() {
+        let h = harness(1, 20);
+        h.pool.set_position(develop(10, 4));
+        wait_for("the current photo to start", || h.fake.started().contains(&4));
+        let opening = h.pool.open(&photo(4), None, 1);
+        h.fake.release(4);
+        let first = answer(opening).ok().expect("the first open");
+        assert!(!first.hit, "it was the current photo when its worker began it");
+        wait_for("the only worker to take a neighbour", || h.fake.started().contains(&5));
+
+        let mut slow = h.pool.open(&photo(9), None, 2); // waits for the busy worker
+        settle();
+        assert!(poll(&mut slow).is_none());
+        let again = h.pool.open(&photo(4), None, 3);
+        let hit = answer(again).ok().expect("a store hit");
+        assert!(hit.hit, "it came from the store");
+        assert_eq!(poll(&mut slow).expect("answered at once").err().as_deref(), Some(SUPERSEDED), "overtaken");
+    }
+
+    /// Plan test 8, the overtaking half (the #507 cases): a held arrow key makes a
+    /// string of opens; every one but the newest says superseded at once, and the
+    /// ones that never began never decode.
+    #[test]
+    fn an_open_overtaken_before_its_photo_arrives_says_superseded_and_never_decodes() {
+        let h = harness(1, 20);
+        h.fake.stubborn.lock().unwrap().insert(photo(0)); // it runs on, flag or no flag
+        let x = h.pool.open(&photo(0), None, 1); // the only worker is busy with it
+        wait_for("the worker to start it", || h.fake.started() == [0]);
+        let overtaken: Vec<_> = (1..=3).map(|i| h.pool.open(&photo(i), None, 1 + i as u64)).collect();
+        let newest = h.pool.open(&photo(4), None, 5);
+        for rx in std::iter::once(x).chain(overtaken) {
+            assert_eq!(answer(rx).err().as_deref(), Some(SUPERSEDED), "overtaken");
+        }
+        h.fake.release_all();
+        answer(newest).ok().expect("the newest open is answered");
+        assert_eq!(h.fake.started(), [0, 4], "1, 2 and 3 never began; 0 had, and was stopped");
+        assert!(h.fake.flag_of(0).is_set());
+
+        // An open older than the newest one is turned away at once.
+        let late = h.pool.open(&photo(7), None, 3);
+        assert_eq!(answer(late).err().as_deref(), Some(SUPERSEDED));
+        settle();
+        assert!(!h.fake.started().contains(&7));
+    }
+
+    /// A, B, A: the first open of A is overtaken, the last one is answered.
+    #[test]
+    fn a_b_a_answers_only_the_last_open() {
+        let h = harness(1, 20);
+        let a1 = h.pool.open(&photo(1), None, 1);
+        wait_for("A to start", || h.fake.started() == [1]);
+        let b = h.pool.open(&photo(2), None, 2);
+        let a2 = h.pool.open(&photo(1), None, 3);
+        assert_eq!(answer(a1).err().as_deref(), Some(SUPERSEDED));
+        assert_eq!(answer(b).err().as_deref(), Some(SUPERSEDED));
+        h.fake.release_all();
+        answer(a2).ok().expect("the last open of A is answered");
+    }
+
+    /// A decode that fails fails its open and is not tried again while it stays in
+    /// the pile; opening it is asking for it, and tries it again.
+    #[test]
+    fn a_file_that_fails_is_not_tried_again_until_it_is_opened() {
+        let h = harness(1, 20);
+        h.fake.fails.lock().unwrap().insert(photo(5));
+        h.fake.release_all();
+        h.pool.set_position(develop(10, 4));
+        wait_for("the pile to be decoded", || h.pool.stored().len() == 9);
+        settle();
+        assert_eq!(h.fake.starts_of(5).len(), 1, "5 failed: it is not decoded again");
+
+        let err = answer(h.pool.open(&photo(5), None, 1)).err().expect("the open of a bad file fails");
+        assert!(err.contains("bad file"), "{err}");
+        assert_eq!(h.fake.starts_of(5).len(), 2, "...but asking for it tries it again");
+    }
+
+    /// A decoder that panics fails that open only: the worker goes on to the next.
+    #[test]
+    fn a_decoder_that_panics_fails_its_open_and_the_worker_goes_on() {
+        let h = harness(1, 20);
+        h.fake.panics.lock().unwrap().insert(photo(0));
+        h.fake.release_all();
+        let err = answer(h.pool.open(&photo(0), None, 1)).err().expect("the open fails");
+        assert!(err.contains("crashed"), "{err}");
+        answer(h.pool.open(&photo(1), None, 2)).ok().expect("the next photo opens");
+    }
+
+    /// A profile switch is a decode the store never holds: it goes through a
+    /// worker like any other, and the default decode the store has stays.
+    #[test]
+    fn a_profile_switch_is_decoded_and_not_kept() {
+        let h = harness(1, 20);
+        h.fake.release_all();
+        h.pool.set_position(develop(1, 0));
+        wait_for("the photo to be stored", || h.pool.stored() == [photo(0)]);
+        let kept = h.pool.held(&photo(0)).expect("stored");
+
+        let switched = answer(h.pool.open(&photo(0), Some("Camera Standard".into()), 1)).ok().expect("the switch");
+        assert!(!switched.hit);
+        assert_eq!(h.fake.starts_of(0).last().unwrap().profile.as_deref(), Some("Camera Standard"));
+        settle();
+        let (Decoded::Image(before), Decoded::Image(after)) = (kept, h.pool.held(&photo(0)).unwrap()) else { panic!() };
+        assert!(Arc::ptr_eq(&before, &after), "the store still holds the default-profile decode");
+    }
+
+    /// An open with a profile (a remembered one, or one just chosen) on a photo
+    /// the store lacks decodes it once, with the profile: the list does not start
+    /// a default decode of the same photo beside it, nor after it. Nothing keeps
+    /// the profile's decode, and the next open of the photo carries the profile
+    /// again, so a default decode would be 93 MB and a core spent for nothing.
+    #[test]
+    fn a_profile_open_of_a_photo_the_store_lacks_decodes_it_once() {
+        let h = harness(3, 20); // workers to spare for a second decode of the photo
+        let rx = h.pool.open(&photo(0), Some("Camera Standard".into()), 1);
+        wait_for("the open's decode to start", || h.fake.started() == [0]);
+        settle();
+        assert_eq!(h.fake.starts_of(0).len(), 1, "no default decode of the photo beside the profile's");
+        h.fake.release(0);
+        assert!(!answer(rx).ok().expect("the open").hit);
+        settle();
+        let starts = h.fake.starts_of(0);
+        assert_eq!(starts.len(), 1, "...nor after it: {starts:?}");
+        assert_eq!(starts[0].profile.as_deref(), Some("Camera Standard"));
+        assert!(h.pool.stored().is_empty(), "the profile's decode is not kept, and no default one is made");
+
+        h.fake.release_all();
+        h.fake.fails.lock().unwrap().insert(photo(1));
+        let err = answer(h.pool.open(&photo(1), Some("Camera Standard".into()), 2)).err().expect("the open fails");
+        assert!(err.contains("bad file"), "{err}");
+        settle();
+        assert_eq!(h.fake.starts_of(1).len(), 1, "a profile decode that fails is not followed by a default one");
+    }
+
+    /// The UI reports the position before it opens, so by the time an open with a
+    /// profile arrives the worker has begun the default decode of the same photo:
+    /// the open stops it, and its own decode is the one that runs.
+    #[test]
+    fn a_profile_open_stops_the_default_decode_the_position_began_of_the_same_photo() {
+        let h = harness(2, 20);
+        h.pool.set_position(develop(1, 0));
+        wait_for("the default decode to start", || h.fake.started() == [0]);
+        let default = h.fake.flag_of(0);
+        let rx = h.pool.open(&photo(0), Some("Camera Standard".into()), 1);
+        wait_for("the open's own decode to start", || h.fake.starts_of(0).len() == 2);
+        assert!(default.is_set(), "the default decode of the same photo is told to stop");
+        h.fake.release(0);
+        assert!(!answer(rx).ok().expect("the open").hit);
+        settle();
+        let starts = h.fake.starts_of(0);
+        assert_eq!(starts.len(), 2, "the default decode and the profile's, and no default one after: {starts:?}");
+        assert_eq!((starts[0].profile.as_deref(), starts[1].profile.as_deref()), (None, Some("Camera Standard")));
+        assert!(h.pool.stored().is_empty(), "the profile's decode is not kept");
+    }
+
+    /// An open where the user already is does not move them: what was settled for
+    /// the position (a decode evicted to the budget) stays settled, and is not
+    /// queued again because the user clicked the photo they are on.
+    #[test]
+    fn an_open_where_the_user_already_is_does_not_queue_what_was_evicted_again() {
+        let h = harness(3, 20);
+        h.fake.release_all();
+        let plenty = h.memory.load(SeqCst);
+        h.pool.set_position(develop(3, 1));
+        wait_for("the pile to be decoded", || h.pool.stored().len() == 3);
+
+        h.memory.store(0, SeqCst);
+        assert!(answer(h.pool.open(&photo(1), None, 1)).ok().expect("a store hit").hit);
+        assert_eq!(h.pool.stored(), [photo(1)], "the budget shrank to 40% of what was held: the neighbours went");
+
+        h.memory.store(plenty, SeqCst);
+        assert!(answer(h.pool.open(&photo(1), None, 2)).ok().expect("a store hit").hit);
+        settle();
+        assert_eq!(h.pool.stored(), [photo(1)], "the user did not move: the evicted neighbours are not decoded again");
+    }
+
+    /// Leaving Develop (a position that is not Develop) drops the budget to the
+    /// current photo: everything else is freed, the photo stays.
+    #[test]
+    fn leaving_develop_frees_all_but_the_current_photo() {
+        let h = harness(3, 20);
+        h.fake.release_all();
+        h.pool.set_position(develop(10, 4));
+        wait_for("the pile to be decoded", || h.pool.stored().len() == 10);
+        h.pool.set_position(Position { screen: Screen::Home, current: Some(photo(4)), sequence: vec![], index: None });
+        assert_eq!(h.pool.stored(), [photo(4)]);
+        settle();
+        assert_eq!(h.pool.stored(), [photo(4)], "and nothing is decoded ahead of Home");
+    }
+
+    /// A decode the store evicts to its budget is not queued again on the next
+    /// recompute: its size was guessed low, and decoding it only to evict it again
+    /// would go on for as long as the user stays. It is a candidate again once the
+    /// user moves.
+    #[test]
+    fn an_entry_evicted_to_the_budget_is_not_queued_again_until_the_user_moves() {
+        let queued = |st: &State| {
+            let mut keys: Vec<usize> = st.jobs.iter().map(|j| number(&j.key)).collect();
+            keys.sort();
+            keys
+        };
+        let mut st = State::new();
+        st.pos = develop(10, 4);
+        for i in [4, 5, 3, 6] {
+            st.store.insert(photo(i), image(100));
+        }
+        st.last_bytes = Some(10); // every photo not yet decoded is taken to cost 10 bytes
+        st.recompute(250); // budget 260 for the 400 held: 6, then 3, the farthest, go
+        assert_eq!(st.store.bytes(), 200);
+        assert_eq!(queued(&st), [0, 1, 2, 7, 8, 9], "3 and 6 would fit again by the estimate, but were just evicted");
+        st.moved();
+        st.recompute(250);
+        assert_eq!(queued(&st), [0, 1, 2, 3, 6, 7, 8, 9], "once the user moves they are candidates again");
+    }
+
+    /// A video in the pile has nothing to decode ahead: the list leaves it off.
+    #[test]
+    fn a_video_in_the_pile_is_left_off_the_list() {
+        let h = harness(3, 20);
+        h.fake.release_all();
+        let sequence: Vec<PathKey> = [photo(0), photo(1), "clip.mp4".to_string(), photo(3)].into();
+        h.pool.set_position(Position { screen: Screen::Develop, current: Some(photo(1)), sequence, index: Some(1) });
+        wait_for("the photos to be decoded", || h.pool.stored().len() >= 3);
+        settle();
+        assert!(h.fake.started.lock().unwrap().iter().all(|(j, _)| j.key != "clip.mp4"), "the video was never decoded");
+    }
+
+    /// The payload the UI sends names a position, with the paths in their key form;
+    /// one that names no screen, or whose sequence is not paths, names none.
+    #[test]
+    fn an_attention_message_names_a_position() {
+        use serde_json::json;
+        let pos = position_from(&json!({
+            "screen": "develop",
+            "current": "E:\\Photos\\B.CR3",
+            "sequence": ["E:\\Photos\\A.CR3", "E:\\Photos\\B.CR3", "E:/Photos/C.CR3"],
+            "index": 1,
+        }))
+        .expect("a Develop position");
+        assert_eq!(pos.screen, Screen::Develop);
+        assert_eq!(pos.current.as_deref(), Some("e:/photos/b.cr3"));
+        assert_eq!(pos.sequence, ["e:/photos/a.cr3", "e:/photos/b.cr3", "e:/photos/c.cr3"]);
+        assert_eq!(pos.index, Some(1));
+
+        let wrong_index = position_from(&json!({
+            "screen": "develop", "current": "e:/photos/b.cr3", "sequence": ["e:/photos/a.cr3", "e:/photos/b.cr3"], "index": 0,
+        }))
+        .unwrap();
+        assert_eq!(wrong_index.index, Some(1), "the index follows the current photo");
+
+        let away = position_from(&json!({ "screen": "home", "current": null, "sequence": [], "index": null })).unwrap();
+        assert_eq!((away.screen, away.current, away.sequence.len(), away.index), (Screen::Home, None, 0, None));
+
+        assert!(position_from(&json!({ "screen": "nowhere", "current": null, "sequence": [] })).is_none());
+        assert!(position_from(&json!({ "current": "a.cr3" })).is_none(), "no screen");
+        assert!(position_from(&json!({ "screen": "develop", "current": "a.cr3", "sequence": [1, 2] })).is_none());
+    }
+
+    /// The subscriber turns the UI's `attention/set` into the pool's position.
+    #[test]
+    fn the_attention_subscriber_moves_the_pool() {
+        let h = harness(1, 20);
+        let _following = follow_attention(&h.pool);
+        let sequence: Vec<PathKey> = (0..6).map(photo).collect();
+        storylight_bus::bus().publish(storylight_bus::Message::frontend(
+            ATTENTION,
+            serde_json::json!({ "screen": "develop", "current": photo(4), "sequence": sequence, "index": 4 }),
+        ));
+        wait_for("the current photo to be decoded", || h.fake.started().contains(&4));
     }
 }

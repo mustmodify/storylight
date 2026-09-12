@@ -27,9 +27,9 @@ Two traps, both learned the hard way and worth not re-learning:
    present a blank frame first, the *previous* photo sits on screen during the
    load. `open_image` clears, presents, then decodes — unless `open_preview`
    (#128) already painted the camera's embedded preview (~250 ms), which then
-   stays up as the loading visual. A prefetched frame (`prefetch_decode`, the
-   decode-ahead cache for a frame's neighbours, raw or not) skips the decode
-   entirely. Non-raws (JPEG/TIFF/PNG) decode to pixels (`decode_rgb_image`, off
+   stays up as the loading visual. A frame the wanted list has already decoded
+   (@app/src-tauri/src/decodes.rs: the open photo's neighbours, raw or not)
+   skips the decode entirely. Non-raws (JPEG/TIFF/PNG) decode to pixels (`decode_rgb_image`, off
    the render thread like a raw's decode) and `load_decoded_image` puts them into
    the same working texture, converted to linear light on the GPU
    (@app/src-tauri/src/main.rs `open_preview`/`open_image`).
@@ -265,8 +265,8 @@ which is also what "Camera neutral" asks for by name. The default never waits
 for the startup scan of every profile: before the index is ready it reads the
 camera's Adobe Standard directly from where Adobe installs it
 (`dcp::adobe_standard_direct`), and if even that fails the photo renders with
-the camera's matrix and that decode is marked provisional, so the decode-ahead
-cache doesn't keep it. A DCP carries a tungsten and a daylight calibration;
+the camera's matrix and that decode is marked provisional, so the decode
+store doesn't keep it. A DCP carries a tungsten and a daylight calibration;
 `ColorProfile::from_dcp_for_light` blends the two (matrices and hue/saturation
 maps, linear in mireds) for the shot's light from `color::daylight_weight`, as
 the DNG spec does.
