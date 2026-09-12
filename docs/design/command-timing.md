@@ -1,6 +1,8 @@
 # Command timing: when a command started, where its time went, in dev mode
 
-**Status:** v1.0 (2026-09-12), planner, for the Code Reviewer, then a builder.
+**Status:** v1.2 (2026-09-12; JW's follow-ups: every stage records a start
+and an end stamp in one format, hops are the gaps between stages, plain wall
+clock, negative gaps ignored), planner, for the Code Reviewer, then a builder.
 Todo #554 (JW item 94b). JW's words: "add this to messaging, modified if you
 think appropriate with your three-numbers idea: the datetime (or unix
 timestamp with fractional seconds) when the command was initiated, either in
@@ -8,24 +10,33 @@ the UI or elsewhere. A post-operation process should store op times for
 analysis in dev mode. Dev mode shows graphs of this data and median, 95% and
 100% ranges." The three numbers (Code Reviewer, for `pile.set`): how long the
 receiver waited for the catalog's writer, how long the change itself took, how
-long reading the result back took. **Names are JW's**: every new public name
-below is a candidate, numbered in §8.
+long reading the result back took. JW's follow-ups (relayed verbatim,
+2026-09-12): "Instead of a time for each stage, I would think we wanted the
+same timestamp format for consistency. And so you could tell okay, this
+stage ended here, and that means the next"; "stage x ended and timinig for
+stage x+1 started (or the hop to it)"; "Let's ignore negative times .... that's
+not a scenario I think we should even handle unless it's just the same amount
+of code." **Names are JW's**: every new public name below is a candidate,
+numbered in §8.
 
 ## 1. In plain English
 
 Every command that goes over the bus gets a birth time, stamped by whoever
-started it (the UI on the key or the drop, an MCP tool, a test). As it moves,
-each side notes when it reached a milestone: picked up by the receiver, got
-the catalog's writer, finished the change, read the result back, replied; and
-in the UI, reply received and screen repainted. In dev mode a small
-background thread writes one row per command into its own little database
-(not the photo catalog). The `<dev>` tab then shows, per command, a graph of
-the times and the median, 95th percentile and worst case, with the stages
-side by side, so a slow `pile.set` during an import says *where* it was
-slow: waiting for the writer, doing the change, or painting.
+started it (the UI on the key or the drop, an MCP tool, a test). Each stage it
+passes through writes down when it started and when it ended, all in the
+same format: unix seconds with fractions. Nothing stores a duration. When the
+data is looked at, a stage's time is its end minus its start, and the time
+*between* two stages (the bus transit, the inbox wait, the thread handoff)
+is the next stage's start minus this stage's end: the hop. In dev mode a small
+background thread writes the stamps into a little database of their own
+(not the photo catalog). The `<dev>` tab shows, per command, the stages and
+the hops side by side with median, 95th percentile and worst case, and
+graphs over time, so a slow `pile.set` during an import says *where* it was
+slow: waiting for the writer, doing the change, in transit, or painting.
 
-The first use is JW importing a big folder and dragging piles. The writer-wait
-column decides how urgent #45 (batched background catalog writes) is.
+The first use is JW importing a big folder and dragging piles. The
+writer-wait stage decides how urgent #45 (batched background catalog writes)
+is.
 
 ## 2. What exists today
 
@@ -41,7 +52,14 @@ column decides how urgent #45 (batched background catalog writes) is.
 
 ## 3. Design
 
-### 3.1 The stamp: `initiated_at` on every request
+### 3.1 The stamp format, and the first stamp
+
+**One format everywhere: unix seconds as `f64`, with fractions**, from the
+plain wall clock. Rust: `SystemTime::now().duration_since(UNIX_EPOCH).as_secs_f64()`;
+the UI: `(performance.timeOrigin + performance.now()) / 1000` (microsecond
+resolution; `Date.now()` is milliseconds). No monotonic anchoring, no
+handling of a gap that comes out negative (JW): the analysis shows what the
+stamps say.
 
 `Message` gains one optional field, serialized when present:
 
@@ -52,100 +70,122 @@ column decides how urgent #45 (batched background catalog writes) is.
 pub initiated_at: Option<f64>,
 ```
 
-- `ui/bus.js` `request()` sets it: `(performance.timeOrigin + performance.now()) / 1000`
-  (microsecond resolution; `Date.now()` is milliseconds). A caller that knows
-  the command began earlier than the request (a drag that ends in a drop)
-  passes its own start: `Bus.request(topic, payload, { initiated })`, the
-  time it captured on `dragstart`/`keydown`.
+- `ui/bus.js` `request()` sets it. A caller that knows the command began
+  earlier than the request (a drag that ends in a drop) passes its own
+  start: `Bus.request(topic, payload, { initiated })`, the time it captured
+  on `dragstart`/`keydown`.
 - `bus_bridge::bus_request` copies it onto the `Message`.
 - `Bus::request` fills it in when the sender left it empty (MCP, tests, Rust
   callers), so every request has one.
-- It is wall-clock and only lines the two processes up; **durations inside
-  one process use `Instant`** (monotonic), never two wall-clock stamps.
 
-### 3.2 The stages, and who measures them
+### 3.2 Stages and hops: a start and an end stamp per stage
 
-Each row is one request. Milliseconds, `NULL` when a stage did not apply.
+Each stage records **two stamps, its start and its end**, in the format
+above. The hop between stage x and stage x+1 is `start(x+1) − end(x)`; the
+stage's own time is `end(x) − start(x)`. Both are computed at analysis time
+(§3.5), never stored. `NULL` when a stage did not happen.
 
-| Stage | Measured by | How |
-|---|---|---|
-| `queued_ms` | the bus | the inbox channel carries `(Message, Instant)`; the receiver thread takes `enqueued.elapsed()` when it pulls the request |
-| `writer_wait_ms` | the catalog | `Catalog::writer()` times `self.conn.lock()` and adds it to a thread-local `catalog::timing` tally (sum, since one command may take the lock more than once) |
-| `apply_ms` | `execute` | after #526 B6: the `Op` apply transaction; before B6: the whole `run` minus writer wait (one number, labelled as such) |
-| `readback_ms` | `execute` | after B6: building the reply and facts (the pile snaps a `pile.set` returns); before B6: `NULL` |
-| `handler_ms` | the bus | `t0.elapsed()` as today |
-| `replied_ms` | the bus | `now_epoch - initiated_at` when the reply is delivered: the end-to-end time as the backend sees it |
-| `ui_received_ms` | `ui/bus.js` `settle()` | `now - initiated` for the request's own `/done` or `/failed` |
-| `ui_painted_ms` | the screen that sent it | the first `requestAnimationFrame` after it handled the fact whose `by` is this id (today: after the reply it awaited, for `pile.set`); `Bus.timing.painted(id)` records it |
-| `ok` | the bus | `done` or `failed` |
-| `size` | the command | an integer the handler may report (`ctx.size(n)`): photos flagged, pile members moved; so a graph can tell 3 photos from 300 |
+| Stage (in order) | Start stamp | End stamp | Who writes them |
+|---|---|---|---|
+| **initiate** | `initiated_at`: the key press, drop, tool call or test began it | `sent_at`: the request was handed to the bus (UI: `invoke("bus_request")` called; Rust: `Bus::request` entered) | the sender |
+| *hop: bus transit and inbox wait* | | | |
+| **receive** | `received_at`: the receiver thread pulled it from its inbox | `prepared_at`: parsed, `enabled` checked, about to run | the bus (`received_at`), `execute` (`prepared_at`) |
+| **writer wait** | `writer_requested_at`: `Catalog::writer()` called the first time | `writer_at`: the lock acquired | the catalog (thread-local slot while a command is open) |
+| **apply** | `writer_at` (shared: the change starts the moment the lock is held) | `applied_at`: the transaction committed (after #526 B6: the `Op` apply; before B6: `run` returned, and read back is `NULL`) | `execute` |
+| **read back** | `readback_started_at` | `readback_at`: the reply and facts are built (the pile snaps a `pile.set` returns) | `execute` |
+| **reply** | `handled_at`: the handler returned to the bus | `replied_at`: the `<topic>/done` or `/failed` reply delivered | the bus |
+| *hop: bridge to the UI* | | | |
+| **ui receive** | `ui_received_at`: `settle()` saw the request's own reply | `ui_handled_at`: the screen's handler for the reply or the fact returned | `ui/bus.js`, the screen |
+| **ui paint** | `ui_paint_started_at`: the `requestAnimationFrame` callback ran | `ui_painted_at`: the frame after it (`requestAnimationFrame` twice, the second fires once the first frame is on screen) | the screen that sent it, via `Bus.timing.painted(id)` |
 
-The three numbers JW asked about are `writer_wait_ms`, `apply_ms` and
-`readback_ms`. The thread-local tally in the catalog crate keeps `catalog`
-free of any dependency on the bus or the app: `execute` calls
-`catalog::timing::begin()` before `run` and `catalog::timing::take()` after,
-and gets `{ writer_wait, writer_held }` back. Nothing is measured when no
-tally is open (background chores on other threads pay one thread-local read).
+Plus per request: `ok` (`done` or `failed`) and `size`, an integer the
+handler may report (`ctx.size(n)`: photos flagged, pile members moved) so a
+graph can tell 3 photos from 300.
+
+Reading a row left to right tells the story JW asked for: this stage ended
+here, the next started there, and the gap between them is the hop. The three
+numbers are the stages **writer wait**, **apply** and **read back**. The
+thread-local slot in the catalog crate keeps `catalog` free of any dependency
+on the bus or the app: `execute` calls `catalog::timing::begin()` before
+`run` and `catalog::timing::take()` after, and gets
+`{ writer_requested_at, writer_at }` (the first acquisition) back. Nothing is
+recorded when no slot is open (background chores on other threads pay one
+thread-local read).
 
 ### 3.3 The collector: off the hot path
 
 Only in dev mode (`DevSettings.dev_mode`; an `AtomicBool` the collector reads
 per message, flipped when Settings save). The bus publishes a small fact per
-finished request with the backend stages (topic candidate N3), and the UI
-publishes one with its two (N4). A subscriber on each pushes into an
+finished request with the backend stamps (topic candidate N3), and the UI
+publishes one with its stamps (N4). A subscriber on each pushes into an
 `mpsc` channel and returns; a `storylight-timing` thread merges the two by
 message id (a 60 s window; a row missing its UI half is written without it)
-and inserts in batches of up to 100 rows or every 2 s. The dispatcher thread
-and the receiver threads do no I/O for this. Off dev mode nothing is
+and inserts in batches of up to 100 requests or every 2 s. The dispatcher
+thread and the receiver threads do no I/O for this. Off dev mode nothing is
 published and the thread sleeps.
 
 ### 3.4 The store: its own file, shown in the `<dev>` tab
 
-`%LOCALAPPDATA%\Storylight\timings.sqlite` (name N2), one table (N5):
+`%LOCALAPPDATA%\Storylight\timings.sqlite` (name N2), two tables (N5):
 
 ```sql
-CREATE TABLE command_times (
+CREATE TABLE commands (
   id TEXT PRIMARY KEY,         -- the message id
   command TEXT NOT NULL,       -- photo.flag.set, pile.set, ...
   origin TEXT NOT NULL,        -- frontend | mcp | test | backend
-  initiated_at REAL NOT NULL,  -- unix seconds
-  queued_ms REAL, writer_wait_ms REAL, apply_ms REAL, readback_ms REAL,
-  handler_ms REAL, replied_ms REAL, ui_received_ms REAL, ui_painted_ms REAL,
-  ok INTEGER NOT NULL, size INTEGER
+  initiated_at REAL NOT NULL,  -- unix seconds, f64 (repeated here for the index)
+  ok INTEGER NOT NULL,
+  size INTEGER
 );
-CREATE INDEX command_times_by_command ON command_times(command, initiated_at);
+CREATE TABLE stamps (
+  id TEXT NOT NULL REFERENCES commands(id),
+  stage TEXT NOT NULL,         -- initiate | receive | writer_wait | apply | readback | reply | ui_receive | ui_paint
+  seq INTEGER NOT NULL,        -- the stage's place in the order above, so hops pair up
+  started_at REAL,             -- same format as initiated_at
+  ended_at REAL,
+  PRIMARY KEY (id, stage)
+);
+CREATE INDEX commands_by_command ON commands(command, initiated_at);
 ```
 
-Why not the dev store (`.git/storylight-dev.sqlite`): that file lives in the
-repo checkout the exe was built from and holds hand-written coordination rows
-(todos, claims, leases) that the Claude sessions edit; timing rows arrive by
-the thousand per import and belong to the machine, not the checkout. Why not
-the catalog: JW's rule (#554). Nothing is sacred: no migration, the file can
-be deleted any time; a "Clear timings" button in the tab does it.
+One row per stage, start and end, in the one format: a new stage later is a
+new `stage` value, not a schema change. Why not the dev store
+(`.git/storylight-dev.sqlite`): that file lives in the repo checkout the exe
+was built from and holds hand-written coordination rows (todos, claims,
+leases) that the Claude sessions edit; timing rows arrive by the thousand per
+import and belong to the machine, not the checkout. Why not the catalog:
+JW's rule (#554). Nothing is sacred: no migration, the file can be deleted
+any time; a "Clear timings" button in the tab does it.
 
-Retention: rows older than 30 days are deleted at app start (one `DELETE`).
+Retention: requests older than 30 days are deleted at app start.
 
-### 3.5 The `<dev>` tab: graphs, median, p95, max
+### 3.5 The `<dev>` tab: stages and hops, median, p95, max, graphs
 
 A new section (label N6) in `ui/devboard.js`, fed by one Tauri command
-`dev_timings { command, since, stage }` (N7) that returns, computed in Rust
-(`crates/devtools`? no: a `timing` module in the app, since the store is the
-app's), for the chosen command and window:
+`dev_timings { command, since, span }` (N7) that returns, computed in Rust (a
+`timing` module in the app; the store is the app's), for the chosen command
+and window:
 
-- **the table**: per stage (end-to-end `ui_painted` or `replied`, `queued`,
-  `writer_wait`, `apply`, `readback`, `ui_received`→`ui_painted`): count,
-  median, p95, max, in ms. Percentiles by sorting the column (nearest-rank);
-  at the sizes involved (≤ 100 k rows) that is instant.
-- **the timeline**: x = `initiated_at`, y = the chosen stage's ms, one dot
-  per row, failures red; a canvas, drawn like `develop.js`'s histogram (no
+- **the table**: one line per **stage** (`ended_at − started_at`) and one per
+  **hop** (`started_at(seq+1) − ended_at(seq)`), in order, plus **end to end**
+  (`ui_paint.ended_at − initiate.started_at`, or `reply.ended_at − …` when the
+  UI half is missing): count, median, p95, max, in ms. Percentiles by sorting
+  the column (nearest-rank); at the sizes involved (≤ 100 k requests) that is
+  instant. A negative gap is shown as it is (JW).
+- **the timeline**: x = `initiated_at`, y = the chosen span's ms, one dot per
+  request, failures red; a canvas, drawn like `develop.js`'s histogram (no
   chart library; `drawHistogram` is the precedent).
-- **the distribution**: a histogram of the chosen stage, log-spaced buckets
+- **the distribution**: a histogram of the chosen span, log-spaced buckets
   (1, 2, 5, 10, 20, 50, 100, … ms), with the median, p95 and max marked.
+- **the stacked view**: for the last N requests, one horizontal bar each,
+  segments coloured by stage and hop in order, so the eye sees where the time
+  goes without reading numbers.
 - controls: command (a select of the ids seen), window (last hour, today,
-  7 days, all), stage; a "Clear timings" button; an "Export CSV" that writes
-  the window's rows next to the store (for a Claude session to read).
+  7 days, all), span (a stage, a hop, or end to end); "Clear timings";
+  "Export CSV" (the window's requests, one line per request with every stamp
+  as a column, next to the store, for a Claude session to read).
 
-The tab rule in `docs/app.md` holds: the table is new dev data, so it is
+The tab rule in `docs/app.md` holds: the tables are new dev data, so they are
 shown; the dev checks in ui-smoke get one row for the section.
 
 ### 3.6 What is deliberately not here
@@ -157,55 +197,59 @@ shown; the dev checks in ui-smoke get one row for the section.
   stores, it does not judge.
 - No per-stage stamps inside render or decode: those have their own perf
   lines and are not commands.
+- No clock anchoring, no negative-gap handling (JW).
+- JW's later idea on #554 (queues named by response-time budget) is a
+  separate topic once these numbers exist.
 
 ## 4. Files
 
 | File | Change |
 |---|---|
-| `crates/bus/src/lib.rs` | `Message.initiated_at`; inbox carries `(Message, Instant)`; the receiver loop publishes the backend timing fact (N3) with `queued_ms`, `handler_ms`, `replied_ms`, `ok`, plus the stage values the handler left in a per-request slot; `Bus::request` fills a missing `initiated_at` |
-| `crates/catalog/src/timing.rs` (new) | thread-local tally: `begin()`, `take() -> Tally { writer_wait_ms, writer_held_ms }`; `Catalog::writer()` adds to it when open |
-| `app/src-tauri/src/commands/mod.rs` | `execute` opens the tally, times apply / read-back (B6 split), reports `size`; passes the numbers to the bus's per-request slot |
-| `app/src-tauri/src/bus_bridge.rs` | `bus_request` carries `initiated_at` |
-| `app/src-tauri/src/timing.rs` (new) | the collector thread, the store, `dev_timings` and `dev_timings_clear`/`dev_timings_export` commands, retention |
+| `crates/bus/src/lib.rs` | `Message.initiated_at`; `bus::clock::now() -> f64` (wall clock, one helper so every stamp is made the same way); `Bus::request` stamps `sent_at` and fills a missing `initiated_at`; the receiver loop stamps `received_at`, `handled_at`, `replied_at` and publishes the backend timing fact (N3) with every stamp the handler left in a per-request slot, plus `ok` |
+| `crates/catalog/src/timing.rs` (new) | thread-local slot: `begin()`, `take() -> Option<(f64, f64)>` (`writer_requested_at`, `writer_at` of the first acquisition); `Catalog::writer()` stamps it when a slot is open; its own two-line wall-clock helper rather than a dependency on bus |
+| `app/src-tauri/src/commands/mod.rs` | `execute` stamps `prepared_at`, opens the slot, stamps `applied_at`, `readback_started_at`, `readback_at` (B6 split), reports `size`; passes the stamps to the bus's per-request slot |
+| `app/src-tauri/src/bus_bridge.rs` | `bus_request` carries `initiated_at` and `sent_at` |
+| `app/src-tauri/src/timing.rs` (new) | the collector thread, the store, `dev_timings`, `dev_timings_clear`, `dev_timings_export` commands, retention |
 | `app/src-tauri/src/devtools.rs`, `main.rs` | dev-mode flag into the collector's `AtomicBool`; register commands; start the thread |
-| `ui/bus.js` | `request(topic, payload, { initiated })`; `settle()` publishes the UI timing fact (N4) with `ui_received_ms`; `Bus.timing.painted(id)` adds `ui_painted_ms` on the next frame |
+| `ui/bus.js` | `request(topic, payload, { initiated })` stamps `initiated_at`/`sent_at`; `settle()` stamps `ui_received_at` and, after the pending handler returns, `ui_handled_at`; `Bus.timing.painted(id)` stamps `ui_paint_started_at`/`ui_painted_at` over two frames and publishes the UI timing fact (N4) |
 | `ui/library.js`, `ui/develop.js` | call `Bus.timing.painted(id)` after the repaint that answers a request they sent (pile drag, flag, develop.set) |
-| `ui/devboard.js`, `ui/index.html` | the section (N6): table, timeline, distribution, controls |
+| `ui/devboard.js`, `ui/index.html` | the section (N6): table, timeline, distribution, stacked view, controls |
 | `tools/ui-smoke/checks.js` | the dev-tab row for the section; `request` carries `initiated_at` |
-| `docs/app.md`, `docs/async.md` | "Developer mode" gains the timings section and the store's path; the messaging doc gains `initiated_at` |
+| `docs/app.md`, `docs/async.md` | "Developer mode" gains the timings section and the store's path; the messaging doc gains `initiated_at` and the stage/hop vocabulary |
 
 ## 5. Tests (fail first)
 
 1. `a_request_carries_the_initiators_stamp_and_gets_one_if_it_had_none` (bus).
-2. `the_receiver_reports_queued_handler_and_replied_times_per_request` (bus; a handler that sleeps 20 ms gives `handler_ms ≥ 20`, `queued_ms ≥ 0`, `replied_ms ≥ handler_ms`).
-3. `writer_wait_is_the_time_spent_waiting_for_the_lock_not_holding_it` (catalog; one thread holds the writer 50 ms, another measures ≥ 50 wait and a small held time).
-4. `execute_splits_apply_from_readback_after_b6` (app; a `Run::Ops` command with a slow `facts()` shows it in `readback_ms`, not `apply_ms`).
-5. `the_collector_writes_one_row_per_request_and_merges_the_ui_half_by_id` (app; two facts, one row; the UI half arriving first or second).
+2. `the_bus_stamps_received_handled_and_replied_per_request` (bus; a handler that sleeps 20 ms: `handled_at − received_at ≥ 0.020`, every stamp in the one format, `replied_at` present on `done` and on `failed`).
+3. `writer_wait_is_from_the_first_request_to_the_first_acquisition` (catalog; one thread holds the writer 50 ms, another's `writer_at − writer_requested_at ≥ 0.050`; a command that takes the lock twice reports the first pair only).
+4. `execute_stamps_applied_before_readback_after_b6` (app; a `Run::Ops` command with a slow `facts()` puts the time between `readback_started_at` and `readback_at`, not before `applied_at`).
+5. `the_collector_writes_one_commands_row_and_one_stamps_row_per_stage_and_merges_the_ui_half_by_id` (app; two facts, one request, eight stage rows at most; the UI half arriving first or second).
 6. `off_dev_mode_nothing_is_published_or_written`.
-7. `dev_timings_returns_count_median_p95_max_per_stage` (known rows → known numbers; nearest-rank p95 of 20 rows is the 19th).
-8. `rows_older_than_thirty_days_go_at_startup`.
-9. ui-smoke: `the dev tab shows the timings section with a table, a timeline and a distribution`; `a flag press records ui_painted after ui_received`.
+7. `dev_timings_returns_count_median_p95_max_per_stage_hop_and_end_to_end` (known stamps → known gaps; nearest-rank p95 of 20 rows is the 19th; a hop is `start(seq+1) − end(seq)`; a negative gap is returned as it is).
+8. `requests_older_than_thirty_days_go_at_startup`.
+9. ui-smoke: `the dev tab shows the timings section with a table, a timeline, a distribution and the stacked bars`; `a flag press records ui_paint after ui_receive`.
 
 ## 6. Order of work
 
-**T1 (1 day): stamp, stages, collector, store.** Bus field and inbox
-`Instant`; the catalog tally; `execute` numbers (apply/read-back split lands
-with or after B6: if B6 is not on main yet, `apply_ms` is the whole run and
-`readback_ms` NULL, and B6's builder fills the split); collector thread and
-store; tests 1–6, 8. Verify with the app: press P, flag rows appear in the
-file (`sqlite3 timings.sqlite 'select * from command_times'`).
+**T1 (1 day): stamp, stages, collector, store.** Bus field and the clock
+helper; the catalog slot; `execute` stamps (the applied/read-back split lands
+with or after B6: if B6 is not on main yet, `applied_at` is when `run`
+returned and the read-back stage is NULL, and B6's builder fills the split);
+collector thread and store; tests 1–6, 8. Verify with the app: press P, rows
+appear in the file (`sqlite3 timings.sqlite 'select * from stamps'`).
 
-**T2 (½ day): the UI half.** `initiated_at` from `request()`, `settle()`
-publishes, `painted(id)` from the pile drag and the flag paint; test 9's
-second check.
+**T2 (½ day): the UI half.** `initiated_at`/`sent_at` from `request()`,
+`settle()` stamps, `painted(id)` from the pile drag and the flag paint; test
+9's second check.
 
 **T3 (1 day): the `<dev>` tab.** `dev_timings`, the section, canvas graphs,
 clear and export; tests 7, 9.
 
 Then JW's measurement: import a big folder, drag piles, open the tab on
-`pile.set`. If `writer_wait_ms` dominates, #45's batching (per-photo-
-scheduling.md Phase B, `CatalogSink`, ≤ 200 rows / 500 ms) is next; if
-`apply_ms` or `ui_painted` does, the fix is elsewhere and #45 can wait.
+`pile.set`. If the **writer wait** stage dominates, #45's batching
+(per-photo-scheduling.md Phase B, `CatalogSink`, ≤ 200 rows / 500 ms) is
+next; if **apply**, a hop, or **ui paint** does, the fix is elsewhere and #45
+can wait.
 
 ## 7. Order against #45 (the Code Reviewer asked)
 
@@ -222,7 +266,9 @@ wins that need no decision).
 - **N2** the store file: `timings.sqlite` | `command-times.sqlite` | `op-times.sqlite`. [timings.sqlite]
 - **N3** the backend timing fact topic: `command.timed` | `command.timing` | `timing.command`. [command.timed; a fact, past tense, per §3.5a of the commands plan]
 - **N4** the UI's half: `command.painted` | `ui.painted` | `command.timed.ui`. [command.painted]
-- **N5** the table: `command_times` | `op_times` | `timings`. [command_times]
-- **N6** the `<dev>` tab section label: "Timings" | "Command times" | "Op times". [Timings]
+- **N5** the tables: `commands` + `stamps` | `command_times` + `stage_stamps` | `ops` + `op_stamps`. [commands + stamps]
+- **N6** the `<dev>` tab section label: "Timings" | "Command times" | "Stages and hops". [Timings]
 - **N7** the Tauri command: `dev_timings` | `dev_command_times` | `timing_list`. [dev_timings; matches `dev_overview`]
 - **N8** the JS hook: `Bus.timing.painted(id)` | `Bus.painted(id)` | `Bus.mark(id, "painted")`. [Bus.timing.painted]
+- **N9** the stage names as stored: `initiate, receive, writer_wait, apply, readback, reply, ui_receive, ui_paint` | the same with `wait_writer` and `read_back` | numbered `s1..s8` with a legend. [the first]
+- **N10** the words in the tab: "stage" and "hop" | "step" and "gap" | "phase" and "transit". [stage and hop, JW's "hop"]
