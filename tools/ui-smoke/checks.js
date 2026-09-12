@@ -2616,6 +2616,26 @@
       await new Promise((r) => setTimeout(r, 60));
       ok("a refused reorder goes back to the old order", keys() === "a,b", keys());
       window.__SL_BUS_FAIL = saved.fail;
+      // Two drops in a row. The first one's fact arrives while the second is
+      // still painted and unsaved: reading the catalog now would show the first
+      // order again for a moment. A fact caused by this screen's own request
+      // that is still in flight is not reloaded from.
+      groupings = list;
+      const G3 = G("c", "c.cr3", "u-c");
+      const list3 = [list[0], list[1], G3];
+      const orders = () => window.__SL_CALLS.filter((c) => c.cmd === "bus_request" && c.args.topic === "pile.order.set");
+      const opens = () => window.__SL_CALLS.filter((c) => c.cmd === "library_open").length;
+      const o0 = orders().length;
+      reorderTo([list3[1], list3[0], list3[2]]); // drop A
+      reorderTo([list3[2], list3[1], list3[0]]); // drop B, before A has settled
+      const [idA, idB] = orders().slice(o0).map((c) => c.args.id);
+      const n = opens();
+      window.__SL_EMIT("bus://message", { topic: "pile.changed", origin: "backend", payload: { path: openCollection.path, by: idA, cause: "order", uuids: [] } });
+      await new Promise((r) => setTimeout(r, 5));
+      ok("the fact of this screen's own drop does not reload while it is in flight", !!idA && !!idB && opens() === n, `${opens() - n} reloads`);
+      window.__SL_EMIT("bus://message", { topic: "pile.changed", origin: "backend", payload: { path: openCollection.path, by: "someone-else", cause: "order", uuids: [] } });
+      await new Promise((r) => setTimeout(r, 40));
+      ok("...but another sender's order change still does", opens() === n + 1, `${opens() - n} reloads`);
       openCollection = saved.coll; groupings = saved.g; scanActive = saved.scan;
     } catch (e) {
       results.push({ name: "failed reorder (threw)", pass: false, detail: String((e && e.stack) || e) });

@@ -654,6 +654,19 @@ function reconcileMidScan(local, persisted) {
 // While one of ours is in flight, its own pile.changed fact is ignored — the
 // reply already carries the state and the caller renders it.
 let pileRequestsInFlight = 0;
+// Ids of this screen's own requests whose reply has not arrived. A fact whose
+// `by` is one of them was caused by this screen, which has already painted it;
+// reading the catalog for it could show an older state of a later, unsaved
+// change (two quick drops: A's fact arrives while B is painted but not yet
+// committed). The fact is published before the reply, so the id is still here.
+const ownPileRequests = new Set();
+function sendOwnPileRequest(topic, payload) {
+  const p = Bus.request(topic, payload);
+  ownPileRequests.add(p.id);
+  const forget = () => ownPileRequests.delete(p.id);
+  p.then(forget, forget);
+  return p;
+}
 async function pileRequest({ path, uuid = null, images = null }) {
   pileRequestsInFlight++;
   try {
@@ -681,6 +694,7 @@ let lastPileFact = { by: null, path: null };
 async function onPileFact(p) {
   if (!p || !openCollection || !samePath(p.path, openCollection.path)) return;
   if ((p.cause === "update" || p.cause === "order") && pileRequestsInFlight > 0) return;
+  if (p.by && ownPileRequests.has(p.by)) return;
   if (p.by && p.by === lastPileFact.by && samePath(p.path, lastPileFact.path)) return;
   lastPileFact = { by: p.by || null, path: p.path };
   try {
@@ -818,7 +832,7 @@ async function reorderTo(next) {
 /// the screen has moved on since.
 function sendOrder(path, list, prev) {
   const order = list.map(orderElement).filter(Boolean);
-  Bus.request("pile.order.set", { path, order, actor: "user" }).catch((e) => {
+  sendOwnPileRequest("pile.order.set", { path, order, actor: "user" }).catch((e) => {
     if (prev && openCollection && samePath(openCollection.path, path) && groupings === list) {
       groupings = prev;
       groupingsCache.set(path, prev);
