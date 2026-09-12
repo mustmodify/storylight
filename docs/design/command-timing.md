@@ -1,8 +1,10 @@
 # Command timing: when a command started, where its time went, in dev mode
 
-**Status:** v1.2 (2026-09-12; JW's follow-ups: every stage records a start
-and an end stamp in one format, hops are the gaps between stages, plain wall
-clock, negative gaps ignored), planner, for the Code Reviewer, then a builder.
+**Status:** v1.3 (2026-09-12; review: `initiated_at` is the drop or key
+press, never a drag's start; B6 is landed, so the apply/read-back split is
+there to stamp. v1.2: JW's follow-ups: every stage records a start and an end
+stamp in one format, hops are the gaps between stages, plain wall clock,
+negative gaps ignored), planner, for the Code Reviewer, then a builder.
 Todo #554 (JW item 94b). JW's words: "add this to messaging, modified if you
 think appropriate with your three-numbers idea: the datetime (or unix
 timestamp with fractional seconds) when the command was initiated, either in
@@ -70,10 +72,13 @@ stamps say.
 pub initiated_at: Option<f64>,
 ```
 
-- `ui/bus.js` `request()` sets it. A caller that knows the command began
-  earlier than the request (a drag that ends in a drop) passes its own
-  start: `Bus.request(topic, payload, { initiated })`, the time it captured
-  on `dragstart`/`keydown`.
+- `ui/bus.js` `request()` sets it. A caller whose command was decided a
+  little before the request (the `keydown` handler, the `drop` handler) may
+  pass that moment: `Bus.request(topic, payload, { initiated })`. **Never
+  `dragstart`** (review): a drag lasts as long as the hand holds it, and
+  stamping there would measure the user, not the app, and swamp every
+  median. The command is decided at the drop or the key press; that is
+  where it begins.
 - `bus_bridge::bus_request` copies it onto the `Message`.
 - `Bus::request` fills it in when the sender left it empty (MCP, tests, Rust
   callers), so every request has one.
@@ -87,12 +92,12 @@ stage's own time is `end(x) − start(x)`. Both are computed at analysis time
 
 | Stage (in order) | Start stamp | End stamp | Who writes them |
 |---|---|---|---|
-| **initiate** | `initiated_at`: the key press, drop, tool call or test began it | `sent_at`: the request was handed to the bus (UI: `invoke("bus_request")` called; Rust: `Bus::request` entered) | the sender |
+| **initiate** | `initiated_at`: the key press, the drop, the tool call or the test began it (not a drag's start, §3.1) | `sent_at`: the request was handed to the bus (UI: `invoke("bus_request")` called; Rust: `Bus::request` entered) | the sender |
 | *hop: bus transit and inbox wait* | | | |
 | **receive** | `received_at`: the receiver thread pulled it from its inbox | `prepared_at`: parsed, `enabled` checked, about to run | the bus (`received_at`), `execute` (`prepared_at`) |
 | **writer wait** | `writer_requested_at`: `Catalog::writer()` called the first time | `writer_at`: the lock acquired | the catalog (thread-local slot while a command is open) |
-| **apply** | `writer_at` (shared: the change starts the moment the lock is held) | `applied_at`: the transaction committed (after #526 B6: the `Op` apply; before B6: `run` returned, and read back is `NULL`) | `execute` |
-| **read back** | `readback_started_at` | `readback_at`: the reply and facts are built (the pile snaps a `pile.set` returns) | `execute` |
+| **apply** | `writer_at` (shared: the change starts the moment the lock is held) | `applied_at`: the transaction committed (`execute`'s `apply_change`, #526 B6, landed 306baf3) | `execute` |
+| **read back** | `readback_started_at`: `reply()` entered | `readback_at`: the reply and facts are built (the pile snaps a `pile.set` returns) | `execute` |
 | **reply** | `handled_at`: the handler returned to the bus | `replied_at`: the `<topic>/done` or `/failed` reply delivered | the bus |
 | *hop: bridge to the UI* | | | |
 | **ui receive** | `ui_received_at`: `settle()` saw the request's own reply | `ui_handled_at`: the screen's handler for the reply or the fact returned | `ui/bus.js`, the screen |
@@ -232,9 +237,8 @@ shown; the dev checks in ui-smoke get one row for the section.
 ## 6. Order of work
 
 **T1 (1 day): stamp, stages, collector, store.** Bus field and the clock
-helper; the catalog slot; `execute` stamps (the applied/read-back split lands
-with or after B6: if B6 is not on main yet, `applied_at` is when `run`
-returned and the read-back stage is NULL, and B6's builder fills the split);
+helper; the catalog slot; `execute` stamps around B6's two halves
+(`apply_change`, the transaction, then `reply()`; B6 is on main at 306baf3);
 collector thread and store; tests 1–6, 8. Verify with the app: press P, rows
 appear in the file (`sqlite3 timings.sqlite 'select * from stamps'`).
 
