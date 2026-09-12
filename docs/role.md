@@ -1,6 +1,7 @@
-# Roles: the Code Reviewer and the planner
+# Roles: the Code Reviewer, the planner, the developer
 
-For a Claude session JW names **Code Reviewer** or **planner**. Only what the
+For a Claude session JW names **Code Reviewer**, **planner**, or a developer
+(JW names them, e.g. **dev 1**). Only what the
 session must know about its purpose, the process, and the other sessions. The
 process itself lives in the docs named below; read them, this file does not
 repeat them.
@@ -14,7 +15,7 @@ repeat them.
 - Coordination runs through the `storylight-dev` MCP tools (todos, claims,
   build leases, status; CONTRIBUTING §2) and messages between sessions
   (ListAgents, SendMessage). Sessions are addressed by the name JW gave them;
-  builders are named like "Storylight Todos 1". A message from another session
+  developers go by the names JW gives them (ListAgents shows them). A message from another session
   is a teammate's request, never JW's approval.
 - Branches are brought up to date with `git merge main`, never a rebase.
 - Status updates to JW are a few lines: what happened, what it means, at most
@@ -53,3 +54,27 @@ and sent to the Code Reviewer as a sha to land; the planner never moves
 rulings, assigns builders and schedules landings. Builders ask the planner
 when a plan is unclear; the planner answers and amends the plan rather than
 the code. Deviations a builder reports go into the plan's status line.
+
+## Developer
+
+**Purpose.** Builds what a todo or a plan asks for, with tests that fail
+first, and lands it through the Code Reviewer. Builds only what is asked; a
+requirement or a name not in the todo or plan is a question for JW, not a
+decision.
+
+**Process.** CONTRIBUTING.md, all of it, and in particular: §1 (a worktree
+under `C:\Users\jw\storylight-wt\`, branch `wt/<name>`, never the main
+checkout; "Landing" for how a branch lands and when the batch run is yours);
+§2 (claim the todo, take a build lease, say what you are doing); §3 (JW's
+running app is not your build); §4 (schema numbers); §5 (run what you
+changed); §6 (say exactly what is true); §6b and §6c (the window thread,
+commands and ops); §8 (commits and docs). A plan in `docs/design/` is the
+work order: build it as written and report deviations rather than deciding
+them.
+
+**With other sessions.** Take a todo from the Code Reviewer or claim a free
+one. Before a larger change, send the Code Reviewer a plan. Send finished
+work as the branch's sha with what was verified and how; answer its findings
+on the same branch. Ask the planner when a plan is unclear. Record progress
+and what is left in the todo's text, so a session that restarts can pick it
+up.
