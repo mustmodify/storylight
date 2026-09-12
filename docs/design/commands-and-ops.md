@@ -1,6 +1,6 @@
 # Commands and Ops: one list of actions, one vocabulary of changes, undo by inverse
 
-**Status:** v1.10 (2026-09-06; v1.9 with rank as a property: stack_rank_get; verbs search and render), planner, for the
+**Status:** v1.11 (2026-09-12; v1.10 plus the Phase A deviations the reviewer accepted: a fifth `changes` reader (`collection_adopt_files`), `Batch { ops }`, `SetName` carries the pile's name, `ungroup` outside `same_effect`, `Op::label` in Phase B), planner, for the
 Code Reviewer and then a builder. JW decided to do this on 2026-09-05 ("love it. Let's do it") after the LightCraft
 comparison (@docs/design/lightcraft-comparison.md §12). Whatever UI comes
 later (a palette, a menu) reads the registry as it is; nothing here is
@@ -61,12 +61,12 @@ generating the lists from one place.
 #[serde(tag = "op", rename_all = "snake_case")]
 pub enum Op {
     SetFlag   { path: String, flag: i8 },
-    SetName   { scope: String, key: String, name: Option<String>, pile: Option<String> /* uuid whose own name follows */ },
+    SetName   { scope: String, key: String, name: Option<String>, pile: Option<(String, Option<String>)> /* the pile's uuid and its explicit name */ },
     SetCover  { collection: String, cover: Option<String> },
     SetPiles  { collection: String, piles: Vec<PileSnap>, remove: Vec<String> /* uuids */, ungroup: Vec<String> /* files back to no entry */ },
     SetOrder  { collection: String, positions: Vec<Position> },
     SetDevelop{ path: String, keys: Map<String, Value> /* only the keys this op sets */ },
-    Batch     (Vec<Op>),
+    Batch     { ops: Vec<Op> },  // a struct variant: serde cannot internally tag a newtype variant holding a sequence
 }
 ```
 
@@ -79,7 +79,7 @@ Ops. `PileSnap` and `Position` already exist. Rules:
   snapshots the touched piles (`pile::snaps`) and returns `SetPiles` with
   those snaps and the uuids it created in `remove`. `Batch` applies in order
   and returns the inverses **in reverse order**. An Op that changes nothing
-  (flag already Pick) returns `Batch(vec![])`, the no-op, and the command
+  (flag already Pick) returns `Batch { ops: vec![] }`, the no-op, and the command
   layer records nothing (today's "pressing P on a pick records nothing").
 - `Op::targets(&self) -> Vec<(String, &'static str)>`: the `(key, field)`
   pairs JW's `last_change` check runs on. Today's keys stay: the photo path
@@ -90,7 +90,8 @@ Ops. `PileSnap` and `Position` already exist. Rules:
   `develop/changed {path, edit}`, `collection/cover`). `Batch` merges by
   collection so one re-cluster publishes one `pile/changed`.
 - `Op::label(&self, actor) -> String`: "Pick 3 frames", "Claude: Rename
-  stack". A command may override it.
+  stack". A command may override it. **Phase B**: in Phase A the commands
+  pass their label as today and `Op::label` is not built.
 - No Op reads the bus, the UI, or files. Pure catalog.
 
 The **state check** today's arms do by hand (piles/order/name/cover must
@@ -106,7 +107,8 @@ kind, not `==`** (review): a naive equality would raise false conflicts on
 incidental differences. Per kind: `SetFlag`/`SetCover`/`SetName` compare
 their fields; `SetPiles` compares the snaps as *sets* (uuid order ignored),
 each snap by `(uuid, name, draft, files as a set)` and never by
-`created_at` or any timestamp; `remove`/`ungroup` as sets; `SetOrder`
+`created_at` or any timestamp; `remove` as a set; `ungroup` is an
+instruction, not state, and is left out of the comparison; `SetOrder`
 compares positions as a map; `SetDevelop` compares keys after `normalize`
 (today's `develop.rs` rule: floats to a fixed precision, absent = default);
 `Batch` element-wise after sorting by target. A test reloads the catalog
@@ -114,7 +116,7 @@ between a pile edit and its undo and asserts no conflict is reported on an
 untouched pile.
 
 **Readers of `history.changes` and their replacement** (review): dropping
-the column in v15 touches four readers.
+the column in v15 touches five readers.
 
 | Reader | Today | After |
 |---|---|---|
@@ -122,6 +124,7 @@ the column in v15 touches four readers.
 | `mutations/history.rs::step` | six arms parse `changes` | the generic step reads `op`/`inverse` (§3.2) |
 | `mcp.rs::list_history` (MCP `list_history`; the album skill uses it since #230 to see which photos have Develop edits) | reads `label`, `actor`, `topic`, `undone`, `created_at`; **not** `changes` | unchanged; `topic` is kept as the command id (`develop.set`), and the row gains `op` so a later skill can read which keys changed |
 | history tests (`mutations/history.rs` tests, `crates/catalog/tests/*` that build `NewHistory`) | construct `changes` JSON per topic | construct `Op`s; the test names in §5 cover them |
+| `Catalog::collection_adopt_files` (lib.rs, the move/adopt path; found by the builder in Phase A) | rewrites photo paths inside history rows with SQL `replace()` on `changes`, library scope and the `image:<path>` Develop scope | the same `replace()` on `op`, `inverse` and `prev`, matching the path as a **quoted JSON string** so `img_1.tif` never touches `img_1.tiff` |
 
 Per-image Develop history is the same table with scope `image:<path>`; it
 reads nothing the library scope does not.
@@ -316,7 +319,7 @@ Keys therefore bind to a `(command id, params)` pair, not a bare id; the
 
 `commands::execute(ctx, id, params, actor, msg_id) -> Result<Value, String>`
 is the one wrapper: look up → `enabled` → `run` → if `Ops`: one
-`cat.transaction` that applies `Batch(ops)`, pushes the history row (forward,
+`cat.transaction` that applies `Batch { ops }`, pushes the history row (forward,
 inverse, prev ids, label, actor, scope), stamps `last_change` for every
 target with `msg_id` → publish `facts()` → reply `{ changes, label, … }` as
 today. A panic inside `run` is caught by the bus receiver already.
