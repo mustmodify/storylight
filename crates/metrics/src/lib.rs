@@ -23,10 +23,10 @@
 //! the index pool, adjust a concurrency cap — belongs to the scheduler
 //! (`docs/design/task-system.md` §7), which is a separate, later piece of work.
 //! In particular this crate does **not** commit a `min`-of-scores aggregation as
-//! *the* dispatch-gate contract: [`Health::gate_min`] is offered as a
+//! *the* throttling contract: [`Health::low_score`] is offered as a
 //! whole-machine "is the machine red?" status readout, and the scheduler is
-//! free to gate a given resource on that resource's own score instead. The
-//! adversarial design review was explicit that baking a global-min gate or an
+//! free to throttle a given resource on that resource's own score instead. The
+//! adversarial design review was explicit that baking a global-min throttle or an
 //! AIMD controller in here would be premature; both wait for the scheduler pass.
 //!
 //! ## Unknown is not a number
@@ -141,6 +141,9 @@ pub struct Health {
     pub memory: Metric,
     pub storage: Metric,
     pub gpu: Metric,
+    /// Bytes of memory the OS reports as available at this sample, the number
+    /// behind `memory`'s score (0 when it could not be read).
+    pub available_memory: u64,
 }
 
 impl Health {
@@ -150,10 +153,10 @@ impl Health {
     }
 
     /// Whole-machine "is the machine red?" score: the worst subsystem, unknowns
-    /// excluded. **This is a status-badge readout, not a dispatch-gate rule** —
+    /// excluded. **This is a status-badge readout, not a throttling rule** —
     /// see the crate docs. A scheduler that wants to run a catalog write should
     /// consult the resource that write actually uses, not this global min.
-    pub fn gate_min(&self) -> Score {
+    pub fn low_score(&self) -> Score {
         worst(self.metrics().iter().map(|m| m.score))
     }
 }
@@ -170,7 +173,7 @@ impl Health {
 //
 // The knee points are still a first calibration against one machine (12-core /
 // 15 GiB / RTX 2060), not fitted to real Storylight load — but the *shape* now
-// matches the intent, and the gate still reads red under genuine saturation
+// matches the intent, and the throttle still reads red under genuine saturation
 // (~88% CPU → ~0.1). `examples/health_check` prints raw readings beside scores;
 // refit the knees before leaning hard on them (#47).
 
@@ -191,7 +194,7 @@ fn score_processor(busy: f32) -> Score {
 ///
 /// The fraction alone was over-alarmist. JW's machine reading 3 GiB free / 24%
 /// scored a C, and 3 GiB of real headroom is not a C — nothing Storylight does
-/// needs more than a fraction of that at once, and the gate throttles chores on
+/// needs more than a fraction of that at once, and the throttle holds back chores on
 /// the strength of this number, so an over-harsh score makes the app slower for
 /// no reason. Taking the max means a roomy machine at a low percentage reads
 /// healthy while a machine genuinely down to its last gigabyte still reads low,
@@ -209,8 +212,8 @@ fn score_processor(busy: f32) -> Score {
 fn score_memory(avail_frac: f32, avail_gib: f32) -> Score {
     let by_frac = 4.0 * ramp(avail_frac, 0.05, 0.40);
     // Knees chosen against what Storylight actually needs at once: a Bayer plane
-    // is ~93 MB and the decode cache holds three, so a couple of gigabytes is
-    // genuine headroom, not a warning. 3 GiB free reads as a B.
+    // is ~93 MB and the decode store takes 40% of what is available, so a couple
+    // of gigabytes is genuine headroom, not a warning. 3 GiB free reads as a B.
     let by_abs = 4.0 * ramp(avail_gib, 0.5, 4.0);
     Score::from_points(by_frac.max(by_abs))
 }
@@ -322,6 +325,7 @@ impl Monitor {
             memory,
             storage,
             gpu,
+            available_memory: avail,
         }
     }
 
@@ -465,5 +469,21 @@ mod tests {
         assert_eq!(score_storage(0.5, 0.0), Score::Points(4.0)); // small drive, plenty %
         assert_eq!(score_storage(0.01, 0.0), Score::Points(0.0)); // tiny, nearly full
         assert_eq!(score_storage(0.01, 500.0), Score::Points(4.0)); // huge, 500 GiB free
+    }
+
+    /// A sample carries the memory the OS reports available, in bytes: the decode
+    /// store plans its budget from it, so 0 (or another unit) would shrink the
+    /// store to the open photo. Read against the machine's own total and against
+    /// the whole GiB the sample's own memory line reports from the same reading.
+    #[test]
+    fn a_sample_carries_the_available_memory_in_bytes() {
+        let health = Monitor::new(std::env::temp_dir()).with_probe(Box::new(gpu::NullProbe)).sample();
+        let mut sys = sysinfo::System::new();
+        sys.refresh_memory();
+        let (available, total) = (health.available_memory, sys.total_memory());
+        assert!(available > 0, "some memory is available");
+        assert!(available <= total, "{available} available of {total}");
+        let line_gib: u64 = health.memory.detail.split(" / ").next().unwrap().parse().unwrap();
+        assert_eq!(available >> 30, line_gib, "the sample's own line: {}", health.memory.detail);
     }
 }

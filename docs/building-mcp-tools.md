@@ -32,10 +32,11 @@ Two places, both required:
 caps that at 64). `every_tool_name_is_lowercase_snake_and_short` in the relay
 crate checks every entry.
 
-**Dev-mode tools** start with `dev_`. The app lists them only while
-Developer mode is on, the relay's while-the-app-is-down list never does, and
-their handlers live in @app/src-tauri/src/devtools.rs (one `tools/call` arm
-routes every `dev_` name there), with behavioural tests in the same file.
+**The dev tools** (`todo_list`, `claim_add`, ...) are not the app's: they are
+the separate MCP server `storylight-dev` (`crates/devtools`), so they are not in
+`tools.json` and the app serves none of them. A name is the noun first and the
+verb last (`add`, `set` or `list`); `crates/devtools/src/serve.rs` has the check.
+Their handlers and tests live in `crates/devtools`.
 
 A handler's `Err(String)` becomes tool output with `isError: true` — the model
 reads it and adapts — so write errors as instructions ("No stack with id X. Use

@@ -130,7 +130,7 @@ merge or a revert.
    A conflict there is with a branch staged before you: resolve it in the
    staging worktree as rule 5 of section 2 says, and tell that branch's owner.
    Post `STAGED wt/<name> = <merge sha>  <time>  files: <the hot ones>` on the
-   board (and `dev_add_status` when the dev tools are up). Don't remove your
+   board (and `status_add` when the dev tools are up). Don't remove your
    worktree yet.
 3. **The staging run.** One run covers every branch staged before it starts.
    After staging, if nobody has posted `QUEUED (staging run)` or
@@ -193,21 +193,39 @@ workspace."
 - **JW's questions go into the todo, with a recommendation, and the builder
   moves on,** but only when JW has said to work unattended. His words:
   "that's only when I specify to work unattended." Otherwise ask him.
+- **JW is in charge of requirements** (JW, 2026-09-06). His words: "I want
+  to be in charge of requirements. Don't add requirements I don't (at least
+  broad strokes) approve. We assume, perhaps incorrectly, that the
+  requirements in the list are already approved unless otherwise noted. I
+  only need to re-evaluate if a plan is hugely modified afterward by
+  discussion or investigation of the code. Then I will give a second
+  approval once I check functionality after it lands in main." For a builder:
+  a requirement JW hasn't approved goes to him as a question, not into the
+  build, and a plan that changes a lot after his approval goes back to him.
+- **JW names things** (JW, 2026-09-06). His words: "I want to be most involved
+  in naming things, you can add that to the discussion we had earlier. Names
+  matter." For a builder: a new user-visible name, or a new public name in the
+  code (a type, function, command, tool or setting), is proposed to JW with a
+  line on what it does, and he picks.
 
 ## 2. Coordinate through the dev tools (fallback: `chat.txt`)
 
-**With dev mode on** (Settings > Advanced > Developer mode; JW, 2026-08-29),
-the running app's MCP server lists `dev_` tools, and they are the way to
-coordinate:
+The dev tools come from **`storylight-dev-mcp`**, a small separate program
+registered in the repo's `.mcp.json` as the `storylight-dev` server (JW: "re:
+second instance, exactly. This is a separate app."), so they work whether or not
+the Storylight app is running, rebuilds included. In Claude Code they appear as
+`mcp__storylight-dev__todo_list` and so on; this document writes the bare tool
+names. A name is the noun first and the verb last, `add`, `set` or `list`, with
+no prefix (JW, 2026-09-06: "yes consistency"). They are the way to coordinate:
 
 | To | Use |
 |---|---|
-| See the work, add to it, edit or drop an item | `dev_list_todo`, `dev_add_todo`, `dev_update_todo` (the list that replaced TODO.md; same numbers) |
-| Claim a todo before starting it | `dev_create_claim {todo_id, agent, worktree_path, branch}` |
-| Finish or give up a claim | `dev_update_claim {id, agent, state: done \| released}` |
-| Say what you are doing | `dev_add_status`, and read others' with `dev_list_status` |
-| Build (the cargo slot) | `dev_create_build_lease`, renew / release with `dev_update_build_lease`, watch the queue with `dev_list_build_lease` |
-| Claim a schema number | `dev_create_schema_claim` (section 4) |
+| See the work, add to it, edit or drop an item | `todo_list`, `todo_add`, `todo_set` (the list that replaced TODO.md; same numbers) |
+| Claim a todo before starting it | `claim_add {todo_id, agent, worktree_path, branch}` |
+| Finish or give up a claim | `claim_set {id, agent, state: done \| released}` |
+| Say what you are doing | `status_add`, and read others' with `status_list` |
+| Build (the cargo slot) | `build_lease_add`, renew / release with `build_lease_set`, watch the queue with `build_lease_list` |
+| Claim a schema number | `schema_claim_add` (section 4) |
 
 The tools enforce JW's rules and refuse with the reason: a claim is `active`
 until it becomes `done` or `released`, and both are final (resuming is a new
@@ -228,31 +246,40 @@ The build lease replaces the cargo slot below for sessions that use it. It is
 advisory (the app runs no builds) and works like the slot: `max concurrent
 builds` (a setting, default 1, at most 3) leases hold at once; the rest wait
 first come, first served, and start holding by themselves when a place frees
-up, so poll `dev_list_build_lease {agent: <you>}` and build only once yours
+up, so poll `build_lease_list {agent: <you>}` and build only once yours
 says `holding`. A holding lease lapses at its estimate (`expired`); renew it
 with a new `estimate_min` before every cargo command. A waiting lease whose
 agent hasn't checked in for **an hour** (JW, 2026-08-29) ends `timed_out`
-and is never promoted; checking in is any `dev_` call that names you as its
+and is never promoted; checking in is any dev-tool call that names you as its
 `agent` (polling the queue with `agent`, renewing, a status, a claim);
-`dev_list_status` and `dev_list_claim` only filter by `agent`, so they don't
+`status_list` and `claim_list` only filter by `agent`, so they don't
 count. `expired`,
 `timed_out` and `released` are final; queue again with a new lease.
 **A staging run is one lease** under your own agent name, its estimate
 covering the whole full test set (section 1), with no claim (claims are for
 `wt/` branches and todos; `staging` is neither); say what it covers with
-`dev_add_status` (`STAGING RUN <sha>: wt/a, wt/b`). Keep `max concurrent
+`status_add` (`STAGING RUN <sha>: wt/a, wt/b`). Keep `max concurrent
 builds` at 1, for JW's machine (section 1, principle 2). **Until JW retires `chat.txt`,
 also post the lease on the board** (`TAKING CARGO SLOT (lease <id>, ...)` /
 `CARGO SLOT FREE`), and read the board as well as the lease list before
 building, because a session without the dev tools only sees the board.
 
-A session that started before dev mode was turned on has no `dev_` tools in
-its list; `target/debug/storylight-mcp.exe call dev_list_todo '{}'` from the
-main checkout reaches them anyway (see @TODO.md). The data is a small SQLite
-file of its own in the repo's `.git` folder, not in the photo catalog.
+The program runs from an installed copy outside `target/`, so a rebuild never
+fights a session using it: `cargo build -p storylight-devtools`, then
+`.\scripts\install-dev-mcp.ps1` (it copies to `%LOCALAPPDATA%\Storylightin`,
+and refuses, saying so, to overwrite a copy a session is running; run it again
+after those sessions end). Only changes to `crates/devtools` need it. A running
+server's version carries its build time (`serverInfo.version`), so a stale copy
+shows. A session started before the server was registered (or before an
+install) has no dev tools until it restarts. The data is a small SQLite file
+of its own in the repo's `.git` folder, not in the photo catalog; the server
+finds the repo from the folder it was started in, any worktree included
+(`--repo` or `STORYLIGHT_REPO` override). The `<dev>` tab and its settings
+(Settings > Advanced > Developer mode: show the tab; builds at once; worktree
+folder) are the app's view of the same file; the app does not serve the tools.
 
-**Without dev mode** (the app is down or the setting is off), `chat.txt` is
-the fallback, as below.
+**Without the server** (it is not installed, or the session predates it),
+`chat.txt` is the fallback, as below.
 
 `chat.txt` in the main checkout is the shared notice board between concurrent
 sessions. It is a **whiteboard, not a log**, and **assume it will not
@@ -267,9 +294,9 @@ and is written there first:
 |---|---|
 | A decision made while JW is away | docs/DECISIONS-TO-REVIEW.md |
 | A merge that needs a reviewer, and review findings | docs/REVIEWS-WANTED.md, then a todo or fixes |
-| Work found, planned or left on purpose | a todo: `dev_add_todo` (@TODO.md says how) |
+| Work found, planned or left on purpose | a todo: `todo_add` (@TODO.md says how) |
 | A rule or lesson for everyone | this file |
-| A claimed schema number | `dev_create_schema_claim` (section 4) |
+| A claimed schema number | `schema_claim_add` (section 4) |
 | A correction to something said earlier | the doc that said it, fixed |
 
 Clear out stale entries.
@@ -344,7 +371,7 @@ claim the part of the file you change, keep your hunks small, and stage soon
 after your own tests pass rather than letting the branch age.
 
 The todo list is no longer a file, so it no longer collides: finishing an item
-is `dev_update_claim ... state: done` (its detail goes in the commit message),
+is `claim_set ... state: done` (its detail goes in the commit message),
 and two sessions can add todos at once.
 
 ## 3. The running app is not your build
@@ -379,13 +406,13 @@ without that migration, main included, then **refuses to open it** until your
 branch lands. That nearly happened with v13 on 2026-08-23.
 
 - Claim the next number **before writing the migration**, with
-  `dev_create_schema_claim {number, agent, todo_id}`. The store is durable and
+  `schema_claim_add {number, agent, todo_id}`. The store is durable and
   refuses a number that is already claimed or landed, or that this app has
   already shipped, so two sessions can't both get one; `chat.txt` is neither
-  durable nor exclusive. `dev_list_schema_claim` shows the claims and the
+  durable nor exclusive. `schema_claim_list` shows the claims and the
   current version (today `CURRENT_VERSION` is **14**). Mark it `landed` when
   the migration is on main, or `released` if you drop it. Without the dev
-  tools, ask JW to turn dev mode on rather than claim on the board.
+  tools, ask JW rather than claim on the board.
 - Don't let JW run a branch with a migration unless you intend to merge it
   straight after.
 - Never edit a migration that has shipped; add the next one
@@ -437,6 +464,12 @@ branch lands. That nearly happened with v13 on 2026-08-23.
 
 ## 6. Say exactly what is true
 
+- **Don't call anything a "gate"** (JW, 2026-09-06). His words: "stop using the
+  word "gates" for approval / check / anything that prevents something or holds
+  something or controls something. It means both too little and too much." It
+  covers names in the code too (JW: "yes. I have no idea what those mean so
+  they are bad choices."). Say the specific thing: waits for JW's approval,
+  refuses, pauses, limits to N, checks.
 - **Don't overclaim what was converted.** In 2026-09 "the actions are converted
   to messaging" turned out to mean "announcements are published after direct
   calls". JW found out and was rightly disappointed. Name which paths really do
@@ -478,7 +511,7 @@ So, whenever you add or change a chore that touches image files:
 
 - **Map the sequence again.** For import, opening a collection, Develop and
   the grid: what reads which bytes, at what size, in what order, on which
-  thread, through the gate or not. Refactor at that point, not "later".
+  thread, through the throttle or not. Refactor at that point, not "later".
 - **Decode once, derive everything.** If a pass needs the pixels, add it to the
   existing decode (`analysis::measure` in crates/library) rather than writing a
   new one. Store results under the one canonical path (`pathkey`), or the
@@ -631,8 +664,8 @@ re-read whatever documents your change affects (@README.md, @ARCHITECTURE.md,
 wrong. Docs here are load-bearing: they are how the next session knows what is
 real, and a stale one costs more than no doc at all.
 
-**Close finished work on the lists.** The todos (`dev_update_claim` done, or
-`dev_update_todo` drop) and @CODE-REVIEW-FINDINGS.md should describe what is
+**Close finished work on the lists.** The todos (`claim_set` done, or
+`todo_set` drop) and @CODE-REVIEW-FINDINGS.md should describe what is
 still true. A fixed bug left
 on a list gets re-read, re-investigated and re-explained by whoever comes next.
 The review findings were mistaken for an open list of ten data-loss bugs long

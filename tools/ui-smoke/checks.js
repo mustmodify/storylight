@@ -114,21 +114,21 @@
   // first three quarters" (the reviewer's reading, in DECISIONS-TO-REVIEW). A
   // centred row's curve was gamma 2: the middle half of the travel reached only
   // +-25 and the middle three quarters +-56. Gamma 1.32 gives +-40 and +-68.
-  // One-sided rows (Grain amount) keep gamma 2. Positions move, stored values
-  // do not.
+  // One-sided rows (Luminance noise reduction) keep gamma 2. Positions move,
+  // stored values do not.
   section("slider feel", () => {
     const rows = DEVELOP_SECTIONS.flatMap((s) => s.rows);
     const contrast = rows.find((r) => r.k === "contrast");
     const exposure = rows.find((r) => r.k === "exposure");
-    const grain = rows.find((r) => r.k === "grain_amount") || rows.find((r) => r.def === r.min && r.min === 0 && r.max >= 100);
+    const oneSided = rows.find((r) => r.k === "noise_luminance");
     const near = (a, b, tol) => Math.abs(a - b) <= tol;
     ok("a centred row: the middle half of the travel reaches about +-40", near(posToValue(contrast, 0.75), 40, 2) && near(posToValue(contrast, 0.25), -40, 2),
       `${posToValue(contrast, 0.75)} / ${posToValue(contrast, 0.25)}`);
     ok("...and the middle three quarters about +-68", near(posToValue(contrast, 0.875), 68, 2), String(posToValue(contrast, 0.875)));
     ok("Exposure (centred too) follows the same curve", near(posToValue(exposure, 0.75) / exposure.max, 0.4, 0.03),
       String(posToValue(exposure, 0.75)));
-    ok("a one-sided row keeps gamma 2: half the travel reads a quarter of the range", near(posToValue(grain, 0.5) - grain.min, 0.25 * (grain.max - grain.min), 0.04 * (grain.max - grain.min)),
-      `${grain.k}: ${posToValue(grain, 0.5)}`);
+    ok("a one-sided row keeps gamma 2: half the travel reads a quarter of the range", near(posToValue(oneSided, 0.5) - oneSided.min, 0.25 * (oneSided.max - oneSided.min), 0.04 * (oneSided.max - oneSided.min)),
+      `${oneSided.k}: ${posToValue(oneSided, 0.5)}`);
     ok("the default and the ends still round-trip", near(valueToPos(contrast, 0), 0.5, 1e-9) && posToValue(contrast, 0) === -100 && posToValue(contrast, 1) === 100);
   });
 
@@ -201,6 +201,255 @@
       loupe.remove();
       lib.classList.toggle("active", wasLib);
       dev.classList.toggle("active", wasDev);
+    }
+  });
+
+  // --- the drawer's S/M/L sizes and its resize bar (#513 WP0) ------------
+  // Review findings on the stack-view work: (a) for a small stack the fit
+  // height already exceeded the "large" tile edge, so S, M and L laid out
+  // identically; (b) dragging the resize bar while the drawer was full-height
+  // saved a height nobody could see (the `.full` class overrides it).
+  section("drawer sizes and resize", () => {
+    const loupe = document.createElement("div");
+    loupe.className = "stack-loupe";
+    loupe.style.cssText = "position:fixed;left:0;bottom:0;width:1200px;height:600px";
+    loupe.innerHTML = '<div class="loupe-resize"></div><div class="loupe-scroll" style="height:560px"><div class="frame-grid" style="width:1200px"></div></div>';
+    const grid = loupe.querySelector(".frame-grid");
+    for (let i = 0; i < 2; i++) {
+      const f = document.createElement("figure");
+      f.dataset.ar = "1.5";
+      grid.appendChild(f);
+    }
+    document.body.appendChild(loupe);
+    const sizeWas = loupeSize;
+    const heightOf = (s) => { loupeSize = s; layoutDrawer(); return parseInt(grid.children[0].style.height, 10); };
+    const lastKey = `${LOUPE_H_KEY}:last`;
+    let lastWas = null;
+    try { lastWas = localStorage.getItem(lastKey); localStorage.setItem(lastKey, "333"); } catch (e) {}
+    try {
+      const s = heightOf("s"), m = heightOf("m"), l = heightOf("l");
+      ok("a two-frame stack lays out S < M < L, not three identical sizes", s < m && m < l, `s=${s} m=${m} l=${l}`);
+      ok("...and L stays inside the drawer", l <= 560, `l=${l}`);
+
+      wireLoupeResize(loupe, "pile-x");
+      loupe.classList.add("full");
+      const bar = loupe.querySelector(".loupe-resize");
+      const ev = (type, y) => bar.dispatchEvent(new PointerEvent(type, { clientY: y, pointerId: 1, bubbles: true }));
+      ev("pointerdown", 100); ev("pointermove", 400); ev("pointerup", 400);
+      let saved = null;
+      try { saved = localStorage.getItem(lastKey); } catch (e) { saved = "333"; }
+      ok("dragging the resize bar while full-height saves nothing", saved === "333", `saved=${saved}`);
+    } finally {
+      loupeSize = sizeWas;
+      try { if (lastWas == null) localStorage.removeItem(lastKey); else localStorage.setItem(lastKey, lastWas); localStorage.removeItem(`${LOUPE_H_KEY}:pile-x`); } catch (e) {}
+      loupe.remove();
+    }
+  });
+
+  // --- one height per size (#531) ----------------------------------------
+  // JW's screenshot: 12 frames of 3:2 at a larger size came out as a row of 6
+  // at 175px (ragged) and a second row whose first tile was 175px and the
+  // other five 200px. M and L must give every tile the tier's one height. The
+  // boxes are measured as the page draws them (getBoundingClientRect), at
+  // several drawer heights, because a drawer that scrolls gets a scrollbar
+  // that narrows the grid after the layout was computed.
+  section("drawer tiles are one height at M and L", () => {
+    const sizeWas = loupeSize;
+    const spread = (loupe) => {
+      const hs = [...loupe.querySelectorAll(".frame-grid figure")].map((f) => f.getBoundingClientRect().height);
+      return { min: Math.min(...hs), max: Math.max(...hs), n: hs.length };
+    };
+    try {
+      for (const scrollH of [260, 360, 460, 560, 760]) {
+        for (const size of ["m", "l"]) {
+          const loupe = document.createElement("div");
+          loupe.className = "stack-loupe";
+          loupe.style.cssText = `position:fixed;left:0;bottom:0;width:1700px;height:${scrollH + 40}px;display:flex;flex-direction:column`;
+          loupe.innerHTML = `<div class="loupe-scroll" style="height:${scrollH}px"><div class="frame-grid"></div></div>`;
+          const grid = loupe.querySelector(".frame-grid");
+          for (let i = 0; i < 12; i++) {
+            const f = document.createElement("figure");
+            f.dataset.ar = "1.5";
+            f.innerHTML = '<img class="thumb" alt="">';
+            grid.appendChild(f);
+          }
+          document.body.appendChild(loupe);
+          try {
+            loupeSize = size;
+            layoutDrawer();
+            const a = spread(loupe);
+            ok(`12 frames of 3:2 at ${size.toUpperCase()}, drawer ${scrollH}px: every tile one height`, a.n === 12 && a.max - a.min <= 1, `heights ${a.min}..${a.max}`);
+            // The way the page really runs it: laid out, then laid out again
+            // after the scrollbar (if any) has narrowed the grid.
+            layoutDrawer();
+            const b = spread(loupe);
+            ok(`...and again after a second layout (${size.toUpperCase()}, ${scrollH}px)`, b.max - b.min <= 1, `heights ${b.min}..${b.max}`);
+          } finally {
+            loupe.remove();
+          }
+        }
+      }
+      // The S size (justified rows) when the drawer gets a scrollbar. A justified
+      // row fills the grid's width exactly, so if the scrollbar appears AFTER
+      // the layout and narrows the grid, the row's last tile no longer fits and
+      // wraps into the next row, keeping its own row's height: JW's screenshot
+      // (row 1 short a tile, row 2 = one 175px tile then five 200px ones). Scan
+      // drawer heights and widths; no visual row may mix two heights.
+      {
+        loupeSize = "s";
+        const bad = [];
+        for (let scrollH = 340; scrollH <= 640; scrollH += 20) {
+          for (let w = 1500; w <= 2000; w += 50) {
+            const loupe = document.createElement("div");
+            loupe.className = "stack-loupe";
+            loupe.style.cssText = `position:fixed;left:0;bottom:0;width:${w}px;height:${scrollH + 40}px;display:flex;flex-direction:column`;
+            loupe.innerHTML = `<div class="loupe-scroll" style="height:${scrollH}px"><div class="frame-grid"></div></div>`;
+            const grid = loupe.querySelector(".frame-grid");
+            for (let i = 0; i < 12; i++) {
+              const f = document.createElement("figure");
+              f.dataset.ar = "1.5";
+              f.innerHTML = '<img class="thumb" alt="">';
+              grid.appendChild(f);
+            }
+            document.body.appendChild(loupe);
+            try {
+              layoutDrawer();
+              const rects = [...grid.children].map((f) => f.getBoundingClientRect());
+              const tops = [...new Set(rects.map((r) => Math.round(r.top)))];
+              const mixed = tops.some((t) => {
+                const hs = rects.filter((r) => Math.round(r.top) === t).map((r) => Math.round(r.height));
+                return Math.max(...hs) - Math.min(...hs) > 1;
+              });
+              if (mixed) {
+                const sc = loupe.querySelector('.loupe-scroll');
+                bad.push(`${w}x${scrollH} [grid ${grid.clientWidth} scroll ${sc.clientWidth}/${sc.offsetWidth} heights ${rects.map((r) => Math.round(r.height)).join(',')} lefts ${rects.map((r) => Math.round(r.left)).join(',')}]`);
+              }
+            } finally {
+              loupe.remove();
+            }
+          }
+        }
+        ok("S: no drawer width or height makes a visual row mix two tile heights", bad.length === 0, `${bad.length} mixed, e.g. ${bad.slice(0, 6).join(" ")}`);
+      }
+
+      // A hidden frame takes no place in a row: 14 figures with 2 filtered out
+      // lay out exactly as 12 do (same tile heights at S, M and L).
+      for (const size of ["s", "m", "l"]) {
+        const heights = (n, hide) => {
+          const loupe = document.createElement("div");
+          loupe.className = "stack-loupe";
+          loupe.style.cssText = "position:fixed;left:0;bottom:0;width:1700px;height:600px;display:flex;flex-direction:column";
+          loupe.innerHTML = '<div class="loupe-scroll" style="height:560px"><div class="frame-grid"></div></div>';
+          const grid = loupe.querySelector(".frame-grid");
+          for (let i = 0; i < n; i++) {
+            const f = document.createElement("figure");
+            f.dataset.ar = "1.5";
+            f.innerHTML = '<img class="thumb" alt="">';
+            if (hide.includes(i)) f.classList.add("filtered-out");
+            grid.appendChild(f);
+          }
+          document.body.appendChild(loupe);
+          try {
+            loupeSize = size;
+            layoutDrawer();
+            return [...grid.children].filter((f) => f.getBoundingClientRect().height > 0).map((f) => Math.round(f.getBoundingClientRect().height)).join(",");
+          } finally {
+            loupe.remove();
+          }
+        };
+        const plain = heights(12, []), hidden = heights(14, [3, 9]);
+        ok(`2 hidden of 14 lay out like 12 (${size.toUpperCase()})`, plain === hidden, `12: ${plain} | 14-2: ${hidden}`);
+      }
+
+      // Frames hidden by the flag filter take no room on screen, so the layout
+      // must not give them any: 14 figures, 2 filtered out, 12 shown.
+      for (const size of ["s", "m", "l"]) {
+        const loupe = document.createElement("div");
+        loupe.className = "stack-loupe";
+        loupe.style.cssText = "position:fixed;left:0;bottom:0;width:1700px;height:600px;display:flex;flex-direction:column";
+        loupe.innerHTML = '<div class="loupe-scroll" style="height:560px"><div class="frame-grid"></div></div>';
+        const grid = loupe.querySelector(".frame-grid");
+        for (let i = 0; i < 14; i++) {
+          const f = document.createElement("figure");
+          f.dataset.ar = "1.5";
+          f.innerHTML = '<img class="thumb" alt="">';
+          if (i === 3 || i === 9) f.classList.add("filtered-out");
+          grid.appendChild(f);
+        }
+        document.body.appendChild(loupe);
+        try {
+          loupeSize = size;
+          layoutDrawer();
+          const shown = [...grid.children].filter((f) => f.getBoundingClientRect().height > 0);
+          const hs = shown.map((f) => Math.round(f.getBoundingClientRect().height));
+          const rows = [...new Set(shown.map((f) => Math.round(f.getBoundingClientRect().top)))].length;
+          // Rows hold equal heights apart from the justified (S) case, where each
+          // visible row is one height: no row may mix two heights.
+          const mixed = rows > 0 && [...new Set(shown.map((f) => Math.round(f.getBoundingClientRect().top)))].some((top) => {
+            const inRow = shown.filter((f) => Math.round(f.getBoundingClientRect().top) === top).map((f) => Math.round(f.getBoundingClientRect().height));
+            return Math.max(...inRow) - Math.min(...inRow) > 1;
+          });
+          ok(`2 of 14 frames filtered out, ${size.toUpperCase()}: 12 shown and no row mixes two heights`, shown.length === 12 && !mixed, `shown=${shown.length} heights=${hs.join(",")}`);
+          if (size !== "s") ok(`...and at ${size.toUpperCase()} they are all one height`, Math.max(...hs) - Math.min(...hs) <= 1, hs.join(","));
+        } finally {
+          loupe.remove();
+        }
+      }
+    } finally {
+      loupeSize = sizeWas;
+    }
+  });
+
+  // --- the DNG badge (#534) ----------------------------------------------
+  // JW, 2026-09-06: "show it but put a label on any dng (like the HDR label)
+  // saying 'DNG'". A badge on every .dng, Lightroom's or a camera's: on its tile
+  // in the open stack and on a stack tile whose cover it is. A frame that has
+  // both shows both, DNG beside HDR. A raw that is not a DNG has none.
+  section("DNG badge", () => {
+    const mapWas = bracketMap, openWas = openLoupeG;
+    const fr = (name) => ({ path: `C:/p/${name}`, filename: name });
+    try {
+      bracketMap = {};
+      openLoupeG = null;
+      const g = { key: "k", name: null, count: 3, frames: [fr("A.dng"), fr("B.CR3"), fr("C.DNG")] };
+      const host = document.createElement("div");
+      host.innerHTML = framePanel(g);
+      const fig = (name) => host.querySelector(`figure[data-file="${name}"]`);
+      const badge = (name) => fig(name) && fig(name).querySelector(".dng-badge");
+      ok("a .dng frame in the drawer carries a DNG badge", badge("A.dng") && badge("A.dng").textContent.trim() === "DNG", host.innerHTML.slice(0, 300));
+      ok("...whatever the case of the extension", badge("C.DNG") && badge("C.DNG").textContent.trim() === "DNG");
+      ok("a raw that is not a DNG has none", fig("B.CR3") && !badge("B.CR3"));
+      ok("the badge is not a button (it only labels)", badge("A.dng") && badge("A.dng").tagName !== "BUTTON");
+
+      // A DNG that is also the base of a bracket: DNG beside HDR, in one row.
+      const set = [fr("A.dng"), fr("B.CR3"), fr("D.CR3")];
+      bracketMap = {
+        "c:/p/a.dng": { id: "x", role: "base", size: 3 },
+        "c:/p/b.cr3": { id: "x", role: "wing", size: 3 },
+        "c:/p/d.cr3": { id: "x", role: "wing", size: 3 },
+      };
+      openLoupeG = { frames: set };
+      host.innerHTML = framePanel({ key: "k2", name: null, count: 3, frames: set });
+      const both = fig("A.dng");
+      const dng = both && both.querySelector(".dng-badge"), hdr = both && both.querySelector(".bracket-badge");
+      ok("a frame with both labels shows both", !!dng && !!hdr, both && both.innerHTML.slice(0, 300));
+      ok("...side by side in one row, DNG first", !!dng && !!hdr && dng.parentElement === hdr.parentElement && !!(dng.compareDocumentPosition(hdr) & Node.DOCUMENT_POSITION_FOLLOWING), dng && dng.parentElement && dng.parentElement.className);
+      ok("the HDR badge still toggles (it is still a button)", !!hdr && hdr.tagName === "BUTTON");
+
+      // A stack tile whose cover is a DNG.
+      bracketMap = {};
+      openLoupeG = null;
+      const tile = (name) => {
+        const h = document.createElement("div");
+        h.innerHTML = groupingInnerHtml({ key: "t" + name, name: null, count: 1, seed: 1, frames: [fr(name)], start: 1000, end: 1000 });
+        return h;
+      };
+      const d = tile("E.dng"), r = tile("F.CR3");
+      ok("a stack tile whose cover is a .dng carries a DNG badge", !!d.querySelector(".stack .dng-badge"), d.innerHTML.slice(0, 300));
+      ok("a tile whose cover is a raw that is not a DNG has none", !r.querySelector(".dng-badge"));
+    } finally {
+      bracketMap = mapWas;
+      openLoupeG = openWas;
     }
   });
 
@@ -825,13 +1074,13 @@
   }
   render();
 
-  // --- the splash health gate (#136), which needs real frames ------------
+  // --- the splash stops animating on a busy machine (#136), which needs real frames ------------
   // The only asynchronous check here, because the thing being asserted IS
   // time: that the animation loop stops. `loading.js` keeps its state inside
   // an IIFE, so this watches the observable consequence instead — the frame
   // counter the stub installs — which is also the thing that actually matters.
   //
-  // One page load can only test one branch: the gate decides on the FIRST
+  // One page load can only test one branch: the check decides on the FIRST
   // sample and never re-judges. This takes the branch worth proving, since the
   // healthy one is just "nothing changes".
   (async () => {
@@ -843,7 +1092,7 @@
     WRITE_SETTLE_MS = 250;
     try {
       if (!document.getElementById("sl-loading")) {
-        ok("splash gate: splash still up to test", false, "the splash was already removed");
+        ok("splash stops on a busy machine: splash still up to test", false, "the splash was already removed");
       } else {
         const before = window.__SL_RAF;
         await wait(120);
@@ -854,7 +1103,7 @@
           // here would make this check depend on whether the window happened to
           // be in front — which is exactly how a suite earns being ignored.
           skip(
-            "splash gate",
+            "splash stops on a busy machine",
             "no frames drawn at all — the page is probably not visible (rAF is paused in a background tab). Bring it to the front and reload."
           );
         } else {
@@ -866,12 +1115,12 @@
           const mid = window.__SL_RAF;
           await wait(160);
           const after = window.__SL_RAF - mid;
-          ok("a health sample below 1.5 stops the animation", after === 0, `${after} frames still drawn after the gate`);
+          ok("a health sample below 1.5 stops the animation", after === 0, `${after} frames still drawn after it stopped`);
           ok("...and the splash is still on screen, not removed", !!document.getElementById("sl-loading"));
         }
       }
     } catch (e) {
-      results.push({ name: "splash gate (threw)", pass: false, detail: String((e && e.stack) || e) });
+      results.push({ name: "splash stops on a busy machine (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
     // --- Settings over Develop ----------------------------------------------
@@ -925,6 +1174,31 @@
       ok("an empty worktree folder shows where it resolves to",
         document.getElementById("dev-wt-root").placeholder === "C:/Users/jw/storylight-wt",
         document.getElementById("dev-wt-root").placeholder);
+      // The reminder (JW, 2026-09-06): once dev tools are on, the config says
+      // Claude Code needs the storylight-dev MCP server added too.
+      const note = document.getElementById("dev-server-note");
+      ok("there is a dev-server reminder in Settings", !!note);
+      if (note) {
+        const shown = () => !note.hidden && note.offsetParent !== null;
+        ok("the reminder is hidden while developer mode is off", !shown());
+        document.getElementById("dev-mode").checked = true;
+        document.getElementById("dev-mode").dispatchEvent(new Event("change", { bubbles: true }));
+        ok("ticking developer mode shows the reminder", shown());
+        ok("it names the server to add and its installer", /storylight-dev/.test(note.textContent) && note.textContent.includes('scripts\\install-dev-mcp.ps1'), note.textContent);
+        ok("a server that is not installed says so", /not installed/i.test(note.textContent), note.textContent);
+        const canned = window.__SL_CANNED.dev_settings_get;
+        canned.server = { path: "C:/Users/jw/AppData/Local/Storylight/bin/storylight-dev-mcp.exe", installed: true, registered: false };
+        paintDevSettings(canned);
+        document.getElementById("dev-mode").checked = true;
+        document.getElementById("dev-mode").dispatchEvent(new Event("change", { bubbles: true }));
+        ok("an installed server shows where", note.textContent.includes("C:/Users/jw/AppData/Local/Storylight/bin/storylight-dev-mcp.exe") && !/not installed/i.test(note.textContent), note.textContent);
+        ok("a repo whose .mcp.json does not list it says that", /\.mcp\.json/.test(note.textContent), note.textContent);
+        document.getElementById("dev-mode").checked = false;
+        document.getElementById("dev-mode").dispatchEvent(new Event("change", { bubbles: true }));
+        ok("unticking hides it again", !shown());
+        canned.server = { path: "C:/Users/jw/AppData/Local/Storylight/bin/storylight-dev-mcp.exe", installed: false, registered: true };
+        paintDevSettings(canned);
+      }
       document.getElementById("dev-mode").checked = true;
       document.getElementById("dev-max-builds").value = "7";
       const saved = calls("dev_settings_save").length;
@@ -1197,7 +1471,7 @@
 
     // --- stepping runs the WHOLE open sequence (review #34) -----------------
     // The pasted copy in stepDevelop is what kept a dead `#filename` write alive
-    // for nine days, silently skipping the histogram and decode-ahead.
+    // for nine days, silently skipping the histogram and the neighbours' decodes.
     try {
       const saved = developContext;
       developContext = {
@@ -1207,12 +1481,43 @@
       const n0 = window.__SL_CALLS.length;
       await stepDevelop(1);
       const cmds = window.__SL_CALLS.slice(n0).map((c) => c.cmd);
-      ok("a step opens, refreshes the histogram and decodes ahead",
-        ["open_image", "histogram", "prefetch_decode"].every((c) => cmds.includes(c)), cmds.join(","));
+      ok("a step opens and refreshes the histogram",
+        ["open_image", "histogram"].every((c) => cmds.includes(c)), cmds.join(","));
       ok("...and does not report a failed open", !/Open failed/.test(document.getElementById("stats").textContent), document.getElementById("stats").textContent);
       developContext = saved;
     } catch (e) {
       results.push({ name: "step sequence (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
+    // --- the UI says where it is; the backend decides what to decode (#533) --
+    // A step publishes the Develop position (the photo, its pile, where it sits in
+    // it) before it opens the photo, and asks for no decode of a neighbour: which
+    // photos are worth decoding, and which decodes to stop, is the backend's call
+    // (docs/design/wanted-list-decodes.md).
+    try {
+      const saved = developContext;
+      const pile = ["E:/Photos/a.cr3", "E:/Photos/b.cr3", "E:/Photos/c.cr3"];
+      developContext = {
+        collection: { name: "Shoot", path: "E:/P" }, key: "k", title: "t",
+        frames: pile.map((path) => ({ path })), index: 0,
+      };
+      const n0 = window.__SL_CALLS.length;
+      await stepDevelop(1);
+      const since = window.__SL_CALLS.slice(n0);
+      const isPosition = (c) => c.cmd === "bus_publish" && c.args.topic === "attention/set";
+      const sent = since.filter(isPosition);
+      const want = { screen: "develop", current: pile[1], sequence: pile, index: 1 };
+      ok("a step publishes attention/set with the Develop position",
+        sent.length >= 1 && sent.every((c) => JSON.stringify(c.args.payload) === JSON.stringify(want)),
+        JSON.stringify(sent.map((c) => c.args)));
+      ok("...before it opens the photo",
+        since.findIndex(isPosition) >= 0 && since.findIndex(isPosition) < since.findIndex((c) => c.cmd === "open_image"),
+        since.map((c) => c.cmd).join(","));
+      ok("...and never asks the backend to prefetch a decode",
+        !since.some((c) => c.cmd === "prefetch_decode"), since.map((c) => c.cmd).join(","));
+      developContext = saved;
+    } catch (e) {
+      results.push({ name: "Develop position (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
     // --- an overtaken open is not a failure (review of 5f1558f #5) -----------
@@ -1414,7 +1719,9 @@
       host.innerHTML = [1, 2, 3, 4, 5].map((i) => `<figure data-path="E:/Photography/hover-${i}.cr3" data-file="hover-${i}.cr3"><img alt=""></figure>`).join("");
       document.body.appendChild(host);
       const nPeek = calls("develop_peek").length;
-      const nDecode = calls("prefetch_decode").length;
+      const positions = () => calls("bus_publish").filter((c) => c.args.topic === "attention/set").length;
+      const nPositions = positions();
+      const nOpens = calls("open_image").length;
       for (const fig of host.querySelectorAll("figure")) {
         fig.querySelector("img").dispatchEvent(new MouseEvent("mouseover", { bubbles: true }));
         await wait(10);
@@ -1422,7 +1729,7 @@
       await wait(300);
       const hoverPeeks = calls("develop_peek").slice(nPeek).map((c) => c.args.path);
       ok("sweeping the pointer across frames reads only the one it rests on", hoverPeeks.length === 1 && hoverPeeks[0] === "E:/Photography/hover-5.cr3", JSON.stringify(hoverPeeks));
-      ok("...and starts no decode", calls("prefetch_decode").length === nDecode);
+      ok("...and starts no decode (it reports no position)", positions() === nPositions && calls("open_image").length === nOpens);
       host.remove();
 
       // The cache: one read per photo, dropped when its edit changes.
@@ -2188,19 +2495,41 @@
       results.push({ name: "bus requests (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
-    // --- every way out of Develop frees the decode-ahead cache ---------------
+    // --- every way out of Develop reports a position that is not Develop ------
+    // The backend frees the decodes it kept for the neighbours when the position
+    // leaves Develop (all but the photo Develop was on), and starts them again
+    // when it comes back (#533).
     try {
-      showView("develop");
+      const saved = { ctx: developContext, path: currentDevelopPath };
+      const pile = ["E:/Photos/a.cr3", "E:/Photos/b.cr3", "E:/Photos/c.cr3"];
+      developContext = {
+        collection: { name: "Shoot", path: "E:/P" }, key: "k", title: "t",
+        frames: pile.map((path) => ({ path })), index: 1,
+      };
+      currentDevelopPath = pile[1];
+      const positions = (n) =>
+        window.__SL_CALLS.slice(n).filter((c) => c.cmd === "bus_publish" && c.args.topic === "attention/set").map((c) => c.args.payload);
+      showView("library"); // not Develop, whatever the earlier checks left active
       let n0 = window.__SL_CALLS.length;
+      showView("develop");
+      const entered = positions(n0);
+      ok("entering Develop reports the Develop position",
+        entered.length === 1 && entered[0].screen === "develop" && entered[0].current === pile[1] && entered[0].index === 1,
+        JSON.stringify(entered));
+      n0 = window.__SL_CALLS.length;
       showView("import"); // a header tab, not a back link
-      ok("leaving Develop by a tab frees the decode-ahead cache",
-        window.__SL_CALLS.slice(n0).some((c) => c.cmd === "clear_decode_cache"));
+      const left = positions(n0);
+      ok("leaving Develop by a tab reports a position that is not Develop, with the photo it was on",
+        left.length === 1 && left[0].screen !== "develop" && left[0].current === pile[1] && left[0].sequence.length === 0,
+        JSON.stringify(left));
+      ok("...and no command empties a cache", !window.__SL_CALLS.slice(n0).some((c) => c.cmd === "clear_decode_cache"));
       n0 = window.__SL_CALLS.length;
       showView("library");
-      ok("...and moving between other views doesn't",
-        !window.__SL_CALLS.slice(n0).some((c) => c.cmd === "clear_decode_cache"));
+      ok("...and moving between other views reports nothing", positions(n0).length === 0, JSON.stringify(positions(n0)));
+      developContext = saved.ctx;
+      currentDevelopPath = saved.path;
     } catch (e) {
-      results.push({ name: "decode cache on leaving (threw)", pass: false, detail: String((e && e.stack) || e) });
+      results.push({ name: "position on leaving Develop (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
     // --- leave while piles load, then come back: one scan (reviews of 5f1558f
@@ -2391,7 +2720,7 @@
     }
 
     // --- the red-for-15-minutes banner (tasks::red_notice via health://tick) --
-    // Here, after the splash gate, because loading.js judges only the FIRST
+    // Here, after the splash check, because loading.js judges only the FIRST
     // health tick and these ticks must not be it. Checked by what is drawn.
     try {
       const el = document.getElementById("red-notice");

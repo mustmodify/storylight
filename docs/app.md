@@ -140,7 +140,7 @@ On a real card, 90 s gave 77 events where an hour gave 11.)
   match the bytes streamed, not that they reached the media.
 - A file already present is **not** assumed good: both sides are hashed before
   it counts, and a different photo of the same name gets a numbered name rather
-  than being overwritten. That flag gates deleting originals, so it must never
+  than being overwritten. That flag controls deleting originals, so it must never
   over-claim.
 - Delete from card refuses unless a verified import of the event exists, and
   then removes only the frames that are on the attached card (found by the
@@ -210,7 +210,7 @@ interactive (scrollable, a real drop target), above it. Dragging a frame out
 of the drawer onto another stack keeps the drawer open: the frame flies
 (Solitaire-style arc-and-tumble, `fly-ghost`/`@keyframes fly-ghost`) to its
 new home and the drawer's remaining on-screen frames slide to fill the gap
-(a FLIP animation gated on actual visibility, so a 1000-frame pile doesn't
+(a FLIP animation played only when actually visible, so a 1000-frame pile doesn't
 animate what nobody can see). A focus cursor moves with the arrow keys
 (Up/Down by a grid row); **P picks, X rejects, U clears, C pins the
 collection's cover** — acting on the multi-selection when there is one
@@ -255,7 +255,7 @@ as the camera renders them, without Develop edits, never enlarged: a source
 smaller than `long_edge` is written at its own size and named in the reply,
 which also names the frames it wrote that have a stored Develop edit (any
 slider, crop, straighten, flip or rotation off its default) as not applied;
-with an optional `min_score` quality gate). `get_sheet` shows a pile, chosen
+with an optional `min_score` check). `get_sheet` shows a pile, chosen
 frames, or a stride sample of a whole collection, capped and paged at 30 tiles. `update_frame` is the first **write** — set/clear a
 frame's pick/reject flag by sending the same `flag/set` request the culling UI
 sends, so it is recorded in the library history and undoable — and it carries an `Actor`/`SeqId` origin (attribution + a chaining id;
@@ -265,15 +265,20 @@ let an assistant reorganise stacks through the same `pile/update` and
 history (or, given a photo, its Develop history) — every assistant write lists
 as "assistant" there. All hosted in the running app (`app/src-tauri/src/mcp.rs`).
 
-**Developer mode** (Settings > Advanced, off by default; 2026-08-29) adds `dev_`
-tools for the Claude sessions building Storylight: the repo's todo list (which
-replaced TODO.md, ids kept), claims on todos, status updates, the build lease
-and schema-number claims, with JW's rules enforced (CONTRIBUTING section 2;
-a waiting build lease whose agent goes an hour without a `dev_` call naming it ends
-`timed_out`).
-While it is off they are neither listed nor callable. Their data is a separate
-SQLite file, `storylight-dev.sqlite` in the repo's `.git` folder, never the
-photo catalog (`app/src-tauri/src/devtools.rs`). Not yet tried in the app.
+**Developer mode** (Settings > Advanced, off by default; 2026-08-29) shows the
+`<dev>` tab, the app's read-only view of the dev store that the Claude sessions
+building Storylight share: the repo's todo list (which replaced TODO.md, ids
+kept), claims on todos, status updates, the build lease and schema-number
+claims. The dev tools themselves are **not served by the app**: they are the
+standalone program `storylight-dev-mcp` (`crates/devtools`), registered in
+`.mcp.json` as `storylight-dev`, so they work while the app is closed
+(2026-09-05; docs/design/dev-mcp.md), with JW's rules enforced (CONTRIBUTING
+section 2; a waiting build lease whose agent goes an hour without a dev-tool call
+naming it ends `timed_out`). The data is a separate SQLite file,
+`storylight-dev.sqlite` in the repo's `.git` folder, never the photo catalog.
+The app's `devtools.rs` keeps the dev-mode setting (catalog `meta`) and the
+tab's read; saving Settings also writes the builds-at-once and worktree-folder
+settings into the store, where the program reads them.
 
 Its tables: `todos`, `sections` (a note per todo section), `claims` (they
 give each todo its status), `status` updates, `leases` (build leases),
@@ -314,19 +319,58 @@ demosaic, so the blur pyramid and histogram see corrected colour; GPU and CPU
 agree to within f16 rounding. Verified on a Canon R5 (CR3) and a 5D Mark III
 (CR2), on one GPU. Design and decisions: @docs/design/color-profiles.md.
 
-**Non-raw files** (JPEG, TIFF, PNG) open in Develop too. `open_image` routes
-anything that isn't a raw to `Viewport::load_rgb_image`: the `image` crate
-decodes it, the 8-bit sRGB is converted to linear light in f16 and written
-straight into mip 0, and from there it uses the same mip chain, display shader
-and histogram as a raw. The raw-only stages (white balance from the sensor
-data, the camera colour profile) don't apply, so the profile picker has nothing
-to offer; exposure, tone, contrast, clarity and the rest do. A failed open logs
-its full error chain (`open_image <file> failed: …`) as well as returning it to
-the UI. The EXIF pass reads raws only, so a non-raw has no stored dimensions.
+**Non-raw files** (JPEG, TIFF, PNG) open in Develop too, and go through the
+same open as a raw: `open_decode` takes the decode the wanted list already
+holds, or waits for a worker to make it (`Viewport::decode_rgb_image`, on the
+same workers as a raw), and the list decodes the neighbours ahead. The
+`image` crate decodes it to sRGB pixels as stored, 8 bits a channel, or 16 for
+a 16-bit TIFF/PNG, so a smooth gradient pushed hard in Develop does not band (a
+float TIFF is clamped to 0..1; embedded colour profiles are ignored, every
+non-raw is taken as sRGB). A file that would decode to over a gigabyte is
+refused from its header, and the codecs decode under a finite allocation limit
+(half as much again), so a poisoned profile or strip cannot make them allocate
+without end. A file with a side longer than the GPU's texture limit
+(`Viewport::max_texture_side`, 16384 on DX12) is shrunk to it before the
+upload, keeping its shape; the stats line at the foot of the Develop panel then
+says "shown at 16384 px, the GPU limit", and the crop's full size stays the
+file's own. A raw wider than the limit is refused (`Open failed: … is too wide
+for this GPU`), since a Bayer plane can't be resampled. Either way the viewport
+stays usable: every texture an open makes is allocated under an error scope, so
+a GPU that refuses one fails that open, not the device. The EXIF orientation is
+read the way the grid reads it (`ingest::orientation_of`; rawler reads none
+from a JPEG) and travels with the pixels, so the shader turns the picture and a
+portrait phone photo is upright.
+
+The render thread then (`Viewport::load_decoded_image`) uploads the pixels as
+stored, a band of rows at a time (as Rgba8Uint, or Rgba16Uint for 16-bit, so no
+optional GPU feature is needed), and a small compute pass (`convert.wgsl`)
+writes each band into mip 0 of the working image as linear light in f16,
+applying the sRGB curve itself at either depth. From there the file uses the
+same mip chain, display shader and histogram as a raw. The log's
+`image convert + upload` line is the time to allocate the working image and
+submit that upload and convert (about 100 ms for a 45 MP JPEG on an RTX 2060,
+about 130 ms for a 16-bit file; the allocation is about 40 ms of it). The GPU
+finishes behind it, and the wait for that is in the `blur pyramid (mipgen)`
+line. `decode` is the decode. The raw-only stages (white balance from the
+sensor data, the camera colour profile) don't apply, so the profile picker has
+nothing to offer; exposure, tone, contrast, clarity and the rest do. A failed
+open logs its full error chain (`open_image <file> failed: …`) as well as
+returning it to the UI. The EXIF pass reads raws only, so a non-raw has no
+stored dimensions.
+
+The decode store (`DecodeStore`, decodes.rs) holds a raw's Bayer plane (~93 MB at
+45 MP) or a non-raw's pixels (4 bytes a pixel, 180 MB at 45 MP; 8 bytes, 360 MB,
+for a 16-bit file) and is bounded by bytes, not by frames: 40% of the memory
+that would be free if the store were empty (what the health monitor last saw
+available, plus what the store holds), worked out again whenever the list is,
+never on a timer, so it shrinks when you move and not while you look. When the
+store is over its budget the decodes the list ranks last go first (the farthest
+from the open photo, the one behind before the one ahead at the same distance),
+never the open photo. Leaving Develop drops the budget to the open photo alone.
 
 The Basic panel runs white balance, exposure, highlights/shadows/whites/blacks,
-contrast, a four-region parametric tone curve, vibrance/saturation, vignette,
-grain — all per-pixel — plus Texture/Clarity/Dehaze/Encrisp, which sample a
+contrast, a four-region parametric tone curve, vibrance/saturation and vignette
+— all per-pixel — plus Texture/Clarity/Dehaze/Encrisp, which sample a
 real GPU blur pyramid (`load_image` box-downsamples the working image into a
 mip chain after demosaic; the display shader reads it via `textureSampleLevel`
 at a nonzero LOD as a local-contrast reference) rather than a per-pixel fake.
@@ -368,7 +412,7 @@ once); JW's default is ISO, aperture, shutter, focal length, lens, size, exposur
 compensation, white balance, then the rest. Kept in `localStorage`
 (`sl.techCard.order`), not the catalog — a display preference of this machine. The colour-profile picker sits in Color because it
 changes the picture the sliders act on. Labels use plain language with the
-Lightroom term as a tooltip ("Effects" -> "Vignette & grain"). Detail holds
+Lightroom term as a tooltip ("Effects" -> "Vignette"). Detail holds
 Texture / Clarity / Dehaze / Encrisp, **Noise reduction** (Luminance / Color,
 2026-08-29) and **Sharpening** (Amount / Radius / Masking, 2026-08-23), in
 Lightroom's units and untried in the app. They default to Lightroom's raw
@@ -396,11 +440,25 @@ Home filler tile: a photo on its own, with a one-frame context (no arrows, Esc
 returns to Home). There is no standalone file picker into Develop.
 
 Opening a photo splits into `Viewport::decode_raw` (the ~800 ms CPU raw decode,
-`Send`, so it can run off-thread) and `load_decoded` (the ~60 ms GPU upload).
-**Decode-ahead**: opening a pile frame kicks off a background decode of its
-neighbours (a small bounded `DecodeCache`, below-normal priority), so
-arrow-stepping through a pile is near-instant (~30–60 ms) instead of paying the
-full decode each time; a cold jump to an un-neighboured frame still pays ~800 ms.
+`Send`, so it can run off-thread) and `load_decoded` (the ~60 ms GPU upload); a
+non-raw splits the same way into `decode_rgb_image` and `load_decoded_image`.
+**The wanted list** (decodes.rs, @docs/design/wanted-list-decodes.md): the UI
+reports where Develop is (`attention/set`: the open photo, its pile, where it
+sits in it) and every open sets the same position. `next_to_decode` turns the
+position and what is already decoded into the photos worth decoding, best first:
+the open photo, then +1, -1, +2, -2, then two ahead for every one behind, as far
+as the memory budget goes. `DecodePool` recomputes that list whenever the
+position changes and whenever a decode finishes, and runs it on up to three
+worker threads (fewer when the processor is busy: cores and the health
+monitor's processor score), the open photo first at normal priority and the
+photos beyond +-1 one below normal. A decode that fell off the list is
+cancelled at its next stop point (between stages, between 10 MB chunks of the
+file read; `CancelFlag`) and publishes nothing. `open_image` awaits only the
+open photo's decode (a store hit at once), so arrow-stepping through a pile is
+near-instant (~30–60 ms) instead of paying the full decode each time; a cold
+jump to an un-neighboured frame still pays ~800 ms. The open photo is read the
+way rawler maps the file (no read stop point); every other entry is read in
+chunks (for a CR3 only the bytes the decode touches).
 (An earlier "show the embedded preview first" open was tried and reverted — the
 camera JPEG differs in colour and crop from our render, so it popped and shifted
 on swap; the viewport preview mechanism it added is left dormant for a future
@@ -411,7 +469,7 @@ compute pass (`histogram.wgsl`) sharing the exact colour-grading math the
 display shader paints — both are built by concatenating
 `pipeline_common.wgsl` onto the shader-specific entry point at shader-module
 build time (see `Viewport::new`/`HistogramPass::new` in `crates/pipeline/src/lib.rs`), so the
-histogram can never drift from what's on screen. It skips vignette/grain and
+histogram can never drift from what's on screen. It skips the vignette and
 orientation/letterboxing (position-dependent, not part of the tonal edit).
 Refreshed once immediately on open, then debounced ~150 ms after slider
 changes settle — separately from `set_params`'s per-drag-tick render, since a
@@ -597,7 +655,7 @@ show. The raw numbers come from two places:
   each while a grouping scan or any other analysis chore runs
   (`wait_for_other_work`). After each round it publishes
   `quality/stale`, and library.js re-reads the open collection's scores.
-- **Develop**: every raw `decode_raw` produces (an open or a decode-ahead) is
+- **Develop**: every raw `decode_raw` produces (an open or a wanted-list decode) is
   offered to `library_cmds::offer_raw_clip`, which counts it on its own
   below-normal thread and stores it as `measured` (tens of ms against the
   ~1.1 s decode). Send and forget over a one-slot channel: when it is busy the

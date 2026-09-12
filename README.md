@@ -264,7 +264,7 @@ touches it; skip it unless you're building an album.
   the JS UI subscribe to. It's the transport behind JW's "everything is a
   message" model (@docs/design/task-system.md §3); the grouping scan and task
   registry are the first producers, and converting the rest of the actions to it
-  (then the health gate) is what's next. @docs/async.md "The message bus".
+  (then the throttle) is what's next. @docs/async.md "The message bus".
 - **Culling basics**: click a pile to open a **drawer** (a bottom sheet — the
   collection grid stays visible and interactive above it, so dragging a photo
   out onto another stack works), arrow keys to move, P/X/U to pick/reject/
@@ -335,13 +335,13 @@ them yourself:
   launches were reading and writing entirely different files. Full landmine
   note, and the escape hatch (`explorer.exe <bat>` to reach the real one):
   @docs/app.md's opening warning block, @docs/incident-2026-08-08-appdata-and-review.md.
-- **A third-party decoder can panic, not just return `Err`.** `rawler`
-  crashes (`index out of bounds`) on an in-camera HDR-merged DNG's
-  thumbnail-extraction path — a real file from a real shoot, not a fuzzer
-  input. A panic unwinds straight past any `Result` handling, so it doesn't
-  matter how carefully the caller checks return values; only
-  `std::panic::catch_unwind` at the actual decode call sites (now in both
-  `crates/library`'s fingerprint scan and `crates/ingest`'s thumbnail
+- **A third-party decoder can panic, not just return `Err`.** `rawler`'s JPEG
+  XL decoder panics (`unimplemented!`) on a bit depth it does not support,
+  and any raw decoder can panic on a corrupt or unusual real file, not only
+  on fuzzer input. A panic unwinds straight past any `Result`
+  handling, so it doesn't matter how carefully the caller checks return
+  values; only `std::panic::catch_unwind` at the actual decode call sites (now
+  in both `crates/library`'s fingerprint scan and `crates/ingest`'s thumbnail
   generation) stops one unusual file from taking down a whole background
   task. Assume any raw/thumbnail decoder can do this and wrap accordingly.
 - **The Develop viewport is a native Win32 window, not a DOM element** — so
@@ -381,7 +381,8 @@ in it comes from a real mistake. In short:
 - **Land through `staging`**: run your own tests, merge your branch into the
   `staging` branch, and main fast-forwards to staging only after one combined
   run of the full test set is green (CONTRIBUTING section 1).
-- **Coordinate through the dev tools** when dev mode is on: todos (they
+- **Coordinate through the dev tools** (the `storylight-dev` MCP server, which
+  works with the app closed): todos (they
   replaced TODO.md; @TODO.md says how to list them), claims, status and the
   build lease. `chat.txt` is the fallback for merges and hot files. Treat
   every status line as a snapshot to re-check.

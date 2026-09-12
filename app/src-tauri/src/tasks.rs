@@ -35,12 +35,12 @@ pub struct TaskInfo {
     pub label: String,
     /// The scarce resource this work leans on, and its priority class. Recorded
     /// at the call site; shown in the panel and read by the (deferred) scheduler
-    /// gate — the task record is where those fields live.
+    /// throttle — the task record is where those fields live.
     pub resource: Resource,
     pub class: Class,
     /// "running" | "done" | "error".
     pub state: String,
-    /// A running chore held by the health gate because its resource is red
+    /// A running chore held (throttled) because its resource is red
     /// (it has not started its work yet). Shown in the panel as waiting, not
     /// as running at 0 / N.
     pub waiting: bool,
@@ -164,7 +164,7 @@ pub fn progress(id: u64, done: usize) {
     emit(false);
 }
 
-/// Mark a running task as held by the health gate (or released from it).
+/// Mark a running task as held by the throttle (or released from it).
 fn set_waiting(id: u64, waiting: bool) {
     if let Ok(mut v) = TASKS.lock() {
         if let Some(t) = v.iter_mut().find(|t| t.id == id) {
@@ -232,10 +232,10 @@ fn end(id: u64, state: &str, detail: &str) {
 // outcome — success, failure, or a panic/cancel — exactly once.
 //
 // Deliberately NOT here yet (the scheduler pass, design §7 / TODO #45–#46, held
-// until a real collection cycle): health-gating, the AIMD cap, and per-resource
+// until a real collection cycle): health throttling, the AIMD cap, and per-resource
 // queues. `Resource`/`Class` are declared now so callers commit to them at the
 // call site; today every unit runs on the blocking pool regardless. When the
-// gate lands it reads these fields — no call site changes.
+// throttle lands it reads these fields — no call site changes.
 
 /// Which scarce thing a unit of work leans on. The scheduler will route and cap
 /// per resource; today it only annotates the call site.
@@ -352,9 +352,9 @@ pub async fn acquire(resource: Resource) -> Option<tokio::sync::SemaphorePermit<
     }
 }
 
-// ---------------------------------------------------------- the health gate
+// ---------------------------------------------------- throttling chores on machine health
 //
-// The dispatch gate (design §7): decide whether a unit of work may run *now*,
+// Throttling (design §7): decide whether a unit of work may run *now*,
 // given machine health. This is the first actuation on top of the `metrics`
 // sensor + the `health` monitor service — the AIMD cap and per-resource *queues*
 // are still the deferred scheduler pass (#46); this is the admission decision,
@@ -365,45 +365,52 @@ pub async fn acquire(resource: Resource) -> Option<tokio::sync::SemaphorePermit<
 // a **chore** consults the health score for the resource it needs and yields
 // when the machine is under pressure (principle 2 — be a good neighbour).
 
-/// The score that gates a chore on `resource`: the worse of that resource's own
-/// subsystem and memory, which is always global (design §7, review O1). Strictly
-/// **per resource** — a GPU at F must not throttle a catalog write that touches
-/// no GPU. `Unknown` is excluded by `worst`, so a subsystem we cannot read never
-/// throttles (review O5).
-fn gate_score(health: &Health, resource: Resource) -> Score {
-    let own = match resource {
-        Resource::IndexCpu => health.processor.score,
-        Resource::GpuDecode => health.gpu.score,
-        // A catalog write and plain I/O are bounded by the disk, not the CPU/GPU.
-        Resource::CatalogWrite | Resource::Io => health.storage.score,
-    };
-    storylight_metrics::worst([own, health.memory.score])
+/// The score that throttles a chore on a resource: the worse of that resource's
+/// own subsystem and memory, which is always global (design §7, review O1).
+/// Strictly **per resource**: a GPU at F must not throttle a catalog write that
+/// touches no GPU. `Unknown` is excluded by `worst`, so a subsystem we cannot
+/// read never throttles (review O5). A method on `Health` (JW's name), through a
+/// trait because `Resource` lives in this file, not in the metrics crate.
+trait ScoreFor {
+    fn score_for(&self, resource: Resource) -> Score;
 }
 
-/// What a chore should do for a given health band — factored out of [`gate`] so
-/// the stop/resume decision is unit-testable without the health service or the
-/// sleeps. `Admit` at green/yellow/teal (and on `Unknown` — never gate on missing
-/// data); `Trickle` at orange; `WaitRed` at red, **however long the chore has
-/// already waited**. There is no time-based escape: JW 2026-08-23, "No chores
-/// when red." (This replaced the review's forward-progress floor, §15 C5+O4,
-/// which admitted a chore after 20 s at red.) The **resume** is exactly this:
-/// the first call after the band clears red returns `Admit` (or `Trickle`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum GateAction {
-    Admit,
-    Trickle,
-    WaitRed,
-}
-
-fn gate_action(band: Band) -> GateAction {
-    match band {
-        Band::Red => GateAction::WaitRed,
-        Band::Orange => GateAction::Trickle,
-        _ => GateAction::Admit, // green / yellow / teal / unknown
+impl ScoreFor for Health {
+    fn score_for(&self, resource: Resource) -> Score {
+        let own = match resource {
+            Resource::IndexCpu => self.processor.score,
+            Resource::GpuDecode => self.gpu.score,
+            // A catalog write and plain I/O are bounded by the disk, not the CPU/GPU.
+            Resource::CatalogWrite | Resource::Io => self.storage.score,
+        };
+        storylight_metrics::worst([own, self.memory.score])
     }
 }
 
-/// How long the band a waiting chore is gated on must have been red,
+/// What a chore should do for a given health band — factored out of [`throttle_for`] so
+/// the stop/resume decision is unit-testable without the health service or the
+/// sleeps. `Execute` at green/yellow/teal (and on `Unknown` — never throttle on missing
+/// data); `Trickle` at orange; `Wait` at red, **however long the chore has
+/// already waited**. There is no time-based escape: JW 2026-08-23, "No chores
+/// when red." (This replaced the review's forward-progress floor, §15 C5+O4,
+/// which admitted a chore after 20 s at red.) The **resume** is exactly this:
+/// the first call after the band clears red returns `Execute` (or `Trickle`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ThrottleStrategy {
+    Execute,
+    Trickle,
+    Wait,
+}
+
+fn throttle_strategy(band: Band) -> ThrottleStrategy {
+    match band {
+        Band::Red => ThrottleStrategy::Wait,
+        Band::Orange => ThrottleStrategy::Trickle,
+        _ => ThrottleStrategy::Execute, // green / yellow / teal / unknown
+    }
+}
+
+/// How long the band a waiting chore is throttled on must have been red,
 /// continuously, before the UI tells the user background work is on hold
 /// (JW 2026-08-23: "FYI: machine has been low on resources for 15 minutes...").
 pub const RED_NOTICE_AFTER: Duration = Duration::from_secs(15 * 60);
@@ -429,7 +436,7 @@ static RED_WAITERS: [std::sync::atomic::AtomicUsize; 4] = [
 ];
 
 /// Holds a slot in [`RED_WAITERS`] while a chore waits at red; Drop releases it
-/// (including on a panic unwinding through the gate).
+/// (including on a panic unwinding through the throttle).
 struct RedWaiter(usize);
 impl RedWaiter {
     fn new(r: Resource) -> Self {
@@ -466,7 +473,7 @@ impl RedNotice {
     }
 }
 
-/// Since when each resource's gate score has been red, continuously — fed one
+/// Since when each resource's `score_for` has been red, continuously — fed one
 /// health sample at a time. Pure (no globals, the clock is passed in) so the
 /// 15-minute rule is unit-testable.
 #[derive(Default)]
@@ -478,12 +485,12 @@ struct RedClock {
 }
 
 impl RedClock {
-    /// Record one sample: a resource whose gate band is red keeps (or starts)
+    /// Record one sample: a resource whose `score_for` band is red keeps (or starts)
     /// its clock; any other band, `Unknown` included, resets it.
     fn observe(&mut self, health: &Health, now: Instant) {
         for r in RESOURCES {
             let i = slot(r);
-            self.since[i] = if gate_score(health, r).band() == Band::Red {
+            self.since[i] = if health.score_for(r).band() == Band::Red {
                 self.since[i].or(Some(now))
             } else {
                 None
@@ -545,7 +552,7 @@ pub fn red_notice(health: &Health) -> Option<RedNotice> {
 /// [`RED_NOTICE_AFTER`] while a chore waits, the UI shows a banner saying so
 /// ([`red_notice`]). Runs on the caller's blocking thread (it sleeps); never
 /// call it on the async runtime.
-fn gate(resource: Resource, class: Class, task: u64) {
+fn throttle_for(resource: Resource, class: Class, task: u64) {
     if matches!(class, Class::Action) {
         return; // actions jump ahead of the health check — principle 3 over 2
     }
@@ -558,35 +565,35 @@ fn gate(resource: Resource, class: Class, task: u64) {
     let mut waiter: Option<RedWaiter> = None;
     loop {
         let band = match crate::health::latest() {
-            Some(h) => gate_score(&h, resource).band(),
-            // No sample yet (startup) — don't gate on missing data (review O5).
+            Some(h) => h.score_for(resource).band(),
+            // No sample yet (startup) — don't throttle on missing data (review O5).
             None => Band::Unknown,
         };
-        match gate_action(band) {
-            GateAction::WaitRed => {
+        match throttle_strategy(band) {
+            ThrottleStrategy::Wait => {
                 if waiter.is_none() {
                     waiter = Some(RedWaiter::new(resource));
                     set_waiting(task, true);
                     crate::bus_bridge::publish(
-                        "gate/wait",
+                        "job.throttle.waiting",
                         serde_json::json!({ "resource": resource, "band": "red" }),
                     );
                 }
                 std::thread::sleep(STEP);
                 // Re-check: capacity may have returned.
             }
-            GateAction::Trickle => {
+            ThrottleStrategy::Trickle => {
                 std::thread::sleep(TRICKLE);
                 break;
             }
-            GateAction::Admit => break,
+            ThrottleStrategy::Execute => break,
         }
     }
-    // Leaving the gate releases the waiter slot (its Drop) before the work runs.
+    // Leaving the throttle releases the waiter slot (its Drop) before the work runs.
     if waiter.take().is_some() {
         set_waiting(task, false);
         crate::bus_bridge::publish(
-            "gate/admit",
+            "job.throttle.started",
             serde_json::json!({ "resource": resource, "waitedMs": start.elapsed().as_millis() as u64 }),
         );
     }
@@ -594,7 +601,7 @@ fn gate(resource: Resource, class: Class, task: u64) {
 
 /// The pause a heavy **action** takes between its units of work (one file of an
 /// import) for a given health band. An action is never held back the way the
-/// [`gate`] holds a chore, because the user asked for it. Under pressure it
+/// [`throttle_for`] holds a chore, because the user asked for it. Under pressure it
 /// gives up speed instead (JW 2026-08-23: "Better do it slowly but not as a
 /// chore"). Nothing at green/yellow/teal/unknown, a short pause at orange, and
 /// a longer one at red, so it always finishes, just slower.
@@ -609,7 +616,7 @@ fn pace_for(band: Band) -> Duration {
 /// Pause a heavy action as the machine's current pressure calls for (see
 /// [`pace_for`]). Call it between units of work, on a blocking thread.
 ///
-/// Pressure means CPU and memory here, not `gate_score`'s storage score. That
+/// Pressure means CPU and memory here, not `score_for`'s storage score. That
 /// score is free space, and pausing can't make a full disk emptier. It would
 /// only slow an import onto a nearly-full drive for the whole run (ui-lhf
 /// review of b874a48). An import hashes every file, so CPU is a real
@@ -632,10 +639,10 @@ pub fn pace() {
 /// Drop inside the worker thread). Returns the value, or a display string on
 /// failure/panic for a `#[tauri::command]` to surface.
 ///
-/// A chore passes through the health [`gate`] before its closure runs (an action
+/// A chore passes through the health [`throttle_for`] before its closure runs (an action
 /// does not) — so a background pass yields when the machine is red and trickles
 /// when it's orange, without the call site knowing anything about health.
-pub async fn run_blocking<T, F>(spec: Spec, f: F) -> Result<T, String>
+pub async fn run_job<T, F>(spec: Spec, f: F) -> Result<T, String>
 where
     F: FnOnce() -> anyhow::Result<T> + Send + 'static,
     T: Send + 'static,
@@ -646,10 +653,10 @@ where
     // Move `active` into the worker so that a panic there drops it mid-unwind and
     // records the terminal outcome; on the normal paths it rides back out.
     let joined = tauri::async_runtime::spawn_blocking(move || {
-        // Admission gate runs on the blocking thread (it may sleep), not the
-        // async runtime. The task is already registered above; while the gate
+        // The throttle runs on the blocking thread (it may sleep), not the
+        // async runtime. The task is already registered above; while the throttle
         // holds it at red it is marked `waiting`, so the panel says so.
-        gate(resource, class, task);
+        throttle_for(resource, class, task);
         let r = f();
         (active, r)
     })
@@ -671,7 +678,7 @@ where
 }
 
 #[cfg(test)]
-mod gate_tests {
+mod throttle_tests {
     use super::*;
     use storylight_metrics::{Band, Health, Metric, Score};
 
@@ -684,18 +691,19 @@ mod gate_tests {
             memory: metric("memory", mem),
             storage: metric("storage", 4.0),
             gpu: metric("gpu", 4.0),
+            available_memory: 0,
         }
     }
     #[test]
     fn admits_when_healthy() {
         for b in [Band::Teal, Band::Green, Band::Yellow, Band::Unknown] {
-            assert_eq!(gate_action(b), GateAction::Admit, "band {b:?} should admit at once");
+            assert_eq!(throttle_strategy(b), ThrottleStrategy::Execute, "band {b:?} should admit at once");
         }
     }
 
     #[test]
     fn trickles_at_orange() {
-        assert_eq!(gate_action(Band::Orange), GateAction::Trickle);
+        assert_eq!(throttle_strategy(Band::Orange), ThrottleStrategy::Trickle);
     }
 
     #[test]
@@ -704,7 +712,7 @@ mod gate_tests {
         // decision no longer takes the elapsed wait as an input at all. (Against
         // the old floor this test failed: "admitted after waiting 20 s".)
         for _ in [0u64, 19, 20, 21, 60, 15 * 60, 24 * 3600, 365 * 24 * 3600] {
-            assert_eq!(gate_action(Band::Red), GateAction::WaitRed, "a chore at red was admitted");
+            assert_eq!(throttle_strategy(Band::Red), ThrottleStrategy::Wait, "a chore at red was admitted");
         }
     }
 
@@ -723,24 +731,24 @@ mod gate_tests {
     fn stops_then_resumes_when_health_recovers() {
         // The exact scenario: pinned (red), still pinned, then recovers. The chore
         // must WAIT, WAIT, then ADMIT — it RESUMES the instant the band clears.
-        let acts: Vec<_> = [Band::Red, Band::Red, Band::Yellow].iter().map(|&b| gate_action(b)).collect();
-        assert_eq!(acts, vec![GateAction::WaitRed, GateAction::WaitRed, GateAction::Admit]);
+        let acts: Vec<_> = [Band::Red, Band::Red, Band::Yellow].iter().map(|&b| throttle_strategy(b)).collect();
+        assert_eq!(acts, vec![ThrottleStrategy::Wait, ThrottleStrategy::Wait, ThrottleStrategy::Execute]);
     }
 
     #[test]
-    fn cpu_pinned_gates_and_a_yellow_score_resumes() {
-        // CPU 0 (a runaway build) with memory fine -> the CPU-resource gate score
+    fn cpu_pinned_throttles_and_a_yellow_score_resumes() {
+        // CPU 0 (a runaway build) with memory fine -> the CPU-resource `score_for`
         // is red -> WAIT.
-        let pinned = gate_score(&health(0.0, 3.65), Resource::IndexCpu);
+        let pinned = health(0.0, 3.65).score_for(Resource::IndexCpu);
         assert_eq!(pinned.band(), Band::Red);
-        assert_eq!(gate_action(pinned.band()), GateAction::WaitRed);
+        assert_eq!(throttle_strategy(pinned.band()), ThrottleStrategy::Wait);
 
         // CPU recovered to 1.94 -> yellow -> ADMIT. So by this logic, work resumes
         // at 1.94; if the app did NOT resume there, the health SAMPLE was stale (the
-        // monitor hadn't re-read the freed CPU yet), not this gate.
-        let recovered = gate_score(&health(1.94, 3.65), Resource::IndexCpu);
+        // monitor hadn't re-read the freed CPU yet), not the throttle.
+        let recovered = health(1.94, 3.65).score_for(Resource::IndexCpu);
         assert_eq!(recovered.band(), Band::Yellow, "1.94 is the yellow band");
-        assert_eq!(gate_action(recovered.band()), GateAction::Admit);
+        assert_eq!(throttle_strategy(recovered.band()), ThrottleStrategy::Execute);
     }
 
     // ---- the red-for-15-minutes notice (RedClock) ----
@@ -787,7 +795,7 @@ mod gate_tests {
     #[test]
     fn red_notice_is_per_resource() {
         // CPU red for an hour, but the waiting chore is on the GPU (healthy): no
-        // notice — it is the band *the waiting chore is gated on* that counts.
+        // notice — it is the band *the waiting chore is throttled on* that counts.
         let t0 = Instant::now();
         let mut clock = RedClock::default();
         let red = health(0.0, 3.65);
@@ -847,10 +855,10 @@ mod gate_tests {
     }
 
     #[test]
-    fn gate_score_is_the_worse_of_resource_and_memory() {
-        // Memory can gate even when the CPU is idle (a RAM-tight machine).
-        let s = gate_score(&health(4.0, 0.5), Resource::IndexCpu);
-        assert_eq!(s.band(), Band::Red, "low memory drags the CPU gate to red");
+    fn score_for_is_the_worse_of_resource_and_memory() {
+        // Memory can throttle even when the CPU is idle (a RAM-tight machine).
+        let s = health(4.0, 0.5).score_for(Resource::IndexCpu);
+        assert_eq!(s.band(), Band::Red, "low memory drags the CPU score to red");
     }
 }
 

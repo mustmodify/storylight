@@ -104,8 +104,9 @@ on its own. Read @CONTRIBUTING.md first. Learned 2026-08-23 to 08-30.
   - Monitors expire after 30 min, so re-arm them.
   - Once quiet for more than an hour, use one until-loop with a 2 h timeout,
     then post a sign-off.
-- **Dev tools.** `storylight-mcp.exe call dev_*` works only if that exe was
-  built after dev mode landed. Otherwise use chat.txt.
+- **Dev tools.** The dev tools are the `storylight-dev` MCP server (`todo_list`,
+  `claim_add`, ...), which works with the app closed once it is installed
+  (`scripts/install-dev-mcp.ps1`). Without it, use chat.txt.
 - **Worktrees** live in `C:\Users\jw\storylight-wt\`. `git worktree remove` fails
   while your cwd is inside the worktree, so `cd` out first, then `git worktree prune`.
 

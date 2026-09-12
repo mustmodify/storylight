@@ -141,7 +141,7 @@ fn main() -> anyhow::Result<()> {
     pump();
 
     let t = Instant::now();
-    let decoded = std::sync::Arc::new(Viewport::decode_raw(&path, None)?);
+    let decoded = std::sync::Arc::new(Viewport::decode_raw(&path, None, &storylight_pipeline::CancelFlag::default(), true)?);
     println!("raw decode (CPU, any thread): {:.0} ms", ms(t));
 
     // ---------------------------------------------------------------- 1
@@ -296,7 +296,7 @@ fn main() -> anyhow::Result<()> {
 
     // ---------------------------------------------------------------- 3
     println!("\n3. Render thread; the window thread BLOCKS for each reply (no pumping)");
-    let run_blocking = |name: &str, n: usize, mk: &dyn Fn(usize) -> Cmd| {
+    let run_job = |name: &str, n: usize, mk: &dyn Fn(usize) -> Cmd| {
         let mut trip = Vec::new();
         let mut hung = 0;
         for i in 0..n {
@@ -324,28 +324,28 @@ fn main() -> anyhow::Result<()> {
         stats(&format!("{name}: round trip"), trip);
         println!("  {name:<34} HUNG {hung} time(s) (5 s with the window thread blocked)");
     };
-    run_blocking("render", 300, &|i| Cmd::Render(i));
-    run_blocking("histogram", 30, &|_| Cmd::Histogram);
-    run_blocking("open GPU half", 4, &|_| Cmd::Load);
-    run_blocking("resize (no move)", 60, &|i| Cmd::Resize(SIZES[i % 2].0 as u32, SIZES[i % 2].1 as u32));
-    run_blocking("async move(render thr) + resize", 60, &|i| Cmd::AsyncMoveResize(SIZES[i % 2].0, SIZES[i % 2].1));
-    run_blocking("new viewport (device+swapchain)", 3, &|_| Cmd::NewViewport);
-    run_blocking("show/top, posted (render thr)", 30, &|_| Cmd::ShowTop(true));
+    run_job("render", 300, &|i| Cmd::Render(i));
+    run_job("histogram", 30, &|_| Cmd::Histogram);
+    run_job("open GPU half", 4, &|_| Cmd::Load);
+    run_job("resize (no move)", 60, &|i| Cmd::Resize(SIZES[i % 2].0 as u32, SIZES[i % 2].1 as u32));
+    run_job("async move(render thr) + resize", 60, &|i| Cmd::AsyncMoveResize(SIZES[i % 2].0, SIZES[i % 2].1));
+    run_job("new viewport (device+swapchain)", 3, &|_| Cmd::NewViewport);
+    run_job("show/top, posted (render thr)", 30, &|_| Cmd::ShowTop(true));
     // The window minimised and restored by its own thread, between blocked runs.
     unsafe {
         let _ = ShowWindow(top, SW_MINIMIZE);
     }
     pump();
-    run_blocking("render while minimised", 30, &|i| Cmd::Render(i));
-    run_blocking("resize while minimised", 10, &|i| Cmd::Resize(SIZES[i % 2].0 as u32, SIZES[i % 2].1 as u32));
+    run_job("render while minimised", 30, &|i| Cmd::Render(i));
+    run_job("resize while minimised", 10, &|i| Cmd::Resize(SIZES[i % 2].0 as u32, SIZES[i % 2].1 as u32));
     unsafe {
         let _ = ShowWindow(top, SW_RESTORE);
     }
     pump();
-    run_blocking("render after restore", 30, &|i| Cmd::Render(i));
+    run_job("render after restore", 30, &|i| Cmd::Render(i));
     // Expected to hang: sent (not posted) window calls from the render thread.
-    run_blocking("show/top, sent (render thr)", 6, &|_| Cmd::ShowTop(false));
-    run_blocking("move(render thr) + resize", 6, &|i| Cmd::MoveResize(SIZES[i % 2].0, SIZES[i % 2].1));
+    run_job("show/top, sent (render thr)", 6, &|_| Cmd::ShowTop(false));
+    run_job("move(render thr) + resize", 6, &|i| Cmd::MoveResize(SIZES[i % 2].0, SIZES[i % 2].1));
 
     cmd_tx.send(Cmd::Quit).unwrap();
     loop {

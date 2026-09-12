@@ -24,7 +24,7 @@ const DEVELOP_TABS = [
   { id: "shape", label: "Shape", tip: "Crop, rotate, straighten, flip" },
   { id: "light", label: "Light", tip: "Exposure, contrast and the tone curve" },
   { id: "detail", label: "Detail", tip: "Texture, clarity, haze and sharpening" },
-  { id: "other", label: "Other", tip: "Vignette and grain" },
+  { id: "other", label: "Other", tip: "Vignette" },
 ];
 const DEV_TAB_KEY = "sl.develop.tab";
 let developTab = "light"; // where you actually start editing; overridden below
@@ -137,14 +137,12 @@ const DEVELOP_SECTIONS = [
     // "Effects" in Lightroom; a vignette is literally "a story about an
     // instant", and the corner-shading sense shares the root. JW's call.
     tab: "other",
-    title: "Vignette & grain",
+    title: "Vignette",
     rows: [
       { k: "vignette_amount", label: "Shading", tip: "darken (−) or lighten (+) the corners", min: -100, max: 100, def: 0 },
       { k: "vignette_midpoint", label: "Spread", tip: "how far in the shading reaches", min: 0, max: 100, def: 50 },
       { k: "vignette_feather", label: "Softness", min: 0, max: 100, def: 50 },
       { k: "vignette_roundness", label: "Roundness", tip: "boxy ↔ circular", min: -100, max: 100, def: 0 },
-      { k: "grain_amount", label: "Grain", min: 0, max: 100, def: 0 },
-      { k: "grain_size", label: "Grain size", min: 0, max: 100, def: 25 },
     ],
   },
 ];
@@ -230,12 +228,12 @@ let baseDisplayAspect = 1.5;
 // the ends covers a large slice (coarse -- exact precision out there is
 // rarely needed). gamma=1 is the plain linear mapping, unchanged from before
 // this existed. A row auto-curves when its default sits at an edge of its
-// range (one-sided, e.g. Grain's 0) or at the centre of a symmetric range
+// range (one-sided, e.g. Luminance's 0) or at the centre of a symmetric range
 // (e.g. Exposure's 0) -- the two shapes where "fine near the default" makes
 // sense. A default anywhere else (Sharpen Amount's 40 of 0..150, Radius's 1 of
-// 0.5..3, Color NR's and Grain size's 25 of 0..100) maps linearly across
-// min..max, so the default sits at its proportional place and the whole
-// travel reads values. `curve: 1` on a row opts out explicitly.
+// 0.5..3, Color NR's 25 of 0..100) maps linearly across min..max, so the
+// default sits at its proportional place and the whole travel reads values.
+// `curve: 1` on a row opts out explicitly.
 const CURVE_GAMMA = 2.0;
 /// The curve of a row centred on its default (Exposure, Contrast and the other
 /// +-100 sliders): gentler than a one-sided row's, so the middle half of the
@@ -346,7 +344,7 @@ async function setProfile(name) {
     saveDevelop();
     slog(`colour profile: ${name}`);
     // This open may have overtaken the photo's first one, which then skipped
-    // its histogram and decode-ahead; do them here.
+    // its histogram and the neighbours' edit reads; do them here.
     refreshHistogram();
     if (typeof prefetchNeighbors === "function") prefetchNeighbors();
   } catch (e) {
@@ -755,7 +753,7 @@ function onViewportPointer(e) {
   const p = pointerToFrame(e);
   if (e.kind === "hover") {
     // Hovers only arrive while the crop tool is open (the window procedure
-    // gates them), and only change the cursor.
+    // only passes them on then), and only change the cursor.
     setViewportCursor(ZONE_CURSOR[cropZone(p)] || "default");
     return;
   }
@@ -1936,7 +1934,7 @@ if (window.Bus) window.Bus.on("develop/changed", (p) => {
   pushDevelop();
 });
 
-// Ctrl+Z / Ctrl+Shift+Z (or Ctrl+Y). Deliberately not gated on
+// Ctrl+Z / Ctrl+Shift+Z (or Ctrl+Y). Deliberately not skipped for
 // "e.target.matches('input, textarea')" the way other Develop shortcuts are —
 // a slider (an <input>) typically HAS focus right after you drag it, and
 // that's exactly when undo is most likely to be reached for.

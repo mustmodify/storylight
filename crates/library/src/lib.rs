@@ -12,6 +12,7 @@ mod blown;
 pub use blown::{blown_probe, BlownArea};
 mod rawclip;
 pub use rawclip::{count_clipped, raw_clip_probe, RawClip};
+pub mod brackets;
 pub mod rawcheck;
 pub use rawcheck::{raw_check_collection, store_raw_clip, PlanFrame, RawCheckReport};
 pub mod rubric;
@@ -352,6 +353,52 @@ fn chore_pool() -> &'static rayon::ThreadPool {
     })
 }
 
+/// The pool for the work done while a frame's analysis claim is held (#208):
+/// the preview decode (a CR3's jpeg-decoder uses rayon) and what is measured from
+/// it. Apart from [`chore_pool`] so a worker waiting inside that rayon work can
+/// only take jobs of this pool, never a chore job for the frame it holds. The
+/// same size and the same lowest OS priority as the chore pool.
+fn decode_pool() -> &'static rayon::ThreadPool {
+    use std::sync::OnceLock;
+    static POOL: OnceLock<rayon::ThreadPool> = OnceLock::new();
+    POOL.get_or_init(|| {
+        let cores = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4);
+        let n = (cores / 2).saturating_sub(1).max(1);
+        rayon::ThreadPoolBuilder::new()
+            .num_threads(n)
+            .thread_name(|i| format!("sl-decode-{i}"))
+            .start_handler(|_| lowest_current_thread_priority())
+            .build()
+            .expect("decode pool")
+    })
+}
+
+/// Run `f`, the body of an analysis measure that holds a frame's claim, so that
+/// the claim's holder can never end up waiting on its own claim (#208). A worker
+/// that waits inside rayon work (the decoder's join) takes other queued jobs from
+/// its own pool, and on [`chore_pool`] those include a job for the very frame it
+/// holds: it would wait on itself for ever. So `f` runs on a plain thread, which
+/// blocks without taking jobs. Called from a pool worker (a chore) that thread is
+/// lowered to the lowest OS priority and `f`'s rayon work goes to [`decode_pool`]
+/// (entered from the plain thread, never from a chore worker: a cross-pool
+/// `install` from a worker would steal again); called from anywhere else (an
+/// action) it keeps the caller's priority and rayon's global pool.
+pub(crate) fn off_pool_for_claim<T: Send>(f: impl FnOnce() -> T + Send) -> T {
+    let background = rayon::current_thread_index().is_some();
+    std::thread::scope(|s| {
+        s.spawn(move || {
+            if background {
+                lowest_current_thread_priority();
+                decode_pool().install(f)
+            } else {
+                f()
+            }
+        })
+        .join()
+    })
+    .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+}
+
 /// The raw check's pool ([`rawcheck`]): one thread at the lowest OS priority.
 /// rawler decodes a CR3's tiles in parallel on the calling pool, and on this
 /// machine (6 cores, 12 threads) several raw decodes at once were slower in
@@ -606,7 +653,7 @@ pub fn load_captures(dir: &str, skip: &std::collections::HashSet<String>) -> Vec
 }
 
 /// Read camera facts (EXIF) for the media files directly under `dir`, skipping
-/// canonical paths in `skip` (already done — the incremental gate). Runs on the
+/// canonical paths in `skip` (already done — the incremental skip list). Runs on the
 /// isolated index pool (below-normal priority — a chore), metadata only (no pixel
 /// decode), so it's cheap enough to run in the background when a collection
 /// opens. Returns `(canonical key path, facts)`. Backs #60 (real capture time)
@@ -680,6 +727,16 @@ fn fingerprint_one_inner(p: &PathBuf) -> Option<(Frame, Signature)> {
     ))
 }
 
+/// How many frames a stack may reach by lookalike matching (JW, 2026-09-05: the
+/// point of a stack is to pick the best one, which is hard with 50). Past this,
+/// a frame joins only when it is basically identical to the stack, so a pile of
+/// 50 true duplicates stays one stack but similar-looking frames are never
+/// pulled in to raise the count. The user can still merge stacks by hand.
+pub const MAX_STACK: usize = 12;
+
+/// "Basically identical", on the same 0..64 scale as `max_distance` (22).
+const IDENTICAL: f32 = 4.0;
+
 /// The two clustering passes, as a pure function of fingerprinted frames — so
 /// partial snapshots can be clustered live during a scan, and the final result
 /// is just the same function over the complete set.
@@ -698,6 +755,9 @@ pub fn cluster_items(dir: &str, mut items: Vec<(Frame, Signature)>, params: &Gro
                 let apart = item.0.epoch - prev.0.epoch;
                 if apart > params.gap_secs {
                     false
+                } else if run.len() >= MAX_STACK {
+                    // A full stack takes only true duplicates.
+                    distance(&centroid(sigs), &item.1) <= IDENTICAL && distance(&prev.1, &item.1) <= IDENTICAL
                 } else {
                     // Close to the pile as a whole, or to the frame just before
                     // it — either is enough, so one odd frame cannot split a run.
@@ -720,6 +780,15 @@ pub fn cluster_items(dir: &str, mut items: Vec<(Frame, Signature)>, params: &Gro
     // come back to the same subject, and both runs land in one pile.
     let cents: Vec<Signature> = run_sigs.iter().map(|s| centroid(s)).collect();
     let mut parent: Vec<usize> = (0..runs.len()).collect();
+    let mut size: Vec<usize> = runs.iter().map(|r| r.len()).collect(); // by root
+    // A run of true duplicates (every member basically identical to its
+    // centroid) may grow past the cap; one with variety may not, even if its
+    // centroid happens to match another's.
+    let mut tight: Vec<bool> = run_sigs
+        .iter()
+        .zip(&cents)
+        .map(|(sigs, c)| sigs.iter().all(|s| distance(c, s) <= IDENTICAL))
+        .collect(); // by root
     fn find(parent: &mut Vec<usize>, i: usize) -> usize {
         if parent[i] != i {
             let r = find(parent, parent[i]);
@@ -736,10 +805,13 @@ pub fn cluster_items(dir: &str, mut items: Vec<(Frame, Signature)>, params: &Gro
             if b_start - a_end > reach {
                 break;
             }
-            if distance(&cents[i], &cents[j]) <= threshold {
+            let d = distance(&cents[i], &cents[j]);
+            if d <= threshold {
                 let (ri, rj) = (find(&mut parent, i), find(&mut parent, j));
-                if ri != rj {
+                if ri != rj && (size[ri] + size[rj] <= MAX_STACK || (d <= IDENTICAL && tight[ri] && tight[rj])) {
                     parent[ri] = rj;
+                    size[rj] += size[ri];
+                    tight[rj] = tight[rj] && tight[ri];
                 }
             }
         }
@@ -1039,10 +1111,8 @@ fn preview_luma_inner(p: &Path) -> Option<image::GrayImage> {
         .unwrap_or_default();
     let gray: image::GrayImage = if storylight_ingest::RAW_EXTS.contains(&ext.as_str()) {
         // (The header check lives in `guarded_decode`.)
-        let dynimg = rawler::analyze::extract_preview_pixels(p, Default::default()).ok()?;
-        let luma = dynimg.to_luma8();
-        let (w, h) = (luma.width(), luma.height());
-        image::GrayImage::from_raw(w, h, luma.into_raw())?
+        let rgb = rawler::analyze::extract_preview_pixels(p, &Default::default()).ok()?.into_rgb8();
+        image::imageops::grayscale(&rgb)
     } else {
         image::open(p).ok()?.to_luma8()
     };
@@ -1058,10 +1128,10 @@ fn luma_for_sharpness(gray: &image::GrayImage) -> image::GrayImage {
 
 /// The full-size luma of a decoded preview, made exactly as
 /// [`preview_luma_inner`] makes it, because the sharpness thresholds are fitted
-/// to its numbers. A raw's preview went through rawler's older `image`, whose
-/// `to_luma8` is plain Rec. 709 weights, the same as `imageops::grayscale`.
-/// Anything else went through this crate's `image` 0.25, whose `to_luma8`
-/// converts through the colour space and comes out slightly different.
+/// to its numbers. A raw's preview is made luma with plain Rec. 709 weights
+/// (`imageops::grayscale`), which is what the thresholds were fitted on; `image`
+/// 0.25's `to_luma8` converts through the colour space and comes out slightly
+/// different, so only a non-raw goes through it.
 fn full_luma(path: &str, rgb: &image::RgbImage) -> image::GrayImage {
     let ext = Path::new(path).extension().and_then(|e| e.to_str()).map(|e| e.to_ascii_lowercase()).unwrap_or_default();
     if storylight_ingest::RAW_EXTS.contains(&ext.as_str()) {
@@ -1141,10 +1211,7 @@ fn rgb_for_blown(rgb: &image::RgbImage) -> image::RgbImage {
 fn preview_full_rgb_inner(p: &Path) -> Option<image::RgbImage> {
     let ext = p.extension().and_then(|e| e.to_str()).map(|e| e.to_ascii_lowercase()).unwrap_or_default();
     if storylight_ingest::RAW_EXTS.contains(&ext.as_str()) {
-        // rawler's DynamicImage is from an older `image`, so bridge by raw bytes.
-        let t = rawler::analyze::extract_preview_pixels(p, Default::default()).ok()?.into_rgb8();
-        let (w, h) = (t.width(), t.height());
-        image::RgbImage::from_raw(w, h, t.into_raw())
+        Some(rawler::analyze::extract_preview_pixels(p, &Default::default()).ok()?.into_rgb8())
     } else {
         Some(image::open(p).ok()?.into_rgb8())
     }
@@ -1214,9 +1281,14 @@ pub fn analyse_folder(dir: &str) -> usize {
 
 /// What the quality pass and the MCP metrics read for a frame: its sharpness
 /// and the rank's tone inputs, from the analysis record (decoding only a frame
-/// nothing has measured yet). Only the quality pass, a chore, runs the person
-/// and face detectors (`detect`); an action reads the detections already stored
-/// and never waits ~0.35 s a frame for them, or for a chore holding them.
+/// nothing has measured yet). The person and face detectors run in the quality
+/// pass (`detect`), the image-stats chore, the post-import `analyse_folder`, and
+/// the Analysis view and MCP `get_frame_analysis` (through
+/// `presenter::FrameFacts::gather`, which asks for them): the last two are
+/// actions, so they can wait ~0.35 s a frame for them, or for a chore holding the
+/// detectors. `rank_stack`, `get_frame_metrics` and the `render_frames`
+/// minimum-score check (the callers of this function with `detect` false) read
+/// the detections already stored and never wait.
 fn quality_inputs(path: &Path, detect: bool) -> analysis::Measured {
     analysis::measure(path, analysis::Want { sharp: true, stats: true, blown: true, subjects: detect })
 }
@@ -1746,7 +1818,7 @@ pub fn rank_pile(frames: &[(String, Option<i64>)]) -> Vec<((f32, f32, f32, f32, 
 
 #[cfg(test)]
 mod grouping_key_tests {
-    use super::grouping_key;
+    use super::*;
 
     #[test]
     fn one_folder_is_one_grouping_key_whatever_the_spelling() {
@@ -1755,5 +1827,39 @@ mod grouping_key_tests {
         assert_eq!(grouping_key(r"E:\Photography\Shoot\", "IMG_1.CR3"), k);
         assert_eq!(grouping_key("E:/Photography/Shoot/", "IMG_1.CR3"), k);
         assert_ne!(grouping_key("e:/photography/shoot", "img_1.cr3"), k, "the file name keeps its case");
+    }
+
+    fn run_of(n: i64, sig: impl Fn(i64) -> Signature) -> Vec<usize> {
+        let items: Vec<(Frame, Signature)> = (0..n)
+            .map(|i| {
+                let f = Frame {
+                    filename: format!("IMG_{i:03}.CR3"),
+                    captured: String::new(),
+                    epoch: 1_000 + i,
+                    size: 1,
+                    phash: String::new(),
+                    path: format!("c:/x/IMG_{i:03}.CR3"),
+                };
+                (f, sig(i))
+            })
+            .collect();
+        cluster_items("c:/x", items, &GroupingParams::default()).iter().map(|g| g.frames.len()).collect()
+    }
+
+    /// 50 basically identical frames stay one stack: the cap is on similar
+    /// frames, not duplicates.
+    #[test]
+    fn identical_frames_are_not_capped() {
+        assert_eq!(run_of(50, |_| Signature::default()), vec![50]);
+    }
+
+    /// Frames that are alike (within the grouping threshold) but not duplicates
+    /// stop joining a stack once it holds MAX_STACK.
+    #[test]
+    fn similar_frames_stop_joining_at_the_cap() {
+        // Two looks ~12 apart on the 0..64 scale, alternating.
+        let sizes = run_of(30, |i| Signature { dhash: if i % 2 == 0 { 0 } else { (1u64 << 20) - 1 }, color: [0; 48] });
+        assert_eq!(sizes.iter().sum::<usize>(), 30);
+        assert!(sizes.iter().all(|&n| n <= MAX_STACK), "{sizes:?}");
     }
 }

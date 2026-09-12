@@ -103,7 +103,7 @@ None open. (#4, RAW+JPEG sharing one sidecar, closed 2026-08-23: the raw wins â€
 - (#39) The flag path's inline `if ms > 20.0` before `applog::perf`
   (now `app/src-tauri/src/mutations/flag.rs`, the `flag/set` receiver) is deliberate, not a re-implementation: `perf`
   logs an INFO line on every call under budget, and culling fires this per
-  keystroke, so the gate keeps the log quiet unless the budget is blown.
+  keystroke, so the check keeps the log quiet unless the budget is blown.
 
 - Float-raw `*f as u16` truncation (black float DNGs) is pre-existing behavior
   the plan explicitly said to preserve; file as a future fix with the

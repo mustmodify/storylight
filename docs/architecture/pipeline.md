@@ -27,9 +27,11 @@ Two traps, both learned the hard way and worth not re-learning:
    present a blank frame first, the *previous* photo sits on screen during the
    load. `open_image` clears, presents, then decodes — unless `open_preview`
    (#128) already painted the camera's embedded preview (~250 ms), which then
-   stays up as the loading visual. A prefetched frame (`prefetch_decode`, the
-   decode-ahead cache for a frame's neighbours) skips the decode entirely, and
-   non-raws (JPEG/TIFF/PNG) take `load_rgb_image` into the same working texture
+   stays up as the loading visual. A frame the wanted list has already decoded
+   (@app/src-tauri/src/decodes.rs: the open photo's neighbours, raw or not)
+   skips the decode entirely. Non-raws (JPEG/TIFF/PNG) decode to pixels (`decode_rgb_image`, off
+   the render thread like a raw's decode) and `load_decoded_image` puts them into
+   the same working texture, converted to linear light on the GPU
    (@app/src-tauri/src/main.rs `open_preview`/`open_image`).
 
 Measured end-to-end: **0.5 ms core render, 2.4 ms round-trip** against a 50 ms
@@ -44,7 +46,7 @@ fragment shader (@crates/pipeline/src/shaders/display.wgsl):
 ```
 geometry (crop / straighten / flip) → orientation → sample → white balance
        → exposure → highlights/shadows/whites/blacks → contrast
-       → parametric tone curve → vibrance/saturation → vignette → grain
+       → parametric tone curve → vibrance/saturation → vignette
        → display encode (→ crop guides, while the crop tool is open)
 ```
 
@@ -149,32 +151,7 @@ each channel after `display_encode`, as Lightroom's does, so colour noise
 isn't sharpened along with it; where that would push a saturated or
 near-clipped colour past 0 or 1, the colour is scaled to the new brightness
 instead, which keeps its hue. The ratio has a soft limit (close to linear up
-to about a stop, easing to ±2). The histogram ignores it, like vignette and
-grain.
-
-**Film grain** (`grain` in display.wgsl; Grain / Grain size, `params.vig_grain`)
-belongs to the photo, not the screen. It is value noise over the working
-image's texel position under the pixel (`texels` in `fs_main`, after the
-orientation swizzle), so the grain pans, zooms and turns with the picture, is
-the same in every pane, and stays on the working image's texels when the
-full-resolution window draws. A PCG integer hash gives one value in
-[−0.5, 0.5) at each point of a lattice with one point per cell, at the cell
-centres, cells of `mix(1, 6, size)` texels: at size 0 every texel centre is a
-lattice point, so the grain is a fresh value every texel, and at size 1 the
-cells are six texels across (a raw's working image is half-resolution, so a
-texel is two photosites). The grain at a pixel is the bilinear blend of the
-four lattice values around it with a smoothstep on the fraction, so it varies
-smoothly across a cell and has no square blocks. The blend is divided by the
-root of the sum of its squared weights, so its standard deviation is the same
-everywhere and at every size (a plain blend has half of it where four cells
-meet); that keeps Grain's strength the same at every size, at the price of
-larger peaks: a single hashed value stays within ±0.5, the blend reaches ±1
-(about 6% of pixels pass ±0.5 above size 0). It is added in linear light,
-scaled by `amount · 0.25` and by `4l(1 − l)`, so it is strongest in the
-midtones. At fit view one screen pixel covers several texels and shows the
-grain at its centre, so there it reads as noise per screen pixel, not as a
-finer grain: judge it at 1:1 or zoomed in. The cell-size range is a taste
-setting.
+to about a stop, easing to ±2). The histogram ignores it, like the vignette.
 
 **Noise reduction** (denoise.wgsl, a compute pass; Luminance / Color) runs
 over what the display samples, not per fragment, so the centre pixel and
@@ -232,7 +209,8 @@ display-aspect swap covers every quarter-turn (5/6/7/8).
 
 ## The demosaic (GPU, half-resolution)
 
-`load_image` demosaics on the GPU: the full Bayer plane is uploaded as an
+`load_image` demosaics on the GPU: the Bayer plane of the visible frame (the
+camera's default crop, not the sensor's masked border; #219) is uploaded as an
 R16Uint texture and a WGSL compute pass (@crates/pipeline/src/shaders/demosaic.wgsl,
 built once as `DemosaicPass`) collapses each 2×2 quad into one linear **sRGB**
 pixel — black-level subtracted, white-balanced, put through the camera's colour
@@ -240,8 +218,28 @@ profile, written straight into the Rgba16Float working texture. ~950 ms of seria
 the ~225 MB of transient CPU buffers per photo open are gone; `open_image` is
 now dominated by the raw decode. The device requests
 `max_texture_dimension_2d = 16384` (the default 8192 is narrower than a 45 MP
-Bayer plane; `using_resolution` keeps software adapters working). Linear-DNG
+Bayer plane; `using_resolution` keeps software adapters working, and takes the
+adapter's own limit, which `Viewport::max_texture_side` reports). Linear-DNG
 RGB raws (`cpp > 1`) are rejected honestly rather than demosaiced to garbage.
+
+**Non-raw images** (JPEG/TIFF/PNG) reach the same working texture without the
+demosaic. `load_decoded_image` uploads the decoded pixels as stored, up to 8 MiB
+of rows at a time, through one reusable band texture (Rgba8Uint, or Rgba16Uint
+for a 16-bit file: formats every wgpu device has, so nothing optional such as
+16-bit normalised textures is required), and a compute pass
+(@crates/pipeline/src/shaders/convert.wgsl) writes each band into mip 0 of the
+Rgba16Float working texture as linear light. The shader applies the sRGB curve
+to the integers at either depth, and alpha is carried as it is. It does not
+leave the 8-bit curve to the texture unit (an Rgba8UnormSrgb band): that decode
+is only as exact as the card makes it, and on the RTX 2060 it comes out coarser
+than f16 near black (code 1 off by 0.55%). No table and no copy of the whole
+image in another format is held; the upload is submitted without waiting, and
+the mip chain's wait covers the GPU finishing it. A texture the GPU will not
+give fails that open and nothing else: sizes are checked against
+`max_texture_side` before anything is made (a non-raw wider than it is shrunk
+by `decode_rgb_image`, a raw is refused), and every allocation sits in an error
+scope (`allocate_texture`) because an uncaptured GPU error marks the whole
+viewport lost.
 
 ## Colour (in the demosaic)
 
@@ -267,8 +265,8 @@ which is also what "Camera neutral" asks for by name. The default never waits
 for the startup scan of every profile: before the index is ready it reads the
 camera's Adobe Standard directly from where Adobe installs it
 (`dcp::adobe_standard_direct`), and if even that fails the photo renders with
-the camera's matrix and that decode is marked provisional, so the decode-ahead
-cache doesn't keep it. A DCP carries a tungsten and a daylight calibration;
+the camera's matrix and that decode is marked provisional, so the decode
+store doesn't keep it. A DCP carries a tungsten and a daylight calibration;
 `ColorProfile::from_dcp_for_light` blends the two (matrices and hue/saturation
 maps, linear in mireds) for the shot's light from `color::daylight_weight`, as
 the DNG spec does.
@@ -317,7 +315,7 @@ every pixel of a real raw (worst channel difference 0.0019 on an R5, 0.0005 on a
 
 Read @docs/design/color-profiles.md before touching any of this: it records
 three traps that shipped-looking-plausible in the first attempt, including that
-`RawImage::xyz_to_cam` is vestigial in rawler 0.6.0 and returns all-NaN.
+`RawImage::xyz_to_cam` is vestigial in rawler 0.8.0 and returns all-NaN.
 
 The quad-collapse is simple (not AMaZE/RCD-grade interpolation) and is the
 whole-image working texture: what fit view, the context panes, the histogram

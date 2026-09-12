@@ -70,8 +70,10 @@ Everything the UI can ask Rust to do is a `#[tauri::command]` registered in
   recents, background pause.
 - **viewport / develop** (@app/src-tauri/src/main.rs, drawing in
   @app/src-tauri/src/render.rs) — `set_viewport_rect`,
-  `open_preview`/`open_image`, decode-ahead (`prefetch_decode`), `set_params`,
-  `set_crop_tool`, `histogram`, `develop_save`.
+  `open_preview`/`open_image`, `set_params`, `set_crop_tool`, `histogram`,
+  `develop_save`. The decodes ahead of the open photo are not a command: the UI
+  reports its position on the bus (`attention/set`) and the wanted list
+  (@app/src-tauri/src/decodes.rs) follows it.
 - **app plumbing** (@app/src-tauri/src/main.rs) — window title/cursor, logging,
   build info, keymap (`keymap_get`/`keymap_set`), `tasks_list`, Claude Code
   setup, and `bus_publish` (@app/src-tauri/src/bus_bridge.rs, the UI's end of

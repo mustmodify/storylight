@@ -184,6 +184,35 @@ tasks. Capping threads would not have fixed that; isolation does.
   results). Everything is mirrored to the on-disk log
   (`%LOCALAPPDATA%\Storylight\logs\`), so status is fully inspectable even for
   what the UI doesn't show.
+- **Decodes follow the position, not a queue of requests**
+  (`app/src-tauri/src/decodes.rs`, @docs/design/wanted-list-decodes.md). Stepping
+  through photos in Develop decodes the open one and, behind it, its neighbours,
+  so the next arrow press is instant. The UI says where it is with one bus
+  message, `attention/set` (`{ screen, current, sequence, index }`: the Develop
+  photo, its pile, where it sits in it), and every `open_image` sets the same
+  position. `next_to_decode` turns the position and what is already decoded into
+  the photos worth decoding, best first (the open photo, then +1, -1, +2, -2,
+  then two ahead for one behind), as far as a memory budget goes: 40% of the
+  memory that would be free if the decode store were empty, read from the health
+  monitor and worked out again with the list, never on a timer. `DecodePool`
+  recomputes the list whenever the position changes and whenever a decode
+  finishes, and up to three worker threads (fewer on a busy processor: cores and
+  the processor score, asked again when a worker goes idle) take its first entry
+  nobody is decoding, at normal priority for the open photo and the one either
+  side of it and one below beyond. A decode that fell off the list is
+  **cancelled** (`CancelFlag`, looked at between stages and between 10 MB chunks
+  of the file read; a raw read through rawler's map has no read stop point),
+  publishes nothing, and its worker takes the next entry. The open photo's decode
+  is never cancelled, nor is a decode an open is waiting for; the one exception is
+  a default decode of the open photo that an open with a colour profile replaces
+  with its own. This is the one place work is cancelled for navigating: a chore
+  banks its result (above), a decode of a photo the user is no longer near has
+  nothing to bank. An open waits only for its own
+  photo: `open_image` awaits that photo's decode (a store hit at once), and an
+  open overtaken before its decode arrives (`OPEN_GEN`) says `superseded` and
+  stops waiting at once. Leaving Develop reports a position that is not Develop,
+  which drops the budget to the open photo alone. A decode that fails is not
+  tried again while its photo stays in the pile; opening it tries it once more.
 
 ### One standard interface for background work (2026-08-15)
 
@@ -196,7 +225,7 @@ interface, in `app/src-tauri/src/tasks.rs`:
 - A caller declares a **`Spec`** — `kind`, `label`, a **`Resource`**
   (`IndexCpu` / `GpuDecode` / `CatalogWrite` / `Io`), a **`Class`**
   (`Action` / `Chore`), and a progress total — and hands over a closure.
-- **`tasks::run_blocking(spec, f)`** registers the task, runs the closure on the
+- **`tasks::run_job(spec, f)`** registers the task, runs the closure on the
   blocking pool, and records its terminal outcome **exactly once**. Grouping,
   sharpness, and import all go through it (or its handle), so all three now show
   in the Tasks button with uniform logging.
@@ -210,8 +239,8 @@ interface, in `app/src-tauri/src/tasks.rs`:
   (the old `THUMB_GEN_SEM`, now named by its resource).
 
 `Resource`/`Class` are recorded on every task and shown in the panel, and
-`run_blocking` also feeds them to the health gate (`tasks::gate`, built with the
-bus — see "The dispatch gate" below) with no call-site changes. What is
+`run_job` also feeds them to the throttle (`tasks::throttle_for`, built with the
+bus — see "Throttling" below) with no call-site changes. What is
 deliberately **not** here yet (the scheduler pass — design §7, `TODO.md`
 #45–#46, held until a real collection cycle): the AIMD cap and per-resource
 queues. Long-lived **services** (the sidecar drain
@@ -256,7 +285,9 @@ pause pipe was a stopgap for.
   (@docs/design/messaging.md); the rest move the same way. The announcements:
   `pile/updated`, `pile/named`,
   `pile/merged`, `pile/split`, `pile/created`, `pile/dissolved`, `pile/reset`,
-  `collection/cover`, `file/recycled`, and `develop/saved`. All milestone
+  `collection/cover`, `file/recycled`, and `develop/saved`. (`attention/set` goes
+  the other way: the UI's broadcast of where it is, for the wanted list's
+  decodes, no reply; the latest supersedes.) All milestone
   transitions — one message per user gesture (a whole rubber-band flag is one
   `flag/set`), never per-frame; the ~12 fps progress firehose stays on its own
   dedicated `library://scan-progress` event. Topics are `/`-delimited and
@@ -268,10 +299,10 @@ pause pipe was a stopgap for.
   red — `crates/metrics` `Band`), plus once at
   startup — a transition, not a per-tick firehose, so the machine's state is part
   of "what's happening" without flooding. It also parks the latest sample behind
-  `health::latest()`, the cheap read the dispatch gate uses.
-- **The dispatch gate.** `tasks::run_blocking` now passes every **chore** through
-  a per-resource health gate (`tasks::gate`) before its work runs; **actions**
-  skip it (principle 3 over principle 2). The gate reads the score for the
+  `health::latest()`, the cheap read the throttle uses.
+- **Throttling.** `tasks::run_job` now passes every **chore** through
+  a per-resource throttle (`tasks::throttle_for`) before its work runs; **actions**
+  skip it (principle 3 over principle 2). The throttle reads the score for the
   resource the chore needs — `min(that resource, memory)`, unknowns excluded
   (review O1/O5) — and runs at teal/green/yellow, **trickles** at orange (brief
   spacing), and **waits** at red for as long as it stays red — no time limit
@@ -281,20 +312,20 @@ pause pipe was a stopgap for.
   dismissable banner saying background work is on hold. When the disk is
   nearly full (the storage score is free space) and disk or catalog-write work
   is waiting, the same banner says "Disk is nearly full, can't continue" at
-  once (`redReason: "disk"`; JW 2026-08-23). A gated chore publishes
-  `gate/wait` / `gate/admit` so the throttling is visible in the panel. The
-  background chores that route through `run_blocking` — the sharpness pass, the
-  EXIF read and image stats — are gated today. Import is an **action** (JW
+  once (`redReason: "disk"`; JW 2026-08-23). A throttled chore publishes
+  `job.throttle.waiting` / `job.throttle.started` so the throttling is visible in the panel. The
+  background chores that route through `run_job` — the sharpness pass, the
+  EXIF read and image stats — are throttled today. Import is an **action** (JW
   2026-08-23: the user asked for it), so it is never held at red. Instead it is
   **paced**: `tasks::pace` pauses it between files, 200 ms at orange and 500 ms
   at red on CPU or memory, so it gives up speed rather than its turn. Disk
   free space doesn't pace it, because pausing can't make a full disk emptier. Still deferred (the scheduler pass, #45/#46): the
   AIMD cap on an endogenous signal (O2/O3), per-resource *queues* with an action
   lane, and mid-flight cooperative throttling of the interactive grouping scan
-  (§6 — the scan runs ungated for now, since it's what the user is watching
+  (§6 — the scan runs unthrottled for now, since it's what the user is watching
   stream in). The metric thresholds it reads are still placeholders (#47). GPU
   health now reads on Windows too — a DXGI VRAM-budget probe (#48, verified on an
-  RTX 2060) — so a `GpuDecode` chore gates on `min(gpu VRAM, memory)`; the VRAM
+  RTX 2060) — so a `GpuDecode` chore is throttled on `min(gpu VRAM, memory)`; the VRAM
   is this process's usage against its OS budget (rises as Storylight's own GPU
   use climbs, or as other apps shrink our budget), and its bands are placeholders
   like the rest.
@@ -315,8 +346,8 @@ broadcast bus does the addressing, and the subscription unsubscribes itself
 (RAII) when the scan ends, so there is no map to register in or clean up.
 
 What is **not** on the bus yet: the completion/sequence accounting (design §5).
-(The dispatch gate of design §7 is built and publishes `gate/wait` /
-`gate/admit`; its AIMD cap and per-resource queues are not.)
+(The throttle of design §7 is built and publishes `job.throttle.waiting` /
+`job.throttle.started`; its AIMD cap and per-resource queues are not.)
 
 ## Memory (audit, Aug 2026)
 
