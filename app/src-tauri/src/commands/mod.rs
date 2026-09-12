@@ -18,7 +18,7 @@
 use std::sync::{Arc, OnceLock};
 
 use serde_json::{json, Value};
-use storylight_bus::{bus, Message, Receiver};
+use storylight_bus::{bus, timing, Message, Receiver};
 use storylight_catalog::{ops::By, Actor, Catalog, CatalogTx, Fact, Op, SeqId};
 
 use crate::mutations::{cover, develop, flag, history, name, order, pile};
@@ -114,9 +114,19 @@ pub fn apply_change(cat: &Catalog, topic: &str, msg_id: &str, change: Change) ->
             Ok(facts)
         })
         .map_err(|e| e.to_string())?;
+    // The change is made: the `apply` span runs from the moment the writer was
+    // held (stamped by the catalog) to the commit; reading the result back is the
+    // next span (command timing, docs/design/command-timing.md).
+    let applied_at = timing::now();
+    if let Some((_, writer_at)) = storylight_catalog::timing::peek() {
+        timing::span("apply", writer_at, applied_at);
+    }
     publish_facts(&facts, msg_id, actor, cause);
     let mut done = Done { facts, reply: Value::Null };
-    done.reply = reply(cat, &done)?;
+    let readback_started_at = timing::now();
+    let replied = reply(cat, &done);
+    timing::span("readback", readback_started_at, timing::now());
+    done.reply = replied?;
     // A keystroke-rate command must stay single-digit ms; the log stays quiet
     // unless it doesn't.
     let ms = t0.elapsed().as_secs_f64() * 1000.0;
@@ -311,10 +321,16 @@ pub fn find(id: &str) -> Option<&'static CommandSpec> {
 pub fn execute(spec: &CommandSpec, cat: &Catalog, msg: &Message) -> Result<Value, String> {
     let ctx = Ctx { cat, msg };
     (spec.enabled)(&ctx)?;
-    match (spec.run)(&ctx)? {
+    timing::prepared();
+    storylight_catalog::timing::begin();
+    let done = (spec.run)(&ctx).and_then(|run| match run {
         Run::Done(reply) => Ok(reply),
         Run::Ops(change) => apply_change(cat, spec.id, &msg.id, change).map(|d| d.reply),
+    });
+    if let Some((requested_at, writer_at)) = storylight_catalog::timing::take() {
+        timing::span("writer_wait", requested_at, writer_at);
     }
+    done
 }
 
 /// What a UI or an agent is told about the commands: id, label, keys, schema.
@@ -521,5 +537,44 @@ mod tests {
         assert_eq!(n(&cat), 1, "...and is not an undo step");
         assert_eq!(send(json!("reject"))["count"], 1);
         assert_eq!(n(&cat), 2);
+    }
+
+    /// After B6 the change and the read-back are separate spans: a slow
+    /// `reply` lands in `readback`, not in `apply`, and the spans follow each
+    /// other in order.
+    #[test]
+    fn execute_stamps_applied_before_readback_after_b6() {
+        fn ok(_: &Ctx) -> Result<(), String> {
+            Ok(())
+        }
+        fn run(_: &Ctx) -> Result<Run, String> {
+            Ok(Run::Ops(Change {
+                build: Box::new(|_| Ok(vec![Op::SetFlag { path: "c:/shoot/a.cr3".into(), flag: 1 }])),
+                scope: "library".into(),
+                actor: Actor::User,
+                seq: SeqId::next(),
+                cause: "update",
+                label: Box::new(|_| "Pick".into()),
+                reply: Box::new(|_, _| {
+                    std::thread::sleep(std::time::Duration::from_millis(40));
+                    Ok(json!({}))
+                }),
+            }))
+        }
+        let spec = CommandSpec { id: "x.y.set", label: "", menu: &[], bindings: &[], params: "{}", enabled: ok, run, mcp: None };
+        let d = std::env::temp_dir().join(format!("sl-cmd-stamps-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let cat = Catalog::open_at(&d.join("c.slcat"), None, None).unwrap().0;
+        let msg = Message::backend("x.y.set", json!({}));
+        let received = timing::now();
+        let (r, spans, _) = timing::scope(received, || execute(&spec, &cat, &msg));
+        r.unwrap();
+        let get = |n: &str| spans.iter().find(|s| s.name == n).unwrap_or_else(|| panic!("no {n} span in {spans:?}")).clone();
+        let (receive, writer, apply, readback) = (get("receive"), get("writer_wait"), get("apply"), get("readback"));
+        assert!(readback.ended_at - readback.started_at >= 0.040, "the slow reply is the read-back: {readback:?}");
+        assert!(apply.ended_at - apply.started_at < 0.035, "...and not the apply: {apply:?}");
+        assert_eq!(apply.started_at, writer.ended_at, "the change starts the moment the writer is held");
+        assert!(receive.ended_at <= writer.started_at && apply.ended_at <= readback.started_at, "in order: {spans:?}");
     }
 }

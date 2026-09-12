@@ -20,6 +20,7 @@ use storylight_ingest as ing;
 
 mod migrate;
 pub mod ops;
+pub mod timing;
 pub mod xmp;
 
 pub use ops::{Conflict, Fact, FlagChange, Op, PileKinds, PileName, PrevMsg};
@@ -1356,7 +1357,10 @@ impl Catalog {
     /// The write connection. Every INSERT/UPDATE/DELETE and every transaction
     /// goes through here; the mutex serializes writers (WAL permits only one).
     fn writer(&self) -> std::sync::MutexGuard<'_, Connection> {
-        self.conn.lock().expect("catalog mutex poisoned")
+        let asked = timing::requested();
+        let guard = self.conn.lock().expect("catalog mutex poisoned");
+        timing::acquired(asked);
+        guard
     }
 
     /// A pooled read-only connection. Every pure-SELECT method uses this so
@@ -3548,5 +3552,39 @@ mod tests {
     fn the_whole_catalog_prefix_still_has_a_range() {
         // dir_prefix("") is "/", never empty, so it bounds to "0".
         assert_eq!(prefix_upper(&pathkey::dir_prefix("")).as_deref(), Some("0"));
+    }
+
+    /// The writer-wait stamps: from the first request for the writer to the
+    /// first time it was held, whatever the command does with it after.
+    #[test]
+    fn writer_wait_is_from_the_first_request_to_the_first_acquisition() {
+        let dir = std::env::temp_dir().join(format!("sl-writer-wait-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let (cat, _) = super::Catalog::open_at(&dir.join("t.slcat"), None, None).unwrap();
+        let cat = std::sync::Arc::new(cat);
+        // One thread holds the writer for 50 ms.
+        let (held_tx, held_rx) = std::sync::mpsc::channel::<()>();
+        let holder = {
+            let cat = cat.clone();
+            std::thread::spawn(move || {
+                let _w = cat.writer();
+                held_tx.send(()).unwrap();
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            })
+        };
+        held_rx.recv().unwrap();
+        super::timing::begin();
+        let _ = cat.meta_get("x"); // takes the writer, waits for the holder
+        let _ = cat.meta_get("y"); // a second acquisition: not the first
+        let (asked, got) = super::timing::take().expect("a first acquisition was stamped");
+        holder.join().unwrap();
+        assert!(got - asked >= 0.040, "the wait is the 50 ms the holder kept it: {}", got - asked);
+        assert!(asked > 1.0e9, "a unix-seconds stamp: {asked}");
+        assert!(super::timing::take().is_none(), "take closes the slot");
+
+        // No slot open: nothing is stamped, and nothing fails.
+        let _ = cat.meta_get("z");
+        assert!(super::timing::take().is_none());
     }
 }
