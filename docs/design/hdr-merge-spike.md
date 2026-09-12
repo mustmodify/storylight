@@ -144,6 +144,12 @@ outside any collection. 179–179.3 MB, 0.3 s to write.
 
 ## 5. What the merge looks like (plan step 6)
 
+Crops, left to right (committed beside this file):
+`hdr-merge-spike/sun-base-merge-camera.jpg` (set 2: Base and merge at −2 EV, the
+camera's JPG), `hdr-merge-spike/shadows-base-merge-mergecal.jpg` (set 1, +3 EV:
+Base, merge, merge with the fitted gain), `hdr-merge-spike/wind-base-merge-camera-ghost.jpg`
+(set 3: Base, merge, the camera's JPG, the bright wing's ghost mask).
+
 Same 3 sets, `renders` in the scratch folder. A linear radiance merge looks
 like the Base by construction; the difference shows when both go through the
 same tone curve (`base-tm+3.png` / `merge-tm+3.png`: +3 EV, Reinhard shoulder).
