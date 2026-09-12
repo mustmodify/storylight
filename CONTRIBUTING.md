@@ -470,6 +470,8 @@ branch lands. That nearly happened with v13 on 2026-08-23.
   covers names in the code too (JW: "yes. I have no idea what those mean so
   they are bad choices."). Say the specific thing: waits for JW's approval,
   refuses, pauses, limits to N, checks.
+- **A command's label says what changed**, not what was asked: the history and
+  the log show it ("Pick 3 frames", "Rename to \"Dawn\"").
 - **Don't overclaim what was converted.** In 2026-09 "the actions are converted
   to messaging" turned out to mean "announcements are published after direct
   calls". JW found out and was rightly disappointed. Name which paths really do
@@ -566,13 +568,23 @@ So:
   3. **Anything that waits, blocks or locks** (`bus_await`, `Bus::call`,
      `PendingReply::wait`, an awaited invoke of slow work): last resort, only
      where the caller truly can't continue without the answer (an MCP tool
-     call, whose client is itself waiting), and never on the window thread.
+     call, whose client is itself waiting; a test that must know when to
+     assert), and never on the window thread.
   JW: "I'm ok with this but my preference is (a) send and forget (b) direct
   message and forget (c) anything resulting in waiting / blocking / locking."
-  `Bus.request` in ui/bus.js is (b): it sends with its own id and its promise
-  settles when the receiver's reply message arrives; no Rust thread waits,
-  and replies are never dropped by the bus (TODO #169). A reply missing for
-  10 s is logged; for 60 s, the request fails and is logged as an error.
+  `Bus.request` in ui/bus.js sends with its own id (`promise.id`) and its
+  promise settles when the receiver's reply message arrives; no Rust thread
+  waits, and replies are never dropped by the bus (TODO #169). A reply missing
+  for 10 s is logged; for 60 s, the request fails and is logged as an error.
+  It is (b) when the UI holds nothing on that promise: it paints at once,
+  repaints from the fact (`photo.flag.changed`, `pile.changed`, ...), and uses
+  the promise only to put the paint back and say why when the request fails
+  (`sendFlag`, `renameGrouping`, `setCoverFromFrame`, `sendOrder` in
+  ui/library.js). A screen skips the facts its own in-flight request caused by
+  comparing the fact's `by` with the ids it sent. An `await Bus.request(...)`
+  is (c) and needs the same justification as `Bus::call`; today that is
+  `pile.set` and `pile.reset`, whose reply carries the groupings the screen
+  needs next.
 - **"It's faster without messaging" must be measured, not assumed.** JW,
   2026-08-29: "the objection 'this will take less time if we do not use
   messaging' must be tested thoroughly. Much was done under that flag but
@@ -613,6 +625,50 @@ The Develop viewport follows these rules: one render thread owns it, and every
 command that draws sends that thread a message (@app/src-tauri/src/render.rs).
 Nothing else touches the `Viewport`, and window calls from that thread are
 posted. If you add something that draws, add a message, not a lock.
+
+## 6c. Commands and Ops
+
+Every change a person or an agent can ask for is a **command**: one row of
+`COMMANDS` in `app/src-tauri/src/commands/mod.rs` (id, label, key bindings,
+JSON-Schema params, `enabled`, `run`, and an optional agent face). Every undoable
+change to the catalog's data is an **Op** (`crates/catalog/src/ops.rs`): plain
+data whose `apply` returns the Op that reverses it. Design:
+@docs/design/commands-and-ops.md.
+
+- **A new undoable change is a command row**, not a new Tauri command, bus
+  topic or MCP tool on its own. `commands::init` registers one bus receiver per
+  row; the row's `bindings` are the keyboard defaults (the UI's `KEYMAP` is a
+  cache a test checks against them); a row with an agent face is an MCP tool.
+  Tests fail on a `Bus.request` topic in ui/*.js that is not a row. Read-only
+  queries and actions outside the catalog (open a photo, a scan, `frame_list`)
+  may stay Tauri commands or query tools until the registry needs them.
+- **Ids are `resource[.property].verb`**, the verb always present and from the
+  list `set add remove open close toggle select undo redo reset list get run
+  search render`; the value is a parameter and `null` means none
+  (`photo.flag.set {flag: null}`). An MCP tool is the id with dots as
+  underscores (`photo_flag_set`) and the query tools have the same shape
+  (`frame_list`): noun first, verb last. Facts are
+  `resource[.property].added|changed|removed` (`pile.added`, `pile.removed`,
+  `pile.changed`; the others still use `changed`). Jobs keep their own topics
+  (`scan/start`, `scan/done`, `task/progress`); they are not commands. Tests
+  enforce the id and tool-name rules.
+- **A command records its change with `history::record`** (forward Op, inverse
+  Op) in the same transaction that made it, and publishes the fact. Undo and
+  redo are one function, `history::step`: it checks JW's `last_change` message
+  ids, applies the stored Op, and requires the Op that comes back to have the
+  same effect as the entry's other Op (`Op::same_effect`), else the entry is
+  dropped and reported. A feature never writes its own undo. An Op reads and
+  writes the catalog and nothing else: no bus, no UI, no files.
+- **A new kind of change is a new `Op` variant with its inverse**, in one place,
+  with a round-trip test (apply, apply the inverse, back where it started).
+- **`enabled` has one definition, on the row**, and `execute` checks it when a
+  request arrives; a sender may ask first. `command_list` does not evaluate it
+  for a selection yet.
+- **Messages carry the command id and its params; Ops never travel the bus.**
+  The request topic is the id. The UI sends without waiting where it can (§6b).
+- **Not a command yet, so not undoable:** scans, analysis passes, sidecar
+  seeding, imports. When one becomes a row it records no history (a test
+  asserts the history length is unchanged), as a no-op change already doesn't.
 
 ## 7. Tool and environment traps
 
