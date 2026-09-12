@@ -40,6 +40,15 @@ function Run([string]$src) {
     $p.ExitCode
 }
 
+# A rollback copy sits in the real folder. A run that fails must leave it; only a fully
+# verified run may delete it.
+Copy-Item $Old (Join-Path $real 'storylight-dev-mcp.exe.keep-old')
+$bad = Join-Path $tmp 'not-a-server.exe'
+Copy-Item (Join-Path ([Environment]::GetFolderPath('System')) 'whoami.exe') $bad
+$code = Run $bad
+Check 'a source that does not answer a handshake: nonzero exit' ($code -ne 0)
+Check 'a failed run leaves the rollback .keep file and the old exe' ((Test-Path (Join-Path $real 'storylight-dev-mcp.exe.keep-old')) -and (Sha (Join-Path $real 'storylight-dev-mcp.exe')) -eq $oldSha)
+
 $busy = $null
 try {
     # 1. A running server holds the old exe in package copy aaa (as a session does).
@@ -59,6 +68,7 @@ try {
     Check 'the running server is still running' (-not $busy.HasExited)
     Check 'it prints a handshake version per target' (([regex]::Matches($out, 'version : ')).Count -eq 3)
     Check 'it said the aside file was kept' ($out -match 'kept|keeps')
+    Check 'the rollback .keep file is deleted only after verification, and the run says so' ((-not (Test-Path (Join-Path $real 'storylight-dev-mcp.exe.keep-old'))) -and $out -match 'deleted\s+\S*exe\.keep-old')
     Check 'the real folder (not in use) has no aside file' (@(Get-ChildItem $real -Filter '*.old-*').Count -eq 0)
 
     # 2. Same build again while the server still runs: nothing to rewrite, the locked file stays.
@@ -66,7 +76,7 @@ try {
     $out = Get-Content (Join-Path $tmp 'out.txt') -Raw
     Check 'rerun: exit 0' ($code -eq 0)
     Check 'rerun: says it is already the build' ($out -match 'already the build')
-    Check 'rerun: the locked aside file is kept, and says so' ($out -match 'kept\s+storylight-dev-mcp\.exe\.old-')
+    Check 'rerun: the locked aside file is kept, and says so' ($out -match 'kept\s+\S*storylight-dev-mcp\.exe\.old-')
 } finally {
     if ($busy) { try { $busy.StandardInput.Close() } catch {}; if (-not $busy.WaitForExit(4000)) { try { $busy.Kill() } catch {} } }
 }
@@ -74,13 +84,7 @@ try {
 $code = Run $New
 $out = Get-Content (Join-Path $tmp 'out.txt') -Raw
 Check 'after the server ended: exit 0' ($code -eq 0)
-Check 'after the server ended: the aside file is deleted' (@(Get-ChildItem $a -Filter '*.old-*').Count -eq 0 -and $out -match 'deleted\s+storylight-dev-mcp\.exe\.old-')
-
-# 4. A "build" that is not an MCP server must fail loudly.
-$bad = Join-Path $tmp 'not-a-server.exe'
-Copy-Item (Join-Path ([Environment]::GetFolderPath('System')) 'whoami.exe') $bad
-$code = Run $bad
-Check 'a source that does not answer a handshake: nonzero exit' ($code -ne 0)
+Check 'after the server ended: the aside file is deleted' (@(Get-ChildItem $a -Filter '*.old-*').Count -eq 0 -and $out -match 'deleted\s+\S*storylight-dev-mcp\.exe\.old-')
 
 Remove-Item -Recurse -Force $tmp -ErrorAction SilentlyContinue
 if ($failures.Count -gt 0) { Write-Host "$($failures.Count) check(s) failed."; exit 1 }

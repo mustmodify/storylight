@@ -136,11 +136,8 @@ foreach ($dir in $targets) {
         New-Item -ItemType Directory -Force -Path $dir | Out-Null
         $exe = Join-Path $dir 'storylight-dev-mcp.exe'
 
-        # Stale aside copies: delete the ones nothing runs any more, say which stay.
-        foreach ($old in @(Get-ChildItem -LiteralPath $dir -File -ErrorAction SilentlyContinue | Where-Object { $_.Name -like 'storylight-dev-mcp.exe.old-*' -or $_.Name -like 'storylight-dev-mcp.exe.keep-*' -or $_.Name -like '*.new' })) {
-            if (IsLocked $old.FullName) { Say "kept    $($old.Name) (a running server holds it)" }
-            else { Remove-Item -LiteralPath $old.FullName -Force; Say "deleted $($old.Name)" }
-        }
+        # (Stale aside copies are deleted at the very end, only after every target verified.)
+        Remove-Item -LiteralPath "$exe.new" -Force -ErrorAction SilentlyContinue
 
         if ((Test-Path -LiteralPath $exe) -and (Sha $exe) -eq $wantSha) {
             Say "already the build (same sha256), not rewritten"
@@ -183,7 +180,16 @@ foreach ($dir in $targets) {
 }
 
 Say ""
-if ($failed -gt 0) { Say "$failed problem(s): not every target is verified."; "2" | Set-Content $ResultFile; exit 2 }
+if ($failed -gt 0) { Say "$failed problem(s): not every target is verified; nothing was cleaned up (the .keep-*/.old-* rollback files stay)."; "2" | Set-Content $ResultFile; exit 2 }
+
+# Every target verified: now delete the aside copies (.old-*, .keep-*) that nothing runs
+# any more, and say which stay because a running server holds them.
+foreach ($dir in $targets) {
+    foreach ($old in @(Get-ChildItem -LiteralPath $dir -File -ErrorAction SilentlyContinue | Where-Object { $_.Name -like 'storylight-dev-mcp.exe.old-*' -or $_.Name -like 'storylight-dev-mcp.exe.keep-*' })) {
+        if (IsLocked $old.FullName) { Say "kept    $($old.FullName) (a running server holds it)" }
+        else { Remove-Item -LiteralPath $old.FullName -Force; Say "deleted $($old.FullName)" }
+    }
+}
 Say "All $($targets.Count) target(s) verified (sha256 and handshake). Proof of done: a session started after this reports $wantVersion."
 "0" | Set-Content $ResultFile
 exit 0
