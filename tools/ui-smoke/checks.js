@@ -2476,14 +2476,24 @@
       const opens = () => window.__SL_CALLS.filter((c) => c.cmd === "library_open").length;
       for (const topic of ["pile.added", "pile.changed", "pile.removed"]) {
         const n = opens();
-        send(topic, { path, by: "x", cause: "undo", uuids: ["u-1"] });
+        send(topic, { path, by: `by-${topic}`, cause: "undo", uuids: ["u-1"] });
         await new Promise((r) => setTimeout(r, 40));
         ok(`${topic} reloads the open collection`, opens() === n + 1, `${opens() - n} reloads`);
       }
       const n = opens();
-      send("pile.added", { path: "E:/Photography/2026/Other", by: "x", cause: "undo", uuids: ["u-1"] });
+      send("pile.added", { path: "E:/Photography/2026/Other", by: "other", cause: "undo", uuids: ["u-1"] });
       await new Promise((r) => setTimeout(r, 40));
       ok("a pile fact for another collection is ignored", opens() === n);
+      // One change can announce itself as two facts (a stack made from frames
+      // is pile.added and pile.changed): the screen reads once, not twice.
+      const n2 = opens();
+      send("pile.added", { path, by: "one-change", cause: "undo", uuids: ["u-new"] });
+      send("pile.changed", { path, by: "one-change", cause: "undo", uuids: ["u-old"] });
+      await new Promise((r) => setTimeout(r, 80));
+      ok("two facts of one change reload the collection once", opens() === n2 + 1, `${opens() - n2} reloads`);
+      send("pile.changed", { path, by: "the-next-change", cause: "undo", uuids: ["u-old"] });
+      await new Promise((r) => setTimeout(r, 40));
+      ok("...and the next change reloads it again", opens() === n2 + 2, `${opens() - n2} reloads`);
       openCollection = savedColl;
       groupings = savedG;
     } catch (e) {

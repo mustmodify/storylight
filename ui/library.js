@@ -646,9 +646,16 @@ const samePath = (a, b) =>
 // pile.removed, pile.changed (a rename or a reorder is a pile.changed naming no
 // pile). This screen repaints the same for all three; the topics are listed
 // out, not a "pile." prefix, which would also hear the pile.set request.
+// One change can announce itself as two facts (a stack made from frames is a
+// pile.added and a pile.changed, both published after the commit): the first
+// reload already sees the whole change, so a fact from the same message for the
+// same collection does not read and repaint again.
+let lastPileFact = { by: null, path: null };
 async function onPileFact(p) {
   if (!p || !openCollection || !samePath(p.path, openCollection.path)) return;
   if ((p.cause === "update" || p.cause === "order") && pileRequestsInFlight > 0) return;
+  if (p.by && p.by === lastPileFact.by && samePath(p.path, lastPileFact.path)) return;
+  lastPileFact = { by: p.by || null, path: p.path };
   try {
     const persisted = await invoke("library_open", { path: openCollection.path });
     groupings = scanActive ? reconcileMidScan(groupings, persisted) : persisted;
