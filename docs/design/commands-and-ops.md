@@ -636,10 +636,10 @@ not what was asked.
   in the same change; no alias layer.
 - **Q2.** `pile/reset` stays undoable as today (kept piles come back; the
   re-clustered drafts do not)? [yes, unchanged]
-- **Q3.** For `enabled` ("why is this greyed out"), the caller sends the
-  selection with each query, or Rust keeps a mirror of the UI's selection?
-  [caller sends it; no shared mutable UI state in Rust until a menu bar
-  needs it]
+- **Q3.** Decided (JW, 2026-09-06: "the first"): for `enabled`, the caller
+  sends the selection with each query; Rust keeps no mirror of the UI's
+  selection. Revisit only if a native menu bar needs to grey items out on
+  its own.
 - **Q4.** MCP tool names: keep `update_frame` & co. under their names, add
   `command_list`/`command_run`, generated `flag_set`-style names too? [keep
   the named tools + the generic two; skip the generated per-command names
