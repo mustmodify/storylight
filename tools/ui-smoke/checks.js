@@ -864,6 +864,31 @@
     }
   });
 
+  // --- "Dissolve pile" on every pile with a uuid (#563) --------------------
+  section("dissolve pile link", () => {
+    const savedColl = openCollection, savedKey = openGrouping, savedG = openLoupeG;
+    try {
+      openCollection = openCollection || { name: "c", path: "E:/x" };
+      const mk = (is_pile, uuid) => ({
+        key: `k${uuid}`, uuid, is_pile, count: 2, start: 0, end: 0,
+        frames: ["a", "b"].map((n) => ({ filename: `${n}.cr3`, path: `E:/x/${n}.cr3` })),
+      });
+      const shown = (g) => {
+        expandStack(g, null);
+        const b = document.querySelector('.stack-loupe [data-act="dissolve"]');
+        const r = !!b && b.style.display !== "none";
+        removeLoupe();
+        return r;
+      };
+      ok("a kept pile offers Dissolve pile", shown(mk(true, "u-kept")));
+      ok("an automatic pile offers it too", shown(mk(false, "u-draft")));
+      ok("a loose photo (no uuid) does not", !shown({ ...mk(false, null), uuid: null, count: 1, frames: [mk(false, 1).frames[0]] }));
+    } finally {
+      removeLoupe();
+      openCollection = savedColl; openGrouping = savedKey; openLoupeG = savedG;
+    }
+  });
+
   // --- the pile tile's flag bar, badge and caption (#557) ----------------
   section("pile flag bar", () => {
     const savedFlags = { ...flagMap };
