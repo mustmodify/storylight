@@ -299,6 +299,35 @@ impl Op {
         }
     }
 
+    /// [`Op::apply`], and also the Op that is the change *as made*: the parts of
+    /// a Batch that changed something. Photos already at the flag, a name already
+    /// set, are left out, so what the history records (and `targets` stamps) is
+    /// only what this step changed. Both are empty when nothing changed.
+    pub fn apply_recorded(&self, tx: &CatalogTx, by: &By) -> Result<(Op, Op)> {
+        match self {
+            Op::Batch { ops } => {
+                let (mut forward, mut inverse) = (Vec::new(), Vec::new());
+                for op in ops {
+                    let (f, i) = op.apply_recorded(tx, by)?;
+                    if !i.is_empty() {
+                        forward.push(f);
+                        inverse.push(i);
+                    }
+                }
+                inverse.reverse();
+                Ok((Op::Batch { ops: forward }, Op::Batch { ops: inverse }))
+            }
+            leaf => {
+                let inverse = leaf.apply(tx, by)?;
+                if inverse.is_empty() {
+                    Ok((Op::none(), Op::none()))
+                } else {
+                    Ok((leaf.clone(), inverse))
+                }
+            }
+        }
+    }
+
     /// The `(key, field)` pairs JW's `last_change` check runs on: the photo
     /// path for flags and develop, `pile:<uuid>`, `name:<key>`, `order:<coll>`,
     /// `cover:<coll>`. A Batch is the union.
@@ -616,6 +645,25 @@ mod tests {
             Ok(())
         })
         .unwrap();
+    }
+
+    /// What gets recorded is what changed: a photo already at the flag is not
+    /// part of the step, so undoing it does not touch (or stamp) that photo.
+    #[test]
+    fn apply_recorded_keeps_only_what_changed() {
+        let c = with_piles("recorded");
+        c.transaction(|tx| tx.set_flag(A, 1, Actor::User, SeqId::next())).unwrap();
+        let op = Op::batch(vec![
+            Op::SetFlag { path: A.into(), flag: 1 }, // already a pick
+            Op::SetFlag { path: B.into(), flag: 1 },
+        ]);
+        let (forward, inverse) = c.transaction(|tx| op.apply_recorded(tx, &by())).unwrap();
+        assert_eq!(forward, Op::Batch { ops: vec![Op::SetFlag { path: B.into(), flag: 1 }] });
+        assert_eq!(inverse, Op::Batch { ops: vec![Op::SetFlag { path: B.into(), flag: 0 }] });
+        assert_eq!(forward.targets(), vec![(B.to_string(), "flag")], "only the changed photo is stamped");
+        // Nothing changed: nothing to record.
+        let (f, i) = c.transaction(|tx| op.apply_recorded(tx, &by())).unwrap();
+        assert!(f.is_empty() && i.is_empty());
     }
 
     #[test]

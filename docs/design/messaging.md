@@ -42,18 +42,25 @@ log and the Ctrl+Shift+M panel see it.
 ## A mutation, end to end (flags)
 
 ```
-UI (P key) ── Bus.request("photo.flag.set", {paths, flag}) ──┐   paints optimistically
+UI (P key) ── Bus.request("photo.flag.set", {paths, flag}) ──┐   paints at once
 MCP photo_flag_set ── bus().call("photo.flag.set", …) ─────────┤
                                                         ▼
-                      mutations::flag receiver (own thread, FIFO)
-                        one catalog transaction:
-                          read old flag · write new · last_change[photo,flag] = msg id
-                          history += {scope: library, msg_id, before/after}
-                        publish photo.flag.changed {changes, by: msg id}
-                        reply photo.flag.set/done {changes}
+                  commands::execute (the row's receiver; own thread, FIFO)
+                    enabled? → the row's run → Run::Ops(Change)
+                    one catalog transaction (commands::apply_change):
+                      apply the Ops, keeping only what changed
+                      last_change[target] = msg id
+                      history += {scope: library, msg_id, op, inverse, prev}
+                    publish photo.flag.changed {changes, by: msg id}
+                    reply photo.flag.set/done {changes}
                                                         ▼
-        UI repaints from photo.flag.changed · sidecar drain wakes · log/panel record it
+    UI repaints from photo.flag.changed · sidecar drain wakes · log/panel record it
 ```
+
+A row whose command applies and records its own change answers `Run::Done(reply)`
+instead (`pile.set`, `pile.reset`, `develop.set`, `history.undo|redo`); `execute`
+then only checks `enabled` and passes the reply on.
+
 
 ## Undo (JW's decisions, 2026-08-23)
 

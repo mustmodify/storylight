@@ -8,59 +8,59 @@
 
 use serde_json::{json, Value};
 use storylight_bus::Message;
-use storylight_catalog::{ops::{By, PileName}, Actor, Catalog, Op, SeqId};
+use storylight_catalog::{ops::PileName, Actor, Catalog, Op, SeqId};
 
-use super::{flag, history, pile};
+use super::{flag, history};
+use crate::commands::{apply_change, Change, Run};
 
 pub const TOPIC: &str = "pile.name.set";
 /// The `names` table scope groupings are named in (library_cmds' SCOPE).
 pub const SCOPE: &str = "grouping";
 
-pub fn handle(cat: &Catalog, msg: &Message) -> Result<Value, String> {
+/// Parse the request into the change it asks for.
+pub fn run(msg: &Message) -> Result<Run, String> {
     let k = msg.payload.get("key").and_then(Value::as_str).ok_or("key is required")?;
     // Whatever spelling the sender has (an older window, a held UI cache): the
     // canonical key is the one the name is stored and undone under.
-    let k = &storylight_catalog::pathkey::canon_grouping_key(k);
+    let k = storylight_catalog::pathkey::canon_grouping_key(k);
     let name = msg.payload.get("name").and_then(Value::as_str).unwrap_or("").trim();
-    let name = (!name.is_empty()).then_some(name);
-    let actor = flag::actor_of(&msg.payload);
-    let changed = rename(cat, &msg.id, k, name, actor).map_err(|e| e.to_string())?;
-    if changed {
-        let dir = k.rsplit_once('|').map(|(d, _)| d).unwrap_or("");
-        pile::publish_changed(dir, &msg.id, "update");
+    let name = (!name.is_empty()).then(|| name.to_string());
+    Ok(Run::Ops(change(k, name, flag::actor_of(&msg.payload))))
+}
+
+/// The change: the grouping's stored name, and the name of the pile its anchor
+/// sits in (found inside the transaction, so it is the pile as it is now).
+fn change(key: String, name: Option<String>, actor: Actor) -> Change {
+    let (k, n, shown) = (key.clone(), name.clone(), name.clone());
+    Change {
+        build: Box::new(move |tx| {
+            let pile = match k.rsplit_once('|') {
+                Some((dir, anchor)) => tx.pile_by_member(dir, anchor)?,
+                None => None,
+            };
+            Ok(vec![Op::SetName {
+                scope: SCOPE.into(),
+                key: k,
+                name: n.clone(),
+                pile: pile.map(|(uuid, _)| PileName { uuid, name: n }),
+            }])
+        }),
+        scope: history::LIBRARY.into(),
+        actor,
+        seq: SeqId::next(),
+        cause: "update",
+        label: Box::new(move |_| match &shown {
+            Some(n) => format!("Rename to \"{n}\""),
+            None => "Clear name".into(),
+        }),
+        reply: Box::new(move |_, d| Ok(json!({ "key": key, "name": name, "changed": !d.facts.is_empty() }))),
     }
-    Ok(json!({ "key": k, "name": name, "changed": changed }))
 }
 
 /// Apply a rename and record it. Returns whether anything changed.
 pub fn rename(cat: &Catalog, msg_id: &str, k: &str, name: Option<&str>, actor: Actor) -> anyhow::Result<bool> {
-    cat.transaction(|tx| {
-        let pile = match k.rsplit_once('|') {
-            Some((dir, anchor)) => tx.pile_by_member(dir, anchor)?,
-            None => None,
-        };
-        let op = Op::SetName {
-            scope: SCOPE.into(),
-            key: k.into(),
-            name: name.map(str::to_string),
-            pile: pile.map(|(uuid, _)| PileName { uuid, name: name.map(str::to_string) }),
-        };
-        let inverse = op.apply(tx, &By { actor, seq: SeqId::next() })?;
-        if inverse.is_empty() {
-            return Ok(false);
-        }
-        let label = match name {
-            Some(n) => format!("Rename to \"{n}\""),
-            None => "Clear name".into(),
-        };
-        history::record(
-            tx,
-            &history::Entry { scope: history::LIBRARY, msg_id, topic: TOPIC, actor, label },
-            &op,
-            &inverse,
-        )?;
-        Ok(true)
-    })
+    let change = change(k.to_string(), name.map(str::to_string), actor);
+    apply_change(cat, TOPIC, msg_id, change).map(|d| !d.facts.is_empty()).map_err(anyhow::Error::msg)
 }
 
 #[cfg(test)]
@@ -79,7 +79,7 @@ mod tests {
             TOPIC,
             json!({"key": r"E:\Photography\Shoot\|a.cr3", "name": "Sunset"}),
         );
-        handle(&cat, &msg).unwrap();
+        crate::commands::execute(crate::commands::find(TOPIC).unwrap(), &cat, &msg).unwrap();
         assert_eq!(cat.names(SCOPE).unwrap().into_iter().collect::<Vec<_>>(), vec![("e:/photography/shoot|a.cr3".to_string(), "Sunset".to_string())]);
         let _ = std::fs::remove_dir_all(&dir);
     }

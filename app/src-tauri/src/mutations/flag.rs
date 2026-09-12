@@ -7,9 +7,10 @@
 
 use serde_json::{json, Value};
 use storylight_bus::Message;
-use storylight_catalog::{ops::By, pathkey, Actor, Catalog, Fact, Op, SeqId};
+use storylight_catalog::{pathkey, Actor, Catalog, Fact, Op, SeqId};
 
 use super::history;
+use crate::commands::{apply_change, Run};
 
 pub const TOPIC: &str = "photo.flag.set";
 /// The fact: `{ "changes": [{path, before, after}], "by": <message id>, "actor" }`.
@@ -40,7 +41,8 @@ pub fn word_of_flag(f: i8) -> Value {
     }
 }
 
-pub fn handle(cat: &Catalog, msg: &Message) -> Result<Value, String> {
+/// Parse the request into the change it asks for.
+pub fn run(msg: &Message) -> Result<Run, String> {
     let paths: Vec<String> = msg
         .payload
         .get("paths")
@@ -49,23 +51,49 @@ pub fn handle(cat: &Catalog, msg: &Message) -> Result<Value, String> {
     let flag = flag_of_word(msg.payload.get("flag"))?;
     let actor = actor_of(&msg.payload);
     let seq = SeqId::or_new(msg.payload.get("seq").and_then(Value::as_str).and_then(SeqId::parse));
-
-    let t0 = std::time::Instant::now();
-    let changes = set(cat, &msg.id, &paths, flag, actor, seq).map_err(|e| e.to_string())?;
-    publish_changed(&changes, &msg.id, actor);
-    // Culling sends this per keystroke — it must stay single-digit ms, and the
-    // log stays quiet unless it doesn't.
-    let ms = t0.elapsed().as_secs_f64() * 1000.0;
-    if ms > 20.0 {
-        crate::applog::perf("photo.flag.set", ms, 20.0);
-    }
-    Ok(json!({ "changes": changes, "count": changes.len(), "flag": word_of_flag(flag), "actor": actor, "seq": seq.to_string() }))
+    Ok(Run::Ops(change(&paths, flag, actor, seq)))
 }
 
-/// Apply the flag to every path that doesn't already have it, in one
-/// transaction (a rubber-band flag of 40 frames is one commit, all-or-nothing),
-/// and record the change in the library history. Photos already at `flag` are
-/// left alone, so pressing P on a pick records nothing to undo.
+/// The flag changes among some facts.
+pub fn changes_of(facts: &[Fact]) -> Vec<Change> {
+    facts
+        .iter()
+        .find_map(|f| match f {
+            Fact::Flags(c) => Some(c.clone()),
+            _ => None,
+        })
+        .unwrap_or_default()
+}
+
+/// The change: `flag` on every path, one transaction (a rubber-band flag of 40
+/// frames is one commit, all-or-nothing). Photos already at `flag` are left
+/// alone, so pressing P on a pick records nothing to undo.
+pub fn change(paths: &[String], flag: i8, actor: Actor, seq: SeqId) -> crate::commands::Change {
+    let mut ops: Vec<Op> = Vec::new();
+    for p in paths {
+        let key = pathkey::canon(p);
+        if !ops.iter().any(|o| matches!(o, Op::SetFlag { path, .. } if *path == key)) {
+            ops.push(Op::SetFlag { path: key, flag });
+        }
+    }
+    crate::commands::Change {
+        build: Box::new(move |_| Ok(ops)),
+        scope: history::LIBRARY.into(),
+        actor,
+        seq,
+        cause: "update",
+        label: Box::new(move |d| label(flag, changes_of(&d.facts).len(), actor)),
+        reply: Box::new(move |_, d| {
+            let changes = changes_of(&d.facts);
+            Ok(json!({
+                "changes": changes, "count": changes.len(), "flag": word_of_flag(flag),
+                "actor": actor, "seq": seq.to_string()
+            }))
+        }),
+    }
+}
+
+/// Make the change on its own (no request): the flag changes it made.
 pub fn set(
     cat: &Catalog,
     msg_id: &str,
@@ -74,39 +102,9 @@ pub fn set(
     actor: Actor,
     seq: SeqId,
 ) -> anyhow::Result<Vec<Change>> {
-    cat.transaction(|tx| {
-        let mut ops: Vec<Op> = Vec::new();
-        for p in paths {
-            let key = pathkey::canon(p);
-            if !ops.iter().any(|o| matches!(o, Op::SetFlag { path, .. } if *path == key)) {
-                ops.push(Op::SetFlag { path: key, flag });
-            }
-        }
-        let op = Op::batch(ops);
-        let inverse = op.apply(tx, &By { actor, seq })?;
-        let changes: Vec<Change> = match op.facts(&inverse, tx)?.into_iter().next() {
-            Some(Fact::Flags(changes)) => changes,
-            _ => Vec::new(),
-        };
-        if !changes.is_empty() {
-            // Only the photos that changed are recorded: the ones already at
-            // `flag` are not part of this step.
-            let forward = Op::batch(changes.iter().map(|c| Op::SetFlag { path: c.path.clone(), flag }).collect());
-            history::record(
-                tx,
-                &history::Entry {
-                    scope: history::LIBRARY,
-                    msg_id,
-                    topic: TOPIC,
-                    actor,
-                    label: label(flag, changes.len(), actor),
-                },
-                &forward,
-                &inverse,
-            )?;
-        }
-        Ok(changes)
-    })
+    apply_change(cat, TOPIC, msg_id, change(paths, flag, actor, seq))
+        .map(|d| changes_of(&d.facts))
+        .map_err(anyhow::Error::msg)
 }
 
 pub fn publish_changed(changes: &[Change], by: &str, actor: Actor) {

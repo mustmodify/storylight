@@ -10,15 +10,16 @@
 //!
 //! [`execute`] is the receiver for every row: it asks the row whether the
 //! command is enabled (the sender may have asked already; the world can change
-//! in between, so the receiver asks again), then runs it. The row's `run` does
-//! the change in one catalog transaction and records it in the history
-//! (`mutations::history::record`).
+//! in between, so the receiver asks again), then runs it. A row's `run` answers
+//! with a [`Run`]: either the Ops of a change for `execute` to apply in one
+//! catalog transaction, record in the history and publish ([`Run::Ops`]), or the
+//! reply of a command that applied and recorded its own change ([`Run::Done`]).
 
 use std::sync::{Arc, OnceLock};
 
 use serde_json::{json, Value};
 use storylight_bus::{bus, Message, Receiver};
-use storylight_catalog::Catalog;
+use storylight_catalog::{ops::By, Actor, Catalog, CatalogTx, Fact, Op, SeqId};
 
 use crate::mutations::{cover, develop, flag, history, name, order, pile};
 
@@ -45,10 +46,97 @@ pub struct CommandSpec {
     /// Why it cannot run now, or `Ok`. Reads the catalog and the request;
     /// never blocks.
     pub enabled: fn(&Ctx) -> Result<(), String>,
-    /// Do it and reply.
-    pub run: fn(&Ctx) -> Result<Value, String>,
+    /// Do it: the Ops of the change, or the reply of one already made.
+    pub run: fn(&Ctx) -> Result<Run, String>,
     /// How agents see it: `None` = not offered over MCP.
     pub mcp: Option<Agent>,
+}
+
+/// What a command's `run` answers with.
+pub enum Run {
+    /// A change for [`execute`] to make: apply the Ops in one transaction,
+    /// record what changed in the history, publish the facts, and reply.
+    Ops(Change),
+    /// The command already made (and recorded) its own change, or changed
+    /// nothing; this is its reply. `pile.set` and `pile.reset` (their reply
+    /// carries the new groupings), `develop.set` (it writes the whole edit and
+    /// records only the settings the gesture changed) and `history.undo|redo`
+    /// (they step the history themselves) answer this way.
+    Done(Value),
+}
+
+/// A change as a command builds it. `build` runs inside the transaction, so a
+/// command that reads the catalog to decide its Ops (a reorder reads the current
+/// positions) sees the same state it then writes.
+pub struct Change {
+    pub build: Box<dyn FnOnce(&CatalogTx) -> anyhow::Result<Vec<Op>>>,
+    /// The history scope the entry goes in.
+    pub scope: String,
+    pub actor: Actor,
+    pub seq: SeqId,
+    /// Why the change was made, as pile facts say it (`update`, `order`).
+    pub cause: &'static str,
+    /// The history label, once the change is known ("Pick 3 frames").
+    pub label: Box<dyn FnOnce(&Done) -> String>,
+    /// The reply to the sender, once the change is made.
+    pub reply: Box<dyn FnOnce(&Catalog, &Done) -> Result<Value, String>>,
+}
+
+/// What a [`Change`] did: the facts it made true (none if nothing changed) and,
+/// once built, the reply.
+pub struct Done {
+    pub facts: Vec<Fact>,
+    pub reply: Value,
+}
+
+/// Make a change: apply its Ops in one transaction, record only what changed
+/// (nothing, if nothing did: pressing P on a pick records no step), publish the
+/// facts after the commit, and build the reply. `topic` and `msg_id` are the
+/// command's id and the request's id.
+pub fn apply_change(cat: &Catalog, topic: &str, msg_id: &str, change: Change) -> Result<Done, String> {
+    let t0 = std::time::Instant::now();
+    let Change { build, scope, actor, seq, cause, label, reply } = change;
+    let facts = cat
+        .transaction(|tx| {
+            let op = Op::batch(build(tx)?);
+            let (forward, inverse) = op.apply_recorded(tx, &By { actor, seq })?;
+            if inverse.is_empty() {
+                return Ok(Vec::new());
+            }
+            let facts = forward.facts(&inverse, tx)?;
+            let label = label(&Done { facts: facts.clone(), reply: Value::Null });
+            history::record(
+                tx,
+                &history::Entry { scope: &scope, msg_id, topic, actor, label },
+                &forward,
+                &inverse,
+            )?;
+            Ok(facts)
+        })
+        .map_err(|e| e.to_string())?;
+    publish_facts(&facts, msg_id, actor, cause);
+    let mut done = Done { facts, reply: Value::Null };
+    done.reply = reply(cat, &done)?;
+    // A keystroke-rate command must stay single-digit ms; the log stays quiet
+    // unless it doesn't.
+    let ms = t0.elapsed().as_secs_f64() * 1000.0;
+    if ms > 20.0 {
+        crate::applog::perf(topic, ms, 20.0);
+    }
+    Ok(done)
+}
+
+/// Publish what a change made true, each fact on its own topic. `by` is the
+/// request's id; `cause` says why a pile changed (`update`, `order`, `undo`).
+pub fn publish_facts(facts: &[Fact], by: &str, actor: Actor, cause: &str) {
+    for fact in facts {
+        match fact {
+            Fact::Flags(changes) => flag::publish_changed(changes, by, actor),
+            Fact::Piles { collection, kinds } => pile::publish(collection, by, cause, kinds),
+            Fact::Develop { path, edit } => develop::publish_changed(path, edit),
+            Fact::Cover { collection, cover } => cover::publish_changed(collection, cover.as_deref()),
+        }
+    }
 }
 
 /// One keyboard action: a name in the UI's `KEYMAP`, the words for it, its
@@ -128,7 +216,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         ],
         params: FLAG_PARAMS,
         enabled: always,
-        run: |c| flag::handle(c.cat, c.msg),
+        run: |c| flag::run(c.msg),
         mcp: Some(FLAG_AGENT),
     },
     CommandSpec {
@@ -138,7 +226,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         bindings: &[],
         params: PILE_SET_PARAMS,
         enabled: always,
-        run: |c| pile::handle(c.cat, c.msg, &crate::mutations::read_piles),
+        run: |c| pile::handle(c.cat, c.msg, &crate::mutations::read_piles).map(Run::Done),
         mcp: Some(PILE_AGENT),
     },
     CommandSpec {
@@ -148,7 +236,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         bindings: &[],
         params: PILE_NAME_PARAMS,
         enabled: always,
-        run: |c| name::handle(c.cat, c.msg),
+        run: |c| name::run(c.msg),
         mcp: None,
     },
     CommandSpec {
@@ -158,7 +246,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         bindings: &[],
         params: PILE_ORDER_PARAMS,
         enabled: always,
-        run: |c| order::handle(c.cat, c.msg, &crate::mutations::read_piles),
+        run: |c| order::run(c.msg),
         mcp: None,
     },
     CommandSpec {
@@ -168,7 +256,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         bindings: &[],
         params: PILE_RESET_PARAMS,
         enabled: always,
-        run: |c| pile::handle_reset(c.cat, c.msg, &crate::mutations::scan),
+        run: |c| pile::handle_reset(c.cat, c.msg, &crate::mutations::scan).map(Run::Done),
         mcp: None,
     },
     CommandSpec {
@@ -178,7 +266,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         bindings: &[Binding { action: "cover", label: "Set as collection cover", keys: &["c"], params: "{}" }],
         params: COVER_PARAMS,
         enabled: always,
-        run: |c| cover::handle(c.cat, c.msg, &crate::mutations::describe),
+        run: |c| cover::run(c.msg),
         mcp: None,
     },
     CommandSpec {
@@ -188,7 +276,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         bindings: &[],
         params: DEVELOP_PARAMS,
         enabled: always,
-        run: |c| develop::handle(c.cat, c.msg),
+        run: |c| develop::handle(c.cat, c.msg).map(Run::Done),
         mcp: None,
     },
     CommandSpec {
@@ -198,7 +286,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         bindings: &[],
         params: HISTORY_PARAMS,
         enabled: always,
-        run: |c| history::handle(c.cat, c.msg, false),
+        run: |c| history::handle(c.cat, c.msg, false).map(Run::Done),
         mcp: Some(UNDO_AGENT),
     },
     CommandSpec {
@@ -208,7 +296,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         bindings: &[],
         params: HISTORY_PARAMS,
         enabled: always,
-        run: |c| history::handle(c.cat, c.msg, true),
+        run: |c| history::handle(c.cat, c.msg, true).map(Run::Done),
         mcp: Some(REDO_AGENT),
     },
 ];
@@ -218,11 +306,15 @@ pub fn find(id: &str) -> Option<&'static CommandSpec> {
     COMMANDS.iter().find(|c| c.id == id)
 }
 
-/// The receiver behind every row: check the command is enabled, then run it.
+/// The receiver behind every row: check the command is enabled, run it, and
+/// make the change it asks for.
 pub fn execute(spec: &CommandSpec, cat: &Catalog, msg: &Message) -> Result<Value, String> {
     let ctx = Ctx { cat, msg };
     (spec.enabled)(&ctx)?;
-    (spec.run)(&ctx)
+    match (spec.run)(&ctx)? {
+        Run::Done(reply) => Ok(reply),
+        Run::Ops(change) => apply_change(cat, spec.id, &msg.id, change).map(|d| d.reply),
+    }
 }
 
 /// What a UI or an agent is told about the commands: id, label, keys, schema.
@@ -399,7 +491,7 @@ mod tests {
         fn never(_: &Ctx) -> Result<(), String> {
             Err("not now".into())
         }
-        fn boom(_: &Ctx) -> Result<Value, String> {
+        fn boom(_: &Ctx) -> Result<Run, String> {
             panic!("ran a disabled command")
         }
         let spec = CommandSpec { id: "x.y.set", label: "", menu: &[], bindings: &[], params: "{}", enabled: never, run: boom, mcp: None };

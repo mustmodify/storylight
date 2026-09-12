@@ -7,27 +7,40 @@
 
 use serde_json::{json, Value};
 use storylight_bus::Message;
-use storylight_catalog::{ops::By, Actor, Catalog, Op, SeqId};
+use storylight_catalog::{Actor, Catalog, Op, SeqId};
 
 use super::{flag, history};
+use crate::commands::{apply_change, Change, Run};
 
 pub const TOPIC: &str = "pile.cover.set";
 pub const CHANGED: &str = "collection.cover.changed";
 
 pub use storylight_catalog::ops::cover_key as key;
 
-pub fn handle(
-    cat: &Catalog,
-    msg: &Message,
-    describe: &dyn Fn(&Catalog, &str, Option<&str>) -> Result<Value, String>,
-) -> Result<Value, String> {
+/// Parse the request into the change it asks for; the reply re-describes the
+/// collection with its new cover so the sender can repaint.
+pub fn run(msg: &Message) -> Result<Run, String> {
     let collection = msg.payload.get("collection").and_then(Value::as_str).ok_or("collection is required")?;
     let cover = msg.payload.get("cover").and_then(Value::as_str).filter(|s| !s.is_empty());
     let actor = flag::actor_of(&msg.payload);
-    if set(cat, &msg.id, collection, cover, actor).map_err(|e| e.to_string())? {
-        publish_changed(collection, cover);
+    let (c, v) = (collection.to_string(), cover.map(str::to_string));
+    Ok(Run::Ops(change(collection, cover, actor, Box::new(move |cat, _| super::describe(cat, &c, v.as_deref())))))
+}
+
+type Reply = Box<dyn FnOnce(&Catalog, &crate::commands::Done) -> Result<Value, String>>;
+
+fn change(collection: &str, cover: Option<&str>, actor: Actor, reply: Reply) -> Change {
+    let op = Op::SetCover { collection: collection.to_string(), cover: cover.map(str::to_string) };
+    let label = if cover.is_some() { "Set collection cover" } else { "Clear collection cover" };
+    Change {
+        build: Box::new(move |_| Ok(vec![op])),
+        scope: history::LIBRARY.into(),
+        actor,
+        seq: SeqId::next(),
+        cause: "update",
+        label: Box::new(move |_| label.into()),
+        reply,
     }
-    describe(cat, collection, cover)
 }
 
 pub fn publish_changed(collection: &str, cover: Option<&str>) {
@@ -36,21 +49,8 @@ pub fn publish_changed(collection: &str, cover: Option<&str>) {
 
 /// Pin the cover and record it. Returns whether anything changed.
 pub fn set(cat: &Catalog, msg_id: &str, collection: &str, cover: Option<&str>, actor: Actor) -> anyhow::Result<bool> {
-    cat.transaction(|tx| {
-        let op = Op::SetCover { collection: collection.to_string(), cover: cover.map(str::to_string) };
-        let inverse = op.apply(tx, &By { actor, seq: SeqId::next() })?;
-        if inverse.is_empty() {
-            return Ok(false);
-        }
-        let label = if cover.is_some() { "Set collection cover" } else { "Clear collection cover" };
-        history::record(
-            tx,
-            &history::Entry { scope: history::LIBRARY, msg_id, topic: TOPIC, actor, label: label.into() },
-            &op,
-            &inverse,
-        )?;
-        Ok(true)
-    })
+    let change = change(collection, cover, actor, Box::new(|_, _| Ok(Value::Null)));
+    apply_change(cat, TOPIC, msg_id, change).map(|d| !d.facts.is_empty()).map_err(anyhow::Error::msg)
 }
 
 #[cfg(test)]
