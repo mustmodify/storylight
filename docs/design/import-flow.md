@@ -1,6 +1,6 @@
 # Import: go to the collection right away, cull while the files land
 
-**Status:** v1.2 (2026-09-12; review: rows written per 250 ms batch in one transaction, the fact after the commit. v1.1: multi-select dropped by JW), planner, for the
+**Status:** v1.3 (2026-09-12; JW: new tiles fade in staggered, 200 ms each, 50 ms apart. v1.2: review: rows written per 250 ms batch in one transaction, the fact after the commit. v1.1: multi-select dropped by JW), planner, for the
 Code Reviewer, then a builder. JW's words (2026-09-12): "once we start an
 import, moving to the collection screen and showing images as they appear so
 I can get started with filtering / grouping / etc." and "Let's just not worry
@@ -88,6 +88,21 @@ triggers today's incremental rescan of the folder, throttled to once per 2 s
 while an import runs (the Phase A version); when Phase D lands, the push
 replaces the rescan and nothing here changes but the cost.
 
+**Arriving, visibly** (JW, 2026-09-12: "a visual effect that shows them
+arriving either one at a time or a few at a time, which will reduce the
+sense of jitter. Or if not one-at-a-time then fading in over 0.2s every
+0.05s (or whatever) so I can see it's 'in progress'"). A batch's new tiles
+do not pop in together: tile *i* of the batch starts its fade-in *i* × 50 ms
+after the fact arrives and fades over 200 ms (opacity 0 → 1, no movement),
+so four files land as a steady trickle over a third of a second and the next
+batch, 250 ms later, overlaps the tail of this one. If a batch is larger than
+five, the stagger shrinks to `250 ms / n` so the batch is fully in before the
+next arrives; nothing queues up. The numbers live as CSS custom properties
+(`--arrive-fade: 200ms; --arrive-step: 50ms`) so they can be tuned without a
+rebuild. Tiles already on screen never move or re-fade when a batch lands;
+only the appended ones animate. The Develop and stack views ignore the fact
+(a photo arriving behind the one you are editing changes nothing there).
+
 Flags, names and piles made meanwhile are ordinary catalog state keyed by
 path; nothing the import does later touches them (`load_images` only fills
 missing capture times).
@@ -135,7 +150,7 @@ missing capture times).
 3. `each_committed_file_gets_a_photos_row_and_a_photo_added_fact_in_capture_order` (app; batched: three files in 100 ms are **one transaction and one fact**, the fact published after the commit; a flag written during the batch does not wait behind more than one transaction).
 4. `a_flag_set_during_the_import_survives_the_import_finishing` (app).
 5. `a_second_event_into_the_same_folder_grows_the_same_collection` (app).
-6. ui-smoke: `starting an import opens the collection and the header reads importing 0 of N`; `a photo.added fact appends a tile at the end of the grid without moving the first tile`.
+6. ui-smoke: `starting an import opens the collection and the header reads importing 0 of N`; `a photo.added fact appends a tile at the end of the grid without moving the first tile`; `a batch of four arrives staggered: the fourth tile starts its fade after the first and every tile ends at full opacity`.
 
 ## 6. Order of work
 
