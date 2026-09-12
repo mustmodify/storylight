@@ -1916,9 +1916,9 @@ impl Viewport {
                 // wgpu frees a dropped texture only once it has retired the
                 // submissions that used it. A non-blocking poll retires the
                 // finished ones, so the old window is usually gone before the
-                // new one is made. Not a wait: this is the window thread
-                // (CONTRIBUTING 6b), and if the last frame is still on the GPU
-                // the old window outlives it by that frame.
+                // new one is made. Not a wait: a stall here holds up the render
+                // thread's next frame (CONTRIBUTING 6b), and if the last frame
+                // is still on the GPU the old window outlives it by that frame.
                 let _ = self.device.poll(wgpu::PollType::Poll);
             }
             // The cap counts the window once, so it — and noise reduction
@@ -5046,7 +5046,7 @@ mod tests {
     }
 
     /// How long one denoise rebuild takes on the largest window it can get
-    /// (DETAIL_MAX_PX). It is submitted from the window thread when a noise
+    /// (DETAIL_MAX_PX). It is submitted from the render thread when a noise
     /// slider moves, so its GPU time has to stay short.
     /// `cargo test -p storylight-pipeline --lib denoise_pass_timing -- --ignored --nocapture`
     #[test]

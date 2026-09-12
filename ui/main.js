@@ -157,18 +157,6 @@ window.addEventListener("unhandledrejection", (e) => {
   slog(`unhandled rejection: ${r && r.message ? r.message : r}`, "error");
 });
 
-// The message bus (bus.js): a first JS subscriber. Mirror system-activity
-// lifecycle — scan and task start/done/fail — into the diagnostics log, so
-// "what's happening in the system" is visible in devtools and round-trips to
-// the Rust `ui` log. This is the worked example of subscribing from the
-// frontend (design task-system.md §3); real UI reactions (a live status line,
-// a bus-driven Tasks button) hang off the same Bus.on calls.
-if (window.Bus) {
-  const logActivity = (payload, msg) => slog(`bus ${msg.topic} ${JSON.stringify(payload)}`);
-  Bus.on("scan/", logActivity);
-  Bus.on("task/", logActivity);
-}
-
 // The header System Health pill: the latest whole-machine score, coloured by
 // the shared SLScore mapping (ui/score.js). Fed by the health monitor's live
 // `health://tick` (every ~1.5s, its own event so the bus stays milestone-only).
