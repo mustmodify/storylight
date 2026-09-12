@@ -2523,7 +2523,10 @@ mod tests {
             .unwrap();
         let t = std::time::Instant::now();
         let v = overview(&w.stored(), "all", "zzq", "").expect("a read while a writer holds the lock is not an error");
-        assert!(t.elapsed() < std::time::Duration::from_secs(1), "it must not wait out the 5 s busy timeout: {:?}", t.elapsed());
+        // A blocked reader waits the whole 5 s; a slow machine (a full workspace
+        // test run alongside other builds) can stretch a free read past 1 s, so the
+        // bound sits just under the timeout rather than at a free read's best case.
+        assert!(t.elapsed() < std::time::Duration::from_secs(4), "it must not wait out the 5 s busy timeout: {:?}", t.elapsed());
         assert_eq!(v["todos"].as_array().unwrap().len(), 2, "...and does not see the uncommitted row: {v}");
         writer.execute_batch("ROLLBACK").unwrap();
         // (A read-only open of a WAL store may create its -wal/-shm files when no
