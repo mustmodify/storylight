@@ -138,9 +138,15 @@ full run that needs a clean checkout (below) and for the seed.
 Every **third landing, or two hours after the last green run if anything
 landed**, whichever comes first, the builder who landed last runs the full
 set on main in the staging worktree: `git merge --ff-only main` there,
-`cargo test -j 2 --no-fail-fast --workspace` plus headless ui-smoke, then
-`.\scripts\worktree.ps1 seed`. (Docs-only landings do not count toward the
-three.)
+`cargo test -j 2 --no-fail-fast --workspace` plus headless ui-smoke
+(`node tools/ui-smoke/build.js target/ui-smoke.html`, then `chrome.exe
+--headless=new --disable-gpu --virtual-time-budget=40000 --dump-dom
+file:///<staging>/target/ui-smoke.html`, read "N/M passed" from the dump),
+then the seed from a shell, `powershell -File scripts/worktree.ps1 seed`
+(not through the PowerShell tool, which turns cargo's "Blocking waiting for
+file lock" into an error; Todos 1, 2026-09-12). (Docs-only landings do not
+count toward the three.) First batch run: GREEN at 1648ad8, 2026-09-12; the
+`green` tag exists from then.
 
 - **Green:** the reviewer moves the tag (`git tag -f green <sha>` in the main
   checkout); the runner posts `GREEN <sha>` with `status_add`.

@@ -140,9 +140,14 @@ Code Reviewer**; nobody else commits on main, and nothing is rebased.
    builder who landed last runs the full set on main, in the staging
    worktree under one lease: `git merge --ff-only main` there, then
    `cargo test -j 2 --no-fail-fast --workspace` (every crate; ignored tests
-   stay ignored) and ui-smoke (`node tools/ui-smoke/build.js <file>`, open
-   it, every check passes or SKIPs), then `.\scripts\worktree.ps1 seed`
-   (section 1). Warm, the whole run is 2–4 min (2026-09-12); estimate the
+   stay ignored) and headless ui-smoke: `node tools/ui-smoke/build.js
+   target/ui-smoke.html`, then `chrome.exe --headless=new --disable-gpu
+   --virtual-time-budget=40000 --dump-dom file:///<staging>/target/ui-smoke.html`
+   and read "N/M passed" from the dump (every check passes or SKIPs). Then
+   the seed, **from a shell**: `powershell -File scripts/worktree.ps1 seed`
+   (section 1; run through the PowerShell tool, cargo's "Blocking waiting for
+   file lock" line is taken as an error and the script aborts; Todos 1,
+   2026-09-12). Warm, the whole run is 2–4 min (2026-09-12); estimate the
    lease at ~10 min.
    To see what a build costs the machine (peak memory, CPU, disk), wrap the
    command: `.\scripts\measure-build.ps1 -- cargo test -j 2 -p storylight`
