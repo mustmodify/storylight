@@ -226,7 +226,7 @@
   },
   {
     "name": "build_lease_add",
-    "description": "For the sessions building Storylight. Ask for the build lease before running cargo (it replaces chat.txt's cargo slot). Advisory: Storylight runs no builds. If a place is free and nobody is queued, the lease is 'holding' at once: build now. Otherwise it is 'waiting' in first-come order: poll build_lease_list {agent} until it says holding. A holding lease lapses at its estimate ('expired'), so estimate generously (a cold -j 2 build is ~13 min) and renew with build_lease_set. A waiting lease whose agent doesn't check in for 60 min ends 'timed_out' and is never promoted; checking in is any dev-tool call with you as its agent (build_lease_list {agent}, build_lease_set, status_add, a claim; not status_list or claim_list, where agent is only a filter). expired, timed_out and released are final. One live lease per agent. How many can hold at once is the 'max concurrent builds' setting (default 1, at most 3).",
+    "description": "For the sessions building Storylight. Ask for the build lease before running cargo (it replaces chat.txt's cargo slot). Advisory: Storylight runs no builds. If a place is free and nobody is queued, the lease is 'holding' at once: build now. Otherwise it is 'waiting' in first-come order: poll build_lease_list {agent} until it says holding, or run `storylight-dev-mcp lease-wait --agent <you>` in the background. A holding lease lapses at its estimate ('expired') or 15 min after its agent's last check-in, whichever is first, so estimate generously (a cold -j 2 build is ~13 min) and run long commands through `storylight-dev-mcp lease-run --agent <you> -- <command>`, which checks you in while it runs. A waiting lease whose agent doesn't check in for 15 min ends 'timed_out' and is never promoted; checking in is any dev-tool call with you as its agent (build_lease_list {agent}, build_lease_set, status_add, a claim; not status_list or claim_list, where agent is only a filter). expired, timed_out and released are final. One live lease per agent. How many can hold at once is the 'max concurrent builds' setting (default 1, at most 3); two cold leases never hold together (see `cold`).",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -245,6 +245,10 @@
         "estimate_min": {
           "type": "integer",
           "description": "Minutes the command will take (1-240)."
+        },
+        "cold": {
+          "type": "boolean",
+          "description": "True (the default when omitted, the safe side) if the build will use every core: a new or freshly seeded worktree, a changed Cargo.lock or toolchain, or a touched crate low in the dependency order such as bus or catalog. False for a warm incremental build. A cold lease waits while another cold one holds; a warm one may share the machine with anything."
         }
       },
       "required": [

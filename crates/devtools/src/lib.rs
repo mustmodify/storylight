@@ -334,9 +334,31 @@ CREATE TABLE IF NOT EXISTS leases (
     started_at    INTEGER,
     expires_at    INTEGER,
     ended_at      INTEGER,
-    seen_at       INTEGER
+    seen_at       INTEGER,
+    cold          INTEGER NOT NULL DEFAULT 1
 );
 ";
+
+/// A store whose `leases` table has no `cold` column gets it, defaulting to
+/// cold (the safe side), so its rows keep working.
+fn add_cold_column(conn: &Connection) -> Result<(), String> {
+    let has = |c: &Connection| -> Result<bool, String> {
+        let sql: String = c
+            .query_row("SELECT sql FROM sqlite_master WHERE type='table' AND name='leases'", [], |r| r.get(0))
+            .map_err(|e| e.to_string())?;
+        Ok(sql.contains("cold"))
+    };
+    if has(conn)? {
+        return Ok(());
+    }
+    let tx = immediate(conn)?;
+    if has(&tx)? {
+        return Ok(()); // another session added it first
+    }
+    tx.execute_batch("ALTER TABLE leases ADD COLUMN cold INTEGER NOT NULL DEFAULT 1;")
+        .map_err(|e| format!("adding the cold column to the build-lease table: {e}"))?;
+    tx.commit().map_err(|e| e.to_string())
+}
 
 /// A store made before `timed_out` existed has a `leases` table whose CHECK
 /// refuses it and no `seen_at`: rebuild the table once, keeping its rows.
@@ -439,6 +461,7 @@ pub fn open(db: &Path) -> Result<Connection, String> {
     conn.execute_batch(SCHEMA).map_err(|e| e.to_string())?;
     conn.execute_batch(LEASES_TABLE).map_err(|e| e.to_string())?;
     upgrade_leases(&conn)?;
+    add_cold_column(&conn)?;
     upgrade_priority(&conn)?;
     let imported: Option<String> = conn
         .query_row("SELECT value FROM meta WHERE key='todo_md_imported'", [], |r| r.get(0))
@@ -1331,17 +1354,28 @@ fn promote(conn: &Connection, max: u32, at: i64) -> Result<(), String> {
         if holding >= max as i64 {
             return Ok(());
         }
-        let next: Option<(i64, i64)> = conn
+        let next: Option<(i64, i64, bool)> = conn
             .query_row(
-                "SELECT id, estimate_min FROM leases
+                "SELECT id, estimate_min, cold FROM leases
                  WHERE state='waiting' AND created_at <= ?1 AND COALESCE(seen_at, created_at) + ?2 > ?1
                  ORDER BY id LIMIT 1",
                 params![at, WAIT_TIMEOUT_SECS],
-                |r| Ok((r.get(0)?, r.get(1)?)),
+                |r| Ok((r.get(0)?, r.get(1)?, r.get::<_, i64>(2)? != 0)),
             )
             .optional()
             .map_err(|e| e.to_string())?;
-        let Some((id, est)) = next else { return Ok(()) };
+        let Some((id, est, cold)) = next else { return Ok(()) };
+        // A cold build uses every core; two of them only compete (measured:
+        // docs/design/landing-flow.md). A cold lease waits while a cold one holds.
+        // Strictly first come, first served: it does not let a warm one behind it pass.
+        if cold {
+            let cold_holder: i64 = conn
+                .query_row("SELECT COUNT(*) FROM leases WHERE state='holding' AND cold=1", [], |r| r.get(0))
+                .map_err(|e| e.to_string())?;
+            if cold_holder > 0 {
+                return Ok(());
+            }
+        }
         // Conditional on a free place, checked in the same statement, so the
         // count above can never be acted on stale.
         let promoted = conn
@@ -1449,6 +1483,14 @@ fn lease_line(conn: &Connection, id: i64) -> Result<String, String> {
         "expired" => format!("lapsed at its estimate {}", ended.map(hhmm).unwrap_or_default()),
         _ => String::new(),
     };
+    let cold: bool = conn
+        .query_row("SELECT cold FROM leases WHERE id=?1", [id], |r| Ok(r.get::<_, i64>(0)? != 0))
+        .map_err(|e| e.to_string())?;
+    let when = if state == "holding" || state == "waiting" {
+        format!("{when} [{}]", if cold { "cold" } else { "warm" })
+    } else {
+        when
+    };
     Ok(format!("{id} | {agent} | {state} | {when} | {cmd} | {wt}"))
 }
 
@@ -1473,8 +1515,8 @@ fn create_lease(conn: &Connection, max: u32, args: &Args) -> Result<Value, Strin
         ));
     }
     tx.execute(
-        "INSERT INTO leases(agent, worktree_path, command, estimate_min, state, created_at, seen_at) VALUES (?1, ?2, ?3, ?4, 'waiting', ?5, ?5)",
-        params![agent, wt, cmd, est, now()],
+        "INSERT INTO leases(agent, worktree_path, command, estimate_min, state, created_at, seen_at, cold) VALUES (?1, ?2, ?3, ?4, 'waiting', ?5, ?5, ?6)",
+        params![agent, wt, cmd, est, now(), args.bool("cold").unwrap_or(true) as i64],
     )
     .map_err(|e| e.to_string())?;
     let id = tx.last_insert_rowid();
@@ -2304,8 +2346,12 @@ mod tests {
         assert_eq!(lease_state(&w, c), "holding");
         assert!(w.ok("build_lease_list", json!({"all": true})).contains("lapsed at its estimate"));
 
-        // The counter: two places let a second lease hold beside c.
+        // The counter: two places let a second lease hold beside c (c is cold, so
+        // d, e and f say they are warm).
         w.set(true, 2);
+        let lease = |agent: &str, est: i64| {
+            w.ok("build_lease_add", json!({"agent": agent, "worktree_path": "C:/wt/x", "command": "cargo test -j 2", "estimate_min": est, "cold": false}))
+        };
         let d = lease("d", 10);
         assert!(d.contains("| holding |"), "{d}");
         let e = lease_id(&lease("e", 10));
@@ -2316,6 +2362,95 @@ mod tests {
         assert_eq!(lease_state(&w, e), "holding");
         let f = lease_id(&lease("f", 10));
         assert_eq!(lease_state(&w, f), "waiting", "never more than 3 hold");
+    }
+
+    /// Two builds that both use every core only compete. With two places, a cold
+    /// lease waits while another cold one holds; a warm one may join either.
+    #[test]
+    fn two_cold_leases_never_hold_together() {
+        let w = World::new("coldcold");
+        w.set(true, 2);
+        let lease = |agent: &str, cold: Option<bool>| {
+            let mut a = json!({"agent": agent, "worktree_path": "C:/wt/x", "command": "cargo build", "estimate_min": 30});
+            if let Some(c) = cold {
+                a["cold"] = json!(c);
+            }
+            w.ok("build_lease_add", a)
+        };
+        let a = lease_id(&lease("a", Some(true)));
+        let b = lease_id(&lease("b", Some(true)));
+        assert_eq!(lease_state(&w, a), "holding");
+        assert_eq!(lease_state(&w, b), "waiting", "a place is free, but the holder is cold and so is b");
+        w.ok("build_lease_set", json!({"id": a, "agent": "a", "state": "released"}));
+        assert_eq!(lease_state(&w, b), "holding", "when the cold holder goes, the cold waiter holds");
+    }
+
+    #[test]
+    fn a_warm_lease_joins_a_cold_holder() {
+        let w = World::new("coldwarm");
+        w.set(true, 2);
+        let a = lease_id(&w.ok("build_lease_add", json!({"agent": "a", "worktree_path": "x", "command": "y", "estimate_min": 30, "cold": true})));
+        let b = w.ok("build_lease_add", json!({"agent": "b", "worktree_path": "x", "command": "y", "estimate_min": 30, "cold": false}));
+        assert!(b.contains("| holding |") && b.contains("[warm]"), "{b}");
+        assert_eq!(lease_state(&w, a), "holding");
+    }
+
+    #[test]
+    fn a_cold_lease_joins_a_warm_holder() {
+        let w = World::new("warmcold");
+        w.set(true, 2);
+        w.ok("build_lease_add", json!({"agent": "a", "worktree_path": "x", "command": "y", "estimate_min": 30, "cold": false}));
+        let b = w.ok("build_lease_add", json!({"agent": "b", "worktree_path": "x", "command": "y", "estimate_min": 30, "cold": true}));
+        assert!(b.contains("| holding |") && b.contains("[cold]"), "{b}");
+        // Two warm ones fill the two places; a third waits for a place, not for warmth.
+        let w2 = World::new("warmwarm");
+        w2.set(true, 2);
+        for agent in ["a", "b"] {
+            let r = w2.ok("build_lease_add", json!({"agent": agent, "worktree_path": "x", "command": "y", "estimate_min": 30, "cold": false}));
+            assert!(r.contains("| holding |"), "{r}");
+        }
+        let c = w2.ok("build_lease_add", json!({"agent": "c", "worktree_path": "x", "command": "y", "estimate_min": 30, "cold": false}));
+        assert!(c.contains("| waiting |"), "two places, both taken: {c}");
+    }
+
+    #[test]
+    fn an_omitted_flag_counts_as_cold() {
+        let w = World::new("coldomit");
+        w.set(true, 2);
+        let a = w.ok("build_lease_add", json!({"agent": "a", "worktree_path": "x", "command": "y", "estimate_min": 30}));
+        assert!(a.contains("[cold]"), "no flag means cold, the safe side: {a}");
+        let b = w.ok("build_lease_add", json!({"agent": "b", "worktree_path": "x", "command": "y", "estimate_min": 30}));
+        assert!(b.contains("| waiting |"), "two leases that did not say are two cold ones: {b}");
+    }
+
+    /// A store made before `cold` existed gets the column, its old rows cold.
+    #[test]
+    fn a_store_made_before_cold_existed_gains_the_column() {
+        let w = World::new("coldmigrate");
+        w.ok("build_lease_list", json!({}));
+        let db = w.repo.join(".git").join(DB_FILE);
+        {
+            let c = Connection::open(&db).unwrap();
+            c.execute_batch(
+                "ALTER TABLE leases RENAME TO leases_now;
+                 CREATE TABLE leases (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT, agent TEXT NOT NULL, worktree_path TEXT NOT NULL,
+                    command TEXT NOT NULL, estimate_min INTEGER NOT NULL,
+                    state TEXT NOT NULL CHECK (state IN ('waiting','holding','released','expired','timed_out')),
+                    created_at INTEGER NOT NULL, started_at INTEGER, expires_at INTEGER, ended_at INTEGER, seen_at INTEGER);
+                 DROP TABLE leases_now;",
+            )
+            .unwrap();
+            let t = now();
+            c.execute(
+                "INSERT INTO leases(agent, worktree_path, command, estimate_min, state, created_at, started_at, expires_at, seen_at)
+                 VALUES ('old', 'x', 'y', 30, 'holding', ?1, ?1, ?2, ?1)",
+                params![t, t + 1800],
+            )
+            .unwrap();
+        }
+        let list = w.ok("build_lease_list", json!({}));
+        assert!(list.contains("old") && list.contains("[cold]"), "the old row survives, cold: {list}");
     }
 
     /// Whether the active queue (`build_lease_list` without `all`) lists lease `id`.
@@ -2637,7 +2772,8 @@ mod tests {
         // The server has no settings of its own (its default is one place); the
         // app writes the number into the store, so both read one source.
         let w = World::new("store-places");
-        let lease = |agent: &str| w.ok("build_lease_add", json!({"agent": agent, "worktree_path": "C:/x", "command": "cargo", "estimate_min": 10}));
+        // Warm builds, so the number of places is the only thing that can make one wait.
+        let lease = |agent: &str| w.ok("build_lease_add", json!({"agent": agent, "worktree_path": "C:/x", "command": "cargo", "estimate_min": 10, "cold": false}));
         let a = lease_id(&lease("a"));
         let b = lease_id(&lease("b"));
         assert_eq!(lease_state(&w, a), "holding");

@@ -1,7 +1,14 @@
 # Content-aware masking: the trial
 
 **Status:** a trial, run 2026-08-29/30 by the masktrial session (crate and doc landed; results below are from one run on 31 frames). Nothing in
-the app uses it. JW wants masks selected by content (sky, foliage, person,
+the app uses it. **ON HOLD (#176): JW's ruling waits on findings this doc did
+not carry.** The review found (1) the sky colour key returns nothing on darker
+skies, including a deep-blue daytime sky, not only night or storm ones, so
+"the key fixes it" and recommendation 1 hold for bright skies only; (2) the
+DirectML times quoted are medians of three back-to-back runs on one frame,
+and per frame, in the loop, they are m2f 565 ms, b1 278 ms, l2 451 ms, which is
+what recommendation 3 should be read against; (3) the rest of #176 (the
+dataset licence terms, memory for the refine step, panics in segment.rs). JW wants masks selected by content (sky, foliage, person,
 skin, water, building) with pixel-accurate edges: the leaves of a tree
 without the sky showing through between them, and the inverse, a sky mask
 that excludes every leaf. The product direction under discussion (not
@@ -174,6 +181,10 @@ Milliseconds. "Back-to-back" = the median of 3 runs in a row on one frame;
 | brn_lite | 224 MB | 6781 | 5679 | **fails** | 2.7 s / 2.7-3.8 s |
 | brn | 973 MB | 11858 | 11659 | **fails** | 4.7 s / 4.5-7.4 s |
 
+Per frame, in the loop (DirectML, each frame after its decode, not
+back-to-back): **b1 278 ms, l2 451 ms, m2f 565 ms**. The back-to-back column
+above is the best case, a warm GPU on one frame.
+
 Each DirectML model was timed in its own process (`trial-out\mask\gpu\`);
 running all five in one process, BiRefNet's first run **removed the GPU
 device** (`887A0005 The GPU device instance has been suspended`) and every
@@ -224,8 +235,9 @@ Paths are under `C:\Users\jw\storylight\trial-out\mask\crops\`.
   pixels) does pull l2's and m2f's halo onto the leaves, but not b1's, whose
   ramp is wider than the window; the full-resolution one (`+gff`, 8 px)
   sharpens only within its radius, much less than the halo.
-- **The sky colour key (`+key`) fixes it, and makes the small model as good
-  as the large one for this.** Keyed against the local sky colour, every
+- **The sky colour key (`+key`) fixes it on bright skies, and makes the small
+  model as good as the large one for this there. On darker skies it returns
+  nothing, including a deep-blue daytime sky (found in review; ON HOLD, #176).** Keyed against the local sky colour, every
   branch and twig drops out of the sky mask and the sky between them stays
   in (`biltmore__T1A8287`), the bokeh discs of sky through the canopy are
   selected and the leaves and trunk are not (`witchy__T1A0571`), and the
@@ -243,7 +255,8 @@ Paths are under `C:\Users\jw\storylight\trial-out\mask\crops\`.
   (`estatoe__T1A9036_1_sky-leaves.jpg`, where m2f calls the top of a blown
   white background sky and the bottom not; the key cleans the leaves in front
   of it either way). The key assumes the sky is the brightest thing near it:
-  a night sky or a dark storm sky would need the assumption dropped.
+  a night sky, a dark storm sky and, as review found, a deep-blue daytime sky
+  all break the assumption.
 - `b1t` (tiled at 2x) did not sharpen anything visibly and is 9x the cost.
 
 ### People: Em's hat, hair, arms, white dress
@@ -305,13 +318,15 @@ Paths are under `C:\Users\jw\storylight\trial-out\mask\crops\`.
   less for sky (b1 sky coverage differed from m2f's by 2.5 points on
   average) and person (where BiRefNet is used instead).
 - **Cost:** m2f is 47x b1's file size, ~24x its CPU time (3.0 s vs 0.13 s)
-  and 4.5x on DirectML (355 vs 79 ms), plus a 3-4 s session start. BiRefNet
+  and 4.5x on DirectML back-to-back (355 vs 79 ms; per frame 565 vs 278 ms, 2x),
+  plus a 3-4 s session start. BiRefNet
   is the expensive one either way: 5.7 s (lite) on the CPU, and it could
   not run on DirectML on this 6 GB card with the app open.
 
 ## Recommendation (AI recommendation, for JW to rule on)
 
-1. **Ship small: EfficientViT-Seg B1 (Apache-2.0, 19 MB) in the app** for
+1. **Ship small: EfficientViT-Seg B1 (Apache-2.0, 19 MB) in the app** (held:
+   the key below fails on darker skies, #176) for
    sky, foliage, water, ground, with the **sky colour key + full-resolution
    guided filter** as the edge step. On JW's frames this gives the sky mask
    he asked for (leaves and twigs out, sky between them in) at small-model
@@ -324,8 +339,9 @@ Paths are under `C:\Users\jw\storylight\trial-out\mask\crops\`.
    Do not use the fast 2048 px guided filter on it.
 3. **Optional large download: Mask2Former Swin-L (MIT, 913 MB)** for better
    region labels (water, ground, the "which thing is this" question), at 3 s
-   CPU / 0.35 s DirectML. Recommend it on machines where DirectML runs it in
-   well under a second; on this one it did (355 ms). Not BiRefNet full: no
+   CPU / 0.35 s DirectML back-to-back (0.57 s per frame). Recommend it on machines where DirectML runs it in
+   well under a second per frame; on this one it did (565 ms per frame, 355 ms
+   back-to-back). Not BiRefNet full: no
    visible gain over lite.
 4. **Masks are computed on demand when a mask is created, not in the
    background analysis pass**, except perhaps the small model's sky/foliage
