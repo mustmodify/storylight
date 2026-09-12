@@ -196,7 +196,7 @@ interface, in `app/src-tauri/src/tasks.rs`:
 - A caller declares a **`Spec`** — `kind`, `label`, a **`Resource`**
   (`IndexCpu` / `GpuDecode` / `CatalogWrite` / `Io`), a **`Class`**
   (`Action` / `Chore`), and a progress total — and hands over a closure.
-- **`tasks::run_blocking(spec, f)`** registers the task, runs the closure on the
+- **`tasks::run_job(spec, f)`** registers the task, runs the closure on the
   blocking pool, and records its terminal outcome **exactly once**. Grouping,
   sharpness, and import all go through it (or its handle), so all three now show
   in the Tasks button with uniform logging.
@@ -210,8 +210,8 @@ interface, in `app/src-tauri/src/tasks.rs`:
   (the old `THUMB_GEN_SEM`, now named by its resource).
 
 `Resource`/`Class` are recorded on every task and shown in the panel, and
-`run_blocking` also feeds them to the health gate (`tasks::gate`, built with the
-bus — see "The dispatch gate" below) with no call-site changes. What is
+`run_job` also feeds them to the throttle (`tasks::throttle_for`, built with the
+bus — see "Throttling" below) with no call-site changes. What is
 deliberately **not** here yet (the scheduler pass — design §7, `TODO.md`
 #45–#46, held until a real collection cycle): the AIMD cap and per-resource
 queues. Long-lived **services** (the sidecar drain
@@ -268,10 +268,10 @@ pause pipe was a stopgap for.
   red — `crates/metrics` `Band`), plus once at
   startup — a transition, not a per-tick firehose, so the machine's state is part
   of "what's happening" without flooding. It also parks the latest sample behind
-  `health::latest()`, the cheap read the dispatch gate uses.
-- **The dispatch gate.** `tasks::run_blocking` now passes every **chore** through
-  a per-resource health gate (`tasks::gate`) before its work runs; **actions**
-  skip it (principle 3 over principle 2). The gate reads the score for the
+  `health::latest()`, the cheap read the throttle uses.
+- **Throttling.** `tasks::run_job` now passes every **chore** through
+  a per-resource throttle (`tasks::throttle_for`) before its work runs; **actions**
+  skip it (principle 3 over principle 2). The throttle reads the score for the
   resource the chore needs — `min(that resource, memory)`, unknowns excluded
   (review O1/O5) — and runs at teal/green/yellow, **trickles** at orange (brief
   spacing), and **waits** at red for as long as it stays red — no time limit
@@ -281,20 +281,20 @@ pause pipe was a stopgap for.
   dismissable banner saying background work is on hold. When the disk is
   nearly full (the storage score is free space) and disk or catalog-write work
   is waiting, the same banner says "Disk is nearly full, can't continue" at
-  once (`redReason: "disk"`; JW 2026-08-23). A gated chore publishes
-  `gate/wait` / `gate/admit` so the throttling is visible in the panel. The
-  background chores that route through `run_blocking` — the sharpness pass, the
-  EXIF read and image stats — are gated today. Import is an **action** (JW
+  once (`redReason: "disk"`; JW 2026-08-23). A throttled chore publishes
+  `job.throttle.waiting` / `job.throttle.started` so the throttling is visible in the panel. The
+  background chores that route through `run_job` — the sharpness pass, the
+  EXIF read and image stats — are throttled today. Import is an **action** (JW
   2026-08-23: the user asked for it), so it is never held at red. Instead it is
   **paced**: `tasks::pace` pauses it between files, 200 ms at orange and 500 ms
   at red on CPU or memory, so it gives up speed rather than its turn. Disk
   free space doesn't pace it, because pausing can't make a full disk emptier. Still deferred (the scheduler pass, #45/#46): the
   AIMD cap on an endogenous signal (O2/O3), per-resource *queues* with an action
   lane, and mid-flight cooperative throttling of the interactive grouping scan
-  (§6 — the scan runs ungated for now, since it's what the user is watching
+  (§6 — the scan runs unthrottled for now, since it's what the user is watching
   stream in). The metric thresholds it reads are still placeholders (#47). GPU
   health now reads on Windows too — a DXGI VRAM-budget probe (#48, verified on an
-  RTX 2060) — so a `GpuDecode` chore gates on `min(gpu VRAM, memory)`; the VRAM
+  RTX 2060) — so a `GpuDecode` chore is throttled on `min(gpu VRAM, memory)`; the VRAM
   is this process's usage against its OS budget (rises as Storylight's own GPU
   use climbs, or as other apps shrink our budget), and its bands are placeholders
   like the rest.
@@ -315,8 +315,8 @@ broadcast bus does the addressing, and the subscription unsubscribes itself
 (RAII) when the scan ends, so there is no map to register in or clean up.
 
 What is **not** on the bus yet: the completion/sequence accounting (design §5).
-(The dispatch gate of design §7 is built and publishes `gate/wait` /
-`gate/admit`; its AIMD cap and per-resource queues are not.)
+(The throttle of design §7 is built and publishes `job.throttle.waiting` /
+`job.throttle.started`; its AIMD cap and per-resource queues are not.)
 
 ## Memory (audit, Aug 2026)
 

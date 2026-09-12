@@ -71,9 +71,6 @@ pub struct PipelineParams {
     pub vignette_midpoint: f32, // 0..1
     pub vignette_feather: f32,  // 0..1
     pub vignette_roundness: f32, // -1..1
-    // Grain
-    pub grain_amount: f32, // 0..1
-    pub grain_size: f32,   // 0..1
     // Capture sharpening (Lightroom's Detail panel, in its units scaled down)
     pub sharpen_amount: f32,  // 0..1.5 (Lightroom's 0..150)
     pub sharpen_radius: f32,  // photosites, 0.5..3
@@ -200,8 +197,6 @@ impl Default for PipelineParams {
             vignette_midpoint: 0.5,
             vignette_feather: 0.5,
             vignette_roundness: 0.0,
-            grain_amount: 0.0,
-            grain_size: 0.25,
             sharpen_amount: 0.0,
             sharpen_radius: 1.0,
             sharpen_masking: 0.0,
@@ -339,10 +334,7 @@ fn detail_rect(need: [f32; 4], extent: [u32; 2], cap: u64) -> Option<[u32; 4]> {
 }
 
 /// A `w`×`h` Rgba16Float texture for a full-resolution window, or None if the
-/// GPU refuses it (out of memory, or past its size limits) — instead of
-/// wgpu's default of panicking on an uncaptured error. The scopes are checked
-/// before the texture is used anywhere: an invalid texture in a bind group
-/// would raise a second error, outside them.
+/// GPU refuses it (see [`allocate_image`]).
 fn allocate_window(device: &wgpu::Device, w: u32, h: u32) -> Option<wgpu::Texture> {
     allocate_image(device, w, h, 1)
 }
@@ -389,27 +381,58 @@ fn build_mips(
     queue.submit([encoder.finish()]);
 }
 
-/// [`allocate_window`] with `mips` mip levels.
+/// A `w`×`h` Rgba16Float texture of `mips` mip levels for a copy of the
+/// working image or a full-resolution window, or None if the GPU refuses it
+/// (see [`allocate_texture`]); the caller shows what it has instead.
 fn allocate_image(device: &wgpu::Device, w: u32, h: u32, mips: u32) -> Option<wgpu::Texture> {
+    let usage = wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::STORAGE_BINDING;
+    allocate_texture(device, "detail-image", w, h, mips, wgpu::TextureFormat::Rgba16Float, usage)
+        .inspect_err(|e| eprintln!("full-resolution window {w}x{h} not allocated, showing the working image: {e}"))
+        .ok()
+}
+
+/// Run `f` with the device's out-of-memory and validation errors caught here
+/// instead of raised as uncaptured errors, which mark the whole viewport lost
+/// (`Viewport::lost`): Err with the GPU's reason if either fired. What `f` made
+/// is not to be used then.
+fn guarded<T>(device: &wgpu::Device, f: impl FnOnce() -> T) -> Result<T, String> {
     device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
     device.push_error_scope(wgpu::ErrorFilter::Validation);
-    let texture = device.create_texture(&wgpu::TextureDescriptor {
-        label: Some("detail-image"),
-        size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
-        mip_level_count: mips,
-        sample_count: 1,
-        dimension: wgpu::TextureDimension::D2,
-        format: wgpu::TextureFormat::Rgba16Float,
-        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::STORAGE_BINDING,
-        view_formats: &[],
-    });
+    let made = f();
     let invalid = pollster::block_on(device.pop_error_scope());
     let out_of_memory = pollster::block_on(device.pop_error_scope());
-    if let Some(e) = invalid.or(out_of_memory) {
-        eprintln!("full-resolution window {w}x{h} not allocated, showing the working image: {e}");
-        return None;
+    match invalid.or(out_of_memory) {
+        Some(e) => Err(e.to_string()),
+        None => Ok(made),
     }
-    Some(texture)
+}
+
+/// A `w`×`h` texture, or the GPU's reason for refusing it (out of memory, or
+/// past its size limits) — instead of wgpu's default of panicking on an
+/// uncaptured error. The scopes are checked before the texture is used
+/// anywhere: an invalid texture in a bind group would raise a second error,
+/// outside them.
+fn allocate_texture(
+    device: &wgpu::Device,
+    label: &str,
+    w: u32,
+    h: u32,
+    mips: u32,
+    format: wgpu::TextureFormat,
+    usage: wgpu::TextureUsages,
+) -> Result<wgpu::Texture, String> {
+    guarded(device, || {
+        device.create_texture(&wgpu::TextureDescriptor {
+            label: Some(label),
+            size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+            mip_level_count: mips,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format,
+            usage,
+            view_formats: &[],
+        })
+    })
 }
 
 /// Whether the current full-resolution window `have` can serve `need`: it
@@ -472,7 +495,9 @@ pub struct LoadStats {
     pub height: u32,
     /// Full sensor dimensions, before the half-resolution demosaic. The working
     /// texture is half of these, so a crop size readout that spoke in working
-    /// pixels would understate the real output by 2x in each axis.
+    /// pixels would understate the real output by 2x in each axis. (A
+    /// non-raw's own size; larger than width/height only if it was shrunk to
+    /// the GPU limit.)
     pub full_width: u32,
     pub full_height: u32,
     /// EXIF orientation (1..8) the image will be displayed with, before any
@@ -549,6 +574,74 @@ impl DecodedRaw {
     /// Bayer plane.
     pub fn clip_inputs(&self) -> Option<(&[u16], usize, usize, [usize; 4], u32, [[usize; 2]; 2])> {
         Some((&self.bayer, self.full_w as usize, self.full_h as usize, self.crop, self.white, self.pattern?))
+    }
+
+    /// Heap bytes held: the Bayer plane and the look table (the rest is a few
+    /// hundred bytes).
+    pub fn bytes(&self) -> usize {
+        self.bayer.len() * std::mem::size_of::<u16>() + self.look_data.len() * std::mem::size_of::<f32>()
+    }
+}
+
+/// The samples of a [`DecodedImage`], as the file's decoder gave them. A bit
+/// depth is a variant, so adding one changes no signature.
+pub enum Samples {
+    /// 8 bits a channel, sRGB-encoded, straight alpha, RGBA order.
+    Rgba8(Vec<u8>),
+    /// 16 bits a channel, sRGB-encoded, straight alpha, RGBA order: a 16-bit
+    /// file as stored, or a float one clamped to 0..1.
+    Rgba16(Vec<u16>),
+}
+
+/// The CPU-decoded half of a non-raw load (a JPEG, TIFF or PNG): everything
+/// `Viewport::decode_rgb_image` produces before any GPU work, the counterpart
+/// of [`DecodedRaw`]. Owned and `Send`, so it can be made on a background
+/// thread and cached for decode-ahead, then converted and uploaded by
+/// `Viewport::load_decoded_image` when the frame is opened. Plain data: the
+/// samples are the file's pixels as stored (shrunk if the file was wider than
+/// the GPU takes), not turned by `orientation`.
+pub struct DecodedImage {
+    pub samples: Samples,
+    /// The size of `samples`.
+    pub w: u32,
+    pub h: u32,
+    /// The size of the file, which is `w` x `h` unless it was shrunk to fit
+    /// the GPU's texture limit.
+    pub full_w: u32,
+    pub full_h: u32,
+    /// EXIF orientation (1..8) the image is displayed with, as the caller read
+    /// it from the file. The shader turns the image; nothing here does.
+    pub orientation: u32,
+    pub decode_ms: f32,
+}
+
+impl DecodedImage {
+    /// Heap bytes held: the samples.
+    pub fn bytes(&self) -> usize {
+        match &self.samples {
+            Samples::Rgba8(px) => px.len(),
+            Samples::Rgba16(px) => px.len() * std::mem::size_of::<u16>(),
+        }
+    }
+}
+
+/// What an open decodes to: a raw's Bayer plane or a non-raw's pixels. The
+/// decode-ahead cache holds these, and the render thread uploads them
+/// (`Viewport::load_decoded`, `Viewport::load_decoded_image`). Cloning shares
+/// the decode.
+#[derive(Clone)]
+pub enum Decoded {
+    Raw(std::sync::Arc<DecodedRaw>),
+    Image(std::sync::Arc<DecodedImage>),
+}
+
+impl Decoded {
+    /// Heap bytes held, which the decode-ahead cache is bounded by.
+    pub fn bytes(&self) -> usize {
+        match self {
+            Decoded::Raw(r) => r.bytes(),
+            Decoded::Image(i) => i.bytes(),
+        }
     }
 }
 
@@ -948,6 +1041,46 @@ impl MipGenPass {
     }
 }
 
+/// Compute pass that turns a non-raw image's pixels into the working image's
+/// linear light (convert.wgsl), a band of rows at a time: the sRGB curve is
+/// applied on the GPU, not by a table on the render thread. The source is an
+/// integer texture, 8 or 16 bits a channel.
+struct ConvertPass {
+    pipeline: wgpu::ComputePipeline,
+    /// Which rows of the working image the band being converted lands on, and
+    /// the largest code of the source (`Band` in convert.wgsl).
+    band_buf: wgpu::Buffer,
+}
+
+impl ConvertPass {
+    fn new(device: &wgpu::Device) -> Self {
+        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("convert"),
+            source: wgpu::ShaderSource::Wgsl(include_str!("shaders/convert.wgsl").into()),
+        });
+        let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: Some("convert-pipeline"),
+            layout: None,
+            module: &shader,
+            entry_point: Some("convert"),
+            compilation_options: Default::default(),
+            cache: None,
+        });
+        let band_buf = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("convert-band"),
+            size: 16,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        Self { pipeline, band_buf }
+    }
+}
+
+/// The most source bytes one band of a non-raw upload holds (256 rows of a
+/// 45 MP JPEG): what `write_texture` copies at a time, whatever the size of
+/// the image.
+const CONVERT_BAND_BYTES: usize = 8 * 1024 * 1024;
+
 /// 256 buckets x 4 channels (R, G, B, luma), matching histogram.wgsl's
 /// `buckets` storage buffer layout exactly.
 pub struct HistogramData {
@@ -1340,6 +1473,7 @@ pub struct Viewport {
     demosaic: DemosaicPass,
     denoise: DenoisePass,
     mipgen: MipGenPass,
+    convert: ConvertPass,
     histogram: HistogramPass,
     bind_group: Option<wgpu::BindGroup>,
     histogram_bind_group: Option<wgpu::BindGroup>,
@@ -1487,6 +1621,7 @@ impl Viewport {
         let demosaic = DemosaicPass::new(&device);
         let denoise = DenoisePass::new(&device);
         let mipgen = MipGenPass::new(&device);
+        let convert = ConvertPass::new(&device);
         let histogram = HistogramPass::new(&device);
         let no_detail = device
             .create_texture(&wgpu::TextureDescriptor {
@@ -1514,6 +1649,7 @@ impl Viewport {
             demosaic,
             denoise,
             mipgen,
+            convert,
             histogram,
             bind_group: None,
             histogram_bind_group: None,
@@ -1537,6 +1673,24 @@ impl Viewport {
     /// otherwise panic on. It must be replaced.
     pub fn lost(&self) -> Option<String> {
         self.lost.lock().ok().and_then(|l| l.clone())
+    }
+
+    /// The most pixels a texture of this GPU may have along a side. A photo is
+    /// shown whole in one texture, so it must fit: `decode_rgb_image` shrinks a
+    /// non-raw that does not, and a raw wider than this is refused (its Bayer
+    /// plane cannot be resampled).
+    pub fn max_texture_side(&self) -> u32 {
+        self.device.limits().max_texture_dimension_2d
+    }
+
+    /// Refuse a `w`×`h` texture the GPU's limit rules out, before any is made.
+    /// What the user reads after "Open failed:".
+    fn check_fits(&self, w: u32, h: u32) -> Result<()> {
+        let limit = self.max_texture_side();
+        if w > limit || h > limit {
+            anyhow::bail!("{w}x{h} is too wide for this GPU (limit {limit})");
+        }
+        Ok(())
     }
 
     /// True while the embedded preview is on screen (open_preview ran and the
@@ -1962,6 +2116,85 @@ impl Viewport {
         })
     }
 
+    /// The most a non-raw file may decode to (its pixels, as the decoder will
+    /// hold them); a bigger one is refused before it is decoded.
+    const MAX_DECODE_BYTES: u64 = 1 << 30;
+
+    /// The decoder for the file at `path`, its codecs held to an allocation
+    /// limit of half as much again as `max_decode_bytes`: the pixels, and room
+    /// beside them for what a codec holds while it decodes (a PNG's inflated
+    /// profile, a TIFF's strip). The crate's default (half a gigabyte) would
+    /// refuse a big panorama before `decode_rgb_image`'s own check could say
+    /// why. No limit at all would let a poisoned file allocate until the
+    /// process aborts, which `catch_unwind` cannot catch. The codec is the
+    /// extension's, as with `image::open`; the content is not sniffed.
+    fn open_decoder(path: &Path, max_decode_bytes: u64) -> image::ImageResult<impl image::ImageDecoder> {
+        let mut reader = image::ImageReader::open(path)?;
+        let mut limits = image::Limits::default();
+        limits.max_alloc = Some(max_decode_bytes + max_decode_bytes / 2);
+        reader.limits(limits);
+        reader.into_decoder()
+    }
+
+    /// Decode a non-raw image (JPEG/PNG/TIFF — phone photos, exports) to a
+    /// `DecodedImage` — the CPU half of a load, no GPU. Takes no `&self`, so a
+    /// background thread can decode it (on open, or ahead of the user opening
+    /// it) and hand the result to `load_decoded_image`.
+    ///
+    /// `orientation` is the file's EXIF orientation, read by the caller
+    /// (`ingest::orientation_of`; this crate has no EXIF reader, and rawler
+    /// reads none from a JPEG). It is only recorded: `image` does not turn
+    /// the pixels and neither does this, since the shader turns the picture.
+    ///
+    /// The pixels keep their depth: a file of 16 bits a channel (or a float
+    /// one, clamped to 0..1) is `Samples::Rgba16`, anything else `Rgba8`.
+    /// Colours are taken as sRGB; embedded profiles are ignored. A file whose
+    /// longer side is over `max_side` (the GPU's texture limit,
+    /// [`Viewport::max_texture_side`]) is shrunk to it, keeping its shape, and
+    /// `full_w`/`full_h` still say its own size. A file that would decode to
+    /// over a gigabyte is refused before it is decoded.
+    pub fn decode_rgb_image(path: &Path, orientation: u32, max_side: u32) -> Result<DecodedImage> {
+        use image::ImageDecoder;
+        let t = Instant::now();
+        let failed = || format!("failed to decode image {}", path.display());
+        let decoder = Self::open_decoder(path, Self::MAX_DECODE_BYTES).with_context(failed)?;
+        let (full_w, full_h) = decoder.dimensions();
+        if full_w == 0 || full_h == 0 {
+            anyhow::bail!("image has zero dimensions: {}", path.display());
+        }
+        let decoded = decoder.total_bytes();
+        if decoded > Self::MAX_DECODE_BYTES {
+            anyhow::bail!(
+                "{full_w}x{full_h} is too large to open ({} MB decoded, the limit is {} MB)",
+                decoded >> 20,
+                Self::MAX_DECODE_BYTES >> 20
+            );
+        }
+        let mut img = image::DynamicImage::from_decoder(decoder).with_context(failed)?;
+        if full_w.max(full_h) > max_side {
+            // Shrunk in the file's own depth, before the copy to RGBA.
+            let scale = max_side as f64 / full_w.max(full_h) as f64;
+            let side = |full: u32| ((full as f64 * scale).round() as u32).clamp(1, max_side);
+            img = img.resize_exact(side(full_w), side(full_h), image::imageops::FilterType::Triangle);
+        }
+        let (w, h) = (img.width(), img.height());
+        let color = img.color();
+        let samples = if color.bytes_per_pixel() / color.channel_count() > 1 {
+            Samples::Rgba16(img.into_rgba16().into_raw())
+        } else {
+            Samples::Rgba8(img.into_rgba8().into_raw())
+        };
+        Ok(DecodedImage {
+            samples,
+            w,
+            h,
+            full_w,
+            full_h,
+            orientation,
+            decode_ms: t.elapsed().as_secs_f32() * 1000.0,
+        })
+    }
+
     /// Decode a raw and load it — the ~800 ms decode then the fast GPU upload.
     pub fn load_image_with(&mut self, path: &Path, profile: Option<&str>) -> Result<LoadStats> {
         let d = Self::decode_raw(path, profile)?;
@@ -1973,54 +2206,63 @@ impl Viewport {
     /// the user opens has usually already been through `decode_raw`.
     pub fn load_decoded(&mut self, d: &DecodedRaw) -> Result<LoadStats> {
         let (full_w, full_h, w, h, orientation) = (d.full_w, d.full_h, d.w, d.h, d.orientation);
+        self.check_fits(full_w, full_h)?;
         let decode_ms = d.decode_ms;
         let profile_ms = d.profile_ms;
-        self.demosaic.upload_look(&self.device, &self.queue, &d.look_data);
-        self.queue.write_buffer(&self.demosaic.params_buf, 0, bytemuck::bytes_of(&d.uniform));
 
         // The full-resolution Bayer plane. For a 2×2 Bayer sensor it stays on
         // the GPU with the image (~93 MB for 45 MP) so a zoomed-in view can
         // demosaic its window at full resolution without decoding the file
         // again; otherwise it is dropped once the working image is built.
         let t = Instant::now();
-        let bayer_tex = self.device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("bayer-plane"),
-            size: wgpu::Extent3d { width: full_w, height: full_h, depth_or_array_layers: 1 },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::R16Uint,
-            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-            view_formats: &[],
-        });
-        self.queue.write_texture(
-            wgpu::TexelCopyTextureInfo {
-                texture: &bayer_tex,
-                mip_level: 0,
-                origin: wgpu::Origin3d::ZERO,
-                aspect: wgpu::TextureAspect::All,
-            },
-            bytemuck::cast_slice::<u16, u8>(&d.bayer),
-            wgpu::TexelCopyBufferLayout {
-                offset: 0,
-                bytes_per_row: Some(full_w * 2),
-                rows_per_image: Some(full_h),
-            },
-            wgpu::Extent3d { width: full_w, height: full_h, depth_or_array_layers: 1 },
-        );
+        let refused = |e: String| anyhow!("the GPU refused the {full_w}x{full_h} sensor plane: {e}");
+        let bayer_tex = allocate_texture(
+            &self.device,
+            "bayer-plane",
+            full_w,
+            full_h,
+            1,
+            wgpu::TextureFormat::R16Uint,
+            wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        )
+        .map_err(refused)?;
+        guarded(&self.device, || {
+            self.queue.write_texture(
+                wgpu::TexelCopyTextureInfo {
+                    texture: &bayer_tex,
+                    mip_level: 0,
+                    origin: wgpu::Origin3d::ZERO,
+                    aspect: wgpu::TextureAspect::All,
+                },
+                bytemuck::cast_slice::<u16, u8>(&d.bayer),
+                wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(full_w * 2),
+                    rows_per_image: Some(full_h),
+                },
+                wgpu::Extent3d { width: full_w, height: full_h, depth_or_array_layers: 1 },
+            )
+        })
+        .map_err(refused)?;
         let upload_ms = t.elapsed().as_secs_f32() * 1000.0;
 
         let mip_levels = mip_count_for(w, h);
-        let texture = self.device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("working-image"),
-            size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
-            mip_level_count: mip_levels,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::Rgba16Float,
-            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::STORAGE_BINDING,
-            view_formats: &[],
-        });
+        let texture = allocate_texture(
+            &self.device,
+            "working-image",
+            w,
+            h,
+            mip_levels,
+            wgpu::TextureFormat::Rgba16Float,
+            wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::STORAGE_BINDING,
+        )
+        .map_err(|e| anyhow!("the GPU refused the {w}x{h} working image: {e}"))?;
+
+        // Only now, with every allocation that can be refused behind us: the
+        // look table and uniform are shared with the photo already open, whose
+        // zoomed-in window demosaics with them.
+        self.demosaic.upload_look(&self.device, &self.queue, &d.look_data);
+        self.queue.write_buffer(&self.demosaic.params_buf, 0, bytemuck::bytes_of(&d.uniform));
 
         let t = Instant::now();
         let bayer_view = bayer_tex.create_view(&Default::default());
@@ -2065,7 +2307,7 @@ impl Viewport {
         // Build the blur pyramid: each level is a box-downsample of the one
         // before it, real neighbour-pixel averaging (not a per-pixel fake).
         // Cheap relative to the demosaic — each level is a quarter the pixels
-        // of the last — so it runs unconditionally rather than gating on
+        // of the last — so it runs unconditionally rather than depending on
         // whether Texture/Clarity/Dehaze are non-zero this frame.
         let t = Instant::now();
         build_mips(&self.device, &self.mipgen, &texture, w, h, mip_levels, &self.queue);
@@ -2125,71 +2367,44 @@ impl Viewport {
         })
     }
 
-    /// Decode a non-raw image (JPEG/PNG/TIFF — phone photos, exports) and upload
-    /// it into the working image so it edits through the same GPU pipeline as a
-    /// raw. The raw path demosaics a Bayer plane into a linear-light f16 texture;
-    /// here we decode 8-bit sRGB, convert to linear light, and write mip 0
-    /// directly, then run the same mip-chain + bind-group tail. Raw-only steps
-    /// (white balance from the CFA, the camera colour profile) don't apply — the
-    /// file is already a finished RGB image — so exposure/contrast/tone/clarity/
-    /// crop act on it; WB does not.
-    pub fn load_rgb_image(&mut self, path: &Path) -> Result<LoadStats> {
+    /// GPU half of a non-raw load: convert the decoded samples to linear light
+    /// and write them into the working image, so it edits through the same GPU
+    /// pipeline as a raw. The raw path demosaics a Bayer plane into a
+    /// linear-light f16 texture; here the sRGB samples are uploaded as stored
+    /// and a compute pass ([`ConvertPass`]) writes them to mip 0, and then they
+    /// run through the same mip-chain + bind-group tail. Raw-only steps (white
+    /// balance from the CFA, the camera colour profile) don't apply — the file
+    /// is already a finished RGB image — so exposure/contrast/tone/clarity/crop
+    /// act on it; WB does not.
+    ///
+    /// The upload and the convert are submitted from the calling thread
+    /// (`upload_ms` in the stats is how long that takes; the GPU finishes behind
+    /// it, and the wait for that is in `mipgen_ms`, with the mip chain's); the
+    /// decode behind `d` did not. A photo too big for the GPU is refused before
+    /// anything is made (`check_fits`), and a texture the GPU will not give
+    /// leaves the viewport whole, with the error returned.
+    pub fn load_decoded_image(&mut self, d: &DecodedImage) -> Result<LoadStats> {
+        let (w, h, orientation) = (d.w, d.h, d.orientation);
+        self.check_fits(w, h)?;
+        let decode_ms = d.decode_ms;
         let t = Instant::now();
-        let img = image::open(path)
-            .with_context(|| format!("failed to decode image {}", path.display()))?
-            .into_rgba8();
-        let (w, h) = img.dimensions();
-        if w == 0 || h == 0 {
-            anyhow::bail!("image has zero dimensions: {}", path.display());
-        }
-        let orientation = exif_orientation(path).unwrap_or(1);
-        // sRGB 8-bit -> linear-light f16 RGBA, matching the demosaic output so the
-        // adjustment shaders see the same kind of data either way.
-        let to_linear =
-            |c: f32| if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) };
-        let mut lin: Vec<u16> = Vec::with_capacity(img.as_raw().len());
-        for px in img.as_raw().chunks_exact(4) {
-            lin.push(half::f16::from_f32(to_linear(px[0] as f32 / 255.0)).to_bits());
-            lin.push(half::f16::from_f32(to_linear(px[1] as f32 / 255.0)).to_bits());
-            lin.push(half::f16::from_f32(to_linear(px[2] as f32 / 255.0)).to_bits());
-            lin.push(half::f16::from_f32(px[3] as f32 / 255.0).to_bits());
-        }
-        let decode_ms = t.elapsed().as_secs_f32() * 1000.0;
-
         let mip_levels = mip_count_for(w, h);
-        let texture = self.device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("working-image"),
-            size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
-            mip_level_count: mip_levels,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::Rgba16Float,
-            // COPY_DST (vs. the raw path) so we can write mip 0 directly; STORAGE
-            // for the mipgen pass; TEXTURE for display sampling.
-            usage: wgpu::TextureUsages::TEXTURE_BINDING
-                | wgpu::TextureUsages::STORAGE_BINDING
-                | wgpu::TextureUsages::COPY_DST,
-            view_formats: &[],
-        });
-        let t = Instant::now();
-        self.queue.write_texture(
-            wgpu::TexelCopyTextureInfo {
-                texture: &texture,
-                mip_level: 0,
-                origin: wgpu::Origin3d::ZERO,
-                aspect: wgpu::TextureAspect::All,
-            },
-            bytemuck::cast_slice::<u16, u8>(&lin),
-            wgpu::TexelCopyBufferLayout {
-                offset: 0,
-                bytes_per_row: Some(w * 8), // 4 channels * f16
-                rows_per_image: Some(h),
-            },
-            wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
-        );
+        // STORAGE for the convert (and the mipgen pass) to write; TEXTURE for
+        // display sampling.
+        let texture = allocate_texture(
+            &self.device,
+            "working-image",
+            w,
+            h,
+            mip_levels,
+            wgpu::TextureFormat::Rgba16Float,
+            wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::STORAGE_BINDING,
+        )
+        .map_err(|e| anyhow!("the GPU refused the {w}x{h} working image: {e}"))?;
+        self.convert_into(&texture, d)?;
         let upload_ms = t.elapsed().as_secs_f32() * 1000.0;
 
-        // Mip chain — identical to the raw path; mip 0 is the uploaded RGB.
+        // Mip chain — identical to the raw path; mip 0 is the converted RGB.
         let t = Instant::now();
         build_mips(&self.device, &self.mipgen, &texture, w, h, mip_levels, &self.queue);
         self.device
@@ -2234,15 +2449,97 @@ impl Viewport {
             width: w,
             height: h,
             orientation,
-            // Non-raw path: the working texture IS the full image.
-            full_width: w,
-            full_height: h,
+            // The file's own size: the working texture is the whole image,
+            // but smaller than the file if it was shrunk to fit the GPU.
+            full_width: d.full_w,
+            full_height: d.full_h,
             decode_ms,
             demosaic_ms: 0.0,
             upload_ms,
             mipgen_ms,
             profile_ms: 0.0,
         })
+    }
+
+    /// Write `d`'s pixels into `texture`'s mip 0 as linear light. Submitted, not
+    /// waited on: the queue runs it before whatever is submitted next. The
+    /// pixels go up as stored, as integers (8 bits a channel as Rgba8Uint, 16 as
+    /// Rgba16Uint: formats every wgpu device has, where 16-bit normalised
+    /// textures are an optional feature), a band of rows at a time through one
+    /// small texture, and the convert pass writes each band into place before
+    /// the next goes up, so neither a copy of the image in another format nor a
+    /// staging copy of all of it is ever held.
+    fn convert_into(&self, texture: &wgpu::Texture, d: &DecodedImage) -> Result<()> {
+        let (w, h) = (d.w, d.h);
+        let (format, top, pixel, bytes): (_, u32, u32, &[u8]) = match &d.samples {
+            Samples::Rgba8(px) => (wgpu::TextureFormat::Rgba8Uint, 255, 4, px.as_slice()),
+            Samples::Rgba16(px) => {
+                (wgpu::TextureFormat::Rgba16Uint, 65535, 8, bytemuck::cast_slice::<u16, u8>(px))
+            }
+        };
+        let row_bytes = (w * pixel) as usize;
+        anyhow::ensure!(
+            bytes.len() == row_bytes * h as usize,
+            "a {w}x{h} image takes {} bytes of pixels, not {}",
+            row_bytes * h as usize,
+            bytes.len()
+        );
+        let rows = (CONVERT_BAND_BYTES / row_bytes).clamp(1, h as usize) as u32;
+        let refused = |e: String| anyhow!("the GPU refused the {w}x{h} image: {e}");
+        let band = allocate_texture(
+            &self.device,
+            "convert-source-band",
+            w,
+            rows,
+            1,
+            format,
+            wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        )
+        .map_err(refused)?;
+        let band_view = band.create_view(&Default::default());
+        let dst_view = texture.create_view(&wgpu::TextureViewDescriptor {
+            base_mip_level: 0,
+            mip_level_count: Some(1),
+            ..Default::default()
+        });
+        guarded(&self.device, || {
+            let bind = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("convert-bind"),
+                layout: &self.convert.pipeline.get_bind_group_layout(0),
+                entries: &[
+                    wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&band_view) },
+                    wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&dst_view) },
+                    wgpu::BindGroupEntry { binding: 2, resource: self.convert.band_buf.as_entire_binding() },
+                ],
+            });
+            // Queue writes and submits happen in the order made: each band's
+            // pixels and row numbers are in place before its pass, and the
+            // next band's after it.
+            for first in (0..h).step_by(rows as usize) {
+                let n = rows.min(h - first);
+                let chunk = &bytes[first as usize * row_bytes..(first + n) as usize * row_bytes];
+                self.queue.write_texture(
+                    band.as_image_copy(),
+                    chunk,
+                    wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(w * pixel), rows_per_image: Some(n) },
+                    wgpu::Extent3d { width: w, height: n, depth_or_array_layers: 1 },
+                );
+                self.queue.write_buffer(&self.convert.band_buf, 0, bytemuck::bytes_of(&[first, n, top]));
+                let mut encoder = self
+                    .device
+                    .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("convert") });
+                {
+                    let mut pass = encoder
+                        .begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("convert"), timestamp_writes: None });
+                    pass.set_pipeline(&self.convert.pipeline);
+                    pass.set_bind_group(0, &bind, &[]);
+                    pass.dispatch_workgroups(w.div_ceil(16), n.div_ceil(16), 1);
+                }
+                self.queue.submit([encoder.finish()]);
+            }
+        })
+        .map_err(refused)?;
+        Ok(())
     }
 
     /// Render with current params. Returns CPU-side encode+submit time in ms
@@ -2452,7 +2749,7 @@ impl Viewport {
         let (radius_u, radius_v) = (p.sharpen_radius * site_u, p.sharpen_radius * site_v);
         // The embedded preview is the camera's finished JPEG: no sharpening.
         let sharpen_amount = if preview { 0.0 } else { p.sharpen_amount * SHARPEN_GAIN };
-        // vig_grain.w is the preview flag: 1.0 makes the display shader blit the
+        // vig_misc.w is the preview flag: 1.0 makes the display shader blit the
         // (already-encoded) preview texture straight through, skipping grading.
         let preview_flag = if preview { 1.0 } else { 0.0 };
         // The embedded preview is the camera's own JPEG — already oriented, and
@@ -2484,8 +2781,9 @@ impl Viewport {
             p.blacks, p.curve_highlights, p.curve_lights, p.curve_darks,
             // curve_vig
             p.curve_shadows, p.vignette_amount, p.vignette_midpoint, p.vignette_feather,
-            // vig_grain
-            p.vignette_roundness, p.grain_amount, p.grain_size, preview_flag,
+            // vig_misc: y and z are unused padding, kept so every later float
+            // stays at its position
+            p.vignette_roundness, 0.0, 0.0, preview_flag,
             // tex_clarity_dehaze
             p.texture, p.clarity, p.dehaze, p.dehaze_adaptive,
             // crop (effective, i.e. already shrunk to survive the straighten)
@@ -2510,7 +2808,7 @@ impl Viewport {
 
     /// Compute a 256-bucket RGB+luma histogram of the current image under the
     /// current params — the same `graded_color` pipeline `render` paints,
-    /// minus vignette/grain/orientation (position-dependent, not part of the
+    /// minus vignette/orientation (position-dependent, not part of the
     /// tonal edit). Blocks on GPU readback, so callers should throttle this
     /// (it's not meant to run every render-hot-path frame during a drag).
     pub fn histogram(&mut self) -> Result<HistogramData> {
@@ -2578,10 +2876,9 @@ impl Viewport {
 /// EXIF orientation (1..8) read from the raw's metadata. The RawImage's own
 /// `orientation` field is unreliable (Normal on CR3), so go through the decoder.
 fn exif_orientation(path: &Path) -> Option<u32> {
-    let input = std::io::BufReader::new(std::fs::File::open(path).ok()?);
-    let mut rf = rawler::RawFile::new(path, input);
-    let dec = rawler::get_decoder(&mut rf).ok()?;
-    let md = dec.raw_metadata(&mut rf, Default::default()).ok()?;
+    let rf = rawler::rawsource::RawSource::new(path).ok()?;
+    let dec = rawler::get_decoder(&rf).ok()?;
+    let md = dec.raw_metadata(&rf, &Default::default()).ok()?;
     md.exif.orientation.map(|o| o as u32)
 }
 
@@ -2755,6 +3052,7 @@ pub fn demosaic_half_with(
 mod tests {
     use super::*;
 
+    mod non_raw_open;
     mod slider_strips;
 
     // --- highlight reconstruction (the magenta-sky fix) ---------------------
@@ -2894,8 +3192,8 @@ mod tests {
     // Float positions in the Params uniform that the tests set:
     // `Viewport::write_params` packs the fields in the order the `Params`
     // struct in pipeline_common.wgsl declares them, four to a row. The
-    // `each_*_index_*` tests pin most of them against the shader (the contrast,
-    // orientation and grain tests pin Contrast, Orientation and Grain);
+    // `each_*_index_*` tests pin most of them against the shader (the contrast
+    // and orientation tests pin Contrast and Orientation);
     // `write_params_packs_*` pins all of them against `write_params`.
     const P_EXPOSURE: usize = 0;
     const P_CONTRAST: usize = 1;
@@ -2917,8 +3215,7 @@ mod tests {
     const P_VIGNETTE_MIDPOINT: usize = 18;
     const P_VIGNETTE_FEATHER: usize = 19;
     const P_VIGNETTE_ROUNDNESS: usize = 20;
-    const P_GRAIN_AMOUNT: usize = 21;
-    const P_GRAIN_SIZE: usize = 22;
+    // Floats 21 and 22 are unused padding; 23 is the preview flag.
     const P_TEXTURE: usize = 24;
     const P_CLARITY: usize = 25;
     const P_DEHAZE: usize = 26;
@@ -3169,7 +3466,7 @@ mod tests {
     /// Encrisp are drawn at -100, where each blends towards its own haze colour;
     /// a single mip level makes Encrisp's atmosphere the pixel itself. Every
     /// wrong row is listed at once. Texture and Clarity have a table of their own
-    /// below; Contrast, Grain and Orientation are pinned by the tests that draw them.
+    /// below; Contrast and Orientation are pinned by the tests that draw them.
     #[test]
     fn each_params_index_moves_its_own_slider() {
         let Some((device, queue)) = gpu_device() else {
@@ -3471,8 +3768,6 @@ mod tests {
             (P_VIGNETTE_MIDPOINT, "vignette_midpoint", &mut p.vignette_midpoint),
             (P_VIGNETTE_FEATHER, "vignette_feather", &mut p.vignette_feather),
             (P_VIGNETTE_ROUNDNESS, "vignette_roundness", &mut p.vignette_roundness),
-            (P_GRAIN_AMOUNT, "grain_amount", &mut p.grain_amount),
-            (P_GRAIN_SIZE, "grain_size", &mut p.grain_size),
             (P_TEXTURE, "texture", &mut p.texture),
             (P_CLARITY, "clarity", &mut p.clarity),
             (P_DEHAZE, "dehaze", &mut p.dehaze),
@@ -3909,177 +4204,6 @@ mod tests {
              times smaller, and +1 moves the small picture the way it moves 1:1 on {alike}",
             busy.len()
         );
-    }
-
-    /// The grain on each pixel of a flat grey 0.3 picture, `pic` (width,
-    /// height) texels and drawn into `out`: the picture with Grain at 1 and
-    /// the given size, less the same without grain. `extra` sets more Params
-    /// floats (a zoomed view, an orientation).
-    fn flat_grain(
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
-        pic: (u32, u32),
-        out: (u32, u32),
-        size: f32,
-        extra: &[(usize, f32)],
-    ) -> Vec<f32> {
-        let flat = vec![[0.3f32; 3]; (pic.0 * pic.1) as usize];
-        let draw = |amount: f32| {
-            let mut set = vec![(P_GRAIN_AMOUNT, amount), (P_GRAIN_SIZE, size)];
-            set.extend_from_slice(extra);
-            render_rgb_shown(device, queue, &flat, pic.0, pic.1, out, 1, [0.0; 4], 0, &set)
-        };
-        draw(1.0).iter().zip(draw(0.0)).map(|(on, off)| on[1] - off[1]).collect()
-    }
-
-    /// Film grain belongs to the photo, not the screen (#350). It is a function
-    /// of the working image's texel position under the pixel, so the same photo
-    /// point has the same grain wherever and however big it is drawn, and the
-    /// grain turns with the photo. A flat 64×64 grey with Grain 1 at size 0 is
-    /// drawn 1:1; the same picture drawn three times as big into 192×192,
-    /// zoomed in on its middle (the view a pan and zoom set) three times into
-    /// 96×96, and turned by EXIF orientation 3 must show that grain on the
-    /// pixels that sit on a texel centre (the middle pixel of each 3×3 block;
-    /// between centres the grain is blended and has no 1:1 pixel to match).
-    /// So must a flat 64×32 picture, which is not square, turned a quarter by
-    /// orientation 6 into 32×64: a turn that swaps the axes, which a square
-    /// picture cannot tell from a hash on the wrong axes. A hash of the screen
-    /// pixel would slide the photo under a fixed noise field when panned, and
-    /// change the grain with the zoom.
-    #[test]
-    fn grain_belongs_to_the_photo_not_the_screen() {
-        let Some((device, queue)) = gpu_device() else {
-            eprintln!("skipping: no DX12 adapter");
-            return;
-        };
-        const P_VIEW: usize = 36;
-        let at = |pic: (u32, u32), out: (u32, u32), extra: &[(usize, f32)]| flat_grain(&device, &queue, pic, out, 0.0, extra);
-        let base = at((64, 64), (64, 64), &[]);
-        let strength = base.iter().map(|d| d.abs()).sum::<f32>() / base.len() as f32;
-        assert!(strength > 0.02, "Grain 1 should disturb a flat grey by about 0.05, it moved it by {strength} on average");
-
-        // The worst difference between a picture and the 1:1 pixel (of `base`) each of its pixels
-        // sits on; `sits_on` is None for a pixel between texel centres.
-        let worst = |pic: &[f32], width: usize, base: &[f32], sits_on: &dyn Fn(usize, usize) -> Option<usize>| {
-            (0..pic.len())
-                .filter_map(|i| sits_on(i % width, i / width).map(|b| (pic[i] - base[b]).abs()))
-                .fold(0.0f32, f32::max)
-        };
-        // Three output pixels to a texel: the middle one of each 3×3 block is at the texel centre.
-        let centre = |x: usize, y: usize| x % 3 == 1 && y % 3 == 1;
-        let magnified = worst(&at((64, 64), (192, 192), &[]), 192, &base, &|x, y| centre(x, y).then(|| y / 3 * 64 + x / 3));
-        // View: the middle quarter of the frame, so output pixel x of 96 shows photo texel 16 + (x + 0.5) / 3.
-        let middle = [(P_VIEW, 0.25), (P_VIEW + 1, 0.25), (P_VIEW + 2, 0.5), (P_VIEW + 3, 0.5)];
-        let zoomed =
-            worst(&at((64, 64), (96, 96), &middle), 96, &base, &|x, y| centre(x, y).then(|| (16 + y / 3) * 64 + 16 + x / 3));
-        let turned =
-            worst(&at((64, 64), (64, 64), &[(P_ORIENTATION, 3.0)]), 64, &base, &|x, y| Some((63 - y) * 64 + 63 - x));
-        // Orientation 6 shows stored texel column y and row 31 - x at output pixel (x, y) of the 32×64 frame.
-        let flat_wide = at((64, 32), (64, 32), &[]);
-        let quarter =
-            worst(&at((64, 32), (32, 64), &[(P_ORIENTATION, 6.0)]), 32, &flat_wide, &|x, y| Some((31 - x) * 64 + y));
-        let wrong: Vec<String> = [
-            ("drawn three times as big", magnified),
-            ("zoomed in on the middle", zoomed),
-            ("turned 180 degrees", turned),
-            ("turned a quarter on a 64x32 picture", quarter),
-        ]
-        .into_iter()
-        .filter(|&(_, err)| err > 2e-3)
-        .map(|(what, err)| format!("{what}: its grain differs from the photo's by up to {err}"))
-        .collect();
-        assert!(wrong.is_empty(), "the grain is not part of the picture: {}", wrong.join("; "));
-    }
-
-    /// The Grain size slider is a size over its whole range (#350). The
-    /// correlation of a pixel's grain with its right neighbour's, on a flat
-    /// 128×128 grey drawn 1:1: a size-0 grain is a fresh value every texel
-    /// (below 0.25), size 33 makes cells of about 2.7 texels (above 0.4), and
-    /// size 100 cells of 6, which stay together longer still. A cell size that
-    /// did not follow the slider below 33 would leave sizes 0 to 33 the same
-    /// per-pixel noise.
-    #[test]
-    fn grain_size_is_a_size_over_the_whole_slider() {
-        let Some((device, queue)) = gpu_device() else {
-            eprintln!("skipping: no DX12 adapter");
-            return;
-        };
-        let side = 128usize;
-        let lag1 = |size: f32| {
-            let square = (side as u32, side as u32);
-            let d = flat_grain(&device, &queue, square, square, size, &[]);
-            let mean = d.iter().sum::<f32>() / d.len() as f32;
-            let (mut cov, mut var) = (0.0f32, 0.0f32);
-            for (i, v) in d.iter().enumerate() {
-                let a = v - mean;
-                var += a * a;
-                if i % side + 1 < side {
-                    cov += a * (d[i + 1] - mean);
-                }
-            }
-            cov / var
-        };
-        let (fine, medium, coarse) = (lag1(0.0), lag1(0.33), lag1(1.0));
-        assert!(fine < 0.25, "size 0 grain should be per-texel noise, but a pixel matches its neighbour at {fine}");
-        assert!(medium > 0.4, "size 33 grain should be cells of a few texels, but a pixel matches its neighbour at {medium}");
-        assert!(coarse > medium + 0.1, "size 100 grain should hold together longer than size 33: {coarse} against {medium}");
-    }
-
-    /// Big grain is smooth, not a grid of square blocks (#521). On a flat
-    /// 192×192 grey drawn 1:1 at Grain 1 and size 100 (cells of six texels),
-    /// neighbouring texels differ gently: a block grain steps by up to the
-    /// whole swing of the grain (0.20 here) at the edge of a block, value
-    /// noise by at most 0.09. And the grain is not one value per block
-    /// either: between neighbours inside what would be a six-texel block they
-    /// differ by 0.011 on average, not 0. The steps of the whole picture
-    /// count, its first rows and columns too, where the lattice point before
-    /// the first texel has a negative index (read as an unsigned 0 it steps by
-    /// 0.17 there).
-    #[test]
-    fn big_grain_has_no_steps_at_the_cell_edges() {
-        let Some((device, queue)) = gpu_device() else {
-            eprintln!("skipping: no DX12 adapter");
-            return;
-        };
-        let side = 192usize;
-        let square = (side as u32, side as u32);
-        let d = flat_grain(&device, &queue, square, square, 1.0, &[]);
-        // |texel - its right neighbour| with the texel's column, and |texel - the one below|.
-        let across: Vec<(usize, f32)> =
-            (0..d.len()).filter(|i| i % side + 1 < side).map(|i| (i % side, (d[i + 1] - d[i]).abs())).collect();
-        let down = (0..d.len() - side).map(|i| (d[i + side] - d[i]).abs());
-        let step = across.iter().map(|&(_, s)| s).chain(down).fold(0.0f32, f32::max);
-        let in_cell: Vec<f32> = across.iter().filter(|&&(x, _)| x % 6 != 5).map(|&(_, s)| s).collect();
-        let inside = in_cell.iter().sum::<f32>() / in_cell.len() as f32;
-        assert!(step < 0.12, "size 100 grain steps by {step} between two neighbouring texels, which is a block edge");
-        assert!(inside > 0.004, "size 100 grain changes by only {inside} on average between neighbours inside a cell: it is one value per cell");
-    }
-
-    /// Grain means the same strength at every size (#521). A plain blend
-    /// between the cell centres lowers the noise to half where four cells
-    /// meet (to 0.74 of size 0 over a flat grey), so the blend is normalised:
-    /// the grain's root mean square at sizes 25 to 100 is that of size 0 (a
-    /// fresh value every texel) to within 15%.
-    #[test]
-    fn grain_is_as_strong_at_every_size() {
-        let Some((device, queue)) = gpu_device() else {
-            eprintln!("skipping: no DX12 adapter");
-            return;
-        };
-        let square = (192u32, 192u32);
-        let rms = |size: f32| {
-            let d = flat_grain(&device, &queue, square, square, size, &[]);
-            (d.iter().map(|v| v * v).sum::<f32>() / d.len() as f32).sqrt()
-        };
-        let fine = rms(0.0);
-        assert!(fine > 0.02, "Grain 1 should disturb a flat grey by about 0.06, but its root mean square is {fine}");
-        let off: Vec<String> = [0.25f32, 0.5, 0.75, 1.0]
-            .into_iter()
-            .map(|size| (size, rms(size)))
-            .filter(|&(_, r)| !(0.85 * fine..=1.15 * fine).contains(&r))
-            .map(|(size, r)| format!("size {}: {r}", size * 100.0))
-            .collect();
-        assert!(off.is_empty(), "grain strength differs from size 0's {fine} by more than 15%: {}", off.join("; "));
     }
 
     /// Clarity's weight is a triangle on the square root of the luma (#519), so

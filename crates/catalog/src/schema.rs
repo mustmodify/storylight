@@ -594,9 +594,9 @@ fn v11_image_stats(tx: &Transaction) -> Result<()> {
 /// instead of a per-image load-time probe (the drawer's `data-ar`, the welcome
 /// grid's off-DOM orientation probe). Nullable, non-content (intrinsic metadata,
 /// not a user edit — like `captured_at`/`exif`, kept out of v6's `EDITED_BY`).
-/// The EXIF pass fills them via a `dummy` header decode (rawler's EXIF struct
-/// carries no dimensions); existing images backfill because the pass now gates
-/// on `width IS NULL`, not `exif IS NULL`.
+/// The EXIF pass fills them from the file's header, never a pixel decode
+/// (rawler's EXIF struct carries no dimensions); existing images backfill
+/// because the pass now skips on `width IS NULL`, not `exif IS NULL`.
 fn v12_dimensions(tx: &Transaction) -> Result<()> {
     if !has_column(tx, "photos", "width")? {
         tx.execute("ALTER TABLE photos ADD COLUMN width INTEGER", [])?;

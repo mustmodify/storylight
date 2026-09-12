@@ -40,39 +40,44 @@ struct AppState {
     render: render::Render<Viewport>,
 }
 
-/// Decode-ahead cache (#128): the CPU-decoded raws for frames near the one on
-/// screen, so opening a prefetched frame (arrow-stepping through a pile, mainly)
-/// skips the ~800 ms decode and only pays the fast GPU upload. Each entry holds
-/// a full Bayer plane (~93 MB at 45 MP), so it is tightly bounded and cleared on
-/// leaving Develop. LRU: the back of `entries` is most-recently used.
+/// Decode-ahead cache (#128): the CPU-decoded frames near the one on screen (a
+/// raw's Bayer plane, a JPEG/TIFF/PNG's pixels), so opening a prefetched frame
+/// (arrow-stepping through a pile, mainly) skips the decode and only pays the
+/// GPU upload. An entry is ~93 MB for a 45 MP raw, 180 MB for a 45 MP JPEG and
+/// 360 MB for a 45 MP 16-bit TIFF, so the cache is bounded by bytes
+/// ([`DECODE_CACHE_BYTES`]) and cleared on leaving Develop. LRU: the back of
+/// `entries` is most-recently used.
 struct DecodeCache {
-    entries: Vec<(String, std::sync::Arc<storylight_pipeline::DecodedRaw>)>,
+    entries: Vec<(String, storylight_pipeline::Decoded)>,
     inflight: std::collections::HashSet<String>,
     /// Bumped by every clear. A decode started before a clear finishes after
     /// it, and must not refill the cache the clear just emptied.
     epoch: u64,
 }
 
-/// current ± 1 (prev / current / next) — enough for stepping, small enough to
-/// stay a good neighbour to a RAM-limited machine.
-const DECODE_CACHE_MAX: usize = 3;
+/// What the cache may hold: three 45 MP raws (prev / current / next), or a 45 MP
+/// JPEG and one raw; a 45 MP 16-bit TIFF is over it alone and stays by itself.
+/// Small enough to stay a good neighbour to a RAM-limited machine.
+const DECODE_CACHE_BYTES: usize = 320 * 1024 * 1024;
 
 impl DecodeCache {
     fn new() -> Self {
         Self { entries: Vec::new(), inflight: std::collections::HashSet::new(), epoch: 0 }
     }
     /// Take the cached decode for `path` (marking it most-recent), if present.
-    fn get(&mut self, path: &str) -> Option<std::sync::Arc<storylight_pipeline::DecodedRaw>> {
+    fn get(&mut self, path: &str) -> Option<storylight_pipeline::Decoded> {
         let i = self.entries.iter().position(|(p, _)| p == path)?;
         let entry = self.entries.remove(i);
         let decoded = entry.1.clone();
         self.entries.push(entry);
         Some(decoded)
     }
-    fn insert(&mut self, path: String, decoded: std::sync::Arc<storylight_pipeline::DecodedRaw>) {
+    /// Add `decoded`, then drop the least recently used until the cache fits
+    /// its budget. The one just added stays, however big it is.
+    fn insert(&mut self, path: String, decoded: storylight_pipeline::Decoded) {
         self.entries.retain(|(p, _)| p != &path);
         self.entries.push((path, decoded));
-        while self.entries.len() > DECODE_CACHE_MAX {
+        while self.entries.len() > 1 && self.entries.iter().map(|(_, d)| d.bytes()).sum::<usize>() > DECODE_CACHE_BYTES {
             self.entries.remove(0);
         }
     }
@@ -99,28 +104,32 @@ impl Drop for Inflight {
     }
 }
 
-/// Decode a raw for the decode-ahead cache: marked in flight for the
+/// Decode a photo for the decode-ahead cache: marked in flight for the
 /// duration, a decoder panic caught (one bad file fails only itself; README
 /// "Lessons learned"), and the result cached unless the cache was cleared
 /// meanwhile. Blocking; call off the main thread.
 fn decode_for_cache(
     cache: &std::sync::Arc<Mutex<DecodeCache>>,
     path: &str,
-) -> Result<std::sync::Arc<storylight_pipeline::DecodedRaw>, String> {
+) -> Result<storylight_pipeline::Decoded, String> {
+    use storylight_pipeline::Decoded;
     let epoch = {
         let mut c = cache.lock().unwrap_or_else(|e| e.into_inner());
         c.inflight.insert(path.to_string());
         c.epoch
     };
     let _inflight = Inflight { cache: cache.clone(), path: path.to_string() };
-    let d = std::sync::Arc::new(decode_guarded(path, None)?);
-    // The raw is decoded anyway: its clipped photosites cost a count, not a
+    let d = decode_guarded(path, None)?;
+    // A raw is decoded anyway: its clipped photosites cost a count, not a
     // decode (sent to another thread, never waited for).
-    library_cmds::offer_raw_clip(path, &d);
+    if let Decoded::Raw(raw) = &d {
+        library_cmds::offer_raw_clip(path, raw);
+    }
     let mut c = cache.lock().unwrap_or_else(|e| e.into_inner());
     // A provisional decode (the profile index wasn't ready) isn't kept: the
     // next open should pick up the real default profile.
-    if c.epoch == epoch && !d.is_provisional() {
+    let provisional = matches!(&d, Decoded::Raw(raw) if raw.is_provisional());
+    if c.epoch == epoch && !provisional {
         c.insert(path.to_string(), d.clone());
     }
     Ok(d)
@@ -128,19 +137,39 @@ fn decode_for_cache(
 
 /// Does this file go through the raw decoder? A raw extension AND a raw
 /// container header: the header check alone (`looks_like_raw`) also accepts
-/// every TIFF, which is a finished image for `load_rgb_image`, not a raw.
+/// every TIFF, which is a finished image for `Viewport::decode_rgb_image`, not
+/// a raw.
 fn decodes_as_raw(p: &std::path::Path) -> bool {
     storylight_ingest::is_raw_path(p) && storylight_ingest::looks_like_raw(p)
 }
 
-/// `Viewport::decode_raw` with a decoder panic turned into an error.
-fn decode_guarded(path: &str, profile: Option<&str>) -> Result<storylight_pipeline::DecodedRaw, String> {
+/// The decode of a photo, with a decoder panic turned into an error: a raw
+/// through `Viewport::decode_raw` (with `profile`), anything else (a phone JPEG,
+/// an exported TIFF/PNG) through `Viewport::decode_rgb_image` with the EXIF
+/// orientation the grid uses (`ingest::orientation_of`; rawler reads none from
+/// a JPEG), shrunk to the GPU's texture limit if it is wider. A finished image
+/// has no colour profile, so `profile` is moot for it.
+/// A raw extension without a raw header is refused here, before anything reads
+/// it: `orientation_of` would hand it to rawler, which on a zeroed header reads
+/// bogus dimensions and allocates gigabytes (#127).
+fn decode_guarded(path: &str, profile: Option<&str>) -> Result<storylight_pipeline::Decoded, String> {
+    use storylight_pipeline::Decoded;
     let _quiet = storylight_ingest::PanicQuiet::new();
     let p = PathBuf::from(path);
-    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| Viewport::decode_raw(&p, profile))) {
+    let decode = || -> anyhow::Result<Decoded> {
+        if decodes_as_raw(&p) {
+            Viewport::decode_raw(&p, profile).map(|d| Decoded::Raw(std::sync::Arc::new(d)))
+        } else if storylight_ingest::is_raw_path(&p) {
+            anyhow::bail!("unrecognizable or corrupt raw header: {}", p.display())
+        } else {
+            Viewport::decode_rgb_image(&p, storylight_ingest::orientation_of(&p), render::max_texture_side())
+                .map(|d| Decoded::Image(std::sync::Arc::new(d)))
+        }
+    };
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(decode)) {
         Ok(Ok(d)) => Ok(d),
         Ok(Err(e)) => Err(format!("{e:#}")),
-        Err(_) => Err("the raw decoder crashed on this file".into()),
+        Err(_) => Err("the decoder crashed on this file".into()),
     }
 }
 
@@ -451,6 +480,10 @@ struct OpenResult {
     /// Decoded from a raw. The UI's sharpening and colour noise reduction
     /// defaults depend on it (Lightroom's for a raw, 0 otherwise; `per_file`).
     is_raw: bool,
+    /// A line for the stats at the foot of the Develop panel, when the open did
+    /// less than the file asked: a non-raw wider than the GPU takes is shown
+    /// shrunk.
+    notice: Option<String>,
 }
 
 /// The Info tab's Technical card: how the shot was taken (aperture, shutter,
@@ -531,15 +564,16 @@ fn open_gen_lock() -> std::sync::MutexGuard<'static, ()> {
     LOCK.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// What an open found before any real decode: nothing more to do (a JPEG, or a
-/// decode-ahead copy), or a raw that has to be decoded (with its profile).
+/// What an open found before any real decode: nothing more to do (a decode-ahead
+/// copy, which the bool says), or a photo that has to be decoded (with its
+/// profile, for a raw).
 enum OpenStep {
-    Done(Option<DevelopEdit>, Option<std::sync::Arc<storylight_pipeline::DecodedRaw>>, bool),
+    Done(Option<DevelopEdit>, storylight_pipeline::Decoded, bool),
     NeedsDecode(Option<DevelopEdit>, Option<String>),
 }
 
-/// How many interactive raw opens decode at once (#507; the #166 note: "at most
-/// one or two raw decodes at once"). Decode-ahead has its own threads and is not
+/// How many interactive opens decode at once (#507; the #166 note: "at most one
+/// or two raw decodes at once"). Decode-ahead has its own threads and is not
 /// counted here.
 const OPEN_DECODES_AT_ONCE: usize = 2;
 static OPEN_GATE: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(OPEN_DECODES_AT_ONCE);
@@ -571,10 +605,7 @@ const SUPERSEDED: &str = "superseded";
 /// Gives up after `DECODE_AHEAD_WAIT`, so a decode stuck inside the decoder
 /// costs one extra decode, not a frozen open. Blocking; call on a
 /// blocking-pool thread.
-fn decode_ahead_wait(
-    cache: &Mutex<DecodeCache>,
-    path: &str,
-) -> Option<std::sync::Arc<storylight_pipeline::DecodedRaw>> {
+fn decode_ahead_wait(cache: &Mutex<DecodeCache>, path: &str) -> Option<storylight_pipeline::Decoded> {
     const DECODE_AHEAD_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
     let start = std::time::Instant::now();
     loop {
@@ -617,9 +648,9 @@ fn develop_peek(cat: tauri::State<'_, CatalogState>, path: String) -> Option<Dev
     stored_edit(&cat.0, &path)
 }
 
-/// An open's decode, in two steps. Step 1 needs no permit: the stored edit, the
-/// non-raw check and the decode-ahead copy. Step 2, a real decode, takes one of
-/// the gate's permits. See [`run_gated`].
+/// An open's decode, in two steps. Step 1 needs no permit: the stored edit and
+/// the decode-ahead copy. Step 2, a real decode, takes one of the gate's
+/// permits. See [`run_gated`].
 async fn open_decode(
     cat: std::sync::Arc<storylight_catalog::Catalog>,
     cache: std::sync::Arc<Mutex<DecodeCache>>,
@@ -627,11 +658,11 @@ async fn open_decode(
     profile: Option<String>,
     my_gen: u64,
     gate: &tokio::sync::Semaphore,
-) -> Result<(Option<DevelopEdit>, Option<std::sync::Arc<storylight_pipeline::DecodedRaw>>, bool), String> {
+) -> Result<(Option<DevelopEdit>, storylight_pipeline::Decoded, bool), String> {
     use std::sync::atomic::Ordering::SeqCst;
-    // Step 1, no permit: the stored edit, the non-raw check and the decode-ahead
-    // copy (or the wait for one in flight). A cache hit or a JPEG must not queue
-    // behind decodes that are already running.
+    // Step 1, no permit: the stored edit and the decode-ahead copy (or the wait
+    // for one in flight). A cache hit must not queue behind decodes that are
+    // already running.
     let step1 = {
         let (cat, cache, p) = (cat.clone(), cache.clone(), p.clone());
         tauri::async_runtime::spawn_blocking(move || -> Result<OpenStep, String> {
@@ -645,17 +676,16 @@ async fn open_decode(
             // otherwise fall back to the one this photo was last developed with.
             let profile = profile.or_else(|| edit.as_ref().and_then(|e| e.profile.clone()));
             // A raw goes through the Bayer decode + demosaic; anything else (a
-            // phone JPEG, an exported TIFF/PNG) is already a finished RGB image and
-            // takes the load_rgb_image path on the main thread — same working
-            // texture, same edit pipeline.
-            if !decodes_as_raw(&PathBuf::from(&p)) {
-                return Ok(OpenStep::Done(edit, None, false));
-            }
+            // phone JPEG, an exported TIFF/PNG) is already a finished RGB image,
+            // decoded to its pixels for the same working texture and edit
+            // pipeline. It has no colour profile, so a profile for it is moot
+            // and must not keep it out of the decode-ahead cache.
+            let profile = profile.filter(|_| decodes_as_raw(&PathBuf::from(&p)));
             // Decode-ahead (#128) holds default-profile decodes only, so a chosen
             // profile always decodes fresh.
             if profile.is_none() {
                 if let Some(d) = decode_ahead_wait(&cache, &p) {
-                    return Ok(OpenStep::Done(edit, Some(d), true));
+                    return Ok(OpenStep::Done(edit, d, true));
                 }
             }
             Ok(OpenStep::NeedsDecode(edit, profile))
@@ -676,7 +706,11 @@ async fn open_decode(
                     let decoded = if profile.is_none() {
                         decode_for_cache(&cache, &p)
                     } else {
-                        decode_guarded(&p, profile.as_deref()).map(std::sync::Arc::new).inspect(|d| library_cmds::offer_raw_clip(&p, d))
+                        decode_guarded(&p, profile.as_deref()).inspect(|d| {
+                            if let storylight_pipeline::Decoded::Raw(raw) = d {
+                                library_cmds::offer_raw_clip(&p, raw);
+                            }
+                        })
                     };
                     // Log the reason here — the command only returns a string to JS
                     // (shown as "Open failed"), so without this it never reaches the log.
@@ -690,7 +724,7 @@ async fn open_decode(
                 .and_then(|r| r)
             })
             .await??;
-            (edit, Some(d), false)
+            (edit, d, false)
         }
     };
     Ok((edit, decoded, from_cache))
@@ -747,7 +781,7 @@ async fn open_image(
     // one keeps the old rectangle. The thread also closes the crop tool and
     // zooms out (view state, not edit); the UI mirrors both on this reply
     // (noteProfile).
-    let is_raw = decoded.is_some();
+    let is_raw = matches!(decoded, storylight_pipeline::Decoded::Raw(_));
     let (tx, rx) = tokio::sync::oneshot::channel();
     app.state::<AppState>().render.send(render::Msg::Load {
         gen: my_gen,
@@ -772,9 +806,11 @@ async fn open_image(
 
     let (width, height) = (stats.width, stats.height);
     let ms = start.elapsed().as_secs_f64() * 1000.0;
-    applog::perf(&format!("raw decode {}", applog::base(&path)), stats.decode_ms as f64, 1200.0);
+    applog::perf(&format!("decode {}", applog::base(&path)), stats.decode_ms as f64, 1200.0);
     applog::perf("profile resolve (dcp)", stats.profile_ms as f64, 200.0);
-    applog::perf("bayer upload", stats.upload_ms as f64, 150.0);
+    // A non-raw's upload includes submitting its sRGB-to-linear convert, a GPU
+    // pass; the wait for the GPU to finish it is in the mipgen time.
+    applog::perf(if is_raw { "bayer upload" } else { "image convert + upload" }, stats.upload_ms as f64, 150.0);
     applog::perf("gpu demosaic (half)", stats.demosaic_ms as f64, 100.0);
     applog::perf("blur pyramid (mipgen)", stats.mipgen_ms as f64, 60.0);
     applog::perf(&format!("open_image {} ({width}×{height})", applog::base(&path)), ms, 1300.0);
@@ -785,27 +821,13 @@ async fn open_image(
         applog::warn(
             "perf",
             &format!(
-                "open_image {} SLOW breakdown: decode phase {decode_ms}ms · render-thread queue {queue_ms}ms · gpu load {gpu_ms}ms (decode {:.0} · profile {:.0} · demosaic {:.0} · mipgen {:.0}) · rest {rest_ms}ms",
-                applog::base(&path), stats.decode_ms, stats.profile_ms, stats.demosaic_ms, stats.mipgen_ms
+                "open_image {} SLOW breakdown: decode phase {decode_ms}ms · render-thread queue {queue_ms}ms · gpu load {gpu_ms}ms (decode {:.0} · profile {:.0} · upload {:.0} · demosaic {:.0} · mipgen {:.0}) · rest {rest_ms}ms",
+                applog::base(&path), stats.decode_ms, stats.profile_ms, stats.upload_ms, stats.demosaic_ms, stats.mipgen_ms
             ),
         );
     }
-    // The front end needs the DISPLAY aspect to map a pointer position inside
-    // the letterboxed viewport (the crop tool's drag), and `width`/`height` are
-    // sensor-space — a quarter-turn in EXIF means they are the wrong way round.
-    // Reported for zero user quarter-turns; the UI swaps it for odd ones, the
-    // same rule `Viewport::render` uses.
-    let rotated = matches!(stats.orientation, 5 | 6 | 7 | 8);
-    let display_aspect = if rotated {
-        height as f32 / width as f32
-    } else {
-        width as f32 / height as f32
-    };
-    let (full_width, full_height) = if rotated {
-        (stats.full_height, stats.full_width)
-    } else {
-        (stats.full_width, stats.full_height)
-    };
+    let (display_aspect, full_width, full_height) =
+        display_shape(width, height, stats.full_width, stats.full_height, stats.orientation);
     Ok(OpenResult {
         width,
         height,
@@ -819,25 +841,59 @@ async fn open_image(
         profiles_pending: stats.profiles_pending,
         camera_model: stats.camera_model.clone(),
         is_raw,
+        notice: shrink_notice(is_raw, width, height, stats.full_width, stats.full_height),
     })
+}
+
+/// The line for a non-raw that was shrunk to fit the GPU's texture limit, which
+/// is the case when the texture is smaller than the file (a raw's is half of
+/// the sensor's by design). None otherwise.
+fn shrink_notice(is_raw: bool, w: u32, h: u32, full_w: u32, full_h: u32) -> Option<String> {
+    (!is_raw && (w, h) != (full_w, full_h)).then(|| format!("shown at {} px, the GPU limit", w.max(h)))
+}
+
+/// The Develop view's shape, from an open's stats: the display aspect and the
+/// full size in display orientation. The front end needs the DISPLAY aspect to
+/// map a pointer position inside the letterboxed viewport (the crop tool's
+/// drag), and `w`/`h` are sensor-space — a quarter-turn in EXIF means they are
+/// the wrong way round. Reported for zero user quarter-turns; the UI swaps it for
+/// odd ones, the same rule `Viewport::render` uses.
+///
+/// Returns `(display aspect, full width, full height)`.
+fn display_shape(w: u32, h: u32, full_w: u32, full_h: u32, orientation: u32) -> (f32, u32, u32) {
+    if matches!(orientation, 5 | 6 | 7 | 8) {
+        (h as f32 / w as f32, full_h, full_w)
+    } else {
+        (w as f32 / h as f32, full_w, full_h)
+    }
 }
 
 /// Decode-ahead (#128): decode the given frames in the background (below-normal
 /// priority, so a chore that yields to the machine and to a real open) and stash
-/// them in the cache, so a subsequent `open_image` skips the ~800 ms decode. The
-/// UI calls this with a frame's neighbours right after opening it, so stepping
-/// through a pile is instant. No-op for a frame already cached or in flight.
+/// them in the cache, so a subsequent `open_image` skips the decode (~800 ms for
+/// a raw, a second or more for a big JPEG). The UI calls this with a frame's
+/// neighbours right after opening it, so stepping through a pile is instant.
+/// No-op for a frame already cached or in flight.
 #[tauri::command]
 fn prefetch_decode(decode_cache: tauri::State<'_, DecodeCacheState>, paths: Vec<String>) {
+    start_decode_ahead(&decode_cache.0, paths);
+}
+
+/// What [`prefetch_decode`] does, without Tauri's state: for each photo (a raw,
+/// a JPEG/TIFF/PNG; not a video) not already cached or in flight, mark it in
+/// flight and decode it on a thread of its own. Returns how many decodes it
+/// started, once their threads are running.
+fn start_decode_ahead(decode_cache: &std::sync::Arc<Mutex<DecodeCache>>, paths: Vec<String>) -> usize {
+    let mut started = 0;
     for path in paths {
-        // A JPEG/TIFF/PNG neighbour has no raw decode to do ahead. By
-        // extension only: this runs on the window thread, and the header check
-        // (a file read) happens in the decode itself, off it.
-        if !storylight_ingest::is_raw_path(&PathBuf::from(&path)) {
+        // A video neighbour has nothing to decode ahead. By extension only: this
+        // runs on the window thread, and the header check (a file read) happens
+        // in the decode itself, off it.
+        if !storylight_ingest::is_media_path(&PathBuf::from(&path)) {
             continue;
         }
         {
-            let mut c = decode_cache.0.lock().unwrap();
+            let mut c = decode_cache.lock().unwrap();
             if c.get(&path).is_some() || c.inflight.contains(&path) {
                 continue;
             }
@@ -846,7 +902,7 @@ fn prefetch_decode(decode_cache: tauri::State<'_, DecodeCacheState>, paths: Vec<
         // Marked in flight here, before the thread starts, so a second request
         // for the same frame doesn't start a second decode; `decode_for_cache`
         // clears the mark however the decode ends.
-        let cache = decode_cache.0.clone();
+        let cache = decode_cache.clone();
         let p = path.clone();
         let spawned = std::thread::Builder::new()
             .name("sl-decode-ahead".into())
@@ -857,13 +913,16 @@ fn prefetch_decode(decode_cache: tauri::State<'_, DecodeCacheState>, paths: Vec<
                 }
             });
         if spawned.is_err() {
-            decode_cache.0.lock().unwrap().inflight.remove(&path);
+            decode_cache.lock().unwrap().inflight.remove(&path);
+        } else {
+            started += 1;
         }
     }
+    started
 }
 
-/// Free the decode-ahead cache (~up to 280 MB of Bayer planes) — called when the
-/// UI leaves Develop, so the memory doesn't linger while browsing.
+/// Free the decode-ahead cache (up to `DECODE_CACHE_BYTES`) — called when the UI
+/// leaves Develop, so the memory doesn't linger while browsing.
 #[tauri::command]
 fn clear_decode_cache(decode_cache: tauri::State<'_, DecodeCacheState>) {
     decode_cache.0.lock().unwrap().clear();
@@ -872,7 +931,8 @@ fn clear_decode_cache(decode_cache: tauri::State<'_, DecodeCacheState>) {
 /// The Basic panel's edit state, in UI units (mostly -100..100). Serde default
 /// means the front end can send only the fields it changed — and that stored
 /// edits stay readable when new sliders are added (they're JSON in the
-/// catalog, not columns, for exactly that reason).
+/// catalog, not columns, for exactly that reason). A key the struct has no
+/// field for is ignored when a stored edit loads.
 #[derive(serde::Deserialize, serde::Serialize, Clone, Default)]
 #[serde(default)]
 pub(crate) struct DevelopEdit {
@@ -898,8 +958,6 @@ pub(crate) struct DevelopEdit {
     vignette_midpoint: f32,
     vignette_feather: f32,
     vignette_roundness: f32,
-    grain_amount: f32,
-    grain_size: f32,
     // ---- Sharpening (Lightroom's units) ---------------------------------
     /// 0..150. `None` — every edit stored before sharpening existed — means
     /// the default for the file: 40 for a raw, as Lightroom applies, and 0 for
@@ -999,8 +1057,6 @@ fn apply_edit(v: &mut Viewport, edit: &DevelopEdit) {
     v.params.vignette_midpoint = edit.vignette_midpoint / 100.0;
     v.params.vignette_feather = edit.vignette_feather / 100.0;
     v.params.vignette_roundness = n(edit.vignette_roundness);
-    v.params.grain_amount = edit.grain_amount / 100.0;
-    v.params.grain_size = edit.grain_size / 100.0;
     v.params.sharpen_amount = sharpen_amount_for(edit, v.is_raw()) / 100.0;
     v.params.sharpen_radius = edit.sharpen_radius.unwrap_or(1.0).clamp(0.5, 3.0);
     v.params.sharpen_masking = edit.sharpen_masking.clamp(0.0, 100.0) / 100.0;
@@ -1102,7 +1158,7 @@ struct HistogramResult {
 }
 
 /// 256-bucket RGB+luma histogram of the image as currently graded (the same
-/// pipeline `set_params`/`open_image` render, minus vignette/grain). Callers
+/// pipeline `set_params`/`open_image` render, minus the vignette). Callers
 /// should throttle this — it is a GPU readback (~96 ms) on the render thread,
 /// which reads it only when nothing else is queued — rather than call it on
 /// every slider-drag tick the way `set_params` is.
@@ -1393,7 +1449,7 @@ async fn dev_overview(
 ) -> Result<serde_json::Value, String> {
     let cat = cat.0.clone();
     let priority = priority.unwrap_or_default();
-    tasks::run_blocking(
+    tasks::run_job(
         tasks::Spec {
             kind: "dev-overview",
             label: "Reading the dev store".to_string(),
@@ -1557,8 +1613,7 @@ async fn thumb_response(uri: &str) -> tauri::http::Response<Vec<u8>> {
         Ok(Ok(bytes)) => thumb_ok(bytes),
         Ok(Err(e)) => {
             // A decode failure is deterministic: the same file will fail the
-            // same way forever (rawler 0.6 cannot read Lightroom's HDR-merged
-            // DNGs at all). Record it so the UI can explain itself and so we
+            // same way forever. Record it so the UI can explain itself and so we
             // stop paying for the decode on every re-render. A *missing* file
             // is not recorded — an unplugged card must recover on its own.
             if std::path::Path::new(&record).is_file() {
@@ -1879,6 +1934,7 @@ fn main() {
             library_cmds::library_pause_background,
             library_cmds::library_flags,
             library_cmds::library_dims,
+            library_cmds::library_brackets,
             library_cmds::home_data,
             library_cmds::collection_image_counts,
             library_cmds::record_recent_collection,
@@ -1973,19 +2029,139 @@ mod decode_cache_tests {
         assert!(decode_ahead_wait(&c, "x.cr3").is_none(), "nothing to wait for");
     }
 
-    /// An unreadable raw fails as an error, not a hang, and clears its mark.
+    /// An unreadable raw fails as an error, not a hang, and clears its mark. A
+    /// zeroed header never reaches rawler (it allocates gigabytes for one, #127),
+    /// not even for the EXIF orientation of a file taken for a finished image.
     #[test]
     fn a_bad_raw_fails_cleanly() {
         let p = std::env::temp_dir().join(format!("sl-bad-raw-{}.cr3", std::process::id()));
         std::fs::write(&p, vec![0u8; 4096]).unwrap();
         let path = p.to_string_lossy().into_owned();
         let c = cache();
-        assert!(decode_for_cache(&c, &path).is_err());
+        let e = decode_for_cache(&c, &path).err().expect("a zeroed raw does not decode");
+        assert!(e.contains("corrupt raw header"), "refused for its header: {e}");
         let guard = c.lock().unwrap();
         assert!(!guard.inflight.contains(&path));
         assert!(guard.entries.is_empty());
         drop(guard);
         let _ = std::fs::remove_file(&p);
+    }
+
+    /// A JPEG decodes for the cache like a raw does (#334): it comes back as an
+    /// image, is kept, is not left in flight, and a wait for it finds the copy.
+    #[test]
+    fn a_jpeg_decodes_for_the_cache() {
+        let dir = std::env::temp_dir().join(format!("sl-jpeg-for-cache-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let jpg = dir.join("a.jpg");
+        image::RgbImage::new(16, 8).save(&jpg).unwrap();
+        let path = jpg.to_string_lossy().into_owned();
+        let c = cache();
+        let d = decode_for_cache(&c, &path).expect("a JPEG decodes");
+        assert!(matches!(d, storylight_pipeline::Decoded::Image(_)), "as an image, not a raw");
+        assert!(!c.lock().unwrap().inflight.contains(&path));
+        assert!(c.lock().unwrap().get(&path).is_some(), "and it is cached");
+        assert!(decode_ahead_wait(&c, &path).is_some(), "so an open finds it");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Decode-ahead takes a JPEG neighbour as it takes a raw (#334) and leaves a
+    /// video alone: in one request, the JPEG is decoded and cached, the video is
+    /// never started. The count `start_decode_ahead` returns is what tells them
+    /// apart: a started video decode fails at once and clears its mark, so nothing
+    /// left to see afterwards, whenever its thread runs.
+    #[test]
+    fn decode_ahead_takes_a_jpeg_and_leaves_a_video() {
+        let dir = std::env::temp_dir().join(format!("sl-decode-ahead-admits-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let jpg = dir.join("a.jpg");
+        image::RgbImage::new(16, 8).save(&jpg).unwrap();
+        let mp4 = dir.join("clip.mp4");
+        std::fs::write(&mp4, b"not a photo").unwrap();
+        let (jpg, mp4) = (jpg.to_string_lossy().into_owned(), mp4.to_string_lossy().into_owned());
+        let c = cache();
+        let started = start_decode_ahead(&c, vec![jpg.clone(), mp4.clone()]);
+        assert_eq!(started, 1, "only the JPEG is decoded ahead; a video is not");
+        let d = decode_ahead_wait(&c, &jpg).expect("the JPEG neighbour is decoded ahead");
+        assert!(matches!(d, storylight_pipeline::Decoded::Image(_)), "as an image");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The first third-party image bytes through the decode thread's guard and
+    /// the cache's bookkeeping (#334): an empty JPEG and a truncated one each
+    /// fail as an error, not a hang; neither is left in flight (an open would
+    /// then wait the full `DECODE_AHEAD_WAIT` for it) nor cached half-done.
+    #[test]
+    fn a_bad_jpeg_fails_cleanly() {
+        let dir = std::env::temp_dir().join(format!("sl-bad-jpeg-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let whole = dir.join("whole.jpg");
+        image::RgbImage::from_fn(64, 64, |x, y| image::Rgb([x as u8 * 4, y as u8 * 4, 7])).save(&whole).unwrap();
+        let bytes = std::fs::read(&whole).unwrap();
+        assert!(bytes.len() > 100, "a JPEG longer than the cut");
+        std::fs::write(dir.join("empty.jpg"), b"").unwrap();
+        std::fs::write(dir.join("truncated.jpg"), &bytes[..100]).unwrap();
+        for name in ["empty.jpg", "truncated.jpg"] {
+            let path = dir.join(name).to_string_lossy().into_owned();
+            let c = cache();
+            let e = decode_for_cache(&c, &path).err().unwrap_or_else(|| panic!("{name} does not decode"));
+            assert!(e.contains("failed to decode image"), "{name}: {e}");
+            {
+                let guard = c.lock().unwrap();
+                assert!(!guard.inflight.contains(&path), "{name} is not left in flight");
+                assert!(guard.entries.is_empty(), "{name} is not cached");
+            }
+            let t = std::time::Instant::now();
+            assert!(decode_ahead_wait(&c, &path).is_none(), "{name}: nothing to wait for");
+            assert!(t.elapsed() < std::time::Duration::from_secs(2), "{name}: and no wait for it");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The cache holds a budget of bytes, not a number of frames: a 45 MP JPEG is
+    /// twice a 45 MP raw's Bayer plane. The decodes here are images holding as
+    /// many bytes as such a raw does (`a_raw_reports_the_bytes_it_holds`, in the
+    /// pipeline crate, is what says a real raw reports its bytes).
+    #[test]
+    fn the_cache_is_bounded_by_bytes_not_by_entries() {
+        use storylight_pipeline::{Decoded, DecodedImage, Samples};
+        // A decode that holds `bytes`.
+        let fake = |bytes: usize| {
+            Decoded::Image(std::sync::Arc::new(DecodedImage {
+                samples: Samples::Rgba8(vec![0; bytes]),
+                w: 1,
+                h: 1,
+                full_w: 1,
+                full_h: 1,
+                orientation: 1,
+                decode_ms: 0.0,
+            }))
+        };
+        let kept = |c: &DecodeCache| c.entries.iter().map(|(p, _)| p.clone()).collect::<Vec<_>>();
+        let (jpeg_45mp, raw_sized) = (8192 * 5464 * 4, 8192 * 5464 * 2);
+
+        let mut c = DecodeCache::new();
+        for name in ["a", "b", "c"] {
+            c.insert(name.into(), fake(jpeg_45mp));
+        }
+        assert_eq!(kept(&c), ["c"], "two 45 MP JPEGs are over the budget: the newest alone stays");
+
+        let mut c = DecodeCache::new();
+        for name in ["a", "b", "c"] {
+            c.insert(name.into(), fake(raw_sized));
+        }
+        assert_eq!(kept(&c), ["a", "b", "c"], "three raw-sized decodes fit");
+        c.get("a");
+        c.insert("d".into(), fake(raw_sized));
+        assert_eq!(kept(&c), ["c", "a", "d"], "the least recently used goes first");
+
+        let mut c = DecodeCache::new();
+        c.insert("small".into(), fake(1 << 20));
+        c.insert("huge".into(), fake(DECODE_CACHE_BYTES + 1));
+        assert_eq!(kept(&c), ["huge"], "the one just added stays, however big");
     }
 }
 
@@ -2041,36 +2217,140 @@ mod tests {
         assert!(most.load(SeqCst) >= 2, "...and the permits are used (saw {})", most.load(SeqCst));
     }
 
-    /// An open that waited for a permit and was overtaken meanwhile never starts
-    /// its decode: only the newest runs.
-    /// The common case stays instant: an open that needs no real decode (a JPEG
-    /// here; a decode-ahead copy takes the same first step) does not queue for a
-    /// permit, even while every permit is held by decodes already running.
-    #[test]
-    fn an_open_that_needs_no_decode_never_waits_for_a_permit() {
-        let _g = super::open_gen_lock();
-        let dir = std::env::temp_dir().join(format!("sl-open-nodecode-{}", std::process::id()));
+    /// A temp folder named for the test and this process (tests run in parallel).
+    fn scratch(test: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("sl-{test}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    /// An open of `path` through `gate`, as `open_image` makes it.
+    async fn open(
+        cat: &Arc<storylight_catalog::Catalog>,
+        cache: &Arc<std::sync::Mutex<super::DecodeCache>>,
+        path: &str,
+        profile: Option<&str>,
+        gate: &tokio::sync::Semaphore,
+    ) -> Result<(Option<DevelopEdit>, storylight_pipeline::Decoded, bool), String> {
+        let my_gen = super::OPEN_GEN.fetch_add(1, SeqCst) + 1;
+        super::open_decode(cat.clone(), cache.clone(), path.to_string(), profile.map(String::from), my_gen, gate).await
+    }
+
+    /// The gate's permits are for real decodes: a decode-ahead copy never waits
+    /// for one, even while running decodes hold them all, and a PNG that is not
+    /// cached waits for one, then comes back as an image (#334).
+    #[test]
+    fn a_cache_hit_never_waits_for_a_permit_and_a_png_needs_one() {
+        use std::time::Duration;
+        let _g = super::open_gen_lock();
+        let dir = scratch("open-permits");
         let png = dir.join("a.png");
         image::RgbImage::from_fn(16, 12, |x, y| image::Rgb([x as u8, y as u8, 7])).save(&png).unwrap();
+        let path = png.to_string_lossy().into_owned();
         let (cat, _) = storylight_catalog::Catalog::open_at(&dir.join("c.slcat"), None, None).unwrap();
-        let cache = Arc::new(std::sync::Mutex::new(super::DecodeCache::new()));
+        let (cat, cache) = (Arc::new(cat), Arc::new(std::sync::Mutex::new(super::DecodeCache::new())));
         let gate = tokio::sync::Semaphore::new(0); // both permits are taken by running decodes
-        let my_gen = super::OPEN_GEN.fetch_add(1, SeqCst) + 1;
-        let done = tauri::async_runtime::block_on(async {
-            tokio::time::timeout(
-                std::time::Duration::from_secs(5),
-                super::open_decode(Arc::new(cat), cache, png.to_string_lossy().into_owned(), None, my_gen, &gate),
-            )
-            .await
+        tauri::async_runtime::block_on(async {
+            let mut cold = std::pin::pin!(open(&cat, &cache, &path, None, &gate));
+            assert!(
+                tokio::time::timeout(Duration::from_millis(200), &mut cold).await.is_err(),
+                "a PNG that is not cached waits for a permit"
+            );
+            gate.add_permits(1);
+            let (_, decoded, from_cache) = tokio::time::timeout(Duration::from_secs(5), &mut cold)
+                .await
+                .expect("a free permit lets it decode")
+                .expect("the open succeeds");
+            assert!(matches!(decoded, storylight_pipeline::Decoded::Image(_)) && !from_cache, "a PNG decodes to an image");
+
+            // Cached by that open. With every permit taken again, it still opens.
+            let _taken = gate.acquire().await.unwrap();
+            for profile in [None, Some("Adobe Standard")] {
+                let hit = tokio::time::timeout(Duration::from_secs(5), open(&cat, &cache, &path, profile, &gate))
+                    .await
+                    .expect("a cache hit must not wait for a permit")
+                    .expect("the open succeeds");
+                assert!(
+                    matches!(hit.1, storylight_pipeline::Decoded::Image(_)) && hit.2,
+                    "the copy from the cache, whatever profile was asked for (a PNG has none)"
+                );
+            }
         });
-        let r = done.expect("it must not wait for a permit");
-        let (_, decoded, from_cache) = r.expect("the open succeeds");
-        assert!(decoded.is_none() && !from_cache, "a JPEG/PNG has no raw decode");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// A JPEG with the EXIF orientation of a portrait phone photo: the image crate's
+    /// JPEG with an APP1 (Exif) segment spliced in right after the start-of-image
+    /// marker.
+    fn jpeg_with_orientation(path: &std::path::Path, w: u32, h: u32, orientation: u16) {
+        let mut jpeg = Vec::new();
+        image::DynamicImage::ImageRgb8(image::RgbImage::new(w, h))
+            .write_to(&mut std::io::Cursor::new(&mut jpeg), image::ImageFormat::Jpeg)
+            .unwrap();
+        // Big-endian TIFF with one IFD of one entry: Orientation (0x0112), SHORT.
+        let mut tiff = b"MM\0\x2A\0\0\0\x08\0\x01\x01\x12\0\x03\0\0\0\x01".to_vec();
+        tiff.extend_from_slice(&orientation.to_be_bytes());
+        tiff.extend_from_slice(&[0, 0, 0, 0, 0, 0]);
+        let mut app1 = vec![0xFF, 0xE1];
+        app1.extend_from_slice(&((2 + 6 + tiff.len()) as u16).to_be_bytes());
+        app1.extend_from_slice(b"Exif\0\0");
+        app1.extend_from_slice(&tiff);
+        jpeg.splice(2..2, app1);
+        std::fs::write(path, jpeg).unwrap();
+    }
+
+    /// A JPEG's EXIF orientation is read the way the grid reads it
+    /// (`ingest::orientation_of`; rawler has no JPEG decoder and would give 1).
+    /// The open decodes the pixels as stored, 16 wide here, and records 6: the
+    /// shader turns them, and turning them here too would turn them twice (#335).
+    #[test]
+    fn a_portrait_jpeg_opens_with_its_exif_orientation() {
+        let _g = super::open_gen_lock();
+        let dir = scratch("open-portrait-jpeg");
+        let jpg = dir.join("portrait.jpg");
+        jpeg_with_orientation(&jpg, 16, 8, 6);
+        let (cat, _) = storylight_catalog::Catalog::open_at(&dir.join("c.slcat"), None, None).unwrap();
+        let (cat, cache) = (Arc::new(cat), Arc::new(std::sync::Mutex::new(super::DecodeCache::new())));
+        let gate = tokio::sync::Semaphore::new(1);
+        let (_, decoded, from_cache) =
+            tauri::async_runtime::block_on(open(&cat, &cache, &jpg.to_string_lossy(), None, &gate))
+                .expect("the open succeeds");
+        let storylight_pipeline::Decoded::Image(img) = decoded else { panic!("a JPEG decodes to an image") };
+        assert_eq!((img.w, img.h, img.orientation), (16, 8, 6));
+        assert!(!from_cache);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The shape Develop reports follows the EXIF quarter-turn: a 16×8 file
+    /// turned a quarter (EXIF 5 to 8, 6 and 8 the two ways a phone is held) is 8
+    /// wide on screen (aspect 0.5), and its full size is reported turned too.
+    /// 1 to 4 (upright, mirrored, upside down) are not a quarter.
+    #[test]
+    fn the_display_shape_follows_the_exif_orientation() {
+        use super::display_shape;
+        for o in [5, 6, 7, 8] {
+            assert_eq!(display_shape(16, 8, 16, 8, o), (0.5, 8, 16), "orientation {o} turns a quarter");
+        }
+        for o in [1, 2, 3, 4] {
+            assert_eq!(display_shape(16, 8, 16, 8, o), (2.0, 16, 8), "orientation {o} is not a quarter");
+        }
+        // A raw: the aspect is the half-size plane's, the full size is the sensor's.
+        assert_eq!(display_shape(4096, 2731, 8192, 5464, 6), (2731.0 / 4096.0, 5464, 8192));
+    }
+
+    /// Only a non-raw shown smaller than its file says so: that is a shrink to the
+    /// GPU's limit. A raw's working texture is half the sensor by design.
+    #[test]
+    fn only_a_shrunk_non_raw_gets_a_notice() {
+        use super::shrink_notice;
+        assert_eq!(shrink_notice(false, 16384, 4915, 20000, 6000).as_deref(), Some("shown at 16384 px, the GPU limit"));
+        assert_eq!(shrink_notice(false, 16, 8, 16, 8), None, "a non-raw shown whole");
+        assert_eq!(shrink_notice(true, 4096, 2731, 8192, 5464), None, "a raw is half-size on purpose");
+    }
+
+    /// An open that waited for a permit and was overtaken meanwhile never starts
+    /// its decode: only the newest runs.
     #[test]
     fn an_open_overtaken_while_it_waits_never_decodes() {
         let gate = Arc::new(tokio::sync::Semaphore::new(1));
@@ -2139,7 +2419,7 @@ mod tests {
     }
 
     /// A TIFF starts "II"/"MM" like a CR2 does, but it is a finished image for
-    /// load_rgb_image; only a raw extension with a raw header is a raw.
+    /// decode_rgb_image; only a raw extension with a raw header is a raw.
     #[test]
     fn a_tiff_is_not_decoded_as_a_raw() {
         let dir = std::env::temp_dir().join(format!("sl-decodes-as-raw-{}", std::process::id()));

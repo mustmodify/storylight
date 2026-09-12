@@ -291,7 +291,7 @@ pub async fn ingest_import(
     } else {
         format!("Import {}", name.trim())
     };
-    let outcome = crate::tasks::run_blocking(
+    let outcome = crate::tasks::run_job(
         crate::tasks::Spec {
             kind: "import",
             label: import_label,
@@ -364,7 +364,7 @@ pub async fn ingest_import(
             let label = crate::applog::base(&dir).to_string();
             let t0 = std::time::Instant::now();
             let total = storylight_library::media_count_under(&dir, &Default::default());
-            let n = crate::tasks::run_blocking_task(
+            let n = crate::tasks::run_job_task(
                 crate::tasks::Spec {
                     kind: "analysis",
                     label: format!("Analyzing new photos {label}"),
@@ -373,10 +373,10 @@ pub async fn ingest_import(
                     total,
                 },
                 move |task| {
-                    // The health gate ahead of each frame (#381), progress after.
-                    let gate = || crate::tasks::gate_item(crate::tasks::Resource::IndexCpu, task);
+                    // The health throttle ahead of each frame (#381), progress after.
+                    let throttle = || crate::tasks::throttle_for_item(crate::tasks::Resource::IndexCpu, task);
                     let progress = |n: usize| crate::tasks::progress(task, n);
-                    Ok(storylight_library::analyse_folder_with(&dir, &storylight_library::FrameHooks { before: &gate, after: &progress }))
+                    Ok(storylight_library::analyse_folder_with(&dir, &storylight_library::FrameHooks { before: &throttle, after: &progress }))
                 },
             )
             .await;
@@ -430,7 +430,7 @@ pub async fn ingest_delete_from_card(
     // The probing (a lookup of every lettered drive, a canonicalize) runs inside
     // the task, off the async workers; a refusal comes back as `refused`.
     let volume_id = key.split('|').next().unwrap_or_default().to_string();
-    let report = crate::tasks::run_blocking(
+    let report = crate::tasks::run_job(
         crate::tasks::Spec {
             kind: "delete-from-card",
             label: "Checking copies, then deleting from the card".to_string(),

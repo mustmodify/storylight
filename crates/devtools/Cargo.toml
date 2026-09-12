@@ -1,0 +1,20 @@
+[package]
+name = "storylight-devtools"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-or-later"
+
+# The dev store behind the dev tools (todos, claims, status, build leases,
+# schema claims) that the Claude sessions building Storylight share: a small
+# SQLite file in the repo's git directory. No Tauri and no photo catalog here, so
+# the app (its <dev> tab) and the standalone server (storylight-dev-mcp, phase 2
+# of docs/design/dev-mcp.md) use the same code.
+[dependencies]
+rusqlite = { version = "0.32", features = ["bundled"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+chrono = "0.4"
+
+[[bin]]
+name = "storylight-dev-mcp"
+path = "src/bin/storylight-dev-mcp.rs"

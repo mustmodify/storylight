@@ -57,31 +57,6 @@ This is a queue, not a log.
   `app/src-tauri/src/library_cmds.rs`. Reverse: refuse it again with a
   try-lock.
 
-- **Film grain is value noise over the working image's texels, with a
-  lattice point per cell of `mix(1, 6, size)` texels, and at fit view it reads
-  as full-strength noise per screen pixel** (the #350 grain session,
-  2026-09-05; smoothed by #521, the Code Reviewer's call). Why: grain belongs
-  to the photo, so it pans, zooms and turns with it and is the same in every
-  pane (audit DEV-34, COL-23). The cell size now follows the whole Grain size
-  slider; it used to be per-pixel noise at every size below 33. The smallest
-  cell is one texel, which is two photosites on a raw (the working image is
-  half-resolution), and the largest is six. The grain between the cell
-  centres is a smoothstep blend of the four hashed values around it, scaled
-  to the strength of a single value (its peaks reach twice a single value's,
-  about 6% of pixels pass it), so large grain is soft rather than a grid of
-  square blocks and Grain means the same strength at every size. At fit
-  view one screen pixel covers several texels and shows the grain at its
-  centre, so the grain there looks as it did before: fresh noise per screen
-  pixel, not a finer grain. The 1 to 6 range and the fit-view look are taste
-  calls made while JW was away. Described in
-  `docs/architecture/pipeline.md` (Film grain). Reverse: change the `cell`
-  expression in `grain()` in `display.wgsl`; for a fit view that shows finer
-  grain, scale `cell` by the screen's texels per pixel (as `view_lod`
-  measures it) or fade the amount as the view zooms out; for blocks again,
-  hash `floor(texels / cell)` and drop the blend; for lower peaks at the cost
-  of weaker large grain, drop or soften the `/ sqrt(...)` normalisation in
-  `grain()` (a plain blend is 0.74 of size 0's strength at size 100).
-
 ## JW's own decisions, relayed by sessions (2026-08-23) — recorded, being built
 
 - **Develop slider rulings** (JW, 2026-08-30, relayed by the Code Reviewer session, which numbered the
@@ -188,7 +163,7 @@ This is a queue, not a log.
   the same 15 minutes for `DiskFull`. Longer term the disk score could also
   measure load (queue depth / active time), not only free space.
 - **Chores never run at red, with no time limit; a banner appears after 15 min
-  of red** (relayed by gate-red, merged in 19415dc).
+  of red** (relayed by the throttle-at-red work, merged in 19415dc).
 
 ## 2026-08-23 — Develop/zoom session ("ui-lhf")
 
@@ -523,7 +498,7 @@ Later you may get a response."
 - **DECIDED by JW (2026-08-29: "it should count toward the score, obv."): blown
   area counts.** `issues_of` adds a "blown" issue (the worse of two rubrics, the
   largest region and the total share) so it can lower acceptability, which
-  `render_frames`' `min_score` gates on; and `rank_parts` caps the exposure
+  `render_frames`' `min_score` checks; and `rank_parts` caps the exposure
   sub-score at the blown score on the same 0..1 scale (`min`, never raises, no
   weights; the existing exposure term only sees 1% of hi-clip in a 320 px
   thumbnail). A frame whose record lacks the measurement is not penalised until
@@ -744,7 +719,7 @@ would reverse it:
 
 ## 2026-08-29 - dev mode session ("devmode")
 
-JW's rulings (dev mode off by default, the `dev_` tools and their rules, the
+JW's rulings (dev mode off by default, the dev tools and their rules, the
 todo store replacing TODO.md, worktrees in `C:\Users\jw\storylight-wt`) are in
 CONTRIBUTING 1-2.
 
@@ -778,13 +753,13 @@ CONTRIBUTING 1-2.
   set `SCCACHE_CACHE_SIZE` as a user environment variable and run
   `sccache --stop-server`.
 - **A waiting build lease times out after an hour without a check-in**, as
-  the final state `timed_out`, listed by `dev_list_build_lease {all:true}`
+  the final state `timed_out`, listed by `build_lease_list {all:true}`
   and never promoted. Built by devfollowup; its own calls inside the ruling
   are in the next list.
 - **One active claim per todo stays**: a second agent claiming a claimed todo
   is refused and told who has it.
 - **The dev store stays un-backed-up** (`storylight-dev.sqlite` in `.git`;
-  the export is `dev_list_todo {status:'all', format:'markdown'}`).
+  the export is `todo_list {status:'all', format:'markdown'}`).
 - **`scripts/build.ps1` stops only the exes built in its own checkout**
   (JW 2026-08-30, "fix those things", after leaving it on 08-30): processes
   whose file is under that checkout's `target\`. The app is asked to close its
@@ -795,11 +770,11 @@ CONTRIBUTING 1-2.
 
 **devfollowup's calls inside the lease ruling (2026-08-29):**
 
-- **Checking in is any `dev_` call that names the lease's agent as its
-  `agent`**: creating or updating the lease, `dev_list_build_lease {agent}`
+- **Checking in is any dev-tool call that names the lease's agent as its
+  `agent`**: creating or updating the lease, `build_lease_list {agent}`
   (the poll a waiting session already makes; `agent` was added to it for
-  this), a status, a claim, a schema claim. `dev_list_status` and
-  `dev_list_claim` are left out because their `agent` is a filter, which any
+  this), a status, a claim, a schema claim. `status_list` and
+  `claim_list` are left out because their `agent` is a filter, which any
   session can pass. Why not only lease calls: a session posting status or
   claiming work is plainly alive. The hour is `WAIT_TIMEOUT_SECS` in
   devtools.rs. Reverse: change `caller` in devtools.rs.
@@ -840,7 +815,7 @@ CONTRIBUTING 1-2.
 - **One live build lease per agent**, and a promoted waiting lease gets its
   full estimate from the moment it starts holding.
 - **Schema-number claims are their own small resource**
-  (`dev_create/update/list_schema_claim`), not a todo kind: a unique index
+  (`schema_claim_add/set/list`), not a todo kind: a unique index
   makes "two sessions can't both claim v15" a database guarantee, which is
   what the commit-to-main rule bought before, and a number below the app's
   `CURRENT_VERSION` is refused.
@@ -852,7 +827,7 @@ CONTRIBUTING 1-2.
 - **No list_changed on toggle.** The app can't push a notification today (the
   relay reads one reply per request), so a session sees the dev tools only if
   dev mode was on when it started, as JW allowed. The relay's
-  while-the-app-is-down list leaves the `dev_` tools out.
+  while-the-app-is-down list leaves the dev tools out.
 
 ## 2026-08-30 - masking trial (masktrial session, for JW)
 
@@ -934,12 +909,21 @@ building it (analysistags', reversible):
 
 ## 2026-08-30 - subjects review fixes (zoom-ui, JW: "fix those things")
 
-- **Actions never run the detectors; only the collection quality pass (a
-  chore) does.** `rank_stack`, `get_frame_metrics` and the `render_frames`
-  gate rank with whatever detections are stored, so a frame the pass hasn't
-  reached ranks without its face and person measures until it does. Reverse:
-  let an action detect (about 0.35 s a frame, waiting behind the chore holding
-  the sessions).
+- **The ranking and metrics actions never run the detectors; the chores and
+  the Analysis view do.** `rank_stack`, `get_frame_metrics` and the
+  `render_frames` minimum-score check work from whatever detections are stored,
+  so a frame the pass hasn't reached ranks without its face and person
+  measures until it does. The detectors run in four places: the collection
+  quality pass, the image-stats chore, `analyse_folder` after an import, and
+  the Analysis view (and MCP `get_frame_analysis`), which detects on demand for
+  the one frame you open, so it can wait (about 0.35 s a frame, longer behind
+  the chore holding the detector sessions, which run at the lowest priority).
+  This entry used to say only the quality pass detects (corrected 2026-09-06,
+  audit DEC-2, #232). **JW to choose:** keep the Analysis view detecting on
+  demand (recommended: it is the "look closely at this frame" view, and the wait
+  is the cost), or have it read only stored detections and say "not measured
+  yet" for a frame no pass has reached. Reverse of the ranking rule: let those
+  actions detect too.
 - **A failed detection is remembered per models id**, so the same models don't
   decode that frame again on every pass; new models (a new id) try once more.
   Reverse: retry after some time instead.
@@ -1130,7 +1114,7 @@ what would reverse it:
   (`library_quality` now reads the catalog's piles and capture times, and
   `collection_quality_in_piles` orders piles and crowns winners from it) and
   MCP `rank_stack` (`rank_pile`). Single-frame views (Analysis,
-  `get_frame_metrics`, the render gate) judge the frame alone with the tilt;
+  `get_frame_metrics`, the minimum-score check) judge the frame alone with the tilt;
   the Analysis tooltip says so. A frame without a capture time yet (the Load
   pass hasn't reached it) is judged alone. Head pitch was stored with the
   eye reading in the first landing, so this needs no re-measure.
@@ -1373,3 +1357,51 @@ main. What was built, and where it differs from the ask:
   the section; land branches directly as before.
 - **Dev tools**: no new tools. A staging run is one build lease (no claim:
   claims are for `wt/` branches); `max concurrent builds` stays 1.
+
+## 2026-09-05 - non-raw images: 16 bits, wide files, size caps (todos 2, for JW)
+
+Todos #334, #347 and #337. Calls 1 and 2 below are listed on #334 as JW's. As
+of 2026-09-05 no ruling of his, relayed or direct, is on the todos, the status
+board or the chat, so they are built the way the planner session recommended
+(its plan review on #334), which keeps Develop working for these files until he
+rules. Each says what reversing it takes.
+
+- **A non-raw wider than the GPU's texture limit is shrunk to it, with a
+  notice; it is not refused** (call 1). Why: a stitched panorama over 16384 px
+  that cannot be opened at all is worse than one shown a little smaller. The
+  shrink is a Triangle resize in the file's own depth, on the decode thread
+  (not the render thread); the file's own size is still reported, so a crop
+  stays in the file's coordinates; and the stats line at the foot of the
+  Develop panel says "shown at 16384 px, the GPU limit". A raw wider than the
+  limit is still refused (`Open failed: … is too wide for this GPU`): a Bayer
+  plane cannot be resampled. Reverse (refuse instead): in `decode_rgb_image`
+  (`crates/pipeline/src/lib.rs`) replace the `resize_exact` block with
+  `bail!("{full_w}x{full_h} is too wide for this GPU (limit {max_side})")`;
+  delete `shrink_notice` and `OpenResult.notice` in
+  `app/src-tauri/src/main.rs` and the `res.notice` line in `loadDevelopPhoto`
+  (`ui/library.js`); fix the shrink sentences in `docs/app.md` (Non-raw files)
+  and `docs/architecture/pipeline.md`; drop the shrink assertions in
+  `the_decode_keeps_the_depth_and_shrinks_to_fit` and
+  `a_non_raw_wider_than_the_gpu_opens_without_losing_the_viewport`, and the
+  test `only_a_shrunk_non_raw_gets_a_notice`.
+- **Every non-raw is taken as sRGB: embedded colour profiles (ICC) are
+  ignored, and a float TIFF is clamped to 0..1** (call 2). Why: honouring a
+  profile needs a colour-management crate and is a feature of its own, not
+  started; real 16-bit TIFF exports are often ProPhoto or AdobeRGB and will
+  look desaturated until then (an 8-bit file always did). Clamping opens an
+  HDR float TIFF, with whatever is above 1.0 lost, rather than refusing it.
+  Reverse (refuse float files): in `decode_rgb_image`, bail on the float
+  colour types (`Rgb32F`, `Rgba32F`) before the `into_rgba16()` branch, which
+  is what clamps them; and drop "a float TIFF is clamped to 0..1" from
+  `docs/app.md` (Non-raw files) and the `Samples::Rgba16` doc.
+- **Size caps on a non-raw decode** (the numbers are the builder's, not
+  JW's). A file whose header says it would decode to over 1 GiB (width x
+  height x the bytes a pixel of its colour type) is refused ("40000x40000 is
+  too large to open"), and the codecs run under an allocation limit of 1.5 GiB,
+  half as much again, for what they hold beside the pixels (a PNG's inflated
+  profile, a TIFF strip). Why: the `image` crate's default limit (512 MiB)
+  would refuse a big panorama before our own check could say why, and no limit
+  would let a poisoned file allocate until the process aborts, which
+  `catch_unwind` cannot catch. 1 GiB holds a 45 MP 16-bit TIFF (360 MB) with
+  room to spare. Reverse: change `Viewport::MAX_DECODE_BYTES`
+  (`crates/pipeline/src/lib.rs`); the half-again is in `open_decoder`.

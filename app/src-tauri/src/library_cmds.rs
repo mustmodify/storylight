@@ -916,6 +916,72 @@ pub fn library_dims(
         .collect())
 }
 
+/// The exposure brackets among a collection's own photos, keyed by canonical
+/// path (the same keys as [`library_dims`]): which frames are one HDR set, and
+/// each one's role. Read from the EXIF the catalog already stores, so a photo
+/// the EXIF pass has not reached is simply not in any bracket yet.
+///
+/// It parses every analysis record of the folder and reads one header per
+/// derived DNG, so it runs as a job on the blocking pool, not on an async worker
+/// (#527). An action, not a chore: the user is waiting for the badges.
+#[tauri::command]
+pub async fn library_brackets(
+    cat: tauri::State<'_, CatalogState>,
+    dir: String,
+) -> Result<std::collections::BTreeMap<String, lib::brackets::BracketTag>, String> {
+    let catalog = cat.0.clone();
+    let label = crate::applog::base(&dir).to_string();
+    crate::tasks::run_job(
+        crate::tasks::Spec {
+            kind: "brackets",
+            label: format!("Brackets {label}"),
+            resource: crate::tasks::Resource::Io,
+            class: crate::tasks::Class::Action,
+            total: 0,
+        },
+        move || brackets_of(&catalog, &dir),
+    )
+    .await
+}
+
+/// The body of [`library_brackets`]: the brackets among the photos under `dir`.
+fn brackets_of(
+    cat: &storylight_catalog::Catalog,
+    dir: &str,
+) -> anyhow::Result<std::collections::BTreeMap<String, lib::brackets::BracketTag>> {
+    let prefix = ing::pathkey::dir_prefix(dir);
+    let mut by_name = std::collections::HashMap::new();
+    let mut shots = Vec::new();
+    for (path, exif, _) in cat.analysis_under(dir)? {
+        let Some(rest) = path.strip_prefix(prefix.as_str()) else { continue };
+        if rest.contains('/') {
+            continue; // a nested collection's photo
+        }
+        let Some(facts) = exif.and_then(|j| serde_json::from_str::<ing::capture::ExifFacts>(&j).ok()) else {
+            continue;
+        };
+        let Some(epoch) = facts.captured_at else { continue };
+        by_name.insert(rest.to_string(), path.clone());
+        // A derived DNG (Lightroom's -HDR.dng) is hidden only when its pixels
+        // really cannot be read: its header says (a few bytes, no decode), and a
+        // file that has no readable header counts as unreadable (JW, 2026-09-06).
+        let unreadable =
+            lib::brackets::is_derived_dng(rest) && !ing::capture::dng_pixels_readable(Path::new(&path)).unwrap_or(false);
+        shots.push(lib::brackets::Shot {
+            filename: rest.to_string(),
+            epoch,
+            raw: ing::is_raw_path(Path::new(rest)),
+            ev: lib::rawcheck::ev100(&facts),
+            unreadable,
+        });
+    }
+    // 2 s between a set's frames and a 1-stop spread, as slcli uses.
+    Ok(lib::brackets::detect(&shots, 2, 1.0)
+        .into_iter()
+        .filter_map(|(name, tag)| by_name.get(&name).map(|p| (p.clone(), tag)))
+        .collect())
+}
+
 // Setting a flag is a message now: the `flag/set` request, received by
 // `mutations::flag` (which also records it for undo).
 
@@ -1239,7 +1305,7 @@ pub async fn library_quality(
     let piles_from = catalog.clone();
     // The denominator for the Tasks panel (#223); the pass reports each frame.
     let total = lib::media_count_under(&path, &Default::default());
-    let scored = crate::tasks::run_blocking_task(
+    let scored = crate::tasks::run_job_task(
         crate::tasks::Spec {
             kind: "sharpness",
             label: format!("Sharpness {label}"),
@@ -1259,10 +1325,10 @@ pub async fn library_quality(
                 .into_iter()
                 .map(|p| p.files.into_iter().map(|f| { let t = time_of(&f); (f, t) }).collect())
                 .collect();
-            // Ahead of each frame, the health gate (#381); after each, progress.
-            let gate = || crate::tasks::gate_item(crate::tasks::Resource::IndexCpu, task);
+            // Ahead of each frame, the health throttle (#381); after each, progress.
+            let throttle = || crate::tasks::throttle_for_item(crate::tasks::Resource::IndexCpu, task);
             let progress = |n: usize| crate::tasks::progress(task, n);
-            Ok(lib::collection_quality_in_piles(&path, &piles, &lib::FrameHooks { before: &gate, after: &progress }))
+            Ok(lib::collection_quality_in_piles(&path, &piles, &lib::FrameHooks { before: &throttle, after: &progress }))
         },
     )
     .await?;
@@ -1320,7 +1386,7 @@ fn spawn_raw_check(catalog: std::sync::Arc<storylight_catalog::Catalog>, path: S
         let label = crate::applog::base(&path).to_string();
         let dir = path.clone();
         let t0 = std::time::Instant::now();
-        let outcome = crate::tasks::run_blocking(
+        let outcome = crate::tasks::run_job(
             crate::tasks::Spec {
                 kind: "rawcheck",
                 label: format!("Checking raws for blown highlights {label}"),
@@ -1431,11 +1497,11 @@ pub async fn library_exif(cat: tauri::State<'_, CatalogState>, path: String) -> 
     crate::applog::proc(&format!("exif pass START: {label}"));
     let t0 = std::time::Instant::now();
     let dir = path.clone();
-    // Gate on stored dimensions (v12), not exif: images indexed before
+    // Decide by the stored dimensions (v12), not exif: images indexed before
     // v12 have exif but no width, so this re-reads them once to backfill.
     let skip = catalog.paths_with_dims(&dir).unwrap_or_default();
     let total = lib::media_count_under(&dir, &skip);
-    let n = crate::tasks::run_blocking_task(
+    let n = crate::tasks::run_job_task(
         crate::tasks::Spec {
             kind: "exif",
             label: format!("Reading camera info {label}"),
@@ -1445,7 +1511,7 @@ pub async fn library_exif(cat: tauri::State<'_, CatalogState>, path: String) -> 
         },
         move |task| {
             // Progress only: this pass shares the index pool with grouping, so
-            // it takes no per-frame health gate (see `lib::FrameHooks`).
+            // it takes no per-frame throttle (see `lib::FrameHooks`).
             let rows: Vec<storylight_catalog::ExifRow> = lib::read_exif_under_with(&dir, &skip, &|n| crate::tasks::progress(task, n))
                 .into_iter()
                 .map(|(p, f)| storylight_catalog::ExifRow {
@@ -1513,7 +1579,7 @@ pub async fn library_image_stats(
         .map(|(p, _, _)| p)
         .collect();
     let total = lib::media_count_under(&dir, &skip);
-    let n = crate::tasks::run_blocking_task(
+    let n = crate::tasks::run_job_task(
         crate::tasks::Spec {
             kind: "stats",
             label: format!("Analyzing photos {label}"),
@@ -1522,10 +1588,10 @@ pub async fn library_image_stats(
             total,
         },
         move |task| {
-            // Ahead of each frame, the health gate (#381); after each, progress.
-            let gate = || crate::tasks::gate_item(crate::tasks::Resource::IndexCpu, task);
+            // Ahead of each frame, the health throttle (#381); after each, progress.
+            let throttle = || crate::tasks::throttle_for_item(crate::tasks::Resource::IndexCpu, task);
             let progress = |n: usize| crate::tasks::progress(task, n);
-            let rows: Vec<storylight_catalog::StatsRow> = lib::image_stats_under_with(&dir, &skip, &lib::FrameHooks { before: &gate, after: &progress })
+            let rows: Vec<storylight_catalog::StatsRow> = lib::image_stats_under_with(&dir, &skip, &lib::FrameHooks { before: &throttle, after: &progress })
                 .into_iter()
                 .filter_map(|(p, s)| {
                     serde_json::to_string(&s).ok().map(|stats_json| storylight_catalog::StatsRow {
@@ -1643,7 +1709,7 @@ pub(crate) async fn move_in_turn(
 ) -> Result<lib::Collection, String> {
     let turn = take_turn(&source_path).await;
     let total = files.len();
-    crate::tasks::run_blocking(
+    crate::tasks::run_job(
         crate::tasks::Spec {
             kind: "move-photos",
             label,
@@ -2567,5 +2633,63 @@ mod path_spelling_tests {
         assert!(c.path.ends_with("/Shoot Day"), "the case is kept: {}", c.path);
         assert_eq!(c.name, "Shoot Day");
         let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+    }
+}
+
+#[cfg(test)]
+mod brackets_tests {
+    use super::*;
+    use storylight_catalog::{Catalog, ExifRow};
+
+    /// A catalog in a scratch folder (named after the test plus the process id,
+    /// CONTRIBUTING 7) with `frames` stored as `(name, shutter, captured_at)` at f/8, ISO 100.
+    fn catalog_with(name: &str, frames: &[(&str, &str, i64)]) -> (std::path::PathBuf, Catalog, String) {
+        let root = std::env::temp_dir().join(format!("sl-brackets-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let (cat, _) = Catalog::open_at(&root.join("t.slcat"), None, None).unwrap();
+        let dir = root.join("shoot").to_string_lossy().replace('\\', "/");
+        let rows: Vec<ExifRow> = frames
+            .iter()
+            .map(|(file, shutter, at)| {
+                let facts = ing::capture::ExifFacts {
+                    shutter: Some((*shutter).into()),
+                    aperture: Some(8.0),
+                    iso: Some(100),
+                    captured_at: Some(*at),
+                    ..Default::default()
+                };
+                ExifRow {
+                    path: format!("{dir}/{file}"),
+                    model: None,
+                    exif_json: Some(serde_json::to_string(&facts).unwrap()),
+                    captured_at: Some(*at),
+                    width: None,
+                    height: None,
+                }
+            })
+            .collect();
+        cat.set_exif_rows(&rows).unwrap();
+        (root, cat, dir)
+    }
+
+    #[test]
+    fn brackets_are_found_from_the_stored_exif() {
+        let (root, cat, dir) = catalog_with("found", &[("A.CR3", "1/125", 1000), ("B.CR3", "1/500", 1001), ("C.CR3", "1/30", 1002)]);
+        let tags = brackets_of(&cat, &dir).expect("brackets");
+        assert_eq!(tags.len(), 3, "{tags:?}");
+        assert_eq!(tags.values().filter(|t| t.role == lib::brackets::Role::Base).count(), 1);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A shutter of 1/0 made an infinite exposure that panicked bracket detection, so
+    /// the command failed and that collection silently had no brackets (#527). The
+    /// frame is now one without exposure data: no bracket, and no error.
+    #[test]
+    fn a_frame_with_an_impossible_shutter_gives_no_bracket_and_no_error() {
+        let (root, cat, dir) = catalog_with("nan", &[("A.CR3", "1/125", 1000), ("B.CR3", "1/0", 1001), ("C.CR3", "1/30", 1002)]);
+        let tags = brackets_of(&cat, &dir).expect("an impossible shutter is not an error");
+        assert!(tags.is_empty(), "{tags:?}");
+        let _ = std::fs::remove_dir_all(&root);
     }
 }
