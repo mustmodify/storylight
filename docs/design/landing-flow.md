@@ -62,20 +62,27 @@ had moved).
 
 ### Measured builds (`scripts/measure-build.ps1`, 2026-09-12, one build, no other build running)
 
-| Shape | Wall | Peak build RSS | Lowest available RAM | Mean / peak CPU | Disk used |
-|---|---|---|---|---|---|
-| Seeded first build of a worktree (`cargo test -j 2 -p storylight --no-run`) | 10.3 min | 4.1 GB | 13.8 GB | 73% / 100% | 6.4 GB |
-| Warm app-crate test run after touching `tasks.rs` (`cargo test -j 2 -p storylight`) | 18 s | 4.5 GB | 13.2 GB | 71% / 100% | 0.2 GB |
-| Full workspace batch run (`cargo test -j 2 --no-fail-fast --workspace`) | 12.7 min | 6.2 GB | 12.4 GB | 84% / 100% | 17.4 GB |
+"Machine CPU" is the whole computer (the Claude sessions, Discord, the app and
+the rest included). "Build CPU" is only the command's own processes (its process
+tree plus the sccache server), as a share of the 12 logical cores.
 
-Memory is not the limit: even the workspace run leaves 12 GB free. CPU is: a
-single `-j 2` build already averages 71–84% of the machine, above §4.3's 70%
-rule of thumb for "a second build does not fit". Two at once should therefore
-be expected to run each build slower, not twice as fast; the two-at-once check
-in §4.3 (needs JW away from the keyboard) is what settles it. The workspace run
-took 12.7 min here (a cold first run in a freshly seeded worktree), not the
-2–4 min of a warm staging worktree. The 18 s run is a lower bound: it
-recompiled one crate of the app, not everything.
+| Shape | Wall | Peak build RSS | Lowest available RAM | Machine CPU mean / peak | Build CPU mean / peak | Disk used |
+|---|---|---|---|---|---|---|
+| Seeded first build of a worktree (`cargo test -j 2 -p storylight --no-run`) | 10.3 min | 4.1 GB | 13.8 GB | 73% / 100% | not measured | 6.4 GB |
+| Warm app-crate test run after touching `tasks.rs` (`cargo test -j 2 -p storylight`) | 16 s | 3.6 GB | 14.9 GB | 52% / 97% | 17% / 42% | 0.0 GB |
+| Full workspace batch run (`cargo test -j 2 --no-fail-fast --workspace`) | 12.7 min | 6.2 GB | 12.4 GB | 84% / 100% | not measured | 17.4 GB |
+
+Memory is not the limit: even the workspace run leaves 12 GB free. CPU is
+still unsettled. The machine total reached 100% during the long runs, but that
+includes everything else running; the only build-own number so far is the warm
+run, where the build used 17% of the cores on average and 42% at its peak (the
+short link-and-test phases). The long runs (rustc's parallel phases) probably
+use more, but that is not measured. So this table does not say whether a second
+build fits: the two-at-once check in §4.3 (needs JW away from the keyboard) is
+what settles it, and the first long run to repeat with build CPU is the
+seeded first build. The workspace run took 12.7 min here (a cold first run in a
+freshly seeded worktree), not the 2-4 min of a warm staging worktree. The
+warm-run wall time is a lower bound: it recompiled the one crate and relinked.
 
 ## 3. What serializes work today
 
