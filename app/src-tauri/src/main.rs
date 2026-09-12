@@ -937,6 +937,13 @@ struct HistogramResult {
 /// should throttle this — it is a GPU readback (~96 ms) on the render thread,
 /// which reads it only when nothing else is queued — rather than call it on
 /// every slider-drag tick the way `set_params` is.
+/// Every command the app can run: id, label, key bindings, request schema (the
+/// UI seeds its keymap from this; see commands/mod.rs).
+#[tauri::command]
+async fn command_list() -> serde_json::Value {
+    commands::list()
+}
+
 #[tauri::command]
 async fn histogram(app: tauri::AppHandle) -> Result<HistogramResult, String> {
     let (tx, rx) = tokio::sync::oneshot::channel();
@@ -1674,6 +1681,7 @@ fn main() {
             ui_screen_report,
             claude_code_status,
             claude_code_setup,
+            command_list,
             keymap_get,
             keymap_set,
             dev_settings_get,

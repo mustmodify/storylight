@@ -2449,6 +2449,24 @@
       results.push({ name: "viewport reset (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
+    // --- the keymap comes from the command registry -----------------------
+    // The compiled-in table works from the first frame; command_list's reply
+    // overlays labels and defaults, and the user's own rebinds stay on top.
+    try {
+      ok("the registry's label replaced the compiled-in one", KEYMAP_LABELS.pick === "Pick (registry)", String(KEYMAP_LABELS.pick));
+      ok("an action the registry does not bind keeps its compiled-in keys", KEYMAP.next.includes("ArrowRight"));
+      const was = KEYMAP.pick;
+      await setKeyBinding("pick", ["q"]);
+      applyKeymap();
+      ok("a rebind survives the registry's defaults being applied again", KEYMAP.pick.join() === "q", KEYMAP.pick.join());
+      delete keymapOverrides.pick;
+      KEYMAP.pick = was;
+      applyKeymap();
+      ok("without the rebind the registry's default returns", KEYMAP.pick.join() === "p", KEYMAP.pick.join());
+    } catch (e) {
+      results.push({ name: "keymap from the registry (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
     // --- requests settle on their reply message; nothing waits (TODO #169) --
     try {
       const n0 = window.__SL_CALLS.length;

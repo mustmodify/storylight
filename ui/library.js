@@ -220,15 +220,38 @@ const KEYMAP = {
   back: ["Escape"],
   cover: ["c"],
 };
+// The compiled-in table above works from the first frame. The command registry
+// (Rust, `command_list`) is its source: when its reply arrives it overlays the
+// defaults and labels, then the user's own rebinds go back on top. If the call
+// fails or is slow the table stays as it is; the keyboard never waits on it.
+let keymapOverrides = {};
+let registryBindings = [];
+function applyKeymap() {
+  for (const b of registryBindings) {
+    KEYMAP[b.action] = b.keys;
+    KEYMAP_LABELS[b.action] = b.label;
+  }
+  Object.assign(KEYMAP, keymapOverrides);
+  if (typeof renderKeymapEditor === "function") renderKeymapEditor();
+}
 invoke("keymap_get")
   .then((json) => {
     if (!json) return;
-    Object.assign(KEYMAP, JSON.parse(json));
+    keymapOverrides = JSON.parse(json);
+    applyKeymap();
   })
   .catch(() => {});
+invoke("command_list")
+  .then((list) => {
+    if (!Array.isArray(list)) return;
+    registryBindings = list.flatMap((c) => (c.bindings || []).map((b) => ({ ...b, command: c.id })));
+    applyKeymap();
+  })
+  .catch((e) => slog(`command_list failed: ${e}`, "warn"));
 
 async function setKeyBinding(action, keys) {
   KEYMAP[action] = keys;
+  keymapOverrides[action] = keys; // survives the registry's defaults arriving later
   const overrides = {};
   for (const [act, ks] of Object.entries(KEYMAP)) {
     // Persist only what's actually been rebound — so a future default-map

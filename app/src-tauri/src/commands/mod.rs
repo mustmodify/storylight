@@ -36,8 +36,10 @@ pub struct CommandSpec {
     pub label: &'static str,
     /// Where a menu would put it; empty until a menu exists.
     pub menu: &'static [&'static str],
-    /// Default keys, in the strings the UI's `KEYMAP` uses ("p", "x", "ctrl+z").
-    pub keys: &'static [&'static str],
+    /// The UI actions this command runs and the keys that run them by default.
+    /// One command can have several (P, X and U are `photo.flag.set` with
+    /// three values).
+    pub bindings: &'static [Binding],
     /// JSON Schema (as JSON text) for the request payload.
     pub params: &'static str,
     /// Why it cannot run now, or `Ok`. Reads the catalog and the request;
@@ -47,6 +49,17 @@ pub struct CommandSpec {
     pub run: fn(&Ctx) -> Result<Value, String>,
     /// How agents see it: `None` = not offered over MCP.
     pub mcp: Option<Agent>,
+}
+
+/// One keyboard action: a name in the UI's `KEYMAP`, the words for it, its
+/// default keys (`KeyboardEvent.key` values, which the UI matches
+/// case-insensitively) and the fixed part of the request it sends.
+pub struct Binding {
+    pub action: &'static str,
+    pub label: &'static str,
+    pub keys: &'static [&'static str],
+    /// JSON object merged into the request payload ("{\"flag\":1}").
+    pub params: &'static str,
 }
 
 /// A command as an MCP tool. The tool is named from the id (`photo_flag_set`);
@@ -108,7 +121,11 @@ pub static COMMANDS: &[CommandSpec] = &[
         id: "photo.flag.set",
         label: "Set flag",
         menu: &[],
-        keys: &[], // P/X/U are one command with three values: bindings arrive with B3
+        bindings: &[
+            Binding { action: "pick", label: "Pick", keys: &["p"], params: r#"{"flag":1}"# },
+            Binding { action: "reject", label: "Reject", keys: &["x"], params: r#"{"flag":-1}"# },
+            Binding { action: "unflag", label: "Clear flag", keys: &["u"], params: r#"{"flag":0}"# },
+        ],
         params: FLAG_PARAMS,
         enabled: always,
         run: |c| flag::handle(c.cat, c.msg),
@@ -118,7 +135,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         id: "pile.set",
         label: "Edit stack",
         menu: &[],
-        keys: &[],
+        bindings: &[],
         params: PILE_SET_PARAMS,
         enabled: always,
         run: |c| pile::handle(c.cat, c.msg, &crate::mutations::read_piles),
@@ -128,7 +145,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         id: "pile.name.set",
         label: "Name stack",
         menu: &[],
-        keys: &[],
+        bindings: &[],
         params: PILE_NAME_PARAMS,
         enabled: always,
         run: |c| name::handle(c.cat, c.msg),
@@ -138,7 +155,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         id: "pile.order.set",
         label: "Reorder",
         menu: &[],
-        keys: &[],
+        bindings: &[],
         params: PILE_ORDER_PARAMS,
         enabled: always,
         run: |c| order::handle(c.cat, c.msg, &crate::mutations::read_piles),
@@ -148,7 +165,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         id: "pile.reset",
         label: "Reset to drafts",
         menu: &[],
-        keys: &[],
+        bindings: &[],
         params: PILE_RESET_PARAMS,
         enabled: always,
         run: |c| pile::handle_reset(c.cat, c.msg, &crate::mutations::scan),
@@ -158,7 +175,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         id: "pile.cover.set",
         label: "Set collection cover",
         menu: &[],
-        keys: &[],
+        bindings: &[Binding { action: "cover", label: "Set as collection cover", keys: &["c"], params: "{}" }],
         params: COVER_PARAMS,
         enabled: always,
         run: |c| cover::handle(c.cat, c.msg, &crate::mutations::describe),
@@ -168,7 +185,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         id: "develop.set",
         label: "Develop edit",
         menu: &[],
-        keys: &[],
+        bindings: &[],
         params: DEVELOP_PARAMS,
         enabled: always,
         run: |c| develop::handle(c.cat, c.msg),
@@ -178,7 +195,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         id: "history.undo",
         label: "Undo",
         menu: &[],
-        keys: &["ctrl+z"],
+        bindings: &[],
         params: HISTORY_PARAMS,
         enabled: always,
         run: |c| history::handle(c.cat, c.msg, false),
@@ -188,7 +205,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         id: "history.redo",
         label: "Redo",
         menu: &[],
-        keys: &["ctrl+shift+z", "ctrl+y"],
+        bindings: &[],
         params: HISTORY_PARAMS,
         enabled: always,
         run: |c| history::handle(c.cat, c.msg, true),
@@ -218,7 +235,12 @@ pub fn list() -> Value {
                     "id": c.id,
                     "label": c.label,
                     "menu": c.menu,
-                    "keys": c.keys,
+                    "bindings": c.bindings.iter().map(|b| json!({
+                        "action": b.action,
+                        "label": b.label,
+                        "keys": b.keys,
+                        "params": serde_json::from_str::<Value>(b.params).unwrap_or(Value::Null),
+                    })).collect::<Vec<_>>(),
                     "params": serde_json::from_str::<Value>(c.params).unwrap_or(Value::Null),
                     "mcp": c.mcp.as_ref().map(|a| json!({ "tool": tool_name(c.id), "about": a.about })),
                 })
@@ -343,6 +365,35 @@ mod tests {
         }
     }
 
+    /// The UI ships a default table so keys work from the first frame; the
+    /// registry is the source and the table a copy. They must not drift.
+    #[test]
+    fn the_uis_compiled_in_keymap_equals_the_registry() {
+        let ui = std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../ui/library.js")).unwrap();
+        let block = |start: &str| -> Vec<(String, String)> {
+            let from = ui.find(start).unwrap_or_else(|| panic!("{start} not found in ui/library.js"));
+            let body = &ui[from + start.len()..];
+            let body = &body[..body.find("};").unwrap()];
+            body.lines().filter_map(|l| l.trim().split_once(": ")).map(|(k, v)| (k.to_string(), v.trim_end_matches(',').to_string())).collect()
+        };
+        let keymap = block("const KEYMAP = {");
+        let labels = block("const KEYMAP_LABELS = {");
+        let mut seen = 0;
+        for c in COMMANDS {
+            for b in c.bindings {
+                let want = format!("[{}]", b.keys.iter().map(|k| format!("\"{k}\"")).collect::<Vec<_>>().join(", "));
+                let got = keymap.iter().find(|(k, _)| k == b.action).unwrap_or_else(|| panic!("{} is not in the UI KEYMAP", b.action));
+                assert_eq!(got.1, want, "default keys for {}", b.action);
+                let lab = labels.iter().find(|(k, _)| k == b.action).unwrap_or_else(|| panic!("{} has no UI label", b.action));
+                assert_eq!(lab.1, format!("\"{}\"", b.label), "label for {}", b.action);
+                let p: Value = serde_json::from_str(b.params).unwrap();
+                assert!(p.is_object(), "{}: params is a JSON object", b.action);
+                seen += 1;
+            }
+        }
+        assert_eq!(seen, 4, "pick, reject, unflag and cover are the bound actions");
+    }
+
     #[test]
     fn a_disabled_command_returns_its_reason_and_does_not_run() {
         fn never(_: &Ctx) -> Result<(), String> {
@@ -351,7 +402,7 @@ mod tests {
         fn boom(_: &Ctx) -> Result<Value, String> {
             panic!("ran a disabled command")
         }
-        let spec = CommandSpec { id: "x.y.set", label: "", menu: &[], keys: &[], params: "{}", enabled: never, run: boom, mcp: None };
+        let spec = CommandSpec { id: "x.y.set", label: "", menu: &[], bindings: &[], params: "{}", enabled: never, run: boom, mcp: None };
         let d = std::env::temp_dir().join(format!("sl-cmd-disabled-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
