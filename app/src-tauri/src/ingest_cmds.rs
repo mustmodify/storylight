@@ -36,14 +36,6 @@ pub fn ingest_settings(cat: tauri::State<'_, CatalogState>) -> Result<ing::Setti
     Ok(cat.0.settings())
 }
 
-#[tauri::command]
-pub fn ingest_save_settings(
-    cat: tauri::State<'_, CatalogState>,
-    settings: ing::Settings,
-) -> Result<(), String> {
-    cat.0.save_settings(&settings).map_err(err)
-}
-
 /// Scan a card: group by time gap, then re-apply stored merges, names, and
 /// import records so the screen looks the way the user left it.
 #[tauri::command(async)]
@@ -65,25 +57,20 @@ pub fn ingest_scan(
     Ok(groups)
 }
 
-#[tauri::command]
-pub fn ingest_set_name(
-    cat: tauri::State<'_, CatalogState>,
-    key: String,
-    name: String,
-) -> Result<(), String> {
+/// Name (or, with an empty name, unname) an event at import. Run by the
+/// `ingest.name.set` request (`ui_writes`), in the order the UI sent it.
+pub(crate) fn set_event_name(cat: &storylight_catalog::Catalog, key: &str, name: &str) -> Result<(), String> {
     let trimmed = name.trim();
-    cat.0
-        .set_name(SCOPE, &key, (!trimmed.is_empty()).then_some(trimmed))
-        .map_err(err)?;
+    cat.set_name(SCOPE, key, (!trimmed.is_empty()).then_some(trimmed)).map_err(err)?;
     // An imported event's name is also its collection's display name — keep
     // the collections row in step so a rename shows up in the library.
-    if let Some(rec) = cat.0.import_get(&key).map_err(err)? {
+    if let Some(rec) = cat.import_get(key).map_err(err)? {
         let display = if trimmed.is_empty() {
             ing::pathkey::display_name(&rec.destination)
         } else {
             trimmed.to_string()
         };
-        cat.0.collection_rename(&rec.destination, &display).map_err(err)?;
+        cat.collection_rename(&rec.destination, &display).map_err(err)?;
     }
     Ok(())
 }
@@ -186,7 +173,7 @@ pub fn ingest_relink(
 }
 
 /// Where a group would land, given its name and the folder template.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn ingest_destination(
     cat: tauri::State<'_, CatalogState>,
     name: String,

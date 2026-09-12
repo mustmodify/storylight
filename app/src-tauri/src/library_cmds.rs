@@ -1299,16 +1299,6 @@ pub fn collection_image_counts(cat: tauri::State<'_, CatalogState>) -> Result<Ve
         .collect())
 }
 
-#[tauri::command]
-pub fn record_recent_collection(cat: tauri::State<'_, CatalogState>, path: String) {
-    let _ = cat.0.record_recent("collection", &path, 20);
-}
-
-#[tauri::command]
-pub fn record_recent_photo(cat: tauri::State<'_, CatalogState>, path: String) {
-    let _ = cat.0.record_recent("photo", &path, 60);
-}
-
 /// Per-frame quality for a collection: filename -> acceptability, rank and
 /// issues. Decodes each frame's preview (cached), so the first call on a large
 /// collection is slow; the UI calls it in the background. Each frame in a pile

@@ -882,6 +882,19 @@
   // "requests settle on their reply message".
   const sent = (topic) =>
     window.__SL_CALLS.filter((c) => c.cmd === "bus_request" && c.args && c.args.topic === topic);
+  // The Develop edit saves (`develop.edit.set`), shaped like the `develop_save`
+  // call they replaced: { args: { path, edit } }.
+  const devSaves = () => sent("develop.edit.set").map((c) => ({ args: c.args.payload, id: c.args.id }));
+  // Hold the saves' replies, as a writer that is still busy, and later let them land.
+  const holdSaves = () => {
+    window.__SL_BUS_SILENT = { ...(window.__SL_BUS_SILENT || {}), "develop.edit.set": true };
+  };
+  const landSaves = () => {
+    delete window.__SL_BUS_SILENT["develop.edit.set"];
+    devSaves().forEach((c) =>
+      window.__SL_EMIT("bus://message", { topic: "develop.edit.set/done", reply_to: c.id, payload: null, origin: "backend" })
+    );
+  };
 
   // --- the open pile's "Flag" sort (#561) --------------------------------
   section("drawer flag sort", () => {
@@ -1717,6 +1730,32 @@
       results.push({ name: "Develop position (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
+    // --- an older answer to "where would this event land" is not shown (#166(d)) --
+    // ingest_destination is async, so renaming an event (which asks again) can be
+    // answered newest first; the older answer must not overwrite the newer.
+    try {
+      const held = [];
+      Object.defineProperty(CANNED, "ingest_destination", {
+        configurable: true,
+        enumerable: true,
+        get: () => new Promise((resolve) => held.push(resolve)),
+      });
+      const g = { key: "event-1", name: "Garden", start: 1000 };
+      const el = document.createElement("div");
+      const first = askDestination(g, el);
+      g.name = "Garden 2";
+      const second = askDestination(g, el);
+      held[1]("D:/Photos/Garden 2"); // the newer question is answered first
+      await second;
+      held[0]("D:/Photos/Garden"); // the older one last
+      await first;
+      ok("an older answer does not overwrite a newer one", el.textContent === "→ D:/Photos/Garden 2", el.textContent);
+    } catch (e) {
+      results.push({ name: "event destination answers (threw)", pass: false, detail: String((e && e.stack) || e) });
+    } finally {
+      delete CANNED.ingest_destination;
+    }
+
     // --- an overtaken open is not a failure (review of 5f1558f #5) -----------
     // A, B, A: the first open of A is superseded by the second, and the screen
     // belongs to that one. It used to say "Open failed: superseded".
@@ -1795,7 +1834,7 @@
       const pathB = "E:/Photography/b-open-wipe.cr3";
       const opening = loadDevelopPhoto(pathB);
       const forB = (cmd) => window.__SL_CALLS.filter((c) => c.cmd === cmd && c.args && (c.args.path === pathB || (c.args.payload && c.args.payload.path === pathB)));
-      const nSave = forB("develop_save").length;
+      const nSave = devSaves().filter((c) => c.args.path === pathB).length;
       const nSet = window.__SL_CALLS.filter((c) => c.cmd === "bus_request" && c.args.topic === "develop.set" && c.args.payload.path === pathB).length;
       // What a slider release / double-click / section reset does.
       commitUndoSnapshot({ ...developState });
@@ -1803,7 +1842,7 @@
       saveDevelop();
       sendGesture();
       await wait(450);
-      ok("no develop_save for a photo whose edit has not loaded", forB("develop_save").length === nSave, JSON.stringify(forB("develop_save").slice(nSave)));
+      ok("no develop.edit.set for a photo whose edit has not loaded", devSaves().filter((c) => c.args.path === pathB).length === nSave, JSON.stringify(devSaves().filter((c) => c.args.path === pathB).slice(nSave)));
       ok("no develop.set for a photo whose edit has not loaded",
         window.__SL_CALLS.filter((c) => c.cmd === "bus_request" && c.args.topic === "develop.set" && c.args.payload.path === pathB).length === nSet);
       reply({ ...real, edit: { exposure: 0.7, crop_left: 0.2 } });
@@ -1813,8 +1852,8 @@
       developState.exposure = 0.9;
       saveDevelop();
       await wait(450);
-      ok("after the open replies, a change is saved", forB("develop_save").length === nSave + 1);
-      const saved = forB("develop_save").pop();
+      ok("after the open replies, a change is saved", devSaves().filter((c) => c.args.path === pathB).length === nSave + 1);
+      const saved = devSaves().filter((c) => c.args.path === pathB).pop();
       ok("...and keeps the crop", saved && saved.args.edit.crop_left === 0.2);
     } catch (e) {
       results.push({ name: "change during open (threw)", pass: false, detail: String((e && e.stack) || e) });
@@ -1855,7 +1894,7 @@
       ok("a change before the picture is ready is not rendered yet", calls("set_params").length === nParams, String(calls("set_params").length - nParams));
       saveDevelop();
       await wait(450);
-      const saved = calls("develop_save").filter((c) => c.args.path === P).pop();
+      const saved = devSaves().filter((c) => c.args.path === P).pop();
       ok("...but it is saved on top of the stored edit (the crop is kept)", !!saved && saved.args.edit.exposure === 0.9 && saved.args.edit.crop_left === 0.25,
         JSON.stringify(saved && saved.args.edit));
 
@@ -1972,17 +2011,12 @@
       const calls = (cmd) => window.__SL_CALLS.filter((c) => c.cmd === cmd);
       const real = CANNED_OPEN_REAL;
       const heldOpens = [];
-      const heldSaves = [];
       Object.defineProperty(CANNED, "open_image", {
         configurable: true,
         enumerable: true,
         get: () => new Promise((resolve) => heldOpens.push(resolve)),
       });
-      Object.defineProperty(CANNED, "develop_save", {
-        configurable: true,
-        enumerable: true,
-        get: () => new Promise((resolve) => heldSaves.push(resolve)),
-      });
+      holdSaves();
       const A = "E:/Photography/race-a.cr3";
       const B = "E:/Photography/race-b.cr3";
       window.__SL_PEEK = (a) => (a.path === A ? { exposure: 0.1 } : null); // A's OLD edit
@@ -1994,7 +2028,7 @@
       saveDevelop();
       const o2 = loadDevelopPhoto(B); // leaves A: its save goes out, and stays out
       await wait(40);
-      ok("leaving A sends its save", calls("develop_save").some((c) => c.args.path === A && c.args.edit.exposure === 0.9));
+      ok("leaving A sends its save", devSaves().some((c) => c.args.path === A && c.args.edit.exposure === 0.9));
       const nA = calls("develop_peek").filter((c) => c.args.path === A).length;
       prefetchEdits([A]); // what prefetchNeighbors does from B
       await wait(40);
@@ -2007,7 +2041,7 @@
         JSON.stringify([developState.exposure, developEditLoaded]));
       heldOpens[2]({ ...real, edit: { exposure: 0.9 } });
       window.__SL_PEEK = (a) => (a.path === A ? { exposure: 0.9 } : null); // the save lands: the store has the new edit
-      heldSaves.forEach((r) => r(null));
+      landSaves();
       await o3;
       ok("the open reply carries A's new edit", developState.exposure === 0.9, String(developState.exposure));
       await wait(20);
@@ -2019,7 +2053,7 @@
       results.push({ name: "step A-B-A during a save (threw)", pass: false, detail: String((e && e.stack) || e) });
     } finally {
       delete window.__SL_PEEK;
-      delete CANNED.develop_save;
+      delete window.__SL_BUS_SILENT["develop.edit.set"];
       Object.defineProperty(CANNED, "open_image", { configurable: true, enumerable: true, writable: true, value: CANNED_OPEN_REAL });
     }
 
@@ -2031,17 +2065,12 @@
     try {
       const calls = (cmd) => window.__SL_CALLS.filter((c) => c.cmd === cmd);
       const heldOpens = [];
-      const heldSaves = [];
       Object.defineProperty(CANNED, "open_image", {
         configurable: true,
         enumerable: true,
         get: () => new Promise((resolve) => heldOpens.push(resolve)),
       });
-      Object.defineProperty(CANNED, "develop_save", {
-        configurable: true,
-        enumerable: true,
-        get: () => new Promise((resolve) => heldSaves.push(resolve)),
-      });
+      holdSaves();
       const A = "E:/Photography/old-a.cr3";
       const B = "E:/Photography/old-b.cr3";
       let stored = { exposure: 0.1 }; // what the store says about A
@@ -2064,7 +2093,7 @@
         String(developState.exposure));
       const nParams = calls("set_params").length;
       stored = { exposure: 0.9 }; // the save lands
-      heldSaves.forEach((r) => r(null));
+      landSaves();
       await o3;
       ok("once the save has landed, A shows its new edit", developState.exposure === 0.9, String(developState.exposure));
       const rendered = calls("set_params").slice(nParams);
@@ -2075,7 +2104,7 @@
       results.push({ name: "old edit in the open reply (threw)", pass: false, detail: String((e && e.stack) || e) });
     } finally {
       delete window.__SL_PEEK;
-      delete CANNED.develop_save;
+      delete window.__SL_BUS_SILENT["develop.edit.set"];
       Object.defineProperty(CANNED, "open_image", { configurable: true, enumerable: true, writable: true, value: CANNED_OPEN_REAL });
     }
 
@@ -2349,7 +2378,7 @@
       Object.defineProperty(CANNED, "open_image", { configurable: true, enumerable: true, writable: true, value: CANNED_OPEN_REAL });
     const pathC = "E:/Photography/c-open-gap.cr3";
     const storedC = { exposure: 0.4, crop_left: 0.25 };
-    const savesFor = (path) => window.__SL_CALLS.filter((c) => c.cmd === "develop_save" && c.args.path === path);
+    const savesFor = (path) => devSaves().filter((c) => c.args.path === path);
     const setsFor = (path) =>
       window.__SL_CALLS.filter((c) => c.cmd === "bus_request" && c.args.topic === "develop.set" && c.args.payload.path === path);
 
@@ -3039,7 +3068,7 @@
       await timed;
       await new Promise((r) => setTimeout(r, 120));
       const mine = window.__SL_CALLS.slice(tn1);
-      const treq = mine.find((c) => c.cmd === "bus_request");
+      const treq = mine.find((c) => c.cmd === "bus_request" && c.args.topic === "test/echo");
       ok("a timed request carries initiated and sent stamps in unix seconds",
         !!treq && treq.args.initiatedAt > 1e9 && treq.args.sentAt >= treq.args.initiatedAt + 0.2, JSON.stringify(treq && treq.args));
       const rep = mine.find((c) => c.cmd === "timing_report");
@@ -3061,7 +3090,7 @@
       window.dispatchEvent(new KeyboardEvent("keydown", { key: "F24" }));
       await new Promise((r) => setTimeout(r, 40));
       await Bus.request("test/echo", { x: 4 });
-      const kreq = window.__SL_CALLS.slice(tn3).find((c) => c.cmd === "bus_request");
+      const kreq = window.__SL_CALLS.slice(tn3).find((c) => c.cmd === "bus_request" && c.args.topic === "test/echo");
       ok("a request right after a key press is initiated at the key press",
         !!kreq && kreq.args.initiatedAt >= keyAt && kreq.args.initiatedAt < keyAt + 0.03 && kreq.args.sentAt - kreq.args.initiatedAt >= 0.03,
         JSON.stringify(kreq && kreq.args) + " keyAt=" + keyAt);
@@ -3101,8 +3130,8 @@
       ok("...and the id is a UUID", /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(lateReq && lateReq.args.id), lateReq && lateReq.args.id);
       const n2 = window.__SL_CALLS.length;
       window.__SL_EMIT("bus://message", { topic: "test/silent/done", reply_to: lateReq.args.id, payload: null, origin: "backend" });
-      const logged = window.__SL_CALLS.slice(n2).find((c) => c.cmd === "log_ui");
-      ok("a reply after the give-up is logged", !!logged && /late reply/.test(logged.args.msg), JSON.stringify(logged && logged.args));
+      const logged = window.__SL_CALLS.slice(n2).find((c) => c.cmd === "bus_request" && c.args.topic === "ui.log.add");
+      ok("a reply after the give-up is logged", !!logged && /late reply/.test(logged.args.payload.msg), JSON.stringify(logged && logged.args));
       window.__SL_BUS_FAIL = {};
       window.__SL_BUS_SILENT = {};
     } catch (e) {

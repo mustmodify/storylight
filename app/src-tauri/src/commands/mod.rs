@@ -449,20 +449,24 @@ mod tests {
             let p = entry.unwrap().path();
             if p.extension().map_or(false, |e| e == "js") {
                 let text = std::fs::read_to_string(&p).unwrap();
-                let mut rest = text.as_str();
-                while let Some(i) = rest.find("Bus.request(") {
-                    rest = &rest[i + "Bus.request(".len()..];
-                    // A literal topic, or `cond ? "a" : "b"`: every string literal up to the payload.
-                    let head: String = rest.chars().take_while(|c| *c != '{' && *c != ')').collect();
-                    for lit in head.split('"').skip(1).step_by(2) {
-                        sent.push((p.file_name().unwrap().to_string_lossy().into_owned(), lit.to_string()));
+                for call in ["Bus.request(", "Bus.send("] {
+                    let mut rest = text.as_str();
+                    while let Some(i) = rest.find(call) {
+                        rest = &rest[i + call.len()..];
+                        // A literal topic, or `cond ? "a" : "b"`: every string literal up to the payload.
+                        let head: String = rest.chars().take_while(|c| *c != '{' && *c != ')').collect();
+                        for lit in head.split('"').skip(1).step_by(2) {
+                            sent.push((p.file_name().unwrap().to_string_lossy().into_owned(), lit.to_string()));
+                        }
                     }
                 }
             }
         }
         assert!(sent.len() >= 10, "the scan found the UI's requests: {sent:?}");
-        let orphans: Vec<_> = sent.iter().filter(|(_, t)| find(t).is_none()).collect();
-        assert!(orphans.is_empty(), "UI requests that are not commands: {orphans:?}");
+        // A request is a command, or one of the UI's own writes (`ui_writes`).
+        let orphans: Vec<_> =
+            sent.iter().filter(|(_, t)| find(t).is_none() && !crate::ui_writes::TOPICS.contains(&t.as_str())).collect();
+        assert!(orphans.is_empty(), "UI requests that are neither commands nor UI writes: {orphans:?}");
     }
 
     const TOOL_VERBS: &str = "set add remove open close toggle select undo redo reset list get run search render";

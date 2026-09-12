@@ -295,7 +295,7 @@ async function setKeyBinding(action, keys) {
   try {
     const existing = await invoke("keymap_get");
     const merged = { ...(existing ? JSON.parse(existing) : {}), ...overrides };
-    await invoke("keymap_set", { json: JSON.stringify(merged) });
+    await Bus.request("keymap.set", { json: JSON.stringify(merged) });
   } catch (e) {
     slog(`keymap save failed: ${e}`, "error");
   }
@@ -465,7 +465,7 @@ let restoredLocation = false;
 
 function rememberLocation() {
   const path = openCollection && openCollection.path;
-  invoke("ui_location_set", { json: JSON.stringify(path ? { path } : {}) }).catch(() => {});
+  Bus.send("ui.location.set", { json: JSON.stringify(path ? { path } : {}) });
 }
 
 async function restoreLocationOnce() {
@@ -935,7 +935,7 @@ async function enterCollection(c, focusFrame) {
   // Still looking at this collection? Replies can arrive after the user has
   // moved on; they still finish their work, but only paint while this is true.
   const here = () => gen === scanGen && openCollection && openCollection.path === c.path;
-  invoke("record_recent_collection", { path: c.path }).catch(() => {});
+  Bus.send("recent.collection.add", { path: c.path });
   showKnownOrProgress();
   loadChildStrip(c);
 
@@ -3675,7 +3675,7 @@ let developContext = null;
 
 async function openInDevelop(path, grouping) {
   slog(`develop open: ${path.split(/[\\/]/).pop()}`);
-  invoke("record_recent_photo", { path }).catch(() => {});
+  Bus.send("recent.photo.add", { path });
   if (grouping) {
     developContext = {
       collection: openCollection,
@@ -3888,7 +3888,7 @@ async function stepDevelop(delta) {
   if (next < 0 || next >= developContext.frames.length) return;
   developContext.index = next;
   const frame = developContext.frames[next];
-  invoke("record_recent_photo", { path: frame.path }).catch(() => {});
+  Bus.send("recent.photo.add", { path: frame.path });
   renderDevelopNav();
   await loadDevelopPhoto(frame.path);
 }
@@ -3910,7 +3910,7 @@ function stepDevelopHeld(delta) {
     if (!developContext) return;
     const frame = developContext.frames[developContext.index];
     if (!frame || frame.path === currentDevelopPath) return;
-    invoke("record_recent_photo", { path: frame.path }).catch(() => {});
+    Bus.send("recent.photo.add", { path: frame.path });
     loadDevelopPhoto(frame.path);
   }, HELD_STEP_MS);
 }

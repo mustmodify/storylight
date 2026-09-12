@@ -305,7 +305,7 @@ works here (individual frames) and on the collection grid (whole stacks, the
 same selection the merge bar and drag-to-merge use) — wired once via
 `document`-level delegation since both grids get replaced wholesale on every
 render. Bindings live in a `KEYMAP` table in `library.js`, persisted to the
-catalog (`keymap_get`/`keymap_set`) though there's no settings UI to drive it
+catalog (`keymap_get` and the `keymap.set` request) though there's no settings UI to drive it
 yet — see @TODO.md. Esc / Back / the crumb / the mouse's side button return to
 the collection (the last one needs a native `WM_XBUTTONUP` forward from
 Develop's viewport — see `viewport_wndproc` — since that view's photo area

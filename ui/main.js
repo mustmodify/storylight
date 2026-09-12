@@ -10,7 +10,7 @@ async function askUser(message, { title = "Storylight", kind = "warning", okLabe
   try {
     return (await window.__TAURI__.dialog.confirm(message, { title, kind, okLabel, cancelLabel })) === true;
   } catch (e) {
-    invoke("log_ui", { level: "error", msg: `askUser failed, answering no: ${e}` }).catch(() => {});
+    Bus.send("ui.log.add", { level: "error", msg: `askUser failed, answering no: ${e}` });
     return false;
   }
 }
@@ -19,7 +19,7 @@ async function askUser(message, { title = "Storylight", kind = "warning", okLabe
 // `if (!confirm(..)) return` went ahead without asking) that then rejects.
 // Anything still calling it gets a logged "no"; use askUser.
 window.confirm = (message) => {
-  invoke("log_ui", { level: "error", msg: `window.confirm called (answering no; use askUser): ${String(message).slice(0, 80)}` }).catch(() => {});
+  Bus.send("ui.log.add", { level: "error", msg: `window.confirm called (answering no; use askUser): ${String(message).slice(0, 80)}` });
   return false;
 };
 
@@ -147,7 +147,7 @@ document.addEventListener(
 // them under the `ui` bucket. Fire-and-forget: logging must never block or throw
 // into the UI. Keep calls to real user actions — never per-pointer-move.
 function slog(msg, level = "info") {
-  try { invoke("log_ui", { level, msg }); } catch (_) {}
+  try { Bus.send("ui.log.add", { level, msg }); } catch (_) {}
   if (level === "error") console.error(msg);
   else if (level === "warn") console.warn(msg);
 }
@@ -825,13 +825,22 @@ Has this collection moved? Choose its new folder to relink it.`,
   }
 
   const destEl = root.querySelector('[data-role="dest"]');
-  if (destEl) {
-    invoke("ingest_destination", { name: g.name || "", start: g.start })
-      .then((d) => {
-        destEl.textContent = g.name ? `→ ${d}` : "Name this event to choose its folder";
-      })
-      .catch(() => {});
-  }
+  if (destEl) askDestination(g, destEl);
+}
+
+// The latest ingest_destination question per event (by group key). The command
+// is async, so two answers for one event can arrive in either order; only the
+// answer to the latest question is shown.
+const destinationAsked = new Map();
+function askDestination(g, destEl) {
+  const n = (destinationAsked.get(g.key) || 0) + 1;
+  destinationAsked.set(g.key, n);
+  return invoke("ingest_destination", { name: g.name || "", start: g.start })
+    .then((d) => {
+      if (destinationAsked.get(g.key) !== n) return; // a newer answer is on its way
+      destEl.textContent = g.name ? `→ ${d}` : "Name this event to choose its folder";
+    })
+    .catch(() => {});
 }
 
 function beginRename(g, root) {
@@ -845,7 +854,7 @@ function beginRename(g, root) {
   input.select();
   const commit = async (save) => {
     if (save) {
-      await invoke("ingest_set_name", { key: g.key, name: input.value });
+      await Bus.request("ingest.name.set", { key: g.key, name: input.value });
       g.name = input.value.trim() || null;
     }
     render();
@@ -1389,7 +1398,7 @@ $("settings-save").onclick = async () => {
     verify_after_copy: $("verify").checked,
     store_lightroom_sidecars: $("xmp-sidecars").checked,
   };
-  await invoke("ingest_save_settings", { settings });
+  await Bus.request("ingest.settings.set", { settings });
   if (devSettings) {
     try {
       paintDevSettings(await invoke("dev_settings_save", { settings: devSettingsFromForm() }));

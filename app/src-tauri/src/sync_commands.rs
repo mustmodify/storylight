@@ -25,20 +25,6 @@ const ALLOWED: &[(&str, &str)] = &[
     ("quit_app", "asks the app to exit"),
     ("build_info", "returns constants"),
     ("ui_screen_report", "stores a string in memory"),
-    // A read whose replies must arrive in order: renaming an event re-asks for
-    // the same row's folder, and async, an older reply could land last and
-    // show the old folder. TODO #166(d): a per-row stale guard, then async.
-    ("ingest_destination", "same-row replies must stay in order: TODO #166(d)"),
-    // Writes whose order matters (the last edit must win); they need a
-    // sequenced queue before going async. TODO #166(d).
-    ("develop_save", "catalog write, order matters: TODO #166(d)"),
-    ("ingest_save_settings", "catalog write, order matters: TODO #166(d)"),
-    ("ingest_set_name", "catalog write, order matters: TODO #166(d)"),
-    ("record_recent_collection", "catalog write, order matters: TODO #166(d)"),
-    ("record_recent_photo", "catalog write, order matters: TODO #166(d)"),
-    ("keymap_set", "catalog write, order matters: TODO #166(d)"),
-    ("ui_location_set", "catalog write, order matters: TODO #166(d)"),
-    ("log_ui", "appends one line to the log, in order: TODO #166(d)"),
 ];
 
 /// Every `#[tauri::command]` / `#[tauri::command(...)]` that is a plain `fn`
