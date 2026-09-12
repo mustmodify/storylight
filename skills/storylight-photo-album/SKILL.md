@@ -16,7 +16,7 @@ overwritten on the next setup, so don't edit it here - edit
 
 Storylight IS the image pipeline. Do not decode raws, extract embedded JPEGs,
 fix orientation or build montages yourself (no Pillow, no ImageMagick, no
-exiftool) - `render_frames` and `get_sheet` exist so you never touch raw decode
+exiftool) - `frame_render` and `sheet_get` exist so you never touch raw decode
 or orientation by hand. What they give you is the camera's own rendition of each
 frame, not the user's Develop edits (see Render). The `storylight` skill
 describes every tool.
@@ -24,38 +24,38 @@ describes every tool.
 - **Not catalogued yet?** Import it into Storylight first - that is what it is
   for. There is no MCP import tool: ask the user to add the folder (Library ->
   "+ Add collection", or Import from a card) and open it once, so the
-  grouping, EXIF and analysis passes run. Then `list_collections`.
+  grouping, EXIF and analysis passes run. Then `collection_list`.
 - **Storylight not running?** Every tool says so. Ask the user to open it.
 
 Workflow:
 
-1. `list_collections` -> the `collection_id`.
-2. **Survey** without opening files: `get_sheet` with `collection_id` and a
-   `stride` (every Nth frame) - or `list_catalog_sheets` then `get_sheet` per
-   `stack_id` to see the shoot pile by pile. `list_frames` enumerates
+1. `collection_list` -> the `collection_id`.
+2. **Survey** without opening files: `sheet_get` with `collection_id` and a
+   `stride` (every Nth frame) - or `sheet_list` then `sheet_get` per
+   `stack_id` to see the shoot pile by pile. `frame_list` enumerates
    filenames, flags and tags cheaply; `flag:"pick"` shows what the user already
    chose.
-3. **Cull.** One frame per burst: `rank_stack` orders a pile best-first and
-   marks a winner. `get_frame_metrics` checks a specific frame before you keep
+3. **Cull.** One frame per burst: `stack_rank_get` orders a pile best-first and
+   marks a winner. `frame_metrics_get` checks a specific frame before you keep
    it. Respect the user's own picks and rejects over your ranking.
-4. **Confirm the selection** with the user (show it as a `get_sheet` of the
-   chosen `filenames`). Don't flag frames in their catalog (`update_frame`)
+4. **Confirm the selection** with the user (show it as a `sheet_get` of the
+   chosen `filenames`). Don't flag frames in their catalog (`photo_flag_set`)
    unless they ask.
-5. **Render**: `render_frames` with the chosen `filenames`, `out_dir` = the
+5. **Render**: `frame_render` with the chosen `filenames`, `out_dir` = the
    album's `images/` folder, `long_edge` 2048 (the default), and - after
-   checking the spread with `get_frame_metrics` - a `min_score` so a soft
+   checking the spread with `frame_metrics_get` - a `min_score` so a soft
    frame cannot slip into the album unnoticed. **Read the histogram first:**
    the sharpness score is calibrated on detailed subjects, and fog, haze, sky
    and other low-texture scenes read as "soft" (a hazy sunset shoot graded
    7 of 8 frames F). If most of a good-looking set grades D/F, the score is
    misreading the scene - skip `min_score` and look at the frames yourself
-   (`get_sheet` with their filenames). Otherwise ~2.0 (a C) is a sensible bar. It reports
+   (`sheet_get` with their filenames). Otherwise ~2.0 (a C) is a sensible bar. It reports
    what it skipped and why; tell the user rather than silently dropping a frame
    they asked for. A frame whose source is smaller than `long_edge` is never
    enlarged: it is written at its own size and the reply names it with that
    size, so say so to the user rather than presenting it as 2048 px.
 
-   **`render_frames` exports the camera's own rendition** of each frame (the
+   **`frame_render` exports the camera's own rendition** of each frame (the
    preview JPEG embedded in the raw file, or the file itself for a JPEG, PNG or
    TIFF). It **ignores the user's Develop edits** (for example exposure, white
    balance, noise reduction, their own rotation or straightening) **and their
@@ -66,7 +66,7 @@ Workflow:
    that line, tell the user which ones and that they were exported unedited and
    uncropped, and let them decide before anything is published. The line reads
    each photo's edit as it is now, so a photo whose edits were all undone or
-   reset is not named. `list_history` with `collection_id` and `filename` gives
+   reset is not named. `history_list` with `collection_id` and `filename` gives
    one named photo's Develop history (its slider and crop gestures). An export
    that applies the edits is not built yet.
 

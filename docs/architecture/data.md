@@ -94,7 +94,7 @@ catalog ─┬─ collection (a folder on disk = one imported shoot)
 
   `position` NULL means never placed: shown after the placed elements, by
   capture time (so plain capture order until the user reorders). The user's
-  drag sends a collection's whole new order (`pile/order`), which places every
+  drag sends a collection's whole new order (`pile.order.set`), which places every
   pile and loose photo in it. Triggers keep the
   tree whole: a new pile gets an entry under its collection, a deleted pile's
   photos become loose, a deleted photo or collection takes its entries with it.
@@ -155,10 +155,13 @@ develop edit to each photo failed (`NOT NULL constraint failed`) and was silentl
 dropped; SQLite can't ALTER a column default, hence a table rebuild. **v10** adds
 `photos.camera_model` + `photos.exif`; **v11** adds `photos.stats` — the analysis
 blobs above, both non-content. **v12** adds `photos.width`/`height` (see the
-`photos` note above). Current schema version is **13** (`CURRENT_VERSION` in
-@crates/catalog/src/schema.rs); a new migration is **v14+**. v13 added the undo
+`photos` note above). Current schema version is **15** (`CURRENT_VERSION` in
+@crates/catalog/src/schema.rs); a new migration is **v16+**. v13 added the undo
 `history` table and `last_change` (per photo and field, the id of the last
-message that changed it) — see @docs/design/messaging.md.
+message that changed it); **v15** recreated `history` to hold each change as an
+`Op` and its inverse (`op`, `inverse`, `prev`, and `effects_undo`/`effects_redo`
+for after-commit effects, empty so far), with no migration of old rows — see
+@docs/design/messaging.md.
 
 **Why triggers and not the call sites** (decided 2026-08-09, don't re-litigate):
 Rails stamps timestamps in code because ActiveRecord is a single door every

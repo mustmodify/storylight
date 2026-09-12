@@ -150,7 +150,7 @@ fn it_answers_the_handshake_and_lists_the_dev_tools_with_no_app_and_no_catalog()
     for t in list["result"]["tools"].as_array().unwrap() {
         assert!(t["inputSchema"].is_object() && t["description"].as_str().is_some_and(|d| !d.is_empty()), "{t}");
     }
-    let unknown = s.rpc("tools/call", json!({"name": "list_collections", "arguments": {}}));
+    let unknown = s.rpc("tools/call", json!({"name": "collection_list", "arguments": {}}));
     assert_eq!(unknown["error"]["code"], json!(-32602), "an app tool is not this server's: {unknown}");
 }
 

@@ -1602,10 +1602,10 @@ let saveTimer = null;
 /// Opening a photo puts the sliders at defaults until open_image replies with
 /// its edit; a save or history entry made in that gap would store "defaults +
 /// that one change" as the photo's whole edit, wiping its crop and white
-/// balance (audit DEV-1). While false, no develop_save and no develop/set is
+/// balance (audit DEV-1). While false, no develop_save and no develop.set is
 /// made for the photo, and undo/redo are refused.
 let developEditLoaded = false;
-/// A change to the photo that arrived (develop/changed) before its edit loaded.
+/// A change to the photo that arrived (develop.changed) before its edit loaded.
 /// It is newer than what the open reply read, so it wins over the reply's edit.
 let pendingDevelopEdit = null;
 
@@ -1711,8 +1711,8 @@ function prefetchEdits(paths) {
 }
 
 if (window.Bus) {
-  window.Bus.on("develop/saved", (p) => p && p.path && dropPeek(p.path));
-  window.Bus.on("develop/changed", (p) => p && p.path && dropPeek(p.path));
+  window.Bus.on("develop.saved", (p) => p && p.path && dropPeek(p.path));
+  window.Bus.on("develop.changed", (p) => p && p.path && dropPeek(p.path));
 }
 
 /// The stored edit was read before the picture was: put it on the panel.
@@ -1852,17 +1852,17 @@ function applyDevelop(edit) {
 // One history per photo, kept in the catalog across restarts (JW, 2026-08-23;
 // this was TODO #81). Every gesture already calls commitUndoSnapshot(before) —
 // a slider drag at its end, a click or Reset just before it changes the state.
-// Once that gesture's synchronous change has run, a develop/set request carries
+// Once that gesture's synchronous change has run, a develop.set request carries
 // the before and after state to the Develop receiver, which saves it and
-// records only the settings that gesture changed. Ctrl+Z is a history/undo
-// request for this photo; the result comes back as a develop/changed fact.
+// records only the settings that gesture changed. Ctrl+Z is a history.undo
+// request for this photo; the result comes back as a develop.changed fact.
 
 let dragUndoSnapshot = null; // captured at drag-start, committed at drag-end
 let historyPath = null; // the photo whose gesture is being recorded
 let gestureBefore = null; // the state before the gesture not yet sent
 let gestureTimer = null;
 
-/// Send the pending gesture, if any, as a develop/set request — now. The after
+/// Send the pending gesture, if any, as a develop.set request — now. The after
 /// state is the state as it stands, so this must run before anything replaces
 /// developState with another photo's.
 function sendGesture() {
@@ -1874,7 +1874,7 @@ function sendGesture() {
   }
   const payload = { path: historyPath, before: gestureBefore, after: { ...developState }, actor: "user" };
   gestureBefore = null;
-  trackWrite(historyPath, Bus.request("develop/set", payload)).catch((e) => slog(`develop history failed: ${e}`, "warn"));
+  trackWrite(historyPath, Bus.request("develop.set", payload)).catch((e) => slog(`develop history failed: ${e}`, "warn"));
 }
 
 /// Called from resetDevelop when a photo opens: the outgoing photo's pending
@@ -1903,7 +1903,7 @@ async function stepDevelopHistory(redo) {
   flushDevelopSave(); // so the catalog holds exactly what is on screen
   const verb = redo ? "redo" : "undo";
   try {
-    const r = await Bus.request(redo ? "history/redo" : "history/undo", { image: currentDevelopPath, actor: "user" });
+    const r = await Bus.request(redo ? "history.redo" : "history.undo", { image: currentDevelopPath, actor: "user" });
     if (r.status === "applied") slog(`${verb}: ${r.label}`);
     else if (r.status === "conflict") slog(`can't ${verb} "${r.label}": changed since, so it was dropped`, "warn");
     else slog(`nothing to ${verb} on this photo`);
@@ -1924,7 +1924,7 @@ function redoDevelop() {
 // photo's whole edit: show it and render it. It is already saved.
 const sameDevPath = (a, b) =>
   String(a || "").replace(/\\/g, "/").toLowerCase() === String(b || "").replace(/\\/g, "/").toLowerCase();
-if (window.Bus) window.Bus.on("develop/changed", (p) => {
+if (window.Bus) window.Bus.on("develop.changed", (p) => {
   if (!p || !p.edit || !sameDevPath(p.path, currentDevelopPath)) return;
   if (!developEditLoaded) {
     pendingDevelopEdit = p.edit; // applied when the open replies

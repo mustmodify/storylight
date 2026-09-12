@@ -328,7 +328,7 @@ as the seam, ahead of the in-memory map. The rule:
 `SeqId::or_new(None)` — so every mutation is attributable to a sequence even when
 it started standalone. A chain **root** mints; each **link** threads the id it
 was given. First carriers (2026-08-22): the flag write (`Catalog::set_flag` /
-`CatalogTx::set_flag` take an `Actor` + `SeqId`, and the `flag/set` bus event
+`CatalogTx::set_flag` take an `Actor` + `SeqId`, and the `photo.flag.set` bus event
 names both) and the MCP `update_frame` tool (mints per call, or reuses a
 `sequence_id` the caller passes to chain writes onto one sequence). The id is
 **not persisted** — same reason as the map: it correlates a live fan-out, it does

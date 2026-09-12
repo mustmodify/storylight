@@ -287,16 +287,16 @@ pause pipe was a stopgap for.
   20 % step) and `task/{done,error}`, and the library actions
   publish their completion. **These are announcements after a direct call, not
   messaging** — the action itself is still a Tauri command that does the work.
-  The exception, since 2026-08-23, is flags: `flag/set` is a *request* handled
-  by one receiver, which publishes the `flag/changed` fact and records undo
+  The exception, since 2026-08-23, is flags: `photo.flag.set` is a *request* handled
+  by one receiver, which publishes the `photo.flag.changed` fact and records undo
   (@docs/design/messaging.md); the rest move the same way. The announcements:
   `pile/updated`, `pile/named`,
-  `pile/merged`, `pile/split`, `pile/created`, `pile/dissolved`, `pile/reset`,
-  `collection/cover`, `file/recycled`, and `develop/saved`. (`attention/set` goes
+  `pile/merged`, `pile/split`, `pile/created`, `pile/dissolved`, `pile.reset`,
+  `collection.cover.changed`, `file/recycled`, and `develop.saved`. (`attention/set` goes
   the other way: the UI's broadcast of where it is, for the wanted list's
   decodes, no reply; the latest supersedes.) All milestone
   transitions — one message per user gesture (a whole rubber-band flag is one
-  `flag/set`), never per-frame; the ~12 fps progress firehose stays on its own
+  `photo.flag.set`), never per-frame; the ~12 fps progress firehose stays on its own
   dedicated `library://scan-progress` event. Topics are `/`-delimited and
   hierarchical; a subscriber takes a family by prefix (`scan/`) or one topic
   exactly.

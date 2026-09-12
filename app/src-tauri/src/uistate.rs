@@ -1,6 +1,6 @@
 //! The live "what screen is the user on" state, kept by the running app and read
 //! by the **in-process** MCP server (app/src-tauri/src/mcp.rs). The webview
-//! reports it via a Tauri command; the MCP `current_screen_type` tool reads this
+//! reports it via a Tauri command; the MCP `screen_get` tool reads this
 //! cell directly.
 //!
 //! It used to be served to a separate `storylight.exe --mcp` process over a
