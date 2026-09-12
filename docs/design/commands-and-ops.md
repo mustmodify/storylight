@@ -1,6 +1,6 @@
 # Commands and Ops: one list of actions, one vocabulary of changes, undo by inverse
 
-**Status:** v1.7 (2026-09-05; v1.6 plus the CONTRIBUTING rules, §7), planner, for the
+**Status:** v1.10 (2026-09-06; v1.9 with rank as a property: stack_rank_get; verbs search and render), planner, for the
 Code Reviewer and then a builder. JW decided to do this on 2026-09-05 ("love it. Let's do it") after the LightCraft
 comparison (@docs/design/lightcraft-comparison.md §12). Whatever UI comes
 later (a palette, a menu) reads the registry as it is; nothing here is
@@ -229,12 +229,13 @@ reads as namespaces to an agent. Verb-first (our MCP `update_pile`,
 `create_pile`) scatters them.
 
 The verb list is fixed and grows only by editing it: **`set add remove open
-close toggle select undo redo reset list get run`**. No `rename`, `clear`,
+close toggle select undo redo reset list get run search render`**
+(the last two added 2026-09-06 for the query tools, §3.4). No `rename`, `clear`,
 `move`, `pin`: those are `.set` on a property. No two-word verbs
 (`holdView` → `view.hold`), no camelCase, no plurals.
 
 Enforced by a test: every `COMMANDS` id matches
-`^[a-z]+(\.[a-z]+)*\.(set|add|remove|open|close|toggle|select|undo|redo|reset|list|get|run)$`;
+`^[a-z]+(\.[a-z]+)*\.(set|add|remove|open|close|toggle|select|undo|redo|reset|list|get|run|search|render)$`;
 exceptions live in one `NAMING_EXCEPTIONS` allowlist with a comment each,
 capped at 2 entries (the 2%). None are expected today.
 
@@ -348,24 +349,58 @@ kind this needs; they arrive with WP4, not here.
 
 ### 3.4 MCP from the registry
 
-`mcp.rs::tools()` = the hand-written `tools.json` (queries, dev tools, kept)
-**plus two generic tools**: `command_list` (every `mcp: true` command: id,
-label, keys, schema, and `enabled` with its reason for the selection passed
-in) and `command_run {id, params}`. The existing mutation tools
-`update_frame`, `create_pile`, `update_pile`, `delete_pile`, `undo`, `redo`
-keep their names (the skill docs cite them); each one's implementation is a
-call to its command (`update_frame` → `commands::execute("photo.flag.set",
-…)`), and its `tools.json` entry names that command so the schema is read
-from the spec: one schema per command. The `match name` in `mcp.rs` loses its
-mutation arms; the named tools and `command_run` both go through
-`commands::execute`.
+`mcp.rs::tools()` = the hand-written `tools.json` (the query and dev tools,
+which are not commands) **plus one generated tool per `mcp: true` command**,
+named from the id, noun-first, `.` → `_`: `photo_flag_set`, `pile_set`,
+`pile_name_set`, `pile_order_set`, `pile_cover_set`, `pile_reset`,
+`develop_set`, `history_undo`, `history_redo`; schema = the spec's,
+description = the label. **The verb_noun mutation tools `update_frame`,
+`create_pile`, `update_pile`, `delete_pile`, `undo`, `redo` are retired in
+the same change** (JW, 2026-09-06: keeping them because "the docs cite them"
+is "pretty weak grounds"; the naming rule is noun-first everywhere, as
+#525's dev-tool rename just applied), and the skill docs and tests that
+cite them are updated in that change. Two generic tools beside them:
+`command_list` (every command: id, label, keys, schema, and `enabled` with
+its reason for the selection passed in) and `command_run {id, params}`.
+The `match name` in `mcp.rs` loses its mutation arms; generated tools and
+`command_run` both go through `commands::execute`.
 
-**Not now**: one generated tool per command (`photo_flag_set`). It would
-double the list beside the named tools (Q4); if the named tools are ever
-dropped, generation replaces them in that change.
+**The query tools are renamed to the same shape in the same change** (JW,
+2026-09-06: "also change frames_list. Might as well be consistent. I'm open
+to exceptions on a case by case basis but let's stick with the convention
+unless it's messy"), matching #525's dev-tool names (`todo_list`,
+`claim_add`): singular noun, verb last. They stay hand-written query tools,
+not registry rows (nothing needs them there yet).
 
-A test pins that every spec's schema is valid JSON Schema, that every
-`"command"` in `tools.json` names a registry id, and that every
+| Today | New |
+|---|---|
+| `list_frames` | `frame_list` |
+| `list_collections` | `collection_list` |
+| `list_catalog_sheets` | `sheet_list` |
+| `list_capture_times` | `capture_time_list` |
+| `list_history` | `history_list` |
+| `get_sheet` | `sheet_get` |
+| `get_crop` | `crop_get` |
+| `get_frame_metrics` | `frame_metrics_get` |
+| `get_frame_analysis` | `frame_analysis_get` |
+| `current_screen_type` | `screen_get` |
+| `search_by_tag` | `photo_search` |
+| `rank_stack` | `stack_rank_get` |
+| `render_frames` | `frame_render` |
+
+`search` and `render` are verbs the §3.3a list lacked (you search photos,
+you render frames); **they join the verb list** rather than being
+exceptions, and will recur (`collection_search`). `rank` does not: a stack
+*has* a rank, so it is a property and the tool reads it — `stack_rank_get`,
+noun-property-verb like `pile.cover.set` (JW, 2026-09-06: "rank sounds like
+a sub-resource"). The exception list stays empty.
+The skill docs, `docs/building-mcp-tools.md`, the ui-smoke/MCP tests and
+`mcp.rs`'s `match name` are updated together; no old name survives as an
+alias.
+
+A test pins that every spec's schema is valid JSON Schema, that no
+`tools.json` entry names a retired verb_noun mutation tool, that every
+generated tool name is its command's id with `.` → `_`, and that every
 `Bus.request("…")` topic the UI sends is a registry id (replacing
 ui-smoke's "every request topic has a receiver" check with "… is a
 command").
@@ -504,7 +539,8 @@ for builders: `assert_eq!(history_len_after, before, "not an undo step")`.
 | `app/src-tauri/src/mutations/history.rs` | the generic `step`; `handle` unchanged in shape |
 | `app/src-tauri/src/mutations/mod.rs` | `init` registers one receiver per `COMMANDS` row |
 | `app/src-tauri/src/mcp.rs` | tools = `tools.json` + generated; mutation arms → `commands::execute`; `command_list`, `command_run` |
-| `crates/mcp-proxy/tools.json` | the named mutation tools (name, description) gain `"command": "photo.flag.set"` naming the command they call; schemas move to the specs |
+| `crates/mcp-proxy/tools.json` | the verb_noun mutation tools are removed; the query/dev tools stay; generated command tools are appended at runtime from the specs |
+| `docs/` skill and MCP docs citing `update_frame`, `create_pile`, `update_pile`, `delete_pile`, `undo`, `redo` | updated to the generated names in the same change |
 | `ui/library.js` | `KEYMAP` seeded from `command_list`; `KEYMAP_LABELS` removed |
 | `docs/design/messaging.md` | §"A mutation, end to end" rewritten around `execute`; §Undo gains "apply returns the inverse; state check by re-deriving"; new rule: the UI never awaits a request, MCP and tests do (§3.5b) |
 | `CONTRIBUTING.md` | §6b item 2/3 corrected, new §6c Commands and Ops (§7 of this plan; goes to the Code Reviewer as a diff with Phase B) |
@@ -528,7 +564,7 @@ for builders: `assert_eq!(history_len_after, before, "not an undo step")`.
 9. `ids_follow_the_naming_rule_are_unique_and_every_ui_request_topic_is_a_command` (reads `ui/*.js` for `Bus.request("…")` like ui-smoke's receiver check does).
 10. `execute_records_one_history_entry_per_call_and_none_for_a_no_op`.
 11. `enabled_reason_is_returned_without_running` (a disabled command returns the reason and no Ops).
-12. `spec_schemas_are_valid_and_every_tools_json_command_names_a_registry_id`.
+12. `spec_schemas_are_valid_generated_tool_names_follow_the_ids_and_no_retired_tool_name_remains`.
 13. `an_untouched_pile_undo_round_trips_after_a_reload_with_no_false_conflict` (same_effect, §3.1).
 14. `undo_effects_run_after_commit_and_a_failed_effect_is_reported` (a fake `DeleteOwnFile` on a missing path: the row is gone, the reply carries the error).
 15. `compiled_in_keymap_defaults_equal_the_registry`.
@@ -636,11 +672,12 @@ not what was asked.
   in the same change; no alias layer.
 - **Q2.** `pile/reset` stays undoable as today (kept piles come back; the
   re-clustered drafts do not)? [yes, unchanged]
-- **Q3.** For `enabled` ("why is this greyed out"), the caller sends the
-  selection with each query, or Rust keeps a mirror of the UI's selection?
-  [caller sends it; no shared mutable UI state in Rust until a menu bar
-  needs it]
-- **Q4.** MCP tool names: keep `update_frame` & co. under their names, add
-  `command_list`/`command_run`, generated `flag_set`-style names too? [keep
-  the named tools + the generic two; skip the generated per-command names
-  while the named tools exist, so the list doesn't double]
+- **Q3.** Decided (JW, 2026-09-06: "the first"): for `enabled`, the caller
+  sends the selection with each query; Rust keeps no mirror of the UI's
+  selection. Revisit only if a native menu bar needs to grey items out on
+  its own.
+- **Q4.** Decided (JW, 2026-09-06): MCP mutation tools are generated from
+  the command ids, noun-first (`photo_flag_set`); the verb_noun names
+  (`update_frame`, `create_pile`, `update_pile`, `delete_pile`, `undo`,
+  `redo`) are retired in the same change and the skill docs updated. No
+  doubling, since the old names go rather than coexist.
