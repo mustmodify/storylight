@@ -110,8 +110,12 @@ HEAD under `.git/worktrees/<name>` and the branch in the main `.git`), so a comm
 re-stamps the next build. `+dirty` is as of the last run of that script, so an edit
 to another crate between builds is not seen until this crate rebuilds. Claude desktop is a
 packaged app: its sessions read `%LOCALAPPDATA%` through a private copy under
-`%LOCALAPPDATA%\Packages\Claude_<id>\LocalCache\Local\`, so the installer has to update
-that copy too for a session to see a new build (not done; JW has not asked).
+`%LOCALAPPDATA%\Packages\Claude_<id>\LocalCache\Local\`, so a new build has to reach that
+copy too for a session to see it. `scripts/install-dev-mcp.ps1` updates each such copy that
+already exists (`Packages\Claude_*\LocalCache\Local\Storylightin`; it creates none),
+each on its own: one in use is left as it was and reported, the others are still installed,
+and the exit code is 2. Sessions hold the exe open, so run it again after they end.
+`scripts/test-install-dev-mcp.ps1` checks this against a throwaway folder (#570).
 **Why a copy, not a stop-list entry:** stopping the server before a build would take the tools
 away from every session for the length of the build, which is the failure this exists to remove;
 and a worktree's own `target/` is the wrong source for a path shared by all sessions. The cost is
