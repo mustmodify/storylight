@@ -302,8 +302,8 @@ CREATE TABLE IF NOT EXISTS schema_claims (
 );
 CREATE UNIQUE INDEX IF NOT EXISTS schema_claims_live ON schema_claims(number) WHERE state IN ('claimed','landed');
 -- Command timing (docs/design/command-timing.md): one row per request, one per
--- span, every stamp unix seconds with fractions. Gaps and durations are worked
--- out when read, never stored.
+-- event (a name and its stamp, unix seconds with fractions). Spans and hops are
+-- pairs of events, worked out when read, never stored.
 CREATE TABLE IF NOT EXISTS commands (
     id           TEXT PRIMARY KEY,
     command      TEXT NOT NULL,
@@ -313,12 +313,10 @@ CREATE TABLE IF NOT EXISTS commands (
     size         INTEGER
 );
 CREATE TABLE IF NOT EXISTS stamps (
-    id         TEXT NOT NULL REFERENCES commands(id),
-    span       TEXT NOT NULL,
-    seq        INTEGER NOT NULL,
-    started_at REAL,
-    ended_at   REAL,
-    PRIMARY KEY (id, span)
+    id    TEXT NOT NULL REFERENCES commands(id),
+    event TEXT NOT NULL,
+    at    REAL NOT NULL,
+    PRIMARY KEY (id, event)
 );
 CREATE INDEX IF NOT EXISTS commands_by_command ON commands(command, initiated_at);
 ";
@@ -370,18 +368,14 @@ fn upgrade_leases(conn: &Connection) -> Result<(), String> {
 
 // ------------------------------------------------------------------ timings
 
-/// One span of a request, as stored. `seq` is its place in the order of
-/// `send, receive, writer_wait, apply, readback, reply, ui_sync, ui_paint`, so
-/// the hop between two spans pairs up by `seq`.
+/// One event of a request, as stored: its name and its stamp.
 #[derive(Debug, Clone, PartialEq)]
 pub struct StampRow {
-    pub span: String,
-    pub seq: i64,
-    pub started_at: Option<f64>,
-    pub ended_at: Option<f64>,
+    pub event: String,
+    pub at: f64,
 }
 
-/// One request and its spans, as the collector hands them over.
+/// One request and its events, as the collector hands them over.
 #[derive(Debug, Clone, PartialEq)]
 pub struct CommandRow {
     pub id: String,
@@ -410,8 +404,8 @@ pub fn write_timings(db: &Path, rows: &[CommandRow]) -> Result<(), String> {
         .map_err(|e| e.to_string())?;
         for st in &r.stamps {
             tx.execute(
-                "INSERT INTO stamps(id, span, seq, started_at, ended_at) VALUES (?1,?2,?3,?4,?5)",
-                rusqlite::params![r.id, st.span, st.seq, st.started_at, st.ended_at],
+                "INSERT OR REPLACE INTO stamps(id, event, at) VALUES (?1,?2,?3)",
+                rusqlite::params![r.id, st.event, st.at],
             )
             .map_err(|e| e.to_string())?;
         }
@@ -419,7 +413,7 @@ pub fn write_timings(db: &Path, rows: &[CommandRow]) -> Result<(), String> {
     tx.commit().map_err(|e| e.to_string())
 }
 
-/// Delete requests initiated before `before` (unix seconds) with their spans.
+/// Delete requests initiated before `before` (unix seconds) with their events.
 /// Returns how many requests went.
 pub fn purge_timings(db: &Path, before: f64) -> Result<usize, String> {
     let mut conn = open(db)?;
@@ -3100,7 +3094,7 @@ mod tests {
     }
 
     fn timing_row(id: &str, command: &str, at: f64) -> CommandRow {
-        let st = |span: &str, seq, a: f64, b: f64| StampRow { span: span.into(), seq, started_at: Some(a), ended_at: Some(b) };
+        let st = |event: &str, at: f64| StampRow { event: event.into(), at };
         CommandRow {
             id: id.into(),
             command: command.into(),
@@ -3108,7 +3102,7 @@ mod tests {
             initiated_at: at,
             ok: true,
             size: Some(3),
-            stamps: vec![st("send", 0, at, at + 0.001), st("apply", 3, at + 0.01, at + 0.02)],
+            stamps: vec![st("initiated", at), st("applied", at + 0.02)],
         }
     }
 
@@ -3123,10 +3117,10 @@ mod tests {
         let conn = open(&db).unwrap();
         let count = |sql: &str| -> i64 { conn.query_row(sql, [], |r| r.get(0)).unwrap() };
         assert_eq!(count("SELECT COUNT(*) FROM commands"), 2);
-        assert_eq!(count("SELECT COUNT(*) FROM stamps"), 4, "two spans each, not four for the replaced one");
+        assert_eq!(count("SELECT COUNT(*) FROM stamps"), 4, "two events each, not four for the replaced one");
         assert_eq!(purge_timings(&db, now - 30.0 * day).unwrap(), 1);
         assert_eq!(count("SELECT COUNT(*) FROM commands"), 1);
-        assert_eq!(count("SELECT COUNT(*) FROM stamps WHERE id='old'"), 0, "its spans go with it");
+        assert_eq!(count("SELECT COUNT(*) FROM stamps WHERE id='old'"), 0, "its events go with it");
         assert_eq!(count("SELECT COUNT(*) FROM stamps WHERE id='new'"), 2);
     }
 }

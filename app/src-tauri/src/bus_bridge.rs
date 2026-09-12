@@ -102,13 +102,25 @@ pub fn bus_publish(topic: String, payload: Option<Value>) {
 /// Deliberately a *synchronous* command — Tauri runs those on one thread in
 /// the order the UI sent them, which is what keeps "P then X" on a frame
 /// arriving at the receiver as P then X. It only queues the request.
+///
+/// `initiated_at` and `sent_at` are the UI's stamps for the command (unix
+/// seconds with fractions, command timing): the key press or drop that began it,
+/// and the moment it called this. Both optional; the bus fills what is missing.
 #[tauri::command]
-pub fn bus_request(topic: String, payload: Option<Value>, id: String) -> Result<String, String> {
+pub fn bus_request(
+    topic: String,
+    payload: Option<Value>,
+    id: String,
+    initiated_at: Option<f64>,
+    sent_at: Option<f64>,
+) -> Result<String, String> {
     if !is_uuid(&id) {
         return Err(format!("bus request {topic}: id {id:?} is not a UUID"));
     }
     let mut msg = Message::frontend(topic, payload.unwrap_or(Value::Null));
     msg.id = id;
+    msg.initiated_at = initiated_at;
+    msg.sent_at = sent_at;
     bus().request(msg).map_err(|e| e.to_string())
 }
 
@@ -137,7 +149,7 @@ mod tests {
 
     #[test]
     fn a_bad_id_is_refused_not_replaced() {
-        let e = bus_request("nobody/listens".into(), None, "not-a-uuid".into()).unwrap_err();
+        let e = bus_request("nobody/listens".into(), None, "not-a-uuid".into(), None, None).unwrap_err();
         assert!(e.contains("not a UUID"), "{e}");
     }
 }

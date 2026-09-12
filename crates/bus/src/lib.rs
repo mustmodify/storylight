@@ -85,7 +85,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 pub mod timing;
-pub use timing::{Span, Timed};
+pub use timing::{LogEvent, Timed};
 
 /// How far the dispatch queue can back up before `publish` starts dropping
 /// (and counting) the newest broadcasts. Replies to requests are never dropped
@@ -464,7 +464,7 @@ impl Bus {
                 while let Ok(req) = inbox.recv() {
                     let received_at = timing::now();
                     let t0 = std::time::Instant::now();
-                    let (reply, handler_spans, size) = timing::scope(received_at, || {
+                    let (reply, handler_log_events, size) = timing::scope(|| {
                         std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| handler(&req)))
                             .unwrap_or_else(|_| Err(format!("the '{t}' receiver panicked")))
                     });
@@ -491,12 +491,17 @@ impl Bus {
                     let replied_at = timing::now();
                     let sink = timed.lock().unwrap_or_else(|p| p.into_inner()).clone();
                     if let Some(sink) = sink {
-                        let mut spans = Vec::with_capacity(handler_spans.len() + 2);
-                        if let (Some(from), Some(to)) = (req.initiated_at, req.sent_at) {
-                            spans.push(Span { name: "send", started_at: from, ended_at: to });
+                        let mut events = Vec::with_capacity(handler_log_events.len() + 5);
+                        if let Some(at) = req.initiated_at {
+                            events.push(LogEvent { name: "initiated", at });
                         }
-                        spans.extend(handler_spans);
-                        spans.push(Span { name: "reply", started_at: handled_at, ended_at: replied_at });
+                        if let Some(at) = req.sent_at {
+                            events.push(LogEvent { name: "sent", at });
+                        }
+                        events.push(LogEvent { name: "received", at: received_at });
+                        events.extend(handler_log_events);
+                        events.push(LogEvent { name: "handled", at: handled_at });
+                        events.push(LogEvent { name: "replied", at: replied_at });
                         sink(Timed {
                             id: req.id.clone(),
                             command: t.clone(),
@@ -504,7 +509,7 @@ impl Bus {
                             ok,
                             initiated_at: req.initiated_at.unwrap_or(received_at),
                             size,
-                            spans,
+                            log_events: events,
                         });
                     }
                 }
@@ -973,6 +978,10 @@ mod tests {
         (bus, rx)
     }
 
+    fn at(t: &Timed, name: &str) -> f64 {
+        t.log_events.iter().find(|e| e.name == name).unwrap_or_else(|| panic!("no {name} event in {:?}", t.log_events)).at
+    }
+
     #[test]
     fn a_request_carries_the_initiators_stamp_and_gets_one_if_it_had_none() {
         let (bus, rx) = timed_bus();
@@ -985,29 +994,27 @@ mod tests {
         bus.request(m).unwrap();
         let t = rx.recv_timeout(WAIT).unwrap();
         assert_eq!(t.initiated_at, pressed, "the initiator's stamp is not overwritten");
-        let send = t.spans.iter().find(|s| s.name == "send").expect("a send span");
-        assert_eq!(send.started_at, pressed);
-        assert!(send.ended_at >= pressed + 0.5 - 0.001, "sent_at is when the bus got it: {send:?}");
+        assert_eq!(at(&t, "initiated"), pressed);
+        assert!(at(&t, "sent") >= pressed + 0.5 - 0.001, "sent is when the bus got it");
 
         // A sender that stamped nothing (an MCP tool, a test) gets one.
         bus.request(Message::backend("t.set", Value::Null)).unwrap();
         let t = rx.recv_timeout(WAIT).unwrap();
-        let send = t.spans.iter().find(|s| s.name == "send").expect("a send span");
         assert!(t.initiated_at > 1.0e9, "a unix-seconds stamp: {}", t.initiated_at);
-        assert_eq!(send.started_at, t.initiated_at);
-        assert!(send.ended_at >= send.started_at);
+        assert_eq!(at(&t, "initiated"), t.initiated_at);
+        assert!(at(&t, "sent") >= t.initiated_at);
     }
 
     #[test]
     fn the_bus_stamps_received_handled_and_replied_per_request() {
         let (bus, rx) = timed_bus();
         let _ok = bus.receive("t.slow", |_| {
-            timing::prepared();
+            timing::log_event("prepared");
             std::thread::sleep(Duration::from_millis(20));
             Ok(Value::Null)
         });
         let _bad = bus.receive("t.bad", |_| {
-            timing::prepared();
+            timing::log_event("prepared");
             Err("no".into())
         });
 
@@ -1015,32 +1022,29 @@ mod tests {
             bus.request(Message::backend(topic, Value::Null)).unwrap();
             let t = rx.recv_timeout(WAIT).unwrap();
             assert_eq!(t.ok, want_ok, "{topic}");
-            let names: Vec<&str> = t.spans.iter().map(|s| s.name).collect();
-            assert_eq!(names, ["send", "receive", "reply"], "{topic}: in order, each once");
-            let reply = t.spans.last().unwrap();
-            assert!(reply.ended_at >= reply.started_at && reply.started_at > 1.0e9, "{topic}: replied_at is a unix stamp after handled_at");
+            let names: Vec<&str> = t.log_events.iter().map(|e| e.name).collect();
+            assert_eq!(names, ["initiated", "sent", "received", "prepared", "handled", "replied"], "{topic}: in order, each once");
+            assert!(at(&t, "received") > 1.0e9, "{topic}: a unix stamp");
+            assert!(at(&t, "replied") >= at(&t, "handled"), "{topic}: replied after handled");
             if topic == "t.slow" {
-                let recv = &t.spans[1];
-                // prepared() ran before the sleep, so the 20 ms sits between the end
-                // of `receive` and the start of `reply` (handled_at).
-                assert!(reply.started_at - recv.ended_at >= 0.020, "handler time: {:?} -> {:?}", recv, reply);
+                assert!(at(&t, "handled") - at(&t, "received") >= 0.020, "handler time is between received and handled");
             }
         }
     }
 
     #[test]
-    fn spans_outside_a_request_are_dropped_and_scopes_nest() {
-        timing::span("apply", 1.0, 2.0); // no request open: nothing happens
+    fn events_outside_a_request_are_dropped_and_scopes_nest() {
+        timing::log_event("applied"); // no request open: nothing happens
         assert!(!timing::is_open());
-        let (r, spans, size) = timing::scope(10.0, || {
-            timing::span("apply", 11.0, 12.0);
+        let (r, events, size) = timing::scope(|| {
+            timing::log_event_at("applied", 11.0);
             timing::size(3);
-            let (_, inner, _) = timing::scope(20.0, || timing::span("readback", 21.0, 22.0));
-            assert_eq!(inner.len(), 1, "an inner scope keeps its own spans");
+            let (_, inner, _) = timing::scope(|| timing::log_event_at("readback_done", 21.0));
+            assert_eq!(inner.len(), 1, "an inner scope keeps its own events");
             7
         });
         assert_eq!((r, size), (7, Some(3)));
-        assert_eq!(spans, vec![Span { name: "apply", started_at: 11.0, ended_at: 12.0 }]);
+        assert_eq!(events, vec![LogEvent { name: "applied", at: 11.0 }]);
         assert!(!timing::is_open());
     }
 }

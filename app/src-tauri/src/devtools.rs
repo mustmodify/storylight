@@ -34,6 +34,7 @@ pub fn save_settings(cat: &Catalog, s: &DevSettings) -> Result<(), String> {
     if storylight_devtools::resolve(&s).is_ok() {
         storylight_devtools::save_store_settings(&s)?;
     }
+    crate::timing::configure(&s);
     Ok(())
 }
 

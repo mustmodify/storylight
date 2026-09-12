@@ -2651,6 +2651,34 @@
       ok("...settles on its <topic>/done message", done === null);
       ok("...and nothing calls bus_await", !calls.some((c) => c.cmd === "bus_await"));
 
+      // Command timing (dev mode): the request carries its stamps, and after the
+      // screen paints, the UI's log events go to Rust in order.
+      Bus.timing.on = true;
+      const n1 = window.__SL_CALLS.length;
+      const timed = Bus.request("test/echo", { x: 2 }, { initiated: Bus.timing.now() - 0.25 });
+      await timed;
+      Bus.timing.painted(timed.id);
+      await new Promise((r) => setTimeout(r, 120));
+      const mine = window.__SL_CALLS.slice(n1);
+      const treq = mine.find((c) => c.cmd === "bus_request");
+      ok("a timed request carries initiated and sent stamps in unix seconds",
+        !!treq && treq.args.initiatedAt > 1e9 && treq.args.sentAt >= treq.args.initiatedAt + 0.2, JSON.stringify(treq && treq.args));
+      const rep = mine.find((c) => c.cmd === "timing_report");
+      const evs = rep ? rep.args.report.log_events.map((e) => e.event) : [];
+      ok("a flag press records ui_paint after ui_sync",
+        JSON.stringify(evs) === JSON.stringify(["ui_received", "ui_synced", "ui_paint_started", "ui_painted"]) &&
+          rep.args.report.id === timed.id &&
+          rep.args.report.log_events.every((e, i, a) => i === 0 || e.at >= a[i - 1].at),
+        JSON.stringify(rep && rep.args));
+      Bus.timing.on = false;
+      const n2 = window.__SL_CALLS.length;
+      const quiet = Bus.request("test/echo", { x: 3 });
+      await quiet;
+      Bus.timing.painted(quiet.id);
+      await new Promise((r) => setTimeout(r, 60));
+      ok("off dev mode a request sends no stamps and no timing report",
+        !window.__SL_CALLS.slice(n2).some((c) => c.cmd === "timing_report" || (c.cmd === "bus_request" && c.args.initiatedAt !== undefined)));
+
       window.__SL_BUS_FAIL = { "test/fail": "nope" };
       let err = null;
       await Bus.request("test/fail").catch((e) => (err = e));

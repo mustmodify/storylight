@@ -114,18 +114,14 @@ pub fn apply_change(cat: &Catalog, topic: &str, msg_id: &str, change: Change) ->
             Ok(facts)
         })
         .map_err(|e| e.to_string())?;
-    // The change is made: the `apply` span runs from the moment the writer was
-    // held (stamped by the catalog) to the commit; reading the result back is the
-    // next span (command timing, docs/design/command-timing.md).
-    let applied_at = timing::now();
-    if let Some((_, writer_at)) = storylight_catalog::timing::peek() {
-        timing::span("apply", writer_at, applied_at);
-    }
+    // The change is committed; reading the result back is the next piece (command
+    // timing, docs/design/command-timing.md section 3.2).
+    timing::log_event("applied");
     publish_facts(&facts, msg_id, actor, cause);
     let mut done = Done { facts, reply: Value::Null };
-    let readback_started_at = timing::now();
+    timing::log_event("readback_started");
     let replied = reply(cat, &done);
-    timing::span("readback", readback_started_at, timing::now());
+    timing::log_event("readback_done");
     done.reply = replied?;
     // A keystroke-rate command must stay single-digit ms; the log stays quiet
     // unless it doesn't.
@@ -321,14 +317,14 @@ pub fn find(id: &str) -> Option<&'static CommandSpec> {
 pub fn execute(spec: &CommandSpec, cat: &Catalog, msg: &Message) -> Result<Value, String> {
     let ctx = Ctx { cat, msg };
     (spec.enabled)(&ctx)?;
-    timing::prepared();
+    timing::log_event("prepared");
     storylight_catalog::timing::begin();
     let done = (spec.run)(&ctx).and_then(|run| match run {
         Run::Done(reply) => Ok(reply),
         Run::Ops(change) => apply_change(cat, spec.id, &msg.id, change).map(|d| d.reply),
     });
-    if let Some((requested_at, writer_at)) = storylight_catalog::timing::take() {
-        timing::span("writer_wait", requested_at, writer_at);
+    for (name, at) in storylight_catalog::timing::take() {
+        timing::log_event_at(name, at);
     }
     done
 }
@@ -539,9 +535,9 @@ mod tests {
         assert_eq!(n(&cat), 2);
     }
 
-    /// After B6 the change and the read-back are separate spans: a slow
-    /// `reply` lands in `readback`, not in `apply`, and the spans follow each
-    /// other in order.
+    /// After B6 the change and the read-back are separate pieces: a slow
+    /// `reply` lands between `readback_started` and `readback_done`, not before
+    /// `applied`, and the events follow each other in order.
     #[test]
     fn execute_stamps_applied_before_readback_after_b6() {
         fn ok(_: &Ctx) -> Result<(), String> {
@@ -567,14 +563,21 @@ mod tests {
         std::fs::create_dir_all(&d).unwrap();
         let cat = Catalog::open_at(&d.join("c.slcat"), None, None).unwrap().0;
         let msg = Message::backend("x.y.set", json!({}));
-        let received = timing::now();
-        let (r, spans, _) = timing::scope(received, || execute(&spec, &cat, &msg));
+        let (r, events, _) = timing::scope(|| execute(&spec, &cat, &msg));
         r.unwrap();
-        let get = |n: &str| spans.iter().find(|s| s.name == n).unwrap_or_else(|| panic!("no {n} span in {spans:?}")).clone();
-        let (receive, writer, apply, readback) = (get("receive"), get("writer_wait"), get("apply"), get("readback"));
-        assert!(readback.ended_at - readback.started_at >= 0.040, "the slow reply is the read-back: {readback:?}");
-        assert!(apply.ended_at - apply.started_at < 0.035, "...and not the apply: {apply:?}");
-        assert_eq!(apply.started_at, writer.ended_at, "the change starts the moment the writer is held");
-        assert!(receive.ended_at <= writer.started_at && apply.ended_at <= readback.started_at, "in order: {spans:?}");
+        // The catalog's writer events are stamped when they happen and handed over
+        // when the command ends, so order the record by its stamps.
+        let mut events = events;
+        events.sort_by(|a, b| a.at.partial_cmp(&b.at).unwrap());
+        let names: Vec<&str> = events.iter().map(|e| e.name).collect();
+        assert_eq!(
+            names,
+            ["prepared", "writer_requested", "writer_acquired", "applied", "readback_started", "readback_done"],
+            "each event once, in the order they happened"
+        );
+        let at = |n: &str| events.iter().find(|e| e.name == n).unwrap().at;
+        assert!(at("readback_done") - at("readback_started") >= 0.040, "the slow reply is the read-back");
+        assert!(at("applied") - at("writer_acquired") < 0.035, "...and not the change");
+        assert!(events.windows(2).all(|w| w[0].at <= w[1].at), "stamps never go backwards here: {events:?}");
     }
 }

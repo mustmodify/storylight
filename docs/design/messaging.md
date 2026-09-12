@@ -26,6 +26,13 @@ genuinely message-driven. That gap was found on 2026-08-23, and this is the fix
 | Order | publish order | FIFO per receiver, own thread |
 | Answer | none | reply `<topic>/done` or `/failed`, `reply_to` = request id |
 
+Every request also carries `initiated_at` (when whoever began the command did,
+unix seconds with fractions) and `sent_at`; the bus, the catalog and the UI log
+the moments a request passes (`received`, `applied`, `replied`, `ui_painted`, ...)
+into the dev store when developer mode is on. A **span** is the gap between two
+of a command's log events, a **hop** the gap between a span's end and the next
+span's start: docs/design/command-timing.md.
+
 Every message has an `id` (v4 GUID). A request's reply goes to the sender that
 waits for it over a private channel (reliable), and is also broadcast so the
 log and the Ctrl+Shift+M panel see it.

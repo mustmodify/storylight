@@ -15,7 +15,7 @@ use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use serde::Deserialize;
-use storylight_bus::{Origin, Span, Timed};
+use storylight_bus::{LogEvent, Origin, Timed};
 use storylight_devtools::{CommandRow, StampRow};
 
 /// A request waits this long for its UI half before it is written without it.
@@ -26,23 +26,22 @@ const FLUSH_EVERY: Duration = Duration::from_secs(2);
 /// Requests older than this are deleted at app start.
 const KEEP_DAYS: f64 = 30.0;
 
-/// The spans in the order a request passes through them; a span's place is its
-/// `seq`, so the hop between two pairs up.
-const ORDER: [&str; 8] = ["send", "receive", "writer_wait", "apply", "readback", "reply", "ui_sync", "ui_paint"];
+/// The events the UI may report (docs/design/command-timing.md section 3.2); a
+/// name outside this list is ignored, so a typo in the front end cannot grow
+/// the store.
+const UI_EVENTS: [&str; 4] = ["ui_received", "ui_synced", "ui_paint_started", "ui_painted"];
 
-/// The UI's half of a request: when the front end got the reply and prepared the
-/// repaint (`ui_sync`), and the frame it painted (`ui_paint`).
+/// The UI's half of a request: the front end's events for it.
 #[derive(Debug, Clone, Deserialize)]
 pub struct UiReport {
     pub id: String,
-    pub spans: Vec<UiSpan>,
+    pub log_events: Vec<UiLogEvent>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
-pub struct UiSpan {
-    pub name: String,
-    pub started_at: f64,
-    pub ended_at: f64,
+pub struct UiLogEvent {
+    pub event: String,
+    pub at: f64,
 }
 
 enum Msg {
@@ -142,23 +141,16 @@ impl Merger {
     }
 }
 
-/// The stored row for a request: its bus spans, then the UI's.
+/// The stored row for a request: its bus events, then the UI's.
 fn row(t: &Timed, ui: Option<&UiReport>) -> CommandRow {
-    let mut spans: Vec<Span> = t.spans.clone();
+    let mut log_events: Vec<LogEvent> = t.log_events.clone();
     if let Some(u) = ui {
-        for s in &u.spans {
-            if let Some(name) = ORDER.iter().copied().find(|n| *n == s.name) {
-                spans.push(Span { name, started_at: s.started_at, ended_at: s.ended_at });
+        for e in &u.log_events {
+            if let Some(name) = UI_EVENTS.iter().copied().find(|n| *n == e.event) {
+                log_events.push(LogEvent { name, at: e.at });
             }
         }
     }
-    let stamps = spans
-        .iter()
-        .filter_map(|s| {
-            let seq = ORDER.iter().position(|n| *n == s.name)? as i64;
-            Some(StampRow { span: s.name.to_string(), seq, started_at: Some(s.started_at), ended_at: Some(s.ended_at) })
-        })
-        .collect();
     CommandRow {
         id: t.id.clone(),
         command: t.command.clone(),
@@ -170,7 +162,7 @@ fn row(t: &Timed, ui: Option<&UiReport>) -> CommandRow {
         initiated_at: t.initiated_at,
         ok: t.ok,
         size: t.size.map(|n| n as i64),
-        stamps,
+        stamps: log_events.into_iter().map(|e| StampRow { event: e.name.to_string(), at: e.at }).collect(),
     }
 }
 
@@ -251,7 +243,7 @@ pub fn configure(s: &storylight_devtools::DevSettings) {
 }
 
 /// The UI's half of a request, sent when it has painted (`Bus.timing.painted`).
-#[tauri::command]
+#[tauri::command(async)]
 pub fn timing_report(report: UiReport) {
     if let Some(c) = COLLECTOR.get() {
         c.ui(report);
@@ -263,7 +255,7 @@ mod tests {
     use super::*;
 
     fn timed(id: &str, origin: Origin) -> Timed {
-        let sp = |name, a, b| Span { name, started_at: a, ended_at: b };
+        let ev = |name, at| LogEvent { name, at };
         Timed {
             id: id.into(),
             command: "pile.set".into(),
@@ -271,22 +263,34 @@ mod tests {
             ok: true,
             initiated_at: 100.0,
             size: Some(2),
-            spans: vec![sp("send", 100.0, 100.001), sp("receive", 100.002, 100.003), sp("apply", 100.01, 100.02), sp("reply", 100.03, 100.031)],
+            log_events: vec![
+                ev("initiated", 100.0),
+                ev("sent", 100.001),
+                ev("received", 100.002),
+                ev("prepared", 100.003),
+                ev("applied", 100.02),
+                ev("handled", 100.03),
+                ev("replied", 100.031),
+            ],
         }
     }
 
     fn ui(id: &str) -> UiReport {
+        let ev = |event: &str, at| UiLogEvent { event: event.into(), at };
         UiReport {
             id: id.into(),
-            spans: vec![
-                UiSpan { name: "ui_sync".into(), started_at: 100.04, ended_at: 100.045 },
-                UiSpan { name: "ui_paint".into(), started_at: 100.046, ended_at: 100.062 },
+            log_events: vec![
+                ev("ui_received", 100.04),
+                ev("ui_synced", 100.045),
+                ev("ui_paint_started", 100.046),
+                ev("ui_painted", 100.062),
+                ev("not_an_event", 100.1),
             ],
         }
     }
 
     #[test]
-    fn the_collector_writes_one_commands_row_and_one_stamps_row_per_span_and_merges_the_ui_half_by_id() {
+    fn the_collector_writes_one_commands_row_and_one_stamps_row_per_event_and_merges_the_ui_half_by_id() {
         let now = Instant::now();
 
         // The bus half first, then the UI's.
@@ -294,20 +298,19 @@ mod tests {
         assert!(m.bus(timed("a", Origin::Frontend), now).is_none(), "a UI request waits for its UI half");
         let r = m.ui(ui("a"), now).expect("complete with the second half");
         assert_eq!(r.id, "a");
-        assert_eq!(r.stamps.len(), 6, "four bus spans and two UI spans");
-        assert_eq!(r.stamps.iter().map(|s| s.seq).collect::<Vec<_>>(), vec![0, 1, 3, 5, 6, 7]);
-        let paint = r.stamps.last().unwrap();
-        assert_eq!((paint.span.as_str(), paint.started_at, paint.ended_at), ("ui_paint", Some(100.046), Some(100.062)));
+        assert_eq!(r.stamps.len(), 11, "seven bus events and four UI events; the unknown name is ignored");
+        let painted = r.stamps.last().unwrap();
+        assert_eq!((painted.event.as_str(), painted.at), ("ui_painted", 100.062));
         assert_eq!((r.command.as_str(), r.origin.as_str(), r.ok, r.size), ("pile.set", "frontend", true, Some(2)));
 
         // The UI half first, then the bus's.
         assert!(m.ui(ui("b"), now).is_none());
-        assert_eq!(m.bus(timed("b", Origin::Frontend), now).expect("complete").stamps.len(), 6);
+        assert_eq!(m.bus(timed("b", Origin::Frontend), now).expect("complete").stamps.len(), 11);
 
         // A request that is not the UI's has no UI half to wait for.
-        assert_eq!(m.bus(timed("c", Origin::Backend), now).expect("written at once").stamps.len(), 4);
+        assert_eq!(m.bus(timed("c", Origin::Backend), now).expect("written at once").stamps.len(), 7);
 
-        // The row is the store's: written, one commands row and one stamps row per span.
+        // The row is the store's: written, one commands row and one stamps row per event.
         let dir = std::env::temp_dir().join(format!("sl-timing-merge-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
@@ -316,7 +319,7 @@ mod tests {
         let conn = storylight_devtools::open(&db).unwrap();
         let n = |sql: &str| -> i64 { conn.query_row(sql, [], |r| r.get(0)).unwrap() };
         assert_eq!(n("SELECT COUNT(*) FROM commands WHERE id='a'"), 1);
-        assert_eq!(n("SELECT COUNT(*) FROM stamps WHERE id='a'"), 6);
+        assert_eq!(n("SELECT COUNT(*) FROM stamps WHERE id='a'"), 11);
 
         // A UI request whose UI half never comes is written without it after the wait.
         let mut m = Merger::new();
@@ -324,7 +327,7 @@ mod tests {
         assert!(m.expire(now + Duration::from_secs(59)).is_empty());
         let late = m.expire(now + UI_HALF_WAIT);
         assert_eq!(late.len(), 1);
-        assert_eq!(late[0].stamps.len(), 4, "without its UI spans");
+        assert_eq!(late[0].stamps.len(), 7, "without its UI events");
         assert!(m.halves.is_empty());
     }
 

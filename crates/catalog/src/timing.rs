@@ -1,10 +1,11 @@
 //! When a command asked for the catalog's writer and when it got it
-//! (docs/design/command-timing.md, the `writer_wait` span).
+//! (docs/design/command-timing.md: the `writer_requested` and `writer_acquired`
+//! events).
 //!
 //! A command opens a slot on its thread with [`begin`], and [`Catalog::writer`]
 //! stamps the first request and the first acquisition into it; [`take`] hands
 //! them back. The catalog keeps no dependency on the bus: these are two plain
-//! numbers, unix seconds with fractions, in the same format the bus stamps use.
+//! stamps, unix seconds with fractions, in the same format the bus stamps use.
 //! With no slot open (a background chore on another thread) the stamping is one
 //! thread-local read.
 
@@ -33,16 +34,16 @@ pub fn begin() {
     SLOT.with(|s| s.set(Some(None)));
 }
 
-/// Close the slot and return `(writer_requested_at, writer_at)` of the first
-/// acquisition, or `None` if no slot was open or the writer was never asked for.
-pub fn take() -> Option<(f64, f64)> {
-    SLOT.with(|s| s.replace(None)).flatten().and_then(|slot| slot.acquired_at.map(|a| (slot.requested_at, a)))
-}
-
-/// The first acquisition so far, without closing the slot: `(writer_requested_at,
-/// writer_at)`, or `None` if no slot is open or the writer was not yet held.
-pub fn peek() -> Option<(f64, f64)> {
-    SLOT.with(|s| s.get()).flatten().and_then(|slot| slot.acquired_at.map(|a| (slot.requested_at, a)))
+/// Close the slot and return the `writer_requested` and `writer_acquired`
+/// events of the first acquisition (in that order), or nothing if no slot was
+/// open or the writer was never asked for.
+pub fn take() -> Vec<(&'static str, f64)> {
+    match SLOT.with(|s| s.replace(None)).flatten() {
+        Some(Slot { requested_at, acquired_at: Some(acquired_at) }) => {
+            vec![("writer_requested", requested_at), ("writer_acquired", acquired_at)]
+        }
+        _ => Vec::new(),
+    }
 }
 
 /// `Catalog::writer` calls this just before it locks; the returned token is

@@ -57,6 +57,21 @@
     invoke("log_ui", { level, msg }).catch(() => {});
   }
 
+  // -- command timing (dev mode; docs/design/command-timing.md) -------------
+  //
+  // One stamp format everywhere: unix seconds with fractions, microsecond
+  // resolution (Date.now() is milliseconds). Each request this screen sends
+  // keeps its own log events until it has painted, then sends them to Rust in
+  // one `timing_report`; Rust merges them with the bus's half by id.
+  const stampNow = () => (performance.timeOrigin + performance.now()) / 1000;
+  const logEvents = new Map(); // request id -> [{ event, at }]
+  const LOG_EVENTS_KEEP_MS = 10000; // a request nobody paints for is forgotten
+  let timingOn = false;
+  function logEvent(id, event, at = stampNow()) {
+    const l = logEvents.get(id);
+    if (l) l.push({ event, at });
+  }
+
   // Settle the request a reply answers, if this message is one.
   function settle(msg) {
     if (!msg.reply_to) return;
@@ -69,8 +84,12 @@
     }
     const p = pending.get(msg.reply_to);
     if (!p) return;
+    logEvent(msg.reply_to, "ui_received");
     if (msg.topic === `${p.topic}/done`) p.finish(true, msg.payload);
     else if (msg.topic === `${p.topic}/failed`) p.finish(false, (msg.payload && msg.payload.error) || "failed");
+    // After the promise's own reactions (the caller's .then, queued first) ran.
+    const id = msg.reply_to;
+    queueMicrotask(() => logEvent(id, "ui_synced"));
   }
 
   // Deliver one message to every subscriber whose prefix matches its topic. A
@@ -127,10 +146,17 @@
     /// caller may ignore it if it only needs the send to happen. No reply in
     /// 10 s is logged; none in 60 s rejects with "no reply yet" (the work may
     /// still finish, and a reply after that is logged).
-    request(topic, payload = null) {
+    request(topic, payload = null, opts = {}) {
       const t = String(topic);
       const id = newId();
       const sent = Date.now();
+      // `opts.initiated`: when the command was decided (the key press or the
+      // drop, from `Bus.timing.now()`), never a drag's start.
+      const initiatedAt = timingOn ? (opts && opts.initiated) || stampNow() : undefined;
+      if (timingOn) {
+        logEvents.set(id, []);
+        setTimeout(() => logEvents.delete(id), LOG_EVENTS_KEEP_MS);
+      }
       // Listening before the request exists, so even an instant reply is heard.
       const settled = new Promise((resolve, reject) => {
         const slow = setTimeout(
@@ -155,7 +181,8 @@
           },
         });
       });
-      invoke("bus_request", { topic: t, payload, id }).catch((e) => {
+      const sentAt = timingOn ? stampNow() : undefined;
+      invoke("bus_request", { topic: t, payload, id, initiatedAt, sentAt }).catch((e) => {
         const p = pending.get(id);
         if (p) p.finish(false, e);
       });
@@ -163,6 +190,29 @@
       // (their `by` is this id) from everyone else's.
       settled.id = id;
       return settled;
+    },
+  };
+
+  // Command timing. `now()` stamps a moment in the one format (pass it as
+  // `{ initiated }` from a key or drop handler); `painted(id)` is called by the
+  // screen after the repaint that answers request `id`: it logs the next frame's
+  // start and end, then sends the request's log events to Rust.
+  window.Bus.timing = {
+    now: stampNow,
+    set on(v) {
+      timingOn = !!v;
+    },
+    painted(id) {
+      const l = logEvents.get(id);
+      if (!timingOn || !l) return;
+      requestAnimationFrame(() => {
+        l.push({ event: "ui_paint_started", at: stampNow() });
+        requestAnimationFrame(() => {
+          l.push({ event: "ui_painted", at: stampNow() });
+          logEvents.delete(id);
+          invoke("timing_report", { report: { id, log_events: l } }).catch(() => {});
+        });
+      });
     },
   };
 

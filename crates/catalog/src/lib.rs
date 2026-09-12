@@ -3577,14 +3577,17 @@ mod tests {
         super::timing::begin();
         let _ = cat.meta_get("x"); // takes the writer, waits for the holder
         let _ = cat.meta_get("y"); // a second acquisition: not the first
-        let (asked, got) = super::timing::take().expect("a first acquisition was stamped");
+        let e = super::timing::take();
         holder.join().unwrap();
+        let names: Vec<&str> = e.iter().map(|x| x.0).collect();
+        assert_eq!(names, ["writer_requested", "writer_acquired"], "the first acquisition only");
+        let (asked, got) = (e[0].1, e[1].1);
         assert!(got - asked >= 0.040, "the wait is the 50 ms the holder kept it: {}", got - asked);
         assert!(asked > 1.0e9, "a unix-seconds stamp: {asked}");
-        assert!(super::timing::take().is_none(), "take closes the slot");
+        assert!(super::timing::take().is_empty(), "take closes the slot");
 
         // No slot open: nothing is stamped, and nothing fails.
         let _ = cat.meta_get("z");
-        assert!(super::timing::take().is_none());
+        assert!(super::timing::take().is_empty());
     }
 }
