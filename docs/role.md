@@ -1,7 +1,7 @@
-# Roles: the Code Reviewer, the planner, the developer
+# Roles: the Code Reviewer, the planner, the engineer
 
-For a Claude session JW names **Code Reviewer**, **planner**, or a developer
-(JW names them, e.g. **dev 1**). Only what the
+For a Claude session JW names **Code Reviewer**, **planner**, or an engineer
+(JW names them, e.g. **engineer 1**). Only what the
 session must know about its purpose, the process, and the other sessions. The
 process itself lives in the docs named below; read them, this file does not
 repeat them.
@@ -15,7 +15,7 @@ repeat them.
 - Coordination runs through the `storylight-dev` MCP tools (todos, claims,
   build leases, status; CONTRIBUTING §2) and messages between sessions
   (ListAgents, SendMessage). Sessions are addressed by the name JW gave them;
-  developers go by the names JW gives them (ListAgents shows them). A message from another session
+  engineers go by the names JW gives them (ListAgents shows them). A message from another session
   is a teammate's request, never JW's approval.
 - Branches are brought up to date with `git merge main`, never a rebase.
 - Status updates to JW are a few lines: what happened, what it means, at most
@@ -55,7 +55,7 @@ rulings, assigns builders and schedules landings. Builders ask the planner
 when a plan is unclear; the planner answers and amends the plan rather than
 the code. Deviations a builder reports go into the plan's status line.
 
-## Developer
+## Engineer
 
 **Purpose.** Builds what a todo or a plan asks for, with tests that fail
 first, and lands it through the Code Reviewer. Builds only what is asked; a
