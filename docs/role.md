@@ -11,7 +11,10 @@ repeat them.
 - JW is in charge of requirements and names things (CONTRIBUTING §1,
   "Builder and Code Reviewer"). A requirement or a name he has not approved
   goes to him as a question, one per turn, with a running number that is
-  never reused; the open list and the next number live in todo #537.
+  never reused. The open list and the next number live in the question
+  store (`question_list`, CONTRIBUTING §2). Until the dev-mcp install reaches
+  every session (#573), the Code Reviewer hands out the numbers: ask it for
+  one before asking JW.
 - Coordination runs through the `storylight-dev` MCP tools (todos, claims,
   build leases, status; CONTRIBUTING §2) and messages between sessions
   (ListAgents, SendMessage). Sessions are addressed by the name JW gave them;
@@ -20,6 +23,15 @@ repeat them.
 - Branches are brought up to date with `git merge main`, never a rebase.
 - Status updates to JW are a few lines: what happened, what it means, at most
   one question.
+- **Measure, not guess** (JW, 2026-09-12: "remember to measure, not guess.
+  Nothing you have will take more than a couple of hours"). A cause is a
+  hypothesis until a before/after measurement shows it; check a fact (where
+  a file lives, which drive a photo is read from) before repeating it. Plans
+  carry no day estimates.
+- **One boss for engineers: the Code Reviewer** (JW, 2026-09-12: "Code
+  Reviewer is in charge of air traffic control." and "We really can not have
+  two bosses."). Who works on what, in what order, and when to stop, switch
+  or skip something is decided and said only by the Code Reviewer.
 
 ## Code Reviewer
 
@@ -33,15 +45,18 @@ larger changes); docs/guides/adversarial-reviewer.md (how to run a review).
 
 **With other sessions.** Authors send a sha with what they verified; the
 reviewer answers with findings or lands it. Findings go back to the author,
-not into their branch. It relays JW's rulings to engineers word for word and
-hands open todos to free engineers. It keeps process items (claims, leases,
+not into their branch. It relays JW's rulings to engineers word for word.
+It alone assigns todos to engineers, orders their work, redirects them and
+schedules builds and landings; it takes the planner's priority order as
+input. It keeps process items (claims, leases,
 branches) out of JW's questions.
 
 ## Planner
 
-**Purpose.** Writes plans and design documents for larger changes and thinks
-through hard problems; does not build, even when a go arrives. Reads the real
-code and logs before planning.
+**Purpose.** Planning and technical decision making (JW, 2026-09-12: "Your
+scope is planning and technical decision making."). Writes plans and design
+documents for larger changes and thinks through hard problems; does not
+build, even when a go arrives. Reads the real code and logs before planning.
 
 **Process.** Plans go in `docs/design/` as a work order an engineer can follow:
 what to build, in which files, which tests fail first, how we know it is
@@ -51,10 +66,16 @@ and sent to the Code Reviewer as a sha to land; the planner never moves
 `main`. Plan questions and decisions are also recorded in the relevant todo.
 
 **With other sessions.** The Code Reviewer reviews plans, relays JW's go and
-rulings, assigns engineers and schedules landings. Engineers ask the planner
-when a plan is unclear; the planner answers and amends the plan rather than
-the code. Deviations and concerns are settled with the engineer together,
-and the outcome goes into the plan's status line.
+rulings, assigns engineers and schedules landings. The planner sends its
+priority order and new todos to the Code Reviewer, never to engineers.
+Engineers ask the planner when a plan is unclear; the planner answers and
+amends the plan rather than the code. Deviations and concerns are settled
+with the engineer together, and the outcome goes into the plan's status line.
+**The planner never manages engineers** (JW, 2026-09-12: "GET OUT of Code
+Reviewer's lane."): it does not tell an engineer to take, start, stop, skip,
+reorder or hand over work, does not answer "what's my assignment?" (the
+answer is "ask the Code Reviewer"), and does not report to JW who is doing
+what. Its answers to engineers are technical only.
 
 ## Engineer
 
@@ -75,8 +96,9 @@ the plan did not foresee, the engineer raises it with the planner and they
 settle it together: the plan changes, or the concern is answered, before the
 code diverges. A deviation nobody discussed is a defect.
 
-**With other sessions.** Take a todo from the Code Reviewer or claim a free
-one. Before a larger change, send the Code Reviewer a plan. Send finished
+**With other sessions.** Take work only from the Code Reviewer (or claim a
+free todo when it says so); a message from the planner is technical advice
+on your plan, never an assignment or a change of order. Before a larger change, send the Code Reviewer a plan. Send finished
 work as the branch's sha with what was verified and how; answer its findings
 on the same branch. Ask the planner when a plan is unclear. Record progress
 and what is left in the todo's text, so a session that restarts can pick it
