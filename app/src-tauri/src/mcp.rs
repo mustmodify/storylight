@@ -132,10 +132,10 @@ fn history_scope(
 // ------------------------------------------------------------- pile writes
 //
 // Assistant pile edits (TODO #55b) send exactly the requests the culling UI
-// sends — `pile/update` and `pile/name` — tagged `actor: assistant`. So each is
+// sends — `pile.set` and `pile.name.set` — tagged `actor: assistant`. So each is
 // one step in the library history ("Claude: …"), undoable by Ctrl+Z or the
 // `undo` tool, and every screen showing the collection repaints from the
-// `pile/changed` fact. Nothing here writes the catalog directly.
+// `pile.changed` fact. Nothing here writes the catalog directly.
 
 fn bus_request(topic: &str, payload: Value) -> Result<Value, String> {
     storylight_bus::bus().call(
@@ -1290,10 +1290,10 @@ fn render_frames(
 }
 
 /// Set or clear the pick/reject flag on frames (the P/X/U cull) from an
-/// assistant. It does not write the catalog itself: it sends the same `flag/set`
+/// assistant. It does not write the catalog itself: it sends the same `photo.flag.set`
 /// request the culling UI sends and waits for the flag receiver's reply
 /// (`mutations::flag`), which applies it, records it in the library history as
-/// an assistant change ("Claude: Pick 3 frames"), and publishes `flag/changed`
+/// an assistant change ("Claude: Pick 3 frames"), and publishes `photo.flag.changed`
 /// so a running app repaints.
 fn update_frame(
     cat: &Catalog,
@@ -1321,10 +1321,10 @@ fn update_frame(
     if paths.is_empty() {
         return Err(format!("None of those frames are in this collection: {}", missing.join(", ")));
     }
-    // The same `flag/set` request the culling UI sends, so the one flag receiver
+    // The same `photo.flag.set` request the culling UI sends, so the one flag receiver
     // applies it (one transaction, all-or-nothing), records it in the library
     // history (undoable with the `undo` tool or Ctrl+Z), and publishes the
-    // `flag/changed` fact a running app repaints from.
+    // `photo.flag.changed` fact a running app repaints from.
     let reply = storylight_bus::bus().call(
         storylight_bus::Message::backend(
             crate::mutations::flag::TOPIC,
@@ -2157,7 +2157,7 @@ mod tests {
         let coll_path = pathkey::canon_keep_case(&coll.to_string_lossy());
         cat.collection_add(&coll_path, "Shoot", "registered").unwrap();
         let (cid, ..) = cat.collections_with_ids().unwrap().into_iter().next().unwrap();
-        crate::mutations::init(cat.clone());
+        crate::commands::init(cat.clone());
         let ctx = McpCtx { catalog: cat.clone(), screen: Default::default() };
         let piles = || cat.piles_with_ids(cat.collection_row_for_uuid(&cid).unwrap().unwrap()).unwrap();
 

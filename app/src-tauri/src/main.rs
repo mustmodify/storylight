@@ -6,6 +6,7 @@
 
 mod applog;
 mod bus_bridge;
+mod commands;
 mod decodes;
 mod devtools;
 mod health;
@@ -955,7 +956,7 @@ fn develop_save(
 ) -> Result<(), String> {
     let json = serde_json::to_string(&edit).map_err(|e| e.to_string())?;
     cat.0.develop_set(&path, &json).map_err(|e| e.to_string())?;
-    bus_bridge::publish("develop/saved", serde_json::json!({ "path": path }));
+    bus_bridge::publish("develop.saved", serde_json::json!({ "path": path }));
     Ok(())
 }
 
@@ -1556,8 +1557,8 @@ fn main() {
                 // SELECT every two seconds forever, whether or not anything had
                 // changed — 30 queries a minute on a completely idle app, which
                 // is principle 2's problem exactly. The events that dirty a
-                // sidecar already announce themselves on the bus (`flag/`,
-                // `develop/`), so the drain subscribes and sleeps until one
+                // sidecar already announce themselves on the bus (`photo.flag.`,
+                // `develop.`), so the drain subscribes and sleeps until one
                 // arrives. A flag or a crop now reaches its sidecar as soon as
                 // the debounce allows rather than up to two seconds later.
                 //
@@ -1573,7 +1574,7 @@ fn main() {
                     // what the thread parks on. Held by both the subscription
                     // and the loop, so it outlives this scope.
                     let wake = std::sync::Arc::new((Mutex::new(false), std::sync::Condvar::new()));
-                    for topic in ["flag/", "develop/"] {
+                    for topic in ["photo.flag.", "develop."] {
                         let wake = wake.clone();
                         // The subscription is RAII, so it must be leaked to live
                         // as long as the app: there is nowhere here to own it.
@@ -1634,7 +1635,7 @@ fn main() {
                 }
                 // Changes to the user's data are requests with one receiver
                 // each; register them before anything can send one.
-                mutations::init(catalog.clone());
+                commands::init(catalog.clone());
                 app.manage(UiScreen(screen));
                 app.manage(CatalogState(catalog));
                 app.manage(DrainLock(drain_lock));

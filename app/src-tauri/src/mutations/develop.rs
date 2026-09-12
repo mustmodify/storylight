@@ -1,4 +1,4 @@
-//! `develop/set` — one Develop gesture on one photo (a slider drag, a click, a
+//! `develop.set` — one Develop gesture on one photo (a slider drag, a click, a
 //! crop drag, a group Reset), recorded in that photo's own history.
 //!
 //! JW (2026-08-23): one history per image for Develop, kept across restarts
@@ -20,8 +20,8 @@ use storylight_catalog::{pathkey, Actor, Catalog, Op};
 
 use super::{flag, history};
 
-pub const TOPIC: &str = "develop/set";
-pub const CHANGED: &str = "develop/changed";
+pub const TOPIC: &str = "develop.set";
+pub const CHANGED: &str = "develop.changed";
 
 /// A photo's own history scope.
 pub fn scope(path: &str) -> String {

@@ -1,10 +1,10 @@
-//! `pile/name` — name (or clear the name of) a grouping: a pile or a single.
+//! `pile.name.set` — name (or clear the name of) a grouping: a pile or a single.
 //!
 //! Request payload: `{ "key": "<collection dir>|<anchor filename>", "name":
 //! "…" (empty clears), "actor"?: "user" }`. The name lives in two places — the
 //! `names` table keyed by grouping key, and, when the anchor is in a pile, that
 //! pile's own `name` (the home screen reads it). Both old values are recorded,
-//! so an undo puts both back. Publishes `pile/changed` for the collection.
+//! so an undo puts both back. Publishes `pile.changed` for the collection.
 
 use serde_json::{json, Value};
 use storylight_bus::Message;
@@ -12,7 +12,7 @@ use storylight_catalog::{ops::{By, PileName}, Actor, Catalog, Op, SeqId};
 
 use super::{flag, history, pile};
 
-pub const TOPIC: &str = "pile/name";
+pub const TOPIC: &str = "pile.name.set";
 /// The `names` table scope groupings are named in (library_cmds' SCOPE).
 pub const SCOPE: &str = "grouping";
 

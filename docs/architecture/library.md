@@ -52,7 +52,7 @@ the rest of its cluster (`grow_piles_made_mid_scan`). Details: docs/async.md,
 
 Every pile edit — merge, carve, drag-between, drag-to-unpile, dissolve, and
 promoting a named draft — is the one call `Catalog::update_pile(uuid, images,
-actor, collection)` (via the `pile/update` request, which also records it for
+actor, collection)` (via the `pile.set` request, which also records it for
 undo — @docs/design/messaging.md), enforcing
 **exclusive membership**: setting a pile's members pulls those filenames out of
 every other pile in the collection and deletes an emptied one, so a merge is

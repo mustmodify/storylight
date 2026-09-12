@@ -1,4 +1,4 @@
-//! `history/undo` and `history/redo` — step a history scope back or forward.
+//! `history.undo` and `history.redo` — step a history scope back or forward.
 //!
 //! JW's decisions (2026-08-23): one history for the library and one per image
 //! (Develop; not moved here yet); kept across restarts; Ctrl+Z undoes the last
@@ -26,8 +26,8 @@ use storylight_catalog::{ops::By, Actor, Catalog, CatalogTx, Conflict, Fact, New
 
 use super::{cover, develop, flag, pile};
 
-pub const UNDO: &str = "history/undo";
-pub const REDO: &str = "history/redo";
+pub const UNDO: &str = "history.undo";
+pub const REDO: &str = "history.redo";
 /// The library's history scope: flags and pile edits.
 pub const LIBRARY: &str = "library";
 
@@ -94,7 +94,7 @@ pub fn handle(cat: &Catalog, msg: &Message, redo: bool) -> Result<Value, String>
 pub struct Entry<'a> {
     pub scope: &'a str,
     pub msg_id: &'a str,
-    /// The command (`flag/set`); for filtering and display.
+    /// The command (`photo.flag.set`); for filtering and display.
     pub topic: &'a str,
     pub actor: Actor,
     pub label: String,

@@ -1,4 +1,4 @@
-//! `pile/order` — the user reorders a collection's piles and loose photos
+//! `pile.order.set` — the user reorders a collection's piles and loose photos
 //! (TODO #131/#140; JW, 2026-08-29: the order persists per collection and
 //! overrides capture order).
 //!
@@ -16,7 +16,7 @@ use storylight_catalog::{pathkey, Actor, Catalog, Element, Op};
 
 use super::{flag, history, pile};
 
-pub const TOPIC: &str = "pile/order";
+pub const TOPIC: &str = "pile.order.set";
 
 pub fn handle(
     cat: &Catalog,

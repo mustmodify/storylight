@@ -20,7 +20,7 @@ genuinely message-driven. That gap was found on 2026-08-23, and this is the fix
 
 | | Broadcast (facts) | Request (work) |
 |---|---|---|
-| Example | `flag/changed`, `scan/done` | `flag/set`, `history/undo` |
+| Example | `photo.flag.changed`, `scan/done` | `photo.flag.set`, `history.undo` |
 | Who handles it | every subscriber | exactly **one** receiver |
 | Delivery | best-effort; drops when flooded | **never dropped** (unbounded inbox) |
 | Order | publish order | FIFO per receiver, own thread |
@@ -37,22 +37,22 @@ log and the Ctrl+Shift+M panel see it.
   it, `bus_request` is a *synchronous* Tauri command (they run in call order,
   which is what keeps P-then-X in order) and `bus_await` collects the reply.
 - **MCP** tools send the same requests the UI does (`update_frame` →
-  `flag/set`), so there is one code path per change.
+  `photo.flag.set`), so there is one code path per change.
 
 ## A mutation, end to end (flags)
 
 ```
-UI (P key) ── Bus.request("flag/set", {paths, flag}) ──┐   paints optimistically
-MCP update_frame ── bus().call("flag/set", …) ─────────┤
+UI (P key) ── Bus.request("photo.flag.set", {paths, flag}) ──┐   paints optimistically
+MCP update_frame ── bus().call("photo.flag.set", …) ─────────┤
                                                         ▼
                       mutations::flag receiver (own thread, FIFO)
                         one catalog transaction:
                           read old flag · write new · last_change[photo,flag] = msg id
                           history += {scope: library, msg_id, before/after}
-                        publish flag/changed {changes, by: msg id}
-                        reply flag/set/done {changes}
+                        publish photo.flag.changed {changes, by: msg id}
+                        reply photo.flag.set/done {changes}
                                                         ▼
-        UI repaints from flag/changed · sidecar drain wakes · log/panel record it
+        UI repaints from photo.flag.changed · sidecar drain wakes · log/panel record it
 ```
 
 ## Undo (JW's decisions, 2026-08-23)
@@ -93,27 +93,27 @@ MCP update_frame ── bus().call("flag/set", …) ─────────�
 
 ## Not done yet (in order)
 
-1. ~~Pile edits and names~~ — done: `pile/update` (before/after snapshots of
+1. ~~Pile edits and names~~ — done: `pile.set` (before/after snapshots of
    every touched pile; undo brings a dissolved pile back with its own uuid) and
-   `pile/name` (names row + the pile's own name). Undo checks JW's message ids
+   `pile.name.set` (names row + the pile's own name). Undo checks JW's message ids
    *and* that the piles/name still look as the step left them, because
    re-clustering and Reset rewrite piles outside the history. Also done:
-   `pile/order` (2026-08-29: the collection's whole new order of piles and
-   loose photos; undo puts back every position exactly, fact `pile/changed`
-   with cause `order`), `cover/set` (pin/unpin, fact `collection/cover`) and
-   `pile/reset` (Reset to
+   `pile.order.set` (2026-08-29: the collection's whole new order of piles and
+   loose photos; undo puts back every position exactly, fact `pile.changed`
+   with cause `order`), `pile.cover.set` (pin/unpin, fact `collection.cover.changed`) and
+   `pile.reset` (Reset to
    drafts — the whole collection's piles recorded, so one undo brings every
    kept pile back; the legacy merge/split rule rows it clears are not restored).
    The dead merge/split commands (#43) are deleted. Bus health: drops and slow
    deliveries are counted (`Bus::stats`) and the health monitor logs + publishes
    `bus/warning` when they rise.
 2. ~~Develop → per-image history~~ — done 2026-08-23: every gesture (the
-   existing `commitUndoSnapshot` call sites) sends `develop/set` with before +
+   existing `commitUndoSnapshot` call sites) sends `develop.set` with before +
    after; the receiver records **only the settings that gesture changed**, in
    scope `image:<path>`. Undo puts back and checks only those keys (plus JW's
    per-photo message id), so the colour profile — saved without an undo step —
    is never reverted by an undo nor blocks one. Ctrl+Z in Develop sends
-   `history/undo {image}`; `develop/changed {path, edit}` carries the result.
+   `history.undo {image}`; `develop.changed {path, edit}` carries the result.
    The in-memory stacks are gone; #81 is absorbed.
 3. Colour labels, recycle (Recycle Bin already covers undo there), import
    (not undoable by design).

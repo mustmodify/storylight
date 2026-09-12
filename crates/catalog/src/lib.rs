@@ -300,7 +300,7 @@ pub struct NewHistory {
     pub scope: String,
     /// The id of the request message that made the change.
     pub msg_id: String,
-    /// The command that made it (`flag/set`); filtering and display only.
+    /// The command that made it (`photo.flag.set`); filtering and display only.
     pub topic: String,
     /// `user`, `assistant`, … (see [`Actor`]).
     pub actor: String,
@@ -393,7 +393,7 @@ impl CatalogTx<'_> {
     /// `actor`/`seq` are the mutation's origin (who, and which chain). They are
     /// **carried, not yet persisted**: there is no per-flag audit column and
     /// sequences are in-memory (§5). The seam exists so the completion/attribution
-    /// layer and the `flag/set` bus event can name them without another signature
+    /// layer and the `photo.flag.set` bus event can name them without another signature
     /// change; today the caller is what forwards them onto the bus.
     pub fn set_flag(&self, path: &str, flag: i8, actor: Actor, seq: SeqId) -> Result<()> {
         let _ = (actor, seq); // origin carried for the event/completion layer; see doc

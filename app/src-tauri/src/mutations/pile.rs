@@ -1,4 +1,4 @@
-//! `pile/update` — the one pile-membership edit: merge, carve, drag between
+//! `pile.set` — the one pile-membership edit: merge, carve, drag between
 //! piles, drag out to a new pile, dissolve, and "keep" (a draft promoted by
 //! naming). Exclusive membership (`CatalogTx::update_pile`) means all of those
 //! are one call.
@@ -21,10 +21,10 @@ use storylight_catalog::{ops, pathkey, Actor, Catalog, CatalogTx, Op, PileSnap};
 
 use super::{flag, history};
 
-pub const TOPIC: &str = "pile/update";
+pub const TOPIC: &str = "pile.set";
 /// The fact: `{ "path": <collection>, "by": <message id>, "cause": "update" |
 /// "undo" | "redo" }`.
-pub const CHANGED: &str = "pile/changed";
+pub const CHANGED: &str = "pile.changed";
 
 /// `read_piles` lives in the shell (it decorates piles with stored names), so
 /// the receiver is handed it rather than depending on `library_cmds`.
@@ -45,9 +45,9 @@ pub fn handle(
     Ok(json!({ "uuid": new_uuid, "groupings": read_piles(cat, path)? }))
 }
 
-/// `pile/reset` — "Reset to drafts": forget every kept pile in a collection and
+/// `pile.reset` — "Reset to drafts": forget every kept pile in a collection and
 /// re-cluster from scratch. Payload `{ "path", "params"?, "actor"? }`.
-pub const RESET: &str = "pile/reset";
+pub const RESET: &str = "pile.reset";
 
 /// Reset is the one pile action that throws away the user's own curation, so
 /// it is recorded like any pile edit — the whole collection's piles before and

@@ -94,7 +94,7 @@ catalog ─┬─ collection (a folder on disk = one imported shoot)
 
   `position` NULL means never placed: shown after the placed elements, by
   capture time (so plain capture order until the user reorders). The user's
-  drag sends a collection's whole new order (`pile/order`), which places every
+  drag sends a collection's whole new order (`pile.order.set`), which places every
   pile and loose photo in it. Triggers keep the
   tree whole: a new pile gets an entry under its collection, a deleted pile's
   photos become loose, a deleted photo or collection takes its entries with it.

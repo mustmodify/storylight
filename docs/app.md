@@ -58,7 +58,7 @@ docs/architecture/data.md): a photo is in one pile, loose in the collection
 (placed: a single, or dissolved/dragged out), or has no entry yet (not
 grouped). Opening a collection *reads* its piles (no re-cluster); clustering is
 incremental (groups only photos with no entry). Every membership edit is
-`update_pile`; the grid's order is `pile/order`. (Code and catalog scopes still
+`update_pile`; the grid's order is `pile.order.set`. (Code and catalog scopes still
 say `grouping` for compatibility.)
 
 ## Views
@@ -195,7 +195,7 @@ frame dragged out stays apart: grouping never re-piles a photo the user placed.
 **Reordering the grid** (#131/#140): dragging a stack to the outer quarter of
 another card, or into the gap beside it, shows an insertion bar and moves it
 there; its middle still merges (`dropZoneAt`). A drop sends the collection's
-whole new order as one undoable `pile/order` request, and the order persists
+whole new order as one undoable `pile.order.set` request, and the order persists
 per collection. The grid shows placed elements by position, then never-placed
 ones by capture time (new piles are appended; JW), then photos grouping
 hasn't reached yet. After a reorder, an edit stays where it happens: a stack
@@ -257,11 +257,11 @@ which also names the frames it wrote that have a stored Develop edit (any
 slider, crop, straighten, flip or rotation off its default) as not applied;
 with an optional `min_score` check). `get_sheet` shows a pile, chosen
 frames, or a stride sample of a whole collection, capped and paged at 30 tiles. `update_frame` is the first **write** — set/clear a
-frame's pick/reject flag by sending the same `flag/set` request the culling UI
+frame's pick/reject flag by sending the same `photo.flag.set` request the culling UI
 sends, so it is recorded in the library history and undoable — and it carries an `Actor`/`SeqId` origin (attribution + a chaining id;
 @docs/design/task-system.md §5). `create_pile` / `update_pile` / `delete_pile`
-let an assistant reorganise stacks through the same `pile/update` and
-`pile/name` requests, and `list_history` / `undo` / `redo` step the library
+let an assistant reorganise stacks through the same `pile.set` and
+`pile.name.set` requests, and `list_history` / `undo` / `redo` step the library
 history (or, given a photo, its Develop history) — every assistant write lists
 as "assistant" there. All hosted in the running app (`app/src-tauri/src/mcp.rs`).
 

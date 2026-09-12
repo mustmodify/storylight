@@ -88,7 +88,7 @@ fn adopting_rekeys_the_undo_bookkeeping() {
         tx.history_push(&NewHistory {
             scope: "library".into(),
             msg_id: "m1".into(),
-            topic: "flag/set".into(),
+            topic: "photo.flag.set".into(),
             actor: "user".into(),
             label: "Pick".into(),
             op: format!(r#"{{"op":"set_flag","path":"{old}","flag":1}}"#),
@@ -98,7 +98,7 @@ fn adopting_rekeys_the_undo_bookkeeping() {
         tx.history_push(&NewHistory {
             scope: format!("image:{old}"),
             msg_id: "m2".into(),
-            topic: "develop/set".into(),
+            topic: "develop.set".into(),
             actor: "user".into(),
             label: "Exposure".into(),
             op: r#"{"op":"batch","ops":[]}"#.into(),

@@ -1,4 +1,4 @@
-//! `flag/set` — set or clear the pick/reject flag on photos.
+//! `photo.flag.set` — set or clear the pick/reject flag on photos.
 //!
 //! Request payload: `{ "paths": [..], "flag": 1 | -1 | 0, "actor"?: "user" |
 //! "assistant", "seq"?: "<guid>" }`. The reply lists what actually changed.
@@ -11,9 +11,9 @@ use storylight_catalog::{ops::By, pathkey, Actor, Catalog, Fact, Op, SeqId};
 
 use super::history;
 
-pub const TOPIC: &str = "flag/set";
+pub const TOPIC: &str = "photo.flag.set";
 /// The fact: `{ "changes": [{path, before, after}], "by": <message id>, "actor" }`.
-pub const CHANGED: &str = "flag/changed";
+pub const CHANGED: &str = "photo.flag.changed";
 /// The `last_change` field flags are checked under.
 pub const FIELD: &str = storylight_catalog::ops::FLAG;
 
@@ -42,7 +42,7 @@ pub fn handle(cat: &Catalog, msg: &Message) -> Result<Value, String> {
     // log stays quiet unless it doesn't.
     let ms = t0.elapsed().as_secs_f64() * 1000.0;
     if ms > 20.0 {
-        crate::applog::perf("flag/set", ms, 20.0);
+        crate::applog::perf("photo.flag.set", ms, 20.0);
     }
     Ok(json!({ "changes": changes, "count": changes.len(), "flag": flag, "actor": actor, "seq": seq.to_string() }))
 }
