@@ -1,0 +1,469 @@
+//! The per-photo work queue (docs/design/per-photo-scheduling.md §3.2, §3.3; #45
+//! Phase B, slice B1).
+//!
+//! One job per photo, each saying what it wants done, served best lane first:
+//! a photo a user action waits on, then the open stack, then the stacks on
+//! screen, then the rest of the open collection, then collections you left. The
+//! queue knows nothing about what a job does; whoever starts [`Workers`] says
+//! (the app's closure throttles, measures and publishes). No app dependency, so
+//! tests and `slcli` can use it.
+//!
+//! Not wired to any chore yet: B1 lands the queue and its bench
+//! (`examples/queue_bench.rs`), B2 onward move the chores onto it.
+
+use std::cell::Cell;
+use std::collections::{BTreeMap, HashMap};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+
+/// Where a job stands in the queue, best first (the derived order is the serving
+/// order).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Lane {
+    /// A user request waiting on this exact photo.
+    Action,
+    /// The open stack, or the photo in Develop.
+    Open,
+    /// Stacks on screen.
+    Visible,
+    /// The rest of the open collection.
+    Collection,
+    /// Any other collection, and post-import work.
+    Background,
+}
+
+const LANES: usize = 5;
+
+impl Lane {
+    fn index(self) -> usize {
+        self as usize
+    }
+}
+
+/// What a job wants done for its photo. Two chores wanting the same photo become
+/// one job with both wants.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Want {
+    pub signature: bool,
+    pub exif: bool,
+    pub sharp: bool,
+    pub stats: bool,
+    pub blown: bool,
+    pub subjects: bool,
+    pub raw_blown: bool,
+}
+
+impl Want {
+    fn merged(self, o: Want) -> Want {
+        Want {
+            signature: self.signature || o.signature,
+            exif: self.exif || o.exif,
+            sharp: self.sharp || o.sharp,
+            stats: self.stats || o.stats,
+            blown: self.blown || o.blown,
+            subjects: self.subjects || o.subjects,
+            raw_blown: self.raw_blown || o.raw_blown,
+        }
+    }
+}
+
+/// One photo's pending work. `photo` is its canonical path key (one job per
+/// photo, whichever collection asked); `order` sorts jobs within a lane (the
+/// caller's choice: arrival, drawer position, capture time).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Job {
+    pub photo: String,
+    pub collection: String,
+    pub want: Want,
+    pub lane: Lane,
+    pub order: u64,
+}
+
+/// The serving order: lane, then the caller's order, then arrival.
+type Key = (Lane, u64, u64);
+
+struct Entry {
+    job: Job,
+    arrival: u64,
+}
+
+impl Entry {
+    fn key(&self) -> Key {
+        (self.job.lane, self.job.order, self.arrival)
+    }
+}
+
+#[derive(Default)]
+struct State {
+    by_key: BTreeMap<Key, String>,
+    jobs: HashMap<String, Entry>,
+    next_arrival: u64,
+    closed: bool,
+}
+
+/// The queue. Cloning shares it.
+#[derive(Clone, Default)]
+pub struct WorkQueue {
+    inner: Arc<(Mutex<State>, Condvar)>,
+}
+
+impl WorkQueue {
+    pub fn new() -> WorkQueue {
+        WorkQueue::default()
+    }
+
+    fn lock(&self) -> MutexGuard<'_, State> {
+        self.inner.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Queue a job. A photo already queued keeps one job: the wants are merged
+    /// and it takes the better of the two places.
+    pub fn push(&self, job: Job) {
+        let mut s = self.lock();
+        if s.closed {
+            return;
+        }
+        match s.jobs.remove(&job.photo) {
+            Some(mut old) => {
+                let old_key = old.key();
+                s.by_key.remove(&old_key);
+                old.job.want = old.job.want.merged(job.want);
+                if (job.lane, job.order) < (old.job.lane, old.job.order) {
+                    old.job.lane = job.lane;
+                    old.job.order = job.order;
+                    old.job.collection = job.collection;
+                }
+                s.by_key.insert(old.key(), old.job.photo.clone());
+                s.jobs.insert(old.job.photo.clone(), old);
+            }
+            None => {
+                let arrival = s.next_arrival;
+                s.next_arrival += 1;
+                let e = Entry { job, arrival };
+                s.by_key.insert(e.key(), e.job.photo.clone());
+                s.jobs.insert(e.job.photo.clone(), e);
+            }
+        }
+        drop(s);
+        self.inner.1.notify_all();
+    }
+
+    fn take_first(s: &mut State, worst: Lane) -> Option<Job> {
+        let (&key, _) = s.by_key.iter().next()?;
+        if key.0 > worst {
+            return None; // sorted: nothing behind it is better
+        }
+        let photo = s.by_key.remove(&key)?;
+        s.jobs.remove(&photo).map(|e| e.job)
+    }
+
+    /// The best job in `worst` or a better lane, without waiting.
+    pub fn try_pop_up_to(&self, worst: Lane) -> Option<Job> {
+        Self::take_first(&mut self.lock(), worst)
+    }
+
+    /// The best job in `worst` or a better lane; waits for one. `None` once the
+    /// queue is closed.
+    pub fn pop_up_to(&self, worst: Lane) -> Option<Job> {
+        let mut s = self.lock();
+        loop {
+            if s.closed {
+                return None;
+            }
+            if let Some(j) = Self::take_first(&mut s, worst) {
+                return Some(j);
+            }
+            s = self.inner.1.wait(s).unwrap_or_else(|e| e.into_inner());
+        }
+    }
+
+    /// The best job of any lane; waits for one. `None` once the queue is closed.
+    pub fn pop(&self) -> Option<Job> {
+        self.pop_up_to(Lane::Background)
+    }
+
+    /// The screen moved: ask `rank` for every queued job's lane and order again.
+    /// An `Action` job stays where it is (a person is waiting on it).
+    pub fn reprioritise(&self, rank: impl Fn(&Job) -> (Lane, u64)) {
+        let mut s = self.lock();
+        let mut entries: Vec<Entry> = s.jobs.drain().map(|(_, e)| e).collect();
+        s.by_key.clear();
+        for mut e in entries.drain(..) {
+            if e.job.lane != Lane::Action {
+                let (lane, order) = rank(&e.job);
+                e.job.lane = lane;
+                e.job.order = order;
+            }
+            s.by_key.insert(e.key(), e.job.photo.clone());
+            s.jobs.insert(e.job.photo.clone(), e);
+        }
+        drop(s);
+        self.inner.1.notify_all();
+    }
+
+    /// Drop every queued job of `collection` (it was reset or deleted). Returns
+    /// how many.
+    pub fn cancel_collection(&self, collection: &str) -> usize {
+        let mut s = self.lock();
+        let gone: Vec<(String, Key)> =
+            s.jobs.iter().filter(|(_, e)| e.job.collection == collection).map(|(p, e)| (p.clone(), e.key())).collect();
+        for (photo, key) in &gone {
+            s.jobs.remove(photo);
+            s.by_key.remove(key);
+        }
+        gone.len()
+    }
+
+    /// Queued jobs per lane, in [`Lane`] order, for the Tasks panel.
+    pub fn len_by_lane(&self) -> [usize; LANES] {
+        let mut n = [0; LANES];
+        for e in self.lock().jobs.values() {
+            n[e.job.lane.index()] += 1;
+        }
+        n
+    }
+
+    pub fn len(&self) -> usize {
+        self.lock().jobs.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// No more jobs will be served: blocked pops return `None`, pushes are ignored.
+    pub fn close(&self) {
+        self.lock().closed = true;
+        self.inner.1.notify_all();
+    }
+}
+
+thread_local! {
+    static ON_WORKER: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Whether the calling thread is one of the [`Workers`]. Work done there is
+/// background work (lowest priority, the decode pool), as on a chore-pool thread.
+pub fn on_worker() -> bool {
+    ON_WORKER.with(|w| w.get())
+}
+
+/// How many workers to start: half the machine less one, never fewer than two
+/// (one of them is reserved for the `Open` and `Action` lanes).
+pub fn default_workers() -> usize {
+    let cores = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4);
+    (cores / 2).saturating_sub(1).max(2)
+}
+
+/// The threads that serve the queue, at the lowest OS priority.
+pub struct Workers {
+    queue: WorkQueue,
+    handles: Vec<std::thread::JoinHandle<()>>,
+}
+
+impl Workers {
+    /// Start `n` workers (at least two) running `run` on each job. With
+    /// `reserve_open`, worker 0 serves only `Action` and `Open` jobs, so a burst
+    /// of collection work never occupies every worker when the user opens a
+    /// stack; without it every worker takes the best job of any lane. `run` is
+    /// where a caller throttles, measures and publishes.
+    pub fn start(queue: &WorkQueue, n: usize, reserve_open: bool, run: impl Fn(Job) + Send + Sync + 'static) -> Workers {
+        let run = Arc::new(run);
+        let handles = (0..n.max(2))
+            .map(|i| {
+                let (queue, run) = (queue.clone(), run.clone());
+                let worst = if reserve_open && i == 0 { Lane::Open } else { Lane::Background };
+                std::thread::Builder::new()
+                    .name(format!("sl-work-{i}"))
+                    .spawn(move || {
+                        crate::lowest_current_thread_priority();
+                        ON_WORKER.with(|w| w.set(true));
+                        while let Some(job) = queue.pop_up_to(worst) {
+                            run(job);
+                        }
+                    })
+                    .expect("work thread")
+            })
+            .collect();
+        Workers { queue: queue.clone(), handles }
+    }
+
+    pub fn len(&self) -> usize {
+        self.handles.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.handles.is_empty()
+    }
+
+    /// Close the queue and wait for each worker to finish its current job.
+    pub fn stop(self) {
+        self.queue.close();
+        for h in self.handles {
+            let _ = h.join();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+    use std::time::{Duration, Instant};
+
+    fn job(photo: &str, collection: &str, lane: Lane, order: u64) -> Job {
+        Job { photo: photo.into(), collection: collection.into(), want: Want { sharp: true, ..Default::default() }, lane, order }
+    }
+
+    fn drain(q: &WorkQueue) -> Vec<String> {
+        std::iter::from_fn(|| q.try_pop_up_to(Lane::Background)).map(|j| j.photo).collect()
+    }
+
+    /// Wait until `f` holds, for at most 5 s.
+    fn eventually(what: &str, f: impl Fn() -> bool) {
+        let t = Instant::now();
+        while !f() {
+            assert!(t.elapsed() < Duration::from_secs(5), "timed out waiting for {what}");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    /// A gate a fake job can block on.
+    #[derive(Clone, Default)]
+    struct Gate(Arc<(Mutex<bool>, Condvar)>);
+
+    impl Gate {
+        fn wait(&self) {
+            let mut open = self.0 .0.lock().unwrap();
+            while !*open {
+                open = self.0 .1.wait(open).unwrap();
+            }
+        }
+        fn open(&self) {
+            *self.0 .0.lock().unwrap() = true;
+            self.0 .1.notify_all();
+        }
+    }
+
+    #[test]
+    fn pop_serves_lanes_in_order_then_the_callers_order_then_arrival() {
+        let q = WorkQueue::new();
+        q.push(job("bg", "b", Lane::Background, 0));
+        q.push(job("col9", "a", Lane::Collection, 9));
+        q.push(job("col1", "a", Lane::Collection, 1));
+        q.push(job("vis", "a", Lane::Visible, 5));
+        q.push(job("open", "a", Lane::Open, 5));
+        q.push(job("act", "a", Lane::Action, 7));
+        q.push(job("col1b", "a", Lane::Collection, 1)); // same order as col1: arrival decides
+        assert_eq!(drain(&q), ["act", "open", "vis", "col1", "col1b", "col9", "bg"]);
+        assert!(q.is_empty());
+        // A lane limit leaves worse jobs queued.
+        q.push(job("col", "a", Lane::Collection, 0));
+        assert!(q.try_pop_up_to(Lane::Open).is_none());
+        assert_eq!(q.len(), 1);
+    }
+
+    #[test]
+    fn pushing_a_queued_photo_merges_wants_and_keeps_the_better_place() {
+        let q = WorkQueue::new();
+        q.push(job("p", "a", Lane::Collection, 4));
+        q.push(Job { want: Want { exif: true, ..Default::default() }, ..job("p", "a", Lane::Open, 2) });
+        q.push(job("p", "a", Lane::Background, 0)); // worse: ignored for the place
+        assert_eq!(q.len(), 1, "one job per photo");
+        assert_eq!(q.len_by_lane(), [0, 1, 0, 0, 0]);
+        let j = q.try_pop_up_to(Lane::Background).unwrap();
+        assert_eq!((j.lane, j.order), (Lane::Open, 2));
+        assert!(j.want.sharp && j.want.exif && !j.want.stats, "{:?}", j.want);
+    }
+
+    #[test]
+    fn reprioritise_moves_a_left_collection_behind_the_open_one() {
+        let q = WorkQueue::new();
+        for i in 0..100 {
+            q.push(job(&format!("a{i}"), "a", Lane::Collection, i));
+        }
+        q.push(job("act", "a", Lane::Action, 0));
+        // The user moves to collection b, whose jobs arrive after.
+        for i in 0..100 {
+            q.push(job(&format!("b{i}"), "b", Lane::Collection, i));
+        }
+        q.reprioritise(|j| if j.collection == "b" { (Lane::Collection, j.order) } else { (Lane::Background, j.order) });
+        let served = drain(&q);
+        assert_eq!(served[0], "act", "an action stays an action");
+        assert!(served[1..101].iter().all(|p| p.starts_with('b')), "all of b before any of a: {:?}", &served[1..4]);
+        assert!(served[101..].iter().all(|p| p.starts_with('a')));
+        assert_eq!(served.len(), 201, "nothing is lost");
+    }
+
+    #[test]
+    fn cancel_collection_drops_its_jobs_and_lanes_are_counted() {
+        let q = WorkQueue::new();
+        q.push(job("a1", "a", Lane::Collection, 1));
+        q.push(job("a2", "a", Lane::Background, 2));
+        q.push(job("b1", "b", Lane::Visible, 1));
+        assert_eq!(q.len_by_lane(), [0, 0, 1, 1, 1]);
+        assert_eq!(q.cancel_collection("a"), 2);
+        assert_eq!(drain(&q), ["b1"]);
+    }
+
+    #[test]
+    fn one_worker_is_reserved_for_open_and_action_jobs_and_the_pool_is_never_one() {
+        let q = WorkQueue::new();
+        let (started, gate) = (Arc::new(AtomicUsize::new(0)), Gate::default());
+        let w = {
+            let (started, gate) = (started.clone(), gate.clone());
+            Workers::start(&q, 1, true, move |j| {
+                started.fetch_add(1, SeqCst);
+                if j.lane == Lane::Collection {
+                    gate.wait();
+                }
+            })
+        };
+        assert_eq!(w.len(), 2, "asked for one, built two");
+        for i in 0..3 {
+            q.push(job(&format!("c{i}"), "a", Lane::Collection, i));
+        }
+        eventually("one collection job to start", || started.load(SeqCst) == 1);
+        std::thread::sleep(Duration::from_millis(100));
+        assert_eq!(started.load(SeqCst), 1, "the reserved worker did not take a collection job");
+        q.push(job("o", "a", Lane::Open, 0));
+        eventually("the open job to start while the other worker is busy", || started.load(SeqCst) == 2);
+        gate.open();
+        eventually("the queue to empty", || q.is_empty());
+        w.stop();
+    }
+
+    #[test]
+    fn without_the_reservation_every_worker_takes_collection_jobs() {
+        let q = WorkQueue::new();
+        let (started, gate) = (Arc::new(AtomicUsize::new(0)), Gate::default());
+        let w = {
+            let (started, gate) = (started.clone(), gate.clone());
+            Workers::start(&q, 2, false, move |_| {
+                started.fetch_add(1, SeqCst);
+                gate.wait();
+            })
+        };
+        q.push(job("c0", "a", Lane::Collection, 0));
+        q.push(job("c1", "a", Lane::Collection, 1));
+        eventually("both workers to be busy", || started.load(SeqCst) == 2);
+        gate.open();
+        w.stop();
+    }
+
+    #[test]
+    fn workers_know_they_are_workers_and_stop_when_the_queue_closes() {
+        assert!(!on_worker());
+        let q = WorkQueue::new();
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let w = {
+            let seen = seen.clone();
+            Workers::start(&q, 2, true, move |j| seen.lock().unwrap().push((j.photo, on_worker())))
+        };
+        q.push(job("x", "a", Lane::Open, 0));
+        eventually("the job to run", || !seen.lock().unwrap().is_empty());
+        w.stop(); // joins: a worker blocked in pop returns None
+        assert_eq!(*seen.lock().unwrap(), [("x".to_string(), true)]);
+        q.push(job("late", "a", Lane::Open, 0));
+        assert!(q.is_empty(), "a closed queue takes no more");
+    }
+}

@@ -13,6 +13,7 @@ pub use blown::{blown_probe, BlownArea};
 mod rawclip;
 pub use rawclip::{count_clipped, raw_clip_probe, RawClip};
 pub mod brackets;
+pub mod work;
 pub mod rawcheck;
 pub use rawcheck::{raw_check_collection, store_raw_clip, PlanFrame, RawCheckReport};
 pub mod rubric;
@@ -466,7 +467,7 @@ fn decode_pool() -> &'static rayon::ThreadPool {
 /// `install` from a worker would steal again); called from anywhere else (an
 /// action) it keeps the caller's priority and rayon's global pool.
 pub(crate) fn off_pool_for_claim<T: Send>(f: impl FnOnce() -> T + Send) -> T {
-    let background = rayon::current_thread_index().is_some();
+    let background = rayon::current_thread_index().is_some() || work::on_worker();
     std::thread::scope(|s| {
         s.spawn(move || {
             if background {
@@ -1931,6 +1932,14 @@ pub fn stored_record_probe(path: &str) -> Option<(Option<subjects::Subjects>, Op
     let issues = issues_of(&m);
     let rank = rank_parts(&m).4;
     Some((m.subjects, m.sharp, m.blown, issues, rank))
+}
+
+/// For the `queue_bench` example: measure one frame as the quality pass does
+/// (sharpness, tone, blown area; no detectors), storing the record. Not used by
+/// the app.
+#[doc(hidden)]
+pub fn measure_probe(path: &Path) {
+    analysis::measure(path, analysis::Want { sharp: true, stats: true, blown: true, subjects: false });
 }
 
 /// For tests outside this crate: store `s` as the frame's people and face
