@@ -363,20 +363,21 @@ pub async fn ingest_import(
         tauri::async_runtime::spawn(async move {
             let label = crate::applog::base(&dir).to_string();
             let t0 = std::time::Instant::now();
-            let total = storylight_library::media_count_under(&dir, &Default::default());
             let n = crate::tasks::run_job_task(
                 crate::tasks::Spec {
                     kind: "analysis",
                     label: format!("Analyzing new photos {label}"),
                     resource: crate::tasks::Resource::IndexCpu,
                     class: crate::tasks::Class::Chore,
-                    total,
+                    total: 0,
                 },
                 move |task| {
-                    // The health throttle ahead of each frame (#381), progress after.
+                    // The pass counts its frames (#223); the health throttle runs
+                    // ahead of each frame (#381), progress after.
+                    let total = |n: usize| crate::tasks::set_total(task, n);
                     let throttle = || crate::tasks::throttle_for_item(crate::tasks::Resource::IndexCpu, task);
                     let progress = |n: usize| crate::tasks::progress(task, n);
-                    Ok(storylight_library::analyse_folder_with(&dir, &storylight_library::FrameHooks { before: &throttle, after: &progress }))
+                    Ok(storylight_library::analyse_folder_with(&dir, &storylight_library::FrameHooks { total: &total, before: &throttle, after: &progress }))
                 },
             )
             .await;
