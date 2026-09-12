@@ -1,6 +1,6 @@
 # Commands and Ops: one list of actions, one vocabulary of changes, undo by inverse
 
-**Status:** v1.8 (2026-09-06; v1.7 plus JW's Q3 and Q4: the caller sends the selection; MCP tools generated noun-first, verb_noun names retired), planner, for the
+**Status:** v1.9 (2026-09-06; v1.8 plus the query tools renamed to the convention and three verbs added), planner, for the
 Code Reviewer and then a builder. JW decided to do this on 2026-09-05 ("love it. Let's do it") after the LightCraft
 comparison (@docs/design/lightcraft-comparison.md §12). Whatever UI comes
 later (a palette, a menu) reads the registry as it is; nothing here is
@@ -229,12 +229,13 @@ reads as namespaces to an agent. Verb-first (our MCP `update_pile`,
 `create_pile`) scatters them.
 
 The verb list is fixed and grows only by editing it: **`set add remove open
-close toggle select undo redo reset list get run`**. No `rename`, `clear`,
+close toggle select undo redo reset list get run search rank render`**
+(the last three added 2026-09-06 for the query tools, §3.4). No `rename`, `clear`,
 `move`, `pin`: those are `.set` on a property. No two-word verbs
 (`holdView` → `view.hold`), no camelCase, no plurals.
 
 Enforced by a test: every `COMMANDS` id matches
-`^[a-z]+(\.[a-z]+)*\.(set|add|remove|open|close|toggle|select|undo|redo|reset|list|get|run)$`;
+`^[a-z]+(\.[a-z]+)*\.(set|add|remove|open|close|toggle|select|undo|redo|reset|list|get|run|search|rank|render)$`;
 exceptions live in one `NAMING_EXCEPTIONS` allowlist with a comment each,
 capped at 2 entries (the 2%). None are expected today.
 
@@ -363,6 +364,38 @@ cite them are updated in that change. Two generic tools beside them:
 its reason for the selection passed in) and `command_run {id, params}`.
 The `match name` in `mcp.rs` loses its mutation arms; generated tools and
 `command_run` both go through `commands::execute`.
+
+**The query tools are renamed to the same shape in the same change** (JW,
+2026-09-06: "also change frames_list. Might as well be consistent. I'm open
+to exceptions on a case by case basis but let's stick with the convention
+unless it's messy"), matching #525's dev-tool names (`todo_list`,
+`claim_add`): singular noun, verb last. They stay hand-written query tools,
+not registry rows (nothing needs them there yet).
+
+| Today | New |
+|---|---|
+| `list_frames` | `frame_list` |
+| `list_collections` | `collection_list` |
+| `list_catalog_sheets` | `sheet_list` |
+| `list_capture_times` | `capture_time_list` |
+| `list_history` | `history_list` |
+| `get_sheet` | `sheet_get` |
+| `get_crop` | `crop_get` |
+| `get_frame_metrics` | `frame_metrics_get` |
+| `get_frame_analysis` | `frame_analysis_get` |
+| `current_screen_type` | `screen_get` |
+| `search_by_tag` | `photo_search` |
+| `rank_stack` | `stack_rank` |
+| `render_frames` | `frame_render` |
+
+The last three need verbs the §3.3a list lacks. Rather than three
+exceptions, **`search`, `rank` and `render` join the verb list** as query
+and job verbs (they will recur: `collection_search`, `pile_rank`); the
+exception list stays empty. The by-the-book alternatives `stack_rank_get`
+and `frame_render_run` were judged messy (JW's word for when to deviate).
+The skill docs, `docs/building-mcp-tools.md`, the ui-smoke/MCP tests and
+`mcp.rs`'s `match name` are updated together; no old name survives as an
+alias.
 
 A test pins that every spec's schema is valid JSON Schema, that no
 `tools.json` entry names a retired verb_noun mutation tool, that every
