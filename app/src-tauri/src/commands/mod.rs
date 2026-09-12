@@ -18,7 +18,7 @@
 use std::sync::{Arc, OnceLock};
 
 use serde_json::{json, Value};
-use storylight_bus::{bus, Message, Receiver};
+use storylight_bus::{bus, timing, Message, Receiver};
 use storylight_catalog::{ops::By, Actor, Catalog, CatalogTx, Fact, Op, SeqId};
 
 use crate::mutations::{cover, develop, flag, history, name, order, pile};
@@ -27,6 +27,9 @@ use crate::mutations::{cover, develop, flag, history, name, order, pile};
 pub struct Ctx<'a> {
     pub cat: &'a Catalog,
     pub msg: &'a Message,
+    /// The bus the command runs on; a command that needs its own lane steps
+    /// (`pile.reset`) sends them through it.
+    pub bus: &'a storylight_bus::Bus,
 }
 
 /// One command.
@@ -114,9 +117,15 @@ pub fn apply_change(cat: &Catalog, topic: &str, msg_id: &str, change: Change) ->
             Ok(facts)
         })
         .map_err(|e| e.to_string())?;
+    // The change is committed; reading the result back is the next piece (command
+    // timing, docs/design/command-timing.md section 3.2).
+    timing::log_event("applied");
     publish_facts(&facts, msg_id, actor, cause);
     let mut done = Done { facts, reply: Value::Null };
-    done.reply = reply(cat, &done)?;
+    timing::log_event("readback_started");
+    let replied = reply(cat, &done);
+    timing::log_event("readback_done");
+    done.reply = replied?;
     // A keystroke-rate command must stay single-digit ms; the log stays quiet
     // unless it doesn't.
     let ms = t0.elapsed().as_secs_f64() * 1000.0;
@@ -281,7 +290,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         bindings: &[],
         params: PILE_RESET_PARAMS,
         enabled: always,
-        run: |c| pile::handle_reset(c.cat, c.msg, &crate::mutations::scan).map(Run::Done),
+        run: |c| pile::handle_reset(c.bus, c.cat, c.msg, &crate::mutations::scan).map(Run::Done),
         mcp: Some(RESET_AGENT),
     },
     CommandSpec {
@@ -333,13 +342,19 @@ pub fn find(id: &str) -> Option<&'static CommandSpec> {
 
 /// The receiver behind every row: check the command is enabled, run it, and
 /// make the change it asks for.
-pub fn execute(spec: &CommandSpec, cat: &Catalog, msg: &Message) -> Result<Value, String> {
-    let ctx = Ctx { cat, msg };
+pub fn execute(spec: &CommandSpec, cat: &Catalog, bus: &storylight_bus::Bus, msg: &Message) -> Result<Value, String> {
+    let ctx = Ctx { cat, msg, bus };
     (spec.enabled)(&ctx)?;
-    match (spec.run)(&ctx)? {
+    timing::log_event("prepared");
+    storylight_catalog::timing::begin();
+    let done = (spec.run)(&ctx).and_then(|run| match run {
         Run::Done(reply) => Ok(reply),
         Run::Ops(change) => apply_change(cat, spec.id, &msg.id, change).map(|d| d.reply),
+    });
+    for (name, at) in storylight_catalog::timing::take() {
+        timing::log_event_at(name, at);
     }
+    done
 }
 
 /// What a UI or an agent is told about the commands: id, label, keys, schema.
@@ -369,16 +384,36 @@ pub fn list() -> Value {
 /// The receivers live for the life of the process.
 static RECEIVERS: OnceLock<Vec<Receiver>> = OnceLock::new();
 
-/// Register one receiver per row. Call once, after the catalog is open.
+/// Register the receivers for every row. Call once, after the catalog is open.
 pub fn init(cat: Arc<Catalog>) {
-    let receivers = COMMANDS
-        .iter()
-        .map(|spec| {
-            let cat = cat.clone();
-            bus().receive(spec.id, move |m| execute(spec, &cat, m))
-        })
-        .collect();
-    let _ = RECEIVERS.set(receivers);
+    let _ = RECEIVERS.set(init_on(bus(), cat));
+}
+
+/// [`init`] on a given bus. All the commands share **one lane** (one inbox, one
+/// thread): they change the user's data and undo steps through the same history,
+/// so they must be served in the order they were sent. With a receiver each, an
+/// undo sent right after an edit could be served first, find nothing to undo,
+/// and the edit would commit after it (audit MSG-2). The cost is that a long
+/// command (`pile.reset` re-clusters a collection) holds the others for its
+/// duration.
+pub fn init_on(bus: &'static storylight_bus::Bus, cat: Arc<Catalog>) -> Vec<Receiver> {
+    // `pile.reset` is the one command off the lane: its re-cluster takes
+    // seconds. It sends the lane its two quick steps (pile::RESET_BEGIN and
+    // RESET_FINISH, which are not commands) and runs the scan on its own thread.
+    let mut ids: Vec<&str> = COMMANDS.iter().map(|c| c.id).filter(|id| *id != "pile.reset").collect();
+    ids.extend([pile::RESET_BEGIN, pile::RESET_FINISH]);
+    let lane_cat = cat.clone();
+    let mut receivers = bus.receive_lane(&ids, move |m| match m.topic.as_str() {
+        pile::RESET_BEGIN => pile::reset_begin(&lane_cat, m),
+        pile::RESET_FINISH => pile::reset_finish(&lane_cat, m),
+        topic => match find(topic) {
+            Some(spec) => execute(spec, &lane_cat, bus, m),
+            None => Err(format!("{topic} is not a command")),
+        },
+    });
+    let reset = find("pile.reset").expect("pile.reset is a command");
+    receivers.push(bus.receive(reset.id, move |m| execute(reset, &cat, bus, m)));
+    receivers
 }
 
 #[cfg(test)]
@@ -512,6 +547,66 @@ mod tests {
         assert_eq!(seen, 4, "pick, reject, unflag and cover are the bound actions");
     }
 
+    /// A flag and the undo sent right after it are served in that order, every
+    /// time: the undo finds the flag's step and takes it back. (On a receiver
+    /// each they raced, and an undo could find nothing and be followed by the edit.)
+    #[test]
+    fn an_undo_sent_right_after_an_edit_never_overtakes_it() {
+        let d = std::env::temp_dir().join(format!("sl-cmd-lane-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let cat = Arc::new(Catalog::open_at(&d.join("c.slcat"), None, None).unwrap().0);
+        let bus: &'static storylight_bus::Bus = Box::leak(Box::new(storylight_bus::Bus::new()));
+        let _lane = init_on(bus, cat.clone());
+        let wait = std::time::Duration::from_secs(10);
+        for i in 0..150 {
+            bus.request(Message::backend("photo.flag.set", json!({"paths": ["c:/shoot/a.cr3"], "flag": "pick"}))).unwrap();
+            let undo = bus.call(Message::backend("history.undo", json!({"scope": "library"})), wait).unwrap();
+            assert_eq!(undo["status"], "applied", "round {i}: the undo ran before the edit: {undo}");
+            assert_eq!(cat.transaction(|tx| tx.flag_of("c:/shoot/a.cr3")).unwrap(), 0, "round {i}: the flag is back off");
+        }
+    }
+
+    /// `pile.reset` re-clusters for seconds. That must not hold the lane: a flag
+    /// sent while the scan runs is answered before the scan ends, and the reset
+    /// is still one undoable step that restores what it removed.
+    #[test]
+    fn a_flag_is_answered_while_a_reset_scan_is_still_running() {
+        let d = std::env::temp_dir().join(format!("sl-cmd-reset-lane-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let cat = Arc::new(Catalog::open_at(&d.join("c.slcat"), None, None).unwrap().0);
+        let bus: &'static storylight_bus::Bus = Box::leak(Box::new(storylight_bus::Bus::new()));
+        let _lane = init_on(bus, cat.clone());
+        cat.collection_add("c:/shoot", "Shoot", "import").unwrap();
+        let (started_tx, started) = std::sync::mpsc::channel::<()>();
+        let (release, released) = std::sync::mpsc::channel::<()>();
+        let released = std::sync::Mutex::new(released);
+        let slow_cat = cat.clone();
+        // The real pile.reset runs `mutations::scan`; this stands in with a scan that waits.
+        let _slow = bus.receive("test.reset.slow", move |m| {
+            pile::handle_reset(bus, &slow_cat, m, &|_, _, _| {
+                started_tx.send(()).unwrap();
+                released.lock().unwrap().recv_timeout(std::time::Duration::from_secs(20)).map_err(|e| e.to_string())?;
+                Ok(Value::Null)
+            })
+        });
+        let wait = std::time::Duration::from_secs(10);
+        let reset = std::thread::spawn(move || {
+            bus.call(Message::backend("test.reset.slow", json!({"path": "c:/shoot"})), std::time::Duration::from_secs(30))
+        });
+        started.recv_timeout(wait).expect("the scan started");
+        let t = std::time::Instant::now();
+        let r = bus.call(Message::backend("photo.flag.set", json!({"paths": ["c:/shoot/a.cr3"], "flag": "pick"})), wait).unwrap();
+        assert_eq!(r["count"], 1, "the flag was answered while the scan was still blocked");
+        assert!(t.elapsed() < std::time::Duration::from_secs(5));
+        release.send(()).unwrap();
+        reset.join().unwrap().unwrap();
+        // The lane is usable afterwards and the flag is still one undo step.
+        let undo = bus.call(Message::backend("history.undo", json!({"scope": "library"})), wait).unwrap();
+        assert_eq!(undo["status"], "applied");
+    }
+
     #[test]
     fn a_disabled_command_returns_its_reason_and_does_not_run() {
         fn never(_: &Ctx) -> Result<(), String> {
@@ -526,7 +621,7 @@ mod tests {
         std::fs::create_dir_all(&d).unwrap();
         let cat = Catalog::open_at(&d.join("c.slcat"), None, None).unwrap().0;
         let msg = Message::backend("x.y.set", json!({}));
-        assert_eq!(execute(&spec, &cat, &msg), Err("not now".to_string()));
+        assert_eq!(execute(&spec, &cat, storylight_bus::bus(), &msg), Err("not now".to_string()));
     }
 
     #[test]
@@ -538,7 +633,7 @@ mod tests {
         let spec = find("photo.flag.set").unwrap();
         let send = |flag: Value| {
             let m = Message::backend("photo.flag.set", json!({"paths": ["c:/shoot/a.cr3"], "flag": flag}));
-            execute(spec, &cat, &m).unwrap()
+            execute(spec, &cat, storylight_bus::bus(), &m).unwrap()
         };
         let n = |c: &Catalog| c.history_list("library", 10).unwrap().len();
         assert_eq!(send(json!("pick"))["count"], 1);
@@ -547,5 +642,51 @@ mod tests {
         assert_eq!(n(&cat), 1, "...and is not an undo step");
         assert_eq!(send(json!("reject"))["count"], 1);
         assert_eq!(n(&cat), 2);
+    }
+
+    /// After B6 the change and the read-back are separate pieces: a slow
+    /// `reply` lands between `readback_started` and `readback_done`, not before
+    /// `applied`, and the events follow each other in order.
+    #[test]
+    fn execute_stamps_applied_before_readback_after_b6() {
+        fn ok(_: &Ctx) -> Result<(), String> {
+            Ok(())
+        }
+        fn run(_: &Ctx) -> Result<Run, String> {
+            Ok(Run::Ops(Change {
+                build: Box::new(|_| Ok(vec![Op::SetFlag { path: "c:/shoot/a.cr3".into(), flag: 1 }])),
+                scope: "library".into(),
+                actor: Actor::User,
+                seq: SeqId::next(),
+                cause: "update",
+                label: Box::new(|_| "Pick".into()),
+                reply: Box::new(|_, _| {
+                    std::thread::sleep(std::time::Duration::from_millis(40));
+                    Ok(json!({}))
+                }),
+            }))
+        }
+        let spec = CommandSpec { id: "x.y.set", label: "", menu: &[], bindings: &[], params: "{}", enabled: ok, run, mcp: None };
+        let d = std::env::temp_dir().join(format!("sl-cmd-stamps-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let cat = Catalog::open_at(&d.join("c.slcat"), None, None).unwrap().0;
+        let msg = Message::backend("x.y.set", json!({}));
+        let (r, events, _) = timing::scope(|| execute(&spec, &cat, storylight_bus::bus(), &msg));
+        r.unwrap();
+        // The catalog's writer events are stamped when they happen and handed over
+        // when the command ends, so order the record by its stamps.
+        let mut events = events;
+        events.sort_by(|a, b| a.at.partial_cmp(&b.at).unwrap());
+        let names: Vec<&str> = events.iter().map(|e| e.name).collect();
+        assert_eq!(
+            names,
+            ["prepared", "writer_requested", "writer_acquired", "applied", "readback_started", "readback_done"],
+            "each event once, in the order they happened"
+        );
+        let at = |n: &str| events.iter().find(|e| e.name == n).unwrap().at;
+        assert!(at("readback_done") - at("readback_started") >= 0.040, "the slow reply is the read-back");
+        assert!(at("applied") - at("writer_acquired") < 0.035, "...and not the change");
+        assert!(events.windows(2).all(|w| w[0].at <= w[1].at), "stamps never go backwards here: {events:?}");
     }
 }

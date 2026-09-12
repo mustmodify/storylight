@@ -1,6 +1,14 @@
 # Focus map — where a frame is sharp, and how sharp
 
-Status: **design, not started** (2026-08-23). TODO #164.
+Status: **design; step 1 is built but not merged, and its measures failed**
+(2026-09-12). TODO #164. The branch `wt/focusmap` (worktree
+`C:/Users/jw/storylight-wt/focusmap`, about 1250 lines in 21 files, unmerged)
+already has the per-cell map, the `Raster` type, the cache and the S overlay on
+every screen including Develop's shader, and renames the feature "Sharpness
+map". Three hand-made edge measures were tried on JW's frames and failed:
+texture read as sharp, and skin, haze and sunsets read as "can't tell" (#187).
+A session that reads only this page should start from that branch and the
+"Measure" section below, not from §7.
 
 A per-frame map of which parts of the image are sharp, shown as a coloured
 overlay in Develop, in a pile (the drawer) and on the collection grid, plus
@@ -156,6 +164,16 @@ At 1000 px "tack sharp" means "not visibly soft at screen size", not "sharp at
 100%". Moving the analysis to ~2000 px roughly quadruples the arithmetic but not
 the decode. Measure on a real R5 file before choosing. The raw upgrade (§4)
 makes full resolution available anyway.
+
+## Measure (what to try next; TODO #187)
+
+The measure is the open problem, not the plumbing. Next: the re-blur gradient
+ratio at edges (Zhuo and Sim, 2011), which compares an edge's gradient with the
+same edge after a known blur and so ignores how much texture there is; then S3
+(Vu and Chandler) if texture still fools it. Judge each on the yardstick frames
+JW's three failures came from: `_T1A9088`, `_T1A9011`, `_T1A5261`, `_T1A8074`.
+The branch's own copy of this page does not cite them either; write the section
+here, and merge it in whichever side lands second.
 
 ## 7. First step
 

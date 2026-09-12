@@ -590,7 +590,15 @@ mod tests {
             .map_err(|e| e.to_string())?;
             Ok(Value::Null)
         };
-        pile::handle_reset(&c, &msg, &fresh).unwrap();
+        // The two quick steps run on a lane, as they do in the app.
+        let c = std::sync::Arc::new(c);
+        let bus = storylight_bus::Bus::new();
+        let lane_cat = c.clone();
+        let _lane = bus.receive_lane(&[pile::RESET_BEGIN, pile::RESET_FINISH], move |m| match m.topic.as_str() {
+            pile::RESET_BEGIN => pile::reset_begin(&lane_cat, m),
+            _ => pile::reset_finish(&lane_cat, m),
+        });
+        pile::handle_reset(&bus, &c, &msg, &fresh).unwrap();
         assert!(state(&c).iter().all(|(u, _, _)| *u != x && *u != y), "reset replaced every pile");
 
         assert!(matches!(step(&c, LIBRARY, false, Actor::User).unwrap(), Outcome::Applied { .. }));

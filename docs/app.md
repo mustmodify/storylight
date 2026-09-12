@@ -330,7 +330,10 @@ settings into the store, where the program reads them.
 
 Its tables: `todos`, `sections` (a note per todo section), `claims` (they
 give each todo its status), `status` updates, `leases` (build leases),
-`schema_claims`, and `meta` (the schema version and one-time markers).
+`schema_claims`, `commands` and `stamps` (command timing, written by the app
+in dev mode: one row per request and one per log event, stamped in unix seconds
+with fractions; shown in the tab's Efficiency section,
+docs/design/command-timing.md), and `meta` (the schema version and one-time markers).
 **When a table or column is added to the dev store, the `<dev>` tab must show
 it** (`meta` excepted: internal plumbing, though the tab does show the schema
 version) (JW, 2026-08-30: "document that as we add to

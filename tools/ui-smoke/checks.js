@@ -453,6 +453,48 @@
     }
   });
 
+  // --- HDR WP2: the stack tile says it holds brackets; thumbnails version by mtime
+  section("collection tile HDR badge", () => {
+    const mapWas = bracketMap;
+    const fr = (name) => ({ path: `C:/p/${name}`, filename: name });
+    const tag = (id, role, size) => ({ id, role, size });
+    try {
+      // Bracket x: three raws and a JPG; bracket y: three raws.
+      const x = ["x1.CR3", "x2.CR3", "x3.CR3", "x.JPG"].map(fr);
+      const y = ["y1.CR3", "y2.CR3", "y3.CR3"].map(fr);
+      bracketMap = {
+        "c:/p/x1.cr3": tag("x", "base", 4), "c:/p/x2.cr3": tag("x", "wing", 4), "c:/p/x3.cr3": tag("x", "wing", 4), "c:/p/x.jpg": tag("x", "result", 4),
+        "c:/p/y1.cr3": tag("y", "base", 3), "c:/p/y2.cr3": tag("y", "wing", 3), "c:/p/y3.cr3": tag("y", "wing", 3),
+        "c:/p/n-hdr.dng": tag("", "ignored", 0),
+      };
+      const tile = (frames) => {
+        const h = document.createElement("div");
+        h.innerHTML = groupingInnerHtml({ key: "t" + frames[0].filename, name: null, count: frames.length, seed: 1, frames, start: 1000, end: 1000 });
+        return h.querySelector(".stack .tile-hdr");
+      };
+      const one = tile([fr("L.CR3"), ...x]);
+      ok("a stack holding one whole bracket says HDR 3+1", !!one && one.textContent.trim() === "HDR 3+1", one && one.outerHTML);
+      ok("...and is a label, not the drawer's toggle button", !!one && one.tagName !== "BUTTON");
+      const two = tile([...x, ...y]);
+      ok("a stack holding two brackets says HDR \u00d72", !!two && two.textContent.trim() === "HDR \u00d72", two && two.outerHTML);
+      const cut = tile([x[0], x[1], fr("L.CR3")]);
+      ok("a stack holding part of a bracket says HDR 2/4, marked split", !!cut && cut.textContent.trim() === "HDR 2/4" && cut.classList.contains("split"), cut && cut.outerHTML);
+      ok("a stack with no bracket has no badge", !tile([fr("L.CR3"), fr("M.CR3")]));
+      ok("an unreadable DNG in the stack is not counted", !tile([fr("L.CR3"), fr("n-HDR.dng")]));
+    } finally {
+      bracketMap = mapWas;
+    }
+  });
+
+  section("thumbnail URLs version by mtime", () => {
+    // A scan's epoch is the capture time now, which does not change when the file
+    // is edited; the mtime does (#99). A frame read back from the catalog has no
+    // mtime and falls back to its epoch.
+    noteThumbVersions([{ path: "C:/v/a.CR3", epoch: 111, mtime: 222 }, { path: "C:/v/b.CR3", epoch: 333, mtime: 0 }]);
+    ok("the URL carries the mtime when the frame has one", thumbSrc("C:/v/a.CR3").endsWith("&v=222"), thumbSrc("C:/v/a.CR3"));
+    ok("...the epoch when it has none", thumbSrc("C:/v/b.CR3").endsWith("&v=333"), thumbSrc("C:/v/b.CR3"));
+  });
+
   // --- the dots ---------------------------------------------------------
   section("dots", () => {
     applyDevelop(null); // everything at defaults
@@ -840,6 +882,29 @@
   // "requests settle on their reply message".
   const sent = (topic) =>
     window.__SL_CALLS.filter((c) => c.cmd === "bus_request" && c.args && c.args.topic === topic);
+
+  // --- the open pile's "Flag" sort (#561) --------------------------------
+  section("drawer flag sort", () => {
+    const savedFlags = { ...flagMap };
+    const savedSort = loupeSort;
+    try {
+      // Capture order f0..f5; f1 and f4 are picked, f2 rejected, the rest normal.
+      const frames = Array.from({ length: 6 }, (_, i) => ({ filename: `f${i}.cr3`, path: `E:/x/f${i}.cr3` }));
+      for (const k of Object.keys(flagMap)) delete flagMap[k];
+      flagMap["e:/x/f1.cr3"] = 1;
+      flagMap["e:/x/f4.cr3"] = 1;
+      flagMap["e:/x/f2.cr3"] = -1;
+      loupeSort = "flag";
+      const names = (fs) => fs.map((f) => f.filename).join(" ");
+      ok("Flag sort: normal photos first, then picks, then rejects, capture order inside each", names(drawerFrames(frames)) === "f0.cr3 f3.cr3 f5.cr3 f1.cr3 f4.cr3 f2.cr3", names(drawerFrames(frames)));
+      loupeSort = "time";
+      ok("...and Time is still capture order", names(drawerFrames(frames)) === names(frames));
+    } finally {
+      loupeSort = savedSort;
+      for (const k of Object.keys(flagMap)) delete flagMap[k];
+      Object.assign(flagMap, savedFlags);
+    }
+  });
 
   // --- the pile tile's flag bar, badge and caption (#557) ----------------
   section("pile flag bar", () => {
@@ -1395,6 +1460,23 @@
       ok("changing the status keeps the priority", calls("dev_overview").slice(-1)[0].args.priority === "high", JSON.stringify(calls("dev_overview").slice(-1)[0].args));
       view.querySelector("[data-prio=any]").click();
       await wait(20);
+      // The Efficiency section (command timing): a table with median, 95th and
+      // worst per span and hop, and three graphs.
+      const eff = view.querySelector("[data-eff-section]");
+      ok("the dev tab shows the Efficiency section with a table, a timeline, a distribution and the stacked bars",
+        !!eff && eff.querySelectorAll("[data-eff-table] tr[data-row]").length === 3 &&
+          !!eff.querySelector("[data-eff-timeline]") && !!eff.querySelector("[data-eff-dist]") && !!eff.querySelector("[data-eff-stack]"),
+        eff && eff.innerHTML.slice(0, 300));
+      const hopRow = eff && eff.querySelector("[data-row='bus transit and inbox wait']");
+      ok("...a hop is marked as one and a negative gap is shown as it is", !!hopRow && /hop:/.test(hopRow.textContent) && /-1\.5/.test(hopRow.textContent), hopRow && hopRow.textContent);
+      ok("...it asked for the window's timings", calls("dev_timings").length >= 1 && typeof calls("dev_timings")[0].args.since === "number", JSON.stringify(calls("dev_timings").map((c) => c.args)));
+      eff.querySelector("[data-eff-command]").value = "pile.set";
+      eff.querySelector("[data-eff-command]").dispatchEvent(new Event("change"));
+      await wait(20);
+      ok("choosing a command asks for that command", calls("dev_timings").slice(-1)[0].args.command === "pile.set", JSON.stringify(calls("dev_timings").slice(-1)[0].args));
+      view.querySelector("[data-eff-clear]").click();
+      await wait(20);
+      ok("Clear timings calls the backend", calls("dev_timings_clear").length === 1);
       window.__SL_DEV_OVERVIEW = (a) => ({ ...fixture, todos: a.status === "done" ? [{ id: 9, status: "done", title: "Nine", section: "S", text: "Nine" }] : fixture.todos });
 
       // The search box goes to the backend too.
@@ -2765,6 +2847,49 @@
       ok("a request is sent with its own id", !!(req && req.args.id), JSON.stringify(req && req.args));
       ok("...settles on its <topic>/done message", done === null);
       ok("...and nothing calls bus_await", !calls.some((c) => c.cmd === "bus_await"));
+
+      // Command timing (dev mode): the request carries its stamps, and after the
+      // screen paints, the UI's log events go to Rust in order.
+      Bus.timing.on = true;
+      const tn1 = window.__SL_CALLS.length;
+      const raf0 = window.__SL_RAF;
+      const timed = Bus.request("test/echo", { x: 2 }, { initiated: Bus.timing.now() - 0.25 });
+      await timed;
+      await new Promise((r) => setTimeout(r, 120));
+      const mine = window.__SL_CALLS.slice(tn1);
+      const treq = mine.find((c) => c.cmd === "bus_request");
+      ok("a timed request carries initiated and sent stamps in unix seconds",
+        !!treq && treq.args.initiatedAt > 1e9 && treq.args.sentAt >= treq.args.initiatedAt + 0.2, JSON.stringify(treq && treq.args));
+      const rep = mine.find((c) => c.cmd === "timing_report");
+      const evs = rep ? rep.args.report.log_events.map((e) => e.log_event) : [];
+      if (!rep && window.__SL_RAF === raf0) {
+        // Same rule as the splash check: no frame was drawn at all, so the page is
+        // not visible and "painted" cannot be observed.
+        skip("a flag press records ui_paint after ui_sync", "no frames drawn: the page is probably not visible (rAF is paused in a background tab). Bring it to the front and reload.");
+      } else {
+        ok("a flag press records ui_paint after ui_sync",
+          JSON.stringify(evs) === JSON.stringify(["ui_received", "ui_synced", "ui_paint_started", "ui_painted"]) &&
+            rep.args.report.id === timed.id &&
+            rep.args.report.log_events.every((e, i, a) => i === 0 || e.at >= a[i - 1].at),
+          JSON.stringify(rep && rep.args));
+      }
+      // A request a key press caused is stamped from the key, not from the send.
+      const tn3 = window.__SL_CALLS.length;
+      const keyAt = Bus.timing.now();
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "F24" }));
+      await new Promise((r) => setTimeout(r, 40));
+      await Bus.request("test/echo", { x: 4 });
+      const kreq = window.__SL_CALLS.slice(tn3).find((c) => c.cmd === "bus_request");
+      ok("a request right after a key press is initiated at the key press",
+        !!kreq && kreq.args.initiatedAt >= keyAt && kreq.args.initiatedAt < keyAt + 0.03 && kreq.args.sentAt - kreq.args.initiatedAt >= 0.03,
+        JSON.stringify(kreq && kreq.args) + " keyAt=" + keyAt);
+      Bus.timing.on = false;
+      const tn2 = window.__SL_CALLS.length;
+      const quiet = Bus.request("test/echo", { x: 3 });
+      await quiet;
+      await new Promise((r) => setTimeout(r, 60));
+      ok("off dev mode a request sends no stamps and no timing report",
+        !window.__SL_CALLS.slice(tn2).some((c) => c.cmd === "timing_report" || (c.cmd === "bus_request" && c.args.initiatedAt !== undefined)));
 
       window.__SL_BUS_FAIL = { "test/fail": "nope" };
       let err = null;

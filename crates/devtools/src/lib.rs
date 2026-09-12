@@ -301,6 +301,24 @@ CREATE TABLE IF NOT EXISTS schema_claims (
     ended_at   INTEGER
 );
 CREATE UNIQUE INDEX IF NOT EXISTS schema_claims_live ON schema_claims(number) WHERE state IN ('claimed','landed');
+-- Command timing (docs/design/command-timing.md): one row per request, one per
+-- log event (a name and its stamp, unix seconds with fractions). Spans and hops are
+-- pairs of events, worked out when read, never stored.
+CREATE TABLE IF NOT EXISTS commands (
+    id           TEXT PRIMARY KEY,
+    command      TEXT NOT NULL,
+    origin       TEXT NOT NULL,
+    initiated_at REAL NOT NULL,
+    ok           INTEGER NOT NULL,
+    size         INTEGER
+);
+CREATE TABLE IF NOT EXISTS stamps (
+    id    TEXT NOT NULL REFERENCES commands(id),
+    log_event TEXT NOT NULL,
+    at    REAL NOT NULL,
+    PRIMARY KEY (id, log_event)
+);
+CREATE INDEX IF NOT EXISTS commands_by_command ON commands(command, initiated_at);
 ";
 
 /// The build leases. `seen_at` is when the agent last checked in.
@@ -316,9 +334,31 @@ CREATE TABLE IF NOT EXISTS leases (
     started_at    INTEGER,
     expires_at    INTEGER,
     ended_at      INTEGER,
-    seen_at       INTEGER
+    seen_at       INTEGER,
+    cold          INTEGER NOT NULL DEFAULT 1
 );
 ";
+
+/// A store whose `leases` table has no `cold` column gets it, defaulting to
+/// cold (the safe side), so its rows keep working.
+fn add_cold_column(conn: &Connection) -> Result<(), String> {
+    let has = |c: &Connection| -> Result<bool, String> {
+        let sql: String = c
+            .query_row("SELECT sql FROM sqlite_master WHERE type='table' AND name='leases'", [], |r| r.get(0))
+            .map_err(|e| e.to_string())?;
+        Ok(sql.contains("cold"))
+    };
+    if has(conn)? {
+        return Ok(());
+    }
+    let tx = immediate(conn)?;
+    if has(&tx)? {
+        return Ok(()); // another session added it first
+    }
+    tx.execute_batch("ALTER TABLE leases ADD COLUMN cold INTEGER NOT NULL DEFAULT 1;")
+        .map_err(|e| format!("adding the cold column to the build-lease table: {e}"))?;
+    tx.commit().map_err(|e| e.to_string())
+}
 
 /// A store made before `timed_out` existed has a `leases` table whose CHECK
 /// refuses it and no `seen_at`: rebuild the table once, keeping its rows.
@@ -348,6 +388,66 @@ fn upgrade_leases(conn: &Connection) -> Result<(), String> {
     tx.commit().map_err(|e| e.to_string())
 }
 
+pub mod timings;
+// ------------------------------------------------------------------ timings
+
+/// One log event of a request, as stored: its name and its stamp.
+#[derive(Debug, Clone, PartialEq)]
+pub struct StampRow {
+    pub log_event: String,
+    pub at: f64,
+}
+
+/// One request and its events, as the collector hands them over.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CommandRow {
+    pub id: String,
+    pub command: String,
+    pub origin: String,
+    pub initiated_at: f64,
+    pub ok: bool,
+    pub size: Option<i64>,
+    pub stamps: Vec<StampRow>,
+}
+
+/// Write finished requests into the dev store at `db`, in one transaction. A
+/// request already there (same id) is replaced.
+pub fn write_timings(db: &Path, rows: &[CommandRow]) -> Result<(), String> {
+    if rows.is_empty() {
+        return Ok(());
+    }
+    let mut conn = open(db)?;
+    let tx = conn.transaction().map_err(|e| e.to_string())?;
+    for r in rows {
+        tx.execute("DELETE FROM stamps WHERE id=?1", [&r.id]).map_err(|e| e.to_string())?;
+        tx.execute(
+            "INSERT OR REPLACE INTO commands(id, command, origin, initiated_at, ok, size) VALUES (?1,?2,?3,?4,?5,?6)",
+            rusqlite::params![r.id, r.command, r.origin, r.initiated_at, r.ok as i64, r.size],
+        )
+        .map_err(|e| e.to_string())?;
+        for st in &r.stamps {
+            tx.execute(
+                "INSERT OR REPLACE INTO stamps(id, log_event, at) VALUES (?1,?2,?3)",
+                rusqlite::params![r.id, st.log_event, st.at],
+            )
+            .map_err(|e| e.to_string())?;
+        }
+    }
+    tx.commit().map_err(|e| e.to_string())
+}
+
+/// Delete requests initiated before `before` (unix seconds) with their events.
+/// Returns how many requests went.
+pub fn purge_timings(db: &Path, before: f64) -> Result<usize, String> {
+    let mut conn = open(db)?;
+    let tx = conn.transaction().map_err(|e| e.to_string())?;
+    tx.execute("DELETE FROM stamps WHERE id IN (SELECT id FROM commands WHERE initiated_at < ?1)", [before])
+        .map_err(|e| e.to_string())?;
+    let n = tx.execute("DELETE FROM commands WHERE initiated_at < ?1", [before]).map_err(|e| e.to_string())?;
+    tx.commit().map_err(|e| e.to_string())?;
+    Ok(n)
+}
+
 /// The final TODO.md, imported once into an empty store (ids kept, so
 /// "#164" in docs and commits still names the same item).
 const TODO_MD: &str = include_str!("../../../docs/old/TODO-2026-08-29.md");
@@ -362,6 +462,7 @@ pub fn open(db: &Path) -> Result<Connection, String> {
     conn.execute_batch(SCHEMA).map_err(|e| e.to_string())?;
     conn.execute_batch(LEASES_TABLE).map_err(|e| e.to_string())?;
     upgrade_leases(&conn)?;
+    add_cold_column(&conn)?;
     upgrade_priority(&conn)?;
     let imported: Option<String> = conn
         .query_row("SELECT value FROM meta WHERE key='todo_md_imported'", [], |r| r.get(0))
@@ -1254,17 +1355,28 @@ fn promote(conn: &Connection, max: u32, at: i64) -> Result<(), String> {
         if holding >= max as i64 {
             return Ok(());
         }
-        let next: Option<(i64, i64)> = conn
+        let next: Option<(i64, i64, bool)> = conn
             .query_row(
-                "SELECT id, estimate_min FROM leases
+                "SELECT id, estimate_min, cold FROM leases
                  WHERE state='waiting' AND created_at <= ?1 AND COALESCE(seen_at, created_at) + ?2 > ?1
                  ORDER BY id LIMIT 1",
                 params![at, WAIT_TIMEOUT_SECS],
-                |r| Ok((r.get(0)?, r.get(1)?)),
+                |r| Ok((r.get(0)?, r.get(1)?, r.get::<_, i64>(2)? != 0)),
             )
             .optional()
             .map_err(|e| e.to_string())?;
-        let Some((id, est)) = next else { return Ok(()) };
+        let Some((id, est, cold)) = next else { return Ok(()) };
+        // A cold build uses every core; two of them only compete (measured:
+        // docs/design/landing-flow.md). A cold lease waits while a cold one holds.
+        // Strictly first come, first served: it does not let a warm one behind it pass.
+        if cold {
+            let cold_holder: i64 = conn
+                .query_row("SELECT COUNT(*) FROM leases WHERE state='holding' AND cold=1", [], |r| r.get(0))
+                .map_err(|e| e.to_string())?;
+            if cold_holder > 0 {
+                return Ok(());
+            }
+        }
         // Conditional on a free place, checked in the same statement, so the
         // count above can never be acted on stale.
         let promoted = conn
@@ -1372,6 +1484,14 @@ fn lease_line(conn: &Connection, id: i64) -> Result<String, String> {
         "expired" => format!("lapsed at its estimate {}", ended.map(hhmm).unwrap_or_default()),
         _ => String::new(),
     };
+    let cold: bool = conn
+        .query_row("SELECT cold FROM leases WHERE id=?1", [id], |r| Ok(r.get::<_, i64>(0)? != 0))
+        .map_err(|e| e.to_string())?;
+    let when = if state == "holding" || state == "waiting" {
+        format!("{when} [{}]", if cold { "cold" } else { "warm" })
+    } else {
+        when
+    };
     Ok(format!("{id} | {agent} | {state} | {when} | {cmd} | {wt}"))
 }
 
@@ -1396,8 +1516,8 @@ fn create_lease(conn: &Connection, max: u32, args: &Args) -> Result<Value, Strin
         ));
     }
     tx.execute(
-        "INSERT INTO leases(agent, worktree_path, command, estimate_min, state, created_at, seen_at) VALUES (?1, ?2, ?3, ?4, 'waiting', ?5, ?5)",
-        params![agent, wt, cmd, est, now()],
+        "INSERT INTO leases(agent, worktree_path, command, estimate_min, state, created_at, seen_at, cold) VALUES (?1, ?2, ?3, ?4, 'waiting', ?5, ?5, ?6)",
+        params![agent, wt, cmd, est, now(), args.bool("cold").unwrap_or(true) as i64],
     )
     .map_err(|e| e.to_string())?;
     let id = tx.last_insert_rowid();
@@ -2227,8 +2347,12 @@ mod tests {
         assert_eq!(lease_state(&w, c), "holding");
         assert!(w.ok("build_lease_list", json!({"all": true})).contains("lapsed at its estimate"));
 
-        // The counter: two places let a second lease hold beside c.
+        // The counter: two places let a second lease hold beside c (c is cold, so
+        // d, e and f say they are warm).
         w.set(true, 2);
+        let lease = |agent: &str, est: i64| {
+            w.ok("build_lease_add", json!({"agent": agent, "worktree_path": "C:/wt/x", "command": "cargo test -j 2", "estimate_min": est, "cold": false}))
+        };
         let d = lease("d", 10);
         assert!(d.contains("| holding |"), "{d}");
         let e = lease_id(&lease("e", 10));
@@ -2239,6 +2363,95 @@ mod tests {
         assert_eq!(lease_state(&w, e), "holding");
         let f = lease_id(&lease("f", 10));
         assert_eq!(lease_state(&w, f), "waiting", "never more than 3 hold");
+    }
+
+    /// Two builds that both use every core only compete. With two places, a cold
+    /// lease waits while another cold one holds; a warm one may join either.
+    #[test]
+    fn two_cold_leases_never_hold_together() {
+        let w = World::new("coldcold");
+        w.set(true, 2);
+        let lease = |agent: &str, cold: Option<bool>| {
+            let mut a = json!({"agent": agent, "worktree_path": "C:/wt/x", "command": "cargo build", "estimate_min": 30});
+            if let Some(c) = cold {
+                a["cold"] = json!(c);
+            }
+            w.ok("build_lease_add", a)
+        };
+        let a = lease_id(&lease("a", Some(true)));
+        let b = lease_id(&lease("b", Some(true)));
+        assert_eq!(lease_state(&w, a), "holding");
+        assert_eq!(lease_state(&w, b), "waiting", "a place is free, but the holder is cold and so is b");
+        w.ok("build_lease_set", json!({"id": a, "agent": "a", "state": "released"}));
+        assert_eq!(lease_state(&w, b), "holding", "when the cold holder goes, the cold waiter holds");
+    }
+
+    #[test]
+    fn a_warm_lease_joins_a_cold_holder() {
+        let w = World::new("coldwarm");
+        w.set(true, 2);
+        let a = lease_id(&w.ok("build_lease_add", json!({"agent": "a", "worktree_path": "x", "command": "y", "estimate_min": 30, "cold": true})));
+        let b = w.ok("build_lease_add", json!({"agent": "b", "worktree_path": "x", "command": "y", "estimate_min": 30, "cold": false}));
+        assert!(b.contains("| holding |") && b.contains("[warm]"), "{b}");
+        assert_eq!(lease_state(&w, a), "holding");
+    }
+
+    #[test]
+    fn a_cold_lease_joins_a_warm_holder() {
+        let w = World::new("warmcold");
+        w.set(true, 2);
+        w.ok("build_lease_add", json!({"agent": "a", "worktree_path": "x", "command": "y", "estimate_min": 30, "cold": false}));
+        let b = w.ok("build_lease_add", json!({"agent": "b", "worktree_path": "x", "command": "y", "estimate_min": 30, "cold": true}));
+        assert!(b.contains("| holding |") && b.contains("[cold]"), "{b}");
+        // Two warm ones fill the two places; a third waits for a place, not for warmth.
+        let w2 = World::new("warmwarm");
+        w2.set(true, 2);
+        for agent in ["a", "b"] {
+            let r = w2.ok("build_lease_add", json!({"agent": agent, "worktree_path": "x", "command": "y", "estimate_min": 30, "cold": false}));
+            assert!(r.contains("| holding |"), "{r}");
+        }
+        let c = w2.ok("build_lease_add", json!({"agent": "c", "worktree_path": "x", "command": "y", "estimate_min": 30, "cold": false}));
+        assert!(c.contains("| waiting |"), "two places, both taken: {c}");
+    }
+
+    #[test]
+    fn an_omitted_flag_counts_as_cold() {
+        let w = World::new("coldomit");
+        w.set(true, 2);
+        let a = w.ok("build_lease_add", json!({"agent": "a", "worktree_path": "x", "command": "y", "estimate_min": 30}));
+        assert!(a.contains("[cold]"), "no flag means cold, the safe side: {a}");
+        let b = w.ok("build_lease_add", json!({"agent": "b", "worktree_path": "x", "command": "y", "estimate_min": 30}));
+        assert!(b.contains("| waiting |"), "two leases that did not say are two cold ones: {b}");
+    }
+
+    /// A store made before `cold` existed gets the column, its old rows cold.
+    #[test]
+    fn a_store_made_before_cold_existed_gains_the_column() {
+        let w = World::new("coldmigrate");
+        w.ok("build_lease_list", json!({}));
+        let db = w.repo.join(".git").join(DB_FILE);
+        {
+            let c = Connection::open(&db).unwrap();
+            c.execute_batch(
+                "ALTER TABLE leases RENAME TO leases_now;
+                 CREATE TABLE leases (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT, agent TEXT NOT NULL, worktree_path TEXT NOT NULL,
+                    command TEXT NOT NULL, estimate_min INTEGER NOT NULL,
+                    state TEXT NOT NULL CHECK (state IN ('waiting','holding','released','expired','timed_out')),
+                    created_at INTEGER NOT NULL, started_at INTEGER, expires_at INTEGER, ended_at INTEGER, seen_at INTEGER);
+                 DROP TABLE leases_now;",
+            )
+            .unwrap();
+            let t = now();
+            c.execute(
+                "INSERT INTO leases(agent, worktree_path, command, estimate_min, state, created_at, started_at, expires_at, seen_at)
+                 VALUES ('old', 'x', 'y', 30, 'holding', ?1, ?1, ?2, ?1)",
+                params![t, t + 1800],
+            )
+            .unwrap();
+        }
+        let list = w.ok("build_lease_list", json!({}));
+        assert!(list.contains("old") && list.contains("[cold]"), "the old row survives, cold: {list}");
     }
 
     /// Whether the active queue (`build_lease_list` without `all`) lists lease `id`.
@@ -2560,7 +2773,8 @@ mod tests {
         // The server has no settings of its own (its default is one place); the
         // app writes the number into the store, so both read one source.
         let w = World::new("store-places");
-        let lease = |agent: &str| w.ok("build_lease_add", json!({"agent": agent, "worktree_path": "C:/x", "command": "cargo", "estimate_min": 10}));
+        // Warm builds, so the number of places is the only thing that can make one wait.
+        let lease = |agent: &str| w.ok("build_lease_add", json!({"agent": agent, "worktree_path": "C:/x", "command": "cargo", "estimate_min": 10, "cold": false}));
         let a = lease_id(&lease("a"));
         let b = lease_id(&lease("b"));
         assert_eq!(lease_state(&w, a), "holding");
@@ -3014,5 +3228,36 @@ mod tests {
             vec![("zzn A".to_string(), "first note".to_string()), ("zzn B".to_string(), "second note".to_string())],
             "every section note, by name"
         );
+    }
+
+    fn timing_row(id: &str, command: &str, at: f64) -> CommandRow {
+        let st = |log_event: &str, at: f64| StampRow { log_event: log_event.into(), at };
+        CommandRow {
+            id: id.into(),
+            command: command.into(),
+            origin: "frontend".into(),
+            initiated_at: at,
+            ok: true,
+            size: Some(3),
+            stamps: vec![st("initiated", at), st("applied", at + 0.02)],
+        }
+    }
+
+    #[test]
+    fn timings_are_written_and_requests_older_than_the_cutoff_go() {
+        let w = World::new("timings-store");
+        let db = resolve(&w.stored()).unwrap().db;
+        let day = 86_400.0;
+        let now = 1_800_000_000.0;
+        write_timings(&db, &[timing_row("old", "pile.set", now - 31.0 * day), timing_row("new", "pile.set", now - day)]).unwrap();
+        write_timings(&db, &[timing_row("new", "pile.set", now - day)]).unwrap(); // the same id again replaces
+        let conn = open(&db).unwrap();
+        let count = |sql: &str| -> i64 { conn.query_row(sql, [], |r| r.get(0)).unwrap() };
+        assert_eq!(count("SELECT COUNT(*) FROM commands"), 2);
+        assert_eq!(count("SELECT COUNT(*) FROM stamps"), 4, "two events each, not four for the replaced one");
+        assert_eq!(purge_timings(&db, now - 30.0 * day).unwrap(), 1);
+        assert_eq!(count("SELECT COUNT(*) FROM commands"), 1);
+        assert_eq!(count("SELECT COUNT(*) FROM stamps WHERE id='old'"), 0, "its events go with it");
+        assert_eq!(count("SELECT COUNT(*) FROM stamps WHERE id='new'"), 2);
     }
 }

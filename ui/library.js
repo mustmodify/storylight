@@ -1302,6 +1302,32 @@ function pileMetaHtml(g, c, tr) {
   return parts.join(" \u00b7 ");
 }
 
+/// The HDR badge on a stack tile (the open drawer has its own, per bracket): one
+/// bracket says `HDR 3+1` like the drawer, several say `HDR ×N`, and a stack
+/// holding only some of a bracket's frames says `HDR 2/4`, marked split, so a pile
+/// made by hand that divides a bracket is visible without being rewritten. Empty
+/// until the brackets are loaded, and for a stack with none.
+function stackHdrBadge(g) {
+  const held = new Map(); // bracket id -> { tag, frames, raws } in this stack
+  for (const f of g.frames) {
+    const b = bracketOf(f);
+    if (!b || !b.id || b.role === "ignored") continue;
+    const h = held.get(b.id) || { tag: b, frames: 0, raws: 0 };
+    h.frames++;
+    if (b.role !== "result") h.raws++;
+    held.set(b.id, h);
+  }
+  const all = [...held.values()];
+  if (!all.length) return "";
+  const cut = all.find((h) => h.frames < h.tag.size);
+  const badge = (cls, text, title) => `<span class="bracket-badge tile-hdr${cls}" title="${esc(title)}">${text}</span>`;
+  if (cut) return badge(" split", `HDR ${cut.frames}/${cut.tag.size}`, "This bracket is split across stacks");
+  if (all.length > 1) return badge("", `HDR ×${all.length}`, `${all.length} exposure brackets`);
+  const [h] = all;
+  const extra = h.frames - h.raws;
+  return badge("", `HDR ${h.raws}${extra ? `+${extra}` : ""}`, `HDR bracket: ${h.raws} raws${extra ? ` + ${extra} finished` : ""}`);
+}
+
 function groupingInnerHtml(g) {
   // Up to 5 sheets so a big pile reads as a stack; cover = the ranked winner.
   const sheets = pileSheets(g);
@@ -1324,6 +1350,7 @@ function groupingInnerHtml(g) {
       <div class="stack" data-act="open">
         ${isPile ? `<span class="count ${badge.cls}" title="${g.count} photos">${badge.text}</span>` : ""}
         ${dngCover}
+        ${isPile ? stackHdrBadge(g) : ""}
         ${pile}
       </div>
       ${isPile ? `<div class="flag-bar">${pileBarHtml(c)}</div>` : ""}
@@ -1842,13 +1869,19 @@ function rankFrames(frames) {
   return { frames: ordered, winner: w != null ? ordered[0].filename : null };
 }
 
-// How the open stack orders its frames: "time" (capture order, the default) or
-// "rating" (best-first by rank_score). g.frames is always in capture order.
+// How the open stack orders its frames: "time" (capture order, the default),
+// "rating" (best-first by rank_score) or "flag" (normal photos first, then
+// picks, then rejects, capture order inside each: the ones still to decide come
+// first). g.frames is always in capture order.
 let loupeSort = "time";
-try { loupeSort = localStorage.getItem("loupeSort") === "rating" ? "rating" : "time"; } catch (e) {}
+try { const s = localStorage.getItem("loupeSort"); loupeSort = s === "rating" || s === "flag" ? s : "time"; } catch (e) {}
+function flagFirst(frames) {
+  const group = (f) => { const v = flagOf(f.path); return v === 0 ? 0 : v === 1 ? 1 : 2; };
+  return frames.map((f, i) => ({ f, i, g: group(f) })).sort((a, b) => a.g - b.g || a.i - b.i).map((x) => x.f);
+}
 function drawerFrames(frames) {
   frames = frames.filter((f) => !isIgnored(f));
-  const ordered = loupeSort === "rating" ? rankFrames(frames).frames : frames;
+  const ordered = loupeSort === "rating" ? rankFrames(frames).frames : loupeSort === "flag" ? flagFirst(frames) : frames;
   // Tuck a bracket's other frames behind its base, unless the user opened it.
   // A bracket whose base is not in this stack (it was split) stays as it is.
   const bases = new Set();
@@ -2390,6 +2423,7 @@ function expandStack(g, stackEl) {
       <span class="sort-picker" title="Order the photos">
         <button class="sort-btn" data-sort="time">Time</button>
         <button class="sort-btn" data-sort="rating">Rating</button>
+        <button class="sort-btn" data-sort="flag" title="Photos not flagged yet first, then picks, then rejects">Flag</button>
       </span>
       <span class="size-picker">
         <button class="size-btn" data-size="s" title="Small photos"><i></i></button>

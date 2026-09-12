@@ -20,6 +20,7 @@ use storylight_ingest as ing;
 
 mod migrate;
 pub mod ops;
+pub mod timing;
 pub mod xmp;
 
 pub use ops::{Conflict, Fact, FlagChange, Op, PileKinds, PileName, PrevMsg};
@@ -186,6 +187,9 @@ pub struct StoredImage {
     pub filename: String,
     /// EXIF capture time, unix seconds — `None` until the Load pass has run.
     pub captured_at: Option<i64>,
+    /// The file's mtime, unix seconds, as the last scan saw it — what thumbnails
+    /// are versioned by. `None` until a scan has noted it.
+    pub mtime: Option<i64>,
 }
 
 /// What the Load pass writes for one image.
@@ -1356,7 +1360,10 @@ impl Catalog {
     /// The write connection. Every INSERT/UPDATE/DELETE and every transaction
     /// goes through here; the mutex serializes writers (WAL permits only one).
     fn writer(&self) -> std::sync::MutexGuard<'_, Connection> {
-        self.conn.lock().expect("catalog mutex poisoned")
+        let asked = timing::requested();
+        let guard = self.conn.lock().expect("catalog mutex poisoned");
+        timing::acquired(asked);
+        guard
     }
 
     /// A pooled read-only connection. Every pure-SELECT method uses this so
@@ -1873,13 +1880,13 @@ impl Catalog {
         // index, then no further `/` in what follows the prefix. (A subfolder
         // is its own collection, and its photos are not tiles of this one.)
         let mut st = conn.prepare(
-            "SELECT path, filename, captured_at FROM photos
+            "SELECT path, filename, captured_at, mtime FROM photos
              WHERE path >= ?1 AND path < ?2 AND instr(substr(path, ?3), '/') = 0",
         )?;
         let rows = st
             // substr counts characters, not bytes.
             .query_map(params![prefix.as_str(), &upper, prefix.as_str().chars().count() as i64 + 1], |r| {
-                Ok(StoredImage { path: r.get(0)?, filename: r.get(1)?, captured_at: r.get(2)? })
+                Ok(StoredImage { path: r.get(0)?, filename: r.get(1)?, captured_at: r.get(2)?, mtime: r.get(3)? })
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         Ok(rows.into_iter().map(|mut s| { s.path = pathkey::canon(&s.path); s }).collect())
@@ -1891,6 +1898,17 @@ impl Catalog {
         self.transaction(|tx| {
             for img in images {
                 tx.load_image(&img.path, img.captured_at)?;
+            }
+            Ok(())
+        })
+    }
+
+    /// Note the files' mtimes (path, unix seconds) on rows that already exist: the
+    /// scan's, so a reopened collection can version its thumbnails by them.
+    pub fn set_mtimes(&self, rows: &[(String, i64)]) -> Result<()> {
+        self.transaction(|tx| {
+            for (path, mtime) in rows {
+                tx.tx.execute("UPDATE photos SET mtime = ?2 WHERE path = ?1", params![pathkey::canon(path), mtime])?;
             }
             Ok(())
         })
@@ -3563,5 +3581,42 @@ mod tests {
     fn the_whole_catalog_prefix_still_has_a_range() {
         // dir_prefix("") is "/", never empty, so it bounds to "0".
         assert_eq!(prefix_upper(&pathkey::dir_prefix("")).as_deref(), Some("0"));
+    }
+
+    /// The writer-wait stamps: from the first request for the writer to the
+    /// first time it was held, whatever the command does with it after.
+    #[test]
+    fn writer_wait_is_from_the_first_request_to_the_first_acquisition() {
+        let dir = std::env::temp_dir().join(format!("sl-writer-wait-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let (cat, _) = super::Catalog::open_at(&dir.join("t.slcat"), None, None).unwrap();
+        let cat = std::sync::Arc::new(cat);
+        // One thread holds the writer for 50 ms.
+        let (held_tx, held_rx) = std::sync::mpsc::channel::<()>();
+        let holder = {
+            let cat = cat.clone();
+            std::thread::spawn(move || {
+                let _w = cat.writer();
+                held_tx.send(()).unwrap();
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            })
+        };
+        held_rx.recv().unwrap();
+        super::timing::begin();
+        let _ = cat.meta_get("x"); // takes the writer, waits for the holder
+        let _ = cat.meta_get("y"); // a second acquisition: not the first
+        let e = super::timing::take();
+        holder.join().unwrap();
+        let names: Vec<&str> = e.iter().map(|x| x.0).collect();
+        assert_eq!(names, ["writer_requested", "writer_acquired"], "the first acquisition only");
+        let (asked, got) = (e[0].1, e[1].1);
+        assert!(got - asked >= 0.040, "the wait is the 50 ms the holder kept it: {}", got - asked);
+        assert!(asked > 1.0e9, "a unix-seconds stamp: {asked}");
+        assert!(super::timing::take().is_empty(), "take closes the slot");
+
+        // No slot open: nothing is stamped, and nothing fails.
+        let _ = cat.meta_get("z");
+        assert!(super::timing::take().is_empty());
     }
 }

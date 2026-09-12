@@ -52,19 +52,21 @@ function setWindowTitle(...parts) {
   invoke("set_window_title", { title }).catch(() => {});
 }
 
-/// File version per path — the frame's `epoch` (its mtime in seconds), which
-/// every `Frame` the backend sends already carries. Used only to version the
-/// thumbnail URL below; unknown paths simply get no version.
+/// File version per path — the frame's `mtime` (seconds), which a frame from a
+/// scan carries; a frame read back from the catalog has none and falls back to its
+/// `epoch`. (A scan's epoch is the capture time, which an edit does not change.)
+/// Used only to version the thumbnail URL below; unknown paths simply get no version.
 const thumbVersions = new Map();
 
-/// Record the versions of a batch of frames (anything with `path` and `epoch`).
+/// Record the versions of a batch of frames (anything with `path` and `mtime` or `epoch`).
 /// Called wherever a frame list lands, so `thumbSrc` can stay a plain
 /// path-in/URL-out helper at its ~13 call sites instead of every one of them
 /// having to thread a version it mostly doesn't have.
 function noteThumbVersions(frames) {
   if (!frames) return;
   for (const f of frames) {
-    if (f && f.path && f.epoch != null) thumbVersions.set(f.path, f.epoch);
+    const v = f && (f.mtime || f.epoch);
+    if (v != null && f.path) thumbVersions.set(f.path, v);
   }
 }
 

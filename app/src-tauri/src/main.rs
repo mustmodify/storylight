@@ -16,6 +16,7 @@ mod ingest_cmds;
 mod library_cmds;
 mod render;
 mod tasks;
+mod timing;
 #[cfg(test)]
 mod sync_commands;
 #[cfg(test)]
@@ -1643,6 +1644,9 @@ fn main() {
                 // Changes to the user's data are requests with one receiver
                 // each; register them before anything can send one.
                 commands::init(catalog.clone());
+                // Command timing (dev mode only): the collector and the bus sink.
+                timing::init();
+                timing::configure(&devtools::settings(&catalog));
                 app.manage(UiScreen(screen));
                 app.manage(CatalogState(catalog));
                 app.manage(DrainLock(drain_lock));
@@ -1692,6 +1696,10 @@ fn main() {
             tasks_list,
             bus_bridge::bus_publish,
             bus_bridge::bus_request,
+            timing::timing_report,
+            timing::dev_timings,
+            timing::dev_timings_clear,
+            timing::dev_timings_export,
             ingest_cmds::ingest_devices,
             ingest_cmds::ingest_settings,
             ingest_cmds::ingest_save_settings,

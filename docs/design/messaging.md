@@ -23,8 +23,15 @@ genuinely message-driven. That gap was found on 2026-08-23, and this is the fix
 | Example | `photo.flag.changed`, `scan/done` | `photo.flag.set`, `history.undo` |
 | Who handles it | every subscriber | exactly **one** receiver |
 | Delivery | best-effort; drops when flooded | **never dropped** (unbounded inbox) |
-| Order | publish order | FIFO per receiver, own thread |
+| Order | publish order | FIFO per receiver, own thread; the commands share one lane (below) |
 | Answer | none | reply `<topic>/done` or `/failed`, `reply_to` = request id |
+
+Every request also carries `initiated_at` (when whoever began the command did,
+unix seconds with fractions) and `sent_at`; the bus, the catalog and the UI log
+the moments a request passes (`received`, `applied`, `replied`, `ui_painted`, ...)
+into the dev store when developer mode is on. A **span** is the gap between two
+of a command's log events, a **hop** the gap between a span's end and the next
+span's start: docs/design/command-timing.md.
 
 Every message has an `id` (v4 GUID). A request's reply goes to the sender that
 waits for it over a private channel (reliable), and is also broadcast so the
@@ -45,7 +52,7 @@ log and the Ctrl+Shift+M panel see it.
 UI (P key) ── Bus.request("photo.flag.set", {paths, flag}) ──┐   paints at once
 MCP photo_flag_set ── bus().call("photo.flag.set", …) ─────────┤
                                                         ▼
-                  commands::execute (the row's receiver; own thread, FIFO)
+                  commands::execute (the commands' lane: one thread, FIFO across all of them)
                     enabled? → the row's run → Run::Ops(Change)
                     one catalog transaction (commands::apply_change):
                       apply the Ops, keeping only what changed
@@ -56,6 +63,15 @@ MCP photo_flag_set ── bus().call("photo.flag.set", …) ──────�
                                                         ▼
     UI repaints from photo.flag.changed · sidecar drain wakes · log/panel record it
 ```
+
+**All the commands share one lane** (`Bus::receive_lane`): one inbox and one thread,
+so a change and an undo sent right after it are served in the order they were
+sent. With a receiver per command an undo could be served first, find nothing,
+and the edit would commit after it (audit MSG-2). The one long command,
+`pile.reset` (it re-clusters a collection), is off the lane: it sends the lane
+two quick steps (`pile.reset.begin` snapshots and forgets the kept piles,
+`pile.reset.finish` records the history entry) and runs the scan between them on
+its own thread, so flags, renames and undo are served while it runs.
 
 A row whose command applies and records its own change answers `Run::Done(reply)`
 instead (`pile.set`, `pile.reset`, `develop.set`, `history.undo|redo`); `execute`
