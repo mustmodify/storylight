@@ -86,8 +86,12 @@ first build is just cold.
   locked up (the second time that day). Build with limited parallelism
   (`cargo build -j 2`, or `CARGO_BUILD_JOBS=2`), hold a build lease while any
   cargo command runs (**two leases may hold at once** since 2026-09-12, JW:
-  "let's shoot for 2 and see how that affects the machine"; the board's cargo
-  slot is the fallback, section 2 rule 6), and don't bulk-copy `target/`
+  "let's shoot for 2 and see how that affects the machine", **but never two
+  cold builds**: say `cold: true` on the lease when the worktree is new or
+  freshly seeded, `Cargo.lock` or the toolchain changed, or you touched a low
+  crate such as `bus`, `catalog` or `ingest`; a cold build uses every core, a
+  warm one about a sixth of them, so the second place is for warm builds; the
+  board's cargo slot is the fallback, section 2 rule 6), and don't bulk-copy `target/`
   while JW is working (the seed's hard links copy no data). A slower cold
   build is better than a frozen machine; if the machine feels bad to JW he
   posts `BUILDS 1` and the setting goes back to one place.
@@ -272,8 +276,10 @@ covering the whole full test set (section 1), with no claim (claims are for
 `wt/` branches and todos; `staging` is neither); say what it covers with
 `status_add` (`BATCH RUN <sha>`, then `GREEN <sha>` or `REVERTED ...`).
 `max concurrent builds` is **2** (JW, 2026-09-12; was 1), each build still
-`-j 2`; JW drops it to 1 with `BUILDS 1` or in Settings > Advanced when the
-machine feels bad. **The lease is the queue.** A session whose dev tools are
+`-j 2`, and **two cold builds never hold together**: `build_lease_add` takes
+`cold` (omitted counts as cold) and the second place opens only when the new
+lease or the current holder is warm (section 1; #556). JW drops it to 1 with
+`BUILDS 1` or in Settings > Advanced when the machine feels bad. **The lease is the queue.** A session whose dev tools are
 down posts on the board instead (`TAKING CARGO SLOT (...)` / `CARGO SLOT
 FREE`) and, before taking a place, counts the lease list's holders as well as
 the board's; a lease holder need not post on the board.
@@ -618,8 +624,9 @@ So:
   receiver publishes at least every couple of seconds while it works; the
   waiter logs a timeout after a few seconds of silence, checks directly
   whether the work is still alive (e.g. `tasks_list`), re-sends if it isn't,
-  and after repeated timeouts tells the user and logs an error. TODO #168 is
-  the worked example.
+  and after repeated timeouts tells the user and logs an error. TODO #168
+  (grouping by message) is the planned worked example; it is not built yet, and
+  the UI still awaits `library_scan_progress`.
 - **GPU work can run on another thread.** With the window thread deliberately
   blocked (not pumping messages), these ran from another thread with 0 hangs
   over three runs: present, swapchain resize, the histogram readback, an
