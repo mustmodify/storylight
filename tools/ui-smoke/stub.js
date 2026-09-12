@@ -95,6 +95,18 @@ const CANNED = {
   library_undecodable: {},
   tasks_list: [],
   keymap_get: null,
+  // The command registry's reply (commands::list): bindings only, same keys as
+  // the compiled-in table, a different label so the overlay is visible.
+  command_list: [
+    {
+      id: "photo.flag.set",
+      bindings: [
+        { action: "pick", label: "Pick (registry)", keys: ["p"], params: { flag: 1 } },
+        { action: "reject", label: "Reject", keys: ["x"], params: { flag: -1 } },
+        { action: "unflag", label: "Clear flag", keys: ["u"], params: { flag: 0 } },
+      ],
+    },
+  ],
   ui_location_get: null,
   startup_error: null,
   claude_code_status: { installed: false },

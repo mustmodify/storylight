@@ -924,6 +924,13 @@ fn set_zoom_panes(state: tauri::State<'_, AppState>, panes: Vec<PaneArg>) {
     state.render.send(render::Msg::Panes(panes));
 }
 
+/// Every command the app can run: id, label, key bindings, request schema (the
+/// UI seeds its keymap from this; see commands/mod.rs).
+#[tauri::command]
+async fn command_list() -> serde_json::Value {
+    commands::list()
+}
+
 #[derive(Serialize)]
 struct HistogramResult {
     r: Vec<u32>,
@@ -1674,6 +1681,7 @@ fn main() {
             ui_screen_report,
             claude_code_status,
             claude_code_setup,
+            command_list,
             keymap_get,
             keymap_set,
             dev_settings_get,
