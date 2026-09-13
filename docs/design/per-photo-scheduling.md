@@ -150,12 +150,18 @@ loop {
 ```
 
 Worker count = `max(2, cores/2−1)` (today's `chore_pool` size is cores/2−1,
-which is 1 on a 4-core machine). When there are **2 or more** workers, one is
-reserved for the `Open`/`Action` lanes so a burst of `Collection` work never
-occupies every worker when the user opens a stack (the "action lane" of
-task-system §7). With exactly 2 workers that is one for each; the reservation
-is never applied to a single worker, since it would leave nothing for the
-collection.
+which is 1 on a 4-core machine). **The reserved worker is decided by
+measurement (2026-09-12, Dev-1 and planner).** The idea: when there are 2 or
+more workers, one serves only the `Open`/`Action` lanes, so a burst of
+`Collection` work never occupies every worker when the user opens a stack.
+Dev-1's first bench (60 CR3s, 5 workers, one run each): the opened stack
+measured in 3.7 s reserved vs 4.1 s shared, the whole pass 16.2 s vs 14.6 s
+(+11%). One run each is not enough to decide. Rule: build it as an option,
+default **off**; run each variant 3 times (median and range). Keep it on only
+if the opened stack's median gets faster by more than the larger of the two
+ranges **and** by at least 20%, since the opened stack is what the user
+waits on, while the whole pass is background work; otherwise remove the
+option rather than leave a dead switch. Paste the numbers in the PR.
 
 `analysis::measure` changes per #270: read the record **before** `Claim::take`
 and return when it already satisfies `want`; take the `Claim` only when a
@@ -274,11 +280,14 @@ Rules that keep them apart:
    park at red. The OS arbitrates; no cross-pool count. If a measurement
    shows decodes starving behind chores, the fix is in `throttle_for_item`
    (orange trickle), not a shared pool.
-3. **Do not decode twice.** `analysis::measure` for a photo that is in
-   `DecodeStore` right now takes the decoded plane from there instead of
-   reading the file (`decodes::peek(path) -> Option<Arc<Decoded>>`, a read
-   under the store's lock, never a wait). An `Open`-lane job on the Develop
-   photo therefore costs a measurement, not a decode. Phase B.
+3. ~~**Do not decode twice.**~~ **Dropped (2026-09-12, Dev-1 and planner,
+   while planning Phase B).** `DecodeStore` holds the raw's Bayer plane
+   (`pipeline::Decoded`, ~93 MB), but `analysis::measure` measures the
+   camera's embedded 45 MP preview JPEG, and the stored tone and rank numbers
+   come from that. Measuring from the Bayer plane would change the numbers
+   for the same photo and need its own demosaic. So `measure` keeps reading
+   the preview; an `Open`-lane job on the Develop photo costs one preview
+   decode (~0.4 s) at its lane's priority. No `decodes::peek`.
 4. **One writer batch rule.** `CatalogSink` (this plan) and the import's
    250 ms `photo.added` batch (#559 §3.2) are two batchers on one writer.
    They stay two (the import's is a user action and publishes a fact; the
@@ -317,7 +326,7 @@ landed and Phase B exists, as #559 I2.
 1. `pop_serves_lanes_in_order_and_capture_order_within_a_lane`.
 2. `pushing_a_queued_photo_merges_wants_and_keeps_the_better_lane`.
 3. `reprioritise_moves_a_left_collection_behind_the_open_one` — queue A's 100 jobs at Collection, attention moves to B, push B's 100: B's are all served before A's remaining.
-4. `one_worker_is_reserved_for_open_and_action_lanes` — with N ≥ 2 workers busy on Collection jobs, an Open job starts before any of them finish (fake measure that blocks on a latch); with 2 workers the Collection lane still gets one; the pool is never built with fewer than 2.
+4. (only if the reserved worker stays, see §3.3) `one_worker_is_reserved_for_open_and_action_lanes` — with N ≥ 2 workers busy on Collection jobs, an Open job starts before any of them finish (fake measure that blocks on a latch); with 2 workers the Collection lane still gets one; the pool is never built with fewer than 2.
 5. `throttle_for_item_parks_between_items_at_red_and_resumes` — a fake band source flips to red after job 3: job 4 does not start until it clears; a `Lane::Action` job does start.
 6. `push_and_wait_returns_at_once_when_the_record_already_answers`.
 7. `sink_publishes_a_pile_when_its_last_frame_finishes_and_the_collection_at_the_end`.
