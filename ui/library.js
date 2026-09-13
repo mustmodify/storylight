@@ -235,6 +235,7 @@ const KEYMAP = {
   edit: ["Enter", "e"],
   back: ["Escape"],
   cover: ["c"],
+  stack: ["s"],
 };
 /// How a flag value (1, -1, 0) is named in a `photo.flag.set` request: "pick",
 /// "reject", or null for none.
@@ -333,6 +334,7 @@ const KEYMAP_LABELS = {
   edit: "Open in Develop",
   back: "Back",
   cover: "Set as collection cover",
+  stack: "Open or close the stack",
 };
 
 /// How a stored key reads on screen. The table holds DOM `KeyboardEvent.key`
@@ -3248,6 +3250,17 @@ function moveFocus(delta) {
   if (fig) fig.scrollIntoView({ block: "nearest" });
 }
 
+/// A short note near the bottom of the window for a key that had nothing to act on;
+/// it goes away by itself.
+function showKeyHint(text) {
+  document.querySelectorAll(".key-hint").forEach((n) => n.remove());
+  const el = document.createElement("div");
+  el.className = "key-hint";
+  el.textContent = text;
+  document.body.appendChild(el);
+  setTimeout(() => el.remove(), 2500);
+}
+
 /// Pin the collection's tile to show this frame (KEYMAP action "cover",
 /// default `c`) — overrides the auto-picked earliest-in-folder frame until
 /// cleared. Not visible in the drawer itself; takes effect next time Home or
@@ -3291,7 +3304,7 @@ function editFocused() {
 // Keyboard for the open loupe: arrows move the focus cursor, bindings from
 // KEYMAP pick/reject/clear/edit/back act on it (or the multi-selection).
 window.addEventListener("keydown", (e) => {
-  const loupe = document.querySelector(".stack-loupe");
+  const loupe = document.querySelector(".stack-loupe:not(.leaving)"); // not one already closing
   if (!loupe) return;
   // Opening a frame in Develop hides the Library but leaves the drawer in the
   // DOM; its keys belong to the Library, or P/X/U/C in Develop would change the
@@ -3319,8 +3332,8 @@ window.addEventListener("keydown", (e) => {
     e.preventDefault();
     setCoverFromFrame(frameSelection.size === 1 ? [...frameSelection][0] : focusFile);
   }
-  else if (act === "back") {
-    // Escape closes an open context menu first, the loupe second.
+  else if (act === "back" || act === "stack") {
+    // Escape closes an open context menu first, the loupe second; S (Stack) toggles.
     if (menuOpen) return;
     e.preventDefault();
     closeLoupe();
@@ -3385,12 +3398,23 @@ function paintDevelopFlag() {
 // every frame in the selected piles/singles (#130). The loupe owns keys while
 // a drawer is open, and Develop is a different view, so check both.
 window.addEventListener("keydown", (e) => {
-  if (document.querySelector(".stack-loupe")) return; // drawer handler owns keys
+  if (document.querySelector(".stack-loupe:not(.leaving)")) return; // drawer handler owns keys
+  if (e.defaultPrevented) return; // the drawer handler just used this key (S closed the drawer)
   const lib = document.getElementById("view-library");
   if (!lib || !lib.classList.contains("active")) return;
   if (e.target.matches("input, textarea")) return;
-  if (!selectedGroupings.size) return;
+  if (e.ctrlKey || e.metaKey || e.altKey) return;
   const act = keyAction(e);
+  if (act === "stack") {
+    // S opens the selected stack; with several selected, the first in grid order (#589).
+    e.preventDefault();
+    const first = visibleStacks(groupings, flagFilter).find((g) => selectedGroupings.has(g.key));
+    if (!first) return void showKeyHint("Select a stack first, then press S to open it.");
+    const el = document.querySelector(`.grouping[data-key="${CSS.escape(first.key)}"] .stack`);
+    expandStack(first, el);
+    return;
+  }
+  if (!selectedGroupings.size) return;
   if (act === "pick") { e.preventDefault(); applyGridFlag(1); }
   else if (act === "reject") { e.preventDefault(); applyGridFlag(-1); }
   else if (act === "unflag") { e.preventDefault(); applyGridFlag(0); }
