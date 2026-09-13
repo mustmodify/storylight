@@ -1357,6 +1357,104 @@
     }
   });
 
+  // --- a filtered stack describes what is shown (#591) ---------------------------
+  // JW: "No change implies no change." and "change the set of stacks being rendered so
+  // the UI stays dumb": the filter is applied to the data once (visibleStacks), and the
+  // renderers draw what they are given.
+  section("visibleStacks", () => {
+    const F = (i) => ({ filename: `f${i}.cr3`, path: `E:/x/f${i}.cr3` });
+    const mk = (key, n) => ({ key, uuid: `u-${key}`, count: n, seed: 1, frames: Array.from({ length: n }, (_, i) => F(i + (key === "b" ? 100 : key === "c" ? 200 : 0))) });
+    const saved = flagMap;
+    try {
+      const a = mk("a", 12), b = mk("b", 3), c = mk("c", 2);
+      flagMap = {};
+      a.frames.forEach((f, i) => { flagMap[f.path.toLowerCase()] = i >= 9 ? 1 : -1; }); // 3 picked, 9 rejected
+      b.frames.forEach((f) => { flagMap[f.path.toLowerCase()] = -1; }); // all rejected
+      // c: no flags at all
+      const list = [a, b, c];
+      ok("filter off: the stacks come back unchanged", visibleStacks(list, "all") === list);
+      const picks = visibleStacks(list, "picks");
+      ok("Picks only: a stack with no pick is left out", picks.length === 1 && picks[0].key === "a", JSON.stringify(picks.map((g) => g.key)));
+      ok("...the stack keeps its frames that pass, a count and the hidden number", picks[0].frames.length === 3 && picks[0].count === 3 && picks[0].hidden === 9, JSON.stringify([picks[0].frames.length, picks[0].count, picks[0].hidden]));
+      ok("...and its real key and uuid, so actions address the real stack", picks[0].key === "a" && picks[0].uuid === "u-a");
+      ok("...the real stack is not touched", a.frames.length === 12 && a.count === 12 && a.hidden === undefined);
+      const keep = visibleStacks(list, "keep");
+      ok("Hide rejects: unflagged stacks stay, all-rejected ones go", keep.map((g) => g.key).join() === "a,c", keep.map((g) => g.key).join());
+      ok("...a stack with nothing hidden is the same object", keep[1] === c);
+    } finally {
+      flagMap = saved;
+    }
+  });
+
+  section("a filtered stack describes what is shown", () => {
+    const body = document.getElementById("library-body");
+    const saved = { html: body.innerHTML, groupings, flagMap, qualityScores, coll: openCollection, filter: flagFilter };
+    try {
+      const frames = (n) => Array.from({ length: n }, (_, i) => ({ filename: `f${i}.cr3`, path: `E:/x/f${i}.cr3` }));
+      const g = { key: "k591", uuid: "u591", count: 12, seed: 3, frames: frames(12), start: "2026-01-01 10:00:00", end: "2026-01-01 10:05:00" };
+      openCollection = { path: "E:/x", name: "x", count: 12 };
+      groupings = [g];
+      qualityScores = {};
+      flagMap = {};
+      // f9, f10, f11 picked; the other nine rejected (the picked ones are the LAST frames).
+      g.frames.forEach((f, i) => { flagMap[f.path.toLowerCase()] = i >= 9 ? 1 : -1; });
+      const paint = () => { body.innerHTML = `<div class="groupings">${visibleStacks(groupings, flagFilter).map(groupingCardHtml).join("")}</div>`; paintGridFlags(); applyFlagFilter(); };
+      const cap = () => (body.querySelector(".grouping-cap small")?.textContent || "").replace(/\s+/g, " ");
+      const label = () => body.querySelector(".grouping-name")?.textContent || "";
+      const bar = () => [...body.querySelectorAll(".flag-bar > i")].map((i) => i.className);
+      const badge = () => body.querySelector(".stack .count")?.textContent || "";
+      const prints = () => [...body.querySelectorAll(".stack .sheet img")].map((i) => i.dataset.path);
+
+      flagFilter = "all";
+      paint();
+      ok("filter off: the tile says what it always said", cap().includes("3 picked") && cap().includes("9 rejected") && !cap().includes("hidden") && label() === "12 images", `${cap()} | ${label()}`);
+
+      flagFilter = "picks";
+      paint();
+      ok("Picks only: the caption counts the shown frames, then the rest as hidden", cap().startsWith("3 picked \u00b7 9 hidden"), cap());
+      ok("...and no longer says rejected", !cap().includes("rejected"), cap());
+      ok("...the label is the shown count", label() === "3 images", label());
+      ok("...the bar is all green", JSON.stringify(bar()) === '["pk"]', JSON.stringify(bar()));
+      ok("...the badge cannot say normal or rejected", badge() === "\u2713 3", badge());
+      ok("...the fanned prints are the shown frames only, the cover among them", prints().length >= 1 && prints().length <= 3 && prints().every((p) => ["E:/x/f9.cr3", "E:/x/f10.cr3", "E:/x/f11.cr3"].includes(p)), JSON.stringify(prints()));
+      ok("...the tile still opens the real stack", body.querySelector(".grouping").dataset.key === "k591");
+      ok("...the header counts what is shown", shownCountText() === "3 of 12 photos shown", shownCountText());
+      ok("...and the drawer's count follows the same rule", loupeSubText(g) === "3 photos \u00b7 9 hidden", loupeSubText(g));
+
+      // Hide rejects, with two normal frames.
+      delete flagMap["e:/x/f0.cr3"];
+      delete flagMap["e:/x/f1.cr3"];
+      flagFilter = "keep";
+      paint();
+      ok("Hide rejects: picked and normal are shown, the 7 rejected are hidden", cap().startsWith("3 picked \u00b7 2 normal \u00b7 7 hidden"), cap());
+      ok("...the badge still asks for the 2 normal", badge() === "2 normal", badge());
+
+      // A flag change under the filter re-derives what the tile shows.
+      flagMap["e:/x/f9.cr3"] = -1;
+      paintGridFlags();
+      ok("a reject under Hide rejects takes the frame out of the tile", cap().startsWith("2 picked \u00b7 2 normal \u00b7 8 hidden") && label() === "4 images", `${cap()} | ${label()}`);
+
+      // The last pick of a stack leaves under Picks only: the stack leaves the grid.
+      flagFilter = "picks";
+      paint();
+      flagMap["e:/x/f10.cr3"] = -1;
+      flagMap["e:/x/f11.cr3"] = -1;
+      paintGridFlags();
+      ok("rejecting the last pick under Picks only removes the stack from the grid", body.querySelectorAll(".grouping").length === 0, String(body.querySelectorAll(".grouping").length));
+
+      flagFilter = "all";
+      paint();
+      ok("filter off again: exactly the original tile", cap().includes("12 images") === false && label() === "12 images" && !cap().includes("hidden") && shownCountText() === "12 photos", `${cap()} | ${label()} | ${shownCountText()}`);
+    } finally {
+      flagFilter = saved.filter;
+      body.innerHTML = saved.html;
+      groupings = saved.groupings;
+      flagMap = saved.flagMap;
+      qualityScores = saved.qualityScores;
+      openCollection = saved.coll;
+    }
+  });
+
   // --- pick/reject counts survive a cover repaint (#217) -----------------
   // library_quality replies (and the raw check's quality/stale) repaint every
   // card's cover; that used to rebuild the card without its flag badge.
