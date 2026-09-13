@@ -470,7 +470,16 @@ fn sheet_list(cat: &Catalog, collection_id: &str) -> Result<Value, String> {
         return Err(format!("No collection with id {collection_id}. Use collection_list."));
     };
     let piles = cat.piles_with_ids(row).map_err(|e| e.to_string())?;
-    if piles.is_empty() {
+    // Frames in no stack: a dissolved stack leaves its frames loose, and grouping
+    // does not take them back. They have no stack_id, so list the filenames;
+    // pile_set with collection_id + filenames stacks them again.
+    let mut loose: Vec<String> = collection_dir(cat, collection_id)
+        .and_then(|dir| cat.images_of(&dir).map_err(|e| e.to_string()))
+        .unwrap_or_default()
+        .into_iter()
+        .map(|i| i.filename)
+        .collect();
+    if piles.is_empty() && loose.is_empty() {
         return Ok(text_reply(
             "No stacks in this collection yet, so there are no sheets. Open the collection in Storylight once so the grouping pass can build its stacks."
                 .into(),
@@ -512,17 +521,14 @@ fn sheet_list(cat: &Catalog, collection_id: &str) -> Result<Value, String> {
             out.push_str(&format!("{uuid} | {}\n", files.first().map(String::as_str).unwrap_or("")));
         }
     }
-    // Frames in no stack: a dissolved stack leaves its frames loose, and
-    // grouping does not take them back. They have no stack_id, so list the
-    // filenames; pile_set with collection_id + filenames stacks them again.
-    let mut loose: Vec<String> = collection_dir(cat, collection_id)
-        .and_then(|dir| cat.images_of(&dir).map_err(|e| e.to_string()))
-        .unwrap_or_default()
-        .into_iter()
-        .map(|i| i.filename)
-        .filter(|f| !piled.contains(&f.to_ascii_lowercase()))
-        .collect();
+    loose.retain(|f| !piled.contains(&f.to_ascii_lowercase()));
     loose.sort();
+    if multi.is_empty() && singles.is_empty() {
+        out.push_str(
+            "\nThere are no stacks: every stack was dissolved, or the grouping pass has not run \
+             (open the collection in Storylight once).\n",
+        );
+    }
     if !loose.is_empty() {
         out.push_str(&format!(
             "\n{} unstacked frame(s), in no stack and with no stack_id (a dissolved stack leaves its frames here); \
@@ -2401,6 +2407,25 @@ mod tests {
         assert_eq!(piles().len(), 2, "undo restores the dissolved stack");
         let (t, _) = call(&ctx, "sheet_list", json!({"collection_id": cid}));
         assert!(!t.contains("c.jpg, d.jpg"), "c is back in its stack, not loose: {t}");
+
+        // Every stack dissolved: the frames are still listed, with the pile_set hint,
+        // not the "no stacks yet" answer of a collection that was never grouped (#571).
+        let ab = piles().into_iter().find(|p| p.2.len() == 2).unwrap().0;
+        let c = piles().into_iter().find(|p| p.2.len() == 1).unwrap().0;
+        for id in [&ab, &c] {
+            let (t, e) = call(&ctx, "pile_set", json!({"stack_id": id, "dissolve": true}));
+            assert!(!e, "{t}");
+        }
+        assert!(piles().is_empty());
+        let (t, _) = call(&ctx, "sheet_list", json!({"collection_id": cid}));
+        assert!(
+            t.contains("4 unstacked frame(s)") && t.contains("a.jpg, b.jpg, c.jpg, d.jpg") && t.contains("pile_set"),
+            "all four dissolved frames are listed: {t}"
+        );
+        assert!(!t.contains("No stacks in this collection yet"), "{t}");
+        call(&ctx, "history_undo", json!({}));
+        call(&ctx, "history_undo", json!({}));
+        assert_eq!(piles().len(), 2, "two undos bring both stacks back");
 
         // --- the other five commands, as an assistant uses them ---
         let ab = piles().into_iter().find(|p| p.2.len() == 2).unwrap().0;
