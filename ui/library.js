@@ -585,6 +585,11 @@ function wireAddCollection() {
 // left can never repaint the current view — while its scan still runs to
 // completion in the background and banks the fingerprint cache.
 let scanGen = 0;
+// Issues scan ids and nothing else. scanGen is the id the screen is showing: going
+// back to a collection whose scan is running sets it back to that scan's id, so
+// issuing the next id from scanGen could hand out one another running scan owns,
+// and that scan's events would then paint into the new collection (#306).
+let nextScanId = 0;
 let scanActive = false;
 
 /// A Map keyed by a folder path, where every spelling of the path is one key:
@@ -963,7 +968,11 @@ async function enterCollection(c, focusFrame) {
     return;
   }
 
-  const gen = ++scanGen;
+  const gen = ++nextScanId;
+  scanGen = gen;
+  // Registered now, before the first await: coming back while library_open is
+  // still out re-adopts this visit instead of starting a second scan (#306).
+  inflightScans.set(c.path, gen);
   scanActive = true;
   // Still looking at this collection? Replies can arrive after the user has
   // moved on; they still finish their work, but only paint while this is true.
@@ -986,7 +995,10 @@ async function enterCollection(c, focusFrame) {
     // analysis chore behind it, and race a second scan of the same folder if
     // the user comes back. A scan that HAS started still
     // carries on in the background (@docs/async.md).
-    if (!here()) return;
+    if (!here()) {
+      if (inflightScans.get(c.path) === gen) inflightScans.delete(c.path); // no scan was started for this visit
+      return;
+    }
     if (opened && opened.length) {
       groupings = opened;
       groupingsCache.set(c.path, opened);
@@ -1003,7 +1015,6 @@ async function enterCollection(c, focusFrame) {
   // any ungrouped images — new files, or a collection whose first scan was
   // interrupted (as here: 2 merged piles saved, ~1200 images never grouped). The
   // pulse and merge-during-scan fixes keep it from disrupting the shown piles.
-  inflightScans.set(c.path, gen);
   slog(`open collection: ${c.name} (${c.count} photos)`);
   const t = performance.now();
   try {
@@ -2132,14 +2143,16 @@ function framePanel(g) {
 function wireGrouping(g) {
   const root = document.querySelector(`.grouping[data-key="${CSS.escape(g.key)}"]`);
   if (!root) return;
-  root.querySelector('[data-act="rename"]').onclick = () => beginGroupingRename(g, root);
+  // The pile as it is when the handler runs, not as it was when wired (#310; see wireStackDrag).
+  const cur = () => groupings.find((x) => x.key === root.dataset.key) || g;
+  root.querySelector('[data-act="rename"]').onclick = () => beginGroupingRename(cur(), root);
   const stack = root.querySelector(".stack");
   wireStackDrag(g, stack);
   wireStackScrub(stack, sampleAcross(g.frames, Math.min(5, g.count)).map((f) => f.path));
   // Right-click for grid actions: flag the selection, rename, merge (#130).
   stack.addEventListener("contextmenu", (ev) => {
     ev.preventDefault();
-    showGridMenu(ev.clientX, ev.clientY, g);
+    showGridMenu(ev.clientX, ev.clientY, cur());
   });
   // Selection is by rubber-band drag over the grid (see the marquee handler),
   // not a per-card checkbox — the checkbox was removed.
@@ -2556,6 +2569,10 @@ function repaintCovers(gs) {
 function reorderOpenDrawer() {
   const loupe = document.querySelector(".stack-loupe");
   if (!loupe || !openLoupeG) return;
+  if (frameDragLive) {
+    drawerRepaintWaiting = true; // after the release (#318)
+    return;
+  }
   const panel = loupe.querySelector(".frame-panel");
   if (!panel) return;
   const gd = Object.assign({}, openLoupeG, { frames: drawerFrames(openLoupeG.frames) });
@@ -3368,6 +3385,20 @@ window.addEventListener("keydown", (e) => {
 
 /// Drag selected frames: drop on another stack to add them to that pile, or on
 /// empty space to make a new pile. Pointer-driven for the same reason stacks are.
+// The frame drag in progress (past its 8 px threshold), if any: { fig, ghost, ... }.
+// While one is live the drawer is not repainted: replacing the panel removes the
+// figure that holds the pointer capture, its release handler never runs, and the
+// ghost stays on screen for good (#318). A repaint that arrives meanwhile waits.
+let frameDragLive = null;
+let drawerRepaintWaiting = false;
+
+/// Do the drawer repaint that waited for a frame drag to end.
+function settleDrawerRepaint() {
+  if (!drawerRepaintWaiting) return;
+  drawerRepaintWaiting = false;
+  reorderOpenDrawer();
+}
+
 function wireFrameDrag(fig, g, panel) {
   let st = null;
   fig.addEventListener("pointerdown", (e) => {
@@ -3392,6 +3423,8 @@ function wireFrameDrag(fig, g, panel) {
       ghost.textContent = `${frameSelection.size} photo${frameSelection.size === 1 ? "" : "s"}`;
       document.body.appendChild(ghost);
       st.ghost = ghost;
+      st.fig = fig;
+      frameDragLive = st;
     }
     st.ghost.style.left = `${e.clientX + 8}px`;
     st.ghost.style.top = `${e.clientY + 8}px`;
@@ -3407,13 +3440,18 @@ function wireFrameDrag(fig, g, panel) {
     if (!st) return;
     const s = st;
     st = null;
+    if (frameDragLive === s) frameDragLive = null;
     try { fig.releasePointerCapture(s.pid); } catch {}
     if (s.ghost) s.ghost.remove();
     if (s.target) s.target.classList.remove("drop-target");
     if (!s.moved) return; // a plain click; handled by the click listener
     // Released inside the drawer, over its own frames: a short drag while selecting,
     // not a drop on empty space. Nothing to do (#320).
-    if (ev && ev.type === "pointerup" && document.elementFromPoint(ev.clientX, ev.clientY)?.closest(".stack-loupe")) return;
+    if (ev && ev.type === "pointerup" && document.elementFromPoint(ev.clientX, ev.clientY)?.closest(".stack-loupe")) {
+      settleDrawerRepaint();
+      return;
+    }
+    drawerRepaintWaiting = false; // a drop rebuilds the drawer itself
 
     const path = openCollection.path; // the collection this drop was made in, kept across the awaits (#303)
     const files = [...frameSelection];
@@ -3508,6 +3546,12 @@ let dragState = null;
 /// window instead and clears up. It is a net, not the fix: the fix is not
 /// re-rendering during a drag.
 window.addEventListener("pointerup", () => {
+  // The same net for a frame drag whose figure was removed under it (#318).
+  if (frameDragLive && !frameDragLive.fig.isConnected) {
+    if (frameDragLive.ghost) frameDragLive.ghost.remove();
+    frameDragLive = null;
+    settleDrawerRepaint();
+  }
   if (!dragState) return;
   if (dragState.stack.isConnected) return; // its own handler will run
   if (dragState.ghost) dragState.ghost.remove();
@@ -3546,11 +3590,17 @@ function dropZoneAt(x, y, key) {
   return null;
 }
 
-function wireStackDrag(g, stack) {
+function wireStackDrag(g0, stack) {
   if (!stack) return;
+  // The grouping this card shows when a handler runs. A pile can grow, or change
+  // key (its anchor is its earliest frame), while a scan streams, and the card is
+  // then updated in place without being wired again; handlers that kept the
+  // grouping they were wired with would act on the pile as it was (#310).
+  const cur = () => groupings.find((x) => x.key === stack.closest(".grouping")?.dataset.key) || g0;
 
   stack.addEventListener("pointerdown", (e) => {
     if (e.button !== 0) return;
+    const g = cur();
     dragState = {
       key: g.key,
       stack,
@@ -3565,6 +3615,7 @@ function wireStackDrag(g, stack) {
   });
 
   stack.addEventListener("pointermove", (e) => {
+    const g = cur();
     if (!dragState || dragState.key !== g.key) return;
     const dx = e.clientX - dragState.startX;
     const dy = e.clientY - dragState.startY;
@@ -3619,11 +3670,13 @@ function wireStackDrag(g, stack) {
   // a drawer, so open the frame straight into Develop; a real pile flies open
   // into the loupe. (#129)
   stack.addEventListener("dblclick", () => {
+    const g = cur();
     if (g.count === 1 && g.frames[0]) openInDevelop(g.frames[0].path, g);
     else expandStack(g, stack);
   });
 
   const finish = async (e) => {
+    const g = cur();
     if (!dragState || dragState.key !== g.key) return;
     const state = dragState;
     dragState = null;

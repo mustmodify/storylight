@@ -1383,6 +1383,122 @@
     }
   });
 
+  // --- #310: a pile that grew in place acts on its current frames -------------
+  section("a pile that grew during a scan opens with all of its frames", () => {
+    const body = document.getElementById("library-body");
+    const saved = { html: body.innerHTML, coll: openCollection, groupings, flagMap, qualityScores, scan: scanActive };
+    try {
+      const mk = (key, names) => ({ key, uuid: `u-${key}`, count: names.length, seed: 1, frames: names.map((n) => ({ filename: `${n}.cr3`, path: `E:/x/${n}.cr3` })) });
+      openCollection = { path: "E:/x", name: "x" };
+      flagMap = {};
+      qualityScores = {};
+      scanActive = true;
+      const g1 = mk("k-a", ["a", "b"]);
+      groupings = [g1];
+      body.innerHTML = `<div class="groupings">${groupingCardHtml(g1)}</div>`;
+      tagGroupingFrames();
+      wireGrouping(g1);
+      // The scan finds an earlier frame for the pile: its key (the anchor) changes and it grows;
+      // only its count badge is touched in place.
+      const grown = mk("k-x", ["x", "a", "b"]);
+      applyPartialLive([grown]);
+      groupings = [grown];
+      const card = body.querySelector(".grouping");
+      ok("the card was updated in place (same element, new key)", card && card.dataset.key === "k-x");
+      card.querySelector(".stack").dispatchEvent(new MouseEvent("dblclick", { bubbles: true }));
+      const shown = [...document.querySelectorAll(".stack-loupe figure[data-file]")].map((f) => f.dataset.file).join(",");
+      ok("opening it shows the frames it has now, not the ones it had when it was wired", shown === "x.cr3,a.cr3,b.cr3", shown);
+    } finally {
+      removeLoupe();
+      body.innerHTML = saved.html;
+      openCollection = saved.coll;
+      groupings = saved.groupings;
+      flagMap = saved.flagMap;
+      qualityScores = saved.qualityScores;
+      scanActive = saved.scan;
+    }
+  });
+
+  // --- #318 (ghost half): a repaint must not take the figure under a frame drag --
+  section("a drag ghost does not outlive the frame it was dragging", () => {
+    const saved = { coll: openCollection, sel: frameSelection, anchor: frameAnchor, open: openLoupeG, frames: loupeFrames };
+    const host = document.createElement("div");
+    host.style.cssText = "position:fixed;left:0;top:0;width:320px;height:100px;z-index:2147483000";
+    const names = ["a", "b"];
+    const g = { key: "kg", frames: names.map((n) => ({ filename: `${n}.cr3`, path: `E:/x/${n}.cr3` })) };
+    host.innerHTML = `<div class="stack-loupe"><div class="frame-panel"><div class="frame-grid" style="display:flex;flex-wrap:wrap">${g.frames
+      .map((f) => `<figure data-file="${f.filename}" data-path="${f.path}" style="width:100px;height:60px;flex:none;margin:0"></figure>`)
+      .join("")}</div></div></div>`;
+    document.body.appendChild(host);
+    const pe = (type, x, y) => new PointerEvent(type, { button: 0, clientX: x, clientY: y, pointerId: 11, bubbles: true });
+    try {
+      openCollection = { path: "E:/x", name: "x" };
+      const panel = host.querySelector(".frame-panel");
+      const [a] = [...host.querySelectorAll("figure")];
+      a.setPointerCapture = () => {};
+      a.releasePointerCapture = () => {};
+      wireFrameDrag(a, g, panel);
+      openLoupeG = g;
+      loupeFrames = g.frames;
+      const r = a.getBoundingClientRect();
+      a.dispatchEvent(pe("pointerdown", r.left + 10, r.top + 10));
+      a.dispatchEvent(pe("pointermove", r.left + 60, r.top + 10));
+      ok("a drag is under way (its ghost is on screen)", !!document.querySelector(".frame-ghost"));
+      reorderOpenDrawer(); // sharpness scores arrive and repaint the drawer
+      ok("a repaint during the drag leaves the dragged figure in the page", a.isConnected && host.querySelector(".frame-panel") === panel);
+      // The other way a figure can vanish mid-drag (any re-render): the release lands on the window.
+      a.remove();
+      window.dispatchEvent(pe("pointerup", r.left + 60, r.top + 10));
+      ok("a release that finds the figure gone still clears the ghost", !document.querySelector(".frame-ghost"));
+    } finally {
+      document.querySelectorAll(".frame-ghost").forEach((n) => n.remove());
+      host.remove();
+      openCollection = saved.coll;
+      frameSelection = saved.sel;
+      frameAnchor = saved.anchor;
+      openLoupeG = saved.open;
+      loupeFrames = saved.frames;
+    }
+  });
+
+  section("a drawer repaint that waited for a frame drag happens when it is released", () => {
+    const saved = { coll: openCollection, sel: frameSelection, anchor: frameAnchor, open: openLoupeG, frames: loupeFrames };
+    const host = document.createElement("div");
+    host.style.cssText = "position:fixed;left:0;top:0;width:320px;height:100px;z-index:2147483000";
+    const g = { key: "kg", frames: ["a", "b"].map((n) => ({ filename: `${n}.cr3`, path: `E:/x/${n}.cr3` })) };
+    host.innerHTML = `<div class="stack-loupe"><div class="frame-panel"><div class="frame-grid" style="display:flex;flex-wrap:wrap">${g.frames
+      .map((f) => `<figure data-file="${f.filename}" data-path="${f.path}" style="width:100px;height:60px;flex:none;margin:0"></figure>`)
+      .join("")}</div></div></div>`;
+    document.body.appendChild(host);
+    const pe = (type, x, y) => new PointerEvent(type, { button: 0, clientX: x, clientY: y, pointerId: 12, bubbles: true });
+    try {
+      openCollection = { path: "E:/x", name: "x" };
+      const panel = host.querySelector(".frame-panel");
+      const a = host.querySelector("figure");
+      a.setPointerCapture = () => {};
+      a.releasePointerCapture = () => {};
+      wireFrameDrag(a, g, panel);
+      openLoupeG = g;
+      loupeFrames = g.frames;
+      const r = a.getBoundingClientRect();
+      const [x, y] = [r.left + 60, r.top + 10];
+      a.dispatchEvent(pe("pointerdown", r.left + 10, y));
+      a.dispatchEvent(pe("pointermove", x, y));
+      reorderOpenDrawer();
+      ok("the repaint waits while the frame is being dragged", host.querySelector(".frame-panel") === panel);
+      a.dispatchEvent(pe("pointerup", x, y)); // released over the drawer: cancelled
+      ok("...and is done once it is released", host.querySelector(".frame-panel") !== panel && !document.querySelector(".frame-ghost"));
+    } finally {
+      document.querySelectorAll(".frame-ghost").forEach((n) => n.remove());
+      host.remove();
+      openCollection = saved.coll;
+      frameSelection = saved.sel;
+      frameAnchor = saved.anchor;
+      openLoupeG = saved.open;
+      loupeFrames = saved.frames;
+    }
+  });
+
   // --- #316: after a drag-out the drawer is the pile that is left -------------
   section("a rank repaint after a frame was dragged out does not bring it back", () => {
     const body = document.getElementById("library-body");
@@ -2197,6 +2313,58 @@
       }
     } catch (e) {
       results.push({ name: "recycled file's tile (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
+    // --- #306: scan ids are never reused, and a visit registers before it awaits ----
+    try {
+      const saved = { coll: openCollection, groupings, scan: scanActive, canned: { ...window.__SL_CANNED }, gen: scanGen };
+      const forever = (key) => Object.defineProperty(window.__SL_CANNED, key, { configurable: true, enumerable: true, get: () => new Promise(() => {}) });
+      const col = (n) => ({ path: `E:/Scan${n}`, name: `Scan${n}`, count: 0 });
+      try {
+        window.__SL_CANNED.library_open = [];
+        forever("library_scan_progress"); // every scan stays in flight
+        const [A, B, C] = [col(1), col(2), col(3)];
+        enterCollection(A);
+        await wait(40);
+        enterCollection(B);
+        await wait(40);
+        const [idA, idB] = [inflightScans.get(A.path), inflightScans.get(B.path)];
+        ok("two scans in flight have two different ids", idA != null && idB != null && idA !== idB, `${idA} ${idB}`);
+        await enterCollection(A); // back to A: re-adopts its running scan
+        enterCollection(C);
+        await wait(40);
+        const idC = inflightScans.get(C.path);
+        ok("a collection opened after re-entering a scanning one gets an id no scan owns", idC != null && idC !== idA && idC !== idB, `A=${idA} B=${idB} C=${idC}`);
+
+        // A visit is registered as soon as it starts: coming back while its library_open
+        // is still pending re-adopts it instead of starting a second scan of the folder.
+        const D = col(4);
+        const releases = [];
+        delete window.__SL_CANNED.library_open;
+        Object.defineProperty(window.__SL_CANNED, "library_open", { configurable: true, enumerable: true, get: () => new Promise((r) => releases.push(r)) });
+        const n0 = window.__SL_CALLS.length;
+        enterCollection(D);
+        await wait(30);
+        ok("a visit is registered before its first await resolves", inflightScans.has(D.path));
+        enterCollection(D); // not awaited: on a visit that did not register, this one would wait for its own library_open
+        await wait(30);
+        releases.forEach((r) => r([]));
+        await wait(60);
+        const scans = window.__SL_CALLS.slice(n0).filter((c) => c.cmd === "library_scan_progress" && c.args.path === D.path).length;
+        ok("coming back while library_open is pending does not start a second scan", scans === 1, String(scans));
+      } finally {
+        for (const n of [1, 2, 3, 4]) inflightScans.delete(col(n).path);
+        for (const k of ["library_open", "library_scan_progress"]) {
+          delete window.__SL_CANNED[k];
+          if (k in saved.canned) window.__SL_CANNED[k] = saved.canned[k];
+        }
+        scanGen = saved.gen;
+        openCollection = saved.coll;
+        groupings = saved.groupings;
+        scanActive = saved.scan;
+      }
+    } catch (e) {
+      results.push({ name: "scan ids (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
     // --- #584: a pile change from outside (undo) refreshes the open drawer ----
