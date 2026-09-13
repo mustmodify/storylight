@@ -1455,6 +1455,113 @@
     }
   });
 
+  // --- S opens and closes the stack (#589) ------------------------------------------
+  // P is Pick, so S is Stack: on the grid it opens the selected stack (the first in
+  // grid order when several are selected); in an open stack it closes it. Rebindable like
+  // the other keys, not wired in Develop.
+  section("the S key opens the stack", () => {
+    const body = document.getElementById("library-body");
+    const saved = { html: body.innerHTML, coll: openCollection, groupings, flagMap, qualityScores, key: KEYMAP.stack, wasActive: views.library.classList.contains("active") };
+    const press = (key) => document.body.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
+    const drawer = () => !!document.querySelector(".stack-loupe:not(.leaving)");
+    const hint = () => document.querySelector(".key-hint")?.textContent || "";
+    try {
+      views.library.classList.add("active");
+      const mk = (key, names) => ({ key, uuid: `u-${key}`, count: names.length, seed: 1, frames: names.map((n) => ({ filename: `${n}.cr3`, path: `E:/x/${n}.cr3` })) });
+      openCollection = { path: "E:/x", name: "x" };
+      flagMap = {};
+      qualityScores = {};
+      groupings = [mk("k1", ["a", "b", "c"]), mk("k2", ["d", "e"])];
+      body.innerHTML = `<div class="groupings">${groupings.map(groupingCardHtml).join("")}</div>`;
+      tagGroupingFrames();
+      selectedGroupings.clear();
+      document.querySelectorAll(".key-hint").forEach((n) => n.remove());
+
+      press("s");
+      ok("S with no stack selected opens nothing", !drawer());
+      ok("...and says what to do", /select a stack/i.test(hint()), hint());
+
+      selectedGroupings.add("k2");
+      selectedGroupings.add("k1");
+      press("s");
+      ok("S opens the selected stack (the first in grid order when several are)", drawer() && openGrouping === "k1", `${drawer()} ${openGrouping}`);
+      press("s");
+      ok("S again closes it", !drawer() && openGrouping === null, `${drawer()} ${openGrouping}`);
+
+      selectedGroupings.clear();
+      selectedGroupings.add("k2");
+      press("s");
+      ok("S opens the one selected stack", drawer() && openGrouping === "k2", `${drawer()} ${openGrouping}`);
+      press("Escape");
+      ok("Esc still closes it", !drawer());
+
+      KEYMAP.stack = ["q"];
+      press("s");
+      ok("rebound to Q: S no longer opens it", !drawer());
+      press("q");
+      ok("...and Q does", drawer() && openGrouping === "k2");
+      press("q");
+      ok("...and closes it", !drawer());
+    } finally {
+      KEYMAP.stack = saved.key;
+      document.querySelectorAll(".key-hint").forEach((n) => n.remove());
+      closeLoupe();
+      selectedGroupings.clear();
+      body.innerHTML = saved.html;
+      openCollection = saved.coll;
+      groupings = saved.groupings;
+      flagMap = saved.flagMap;
+      qualityScores = saved.qualityScores;
+      if (!saved.wasActive) views.library.classList.remove("active");
+    }
+  });
+
+  // --- a filter and the open drawer, and the shown cover (#591 follow-up) ---------------
+  section("a filter redraws the open drawer and chooses a shown cover", () => {
+    const body = document.getElementById("library-body");
+    const saved = { html: body.innerHTML, coll: openCollection, groupings, flagMap, qualityScores, filter: flagFilter };
+    try {
+      const mk = (key, names) => ({ key, uuid: `u-${key}`, count: names.length, seed: 1, frames: names.map((n) => ({ filename: `${n}.cr3`, path: `E:/x/${n}.cr3` })) });
+      openCollection = { path: "E:/x", name: "x" };
+      flagMap = { "e:/x/a.cr3": 1, "e:/x/b.cr3": 1, "e:/x/c.cr3": -1 };
+      qualityScores = {};
+      groupings = [mk("k1", ["a", "b", "c"])];
+      flagFilter = "keep";
+      body.innerHTML = `<div class="groupings">${visibleStacks(groupings, flagFilter).map(groupingCardHtml).join("")}</div>`;
+      tagGroupingFrames();
+      expandStack(groupings[0], null);
+      const shown = () => [...document.querySelectorAll(".stack-loupe figure[data-file]")].map((f) => f.dataset.file).join(",");
+      ok("Hide rejects: the drawer opens with the frames that pass", shown() === "a.cr3,b.cr3", shown());
+      flagMap["e:/x/b.cr3"] = -1; // B is rejected from the drawer
+      paintFlags(document.querySelector(".stack-loupe .frame-panel"));
+      ok("a reject in the drawer takes the frame out of it", shown() === "a.cr3", shown());
+      flagMap["e:/x/c.cr3"] = 1;
+      paintFlags(document.querySelector(".stack-loupe .frame-panel"));
+      ok("a pick that makes a frame pass puts it in", shown() === "a.cr3,c.cr3", shown());
+      closeLoupe();
+
+      // The ranked winner is rejected: under Hide rejects the cover is a frame that passes.
+      qualityScores = { "a.cr3": { rank_score: 1 }, "b.cr3": { rank_score: 2 }, "c.cr3": { rank_score: 9 } };
+      flagMap = { "e:/x/a.cr3": 1, "e:/x/b.cr3": 1, "e:/x/c.cr3": -1 };
+      flagFilter = "all";
+      body.innerHTML = `<div class="groupings">${visibleStacks(groupings, flagFilter).map(groupingCardHtml).join("")}</div>`;
+      const cover = () => { const imgs = [...body.querySelectorAll(".stack .sheet img")]; return imgs.length ? imgs[imgs.length - 1].dataset.path : ""; };
+      ok("filter off: the cover is the ranked winner, rejected or not", cover() === "E:/x/c.cr3", cover());
+      flagFilter = "keep";
+      body.innerHTML = `<div class="groupings">${visibleStacks(groupings, flagFilter).map(groupingCardHtml).join("")}</div>`;
+      ok("Hide rejects: a rejected winner is not the cover, the best frame that passes is", cover() === "E:/x/b.cr3", cover());
+      ok("...and the saved stack is not changed by it", groupings[0].frames.length === 3 && groupings[0].count === 3);
+    } finally {
+      closeLoupe();
+      flagFilter = saved.filter;
+      body.innerHTML = saved.html;
+      openCollection = saved.coll;
+      groupings = saved.groupings;
+      flagMap = saved.flagMap;
+      qualityScores = saved.qualityScores;
+    }
+  });
+
   // --- pick/reject counts survive a cover repaint (#217) -----------------
   // library_quality replies (and the raw check's quality/stale) repaint every
   // card's cover; that used to rebuild the card without its flag badge.
