@@ -1905,6 +1905,22 @@ impl Catalog {
         })
     }
 
+    /// Photos that have just landed in a collection (an import's files), as
+    /// `(path, mtime)` in one transaction: the row is created if new, with the
+    /// mtime as its capture time until the EXIF pass finds the real one, and the
+    /// mtime stored beside it, exactly what the Library scan writes
+    /// ([`Self::load_images`] and [`Self::set_mtimes`]). Idempotent: a photo that
+    /// is already there keeps its flag, label and EXIF capture time (#559).
+    pub fn photo_add(&self, rows: &[(String, i64)]) -> Result<()> {
+        self.transaction(|tx| {
+            for (path, mtime) in rows {
+                tx.load_image(path, Some(*mtime))?;
+                tx.tx.execute("UPDATE photos SET mtime = ?2 WHERE path = ?1", params![pathkey::canon(path), mtime])?;
+            }
+            Ok(())
+        })
+    }
+
     /// Note the files' mtimes (path, unix seconds) on rows that already exist: the
     /// scan's, so a reopened collection can version its thumbnails by them.
     pub fn set_mtimes(&self, rows: &[(String, i64)]) -> Result<()> {

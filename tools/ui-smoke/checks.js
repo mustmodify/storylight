@@ -3460,6 +3460,62 @@
       results.push({ name: "one import per group (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
+    // --- a primary import answers at once; the Library opens its collection (#559) ---
+    try {
+      const realImport = Object.getOwnPropertyDescriptor(CANNED, "ingest_import");
+      const saved = { describe: CANNED.library_describe, groups, settings, enter: enterCollection, view: activeViewName() };
+      const dest = "E:/Photography/2026/Zoo Visit";
+      const shot = { path: "D:/DCIM/100CANON/_T1A0201.CR3", filename: "_T1A0201.CR3", captured: "2026-10-05 12:00:00", epoch: 1, size: 10, is_raw: true };
+      const mkGroup = (key) => ({ key, name: "Zoo Visit", start: shot.captured, end: shot.captured, count: 1, total_bytes: 10, shots: [shot], content_hash: "h", imported: null, changed_since_import: false });
+      const [g, g2] = [mkGroup("smoke|early|1"), mkGroup("smoke|early|2")];
+      try {
+        settings = { ...(settings || {}), library_root: "E:/Photography" };
+        // The command answers with where it is going and nothing else: the copy carries on.
+        Object.defineProperty(CANNED, "ingest_import", { configurable: true, enumerable: true, get: () => ({ destination: dest }) });
+        CANNED.library_describe = { path: dest, name: "Zoo Visit", count: 0, present: true };
+        const entered = [];
+        enterCollection = async (c) => { entered.push(c.path); };
+        groups = [g, g2];
+        window.render();
+        const at = (k) => document.querySelector(`.event[data-key="${CSS.escape(k)}"]`);
+        at(g.key).querySelector('[data-act="import"]').click();
+        await wait(60);
+        ok("the Library opens on the collection as soon as the import has started", entered[0] === dest && activeViewName() === "library", `${entered} ${activeViewName()}`);
+        ok("...and the event stays busy until the import has ended", importing.has(g.key) && !doneCards.has(g.key));
+
+        // The outcome arrives as an event: the record goes on the event and its done card is built.
+        const outcome = { destination: dest, copied: 1, skipped: 0, verified: false, failures: [], warnings: [] };
+        const record = { destination: dest, imported_at: "2026-10-26 09:00:00", file_count: 1, verified: false, content_hash: "h", copies: [] };
+        window.__SL_EMIT("ingest://done", { key: g.key, destination: dest, outcome, record });
+        await wait(60);
+        ok("ingest://done ends the import and builds the done card", !importing.has(g.key) && doneCards.get(g.key)?.outcome.copied === 1 && groups[0].imported?.imported_at === "2026-10-26 09:00:00",
+          `importing=${importing.has(g.key)} card=${!!doneCards.get(g.key)}`);
+
+        // An import that failed says so and gives the buttons back.
+        showView("import");
+        at(g2.key).querySelector('[data-act="import"]').click();
+        await wait(60);
+        ok("a second import is busy too", importing.has(g2.key));
+        window.__SL_EMIT("ingest://done", { key: g2.key, destination: dest, error: "disk full" });
+        await wait(60);
+        ok("a failed import says so", /Import failed: disk full/.test(at(g2.key).querySelector(".progress-note").textContent), at(g2.key).querySelector(".progress-note").textContent);
+        ok("...and can be started again", !importing.has(g2.key) && at(g2.key).querySelector('[data-act="import"]').disabled === false);
+      } finally {
+        enterCollection = saved.enter;
+        if (realImport) Object.defineProperty(CANNED, "ingest_import", realImport); else delete CANNED.ingest_import;
+        if (saved.describe === undefined) delete CANNED.library_describe; else CANNED.library_describe = saved.describe;
+        importing.delete(g.key);
+        importing.delete(g2.key);
+        doneCards.delete(g.key);
+        groups = saved.groups;
+        settings = saved.settings;
+        window.render();
+        if (saved.view) showView(saved.view);
+      }
+    } catch (e) {
+      results.push({ name: "import answers at once (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
     // --- an import that broke off says so, and finishes into its folder ----
     try {
       const savedGroups = groups;

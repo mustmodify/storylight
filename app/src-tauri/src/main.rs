@@ -13,6 +13,7 @@ mod health;
 mod mcp;
 mod mutations;
 mod ingest_cmds;
+mod landing;
 mod library_cmds;
 mod render;
 mod tasks;

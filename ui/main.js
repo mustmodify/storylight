@@ -1061,22 +1061,17 @@ async function runImport(g, root, extraCopy, finishInto = null) {
     });
   } catch (e) {
     failed = e;
-  } finally {
-    importing.delete(g.key);
   }
-  const { root: now, group } = live();
-  if (res) {
-    g.imported = group.imported = res.record;
-    g.changed_since_import = group.changed_since_import = false;
-    // The fresh copies are verified next, as a background job (a setting).
-    const vk = verifyKey(g.key, res.outcome.destination);
-    if (settings.verify_after_copy && res.outcome.copied > 0 && !verifies.has(vk))
-      verifies.set(vk, { done: 0, total: res.outcome.copied, ended: null });
-    // The verify may have ended before this reply was handled: the record it
-    // marked is newer than the one in the reply.
-    if (verifies.get(vk)?.ended) await refreshImported(group);
-    const shown = live().root;
-    if (shown) showDone(group, shown, res.outcome, extraCopy);
+  // A primary import answers at once with where it is going and carries on
+  // without us (#559): it stays busy until its ingest://done arrives, and the
+  // Library opens on its collection now. Anything else has ended.
+  const started = !!res && !res.outcome;
+  if (!started) importing.delete(g.key);
+  const { root: now } = live();
+  if (started) {
+    await openImportingCollection(res.destination, g.key);
+  } else if (res) {
+    await importFinished(g, res, extraCopy);
   } else if (String(failed).includes("already importing")) {
     // Started before a reload of this page: the backend is still copying.
     // Keep the event busy; its progress events repaint it, and its "done"
@@ -1097,6 +1092,64 @@ async function runImport(g, root, extraCopy, finishInto = null) {
     now.querySelectorAll("button, input").forEach((b) => (b.disabled = false));
   }
 }
+
+/// An import has ended: `res` is `{ outcome, record }`, the awaited reply of an
+/// extra copy or the payload of a primary import's `ingest://done`. Put the record
+/// on the event and show its done card.
+async function importFinished(g, res, extraCopy) {
+  const live = () => ({
+    root: document.querySelector(`.event[data-key="${CSS.escape(g.key)}"]`),
+    group: groups.find((x) => x.key === g.key) || g,
+  });
+  const { group } = live();
+  g.imported = group.imported = res.record;
+  g.changed_since_import = group.changed_since_import = false;
+  // The fresh copies are verified next, as a background job (a setting).
+  const vk = verifyKey(g.key, res.outcome.destination);
+  if (settings.verify_after_copy && res.outcome.copied > 0 && !verifies.has(vk))
+    verifies.set(vk, { done: 0, total: res.outcome.copied, ended: null });
+  // The verify may have ended before this was handled: the record it marked is
+  // newer than the one in the reply.
+  if (verifies.get(vk)?.ended) await refreshImported(group);
+  const shown = live().root;
+  if (shown) showDone(group, shown, res.outcome, extraCopy);
+}
+
+/// Go to the collection a primary import is filling (#559): the Library opens it
+/// at once, and marks it as importing so it shows the copy's progress and takes
+/// the photos as they land.
+async function openImportingCollection(destination, key) {
+  try {
+    const c = await invoke("library_describe", { path: destination });
+    if (typeof markImporting === "function") markImporting(c.path, key);
+    await enterCollection(c);
+    showView("library");
+  } catch (e) {
+    slog(`could not open ${destination} while importing: ${e}`, "error");
+  }
+}
+
+// A primary import has ended (it answered at once and went on): its outcome.
+listen("ingest://done", async (e) => {
+  const d = e.payload;
+  importing.delete(d.key);
+  resumed.delete(d.key);
+  if (typeof importEnded === "function") importEnded(d.destination, d.key);
+  const g = groups.find((x) => x.key === d.key);
+  if (!g) return; // this screen was reloaded meanwhile: the next scan shows the record
+  const root = document.querySelector(`.event[data-key="${CSS.escape(d.key)}"]`);
+  if (d.error) {
+    if (root) {
+      root.querySelectorAll(".progress-block").forEach((b) => (b.style.display = "none"));
+      const note = root.querySelector(".progress-note");
+      note.style.display = "block";
+      note.textContent = `Import failed: ${d.error}`;
+      root.querySelectorAll("button, input").forEach((b) => (b.disabled = false));
+    }
+    return;
+  }
+  await importFinished(g, d, false);
+});
 
 /// The done card of an import: what was copied, what went wrong, and where its
 /// background verify (`verifies`) stands. `outcome` is the import's reply.
