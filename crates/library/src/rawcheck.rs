@@ -281,6 +281,33 @@ pub fn raw_check_collection(
     progress: &std::sync::atomic::AtomicUsize,
     on_round: &(dyn Fn() + Sync),
 ) -> RawCheckReport {
+    raw_check_collection_with(dir, piles, progress, on_round, &|p| {
+        // Before each frame, here and not on a pool thread, while anything else runs.
+        crate::wait_for_other_work();
+        raw_clip_job(p)
+    })
+}
+
+/// Count the clipped photosites of the raw at `path` on the raw check's own
+/// one-thread, lowest-priority pool: several raw decodes at once were slower in
+/// total than one at a time (1.64 s each on one thread, 3.14 s on five,
+/// 2026-08-30). What a work-queue job runs for a frame of the raw check.
+pub fn raw_clip_job(path: &Path) -> Option<RawClip> {
+    crate::raw_check_pool().install(|| crate::rawclip::raw_clip_of(&path.to_string_lossy()))
+}
+
+/// [`raw_check_collection`] with the counting of each frame's raw handed to
+/// `clip_of`: the app sends each frame to its work queue as a job (so the lane
+/// limits, the health trickle and the Tasks panel apply to it) and waits for the
+/// answer; the plain version waits for other chores and counts on this thread's
+/// own pool. `clip_of` is called one frame at a time, from the calling thread.
+pub fn raw_check_collection_with(
+    dir: &str,
+    piles: &[Vec<(String, Option<f64>)>],
+    progress: &std::sync::atomic::AtomicUsize,
+    on_round: &(dyn Fn() + Sync),
+    clip_of: &dyn Fn(&Path) -> Option<RawClip>,
+) -> RawCheckReport {
     let root = PathBuf::from(dir);
     let path_of = |name: &str| root.join(name);
     let mut grouped: Vec<Vec<PlanFrame>> = Vec::new();
@@ -340,13 +367,11 @@ pub fn raw_check_collection(
         if round.is_empty() {
             break;
         }
-        // One frame at a time on the raw check's own thread, waiting before
-        // each (here, not on a pool thread) while anything else runs.
+        // One frame at a time, from this thread.
         let mut results: Vec<(String, Option<RawClip>)> = Vec::new();
         for name in &round {
-            crate::wait_for_other_work();
             let p = path_of(name);
-            let clip = crate::raw_check_pool().install(|| crate::rawclip::raw_clip_of(&p.to_string_lossy()));
+            let clip = clip_of(&p);
             let verdict = match clip {
                 Some(clip) => RawBlown::Measured { clip },
                 None => RawBlown::Unavailable,

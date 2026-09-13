@@ -458,6 +458,29 @@ the queue, and where it differs from the plan above:
   `health/sample` fires on the overall band only, which misses the processor's
   own); the raw check yields to queues with work in hand
   (`WorkQueue::pending`). EXIF and the raw check are B3b.
+- **B3b**: the raw check's frames are queue jobs (`Want.raw_blown`, `Background`
+  lane). The check keeps its own driver thread, because it is rounds of adaptive
+  one-at-a-time decodes (the next round depends on the last results, and several
+  raw decodes at once measured slower in total: 1.64 s each alone, 3.14 s on five,
+  2026-08-30): `raw_check_collection_with` hands each frame to a `clip_of`
+  closure, which pushes one job and waits (`work::raw_clip_via_queue`, from the
+  driver's own thread, never a worker or the window's). The frame then obeys
+  the lane limits (scan hold, red hold) and the orange trickle, runs behind every
+  other chore, and the counting still happens on the raw check's one-thread pool
+  (`rawcheck::raw_clip_job`).
+- **EXIF stays off the queue** (deviation from §3.2/§6, agreed with the Code
+  Reviewer 2026-09-13; the Tech Lead was not reachable, so please look): it reads
+  metadata only (3.2 ms a file warm, WP2's measurement, about 4 s for 1,300
+  files) and is meant to run *while* the grouping scan runs, because the UI
+  reloads the stored dimensions as soon as it ends (ui/library.js, `library_exif`
+  then `library_dims`); on the queue it would wait for the scan's limit to lift,
+  30 s to 2 min on a first open. It would also need a new fact, which nothing
+  else needs.
+- **Known gap**: a job that never returns keeps `WorkQueue::pending` above zero,
+  and `raw_check_collection` (the plain version, `wait_for_other_work`) then never
+  starts. The app's raw check no longer waits on `pending` (its frames are jobs),
+  but a hung job still holds its worker for good. A panicking job is caught and
+  finished (`job_done` runs after the catch).
 - `attention/set` gained `open` (the open stack's paths) in B2; `visible` and the
   left-collection demotion are B4. Workers: two until B3.
 - Under load (4 normal-priority busy threads) the opened stack takes 6.1 s

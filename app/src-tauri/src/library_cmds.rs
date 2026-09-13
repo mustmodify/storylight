@@ -1395,9 +1395,18 @@ pub(crate) fn spawn_raw_check(catalog: std::sync::Arc<storylight_catalog::Catalo
                     .collect();
                 let progress = std::sync::atomic::AtomicUsize::new(0);
                 let collection = dir.clone();
-                let report = lib::raw_check_collection(&dir, &piles, &progress, &|| {
-                    crate::bus_bridge::publish("quality/stale", serde_json::json!({ "collection": collection }));
-                });
+                // Each frame's raw is counted as a job on the work queue (#45 B3b),
+                // one at a time, this thread waiting: the lane limits and the
+                // health trickle apply to it, and it runs behind every other chore.
+                let report = lib::raw_check_collection_with(
+                    &dir,
+                    &piles,
+                    &progress,
+                    &|| {
+                        crate::bus_bridge::publish("quality/stale", serde_json::json!({ "collection": collection }));
+                    },
+                    &|p| crate::work::raw_clip_via_queue(&collection, p),
+                );
                 Ok(report)
             },
         )
