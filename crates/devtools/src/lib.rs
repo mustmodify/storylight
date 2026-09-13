@@ -367,6 +367,23 @@ CREATE TABLE IF NOT EXISTS leases (
 );
 ";
 
+/// The two-cold rule kept by the store itself, so no server can break it,
+/// whatever its version: a cold lease does not start holding while another cold
+/// one holds (#556, #587). `RAISE(IGNORE)` skips that row's update without an
+/// error, so a server from before the rule just promotes nothing and its tools
+/// keep working; `promote` of this version never tries (it picks a warm waiter
+/// instead). Seen 2026-09-13: a `lease-wait` from an exe older than the rule
+/// admitted a second cold lease, twice.
+const TWO_COLD_TRIGGER: &str = "
+CREATE TRIGGER IF NOT EXISTS two_cold_never_hold_together
+BEFORE UPDATE OF state ON leases
+WHEN NEW.state = 'holding' AND OLD.state <> 'holding' AND NEW.cold = 1
+ AND EXISTS (SELECT 1 FROM leases WHERE state = 'holding' AND cold = 1 AND id <> NEW.id)
+BEGIN
+    SELECT RAISE(IGNORE);
+END;
+";
+
 /// Each command `lease-run` ran under a lease: its command line and wall time
 /// (so the next tuning of the hold caps uses measured build times, not
 /// estimates). A row with no `ended_at` is a run in progress: `tick` leaves the
@@ -510,6 +527,7 @@ pub fn open(db: &Path) -> Result<Connection, String> {
     upgrade_leases(&conn)?;
     add_lease_column(&conn, "cold", "INTEGER NOT NULL DEFAULT 1")?;
     add_lease_column(&conn, "capped", "INTEGER NOT NULL DEFAULT 0")?;
+    conn.execute_batch(TWO_COLD_TRIGGER).map_err(|e| e.to_string())?;
     // The hold caps are rows of meta, so they can be seen and tuned there.
     conn.execute(
         "INSERT OR IGNORE INTO meta(key, value) VALUES ('max_hold_warm_min', ?1), ('max_hold_cold_min', ?2)",
@@ -2875,6 +2893,41 @@ mod tests {
         assert_eq!(lease_state(&w, b), "holding", "the cold head is admitted next");
         assert_eq!(lease_state(&w, e), "waiting", "ahead of the warm one that arrived later");
         assert_eq!(lease_state(&w, d), "waiting");
+    }
+
+    /// #587: a server older than the two-cold rule (its promote() has no such
+    /// check) ticked the queue and admitted a second cold lease (2026-09-13
+    /// 08:31, the `_tools` copy of the exe). The store itself now refuses: the
+    /// UPDATE an old server runs changes nothing when a cold lease already
+    /// holds, and says nothing, so an old server's tools keep working.
+    #[test]
+    fn the_store_refuses_a_second_cold_hold_whichever_server_asks() {
+        let w = World::new("coldstore");
+        w.set(true, 2);
+        let add = |agent: &str, cold: bool| {
+            lease_id(&w.ok("build_lease_add", json!({"agent": agent, "worktree_path": "C:/wt/x", "command": "cargo build", "estimate_min": 30, "cold": cold})))
+        };
+        let a = add("a", true);
+        let b = add("b", true);
+        let warm = add("c", false);
+        assert_eq!(lease_state(&w, a), "holding");
+        assert_eq!(lease_state(&w, b), "waiting");
+        // What a pre-#556 server's promote() runs: no cold check, only the place count.
+        let conn = open(&resolve(&w.stored()).unwrap().db).unwrap();
+        let old_promote = |id: i64| {
+            conn.execute(
+                "UPDATE leases SET state='holding', started_at=?2, seen_at=?2, expires_at=?3
+                 WHERE id=?1 AND state='waiting' AND (SELECT COUNT(*) FROM leases WHERE state='holding') < 3",
+                params![id, now(), now() + 1800],
+            )
+            .unwrap()
+        };
+        assert_eq!(old_promote(b), 0, "a second cold lease does not start holding");
+        assert_eq!(lease_state(&w, b), "waiting");
+        assert_eq!(lease_state(&w, warm), "holding", "a warm one is no business of the rule");
+        // The cold holder goes: the cold lease is admitted after all.
+        w.ok("build_lease_set", json!({"id": a, "agent": "a", "state": "released"}));
+        assert_eq!(lease_state(&w, b), "holding");
     }
 
     /// Two builds that both use every core only compete. With two places, a cold
