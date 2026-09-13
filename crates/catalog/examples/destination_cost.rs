@@ -24,7 +24,7 @@ fn main() {
     .unwrap();
 
     const N: u32 = 20_000;
-    let mut report = |what: &str, f: &mut dyn FnMut()| {
+    let report = |what: &str, f: &mut dyn FnMut()| {
         for _ in 0..200 {
             f(); // warm
         }
