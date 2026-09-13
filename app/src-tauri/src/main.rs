@@ -581,26 +581,37 @@ fn open_gen_lock() -> std::sync::MutexGuard<'static, ()> {
 /// when it is the same photo (A, B, A, or a profile switch mid-open).
 const SUPERSEDED: &str = "superseded";
 
-/// A photo's stored Develop edit, or None when it has none or the row is
-/// corrupt. A parse failure is corruption, not "no edit": it is logged so it
-/// doesn't silently disappear when the next slider move overwrites the row
-/// (develop_set backs up the raw value first).
-fn stored_edit(cat: &storylight_catalog::Catalog, path: &str) -> Option<DevelopEdit> {
-    cat.develop_get(path).ok().flatten().and_then(|(json, _version)| match serde_json::from_str::<DevelopEdit>(&json) {
-        Ok(e) => Some(e),
-        Err(e) => {
-            applog::warn("xmp", &format!("stored develop edit for {path} is corrupt ({e}); ignoring for this open"));
-            None
-        }
-    })
+/// A photo's stored Develop edit: `Ok(None)` when it has none or the row is
+/// corrupt (logged: develop_set backs the raw value up before a slider move
+/// overwrites it), `Err` when the read itself failed. A failed read is not "no
+/// edit": an open that took it for one would show the defaults and the next slider
+/// move would overwrite the stored edit (#341).
+fn stored_edit(cat: &storylight_catalog::Catalog, path: &str) -> Result<Option<DevelopEdit>, String> {
+    edit_from_read(path, cat.develop_get(path))
+}
+
+/// `stored_edit` over what `develop_get` answered.
+fn edit_from_read(path: &str, read: anyhow::Result<Option<(String, i64)>>) -> Result<Option<DevelopEdit>, String> {
+    match read {
+        Err(e) => Err(format!("could not read the stored edit for {path}: {e}")),
+        Ok(None) => Ok(None),
+        Ok(Some((json, _version))) => match serde_json::from_str::<DevelopEdit>(&json) {
+            Ok(e) => Ok(Some(e)),
+            Err(e) => {
+                applog::warn("xmp", &format!("stored develop edit for {path} is corrupt ({e}); ignoring for this open"));
+                Ok(None)
+            }
+        },
+    }
 }
 
 /// A photo's stored edit, alone: one catalog read, so Develop can put it on the
 /// sliders before the picture's decode is done, and read it ahead for a frame
 /// under the pointer or one or two arrows away (#251). `None` for a photo
-/// without one. Writes nothing.
+/// without one; an error when the read failed (the UI then leaves saving off
+/// rather than take it for "no edit", #341). Writes nothing.
 #[tauri::command(async)]
-fn develop_peek(cat: tauri::State<'_, CatalogState>, path: String) -> Option<DevelopEdit> {
+fn develop_peek(cat: tauri::State<'_, CatalogState>, path: String) -> Result<Option<DevelopEdit>, String> {
     stored_edit(&cat.0, &path)
 }
 
@@ -627,7 +638,7 @@ async fn open_decode(
             if OPEN_GEN.load(SeqCst) != my_gen {
                 return Err(SUPERSEDED.into());
             }
-            let edit: Option<DevelopEdit> = stored_edit(&cat, &p);
+            let edit: Option<DevelopEdit> = stored_edit(&cat, &p)?;
             // An explicit `profile` argument wins (the picker asking for a change);
             // otherwise fall back to the one this photo was last developed with.
             let profile = profile.or_else(|| edit.as_ref().and_then(|e| e.profile.clone()));
@@ -2186,12 +2197,23 @@ mod tests {
         cat.develop_set("E:/Photos/a.cr3", r#"{"exposure":0.5,"crop_left":0.25}"#).unwrap();
         cat.develop_set("E:/Photos/bad.cr3", "{not json").unwrap();
 
-        let e = super::stored_edit(&cat, "E:/Photos/a.cr3").expect("a stored edit comes back");
+        let e = super::stored_edit(&cat, "E:/Photos/a.cr3").unwrap().expect("a stored edit comes back");
         assert_eq!((e.exposure, e.crop_left), (0.5, 0.25));
-        assert!(super::stored_edit(&cat, r"e:\photos\A.CR3").is_some(), "the spelling of the path does not matter");
-        assert!(super::stored_edit(&cat, "E:/Photos/none.cr3").is_none(), "no row, no edit");
-        assert!(super::stored_edit(&cat, "E:/Photos/bad.cr3").is_none(), "a corrupt row reads as no edit");
+        assert!(super::stored_edit(&cat, r"e:\photos\A.CR3").unwrap().is_some(), "the spelling of the path does not matter");
+        assert!(super::stored_edit(&cat, "E:/Photos/none.cr3").unwrap().is_none(), "no row, no edit");
+        assert!(super::stored_edit(&cat, "E:/Photos/bad.cr3").unwrap().is_none(), "a corrupt row reads as no edit");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// #341: a read that fails is an error, not "no edit". Taken for none, the open
+    /// shows the defaults and the next slider move overwrites the stored edit.
+    #[test]
+    fn a_failed_edit_read_is_an_error_not_no_edit() {
+        let r = super::edit_from_read("E:/Photos/a.cr3", Err(anyhow::anyhow!("database is locked")));
+        let msg = r.err().expect("a failed read must not read as no edit");
+        assert!(msg.contains("database is locked") && msg.contains("a.cr3"), "{msg}");
+        assert!(matches!(super::edit_from_read("p", Ok(None)), Ok(None)));
+        assert!(matches!(super::edit_from_read("p", Ok(Some(("{not json".into(), 1)))), Ok(None)), "a corrupt row stays logged-and-ignored");
     }
 
     /// The XMP writer looks up develop values in the params blob by string key
