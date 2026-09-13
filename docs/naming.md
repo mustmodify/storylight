@@ -52,7 +52,10 @@ build also? Seems like 'dev build' is the ambiguous one". He was right: the
 setting is stored in the catalog and works in any build, so it was never tied
 to the build. Cargo names the profile `dev`, but writes its output to
 `target\debug`, and "debug build" is the common term. So the setting keeps
-its name and the build gets the other word.
+its name and the build gets the other word. JW's reason, in his words: "the
+primary ambiguity (from my perspective) is simply that development mode could
+be used in a production build AND a debug build. So calling the build 'dev'
+makes me think that's the only place you could use dev mode."
 
 **Ruling (JW, item 137, 2026-09-13: "ok, debug it is"):** the build is the
 **debug build** in docs, code comments and conversation (JW's exe is
