@@ -3707,10 +3707,17 @@ function beginGroupingRename(g, root) {
   holder.replaceWith(input);
   input.focus();
   input.select();
+  // Enter, Esc and the blur of the input being removed all end the edit: the first
+  // one counts, as in the drawer's rename (#326).
+  let settled = false;
   const commit = async (save) => {
+    if (settled) return;
+    settled = true;
     if (save) {
       const name = input.value.trim();
-      if (name && !g.is_pile && g.uuid) {
+      if (name === (g.name || "")) {
+        // unchanged: nothing to send
+      } else if (name && !g.is_pile && g.uuid) {
         // Naming a draft is the act of keeping it: record the name, and mark the
         // pile kept by re-setting its own members (an actor:user edit promotes
         // draft -> kept, so re-clustering won't dissolve it). update_pile returns
