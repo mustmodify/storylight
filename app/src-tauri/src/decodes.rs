@@ -71,25 +71,14 @@ impl Position {
 
 impl Position {
     /// `key` may decode while the current photo is being decoded: it is the
-    /// current photo, or one of the `beside` photos after it in the pile (before
-    /// it when the user is going back, `forward` false).
-    fn decodes_beside_current(&self, key: &PathKey, beside: usize, forward: bool) -> bool {
+    /// current photo, or one of the `beside` photos after it in the pile.
+    fn decodes_beside_current(&self, key: &PathKey, beside: usize) -> bool {
         if self.current.as_ref() == Some(key) {
             return true;
         }
         match (self.index, self.sequence.iter().position(|k| k == key)) {
-            (Some(at), Some(of)) if forward => of > at && of - at <= beside,
-            (Some(at), Some(of)) => of < at && at - of <= beside,
+            (Some(at), Some(of)) => of > at && of - at <= beside,
             _ => false,
-        }
-    }
-
-    /// Whether moving from `self` to `to` goes forward in the pile: `Some(false)`
-    /// when it goes back, `None` when it is not a move within one pile.
-    fn goes_forward(&self, to: &Position) -> Option<bool> {
-        match (self.index, to.index) {
-            (Some(from), Some(at)) if self.sequence == to.sequence && from != at => Some(at > from),
-            _ => None,
         }
     }
 }
@@ -364,10 +353,6 @@ struct State {
     /// How many photos after the current one in the pile may decode beside it
     /// while it is pending (`DecodePool::set_beside`; 0 is alone).
     beside: usize,
-    /// The user's last move within a pile went forward (the start, and a new pile,
-    /// count as forward): the photos beside the current one are after it, else
-    /// before it.
-    forward: bool,
 }
 
 impl State {
@@ -384,18 +369,7 @@ impl State {
             running: 0,
             shutdown: false,
             beside: 0,
-            forward: true,
         }
-    }
-
-    /// The position becomes `pos`: the direction of the move is remembered, and
-    /// what was settled for the old position is open again ([`Self::moved`]).
-    fn move_to(&mut self, pos: Position) {
-        if let Some(forward) = self.pos.goes_forward(&pos) {
-            self.forward = forward;
-        }
-        self.pos = pos;
-        self.moved();
     }
 
     fn new_job(&mut self, key: PathKey, profile: Option<String>, waiters: Vec<Waiter>) -> Job {
@@ -461,9 +435,9 @@ impl State {
         // them: they go on, and with them the next arrows stay instant.
         if self.current_pending() && !self.current_running() {
             let mut stopped = Vec::new();
-            let (pos, beside, forward) = (&self.pos, self.beside, self.forward);
+            let (pos, beside) = (&self.pos, self.beside);
             self.jobs.retain(|j| {
-                let stop = j.running && j.waiters.is_empty() && !pos.decodes_beside_current(&j.key, beside, forward);
+                let stop = j.running && j.waiters.is_empty() && !pos.decodes_beside_current(&j.key, beside);
                 if stop {
                     j.flag.set();
                     stopped.push(j.key.clone());
@@ -516,7 +490,7 @@ impl State {
         let i = self.jobs.iter().position(|j| {
             !j.running
                 && (!only_waited || !j.waiters.is_empty())
-                && (!pending || self.pos.decodes_beside_current(&j.key, self.beside, self.forward))
+                && (!pending || self.pos.decodes_beside_current(&j.key, self.beside))
         })?;
         let (key, profile) = (self.jobs[i].key.clone(), self.jobs[i].profile.clone());
         let is_current = self.pos.current.as_ref() == Some(&key);
@@ -755,7 +729,8 @@ impl DecodePool {
         if st.pos == pos {
             return;
         }
-        st.move_to(pos);
+        st.pos = pos;
+        st.moved();
         let (budget, wanted) = st.recompute(available);
         let line = st.describe(budget, available, wanted);
         drop(st);
@@ -784,7 +759,8 @@ impl DecodePool {
         st.release_waiters(); // the older opens stop waiting
         let opened = st.pos.opened(key);
         if st.pos != opened {
-            st.move_to(opened);
+            st.pos = opened;
+            st.moved();
         }
         st.failed.remove(key);
         let held = if profile.is_none() { st.store.get(key) } else { None };
@@ -1440,41 +1416,6 @@ mod tests {
         wait_for("the rest to start once the opened photo is made", || h.fake.started() == [3, 4, 5, 6]);
     }
 
-    /// #575 (the Code Reviewer's finding on f2a873d). The photo that decodes beside
-    /// the opened one is the next in the direction the user last moved: going
-    /// back, the one before. Forward is the default, and a move that goes back and
-    /// then forward again turns it round.
-    #[test]
-    fn the_photo_beside_the_opened_one_is_the_next_in_the_direction_of_travel() {
-        let h = harness_as_shipped(3, 20);
-        h.pool.set_position(develop(20, 8));
-        wait_for("the opened photo and the next to start", || h.fake.started() == [8, 9]);
-        h.fake.release(8);
-        wait_for("the rest to start", || h.fake.started() == [7, 8, 9, 10]);
-        let (f7, f9, f10) = (h.fake.flag_of(7), h.fake.flag_of(9), h.fake.flag_of(10));
-
-        h.pool.set_position(develop(20, 6)); // two back, not made, not started
-        wait_for("the neighbours to be stopped", || f7.is_set() && f9.is_set() && f10.is_set());
-        wait_for("6 and the photo before it to start", || h.fake.started().contains(&6) && h.fake.started().contains(&5));
-        settle();
-        assert_eq!(h.fake.started(), [5, 6, 7, 8, 9, 10], "going back, 5 decodes beside 6 and 7 waits");
-    }
-
-    /// #575. A move forward after going back turns the direction round.
-    #[test]
-    fn a_move_forward_after_going_back_turns_the_photo_beside_the_opened_one_round() {
-        let h = harness_as_shipped(3, 20);
-        h.pool.set_position(develop(20, 12));
-        wait_for("12 and 13 to start", || h.fake.started() == [12, 13]);
-        h.pool.set_position(develop(20, 10)); // back
-        wait_for("10 and 9 to start", || h.fake.started().contains(&9) && h.fake.started().contains(&10));
-        h.pool.set_position(develop(20, 16)); // forward, not made, not started
-        wait_for("16 to start", || h.fake.started().contains(&16));
-        settle();
-        assert!(h.fake.started().contains(&17), "forward again, 17 decodes beside 16");
-        assert!(!h.fake.started().contains(&15), "...and 15 waits");
-    }
-
     /// #575. A jump stops the neighbours that are running except the next photo
     /// after the new current one, which starts with it.
     #[test]
@@ -2065,23 +2006,19 @@ mod session_memory {
         };
         let (ws, private) = memory();
         println!("start        working set {ws} MB, private {private} MB");
-        // STORYLIGHT_SESSION_GAP_MS: how long the user looks at a photo (300).
-        // STORYLIGHT_SESSION_BACKWARD: open the 8th photo and arrow back to the first.
-        let gap = Duration::from_millis(std::env::var("STORYLIGHT_SESSION_GAP_MS").map_or(300, |s| s.parse().expect("a number")));
-        let walk: Vec<usize> = if std::env::var("STORYLIGHT_SESSION_BACKWARD").is_ok() { (0..=7).rev().collect() } else { (0..=10).collect() };
-        open(walk[0], "open");
-        for &i in &walk[1..] {
-            std::thread::sleep(gap); // the user looks for a moment
+        open(0, "open");
+        for i in 1..=10 {
+            std::thread::sleep(Duration::from_millis(300)); // the user looks for a moment
             open(i, "arrow");
         }
-        std::thread::sleep(gap);
+        std::thread::sleep(Duration::from_millis(300));
         let in_develop = (peak_ws.load(SeqCst), peak_private.load(SeqCst));
-        pool.set_position(Position { screen: Screen::Library, current: Some(pile[*walk.last().unwrap()].clone()), sequence: vec![], index: None });
+        pool.set_position(Position { screen: Screen::Library, current: Some(pile[10].clone()), sequence: vec![], index: None });
         std::thread::sleep(Duration::from_secs(1));
         let after_1s = memory();
         std::thread::sleep(Duration::from_secs(4));
         let after_5s = memory();
-        open(walk[0], "re-enter");
+        open(0, "re-enter");
         stop.store(true, SeqCst);
         sampler.join().unwrap();
         println!("peak in Develop: working set {} MB, private {} MB", in_develop.0, in_develop.1);
