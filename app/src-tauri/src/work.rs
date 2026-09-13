@@ -1,18 +1,21 @@
 //! The app's side of the per-photo work queue (docs/design/per-photo-scheduling.md;
-//! #45 Phase B, slice B2). The library owns the queue and the workers
+//! #45 Phase B, slices B2-B3). The library owns the queue and the workers
 //! (`storylight_library::work`); this module owns what a job does here: the
-//! quality chore, and the screen's attention that decides which photos go first.
+//! chores on the queue (the quality pass, the image-stats pass and the post-import
+//! analysis), and the screen's attention that decides which photos go first.
 //!
-//! B2 moves one chore, the quality (sharpness) pass, onto the queue. Stats, EXIF,
-//! the raw check and the post-import pass follow in B3 and still run on the
-//! library's own pools until then.
+//! One measurement per photo serves every pass that wants it: a pass is a `Run`
+//! registered for its collection, each job's measurement is handed to every run
+//! that still wants that photo, and a photo two passes both queued is decoded
+//! once. EXIF and the raw check follow in B3b and still run on the library's own
+//! pools until then.
 //!
-//! Send and forget, as the rules ask (CONTRIBUTING §6b): `start_quality` queues
-//! one job per photo and returns; each finished pile arrives as a
-//! `quality/ranked` message with its frames, and `done` says the pass is over.
+//! Send and forget, as the rules ask (CONTRIBUTING 6b): a `start_*` call queues
+//! one job per photo and returns; the quality pass publishes each finished pile as
+//! a `quality/ranked` message with its frames, and `done` says the pass is over.
 
-use std::collections::{HashMap, HashSet};
-use std::path::Path;
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::Instant;
 
@@ -24,11 +27,6 @@ use storylight_library::work::{Job, Lane, Want, WorkQueue, Workers};
 use storylight_metrics::Band;
 
 use crate::tasks;
-
-/// Workers until B3 moves the other chores over: both pools exist until then, and
-/// the quality and stats passes start together after grouping, so the queue takes
-/// two threads, not the machine's half.
-const WORKERS_UNTIL_B3: usize = 2;
 
 /// The topic the UI reports its attention on (ui/library.js).
 const ATTENTION: &str = "attention/set";
@@ -50,12 +48,12 @@ fn runtime() -> &'static Runtime {
     RUNTIME.get_or_init(|| {
         let queue = WorkQueue::new();
         lib::hold_while_scanning(&queue);
-        let workers = Workers::start(&queue, WORKERS_UNTIL_B3, run);
-        spawn_governor(queue.clone());
+        let workers = Workers::start(&queue, lib::work::default_workers(), run);
+        apply_band(&queue, tasks::band_for(tasks::Resource::IndexCpu));
         let q = queue.clone();
         let attention = storylight_bus::bus().subscribe(Filter::exact(ATTENTION), move |m| {
             if set_focus(&m.payload) {
-                q.reprioritise(|j| (lane_for(&j.photo), j.order));
+                q.reprioritise(|j| (lane_for(&j.photo, base_lane(&j.collection)), j.order));
             }
         });
         Runtime { queue, _workers: workers, _attention: attention }
@@ -75,24 +73,28 @@ fn apply_band(queue: &WorkQueue, band: Band) -> bool {
     red
 }
 
-/// Watch the machine's health four times a second and apply it to the queue. While
-/// chores are held it counts as a chore waiting at red (the 15-minute banner) and
-/// marks the passes waiting in the Tasks panel.
-fn spawn_governor(queue: WorkQueue) {
-    let _ = std::thread::Builder::new().name("sl-work-health".into()).spawn(move || {
-        let mut hold: Option<tasks::RedHold> = None;
-        loop {
-            std::thread::sleep(std::time::Duration::from_millis(250));
-            let red = apply_band(&queue, tasks::band_for(tasks::Resource::IndexCpu));
-            let waiting = red && !queue.is_empty();
-            if waiting != hold.is_some() {
-                hold = if waiting { Some(tasks::hold_at_red(tasks::Resource::IndexCpu)) } else { None };
-                for run in runs().iter().flat_map(|all| all.values()) {
-                    tasks::mark_waiting(run.task, waiting);
-                }
-            }
+/// Held while chores are kept back at red: counts as a chore waiting at red (the
+/// 15-minute banner).
+static HOLD: Mutex<Option<tasks::RedHold>> = Mutex::new(None);
+
+/// The health monitor took a sample (`health.rs`, every 1.5 s): apply the
+/// chores' band to the queue, and while chores are held at red say so in the
+/// Tasks panel. A direct, non-blocking call once per sample, not a poll and not
+/// the bus: the fact `health/sample` fires only when the OVERALL band changes,
+/// and the processor's own band (the one the chores follow) can change without
+/// it, so a CPU red -> green while storage keeps the overall band red would never
+/// lift the hold. Before the queue exists there is nothing to hold.
+pub fn on_health(band: Band) {
+    let Some(rt) = RUNTIME.get() else { return };
+    let red = apply_band(&rt.queue, band);
+    let waiting = red && !rt.queue.is_empty();
+    let mut hold = lock(&HOLD);
+    if waiting != hold.is_some() {
+        *hold = if waiting { Some(tasks::hold_at_red(tasks::Resource::IndexCpu)) } else { None };
+        for run in registry().iter() {
+            tasks::mark_waiting(run.task(), waiting);
         }
-    });
+    }
 }
 
 // ------------------------------------------------------------------ attention
@@ -123,34 +125,195 @@ fn set_focus(payload: &serde_json::Value) -> bool {
     changed
 }
 
-/// Which lane a photo's job is in now.
-fn lane_for(photo: &str) -> Lane {
+/// Which lane a photo's job is in now: `Open` when the user is on it, else the
+/// lane its pass starts in (`base`).
+fn lane_for(photo: &str, base: Lane) -> Lane {
     let focus = lock(&FOCUS);
     match focus.as_ref() {
         Some(f) if f.open.contains(&canon(photo)) => Lane::Open,
-        _ => Lane::Collection,
+        _ => base,
     }
 }
 
-// -------------------------------------------------------------- the quality pass
+/// The lane a collection's queued work belongs in when the user is not on it: the
+/// best of its passes' lanes (`Collection` for the quality and stats passes,
+/// `Background` for the post-import analysis).
+fn base_lane(collection: &str) -> Lane {
+    let key = canon(collection);
+    registry().iter().filter(|r| canon(r.collection()) == key).map(|r| r.lane()).min().unwrap_or(Lane::Collection)
+}
 
-/// One quality pass over a collection, while it runs.
-struct QualityRun {
-    /// The collection as the UI spelled it; messages carry it back.
+// ------------------------------------------------------------------ the passes
+
+/// One chore pass over a collection, while it runs. Each is fed every measured
+/// photo of its collection and takes the ones it still wants.
+trait Run: Send + Sync {
+    fn kind(&self) -> &'static str;
+    fn collection(&self) -> &str;
+    fn task(&self) -> u64;
+    /// The lane its jobs start in.
+    fn lane(&self) -> Lane;
+    /// Take `photo`'s measurement if this pass still wants that photo. Returns
+    /// whether it was taken and whether the pass is now over.
+    fn record(&self, photo: &str, m: &lib::Measured, env: &Env) -> (bool, bool);
+    /// The pass is over (called once): store, announce, start what follows.
+    fn complete(&self, env: &Env);
+}
+
+/// What every pass keeps: its task, the photos still to come, and the clock.
+struct Body {
     collection: String,
     task: u64,
     active: Mutex<Option<tasks::Active>>,
-    pass: Mutex<lib::QualityPass>,
+    todo: Mutex<HashSet<String>>,
     label: String,
     started: Instant,
+}
+
+impl Body {
+    fn new(kind: &'static str, verb: &str, collection: &str, files: &[PathBuf]) -> Body {
+        let label = crate::applog::base(collection).to_string();
+        let active = tasks::Active::start(&tasks::Spec {
+            kind,
+            label: format!("{verb} {label}"),
+            resource: tasks::Resource::IndexCpu,
+            class: tasks::Class::Chore,
+            total: files.len(),
+        });
+        Body {
+            collection: collection.to_string(),
+            task: active.id(),
+            active: Mutex::new(Some(active)),
+            todo: Mutex::new(files.iter().map(|p| p.to_string_lossy().into_owned()).collect()),
+            label,
+            started: Instant::now(),
+        }
+    }
+
+    /// Take `photo` off the list; returns whether it was on it, and whether the
+    /// list is now empty.
+    fn take(&self, photo: &str) -> (bool, bool) {
+        let mut todo = lock(&self.todo);
+        let was = todo.remove(photo);
+        (was, todo.is_empty())
+    }
+
+    fn done_count(&self, total: usize) -> usize {
+        total.saturating_sub(lock(&self.todo).len())
+    }
+
+    /// End the task as done; false if it already ended.
+    fn end(&self) -> bool {
+        match lock(&self.active).take() {
+            Some(active) => {
+                active.finish("done");
+                true
+            }
+            None => false,
+        }
+    }
+
+    fn ms(&self) -> f64 {
+        self.started.elapsed().as_secs_f64() * 1000.0
+    }
+}
+
+static RUNS: Mutex<Vec<Arc<dyn Run>>> = Mutex::new(Vec::new());
+
+fn registry() -> MutexGuard<'static, Vec<Arc<dyn Run>>> {
+    lock(&RUNS)
+}
+
+/// Register `run` and queue a job per file, or return the task of the pass of the
+/// same kind already running for the collection.
+fn launch(queue: &WorkQueue, run: Arc<dyn Run>, files: &[PathBuf]) -> u64 {
+    let key = canon(run.collection());
+    {
+        let mut all = registry();
+        if let Some(other) = all.iter().find(|r| r.kind() == run.kind() && canon(r.collection()) == key) {
+            return other.task(); // that pass is the one
+        }
+        all.push(run.clone());
+    }
+    crate::applog::proc(&format!("{} pass START: {} ({} frames, queued)", run.kind(), crate::applog::base(run.collection()), files.len()));
+    if files.is_empty() {
+        finish(&run, &Env::real());
+        return run.task();
+    }
+    let want = Want { sharp: true, stats: true, blown: true, subjects: true, ..Default::default() };
+    let base = run.lane();
+    for (i, p) in files.iter().enumerate() {
+        let photo = p.to_string_lossy().into_owned();
+        queue.push(Job { lane: lane_for(&photo, base), photo, collection: run.collection().to_string(), want, order: i as u64 });
+    }
+    run.task()
+}
+
+fn finish(run: &Arc<dyn Run>, env: &Env) {
+    let task = run.task();
+    let mut all = registry();
+    let Some(i) = all.iter().position(|r| r.task() == task) else { return }; // finished by another worker
+    all.remove(i);
+    drop(all);
+    run.complete(env);
+}
+
+// ---- the quality pass
+
+struct QualityRun {
+    body: Body,
+    pass: Mutex<lib::QualityPass>,
+    total: usize,
     /// What follows the pass: the raw check, for the app.
     after: Box<dyn Fn() + Send + Sync>,
 }
 
-static RUNS: Mutex<Option<HashMap<String, Arc<QualityRun>>>> = Mutex::new(None);
-
-fn runs() -> MutexGuard<'static, Option<HashMap<String, Arc<QualityRun>>>> {
-    lock(&RUNS)
+impl Run for QualityRun {
+    fn kind(&self) -> &'static str {
+        "sharpness"
+    }
+    fn collection(&self) -> &str {
+        &self.body.collection
+    }
+    fn task(&self) -> u64 {
+        self.body.task
+    }
+    fn lane(&self) -> Lane {
+        Lane::Collection
+    }
+    fn record(&self, photo: &str, m: &lib::Measured, env: &Env) -> (bool, bool) {
+        let (was, _) = self.body.take(photo);
+        if !was {
+            return (false, false);
+        }
+        let name = Path::new(photo).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        // Recorded and published under one lock, and "over" decided by the pass
+        // itself under that lock: the worker that records the last frame comes after
+        // every other worker's publish, so `done` is the last message.
+        let mut pass = lock(&self.pass);
+        let ready = pass.record(&name, m.clone());
+        tasks::progress(self.body.task, self.body.done_count(self.total));
+        if !ready.is_empty() {
+            (env.publish)("quality/ranked", serde_json::json!({ "collection": self.body.collection, "frames": ready }));
+        }
+        let over = pass.is_done();
+        (true, over)
+    }
+    fn complete(&self, env: &Env) {
+        if !self.body.end() {
+            return;
+        }
+        let per_frame = if self.total > 0 { self.body.ms() / self.total as f64 } else { 0.0 };
+        crate::applog::proc(&format!(
+            "sharpness pass DONE: {} - {} frames in {:.0} ms ({per_frame:.1} ms/frame)",
+            self.body.label,
+            self.total,
+            self.body.ms()
+        ));
+        crate::applog::perf(&format!("sharpness {}", self.body.label), per_frame, 40.0);
+        (env.publish)("quality/ranked", serde_json::json!({ "collection": self.body.collection, "done": true }));
+        (self.after)();
+    }
 }
 
 /// Queue the quality pass for `collection` and return its task id. A pass already
@@ -159,56 +322,135 @@ fn runs() -> MutexGuard<'static, Option<HashMap<String, Arc<QualityRun>>>> {
 pub fn start_quality(catalog: Arc<Catalog>, collection: &str, piles: Vec<Vec<lib::PileFrame>>) -> u64 {
     let path = collection.to_string();
     let after = Box::new(move || crate::library_cmds::spawn_raw_check(catalog.clone(), path.clone()));
-    begin(&runtime().queue, collection, piles, after)
+    begin_quality(&runtime().queue, collection, piles, after)
 }
 
 /// [`start_quality`] on a given queue, with what follows the pass given too.
-fn begin(queue: &WorkQueue, collection: &str, piles: Vec<Vec<lib::PileFrame>>, after: Box<dyn Fn() + Send + Sync>) -> u64 {
-    let key = canon(collection);
-    if let Some(run) = runs().as_ref().and_then(|r| r.get(&key)) {
-        return run.task;
-    }
+fn begin_quality(queue: &WorkQueue, collection: &str, piles: Vec<Vec<lib::PileFrame>>, after: Box<dyn Fn() + Send + Sync>) -> u64 {
     let (pass, files) = lib::QualityPass::new(collection, &piles);
-    let label = crate::applog::base(collection).to_string();
-    let active = tasks::Active::start(&tasks::Spec {
-        kind: "sharpness",
-        label: format!("Sharpness {label}"),
-        resource: tasks::Resource::IndexCpu,
-        class: tasks::Class::Chore,
-        total: files.len(),
-    });
-    let task = active.id();
-    let run = Arc::new(QualityRun {
-        collection: collection.to_string(),
-        task,
-        active: Mutex::new(Some(active)),
-        pass: Mutex::new(pass),
-        label,
-        started: Instant::now(),
-        after,
-    });
-    {
-        let mut all = runs();
-        let all = all.get_or_insert_with(HashMap::new);
-        if let Some(other) = all.get(&key) {
-            return other.task; // another request got in first: its pass is the one
-        }
-        all.insert(key, run.clone());
-    }
-    crate::applog::proc(&format!("sharpness pass START: {} ({} frames, queued)", run.label, files.len()));
-    if files.is_empty() {
-        finish(&run, &crate::bus_bridge::publish);
-        return task;
-    }
-    let want = Want { sharp: true, stats: true, blown: true, subjects: true, ..Default::default() };
-    for (i, p) in files.iter().enumerate() {
-        let photo = p.to_string_lossy().into_owned();
-        queue.push(Job { lane: lane_for(&photo), photo, collection: collection.to_string(), want, order: i as u64 });
-    }
-    task
+    let run = Arc::new(QualityRun { body: Body::new("sharpness", "Sharpness", collection, &files), pass: Mutex::new(pass), total: files.len(), after });
+    launch(queue, run, &files)
 }
 
-/// What a step does that a test replaces: the health throttle, the measurement and
+// ---- the image-stats pass
+
+type StatsRows = Vec<(String, lib::ImageStats)>;
+
+struct StatsRun {
+    body: Body,
+    total: usize,
+    rows: Mutex<StatsRows>,
+    /// Stores the finished pass's rows (one catalog transaction, as before).
+    store: Box<dyn Fn(StatsRows) + Send + Sync>,
+}
+
+impl Run for StatsRun {
+    fn kind(&self) -> &'static str {
+        "stats"
+    }
+    fn collection(&self) -> &str {
+        &self.body.collection
+    }
+    fn task(&self) -> u64 {
+        self.body.task
+    }
+    fn lane(&self) -> Lane {
+        Lane::Collection
+    }
+    fn record(&self, photo: &str, m: &lib::Measured, _env: &Env) -> (bool, bool) {
+        let (was, over) = self.body.take(photo);
+        if !was {
+            return (false, false);
+        }
+        if let Some(s) = m.stats() {
+            lock(&self.rows).push((storylight_ingest::pathkey::key_from_path(Path::new(photo)), s.clone()));
+        }
+        tasks::progress(self.body.task, self.body.done_count(self.total));
+        (true, over)
+    }
+    fn complete(&self, _env: &Env) {
+        if !self.body.end() {
+            return;
+        }
+        let rows = std::mem::take(&mut *lock(&self.rows));
+        let n = rows.len();
+        (self.store)(rows);
+        crate::applog::proc(&format!("image-stats pass DONE: {} - {n} new in {:.0} ms", self.body.label, self.body.ms()));
+    }
+}
+
+/// Queue the image-stats pass for the media files of `collection` not in `skip`
+/// (those whose stored stats are current); the rows are stored when it ends.
+pub fn start_stats(catalog: Arc<Catalog>, collection: &str, skip: &HashSet<String>) -> u64 {
+    let store = Box::new(move |rows: StatsRows| {
+        let rows: Vec<storylight_catalog::StatsRow> = rows
+            .into_iter()
+            .filter_map(|(path, s)| serde_json::to_string(&s).ok().map(|stats_json| storylight_catalog::StatsRow { path, stats_json }))
+            .collect();
+        if !rows.is_empty() {
+            if let Err(e) = catalog.set_stats_rows(&rows) {
+                crate::applog::warn("proc", &format!("persist image stats failed: {e}"));
+            }
+        }
+    });
+    begin_stats(&runtime().queue, collection, skip, store)
+}
+
+fn begin_stats(queue: &WorkQueue, collection: &str, skip: &HashSet<String>, store: Box<dyn Fn(StatsRows) + Send + Sync>) -> u64 {
+    let files = lib::media_files_under(collection, skip);
+    let run = Arc::new(StatsRun { body: Body::new("stats", "Analyzing photos", collection, &files), total: files.len(), rows: Mutex::new(Vec::new()), store });
+    launch(queue, run, &files)
+}
+
+// ---- the post-import analysis
+
+struct AnalysisRun {
+    body: Body,
+    total: usize,
+}
+
+impl Run for AnalysisRun {
+    fn kind(&self) -> &'static str {
+        "analysis"
+    }
+    fn collection(&self) -> &str {
+        &self.body.collection
+    }
+    fn task(&self) -> u64 {
+        self.body.task
+    }
+    fn lane(&self) -> Lane {
+        Lane::Background
+    }
+    fn record(&self, photo: &str, _m: &lib::Measured, _env: &Env) -> (bool, bool) {
+        let (was, over) = self.body.take(photo);
+        if was {
+            tasks::progress(self.body.task, self.body.done_count(self.total));
+        }
+        (was, was && over)
+    }
+    fn complete(&self, _env: &Env) {
+        if self.body.end() {
+            crate::applog::proc(&format!("post-import analysis DONE: {} - {} frames in {:.0} ms", self.body.label, self.total, self.body.ms()));
+        }
+    }
+}
+
+/// Queue the analysis of the new frames of a freshly imported folder, at the
+/// `Background` lane: nothing the user is looking at waits behind it.
+pub fn start_analysis(collection: &str) -> u64 {
+    begin_analysis(&runtime().queue, collection)
+}
+
+fn begin_analysis(queue: &WorkQueue, collection: &str) -> u64 {
+    let files = lib::media_files_under(collection, &HashSet::new());
+    let run = Arc::new(AnalysisRun { body: Body::new("analysis", "Analyzing new photos", collection, &files), total: files.len() });
+    launch(queue, run, &files)
+}
+
+// ------------------------------------------------------------------ one step
+
+/// What a step does that a test replaces: the health trickle, the measurement and
 /// the publishing.
 struct Env {
     throttle: Box<dyn Fn(u64) + Send + Sync>,
@@ -234,51 +476,26 @@ fn run(job: Job) {
     step(&job, ENV.get_or_init(Env::real));
 }
 
+/// Measure the job's photo once and hand the measurement to every pass of its
+/// collection that still wants it.
 fn step(job: &Job, env: &Env) {
-    if job.want.sharp {
-        quality_step(job, env);
+    let key = canon(&job.collection);
+    let runs: Vec<Arc<dyn Run>> = registry().iter().filter(|r| canon(r.collection()) == key).cloned().collect();
+    if runs.is_empty() {
+        return;
     }
-}
-
-fn quality_step(job: &Job, env: &Env) {
-    let Some(run) = runs().as_ref().and_then(|r| r.get(&canon(&job.collection))).cloned() else { return };
-    // The user is waiting for an Action or Open job: the health throttle holds
-    // back background work, not that (principle 3), so a machine at red doesn't
-    // park the open stack behind the chores.
+    // The user is waiting for an Action or Open job: the health trickle holds
+    // back background work, not that (principle 3).
     if job.lane > Lane::Open {
-        (env.throttle)(run.task);
+        (env.throttle)(runs[0].task());
     }
-    let path = Path::new(&job.photo);
-    let m = (env.measure)(path);
-    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    let (ready, done_count, done) = {
-        let mut pass = lock(&run.pass);
-        let ready = pass.record(&name, m);
-        (ready, pass.progress().0, pass.is_done())
-    };
-    tasks::progress(run.task, done_count);
-    if !ready.is_empty() {
-        (env.publish)("quality/ranked", serde_json::json!({ "collection": run.collection, "frames": ready }));
+    let m = (env.measure)(Path::new(&job.photo));
+    for run in runs {
+        let (taken, over) = run.record(&job.photo, &m, env);
+        if taken && over {
+            finish(&run, env);
+        }
     }
-    if done {
-        finish(&run, &env.publish);
-    }
-}
-
-/// The pass is over: say so, and start what follows it (the raw check).
-fn finish(run: &Arc<QualityRun>, publish: &dyn Fn(&str, serde_json::Value)) {
-    let Some(active) = lock(&run.active).take() else { return }; // finished by another worker
-    if let Some(all) = runs().as_mut() {
-        all.remove(&canon(&run.collection));
-    }
-    active.finish("done");
-    let ms = run.started.elapsed().as_secs_f64() * 1000.0;
-    let n = lock(&run.pass).progress().0;
-    let per_frame = if n > 0 { ms / n as f64 } else { 0.0 };
-    crate::applog::proc(&format!("sharpness pass DONE: {} - {n} frames in {ms:.0} ms ({per_frame:.1} ms/frame)", run.label));
-    crate::applog::perf(&format!("sharpness {}", run.label), per_frame, 40.0);
-    publish("quality/ranked", serde_json::json!({ "collection": run.collection, "done": true }));
-    (run.after)();
 }
 
 #[cfg(test)]
@@ -291,13 +508,13 @@ mod tests {
     #[test]
     fn attention_names_the_open_stack_or_the_develop_photo() {
         assert!(set_focus(&json!({ "screen": "library", "current": null, "open": ["C:/a/1.cr3", "C:/a/2.cr3"] })));
-        assert_eq!(lane_for("C:/a/1.cr3"), Lane::Open);
-        assert_eq!(lane_for("C:/a/3.cr3"), Lane::Collection);
+        assert_eq!(lane_for("C:/a/1.cr3", Lane::Collection), Lane::Open);
+        assert_eq!(lane_for("C:/a/3.cr3", Lane::Collection), Lane::Collection);
         assert!(!set_focus(&json!({ "screen": "library", "open": ["C:/a/2.cr3", "C:/a/1.cr3"] })), "the same frames again changes nothing");
         assert!(set_focus(&json!({ "screen": "develop", "current": "C:/a/3.cr3", "sequence": ["C:/a/3.cr3"], "index": 0 })));
-        assert_eq!((lane_for("C:/a/3.cr3"), lane_for("C:/a/1.cr3")), (Lane::Open, Lane::Collection));
+        assert_eq!((lane_for("C:/a/3.cr3", Lane::Collection), lane_for("C:/a/1.cr3", Lane::Collection)), (Lane::Open, Lane::Collection));
         assert!(set_focus(&json!({ "screen": "home", "current": "C:/a/3.cr3", "sequence": [], "index": null })));
-        assert_eq!(lane_for("C:/a/3.cr3"), Lane::Collection);
+        assert_eq!(lane_for("C:/a/3.cr3", Lane::Collection), Lane::Collection);
     }
 
     use std::collections::BTreeSet;
@@ -357,7 +574,7 @@ mod tests {
             move |j| step(&j, &env)
         });
         let a = after.clone();
-        begin(&q, &dir, piles, Box::new(move || { a.fetch_add(1, SeqCst); }));
+        begin_quality(&q, &dir, piles, Box::new(move || { a.fetch_add(1, SeqCst); }));
         eventually("the pass to be done", || published.lock().unwrap().iter().any(|m| m["done"] == true));
         workers.stop();
 
@@ -385,7 +602,7 @@ mod tests {
             let env = env.clone();
             move |j| step(&j, &env)
         });
-        begin(&q, &dir, Vec::new(), Box::new(|| {}));
+        begin_quality(&q, &dir, Vec::new(), Box::new(|| {}));
         // The user opens a stack: its frame is promoted.
         q.reprioritise(|j| if j.photo.ends_with("open.jpg") { (Lane::Open, 0) } else { (Lane::Collection, j.order) });
         eventually("the open frame to be measured at red", || measured.load(SeqCst) == 1);
@@ -405,7 +622,7 @@ mod tests {
         let (published, measured) = (Published::default(), Arc::new(AtomicUsize::new(0)));
         let env = stub_env(&published, &measured);
         let q = WorkQueue::new();
-        begin(&q, &dir, Vec::new(), Box::new(|| {}));
+        begin_quality(&q, &dir, Vec::new(), Box::new(|| {}));
         let mut jobs: Vec<Job> = std::iter::from_fn(|| q.try_pop_up_to(Lane::Background)).collect();
         assert_eq!(jobs.len(), 2);
         let a = jobs.remove(0);
@@ -415,5 +632,51 @@ mod tests {
         step(&jobs[0], &env);
         let done = published.lock().unwrap().iter().filter(|m| m["done"] == true).count();
         assert_eq!(done, 1, "the other frame finishes it, once");
+    }
+
+    /// #45 B3a: a photo two passes both want is measured once, and each pass gets
+    /// the measurement: the quality and stats passes of one collection, queued
+    /// together, cost one decode a frame (the queue joins their jobs; a run hands
+    /// the measurement to every pass that still wants the photo).
+    #[test]
+    fn a_photo_wanted_by_two_passes_is_measured_once() {
+        let dir = folder("two-passes", &["a.jpg", "b.jpg", "c.jpg"]);
+        let (published, measured) = (Published::default(), Arc::new(AtomicUsize::new(0)));
+        let (q, env) = (WorkQueue::new(), Arc::new(stub_env(&published, &measured)));
+        let stored = Arc::new(Mutex::new(Vec::<usize>::new()));
+        let s = stored.clone();
+        begin_quality(&q, &dir, Vec::new(), Box::new(|| {}));
+        begin_stats(&q, &dir, &HashSet::new(), Box::new(move |rows| s.lock().unwrap().push(rows.len())));
+        assert_eq!(q.len(), 3, "one job a photo, not one a pass");
+        let workers = Workers::start(&q, 2, {
+            let env = env.clone();
+            move |j| step(&j, &env)
+        });
+        eventually("both passes to finish", || {
+            published.lock().unwrap().iter().any(|m| m["done"] == true) && stored.lock().unwrap().len() == 1
+        });
+        workers.stop();
+        assert_eq!(measured.load(SeqCst), 3, "three photos, three measurements, not six");
+        assert_eq!(registry().iter().filter(|r| canon(r.collection()) == canon(&dir)).count(), 0, "both passes left the registry");
+    }
+
+    /// #45 B3a: the post-import analysis queues at Background (nothing on screen
+    /// waits behind it), unless a pass of the same collection the user is looking at
+    /// shares it; and it ends like the others.
+    #[test]
+    fn the_post_import_analysis_queues_at_background_and_ends() {
+        let dir = folder("analysis", &["a.jpg", "b.jpg"]);
+        let (published, measured) = (Published::default(), Arc::new(AtomicUsize::new(0)));
+        let (q, env) = (WorkQueue::new(), Arc::new(stub_env(&published, &measured)));
+        begin_analysis(&q, &dir);
+        assert_eq!(q.len_by_lane(), [0, 0, 0, 0, 2], "Background");
+        assert_eq!(base_lane(&dir), Lane::Background);
+        let workers = Workers::start(&q, 2, {
+            let env = env.clone();
+            move |j| step(&j, &env)
+        });
+        eventually("the analysis to be measured", || measured.load(SeqCst) == 2);
+        eventually("the run to leave the registry", || registry().iter().all(|r| canon(r.collection()) != canon(&dir)));
+        workers.stop();
     }
 }

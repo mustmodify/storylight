@@ -544,6 +544,13 @@ pub fn hold_while_scanning(queue: &work::WorkQueue) {
     hold_queues();
 }
 
+/// Whether any work queue has chore work in hand (queued or running): the chores
+/// that run on the queue no longer hold [`ChoreRunning`], so the raw check asks
+/// the queues instead.
+fn queues_busy() -> bool {
+    HELD_QUEUES.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|q| q.pending() > 0)
+}
+
 /// Set every held queue's limit from the number of scans running now (read
 /// under the lock, so the last caller's view is the one that stays).
 fn hold_queues() {
@@ -595,6 +602,12 @@ fn media_count_under(dir: &str, skip: &std::collections::HashSet<String>) -> usi
     media_under(dir, skip).len()
 }
 
+/// The media files directly under `dir` not in `skip` (canonical paths), in
+/// directory-walk order: what a pass on the work queue is given to queue.
+pub fn media_files_under(dir: &str, skip: &std::collections::HashSet<String>) -> Vec<PathBuf> {
+    media_under(dir, skip)
+}
+
 /// Park a chore-pool worker while a grouping scan runs. Only ever called on
 /// [`chore_pool`] threads: parking an [`index_pool`] worker would hold up the
 /// very scan it waits for.
@@ -628,7 +641,10 @@ impl Drop for ChoreRunning {
 /// check, which yields to all of them. Called off the chore pool, between
 /// batches: a pool thread parked here would hold up the chore it waits for.
 fn wait_for_other_work() {
-    while SCANS_RUNNING.load(std::sync::atomic::Ordering::SeqCst) > 0 || CHORES_RUNNING.load(std::sync::atomic::Ordering::SeqCst) > 0 {
+    while SCANS_RUNNING.load(std::sync::atomic::Ordering::SeqCst) > 0
+        || CHORES_RUNNING.load(std::sync::atomic::Ordering::SeqCst) > 0
+        || queues_busy()
+    {
         std::thread::sleep(std::time::Duration::from_millis(50));
     }
 }
@@ -2727,6 +2743,7 @@ mod quality_pass_tests {
         q.push(job("col", Lane::Collection));
         q.push(job("open", Lane::Open));
         assert_eq!(q.try_pop_up_to(Lane::Background).map(|j| j.photo).as_deref(), Some("open"));
+        q.job_done(); // popped by hand, so finished by hand: the queue stays registered and a job left "running" would hold the raw check for ever
         assert!(q.try_pop_up_to(Lane::Background).is_none(), "the collection job stays queued during a scan");
         assert_eq!(q.len(), 1);
         drop(scan);
@@ -2736,5 +2753,7 @@ mod quality_pass_tests {
             assert!(t.elapsed() < Duration::from_secs(10), "the collection job never came back after the scan");
             std::thread::sleep(Duration::from_millis(10));
         }
+        q.job_done();
+        assert_eq!(q.pending(), 0);
     }
 }

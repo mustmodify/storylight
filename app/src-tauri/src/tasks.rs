@@ -586,9 +586,14 @@ pub fn throttle_for_item(resource: Resource, task: u64) {
 /// The health band `resource` is in now; `Unknown` before the first sample.
 pub fn band_for(resource: Resource) -> Band {
     match crate::health::latest() {
-        Some(h) => h.score_for(resource).band(),
+        Some(h) => band_in(&h, resource),
         None => Band::Unknown,
     }
+}
+
+/// The band `resource` is in within one health sample.
+pub fn band_in(health: &Health, resource: Resource) -> Band {
+    health.score_for(resource).band()
 }
 
 /// The orange half of [`throttle_for_item`], for the work queue's workers: a brief

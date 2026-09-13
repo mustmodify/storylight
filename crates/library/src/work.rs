@@ -98,6 +98,8 @@ struct State {
     by_key: BTreeMap<Key, String>,
     jobs: HashMap<String, Entry>,
     next_arrival: u64,
+    /// Jobs a worker has taken and not yet finished ([`WorkQueue::job_done`]).
+    running: usize,
     closed: bool,
     /// The worst lane the workers may take from right now, per reason
     /// ([`WorkQueue::set_limit`]); the best of them holds.
@@ -174,7 +176,11 @@ impl WorkQueue {
             return None; // sorted: nothing behind it is better
         }
         let photo = s.by_key.remove(&key)?;
-        s.jobs.remove(&photo).map(|e| e.job)
+        let job = s.jobs.remove(&photo).map(|e| e.job);
+        if job.is_some() {
+            s.running += 1;
+        }
+        job
     }
 
     /// The best job in `worst` or a better lane, without waiting.
@@ -251,6 +257,20 @@ impl WorkQueue {
         self.len() == 0
     }
 
+    /// Jobs queued plus jobs a worker is running: nonzero while this queue has any
+    /// chore work in hand (the raw check yields to it).
+    pub fn pending(&self) -> usize {
+        let s = self.lock();
+        s.jobs.len() + s.running
+    }
+
+    /// A worker finished the job it took. ([`Workers`] calls this; a caller that
+    /// pops by hand does too.)
+    pub fn job_done(&self) {
+        let mut s = self.lock();
+        s.running = s.running.saturating_sub(1);
+    }
+
     /// No more jobs will be served: blocked pops return `None`, pushes are ignored.
     pub fn close(&self) {
         self.lock().closed = true;
@@ -299,6 +319,7 @@ impl Workers {
                         while let Some(job) = queue.pop() {
                             // A job that panics must not take its worker with it.
                             let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(job)));
+                            queue.job_done();
                         }
                     })
                     .expect("work thread")
@@ -441,6 +462,24 @@ mod tests {
         q.push(job("c1", "a", Lane::Collection, 1));
         eventually("both workers to be busy with collection jobs", || started.load(SeqCst) == 2);
         gate.open();
+        w.stop();
+    }
+
+    #[test]
+    fn pending_counts_queued_and_running_jobs() {
+        let q = WorkQueue::new();
+        let gate = Gate::default();
+        let w = {
+            let gate = gate.clone();
+            Workers::start(&q, 2, move |_| gate.wait())
+        };
+        q.push(job("a", "c", Lane::Collection, 0));
+        q.push(job("b", "c", Lane::Collection, 1));
+        q.push(job("c", "c", Lane::Collection, 2));
+        eventually("two jobs to be running", || q.len() == 1);
+        assert_eq!(q.pending(), 3, "one queued and two running");
+        gate.open();
+        eventually("nothing left in hand", || q.pending() == 0);
         w.stop();
     }
 

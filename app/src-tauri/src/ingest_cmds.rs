@@ -447,35 +447,12 @@ pub async fn ingest_import(
         // new frames once each (thumbnail, sharpness, stats; #165), so the
         // first open of this collection reads instead of decoding. A chore,
         // not part of the import: the import is done when this starts.
+        // Queued on the work queue at the Background lane (#45 Phase B, B3a;
+        // #576): the folder is listed and one job per frame queued, then this
+        // returns. #559's per-file announce replaces this call later.
         let dir = record.destination.clone();
-        tauri::async_runtime::spawn(async move {
-            let label = crate::applog::base(&dir).to_string();
-            let t0 = std::time::Instant::now();
-            let n = crate::tasks::run_job_task(
-                crate::tasks::Spec {
-                    kind: "analysis",
-                    label: format!("Analyzing new photos {label}"),
-                    resource: crate::tasks::Resource::IndexCpu,
-                    class: crate::tasks::Class::Chore,
-                    total: 0,
-                },
-                move |task| {
-                    // The pass counts its frames (#223); the health throttle runs
-                    // ahead of each frame (#381), progress after.
-                    let total = |n: usize| crate::tasks::set_total(task, n);
-                    let throttle = || crate::tasks::throttle_for_item(crate::tasks::Resource::IndexCpu, task);
-                    let progress = |n: usize| crate::tasks::progress(task, n);
-                    Ok(storylight_library::analyse_folder_with(&dir, &storylight_library::FrameHooks { total: &total, before: &throttle, after: &progress }))
-                },
-            )
-            .await;
-            match n {
-                Ok(n) => crate::applog::proc(&format!(
-                    "post-import analysis DONE: {label} - {n} frames in {:.0} ms",
-                    t0.elapsed().as_secs_f64() * 1000.0
-                )),
-                Err(e) => crate::applog::warn("proc", &format!("post-import analysis failed: {e}")),
-            }
+        tauri::async_runtime::spawn_blocking(move || {
+            crate::work::start_analysis(&dir);
         });
     }
     // Last, once the record is written and the rest is set going. The job runs

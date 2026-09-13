@@ -450,6 +450,14 @@ the queue, and where it differs from the plan above:
   skips `Open` and `Action`. (First written as a throttle in the worker; review
   of 96984d6 showed both workers could be parked at red with an `Open` job
   waiting.)
+- **B3a**: the image-stats pass (`library_image_stats`) and the post-import
+  analysis (`ingest_cmds.rs`, #576) on the queue; one `Run` per pass registered
+  per collection, one measurement per photo handed to every run that still wants
+  it (`work.rs`); workers back to `default_workers()`; `health.rs` calls
+  `work::on_health` once per sample instead of a poll (the bus fact
+  `health/sample` fires on the overall band only, which misses the processor's
+  own); the raw check yields to queues with work in hand
+  (`WorkQueue::pending`). EXIF and the raw check are B3b.
 - `attention/set` gained `open` (the open stack's paths) in B2; `visible` and the
   left-collection demotion are B4. Workers: two until B3.
 - Under load (4 normal-priority busy threads) the opened stack takes 6.1 s

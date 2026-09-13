@@ -1527,68 +1527,28 @@ pub async fn library_exif(cat: tauri::State<'_, CatalogState>, path: String) -> 
 /// measurement (exposure/contrast/clipping/chroma/colour balance, from its
 /// 320 px thumbnail; `lib::ImageStats`) in the catalog. Incremental: a frame
 /// whose stored stats are current is skipped, and one measured another way is
-/// measured again. Below-normal index pool, a background chore: it reads the
-/// analysis record or the cached thumbnail, and decodes only a frame with
-/// neither (measuring the rest of its analysis in that decode). Returns how
-/// many frames it stored.
+/// measured again. Queued on the work queue (#45 Phase B, B3a) and answered at
+/// once with the task id: it reads the analysis record or the cached thumbnail,
+/// and decodes only a frame with neither (measuring the rest of its analysis in
+/// that decode, which the quality pass shares). The rows are stored when it ends.
 #[tauri::command(async)]
-pub async fn library_image_stats(
-    cat: tauri::State<'_, CatalogState>,
-    path: String,
-) -> Result<usize, String> {
+pub async fn library_image_stats(cat: tauri::State<'_, CatalogState>, path: String) -> Result<u64, String> {
     let catalog = cat.0.clone();
-    let label = crate::applog::base(&path).to_string();
-    crate::applog::proc(&format!("image-stats pass START: {label}"));
-    let t0 = std::time::Instant::now();
-    let dir = path.clone();
-    let n = crate::tasks::run_job_task(
-        crate::tasks::Spec {
-            kind: "stats",
-            label: format!("Analyzing photos {label}"),
-            resource: crate::tasks::Resource::IndexCpu,
-            class: crate::tasks::Class::Chore,
-            total: 0,
-        },
-        move |task| {
-            // Frames whose stored stats are current; one measured another way
-            // (the 512 px stats image) is measured again, from its cached
-            // thumbnail.
-            let skip: std::collections::HashSet<String> = catalog
-                .analysis_under(&dir)
-                .unwrap_or_default()
-                .into_iter()
-                .filter(|(_, _, stats)| stats.as_deref().is_some_and(lib::stats_json_is_current))
-                .map(|(p, _, _)| p)
-                .collect();
-            // The pass counts its frames (#223), then the health throttle runs
-            // ahead of each (#381) and progress after.
-            let total = |n: usize| crate::tasks::set_total(task, n);
-            let throttle = || crate::tasks::throttle_for_item(crate::tasks::Resource::IndexCpu, task);
-            let progress = |n: usize| crate::tasks::progress(task, n);
-            let rows: Vec<storylight_catalog::StatsRow> = lib::image_stats_under_with(&dir, &skip, &lib::FrameHooks { total: &total, before: &throttle, after: &progress })
-                .into_iter()
-                .filter_map(|(p, s)| {
-                    serde_json::to_string(&s).ok().map(|stats_json| storylight_catalog::StatsRow {
-                        path: p,
-                        stats_json,
-                    })
-                })
-                .collect();
-            let n = rows.len();
-            if !rows.is_empty() {
-                if let Err(e) = catalog.set_stats_rows(&rows) {
-                    crate::applog::warn("proc", &format!("persist image stats failed: {e}"));
-                }
-            }
-            Ok(n)
-        },
-    )
-    .await?;
-    crate::applog::proc(&format!(
-        "image-stats pass DONE: {label} — {n} new in {:.0} ms",
-        t0.elapsed().as_secs_f64() * 1000.0
-    ));
-    Ok(n)
+    tauri::async_runtime::spawn_blocking(move || {
+        // Frames whose stored stats are current; one measured another way
+        // (the 512 px stats image) is measured again, from its cached
+        // thumbnail.
+        let skip: std::collections::HashSet<String> = catalog
+            .analysis_under(&path)
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|(_, _, stats)| stats.as_deref().is_some_and(lib::stats_json_is_current))
+            .map(|(p, _, _)| p)
+            .collect();
+        crate::work::start_stats(catalog, &path, &skip)
+    })
+    .await
+    .map_err(|e| e.to_string())
 }
 
 /// Carve a set of frames into a new pile within the same collection.
