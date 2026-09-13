@@ -3091,7 +3091,8 @@ function setCoverFromFrame(filename) {
 }
 
 function editFocused() {
-  const g = groupings.find((x) => x.key === openGrouping);
+  // The drawer's own stack: a streamed partial can re-key it in `groupings` (#319).
+  const g = openLoupeG || groupings.find((x) => x.key === openGrouping);
   if (!g) return;
   const target = focusFile ? g.frames.find((f) => f.filename === focusFile) : g.frames[0];
   if (target) openInDevelop(target.path, g);
@@ -3366,8 +3367,10 @@ function wireFrameDrag(fig, g, panel) {
     // Dropped on a different stack from inside the open drawer: capture what
     // we need to keep the drawer open and fly the moved frame(s) into place,
     // BEFORE the invoke — positions are only valid pre-move.
-    const destKey = s.target && s.target.closest(".grouping")?.dataset.key;
-    const movingWithinDrawer = s.target && destKey !== g.key;
+    const destCard = s.target && s.target.closest(".grouping");
+    const destKey = destCard?.dataset.key;
+    const dest = groupingOfCard(destCard);
+    const movingWithinDrawer = s.target && (!dest || dest.key !== g.key);
     let movedRects = null;
     let targetRect = null;
     if (movingWithinDrawer) {
@@ -3388,8 +3391,14 @@ function wireFrameDrag(fig, g, panel) {
       if (s.target) {
         // Dropped on a stack: add these frames to that pile. Exclusive
         // membership pulls them out of the pile they came from.
-        const dest = groupings.find((x) => x.key === destKey);
-        if (dest && destKey !== g.key) {
+        if (!dest) {
+          // The pile under the pointer is gone (a streamed partial merged it away):
+          // say so rather than close the drawer as if the drop had worked (#319).
+          slog(`drop on ${destKey}: that stack no longer exists; nothing moved`, "warn");
+          alert("That stack changed while you were dragging; nothing was moved. Try the drop again.");
+          return;
+        }
+        if (dest.key !== g.key) {
           const union = Array.from(new Set([...dest.frames.map((f) => f.filename), ...files]));
           const r = await pileRequest({ path, uuid: dest.uuid || null, images: union });
           if (!adoptPiles(path, r)) return; // the user moved on: not painted into the collection now open
@@ -3413,6 +3422,23 @@ function wireFrameDrag(fig, g, panel) {
   };
   fig.addEventListener("pointerup", finish);
   fig.addEventListener("pointercancel", finish);
+}
+
+/// The grouping a rendered card stands for: by its key, else by the frames the card
+/// holds. A streamed partial re-keys a draft stack (its key is its earliest frame)
+/// while the card on screen keeps the old key (#319).
+function groupingOfCard(card) {
+  if (!card) return null;
+  const byKey = groupings.find((x) => x.key === card.dataset.key);
+  if (byKey) return byKey;
+  const fs = card.__frames;
+  if (!fs || !fs.size) return null;
+  let best = null, bestN = 0;
+  for (const x of groupings) {
+    const n = x.frames.reduce((k, f) => k + (fs.has(f.filename) ? 1 : 0), 0);
+    if (n > bestN) { best = x; bestN = n; }
+  }
+  return best;
 }
 
 /// Drag one stack onto another to gather them into a single grouping.

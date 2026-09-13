@@ -1229,6 +1229,41 @@
     }
   });
 
+  // --- a drop on a card whose pile was re-anchored (#319) ----------------------
+  // A streamed partial re-keys a draft stack (its key is its earliest frame) while
+  // the card on screen keeps the old key; the drop must still find the pile by the
+  // frames the card holds, and E/Enter must open the drawer's own stack.
+  section("re-anchored stacks", () => {
+    const saved = { groupings, open: openGrouping, loupeG: openLoupeG, focus: focusFile };
+    try {
+      const F = (n) => ({ filename: n, path: `E:/x/${n}` });
+      const moved = { key: "E:/x|a.cr3", uuid: null, count: 2, frames: [F("a.cr3"), F("b.cr3")] }; // re-anchored: was keyed b.cr3
+      const other = { key: "E:/x|z.cr3", uuid: null, count: 1, frames: [F("z.cr3")] };
+      groupings = [moved, other];
+      const card = document.createElement("div");
+      card.dataset.key = "E:/x|b.cr3";
+      card.__frames = new Set(["b.cr3"]);
+      ok("a card with a stale key resolves to its pile by the frames it holds", groupingOfCard(card) === moved, JSON.stringify(groupingOfCard(card)));
+      card.dataset.key = "E:/x|z.cr3";
+      ok("a card whose key is still right resolves by it", groupingOfCard(card) === other);
+      card.dataset.key = "gone";
+      card.__frames = new Set(["nothing.cr3"]);
+      ok("a card that matches nothing resolves to none", groupingOfCard(card) === null);
+
+      openGrouping = "E:/x|b.cr3"; // the drawer's key, gone after the partial
+      openLoupeG = moved;
+      focusFile = null;
+      editFocused();
+      ok("E/Enter opens the drawer's own stack though its key is gone", !!developContext && developContext.frames === moved.frames, String(developContext && developContext.frames.length));
+    } finally {
+      groupings = saved.groupings;
+      openGrouping = saved.open;
+      openLoupeG = saved.loupeG;
+      focusFile = saved.focus;
+      showView("library");
+    }
+  });
+
   // --- pick/reject counts survive a cover repaint (#217) -----------------
   // library_quality replies (and the raw check's quality/stale) repaint every
   // card's cover; that used to rebuild the card without its flag badge.
