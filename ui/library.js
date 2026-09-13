@@ -4129,7 +4129,12 @@ window.addEventListener("keydown", (e) => {
   const step = e.repeat ? stepDevelopHeld : stepDevelop;
   if (e.key === "ArrowLeft") { e.preventDefault(); step(-1); }
   else if (e.key === "ArrowRight") { e.preventDefault(); step(1); }
-  else if (e.key === "Escape") { e.preventDefault(); backToGrouping(); }
+  else if (e.key === "Escape") {
+    // The crop tool is the innermost thing open: develop.js closes it (this handler runs first).
+    if (cropToolOn) return;
+    e.preventDefault();
+    backToGrouping();
+  }
 });
 
 tabs.library.onclick = () => showLibrary();

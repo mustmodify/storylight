@@ -2630,6 +2630,19 @@
       ok("a plain press during a held run opens at once and cancels the wait", currentDevelopPath === frames[13].path && opens() === n1 + 2, `${currentDevelopPath} ${opens() - n1}`);
       await wait(260);
       ok("...and nothing opens later for the cancelled step", opens() === n1 + 2, String(opens() - n1));
+
+      // Esc closes the innermost thing first: with the crop tool open it closes the
+      // tool and stays in Develop; the next Esc leaves (#336).
+      const esc = () => document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+      setCropTool(true);
+      await wait(20);
+      ok("(the crop tool is open for the next check)", cropToolOn === true);
+      esc();
+      await wait(20);
+      ok("Esc with the crop tool open closes it and stays in Develop (#336)", cropToolOn === false && activeViewName() === "develop", `${cropToolOn} ${activeViewName()}`);
+      esc();
+      await wait(20);
+      ok("...and the next Esc leaves Develop", activeViewName() !== "develop", String(activeViewName()));
       developContext = savedCtx;
       currentDevelopPath = savedPath;
     } catch (e) {
