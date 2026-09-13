@@ -593,6 +593,12 @@ a real CR3), time the window thread was blocked:
 | Viewport move + resize + render | ~4.5 ms |
 | Creating the viewport (first entry to Develop) | ~1 s |
 
+(The histogram row is as of 2026-08-23. Since 2026-09-13, #574(c): the shader
+counts into per-workgroup copies of the buckets, so the readback is ~10 ms
+(p95 11) and a slider frame sent just behind one waits 11 ms (p95 12), from 87-106
+(p95 126-204), with identical buckets; `thread_probe` shows both, and
+`THREAD_PROBE_HISTOGRAM_DUMP` / `_COMPARE` check a shader change bucket for bucket.)
+
 Handing the same work to another thread as a message costs under 0.01 ms of
 the window thread's time, and the photo updates no slower.
 
