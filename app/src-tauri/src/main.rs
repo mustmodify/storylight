@@ -2297,6 +2297,25 @@ mod tests {
         assert_eq!(js, storylight_ingest::RAW_EXTS);
     }
 
+    /// The UI sends its own grouping parameters with every scan and reset
+    /// (`groupingParams` in `ui/library.js`, the Similarity slider's start), so the
+    /// library's default only matters when it equals them: #580 changed the
+    /// default and the app kept grouping at the old one.
+    #[test]
+    fn library_js_grouping_params_match_the_librarys_default() {
+        const JS: &str = include_str!("../../../ui/library.js");
+        let decl = "let groupingParams = {";
+        let at = JS.find(decl).expect("library.js declares groupingParams") + decl.len();
+        let body = &JS[at..][..JS[at..].find('}').expect("object ends")];
+        let field = |name: &str| -> i64 {
+            let from = body.find(name).unwrap_or_else(|| panic!("groupingParams has {name}")) + name.len();
+            body[from..].trim_start_matches([':', ' ']).split(|c: char| !c.is_ascii_digit()).next().unwrap().parse().unwrap()
+        };
+        let default = storylight_library::GroupingParams::default();
+        assert_eq!(field("gap_secs"), default.gap_secs, "gap_secs");
+        assert_eq!(field("max_distance"), i64::from(default.max_distance), "max_distance");
+    }
+
     /// The THIRD copy (#102): the front end names these fields too, and that
     /// copy was the one nothing checked.
     ///
