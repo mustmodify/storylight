@@ -1705,3 +1705,104 @@ mod tests {
         wait_for("the current photo to be decoded", || h.fake.started().contains(&4));
     }
 }
+
+/// A measurement, not a check (#575): the process's memory and each open's time
+/// over a Develop session on real raws, through the real pool and decoder. Open
+/// the first photo of a pile of 11, arrow through the other 10 (each a move and
+/// an open, as the UI sends them, waiting for each picture), leave for the
+/// Library, then come back to the first photo. Prints the working set and the
+/// committed private bytes as it goes, their peaks, and what is left 1 s and 5 s
+/// after leaving. The app's allocator is whatever `main.rs` installs, so a run
+/// with and without it compares the two.
+///
+/// `STORYLIGHT_SESSION_DIR` is a folder of raws (opened for reading only),
+/// `STORYLIGHT_SESSION_SKIP` how many of them, by name, to pass over (to reach
+/// files this boot has not read). It decodes with `decode_guarded`, not
+/// `decode_job`: the clip count that adds writes the real analysis cache.
+/// `cargo test -p storylight develop_session_memory -- --ignored --nocapture`
+#[cfg(test)]
+mod session_memory {
+    use super::*;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
+    use std::time::{Duration, Instant};
+
+    /// (working set, committed private bytes), in MB.
+    fn memory() -> (usize, usize) {
+        let (ws, private) = crate::allocator_tests::memory();
+        (ws >> 20, private >> 20)
+    }
+
+    #[test]
+    #[ignore = "a measurement on real raws: set STORYLIGHT_SESSION_DIR"]
+    fn develop_session_memory() {
+        let dir = std::env::var("STORYLIGHT_SESSION_DIR").expect("STORYLIGHT_SESSION_DIR: a folder of raws");
+        let skip: usize = std::env::var("STORYLIGHT_SESSION_SKIP").map_or(0, |s| s.parse().expect("a number"));
+        crate::configure_allocator(); // as `main` does
+        let mut raws: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(|e| e.ok().map(|e| e.path()))
+            .filter(|p| storylight_ingest::is_raw_path(p))
+            .collect();
+        raws.sort();
+        let pile: Vec<PathKey> =
+            raws.iter().skip(skip).take(11).map(|p| storylight_ingest::pathkey::canon(&p.to_string_lossy())).collect();
+        assert_eq!(pile.len(), 11, "11 raws after the skip");
+
+        // Peaks, sampled every 10 ms on a thread of their own.
+        let (peak_ws, peak_private, stop) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)), Arc::new(AtomicBool::new(false)));
+        let sampler = {
+            let (peak_ws, peak_private, stop) = (peak_ws.clone(), peak_private.clone(), stop.clone());
+            std::thread::spawn(move || {
+                while !stop.load(SeqCst) {
+                    let (ws, private) = memory();
+                    peak_ws.fetch_max(ws, SeqCst);
+                    peak_private.fetch_max(private, SeqCst);
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+            })
+        };
+
+        let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
+        let pool = DecodePool::start(
+            |job, cancel| crate::decode_guarded(&job.key, job.profile.as_deref(), cancel, job.mapped),
+            move || DecodePool::workers(cores, 4.0),
+            || 18_045usize << 20, // what JW's log saw available on 2026-09-12
+        );
+        let at = |i: usize| Position { screen: Screen::Develop, current: Some(pile[i].clone()), sequence: pile.clone(), index: Some(i) };
+        let mut gen = 0u64;
+        let mut open = |i: usize, what: &str| {
+            gen += 1;
+            let t = Instant::now();
+            pool.set_position(at(i));
+            let rx = pool.open(&pile[i], None, gen);
+            let opened = rx.blocking_recv().expect("an answer").expect("the photo opens");
+            let (ws, private) = memory();
+            println!(
+                "{what:<12} {} {:>5.0} ms ({}), working set {ws} MB, private {private} MB",
+                applog::base(&pile[i]),
+                t.elapsed().as_secs_f64() * 1000.0,
+                if opened.hit { "held or in flight" } else { "decoded for the open" }
+            );
+        };
+        let (ws, private) = memory();
+        println!("start        working set {ws} MB, private {private} MB");
+        open(0, "open");
+        for i in 1..=10 {
+            std::thread::sleep(Duration::from_millis(300)); // the user looks for a moment
+            open(i, "arrow");
+        }
+        std::thread::sleep(Duration::from_millis(300));
+        let in_develop = (peak_ws.load(SeqCst), peak_private.load(SeqCst));
+        pool.set_position(Position { screen: Screen::Library, current: Some(pile[10].clone()), sequence: vec![], index: None });
+        std::thread::sleep(Duration::from_secs(1));
+        let after_1s = memory();
+        std::thread::sleep(Duration::from_secs(4));
+        let after_5s = memory();
+        open(0, "re-enter");
+        stop.store(true, SeqCst);
+        sampler.join().unwrap();
+        println!("peak in Develop: working set {} MB, private {} MB", in_develop.0, in_develop.1);
+        println!("left Develop: after 1 s working set {} MB, private {} MB; after 5 s {} MB, {} MB", after_1s.0, after_1s.1, after_5s.0, after_5s.1);
+        println!("peak overall: working set {} MB, private {} MB", peak_ws.load(SeqCst), peak_private.load(SeqCst));
+    }
+}

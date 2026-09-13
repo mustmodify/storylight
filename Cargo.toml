@@ -5,6 +5,10 @@ default-members = ["crates/pipeline", "crates/cli", "crates/ingest", "crates/lib
 
 [workspace.dependencies]
 anyhow = "1"
+# The global allocator of the binaries that decode raws (the app, slcli):
+# parallel rawler decodes contend in the Windows heap (#575,
+# docs/DECISIONS-TO-REVIEW.md).
+mimalloc = { version = "0.1", default-features = false }
 
 [profile.dev]
 opt-level = 1

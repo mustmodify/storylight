@@ -24,6 +24,88 @@ mod sync_commands;
 mod ui_dialogs;
 mod uistate;
 
+// Parallel raw decodes contend in the Windows heap (#575, docs/DECISIONS-TO-REVIEW.md).
+#[global_allocator]
+static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
+/// `mi_option_arena_purge_mult` in the mimalloc this build links (v3 of
+/// libmimalloc-sys 0.1.49, which does not name it): mimalloc waits `purge_delay`
+/// (1000 ms) times this before it gives freed memory back to the OS, and only acts
+/// on it when the program allocates again. At its default of 1 the decodes the
+/// wanted list drops stay resident while the app idles: 1.2 GB after leaving
+/// Develop against 0.1 GB on the Windows heap (#575). 0 gives memory back as it is
+/// freed. `allocator_tests` checks the behaviour, not this number.
+const MI_OPTION_ARENA_PURGE_MULT: libmimalloc_sys::mi_option_t = 24;
+
+/// Give freed memory back at once, as the Windows heap did. Called first in `main`.
+fn configure_allocator() {
+    // SAFETY: an option setter, called before the threads that allocate start
+    // (mimalloc documents it as not thread safe).
+    unsafe { libmimalloc_sys::mi_option_set(MI_OPTION_ARENA_PURGE_MULT, 0) };
+}
+
+#[cfg(test)]
+mod allocator_tests {
+    #[repr(C)]
+    #[derive(Default)]
+    struct Counters {
+        cb: u32,
+        page_faults: u32,
+        peak_working_set: usize,
+        working_set: usize,
+        quota_peak_paged: usize,
+        quota_paged: usize,
+        quota_peak_nonpaged: usize,
+        quota_nonpaged: usize,
+        private: usize,
+        peak_private: usize,
+    }
+
+    extern "system" {
+        fn GetCurrentProcess() -> isize;
+        fn K32GetProcessMemoryInfo(process: isize, counters: *mut Counters, cb: u32) -> i32;
+    }
+
+    /// (working set, committed private bytes) of this process, in bytes.
+    pub(crate) fn memory() -> (usize, usize) {
+        let mut c = Counters { cb: std::mem::size_of::<Counters>() as u32, ..Default::default() };
+        // SAFETY: a pseudo-handle to this process and a struct of the size passed.
+        let ok = unsafe { K32GetProcessMemoryInfo(GetCurrentProcess(), &mut c, c.cb) };
+        assert!(ok != 0, "GetProcessMemoryInfo failed");
+        (c.working_set, c.private)
+    }
+
+    /// The app allocates through mimalloc, not the Windows heap: parallel raw
+    /// decodes contend in the Windows heap (#575, docs/DECISIONS-TO-REVIEW.md).
+    #[test]
+    fn the_app_allocates_through_mimalloc() {
+        let b = Box::new([7u8; 64]);
+        let from_mimalloc = unsafe { libmimalloc_sys::mi_is_in_heap_region(b.as_ptr().cast()) };
+        assert!(from_mimalloc, "a Box is not in mimalloc's heap: the global allocator is another");
+    }
+
+    /// Memory the app frees goes back to the OS as it is freed, as the Windows
+    /// heap did: a decode's 85 MB plane, made on one thread and freed on
+    /// another (the wanted list evicts from whichever thread moves), is not still
+    /// resident when the free returns.
+    #[test]
+    fn memory_freed_on_another_thread_goes_back_to_the_os() {
+        super::configure_allocator();
+        const MB: usize = 1 << 20;
+        let planes: Vec<Vec<u8>> = std::thread::spawn(|| (0..4).map(|i| vec![i as u8 + 1; 85 * MB]).collect()).join().unwrap();
+        let held = memory().1;
+        std::thread::spawn(move || drop(planes)).join().unwrap();
+        let after = memory().1;
+        assert!(
+            held.saturating_sub(after) >= 250 * MB,
+            "freed 340 MB, but only {} MB went back: {} MB private before, {} MB after",
+            held.saturating_sub(after) / MB,
+            held / MB,
+            after / MB
+        );
+    }
+}
+
 use std::path::PathBuf;
 use std::sync::Mutex;
 
@@ -1384,6 +1466,7 @@ async fn thumb_response(uri: &str) -> tauri::http::Response<Vec<u8>> {
 }
 
 fn main() {
+    configure_allocator();
     // `--mcp` used to turn this exe into a second MCP process (its own catalog,
     // its own copy of the app). That is retired: the MCP server now lives in the
     // running app and is reached by the tiny `storylight-mcp` relay. An old

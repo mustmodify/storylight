@@ -20,8 +20,9 @@
 //! tell the processor from the disk.
 //!
 //! Usage:
-//! `cargo run --release -p storylight-pipeline --example decode_contention -- [--runs 5] CR3...`
-//! (needs 7 unread CR3 files a run, in order).
+//! `cargo run -p storylight-pipeline [--features mimalloc-example] --example decode_contention -- [--runs 5] CR3...`
+//! (needs 7 unread CR3 files a run, in order; read the Windows-heap and the
+//! mimalloc numbers from the two builds on other files each).
 
 use std::path::{Path, PathBuf};
 use std::sync::Barrier;
@@ -30,8 +31,9 @@ use std::time::Instant;
 use anyhow::{bail, Context, Result};
 use storylight_pipeline::{CancelFlag, Viewport};
 
-/// Experiment: the whole process allocates through mimalloc instead of the
-/// Windows heap.
+/// With `--features mimalloc-example` the whole process allocates through
+/// mimalloc, as the app does; without, through the Windows heap.
+#[cfg(feature = "mimalloc-example")]
 #[global_allocator]
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
