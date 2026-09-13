@@ -14,8 +14,8 @@ const selectedGroupings = new Set();
 /// (`GroupingParams::default()`; a test checks it): this is what every scan sends.
 let groupingParams = { gap_secs: 120, max_distance: 12 };
 
-// Files in the open collection the decoder refused: lowercased FILENAME ->
-// reason. Populated per collection; empty for everything else. No thumbnail
+// Files in the open collection the decoder refused: lowercased full canonical
+// PATH -> reason. Populated per collection; empty for everything else. No thumbnail
 // will ever appear for these, and a bare placeholder just looks broken.
 let undecodable = {};
 
@@ -485,6 +485,9 @@ async function restoreLocationOnce() {
   try {
     const c = await invoke("library_describe", { path: saved.path });
     if (!c || !c.path) return false;
+    // A folder that is gone (an unplugged drive) lands at the root, not in a
+    // collection of dead thumbnails with no message (#325).
+    if (!c.present) return false;
     await enterCollection(c);
     slog(`restored last location: ${c.name}`);
     return true;
@@ -621,9 +624,9 @@ let pendingRegroup = false;
 
 /// Tell the background scan of the open collection to pause (the user is acting)
 /// or resume. Fire-and-forget; a stale collection just has no live scan to hear.
-function pauseBackground(paused) {
-  if (!openCollection) return Promise.resolve();
-  return invoke("library_pause_background", { path: openCollection.path, paused }).catch(() => {});
+function pauseBackground(paused, path = openCollection && openCollection.path) {
+  if (!path) return Promise.resolve();
+  return invoke("library_pause_background", { path, paused }).catch(() => {});
 }
 
 /// Fold the backend's authoritative piles into the on-screen ones DURING a scan.
@@ -683,6 +686,20 @@ async function pileRequest({ path, uuid = null, images = null }) {
 const samePath = (a, b) =>
   String(a || "").replace(/\\/g, "/").toLowerCase() === String(b || "").replace(/\\/g, "/").toLowerCase();
 
+/// Take piles the backend sent for `path` (the collection the request was made
+/// for, captured BEFORE the await). They are remembered for that collection
+/// whatever is open now; they become the screen's data, and the caller paints,
+/// only if that collection is still the open one (returns true then). A reply
+/// that arrives after the user opened another collection must not be painted
+/// into it or cached under it (#303); sendOrder guards the same way.
+function adoptPiles(path, piles) {
+  const here = !!openCollection && samePath(openCollection.path, path);
+  const next = here && scanActive ? reconcileMidScan(groupings, piles) : piles;
+  groupingsCache.set(path, next);
+  if (here) groupings = next;
+  return here;
+}
+
 // Piles changed by anything else — an undo or redo (Ctrl+Z), or Claude — reload
 // the open collection from the catalog (a cheap read, no clustering). A change
 // to a collection's piles is announced as the kinds that happened: pile.added,
@@ -700,11 +717,10 @@ async function onPileFact(p) {
   if (p.by && ownPileRequests.has(p.by)) return;
   if (p.by && p.by === lastPileFact.by && samePath(p.path, lastPileFact.path)) return;
   lastPileFact = { by: p.by || null, path: p.path };
+  const path = openCollection.path;
   try {
-    const persisted = await invoke("library_open", { path: openCollection.path });
-    groupings = scanActive ? reconcileMidScan(groupings, persisted) : persisted;
-    groupingsCache.set(openCollection.path, groupings);
-    renderCollection(true);
+    const persisted = await invoke("library_open", { path });
+    if (adoptPiles(path, persisted)) renderCollection(true);
   } catch (e) {
     slog(`reload after pile change failed: ${e}`, "error");
   }
@@ -728,14 +744,12 @@ if (window.Bus) window.Bus.on("collection.cover.changed", (p) => {
 async function pileUpdate({ uuid = null, images = null }) {
   if (!openCollection) return;
   const path = openCollection.path;
-  await pauseBackground(true);
+  await pauseBackground(true, path);
   try {
     const persisted = await pileRequest({ path, uuid, images });
-    groupings = scanActive ? reconcileMidScan(groupings, persisted) : persisted;
-    groupingsCache.set(path, groupings);
-    renderCollection();
+    if (adoptPiles(path, persisted)) renderCollection();
   } finally {
-    pauseBackground(false);
+    pauseBackground(false, path);
   }
 }
 
@@ -1748,8 +1762,12 @@ function renderCollection(keepLoupe = false) {
     pileRequestsInFlight++;
     try {
       const r = await Bus.request("pile.reset", { path: c.path, params: groupingParams, actor: "user" });
-      groupings = r.groupings;
       slog("reset to drafts — Ctrl+Z brings the kept piles back");
+      if (!openCollection || !samePath(openCollection.path, c.path)) {
+        groupingsCache.set(c.path, r.groupings); // the user opened another collection meanwhile (#303)
+        return;
+      }
+      groupings = r.groupings;
     } catch (e) {
       slog(`reset failed: ${e}`, "error");
       return;
@@ -2043,7 +2061,7 @@ function framePanel(g) {
               `<figure data-path="${esc(f.path)}" data-file="${esc(f.filename)}" data-ar="1.5"${bracketAttrs(f)}>
                  <span class="flag-badge" aria-hidden="true"></span>${badgeRow(f)}
                  <img class="thumb ph" loading="lazy" decoding="async" src="${esc(thumbSrc(f.path))}" draggable="false" data-path="${esc(f.path)}" alt="">
-                 ${decodeBadge(f.filename)}
+                 ${decodeBadge(f.path)}
                  <figcaption>${esc(f.filename)}</figcaption>
                </figure>`
           )
@@ -2157,8 +2175,8 @@ function paintFrameSelection(panel) {
 // Clicking a stack opens it: the other stacks recede and this pile's frames fly
 // out into a grid that takes over the collection area. Only the frames that land
 // on-screen animate; the rest fade in as you scroll. Esc / Back / the collection
-// crumb returns. The loupe lives inside #view-library, so a hop to Develop and
-// back simply re-renders the collection beneath it.
+// crumb returns. The loupe lives inside #view-library; a hop to Develop and back
+// re-renders the collection, which closes it, so backToGrouping opens the pile again.
 
 /// Say where the user is, for the work queue (#45 Phase B): the collection, the
 /// open stack's frames (measured first), and the frames of the stacks on screen
@@ -2999,12 +3017,26 @@ function showGridMenu(x, y, g) {
   };
 }
 
-/// Grid columns, so Up/Down move the focus cursor a full row at a time.
-function gridCols(panel) {
-  const grid = panel && panel.querySelector(".frame-grid");
-  if (!grid) return 1;
-  const n = getComputedStyle(grid).gridTemplateColumns.split(" ").filter(Boolean).length;
-  return Math.max(1, n);
+/// How many frames Up (dir -1) or Down (+1) moves the focus cursor: to the frame
+/// in the next or previous row whose horizontal centre is nearest the focused
+/// one's; 0 when there is no such row. The drawer is rows of flex-wrap, so there
+/// is no column count to step by (the old gridCols counted the tokens of the
+/// grid-template-columns the base .frame-grid rule leaves behind, which is 3
+/// whatever a row holds, #305).
+function rowStep(panel, dir) {
+  const figs = panel ? [...panel.querySelectorAll("figure[data-file]")].filter((f) => f.offsetParent !== null) : [];
+  const cur = figs.find((f) => f.dataset.file === focusFile) || figs[0];
+  if (!cur) return 0;
+  const box = (f) => f.getBoundingClientRect();
+  const mid = (f) => box(f).left + box(f).width / 2;
+  const beyond = figs.filter((f) => (dir > 0 ? box(f).top > box(cur).top + 1 : box(f).top < box(cur).top - 1));
+  if (!beyond.length) return 0;
+  const rowTop = (dir > 0 ? Math.min : Math.max)(...beyond.map((f) => box(f).top));
+  const best = beyond
+    .filter((f) => Math.abs(box(f).top - rowTop) < 2)
+    .reduce((a, f) => (Math.abs(mid(f) - mid(cur)) < Math.abs(mid(a) - mid(cur)) ? f : a));
+  const order = loupeFrames.map((f) => f.filename);
+  return order.indexOf(best.dataset.file) - order.indexOf(cur.dataset.file);
 }
 
 /// Move the focus cursor by `delta` frames, select just that frame, scroll to it.
@@ -3077,8 +3109,8 @@ window.addEventListener("keydown", (e) => {
   switch (e.key) {
     case "ArrowRight": e.preventDefault(); return moveFocus(1);
     case "ArrowLeft":  e.preventDefault(); return moveFocus(-1);
-    case "ArrowDown":  e.preventDefault(); return moveFocus(gridCols(panel));
-    case "ArrowUp":    e.preventDefault(); return moveFocus(-gridCols(panel));
+    case "ArrowDown":  e.preventDefault(); return moveFocus(rowStep(panel, 1));
+    case "ArrowUp":    e.preventDefault(); return moveFocus(rowStep(panel, -1));
   }
 
   const act = keyAction(e);
@@ -3313,7 +3345,7 @@ function wireFrameDrag(fig, g, panel) {
     if (stack) stack.classList.add("drop-target");
     st.target = stack;
   });
-  const finish = async () => {
+  const finish = async (ev) => {
     if (!st) return;
     const s = st;
     st = null;
@@ -3321,7 +3353,11 @@ function wireFrameDrag(fig, g, panel) {
     if (s.ghost) s.ghost.remove();
     if (s.target) s.target.classList.remove("drop-target");
     if (!s.moved) return; // a plain click; handled by the click listener
+    // Released inside the drawer, over its own frames: a short drag while selecting,
+    // not a drop on empty space. Nothing to do (#320).
+    if (ev && ev.type === "pointerup" && document.elementFromPoint(ev.clientX, ev.clientY)?.closest(".stack-loupe")) return;
 
+    const path = openCollection.path; // the collection this drop was made in, kept across the awaits (#303)
     const files = [...frameSelection];
     // Dropped on a different stack from inside the open drawer: capture what
     // we need to keep the drawer open and fly the moved frame(s) into place,
@@ -3343,7 +3379,7 @@ function wireFrameDrag(fig, g, panel) {
         .filter(Boolean);
     }
 
-    await pauseBackground(true); // the user's move preempts the scan
+    await pauseBackground(true, path); // the user's move preempts the scan
     try {
       if (s.target) {
         // Dropped on a stack: add these frames to that pile. Exclusive
@@ -3351,25 +3387,23 @@ function wireFrameDrag(fig, g, panel) {
         const dest = groupings.find((x) => x.key === destKey);
         if (dest && destKey !== g.key) {
           const union = Array.from(new Set([...dest.frames.map((f) => f.filename), ...files]));
-          const r = await pileRequest({ path: openCollection.path, uuid: dest.uuid || null, images: union });
-          groupings = scanActive ? reconcileMidScan(groupings, r) : r;
-          groupingsCache.set(openCollection.path, groupings);
+          const r = await pileRequest({ path, uuid: dest.uuid || null, images: union });
+          if (!adoptPiles(path, r)) return; // the user moved on: not painted into the collection now open
           const remainingFilenames = g.frames.map((f) => f.filename).filter((fn) => !files.includes(fn));
           refreshLoupeAfterMove(remainingFilenames, movedRects, targetRect);
           return;
         }
       } else {
         // Dropped on empty space: a new pile of just these frames.
-        const r = await pileRequest({ path: openCollection.path, uuid: null, images: files });
-        groupings = scanActive ? reconcileMidScan(groupings, r) : r;
-        groupingsCache.set(openCollection.path, groupings);
+        const r = await pileRequest({ path, uuid: null, images: files });
+        if (!adoptPiles(path, r)) return;
       }
       clearFrameSelection();
       openGrouping = null;
     } catch (e) {
       alert(`Could not update piles: ${e}`);
     } finally {
-      pauseBackground(false);
+      pauseBackground(false, path);
     }
     renderCollection();
   };
@@ -4005,6 +4039,20 @@ function backToGrouping() {
   openCollection = developContext.collection;
   openGrouping = developContext.key;
   showLibrary();
+  // showLibrary re-rendered the grid, which closes any drawer (and cleared
+  // openGrouping). Open the pile again: the one that holds the frame being left,
+  // found by membership because a scan may have changed its key meanwhile (#312).
+  const cur = developContext.frames[developContext.index];
+  const g = cur && groupings.find((x) => x.frames.some((f) => f.path === cur.path));
+  if (!g) return;
+  expandStack(g, document.querySelector(`.grouping[data-key="${CSS.escape(g.key)}"] .stack`));
+  const panel = document.querySelector(".stack-loupe .frame-panel");
+  if (panel) {
+    focusFile = cur.filename;
+    frameSelection = new Set([focusFile]);
+    frameAnchor = focusFile;
+    paintFrameSelection(panel);
+  }
 }
 
 /// Leave Develop for the whole collection (the Collection crumb) — no stack
