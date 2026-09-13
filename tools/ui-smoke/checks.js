@@ -2199,6 +2199,57 @@
       results.push({ name: "recycled file's tile (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
+    // --- #584: a pile change from outside (undo) refreshes the open drawer ----
+    try {
+      const body = document.getElementById("library-body");
+      const saved = { html: body.innerHTML, coll: openCollection, groupings, scan: scanActive, canned: { ...window.__SL_CANNED }, last: lastPileFact, inflight: pileRequestsInFlight, flags: flagMap, scores: qualityScores };
+      const mk = (key, names) => ({ key, uuid: `u-${key}`, count: names.length, seed: 1, frames: names.map((n) => ({ filename: `${n}.cr3`, path: `E:/x/${n}.cr3` })) });
+      try {
+        scanActive = false;
+        pileRequestsInFlight = 0;
+        flagMap = {};
+        qualityScores = {};
+        openCollection = { path: "E:/x", name: "x" };
+        groupings = [mk("k1", ["a", "b"]), mk("k2", ["c", "d"])];
+        body.innerHTML = `<div class="groupings">${groupings.map(groupingCardHtml).join("")}</div>`;
+        tagGroupingFrames();
+        expandStack(groupings[0], null);
+        const shown = () => [...document.querySelectorAll(".stack-loupe figure[data-file]")].map((f) => f.dataset.file).join(",");
+        ok("the drawer opens on the first pile", shown() === "a.cr3,b.cr3", shown());
+        // A change to ANOTHER pile leaves the open one, and the user's selection in it, alone.
+        frameSelection = new Set(["a.cr3"]);
+        window.__SL_CANNED.library_open = [mk("k1", ["a", "b"]), mk("k2", ["c"]), mk("k5", ["d"])];
+        lastPileFact = { by: null, path: null };
+        await onPileFact({ path: "E:/x", by: "undo-0", cause: "undo" });
+        ok("a change elsewhere keeps the drawer and its selection", shown() === "a.cr3,b.cr3" && frameSelection.has("a.cr3"), `${shown()} sel=${[...frameSelection]}`);
+        // Ctrl+Z of a drag-out: c is back in the open pile.
+        window.__SL_CANNED.library_open = [mk("k1", ["a", "b", "c"]), mk("k2", ["d"])];
+        lastPileFact = { by: null, path: null };
+        await onPileFact({ path: "E:/x", by: "undo-1", cause: "undo" });
+        ok("an undo that changes the open pile shows in the open drawer", shown() === "a.cr3,b.cr3,c.cr3", shown());
+        ok("...which is now that pile (a rank repaint keeps it)", openLoupeG && openLoupeG.frames.length === 3);
+        // Ctrl+Z of the pile's creation: none of its frames is in a pile with others.
+        window.__SL_CANNED.library_open = [mk("k2", ["d"])];
+        lastPileFact = { by: null, path: null };
+        await onPileFact({ path: "E:/x", by: "undo-2", cause: "undo" });
+        ok("when no pile holds the drawer's frames any more the drawer closes", !document.querySelector(".stack-loupe"), shown());
+      } finally {
+        removeLoupe();
+        body.innerHTML = saved.html;
+        openCollection = saved.coll;
+        groupings = saved.groupings;
+        scanActive = saved.scan;
+        lastPileFact = saved.last;
+        pileRequestsInFlight = saved.inflight;
+        flagMap = saved.flags;
+        qualityScores = saved.scores;
+        groupingsCache.delete("E:/x");
+        if ("library_open" in saved.canned) window.__SL_CANNED.library_open = saved.canned.library_open; else delete window.__SL_CANNED.library_open;
+      }
+    } catch (e) {
+      results.push({ name: "undo refreshes the open drawer (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
     // --- the one preload-then-swap loader (review #40) --------------------
     try {
       const png1x1 = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
