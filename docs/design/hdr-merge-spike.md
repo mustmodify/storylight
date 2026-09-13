@@ -437,3 +437,31 @@ to 0.04% (Lightroom 0.00%); the ISO 100 wing's implied gain against Lightroom's 
 -0.022 to -0.005 stops; nothing else in the table moves, and the cost is a 3x3 maximum per
 frame per pixel inside the merge (stage time 4.5 s to 4.7 s). Measured one change at a
 time: E1a, then E1b, then this, each on the build that had only the changes before it.
+
+**E3, measured, no engine change.** The harness now also prints the colour noise of each
+input frame over the same darkest blocks (a ratio of channels needs no gain), and an
+`engine id` at the top: FNV-1a of `src/hdr.rs` at build time, which `hdr_spike` also writes
+into `report.json` and `hdrstep`-style runs compare with the file on disk (a stale build
+shows as a different id; added after a stale binary gave E2 the numbers of E1).
+
+| in the 107 darkest 32x32 blocks, sigma of log2 R/G, B/G (stops) | |
+|---|---|
+| `_T1A5939` (the Base, 1/125) | 0.905 / 0.892 |
+| `_T1A5940` (ISO 100 wing) | 0.887 / 0.876 |
+| `_T1A5941` (1/13 s wing, the longest) | 0.275 / 0.285 |
+| **ours** | **0.261 / 0.275** |
+| Lightroom (lossy JPEG XL, distance 0.5) | 0.145 / 0.148 |
+
+The merge already is the best frame it was made from, a little better (0.261 against 0.275):
+the weights follow exposure time, which is the noise-optimal weighting, and the
+1/13 s frame carries the shadows. The other two frames are three times noisier there and
+cannot lower the figure. So "weight the low-noise frames in where the frames agree" is
+what it does; what separates it from Lightroom (a factor of 1.8) is something done to the
+colour after the merge (a denoise in Lightroom's merge, or its codec: its file is lossy and
+quantises colour harder than brightness; no lossless export exists to tell the two apart).
+A chroma-only smoothing in the merge would bake a processing step into the raw master and
+blur real colour edges on a mosaic; Develop's own noise reduction (Luminance / Color, docs/app.md, docs/architecture/pipeline.md)
+is the place, on the merged file like any other. **Recommendation: no change to the merge
+for E3; the gap is not a merge defect.** If JW wants it closed in the merge anyway, the
+cheap form is a chroma-only median on the demosaiced half-size view, which is a Develop
+feature, not a WP4 engine one.

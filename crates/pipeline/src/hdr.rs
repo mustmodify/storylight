@@ -25,6 +25,24 @@ use rayon::prelude::*;
 
 use crate::crop_to_visible_frame;
 
+/// Which engine source a build was made from: FNV-1a 64 of this file's bytes at
+/// compile time. The spike writes it into its report and the harness prints it, and
+/// `hdrstep.sh` compares it with the file on disk, so numbers from a stale binary
+/// (a build that did not take the latest edit) show up as a different id instead of
+/// passing for a measurement of the change (#588).
+pub const ENGINE_ID: u64 = fnv1a(include_str!("hdr.rs").as_bytes());
+
+const fn fnv1a(bytes: &[u8]) -> u64 {
+    let mut h = 0xcbf29ce484222325u64;
+    let mut i = 0;
+    while i < bytes.len() {
+        h ^= bytes[i] as u64;
+        h = h.wrapping_mul(0x100000001b3);
+        i += 1;
+    }
+    h
+}
+
 // ---------------------------------------------------------------- parameters
 
 /// A pixel within this share of the range below white counts as clipped.
@@ -794,6 +812,14 @@ mod tests {
         assert_eq!(a.shift, (dx, dy), "xor before {} after {}", a.xor_before, a.xor_after);
         assert!(!a.capped);
         assert!(a.xor_after < a.xor_before, "{} !< {}", a.xor_after, a.xor_before);
+    }
+
+    #[test]
+    fn the_engine_id_is_a_hash_of_the_source_that_changes_with_it() {
+        assert_eq!(fnv1a(b""), 0xcbf29ce484222325, "FNV-1a of nothing is its offset basis");
+        assert_eq!(fnv1a(b"a"), 0xaf63dc4c8601ec8c, "a published FNV-1a 64 test vector");
+        assert_ne!(fnv1a(b"fn a() {}"), fnv1a(b"fn b() {}"));
+        assert_ne!(ENGINE_ID, 0);
     }
 
     #[test]

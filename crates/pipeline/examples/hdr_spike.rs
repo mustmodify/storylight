@@ -390,6 +390,7 @@ fn run() -> Result<(), String> {
         })
         .collect();
     let report = json!({
+        "engine_id": format!("{:016x}", hdr::ENGINE_ID),
         "set": frames.iter().map(|f| f.name.clone()).collect::<Vec<_>>(),
         "calibrated": calibrate,
         "camera_jpg": jpg_path.as_ref().map(|p| p.display().to_string()),

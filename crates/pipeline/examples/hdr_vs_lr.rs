@@ -328,6 +328,8 @@ fn main() -> Result<()> {
     let report = |s: String| {
         println!("{s}");
     };
+    // Which engine source this was built against, so a stale build shows (#588).
+    report(format!("engine id (src/hdr.rs at build time): {:016x}", storylight_pipeline::hdr::ENGINE_ID));
 
     // ---- inputs
     let t0 = std::time::Instant::now();
@@ -565,6 +567,14 @@ fn main() -> Result<()> {
             "   colour noise (sigma of log2 R/G, log2 B/G, in stops): ours {:.3} / {:.3}, Lightroom {:.3} / {:.3}",
             mo_c.0, mo_c.1, ml_c.0, ml_c.1
         ));
+        // E3 (#588): the same spread in each input frame over the same blocks (a ratio of
+        // channels needs no gain), so the merge's colour noise can be read against the
+        // best frame it was made from.
+        for (n, f, _) in &inputs {
+            let c: Vec<(f64, f64)> = blocks.iter().take(take).map(|&(_, bx, by)| chroma(f, [1.0; 3], (bx, by))).collect();
+            let m = medc(&c);
+            report(format!("   colour noise of the input {n}: {:.3} / {:.3}", m.0, m.1));
+        }
     }
 
     // ---- 4b. sharpness where the foliage moves: mean relative gradient of G over
