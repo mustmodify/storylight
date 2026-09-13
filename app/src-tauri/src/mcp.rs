@@ -10,9 +10,11 @@
 //! not apply (docs/incident-2026-08-08-appdata-and-review.md).
 //!
 //! Transport: JSON-RPC 2.0, one JSON object per line, over
-//! `\\.\pipe\storylight-mcp`. Server→client notifications ride the same pipe, so
-//! the app can later forward bus events (e.g. "ranks ready") as MCP notifications
-//! without the relay needing any logic.
+//! `\\.\pipe\storylight-mcp`. The relay (crates/mcp-proxy) is lock-step: it writes one
+//! request and takes the next line as its reply, so the app must never write an
+//! unsolicited line. Forwarding bus events (e.g. "ranks ready") as MCP notifications
+//! needs a relay that reads the pipe on its own thread and routes lines by id
+//! (replies to the waiting request, id-less lines to stdout): todo #241's scope.
 
 use std::io::{BufRead, Write};
 use std::sync::Arc;
@@ -1404,7 +1406,7 @@ fn update_frame(
         ));
     }
     out.push_str(&format!(
-        "\n{changed} frame(s) actually changed (frames already at '{word}' are left alone). Wrote the catalog flag and queued it for the XMP sidecar. Undoable: the `history_undo` tool (or Ctrl+Z in the app) reverses this as one step. Pass sequence_id to chain more updates onto this sequence.\n"
+        "\n{changed} frame(s) actually changed (frames already at '{word}' are left alone). Wrote the catalog flag and queued it for the XMP sidecar. Undoable: the `history_undo` tool (or Ctrl+Z in the app) reverses this as one step. Each update_frame call is its own undo step; calls are not chained.\n"
     ));
     Ok(text_reply(out))
 }
