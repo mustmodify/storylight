@@ -369,19 +369,39 @@ fn cached_record_in(dir: &Path, p: &Path, path: &str, mtime_secs: u64, size: u64
             known = Some(sig);
         }
     }
+    let mut decoded = true;
     let sig = known.unwrap_or_else(|| {
         // Thumbnail only, not the full analysis::measure: the user is waiting for
         // these piles, and measuring everything doubles a cold frame's decode time
         // (443 -> 884 ms on a CR3, #165). Sharpness and stats share one later decode.
-        storylight_ingest::thumbnail_cached(path, analysis::THUMB_PX)
-            .ok()
-            .and_then(|b| signature(&b))
-            .unwrap_or_default()
+        match storylight_ingest::thumbnail_cached(path, analysis::THUMB_PX).ok().and_then(|b| signature(&b)) {
+            Some(s) => s,
+            None => {
+                decoded = false;
+                Signature::default()
+            }
+        }
     });
     let rec = CachedRecord { sig, facts: read_facts(p) };
+    // The all-zero signature of a frame that could not be decoded is cached only
+    // when the failure is the file's own: it opens and is as the scan stamped it
+    // (analysis::measure's rule for "undecodable"). A file another program holds,
+    // or one still being written, would otherwise keep a zero for good (the key is
+    // path+mtime+size, so nothing retries it) and group with every other failed
+    // frame; this scan still gets the zero, the next one tries again (#302).
+    if !decoded && !still_as_stamped(p, mtime_secs, size) {
+        return rec;
+    }
     let _ = fs::create_dir_all(dir);
     let _ = fs::write(&f, encode_record(&rec, raw));
     rec
+}
+
+/// Does `p` open, and carry the mtime (whole seconds) and size the scan stamped it with?
+fn still_as_stamped(p: &Path, mtime_secs: u64, size: u64) -> bool {
+    let Ok(md) = fs::File::open(p).and_then(|f| f.metadata()) else { return false };
+    let secs = md.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_secs());
+    md.len() == size && secs == Some(mtime_secs)
 }
 
 /// Read a collection folder and cluster its frames into groupings.
@@ -765,46 +785,6 @@ pub fn scan_collection_into(
 
     let items = buf.take();
     Ok(cluster_items(dir, items, &params))
-}
-
-/// One image's loaded capture time (the Load pass writes these to the catalog).
-#[derive(Debug, Clone)]
-pub struct LoadedCapture {
-    pub path: String,
-    /// EXIF capture time in unix seconds, falling back to mtime; `None` only if
-    /// neither can be read.
-    pub captured_at: Option<i64>,
-}
-
-/// The Load pass: read each media file's capture time (EXIF, mtime fallback) for
-/// every file under `dir` whose filename is **not** already in `skip`. Runs on
-/// the index pool; each read is panic-safe (rawler can panic on some files).
-/// Incremental by design — pass the filenames already loaded as `skip`.
-pub fn load_captures(dir: &str, skip: &std::collections::HashSet<String>) -> Vec<LoadedCapture> {
-    let root = PathBuf::from(dir);
-    let paths: Vec<PathBuf> = walkdir::WalkDir::new(&root)
-        .max_depth(1)
-        .into_iter()
-        .filter_map(|e| e.ok())
-        .filter(|e| e.file_type().is_file() && is_media(e.path()))
-        .filter(|e| {
-            e.path()
-                .file_name()
-                .map(|f| !skip.contains(f.to_string_lossy().as_ref()))
-                .unwrap_or(false)
-        })
-        .map(|e| e.into_path())
-        .collect();
-    index_pool().install(|| {
-        paths
-            .par_iter()
-            .map(|p| LoadedCapture {
-                path: storylight_ingest::pathkey::from_path(p),
-                captured_at: storylight_ingest::capture::capture_time(p)
-                    .or_else(|| storylight_ingest::capture::mtime_of(p)),
-            })
-            .collect()
-    })
 }
 
 /// Read camera facts (EXIF) for the media files directly under `dir`, skipping
@@ -2778,6 +2758,56 @@ mod grouping_key_tests {
         assert_eq!(&after[..56], &v1[..], "the signature bytes are untouched");
         // A second read is served from the v2 record.
         assert_eq!(cached_record_in(&cache, &file, &path, mtime, md.len()).sig, rec.sig);
+    }
+
+    /// A frame whose thumbnail cannot be made is given the all-zero signature for
+    /// this scan, but the zero is written to the cache only when the failure is the
+    /// file's own: it opens and is as the scan stamped it. A file that is held by
+    /// another program or changed under the decode would otherwise keep a zero for
+    /// good (it is keyed by path+mtime+size and never retried), and group with
+    /// every other failed frame (#302).
+    fn undecodable_jpg(dir: &Path) -> (PathBuf, String, u64, u64) {
+        let file = dir.join("bad.jpg");
+        fs::write(&file, b"this is not a jpeg at all").unwrap();
+        let md = fs::metadata(&file).unwrap();
+        let mtime = md.modified().unwrap().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+        let path = storylight_ingest::pathkey::from_path(&file);
+        (file, path, mtime, md.len())
+    }
+
+    #[test]
+    fn a_failure_that_is_the_files_own_is_remembered() {
+        let dir = scratch("sigfail-own");
+        let (file, path, mtime, len) = undecodable_jpg(&dir);
+        let cache = dir.join("cache");
+        let rec = cached_record_in(&cache, &file, &path, mtime, len);
+        assert_eq!(rec.sig, Signature::default());
+        assert!(record_file(&cache, &path, mtime, len).exists(), "a file that opens and is unchanged is not retried on every scan");
+    }
+
+    #[test]
+    fn a_failure_while_the_file_changed_is_not_remembered() {
+        let dir = scratch("sigfail-changed");
+        let (file, path, mtime, len) = undecodable_jpg(&dir);
+        let cache = dir.join("cache");
+        // The scan stamped the file, then it was written to before the decode ended.
+        let rec = cached_record_in(&cache, &file, &path, mtime, len + 5);
+        assert_eq!(rec.sig, Signature::default(), "this scan still gets a signature");
+        assert!(!record_file(&cache, &path, mtime, len + 5).exists(), "but the zero is not kept for the stamp it was taken at");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_failure_while_another_program_holds_the_file_is_not_remembered() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = scratch("sigfail-locked");
+        let (file, path, mtime, len) = undecodable_jpg(&dir);
+        let cache = dir.join("cache");
+        // Antivirus or a sync client with the file open for itself: no sharing.
+        let _held = fs::OpenOptions::new().read(true).share_mode(0).open(&file).unwrap();
+        let rec = cached_record_in(&cache, &file, &path, mtime, len);
+        assert_eq!(rec.sig, Signature::default());
+        assert!(!record_file(&cache, &path, mtime, len).exists(), "a locked file is retried at the next scan");
     }
 }
 

@@ -66,7 +66,27 @@ pub fn library_collections(
         })
         .map(|(_, (path, name, _source, cover))| (path.clone(), name.clone(), cover.clone()))
         .collect();
-    Ok(lib::collections_from_registry(&entries))
+    Ok(dated_by_exif(&cat.0, lib::collections_from_registry(&entries)))
+}
+
+/// `collections` with their EXIF capture dates where the catalog has them, newest
+/// first by those dates: a folder that arrived by copy shows when it was shot, and
+/// sorts there, not by its copy time (#307).
+fn dated_by_exif(cat: &storylight_catalog::Catalog, mut collections: Vec<lib::Collection>) -> Vec<lib::Collection> {
+    for c in &mut collections {
+        apply_exif_dates(cat, c);
+    }
+    collections.sort_by(|a, b| b.start.cmp(&a.start));
+    collections
+}
+
+/// Is this folder mostly portrait? One aggregate over the stored dimensions (#141);
+/// `None` until the EXIF pass has reached it.
+fn portrait_of(cat: &storylight_catalog::Catalog, path: &str) -> Option<bool> {
+    match cat.orientation_counts_under(path) {
+        Ok((pt, ls)) if pt + ls > 0 => Some(pt > ls),
+        _ => None,
+    }
 }
 
 /// The collections that sit directly inside `path`.
@@ -85,9 +105,12 @@ pub fn library_child_collections(
     cat: tauri::State<'_, CatalogState>,
     path: String,
 ) -> Result<Vec<CollCard>, String> {
-    let prefix = ing::pathkey::dir_prefix(&path);
+    child_cards(&cat.0, &path)
+}
+
+fn child_cards(cat: &storylight_catalog::Catalog, path: &str) -> Result<Vec<CollCard>, String> {
+    let prefix = ing::pathkey::dir_prefix(path);
     let mut out: Vec<CollCard> = cat
-        .0
         .collections()
         .map_err(err)?
         .into_iter()
@@ -98,14 +121,15 @@ pub fn library_child_collections(
             if rest.is_empty() || rest.contains('/') || !PathBuf::from(&p).is_dir() {
                 return None;
             }
-            let c = lib::describe_collection(&p, &name, cover.as_deref());
+            let mut c = lib::describe_collection(&p, &name, cover.as_deref());
+            apply_exif_dates(cat, &mut c); // #307: the shoot's dates, as on Welcome
             Some(CollCard {
                 count: c.count,
                 start: c.start,
                 end: c.end,
                 sample: sample_frames(&p, 6),
                 stacks: scene_samples(&p, 4, 120),
-                portrait: None, // no catalog handle here; the UI probes as before
+                portrait: portrait_of(cat, &p),
                 path: c.path,
                 name: c.name,
             })
@@ -151,8 +175,21 @@ pub fn library_describe(
     cat: tauri::State<'_, CatalogState>,
     path: String,
 ) -> Result<lib::Collection, String> {
-    let mut c = describe_canonical(&path)?;
-    apply_exif_dates(&cat.0, &mut c);
+    describe_known(&cat.0, &path)
+}
+
+/// A folder described the way the library shows it: under its registered display
+/// name and pinned cover when it is a collection (an import's name is its event
+/// name, not the folder's), else as a plain folder; EXIF dates once stored.
+fn describe_known(cat: &storylight_catalog::Catalog, path: &str) -> Result<lib::Collection, String> {
+    let keep = ing::pathkey::canon_keep_case(path);
+    let key = ing::pathkey::canon(&keep);
+    let row = cat.collections().map_err(err)?.into_iter().find(|(p, ..)| ing::pathkey::canon(p) == key);
+    let mut c = match row {
+        Some((_, name, _, cover)) => lib::describe_collection(&keep, &name, cover.as_deref()),
+        None => describe_canonical(path)?,
+    };
+    apply_exif_dates(cat, &mut c);
     Ok(c)
 }
 
@@ -1224,18 +1261,17 @@ pub fn home_data(cat: tauri::State<'_, CatalogState>) -> HomeData {
                 stacks: scene_samples(p, 6, 120),
                 // One aggregate over the stored dimensions replaces six off-DOM
                 // thumbnail loads per tile (#141); None until the EXIF pass runs.
-                portrait: match cat.0.orientation_counts_under(p) {
-                    Ok((pt, ls)) if pt + ls > 0 => Some(pt > ls),
-                    _ => None,
-                },
+                portrait: portrait_of(&cat.0, p),
             }
         })
         .collect();
 
-    // Manual piles whose collection folder still exists, newest-created first.
-    // Stable order (no shuffle) so the home layout doesn't reshuffle every visit
-    // and a freshly made pile lands at the front rather than at a random slot.
-    let all_piles = cat.0.piles_all().unwrap_or_default();
+    // Kept piles (the user's own, not the scan's draft suggestions: those are
+    // always the newest and would crowd them out, #300) whose collection folder
+    // still exists, newest-created first. Stable order (no shuffle) so the home
+    // layout doesn't reshuffle every visit and a freshly made pile lands at the
+    // front rather than at a random slot.
+    let all_piles = cat.0.kept_piles_all().unwrap_or_default();
     let mut piles: Vec<&ing::GroupingPile> = all_piles
         .iter()
         .filter(|p| known.contains_key(&p.collection) && !p.files.is_empty())
@@ -2006,8 +2042,12 @@ pub fn library_recycle_file(
         return Err(format!("Not a file: {path}"));
     }
     recycle(p).map_err(|e| format!("Could not recycle {path}: {e}"))?;
-    // Drop our note about it; if the file ever comes back it gets re-probed.
-    let _ = cat.0.set_decode_error(&path, "");
+    // The file is gone: out of its pile and its collection, with its decode note
+    // (if it ever comes back it is re-probed). The recycle is done, so a catalog
+    // error here is logged, not returned (#314).
+    if let Err(e) = cat.0.photo_forget(&path) {
+        applog::warn("proc", &format!("recycled {path} but could not drop it from the catalog: {e}"));
+    }
     applog::ui_line("info", &format!("recycled undecodable file: {path}"));
     crate::bus_bridge::publish("file/recycled", serde_json::json!({ "path": path }));
     Ok(())
@@ -2647,6 +2687,93 @@ mod path_spelling_tests {
         assert!(c.path.ends_with("/Shoot Day"), "the case is kept: {}", c.path);
         assert_eq!(c.name, "Shoot Day");
         let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+    }
+}
+
+#[cfg(test)]
+mod describe_known_tests {
+    use super::*;
+
+    /// #313: opening a collection from Home, Import or a restart described it by its
+    /// folder name with no cover, dropping the name it was renamed to and its pin.
+    #[test]
+    fn a_registered_collection_keeps_its_display_name_and_cover() {
+        let root = std::env::temp_dir().join(format!("sl-describe-known-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let dir = root.join("Zoo");
+        std::fs::create_dir_all(&dir).unwrap();
+        let (cat, _) = storylight_catalog::Catalog::open_at(&root.join("t.slcat"), None, None).unwrap();
+        let path = dir.to_string_lossy().replace('\\', "/");
+        cat.collection_add(&path, "Zoo with Mia", "registered").unwrap();
+        cat.collection_set_cover(&path, Some(&format!("{path}/pin.cr3"))).unwrap();
+
+        // The backslashed spelling Import hands over.
+        let c = describe_known(&cat, &path.replace('/', "\\")).unwrap();
+        assert_eq!(c.name, "Zoo with Mia");
+        assert_eq!(c.cover.as_deref(), Some(format!("{path}/pin.cr3").as_str()));
+        assert!(c.path.ends_with("/Zoo") && !c.path.contains('\\'), "{}", c.path);
+
+        let other = root.join("Plain");
+        std::fs::create_dir_all(&other).unwrap();
+        let c = describe_known(&cat, &other.to_string_lossy()).unwrap();
+        assert_eq!(c.name, "Plain", "an unregistered folder keeps its folder name");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+}
+
+#[cfg(test)]
+mod tile_dates_tests {
+    use super::*;
+    use storylight_catalog::{Catalog, ExifRow};
+
+    const NOV_2023: i64 = 1_700_000_000;
+    const SEP_2020: i64 = 1_600_000_000;
+
+    /// Two collections under `Parent`: `Old` shot in 2020 but copied last (newest
+    /// file time), `New` shot in 2023 but copied first; both 4000x6000 (portrait).
+    fn catalog(test: &str) -> (std::path::PathBuf, Catalog, String) {
+        let root = std::env::temp_dir().join(format!("sl-tile-dates-{test}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let parent = root.join("Parent").to_string_lossy().replace('\\', "/");
+        std::fs::create_dir_all(&root).unwrap();
+        let (cat, _) = Catalog::open_at(&root.join("t.slcat"), None, None).unwrap();
+        let mut rows = Vec::new();
+        for (name, shot, copied) in [("Old", SEP_2020, 2_000_000_000u64), ("New", NOV_2023, 1_900_000_000u64)] {
+            let dir = format!("{parent}/{name}");
+            std::fs::create_dir_all(&dir).unwrap();
+            let file = format!("{dir}/a.cr3");
+            let f = std::fs::File::create(&file).unwrap();
+            f.set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(copied)).unwrap();
+            cat.collection_add(&dir, name, "registered").unwrap();
+            rows.push(ExifRow { path: file, model: None, exif_json: None, captured_at: Some(shot), width: Some(4000), height: Some(6000) });
+        }
+        cat.set_exif_rows(&rows).unwrap();
+        (root, cat, parent)
+    }
+
+    /// #307: the library root and the strip of child tiles showed the copy dates
+    /// and sorted by them; Welcome and the collection header showed the shoot's.
+    #[test]
+    fn the_library_root_dates_and_sorts_by_the_shoot_not_the_copy() {
+        let (root, cat, parent) = catalog("root");
+        let entries: Vec<(String, String, Option<String>)> =
+            ["Old", "New"].iter().map(|n| (format!("{parent}/{n}"), n.to_string(), None)).collect();
+        let v = dated_by_exif(&cat, lib::collections_from_registry(&entries));
+        let names: Vec<&str> = v.iter().map(|c| c.name.as_str()).collect();
+        assert_eq!(names, ["New", "Old"], "newest shoot first, though Old was copied last");
+        assert!(v[0].start.starts_with("2023-11") && v[1].start.starts_with("2020-09"), "{} {}", v[0].start, v[1].start);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn child_tiles_carry_the_shoot_dates_the_order_and_the_orientation() {
+        let (root, cat, parent) = catalog("child");
+        let cards = child_cards(&cat, &parent).unwrap();
+        let names: Vec<&str> = cards.iter().map(|c| c.name.as_str()).collect();
+        assert_eq!(names, ["New", "Old"], "sorted by the shoot date");
+        assert!(cards[0].start.starts_with("2023-11"), "{}", cards[0].start);
+        assert_eq!(cards[0].portrait, Some(true), "the stored dimensions say portrait");
+        let _ = std::fs::remove_dir_all(&root);
     }
 }
 

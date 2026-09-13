@@ -127,6 +127,9 @@ struct Dropped {
     id: i64,
     label: String,
     paths: Vec<String>,
+    /// An undone entry's own message and what it replaced on each target, to put
+    /// the targets back to naming the message below once it is removed.
+    undo_of: Option<(String, Vec<storylight_catalog::PrevMsg>)>,
 }
 
 impl std::fmt::Display for Dropped {
@@ -146,7 +149,7 @@ pub fn step(cat: &Catalog, scope: &str, redo: bool, actor: Actor) -> anyhow::Res
         let Some(e) = entry else { return Ok(Outcome::Nothing) };
         let (to_apply, expected) = if redo { (&e.op, &e.inverse) } else { (&e.inverse, &e.op) };
         let dropped =
-            |paths: Vec<String>| -> anyhow::Error { Dropped { id: e.id, label: e.label.clone(), paths }.into() };
+            |paths: Vec<String>| -> anyhow::Error { Dropped { id: e.id, label: e.label.clone(), paths, undo_of: (!redo).then(|| (e.msg_id.clone(), e.prev.clone())) }.into() };
         // JW's check. Undo: each target must still name this entry's message.
         // Redo: each must still name the message from before it.
         let mut stale = Vec::new();
@@ -195,7 +198,25 @@ pub fn step(cat: &Catalog, scope: &str, redo: bool, actor: Actor) -> anyhow::Res
     match tried {
         Err(err) => match err.downcast::<Dropped>() {
             Ok(d) => {
-                cat.transaction(|tx| tx.history_remove(d.id))?;
+                cat.transaction(|tx| {
+                    tx.history_remove(d.id)?;
+                    // The entry still named its targets as the last change. Removed, it
+                    // must not: the entry below checks for its own message there, and
+                    // would be dropped in turn, one by one, though its state is intact.
+                    // A target someone else has changed since keeps its newer name.
+                    if let Some((msg_id, prev)) = &d.undo_of {
+                        for p in prev {
+                            if tx.last_change(&p.key, &p.field)?.as_deref() != Some(msg_id.as_str()) {
+                                continue;
+                            }
+                            match &p.msg {
+                                Some(m) => tx.set_last_change(&p.key, &p.field, m)?,
+                                None => tx.clear_last_change(&p.key, &p.field)?,
+                            }
+                        }
+                    }
+                    Ok(())
+                })?;
                 Ok(Outcome::Conflict { label: d.label, paths: d.paths })
             }
             Err(err) => Err(err),
@@ -330,6 +351,23 @@ mod tests {
         assert!(matches!(out, Outcome::Applied { .. }), "{out:?}");
         assert_eq!(flag_of(&c, "C:/shoot/img_1.tiff"), 0, "the tiff's own pick was undone");
         assert!(!c.photo_exists("C:/moved/img_1.tiff").unwrap(), "the tiff was never moved");
+    }
+
+    /// #342: an entry that can no longer be undone is dropped, and the entry below
+    /// it is still undoable: the dropped one must not stay named as the targets'
+    /// last change, or the check on the one below fails and drops it too.
+    #[test]
+    fn dropping_an_entry_leaves_the_one_below_undoable() {
+        let c = cat("drop-chain");
+        set(&c, "m1", &[A], 1);
+        set(&c, "m2", &[A], -1);
+        // Changed behind the history's back, so m2's state check fails on undo.
+        c.transaction(|tx| tx.set_flag(A, 1, Actor::User, SeqId::next())).unwrap();
+        let out = step(&c, LIBRARY, false, Actor::User).unwrap();
+        assert!(matches!(out, Outcome::Conflict { .. }), "m2 no longer matches the photo: {out:?}");
+        let out = step(&c, LIBRARY, false, Actor::User).unwrap();
+        assert!(matches!(out, Outcome::Applied { .. }), "m1 is intact and must undo: {out:?}");
+        assert_eq!(flag_of(&c, A), 0);
     }
 
     #[test]

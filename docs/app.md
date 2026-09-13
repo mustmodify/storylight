@@ -242,7 +242,9 @@ Lists collections from the catalog, then clusters one into **draft piles**.
 Opening a collection never blocks: the scan runs on the isolated index pool and
 **streams partial results** — piles form, slide, and merge on screen while
 fingerprinting continues (adaptively: a warm re-open renders once with no
-intermediate flash), with a progress bar, a generation token so a departed
+intermediate flash; a new pile is placed where capture order puts it, before the
+later piles already on screen, not at the end, and the view follows it only when
+it is the latest; #225), with a progress bar, a generation token so a departed
 collection's late events can't repaint the current view, and a registered entry
 in the Tasks button. Full design: [async.md](async.md).
 

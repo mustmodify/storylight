@@ -188,3 +188,33 @@ fn re_clustering_leaves_kept_piles_alone() {
     assert_eq!(kept[0].name.as_deref(), Some("Keepers"));
     assert_eq!(kept[0].files, files(&["k1.cr3", "k2.cr3"]));
 }
+
+/// Home shows the newest KEPT piles (#300). Every scan adds drafts, so the newest
+/// piles of the whole catalog are drafts and the piles the user made are not among
+/// them; `kept_piles_all` is the kept ones alone, across collections, oldest first.
+#[test]
+fn kept_piles_all_is_the_users_piles_not_the_newest_drafts() {
+    let (cat, _) = Catalog::open_at(&tmp("kept-all"), None, None).unwrap();
+    let (old, new) = ("e:/photography/old-shoot", "e:/photography/new-import");
+    cat.collection_add(old, "Old", "import").unwrap();
+    cat.collection_add(new, "New", "import").unwrap();
+    cat.pile_create(old, &files(&["k1.cr3", "k2.cr3"]), Some("Mine")).unwrap();
+    // A fresh 1,300-frame import: twelve draft stacks, all newer than the pile above.
+    let drafts: Vec<NewDraftPile> = (0..12)
+        .map(|i| NewDraftPile { name: None, files: files(&[&format!("d{i}a.cr3"), &format!("d{i}b.cr3")]) })
+        .collect();
+    cat.replace_draft_piles(new, &drafts).unwrap();
+    cat.pile_create(new, &files(&["k3.cr3"]), Some("Also mine")).unwrap();
+
+    let newest_ten: Vec<_> = cat.piles_all().unwrap().into_iter().rev().take(10).collect();
+    assert!(
+        newest_ten.iter().all(|p| p.name.as_deref() != Some("Mine")),
+        "the older kept pile is crowded out of the newest ten of all piles (what Home used to show)"
+    );
+
+    let kept = cat.kept_piles_all().unwrap();
+    let names: Vec<_> = kept.iter().map(|p| p.name.as_deref().unwrap_or("")).collect();
+    assert_eq!(names, vec!["Mine", "Also mine"], "only the kept piles, oldest first");
+    assert_eq!(kept[0].collection, old);
+    assert_eq!(kept[1].collection, new);
+}

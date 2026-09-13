@@ -587,6 +587,123 @@
     ok("viewport centre maps to frame centre", near(mid.x, 0.5, 1e-6) && near(mid.y, 0.5, 1e-6), JSON.stringify(mid));
   });
 
+  // --- crop views follow the photo (#352, #353) -----------------------------
+  // The Shape readout is in output pixels of the photo as it is turned now, and
+  // it is redrawn whenever the photo's edit or size arrives, not only when a
+  // slider moves.
+  section("crop readout", () => {
+    const readout = () => $("crop-readout").textContent;
+    try {
+      noteProfile({ profile: "Camera", profiles: [], display_aspect: 1.5, full_width: 6000, full_height: 4000, edit: null });
+      applyDevelop(null);
+      ok("an uncropped photo reads its whole frame", readout().startsWith("6000 × 4000"), readout());
+      applyDevelop({ rotate_quarters: 1 });
+      ok("a quarter-turn swaps the axes of the readout (#353)", readout().startsWith("4000 × 6000"), readout());
+      applyDevelop({ crop_left: 0.5 });
+      ok("opening a photo with a crop shows the crop's size at once (#352)", readout().startsWith("3000 × 4000"), readout());
+      applyDevelop(null);
+      ok("opening one without a crop clears the old photo's numbers (#352)", readout().startsWith("6000 × 4000"), readout());
+      noteProfile({ profile: "Camera", profiles: [], display_aspect: 1.5, full_width: 3000, full_height: 2000, edit: null });
+      ok("the new photo's size arriving redraws it (#352)", readout().startsWith("3000 × 2000"), readout());
+    } finally {
+      applyDevelop(null);
+      fullDims = null;
+    }
+  });
+
+  // --- a crop drag that never gets its "up" (#357) ------------------------------
+  // Mouse capture lost mid-drag (Alt+Tab, a system dialog), or R/Esc closing the tool
+  // mid-drag: the crop on screen must still be kept (an undo entry and a save), and
+  // a zoom pan must not stay stuck.
+  section("a crop drag cut short", () => {
+    const wasActive = views.develop.classList.contains("active");
+    views.develop.classList.add("active");
+    const saved = { path: currentDevelopPath, loaded: developEditLoaded };
+    const ptr = (kind, x, y) => window.__SL_EMIT("viewport://pointer", { kind, x, y, w: 1500, h: 1000, buttons: 0 });
+    try {
+      currentDevelopPath = "E:/x/cut-short.cr3";
+      developEditLoaded = true;
+      applyDevelop(null);
+      noteProfile({ profile: "Camera", profiles: [], display_aspect: 1.5, full_width: 6000, full_height: 4000, edit: null });
+      developEditLoaded = true;
+      const dragged = () => {
+        applyDevelop({ crop_left: 0.5, crop_top: 0.5 }); // a small rect, so the press starts a new one
+        setCropTool(true);
+        gestureBefore = null;
+        ptr("down", 300, 250);
+        ptr("move", 900, 700);
+        return cropDrag != null && developState.crop_left > 0;
+      };
+      ok("(a crop is being dragged)", dragged());
+      ptr("cancel", 0, 0);
+      ok("capture lost mid-drag: the drag ends and its crop gets an undo entry", cropDrag === null && gestureBefore !== null && developState.crop_left > 0,
+        `${cropDrag} ${gestureBefore} ${developState.crop_left}`);
+
+      applyDevelop(null);
+      ok("(another crop is being dragged)", dragged());
+      setCropTool(false);
+      ok("R/Esc mid-drag: the drag ends and its crop gets an undo entry", cropDrag === null && gestureBefore !== null && developState.crop_left > 0,
+        `${cropDrag} ${gestureBefore} ${developState.crop_left}`);
+
+      // A zoom pan is not left stuck either.
+      setCropTool(false);
+      ptr("dblclick", 750, 500);
+      ptr("down", 750, 500);
+      ok("(a zoom pan is under way)", zoomPan != null);
+      ptr("cancel", 0, 0);
+      ok("capture lost mid-pan: the pan ends", zoomPan === null);
+    } finally {
+      resetZoom(false);
+      applyDevelop(null);
+      cropDrag = null;
+      zoomPan = null;
+      gestureBefore = null;
+      cropToolOn = false;
+      currentDevelopPath = saved.path;
+      developEditLoaded = saved.loaded;
+      if (!wasActive) views.develop.classList.remove("active");
+    }
+  });
+
+  // --- a locked-aspect crop dragged into the frame edge (#354) ---------------------
+  // The ratio must hold and the corner the user did not grab must stay where it is,
+  // however far past the frame the pointer goes.
+  section("locked crop at the frame edge", () => {
+    const wasActive = views.develop.classList.contains("active");
+    views.develop.classList.add("active");
+    const savedAspect = cropAspect;
+    const ptr = (kind, x, y) => window.__SL_EMIT("viewport://pointer", { kind, x, y, w: 1500, h: 1000, buttons: 0 });
+    // The frame is 3:2 on a 1500x1000 viewport, so frame x = px/1500, y = px/1000.
+    const drag = (start, zone, to, label) => {
+      applyDevelop({ crop_left: start.x, crop_top: start.y, crop_right: 1 - start.x - start.w, crop_bottom: 1 - start.y - start.h });
+      noteProfile({ profile: "Camera", profiles: [], display_aspect: 1.5, full_width: 6000, full_height: 4000, edit: null });
+      applyDevelop({ crop_left: start.x, crop_top: start.y, crop_right: 1 - start.x - start.w, crop_bottom: 1 - start.y - start.h });
+      cropAspect = "1";
+      setCropTool(true);
+      const grab = { rb: [start.x + start.w, start.y + start.h], lt: [start.x, start.y] }[zone];
+      ptr("down", grab[0] * 1500, grab[1] * 1000);
+      ptr("move", to[0] * 1500, to[1] * 1000);
+      ptr("up", to[0] * 1500, to[1] * 1000);
+      return cropRect();
+    };
+    const ratio = (r) => (r.w * 1.5) / r.h; // a picture's width over height
+    try {
+      let r = drag({ x: 0.5, y: 0.2, w: 0.3, h: 0.45 }, "rb", [1.2, 1.2], "rb");
+      ok("1:1 dragged past the bottom-right: the ratio holds", Math.abs(ratio(r) - 1) < 1e-6, JSON.stringify(r));
+      ok("...and the pinned top-left corner stays put", Math.abs(r.x - 0.5) < 1e-9 && Math.abs(r.y - 0.2) < 1e-9, JSON.stringify(r));
+      ok("...and it stays inside the frame", r.x + r.w <= 1 + 1e-9 && r.y + r.h <= 1 + 1e-9, JSON.stringify(r));
+      r = drag({ x: 0.3, y: 0.3, w: 0.3, h: 0.45 }, "lt", [-0.4, -0.4], "lt");
+      ok("1:1 dragged past the top-left: the ratio holds", Math.abs(ratio(r) - 1) < 1e-6, JSON.stringify(r));
+      ok("...and the pinned bottom-right corner stays put", Math.abs(r.x + r.w - 0.6) < 1e-9 && Math.abs(r.y + r.h - 0.75) < 1e-9, JSON.stringify(r));
+    } finally {
+      cropAspect = savedAspect;
+      cropDrag = null;
+      cropToolOn = false;
+      applyDevelop(null);
+      if (!wasActive) views.develop.classList.remove("active");
+    }
+  });
+
   // --- zoom trail ---------------------------------------------------------
   // Driven through the same `viewport://pointer` events the native window
   // forwards, on a 1500×1000 viewport. Pane layout and hit-testing are pure
@@ -1168,6 +1285,78 @@
     }
   });
 
+  // --- an incremental scan's partial adds to the piles, not replaces them (#322) -----
+  // A re-scan that adds photos streams partials holding only the new ones; the old
+  // piles are still there and must stay in the grid's data (drops, the drawer's
+  // re-render) until the final read.
+  section("an incremental partial keeps the old piles", () => {
+    const body = document.getElementById("library-body");
+    const saved = { html: body.innerHTML, groupings, coll: openCollection, scan: scanActive, gen: scanGen, held: new Map(heldOrders) };
+    try {
+      const G = (key, file, start) => ({ key, uuid: null, count: 1, start, end: start, frames: [{ filename: file, path: `E:/x/${file}` }] });
+      const old1 = G("E:/x|a.cr3", "a.cr3", "2026-01-01 10:00:00");
+      const old2 = G("E:/x|c.cr3", "c.cr3", "2026-01-03 10:00:00");
+      openCollection = { path: "E:/x", name: "x" };
+      groupings = [old1, old2];
+      scanActive = true;
+      heldOrders.clear();
+      window.__SL_EMIT("library://scan-partial", { scanId: scanGen, groupings: [G("E:/x|b.cr3", "b.cr3", "2026-01-02 10:00:00")] });
+      const keys = groupings.map((g) => g.key);
+      ok("the old piles are still in the data beside the new cluster, in time order",
+        JSON.stringify(keys) === JSON.stringify(["E:/x|a.cr3", "E:/x|b.cr3", "E:/x|c.cr3"]), JSON.stringify(keys));
+      // The next partial re-clusters the new photos (b joins d): the old piles are
+      // still not lost, and b is not listed twice.
+      window.__SL_EMIT("library://scan-partial", {
+        scanId: scanGen,
+        groupings: [{ ...G("E:/x|b.cr3", "b.cr3", "2026-01-02 10:00:00"), count: 2, frames: [{ filename: "b.cr3", path: "E:/x/b.cr3" }, { filename: "d.cr3", path: "E:/x/d.cr3" }] }],
+      });
+      const files = groupings.flatMap((g) => g.frames.map((f) => f.filename)).sort();
+      ok("...and a later partial neither drops them nor lists a frame twice", JSON.stringify(files) === '["a.cr3","b.cr3","c.cr3","d.cr3"]', JSON.stringify(files));
+    } finally {
+      groupings = saved.groupings;
+      openCollection = saved.coll;
+      scanActive = saved.scan;
+      body.innerHTML = saved.html;
+      heldOrders.clear();
+      saved.held.forEach((v, k) => heldOrders.set(k, v));
+    }
+  });
+
+  // --- a drop on a card whose pile was re-anchored (#319) ----------------------
+  // A streamed partial re-keys a draft stack (its key is its earliest frame) while
+  // the card on screen keeps the old key; the drop must still find the pile by the
+  // frames the card holds, and E/Enter must open the drawer's own stack.
+  section("re-anchored stacks", () => {
+    const saved = { groupings, open: openGrouping, loupeG: openLoupeG, focus: focusFile };
+    try {
+      const F = (n) => ({ filename: n, path: `E:/x/${n}` });
+      const moved = { key: "E:/x|a.cr3", uuid: null, count: 2, frames: [F("a.cr3"), F("b.cr3")] }; // re-anchored: was keyed b.cr3
+      const other = { key: "E:/x|z.cr3", uuid: null, count: 1, frames: [F("z.cr3")] };
+      groupings = [moved, other];
+      const card = document.createElement("div");
+      card.dataset.key = "E:/x|b.cr3";
+      card.__frames = new Set(["b.cr3"]);
+      ok("a card with a stale key resolves to its pile by the frames it holds", groupingOfCard(card) === moved, JSON.stringify(groupingOfCard(card)));
+      card.dataset.key = "E:/x|z.cr3";
+      ok("a card whose key is still right resolves by it", groupingOfCard(card) === other);
+      card.dataset.key = "gone";
+      card.__frames = new Set(["nothing.cr3"]);
+      ok("a card that matches nothing resolves to none", groupingOfCard(card) === null);
+
+      openGrouping = "E:/x|b.cr3"; // the drawer's key, gone after the partial
+      openLoupeG = moved;
+      focusFile = null;
+      editFocused();
+      ok("E/Enter opens the drawer's own stack though its key is gone", !!developContext && developContext.frames === moved.frames, String(developContext && developContext.frames.length));
+    } finally {
+      groupings = saved.groupings;
+      openGrouping = saved.open;
+      openLoupeG = saved.loupeG;
+      focusFile = saved.focus;
+      showView("library");
+    }
+  });
+
   // --- pick/reject counts survive a cover repaint (#217) -----------------
   // library_quality replies (and the raw check's quality/stale) repaint every
   // card's cover; that used to rebuild the card without its flag badge.
@@ -1231,6 +1420,275 @@
       flagMap = saved.flagMap;
       qualityScores = saved.qualityScores;
       openCollection = saved.coll;
+    }
+  });
+
+  // --- #311: the drawer marks a frame the decoder refused ---------------------
+  section("the drawer shows the undecodable warning on a refused frame", () => {
+    const saved = undecodable;
+    try {
+      undecodable = { "e:/x/bad.dng": "decoder gap" }; // keyed by the full lowercased path
+      const g = { key: "kd", frames: [{ filename: "bad.dng", path: "E:/x/bad.dng" }, { filename: "ok.cr3", path: "E:/x/ok.cr3" }] };
+      const wrap = document.createElement("div");
+      wrap.innerHTML = framePanel(g);
+      const fig = (n) => wrap.querySelector(`figure[data-file="${n}"]`);
+      ok("the refused frame carries the warning badge", !!fig("bad.dng").querySelector(".decode-warn"));
+      ok("...and the others do not", !fig("ok.cr3").querySelector(".decode-warn"));
+    } finally {
+      undecodable = saved;
+    }
+  });
+
+  // --- #305: Up and Down in the drawer move a row ------------------------------
+  section("Up and Down move a row in the drawer, not one frame", () => {
+    const prevView = activeViewName();
+    const names = ["a", "b", "c", "d", "e", "f", "g"].map((n) => `${n}.cr3`);
+    const saved = { frames: loupeFrames, focus: focusFile, sel: frameSelection, anchor: frameAnchor };
+    const host = document.createElement("div");
+    host.style.cssText = "position:fixed;left:0;top:0;width:450px;z-index:2147483000";
+    // Four frames fit a row (4 x (100 px + 6 px padding) in 450): rows are a b c d / e f g. (The old gridCols answered 3 whatever a row held.)
+    host.innerHTML = `<div class="stack-loupe"><div class="frame-panel"><div class="frame-grid" style="display:flex;flex-wrap:wrap;width:450px">${names
+      .map((n) => `<figure data-file="${n}" data-path="E:/x/${n}" style="width:100px;height:60px;flex:none;margin:0"></figure>`)
+      .join("")}</div></div></div>`;
+    document.body.appendChild(host);
+    try {
+      showView("library");
+      loupeFrames = names.map((n) => ({ filename: n, path: `E:/x/${n}` }));
+      const press = (key, from) => {
+        focusFile = from;
+        frameSelection = new Set([from]);
+        document.body.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true }));
+        return focusFile;
+      };
+      ok("Down from the second frame of row one lands on the second of row two", press("ArrowDown", "b.cr3") === "f.cr3", press("ArrowDown", "b.cr3"));
+      ok("Up goes back to where it came from", press("ArrowUp", "f.cr3") === "b.cr3");
+      ok("Down from the last frame of a longer row lands on the nearest one below", press("ArrowDown", "d.cr3") === "g.cr3", press("ArrowDown", "d.cr3"));
+      ok("Down in the last row stays where it is", press("ArrowDown", "f.cr3") === "f.cr3");
+      ok("Up in the first row stays where it is", press("ArrowUp", "b.cr3") === "b.cr3");
+      ok("Left and Right still move one frame", press("ArrowRight", "c.cr3") === "d.cr3" && press("ArrowLeft", "d.cr3") === "c.cr3");
+    } finally {
+      host.remove();
+      loupeFrames = saved.frames;
+      focusFile = saved.focus;
+      frameSelection = saved.sel;
+      frameAnchor = saved.anchor;
+      if (prevView && prevView !== "library") showView(prevView);
+    }
+  });
+
+  // --- #310: a pile that grew in place acts on its current frames -------------
+  section("a pile that grew during a scan opens with all of its frames", () => {
+    const body = document.getElementById("library-body");
+    const saved = { html: body.innerHTML, coll: openCollection, groupings, flagMap, qualityScores, scan: scanActive };
+    try {
+      const mk = (key, names) => ({ key, uuid: `u-${key}`, count: names.length, seed: 1, frames: names.map((n) => ({ filename: `${n}.cr3`, path: `E:/x/${n}.cr3` })) });
+      openCollection = { path: "E:/x", name: "x" };
+      flagMap = {};
+      qualityScores = {};
+      scanActive = true;
+      const g1 = mk("k-a", ["a", "b"]);
+      groupings = [g1];
+      body.innerHTML = `<div class="groupings">${groupingCardHtml(g1)}</div>`;
+      tagGroupingFrames();
+      wireGrouping(g1);
+      // The scan finds an earlier frame for the pile: its key (the anchor) changes and it grows;
+      // only its count badge is touched in place.
+      const grown = mk("k-x", ["x", "a", "b"]);
+      applyPartialLive([grown]);
+      groupings = [grown];
+      const card = body.querySelector(".grouping");
+      ok("the card was updated in place (same element, new key)", card && card.dataset.key === "k-x");
+      card.querySelector(".stack").dispatchEvent(new MouseEvent("dblclick", { bubbles: true }));
+      const shown = [...document.querySelectorAll(".stack-loupe figure[data-file]")].map((f) => f.dataset.file).join(",");
+      ok("opening it shows the frames it has now, not the ones it had when it was wired", shown === "x.cr3,a.cr3,b.cr3", shown);
+    } finally {
+      removeLoupe();
+      body.innerHTML = saved.html;
+      openCollection = saved.coll;
+      groupings = saved.groupings;
+      flagMap = saved.flagMap;
+      qualityScores = saved.qualityScores;
+      scanActive = saved.scan;
+    }
+  });
+
+  // --- #318 (ghost half): a repaint must not take the figure under a frame drag --
+  section("a drag ghost does not outlive the frame it was dragging", () => {
+    const saved = { coll: openCollection, sel: frameSelection, anchor: frameAnchor, open: openLoupeG, frames: loupeFrames };
+    const host = document.createElement("div");
+    host.style.cssText = "position:fixed;left:0;top:0;width:320px;height:100px;z-index:2147483000";
+    const names = ["a", "b"];
+    const g = { key: "kg", frames: names.map((n) => ({ filename: `${n}.cr3`, path: `E:/x/${n}.cr3` })) };
+    host.innerHTML = `<div class="stack-loupe"><div class="frame-panel"><div class="frame-grid" style="display:flex;flex-wrap:wrap">${g.frames
+      .map((f) => `<figure data-file="${f.filename}" data-path="${f.path}" style="width:100px;height:60px;flex:none;margin:0"></figure>`)
+      .join("")}</div></div></div>`;
+    document.body.appendChild(host);
+    const pe = (type, x, y) => new PointerEvent(type, { button: 0, clientX: x, clientY: y, pointerId: 11, bubbles: true });
+    try {
+      openCollection = { path: "E:/x", name: "x" };
+      const panel = host.querySelector(".frame-panel");
+      const [a] = [...host.querySelectorAll("figure")];
+      a.setPointerCapture = () => {};
+      a.releasePointerCapture = () => {};
+      wireFrameDrag(a, g, panel);
+      openLoupeG = g;
+      loupeFrames = g.frames;
+      const r = a.getBoundingClientRect();
+      a.dispatchEvent(pe("pointerdown", r.left + 10, r.top + 10));
+      a.dispatchEvent(pe("pointermove", r.left + 60, r.top + 10));
+      ok("a drag is under way (its ghost is on screen)", !!document.querySelector(".frame-ghost"));
+      reorderOpenDrawer(); // sharpness scores arrive and repaint the drawer
+      ok("a repaint during the drag leaves the dragged figure in the page", a.isConnected && host.querySelector(".frame-panel") === panel);
+      // The other way a figure can vanish mid-drag (any re-render): the release lands on the window.
+      a.remove();
+      window.dispatchEvent(pe("pointerup", r.left + 60, r.top + 10));
+      ok("a release that finds the figure gone still clears the ghost", !document.querySelector(".frame-ghost"));
+    } finally {
+      document.querySelectorAll(".frame-ghost").forEach((n) => n.remove());
+      host.remove();
+      openCollection = saved.coll;
+      frameSelection = saved.sel;
+      frameAnchor = saved.anchor;
+      openLoupeG = saved.open;
+      loupeFrames = saved.frames;
+    }
+  });
+
+  section("a drawer repaint that waited for a frame drag happens when it is released", () => {
+    const saved = { coll: openCollection, sel: frameSelection, anchor: frameAnchor, open: openLoupeG, frames: loupeFrames };
+    const host = document.createElement("div");
+    host.style.cssText = "position:fixed;left:0;top:0;width:320px;height:100px;z-index:2147483000";
+    const g = { key: "kg", frames: ["a", "b"].map((n) => ({ filename: `${n}.cr3`, path: `E:/x/${n}.cr3` })) };
+    host.innerHTML = `<div class="stack-loupe"><div class="frame-panel"><div class="frame-grid" style="display:flex;flex-wrap:wrap">${g.frames
+      .map((f) => `<figure data-file="${f.filename}" data-path="${f.path}" style="width:100px;height:60px;flex:none;margin:0"></figure>`)
+      .join("")}</div></div></div>`;
+    document.body.appendChild(host);
+    const pe = (type, x, y) => new PointerEvent(type, { button: 0, clientX: x, clientY: y, pointerId: 12, bubbles: true });
+    try {
+      openCollection = { path: "E:/x", name: "x" };
+      const panel = host.querySelector(".frame-panel");
+      const a = host.querySelector("figure");
+      a.setPointerCapture = () => {};
+      a.releasePointerCapture = () => {};
+      wireFrameDrag(a, g, panel);
+      openLoupeG = g;
+      loupeFrames = g.frames;
+      const r = a.getBoundingClientRect();
+      const [x, y] = [r.left + 60, r.top + 10];
+      a.dispatchEvent(pe("pointerdown", r.left + 10, y));
+      a.dispatchEvent(pe("pointermove", x, y));
+      reorderOpenDrawer();
+      ok("the repaint waits while the frame is being dragged", host.querySelector(".frame-panel") === panel);
+      a.dispatchEvent(pe("pointerup", x, y)); // released over the drawer: cancelled
+      ok("...and is done once it is released", host.querySelector(".frame-panel") !== panel && !document.querySelector(".frame-ghost"));
+    } finally {
+      document.querySelectorAll(".frame-ghost").forEach((n) => n.remove());
+      host.remove();
+      openCollection = saved.coll;
+      frameSelection = saved.sel;
+      frameAnchor = saved.anchor;
+      openLoupeG = saved.open;
+      loupeFrames = saved.frames;
+    }
+  });
+
+  // --- #316: after a drag-out the drawer is the pile that is left -------------
+  section("a rank repaint after a frame was dragged out does not bring it back", () => {
+    const body = document.getElementById("library-body");
+    const saved = { html: body.innerHTML, coll: openCollection, groupings, flagMap, qualityScores };
+    try {
+      const mk = (key, names) => ({ key, uuid: `u-${key}`, count: names.length, seed: 1, frames: names.map((n) => ({ filename: `${n}.cr3`, path: `E:/x/${n}.cr3` })) });
+      openCollection = { path: "E:/x", name: "x" };
+      flagMap = {};
+      qualityScores = {};
+      groupings = [mk("k1", ["a", "b", "c"]), mk("k2", ["d", "e"])];
+      body.innerHTML = `<div class="groupings">${groupings.map(groupingCardHtml).join("")}</div>`;
+      tagGroupingFrames();
+      expandStack(groupings[0], null);
+      const shown = () => [...document.querySelectorAll(".stack-loupe figure[data-file]")].map((f) => f.dataset.file).join(",");
+      ok("the drawer opens with the whole pile", shown() === "a.cr3,b.cr3,c.cr3", shown());
+      // c is dragged onto the other pile: the same key stays with the two that are left.
+      groupings = [mk("k1", ["a", "b"]), mk("k2", ["c", "d", "e"])];
+      refreshLoupeAfterMove(["a.cr3", "b.cr3"], [], { left: 0, top: 0, width: 1, height: 1 });
+      ok("the drawer shows what is left", shown() === "a.cr3,b.cr3", shown());
+      reorderOpenDrawer(); // a rank repaint (sharpness scores arriving)
+      ok("...and a rank repaint keeps it so", shown() === "a.cr3,b.cr3", shown());
+      ok("...as does the frame list the keys act on", loupeFrames.map((f) => f.filename).join(",") === "a.cr3,b.cr3", loupeFrames.map((f) => f.filename).join(","));
+    } finally {
+      removeLoupe();
+      body.innerHTML = saved.html;
+      openCollection = saved.coll;
+      groupings = saved.groupings;
+      flagMap = saved.flagMap;
+      qualityScores = saved.qualityScores;
+    }
+  });
+
+  // --- #303: a pile reply is adopted for the collection it was asked for ------
+  section("adoptPiles keeps a reply for its own collection and paints only an open one", () => {
+    const saved = { coll: openCollection, groupings, scan: scanActive };
+    try {
+      scanActive = false;
+      const gA = { key: "kA", count: 1, frames: [{ filename: "a.cr3", path: "E:/A/a.cr3" }] };
+      const gB = { key: "kB", count: 1, frames: [{ filename: "b.cr3", path: "E:/B/b.cr3" }] };
+      openCollection = { path: "E:/B", name: "B" };
+      groupings = [gB];
+      const here = adoptPiles("E:/A", [gA]);
+      ok("a reply for another collection is not painted", here === false && groupings[0].key === "kB", JSON.stringify(groupings.map((g) => g.key)));
+      ok("...it is remembered for that collection, not for the open one", groupingsCache.get("E:/A")?.[0]?.key === "kA" && !(groupingsCache.get("E:/B") || []).some((g) => g.key === "kA"));
+      ok("a reply for the open collection is adopted", adoptPiles("E:/B", [gB, gA]) === true && groupings.length === 2);
+    } finally {
+      groupingsCache.delete("E:/A");
+      groupingsCache.delete("E:/B");
+      openCollection = saved.coll;
+      groupings = saved.groupings;
+      scanActive = saved.scan;
+    }
+  });
+
+  // --- #225 (UI half): a new pile lands where capture order puts it ----------
+  section("a pile that arrives mid-scan goes in capture order, not at the end", () => {
+    const body = document.getElementById("library-body");
+    const saved = { html: body.innerHTML, groupings, flagMap, qualityScores, coll: openCollection, scrolled: userScrolled, scroll: autoScrollToEdge };
+    try {
+      const mk = (key, names) => ({ key, count: names.length, seed: 1, frames: names.map((n) => ({ filename: `${n}.cr3`, path: `E:/x/${n}.cr3` })) });
+      const [g1, g2, g3, g4] = [mk("k1", ["a", "b"]), mk("k2", ["c", "d"]), mk("k3", ["e", "f"]), mk("k4", ["g", "h"])];
+      openCollection = { path: "E:/x", name: "x" };
+      flagMap = {};
+      qualityScores = {};
+      groupings = [g1, g3];
+      body.innerHTML = `<div class="groupings">${groupingCardHtml(g1)}${groupingCardHtml(g3)}</div>`;
+      tagGroupingFrames();
+      const order = () => [...body.querySelectorAll(".groupings > .grouping")].map((n) => n.dataset.key).join(",");
+      const card = (k) => body.querySelector(`.grouping[data-key="${k}"]`);
+      const [c1, c3] = [card("k1"), card("k3")];
+      let follows = 0;
+      autoScrollToEdge = () => follows++;
+      userScrolled = false;
+
+      // k2 sorts between the two on screen: it goes between them.
+      applyPartialLive([g1, g2, g3]);
+      ok("an early pile is inserted before the later ones", order() === "k1,k2,k3", order());
+      ok("...the piles already on screen are the same elements, untouched", card("k1") === c1 && card("k3") === c3);
+      ok("...and the view does not chase it (it is not at the growing edge)", follows === 0, String(follows));
+
+      // k4 is after everything: appended, and the view follows it.
+      applyPartialLive([g1, g2, g3, g4]);
+      ok("a pile after all the others is appended", order() === "k1,k2,k3,k4", order());
+      ok("...and the view follows the growing edge", follows === 1, String(follows));
+
+      // An arrival before everything lands first.
+      const g0 = mk("k0", ["y", "z"]);
+      applyPartialLive([g0, g1, g2, g3, g4]);
+      ok("a pile before all the others goes first", order() === "k0,k1,k2,k3,k4", order());
+    } finally {
+      body.innerHTML = saved.html;
+      groupings = saved.groupings;
+      flagMap = saved.flagMap;
+      qualityScores = saved.qualityScores;
+      openCollection = saved.coll;
+      userScrolled = saved.scrolled;
+      autoScrollToEdge = saved.scroll;
     }
   });
 
@@ -1772,6 +2230,287 @@
       results.push({ name: "pile tile focus (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
+    // --- #325: restoring the last location skips a folder that is gone -------
+    try {
+      const saved = { restored: restoredLocation, enter: enterCollection, canned: { ...window.__SL_CANNED } };
+      let entered = 0;
+      try {
+        window.__SL_CANNED.ui_location_get = JSON.stringify({ path: "E:/gone" });
+        window.__SL_CANNED.library_describe = { path: "E:/gone", name: "gone", present: false };
+        enterCollection = async () => { entered++; };
+        restoredLocation = false;
+        const went = await restoreLocationOnce();
+        ok("a saved location whose folder is gone is not entered", entered === 0 && went === false, `entered=${entered} went=${went}`);
+        window.__SL_CANNED.library_describe = { path: "E:/here", name: "here", present: true };
+        restoredLocation = false;
+        const went2 = await restoreLocationOnce();
+        ok("...a present one still is", entered === 1 && went2 === true, `entered=${entered} went=${went2}`);
+      } finally {
+        enterCollection = saved.enter;
+        restoredLocation = saved.restored;
+        for (const k of ["ui_location_get", "library_describe"]) {
+          if (k in saved.canned) window.__SL_CANNED[k] = saved.canned[k]; else delete window.__SL_CANNED[k];
+        }
+      }
+    } catch (e) {
+      results.push({ name: "restore a missing folder (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
+    // --- #312: Esc / Back from Develop returns into the pile ----------------
+    try {
+      const body = document.getElementById("library-body");
+      const prevView = activeViewName();
+      const saved = { html: body.innerHTML, coll: openCollection, groupings, dev: developContext };
+      try {
+        const g1 = { key: "k1", uuid: "u1", count: 2, seed: 1, name: "P", frames: [{ filename: "a.cr3", path: "E:/x/a.cr3" }, { filename: "b.cr3", path: "E:/x/b.cr3" }] };
+        openCollection = { path: "E:/x", name: "x" };
+        groupings = [g1];
+        developContext = { collection: openCollection, key: "k1", title: "P", frames: g1.frames, index: 1 };
+        backToGrouping();
+        await wait(40);
+        ok("leaving Develop returns into the pile that was being edited", !!document.querySelector(".stack-loupe") && openGrouping === "k1",
+          `loupe=${!!document.querySelector(".stack-loupe")} openGrouping=${openGrouping}`);
+        ok("...with the frame that was edited focused", !!document.querySelector('.stack-loupe figure[data-file="b.cr3"].focus'), String(focusFile));
+      } finally {
+        removeLoupe();
+        body.innerHTML = saved.html;
+        openCollection = saved.coll;
+        groupings = saved.groupings;
+        developContext = saved.dev;
+        if (prevView && prevView !== "library") showView(prevView);
+      }
+    } catch (e) {
+      results.push({ name: "back to the pile (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
+    // --- #320: a short drag inside the drawer is cancelled -------------------
+    try {
+      const saved = { coll: openCollection, sel: frameSelection, anchor: frameAnchor, silent: window.__SL_BUS_SILENT, inflight: pileRequestsInFlight };
+      const host = document.createElement("div");
+      host.style.cssText = "position:fixed;left:0;top:0;width:320px;height:100px;z-index:2147483000";
+      host.innerHTML = `<div class="stack-loupe"><div class="frame-panel"><div class="frame-grid" style="display:flex;flex-wrap:wrap">
+        <figure data-file="a.cr3" data-path="E:/x/a.cr3" style="width:100px;height:60px;flex:none;margin:0"></figure>
+        <figure data-file="b.cr3" data-path="E:/x/b.cr3" style="width:100px;height:60px;flex:none;margin:0"></figure></div></div></div>`;
+      document.body.appendChild(host);
+      try {
+        openCollection = { path: "E:/x", name: "x" };
+        window.__SL_BUS_SILENT = { ...(window.__SL_BUS_SILENT || {}), "pile.set": true }; // a request would hang; counting is enough
+        const g = { key: "kd", frames: [{ filename: "a.cr3", path: "E:/x/a.cr3" }, { filename: "b.cr3", path: "E:/x/b.cr3" }] };
+        const panel = host.querySelector(".frame-panel");
+        const [a, b] = [...host.querySelectorAll("figure")];
+        for (const f of [a, b]) { f.setPointerCapture = () => {}; f.releasePointerCapture = () => {}; }
+        wireFrameDrag(a, g, panel);
+        const pileSets = () => window.__SL_CALLS.filter((c) => c.cmd === "bus_request" && c.args.topic === "pile.set").length;
+        const n0 = pileSets();
+        const pe = (type, x, y) => new PointerEvent(type, { button: 0, clientX: x, clientY: y, pointerId: 9, bubbles: true });
+        const mid = (el) => { const r = el.getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2]; };
+        const [ax, ay] = mid(a);
+        const [bx, by] = mid(b);
+        ok("the drawer's frames are what is under the pointer", document.elementFromPoint(bx, by)?.closest(".stack-loupe") === host.firstElementChild,
+          String(document.elementFromPoint(bx, by)?.outerHTML?.slice(0, 80)));
+        a.dispatchEvent(pe("pointerdown", ax, ay));
+        a.dispatchEvent(pe("pointermove", bx, by)); // well over 8 px: a drag, onto the neighbour
+        a.dispatchEvent(pe("pointerup", bx, by)); // released over the second frame, inside the drawer
+        await wait(40);
+        ok("a drag released inside the drawer makes no new pile", pileSets() === n0, `pile.set requests: ${pileSets() - n0}`);
+        ok("...and leaves no ghost behind", !document.querySelector(".frame-ghost"));
+      } finally {
+        document.querySelectorAll(".frame-ghost").forEach((n) => n.remove());
+        host.remove();
+        window.__SL_BUS_SILENT = saved.silent;
+        pileRequestsInFlight = saved.inflight;
+        openCollection = saved.coll;
+        frameSelection = saved.sel;
+        frameAnchor = saved.anchor;
+      }
+    } catch (e) {
+      results.push({ name: "short drag in the drawer (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
+    // --- #303: late pile replies do not paint into the collection now open ----
+    try {
+      const body = document.getElementById("library-body");
+      const saved = { html: body.innerHTML, coll: openCollection, groupings, scan: scanActive, silent: window.__SL_BUS_SILENT, canned: { ...window.__SL_CANNED }, inflight: pileRequestsInFlight, last: lastPileFact };
+      const mk = (key, file) => ({ key, uuid: `u-${key}`, count: 1, seed: 1, frames: [{ filename: file, path: `E:/${key[1]}/${file}` }] });
+      try {
+        scanActive = false;
+        const [A, B] = [{ path: "E:/A", name: "A" }, { path: "E:/B", name: "B" }];
+        const gB = mk("kB", "b.cr3");
+        openCollection = A;
+        groupings = [mk("kA", "a.cr3")];
+        window.__SL_BUS_SILENT = { ...(window.__SL_BUS_SILENT || {}), "pile.set": true };
+        const pending = pileUpdate({ uuid: null, images: ["a.cr3"] });
+        await wait(20);
+        const call = window.__SL_CALLS.filter((c) => c.cmd === "bus_request" && c.args.topic === "pile.set").pop();
+        openCollection = B; // the user moves on before the reply
+        groupings = [gB];
+        window.__SL_EMIT("bus://message", { topic: "pile.set/done", reply_to: call.args.id, payload: { groupings: [mk("kA2", "a.cr3")] }, origin: "backend" });
+        await pending;
+        ok("a late pile.set reply for A does not replace B's piles", groupings.length === 1 && groupings[0].key === "kB", JSON.stringify(groupings.map((g) => g.key)));
+        ok("...it is kept for A and not filed under B", groupingsCache.get("E:/A")?.[0]?.key === "kA2" && !(groupingsCache.get("E:/B") || []).some((g) => g.key === "kA2"));
+
+        // The reload after an undo (a pile fact) is the same: asked for A, answered after B opened.
+        openCollection = A;
+        groupings = [mk("kA", "a.cr3")];
+        lastPileFact = { by: null, path: null };
+        let release;
+        window.__SL_CANNED.library_open = new Promise((r) => (release = r));
+        const reload = onPileFact({ path: "E:/A", by: "other-1", cause: "undo" });
+        await wait(20);
+        openCollection = B;
+        groupings = [gB];
+        release([mk("kA3", "a.cr3")]);
+        await reload;
+        ok("a late reload for A does not replace B's piles either", groupings.length === 1 && groupings[0].key === "kB", JSON.stringify(groupings.map((g) => g.key)));
+      } finally {
+        body.innerHTML = saved.html;
+        groupingsCache.delete("E:/A");
+        groupingsCache.delete("E:/B");
+        window.__SL_BUS_SILENT = saved.silent;
+        if ("library_open" in saved.canned) window.__SL_CANNED.library_open = saved.canned.library_open; else delete window.__SL_CANNED.library_open;
+        pileRequestsInFlight = saved.inflight;
+        lastPileFact = saved.last;
+        openCollection = saved.coll;
+        groupings = saved.groupings;
+        scanActive = saved.scan;
+      }
+    } catch (e) {
+      results.push({ name: "late pile replies (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
+    // --- #314: a recycled file's tile goes --------------------------------
+    try {
+      const body = document.getElementById("library-body");
+      const saved = { html: body.innerHTML, coll: openCollection, groupings, scan: scanActive, canned: { ...window.__SL_CANNED }, undec: undecodable };
+      const mk = (key, names) => ({ key, uuid: `u-${key}`, count: names.length, seed: 1, frames: names.map((n) => ({ filename: `${n}.cr3`, path: `E:/x/${n}.cr3` })) });
+      try {
+        scanActive = false;
+        openCollection = { path: "E:/x", name: "x" };
+        groupings = [mk("k1", ["a", "bad", "c"])];
+        undecodable = { "e:/x/bad.cr3": "decoder gap" };
+        // The catalog has dropped the recycled file: the piles it now sends lack it.
+        window.__SL_CANNED.library_open = [mk("k1", ["a", "c"])];
+        const n0 = window.__SL_CALLS.length;
+        await afterRecycle("E:/x/bad.cr3");
+        ok("the piles are read again from the catalog", window.__SL_CALLS.slice(n0).some((c) => c.cmd === "library_open"));
+        ok("the recycled file is no longer in the pile on screen", groupings[0].frames.map((f) => f.filename).join(",") === "a.cr3,c.cr3", JSON.stringify(groupings[0].frames.map((f) => f.filename)));
+        ok("...and its undecodable mark is gone", !undecodable["e:/x/bad.cr3"]);
+      } finally {
+        body.innerHTML = saved.html;
+        openCollection = saved.coll;
+        groupings = saved.groupings;
+        scanActive = saved.scan;
+        undecodable = saved.undec;
+        groupingsCache.delete("E:/x");
+        if ("library_open" in saved.canned) window.__SL_CANNED.library_open = saved.canned.library_open; else delete window.__SL_CANNED.library_open;
+      }
+    } catch (e) {
+      results.push({ name: "recycled file's tile (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
+    // --- #306: scan ids are never reused, and a visit registers before it awaits ----
+    try {
+      const saved = { coll: openCollection, groupings, scan: scanActive, canned: { ...window.__SL_CANNED }, gen: scanGen };
+      const forever = (key) => Object.defineProperty(window.__SL_CANNED, key, { configurable: true, enumerable: true, get: () => new Promise(() => {}) });
+      const col = (n) => ({ path: `E:/Scan${n}`, name: `Scan${n}`, count: 0 });
+      try {
+        window.__SL_CANNED.library_open = [];
+        forever("library_scan_progress"); // every scan stays in flight
+        const [A, B, C] = [col(1), col(2), col(3)];
+        enterCollection(A);
+        await wait(40);
+        enterCollection(B);
+        await wait(40);
+        const [idA, idB] = [inflightScans.get(A.path), inflightScans.get(B.path)];
+        ok("two scans in flight have two different ids", idA != null && idB != null && idA !== idB, `${idA} ${idB}`);
+        await enterCollection(A); // back to A: re-adopts its running scan
+        enterCollection(C);
+        await wait(40);
+        const idC = inflightScans.get(C.path);
+        ok("a collection opened after re-entering a scanning one gets an id no scan owns", idC != null && idC !== idA && idC !== idB, `A=${idA} B=${idB} C=${idC}`);
+
+        // A visit is registered as soon as it starts: coming back while its library_open
+        // is still pending re-adopts it instead of starting a second scan of the folder.
+        const D = col(4);
+        const releases = [];
+        delete window.__SL_CANNED.library_open;
+        Object.defineProperty(window.__SL_CANNED, "library_open", { configurable: true, enumerable: true, get: () => new Promise((r) => releases.push(r)) });
+        const n0 = window.__SL_CALLS.length;
+        enterCollection(D);
+        await wait(30);
+        ok("a visit is registered before its first await resolves", inflightScans.has(D.path));
+        enterCollection(D); // not awaited: on a visit that did not register, this one would wait for its own library_open
+        await wait(30);
+        releases.forEach((r) => r([]));
+        await wait(60);
+        const scans = window.__SL_CALLS.slice(n0).filter((c) => c.cmd === "library_scan_progress" && c.args.path === D.path).length;
+        ok("coming back while library_open is pending does not start a second scan", scans === 1, String(scans));
+      } finally {
+        for (const n of [1, 2, 3, 4]) inflightScans.delete(col(n).path);
+        for (const k of ["library_open", "library_scan_progress"]) {
+          delete window.__SL_CANNED[k];
+          if (k in saved.canned) window.__SL_CANNED[k] = saved.canned[k];
+        }
+        scanGen = saved.gen;
+        openCollection = saved.coll;
+        groupings = saved.groupings;
+        scanActive = saved.scan;
+      }
+    } catch (e) {
+      results.push({ name: "scan ids (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
+    // --- #584: a pile change from outside (undo) refreshes the open drawer ----
+    try {
+      const body = document.getElementById("library-body");
+      const saved = { html: body.innerHTML, coll: openCollection, groupings, scan: scanActive, canned: { ...window.__SL_CANNED }, last: lastPileFact, inflight: pileRequestsInFlight, flags: flagMap, scores: qualityScores };
+      const mk = (key, names) => ({ key, uuid: `u-${key}`, count: names.length, seed: 1, frames: names.map((n) => ({ filename: `${n}.cr3`, path: `E:/x/${n}.cr3` })) });
+      try {
+        scanActive = false;
+        pileRequestsInFlight = 0;
+        flagMap = {};
+        qualityScores = {};
+        openCollection = { path: "E:/x", name: "x" };
+        groupings = [mk("k1", ["a", "b"]), mk("k2", ["c", "d"])];
+        body.innerHTML = `<div class="groupings">${groupings.map(groupingCardHtml).join("")}</div>`;
+        tagGroupingFrames();
+        expandStack(groupings[0], null);
+        const shown = () => [...document.querySelectorAll(".stack-loupe figure[data-file]")].map((f) => f.dataset.file).join(",");
+        ok("the drawer opens on the first pile", shown() === "a.cr3,b.cr3", shown());
+        // A change to ANOTHER pile leaves the open one, and the user's selection in it, alone.
+        frameSelection = new Set(["a.cr3"]);
+        window.__SL_CANNED.library_open = [mk("k1", ["a", "b"]), mk("k2", ["c"]), mk("k5", ["d"])];
+        lastPileFact = { by: null, path: null };
+        await onPileFact({ path: "E:/x", by: "undo-0", cause: "undo" });
+        ok("a change elsewhere keeps the drawer and its selection", shown() === "a.cr3,b.cr3" && frameSelection.has("a.cr3"), `${shown()} sel=${[...frameSelection]}`);
+        // Ctrl+Z of a drag-out: c is back in the open pile.
+        window.__SL_CANNED.library_open = [mk("k1", ["a", "b", "c"]), mk("k2", ["d"])];
+        lastPileFact = { by: null, path: null };
+        await onPileFact({ path: "E:/x", by: "undo-1", cause: "undo" });
+        ok("an undo that changes the open pile shows in the open drawer", shown() === "a.cr3,b.cr3,c.cr3", shown());
+        ok("...which is now that pile (a rank repaint keeps it)", openLoupeG && openLoupeG.frames.length === 3);
+        // Ctrl+Z of the pile's creation: none of its frames is in a pile with others.
+        window.__SL_CANNED.library_open = [mk("k2", ["d"])];
+        lastPileFact = { by: null, path: null };
+        await onPileFact({ path: "E:/x", by: "undo-2", cause: "undo" });
+        ok("when no pile holds the drawer's frames any more the drawer closes", !document.querySelector(".stack-loupe"), shown());
+      } finally {
+        removeLoupe();
+        body.innerHTML = saved.html;
+        openCollection = saved.coll;
+        groupings = saved.groupings;
+        scanActive = saved.scan;
+        lastPileFact = saved.last;
+        pileRequestsInFlight = saved.inflight;
+        flagMap = saved.flags;
+        qualityScores = saved.scores;
+        groupingsCache.delete("E:/x");
+        if ("library_open" in saved.canned) window.__SL_CANNED.library_open = saved.canned.library_open; else delete window.__SL_CANNED.library_open;
+      }
+    } catch (e) {
+      results.push({ name: "undo refreshes the open drawer (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
     // --- the one preload-then-swap loader (review #40) --------------------
     try {
       const png1x1 = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
@@ -2300,6 +3039,51 @@
       delete window.__SL_PEEK;
     }
 
+    // --- the drawer's focused frame is decoded ahead (#355) -----------------------
+    // Culling in a pile drawer and pressing Edit on the keeper was always a cold open.
+    // After a pause on a frame the library says where the user is resting, as the
+    // "stack" position with a three-frame window, keeping the open and visible lists
+    // the work queue reads from the same message.
+    try {
+      const positions = () => window.__SL_CALLS.filter((c) => c.cmd === "bus_publish" && c.args.topic === "attention/set").map((c) => c.args.payload);
+      const saved = { view: activeViewName(), coll: openCollection, frames: loupeFrames, open: openStackFrames, focus: focusFile, last: lastOpenStack, groupings };
+      showView("library");
+      openCollection = { path: "E:/x", name: "x" };
+      const F = (n) => ({ filename: n, path: `E:/x/${n}` });
+      loupeFrames = ["a", "b", "c", "d", "e"].map((n) => F(`${n}.cr3`));
+      openStackFrames = loupeFrames;
+      groupings = [];
+      lastOpenStack = "";
+      focusFile = "b.cr3";
+      noteStackFocus();
+      focusFile = "c.cr3";
+      noteStackFocus();
+      focusFile = "d.cr3";
+      noteStackFocus(); // three quick arrows
+      const n0 = positions().length;
+      await wait(150);
+      ok("nothing is said while the focus is still moving", positions().length === n0, String(positions().length - n0));
+      await wait(500);
+      const said = positions().slice(n0);
+      ok("a pause on a frame says so once", said.length === 1 && said[0].screen === "stack", JSON.stringify(said.map((m) => m.screen)));
+      const m = said[0] || {};
+      ok("...naming the frame and a three-frame window around it", m.current === "E:/x/d.cr3" && JSON.stringify(m.sequence) === JSON.stringify(["E:/x/c.cr3", "E:/x/d.cr3", "E:/x/e.cr3"]) && m.index === 1,
+        JSON.stringify(m));
+      ok("...with the open and visible lists the work queue reads", Array.isArray(m.open) && m.open.length === 5 && Array.isArray(m.visible) && m.collection === "E:/x", JSON.stringify(m));
+      const n1 = positions().length;
+      publishOpenStack(null);
+      const closed = positions().slice(n1);
+      ok("closing the drawer goes back to the library position", closed.length === 1 && closed[0].screen === "library", JSON.stringify(closed.map((c) => c.screen)));
+      focusFile = saved.focus;
+      loupeFrames = saved.frames;
+      openStackFrames = saved.open;
+      openCollection = saved.coll;
+      groupings = saved.groupings;
+      lastOpenStack = saved.last;
+    } catch (e) {
+      results.push({ name: "drawer focus (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
     // --- holding an arrow key does not open every frame it passes (#227) ----------
     // Each key repeat started its own full decode, and none were stopped. A held key
     // now moves the position (and the nav) at once but opens only the frame it
@@ -2337,6 +3121,19 @@
       ok("a plain press during a held run opens at once and cancels the wait", currentDevelopPath === frames[13].path && opens() === n1 + 2, `${currentDevelopPath} ${opens() - n1}`);
       await wait(260);
       ok("...and nothing opens later for the cancelled step", opens() === n1 + 2, String(opens() - n1));
+
+      // Esc closes the innermost thing first: with the crop tool open it closes the
+      // tool and stays in Develop; the next Esc leaves (#336).
+      const esc = () => document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+      setCropTool(true);
+      await wait(20);
+      ok("(the crop tool is open for the next check)", cropToolOn === true);
+      esc();
+      await wait(20);
+      ok("Esc with the crop tool open closes it and stays in Develop (#336)", cropToolOn === false && activeViewName() === "develop", `${cropToolOn} ${activeViewName()}`);
+      esc();
+      await wait(20);
+      ok("...and the next Esc leaves Develop", activeViewName() !== "develop", String(activeViewName()));
       developContext = savedCtx;
       currentDevelopPath = savedPath;
     } catch (e) {
@@ -3004,6 +3801,24 @@
       window.__SL_EMIT("viewport://reset", null);
       await new Promise((r) => setTimeout(r, 20));
       ok("...but not when Develop isn't showing", !window.__SL_CALLS.slice(n1).some((c) => c.cmd === "open_image"));
+
+      // A rebuild while Develop is hidden is owed a reopen: the Develop tab pays it (#340).
+      showView("develop");
+      await loadDevelopPhoto("E:/rebuilt-hidden.cr3");
+      showView("library");
+      window.__SL_EMIT("viewport://reset", null);
+      await new Promise((r) => setTimeout(r, 20));
+      const n3 = window.__SL_CALLS.length;
+      tabs.develop.onclick();
+      await new Promise((r) => setTimeout(r, 20));
+      const owed = window.__SL_CALLS.slice(n3).find((c) => c.cmd === "open_image");
+      ok("a rebuild while Develop was hidden reopens the photo when the Develop tab is clicked (#340)", !!owed && owed.args.path === "E:/rebuilt-hidden.cr3", JSON.stringify(owed && owed.args));
+      showView("library");
+      const n4 = window.__SL_CALLS.length;
+      tabs.develop.onclick();
+      await new Promise((r) => setTimeout(r, 20));
+      ok("...once: the next visit does not reopen it again", !window.__SL_CALLS.slice(n4).some((c) => c.cmd === "open_image"));
+      showView("library");
     } catch (e) {
       results.push({ name: "viewport reset (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
@@ -3118,6 +3933,43 @@
       window.__SL_BUS_FAIL = savedFail;
     } catch (e) {
       results.push({ name: "failed rename (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
+    // --- the grid's rename settles once (#326) -----------------------------
+    // Enter, Esc and blur all end the edit; whichever comes first wins. Esc used to
+    // be followed by the blur of the removed input, which saved what was cancelled,
+    // and a name left as it was still sent a request.
+    try {
+      const names = () => window.__SL_CALLS.filter((c) => c.cmd === "bus_request" && c.args.topic === "pile.name.set");
+      const edit = (g) => {
+        const root = document.createElement("div");
+        root.innerHTML = '<button data-act="rename">x</button>';
+        beginGroupingRename(g, root);
+        return root.querySelector("input");
+      };
+      const key = (input, k) => input.dispatchEvent(new KeyboardEvent("keydown", { key: k }));
+      const g1 = { key: "e:/x|r1.cr3", name: "Old", is_pile: true, frames: [], start: 0, end: 0 };
+      const n0 = names().length;
+      let input = edit(g1);
+      input.value = "Typed";
+      key(input, "Escape");
+      input.dispatchEvent(new Event("blur"));
+      await new Promise((r) => setTimeout(r, 40));
+      ok("Esc cancels, and the blur that follows does not save what was typed", names().length === n0 && g1.name === "Old", `${names().length - n0} ${g1.name}`);
+      input = edit(g1);
+      input.value = "Kept";
+      key(input, "Enter");
+      key(input, "Enter");
+      input.dispatchEvent(new Event("blur"));
+      await new Promise((r) => setTimeout(r, 40));
+      ok("Enter commits once, however many events follow", names().length === n0 + 1 && g1.name === "Kept", `${names().length - n0} ${g1.name}`);
+      input = edit(g1);
+      input.value = "  Kept ";
+      key(input, "Enter");
+      await new Promise((r) => setTimeout(r, 40));
+      ok("a name left as it was sends nothing", names().length === n0 + 1, String(names().length - n0));
+    } catch (e) {
+      results.push({ name: "grid rename settles (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
     // --- the cover pin: shown at once, put back if refused ---------------

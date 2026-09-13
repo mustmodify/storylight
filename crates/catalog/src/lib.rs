@@ -2371,6 +2371,33 @@ impl Catalog {
             .query_row("SELECT edited_at FROM photos WHERE path=?1", [pathkey::canon(path)], |r| r.get(0))?)
     }
 
+    /// A file that has been recycled leaves its collection (#314), in one
+    /// transaction: out of its pile (a pile it empties goes too), its entry and
+    /// photo row deleted (flag, label, capture time, decode note), and the
+    /// collection's cover cleared if it was this file. Develop edits and history
+    /// keyed by the path are left as they are. A path the catalog does not know is
+    /// not an error.
+    pub fn photo_forget(&self, path: &str) -> Result<()> {
+        let key = pathkey::canon(path);
+        let mut conn = self.writer();
+        let tx = conn.transaction()?;
+        let row: Option<(i64, i64, String)> = tx
+            .query_row("SELECT id, collection_id, filename FROM photos WHERE path=?1", [&key], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+            })
+            .optional()?;
+        let Some((id, coll, filename)) = row else { return Ok(()) };
+        Self::detach_files_tx(&tx, coll, std::slice::from_ref(&filename))?;
+        tx.execute("DELETE FROM entries WHERE child_kind='photo' AND child_id=?1", [id])?;
+        tx.execute("DELETE FROM photos WHERE id=?1", [id])?;
+        tx.execute(
+            "UPDATE collections SET cover_path=NULL WHERE id=?1 AND lower(replace(cover_path, char(92), '/'))=?2",
+            params![coll, key],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
     /// Is there a photo row at `path`? (Undo uses it to refuse to create one.)
     pub fn photo_exists(&self, path: &str) -> Result<bool> {
         Ok(self
@@ -2378,6 +2405,13 @@ impl Catalog {
             .query_row("SELECT 1 FROM photos WHERE path=?1", [pathkey::canon(path)], |r| r.get::<_, i64>(0))
             .optional()?
             .is_some())
+    }
+
+    /// Every KEPT pile of every collection, oldest first: what Home shows. Drafts
+    /// are left out because every scan adds new ones, so the newest piles of the
+    /// catalog are always drafts and would crowd out the ones the user made (#300).
+    pub fn kept_piles_all(&self) -> Result<Vec<ing::GroupingPile>> {
+        self.piles_query_where(None, true)
     }
 
     /// The KEPT piles of one collection (user-curated: named, merged, split,
