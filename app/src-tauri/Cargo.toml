@@ -35,6 +35,10 @@ tokio = { version = "1", features = ["sync", "time"] }
 # Reads the written JPEG's size in mcp.rs frame_render; also builds the test
 # fixtures (the grouping-marker tests write small JPEGs).
 image = "0.25"
+# The global allocator (main.rs, #575), and its options.
+mimalloc = { workspace = true }
+# Pinned with mimalloc (workspace Cargo.toml): main.rs sets an option by its index.
+libmimalloc-sys = { version = "=0.1.49", features = ["extended"] }
 
 [dependencies.windows]
 version = "0.61"

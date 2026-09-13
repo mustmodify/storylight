@@ -134,14 +134,40 @@ cores. Bear this in mind when weighing #548 ("stale mapped decodes hold
 their workers"): with the Phase 2 patch a stale decode lets go within a
 line.
 
+**The current photo is decoded with at most the next one beside it** (#575,
+2026-09-13). A neighbour's decode beside the one the user waits for slows it:
+on the SSD a cold decode took 467 ms alone and 761 ms with two neighbours
+started in the same millisecond (examples/decode_contention.rs, with mimalloc;
+745 and 3826 ms on the Windows heap, which parallel decodes contend in). So
+while the current photo has a decode, queued or running, `State::take` hands
+out only its job and the next photo's (`NEXT_BESIDE_THE_CURRENT`, the photo
+after it in the pile), and when that decode has not started yet, the other
+neighbours already running are stopped and queued again (`State::recompute`);
+they start once the current photo is made or has failed. When the user steps
+onto a neighbour that is already running nothing is stopped (stopping the rest
+made each further arrow wait for them again, 250 to 440 ms an arrow against
+0), and no new neighbour starts until it is made. Measured through the real
+pool and decoder on JW's SSD (`decodes::session_memory`, an ignored test,
+5 runs each): alone, the first open took 604 to 618 ms, the first arrow
+(300 ms later) waited 503 to 574 ms and the second 0; with the next photo
+beside the opened one, the open took 743 to 798 ms, the first arrow 0 and the
+second 182 to 299 ms; at 1 s between arrows every arrow, the second and third
+included, took 0 to 1 ms. The second was chosen: the first arrow is the step
+most often taken after an open (Planner). The photo beside the opened one is
+always the next after it in the pile: a version that followed the direction of
+the last move (the one before, going back) showed no difference on a walk
+back through a pile and was dropped. Before this change the open took 719 to
+1894 ms with all the neighbours beside it.
+
 ### 3.3 Opening a photo
 
 `open_image` becomes: set the position (current = this photo, the pile as
 the sequence) → the list is recomputed → **await the current photo's result**
 from the scheduler (a oneshot per path; a cache hit resolves at once) → the
 render thread's `Msg::Load` as today. The current photo is always entry 0, so
-it is decoded first, by the next free worker, pre-empting nothing but
-cancelling whatever fell off the list. This keeps today's one awaited thing
+it is decoded first, by the next free worker, alone (see above: the
+neighbours running are stopped and wait for it), and whatever fell off the
+list is cancelled. This keeps today's one awaited thing
 in Develop (the picture you clicked) and removes `OPEN_GATE`, `run_gated`,
 `decode_ahead_wait`, `prefetch_decode`, `start_decode_ahead` and the
 `inflight` set. `OPEN_GEN`/`SUPERSEDED` stay: an open overtaken before its

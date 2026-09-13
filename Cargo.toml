@@ -5,6 +5,13 @@ default-members = ["crates/pipeline", "crates/cli", "crates/ingest", "crates/lib
 
 [workspace.dependencies]
 anyhow = "1"
+# The global allocator of the binaries that decode raws (the app, slcli):
+# parallel rawler decodes contend in the Windows heap (#575,
+# docs/DECISIONS-TO-REVIEW.md).
+# Pinned: app/src-tauri/src/main.rs names one of its options by number
+# (`MI_OPTION_ARENA_PURGE_MULT`), an index into the libmimalloc-sys 0.1.49 enum,
+# which another version may renumber. Change both together.
+mimalloc = { version = "=0.1.52", default-features = false }
 
 [profile.dev]
 opt-level = 1

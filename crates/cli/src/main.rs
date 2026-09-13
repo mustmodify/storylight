@@ -7,6 +7,10 @@ use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+// Parallel raw decodes contend in the Windows heap (#575, docs/DECISIONS-TO-REVIEW.md).
+#[global_allocator]
+static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 use ab_glyph::{FontVec, PxScale};
 use anyhow::{Context, Result};
 use chrono::NaiveDateTime;

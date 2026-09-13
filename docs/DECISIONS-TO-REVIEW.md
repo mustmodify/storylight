@@ -13,6 +13,64 @@ This is a queue, not a log.
 
 ## Decided by a session, for JW to review
 
+- **The app and slcli allocate through mimalloc, not the Windows heap** (Dev-3,
+  2026-09-12, #575; decided by the Planner). Why: rawler's CR3 decoder makes
+  a separate ~16 KB allocation for every decoded line, from several threads at
+  once, and parallel decodes in one process wait on each other in the Windows
+  heap. Measured on JW's machine with his CR3s
+  (`crates/pipeline/examples/decode_contention.rs`, warm, ms per decode): one
+  alone 623 on the Windows heap, 448 on mimalloc; three at once 3853 against
+  1799; the same three in three separate processes ~1000 each, which is how the
+  heap was found to be the cause (each process has its own). On the SSD
+  (E:, JW's library, files not read since boot; 5 opens, median ms, one
+  photo alone / the same with two neighbours decoding at the same instant):
+  Windows heap 745 / 3826, mimalloc 467 / 761. Through the real pool and
+  decoder (`decodes::session_memory`: open, 10 arrows, leave Develop, come
+  back), the first open took 3968 ms on the Windows heap and 719–1894 ms
+  (median 895) on mimalloc, the re-entry 3513 against 697–723.
+
+  **Memory, and the one setting it needed.** mimalloc keeps freed memory until
+  the program allocates again: with its defaults the app held 1.2 GB after
+  leaving Develop (Windows heap: 0.1 GB). `configure_allocator` sets
+  `arena_purge_mult` to 0 at startup so memory goes back as it is freed. Private
+  bytes, MB, over a session: peak 1485 on the Windows heap (2 runs: 1467,
+  1485), mimalloc with the setting 1712–1902 (3 runs; 2046 without it);
+  after leaving Develop (1 s and 5 s the same) 101–104 against 208–212.
+  So mimalloc runs about 250–400 MB higher at the peak, because the decodes
+  finish ahead of the arrows instead of during them (all ten arrows opened in
+  under 2 ms), and about 100 MB higher at rest. The wanted list's budget (40% of
+  available memory, 7.4 GB here) is unaffected. Reverse: delete the
+  `#[global_allocator]` lines in `app/src-tauri/src/main.rs` and
+  `crates/cli/src/main.rs`, `configure_allocator` and its call in `main`, the
+  `mimalloc` and `libmimalloc-sys` dependencies, and the `allocator_tests`
+  (`the_app_allocates_through_mimalloc` fails once the app no longer allocates
+  through it).
+
+- **The photo being opened decodes with at most the next photo beside it; the
+  other neighbours start when it is made** (Dev-3, 2026-09-13, #575; decided by
+  the Planner). Why: with mimalloc a cold decode is 467 ms alone and 761 ms with
+  two neighbours beside it (SSD, median of 5). Through the real pool and decoder
+  on the SSD (5 runs each), opened alone: open 604–618 ms, first arrow 503–574 ms
+  (300 ms after the open), second 0. Opened with the next photo beside it
+  (chosen): open 743–798 ms, first arrow 0, second 182–299 ms, re-entering
+  Develop 514–550 ms (431–466 alone). Before the change: open 719–1894 ms with
+  all the neighbours beside it. For JW to judge: the open is about 150 ms slower
+  than alone, and the second arrow waits a fraction of a second where the first
+  does not. A first attempt also stopped the running neighbours whenever the
+  user stepped onto one of them: every later arrow then waited 250 to 440 ms, so
+  that happens only for a photo whose decode has not started (a jump). At 1 s
+  between arrows, not 300 ms (5 runs, ten arrows each, SSD): open 691–738 ms,
+  every arrow 0–1 ms, including the second and third; re-entering Develop
+  502–526 ms. So the second arrow only waits for someone who arrows faster than
+  about 3 a second. The photo beside the opened one is always the next after it
+  in the pile; going back, the first step back after an open waits as the first
+  arrow did before (a version that followed the direction of travel was tried
+  and measured no better on a walk back, so it was dropped). Reverse:
+  set `NEXT_BESIDE_THE_CURRENT` to 0 for the open alone (the tests built with
+  `harness` then pass as they are), or delete `State::current_pending`, its use
+  in `State::take`, and the stop step at the end of `State::recompute`
+  (`app/src-tauri/src/decodes.rs`) to go back to everything beside the open.
+
 - **`ingest_relink` runs off the window thread** (audit-fixer session,
   2026-08-30). It was on the synchronous list for "catalog write, order
   matters", but it now looks up the event's card (a probe of every lettered

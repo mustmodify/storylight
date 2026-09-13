@@ -23,3 +23,5 @@ chrono = "0.4"
 rusqlite = { version = "0.32", features = ["bundled"] }
 storylight-ingest = { path = "../ingest" }
 storylight-pipeline = { path = "../pipeline" }
+# The global allocator (main.rs, #575).
+mimalloc = { workspace = true }

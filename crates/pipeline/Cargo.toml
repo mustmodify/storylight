@@ -13,6 +13,12 @@ rawler = "0.8"
 raw-window-handle = "0.6"
 # JPEG/PNG/TIFF decode for the non-raw develop path.
 image = "0.25"
+# Only for examples/decode_contention.rs, to compare the allocators (#575).
+mimalloc = { workspace = true, optional = true }
+
+[features]
+# decode_contention allocates through mimalloc instead of the Windows heap.
+mimalloc-example = ["dep:mimalloc"]
 
 # Windows-only: lower a background chore thread's OS priority (the DCP index
 # warm-up) so it never out-competes an interactive open. Same 0.61 the rest of
