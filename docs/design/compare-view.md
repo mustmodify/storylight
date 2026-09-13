@@ -1,6 +1,6 @@
 # Winnow: choosing the best frames of a stack side by side
 
-**Status: DRAFT, NOT READY TO BUILD (JW items 126 and 127 open).** v0.9 (2026-09-12; answered: all frames side by side (124), pages of 8 and a second pass over the picks, a toggle remembered per stack (125), the name **Winnow** with `/winnow` and `/survey` as an alias (128); open: 126 pass 2, 127 the key; stacks are near-duplicates, JW, so the matching point is a small registration), planner. JW's
+**Status: DRAFT, NOT READY TO BUILD (JW item 127 open).** v1.0 (2026-09-13: 126 answered, pass 2 un-picks; 2026-09-12; answered: all frames side by side (124), pages of 8 and a second pass over the picks, a toggle remembered per stack (125), the name **Winnow** with `/winnow` and `/survey` as an alias (128); open: 126 pass 2, 127 the key; stacks are near-duplicates, JW, so the matching point is a small registration), planner. JW's
 requirement, open questions in §6 (asked one at a time). Not ready to build
 until they are answered.
 
@@ -111,11 +111,10 @@ ones, to get best-of-the-best."
   and offered automatically when the user leaves the last page): the view
   shows only this stack's picks, paged the same way, so the best of each
   page meet. Repeat while there are more than 8 picks.
-- What marks "best of the best" in pass 2 is JW's call (§6); the plan's
-  recommendation is that pass 2 needs no new mark: un-picking (U) or
-  rejecting (X) a pick sends it back, and whatever is still picked at the
-  end is the result, the same flags Lightroom and the XMP sidecars already
-  carry.
+- **Pass 2 needs no new mark** (JW, item 126, 2026-09-13: "yes, option to
+  un-pick"): un-picking (U) or rejecting (X) a pick sends it back, and
+  whatever is still picked at the end is the result, the same flags
+  Lightroom and the XMP sidecars already carry.
 
 ### 3.3 Press and hold to zoom all
 
@@ -195,4 +194,4 @@ different orientation without a face shows the centre and the note.
 4. (127) Names: Winnow, `/winnow` and the `/survey` alias are settled (128).
    Left: the
    key (rec N), "page", the pass-2 button's label.
-5. (126) Pass 2: un-pick to send back, the survivors are the result (rec), or a separate mark such as a star rating? the mode's name ("Compare"?) and its key.
+5. (126, answered) Pass 2: un-pick or reject to send a pick back; the survivors are the result. No new mark.
