@@ -1,6 +1,6 @@
 # Compare: choosing the best frames of a stack side by side
 
-**Status:** v0.7 draft (2026-09-12; Survey remembered per stack and forgotten like other remembered UI state, JW; named Survey, with /survey and a key, and a remembered toggle, JW; pages of 8 and a second pass over the picks, JW; 124 answered: Survey; JW's Lightroom Survey screenshot for the layout; stacks are near-duplicates, JW, so the matching point is a small registration), planner. JW's
+**Status:** v0.8 draft (2026-09-12; answered: all frames side by side (124), pages of 8 and a second pass over the picks, a toggle remembered per stack (125), a command and a key; the name is open again (128), so "the view" stands in; stacks are near-duplicates, JW, so the matching point is a small registration), planner. JW's
 requirement, open questions in §6 (asked one at a time). Not ready to build
 until they are answered.
 
@@ -45,16 +45,19 @@ go and they all zoom back out.
 
 ### 3.1 Entering and leaving
 
-The view is called **Survey** (JW, 2026-09-12: "also /survey and a hotkey
-for that view"). Three ways in, one state:
-- a **Survey** toggle in the drawer header;
-- the command **`/survey`** in the palette (#528). It is a view command, like
-  `/search`, so it takes no target: in an open stack it toggles Survey over
+**The view's name is open** (item 128). JW first called it Survey, then:
+"Survey is actually a terrible name for this... that's Lightroom's word."
+Until he picks, this plan says "the view" and `/<name>`; no code or UI text
+uses "survey". He asked for a command and a key (2026-09-12: "also /survey
+and a hotkey for that view"). Three ways in, one state:
+- a toggle in the drawer header;
+- the command **`/<name>`** in the palette (#528). It is a view command, like
+  `/search`, so it takes no target: in an open stack it toggles the view over
   the stack, or over the selected frames when two or more are selected. The
   registry id and the palette word follow commands-and-ops.md and
-  command-palette.md (the word table maps `survey` to it);
+  command-palette.md (the word table maps the name to it);
 - a **key**, bound through KEYMAP and the registry like the others, so it
-  can be rebound in Settings. Recommendation **N**, Lightroom's Survey key;
+  can be rebound in Settings. Recommendation **N** (Lightroom's key for its similar view);
   free in KEYMAP today (`ui/library.js` ~:215). The key is JW's to confirm.
 The same toggle, key or Esc returns to the grid. **The toggle is remembered per stack**
 (JW, item 125: "toggle remembered locally", then "yes each stack remembers its
@@ -65,7 +68,7 @@ Until #524 is built: localStorage keyed by the stack's stable id (as the
 drawer height is today, `LOUPE_H_KEY:<pileId>`, ui/library.js ~:1858), each
 entry with its last-used time, entries unused for 60 days dropped when the
 drawer opens; a missing or unreadable entry means "grid". When #524 lands,
-Survey moves onto its store and rules.
+the view moves onto its store and rules.
 
 ### 3.2 Layout
 
@@ -76,10 +79,10 @@ Falls in two rows of five, filling the whole centre area, thin gaps, no
 captions). So: pick the rows x columns that make the frames largest for this
 count and their aspect ratios; frames of one orientation get equal cells;
 mixed landscape and portrait frames share a row height and keep their own
-aspect. Survey takes the drawer's full height (the drawer's "full" state). Each frame shows its flag, rating and the trophy. The
+aspect. The view takes the drawer's full height (the drawer's "full" state). Each frame shows its flag, rating and the trophy. The
 current-image cursor and P / X / U work exactly as in the grid; X dims a
 rejected frame in place rather than removing it, so the layout does not jump.
-**Survey, not 2-up** (JW, item 124: "it's the 'survey' view that I'm thinking
+**All frames, not 2-up** (JW, item 124: "it's the 'survey' view that I'm thinking
 of"): every frame of the stack, or the selected ones when two or more are
 selected.
 
@@ -102,7 +105,7 @@ ones, to get best-of-the-best."
   page edges.
 - **Pass 1** is ordinary flagging: P / X / U on each page.
 - **Pass 2** starts when the last page is done (a button "Compare the picks",
-  and offered automatically when the user leaves the last page): Survey
+  and offered automatically when the user leaves the last page): the view
   shows only this stack's picks, paged the same way, so the best of each
   page meet. Repeat while there are more than 8 picks.
 - What marks "best of the best" in pass 2 is JW's call (§6); the plan's
@@ -169,13 +172,14 @@ different orientation without a face shows the centre and the note.
 
 ## 6. Questions for JW (one at a time, numbered by the Code Reviewer)
 
-1. (124, answered) Survey: all frames side by side, not Lightroom's 2-up
+1. (124, answered) All frames side by side, not Lightroom's 2-up
    Compare.
 2. (125, answered) A toggle, remembered per stack, forgotten like other
    remembered UI state (#524). Compare always when a stack opens, a toggle, or remembered per stack?
 3. (settled by the planner, technical, not asked) Matching point:
    face-first when the held point is on a face, else the shift registration,
    as in §3.3.
-4. (127) Names: "Survey" and `/survey` are JW's (2026-09-12). Left: the
+4. (127) Names: the view's name and its command are item 128 (JW reopened
+   "Survey"). Left after that: the
    key (rec N), "page", the pass-2 button's label.
 5. (126) Pass 2: un-pick to send back, the survivors are the result (rec), or a separate mark such as a star rating? the mode's name ("Compare"?) and its key.
