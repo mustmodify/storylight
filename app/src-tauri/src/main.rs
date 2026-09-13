@@ -274,6 +274,8 @@ const WM_MOUSEMOVE: u32 = 0x0200;
 const WM_LBUTTONDOWN: u32 = 0x0201;
 const WM_LBUTTONUP: u32 = 0x0202;
 const WM_LBUTTONDBLCLK: u32 = 0x0203;
+const WM_CANCELMODE: u32 = 0x001F;
+const WM_CAPTURECHANGED: u32 = 0x0215;
 const WM_SETCURSOR: u32 = 0x0020;
 const WM_SIZE: u32 = 0x0005;
 const HTCLIENT: u16 = 1;
@@ -328,7 +330,7 @@ fn set_viewport_cursor(kind: String) {
 /// does not own).
 #[derive(Clone, Serialize)]
 struct ViewportPointer {
-    kind: &'static str, // "down" | "dblclick" | "move" | "hover" | "up"
+    kind: &'static str, // "down" | "dblclick" | "move" | "hover" | "up" | "cancel"
     x: i32,
     y: i32,
     w: i32,
@@ -410,10 +412,16 @@ extern "system" fn viewport_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
             }
             return LRESULT(1);
         }
+        // "up" first: releasing capture sends WM_CAPTURECHANGED at once, and its
+        // "cancel" must find the drag already finished.
         WM_LBUTTONUP => {
-            let _ = unsafe { ReleaseCapture() };
             emit_pointer(hwnd, "up", lp, wp);
+            let _ = unsafe { ReleaseCapture() };
         }
+        // Capture taken away mid-drag (Alt+Tab, a system dialog) sends no button-up:
+        // tell the UI to end the drag where it stands, or the crop is never saved
+        // and a zoom pan sticks (#357). After a normal "up" it is a no-op there.
+        WM_CAPTURECHANGED | WM_CANCELMODE => emit_pointer(hwnd, "cancel", LPARAM(0), WPARAM(0)),
         // The render thread posts this window's moves, so they land after it
         // drew at the new size, and the compositor showed that frame stretched
         // to the old one. Now the window has its size: draw once more.

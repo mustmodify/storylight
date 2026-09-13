@@ -611,6 +611,60 @@
     }
   });
 
+  // --- a crop drag that never gets its "up" (#357) ------------------------------
+  // Mouse capture lost mid-drag (Alt+Tab, a system dialog), or R/Esc closing the tool
+  // mid-drag: the crop on screen must still be kept (an undo entry and a save), and
+  // a zoom pan must not stay stuck.
+  section("a crop drag cut short", () => {
+    const wasActive = views.develop.classList.contains("active");
+    views.develop.classList.add("active");
+    const saved = { path: currentDevelopPath, loaded: developEditLoaded };
+    const ptr = (kind, x, y) => window.__SL_EMIT("viewport://pointer", { kind, x, y, w: 1500, h: 1000, buttons: 0 });
+    try {
+      currentDevelopPath = "E:/x/cut-short.cr3";
+      developEditLoaded = true;
+      applyDevelop(null);
+      noteProfile({ profile: "Camera", profiles: [], display_aspect: 1.5, full_width: 6000, full_height: 4000, edit: null });
+      developEditLoaded = true;
+      const dragged = () => {
+        applyDevelop({ crop_left: 0.5, crop_top: 0.5 }); // a small rect, so the press starts a new one
+        setCropTool(true);
+        gestureBefore = null;
+        ptr("down", 300, 250);
+        ptr("move", 900, 700);
+        return cropDrag != null && developState.crop_left > 0;
+      };
+      ok("(a crop is being dragged)", dragged());
+      ptr("cancel", 0, 0);
+      ok("capture lost mid-drag: the drag ends and its crop gets an undo entry", cropDrag === null && gestureBefore !== null && developState.crop_left > 0,
+        `${cropDrag} ${gestureBefore} ${developState.crop_left}`);
+
+      applyDevelop(null);
+      ok("(another crop is being dragged)", dragged());
+      setCropTool(false);
+      ok("R/Esc mid-drag: the drag ends and its crop gets an undo entry", cropDrag === null && gestureBefore !== null && developState.crop_left > 0,
+        `${cropDrag} ${gestureBefore} ${developState.crop_left}`);
+
+      // A zoom pan is not left stuck either.
+      setCropTool(false);
+      ptr("dblclick", 750, 500);
+      ptr("down", 750, 500);
+      ok("(a zoom pan is under way)", zoomPan != null);
+      ptr("cancel", 0, 0);
+      ok("capture lost mid-pan: the pan ends", zoomPan === null);
+    } finally {
+      resetZoom(false);
+      applyDevelop(null);
+      cropDrag = null;
+      zoomPan = null;
+      gestureBefore = null;
+      cropToolOn = false;
+      currentDevelopPath = saved.path;
+      developEditLoaded = saved.loaded;
+      if (!wasActive) views.develop.classList.remove("active");
+    }
+  });
+
   // --- zoom trail ---------------------------------------------------------
   // Driven through the same `viewport://pointer` events the native window
   // forwards, on a 1500×1000 viewport. Pane layout and hit-testing are pure

@@ -523,6 +523,9 @@ function resetGeometry() {
 }
 
 async function setCropTool(on) {
+  // Closing the tool mid-drag (R, Esc) keeps the crop on screen: the "up" that
+  // would have committed it is dropped once the tool is off (#357).
+  if (!on) finishCropDrag();
   // The crop tool shows the whole image to drag on, so it starts from no zoom.
   if (on) resetZoom();
   cropToolOn = on;
@@ -774,12 +777,20 @@ function onViewportPointer(e) {
     pushDevelop();
   } else if (e.kind === "up" && cropDrag) {
     cropDragUpdate(p);
-    // One undo entry per drag, like a slider.
-    commitUndoSnapshot(cropDrag.before);
-    cropDrag = null;
-    pushDevelop();
-    saveDevelop();
+    finishCropDrag();
+  } else if (e.kind === "cancel") {
+    finishCropDrag(); // capture lost mid-drag: keep what is on screen
   }
+}
+
+/// End the crop drag in progress, if any, keeping the rectangle as it stands: one
+/// undo entry per drag, like a slider, and a save.
+function finishCropDrag() {
+  if (!cropDrag) return;
+  commitUndoSnapshot(cropDrag.before);
+  cropDrag = null;
+  pushDevelop();
+  saveDevelop();
 }
 
 // ---- zoom trail: the easel and its context ---------------------------------
@@ -1063,8 +1074,8 @@ function onZoomPointer(e) {
     zoomWindow(zoomCentres.length);
     zoomFollowParents();
     sendZoomPanes();
-  } else if (e.kind === "up") {
-    zoomPan = null;
+  } else if (e.kind === "up" || e.kind === "cancel") {
+    zoomPan = null; // "cancel": capture lost mid-pan, no "up" will come (#357)
   }
 }
 
