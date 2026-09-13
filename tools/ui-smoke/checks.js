@@ -1497,6 +1497,63 @@
     }
 
 
+    // --- #45 Phase B: what is on screen goes to the work queue ----------------
+    // The tiles on screen are observed and published once per quiet debounce;
+    // scrolling sends at most one message per 150 ms, and nothing is repainted.
+    try {
+      showView("library");
+      const body = document.getElementById("library-body");
+      const saved = { html: body.innerHTML, groupings, coll: openCollection, keys: new Set(visibleKeys), last: lastOpenStack, open: openStackFrames };
+      try {
+        const mk = (key, names) => ({ key, count: names.length, seed: 1, frames: names.map((n) => ({ filename: `${n}.cr3`, path: `E:/x/${n}.cr3` })) });
+        const g1 = mk("v1", ["a", "b"]);
+        const g2 = mk("v2", ["c"]);
+        const g3 = mk("v3", ["d"]);
+        openCollection = { path: "E:/x", name: "x" };
+        groupings = [g1, g2, g3];
+        openStackFrames = [];
+        body.innerHTML = groupingCardHtml(g1) + groupingCardHtml(g2) + groupingCardHtml(g3);
+        const cardsBefore = [...body.querySelectorAll(".grouping")];
+        const firstChildren = cardsBefore.map((c) => c.firstElementChild);
+        const n0 = window.__SL_CALLS.length;
+        const sentNow = () =>
+          window.__SL_CALLS.slice(n0).filter((c) => c.cmd === "bus_publish" && c.args.topic === "attention/set").map((c) => c.args.payload);
+        lastOpenStack = "";
+        // A scroll: the observer reports many changes inside one debounce.
+        visibleKeys.clear();
+        for (const k of ["v1", "v2", "v1", "v3"]) {
+          visibleKeys.add(k);
+          scheduleAttention();
+        }
+        visibleKeys.delete("v3");
+        scheduleAttention();
+        await wait(ATTENTION_DEBOUNCE_MS - 100);
+        ok("nothing is sent before the debounce has passed", sentNow().length === 0, JSON.stringify(sentNow()));
+        await wait(250);
+        const msgs = sentNow();
+        ok("a burst of scroll changes sends one message", msgs.length === 1, JSON.stringify(msgs));
+        ok("...with the collection and the visible stacks' frames, in tile order",
+          msgs.length === 1 && msgs[0].collection === "E:/x" && JSON.stringify(msgs[0].visible) === '["E:/x/a.cr3","E:/x/b.cr3","E:/x/c.cr3"]',
+          JSON.stringify(msgs));
+        const cardsAfter = [...body.querySelectorAll(".grouping")];
+        ok("...and the page is untouched (the same cards, none rebuilt)",
+          cardsAfter.length === cardsBefore.length && cardsAfter.every((c, i) => c === cardsBefore[i] && c.firstElementChild === firstChildren[i]));
+        scheduleAttention();
+        await wait(250);
+        ok("a change that changes nothing sends nothing", sentNow().length === 1, String(sentNow().length));
+      } finally {
+        body.innerHTML = saved.html;
+        groupings = saved.groupings;
+        openCollection = saved.coll;
+        openStackFrames = saved.open;
+        visibleKeys.clear();
+        saved.keys.forEach((k) => visibleKeys.add(k));
+        lastOpenStack = saved.last;
+      }
+    } catch (e) {
+      ok("the visible-stacks attention check ran", false, String((e && e.stack) || e));
+    }
+
     // --- the dev tab (#490) ---------------------------------------------------
     try {
       const calls = (cmd) => window.__SL_CALLS.filter((c) => c.cmd === cmd);

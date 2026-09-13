@@ -504,6 +504,8 @@ async function showLibrary() {
 async function renderLibraryRoot() {
   setWindowTitle("Library");
   openCollection = null;
+  visibleKeys.clear();
+  publishOpenStack(null); // no collection now: nothing is held behind another
   // After the clear, not before: this records "the root", and going up is an
   // explicit choice that should survive a restart like any other.
   rememberLocation();
@@ -1772,6 +1774,7 @@ function renderCollection(keepLoupe = false) {
   paintQualityBadges();
   paintGridFlags();
   applyFlagFilter();
+  observeVisibleStacks();
 }
 
 // Selection lives within the currently open grouping's frame grid.
@@ -2134,20 +2137,62 @@ function paintFrameSelection(panel) {
 // crumb returns. The loupe lives inside #view-library, so a hop to Develop and
 // back simply re-renders the collection beneath it.
 
-/// Say which stack is open (its frames' paths), or that none is: the backend
-/// measures those frames first (#45 Phase B, the Open lane). Send and forget; the
-/// next message supersedes this one. `screen: "library"` with no `current` asks
-/// the decode list for nothing, as the grid always has.
-function publishOpenStack(frames) {
+/// Say where the user is, for the work queue (#45 Phase B): the collection, the
+/// open stack's frames (measured first), and the frames of the stacks on screen
+/// (measured next, in tile order). Everything of a collection the user has left
+/// waits behind this one. Send and forget; the next message supersedes this one.
+/// `screen: "library"` with no `current` asks the decode list for nothing, as the
+/// grid always has. Only publishes; it never touches the page.
+function publishLibraryAttention() {
   // Develop says its own position; a stale "library" message must not replace it.
   if (typeof views !== "undefined" && views.library && !views.library.classList.contains("active")) return;
-  const open = (frames || []).map((f) => f.path).filter(Boolean);
-  const key = open.join("|");
+  const paths = (frames) => (frames || []).map((f) => f.path).filter(Boolean);
+  const open = paths(openStackFrames);
+  const visible = groupings.filter((g) => visibleKeys.has(g.key)).flatMap((g) => paths(g.frames));
+  const collection = openCollection ? openCollection.path : null;
+  const key = JSON.stringify([collection, open, visible]);
   if (key === lastOpenStack) return; // nothing new to say
   lastOpenStack = key;
-  Bus.publish("attention/set", { screen: "library", current: null, sequence: [], index: null, open });
+  Bus.publish("attention/set", { screen: "library", current: null, sequence: [], index: null, collection, open, visible });
 }
 let lastOpenStack = "";
+let openStackFrames = [];
+
+/// The open stack changed (opened, closed, or the collection left): say so at once.
+function publishOpenStack(frames) {
+  openStackFrames = frames || [];
+  publishLibraryAttention();
+}
+
+// The stacks on screen: an observer over the grid's tiles keeps their keys, and
+// one message per quiet 150 ms says which frames they hold. It only observes and
+// publishes: no repaint, no reflow.
+const ATTENTION_DEBOUNCE_MS = 150;
+let visibleObserver = null;
+let attentionTimer = null;
+const visibleKeys = new Set();
+
+function observeVisibleStacks() {
+  if (visibleObserver) visibleObserver.disconnect();
+  visibleObserver = null;
+  visibleKeys.clear();
+  if (typeof IntersectionObserver === "undefined") return;
+  visibleObserver = new IntersectionObserver((entries) => {
+    for (const e of entries) {
+      const k = e.target.dataset.key;
+      if (!k) continue;
+      if (e.isIntersecting) visibleKeys.add(k);
+      else visibleKeys.delete(k);
+    }
+    scheduleAttention();
+  });
+  document.querySelectorAll("#library-body .grouping").forEach((el) => visibleObserver.observe(el));
+}
+
+function scheduleAttention() {
+  clearTimeout(attentionTimer);
+  attentionTimer = setTimeout(publishLibraryAttention, ATTENTION_DEBOUNCE_MS);
+}
 
 function removeLoupe() {
   document.querySelectorAll(".stack-loupe").forEach((l) => l.remove());

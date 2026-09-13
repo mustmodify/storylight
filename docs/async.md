@@ -126,8 +126,9 @@ queues one job per photo on `storylight_library::work::WorkQueue` and returns th
 task id; `Workers` (lowest OS priority, `default_workers()`: half the cores
 less one, at least two) serve the best lane first: `Action`, `Open` (the open stack's
 frames and the Develop photo, from `attention/set`'s `open` field and its
-Develop position), `Visible`, `Collection`, `Background` (B4 uses the last
-three; the quality and stats passes use `Collection`, the post-import
+Develop position), `Visible` (the frames of the stacks on screen, in tile
+order), `Collection`, `Background` (also every collection the user has left:
+its jobs continue but behind the open collection's, #224; the quality and stats passes use `Collection`, the post-import
 analysis `Background`). Each finished pile is published
 as `quality/ranked {collection, frames}` (a frame in no pile alone), then
 `{collection, done: true}`; the UI merges and repaints that pile's card
@@ -331,8 +332,10 @@ pause pipe was a stopgap for.
   `health/sample` and `bus/warning`. `quality/ranked` carries the scores a pile at a
   time (`{collection, frames}`), then `{collection, done: true}` (B2, below).
   `attention/set` goes the other way: the UI's
-  broadcast of where it is, for the wanted list's decodes and, with its `open`
-  field, for the work queue; no reply; the latest supersedes. **Still direct Tauri commands, not requests:** the grouping scan
+  broadcast of where it is, for the wanted list's decodes and, with its
+  `collection`, `open` and `visible` fields, for the work queue (a debounced
+  IntersectionObserver over the grid's tiles publishes `visible`, 150 ms); no
+  reply; the latest supersedes. **Still direct Tauri commands, not requests:** the grouping scan
   (`library_scan_progress` carries its progress), `library_recycle_file`,
   `ingest_import` and `library_add_collection`; they
   announce afterwards. (The `develop_save` live save is the `develop.edit.set`

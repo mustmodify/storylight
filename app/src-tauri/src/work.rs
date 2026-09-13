@@ -14,7 +14,7 @@
 //! one job per photo and returns; the quality pass publishes each finished pile as
 //! a `quality/ranked` message with its frames, and `done` says the pass is over.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::Instant;
@@ -53,7 +53,7 @@ fn runtime() -> &'static Runtime {
         let q = queue.clone();
         let attention = storylight_bus::bus().subscribe(Filter::exact(ATTENTION), move |m| {
             if set_focus(&m.payload) {
-                q.reprioritise(|j| (lane_for(&j.photo, base_lane(&j.collection)), j.order));
+                q.reprioritise(|j| rank(&j.photo, &j.collection, base_lane(&j.collection), j.order));
             }
         });
         Runtime { queue, _workers: workers, _attention: attention }
@@ -99,39 +99,65 @@ pub fn on_health(band: Band) {
 
 // ------------------------------------------------------------------ attention
 
-/// The photos the user is on: the open stack's frames, or the Develop photo.
-#[derive(Default)]
+/// What the user is on, from `attention/set`: the open stack's frames (or the
+/// Develop photo), the frames of the stacks on screen in tile order, and the
+/// collection they are in.
+#[derive(Default, PartialEq)]
 struct Focus {
     open: HashSet<String>,
+    /// Frame -> its place on screen (tile order, top-left first).
+    visible: HashMap<String, u64>,
+    collection: Option<String>,
 }
 
 static FOCUS: Mutex<Option<Focus>> = Mutex::new(None);
 
 /// Take the focus from an `attention/set` payload. `open` (a list of paths) names
-/// the open stack; a Develop message names its photo; a message with neither
-/// clears it. Returns whether it changed.
+/// the open stack, `visible` the frames of the stacks on screen, `collection` the
+/// collection being looked at; a Develop message names its photo and leaves the
+/// collection as it was; a message for the home screen clears the collection. A
+/// message with none of these clears the open stack. Returns whether it changed.
 fn set_focus(payload: &serde_json::Value) -> bool {
-    let paths = |a: &serde_json::Value| -> HashSet<String> {
+    let list = |a: &serde_json::Value| -> Vec<String> {
         a.as_array().map(|v| v.iter().filter_map(|p| p.as_str()).map(canon).collect()).unwrap_or_default()
     };
-    let open = match (payload.get("open"), payload.get("screen").and_then(|s| s.as_str()), payload.get("current").and_then(|c| c.as_str())) {
-        (Some(list), _, _) => paths(list),
+    let screen = payload.get("screen").and_then(|s| s.as_str());
+    let open: HashSet<String> = match (payload.get("open"), screen, payload.get("current").and_then(|c| c.as_str())) {
+        (Some(l), _, _) => list(l).into_iter().collect(),
         (None, Some("develop"), Some(current)) => HashSet::from([canon(current)]),
         _ => HashSet::new(),
     };
+    let visible: HashMap<String, u64> = payload.get("visible").map(|l| list(l)).unwrap_or_default().into_iter().zip(0u64..).collect();
     let mut focus = lock(&FOCUS);
-    let changed = focus.as_ref().map_or(true, |f| f.open != open);
-    *focus = Some(Focus { open });
+    let collection = match payload.get("collection") {
+        Some(c) => c.as_str().map(canon),
+        None if screen == Some("home") => None,
+        None => focus.as_ref().and_then(|f| f.collection.clone()),
+    };
+    let next = Focus { open, visible, collection };
+    let changed = focus.as_ref().map_or(true, |f| *f != next);
+    *focus = Some(next);
     changed
 }
 
-/// Which lane a photo's job is in now: `Open` when the user is on it, else the
-/// lane its pass starts in (`base`).
-fn lane_for(photo: &str, base: Lane) -> Lane {
+/// Where a photo's job stands now: `Open` when the user is on it; `Visible` (in
+/// tile order) when its stack is on screen; `Background` when it belongs to a
+/// collection the user has left (it continues, never cancelled, but behind
+/// everything of the collection being looked at); else the lane its pass starts
+/// in (`base`) in the order it was queued (`order`).
+fn rank(photo: &str, collection: &str, base: Lane, order: u64) -> (Lane, u64) {
     let focus = lock(&FOCUS);
-    match focus.as_ref() {
-        Some(f) if f.open.contains(&canon(photo)) => Lane::Open,
-        _ => base,
+    let Some(f) = focus.as_ref() else { return (base, order) };
+    let key = canon(photo);
+    if f.open.contains(&key) {
+        return (Lane::Open, order);
+    }
+    if let Some(&place) = f.visible.get(&key) {
+        return (Lane::Visible, place);
+    }
+    match &f.collection {
+        Some(c) if *c != canon(collection) => (Lane::Background, order),
+        _ => (base, order),
     }
 }
 
@@ -244,7 +270,8 @@ fn launch(queue: &WorkQueue, run: Arc<dyn Run>, files: &[PathBuf]) -> u64 {
     let base = run.lane();
     for (i, p) in files.iter().enumerate() {
         let photo = p.to_string_lossy().into_owned();
-        queue.push(Job { lane: lane_for(&photo, base), photo, collection: run.collection().to_string(), want, order: i as u64 });
+        let (lane, order) = rank(&photo, run.collection(), base, i as u64);
+        queue.push(Job { lane, photo, collection: run.collection().to_string(), want, order });
     }
     run.task()
 }
@@ -548,18 +575,56 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    /// #45 B2: the open stack's frames, or the Develop photo, go to the Open lane;
-    /// a message naming neither clears it.
+    /// The tests that set the process-wide focus take this, so they don't see each
+    /// other's.
+    static FOCUS_TEST: Mutex<()> = Mutex::new(());
+
+    /// #45 B2/B4: the open stack's frames, or the Develop photo, go to the Open lane;
+    /// the frames of stacks on screen to Visible in tile order; a collection the
+    /// user has left to Background; a message naming none of them clears the open
+    /// stack and the visible ones.
     #[test]
-    fn attention_names_the_open_stack_or_the_develop_photo() {
-        assert!(set_focus(&json!({ "screen": "library", "current": null, "open": ["C:/a/1.cr3", "C:/a/2.cr3"] })));
-        assert_eq!(lane_for("C:/a/1.cr3", Lane::Collection), Lane::Open);
-        assert_eq!(lane_for("C:/a/3.cr3", Lane::Collection), Lane::Collection);
-        assert!(!set_focus(&json!({ "screen": "library", "open": ["C:/a/2.cr3", "C:/a/1.cr3"] })), "the same frames again changes nothing");
+    fn attention_names_the_open_stack_the_visible_ones_and_the_collection() {
+        let _own = lock(&FOCUS_TEST);
+        let lane = |photo: &str, coll: &str| rank(photo, coll, Lane::Collection, 7);
+        assert!(set_focus(&json!({ "screen": "library", "current": null, "collection": "C:/a", "open": ["C:/a/1.cr3", "C:/a/2.cr3"], "visible": ["C:/a/5.cr3", "C:/a/4.cr3", "C:/a/1.cr3"] })));
+        assert_eq!(lane("C:/a/1.cr3", "C:/a"), (Lane::Open, 7), "open beats visible");
+        assert_eq!(lane("C:/a/5.cr3", "C:/a"), (Lane::Visible, 0), "visible, first on screen first");
+        assert_eq!(lane("C:/a/4.cr3", "C:/a"), (Lane::Visible, 1));
+        assert_eq!(lane("C:/a/3.cr3", "C:/a"), (Lane::Collection, 7), "the rest of the open collection");
+        assert_eq!(lane("C:/b/9.cr3", "C:/b"), (Lane::Background, 7), "another collection is behind it");
+        assert!(!set_focus(&json!({ "screen": "library", "collection": "C:/a", "open": ["C:/a/2.cr3", "C:/a/1.cr3"], "visible": ["C:/a/5.cr3", "C:/a/4.cr3", "C:/a/1.cr3"] })), "the same frames again changes nothing");
+        // Develop names its photo and leaves the collection alone.
         assert!(set_focus(&json!({ "screen": "develop", "current": "C:/a/3.cr3", "sequence": ["C:/a/3.cr3"], "index": 0 })));
-        assert_eq!((lane_for("C:/a/3.cr3", Lane::Collection), lane_for("C:/a/1.cr3", Lane::Collection)), (Lane::Open, Lane::Collection));
+        assert_eq!((lane("C:/a/3.cr3", "C:/a").0, lane("C:/a/1.cr3", "C:/a").0, lane("C:/b/9.cr3", "C:/b").0), (Lane::Open, Lane::Collection, Lane::Background));
+        // Home: no collection, nothing open: no demotion.
         assert!(set_focus(&json!({ "screen": "home", "current": "C:/a/3.cr3", "sequence": [], "index": null })));
-        assert_eq!(lane_for("C:/a/3.cr3", Lane::Collection), Lane::Collection);
+        assert_eq!((lane("C:/a/3.cr3", "C:/a").0, lane("C:/b/9.cr3", "C:/b").0), (Lane::Collection, Lane::Collection));
+    }
+
+    /// #45 B4 (#224): the user opens collection B while A's chores are queued: B's
+    /// frames go first (its visible ones, then the rest), A's keep their place
+    /// behind and are served afterwards, none dropped.
+    #[test]
+    fn a_collection_the_user_left_is_served_after_the_one_they_are_in() {
+        let _own = lock(&FOCUS_TEST);
+        let (a, b) = (folder("left-a", &["a1.jpg", "a2.jpg", "a3.jpg"]), folder("left-b", &["b1.jpg", "b2.jpg", "b3.jpg"]));
+        let q = WorkQueue::new();
+        set_focus(&json!({ "screen": "home" }));
+        begin_stats(&q, &a, &HashSet::new(), Box::new(|_| {}));
+        begin_stats(&q, &b, &HashSet::new(), Box::new(|_| {}));
+        let b3 = Path::new(&b).join("b3.jpg").to_string_lossy().into_owned();
+        set_focus(&json!({ "screen": "library", "collection": b, "visible": [b3] }));
+        q.reprioritise(|j| rank(&j.photo, &j.collection, base_lane(&j.collection), j.order));
+        let order: Vec<String> = std::iter::from_fn(|| q.try_pop_up_to(Lane::Background)).map(|j| Path::new(&j.photo).file_name().unwrap().to_string_lossy().into_owned()).collect();
+        assert_eq!(order.len(), 6, "nothing dropped: {order:?}");
+        assert_eq!(order[0], "b3.jpg", "the visible frame first: {order:?}");
+        assert!(order[1..3].iter().all(|n| n.starts_with('b')), "then the rest of the open collection: {order:?}");
+        assert!(order[3..].iter().all(|n| n.starts_with('a')), "the collection left comes last: {order:?}");
+        set_focus(&json!({ "screen": "home" }));
+        for dir in [&a, &b] {
+            registry().retain(|r| canon(r.collection()) != canon(dir));
+        }
     }
 
     use std::collections::BTreeSet;

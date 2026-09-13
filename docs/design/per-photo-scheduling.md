@@ -481,6 +481,28 @@ the queue, and where it differs from the plan above:
   starts. The app's raw check no longer waits on `pending` (its frames are jobs),
   but a hung job still holds its worker for good. A panicking job is caught and
   finished (`job_done` runs after the catch).
+- **Known cost (B3b)**: N collections raw-checking at once park N workers in the
+  single raw pool (each raw frame job waits for it), and with N >= the number of
+  workers an `Open` job finds none. Normally N is 1.
+- **Tried and dropped (B4 step 1): Open and Action jobs at normal OS priority.** A
+  worker raised for those jobs (and `off_pool_for_claim` on the action path)
+  measured: unloaded 3.7 s (3.1-4.1) to measure an opened stack, as without it
+  (3.8); with 4 normal-priority busy threads beside the workers 5.9 s (4.8-5.9)
+  against 6.1 s (5.4-6.1) without: no gain beyond the spread. The wait is not the
+  Open job's own priority: when the user opens a stack every worker is busy with
+  a chore job, starved by the load, and the Open job waits for one to finish
+  (chore jobs take several times longer at the lowest priority under load). The
+  tests were `an_open_job_runs_raised_and_a_collection_job_does_not` (OS priority
+  read back with GetThreadPriority); both are gone with the change.
+- **B4 step 2**: `attention/set` gained `collection` and `visible` (the frames of
+  the stacks on screen in tile order; one IntersectionObserver over the grid's
+  tiles, one message per quiet 150 ms, deduplicated; it only publishes, no
+  repaint). Lanes by `work::rank`: `Open` (the open stack, or the Develop photo),
+  `Visible` (tile order), the pass's own lane for the rest of the open
+  collection, and `Background` for any other collection (the left-collection
+  demotion, #224: its jobs continue but wait behind the collection being looked
+  at). A Develop message leaves the collection as it was; a home message clears
+  it.
 - `attention/set` gained `open` (the open stack's paths) in B2; `visible` and the
   left-collection demotion are B4. Workers: two until B3.
 - Under load (4 normal-priority busy threads) the opened stack takes 6.1 s
