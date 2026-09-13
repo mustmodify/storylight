@@ -415,6 +415,10 @@ function noteProfile(res) {
   const cb = $("crop-tool");
   if (cb) cb.classList.remove("on");
   renderProfilePicker();
+  // The photo's size arrived: the readout and the Info card's diagram were drawn
+  // against the last photo's (#352).
+  updateCropReadout();
+  updateCropPreview();
 }
 
 // ---- geometry -----------------------------------------------------------
@@ -538,13 +542,14 @@ async function setCropTool(on) {
 function updateCropReadout() {
   const el = $("crop-readout");
   if (!el) return;
-  if (!fullDims) {
+  const dims = orientedFullDims(); // the crop is a fraction of the frame as turned (#353)
+  if (!dims) {
     el.textContent = "";
     return;
   }
   const r = cropRect();
-  const w = Math.max(1, Math.round(fullDims.w * r.w));
-  const h = Math.max(1, Math.round(fullDims.h * r.h));
+  const w = Math.max(1, Math.round(dims.w * r.w));
+  const h = Math.max(1, Math.round(dims.h * r.h));
   // Reduce the aspect to small whole numbers when it is close to one (3:2,
   // 16:9); otherwise a decimal, which is more honest than a 1000:673.
   const g = (a, b) => (b < 1 ? a : g(b, a % b));
@@ -553,9 +558,9 @@ function updateCropReadout() {
   el.textContent = `${w} × ${h} · ${ar}`;
 }
 
-/// Original pixel dimensions as the photo is currently *oriented* — `fullDims`
-/// is display-oriented for EXIF, but a user quarter-turn swaps the axes on top
-/// of that.
+/// Original pixel dimensions of the photo as it is turned now — `fullDims` is
+/// display-oriented for EXIF only, and a user quarter-turn swaps the axes on top
+/// of that. The crop's fractions are of this frame.
 function orientedFullDims() {
   if (!fullDims) return null;
   const odd = ((developState.rotate_quarters % 2) + 2) % 2 === 1;
@@ -1846,6 +1851,9 @@ function applyDevelop(edit) {
   // rendered with these values), so the dots have to be refreshed here or a
   // photo opened with a stored edit would show every group as untouched.
   updateTabDots();
+  // Nor do they redraw the crop's size and diagram (#352).
+  updateCropReadout();
+  updateCropPreview();
 }
 
 // ---- undo/redo -----------------------------------------------------------

@@ -3881,6 +3881,7 @@ async function openInDevelop(path, grouping) {
 /// everything from banking the old photo's edits to reporting the position the
 /// backend's decodes follow.
 async function loadDevelopPhoto(path) {
+  viewportReopenOwed = false; // this open puts a picture on the new viewport
   // Anything read of the photo we are leaving is about to be out of date: its
   // pending edit is sent below, and a read that lands before that save does would
   // be kept (or already is) with the old edit.
@@ -4129,7 +4130,12 @@ window.addEventListener("keydown", (e) => {
   const step = e.repeat ? stepDevelopHeld : stepDevelop;
   if (e.key === "ArrowLeft") { e.preventDefault(); step(-1); }
   else if (e.key === "ArrowRight") { e.preventDefault(); step(1); }
-  else if (e.key === "Escape") { e.preventDefault(); backToGrouping(); }
+  else if (e.key === "Escape") {
+    // The crop tool is the innermost thing open: develop.js closes it (this handler runs first).
+    if (cropToolOn) return;
+    e.preventDefault();
+    backToGrouping();
+  }
 });
 
 tabs.library.onclick = () => showLibrary();
@@ -4173,8 +4179,19 @@ listen("viewport://mouse-back", () => goBack());
 // otherwise reopen, panic and rebuild the GPU device forever.
 let lastViewportReopen = { path: null, at: 0 };
 const VIEWPORT_REOPEN_GAP_MS = 30000;
+// A rebuild while Develop is hidden (Library, Analysis) cannot reopen anything the
+// user can see: it is owed, and the Develop tab pays it (#340).
+let viewportReopenOwed = false;
 listen("viewport://reset", () => {
-  if (!currentDevelopPath || !views.develop.classList.contains("active")) return;
+  if (!currentDevelopPath) return;
+  if (!views.develop.classList.contains("active")) {
+    viewportReopenOwed = true;
+    return;
+  }
+  reopenForRebuiltViewport();
+});
+function reopenForRebuiltViewport() {
+  viewportReopenOwed = false;
   const path = currentDevelopPath;
   const now = Date.now();
   if (lastViewportReopen.path === path && now - lastViewportReopen.at < VIEWPORT_REOPEN_GAP_MS) {
@@ -4185,7 +4202,7 @@ listen("viewport://reset", () => {
   lastViewportReopen = { path, at: now };
   slog(`viewport rebuilt after a render error; reopening ${path}`, "warn");
   loadDevelopPhoto(path);
-});
+}
 
 // Click on the collection (outside the open stack drawer) closes the drawer.
 // Uses pointerdown, capture-phase, scoped to the collection body: a drag OUT of

@@ -6,9 +6,11 @@
 //! debounced `develop_save`; at the end of each gesture it sends this request
 //! with the state before and after. The receiver writes the "after" edit and
 //! records **only the settings that gesture changed**. Undo puts back just
-//! those, and checks just those — so changing the colour profile (saved
-//! without an undo step) or another group never blocks an undo or gets
-//! reverted by one.
+//! those. The check is photo-wide: an undo applies only while the photo's last
+//! recorded change is that step (history.rs `step`), so a newer step blocks an
+//! older one until it is undone or dropped. The colour profile (saved without an
+//! undo step) is not recorded, so it never blocks an undo, and an undo never
+//! puts it back.
 //!
 //! Request payload: `{ "path", "before": {edit}, "after": {edit}, "actor"? }`.
 //! Every change, including an undo or redo, publishes [`CHANGED`]

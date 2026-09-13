@@ -587,6 +587,30 @@
     ok("viewport centre maps to frame centre", near(mid.x, 0.5, 1e-6) && near(mid.y, 0.5, 1e-6), JSON.stringify(mid));
   });
 
+  // --- crop views follow the photo (#352, #353) -----------------------------
+  // The Shape readout is in output pixels of the photo as it is turned now, and
+  // it is redrawn whenever the photo's edit or size arrives, not only when a
+  // slider moves.
+  section("crop readout", () => {
+    const readout = () => $("crop-readout").textContent;
+    try {
+      noteProfile({ profile: "Camera", profiles: [], display_aspect: 1.5, full_width: 6000, full_height: 4000, edit: null });
+      applyDevelop(null);
+      ok("an uncropped photo reads its whole frame", readout().startsWith("6000 × 4000"), readout());
+      applyDevelop({ rotate_quarters: 1 });
+      ok("a quarter-turn swaps the axes of the readout (#353)", readout().startsWith("4000 × 6000"), readout());
+      applyDevelop({ crop_left: 0.5 });
+      ok("opening a photo with a crop shows the crop's size at once (#352)", readout().startsWith("3000 × 4000"), readout());
+      applyDevelop(null);
+      ok("opening one without a crop clears the old photo's numbers (#352)", readout().startsWith("6000 × 4000"), readout());
+      noteProfile({ profile: "Camera", profiles: [], display_aspect: 1.5, full_width: 3000, full_height: 2000, edit: null });
+      ok("the new photo's size arriving redraws it (#352)", readout().startsWith("3000 × 2000"), readout());
+    } finally {
+      applyDevelop(null);
+      fullDims = null;
+    }
+  });
+
   // --- zoom trail ---------------------------------------------------------
   // Driven through the same `viewport://pointer` events the native window
   // forwards, on a 1500×1000 viewport. Pane layout and hit-testing are pure
@@ -2606,6 +2630,19 @@
       ok("a plain press during a held run opens at once and cancels the wait", currentDevelopPath === frames[13].path && opens() === n1 + 2, `${currentDevelopPath} ${opens() - n1}`);
       await wait(260);
       ok("...and nothing opens later for the cancelled step", opens() === n1 + 2, String(opens() - n1));
+
+      // Esc closes the innermost thing first: with the crop tool open it closes the
+      // tool and stays in Develop; the next Esc leaves (#336).
+      const esc = () => document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+      setCropTool(true);
+      await wait(20);
+      ok("(the crop tool is open for the next check)", cropToolOn === true);
+      esc();
+      await wait(20);
+      ok("Esc with the crop tool open closes it and stays in Develop (#336)", cropToolOn === false && activeViewName() === "develop", `${cropToolOn} ${activeViewName()}`);
+      esc();
+      await wait(20);
+      ok("...and the next Esc leaves Develop", activeViewName() !== "develop", String(activeViewName()));
       developContext = savedCtx;
       currentDevelopPath = savedPath;
     } catch (e) {
@@ -3273,6 +3310,24 @@
       window.__SL_EMIT("viewport://reset", null);
       await new Promise((r) => setTimeout(r, 20));
       ok("...but not when Develop isn't showing", !window.__SL_CALLS.slice(n1).some((c) => c.cmd === "open_image"));
+
+      // A rebuild while Develop is hidden is owed a reopen: the Develop tab pays it (#340).
+      showView("develop");
+      await loadDevelopPhoto("E:/rebuilt-hidden.cr3");
+      showView("library");
+      window.__SL_EMIT("viewport://reset", null);
+      await new Promise((r) => setTimeout(r, 20));
+      const n3 = window.__SL_CALLS.length;
+      tabs.develop.onclick();
+      await new Promise((r) => setTimeout(r, 20));
+      const owed = window.__SL_CALLS.slice(n3).find((c) => c.cmd === "open_image");
+      ok("a rebuild while Develop was hidden reopens the photo when the Develop tab is clicked (#340)", !!owed && owed.args.path === "E:/rebuilt-hidden.cr3", JSON.stringify(owed && owed.args));
+      showView("library");
+      const n4 = window.__SL_CALLS.length;
+      tabs.develop.onclick();
+      await new Promise((r) => setTimeout(r, 20));
+      ok("...once: the next visit does not reopen it again", !window.__SL_CALLS.slice(n4).some((c) => c.cmd === "open_image"));
+      showView("library");
     } catch (e) {
       results.push({ name: "viewport reset (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
