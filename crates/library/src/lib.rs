@@ -333,6 +333,27 @@ fn record_file(dir: &Path, path: &str, mtime_secs: u64, size: u64) -> PathBuf {
     dir.join(format!("{}.sig", h.finalize().to_hex()))
 }
 
+/// `to` is `from` moved: give it the thumbnails, the analysis record and the
+/// signature `from` has cached, so a move out of a collection (#315) does not
+/// make the photos decode and measure all over again. Everything is keyed by
+/// path, mtime and size and a move keeps the last two; the old entries stay.
+pub fn carry_caches(from: &Path, to: &Path) {
+    storylight_ingest::thumbnail_cache_carry(from, to);
+    analysis::carry(from, to);
+    carry_signature_in(&sig_cache_dir(), from, to);
+}
+
+fn carry_signature_in(dir: &Path, from: &Path, to: &Path) {
+    let (Ok(old), Ok(new)) = (fs::metadata(from), fs::metadata(to)) else { return };
+    let secs = |m: &fs::Metadata| m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_secs());
+    let (Some(old_secs), Some(new_secs)) = (secs(&old), secs(&new)) else { return };
+    let spell = |p: &Path| storylight_ingest::pathkey::from_path(p);
+    analysis::link_or_copy(
+        &record_file(dir, &spell(from), old_secs, old.len()),
+        &record_file(dir, &spell(to), new_secs, new.len()),
+    );
+}
+
 fn encode_record(r: &CachedRecord, raw: bool) -> Vec<u8> {
     let mut out = Vec::with_capacity(RECORD_V2);
     out.extend_from_slice(&r.sig.dhash.to_le_bytes());
