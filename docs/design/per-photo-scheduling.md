@@ -541,6 +541,31 @@ the queue, and where it differs from the plan above:
   a 5 ms gap is that case: longest press wait 9.7-10.7 ms.
   Nothing is published after a stats commit (nothing listens); the rule "the fact
   after the commit" applies when something does.
+- **Phase C (grouping on the queue), as built and where it differs from §6.**
+  `library_scan_progress` queues a `Want.signature` job per file (`work::start_scan`)
+  and awaits the scan's completion; `ScanBuffer`, the ticker's partials and the final
+  `cluster_items` (with #580's grouping) are untouched. Deviations: (1) **no scan hold**
+  on the chores: a limit holding `Collection` would hold the scan's own jobs, so
+  `hold_while_scanning` is gone; the property it gave (a collection's quality chore does
+  not start before the grouping reply) is kept by the UI (`afterGrouping`, ui-smoke "the
+  chores wait for the piles") and by lane order: a scan's jobs sort ahead of a
+  chore's (`CHORE_ORDER`), a frame both want is one job at the scan's place, and a scan
+  starting names its collection as the one being looked at (a scan opened before the
+  screen's own message arrives is not demoted behind the collection just left);
+  (2) `control/pause` is `WorkQueue::set_collection_hold`: the collection's jobs are
+  skipped in place, no worker parks; (3) **`index_pool` stays**: EXIF and `load_captures`
+  use it (EXIF deviation above); (4) the command still awaits the final groupings (#168 is
+  its own item); (5) job order is capture order (#225 backend): the stored capture time,
+  else the file's time, then the name, so the first partial holds the first frames (a
+  `par_iter` that finished out of order had 2-3 of the first 10); (6) the plan's "30-130 s"
+  first open no longer holds: a cold fingerprint is ~9-14 ms a frame since #222 (557
+  frames in 7.7 s with 5 workers), so the gain is the overlap case: with a 557-frame
+  collection scanning and a second one (80 frames) opened 1 s in, the second's first 12
+  frames came at 4.6 s (4.3-5.2) with the shared pool and 0.1 s on the queue, its whole scan
+  at 6.7 s against 2.0 s, the first collection's at 7.7 s against 7.5 s
+  (`examples/scan_bench.rs`; with a 300-frame first collection and the second opened at 3 s
+  there was nothing to win: 0.4 s against 0.1 s). That closes #224 for the scan (the chores
+  closed it in B4).
 - `attention/set` gained `open` (the open stack's paths) in B2; `visible` and the
   left-collection demotion are B4. Workers: two until B3.
 - Under load (4 normal-priority busy threads) the opened stack takes 6.1 s

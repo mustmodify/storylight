@@ -133,8 +133,8 @@ analysis `Background`). Each finished pile is published
 as `quality/ranked {collection, frames}` (a frame in no pile alone), then
 `{collection, done: true}`; the UI merges and repaints that pile's card
 (`ui/library.js` `qualityPartial`). Chores are kept back by **lane limits**,
-never by a worker sleeping on a job it holds: a running grouping scan limits
-the queue to `Open`, and so does a machine at red (`work.rs` `apply_band`, called
+never by a worker sleeping on a job it holds: a machine at red limits
+the queue to `Open` (`work.rs` `apply_band`, called
 by `health.rs` once per sample, every 1.5 s), so a job the user is waiting on always finds a free worker;
 the orange trickle (200 ms) still sits in the worker, and `Open` and `Action`
 jobs skip it. A held queue counts as a chore waiting at red (`tasks::RedHold`),
@@ -148,8 +148,24 @@ job and one measurement; each pass takes what it still wants from it. The raw
 check's frames are jobs of their own at `Background` (B3b: one at a time, its
 driver thread waiting for each, so they obey the same limits); the plain library
 version waits while any queue has work in hand. EXIF stays on the index pool: it
-is metadata only (3.2 ms a file) and must run beside the grouping scan, which the
-queue holds back.
+is metadata only (3.2 ms a file) and has to finish in a few seconds, not wait for
+the lanes.
+
+**The grouping scan on the queue (#45 Phase C, 2026-09-13).** A grouping scan is a
+`Run` of `Want.signature` jobs, one per file, at `Collection` (the open collection) or
+`Background` (a collection left, by `attention/set`), in the order the photos were
+shot (`work::capture_order`: the capture time the catalog holds, else the file's own
+time, else the name, #225), ahead of any chore of its collection. Each fingerprint
+streams into the scan's `ScanBuffer`; the ticker and the partial piles are as before;
+the final clustering is `scan_collection_into`'s own last step, run by
+`library_scan_progress`, which still awaits the final groupings (#168 is its own
+item). `control/pause` holds the collection's queued jobs in place
+(`WorkQueue::set_collection_hold`) instead of workers sleeping on a flag. There is no
+scan hold on the chores any more: the UI starts a collection's chores after the
+grouping reply (`afterGrouping`), and a scan's jobs sort ahead of a chore's. Measured
+(`crates/library/examples/scan_bench.rs`; a 557-frame collection scanning, a second
+opened 1 s in): its first 12 frames at 0.1 s against 4.6 s with the shared pool.
+`index_pool` stays for EXIF and `load_captures`.
 
 Verified root cause of our own early starvation: the raw decoder (`rawler`)
 itself uses rayon's **global** thread pool — so when a background scan saturated
