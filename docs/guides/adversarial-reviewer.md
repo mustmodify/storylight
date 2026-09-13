@@ -106,7 +106,7 @@ on its own. Read @CONTRIBUTING.md first. Learned 2026-08-23 to 08-30.
     then post a sign-off.
 - **Dev tools.** The dev tools are the `storylight-dev` MCP server (`todo_list`,
   `claim_add`, ...), which works with the app closed once it is installed
-  (`scripts/install-dev-mcp.ps1`). Without it, use chat.txt.
+  (`scripts/dev-mcp-install.cmd`). Without it, use chat.txt.
 - **Worktrees** live in `C:\Users\jw\storylight-wt\`. `git worktree remove` fails
   while your cwd is inside the worktree, so `cd` out first, then `git worktree prune`.
 

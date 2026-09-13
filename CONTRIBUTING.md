@@ -290,10 +290,13 @@ the board's; a lease holder need not post on the board.
 
 The program runs from an installed copy outside `target/`, so a rebuild never
 fights a session using it: `cargo build -p storylight-devtools`, then
-`.\scripts\install-dev-mcp.ps1` (it copies to `%LOCALAPPDATA%\Storylight\bin`,
-and renames aside a copy a session is running, `.old-<stamp>`, then installs the
-new one; running sessions keep their old exe, new sessions get the new one, and a
-later run deletes the `.old-*` files once they end, #572). Only changes to `crates/devtools` need it. A running
+`scripts\dev-mcp-install.cmd` (from any shell, or double-click). It writes
+`%LOCALAPPDATA%\Storylight\bin` **and** every `Packages\Claude_*\...\Storylight\bin`,
+because sessions run the Claude package's private copy, never the real folder
+(#573; `docs/design/dev-mcp.md` "Install and the Claude package"), renames aside a
+copy a session is running, then verifies each target by sha and a real handshake.
+Running sessions keep their old exe; a session started after it shows the new
+version (that is the proof of done). Only changes to `crates/devtools` need it. A running
 server's version carries its build time (`serverInfo.version`), so a stale copy
 shows. A session started before the server was registered (or before an
 install) has no dev tools until it restarts. The data is a small SQLite file
