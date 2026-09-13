@@ -49,7 +49,7 @@ fn runtime() -> &'static Runtime {
     RUNTIME.get_or_init(|| {
         let queue = WorkQueue::new();
         lib::hold_while_scanning(&queue);
-        let workers = Workers::start(&queue, WORKERS_UNTIL_B3, false, run);
+        let workers = Workers::start(&queue, WORKERS_UNTIL_B3, run);
         let q = queue.clone();
         let attention = storylight_bus::bus().subscribe(Filter::exact(ATTENTION), move |m| {
             if set_focus(&m.payload) {

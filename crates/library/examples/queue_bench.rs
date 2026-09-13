@@ -6,7 +6,7 @@
 //!
 //! Usage:
 //!   cargo run --release -p storylight-library --example queue_bench -- \
-//!       <folder> [--n 60] [--pile 12] [--open-at 3] [--workers W] [--reps 3]
+//!       <folder> [--n 60] [--pile 12] [--open-at 3] [--workers W] [--reps 3] [--load N]
 //!
 //! Reads the first `--n` media files of `<folder>` in name order (read-only; the
 //! folder may be JW's library). The "stack" the user opens is `--pile` frames from
@@ -101,10 +101,11 @@ fn overhead(n: usize) -> f64 {
 fn main() {
     let mut args = std::env::args().skip(1);
     let dir = args.next().expect("usage: queue_bench <folder> [--n 60] [--pile 12] [--open-at 3] [--workers W]");
-    let (mut n, mut pile_len, mut open_at, mut workers, mut reps) = (60usize, 12usize, 3.0f64, lib::work::default_workers(), 3usize);
+    let (mut n, mut pile_len, mut open_at, mut workers, mut reps, mut load) = (60usize, 12usize, 3.0f64, lib::work::default_workers(), 3usize, 0usize);
     while let Some(a) = args.next() {
         let mut next = || args.next().unwrap_or_else(|| panic!("{a} needs a value"));
         match a.as_str() {
+            "--load" => load = next().parse().unwrap(),
             "--n" => n = next().parse().unwrap(),
             "--pile" => pile_len = next().parse().unwrap(),
             "--open-at" => open_at = next().parse().unwrap(),
@@ -125,6 +126,26 @@ fn main() {
         "{n} frames from {dir}; stack = frames {}..{} opened {open_at} s in; {workers} workers (+ the pass runs at lowest priority)",
         pile.start, pile.end
     );
+
+    // `--load N`: N busy threads at normal priority beside the lowest-priority
+    // workers, standing in for another app using the machine (an import hashing
+    // files, a build). Both variants run under it, so the table says what the
+    // lowest priority costs the opened stack.
+    let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let spinners: Vec<_> = (0..load)
+        .map(|_| {
+            let stop = stop.clone();
+            std::thread::spawn(move || {
+                let mut x = 1u64;
+                while !stop.load(Relaxed) {
+                    x = std::hint::black_box(x.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407));
+                }
+            })
+        })
+        .collect();
+    if load > 0 {
+        println!("with {load} normal-priority busy threads running beside the workers");
+    }
 
     // One untimed run warms the OS file cache; then `reps` rounds of the two
     // variants, interleaved so drift hits all of them alike.
@@ -155,6 +176,10 @@ fn main() {
         let after: Vec<f64> = rs.iter().map(|r| (r.pile_done - open_at).max(0.0)).collect();
         let total: Vec<f64> = rs.iter().map(|r| r.total).collect();
         println!("{:<46} {:>22} {:>22}", rs[0].name, spread(&mut after.clone()), spread(&mut total.clone()));
+    }
+    stop.store(true, Relaxed);
+    for s in spinners {
+        let _ = s.join();
     }
     println!("\nqueue overhead: {:.0} ns per job (push + pop, 100000 jobs)", overhead(100_000));
     let _ = std::fs::remove_dir_all(&root);
