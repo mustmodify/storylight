@@ -1,6 +1,6 @@
 # Compare: choosing the best frames of a stack side by side
 
-**Status:** v0.6 draft (2026-09-12; named Survey, with /survey and a key, and a remembered toggle, JW; pages of 8 and a second pass over the picks, JW; 124 answered: Survey; JW's Lightroom Survey screenshot for the layout; stacks are near-duplicates, JW, so the matching point is a small registration), planner. JW's
+**Status:** v0.7 draft (2026-09-12; Survey remembered per stack and forgotten like other remembered UI state, JW; named Survey, with /survey and a key, and a remembered toggle, JW; pages of 8 and a second pass over the picks, JW; 124 answered: Survey; JW's Lightroom Survey screenshot for the layout; stacks are near-duplicates, JW, so the matching point is a small registration), planner. JW's
 requirement, open questions in §6 (asked one at a time). Not ready to build
 until they are answered.
 
@@ -56,9 +56,16 @@ for that view"). Three ways in, one state:
 - a **key**, bound through KEYMAP and the registry like the others, so it
   can be rebound in Settings. Recommendation **N**, Lightroom's Survey key;
   free in KEYMAP today (`ui/library.js` ~:215). The key is JW's to confirm.
-The same toggle, key or Esc returns to the grid. **The toggle is remembered**
-(JW, item 125: "toggle remembered locally"); whether "locally" means per
-stack or per computer for every stack is being confirmed with JW.
+The same toggle, key or Esc returns to the grid. **The toggle is remembered per stack**
+(JW, item 125: "toggle remembered locally", then "yes each stack remembers its
+setting. As with other local settings, that is forgotten after whatever time
+period I previously specified."). That period is SPEC §1 item 1's remembered
+UI state, "at least two months", whose open details are #524 (JW items 49-52).
+Until #524 is built: localStorage keyed by the stack's stable id (as the
+drawer height is today, `LOUPE_H_KEY:<pileId>`, ui/library.js ~:1858), each
+entry with its last-used time, entries unused for 60 days dropped when the
+drawer opens; a missing or unreadable entry means "grid". When #524 lands,
+Survey moves onto its store and rules.
 
 ### 3.2 Layout
 
@@ -164,9 +171,11 @@ different orientation without a face shows the centre and the note.
 
 1. (124, answered) Survey: all frames side by side, not Lightroom's 2-up
    Compare.
-2. (125, answered: "toggle remembered locally"; "locally" = per stack or
-   per computer, being confirmed) Compare always when a stack opens, a toggle, or remembered per stack?
-3. (126) Matching point: face-first, as in §3.3, acceptable?
+2. (125, answered) A toggle, remembered per stack, forgotten like other
+   remembered UI state (#524). Compare always when a stack opens, a toggle, or remembered per stack?
+3. (settled by the planner, technical, not asked) Matching point:
+   face-first when the held point is on a face, else the shift registration,
+   as in §3.3.
 4. (127) Names: "Survey" and `/survey` are JW's (2026-09-12). Left: the
    key (rec N), "page", the pass-2 button's label.
-5. (126 if not used above, else a new number) Pass 2: un-pick to send back, the survivors are the result (rec), or a separate mark such as a star rating? the mode's name ("Compare"?) and its key.
+5. (126) Pass 2: un-pick to send back, the survivors are the result (rec), or a separate mark such as a star rating? the mode's name ("Compare"?) and its key.
