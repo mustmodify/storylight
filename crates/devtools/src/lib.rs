@@ -3281,6 +3281,74 @@ mod tests {
         assert!(!w.ok("status_list", json!({})).contains("hold cap"), "lease-run stopped it: no unattended-holder alarm");
     }
 
+    /// Whether a process with this id is running (`tasklist` lists it).
+    fn pid_alive(pid: u32) -> bool {
+        let out = std::process::Command::new("tasklist").args(["/FI", &format!("PID eq {pid}"), "/NH"]).output().unwrap();
+        String::from_utf8_lossy(&out.stdout).split_whitespace().any(|t| t == pid.to_string())
+    }
+
+    /// The safety property of #578: at the cap `lease-run` kills everything its
+    /// command started, not just the command. If a grandchild (cargo's rustc) lived
+    /// on, the place would free while it still compiled. Here the command is a
+    /// PowerShell that starts a long `ping` and waits on it; both are named by pid
+    /// and neither may be alive once `lease-run` returns.
+    #[test]
+    fn lease_run_at_the_cap_leaves_no_process_of_the_tree_alive() {
+        let w = World::new("treekill");
+        w.set(true, 1);
+        let s = w.settings.borrow().clone();
+        w.ok("build_lease_add", json!({"agent": "a", "worktree_path": "x", "command": "y", "estimate_min": 60, "cold": false}));
+        set_meta(&w, "max_hold_warm_min", "0.15"); // nine seconds
+        let pids = w.root.join("pids.txt");
+        let script = format!(
+            "$p = Start-Process ping -ArgumentList '-n','60','127.0.0.1' -PassThru -WindowStyle Hidden; \
+             Set-Content -Path '{}' -Value ([string]$PID + ' ' + [string]$p.Id); Wait-Process -Id $p.Id",
+            pids.display()
+        );
+        let cmd = vec!["-NoProfile".to_string(), "-Command".to_string(), script];
+        let code = run_with_lease(&s, "a", "powershell", &cmd, std::time::Duration::from_millis(50)).unwrap();
+        assert_eq!(code, LEASE_CAP_EXIT);
+        let text = std::fs::read_to_string(&pids).expect("the command started its grandchild before the cap (PowerShell was slow?)");
+        let ids: Vec<u32> = text.split_whitespace().map(|n| n.parse().unwrap()).collect();
+        assert_eq!(ids.len(), 2, "{text}");
+        // A kill is asynchronous on a busy machine: give it a moment.
+        for _ in 0..30 {
+            if !ids.iter().any(|p| pid_alive(*p)) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        for (what, pid) in [("the command (powershell)", ids[0]), ("its grandchild (ping)", ids[1])] {
+            assert!(!pid_alive(pid), "{what} is still running after lease-run stopped at the cap (pid {pid})");
+        }
+    }
+
+    /// A `lease-run` that is killed hard leaves its run row unended. The skip
+    /// covers only the cap: the 15-minute no-check-in lapse still frees the place,
+    /// so a dead `lease-run` cannot hold one for ever.
+    #[test]
+    fn an_unended_run_row_does_not_stop_the_silence_lapse() {
+        let w = World::new("orphanrun");
+        w.set(true, 1);
+        let a = lease_id(&w.ok("build_lease_add", json!({"agent": "a", "worktree_path": "x", "command": "y", "estimate_min": 120, "cold": false})));
+        let b = lease_id(&w.ok("build_lease_add", json!({"agent": "b", "worktree_path": "x", "command": "y", "estimate_min": 120, "cold": false})));
+        store(&w)
+            .execute("INSERT INTO lease_runs(lease_id, command, started_at) VALUES (?1, 'cargo test', ?2)", params![a, now()])
+            .unwrap();
+        // a's lease-run is gone: no check-in from a. b keeps checking in (waiting).
+        for _ in 0..3 {
+            advance_clock(4 * 60);
+            w.call("build_lease_list", json!({"agent": "b"}));
+        }
+        assert_eq!(lease_state(&w, a), "holding", "12 min of silence: still inside the limit");
+        advance_clock(4 * 60);
+        w.call("build_lease_list", json!({"agent": "b"}));
+        assert_eq!(lease_state(&w, a), "expired", "16 min of silence frees it, run row or not");
+        assert_eq!(lease_state(&w, b), "holding", "and the waiter takes the place");
+        let status = w.ok("status_list", json!({}));
+        assert!(!status.contains("hold cap"), "it was the silence limit, not the cap: {status}");
+    }
+
     /// `lease_step` is one turn of waiting in line from the command line: it
     /// checks the agent in, so waiting a long time keeps the place.
     #[test]
