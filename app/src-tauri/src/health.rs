@@ -6,20 +6,19 @@
 //! and the log — the same way scans and actions are.
 //!
 //! This is a **service, not a task** (design §2): long-lived, no completion, it
-//! *schedules/informs* work rather than being work. And it is deliberately only
-//! the *observable* half of the health story. It does **not** throttle anything:
-//! the throttle that consumes health to hold back chores (design §7, the
-//! scheduler pass, `TODO.md` #46) is a separate, design-heavy step. What this
-//! adds for that later throttle is the seam it will read — [`latest`] holds the most
-//! recent sample cheaply — so the throttle lands without touching this service, just
-//! as `tasks.rs` already records `Resource`/`Class` for it.
+//! *schedules/informs* work rather than being work. It does not hold work back
+//! itself: it samples, publishes transitions and keeps [`latest`] for the readers
+//! that do. Those are `tasks.rs` (`throttle_for_job` / `throttle_for_item`: a chore
+//! waits at red and trickles at orange, an action is never held) and the work queue
+//! (`work::on_health`, called once per sample below: at red the queue limits itself
+//! to its `Open` lane). The AIMD controller of design §7 is not built.
 //!
 //! Publishing policy: sample every ~1.5 s (driver/`sysinfo` reads have real
 //! cost, so not faster — principle 2), but publish only when the whole-machine
 //! **band** changes (green/yellow/orange/red), plus one sample at startup. A
 //! message per tick would flood the bus and the log; a message per *transition*
-//! is the milestone-shaped signal that belongs here. The scheduler's throttle will
-//! read [`latest`] on every dispatch — it does not need a message per sample.
+//! is the milestone-shaped signal that belongs here. The throttle reads [`latest`]
+//! on every dispatch — it does not need a message per sample.
 
 use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
@@ -31,8 +30,8 @@ use tauri::Emitter;
 /// cadence; CPU usage is a delta since the previous refresh.
 const SAMPLE_EVERY: Duration = Duration::from_millis(1500);
 
-/// The most recent health sample, for a cheap synchronous read. The (future)
-/// throttle reads this per dispatch; the monitor thread is the only writer.
+/// The most recent health sample, for a cheap synchronous read. The throttle reads
+/// this per dispatch; the monitor thread is the only writer.
 static LATEST: OnceLock<Mutex<Option<Health>>> = OnceLock::new();
 
 fn latest_cell() -> &'static Mutex<Option<Health>> {
