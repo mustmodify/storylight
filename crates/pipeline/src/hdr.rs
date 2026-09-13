@@ -459,6 +459,17 @@ pub struct Merged {
     pub flags: [u64; 5],
 }
 
+/// E2 (#588): how much a pixel counts given the brightest photosite within one
+/// pixel of it, `max_lin` in the frame's own units (black 0, white 1). A pixel next
+/// to a clipped photosite reads low in the clipped channel once demosaiced (a
+/// magenta or green tinge round a bright window or a cloud rim), so its weight
+/// falls to nothing as that neighbour nears the clip: 1 up to 0.80, 0 from 0.96,
+/// a smoothstep between (LightCraft's weight, docs/design/hdr-merge-plan.md E2).
+fn neighbour_factor(max_lin: f32) -> f32 {
+    let t = ((max_lin - 0.80) / (0.96 - 0.80)).clamp(0.0, 1.0);
+    1.0 - t * t * (3.0 - 2.0 * t)
+}
+
 /// How far a wing's ghost mask counts at a pixel (E1b, #588). Where the Base itself
 /// is clipped, "the Base wins" would take a clipped value for the sky or the sun's
 /// rim, so one wing's say that something moved there is not enough: it counts only
@@ -527,7 +538,19 @@ fn merge(
                     };
                     // The floor keeps a usable pixel in the average even where the hat is
                     // zero (between its top ramp and the clip margin).
-                    let wt = hat(lin).max(1e-3) / scales[i] * (1.0 - ghost);
+                    // E2: the brightest photosite within one pixel (the plane's 3x3 neighbourhood).
+                    let near_max = {
+                        let (x0, x1) = ((xs - 1).max(0) as usize, (xs + 1).min(w as i32 - 1) as usize);
+                        let (y0, y1) = ((ys - 1).max(0) as usize, (ys + 1).min(h as i32 - 1) as usize);
+                        let mut m = 0u16;
+                        for yy in y0..=y1 {
+                            for &vv in &data[i][yy * w + x0..=yy * w + x1] {
+                                m = m.max(vv);
+                            }
+                        }
+                        (m as f32 - f.black) / range
+                    };
+                    let wt = hat(lin).max(1e-3) / scales[i] * (1.0 - ghost) * neighbour_factor(near_max).max(1e-3);
                     sw += wt;
                     swe += wt * ei;
                     if wt > best.0 {
@@ -771,6 +794,16 @@ mod tests {
         assert_eq!(a.shift, (dx, dy), "xor before {} after {}", a.xor_before, a.xor_after);
         assert!(!a.capped);
         assert!(a.xor_after < a.xor_before, "{} !< {}", a.xor_after, a.xor_before);
+    }
+
+    #[test]
+    fn a_pixel_next_to_a_clipped_photosite_counts_for_nothing() {
+        assert_eq!(neighbour_factor(0.2), 1.0);
+        assert_eq!(neighbour_factor(0.80), 1.0);
+        assert!((neighbour_factor(0.88) - 0.5).abs() < 1e-6, "halfway up the ramp");
+        assert_eq!(neighbour_factor(0.96), 0.0);
+        assert_eq!(neighbour_factor(1.0), 0.0);
+        assert!(neighbour_factor(0.85) > neighbour_factor(0.90), "monotone");
     }
 
     /// E1b (#588): a wing the ghost test flags where the Base is clipped is still the

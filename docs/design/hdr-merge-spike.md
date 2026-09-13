@@ -387,6 +387,7 @@ The rows are the harness's own lines: section 9's items 3, 4, 4b, 5 and 6.
 | E0 baseline (main 0aaf79f, run 2026-09-13) | +0.52 / 6.6% | 0.311 / 0.313 (LR 0.144 / 0.148) | 1.01x (LR 0.46x) | -0.022 / +0.011 | 9.51% / 2.63% | 0.22% (LR 0.00%) | merge 10.7 s end to end |
 | E1a edge-tolerant ghost mask (3x3 tolerance, opened) | +0.52 / 6.6% | 0.261 / 0.275 | 1.01x | -0.022 / +0.011 | 3.91% / 1.65% | 0.22% | same |
 | E1b a clipped Base is not overruled by one wing's mask | unchanged | unchanged | unchanged | unchanged | unchanged (DNG byte-identical to E1a) | 0.22% | same |
+| E2 leave out pixels next to a clipped photosite (3x3 max, 0.80 to 0.96) | +0.52 / 6.6% | 0.261 / 0.275 | 1.01x | **-0.005** / +0.011 | 3.91% / 1.65% | **0.04%** (LR 0.00%) | merge stages 4.7 s (4.5 before) |
 
 E0 reproduces section 9 to the digit, so the harness and the inputs are the
 same as when section 9 was written.
@@ -427,3 +428,12 @@ without the rule): four come out byte-identical, and `5835` changes 664 of 11.2 
 half-resolution pixels (0.006%, a band along y 725-832) with the "Base value used" flag
 going from 0.0025% to 0.0001%. So the rule is correct, small, and costs nothing; it is kept.
 Outputs: `_pictures\hdr-wp4\e1b-sets\{with,without}`.
+
+**E2 reading.** The weight of a pixel falls to nothing as the brightest photosite within one
+pixel of it (the plane's 3x3, all colours) nears the clip (1 up to 0.80 of the range, 0 from
+0.96, a smoothstep between). The green-yellow fringe along the cloud rim by the sun, which
+neither the ghost mask nor E1b touched, goes from 0.22% of those 4,601 pixels above G/R 0.8
+to 0.04% (Lightroom 0.00%); the ISO 100 wing's implied gain against Lightroom's closes from
+-0.022 to -0.005 stops; nothing else in the table moves, and the cost is a 3x3 maximum per
+frame per pixel inside the merge (stage time 4.5 s to 4.7 s). Measured one change at a
+time: E1a, then E1b, then this, each on the build that had only the changes before it.
