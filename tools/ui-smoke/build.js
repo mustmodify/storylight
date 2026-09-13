@@ -102,6 +102,16 @@ let inlined = html.replace(/<script src="\.\/([^"]+)"><\/script>/g, (_m, file) =
   return `<script data-from="${file}">\n${src}\n</script>`;
 });
 
+// A script in ui/ that index.html never loads has not run: a new file (ui/winnow.js) can
+// reach main with its tag forgotten, and the page then fails at the first call into it.
+// Fail the build rather than let a file sit unloaded (CONTRIBUTING section 5).
+const listed = new Set([...html.matchAll(/<script src="\.\/([^"]+)"><\/script>/g)].map((m) => m[1]));
+const unloaded = fs.readdirSync(path.join(root, "ui")).filter((f) => f.endsWith(".js") && !listed.has(f));
+if (unloaded.length) {
+  console.error(`ui/${unloaded.join(", ui/")} is not loaded by ui/index.html (add its <script> tag)`);
+  process.exit(1);
+}
+
 // The stub and the scraped lists have to exist before the first UI script runs
 // (loading.js reaches for window.__TAURI__ immediately).
 const preamble =

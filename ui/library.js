@@ -236,6 +236,7 @@ const KEYMAP = {
   back: ["Escape"],
   cover: ["c"],
   stack: ["s"],
+  winnow: ["w"],
 };
 /// How a flag value (1, -1, 0) is named in a `photo.flag.set` request: "pick",
 /// "reject", or null for none.
@@ -335,6 +336,7 @@ const KEYMAP_LABELS = {
   back: "Back",
   cover: "Set as collection cover",
   stack: "Open or close the stack",
+  winnow: "Winnow the stack",
 };
 
 /// How a stored key reads on screen. The table holds DOM `KeyboardEvent.key`
@@ -2503,6 +2505,10 @@ try { loupeSize = localStorage.getItem("loupeSize") || "s"; } catch (e) {}
 function layoutDrawer() {
   const grid = document.querySelector(".stack-loupe .frame-grid");
   if (!grid) return;
+  // Winnow lays out one page of the frames itself (ui/winnow.js); otherwise undo its marks.
+  if (winnowLayout(grid)) return;
+  grid.classList.remove("winnow");
+  grid.querySelectorAll(".winnow-off").forEach((f) => f.classList.remove("winnow-off"));
   // Frames hidden by the flag filter take no room, so they take no place in a row.
   const figs = Array.prototype.filter.call(grid.children, (el) => el.tagName === "FIGURE" && !el.classList.contains("filtered-out"));
   if (!figs.length) return;
@@ -2703,6 +2709,8 @@ function expandStack(g0, stackEl) {
       <span style="flex:1"></span>
       <span class="sel-count" data-sel-count></span>
       <span class="flag-legend"><b class="pick">⚑</b>&nbsp;P&nbsp;pick&nbsp;&nbsp;<b class="rej">✕</b>&nbsp;X&nbsp;reject&nbsp;&nbsp;U&nbsp;clear</span>
+      <button class="sort-btn winnow-btn" data-act="winnow"></button>
+      <span class="winnow-nav" hidden></span>
       <span class="sort-picker" title="Order the photos">
         <button class="sort-btn" data-sort="time">Time</button>
         <button class="sort-btn" data-sort="rating">Rating</button>
@@ -2720,6 +2728,7 @@ function expandStack(g0, stackEl) {
     <div class="loupe-scroll">${framePanel(gd)}</div>`;
   document.getElementById("view-library").appendChild(loupe);
   wireLoupeResize(loupe, g.uuid || g.key);
+  winnowMount(loupe, g);
 
   const panel = loupe.querySelector(".frame-panel");
   loupe.querySelector('[data-act="back"]').onclick = () => closeLoupe();
@@ -2947,6 +2956,7 @@ function paintFlags(panel) {
     const badge = fig.querySelector(".flag-badge");
     if (badge) badge.textContent = f === 1 ? "⚑" : f === -1 ? "✕" : "";
   });
+  winnowRefresh(); // pass 2 is the picks: a flag moves a frame in or out of it
   // Under a filter the drawer holds only the frames that pass: a flag that moves one
   // in or out redraws it (#591).
   if (flagFilter !== "all" && openLoupeG) {
@@ -3246,6 +3256,7 @@ function moveFocus(delta) {
   frameSelection = new Set([focusFile]);
   frameAnchor = focusFile;
   paintFrameSelection(panel);
+  winnowShowFocus(); // Winnow: the arrows cross page edges
   const fig = panel.querySelector(`figure[data-file="${CSS.escape(focusFile)}"]`);
   if (fig) fig.scrollIntoView({ block: "nearest" });
 }
@@ -3319,6 +3330,8 @@ window.addEventListener("keydown", (e) => {
     case "ArrowLeft":  e.preventDefault(); return moveFocus(-1);
     case "ArrowDown":  e.preventDefault(); return moveFocus(rowStep(panel, 1));
     case "ArrowUp":    e.preventDefault(); return moveFocus(rowStep(panel, -1));
+    case "PageDown":   if (winnowOn()) { e.preventDefault(); return winnowMovePage(1); } break;
+    case "PageUp":     if (winnowOn()) { e.preventDefault(); return winnowMovePage(-1); } break;
   }
 
   const act = keyAction(e);
@@ -3332,10 +3345,12 @@ window.addEventListener("keydown", (e) => {
     e.preventDefault();
     setCoverFromFrame(frameSelection.size === 1 ? [...frameSelection][0] : focusFile);
   }
+  else if (act === "winnow") { e.preventDefault(); winnowToggle(); }
   else if (act === "back" || act === "stack") {
-    // Escape closes an open context menu first, the loupe second; S (Stack) toggles.
+    // Escape closes an open context menu first, then Winnow, the loupe last; S (Stack) toggles.
     if (menuOpen) return;
     e.preventDefault();
+    if (act === "back" && winnowLeave()) return;
     closeLoupe();
   }
 });
