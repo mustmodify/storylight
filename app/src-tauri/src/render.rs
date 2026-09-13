@@ -141,6 +141,10 @@ pub struct Loaded<S> {
     pub queue_ms: u128,
     /// Upload, stored edit and first paint.
     pub gpu_ms: u128,
+    /// How long a blank frame (the clear an open sends first) was on screen
+    /// before this photo's first frame replaced it; `None` when none was
+    /// presented on its own (the clear and the load shared a frame). #338.
+    pub blank_ms: Option<u128>,
 }
 
 type Reply<T> = oneshot::Sender<Result<T, String>>;
@@ -431,6 +435,9 @@ struct State<T: Target> {
     histograms: Vec<Reply<T::Hist>>,
     /// The newest open whose GPU half has loaded.
     loaded_gen: u64,
+    /// When a blank frame (`Msg::Blank`) finished presenting on its own, until
+    /// the next photo's first frame replaces it.
+    blank_shown: Option<Instant>,
 }
 
 fn run<T, M, P, R>(rx: Receiver<Msg<T>>, make: M, mut place: P, reset: R)
@@ -453,7 +460,7 @@ where
         tell: false,
     };
     k.ensure();
-    let mut s: State<T> = State { histograms: Vec::new(), loaded_gen: 0 };
+    let mut s: State<T> = State { histograms: Vec::new(), loaded_gen: 0, blank_shown: None };
     let mut carry: Option<Msg<T>> = None;
     loop {
         let first = match carry.take() {
@@ -558,6 +565,7 @@ fn apply_batch<T, P>(
 
     let mut p: Pending<T> = Pending { params: Vec::new(), loads: Vec::new(), dirty: false };
     let start = Instant::now();
+    let mut blanked = false;
     for (i, msg) in batch.into_iter().enumerate() {
         match msg {
             Msg::Quit => {
@@ -582,6 +590,7 @@ fn apply_batch<T, P>(
                     if !t.showing_preview() {
                         t.clear();
                         p.dirty = true;
+                        blanked = true;
                     }
                 }
             }
@@ -676,13 +685,19 @@ fn apply_batch<T, P>(
     if let Err(e) = &rendered {
         applog::warn("render", &format!("render failed: {e}"));
     }
+    // A blank frame that went out alone stays on screen until a later batch's
+    // load presents (#338: how long that is, measured in use).
+    if rendered.is_ok() && blanked && p.loads.is_empty() && s.blank_shown.is_none() {
+        s.blank_shown = Some(Instant::now());
+    }
+    let blank_ms = if rendered.is_ok() && !p.loads.is_empty() { s.blank_shown.take().map(|b| b.elapsed().as_millis()) } else { None };
     let ms = start.elapsed().as_secs_f32() * 1000.0;
     for r in p.params {
         let _ = r.send(rendered.clone().map(|_| ms));
     }
     for (reply, stats, queue_ms, t0) in p.loads {
         let _ = reply.send(match &rendered {
-            Ok(()) => Ok(Loaded { stats, queue_ms, gpu_ms: t0.elapsed().as_millis() }),
+            Ok(()) => Ok(Loaded { stats, queue_ms, gpu_ms: t0.elapsed().as_millis(), blank_ms }),
             Err(e) => Err(e.clone()),
         });
     }
@@ -1013,6 +1028,28 @@ mod tests {
         r.send(Msg::Load { gen, path: "panic".into(), decoded: (), edit: edit(0.0), sent: Instant::now(), reply: tx });
         assert!(wait(busy).is_ok());
         assert!(h.blocking_recv().is_err(), "failed, not zeros from the new viewport");
+    }
+
+    /// #338: an open sends a blank first; when that frame goes out alone and the
+    /// photo's frame comes later, the load reports how long the blank was up. A
+    /// load with no blank before it reports none.
+    #[test]
+    fn a_load_reports_how_long_a_blank_frame_was_on_screen() {
+        let _g = gen_lock();
+        let (r, _log) = start(0);
+        rect(&r, 10.0, 10.0);
+        let gen = OPEN_GEN.fetch_add(1, SeqCst) + 1;
+        let (tx, load) = oneshot::channel();
+        r.send(Msg::Load { gen, path: "a".into(), decoded: (), edit: edit(0.0), sent: Instant::now(), reply: tx });
+        assert_eq!(wait(load).unwrap().blank_ms, None, "no blank, nothing to report");
+
+        r.send(Msg::Blank);
+        std::thread::sleep(Duration::from_millis(80)); // the blank frame is presented, alone
+        let gen = OPEN_GEN.fetch_add(1, SeqCst) + 1;
+        let (tx, load) = oneshot::channel();
+        r.send(Msg::Load { gen, path: "b".into(), decoded: (), edit: edit(0.0), sent: Instant::now(), reply: tx });
+        let ms = wait(load).unwrap().blank_ms.expect("a blank frame was on screen before the load");
+        assert!((60..1000).contains(&ms), "about the 80 ms it waited, got {ms}");
     }
 
     /// A preview asked for before an open that has since loaded would cover
