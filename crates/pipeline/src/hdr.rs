@@ -234,6 +234,26 @@ pub struct Aligned {
 }
 
 fn align(base: &[Level], wing: &[Level]) -> Aligned {
+    align_within(base, wing, MAX_SHIFT_HALF)
+}
+
+/// Where the Base and a wing, as luminance planes of one size, line up: the
+/// whole-frame shift (the wing sampled at `(x + dx, y + dy)` matches the Base at
+/// `(x, y)`) and how well (`xor_after`, the share of compared bitmap pixels that
+/// still disagree there, against `xor_before` at no shift). The same alignment the
+/// merge runs on its half-resolution luminance (median-threshold bitmaps in a
+/// coarse-to-fine pyramid, each level searching one pixel around the last), for
+/// other callers that register two frames (the Winnow zoom). Planes are row-major
+/// `w` by `h`, in any one unit (a median threshold sees no scale), the two in the
+/// same one. A shift beyond `max_shift` pixels is clamped and `capped` is set. The
+/// search reaches about `2^levels - 1` pixels (63 at the 256 px this was asked at);
+/// a shift near that is not found reliably, which `capped` and `xor_after` show.
+pub fn align_luma(base: &[f32], wing: &[f32], w: usize, h: usize, max_shift: i32) -> Aligned {
+    assert!(base.len() == w * h && wing.len() == w * h, "planes of {w}x{h}: {} and {}", base.len(), wing.len());
+    align_within(&pyramid(base, w, h), &pyramid(wing, w, h), max_shift)
+}
+
+fn align_within(base: &[Level], wing: &[Level], max_shift: i32) -> Aligned {
     let n = base.len().min(wing.len());
     let mut cur = (0i32, 0i32);
     for l in (0..n).rev() {
@@ -257,8 +277,8 @@ fn align(base: &[Level], wing: &[Level]) -> Aligned {
             .unwrap()
             .1;
     }
-    let capped = cur.0.abs() > MAX_SHIFT_HALF || cur.1.abs() > MAX_SHIFT_HALF;
-    let cur = (cur.0.clamp(-MAX_SHIFT_HALF, MAX_SHIFT_HALF), cur.1.clamp(-MAX_SHIFT_HALF, MAX_SHIFT_HALF));
+    let capped = cur.0.abs() > max_shift || cur.1.abs() > max_shift;
+    let cur = (cur.0.clamp(-max_shift, max_shift), cur.1.clamp(-max_shift, max_shift));
     let frac = |dx, dy| {
         let (d, s) = mtb_score(&base[0], &wing[0], dx, dy);
         d as f64 / s.max(1) as f64
@@ -726,6 +746,24 @@ mod tests {
         assert_eq!(a.shift, (dx, dy), "xor before {} after {}", a.xor_before, a.xor_after);
         assert!(!a.capped);
         assert!(a.xor_after < a.xor_before, "{} !< {}", a.xor_after, a.xor_before);
+    }
+
+    /// The public wrapper (asked for by the Winnow zoom): two luma planes in, the
+    /// shift and how well it fits out; a shift of 11% of a 256 px frame is found,
+    /// and one past `max_shift` is clamped and says so.
+    #[test]
+    fn align_luma_finds_a_shift_of_eleven_percent_and_says_when_it_is_capped() {
+        let (w, h) = (256, 256);
+        let base = image(w, h, texture);
+        let (dx, dy) = (28, -19);
+        let wing = image(w, h, |x, y| texture(x - dx, y - dy) * 0.9);
+        let a = align_luma(&base, &wing, w, h, 38);
+        assert_eq!(a.shift, (dx, dy), "xor before {} after {}", a.xor_before, a.xor_after);
+        assert!(!a.capped);
+        assert!(a.xor_after < 0.05 && a.xor_after < a.xor_before, "{} {}", a.xor_before, a.xor_after);
+        let narrow = align_luma(&base, &wing, w, h, 20);
+        assert!(narrow.capped, "28 px is past a window of 20");
+        assert_eq!(narrow.shift.0, 20);
     }
 
     /// A sky: the bitmaps agree at any shift along it, so every candidate ties. The
