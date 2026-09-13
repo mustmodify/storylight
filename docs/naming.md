@@ -77,6 +77,9 @@ available, and rename that one, which is not always the newest.
   `crates/devtools/src/serve.rs` tests the shape.
 - **Facts on the bus** are named for what happened, past tense
   (`photo.added`). docs/design/messaging.md.
+- **Rust functions and types** follow Rust's own conventions; the noun-first
+  rule does not apply to them (item 135). The one-word-one-concept rule
+  does.
 
 ## 5. Rulings so far
 
@@ -91,6 +94,8 @@ available, and rename that one, which is not always the newest.
 | "verifying file" | the import's verify step | item 103 |
 | `verify_after_copy` | the setting key for verifying an import | item 104 |
 | `throttle_for_job` / `throttle_for_item` | the health throttle per job and per item (`throttle_for` renamed) | item 80, 2026-09-12 |
+| `scan_files`, `fingerprint_frame`, `ScanBuffer::push`, `WorkQueue::set_collection_hold` | Rust functions in the scan and the work queue | item 135: kept as they are. The noun-first rule covers commands, tools and bus topics, not Rust functions |
+| `thumbnail_cache_carry`, `carry_caches` | carrying a photo's thumbnails and caches along when it moves to a new collection | item 136: "sure" ("carry" is the exact word; "move" was the alternative) |
 | noun-first MCP tool names | `frame_list`, `photo_flag_set`, ... (the old `list_frames`, `update_frame` retired) | commands-and-ops.md §3.3a, 2026-09-05 |
 
 Answers not repeated here live in todo #537 (and the question store,
