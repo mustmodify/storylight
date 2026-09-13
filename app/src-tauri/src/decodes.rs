@@ -2006,12 +2006,14 @@ mod session_memory {
         };
         let (ws, private) = memory();
         println!("start        working set {ws} MB, private {private} MB");
+        // STORYLIGHT_SESSION_GAP_MS: how long the user looks at a photo (300).
+        let gap = Duration::from_millis(std::env::var("STORYLIGHT_SESSION_GAP_MS").map_or(300, |s| s.parse().expect("a number")));
         open(0, "open");
         for i in 1..=10 {
-            std::thread::sleep(Duration::from_millis(300)); // the user looks for a moment
+            std::thread::sleep(gap); // the user looks for a moment
             open(i, "arrow");
         }
-        std::thread::sleep(Duration::from_millis(300));
+        std::thread::sleep(gap);
         let in_develop = (peak_ws.load(SeqCst), peak_private.load(SeqCst));
         pool.set_position(Position { screen: Screen::Library, current: Some(pile[10].clone()), sequence: vec![], index: None });
         std::thread::sleep(Duration::from_secs(1));

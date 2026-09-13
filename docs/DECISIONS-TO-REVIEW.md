@@ -62,8 +62,10 @@ This is a queue, not a log.
   between arrows, not 300 ms (5 runs, ten arrows each, SSD): open 691–738 ms,
   every arrow 0–1 ms, including the second and third; re-entering Develop
   502–526 ms. So the second arrow only waits for someone who arrows faster than
-  about 3 a second. The photo that decodes beside the opened one is the next one
-  in the direction of the user's last move (the one before it going back). Reverse:
+  about 3 a second. The photo beside the opened one is always the next after it
+  in the pile; going back, the first step back after an open waits as the first
+  arrow did before (a version that followed the direction of travel was tried
+  and measured no better on a walk back, so it was dropped). Reverse:
   set `NEXT_BESIDE_THE_CURRENT` to 0 for the open alone (the tests built with
   `harness` then pass as they are), or delete `State::current_pending`, its use
   in `State::take`, and the stop step at the end of `State::recompute`
