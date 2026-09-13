@@ -1208,10 +1208,12 @@ pub fn home_data(cat: tauri::State<'_, CatalogState>) -> HomeData {
         })
         .collect();
 
-    // Manual piles whose collection folder still exists, newest-created first.
-    // Stable order (no shuffle) so the home layout doesn't reshuffle every visit
-    // and a freshly made pile lands at the front rather than at a random slot.
-    let all_piles = cat.0.piles_all().unwrap_or_default();
+    // Kept piles (the user's own, not the scan's draft suggestions: those are
+    // always the newest and would crowd them out, #300) whose collection folder
+    // still exists, newest-created first. Stable order (no shuffle) so the home
+    // layout doesn't reshuffle every visit and a freshly made pile lands at the
+    // front rather than at a random slot.
+    let all_piles = cat.0.kept_piles_all().unwrap_or_default();
     let mut piles: Vec<&ing::GroupingPile> = all_piles
         .iter()
         .filter(|p| known.contains_key(&p.collection) && !p.files.is_empty())

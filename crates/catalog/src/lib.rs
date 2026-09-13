@@ -2380,6 +2380,13 @@ impl Catalog {
             .is_some())
     }
 
+    /// Every KEPT pile of every collection, oldest first: what Home shows. Drafts
+    /// are left out because every scan adds new ones, so the newest piles of the
+    /// catalog are always drafts and would crowd out the ones the user made (#300).
+    pub fn kept_piles_all(&self) -> Result<Vec<ing::GroupingPile>> {
+        self.piles_query_where(None, true)
+    }
+
     /// The KEPT piles of one collection (user-curated: named, merged, split,
     /// carved), which a scan applies over a fresh clustering. Drafts are left
     /// out on purpose: they are the previous clustering's suggestion, and the
