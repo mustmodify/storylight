@@ -68,10 +68,10 @@ try {
     # 4. the launcher, as a child process with its output taken (as a Bash tool runs
     # it), when the checkout has one
     if (Test-Path $cmd) {
-        $p = Start-Process cmd -Wait -PassThru -WindowStyle Hidden -ArgumentList '/c', "`"$cmd`" seed `"$co`"" `
+        $p = Start-Process cmd -Wait -PassThru -WindowStyle Hidden -ArgumentList '/c', "`"`"$cmd`" seed `"$co`"`"" `
             -RedirectStandardOutput (Join-Path $tmp 'out.txt') -RedirectStandardError (Join-Path $tmp 'err.txt')
         Check "worktree.cmd seed exits 0 (got $($p.ExitCode))" ($p.ExitCode -eq 0)
-        $p = Start-Process cmd -Wait -PassThru -WindowStyle Hidden -ArgumentList '/c', "`"$cmd`" seed `"$empty`"" `
+        $p = Start-Process cmd -Wait -PassThru -WindowStyle Hidden -ArgumentList '/c', "`"`"$cmd`" seed `"$empty`"`"" `
             -RedirectStandardOutput (Join-Path $tmp 'out2.txt') -RedirectStandardError (Join-Path $tmp 'err2.txt')
         Check 'worktree.cmd seed of a source with no build exits nonzero' ($p.ExitCode -ne 0)
     } else {

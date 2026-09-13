@@ -21,8 +21,12 @@ JW runs the app from its `target/`.
 `wt/` prefix:
 
 ```powershell
-.\scripts\worktree.ps1 new <name>    # from any checkout of the repo
+scripts\worktree.cmd new <name>    # from any checkout of the repo
 ```
+
+`scripts\worktree.cmd` runs `worktree.ps1` with the execution policy set, so
+the same line works from cmd, PowerShell and a session's Bash or PowerShell
+tool (`seed` and `staging` too; #583). `scripts\test-worktree-seed.ps1` checks it.
 
 That is `git worktree add C:\Users\jw\storylight-wt\<name> -b wt/<name> main`
 plus a seeded `target\` (below). Plain `git worktree add` still works; its
@@ -42,7 +46,7 @@ first build is just cold.
   Measured 2026-08-30 on main 4bd18ed, `cargo test -j 2 --workspace
   --no-run`: **885 s cold (490 crates), 179 s seeded (our 11)**. After that
   the worktree's `target\` is its own, as before. **Refresh the seed after a
-  green batch run**: `.\scripts\worktree.ps1 seed` (from the staging
+  green batch run**: `scripts\worktree.cmd seed` (from the staging
   worktree's `target\`, about 10 s), so it follows `Cargo.lock`; a crate the
   seed lacks is simply compiled. Hard links share the file, so a build that
   rewrote a seeded file in place would change the seed too; cargo does that
@@ -151,10 +155,9 @@ Code Reviewer**; nobody else commits on main, and nothing is rebased.
    target/ui-smoke.html`, then `chrome.exe --headless=new --disable-gpu
    --virtual-time-budget=40000 --dump-dom file:///<staging>/target/ui-smoke.html`
    and read "N/M passed" from the dump (every check passes or SKIPs). Then
-   the seed, **from a shell**: `powershell -File scripts/worktree.ps1 seed`
-   (section 1; run through the PowerShell tool, cargo's "Blocking waiting for
-   file lock" line is taken as an error and the script aborts; Todos 1,
-   2026-09-12). Warm, the whole run is 2–4 min (2026-09-12); estimate the
+   the seed: `scripts\worktree.cmd seed` (section 1; works from any shell or
+   session, the Bash and PowerShell tools included: the launcher sets the
+   execution policy and the script ignores native stderr, #583). Warm, the whole run is 2–4 min (2026-09-12); estimate the
    lease at ~10 min.
    To see what a build costs the machine (peak memory, CPU, disk), wrap the
    command: `.\scripts\measure-build.ps1 -- cargo test -j 2 -p storylight`

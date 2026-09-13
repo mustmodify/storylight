@@ -370,7 +370,7 @@ in it comes from a real mistake. In short:
 
 - **Work in a worktree** (`C:\Users\jw\storylight-wt\<name>`, branch
   `wt/<name>`), never in the main checkout. Make it with
-  `.\scripts\worktree.ps1 new <name>`: its `target\` starts with the
+  `scripts\worktree.cmd new <name>`: its `target\` starts with the
   third-party crates already compiled (hard links to the seed,
   `storylight-wt\_deps`), so the first build compiles only our crates
   (179 s against 885 s cold, 2026-08-30). Never share one build folder

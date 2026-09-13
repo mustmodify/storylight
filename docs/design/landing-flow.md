@@ -142,9 +142,9 @@ set on main in the staging worktree: `git merge --ff-only main` there,
 (`node tools/ui-smoke/build.js target/ui-smoke.html`, then `chrome.exe
 --headless=new --disable-gpu --virtual-time-budget=40000 --dump-dom
 file:///<staging>/target/ui-smoke.html`, read "N/M passed" from the dump),
-then the seed from a shell, `powershell -File scripts/worktree.ps1 seed`
-(not through the PowerShell tool, which turns cargo's "Blocking waiting for
-file lock" into an error; Todos 1, 2026-09-12). (Docs-only landings do not
+then the seed, `scripts\worktree.cmd seed` (any shell or session; the script
+ignores native stderr, so cargo's "Blocking waiting for file lock" is not an
+error; #583). (Docs-only landings do not
 count toward the three.) First batch run: GREEN at 1648ad8, 2026-09-12; the
 `green` tag exists from then.
 
