@@ -611,6 +611,99 @@
     }
   });
 
+  // --- a crop drag that never gets its "up" (#357) ------------------------------
+  // Mouse capture lost mid-drag (Alt+Tab, a system dialog), or R/Esc closing the tool
+  // mid-drag: the crop on screen must still be kept (an undo entry and a save), and
+  // a zoom pan must not stay stuck.
+  section("a crop drag cut short", () => {
+    const wasActive = views.develop.classList.contains("active");
+    views.develop.classList.add("active");
+    const saved = { path: currentDevelopPath, loaded: developEditLoaded };
+    const ptr = (kind, x, y) => window.__SL_EMIT("viewport://pointer", { kind, x, y, w: 1500, h: 1000, buttons: 0 });
+    try {
+      currentDevelopPath = "E:/x/cut-short.cr3";
+      developEditLoaded = true;
+      applyDevelop(null);
+      noteProfile({ profile: "Camera", profiles: [], display_aspect: 1.5, full_width: 6000, full_height: 4000, edit: null });
+      developEditLoaded = true;
+      const dragged = () => {
+        applyDevelop({ crop_left: 0.5, crop_top: 0.5 }); // a small rect, so the press starts a new one
+        setCropTool(true);
+        gestureBefore = null;
+        ptr("down", 300, 250);
+        ptr("move", 900, 700);
+        return cropDrag != null && developState.crop_left > 0;
+      };
+      ok("(a crop is being dragged)", dragged());
+      ptr("cancel", 0, 0);
+      ok("capture lost mid-drag: the drag ends and its crop gets an undo entry", cropDrag === null && gestureBefore !== null && developState.crop_left > 0,
+        `${cropDrag} ${gestureBefore} ${developState.crop_left}`);
+
+      applyDevelop(null);
+      ok("(another crop is being dragged)", dragged());
+      setCropTool(false);
+      ok("R/Esc mid-drag: the drag ends and its crop gets an undo entry", cropDrag === null && gestureBefore !== null && developState.crop_left > 0,
+        `${cropDrag} ${gestureBefore} ${developState.crop_left}`);
+
+      // A zoom pan is not left stuck either.
+      setCropTool(false);
+      ptr("dblclick", 750, 500);
+      ptr("down", 750, 500);
+      ok("(a zoom pan is under way)", zoomPan != null);
+      ptr("cancel", 0, 0);
+      ok("capture lost mid-pan: the pan ends", zoomPan === null);
+    } finally {
+      resetZoom(false);
+      applyDevelop(null);
+      cropDrag = null;
+      zoomPan = null;
+      gestureBefore = null;
+      cropToolOn = false;
+      currentDevelopPath = saved.path;
+      developEditLoaded = saved.loaded;
+      if (!wasActive) views.develop.classList.remove("active");
+    }
+  });
+
+  // --- a locked-aspect crop dragged into the frame edge (#354) ---------------------
+  // The ratio must hold and the corner the user did not grab must stay where it is,
+  // however far past the frame the pointer goes.
+  section("locked crop at the frame edge", () => {
+    const wasActive = views.develop.classList.contains("active");
+    views.develop.classList.add("active");
+    const savedAspect = cropAspect;
+    const ptr = (kind, x, y) => window.__SL_EMIT("viewport://pointer", { kind, x, y, w: 1500, h: 1000, buttons: 0 });
+    // The frame is 3:2 on a 1500x1000 viewport, so frame x = px/1500, y = px/1000.
+    const drag = (start, zone, to, label) => {
+      applyDevelop({ crop_left: start.x, crop_top: start.y, crop_right: 1 - start.x - start.w, crop_bottom: 1 - start.y - start.h });
+      noteProfile({ profile: "Camera", profiles: [], display_aspect: 1.5, full_width: 6000, full_height: 4000, edit: null });
+      applyDevelop({ crop_left: start.x, crop_top: start.y, crop_right: 1 - start.x - start.w, crop_bottom: 1 - start.y - start.h });
+      cropAspect = "1";
+      setCropTool(true);
+      const grab = { rb: [start.x + start.w, start.y + start.h], lt: [start.x, start.y] }[zone];
+      ptr("down", grab[0] * 1500, grab[1] * 1000);
+      ptr("move", to[0] * 1500, to[1] * 1000);
+      ptr("up", to[0] * 1500, to[1] * 1000);
+      return cropRect();
+    };
+    const ratio = (r) => (r.w * 1.5) / r.h; // a picture's width over height
+    try {
+      let r = drag({ x: 0.5, y: 0.2, w: 0.3, h: 0.45 }, "rb", [1.2, 1.2], "rb");
+      ok("1:1 dragged past the bottom-right: the ratio holds", Math.abs(ratio(r) - 1) < 1e-6, JSON.stringify(r));
+      ok("...and the pinned top-left corner stays put", Math.abs(r.x - 0.5) < 1e-9 && Math.abs(r.y - 0.2) < 1e-9, JSON.stringify(r));
+      ok("...and it stays inside the frame", r.x + r.w <= 1 + 1e-9 && r.y + r.h <= 1 + 1e-9, JSON.stringify(r));
+      r = drag({ x: 0.3, y: 0.3, w: 0.3, h: 0.45 }, "lt", [-0.4, -0.4], "lt");
+      ok("1:1 dragged past the top-left: the ratio holds", Math.abs(ratio(r) - 1) < 1e-6, JSON.stringify(r));
+      ok("...and the pinned bottom-right corner stays put", Math.abs(r.x + r.w - 0.6) < 1e-9 && Math.abs(r.y + r.h - 0.75) < 1e-9, JSON.stringify(r));
+    } finally {
+      cropAspect = savedAspect;
+      cropDrag = null;
+      cropToolOn = false;
+      applyDevelop(null);
+      if (!wasActive) views.develop.classList.remove("active");
+    }
+  });
+
   // --- zoom trail ---------------------------------------------------------
   // Driven through the same `viewport://pointer` events the native window
   // forwards, on a 1500×1000 viewport. Pane layout and hit-testing are pure

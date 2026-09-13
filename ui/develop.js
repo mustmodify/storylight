@@ -523,6 +523,9 @@ function resetGeometry() {
 }
 
 async function setCropTool(on) {
+  // Closing the tool mid-drag (R, Esc) keeps the crop on screen: the "up" that
+  // would have committed it is dropped once the tool is off (#357).
+  if (!on) finishCropDrag();
   // The crop tool shows the whole image to drag on, so it starts from no zoom.
   if (on) resetZoom();
   cropToolOn = on;
@@ -728,15 +731,44 @@ function cropDragUpdate(p) {
     h = y2 - y;
   }
   if (ar != null) {
-    // Honour the lock by fixing whichever dimension the drag grew more, then
-    // deriving the other — so a corner drag feels like it follows the cursor.
-    if (w / Math.max(1e-6, h) > ar) h = w / ar;
-    else w = h * ar;
-    // Resizing from a left/top handle has to keep the opposite edge pinned.
-    if (d.zone.includes("l")) x = d.start.x + d.start.w - w;
-    if (d.zone.includes("t")) y = d.start.y + d.start.h - h;
+    const r = lockedCropRect(d, p, ar);
+    setCropRect(r.x, r.y, r.w, r.h);
+    return;
   }
   setCropRect(x, y, w, h);
+}
+
+/// The crop rectangle for a drag with the aspect locked (`ar`, in frame units): it
+/// grows from the pinned corner (the one opposite the handle, or where a new
+/// rectangle started) towards the pointer, whichever dimension the drag grew more
+/// setting the size and the other following the lock. The rectangle is then scaled
+/// down, ratio intact, until it fits the frame from the pinned corner, so dragging
+/// past the frame's edge neither breaks the ratio nor moves the pinned corner (#354).
+function lockedCropRect(d, p, ar) {
+  const s0 = d.start, z = d.zone;
+  const clamp01 = (v) => Math.max(0, Math.min(1, v));
+  const horiz = z === "new" || z.includes("l") || z.includes("r");
+  const vert = z === "new" || z.includes("t") || z.includes("b");
+  const px = z === "new" ? clamp01(d.from.x) : z.includes("l") ? s0.x + s0.w : s0.x;
+  const py = z === "new" ? clamp01(d.from.y) : z.includes("t") ? s0.y + s0.h : s0.y;
+  const sx = horiz && p.x < px ? -1 : 1;
+  const sy = vert && p.y < py ? -1 : 1;
+  const dx = Math.abs(p.x - px), dy = Math.abs(p.y - py);
+  let w, h;
+  if (horiz && vert) {
+    if (dx / Math.max(1e-6, dy) > ar) { w = dx; h = dx / ar; } else { h = dy; w = dy * ar; }
+  } else if (horiz) {
+    w = dx; h = dx / ar;
+  } else {
+    h = dy; w = dy * ar;
+  }
+  // Not smaller than setCropRect's floor, which would otherwise cut one side only.
+  const up = Math.max(1, 0.03 / Math.max(1e-9, w), 0.03 / Math.max(1e-9, h));
+  w *= up; h *= up;
+  const maxW = sx > 0 ? 1 - px : px, maxH = sy > 0 ? 1 - py : py;
+  const k = Math.min(1, maxW / w, maxH / h);
+  w *= k; h *= k;
+  return { x: sx > 0 ? px : px - w, y: sy > 0 ? py : py - h, w, h };
 }
 
 /// The cursor each grab zone should show. The photo is a native window, so CSS
@@ -774,12 +806,20 @@ function onViewportPointer(e) {
     pushDevelop();
   } else if (e.kind === "up" && cropDrag) {
     cropDragUpdate(p);
-    // One undo entry per drag, like a slider.
-    commitUndoSnapshot(cropDrag.before);
-    cropDrag = null;
-    pushDevelop();
-    saveDevelop();
+    finishCropDrag();
+  } else if (e.kind === "cancel") {
+    finishCropDrag(); // capture lost mid-drag: keep what is on screen
   }
+}
+
+/// End the crop drag in progress, if any, keeping the rectangle as it stands: one
+/// undo entry per drag, like a slider, and a save.
+function finishCropDrag() {
+  if (!cropDrag) return;
+  commitUndoSnapshot(cropDrag.before);
+  cropDrag = null;
+  pushDevelop();
+  saveDevelop();
 }
 
 // ---- zoom trail: the easel and its context ---------------------------------
@@ -1063,8 +1103,8 @@ function onZoomPointer(e) {
     zoomWindow(zoomCentres.length);
     zoomFollowParents();
     sendZoomPanes();
-  } else if (e.kind === "up") {
-    zoomPan = null;
+  } else if (e.kind === "up" || e.kind === "cancel") {
+    zoomPan = null; // "cancel": capture lost mid-pan, no "up" will come (#357)
   }
 }
 
