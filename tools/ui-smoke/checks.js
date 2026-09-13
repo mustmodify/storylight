@@ -1192,6 +1192,78 @@
     }
   });
 
+  // --- an incremental scan's partial adds to the piles, not replaces them (#322) -----
+  // A re-scan that adds photos streams partials holding only the new ones; the old
+  // piles are still there and must stay in the grid's data (drops, the drawer's
+  // re-render) until the final read.
+  section("an incremental partial keeps the old piles", () => {
+    const body = document.getElementById("library-body");
+    const saved = { html: body.innerHTML, groupings, coll: openCollection, scan: scanActive, gen: scanGen, held: new Map(heldOrders) };
+    try {
+      const G = (key, file, start) => ({ key, uuid: null, count: 1, start, end: start, frames: [{ filename: file, path: `E:/x/${file}` }] });
+      const old1 = G("E:/x|a.cr3", "a.cr3", "2026-01-01 10:00:00");
+      const old2 = G("E:/x|c.cr3", "c.cr3", "2026-01-03 10:00:00");
+      openCollection = { path: "E:/x", name: "x" };
+      groupings = [old1, old2];
+      scanActive = true;
+      heldOrders.clear();
+      window.__SL_EMIT("library://scan-partial", { scanId: scanGen, groupings: [G("E:/x|b.cr3", "b.cr3", "2026-01-02 10:00:00")] });
+      const keys = groupings.map((g) => g.key);
+      ok("the old piles are still in the data beside the new cluster, in time order",
+        JSON.stringify(keys) === JSON.stringify(["E:/x|a.cr3", "E:/x|b.cr3", "E:/x|c.cr3"]), JSON.stringify(keys));
+      // The next partial re-clusters the new photos (b joins d): the old piles are
+      // still not lost, and b is not listed twice.
+      window.__SL_EMIT("library://scan-partial", {
+        scanId: scanGen,
+        groupings: [{ ...G("E:/x|b.cr3", "b.cr3", "2026-01-02 10:00:00"), count: 2, frames: [{ filename: "b.cr3", path: "E:/x/b.cr3" }, { filename: "d.cr3", path: "E:/x/d.cr3" }] }],
+      });
+      const files = groupings.flatMap((g) => g.frames.map((f) => f.filename)).sort();
+      ok("...and a later partial neither drops them nor lists a frame twice", JSON.stringify(files) === '["a.cr3","b.cr3","c.cr3","d.cr3"]', JSON.stringify(files));
+    } finally {
+      groupings = saved.groupings;
+      openCollection = saved.coll;
+      scanActive = saved.scan;
+      body.innerHTML = saved.html;
+      heldOrders.clear();
+      saved.held.forEach((v, k) => heldOrders.set(k, v));
+    }
+  });
+
+  // --- a drop on a card whose pile was re-anchored (#319) ----------------------
+  // A streamed partial re-keys a draft stack (its key is its earliest frame) while
+  // the card on screen keeps the old key; the drop must still find the pile by the
+  // frames the card holds, and E/Enter must open the drawer's own stack.
+  section("re-anchored stacks", () => {
+    const saved = { groupings, open: openGrouping, loupeG: openLoupeG, focus: focusFile };
+    try {
+      const F = (n) => ({ filename: n, path: `E:/x/${n}` });
+      const moved = { key: "E:/x|a.cr3", uuid: null, count: 2, frames: [F("a.cr3"), F("b.cr3")] }; // re-anchored: was keyed b.cr3
+      const other = { key: "E:/x|z.cr3", uuid: null, count: 1, frames: [F("z.cr3")] };
+      groupings = [moved, other];
+      const card = document.createElement("div");
+      card.dataset.key = "E:/x|b.cr3";
+      card.__frames = new Set(["b.cr3"]);
+      ok("a card with a stale key resolves to its pile by the frames it holds", groupingOfCard(card) === moved, JSON.stringify(groupingOfCard(card)));
+      card.dataset.key = "E:/x|z.cr3";
+      ok("a card whose key is still right resolves by it", groupingOfCard(card) === other);
+      card.dataset.key = "gone";
+      card.__frames = new Set(["nothing.cr3"]);
+      ok("a card that matches nothing resolves to none", groupingOfCard(card) === null);
+
+      openGrouping = "E:/x|b.cr3"; // the drawer's key, gone after the partial
+      openLoupeG = moved;
+      focusFile = null;
+      editFocused();
+      ok("E/Enter opens the drawer's own stack though its key is gone", !!developContext && developContext.frames === moved.frames, String(developContext && developContext.frames.length));
+    } finally {
+      groupings = saved.groupings;
+      openGrouping = saved.open;
+      openLoupeG = saved.loupeG;
+      focusFile = saved.focus;
+      showView("library");
+    }
+  });
+
   // --- pick/reject counts survive a cover repaint (#217) -----------------
   // library_quality replies (and the raw check's quality/stale) repaint every
   // card's cover; that used to rebuild the card without its flag badge.
