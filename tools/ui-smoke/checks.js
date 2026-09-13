@@ -2871,6 +2871,51 @@
       delete window.__SL_PEEK;
     }
 
+    // --- the drawer's focused frame is decoded ahead (#355) -----------------------
+    // Culling in a pile drawer and pressing Edit on the keeper was always a cold open.
+    // After a pause on a frame the library says where the user is resting, as the
+    // "stack" position with a three-frame window, keeping the open and visible lists
+    // the work queue reads from the same message.
+    try {
+      const positions = () => window.__SL_CALLS.filter((c) => c.cmd === "bus_publish" && c.args.topic === "attention/set").map((c) => c.args.payload);
+      const saved = { view: activeViewName(), coll: openCollection, frames: loupeFrames, open: openStackFrames, focus: focusFile, last: lastOpenStack, groupings };
+      showView("library");
+      openCollection = { path: "E:/x", name: "x" };
+      const F = (n) => ({ filename: n, path: `E:/x/${n}` });
+      loupeFrames = ["a", "b", "c", "d", "e"].map((n) => F(`${n}.cr3`));
+      openStackFrames = loupeFrames;
+      groupings = [];
+      lastOpenStack = "";
+      focusFile = "b.cr3";
+      noteStackFocus();
+      focusFile = "c.cr3";
+      noteStackFocus();
+      focusFile = "d.cr3";
+      noteStackFocus(); // three quick arrows
+      const n0 = positions().length;
+      await wait(150);
+      ok("nothing is said while the focus is still moving", positions().length === n0, String(positions().length - n0));
+      await wait(500);
+      const said = positions().slice(n0);
+      ok("a pause on a frame says so once", said.length === 1 && said[0].screen === "stack", JSON.stringify(said.map((m) => m.screen)));
+      const m = said[0] || {};
+      ok("...naming the frame and a three-frame window around it", m.current === "E:/x/d.cr3" && JSON.stringify(m.sequence) === JSON.stringify(["E:/x/c.cr3", "E:/x/d.cr3", "E:/x/e.cr3"]) && m.index === 1,
+        JSON.stringify(m));
+      ok("...with the open and visible lists the work queue reads", Array.isArray(m.open) && m.open.length === 5 && Array.isArray(m.visible) && m.collection === "E:/x", JSON.stringify(m));
+      const n1 = positions().length;
+      publishOpenStack(null);
+      const closed = positions().slice(n1);
+      ok("closing the drawer goes back to the library position", closed.length === 1 && closed[0].screen === "library", JSON.stringify(closed.map((c) => c.screen)));
+      focusFile = saved.focus;
+      loupeFrames = saved.frames;
+      openStackFrames = saved.open;
+      openCollection = saved.coll;
+      groupings = saved.groupings;
+      lastOpenStack = saved.last;
+    } catch (e) {
+      results.push({ name: "drawer focus (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
     // --- holding an arrow key does not open every frame it passes (#227) ----------
     // Each key repeat started its own full decode, and none were stopped. A held key
     // now moves the position (and the nav) at once but opens only the frame it

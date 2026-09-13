@@ -56,6 +56,12 @@ step through it) instant, so the remaining gap (cold arbitrary opens) isn't
 pressing. Revisit when it is — or when the local model / export work is touching
 that pipeline anyway.
 
+**Since #355 (2026-09-13):** the cold jump from a pile drawer to Develop is no longer
+cold: after a 400 ms pause on a frame in the drawer the Library says so
+(`attention/set`, screen `stack`, a three-frame window), and the wanted list decodes
+that frame and its neighbours. In the app log, `open_image <file> — store hit` marks an
+open that found its decode ready; a `decode <file> N ms` line without it is a cold one.
+
 ---
 
 ## 2026-08-09 — Pass-2 grouping can transitively chain a whole session into one pile
