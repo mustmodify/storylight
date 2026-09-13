@@ -1234,6 +1234,52 @@
     }
   });
 
+  // --- #225 (UI half): a new pile lands where capture order puts it ----------
+  section("a pile that arrives mid-scan goes in capture order, not at the end", () => {
+    const body = document.getElementById("library-body");
+    const saved = { html: body.innerHTML, groupings, flagMap, qualityScores, coll: openCollection, scrolled: userScrolled, scroll: autoScrollToEdge };
+    try {
+      const mk = (key, names) => ({ key, count: names.length, seed: 1, frames: names.map((n) => ({ filename: `${n}.cr3`, path: `E:/x/${n}.cr3` })) });
+      const [g1, g2, g3, g4] = [mk("k1", ["a", "b"]), mk("k2", ["c", "d"]), mk("k3", ["e", "f"]), mk("k4", ["g", "h"])];
+      openCollection = { path: "E:/x", name: "x" };
+      flagMap = {};
+      qualityScores = {};
+      groupings = [g1, g3];
+      body.innerHTML = `<div class="groupings">${groupingCardHtml(g1)}${groupingCardHtml(g3)}</div>`;
+      tagGroupingFrames();
+      const order = () => [...body.querySelectorAll(".groupings > .grouping")].map((n) => n.dataset.key).join(",");
+      const card = (k) => body.querySelector(`.grouping[data-key="${k}"]`);
+      const [c1, c3] = [card("k1"), card("k3")];
+      let follows = 0;
+      autoScrollToEdge = () => follows++;
+      userScrolled = false;
+
+      // k2 sorts between the two on screen: it goes between them.
+      applyPartialLive([g1, g2, g3]);
+      ok("an early pile is inserted before the later ones", order() === "k1,k2,k3", order());
+      ok("...the piles already on screen are the same elements, untouched", card("k1") === c1 && card("k3") === c3);
+      ok("...and the view does not chase it (it is not at the growing edge)", follows === 0, String(follows));
+
+      // k4 is after everything: appended, and the view follows it.
+      applyPartialLive([g1, g2, g3, g4]);
+      ok("a pile after all the others is appended", order() === "k1,k2,k3,k4", order());
+      ok("...and the view follows the growing edge", follows === 1, String(follows));
+
+      // An arrival before everything lands first.
+      const g0 = mk("k0", ["y", "z"]);
+      applyPartialLive([g0, g1, g2, g3, g4]);
+      ok("a pile before all the others goes first", order() === "k0,k1,k2,k3,k4", order());
+    } finally {
+      body.innerHTML = saved.html;
+      groupings = saved.groupings;
+      flagMap = saved.flagMap;
+      qualityScores = saved.qualityScores;
+      openCollection = saved.coll;
+      userScrolled = saved.scrolled;
+      autoScrollToEdge = saved.scroll;
+    }
+  });
+
   section("the open stack's frames are published for the work queue", () => {
     showView("library");
     const n0 = window.__SL_CALLS.length;

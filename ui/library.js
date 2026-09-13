@@ -1385,8 +1385,9 @@ function tagGroupingFrames() {
 // every couple of seconds" with no story. Instead we update the grid IN PLACE:
 //
 //   • piles already on screen keep their slot and update where they changed;
-//   • genuinely new piles ARRIVE at the growing edge, and the view follows them
-//     (until the user scrolls — then we leave the scroll alone);
+//   • genuinely new piles ARRIVE in capture order (at the growing edge when they
+//     are the latest, and then the view follows them, until the user scrolls —
+//     then we leave the scroll alone);
 //   • a pile absorbed into another is HIGHLIGHTED, then collapses into it,
 //     so "these are being stacked" is a legible beat rather than a silent swap.
 //
@@ -1497,6 +1498,7 @@ function applyPartialLive(next) {
   const merges = []; // {source, target}
   const arrivals = []; // grouping objects with no existing home
   const touched = []; // grouping objects to (re)wire
+  const homeOf = new Map(); // grouping object -> its node on screen (for placing arrivals)
 
   for (const g of next) {
     const fs = frameSetOf(g);
@@ -1512,6 +1514,7 @@ function applyPartialLive(next) {
 
     if (best) {
       used.add(best);
+      homeOf.set(g, best);
       // Only touch the DOM if this pile actually changed since last tick.
       // Re-rendering an unchanged pile every partial reloads its thumbnails and
       // reads as a pulse — a stable pile flashed dozens of times over a long
@@ -1550,13 +1553,33 @@ function applyPartialLive(next) {
 
   for (const m of merges) collapseInto(m.source, m.target);
 
+  // An arrival goes where capture order puts it: before the first pile after it
+  // in the snapshot (which is in time order) that is on screen. The scan
+  // fingerprints several stretches of the shoot at once, so a new pile is often
+  // earlier than ones already shown (audit LIB-10, #225); appending it would
+  // list late piles above early ones until the final render. Only the piles
+  // after it move, by one cell. Only an arrival after everything else is at the
+  // growing edge, and only that one is followed.
+  const position = new Map(next.map((g, i) => [g, i]));
+  let atEdge = false;
   for (const g of arrivals) {
     const el = document.createElement("div");
     el.className = "grouping arriving";
     el.dataset.key = g.key;
     el.__frames = frameSetOf(g);
     el.innerHTML = groupingInnerHtml(g);
-    container.appendChild(el);
+    let before = null;
+    for (let j = position.get(g) + 1; j < next.length && !before; j++) {
+      const n = homeOf.get(next[j]);
+      if (n && n.parentNode === container && !n.__collapsing) before = n;
+    }
+    if (before) {
+      container.insertBefore(el, before);
+    } else {
+      container.appendChild(el);
+      atEdge = true;
+    }
+    homeOf.set(g, el);
     touched.push(g);
     requestAnimationFrame(() => el.classList.remove("arriving"));
   }
@@ -1569,7 +1592,7 @@ function applyPartialLive(next) {
   const pilesEl = document.querySelector(".collection-head .event-meta span:nth-child(3)");
   if (pilesEl) pilesEl.textContent = `${container.children.length} piles`;
 
-  if (arrivals.length && !userScrolled) autoScrollToEdge(container);
+  if (atEdge && !userScrolled) autoScrollToEdge(container);
 }
 
 // The user taking over scrolling mid-scan stops the auto-follow; a fresh
