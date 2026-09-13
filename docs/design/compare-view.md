@@ -1,6 +1,6 @@
-# Compare: choosing the best frames of a stack side by side
+# Winnow: choosing the best frames of a stack side by side
 
-**Status:** v0.8 draft (2026-09-12; answered: all frames side by side (124), pages of 8 and a second pass over the picks, a toggle remembered per stack (125), a command and a key; the name is open again (128), so "the view" stands in; stacks are near-duplicates, JW, so the matching point is a small registration), planner. JW's
+**Status:** v0.9 draft (2026-09-12; answered: all frames side by side (124), pages of 8 and a second pass over the picks, a toggle remembered per stack (125), the name **Winnow** with `/winnow` and `/survey` as an alias (128); open: 126 pass 2, 127 the key; stacks are near-duplicates, JW, so the matching point is a small registration), planner. JW's
 requirement, open questions in §6 (asked one at a time). Not ready to build
 until they are answered.
 
@@ -45,17 +45,20 @@ go and they all zoom back out.
 
 ### 3.1 Entering and leaving
 
-**The view's name is open** (item 128). JW first called it Survey, then:
-"Survey is actually a terrible name for this... that's Lightroom's word."
-Until he picks, this plan says "the view" and `/<name>`; no code or UI text
-uses "survey". He asked for a command and a key (2026-09-12: "also /survey
-and a hotkey for that view"). Three ways in, one state:
+**The view is called Winnow** (JW, item 128, 2026-09-12: "ok go for it",
+on the Code Reviewer's recommendation; "Survey is actually a terrible name
+for this... that's Lightroom's word"; "pick" and "cull" were ruled out, they
+clash with the flag and the culling workflow). Its command is `/winnow`;
+**`/survey` is an alias** for Lightroom users (JW: "/survey ... it's a
+non-terrible alias for LR users"), an entry in the palette's word table,
+never a second command. "Winnow" is unused anywhere in the repo (grep,
+2026-09-12). Below, "the view" means Winnow. Three ways in, one state:
 - a toggle in the drawer header;
-- the command **`/<name>`** in the palette (#528). It is a view command, like
+- the command **`/winnow`** in the palette (#528), with `/survey` mapped to it. It is a view command, like
   `/search`, so it takes no target: in an open stack it toggles the view over
   the stack, or over the selected frames when two or more are selected. The
   registry id and the palette word follow commands-and-ops.md and
-  command-palette.md (the word table maps the name to it);
+  command-palette.md (the word table maps `winnow` and `survey` to it);
 - a **key**, bound through KEYMAP and the registry like the others, so it
   can be rebound in Settings. Recommendation **N** (Lightroom's key for its similar view);
   free in KEYMAP today (`ui/library.js` ~:215). The key is JW's to confirm.
@@ -149,6 +152,16 @@ ones, to get best-of-the-best."
   the wanted list's memory budget (#533). Measure first: decode time per
   frame, memory per decoded preview, and how many fit.
 
+### 3.3a The old "survey" wording
+
+The Claude skills and tool texts use "survey" as a verb for sampling a shoot
+with contact sheets (skills/storylight/SKILL.md "survey -> cull -> rank ->
+render", skills/storylight-photo-album/SKILL.md, crates/mcp-proxy/tools.json
+sheet_list and sheet_get, an mcp.rs comment at ~:695). With `/survey` now an
+alias for Winnow, the same landing rewords those to describe the action
+("look over the shoot with contact sheets"), so "survey" means one thing.
+Claude-facing text, not a new name.
+
 ### 3.4 What stays out
 
 No Develop edits in Compare (the camera's preview, as in Lightroom); no new
@@ -179,7 +192,7 @@ different orientation without a face shows the centre and the note.
 3. (settled by the planner, technical, not asked) Matching point:
    face-first when the held point is on a face, else the shift registration,
    as in §3.3.
-4. (127) Names: the view's name and its command are item 128 (JW reopened
-   "Survey"). Left after that: the
+4. (127) Names: Winnow, `/winnow` and the `/survey` alias are settled (128).
+   Left: the
    key (rec N), "page", the pass-2 button's label.
 5. (126) Pass 2: un-pick to send back, the survivors are the result (rec), or a separate mark such as a star rating? the mode's name ("Compare"?) and its key.
