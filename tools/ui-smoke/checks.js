@@ -3444,6 +3444,43 @@
       results.push({ name: "failed rename (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
+    // --- the grid's rename settles once (#326) -----------------------------
+    // Enter, Esc and blur all end the edit; whichever comes first wins. Esc used to
+    // be followed by the blur of the removed input, which saved what was cancelled,
+    // and a name left as it was still sent a request.
+    try {
+      const names = () => window.__SL_CALLS.filter((c) => c.cmd === "bus_request" && c.args.topic === "pile.name.set");
+      const edit = (g) => {
+        const root = document.createElement("div");
+        root.innerHTML = '<button data-act="rename">x</button>';
+        beginGroupingRename(g, root);
+        return root.querySelector("input");
+      };
+      const key = (input, k) => input.dispatchEvent(new KeyboardEvent("keydown", { key: k }));
+      const g1 = { key: "e:/x|r1.cr3", name: "Old", is_pile: true, frames: [], start: 0, end: 0 };
+      const n0 = names().length;
+      let input = edit(g1);
+      input.value = "Typed";
+      key(input, "Escape");
+      input.dispatchEvent(new Event("blur"));
+      await new Promise((r) => setTimeout(r, 40));
+      ok("Esc cancels, and the blur that follows does not save what was typed", names().length === n0 && g1.name === "Old", `${names().length - n0} ${g1.name}`);
+      input = edit(g1);
+      input.value = "Kept";
+      key(input, "Enter");
+      key(input, "Enter");
+      input.dispatchEvent(new Event("blur"));
+      await new Promise((r) => setTimeout(r, 40));
+      ok("Enter commits once, however many events follow", names().length === n0 + 1 && g1.name === "Kept", `${names().length - n0} ${g1.name}`);
+      input = edit(g1);
+      input.value = "  Kept ";
+      key(input, "Enter");
+      await new Promise((r) => setTimeout(r, 40));
+      ok("a name left as it was sends nothing", names().length === n0 + 1, String(names().length - n0));
+    } catch (e) {
+      results.push({ name: "grid rename settles (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
     // --- the cover pin: shown at once, put back if refused ---------------
     try {
       const saved = { coll: openCollection, frames: loupeFrames, colls: collections, fail: window.__SL_BUS_FAIL };
