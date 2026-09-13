@@ -44,7 +44,7 @@ pub fn migrate_from_ledger(cat: &Catalog, ledger_path: &Path) -> Result<Option<M
 
     let mut stats = MigrationStats::default();
     {
-        let mut conn = cat.conn.lock().expect("catalog mutex poisoned");
+        let mut conn = cat.lock_conn();
         let tx = conn.transaction()?;
 
         // Settings.

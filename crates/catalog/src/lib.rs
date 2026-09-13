@@ -1363,9 +1363,29 @@ impl Catalog {
     /// goes through here; the mutex serializes writers (WAL permits only one).
     fn writer(&self) -> std::sync::MutexGuard<'_, Connection> {
         let asked = timing::requested();
-        let guard = self.conn.lock().expect("catalog mutex poisoned");
+        let guard = self.lock_conn();
         timing::acquired(asked);
         guard
+    }
+
+    /// The write connection's guard, recovered if a panic inside a transaction
+    /// poisoned the mutex: refusing every later write would spread one bug to
+    /// picks, edits and piles until a restart (#389). A `Transaction` rolls back as
+    /// the panic unwinds, but a raw BEGIN (or a panic before the `Transaction`
+    /// exists) would leave the connection inside an open transaction that the next
+    /// writer joins, so recovery rolls back whatever is still open.
+    pub(crate) fn lock_conn(&self) -> std::sync::MutexGuard<'_, Connection> {
+        self.conn.lock().unwrap_or_else(|poisoned| {
+            static SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+            if !SAID.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                eprintln!("catalog: a panic in a transaction poisoned the write lock; recovered, and anything left open on it rolled back");
+            }
+            let conn = poisoned.into_inner();
+            if !conn.is_autocommit() {
+                let _ = conn.execute_batch("ROLLBACK");
+            }
+            conn
+        })
     }
 
     /// A pooled read-only connection. Every pure-SELECT method uses this so
@@ -2990,7 +3010,6 @@ impl Catalog {
         // read (hundreds of ms warm, seconds on a cold cache or a USB stick).
         struct Found {
             media: PathBuf,
-            path: String,
             key: String,
             side_ms: i64,
             read: xmp::SidecarRead,
@@ -3014,7 +3033,7 @@ impl Catalog {
             let Some(read) = xmp::read_sidecar(&media) else { continue };
             let path = pathkey::from_path(&media);
             let key = pathkey::canon(&path);
-            found.push(Found { media, path, key, side_ms, read });
+            found.push(Found { media, key, side_ms, read });
         }
         if found.is_empty() {
             return Ok((0, 0));
@@ -3031,7 +3050,7 @@ impl Catalog {
         let mut edits = 0usize;
         let mut conn = self.writer();
         let tx = conn.transaction()?;
-        for Found { media, path, key, side_ms, read } in found {
+        for Found { media, key, side_ms, read } in found {
             if read.flag.is_some() || read.label.is_some() {
                 // edited_at is REAL seconds, so this compares at the sidecar's
                 // own millisecond resolution rather than rounding both to the
@@ -3094,7 +3113,7 @@ impl Catalog {
                 let row: Option<(f64, String, i64)> = tx
                     .query_row(
                         "SELECT edited_at, params, params_version FROM develop_edits WHERE path=?1",
-                        [&path],
+                        [&key],
                         |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
                     )
                     .optional()?;
@@ -3113,7 +3132,7 @@ impl Catalog {
                          ON CONFLICT(path) DO UPDATE SET params=excluded.params,
                            params_version=excluded.params_version,
                            edited_at=unixepoch('subsec'), xmp_dirty=0",
-                        params![path, json, read.params_version.unwrap_or(1)],
+                        params![key, json, read.params_version.unwrap_or(1)],
                     )?;
                     edits += 1;
                 }
@@ -3617,6 +3636,28 @@ mod tests {
     fn the_whole_catalog_prefix_still_has_a_range() {
         // dir_prefix("") is "/", never empty, so it bounds to "0".
         assert_eq!(prefix_upper(&pathkey::dir_prefix("")).as_deref(), Some("0"));
+    }
+
+    /// #389: a panic that leaves the write connection inside a transaction (a raw
+    /// BEGIN, or a panic before a `Transaction` exists to roll back on drop) must not
+    /// leave the next writer joining it: recovering the poisoned lock rolls back.
+    #[test]
+    fn a_poisoned_lock_is_recovered_outside_any_open_transaction() {
+        let dir = std::env::temp_dir().join(format!("sl-poison-open-tx-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let (cat, _) = super::Catalog::open_at(&dir.join("t.slcat"), None, None).unwrap();
+        let lost = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let w = cat.writer();
+            w.execute_batch("BEGIN IMMEDIATE").unwrap();
+            w.execute("INSERT INTO photos(path, filename, flag) VALUES('c:/x/a.cr3', 'a.cr3', 1)", []).unwrap();
+            panic!("a bug between BEGIN and COMMIT");
+        }));
+        assert!(lost.is_err());
+        assert!(cat.writer().is_autocommit(), "no transaction left open on the recovered connection");
+        let n: i64 = cat.writer().query_row("SELECT COUNT(*) FROM photos WHERE path='c:/x/a.cr3'", [], |r| r.get(0)).unwrap();
+        assert_eq!(n, 0, "the half-done write was rolled back, not joined by the next writer");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// The writer-wait stamps: from the first request for the writer to the

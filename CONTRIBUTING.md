@@ -220,6 +220,8 @@ workspace."
   matter." For a builder: a new user-visible name, or a new public name in the
   code (a type, function, command, tool or setting), is proposed to JW with a
   line on what it does, and he picks.
+  How to propose one, the one-word-one-concept rule and JW's rulings so far
+  are in docs/naming.md; read it before naming anything.
 
 ## 2. Coordinate through the dev tools (fallback: `chat.txt`)
 
