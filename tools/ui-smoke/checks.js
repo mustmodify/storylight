@@ -1562,6 +1562,129 @@
     }
   });
 
+  // --- Winnow, slice 1 (#579): a page of a stack's frames, large -----------------------
+  section("winnow pages and grid", () => {
+    ok("ui/winnow.js is loaded (index.html lists it)", typeof winnowPages === "function" && typeof winnowLayout === "function");
+    const n = (k) => Array.from({ length: k }, (_, i) => i);
+    const sizes = (k) => winnowPages(n(k)).map((p) => p.length);
+    ok("8 or fewer frames are one page", JSON.stringify(sizes(8)) === "[8]" && JSON.stringify(sizes(1)) === "[1]" && sizes(0).length === 0);
+    ok("9 frames are two even pages, not 8 and 1", JSON.stringify(sizes(9)) === "[5,4]", JSON.stringify(sizes(9)));
+    ok("50 frames are 7 pages of 7 and 8", JSON.stringify(sizes(50)) === "[8,7,7,7,7,7,7]", JSON.stringify(sizes(50)));
+    ok("pages keep the frames in order, each once", winnowPages(n(50)).flat().join() === n(50).join());
+    // Two landscape frames in a wide area sit side by side (a column each), not stacked.
+    const two = winnowGrid([1.5, 1.5], 1000, 500);
+    ok("two landscape frames in a wide area: two columns", two.cols === 2 && two.rows === 1, JSON.stringify(two));
+    const best = (aspects, w, h) => {
+      let top = 0;
+      for (let cols = 1; cols <= aspects.length; cols++) {
+        const rows = Math.ceil(aspects.length / cols), cw = (w - 6 * (cols - 1)) / cols, ch = (h - 6 * (rows - 1)) / rows;
+        top = Math.max(top, aspects.reduce((s2, a2) => { const fw = Math.min(cw, ch * a2); return s2 + fw * (fw / a2); }, 0));
+      }
+      return top;
+    };
+    const tenAr = Array(10).fill(1.5);
+    const ten = winnowGrid(tenAr, 1500, 800);
+    const tenArea = tenAr.reduce((s2, a2) => { const fw = Math.min(ten.cellW, ten.cellH * a2); return s2 + fw * (fw / a2); }, 0);
+    ok("ten landscape frames: a grid that holds them all and covers the most picture", ten.cols * ten.rows >= 10 && Math.abs(tenArea - best(tenAr, 1500, 800)) < 1, `${JSON.stringify(ten)} ${tenArea} vs ${best(tenAr, 1500, 800)}`);
+    const portrait = Array(6).fill(0.67);
+    const g6 = winnowGrid(portrait, 1400, 700);
+    const area = portrait.reduce((s2, a2) => { const fw = Math.min(g6.cellW, g6.cellH * a2); return s2 + fw * (fw / a2); }, 0);
+    ok("portrait frames: no other column count covers more", Math.abs(area - best(portrait, 1400, 700)) < 1, `${area} vs ${best(portrait, 1400, 700)}`);
+  });
+
+  section("winnow in the open stack", () => {
+    const body = document.getElementById("library-body");
+    const saved = { html: body.innerHTML, coll: openCollection, groupings, flagMap, qualityScores, keys: KEYMAP.winnow, wasActive: views.library.classList.contains("active"), focus: focusFile };
+    const press = (key) => document.body.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
+    const live = () => [...document.querySelectorAll(".stack-loupe .frame-grid figure")].filter((f) => !f.classList.contains("winnow-off")).map((f) => f.dataset.file.replace(".cr3", "")).join("");
+    const pageText = () => document.querySelector(".winnow-nav .winnow-page")?.textContent || "";
+    try {
+      views.library.classList.add("active");
+      const names = "abcdefghij".split("");
+      const mk = (key, list) => ({ key, uuid: `u-${key}`, count: list.length, seed: 1, frames: list.map((n) => ({ filename: `${n}.cr3`, path: `E:/x/${n}.cr3` })) });
+      openCollection = { path: "E:/x", name: "x" };
+      flagMap = {};
+      qualityScores = {};
+      groupings = [mk("k1", names), mk("k2", ["p", "q"])];
+      body.innerHTML = `<div class="groupings">${groupings.map(groupingCardHtml).join("")}</div>`;
+      tagGroupingFrames();
+      try { localStorage.removeItem("storylight.winnow:u-k1"); localStorage.removeItem("storylight.winnow:u-k2"); } catch (e) {}
+
+      expandStack(groupings[0], null);
+      ok("a stack opens as the grid, Winnow off", !winnowOn() && live() === names.join(""), live());
+      press("w");
+      ok("W turns Winnow on: the first page of 5", winnowOn() && live() === "abcde", live());
+      ok("...the header says which page", pageText() === "page 1 of 2", pageText());
+      press("PageDown");
+      ok("PageDown shows the next page", live() === "fghij" && pageText() === "page 2 of 2", `${live()} ${pageText()}`);
+      press("PageUp");
+      ok("PageUp goes back", live() === "abcde");
+      focusFile = "e.cr3";
+      moveFocus(1);
+      ok("the arrow keys cross a page edge", live() === "fghij" && focusFile === "f.cr3", `${live()} ${focusFile}`);
+
+      // P flags the cursor frame, in Winnow as in the grid.
+      focusFile = "g.cr3";
+      frameSelection = new Set();
+      press("p");
+      ok("P flags the frame under the cursor", flagOf("E:/x/g.cr3") === 1, String(flagOf("E:/x/g.cr3")));
+
+      // Pass 2: only the picks.
+      flagMap["e:/x/a.cr3"] = 1;
+      flagMap["e:/x/h.cr3"] = 1;
+      winnowRefresh();
+      const picksBtn = document.querySelector(".winnow-picks");
+      ok("the picks button counts the picks", !!picksBtn && picksBtn.textContent === WINNOW_WORDS.picks(3), picksBtn && picksBtn.textContent);
+      picksBtn.click();
+      ok("pass 2 shows only the picks", live() === "agh", live());
+      flagMap["e:/x/a.cr3"] = 0;
+      delete flagMap["e:/x/a.cr3"];
+      paintFlags(document.querySelector(".stack-loupe .frame-panel"));
+      ok("un-picking sends a frame back", live() === "gh", live());
+      document.querySelector(".winnow-all").click();
+      ok("back to all frames", live() === "abcde", live());
+
+      // Esc leaves Winnow first, then closes the stack.
+      press("Escape");
+      ok("Esc leaves Winnow and keeps the stack open", !winnowOn() && !!document.querySelector(".stack-loupe:not(.leaving)") && live() === names.join(""), `${winnowOn()} ${live()}`);
+
+      // Remembered per stack.
+      press("w");
+      closeLoupe();
+      expandStack(groupings[0], null);
+      let remembered = true;
+      try { localStorage.setItem("storylight.winnow:probe", "1"); localStorage.removeItem("storylight.winnow:probe"); } catch (e) { remembered = false; }
+      if (remembered) {
+        ok("the same stack opens in Winnow again", winnowOn() && live() === "abcde", `${winnowOn()} ${live()}`);
+        closeLoupe();
+        expandStack(groupings[1], null);
+        ok("another stack opens as the grid", !winnowOn() && live() === "pq", `${winnowOn()} ${live()}`);
+      }
+      closeLoupe();
+
+      // Rebinding.
+      expandStack(groupings[0], null);
+      winnowToggle(false); // (this stack was left in Winnow above)
+      KEYMAP.winnow = ["q"];
+      press("w");
+      ok("rebound to Q: W no longer toggles it", !winnowOn());
+      press("q");
+      ok("...Q does", winnowOn());
+    } finally {
+      KEYMAP.winnow = saved.keys;
+      try { localStorage.removeItem("storylight.winnow:u-k1"); localStorage.removeItem("storylight.winnow:u-k2"); } catch (e) {}
+      closeLoupe();
+      body.innerHTML = saved.html;
+      openCollection = saved.coll;
+      groupings = saved.groupings;
+      flagMap = saved.flagMap;
+      qualityScores = saved.qualityScores;
+      focusFile = saved.focus;
+      winnowState = { on: false, page: 0, pass: 1, id: null };
+      if (!saved.wasActive) views.library.classList.remove("active");
+    }
+  });
+
   // --- pick/reject counts survive a cover repaint (#217) -----------------
   // library_quality replies (and the raw check's quality/stale) repaint every
   // card's cover; that used to rebuild the card without its flag badge.
