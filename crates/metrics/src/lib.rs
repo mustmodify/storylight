@@ -21,13 +21,15 @@
 //! It does not schedule, throttle, or actuate anything. It produces scored
 //! readings; the *decision* of what to do with a score — pause a chore, shrink
 //! the index pool, adjust a concurrency cap — belongs to the scheduler
-//! (`docs/design/task-system.md` §7), which is a separate, later piece of work.
+//! (`docs/design/task-system.md` §7): today `app/src-tauri/src/tasks.rs` (the
+//! per-resource throttle on a chore) and `work.rs` (the per-photo queue's red limit).
 //! In particular this crate does **not** commit a `min`-of-scores aggregation as
 //! *the* throttling contract: [`Health::low_score`] is offered as a
 //! whole-machine "is the machine red?" status readout, and the scheduler is
 //! free to throttle a given resource on that resource's own score instead. The
 //! adversarial design review was explicit that baking a global-min throttle or an
-//! AIMD controller in here would be premature; both wait for the scheduler pass.
+//! AIMD controller in here would be premature; the throttle that exists reads the
+//! scores it chooses, and an AIMD controller is not built.
 //!
 //! ## Unknown is not a number
 //!
