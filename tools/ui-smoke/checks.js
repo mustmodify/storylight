@@ -3310,6 +3310,24 @@
       window.__SL_EMIT("viewport://reset", null);
       await new Promise((r) => setTimeout(r, 20));
       ok("...but not when Develop isn't showing", !window.__SL_CALLS.slice(n1).some((c) => c.cmd === "open_image"));
+
+      // A rebuild while Develop is hidden is owed a reopen: the Develop tab pays it (#340).
+      showView("develop");
+      await loadDevelopPhoto("E:/rebuilt-hidden.cr3");
+      showView("library");
+      window.__SL_EMIT("viewport://reset", null);
+      await new Promise((r) => setTimeout(r, 20));
+      const n3 = window.__SL_CALLS.length;
+      tabs.develop.onclick();
+      await new Promise((r) => setTimeout(r, 20));
+      const owed = window.__SL_CALLS.slice(n3).find((c) => c.cmd === "open_image");
+      ok("a rebuild while Develop was hidden reopens the photo when the Develop tab is clicked (#340)", !!owed && owed.args.path === "E:/rebuilt-hidden.cr3", JSON.stringify(owed && owed.args));
+      showView("library");
+      const n4 = window.__SL_CALLS.length;
+      tabs.develop.onclick();
+      await new Promise((r) => setTimeout(r, 20));
+      ok("...once: the next visit does not reopen it again", !window.__SL_CALLS.slice(n4).some((c) => c.cmd === "open_image"));
+      showView("library");
     } catch (e) {
       results.push({ name: "viewport reset (threw)", pass: false, detail: String((e && e.stack) || e) });
     }

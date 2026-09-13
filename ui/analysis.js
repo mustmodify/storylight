@@ -210,7 +210,8 @@ function syncDevelopToContext() {
 
 tabs.develop.onclick = () => {
   showView("develop");
-  syncDevelopToContext();
+  syncDevelopToContext(); // a different photo opens itself (and clears the debt below)
+  if (viewportReopenOwed && currentDevelopPath) reopenForRebuiltViewport();
 };
 
 window.addEventListener("keydown", (e) => {
