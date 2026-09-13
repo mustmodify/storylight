@@ -6,7 +6,7 @@
 //!
 //! Usage:
 //!   cargo run --release -p storylight-library --example queue_bench -- \
-//!       <folder> [--n 60] [--pile 12] [--open-at 3] [--workers W] [--reps 3] [--load N]
+//!       <folder> [--n 60] [--pile 12] [--open-at 3] [--workers W] [--reps 3] [--load N] [--max-secs 300]
 //!
 //! Reads the first `--n` media files of `<folder>` in name order (read-only; the
 //! folder may be JW's library). The "stack" the user opens is `--pile` frames from
@@ -102,10 +102,12 @@ fn main() {
     let mut args = std::env::args().skip(1);
     let dir = args.next().expect("usage: queue_bench <folder> [--n 60] [--pile 12] [--open-at 3] [--workers W]");
     let (mut n, mut pile_len, mut open_at, mut workers, mut reps, mut load) = (60usize, 12usize, 3.0f64, lib::work::default_workers(), 3usize, 0usize);
+    let mut max_secs = 300u64;
     while let Some(a) = args.next() {
         let mut next = || args.next().unwrap_or_else(|| panic!("{a} needs a value"));
         match a.as_str() {
             "--load" => load = next().parse().unwrap(),
+            "--max-secs" => max_secs = next().parse().unwrap(),
             "--n" => n = next().parse().unwrap(),
             "--pile" => pile_len = next().parse().unwrap(),
             "--open-at" => open_at = next().parse().unwrap(),
@@ -114,6 +116,13 @@ fn main() {
             _ => panic!("unknown argument {a}"),
         }
     }
+    // A bound on the whole run: busy threads at normal priority can starve the
+    // lowest-priority workers for good, and this holds the machine while it does.
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_secs(max_secs));
+        eprintln!("queue_bench: aborted, still running after --max-secs {max_secs}");
+        std::process::exit(2);
+    });
     let mut files: Vec<PathBuf> =
         std::fs::read_dir(&dir).unwrap().filter_map(|e| e.ok()).map(|e| e.path()).filter(|p| p.is_file() && lib::is_media_path(p)).collect();
     files.sort();

@@ -664,7 +664,8 @@ Mesh is 0.5 sure of the face). In the
 rank, the judged face's sharpness replaces the whole frame's
 (`rubric::face::FaceSharpnessRank`) and the eyes' grade caps it. Lowered lids
 are told apart by the burst (`rubric::face::burst_at`): the collection's
-quality pass (`library_quality`) and MCP `stack_rank_get` judge each pile's frames
+quality pass (`library_quality`, a job per photo on the work queue, #45 Phase B
+slice B2) and MCP `stack_rank_get` judge each pile's frames
 with their capture times, and lids lowered for 3 frames in a row or more
 (each within a second of the last) are a held pose, not penalised, while a
 shorter run beside open eyes is a blink. A frame in no pile or with no
@@ -731,8 +732,8 @@ is one, else the preview's, with its source, which the view's "Judged on" row,
 the row names ("(raw)", "(inferred from X)", "(preview)") and the issue text
 show. The raw numbers come from two places:
 
-- **The raw check chore** (`raw_check_collection`, started by `library_quality`
-  after it scores a collection, one per collection at a time, the
+- **The raw check chore** (`raw_check_collection`, started when the quality pass
+  ends (`work.rs`) after it scores a collection, one per collection at a time, the
   `rawcheck` task): only frames the preview flags (blown grade under 4); a
   preview-clean frame is taken as raw-clean and never decoded. Per pile
   (from the catalog) and per run at the same exposure (EV at ISO 100 from the

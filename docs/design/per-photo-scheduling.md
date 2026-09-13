@@ -426,3 +426,32 @@ measured before changing it.
 - **Q5.** Enqueue as a direct in-process call (`queue.push`, preference (b)) or
   as a send-and-forget bus request `work/enqueue` with one receiver (§3.6)?
   [direct call; the bus adds a hop without a second subscriber to serve]
+
+## 10. As built
+
+**B1 (9203eda)**: `crates/library/src/work.rs`: `Lane`, `Want`, `Job`,
+`WorkQueue`, `Workers`; `examples/queue_bench.rs`. **B2**: the quality chore on
+the queue, and where it differs from the plan above:
+
+- `library_quality` queues and returns the task id; the scores arrive as
+  `quality/ranked {collection, frames}` per pile (no `pile` key: the UI finds the
+  card from the file names) and `{collection, done: true}` last. `QualityPass`
+  (library) hands a pile out when its last frame is recorded and agrees with
+  `collection_quality_in_piles`; a frame recorded twice is ignored.
+- **No `decodes::peek`** (§3.9 rule 3 as first written): `DecodeStore` holds the
+  Develop raw's Bayer plane while `measure` works from the embedded preview JPEG,
+  so the stored numbers would change. An `Open` job costs one preview decode.
+- **No reserved worker**: measured 3.7 s against 3.8 s (3 runs, 60 CR3s), within
+  the spread and a slower whole pass.
+- **Chores are held by lane limits, not by sleeping workers** (§3.3/§3.4 changed):
+  `WorkQueue::set_limit(reason, lane)`: a grouping scan and a machine at red each
+  limit the queue to `Open`, so no worker sleeps holding a job and an `Open` or
+  `Action` job always finds one. The orange trickle stays in the worker and
+  skips `Open` and `Action`. (First written as a throttle in the worker; review
+  of 96984d6 showed both workers could be parked at red with an `Open` job
+  waiting.)
+- `attention/set` gained `open` (the open stack's paths) in B2; `visible` and the
+  left-collection demotion are B4. Workers: two until B3.
+- Under load (4 normal-priority busy threads) the opened stack takes 6.1 s
+  (unloaded 3.8 s) and the queue's whole pass stretches (29 s against 18 s):
+  the lowest OS priority costs; raising `Open` and `Action` jobs to normal is B4.

@@ -542,7 +542,7 @@ fn hold_queues() {
     let held = HELD_QUEUES.lock().unwrap_or_else(|e| e.into_inner());
     let limit = if SCANS_RUNNING.load(std::sync::atomic::Ordering::SeqCst) > 0 { work::Lane::Open } else { work::Lane::Background };
     for q in held.iter() {
-        q.set_limit(limit);
+        q.set_limit("scan", limit);
     }
 }
 
@@ -2530,6 +2530,9 @@ mod quality_pass_tests {
         let mut out = std::collections::BTreeMap::new();
         assert!(pass.record(&names[0], m(&names[0])).is_empty(), "the pile waits for its second frame");
         assert_eq!(pass.progress(), (1, 3));
+        assert!(pass.record(&names[0], m(&names[0])).is_empty(), "the same frame again");
+        assert_eq!(pass.progress(), (1, 3), "...is not counted twice, so the pass can't end early");
+        assert!(!pass.is_done());
         let alone = pass.record(&names[1], m(&names[1]));
         assert_eq!(alone.keys().collect::<Vec<_>>(), [&names[1]], "a frame in no pile comes out alone");
         out.extend(alone);

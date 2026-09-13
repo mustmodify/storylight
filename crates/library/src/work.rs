@@ -99,8 +99,9 @@ struct State {
     jobs: HashMap<String, Entry>,
     next_arrival: u64,
     closed: bool,
-    /// The worst lane the workers may take from right now ([`WorkQueue::set_limit`]).
-    limit: Lane,
+    /// The worst lane the workers may take from right now, per reason
+    /// ([`WorkQueue::set_limit`]); the best of them holds.
+    limits: HashMap<&'static str, Lane>,
 }
 
 /// The queue. Cloning shares it.
@@ -150,19 +151,26 @@ impl WorkQueue {
         self.inner.1.notify_all();
     }
 
-    /// Serve only jobs in `worst` or a better lane from now on (every worker, as
-    /// well as its own limit), until set back to [`Lane::Background`]. A worker
-    /// never sleeps holding a job: work the limit keeps back just stays queued,
-    /// so an `Open` job always finds a free worker. The grouping scan uses this
-    /// to keep the chores quiet while the user waits for piles.
-    pub fn set_limit(&self, worst: Lane) {
-        self.lock().limit = worst;
+    /// Serve only jobs in `worst` or a better lane while `reason` holds, until it
+    /// is set back to [`Lane::Background`]. Several reasons can hold at once (a
+    /// grouping scan, a machine at red); the best limit wins. A worker never
+    /// sleeps holding a job for it: work the limit keeps back just stays queued,
+    /// so an `Open` job always finds a free worker.
+    pub fn set_limit(&self, reason: &'static str, worst: Lane) {
+        let mut s = self.lock();
+        if worst == Lane::Background {
+            s.limits.remove(reason);
+        } else {
+            s.limits.insert(reason, worst);
+        }
+        drop(s);
         self.inner.1.notify_all();
     }
 
     fn take_first(s: &mut State, worst: Lane) -> Option<Job> {
         let (&key, _) = s.by_key.iter().next()?;
-        if key.0 > worst.min(s.limit) {
+        let limit = s.limits.values().copied().min().unwrap_or(Lane::Background);
+        if key.0 > worst.min(limit) {
             return None; // sorted: nothing behind it is better
         }
         let photo = s.by_key.remove(&key)?;
@@ -434,6 +442,22 @@ mod tests {
         eventually("both workers to be busy with collection jobs", || started.load(SeqCst) == 2);
         gate.open();
         w.stop();
+    }
+
+    #[test]
+    fn limits_from_two_reasons_hold_until_both_are_lifted() {
+        let q = WorkQueue::new();
+        q.push(job("col", "a", Lane::Collection, 0));
+        q.set_limit("scan", Lane::Open);
+        q.set_limit("health", Lane::Visible);
+        assert!(q.try_pop_up_to(Lane::Background).is_none());
+        q.set_limit("scan", Lane::Background);
+        assert!(q.try_pop_up_to(Lane::Background).is_none(), "health still holds");
+        q.set_limit("health", Lane::Background);
+        assert!(q.try_pop_up_to(Lane::Background).is_some());
+        q.push(job("o", "a", Lane::Open, 0));
+        q.set_limit("health", Lane::Open);
+        assert!(q.try_pop_up_to(Lane::Background).is_some(), "an Open job passes any limit down to Open");
     }
 
     #[test]

@@ -583,6 +583,54 @@ pub fn throttle_for_item(resource: Resource, task: u64) {
     throttle_for_job(resource, Class::Chore, task);
 }
 
+/// The health band `resource` is in now; `Unknown` before the first sample.
+pub fn band_for(resource: Resource) -> Band {
+    match crate::health::latest() {
+        Some(h) => h.score_for(resource).band(),
+        None => Band::Unknown,
+    }
+}
+
+/// The orange half of [`throttle_for_item`], for the work queue's workers: a brief
+/// spacing at orange, nothing at any other band, **never a wait**. At red the
+/// queue keeps chores back by its lane limit ([`hold_at_red`]), so no worker
+/// sleeps holding a job and an `Open` job always finds one free.
+pub fn trickle_for_item(resource: Resource) {
+    if throttle_strategy(band_for(resource)) == ThrottleStrategy::Trickle {
+        std::thread::sleep(THROTTLE_TRICKLE);
+    }
+}
+
+/// Held while queued chores are kept back at red: it counts as a chore waiting at
+/// red, so the 15-minute on-hold banner still appears ([`red_notice`]). Dropped
+/// when the hold lifts.
+pub struct RedHold {
+    _waiter: RedWaiter,
+    resource: Resource,
+    since: Instant,
+}
+
+/// Start a [`RedHold`] for `resource`.
+pub fn hold_at_red(resource: Resource) -> RedHold {
+    crate::bus_bridge::publish("job.throttle.waiting", serde_json::json!({ "resource": resource, "band": "red" }));
+    RedHold { _waiter: RedWaiter::new(resource), resource, since: Instant::now() }
+}
+
+impl Drop for RedHold {
+    fn drop(&mut self) {
+        crate::bus_bridge::publish(
+            "job.throttle.started",
+            serde_json::json!({ "resource": self.resource, "waitedMs": self.since.elapsed().as_millis() as u64 }),
+        );
+    }
+}
+
+/// Mark a running task as held by the throttle (or released from it), for the
+/// Tasks panel.
+pub fn mark_waiting(id: u64, waiting: bool) {
+    set_waiting(id, waiting);
+}
+
 /// How long to sleep between health re-checks while red.
 const THROTTLE_STEP: Duration = Duration::from_millis(250);
 /// Orange spacing — the "slow trickle" that keeps scans converging (design §7).

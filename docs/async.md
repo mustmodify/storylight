@@ -119,6 +119,30 @@ Every one of those is a design input here. The standing goals they imply:
 
 ## The concurrency model (as built)
 
+**The per-photo work queue (#45 Phase B, B1-B2, 2026-09-13).** The quality
+(sharpness) pass no longer walks a folder on a rayon pool. `library_quality`
+queues one job per photo on `storylight_library::work::WorkQueue` and returns the
+task id; `Workers` (lowest OS priority, two of them until B3 moves the other
+chores over) serve the best lane first: `Action`, `Open` (the open stack's
+frames and the Develop photo, from `attention/set`'s `open` field and its
+Develop position), `Visible`, `Collection`, `Background` (B4 uses the last
+three; B2 puts everything else in `Collection`). Each finished pile is published
+as `quality/ranked {collection, frames}` (a frame in no pile alone), then
+`{collection, done: true}`; the UI merges and repaints that pile's card
+(`ui/library.js` `qualityPartial`). Chores are kept back by **lane limits**,
+never by a worker sleeping on a job it holds: a running grouping scan limits
+the queue to `Open`, and so does a machine at red (`work.rs` `apply_band`, four
+times a second), so a job the user is waiting on always finds a free worker;
+the orange trickle (200 ms) still sits in the worker, and `Open` and `Action`
+jobs skip it. A held queue counts as a chore waiting at red (`tasks::RedHold`),
+so the 15-minute banner appears. Workers catch a panicking job. Measured (60
+CR3s, 5 workers, 3 runs, median): an opened 12-frame stack is scored 3.8 s after
+opening against 10.6 s for the old pass in file order; the reserved-worker
+variant was no better (3.7 s) and was dropped
+(`crates/library/examples/queue_bench.rs`, docs/design/per-photo-scheduling.md).
+Stats, EXIF, the raw check and the post-import pass still use the pools below
+until B3.
+
 Verified root cause of our own early starvation: the raw decoder (`rawler`)
 itself uses rayon's **global** thread pool — so when a background scan saturated
 that pool, a foreground photo-open's decode queued *behind* hundreds of scan
@@ -297,9 +321,11 @@ pause pipe was a stopgap for.
   `scan/failed`), the task registry (`task/started`, `task/progress`, at most four
   per task, one per 20 % step, and `task/{done,error}`), `develop.saved` (the live
   save), `file/recycled`, `quality/ranked`, `quality/stale`, `analysis/raw-blown`,
-  `health/sample` and `bus/warning`. `attention/set` goes the other way: the UI's
-  broadcast of where it is, for the wanted list's decodes, no reply; the latest
-  supersedes. **Still direct Tauri commands, not requests:** the grouping scan
+  `health/sample` and `bus/warning`. `quality/ranked` carries the scores a pile at a
+  time (`{collection, frames}`), then `{collection, done: true}` (B2, below).
+  `attention/set` goes the other way: the UI's
+  broadcast of where it is, for the wanted list's decodes and, with its `open`
+  field, for the work queue; no reply; the latest supersedes. **Still direct Tauri commands, not requests:** the grouping scan
   (`library_scan_progress` carries its progress), `library_recycle_file`,
   `ingest_import` and `library_add_collection`; they
   announce afterwards. (The `develop_save` live save is the `develop.edit.set`
