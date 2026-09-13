@@ -69,6 +69,20 @@ impl Position {
     }
 }
 
+impl Position {
+    /// `key` may decode while the current photo is being decoded: it is the
+    /// current photo, or one of the `beside` photos after it in the pile.
+    fn decodes_beside_current(&self, key: &PathKey, beside: usize) -> bool {
+        if self.current.as_ref() == Some(key) {
+            return true;
+        }
+        match (self.index, self.sequence.iter().position(|k| k == key)) {
+            (Some(at), Some(of)) => of > at && of - at <= beside,
+            _ => false,
+        }
+    }
+}
+
 /// What is worth decoding next, best first.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct DecodeQueue(Vec<PathKey>);
@@ -243,6 +257,13 @@ fn budget_for(screen: Screen, available: usize, held: usize) -> usize {
     }
 }
 
+/// How many photos after the current one decode beside it while it is being
+/// decoded (#575). Alone, the open takes 467 to 618 ms cold and the first arrow
+/// waits 500 to 600 ms for its neighbour, which starts after the open; with the
+/// next photo beside it the open takes 743 to 798 ms, the first arrow 0 and the
+/// second 180 to 300 ms (SSD, 5 runs each). More would slow the open further.
+const NEXT_BESIDE_THE_CURRENT: usize = 1;
+
 /// What decoding one photo is taken to hold until a decode has been measured: a
 /// 45 MP raw's Bayer plane is ~93 MB, a 45 MP JPEG's pixels 180 MB.
 const GUESS_BYTES: usize = 100 << 20;
@@ -329,6 +350,9 @@ struct State {
     /// At most the pool's count, plus one for a job an open waits for.
     running: usize,
     shutdown: bool,
+    /// How many photos after the current one in the pile may decode beside it
+    /// while it is pending (`DecodePool::set_beside`; 0 is alone).
+    beside: usize,
 }
 
 impl State {
@@ -344,6 +368,7 @@ impl State {
             last_bytes: None,
             running: 0,
             shutdown: false,
+            beside: 0,
         }
     }
 
@@ -409,10 +434,10 @@ impl State {
         // is already running (the user stepped onto a neighbour) does not stop
         // them: they go on, and with them the next arrows stay instant.
         if self.current_pending() && !self.current_running() {
-            let current = self.pos.current.clone();
             let mut stopped = Vec::new();
+            let (pos, beside) = (&self.pos, self.beside);
             self.jobs.retain(|j| {
-                let stop = j.running && j.waiters.is_empty() && Some(&j.key) != current.as_ref();
+                let stop = j.running && j.waiters.is_empty() && !pos.decodes_beside_current(&j.key, beside);
                 if stop {
                     j.flag.set();
                     stopped.push(j.key.clone());
@@ -462,9 +487,10 @@ impl State {
     /// current photo is pending only its own job is taken ([`Self::current_pending`]).
     fn take(&mut self, only_waited: bool) -> Option<(DecodeJob, CancelFlag, u64)> {
         let pending = self.current_pending();
-        let current = self.pos.current.clone();
         let i = self.jobs.iter().position(|j| {
-            !j.running && (!only_waited || !j.waiters.is_empty()) && (!pending || Some(&j.key) == current.as_ref())
+            !j.running
+                && (!only_waited || !j.waiters.is_empty())
+                && (!pending || self.pos.decodes_beside_current(&j.key, self.beside))
         })?;
         let (key, profile) = (self.jobs[i].key.clone(), self.jobs[i].profile.clone());
         let is_current = self.pos.current.as_ref() == Some(&key);
@@ -629,9 +655,10 @@ impl Drop for Handle {
 /// Position changes ([`DecodePool::set_position`], [`DecodePool::open`]) and
 /// finished decodes each recompute the list. Entries that fell off it are
 /// cancelled, new ones queued, and up to [`DecodePool::workers`] threads decode
-/// them in list order, the current photo first and alone: while it is being
-/// decoded nothing else is, and the neighbours already running are stopped and
-/// queued again, starting once it is made (#575). A cancelled decode stays on its
+/// them in list order, the current photo first with at most the next one beside
+/// it: while it is being decoded nothing else is, and the neighbours already
+/// running are stopped and queued again, starting once it is made (#575). A
+/// cancelled decode stays on its
 /// thread, and counts against that number, until it returns, and one on rawler's
 /// mapped read runs to the end of its decompress. A job an open is waiting for
 /// therefore does not wait for a free place: it starts at once as one decode
@@ -674,6 +701,7 @@ impl DecodePool {
             workers: Box::new(workers),
             available_memory: Box::new(available_memory),
         });
+        shared.lock().beside = NEXT_BESIDE_THE_CURRENT;
         // One thread more than the most decodes the cap allows: the one for a job
         // an open is waiting for, when every other is held by a decode.
         for n in 0..=Self::MOST_WORKERS {
@@ -684,6 +712,13 @@ impl DecodePool {
                 .expect("spawn a decode worker");
         }
         DecodePool(Arc::new(Handle { shared }))
+    }
+
+    /// How many photos after the current one may decode beside it while it is
+    /// being decoded ([`NEXT_BESIDE_THE_CURRENT`] as the pool starts; 0 is alone).
+    /// For the measurement of #575 and the tests.
+    pub fn set_beside(&self, beside: usize) {
+        self.0.shared.lock().beside = beside;
     }
 
     /// The user moved (`attention/set`): the list again for the new position.
@@ -1196,8 +1231,16 @@ mod tests {
     }
 
     /// A pool of `workers` over a [`Fake`], with the memory for `entries` decodes
-    /// at the pool's first guess of their size.
+    /// at the pool's first guess of their size, and the current photo decoded
+    /// alone (most of these tests are about that order; `harness_as_shipped` is the
+    /// pool as the app starts it).
     fn harness(workers: usize, entries: usize) -> Harness {
+        let h = harness_as_shipped(workers, entries);
+        h.pool.set_beside(0);
+        h
+    }
+
+    fn harness_as_shipped(workers: usize, entries: usize) -> Harness {
         let fake = Arc::new(Fake::default());
         let workers = Arc::new(AtomicUsize::new(workers));
         let memory = Arc::new(AtomicUsize::new(entries * GUESS_BYTES * 5 / 2));
@@ -1356,6 +1399,39 @@ mod tests {
         assert_eq!(h.fake.started(), [4], "three workers are free, but the neighbours wait");
         h.fake.release(4);
         wait_for("the neighbours to start once it is made", || h.fake.started() == [3, 4, 5, 6]);
+    }
+
+    /// #575. As the app starts the pool, the next photo of the pile decodes beside
+    /// the one being opened and the rest wait: with the opened photo alone the
+    /// first arrow waited 500 to 600 ms for its neighbour (measured, SSD), with the
+    /// next beside it the first arrow is instant for 150 ms more on the open.
+    #[test]
+    fn as_shipped_the_next_photo_decodes_beside_the_opened_one_and_the_rest_wait() {
+        let h = harness_as_shipped(3, 20);
+        h.pool.set_position(develop(10, 4));
+        wait_for("the opened photo and the next to start", || h.fake.started() == [4, 5]);
+        settle();
+        assert_eq!(h.fake.started(), [4, 5], "a worker is free, but 3 and 6 wait");
+        h.fake.release(4);
+        wait_for("the rest to start once the opened photo is made", || h.fake.started() == [3, 4, 5, 6]);
+    }
+
+    /// #575. A jump stops the neighbours that are running except the next photo
+    /// after the new current one, which starts with it.
+    #[test]
+    fn a_jump_starts_the_new_photo_and_the_one_after_it_and_stops_the_rest() {
+        let h = harness_as_shipped(3, 20);
+        h.pool.set_position(develop(20, 4));
+        wait_for("the opened photo and the next to start", || h.fake.started() == [4, 5]);
+        h.fake.release(4);
+        wait_for("the rest to start", || h.fake.started() == [3, 4, 5, 6]);
+        let (f3, f5, f6) = (h.fake.flag_of(3), h.fake.flag_of(5), h.fake.flag_of(6));
+
+        h.pool.set_position(develop(20, 9));
+        wait_for("the neighbours to be stopped", || f3.is_set() && f5.is_set() && f6.is_set());
+        wait_for("9 and 10 to start", || h.fake.started().contains(&9) && h.fake.started().contains(&10));
+        settle();
+        assert_eq!(h.fake.started(), [3, 4, 5, 6, 9, 10], "8 and 11 wait for 9");
     }
 
     /// #575. A jump to a photo that is not made, and not started, stops the
@@ -1908,6 +1984,10 @@ mod session_memory {
             move || DecodePool::workers(cores, 4.0),
             || 18_045usize << 20, // what JW's log saw available on 2026-09-12
         );
+        // STORYLIGHT_SESSION_BESIDE: photos after the current one that decode beside it (0 or 1).
+        if let Ok(b) = std::env::var("STORYLIGHT_SESSION_BESIDE") {
+            pool.set_beside(b.parse().expect("a number"));
+        }
         let at = |i: usize| Position { screen: Screen::Develop, current: Some(pile[i].clone()), sequence: pile.clone(), index: Some(i) };
         let mut gen = 0u64;
         let mut open = |i: usize, what: &str| {

@@ -134,23 +134,26 @@ cores. Bear this in mind when weighing #548 ("stale mapped decodes hold
 their workers"): with the Phase 2 patch a stale decode lets go within a
 line.
 
-**The current photo is decoded alone** (#575, 2026-09-13). A neighbour's
-decode beside the one the user waits for slows it: on the SSD a cold decode
-took 467 ms alone and 761 ms with two neighbours started in the same
-millisecond (examples/decode_contention.rs, with mimalloc; 745 and 3826 ms on
-the Windows heap, which parallel decodes contend in). So while the current
-photo has a decode, queued or running, `State::take` hands out nothing else,
-and when that decode has not started yet, the neighbours already running are
-stopped and queued again (`State::recompute`); they start once the current
-photo is made or has failed. When the user steps onto a neighbour that is
-already running nothing is stopped (stopping the rest made each further arrow
-wait for them again, 250 to 440 ms an arrow against 0), and no new neighbour
-starts until it is made. Measured through the real pool and decoder on JW's
-SSD (`decodes::session_memory`, an ignored test): the first open 569 to
-627 ms (719 to 1894 with the neighbours beside it), re-entering Develop
-429 to 437 ms (697 to 723); the cost is that the first arrow, 300 ms after the
-open, waits 500 to 600 ms for its neighbour, which now starts after the open
-instead of beside it.
+**The current photo is decoded with at most the next one beside it** (#575,
+2026-09-13). A neighbour's decode beside the one the user waits for slows it:
+on the SSD a cold decode took 467 ms alone and 761 ms with two neighbours
+started in the same millisecond (examples/decode_contention.rs, with mimalloc;
+745 and 3826 ms on the Windows heap, which parallel decodes contend in). So
+while the current photo has a decode, queued or running, `State::take` hands
+out only its job and the next photo's (`NEXT_BESIDE_THE_CURRENT`, the photo
+after it in the pile), and when that decode has not started yet, the other
+neighbours already running are stopped and queued again (`State::recompute`);
+they start once the current photo is made or has failed. When the user steps
+onto a neighbour that is already running nothing is stopped (stopping the rest
+made each further arrow wait for them again, 250 to 440 ms an arrow against
+0), and no new neighbour starts until it is made. Measured through the real
+pool and decoder on JW's SSD (`decodes::session_memory`, an ignored test,
+5 runs each): alone, the first open took 604 to 618 ms, the first arrow
+(300 ms later) waited 503 to 574 ms and the second 0; with the next photo
+beside the opened one, the open took 743 to 798 ms, the first arrow 0 and the
+second 182 to 299 ms. The second was chosen: the first arrow is the step most
+often taken after an open (Planner). Before this change the open took 719 to
+1894 ms with all the neighbours beside it.
 
 ### 3.3 Opening a photo
 
