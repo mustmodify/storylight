@@ -255,15 +255,17 @@ on a dim stage is noisy enough for that to happen constantly.
    4×4 RGB grid (colour layout, which stays steady while the camera points at
    the same thing). Distance is `64 × (0.6·structure + 0.4·colour)`, kept on a
    0–64 scale so it reads in the same units as a plain Hamming threshold.
-2. **Pass 1** grows runs, admitting a frame if it is close to the run's
-   *centroid* or to the previous frame. Capture-time gap is a hard boundary.
+2. **Pass 1** grows runs, admitting a frame if it is within 12 of the run's
+   *centroid* or within 6 of the previous frame (both were 22 before #580: stacks
+   are to be very similar, and a drift used to chain up to the cap). Capture-time
+   gap is a hard boundary.
 3. **Pass 2** unions runs whose centroids look alike and that sit within four
    gaps of each other in time — this is what lets a grouping hold
    **non-consecutive** frames.
 
 `examples/grouping_sweep.rs` reproduces the tuning sweep on a real folder. On
-the oak-chorus concert: threshold 12 → 229 groupings, **22 → 78** (the default),
-30 → 11.
+the oak-chorus concert (before #580, with one reach for centroid and neighbour):
+threshold 12 → 229 groupings, 22 → 78 (the default then), 30 → 11.
 
 Groupings render as piles of prints. Scatter angles are seeded from the grouping
 key via xorshift so a pile looks **identical on every render** rather than

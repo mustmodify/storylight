@@ -10,8 +10,9 @@ let childCollections = [];
 let groupings = [];
 let openGrouping = null;
 const selectedGroupings = new Set();
-/// null means "use the backend default"; the slider fills this in.
-let groupingParams = { gap_secs: 120, max_distance: 22 };
+/// The slider fills this in. Its start must equal the library's default
+/// (`GroupingParams::default()`; a test checks it): this is what every scan sends.
+let groupingParams = { gap_secs: 120, max_distance: 12 };
 
 // Files in the open collection the decoder refused: lowercased FILENAME ->
 // reason. Populated per collection; empty for everything else. No thumbnail
