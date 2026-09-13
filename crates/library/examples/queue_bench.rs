@@ -6,15 +6,16 @@
 //!
 //! Usage:
 //!   cargo run --release -p storylight-library --example queue_bench -- \
-//!       <folder> [--n 60] [--pile 12] [--open-at 3] [--workers W]
+//!       <folder> [--n 60] [--pile 12] [--open-at 3] [--workers W] [--reps 3]
 //!
 //! Reads the first `--n` media files of `<folder>` in name order (read-only; the
 //! folder may be JW's library). The "stack" the user opens is `--pile` frames from
 //! the middle of that list, opened `--open-at` seconds into the pass. Every run
 //! uses cold caches in a throwaway folder (never the app's), measures each frame
 //! as the quality pass does (sharpness, tone, blown area; no detectors), at the
-//! lowest thread priority. The OS file cache is warm after the first run, so the
-//! last run repeats the first: compare the runs after the first with each other.
+//! lowest thread priority. One untimed run warms the OS file cache; then `--reps`
+//! rounds of the three variants run interleaved and the table gives each
+//! variant's median and range.
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -100,7 +101,7 @@ fn overhead(n: usize) -> f64 {
 fn main() {
     let mut args = std::env::args().skip(1);
     let dir = args.next().expect("usage: queue_bench <folder> [--n 60] [--pile 12] [--open-at 3] [--workers W]");
-    let (mut n, mut pile_len, mut open_at, mut workers) = (60usize, 12usize, 3.0f64, lib::work::default_workers());
+    let (mut n, mut pile_len, mut open_at, mut workers, mut reps) = (60usize, 12usize, 3.0f64, lib::work::default_workers(), 3usize);
     while let Some(a) = args.next() {
         let mut next = || args.next().unwrap_or_else(|| panic!("{a} needs a value"));
         match a.as_str() {
@@ -108,6 +109,7 @@ fn main() {
             "--pile" => pile_len = next().parse().unwrap(),
             "--open-at" => open_at = next().parse().unwrap(),
             "--workers" => workers = next().parse().unwrap(),
+            "--reps" => reps = next().parse().unwrap(),
             _ => panic!("unknown argument {a}"),
         }
     }
@@ -124,20 +126,36 @@ fn main() {
         pile.start, pile.end
     );
 
-    let mut runs = Vec::new();
-    for (k, which) in ["today", "queue-reserved", "queue-shared", "today"].iter().enumerate() {
+    // One untimed run warms the OS file cache; then `reps` rounds of the three
+    // variants, interleaved so drift hits all of them alike.
+    let mut k = 0;
+    let mut one = |which: &str| {
+        k += 1;
         let cache = root.join(format!("cache{k}"));
         std::fs::create_dir_all(&cache).unwrap();
         let _cache = storylight_ingest::localdata::redirect_local_data(&cache); // cold, and never JW's
-        runs.push(match *which {
+        match which {
             "today" => today(&files, &pile, workers),
             "queue-reserved" => queued("queue: stack promoted, 1 worker reserved", &files, &pile, workers, true, open_at),
             _ => queued("queue: stack promoted, all workers shared", &files, &pile, workers, false, open_at),
-        });
+        }
+    };
+    let _ = one("today");
+    let mut runs: Vec<Vec<Run>> = vec![Vec::new(), Vec::new(), Vec::new()];
+    for _ in 0..reps {
+        for (i, which) in ["today", "queue-reserved", "queue-shared"].iter().enumerate() {
+            runs[i].push(one(which));
+        }
     }
-    println!("\n{:<46} {:>12} {:>14} {:>10}", "run", "stack done", "after opening", "whole pass");
-    for r in &runs {
-        println!("{:<46} {:>10.1} s {:>12.1} s {:>8.1} s", r.name, r.pile_done, (r.pile_done - open_at).max(0.0), r.total);
+    let spread = |v: &mut Vec<f64>| {
+        v.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        format!("{:>5.1} ({:.1}-{:.1})", v[v.len() / 2], v[0], v[v.len() - 1])
+    };
+    println!("\n{reps} runs each, median (min-max), seconds\n{:<46} {:>22} {:>22}", "variant", "stack, after opening", "whole pass");
+    for rs in &runs {
+        let after: Vec<f64> = rs.iter().map(|r| (r.pile_done - open_at).max(0.0)).collect();
+        let total: Vec<f64> = rs.iter().map(|r| r.total).collect();
+        println!("{:<46} {:>22} {:>22}", rs[0].name, spread(&mut after.clone()), spread(&mut total.clone()));
     }
     println!("\nqueue overhead: {:.0} ns per job (push + pop, 100000 jobs)", overhead(100_000));
     let _ = std::fs::remove_dir_all(&root);
