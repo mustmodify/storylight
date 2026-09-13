@@ -1,5 +1,5 @@
 //! How Claude Code finds the dev-tools server: `.mcp.json` (docs/design/dev-mcp.md).
-//! The path it names must be where `scripts/install-dev-mcp.ps1` puts the exe, or
+//! The path it names must be where `scripts/dev-mcp-install.ps1` puts the exe, or
 //! every session starts with no dev tools.
 
 use std::path::Path;
@@ -16,8 +16,10 @@ fn mcp_json_registers_the_dev_server_at_the_path_the_install_script_writes() {
     let dev = &servers["storylight-dev"];
     let command = dev["command"].as_str().unwrap_or_else(|| panic!("no storylight-dev server in .mcp.json: {servers}"));
     assert_eq!(command, "${LOCALAPPDATA}/Storylight/bin/storylight-dev-mcp.exe", "{dev}");
-    // The installer's default destination is that folder.
-    let script = repo_file("scripts/install-dev-mcp.ps1");
-    assert!(script.contains("Join-Path $env:LOCALAPPDATA 'Storylight\\bin'"), "the install script's default folder moved");
+    // The installer's real-folder destination is that folder (and it also writes each
+    // Claude package's private copy of it, which is where sessions actually look).
+    let script = repo_file("scripts/dev-mcp-install.ps1");
+    assert!(script.contains("Join-Path $LocalAppData 'Storylight\\bin'"), "the install script's default folder moved");
+    assert!(script.contains("Packages") && script.contains("Claude_*"), "the install script no longer writes the Claude package copies");
     assert!(script.contains("storylight-dev-mcp.exe"));
 }

@@ -93,7 +93,7 @@ don't collapse them (@docs/design/best-of-stack.md).
 
 | Call | Gives |
 |---|---|
-| `storylight_ingest::thumbnail_jpeg(path, max_px)` | oriented JPEG bytes: the raw's embedded preview JPEG (a raw without one fails; nothing is demosaiced) or a JPEG/PNG/TIFF itself, shrunk to `max_px` on the long edge and never enlarged (a smaller source comes back at its own size); no Develop edits or crop applied (what `frame_render` writes) |
+| `storylight_ingest::thumbnail_jpeg(path, max_px)` | oriented JPEG bytes: a JPEG the camera embedded in the raw (a CR3 at up to 1620 px reads its ~1620 px PRVW JPEG, anything else the full-size preview; a raw without one fails; nothing is demosaiced) or a JPEG/PNG/TIFF itself, shrunk to `max_px` on the long edge and never enlarged (a smaller source comes back at its own size); no Develop edits or crop applied (what `frame_render` writes) |
 | `storylight_ingest::thumbnail_cached(path, max_px)` | the same through the on-disk thumbnail cache |
 | `storylight_library::sheet::{frames_from_paths, default_cols, render}` | a numbered contact sheet: `Sheet { jpeg, cols, rows, index, undecodable }` |
 
