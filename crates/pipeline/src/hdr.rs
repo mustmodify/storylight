@@ -1,0 +1,744 @@
+//! The HDR merge engine (WP3's spike, WP4's engine; docs/design/hdr-merge-plan.md,
+//! hdr-merge-spike.md). Raw frames of one bracket in, one merged float plane on the
+//! Base's Bayer mosaic out, and a float DNG writer. No catalog, no UI, no task
+//! system: the callers build the [`Src`]s (the `hdr_spike` example now, the merge
+//! task of WP4b later) and read the [`Run`]. The `hdr_vs_lr` harness measures the
+//! DNG it writes, so a change here is measured by the same functions the app calls.
+//!
+//! The merge is on the Bayer plane (no demosaic): exposure-normalise each frame in
+//! linear sensor space, align the wings to the Base on a half-resolution luminance
+//! (median-threshold bitmaps), fit each wing's gain, mask the pixels where a wing
+//! disagrees with the Base (ghosts), then weight per pixel by well-exposedness and
+//! exposure time.
+
+use std::fs::File;
+use std::io::BufWriter;
+use std::path::{Path, PathBuf};
+use std::time::Instant;
+
+use rawler::dng::writer::DngWriter;
+use rawler::dng::{CropMode, DngCompression, DngPhotometricConversion, DNG_VERSION_V1_4};
+use rawler::rawimage::{BlackLevel, WhiteLevel};
+use rawler::tags::{ExifTag, TiffCommonTag};
+use rawler::{RawImage, RawImageData};
+use rayon::prelude::*;
+
+use crate::crop_to_visible_frame;
+
+// ---------------------------------------------------------------- parameters
+
+/// A pixel within this share of the range below white counts as clipped.
+pub const CLIP_MARGIN: f32 = 0.02;
+/// Read-noise multiples below which a pixel counts as crushed.
+pub const CRUSH_SIGMAS: f32 = 4.0;
+/// Ghost test: stops of disagreement with the Base after alignment.
+pub const GHOST_TAU: f32 = 0.5;
+/// Most the alignment may move a wing, in half-resolution pixels (64 at full).
+pub const MAX_SHIFT_HALF: i32 = 32;
+pub const PYRAMID_LEVELS: usize = 6;
+/// Alignment scores closer than this (a fraction of the compared bits) tie.
+pub const TIE_FRACTION: f64 = 2e-4;
+/// What a pixel with no usable frame is flagged as.
+pub const FLAG_NONE: u8 = 0;
+pub const FLAG_CLIPPED_EVERYWHERE: u8 = 1;
+pub const FLAG_CRUSHED_EVERYWHERE: u8 = 2;
+pub const FLAG_BORDER: u8 = 3;
+pub const FLAG_OTHER: u8 = 4;
+
+
+// -------------------------------------------------------------------- inputs
+
+/// One frame of the bracket, decoded: the sensor plane and what the merge needs
+/// to know about it.
+pub struct Src {
+    pub name: String,
+    pub raw: RawImage,
+    /// ev100 of the frame's exposure (shutter, aperture and ISO), from its header.
+    pub ev: f64,
+    pub black: f32,
+    pub white: f32,
+}
+
+impl Src {
+    pub fn range(&self) -> f32 {
+        (self.white - self.black).max(1.0)
+    }
+    pub fn data(&self) -> &[u16] {
+        match &self.raw.data {
+            RawImageData::Integer(d) => d,
+            RawImageData::Float(_) => panic!("{}: a float raw is not a merge input", self.name),
+        }
+    }
+}
+
+
+/// The read-noise floor in raw units: the standard deviation of the sensor's
+/// optical-black areas when the file has them, else of the 1% darkest sampled
+/// pixels. Taken on the uncropped plane.
+pub fn read_noise(raw: &RawImage) -> (f32, &'static str) {
+    let RawImageData::Integer(d) = &raw.data else { return (0.0, "float") };
+    let w = raw.width;
+    let mut vals: Vec<f32> = Vec::new();
+    for r in &raw.blackareas {
+        for y in (r.p.y..(r.p.y + r.d.h).min(raw.height)).step_by(3) {
+            for x in (r.p.x..(r.p.x + r.d.w).min(w)).step_by(3) {
+                vals.push(d[y * w + x] as f32);
+            }
+        }
+    }
+    let mut how = "optical black";
+    if vals.len() < 2000 {
+        how = "1% darkest pixels";
+        vals = d.iter().step_by(37).map(|v| *v as f32).collect();
+        vals.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        vals.truncate((vals.len() / 100).max(2));
+    }
+    let n = vals.len() as f32;
+    let mean = vals.iter().sum::<f32>() / n;
+    ((vals.iter().map(|v| (v - mean) * (v - mean)).sum::<f32>() / n).sqrt(), how)
+}
+
+
+// ------------------------------------------------------------ small helpers
+
+pub fn hat(x: f32) -> f32 {
+    ((x - 0.02) / 0.10).clamp(0.0, 1.0) * ((0.92 - x) / 0.10).clamp(0.0, 1.0)
+}
+
+pub fn percentile(v: &mut [f32], p: f64) -> f32 {
+    if v.is_empty() {
+        return f32::NAN;
+    }
+    let k = (((v.len() - 1) as f64) * p).round() as usize;
+    v.select_nth_unstable_by(k, |a, b| a.partial_cmp(b).unwrap());
+    v[k]
+}
+
+pub fn median(v: &mut [f32]) -> f32 {
+    percentile(v, 0.5)
+}
+
+/// Time one step, tell `on_stage` (so a caller can print progress), keep it in `times`.
+fn stage<T>(times: &mut Vec<(String, f64)>, on_stage: &mut dyn FnMut(&str, f64), name: &str, f: impl FnOnce() -> T) -> T {
+    let t = Instant::now();
+    let out = f();
+    let secs = t.elapsed().as_secs_f64();
+    on_stage(name, secs);
+    times.push((name.to_string(), secs));
+    out
+}
+
+
+// ------------------------------------------------------------ alignment (MTB)
+
+/// Half-resolution luminance of one frame in the Base's exposure units (the 2x2
+/// quad mean of its black-subtracted values times `k`), and whether every pixel
+/// of the quad is usable (neither clipped nor crushed).
+fn half_luma(s: &Src, k: f32, sigma_raw: f32) -> (Vec<f32>, Vec<u8>) {
+    let (w, h) = (s.raw.width, s.raw.height);
+    let (hw, hh) = (w / 2, h / 2);
+    let d = s.data();
+    let clip = s.white - CLIP_MARGIN * s.range();
+    let crush = s.black + CRUSH_SIGMAS * sigma_raw;
+    let range = s.range();
+    let mut y = vec![0f32; hw * hh];
+    let mut ok = vec![0u8; hw * hh];
+    y.par_chunks_mut(hw).zip(ok.par_chunks_mut(hw)).enumerate().for_each(|(j, (yr, okr))| {
+        for i in 0..hw {
+            let mut sum = 0.0;
+            let mut good = 1u8;
+            for (dx, dy) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+                let v = d[(2 * j + dy) * w + 2 * i + dx] as f32;
+                if v >= clip || v <= crush {
+                    good = 0;
+                }
+                sum += (v - s.black).max(0.0);
+            }
+            yr[i] = sum * 0.25 * k / range;
+            okr[i] = good;
+        }
+    });
+    (y, ok)
+}
+
+struct Level {
+    w: usize,
+    h: usize,
+    /// Per pixel: bit 0 = above the median, bit 1 = outside the exclusion band.
+    bm: Vec<u8>,
+}
+
+fn pyramid(y: &[f32], w: usize, h: usize) -> Vec<Level> {
+    let mut levels = Vec::new();
+    let mut cur: Vec<f32> = y.to_vec();
+    let (mut cw, mut ch) = (w, h);
+    for _ in 0..PYRAMID_LEVELS {
+        let mut sample: Vec<f32> = cur.iter().step_by((cur.len() / 400_000).max(1)).copied().collect();
+        let lo = percentile(&mut sample, 0.01);
+        let hi = percentile(&mut sample, 0.99);
+        let med = median(&mut sample);
+        let band = 4.0 / 255.0 * (hi - lo).max(1e-6);
+        let bm: Vec<u8> = cur.par_iter().map(|v| (*v > med) as u8 | (((v - med).abs() > band) as u8) << 1).collect();
+        levels.push(Level { w: cw, h: ch, bm });
+        let (nw, nh) = (cw / 2, ch / 2);
+        if nw < 8 || nh < 8 {
+            break;
+        }
+        let mut next = vec![0f32; nw * nh];
+        next.par_chunks_mut(nw).enumerate().for_each(|(j, row)| {
+            for (i, o) in row.iter_mut().enumerate() {
+                let p = |dx: usize, dy: usize| cur[(2 * j + dy) * cw + 2 * i + dx];
+                *o = (p(0, 0) + p(1, 0) + p(0, 1) + p(1, 1)) * 0.25;
+            }
+        });
+        cur = next;
+        cw = nw;
+        ch = nh;
+    }
+    levels
+}
+
+/// (disagreeing bits, bits compared) between the reference and a wing sampled at
+/// `(x + dx, y + dy)`.
+fn mtb_score(a: &Level, b: &Level, dx: i32, dy: i32) -> (u64, u64) {
+    (0..a.h)
+        .into_par_iter()
+        .map(|y| {
+            let ys = y as i32 + dy;
+            if ys < 0 || ys >= b.h as i32 {
+                return (0, 0);
+            }
+            let (mut diff, mut seen) = (0u64, 0u64);
+            for x in 0..a.w {
+                let xs = x as i32 + dx;
+                if xs < 0 || xs >= b.w as i32 {
+                    continue;
+                }
+                let (p, q) = (a.bm[y * a.w + x], b.bm[ys as usize * b.w + xs as usize]);
+                if p & q & 2 != 0 {
+                    seen += 1;
+                    diff += ((p ^ q) & 1) as u64;
+                }
+            }
+            (diff, seen)
+        })
+        .reduce(|| (0, 0), |a, b| (a.0 + b.0, a.1 + b.1))
+}
+
+pub struct Aligned {
+    /// Half-resolution shift: the wing sampled at `(x + dx, y + dy)` matches the base at `(x, y)`.
+    pub shift: (i32, i32),
+    pub capped: bool,
+    pub xor_before: f64,
+    pub xor_after: f64,
+}
+
+fn align(base: &[Level], wing: &[Level]) -> Aligned {
+    let n = base.len().min(wing.len());
+    let mut cur = (0i32, 0i32);
+    for l in (0..n).rev() {
+        let start = if l == n - 1 { (0, 0) } else { (cur.0 * 2, cur.1 * 2) };
+        // On a smooth scene (a sky) the bitmaps agree at almost any shift, so the
+        // scores tie: among candidates within a hair of the best, take the shortest
+        // shift, and not whichever was tried first.
+        let mut scored = Vec::new();
+        for oy in -1..=1 {
+            for ox in -1..=1 {
+                let (dx, dy) = (start.0 + ox, start.1 + oy);
+                let (diff, seen) = mtb_score(&base[l], &wing[l], dx, dy);
+                scored.push((diff as f64 / seen.max(1) as f64, (dx, dy)));
+            }
+        }
+        let min = scored.iter().map(|s| s.0).fold(f64::MAX, f64::min);
+        cur = scored
+            .iter()
+            .filter(|s| s.0 <= min + TIE_FRACTION)
+            .min_by_key(|s| s.1 .0.abs() + s.1 .1.abs())
+            .unwrap()
+            .1;
+    }
+    let capped = cur.0.abs() > MAX_SHIFT_HALF || cur.1.abs() > MAX_SHIFT_HALF;
+    let cur = (cur.0.clamp(-MAX_SHIFT_HALF, MAX_SHIFT_HALF), cur.1.clamp(-MAX_SHIFT_HALF, MAX_SHIFT_HALF));
+    let frac = |dx, dy| {
+        let (d, s) = mtb_score(&base[0], &wing[0], dx, dy);
+        d as f64 / s.max(1) as f64
+    };
+    Aligned { shift: cur, capped, xor_before: frac(0, 0), xor_after: frac(cur.0, cur.1) }
+}
+
+// ------------------------------------------------- per-frame radiometric fit
+
+/// How a wing's exposure-normalised values relate to the Base's: `E_wing = gain *
+/// E_base + offset`, fitted through the per-brightness medians of aligned,
+/// mutually usable pixels. A gain off 1 is an exposure or ISO the header gets
+/// wrong; an offset is a black level the header gets wrong (a long exposure's
+/// dark current). Units are the Base's white.
+pub struct Fit {
+    pub gain: f32,
+    pub offset: f32,
+    pub bins: usize,
+    pub rms: f32,
+    /// Whether the fit is believable (see `radiometric_fit`); only a sane one is applied.
+    pub sane: bool,
+}
+
+fn radiometric_fit(base: &Src, wing: &Src, scale: f32, shift: (i32, i32)) -> Fit {
+    let (w, h) = (base.raw.width, base.raw.height);
+    let (db, dw) = (base.data(), wing.data());
+    let (rb, rw) = (base.range(), wing.range());
+    const BINS: usize = 24;
+    let (lo, hi) = (0.03f32, 0.85f32);
+    let mut bins: Vec<Vec<(f32, f32)>> = vec![Vec::new(); BINS];
+    for y in (0..h).step_by(5) {
+        let ys = y as i32 + shift.1 * 2;
+        if ys < 0 || ys >= h as i32 {
+            continue;
+        }
+        for x in (0..w).step_by(5) {
+            let xs = x as i32 + shift.0 * 2;
+            if xs < 0 || xs >= w as i32 {
+                continue;
+            }
+            let (vb, vw) = (db[y * w + x] as f32, dw[ys as usize * w + xs as usize] as f32);
+            if vb >= base.white - CLIP_MARGIN * rb || vw >= wing.white - CLIP_MARGIN * rw {
+                continue;
+            }
+            let (lb, lw) = ((vb - base.black) / rb, (vw - wing.black) / rw);
+            if lb < lo || lb > hi || lw * scale < 0.0 {
+                continue;
+            }
+            let k = (((lb / lo).ln() / (hi / lo).ln()) * BINS as f32) as usize;
+            bins[k.min(BINS - 1)].push((lb, lw * scale));
+        }
+    }
+    let pts: Vec<(f32, f32)> = bins
+        .iter_mut()
+        .filter(|b| b.len() >= 200)
+        .map(|b| {
+            let mut xs: Vec<f32> = b.iter().map(|p| p.0).collect();
+            let mut ys: Vec<f32> = b.iter().map(|p| p.1).collect();
+            (median(&mut xs), median(&mut ys))
+        })
+        .collect();
+    let n = pts.len() as f32;
+    if pts.len() < 3 {
+        return Fit { gain: 1.0, offset: 0.0, bins: pts.len(), rms: f32::NAN, sane: false };
+    }
+    let (sx, sy) = (pts.iter().map(|p| p.0).sum::<f32>(), pts.iter().map(|p| p.1).sum::<f32>());
+    let sxx = pts.iter().map(|p| p.0 * p.0).sum::<f32>();
+    let sxy = pts.iter().map(|p| p.0 * p.1).sum::<f32>();
+    let gain = (n * sxy - sx * sy) / (n * sxx - sx * sx);
+    let offset = (sy - gain * sx) / n;
+    let rms = (pts.iter().map(|p| (p.1 - gain * p.0 - offset).powi(2)).sum::<f32>() / n).sqrt();
+    // A scene that moved between the frames (wind in the leaves) can make the
+    // medians meaningless: keep the header's numbers when the fit is far from
+    // them or does not describe the points.
+    let sane = gain.is_finite() && (0.7..1.4).contains(&gain) && offset.abs() < 0.02 && rms < 0.005;
+    Fit { gain, offset, bins: pts.len(), rms, sane }
+}
+
+// ------------------------------------------------------------------- ghosts
+
+fn separable(data: &[f32], w: usize, h: usize, r: usize, mean: bool) -> Vec<f32> {
+    let pass = |src: &[f32], horizontal: bool| -> Vec<f32> {
+        let mut out = vec![0f32; w * h];
+        out.par_chunks_mut(w).enumerate().for_each(|(y, row)| {
+            for (x, o) in row.iter_mut().enumerate() {
+                let (mut acc, mut n) = (if mean { 0.0 } else { f32::MIN }, 0f32);
+                for k in -(r as i32)..=(r as i32) {
+                    let (xx, yy) = if horizontal { (x as i32 + k, y as i32) } else { (x as i32, y as i32 + k) };
+                    if xx < 0 || yy < 0 || xx >= w as i32 || yy >= h as i32 {
+                        continue;
+                    }
+                    let v = src[yy as usize * w + xx as usize];
+                    if mean {
+                        acc += v;
+                    } else {
+                        acc = acc.max(v);
+                    }
+                    n += 1.0;
+                }
+                *o = if mean { acc / n.max(1.0) } else { acc.max(0.0) };
+            }
+        });
+        out
+    };
+    pass(&pass(data, true), false)
+}
+
+/// A soft mask (half resolution) where the aligned wing disagrees with the Base
+/// by more than `GHOST_TAU` stops, and the share of compared pixels that did.
+#[allow(clippy::too_many_arguments)]
+fn ghost_mask(
+    yb: &[f32], okb: &[u8], yw: &[f32], okw: &[u8], hw: usize, hh: usize, shift: (i32, i32), eps: f32,
+) -> (Vec<f32>, f64) {
+    let mut raw_mask = vec![0f32; hw * hh];
+    let (mut compared, mut ghosts) = (0u64, 0u64);
+    for y in 0..hh {
+        let ys = y as i32 + shift.1;
+        if ys < 0 || ys >= hh as i32 {
+            continue;
+        }
+        for x in 0..hw {
+            let xs = x as i32 + shift.0;
+            if xs < 0 || xs >= hw as i32 {
+                continue;
+            }
+            let (i, j) = (y * hw + x, ys as usize * hw + xs as usize);
+            if okb[i] == 0 || okw[j] == 0 {
+                continue;
+            }
+            compared += 1;
+            let d = ((yw[j] + eps) / (yb[i] + eps)).log2();
+            if d.abs() > GHOST_TAU {
+                raw_mask[i] = 1.0;
+                ghosts += 1;
+            }
+        }
+    }
+    let dilated = separable(&raw_mask, hw, hh, 2, false);
+    (separable(&dilated, hw, hh, 2, true), ghosts as f64 / compared.max(1) as f64)
+}
+
+// -------------------------------------------------------------------- merge
+
+pub struct Merged {
+    pub e: Vec<f32>,
+    /// Per pixel: which frame carried most weight (index into the frames), or 250 + flag.
+    pub dominant: Vec<u8>,
+    pub flags: [u64; 5],
+}
+
+#[allow(clippy::too_many_arguments)]
+fn merge(
+    frames: &[Src], base: usize, scales: &[f32], gains: &[f32], offsets: &[f32], sigma_raw: f32, shifts: &[(i32, i32)],
+    ghosts: &[Vec<f32>],
+) -> Merged {
+    let (w, h) = (frames[base].raw.width, frames[base].raw.height);
+    let hw = w / 2;
+    let n = frames.len();
+    let data: Vec<&[u16]> = frames.iter().map(|f| f.data()).collect();
+    let mut e = vec![0f32; w * h];
+    let mut dominant = vec![0u8; w * h];
+    let flags = e
+        .par_chunks_mut(w)
+        .zip(dominant.par_chunks_mut(w))
+        .enumerate()
+        .map(|(y, (erow, drow))| {
+            let mut flags = [0u64; 5];
+            for x in 0..w {
+                let (mut sw, mut swe) = (0f32, 0f32);
+                let mut best = (0f32, 0usize);
+                // For the fallbacks: per frame, (missing, clipped, crushed, E).
+                let mut st = [(false, false, false, 0f32); 9];
+                for i in 0..n.min(9) {
+                    let f = &frames[i];
+                    let (dx, dy) = if i == base { (0, 0) } else { (shifts[i].0 * 2, shifts[i].1 * 2) };
+                    let (xs, ys) = (x as i32 + dx, y as i32 + dy);
+                    if xs < 0 || ys < 0 || xs >= w as i32 || ys >= h as i32 {
+                        st[i].0 = true;
+                        continue;
+                    }
+                    let v = data[i][ys as usize * w + xs as usize] as f32;
+                    let range = f.range();
+                    let lin = (v - f.black) / range;
+                    let clipped = v >= f.white - CLIP_MARGIN * range;
+                    let crushed = v <= f.black + CRUSH_SIGMAS * sigma_raw;
+                    let ei = (lin * scales[i] - offsets[i]) / gains[i];
+                    st[i] = (false, clipped, crushed, ei);
+                    if clipped || crushed {
+                        continue;
+                    }
+                    let ghost = if i == base { 0.0 } else { ghosts[i][(y / 2) * hw + x / 2] };
+                    // The floor keeps a usable pixel in the average even where the hat is
+                    // zero (between its top ramp and the clip margin).
+                    let wt = hat(lin).max(1e-3) / scales[i] * (1.0 - ghost);
+                    sw += wt;
+                    swe += wt * ei;
+                    if wt > best.0 {
+                        best = (wt, i);
+                    }
+                }
+                let (val, flag, dom) = if sw > 0.0 {
+                    (swe / sw, FLAG_NONE, best.1 as u8)
+                } else {
+                    let present: Vec<usize> = (0..n.min(9)).filter(|&i| !st[i].0).collect();
+                    if present.is_empty() {
+                        (st[base].3, FLAG_BORDER, 250 + FLAG_BORDER)
+                    } else if present.iter().all(|&i| st[i].1) {
+                        // Clipped everywhere: the darkest frame's value, scaled up.
+                        let d = *present.iter().max_by(|a, b| scales[**a].partial_cmp(&scales[**b]).unwrap()).unwrap();
+                        (st[d].3, FLAG_CLIPPED_EVERYWHERE, 250 + FLAG_CLIPPED_EVERYWHERE)
+                    } else if present.iter().all(|&i| st[i].2) {
+                        let b = *present.iter().min_by(|a, b| scales[**a].partial_cmp(&scales[**b]).unwrap()).unwrap();
+                        (st[b].3, FLAG_CRUSHED_EVERYWHERE, 250 + FLAG_CRUSHED_EVERYWHERE)
+                    } else {
+                        (st[base].3, FLAG_OTHER, 250 + FLAG_OTHER)
+                    }
+                };
+                erow[x] = val;
+                drow[x] = dom;
+                flags[flag as usize] += 1;
+            }
+            flags
+        })
+        .reduce(|| [0u64; 5], |mut a, b| {
+            for k in 0..5 {
+                a[k] += b[k];
+            }
+            a
+        });
+    Merged { e, dominant, flags }
+}
+
+// -------------------------------------------------------------------- the run
+
+/// Everything one merge worked out, for the caller to render, write and report.
+pub struct Run {
+    /// The frames, cropped to the picture (the noise floor was read before).
+    pub frames: Vec<Src>,
+    pub base: usize,
+    /// `2^(ev_i - ev_base)`: what a frame is scaled by to match the Base.
+    pub scales: Vec<f32>,
+    pub sigma_raw: f32,
+    pub sigma_how: &'static str,
+    /// `sigma_raw` in the Base's units (its white = 1).
+    pub sigma_lin: f32,
+    /// Half-resolution shift per frame (the Base's is 0, 0).
+    pub shifts: Vec<(i32, i32)>,
+    /// The alignment's report per wing (`None` for the Base).
+    pub aligned: Vec<Option<Aligned>>,
+    /// Median stops by which each normalised wing differs from the Base, and the pixels it took.
+    pub deltas: Vec<Option<(f32, usize)>>,
+    pub fits: Vec<Option<Fit>>,
+    /// Share of compared pixels each wing's ghost mask flagged.
+    pub ghost_area: Vec<f64>,
+    /// Soft ghost mask per wing at half resolution (empty for the Base).
+    pub ghosts: Vec<Vec<f32>>,
+    pub merged: Merged,
+    /// (step, seconds) of each step here, in order.
+    pub times: Vec<(String, f64)>,
+}
+
+/// Merge the frames of one bracket. `base` indexes the Base; the frames are
+/// uncropped and all one size (checked after the crop). `calibrate` applies each
+/// wing's fitted gain where the fit is believable (the header's exposure otherwise).
+pub fn merge_set(
+    mut frames: Vec<Src>, base: usize, calibrate: bool, on_stage: &mut dyn FnMut(&str, f64),
+) -> Result<Run, String> {
+    let mut times: Vec<(String, f64)> = Vec::new();
+    // --- noise, then crop every frame to the picture --------------------------
+    let (sigma_raw, sigma_how) = read_noise(&frames[base].raw);
+    for f in frames.iter_mut() {
+        crop_to_visible_frame(&mut f.raw);
+    }
+    let (w, h) = (frames[base].raw.width, frames[base].raw.height);
+    if frames.iter().any(|f| (f.raw.width, f.raw.height) != (w, h)) {
+        return Err("the frames differ in size".into());
+    }
+    let (hw, hh) = (w / 2, h / 2);
+    let ev_base = frames[base].ev;
+    // E_i = lin_i * 2^(ev_i - ev_base): a darker frame (higher EV) is scaled up.
+    let scales: Vec<f32> = frames.iter().map(|f| 2f64.powf(f.ev - ev_base) as f32).collect();
+    let sigma_lin = sigma_raw / frames[base].range();
+
+    // --- alignment -------------------------------------------------------------
+    let (luma, ok): (Vec<_>, Vec<_>) = stage(&mut times, on_stage, "half-res luminance", || {
+        frames.iter().enumerate().map(|(i, f)| half_luma(f, scales[i], sigma_raw)).unzip()
+    });
+    let pyr: Vec<Vec<Level>> = stage(&mut times, on_stage, "MTB pyramids", || luma.iter().map(|y| pyramid(y, hw, hh)).collect());
+    let aligned: Vec<Option<Aligned>> = stage(&mut times, on_stage, "align", || {
+        (0..frames.len()).map(|i| (i != base).then(|| align(&pyr[base], &pyr[i]))).collect()
+    });
+    drop(pyr);
+    let shifts: Vec<(i32, i32)> = aligned.iter().map(|a| a.as_ref().map_or((0, 0), |a| a.shift)).collect();
+
+    // --- exposure normalisation check, after alignment -----------------------------
+    let mut deltas: Vec<Option<(f32, usize)>> = vec![None; frames.len()];
+    for i in 0..frames.len() {
+        if i == base {
+            continue;
+        }
+        let (db, di) = (frames[base].data(), frames[i].data());
+        let (rb, ri) = (frames[base].range(), frames[i].range());
+        let mut v = Vec::new();
+        for y in (0..h).step_by(7) {
+            let ys = y as i32 + shifts[i].1 * 2;
+            if ys < 0 || ys >= h as i32 {
+                continue;
+            }
+            for x in (0..w).step_by(7) {
+                let xs = x as i32 + shifts[i].0 * 2;
+                if xs < 0 || xs >= w as i32 {
+                    continue;
+                }
+                let lb = (db[y * w + x] as f32 - frames[base].black) / rb;
+                let li = (di[ys as usize * w + xs as usize] as f32 - frames[i].black) / ri;
+                // Each frame within its own usable range, not the normalised one: for a
+                // wing three stops brighter than the Base the second test would leave
+                // only the Base's darkest tenth.
+                if (0.03..0.85).contains(&lb) && (0.03..0.9).contains(&li) {
+                    v.push((li * scales[i] / lb).log2());
+                }
+            }
+        }
+        let n = v.len();
+        deltas[i] = Some((median(&mut v), n));
+    }
+
+    // --- radiometric fit: what the header gets wrong about each wing -----------------------
+    let fits: Vec<Option<Fit>> = stage(&mut times, on_stage, "radiometric fit", || {
+        (0..frames.len()).map(|i| (i != base).then(|| radiometric_fit(&frames[base], &frames[i], scales[i], shifts[i]))).collect()
+    });
+    let gains: Vec<f32> = fits.iter().map(|f| f.as_ref().filter(|f| calibrate && f.sane).map_or(1.0, |f| f.gain)).collect();
+    // The fitted offset is reported but not applied: it comes from the mid-tones, and
+    // extrapolated to the deep shadows (where the merge matters) it crushes them.
+    let offsets: Vec<f32> = vec![0.0; frames.len()];
+
+    // --- ghosts ---------------------------------------------------------------------
+    let eps = CRUSH_SIGMAS * sigma_lin;
+    let ghost_out: Vec<Option<(Vec<f32>, f64)>> = stage(&mut times, on_stage, "ghost masks", || {
+        (0..frames.len())
+            .map(|i| (i != base).then(|| ghost_mask(&luma[base], &ok[base], &luma[i], &ok[i], hw, hh, shifts[i], eps)))
+            .collect()
+    });
+    let ghost_area: Vec<f64> = ghost_out.iter().map(|g| g.as_ref().map_or(0.0, |g| g.1)).collect();
+    let ghosts: Vec<Vec<f32>> = ghost_out.into_iter().map(|g| g.map_or_else(Vec::new, |g| g.0)).collect();
+    drop((luma, ok));
+
+    // --- merge --------------------------------------------------------------------------
+    let merged = stage(&mut times, on_stage, "weights + merge", || merge(&frames, base, &scales, &gains, &offsets, sigma_raw, &shifts, &ghosts));
+
+    Ok(Run { frames, base, scales, sigma_raw, sigma_how, sigma_lin, shifts, aligned, deltas, fits, ghost_area, ghosts, merged, times })
+}
+
+/// The merge as a raw: the Base's tags and mosaic with the merged radiance as
+/// 32-bit float samples, white 1 (the Base's white), black 0.
+pub fn merged_raw(base: &RawImage, e: Vec<f32>) -> RawImage {
+    let mut raw = base.clone();
+    raw.data = RawImageData::Float(e);
+    raw.bps = 32;
+    raw.blacklevel = BlackLevel::new(&[0u32], 1, 1, 1);
+    raw.whitelevel = WhiteLevel::new(vec![1]);
+    raw.active_area = None;
+    raw.crop_area = None;
+    raw
+}
+
+// ------------------------------------------------------------------- output
+
+pub fn unique_dng_path(out_dir: &Path, base_name: &str) -> PathBuf {
+    let stem = Path::new(base_name).file_stem().unwrap().to_string_lossy().into_owned();
+    let mut p = out_dir.join(format!("{stem}-SL-HDR.dng"));
+    let mut n = 2;
+    while p.exists() {
+        p = out_dir.join(format!("{stem}-SL-HDR-{n}.dng"));
+        n += 1;
+    }
+    p
+}
+
+pub fn write_dng(path: &Path, merged_raw: &RawImage, meta: &rawler::decoders::RawMetadata, preview: &image::RgbImage, note: &str) -> Result<(), String> {
+    let e = |e: rawler::dng::writer::DngError| e.to_string();
+    let file = File::create(path).map_err(|e| e.to_string())?;
+    let mut dng = DngWriter::new(BufWriter::new(file), DNG_VERSION_V1_4).map_err(e)?;
+    dng.load_base_tags(merged_raw).map_err(e)?;
+    dng.load_metadata(meta).map_err(e)?;
+    dng.root_ifd_mut().add_tag(TiffCommonTag::Software, "Storylight HDR spike");
+    dng.root_ifd_mut().add_tag(ExifTag::ImageDescription, note);
+    let prev = image::DynamicImage::ImageRgb8(preview.clone());
+    {
+        let mut sub = dng.subframe(0);
+        // Uncompressed is mandatory: Lossless converts floats to u16 silently.
+        sub.raw_image(merged_raw, CropMode::Best, DngCompression::Uncompressed, DngPhotometricConversion::Original, 1)
+            .map_err(e)?;
+        sub.finalize().map_err(e)?;
+    }
+    {
+        // The preview goes in its own sub-IFD: written into the raw's it overwrites
+        // the raw's width, sample format and samples-per-pixel (rawler then panics
+        // reading its own file back).
+        let mut p = dng.subframe(1);
+        p.preview(&prev, 0.9).map_err(e)?;
+        p.finalize().map_err(e)?;
+    }
+    dng.thumbnail(&prev).map_err(e)?;
+    dng.close().map_err(e)?;
+    Ok(())
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A smooth textured image with structure at every scale of the pyramid.
+    fn texture(x: i32, y: i32) -> f32 {
+        let (x, y) = (x as f32, y as f32);
+        0.5 + 0.15 * (x * 0.07 + 1.0).sin() * (y * 0.05).cos()
+            + 0.10 * ((x + y) * 0.11).sin()
+            + 0.10 * (x * 0.23 - y * 0.17).cos()
+            + 0.05 * (x * 0.9).sin() * (y * 0.7).cos()
+    }
+
+    fn image(w: usize, h: usize, f: impl Fn(i32, i32) -> f32) -> Vec<f32> {
+        (0..h).flat_map(|y| (0..w).map(move |x| (x, y))).map(|(x, y)| f(x as i32, y as i32)).collect()
+    }
+
+    #[test]
+    fn alignment_finds_a_known_shift() {
+        let (w, h) = (256, 256);
+        let base = image(w, h, texture);
+        // The wing, sampled at (x + dx, y + dy), shows what the base shows at (x, y).
+        let (dx, dy) = (5, -3);
+        let wing = image(w, h, |x, y| texture(x - dx, y - dy) * 0.9);
+        let a = align(&pyramid(&base, w, h), &pyramid(&wing, w, h));
+        assert_eq!(a.shift, (dx, dy), "xor before {} after {}", a.xor_before, a.xor_after);
+        assert!(!a.capped);
+        assert!(a.xor_after < a.xor_before, "{} !< {}", a.xor_after, a.xor_before);
+    }
+
+    /// A sky: the bitmaps agree at any shift along it, so every candidate ties. The
+    /// answer must be "no shift", not whichever candidate was tried first (the
+    /// first real run moved both wings to the cap).
+    #[test]
+    fn a_featureless_gradient_aligns_to_zero() {
+        let (w, h) = (256, 256);
+        let sky = image(w, h, |_, y| 0.2 + 0.6 * y as f32 / 256.0);
+        let a = align(&pyramid(&sky, w, h), &pyramid(&sky, w, h));
+        assert_eq!(a.shift, (0, 0));
+        assert!(!a.capped);
+    }
+
+    #[test]
+    fn the_hat_weight_is_zero_at_the_ends_and_one_in_the_middle() {
+        assert_eq!(hat(0.0), 0.0);
+        assert_eq!(hat(0.02), 0.0);
+        assert_eq!(hat(0.5), 1.0);
+        assert_eq!(hat(0.92), 0.0);
+        assert_eq!(hat(1.0), 0.0);
+        assert!(hat(0.07) > 0.0 && hat(0.07) < 1.0);
+    }
+
+    #[test]
+    fn a_ghost_is_flagged_where_the_wing_disagrees_and_not_where_it_agrees() {
+        let (w, h) = (32, 32);
+        let base = vec![0.5f32; w * h];
+        let mut wing = base.clone();
+        for y in 10..14 {
+            for x in 10..14 {
+                wing[y * w + x] = 1.5; // 1.6 stops brighter: something moved here
+            }
+        }
+        let ok = vec![1u8; w * h];
+        let (mask, area) = ghost_mask(&base, &ok, &wing, &ok, w, h, (0, 0), 0.001);
+        assert!(mask[12 * w + 12] > 0.9, "the changed pixels are masked");
+        assert!(mask[2 * w + 2] < 0.01, "the unchanged ones are not");
+        assert!((area - 16.0 / 1024.0).abs() < 1e-6, "{area}");
+        // Where the Base is not usable there is no test, so no ghost.
+        let mut bad = ok.clone();
+        bad[12 * w + 12] = 0;
+        let (mask, _) = ghost_mask(&base, &bad, &wing, &ok, w, h, (0, 0), 0.001);
+        assert!(mask[12 * w + 12] > 0.0, "a dilated neighbour still reaches it");
+    }
+}

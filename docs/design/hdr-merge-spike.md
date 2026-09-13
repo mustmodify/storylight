@@ -2,7 +2,7 @@
 
 **Status:** 2026-09-12, Storylight Todos 1 (todo #564, continuing #513). Harness
 design: @docs/design/hdr-wp3-spike-design.md. Plan: @docs/design/hdr-merge-plan.md
-WP3. Code: `crates/pipeline/examples/hdr_spike.rs` (about 1,000 lines, 4 unit tests)
+WP3. Code: the engine is `crates/pipeline/src/hdr.rs` (module `storylight_pipeline::hdr`, moved there from the example in WP4 step 0b, #588, no change of behaviour: the DNG and every PNG came out byte-identical), the driver `crates/pipeline/examples/hdr_spike.rs` (decode, roles, renders, report); 4 unit tests in the module
 plus the float branch in `demosaic_half_with` (`crates/pipeline/src/lib.rs`, 2 tests).
 
 **The answer in four lines.**
@@ -388,3 +388,13 @@ The rows are the harness's own lines: section 9's items 3, 4, 4b, 5 and 6.
 
 E0 reproduces section 9 to the digit, so the harness and the inputs are the
 same as when section 9 was written.
+
+**0b, the engine move (no change of behaviour).** The spike's engine (the alignment,
+the radiometric fit, the ghost mask, the merge, the DNG writer) now lives in
+`crates/pipeline/src/hdr.rs`: arrays and frame metadata in (`Src`: name, raw plane, ev100,
+black, white), the merged plane (`Run`, `merge_set`) and the DNG (`write_dng`) out, no catalog
+types, so the WP4 merge task and the harness call the same functions. The example keeps
+what is not engine: reading headers, bracket roles, the renders and the report.
+Run again on set 2 after the move: `_T1A5939-SL-HDR.dng`, `base.png`, `merge.png`,
+`weights.png`, both ghost overlays, `merge-tm+3.png`, `readback.png` byte-identical to E0,
+`report.json` equal apart from timings and the path.

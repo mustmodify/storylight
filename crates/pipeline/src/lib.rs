@@ -9,6 +9,7 @@ pub mod acr3_curve;
 pub mod base_tone;
 pub mod color;
 pub mod dcp;
+pub mod hdr;
 mod cancel;
 pub mod rawread;
 
