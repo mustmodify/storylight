@@ -135,6 +135,11 @@ impl Default for Measured {
 }
 
 impl Measured {
+    /// The tone measurement, when the pass wanted it and the frame could be read.
+    pub fn stats(&self) -> Option<&ImageStats> {
+        self.stats.as_ref()
+    }
+
     /// The rank's exposure, contrast and colour sub-scores (each 0..1): judged
     /// by `crate::rubric::tone` from the stored measurement when it is current,
     /// or, for a record that has none yet, the scores it stored.
