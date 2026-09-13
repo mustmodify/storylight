@@ -730,13 +730,19 @@ async fn open_image(
         // next nudge would save the defaults over it.
         let _ = OPEN_GEN.compare_exchange(my_gen, my_gen + 1, SeqCst, SeqCst);
     }
-    let render::Loaded { stats, queue_ms, gpu_ms } = loaded?;
+    let render::Loaded { stats, queue_ms, gpu_ms, blank_ms } = loaded?;
     if from_store {
         applog::proc(&format!("open_image {} — store hit", applog::base(&path)));
     }
 
     let (width, height) = (stats.width, stats.height);
     let ms = start.elapsed().as_secs_f64() * 1000.0;
+    // #338: the blank frame every open presents first. On a store hit this is the
+    // flash between two photos; over one frame (17 ms) it is a WARN.
+    match blank_ms {
+        Some(b) => applog::perf(&format!("blank frame before {}{}", applog::base(&path), if from_store { " (store hit)" } else { "" }), b as f64, 17.0),
+        None => applog::proc(&format!("open_image {} — no blank frame of its own", applog::base(&path))),
+    }
     applog::perf(&format!("decode {}", applog::base(&path)), stats.decode_ms as f64, 1200.0);
     applog::perf("profile resolve (dcp)", stats.profile_ms as f64, 200.0);
     // A non-raw's upload includes submitting its sRGB-to-linear convert, a GPU
