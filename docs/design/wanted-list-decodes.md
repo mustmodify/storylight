@@ -151,8 +151,11 @@ pool and decoder on JW's SSD (`decodes::session_memory`, an ignored test,
 5 runs each): alone, the first open took 604 to 618 ms, the first arrow
 (300 ms later) waited 503 to 574 ms and the second 0; with the next photo
 beside the opened one, the open took 743 to 798 ms, the first arrow 0 and the
-second 182 to 299 ms. The second was chosen: the first arrow is the step most
-often taken after an open (Planner). Before this change the open took 719 to
+second 182 to 299 ms; at 1 s between arrows every arrow, the second and third
+included, took 0 to 1 ms. The second was chosen: the first arrow is the step
+most often taken after an open (Planner). The photo beside the opened one is
+the next in the direction of the last move (`State::forward`), the one before
+it when the user went back. Before this change the open took 719 to
 1894 ms with all the neighbours beside it.
 
 ### 3.3 Opening a photo

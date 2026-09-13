@@ -58,7 +58,12 @@ This is a queue, not a log.
   than alone, and the second arrow waits a fraction of a second where the first
   does not. A first attempt also stopped the running neighbours whenever the
   user stepped onto one of them: every later arrow then waited 250 to 440 ms, so
-  that happens only for a photo whose decode has not started (a jump). Reverse:
+  that happens only for a photo whose decode has not started (a jump). At 1 s
+  between arrows, not 300 ms (5 runs, ten arrows each, SSD): open 691–738 ms,
+  every arrow 0–1 ms, including the second and third; re-entering Develop
+  502–526 ms. So the second arrow only waits for someone who arrows faster than
+  about 3 a second. The photo that decodes beside the opened one is the next one
+  in the direction of the user's last move (the one before it going back). Reverse:
   set `NEXT_BESIDE_THE_CURRENT` to 0 for the open alone (the tests built with
   `harness` then pass as they are), or delete `State::current_pending`, its use
   in `State::take`, and the stop step at the end of `State::recompute`
