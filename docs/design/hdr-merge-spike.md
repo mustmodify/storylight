@@ -386,6 +386,7 @@ The rows are the harness's own lines: section 9's items 3, 4, 4b, 5 and 6.
 |---|---|---|---|---|---|---|---|
 | E0 baseline (main 0aaf79f, run 2026-09-13) | +0.52 / 6.6% | 0.311 / 0.313 (LR 0.144 / 0.148) | 1.01x (LR 0.46x) | -0.022 / +0.011 | 9.51% / 2.63% | 0.22% (LR 0.00%) | merge 10.7 s end to end |
 | E1a edge-tolerant ghost mask (3x3 tolerance, opened) | +0.52 / 6.6% | 0.261 / 0.275 | 1.01x | -0.022 / +0.011 | 3.91% / 1.65% | 0.22% | same |
+| E1b a clipped Base is not overruled by one wing's mask | unchanged | unchanged | unchanged | unchanged | unchanged (DNG byte-identical to E1a) | 0.22% | same |
 
 E0 reproduces section 9 to the digit, so the harness and the inputs are the
 same as when section 9 was written.
@@ -418,3 +419,11 @@ now contributes where it used to be masked at edges. The cloud rim's green-yello
 (G/R above 0.8, 0.22%) did not move: it is not the ghost mask's (E1b and E2 are next).
 A feature narrower than five half-resolution pixels (ten full-resolution) is no longer
 a ghost; the foliage numbers are the check that this costs nothing visible on this set.
+
+**E1b reading.** On set 2 the rule changes nothing (the DNG is byte-identical to E1a's):
+after E1a no pixel is left where the Base is clipped and exactly one wing is masked. On five
+other Juniper Picnic 91 brackets (`_T1A5811`, `5815`, `5823`, `5831`, `5835`, each with and
+without the rule): four come out byte-identical, and `5835` changes 664 of 11.2 million
+half-resolution pixels (0.006%, a band along y 725-832) with the "Base value used" flag
+going from 0.0025% to 0.0001%. So the rule is correct, small, and costs nothing; it is kept.
+Outputs: `_pictures\hdr-wp4\e1b-sets\{with,without}`.

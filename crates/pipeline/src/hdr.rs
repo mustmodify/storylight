@@ -459,6 +459,20 @@ pub struct Merged {
     pub flags: [u64; 5],
 }
 
+/// How far a wing's ghost mask counts at a pixel (E1b, #588). Where the Base itself
+/// is clipped, "the Base wins" would take a clipped value for the sky or the sun's
+/// rim, so one wing's say that something moved there is not enough: it counts only
+/// as far as another wing agrees (`other`, the strongest mask of the other wings
+/// there; 0 when no other wing could be compared). Where the Base is fine, the
+/// wing's own mask counts.
+fn counted_ghost(own: f32, other: f32, base_clipped: bool) -> f32 {
+    if base_clipped {
+        own * other
+    } else {
+        own
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn merge(
     frames: &[Src], base: usize, scales: &[f32], gains: &[f32], offsets: &[f32], sigma_raw: f32, shifts: &[(i32, i32)],
@@ -481,6 +495,12 @@ fn merge(
                 let mut best = (0f32, 0usize);
                 // For the fallbacks: per frame, (missing, clipped, crushed, E).
                 let mut st = [(false, false, false, 0f32); 9];
+                // E1b: where the Base is clipped, a wing's ghost mask counts only as far as another wing agrees.
+                let base_clipped = {
+                    let b = &frames[base];
+                    data[base][y * w + x] as f32 >= b.white - CLIP_MARGIN * b.range()
+                };
+                let mask_at = |j: usize| if j == base { 0.0 } else { ghosts[j][(y / 2) * hw + x / 2] };
                 for i in 0..n.min(9) {
                     let f = &frames[i];
                     let (dx, dy) = if i == base { (0, 0) } else { (shifts[i].0 * 2, shifts[i].1 * 2) };
@@ -499,7 +519,12 @@ fn merge(
                     if clipped || crushed {
                         continue;
                     }
-                    let ghost = if i == base { 0.0 } else { ghosts[i][(y / 2) * hw + x / 2] };
+                    let ghost = if i == base {
+                        0.0
+                    } else {
+                        let other = (0..n.min(9)).filter(|&j| j != i && j != base).map(mask_at).fold(0.0f32, f32::max);
+                        counted_ghost(mask_at(i), other, base_clipped)
+                    };
                     // The floor keeps a usable pixel in the average even where the hat is
                     // zero (between its top ramp and the clip margin).
                     let wt = hat(lin).max(1e-3) / scales[i] * (1.0 - ghost);
@@ -746,6 +771,17 @@ mod tests {
         assert_eq!(a.shift, (dx, dy), "xor before {} after {}", a.xor_before, a.xor_after);
         assert!(!a.capped);
         assert!(a.xor_after < a.xor_before, "{} !< {}", a.xor_after, a.xor_before);
+    }
+
+    /// E1b (#588): a wing the ghost test flags where the Base is clipped is still the
+    /// only picture of that pixel unless a second wing also shows motion.
+    #[test]
+    fn a_ghost_over_a_clipped_base_counts_only_when_a_second_wing_agrees() {
+        assert_eq!(counted_ghost(1.0, 0.0, true), 0.0, "alone over a clipped Base: the wing is used");
+        assert_eq!(counted_ghost(1.0, 1.0, true), 1.0, "two wings moved: the mask holds");
+        assert!(counted_ghost(1.0, 0.5, true) > 0.4 && counted_ghost(1.0, 0.5, true) < 0.6, "soft masks multiply");
+        assert_eq!(counted_ghost(1.0, 0.0, false), 1.0, "a Base that is fine keeps the test as it was");
+        assert_eq!(counted_ghost(0.3, 0.0, false), 0.3);
     }
 
     /// The public wrapper (asked for by the Winnow zoom): two luma planes in, the
