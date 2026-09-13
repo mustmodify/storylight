@@ -1363,9 +1363,23 @@ impl Catalog {
     /// goes through here; the mutex serializes writers (WAL permits only one).
     fn writer(&self) -> std::sync::MutexGuard<'_, Connection> {
         let asked = timing::requested();
-        let guard = self.conn.lock().expect("catalog mutex poisoned");
+        let guard = self.lock_conn();
         timing::acquired(asked);
         guard
+    }
+
+    /// The write connection's guard, recovered if a panic inside a transaction
+    /// poisoned the mutex: rusqlite rolled that transaction back as it unwound, so
+    /// the connection is consistent, and refusing every later write would spread
+    /// one bug to picks, edits and piles until a restart (#389).
+    pub(crate) fn lock_conn(&self) -> std::sync::MutexGuard<'_, Connection> {
+        self.conn.lock().unwrap_or_else(|poisoned| {
+            static SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+            if !SAID.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                eprintln!("catalog: a panic in a transaction poisoned the write lock; recovered (its transaction was rolled back)");
+            }
+            poisoned.into_inner()
+        })
     }
 
     /// A pooled read-only connection. Every pure-SELECT method uses this so
@@ -2990,7 +3004,6 @@ impl Catalog {
         // read (hundreds of ms warm, seconds on a cold cache or a USB stick).
         struct Found {
             media: PathBuf,
-            path: String,
             key: String,
             side_ms: i64,
             read: xmp::SidecarRead,
@@ -3014,7 +3027,7 @@ impl Catalog {
             let Some(read) = xmp::read_sidecar(&media) else { continue };
             let path = pathkey::from_path(&media);
             let key = pathkey::canon(&path);
-            found.push(Found { media, path, key, side_ms, read });
+            found.push(Found { media, key, side_ms, read });
         }
         if found.is_empty() {
             return Ok((0, 0));
@@ -3031,7 +3044,7 @@ impl Catalog {
         let mut edits = 0usize;
         let mut conn = self.writer();
         let tx = conn.transaction()?;
-        for Found { media, path, key, side_ms, read } in found {
+        for Found { media, key, side_ms, read } in found {
             if read.flag.is_some() || read.label.is_some() {
                 // edited_at is REAL seconds, so this compares at the sidecar's
                 // own millisecond resolution rather than rounding both to the
@@ -3094,7 +3107,7 @@ impl Catalog {
                 let row: Option<(f64, String, i64)> = tx
                     .query_row(
                         "SELECT edited_at, params, params_version FROM develop_edits WHERE path=?1",
-                        [&path],
+                        [&key],
                         |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
                     )
                     .optional()?;
@@ -3113,7 +3126,7 @@ impl Catalog {
                          ON CONFLICT(path) DO UPDATE SET params=excluded.params,
                            params_version=excluded.params_version,
                            edited_at=unixepoch('subsec'), xmp_dirty=0",
-                        params![path, json, read.params_version.unwrap_or(1)],
+                        params![key, json, read.params_version.unwrap_or(1)],
                     )?;
                     edits += 1;
                 }

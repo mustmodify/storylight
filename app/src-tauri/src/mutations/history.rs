@@ -176,7 +176,14 @@ pub fn step(cat: &Catalog, scope: &str, redo: bool, actor: Actor) -> anyhow::Res
             Err(err) => {
                 return Err(match err.downcast::<Conflict>() {
                     Ok(c) => dropped(c.paths),
-                    Err(err) => err,
+                    // Any other failure (a collection that is not registered, an
+                    // op that no longer fits) is the same to the user: this step
+                    // cannot be undone. Drop it with the reason in the log, or it
+                    // stays on top and blocks every older step (#377).
+                    Err(err) => {
+                        crate::applog::warn("history", &format!("history entry {} ({}) cannot be applied: {err:#}; dropping it", e.id, e.label));
+                        dropped(to_apply.targets().into_iter().map(|(k, _)| k).collect())
+                    }
                 })
             }
         };
@@ -367,6 +374,34 @@ mod tests {
         assert!(matches!(out, Outcome::Conflict { .. }), "m2 no longer matches the photo: {out:?}");
         let out = step(&c, LIBRARY, false, Actor::User).unwrap();
         assert!(matches!(out, Outcome::Applied { .. }), "m1 is intact and must undo: {out:?}");
+        assert_eq!(flag_of(&c, A), 0);
+    }
+
+    /// #377: a step that fails to apply for any reason (here its collection is not
+    /// registered) is dropped like a stale one; it must not stay on top and block
+    /// every older step.
+    #[test]
+    fn a_step_that_errors_is_dropped_and_the_one_below_still_undoes() {
+        let c = cat("errors");
+        set(&c, "m1", &[A], 1);
+        c.transaction(|tx| {
+            tx.history_push(&storylight_catalog::NewHistory {
+                scope: LIBRARY.into(),
+                msg_id: "m2".into(),
+                topic: pile::TOPIC.into(),
+                actor: "user".into(),
+                label: "Pile edit".into(),
+                op: r#"{"op":"set_piles","collection":"C:/nowhere","piles":[],"remove":[],"ungroup":[]}"#.into(),
+                inverse: r#"{"op":"set_piles","collection":"C:/nowhere","piles":[],"remove":[],"ungroup":[]}"#.into(),
+                prev: "[]".into(),
+            })?;
+            Ok(())
+        })
+        .unwrap();
+        let out = step(&c, LIBRARY, false, Actor::User).expect("an erroring step is an outcome, not an Err");
+        assert!(matches!(out, Outcome::Conflict { .. }), "{out:?}");
+        let out = step(&c, LIBRARY, false, Actor::User).unwrap();
+        assert!(matches!(out, Outcome::Applied { .. }), "the older step is not blocked: {out:?}");
         assert_eq!(flag_of(&c, A), 0);
     }
 
