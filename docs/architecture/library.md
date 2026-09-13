@@ -23,7 +23,13 @@ happen constantly. So `scan_collection` does:
    2026-09-12, #580): both reaches were 22 until then, a slowly drifting
    sequence kept joining until the 12-picture cap cut it, and stacks came out as
    runs of 12 with different compositions in them. The neighbour reach is small
-   so a drift cannot chain; a burst of near-duplicates still does.
+   so a drift cannot chain; a burst of near-duplicates still does. A run that
+   then holds more than `MAX_STACK` (8) pictures (a bracket counts as one) is cut
+   where the look changes most (`split_run`: the largest step between
+   neighbours, the one nearest the middle among equals), recursively, until
+   every part fits; a pile of true duplicates (all within `IDENTICAL`, 4, of its
+   centroid) stays whole. The cap used to be 12 and cut a run at the cap, so a
+   stack's edge fell wherever the count ran out.
 3. **Pass 2** unions runs whose centroids look alike and sit within a few gaps
    of each other in time — this is what lets a grouping hold **non-consecutive**
    frames.

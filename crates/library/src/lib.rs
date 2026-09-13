@@ -887,13 +887,42 @@ fn fingerprint_in(cache: &Path, p: &Path) -> Option<(Frame, Signature)> {
     ))
 }
 
-/// How many frames a stack may reach by lookalike matching (JW, 2026-09-05: the
-/// point of a stack is to pick the best one, which is hard with 50). Past this,
-/// a frame joins only when it is basically identical to the stack, so a pile of
-/// 50 true duplicates stays one stack but similar-looking frames are never
-/// pulled in to raise the count. The user can still merge stacks by hand.
-/// It counts pictures: an exposure bracket (3 raws and a JPG) is one.
-pub const MAX_STACK: usize = 12;
+/// How many pictures a stack may hold by lookalike matching (JW, 2026-09-05: the
+/// point of a stack is to pick the best one, which is hard with 50; 2026-09-12:
+/// "really really close images, but no more than 12 ... even 10 here is too many
+/// so maybe I should have said 8", #580). A ceiling, not a chunk size: a run that
+/// outgrows it is cut where the look changes most ([`split_run`]), not at the cap,
+/// and a pile of true duplicates (everything within [`IDENTICAL`] of its centroid)
+/// may exceed it. The user can still merge stacks by hand. It counts pictures: an
+/// exposure bracket (3 raws and a JPG) is one.
+pub const MAX_STACK: usize = 8;
+
+/// Cut a run of pictures over [`MAX_STACK`] into parts of at most that many, each
+/// time at the step where the look changes most (the largest distance between
+/// neighbours; the step nearest the middle among equals, so a uniform drift halves),
+/// until every part fits or is a pile of true duplicates, which stays whole.
+fn split_run(run: Vec<Unit>) -> Vec<Vec<Unit>> {
+    let sigs: Vec<Signature> = run.iter().map(|u| u.rep).collect();
+    let c = centroid(&sigs);
+    if run.len() <= MAX_STACK || sigs.iter().all(|s| distance(&c, s) <= IDENTICAL) {
+        return vec![run];
+    }
+    let mid = run.len() as f32 / 2.0;
+    let (cut, _) = (1..run.len())
+        .map(|k| (k, distance(&sigs[k - 1], &sigs[k])))
+        .max_by(|a, b| {
+            let equal = std::cmp::Ordering::Equal;
+            a.1.partial_cmp(&b.1)
+                .unwrap_or(equal)
+                .then_with(|| (b.0 as f32 - mid).abs().partial_cmp(&(a.0 as f32 - mid).abs()).unwrap_or(equal))
+        })
+        .expect("a run over the cap has steps");
+    let mut run = run;
+    let tail = run.split_off(cut);
+    let mut parts = split_run(run);
+    parts.extend(split_run(tail));
+    parts
+}
 
 /// "Basically identical", on the same 0..64 scale as `max_distance` (12).
 const IDENTICAL: f32 = 4.0;
@@ -989,9 +1018,6 @@ pub fn cluster_with_reps_at(
                 let apart = unit.first - prev.last;
                 if apart > params.gap_secs {
                     false
-                } else if run.len() >= MAX_STACK {
-                    // A full stack takes only true duplicates.
-                    distance(&centroid(sigs), &unit.rep) <= IDENTICAL && distance(&prev.rep, &unit.rep) <= IDENTICAL
                 } else {
                     // Close to the pile as a whole, or very close to the frame
                     // just before it (a burst) — either is enough, so one odd
@@ -1008,6 +1034,9 @@ pub fn cluster_with_reps_at(
         run_sigs.last_mut().unwrap().push(unit.rep);
         runs.last_mut().unwrap().push(unit);
     }
+    // A run over the cap is cut where the look changes most, not at the cap.
+    let runs: Vec<Vec<Unit>> = runs.into_iter().flat_map(split_run).collect();
+    let run_sigs: Vec<Vec<Signature>> = runs.iter().map(|r| r.iter().map(|u| u.rep).collect()).collect();
 
     // --- pass 2: merge lookalike runs that are near each other in time ----
     // This is what lets a stack hold non-consecutive frames: you turn away and
@@ -2155,12 +2184,40 @@ mod grouping_key_tests {
         assert_eq!(sizes, vec![3, 3], "alike frames only");
     }
 
+    /// #580 step 3. A run that outgrows the cap (a burst chained frame to frame) is
+    /// cut where the look changes most, not at the cap: 20 frames, 1.8 apart but for
+    /// one step of 4.8 between the 10th and the 11th, make stacks that end at that
+    /// step, none over the cap. The cap used to cut at 12 and start again, so the
+    /// step fell in the middle of a stack.
+    #[test]
+    fn a_run_over_the_cap_is_cut_where_the_look_changes_most() {
+        let sig = |i: i64| {
+            let bits = if i < 10 { 3 * i } else { 27 + 8 + 3 * (i - 10) };
+            Signature { dhash: (1u64 << bits) - 1, color: [0; 48] }
+        };
+        let items: Vec<(Frame, Signature)> = (0..20)
+            .map(|i| {
+                let name = format!("IMG_{i:03}.CR3");
+                (frame(&name, 1_000 + i, true, None), sig(i))
+            })
+            .collect();
+        let gs = cluster_items("c:/x", items, &GroupingParams::default());
+        let sizes: Vec<usize> = gs.iter().map(|g| g.frames.len()).collect();
+        assert_eq!(sizes.iter().sum::<usize>(), 20, "{sizes:?}");
+        assert!(sizes.iter().all(|&n| n <= MAX_STACK), "{sizes:?}");
+        let together = gs.iter().any(|g| {
+            g.frames.iter().any(|f| f.filename == "IMG_009.CR3") && g.frames.iter().any(|f| f.filename == "IMG_010.CR3")
+        });
+        assert!(!together, "the biggest step is between 9 and 10: {:?}", gs.iter().map(names).collect::<Vec<_>>());
+    }
+
     /// #580. A burst, each frame a nudge from the last (about 2.4 apart), stays one
     /// stack although its ends are 20 apart: the neighbour rule keeps it together.
     #[test]
     fn a_burst_of_near_duplicates_stays_one_stack_though_its_ends_differ() {
-        let sizes = run_of(10, |i| Signature { dhash: (1u64 << (4 * i)) - 1, color: [0; 48] });
-        assert_eq!(sizes, vec![10]);
+        let burst = |n: i64| run_of(n, |i| Signature { dhash: (1u64 << (4 * i)) - 1, color: [0; 48] });
+        assert_eq!(burst(MAX_STACK as i64), vec![MAX_STACK], "a burst up to the cap is one stack");
+        assert_eq!(burst(10), vec![5, 5], "a longer one is halved at the cap, not cut 8 and 2");
     }
 
     /// #580. A drift, each frame about 8 from the last (13 bits of the hash), cannot
@@ -2266,8 +2323,9 @@ mod grouping_key_tests {
         ids.len()
     }
 
-    /// 13 brackets of alike-but-not-identical sets make two stacks, 12 + 1
-    /// pictures, 48 + 4 files; 12 make one.
+    /// MAX_STACK brackets of alike-but-not-identical sets make one stack (4 files
+    /// each); one more makes two, cut in the middle (the cap counts pictures, not
+    /// files, and cuts where the look changes, not at the cap).
     #[test]
     fn max_stack_counts_pictures_not_files() {
         let set = |n: i64| {
@@ -2278,10 +2336,13 @@ mod grouping_key_tests {
             let items: Vec<_> = (0..n).flat_map(set).collect();
             cluster_items("c:/x", items, &GroupingParams::default()).iter().map(|g| g.frames.len()).collect::<Vec<_>>()
         };
-        assert_eq!(sizes(12), vec![48]);
-        let mut s = sizes(13);
+        assert_eq!(sizes(MAX_STACK as i64), vec![4 * MAX_STACK]);
+        let mut s = sizes(MAX_STACK as i64 + 1);
         s.sort();
-        assert_eq!(s, vec![4, 48]);
+        assert_eq!(s.len(), 2, "{s:?}");
+        assert_eq!(s.iter().sum::<usize>(), 4 * (MAX_STACK + 1), "{s:?}");
+        assert!(s.iter().all(|&n| n <= 4 * MAX_STACK), "{s:?}");
+        assert!(s[0] >= 4 * (MAX_STACK / 2 - 1), "cut near the middle, not into 8 and 1: {s:?}");
 
         // The cap counts loose frames in the same units.
         let mut items: Vec<_> = (0..10).flat_map(set).collect();
