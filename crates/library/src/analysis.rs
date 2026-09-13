@@ -65,17 +65,17 @@ fn current_version() -> u32 {
 /// A frame's stored measurements. Any of them can be missing: the file failed
 /// to decode, or no pass has wanted that one yet.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub(crate) struct Measured {
+pub struct Measured {
     /// [`ANALYSIS_VERSION`] when written. A record from another version is
     /// ignored.
     #[serde(default = "current_version")]
-    pub v: u32,
+    pub(crate) v: u32,
     /// The preview couldn't be decoded. Not retried until the file changes
     /// (its mtime or size is in the record's key).
     #[serde(default)]
-    pub undecodable: bool,
+    pub(crate) undecodable: bool,
     #[serde(default)]
-    pub sharp: Option<Sharpness>,
+    pub(crate) sharp: Option<Sharpness>,
     /// The tone measurement of the 320 px thumbnail ([`ImageStats`]): the
     /// one brightness, contrast and colour measurement the develop-state tags,
     /// the rank's exposure, contrast and colour sub-scores (judged by
@@ -86,36 +86,36 @@ pub(crate) struct Measured {
     /// (decoding the preview only when no thumbnail is cached), and is kept
     /// until then.
     #[serde(default)]
-    pub stats: Option<ImageStats>,
+    pub(crate) stats: Option<ImageStats>,
     /// Exposure, contrast, colour: the rank's 0..1 sub-scores, as records
     /// written before the measurement was stored kept them. Never written now;
     /// read (through [`Measured::tone_scores`]) only while `stats` is missing
     /// or not current, and dropped when a current measurement is stored.
     #[serde(default)]
-    pub tone: Option<(f32, f32, f32)>,
+    pub(crate) tone: Option<(f32, f32, f32)>,
     /// How much is blown out and in how big a piece. `ANALYSIS_VERSION` was not
     /// bumped for it: a record written without it is not out of date, it is
     /// filled in by the next decode that wants it, and a frame without it is not
     /// penalised for it.
     #[serde(default)]
-    pub blown: Option<crate::blown::BlownArea>,
+    pub(crate) blown: Option<crate::blown::BlownArea>,
     /// What the person and face detectors found, and the measures inside their
     /// boxes. Like `blown`, added without bumping `ANALYSIS_VERSION`: a record
     /// without it is filled in by the next decode that wants it, and a frame
     /// without it is not penalised.
     #[serde(default)]
-    pub subjects: Option<crate::subjects::Subjects>,
+    pub(crate) subjects: Option<crate::subjects::Subjects>,
     /// The models id ([`crate::subjects::availability`]) whose detection
     /// failed on this frame, so it is not decoded again for them on every pass.
     /// Other models (a new id) try again.
     #[serde(default)]
-    pub subjects_failed: Option<String>,
+    pub(crate) subjects_failed: Option<String>,
     /// The blown area in the raw ([`crate::rawcheck`]): counted on this
     /// frame's sensor data, inferred from a sibling, or unavailable. Written by
     /// the raw check chore and by Develop's decode, never by `measure`. Like
     /// `blown`, added without bumping `ANALYSIS_VERSION`.
     #[serde(default)]
-    pub raw_blown: Option<crate::rawcheck::RawBlown>,
+    pub(crate) raw_blown: Option<crate::rawcheck::RawBlown>,
 }
 
 impl Default for Measured {

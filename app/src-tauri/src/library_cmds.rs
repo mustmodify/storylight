@@ -1299,70 +1299,32 @@ pub fn collection_image_counts(cat: tauri::State<'_, CatalogState>) -> Result<Ve
         .collect())
 }
 
-/// Per-frame quality for a collection: filename -> acceptability, rank and
-/// issues. Decodes each frame's preview (cached), so the first call on a large
-/// collection is slow; the UI calls it in the background. Each frame in a pile
-/// is judged in its burst (the catalog's piles and capture times), which
-/// tells a blink from lowered lids held across the burst.
+/// Queue the quality pass for a collection and return its task id at once (#45
+/// Phase B). The scores arrive as `quality/ranked` messages carrying the frames
+/// of each pile as it is finished (`{collection, frames}`), then
+/// `{collection, done: true}`; see `work.rs`. Each frame in a pile is judged in
+/// its burst (the catalog's piles and capture times), which tells a blink from
+/// lowered lids held across the burst. Asking for a collection whose pass is
+/// already running returns that pass's task id.
 #[tauri::command]
-pub async fn library_quality(
-    cat: tauri::State<'_, CatalogState>,
-    path: String,
-) -> Result<std::collections::BTreeMap<String, lib::FrameQuality>, String> {
+pub async fn library_quality(cat: tauri::State<'_, CatalogState>, path: String) -> Result<u64, String> {
     let catalog = cat.0.clone();
-    let label = crate::applog::base(&path).to_string();
-    let path_pub = path.clone();
-    crate::applog::proc(&format!("sharpness pass START: {label}"));
-    let t0 = std::time::Instant::now();
-    let piles_from = catalog.clone();
-    let scored = crate::tasks::run_job_task(
-        crate::tasks::Spec {
-            kind: "sharpness",
-            label: format!("Sharpness {label}"),
-            resource: crate::tasks::Resource::IndexCpu,
-            class: crate::tasks::Class::Chore,
-            total: 0,
-        },
-        move |task| {
-            // The piles with their frames' capture times; a catalog that
-            // can't be read judges every frame alone.
-            let times: std::collections::HashMap<String, Option<i64>> =
-                piles_from.images_of(&path).unwrap_or_default().into_iter().map(|i| (i.path, i.captured_at)).collect();
-            let time_of = |f: &str| times.get(&ing::pathkey::canon(&format!("{path}/{f}"))).copied().flatten();
-            let piles: Vec<Vec<lib::PileFrame>> = piles_from
-                .piles_of(&path)
-                .unwrap_or_default()
-                .into_iter()
-                .map(|p| p.files.into_iter().map(|f| { let t = time_of(&f); (f, t) }).collect())
-                .collect();
-            // The pass counts its frames for the Tasks panel's denominator (#223),
-            // then runs the health throttle ahead of each (#381) and reports progress after.
-            let total = |n: usize| crate::tasks::set_total(task, n);
-            let throttle = || crate::tasks::throttle_for_item(crate::tasks::Resource::IndexCpu, task);
-            let progress = |n: usize| crate::tasks::progress(task, n);
-            Ok(lib::collection_quality_in_piles(&path, &piles, &lib::FrameHooks { total: &total, before: &throttle, after: &progress }))
-        },
-    )
-    .await?;
-    let ms = t0.elapsed().as_secs_f64() * 1000.0;
-    let per_frame = if !scored.is_empty() { ms / scored.len() as f64 } else { 0.0 };
-    crate::applog::proc(&format!(
-        "sharpness pass DONE: {label} — {} frames in {:.0} ms ({:.1} ms/frame)",
-        scored.len(),
-        ms,
-        per_frame
-    ));
-    crate::applog::perf(&format!("sharpness {label}"), per_frame, 40.0);
-    // Ranks ready: tell the bus so any view showing this collection (the stack
-    // grid, an open pile drawer) can repaint the trophy / best-first order /
-    // covers without polling. (docs/design/best-of-stack.md — bus-triggered
-    // ranking.)
-    crate::bus_bridge::publish("quality/ranked", serde_json::json!({ "collection": path_pub }));
-    // The scores are in; check the raws of the frames the preview flagged as
-    // blown, the lowest chore of all (it yields to scans and every other
-    // chore). Not awaited.
-    spawn_raw_check(catalog, path_pub);
-    Ok(scored)
+    tauri::async_runtime::spawn_blocking(move || {
+        // The piles with their frames' capture times; a catalog that can't be
+        // read judges every frame alone.
+        let times: std::collections::HashMap<String, Option<i64>> =
+            catalog.images_of(&path).unwrap_or_default().into_iter().map(|i| (i.path, i.captured_at)).collect();
+        let time_of = |f: &str| times.get(&ing::pathkey::canon(&format!("{path}/{f}"))).copied().flatten();
+        let piles: Vec<Vec<lib::PileFrame>> = catalog
+            .piles_of(&path)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|p| p.files.into_iter().map(|f| { let t = time_of(&f); (f, t) }).collect())
+            .collect();
+        crate::work::start_quality(catalog, &path, piles)
+    })
+    .await
+    .map_err(|e| e.to_string())
 }
 
 /// Collections whose raw check is running: one at a time per collection, so
@@ -1383,7 +1345,7 @@ impl Drop for RawCheckRunning {
 /// the catalog. After each round that decoded something it publishes
 /// `quality/stale` `{ collection }`: the view re-reads the scores
 /// (`library_quality`), which now judge those frames on their raw.
-fn spawn_raw_check(catalog: std::sync::Arc<storylight_catalog::Catalog>, path: String) {
+pub(crate) fn spawn_raw_check(catalog: std::sync::Arc<storylight_catalog::Catalog>, path: String) {
     let key = pathkey_of(&path);
     {
         let mut running = RAW_CHECKS.lock().unwrap_or_else(|e| e.into_inner());

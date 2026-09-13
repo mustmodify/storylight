@@ -1202,6 +1202,63 @@
     }
   });
 
+  // --- #45 Phase B: scores arrive a pile at a time ------------------------
+  section("a pile's scores arriving mid-pass repaint only that pile's card", () => {
+    const body = document.getElementById("library-body");
+    const saved = { html: body.innerHTML, groupings, flagMap, qualityScores, coll: openCollection, running: qualityRunning.has("E:/x") };
+    try {
+      const mk = (key, names) => ({ key, count: names.length, seed: 1, frames: names.map((n) => ({ filename: `${n}.cr3`, path: `E:/x/${n}.cr3` })) });
+      const g1 = mk("k1", ["a", "b"]);
+      const g2 = mk("k2", ["c", "d"]);
+      openCollection = { path: "E:/x", name: "x" };
+      groupings = [g1, g2];
+      flagMap = {};
+      qualityScores = {};
+      body.innerHTML = groupingCardHtml(g1) + groupingCardHtml(g2);
+      const card = (k) => body.querySelector(`.grouping[data-key="${k}"]`);
+      const first1 = card("k1").firstElementChild;
+      const first2 = card("k2").firstElementChild;
+      const q = { score: 3, rank_score: 3, issues: [] };
+      qualityPartial("E:/x", { "a.cr3": q, "b.cr3": q });
+      ok("the scores are merged", !!qualityScores["a.cr3"] && !!qualityScores["b.cr3"] && !qualityScores["c.cr3"], Object.keys(qualityScores).join(","));
+      ok("the pile's card was repainted", card("k1").firstElementChild !== first1);
+      ok("...and the other pile's was not touched", card("k2").firstElementChild === first2);
+      qualityPartial("E:/elsewhere", { "z.cr3": q });
+      ok("scores for a collection that isn't open are not kept", !qualityScores["z.cr3"]);
+    } finally {
+      body.innerHTML = saved.html;
+      groupings = saved.groupings;
+      flagMap = saved.flagMap;
+      qualityScores = saved.qualityScores;
+      openCollection = saved.coll;
+    }
+  });
+
+  section("the open stack's frames are published for the work queue", () => {
+    showView("library");
+    const n0 = window.__SL_CALLS.length;
+    const sentOpen = () =>
+      window.__SL_CALLS.slice(n0).filter((c) => c.cmd === "bus_publish" && c.args.topic === "attention/set").map((c) => c.args.payload);
+    lastOpenStack = "";
+    publishOpenStack([{ path: "E:/x/a.cr3" }, { path: "E:/x/b.cr3" }]);
+    publishOpenStack([{ path: "E:/x/a.cr3" }, { path: "E:/x/b.cr3" }]); // the same again: nothing new to say
+    const first = sentOpen();
+    ok("opening a stack says which frames are open, as the library screen with nothing for the decode list",
+      first.length === 1 && JSON.stringify(first[0].open) === '["E:/x/a.cr3","E:/x/b.cr3"]' && first[0].screen === "library" && first[0].current === null,
+      JSON.stringify(first));
+    publishOpenStack(null);
+    const all = sentOpen();
+    ok("closing it says none is open", all.length === 2 && all[1].open.length === 0, JSON.stringify(all));
+    views.library.classList.remove("active");
+    try {
+      publishOpenStack([{ path: "E:/x/c.cr3" }]);
+    } finally {
+      views.library.classList.add("active");
+    }
+    ok("...and with the library not showing (Develop) nothing is said: its own position stands", sentOpen().length === 2);
+    lastOpenStack = "";
+  });
+
   section("library undo", () => {
     const before = sent("history.undo").length;
     stepLibraryHistory(false);

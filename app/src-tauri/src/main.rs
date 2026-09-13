@@ -18,6 +18,7 @@ mod render;
 mod tasks;
 mod timing;
 mod ui_writes;
+mod work;
 #[cfg(test)]
 mod sync_commands;
 #[cfg(test)]

@@ -2,7 +2,7 @@
 //! #45 Phase B, slice B1): how long after the user opens a stack until its
 //! frames are measured, today (a rayon pass over the folder in file order, as
 //! `collection_quality_in_piles` does) against the queue (the opened stack
-//! promoted to the `Open` lane), and what the reserved worker costs the pass.
+//! promoted to the `Open` lane),.
 //!
 //! Usage:
 //!   cargo run --release -p storylight-library --example queue_bench -- \
@@ -14,7 +14,7 @@
 //! uses cold caches in a throwaway folder (never the app's), measures each frame
 //! as the quality pass does (sharpness, tone, blown area; no detectors), at the
 //! lowest thread priority. One untimed run warms the OS file cache; then `--reps`
-//! rounds of the three variants run interleaved and the table gives each
+//! rounds of the two variants run interleaved and the table gives each
 //! variant's median and range.
 
 use std::collections::HashSet;
@@ -60,7 +60,7 @@ fn today(files: &[PathBuf], pile: &std::ops::Range<usize>, workers: usize) -> Ru
     Run { name: "today: rayon pass in file order", pile_done: latest(&done, pile), total: t0.elapsed().as_secs_f64() }
 }
 
-fn queued(name: &'static str, files: &[PathBuf], pile: &std::ops::Range<usize>, workers: usize, reserve: bool, open_at: f64) -> Run {
+fn queued(name: &'static str, files: &[PathBuf], pile: &std::ops::Range<usize>, workers: usize, open_at: f64) -> Run {
     let q = WorkQueue::new();
     let index: Arc<std::collections::HashMap<String, usize>> =
         Arc::new(files.iter().enumerate().map(|(i, p)| (p.to_string_lossy().into_owned(), i)).collect());
@@ -72,7 +72,7 @@ fn queued(name: &'static str, files: &[PathBuf], pile: &std::ops::Range<usize>, 
     let t0 = Instant::now();
     let w = {
         let (index, done) = (index.clone(), done.clone());
-        Workers::start(&q, workers, reserve, move |j| {
+        Workers::start(&q, workers, move |j| {
             lib::measure_probe(Path::new(&j.photo));
             done[index[&j.photo]].store(since(t0), Relaxed);
         })
@@ -126,7 +126,7 @@ fn main() {
         pile.start, pile.end
     );
 
-    // One untimed run warms the OS file cache; then `reps` rounds of the three
+    // One untimed run warms the OS file cache; then `reps` rounds of the two
     // variants, interleaved so drift hits all of them alike.
     let mut k = 0;
     let mut one = |which: &str| {
@@ -136,14 +136,13 @@ fn main() {
         let _cache = storylight_ingest::localdata::redirect_local_data(&cache); // cold, and never JW's
         match which {
             "today" => today(&files, &pile, workers),
-            "queue-reserved" => queued("queue: stack promoted, 1 worker reserved", &files, &pile, workers, true, open_at),
-            _ => queued("queue: stack promoted, all workers shared", &files, &pile, workers, false, open_at),
+            _ => queued("queue: stack promoted to the Open lane", &files, &pile, workers, open_at),
         }
     };
     let _ = one("today");
-    let mut runs: Vec<Vec<Run>> = vec![Vec::new(), Vec::new(), Vec::new()];
+    let mut runs: Vec<Vec<Run>> = vec![Vec::new(), Vec::new()];
     for _ in 0..reps {
-        for (i, which) in ["today", "queue-reserved", "queue-shared"].iter().enumerate() {
+        for (i, which) in ["today", "queue"].iter().enumerate() {
             runs[i].push(one(which));
         }
     }

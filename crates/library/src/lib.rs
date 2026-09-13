@@ -7,6 +7,7 @@
 //! and the user may optionally name.
 
 mod analysis;
+pub use analysis::Measured;
 pub mod subjects;
 mod blown;
 pub use blown::{blown_probe, BlownArea};
@@ -510,6 +511,7 @@ struct ScanRunning;
 impl ScanRunning {
     fn start() -> ScanRunning {
         SCANS_RUNNING.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        hold_queues();
         ScanRunning
     }
 }
@@ -517,6 +519,30 @@ impl ScanRunning {
 impl Drop for ScanRunning {
     fn drop(&mut self) {
         SCANS_RUNNING.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+        hold_queues();
+    }
+}
+
+/// The work queues that keep their chores back while a grouping scan runs.
+static HELD_QUEUES: std::sync::Mutex<Vec<work::WorkQueue>> = std::sync::Mutex::new(Vec::new());
+
+/// Keep `queue`'s collection and background jobs queued while any grouping scan
+/// runs (the user is waiting for those piles), as [`wait_for_scans`] does for
+/// the chore pool; `Open` and `Action` jobs still run. The queue's workers never
+/// sleep for it, so an `Open` job always finds a free worker. Phase C of #45
+/// puts the scan on the queue and this goes.
+pub fn hold_while_scanning(queue: &work::WorkQueue) {
+    HELD_QUEUES.lock().unwrap_or_else(|e| e.into_inner()).push(queue.clone());
+    hold_queues();
+}
+
+/// Set every held queue's limit from the number of scans running now (read
+/// under the lock, so the last caller's view is the one that stays).
+fn hold_queues() {
+    let held = HELD_QUEUES.lock().unwrap_or_else(|e| e.into_inner());
+    let limit = if SCANS_RUNNING.load(std::sync::atomic::Ordering::SeqCst) > 0 { work::Lane::Open } else { work::Lane::Background };
+    for q in held.iter() {
+        q.set_limit(limit);
     }
 }
 
@@ -2025,6 +2051,79 @@ fn quality_in_piles(
         .collect()
 }
 
+/// Measure one frame for the quality pass: sharpness, tone, blown area and the
+/// people and face detectors, from the stored record or one preview decode. What
+/// a queue worker runs for a quality job; hand the result to
+/// [`QualityPass::record`].
+pub fn measure_frame(path: &Path) -> Measured {
+    quality_inputs(path, true)
+}
+
+/// One run of the quality chore over a collection, fed one measured frame at a
+/// time by whoever runs the jobs (the work queue's workers). It hands back each
+/// frame's quality as soon as it is final: a pile's frames together when the
+/// last of them is recorded (a burst is judged from the pile's own records, so
+/// that is the same answer [`collection_quality_in_piles`] gives), a frame in no
+/// pile alone.
+pub struct QualityPass {
+    measured: std::collections::BTreeMap<String, Measured>,
+    piles: Vec<Vec<PileFrame>>,
+    pile_of: std::collections::HashMap<String, usize>,
+    waiting: Vec<usize>,
+    total: usize,
+}
+
+impl QualityPass {
+    /// A pass over the media files directly under `dir`, with the collection's
+    /// `piles`. Also returns the files to measure, in name order.
+    pub fn new(dir: &str, piles: &[Vec<PileFrame>]) -> (QualityPass, Vec<PathBuf>) {
+        let files = media_under(dir, &Default::default());
+        let names: std::collections::HashSet<String> =
+            files.iter().filter_map(|p| p.file_name().map(|n| n.to_string_lossy().into_owned())).collect();
+        let mut pile_of = std::collections::HashMap::new();
+        let mut waiting = Vec::new();
+        for (i, pile) in piles.iter().enumerate() {
+            let here: std::collections::HashSet<&String> = pile.iter().map(|(n, _)| n).filter(|n| names.contains(*n)).collect();
+            for n in &here {
+                pile_of.insert((*n).clone(), i);
+            }
+            waiting.push(here.len());
+        }
+        let total = files.len();
+        (QualityPass { measured: Default::default(), piles: piles.to_vec(), pile_of, waiting, total }, files)
+    }
+
+    /// Record the measurement of the frame called `name`; returns the frames whose
+    /// quality is now final (none, one, or a whole pile). A frame recorded twice
+    /// changes nothing.
+    pub fn record(&mut self, name: &str, m: Measured) -> std::collections::BTreeMap<String, FrameQuality> {
+        if self.measured.contains_key(name) {
+            return Default::default();
+        }
+        self.measured.insert(name.to_string(), m);
+        let Some(&p) = self.pile_of.get(name) else {
+            let alone = std::iter::once((name.to_string(), self.measured[name].clone())).collect();
+            return quality_in_piles(&alone, &[]);
+        };
+        self.waiting[p] = self.waiting[p].saturating_sub(1);
+        if self.waiting[p] > 0 {
+            return Default::default();
+        }
+        let of_pile: std::collections::BTreeMap<String, Measured> =
+            self.piles[p].iter().filter_map(|(n, _)| self.measured.get(n).map(|m| (n.clone(), m.clone()))).collect();
+        quality_in_piles(&of_pile, std::slice::from_ref(&self.piles[p]))
+    }
+
+    /// How many frames have been recorded, and how many there are.
+    pub fn progress(&self) -> (usize, usize) {
+        (self.measured.len(), self.total)
+    }
+
+    pub fn is_done(&self) -> bool {
+        self.measured.len() >= self.total
+    }
+}
+
 /// Each frame's place in its burst. `frames` are one pile's, in capture order
 /// or not: each its capture time and record. They are put in capture order
 /// (a stable sort, so frames within the same second keep the order given, the
@@ -2390,5 +2489,85 @@ mod frame_hook_tests {
         reset();
         read_exif_under_with(&dir, &none, &t, &a);
         assert_eq!((counted.load(SeqCst), before.load(SeqCst), last.load(SeqCst)), (3, 0, 3), "exif: count and progress, no throttle on the shared index pool");
+    }
+}
+
+#[cfg(test)]
+mod quality_pass_tests {
+    use super::*;
+    use std::time::{Duration, Instant};
+
+    /// A folder of three frames (the analysis tests' setup: caches and models
+    /// pointed at throwaway places).
+    fn three_frames(name: &str) -> String {
+        let first = analysis::tests::frame(name);
+        let dir = first.parent().unwrap().to_path_buf();
+        for n in ["b", "c"] {
+            std::fs::copy(&first, dir.join(format!("{n}.jpg"))).unwrap();
+        }
+        dir.to_string_lossy().into_owned()
+    }
+
+    fn name_of(p: &Path) -> String {
+        p.file_name().unwrap().to_string_lossy().into_owned()
+    }
+
+    /// #45 B2: a pile's frames come out together when its last frame is recorded,
+    /// a frame in no pile comes out alone, and what comes out is what the whole
+    /// collection run gives.
+    #[test]
+    fn a_pass_hands_out_a_pile_with_its_last_frame_and_agrees_with_the_whole_run() {
+        let dir = three_frames("quality-pass");
+        let mut names: Vec<String> = media_under(&dir, &Default::default()).iter().map(|p| name_of(p)).collect();
+        names.sort();
+        assert_eq!(names.len(), 3);
+        let piles = vec![vec![(names[0].clone(), Some(100)), (names[2].clone(), Some(101))]];
+
+        let (mut pass, todo) = QualityPass::new(&dir, &piles);
+        assert_eq!(todo.len(), 3);
+        let m = |n: &str| measure_frame(&Path::new(&dir).join(n));
+
+        let mut out = std::collections::BTreeMap::new();
+        assert!(pass.record(&names[0], m(&names[0])).is_empty(), "the pile waits for its second frame");
+        assert_eq!(pass.progress(), (1, 3));
+        let alone = pass.record(&names[1], m(&names[1]));
+        assert_eq!(alone.keys().collect::<Vec<_>>(), [&names[1]], "a frame in no pile comes out alone");
+        out.extend(alone);
+        assert!(!pass.is_done());
+        let pile = pass.record(&names[2], m(&names[2]));
+        assert_eq!(pile.keys().collect::<Vec<_>>(), [&names[0], &names[2]], "the pile comes out whole with its last frame");
+        out.extend(pile);
+        assert!(pass.is_done());
+        assert!(pass.record(&names[0], m(&names[0])).is_empty(), "a frame recorded twice changes nothing");
+
+        let whole = collection_quality_in_piles(&dir, &piles, &FrameHooks::NONE);
+        assert_eq!(out.len(), whole.len());
+        for (n, q) in &whole {
+            let got = &out[n];
+            assert_eq!((got.score, got.rank_score, got.issues.len()), (q.score, q.rank_score, q.issues.len()), "{n}");
+        }
+    }
+
+    /// #45 B2: a grouping scan keeps collection work queued but never stops an
+    /// Open job (a worker is never put to sleep for the scan).
+    #[test]
+    fn a_running_scan_holds_collection_jobs_but_not_open_ones() {
+        use crate::work::{Job, Lane, Want, WorkQueue};
+        let q = WorkQueue::new();
+        hold_while_scanning(&q);
+        let job = |p: &str, lane| Job { photo: p.into(), collection: "c".into(), want: Want::default(), lane, order: 0 };
+        let scan = ScanRunning::start();
+        q.push(job("col", Lane::Collection));
+        q.push(job("open", Lane::Open));
+        assert_eq!(q.try_pop_up_to(Lane::Background).map(|j| j.photo).as_deref(), Some("open"));
+        assert!(q.try_pop_up_to(Lane::Background).is_none(), "the collection job stays queued during a scan");
+        assert_eq!(q.len(), 1);
+        drop(scan);
+        // Another test's scan may still be running: it ends soon.
+        let t = Instant::now();
+        while q.try_pop_up_to(Lane::Background).is_none() {
+            assert!(t.elapsed() < Duration::from_secs(10), "the collection job never came back after the scan");
+            std::thread::sleep(Duration::from_millis(10));
+        }
     }
 }

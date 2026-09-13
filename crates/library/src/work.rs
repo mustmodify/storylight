@@ -17,7 +17,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 
 /// Where a job stands in the queue, best first (the derived order is the serving
 /// order).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Lane {
     /// A user request waiting on this exact photo.
     Action,
@@ -28,6 +28,7 @@ pub enum Lane {
     /// The rest of the open collection.
     Collection,
     /// Any other collection, and post-import work.
+    #[default]
     Background,
 }
 
@@ -98,6 +99,8 @@ struct State {
     jobs: HashMap<String, Entry>,
     next_arrival: u64,
     closed: bool,
+    /// The worst lane the workers may take from right now ([`WorkQueue::set_limit`]).
+    limit: Lane,
 }
 
 /// The queue. Cloning shares it.
@@ -147,9 +150,19 @@ impl WorkQueue {
         self.inner.1.notify_all();
     }
 
+    /// Serve only jobs in `worst` or a better lane from now on (every worker, as
+    /// well as its own limit), until set back to [`Lane::Background`]. A worker
+    /// never sleeps holding a job: work the limit keeps back just stays queued,
+    /// so an `Open` job always finds a free worker. The grouping scan uses this
+    /// to keep the chores quiet while the user waits for piles.
+    pub fn set_limit(&self, worst: Lane) {
+        self.lock().limit = worst;
+        self.inner.1.notify_all();
+    }
+
     fn take_first(s: &mut State, worst: Lane) -> Option<Job> {
         let (&key, _) = s.by_key.iter().next()?;
-        if key.0 > worst {
+        if key.0 > worst.min(s.limit) {
             return None; // sorted: nothing behind it is better
         }
         let photo = s.by_key.remove(&key)?;
@@ -247,8 +260,7 @@ pub fn on_worker() -> bool {
     ON_WORKER.with(|w| w.get())
 }
 
-/// How many workers to start: half the machine less one, never fewer than two
-/// (one of them is reserved for the `Open` and `Action` lanes).
+/// How many workers to start: half the machine less one, never fewer than two.
 pub fn default_workers() -> usize {
     let cores = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4);
     (cores / 2).saturating_sub(1).max(2)
@@ -261,24 +273,24 @@ pub struct Workers {
 }
 
 impl Workers {
-    /// Start `n` workers (at least two) running `run` on each job. With
-    /// `reserve_open`, worker 0 serves only `Action` and `Open` jobs, so a burst
-    /// of collection work never occupies every worker when the user opens a
-    /// stack; without it every worker takes the best job of any lane. `run` is
-    /// where a caller throttles, measures and publishes.
-    pub fn start(queue: &WorkQueue, n: usize, reserve_open: bool, run: impl Fn(Job) + Send + Sync + 'static) -> Workers {
+    /// Start `n` workers (at least two) running `run` on each job, best job of
+    /// any lane first. `run` is where a caller throttles, measures and publishes.
+    /// (A worker reserved for the `Open` lane was measured and dropped: 3.7 s
+    /// against 3.8 s to measure an opened stack, within the runs' spread, and a
+    /// slower whole pass.)
+    pub fn start(queue: &WorkQueue, n: usize, run: impl Fn(Job) + Send + Sync + 'static) -> Workers {
         let run = Arc::new(run);
         let handles = (0..n.max(2))
             .map(|i| {
                 let (queue, run) = (queue.clone(), run.clone());
-                let worst = if reserve_open && i == 0 { Lane::Open } else { Lane::Background };
                 std::thread::Builder::new()
                     .name(format!("sl-work-{i}"))
                     .spawn(move || {
                         crate::lowest_current_thread_priority();
                         ON_WORKER.with(|w| w.set(true));
-                        while let Some(job) = queue.pop_up_to(worst) {
-                            run(job);
+                        while let Some(job) = queue.pop() {
+                            // A job that panics must not take its worker with it.
+                            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(job)));
                         }
                     })
                     .expect("work thread")
@@ -406,47 +418,42 @@ mod tests {
     }
 
     #[test]
-    fn one_worker_is_reserved_for_open_and_action_jobs_and_the_pool_is_never_one() {
+    fn the_pool_is_never_one_and_every_worker_takes_any_lane() {
         let q = WorkQueue::new();
         let (started, gate) = (Arc::new(AtomicUsize::new(0)), Gate::default());
         let w = {
             let (started, gate) = (started.clone(), gate.clone());
-            Workers::start(&q, 1, true, move |j| {
-                started.fetch_add(1, SeqCst);
-                if j.lane == Lane::Collection {
-                    gate.wait();
-                }
-            })
-        };
-        assert_eq!(w.len(), 2, "asked for one, built two");
-        for i in 0..3 {
-            q.push(job(&format!("c{i}"), "a", Lane::Collection, i));
-        }
-        eventually("one collection job to start", || started.load(SeqCst) == 1);
-        std::thread::sleep(Duration::from_millis(100));
-        assert_eq!(started.load(SeqCst), 1, "the reserved worker did not take a collection job");
-        q.push(job("o", "a", Lane::Open, 0));
-        eventually("the open job to start while the other worker is busy", || started.load(SeqCst) == 2);
-        gate.open();
-        eventually("the queue to empty", || q.is_empty());
-        w.stop();
-    }
-
-    #[test]
-    fn without_the_reservation_every_worker_takes_collection_jobs() {
-        let q = WorkQueue::new();
-        let (started, gate) = (Arc::new(AtomicUsize::new(0)), Gate::default());
-        let w = {
-            let (started, gate) = (started.clone(), gate.clone());
-            Workers::start(&q, 2, false, move |_| {
+            Workers::start(&q, 1, move |_| {
                 started.fetch_add(1, SeqCst);
                 gate.wait();
             })
         };
+        assert_eq!(w.len(), 2, "asked for one, built two");
         q.push(job("c0", "a", Lane::Collection, 0));
         q.push(job("c1", "a", Lane::Collection, 1));
-        eventually("both workers to be busy", || started.load(SeqCst) == 2);
+        eventually("both workers to be busy with collection jobs", || started.load(SeqCst) == 2);
         gate.open();
+        w.stop();
+    }
+
+    #[test]
+    fn a_job_that_panics_does_not_end_its_worker() {
+        let q = WorkQueue::new();
+        let ran = Arc::new(AtomicUsize::new(0));
+        let w = {
+            let ran = ran.clone();
+            Workers::start(&q, 2, move |j| {
+                ran.fetch_add(1, SeqCst);
+                if j.photo.starts_with("bad") {
+                    panic!("a poison file");
+                }
+            })
+        };
+        // Four panics against two workers: both would be gone without the catch.
+        for (i, p) in ["bad1", "bad2", "bad3", "bad4", "ok1", "ok2", "ok3"].iter().enumerate() {
+            q.push(job(p, "a", Lane::Open, i as u64));
+        }
+        eventually("every job to run despite the panics", || q.is_empty() && ran.load(SeqCst) == 7);
         w.stop();
     }
 
@@ -457,7 +464,7 @@ mod tests {
         let seen = Arc::new(Mutex::new(Vec::new()));
         let w = {
             let seen = seen.clone();
-            Workers::start(&q, 2, true, move |j| seen.lock().unwrap().push((j.photo, on_worker())))
+            Workers::start(&q, 2, move |j| seen.lock().unwrap().push((j.photo, on_worker())))
         };
         q.push(job("x", "a", Lane::Open, 0));
         eventually("the job to run", || !seen.lock().unwrap().is_empty());

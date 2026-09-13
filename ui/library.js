@@ -1783,10 +1783,14 @@ let qualityScores = {};
 // flag: with a single flag, opening collection B while A's pass ran started
 // nothing for B (#165).
 const qualityRunning = new Set();
+// Collections whose pass was asked for once more because scores were missing.
+const qualityRerun = new Set();
 
-/// Kick off (or reuse) the sharpness pass for the open collection, then repaint
-/// badges. Runs in the background — the first pass on a big collection decodes
-/// every preview, so it can take a bit; scores cache after that.
+/// Kick off (or reuse) the sharpness pass for the open collection. The backend
+/// queues it and answers at once (#45 Phase B); the scores come back as
+/// `quality/ranked` messages, a pile's frames at a time (`qualityPartial`), and a
+/// last one saying the pass is done (`qualityDone`). The first pass on a big
+/// collection decodes every preview, so it can take a bit; scores cache after that.
 async function ensureQuality(path) {
   if (qualityRunning.has(path)) return;
   qualityRunning.add(path);
@@ -1798,27 +1802,56 @@ async function ensureQuality(path) {
     btn.textContent = "Checking sharpness…";
   }
   try {
-    const scored = await invoke("library_quality", { path });
-    // Stale guard: if the user has moved to another collection, don't paint
-    // these scores onto it. The pass still ran and cached its results.
-    if (openCollection && openCollection.path !== path) return;
-    qualityScores = scored;
-    refreshRanking(path);
+    await invoke("library_quality", { path });
   } catch (e) {
+    qualityRunning.delete(path);
     // Only on this collection's own button (review of 09a8440).
     if (btn && (!openCollection || openCollection.path === path)) btn.textContent = "Sharpness check failed";
     console.error(e);
-  } finally {
-    qualityRunning.delete(path);
-    // The button belongs to whichever collection is open now; if that is no
-    // longer this one, its own pass owns the button.
-    const stillOpen = !openCollection || openCollection.path === path;
-    if (stillOpen && btn && qualityScores && Object.keys(qualityScores).length) {
-      btn.textContent = "Sharpness ✓";
-    } else if (stillOpen && btn) {
-      btn.disabled = false;
-    }
   }
+}
+
+/// The last `quality/ranked` message of a pass: it is over, so the button says so
+/// and everything on screen is repainted from the scores in hand.
+function qualityDone(path) {
+  qualityRunning.delete(path);
+  // Scores that arrived while this collection was not open were not kept (and
+  // opening a collection empties them): one more pass is quick, since the
+  // frames are measured, and sends every pile again. Once, so a frame the pass
+  // cannot score doesn't make it loop.
+  if (openCollection && openCollection.path === path) {
+    const have = groupings.reduce((n, g) => n + g.frames.filter((f) => qualityScores[f.filename]).length, 0);
+    const all = groupings.reduce((n, g) => n + g.frames.length, 0);
+    if (have < all && !qualityRerun.has(path)) {
+      qualityRerun.add(path);
+      ensureQuality(path);
+      return;
+    }
+    qualityRerun.delete(path);
+  }
+  // The button belongs to whichever collection is open now; if that is no
+  // longer this one, its own pass owns the button.
+  const btn = $("check-sharpness");
+  const stillOpen = !openCollection || openCollection.path === path;
+  if (stillOpen && btn && qualityScores && Object.keys(qualityScores).length) {
+    btn.textContent = "Sharpness ✓";
+  } else if (stillOpen && btn) {
+    btn.disabled = false;
+  }
+  refreshRanking(path);
+}
+
+/// A pile's (or a lone frame's) scores arrived mid-pass: merge them and repaint
+/// only the stacks they belong to, and the drawer if it is one of them.
+function qualityPartial(path, frames) {
+  // Stale guard: scores for a collection the user has left are not painted onto
+  // the one now open. The pass still runs and caches its results.
+  if (!openCollection || openCollection.path !== path) return;
+  Object.assign(qualityScores, frames);
+  updateCoversFor(frames);
+  if (openLoupeG && openLoupeG.frames.some((f) => frames[f.filename])) reorderOpenDrawer();
+  paintQualityBadges();
+  paintTrophy();
 }
 
 function paintQualityBadges() {
@@ -2100,6 +2133,21 @@ function paintFrameSelection(panel) {
 // crumb returns. The loupe lives inside #view-library, so a hop to Develop and
 // back simply re-renders the collection beneath it.
 
+/// Say which stack is open (its frames' paths), or that none is: the backend
+/// measures those frames first (#45 Phase B, the Open lane). Send and forget; the
+/// next message supersedes this one. `screen: "library"` with no `current` asks
+/// the decode list for nothing, as the grid always has.
+function publishOpenStack(frames) {
+  // Develop says its own position; a stale "library" message must not replace it.
+  if (typeof views !== "undefined" && views.library && !views.library.classList.contains("active")) return;
+  const open = (frames || []).map((f) => f.path).filter(Boolean);
+  const key = open.join("|");
+  if (key === lastOpenStack) return; // nothing new to say
+  lastOpenStack = key;
+  Bus.publish("attention/set", { screen: "library", current: null, sequence: [], index: null, open });
+}
+let lastOpenStack = "";
+
 function removeLoupe() {
   document.querySelectorAll(".stack-loupe").forEach((l) => l.remove());
   const gg = document.querySelector(".groupings");
@@ -2109,6 +2157,7 @@ function removeLoupe() {
   openLoupeG = null;
   focusFile = null;
   loupeFrames = [];
+  publishOpenStack(null);
 }
 
 function closeLoupe() {
@@ -2120,6 +2169,7 @@ function closeLoupe() {
   openGrouping = null;
   focusFile = null;
   loupeFrames = [];
+  publishOpenStack(null);
   // Restore the two-level crumb.
   if (openCollection) {
     $("library-crumbs").innerHTML =
@@ -2334,7 +2384,18 @@ function refreshRanking(path) {
 // grid or losing scroll; re-wire the card since its sheets changed.
 function updateCovers() {
   if (!Object.keys(qualityScores).length) return;
-  groupings.forEach((g) => {
+  repaintCovers(groupings);
+}
+
+// As [`updateCovers`], for only the stacks holding one of `frames` (a map keyed by
+// file name): a pile's scores arriving mid-pass repaint that pile's card, not
+// every card once per pile.
+function updateCoversFor(frames) {
+  repaintCovers(groupings.filter((g) => g.frames.some((f) => frames[f.filename])));
+}
+
+function repaintCovers(gs) {
+  gs.forEach((g) => {
     const card = document.querySelector(`#library-body .grouping[data-key="${CSS.escape(g.key)}"]`);
     if (!card) return;
     card.innerHTML = groupingInnerHtml(g);
@@ -2367,7 +2428,12 @@ function reorderOpenDrawer() {
 
 // Subscribe once: the backend publishes quality/ranked when a collection's scores
 // are ready (app/src-tauri/src/library_cmds.rs). Bus-triggered ranking.
-if (window.Bus) window.Bus.on("quality/ranked", (p) => refreshRanking(p && p.collection));
+if (window.Bus) window.Bus.on("quality/ranked", (p) => {
+  if (!p || !p.collection) return;
+  if (p.frames) qualityPartial(p.collection, p.frames);
+  else if (p.done) qualityDone(p.collection);
+  else refreshRanking(p.collection);
+});
 // The raw check (library_cmds.rs spawn_raw_check) judged more frames on their
 // raw: re-read the open collection's scores. ensureQuality skips a pass already
 // in flight.
@@ -2384,6 +2450,7 @@ function expandStack(g, stackEl) {
   removeLoupe();
   openGrouping = g.key;
   openLoupeG = g;
+  publishOpenStack(g.frames);
   // Best-of-stack: render the pile best-first when scores exist (trophy + order
   // appear on the open after scoring completes). g stays in canonical capture
   // order; gd is the re-ordered view used for rendering + selection.
