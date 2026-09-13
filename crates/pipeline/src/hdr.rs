@@ -368,11 +368,18 @@ fn separable(data: &[f32], w: usize, h: usize, r: usize, mean: bool) -> Vec<f32>
 
 /// A soft mask (half resolution) where the aligned wing disagrees with the Base
 /// by more than `GHOST_TAU` stops, and the share of compared pixels that did.
+///
+/// Edge tolerant (E1, #588): a pixel is motion only if the wing disagrees with it
+/// at every position within one pixel, so a bright edge the two frames render a
+/// pixel apart (sub-pixel misregistration, lens, rolling light) is not outlined as
+/// a ghost; and the mask is opened (eroded, then dilated, one pixel each), so what
+/// is left of an outline two or three pixels wide goes. Real motion is whole
+/// areas, and survives both.
 #[allow(clippy::too_many_arguments)]
 fn ghost_mask(
     yb: &[f32], okb: &[u8], yw: &[f32], okw: &[u8], hw: usize, hh: usize, shift: (i32, i32), eps: f32,
 ) -> (Vec<f32>, f64) {
-    let mut raw_mask = vec![0f32; hw * hh];
+    let mut disagrees = vec![0f32; hw * hh];
     let (mut compared, mut ghosts) = (0u64, 0u64);
     for y in 0..hh {
         let ys = y as i32 + shift.1;
@@ -384,19 +391,42 @@ fn ghost_mask(
             if xs < 0 || xs >= hw as i32 {
                 continue;
             }
-            let (i, j) = (y * hw + x, ys as usize * hw + xs as usize);
-            if okb[i] == 0 || okw[j] == 0 {
+            let i = y * hw + x;
+            if okb[i] == 0 || okw[ys as usize * hw + xs as usize] == 0 {
                 continue;
             }
             compared += 1;
-            let d = ((yw[j] + eps) / (yb[i] + eps)).log2();
-            if d.abs() > GHOST_TAU {
-                raw_mask[i] = 1.0;
-                ghosts += 1;
+            // The smallest disagreement over the wing's 3x3 neighbourhood of the
+            // matching position (the neighbours that are usable).
+            let mut least = f32::MAX;
+            for dy in -1..=1i32 {
+                for dx in -1..=1i32 {
+                    let (xn, yn) = (xs + dx, ys + dy);
+                    if xn < 0 || yn < 0 || xn >= hw as i32 || yn >= hh as i32 {
+                        continue;
+                    }
+                    let j = yn as usize * hw + xn as usize;
+                    if okw[j] == 0 {
+                        continue;
+                    }
+                    least = least.min(((yw[j] + eps) / (yb[i] + eps)).log2().abs());
+                }
+            }
+            if least > GHOST_TAU {
+                disagrees[i] = 1.0;
             }
         }
     }
-    let dilated = separable(&raw_mask, hw, hh, 2, false);
+    // Open: erode one pixel (a pixel stays only if its whole neighbourhood is
+    // motion), then dilate one pixel back.
+    let inverse: Vec<f32> = disagrees.iter().map(|m| 1.0 - m).collect();
+    let eroded: Vec<f32> = separable(&inverse, hw, hh, 1, false).iter().map(|m| 1.0 - m).collect();
+    let opened = separable(&eroded, hw, hh, 1, false);
+    // The neighbourhood test took a pixel off the edge of every area that moved;
+    // one pixel of dilation gives it back, and that is the area that is moving.
+    let restored = separable(&opened, hw, hh, 1, false);
+    ghosts += restored.iter().filter(|m| **m > 0.5).count() as u64;
+    let dilated = separable(&restored, hw, hh, 2, false);
     (separable(&dilated, hw, hh, 2, true), ghosts as f64 / compared.max(1) as f64)
 }
 
@@ -720,25 +750,47 @@ mod tests {
         assert!(hat(0.07) > 0.0 && hat(0.07) < 1.0);
     }
 
+    /// E1 (#588): the same edge one pixel over (a sub-pixel misregistration, a
+    /// lens that renders the frames a hair differently) is not motion. Before, a
+    /// step edge shifted by one pixel was masked along the whole edge, which is
+    /// the outline round every bright cloud rim.
+    #[test]
+    fn an_edge_one_pixel_over_is_not_a_ghost() {
+        let (w, h) = (32, 32);
+        let edge = |at: usize| -> Vec<f32> {
+            (0..w * h).map(|i| if i % w < at { 0.2 } else { 0.8 }).collect()
+        };
+        let (base, wing) = (edge(16), edge(17));
+        let ok = vec![1u8; w * h];
+        let (mask, area) = ghost_mask(&base, &ok, &wing, &ok, w, h, (0, 0), 0.001);
+        assert!(mask.iter().all(|m| *m < 0.01), "no pixel of the shifted edge is masked");
+        assert!(area < 1e-9, "{area}");
+        // A real change of level at the edge's size, though, still is.
+        let moved: Vec<f32> = (0..w * h).map(|i| if i % w < 16 { 0.2 } else { 0.8 }).collect();
+        let darker: Vec<f32> = moved.iter().map(|v| v * 0.25).collect();
+        let (mask, _) = ghost_mask(&moved, &ok, &darker, &ok, w, h, (0, 0), 0.001);
+        assert!(mask[16 * w + 8] > 0.9 && mask[16 * w + 24] > 0.9, "a whole area two stops down is motion");
+    }
+
     #[test]
     fn a_ghost_is_flagged_where_the_wing_disagrees_and_not_where_it_agrees() {
         let (w, h) = (32, 32);
         let base = vec![0.5f32; w * h];
         let mut wing = base.clone();
-        for y in 10..14 {
-            for x in 10..14 {
+        for y in 10..18 {
+            for x in 10..18 {
                 wing[y * w + x] = 1.5; // 1.6 stops brighter: something moved here
             }
         }
         let ok = vec![1u8; w * h];
         let (mask, area) = ghost_mask(&base, &ok, &wing, &ok, w, h, (0, 0), 0.001);
-        assert!(mask[12 * w + 12] > 0.9, "the changed pixels are masked");
+        assert!(mask[13 * w + 13] > 0.9, "the changed pixels are masked");
         assert!(mask[2 * w + 2] < 0.01, "the unchanged ones are not");
-        assert!((area - 16.0 / 1024.0).abs() < 1e-6, "{area}");
+        assert!((area - 64.0 / 1024.0).abs() < 1e-6, "{area}");
         // Where the Base is not usable there is no test, so no ghost.
         let mut bad = ok.clone();
-        bad[12 * w + 12] = 0;
+        bad[13 * w + 13] = 0;
         let (mask, _) = ghost_mask(&base, &bad, &wing, &ok, w, h, (0, 0), 0.001);
-        assert!(mask[12 * w + 12] > 0.0, "a dilated neighbour still reaches it");
+        assert!(mask[13 * w + 13] > 0.0, "a dilated neighbour still reaches it");
     }
 }

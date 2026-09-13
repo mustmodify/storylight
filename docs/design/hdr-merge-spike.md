@@ -385,6 +385,7 @@ The rows are the harness's own lines: section 9's items 3, 4, 4b, 5 and 6.
 | step | clipped px: p50 / ceiling share | colour noise R/G, B/G (stops) | foliage detail vs Base | gain wing 1 / wing 2 vs LR (stops) | px differing > 0.5 / > 1 stop | cloud rim: G/R > 0.8 | time |
 |---|---|---|---|---|---|---|---|
 | E0 baseline (main 0aaf79f, run 2026-09-13) | +0.52 / 6.6% | 0.311 / 0.313 (LR 0.144 / 0.148) | 1.01x (LR 0.46x) | -0.022 / +0.011 | 9.51% / 2.63% | 0.22% (LR 0.00%) | merge 10.7 s end to end |
+| E1a edge-tolerant ghost mask (3x3 tolerance, opened) | +0.52 / 6.6% | 0.261 / 0.275 | 1.01x | -0.022 / +0.011 | 3.91% / 1.65% | 0.22% | same |
 
 E0 reproduces section 9 to the digit, so the harness and the inputs are the
 same as when section 9 was written.
@@ -398,3 +399,22 @@ what is not engine: reading headers, bracket roles, the renders and the report.
 Run again on set 2 after the move: `_T1A5939-SL-HDR.dng`, `base.png`, `merge.png`,
 `weights.png`, both ghost overlays, `merge-tm+3.png`, `readback.png` byte-identical to E0,
 `report.json` equal apart from timings and the path.
+
+Also read from `report.json` (ghost masks, share of compared pixels, wing 1 = the ISO 100
+frame, wing 2 = the 1/13 s frame) and the flags (the Base's value used where a wing was
+masked, "other"):
+
+| step | ghost area wing 1 / wing 2 | flagged "other" | foliage correlation with the Base / wing 1 / wing 2 |
+|---|---|---|---|
+| E0 | 1.55% / 15.37% | 0.270% | 1.000 / 0.140 / 0.547 |
+| E1a | 0.46% / 6.62% | 0.028% | 1.000 / 0.140 / 0.547 |
+
+**E1a reading.** The mask drops to under a third (the cloud rim, ridge and ray edges are
+no longer outlined) and the pixels that disagree with Lightroom by more than half a stop
+fall from 9.51% to 3.91% (more than a stop: 2.63% to 1.65%), with the foliage still the
+Base's (the correlations do not move: the bush that moved is still masked, as whole areas).
+Colour noise falls from 0.311 / 0.313 to 0.261 / 0.275 stops because the ISO 100 frame
+now contributes where it used to be masked at edges. The cloud rim's green-yellow fringe
+(G/R above 0.8, 0.22%) did not move: it is not the ghost mask's (E1b and E2 are next).
+A feature narrower than five half-resolution pixels (ten full-resolution) is no longer
+a ghost; the foliage numbers are the check that this costs nothing visible on this set.
