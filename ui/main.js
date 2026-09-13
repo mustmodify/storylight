@@ -1069,7 +1069,7 @@ async function runImport(g, root, extraCopy, finishInto = null) {
   if (!started) importing.delete(g.key);
   const { root: now } = live();
   if (started) {
-    await openImportingCollection(res.destination, g.key);
+    await openImportingCollection(res.destination, g.key, g.count);
   } else if (res) {
     await importFinished(g, res, extraCopy);
   } else if (String(failed).includes("already importing")) {
@@ -1118,10 +1118,10 @@ async function importFinished(g, res, extraCopy) {
 /// Go to the collection a primary import is filling (#559): the Library opens it
 /// at once, and marks it as importing so it shows the copy's progress and takes
 /// the photos as they land.
-async function openImportingCollection(destination, key) {
+async function openImportingCollection(destination, key, total) {
   try {
     const c = await invoke("library_describe", { path: destination });
-    if (typeof markImporting === "function") markImporting(c.path, key);
+    if (typeof markImporting === "function") markImporting(c.path, key, total);
     await enterCollection(c);
     showView("library");
   } catch (e) {

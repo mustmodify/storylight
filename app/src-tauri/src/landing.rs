@@ -40,7 +40,9 @@ impl Sink for CatalogSink {
             "photo.added",
             serde_json::json!({
                 "collection": collection,
-                "paths": rows.iter().map(|(p, _)| p.as_str()).collect::<Vec<_>>(),
+                // Spelled as the Library scan spells a frame's path (forward slashes,
+                // the file's own case), so the screen takes them for the same files.
+                "paths": rows.iter().map(|(p, _)| storylight_ingest::pathkey::from_path(std::path::Path::new(p))).collect::<Vec<_>>(),
                 "mtimes": rows.iter().map(|(_, t)| *t).collect::<Vec<_>>(),
             }),
         );

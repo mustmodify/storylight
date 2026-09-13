@@ -3516,6 +3516,93 @@
       results.push({ name: "import answers at once (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
+    // --- the Library while an import fills a collection (#559, lane B) -----------
+    try {
+      const body = document.getElementById("library-body");
+      const saved = { html: body.innerHTML, coll: openCollection, groupings, scan: scanActive, canned: { ...window.__SL_CANNED }, every: ARRIVE_REGROUP_EVERY_MS, view: activeViewName() };
+      const A = { path: "E:/Photography/2026/Zoo Day", name: "Zoo Day", count: 0, start: "", end: "", total_bytes: 0 };
+      const calls = (cmd) => window.__SL_CALLS.filter((c) => c.cmd === cmd && (!c.args || c.args.path === A.path)).length;
+      const landed = (names, t0 = 1000) =>
+        window.__SL_EMIT("bus://message", {
+          topic: "photo.added",
+          payload: { collection: A.path, paths: names.map((n) => `${A.path}/${n}`), mtimes: names.map((_, i) => t0 + i) },
+          origin: "backend",
+        });
+      const tiles = () => [...document.querySelectorAll("#library-body .groupings > .grouping")];
+      const names = (from, n) => Array.from({ length: n }, (_, i) => `_T1A${String(from + i).padStart(4, "0")}.CR3`);
+      try {
+        window.__SL_CANNED.library_open = [];
+        window.__SL_CANNED.library_scan_progress = [];
+        ARRIVE_REGROUP_EVERY_MS = 200;
+        markImporting(A.path, "k-imp", 40);
+        await enterCollection(A);
+        await wait(40);
+        ok("the header reads importing 0 of 40", document.getElementById("import-status")?.textContent === "importing 0 of 40", document.getElementById("import-status")?.textContent);
+        ok("opening a collection that is being imported into starts no scan", calls("library_scan_progress") === 0);
+        window.__SL_EMIT("ingest://progress", { key: "k-imp", phase: "copy", done: 12, total: 40, current: "x", bytes_done: 1, bytes_verified: 0, bytes_total: 2 });
+        ok("the header follows the copy's progress", document.getElementById("import-status")?.textContent === "importing 12 of 40", document.getElementById("import-status")?.textContent);
+
+        // Photos land: the tiles are appended at the end, and the first never moves.
+        landed(names(1, 2));
+        await wait(30);
+        ok("a photo.added fact appends a tile for each new photo", tiles().length === 2, String(tiles().length));
+        const first = tiles()[0];
+        const at = first.getBoundingClientRect();
+        landed(names(3, 4));
+        await wait(30);
+        const now = first.getBoundingClientRect();
+        ok("...and a later batch leaves the first tile where it is", tiles()[0] === first && tiles().length === 6 && now.left === at.left && now.top === at.top,
+          `${tiles().length} ${at.left},${at.top} -> ${now.left},${now.top}`);
+
+        // A batch of four fades in one after another; every tile ends fully shown.
+        const batch = tiles().slice(2, 6);
+        const delay = (el) => parseFloat(getComputedStyle(el).animationDelay);
+        ok("the fourth tile of a batch starts its fade after the first", delay(batch[3]) > delay(batch[0]) && Math.abs(delay(batch[3]) - 0.15) < 0.01, batch.map(delay).join(","));
+        await wait(300);
+        // The page here is not painted, so its animation clock may not run: play each fade to its end.
+        tiles().forEach((t) => t.getAnimations().forEach((a) => a.finish()));
+        ok("...and every tile ends at full opacity", tiles().every((t) => getComputedStyle(t).opacity === "1"), tiles().map((t) => getComputedStyle(t).opacity).join(","));
+
+        // Grouping waits for the first ten photos, then runs at most once per interval.
+        landed(names(7, 3)); // 9 landed: not yet
+        await wait(60);
+        ok("nothing is grouped before ten photos have landed", calls("library_scan_progress") === 0, String(calls("library_scan_progress")));
+        landed(names(10, 1)); // the tenth
+        await wait(60);
+        ok("the tenth photo starts the first grouping pass", calls("library_scan_progress") === 1, String(calls("library_scan_progress")));
+        landed(names(11, 2));
+        await wait(60);
+        ok("more photos within the interval wait for it", calls("library_scan_progress") === 1, String(calls("library_scan_progress")));
+        await wait(300);
+        ok("...and then get their own pass", calls("library_scan_progress") === 2, String(calls("library_scan_progress")));
+        ok("every photo is still on screen after the passes", tiles().length === 12, String(tiles().length));
+
+        // The end of the import: one last pass, and the header goes back to a count.
+        landed(names(13, 1));
+        importEnded(A.path, "k-imp");
+        await wait(350);
+        ok("the end of the import runs a last pass", calls("library_scan_progress") === 3, String(calls("library_scan_progress")));
+        ok("...and the header stops saying importing", !document.getElementById("import-status") && /13 photos/.test(document.querySelector(".collection-head .event-meta")?.textContent || ""),
+          document.querySelector(".collection-head .event-meta")?.textContent);
+      } finally {
+        importingColls.delete(A.path);
+        inflightScans.delete(A.path);
+        groupingsCache.delete(A.path);
+        ARRIVE_REGROUP_EVERY_MS = saved.every;
+        for (const k of ["library_open", "library_scan_progress"]) {
+          delete window.__SL_CANNED[k];
+          if (k in saved.canned) window.__SL_CANNED[k] = saved.canned[k];
+        }
+        body.innerHTML = saved.html;
+        openCollection = saved.coll;
+        groupings = saved.groupings;
+        scanActive = saved.scan;
+        if (saved.view) showView(saved.view);
+      }
+    } catch (e) {
+      results.push({ name: "the Library while importing (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
     // --- an import that broke off says so, and finishes into its folder ----
     try {
       const savedGroups = groups;
