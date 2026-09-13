@@ -587,6 +587,30 @@
     ok("viewport centre maps to frame centre", near(mid.x, 0.5, 1e-6) && near(mid.y, 0.5, 1e-6), JSON.stringify(mid));
   });
 
+  // --- crop views follow the photo (#352, #353) -----------------------------
+  // The Shape readout is in output pixels of the photo as it is turned now, and
+  // it is redrawn whenever the photo's edit or size arrives, not only when a
+  // slider moves.
+  section("crop readout", () => {
+    const readout = () => $("crop-readout").textContent;
+    try {
+      noteProfile({ profile: "Camera", profiles: [], display_aspect: 1.5, full_width: 6000, full_height: 4000, edit: null });
+      applyDevelop(null);
+      ok("an uncropped photo reads its whole frame", readout().startsWith("6000 × 4000"), readout());
+      applyDevelop({ rotate_quarters: 1 });
+      ok("a quarter-turn swaps the axes of the readout (#353)", readout().startsWith("4000 × 6000"), readout());
+      applyDevelop({ crop_left: 0.5 });
+      ok("opening a photo with a crop shows the crop's size at once (#352)", readout().startsWith("3000 × 4000"), readout());
+      applyDevelop(null);
+      ok("opening one without a crop clears the old photo's numbers (#352)", readout().startsWith("6000 × 4000"), readout());
+      noteProfile({ profile: "Camera", profiles: [], display_aspect: 1.5, full_width: 3000, full_height: 2000, edit: null });
+      ok("the new photo's size arriving redraws it (#352)", readout().startsWith("3000 × 2000"), readout());
+    } finally {
+      applyDevelop(null);
+      fullDims = null;
+    }
+  });
+
   // --- zoom trail ---------------------------------------------------------
   // Driven through the same `viewport://pointer` events the native window
   // forwards, on a 1500×1000 viewport. Pane layout and hit-testing are pure
