@@ -367,3 +367,24 @@ matrix, exposure, one shoulder): `against-lr-sun-minus2ev-…`, `against-lr-sun-
 Not measured: Lightroom's own HDR display and export (a separate path, out of
 scope), a second set (only set 2 has a Lightroom merge), and anything on JW's
 screen.
+
+## 10. WP4 engine changes, measured (#588)
+
+Each change of docs/design/hdr-merge-plan.md WP4 (E1-E6) is run on set 2 of
+Juniper Picnic 91 (`_T1A5939/40/41.CR3`) with the section 9 harness, before and
+after, and the numbers go in this table. Commands (release; outputs under
+`C:\Users\jw\storylight-wt\_pictures\hdr-wp4\<step>\`, outside any collection):
+
+```text
+hdr_spike <out>/ours <S>\_T1A5939.CR3 <S>\_T1A5940.CR3 <S>\_T1A5941.CR3
+hdr_vs_lr --ours <out>/ours/_T1A5939-SL-HDR.dng --lr <S>\_T1A5939-HDR.dng --out <out>/vs <the three CR3>
+```
+
+The rows are the harness's own lines: section 9's items 3, 4, 4b, 5 and 6.
+
+| step | clipped px: p50 / ceiling share | colour noise R/G, B/G (stops) | foliage detail vs Base | gain wing 1 / wing 2 vs LR (stops) | px differing > 0.5 / > 1 stop | cloud rim: G/R > 0.8 | time |
+|---|---|---|---|---|---|---|---|
+| E0 baseline (main 0aaf79f, run 2026-09-13) | +0.52 / 6.6% | 0.311 / 0.313 (LR 0.144 / 0.148) | 1.01x (LR 0.46x) | -0.022 / +0.011 | 9.51% / 2.63% | 0.22% (LR 0.00%) | merge 10.7 s end to end |
+
+E0 reproduces section 9 to the digit, so the harness and the inputs are the
+same as when section 9 was written.
