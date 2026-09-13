@@ -48,6 +48,18 @@ pub const WAIT_TIMEOUT_SECS: i64 = 15 * 60;
 /// keep it.
 pub const HOLD_IDLE_SECS: i64 = 15 * 60;
 
+/// The longest a lease may hold, counted from when it started holding (JW,
+/// 2026-09-12: "do set a time limit on leases"; numbers from Dev-2's data on 284
+/// leases: median hold 3.5 min, p90 16.5). The lease's `cold` flag picks which.
+/// They are the defaults of the store's `max_hold_warm_min` and
+/// `max_hold_cold_min` (minutes; the dev tab shows them).
+pub const DEFAULT_HOLD_WARM_MIN: i64 = 20;
+pub const DEFAULT_HOLD_COLD_MIN: i64 = 40;
+
+/// What `lease-run` exits with when it stopped its command at the hold cap
+/// (the same code `timeout` uses).
+pub const LEASE_CAP_EXIT: i32 = 124;
+
 /// The dev-mode settings, stored as one JSON row in the catalog's `meta`.
 /// Empty paths mean "work it out" (see [`resolve`]).
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -350,18 +362,36 @@ CREATE TABLE IF NOT EXISTS leases (
     expires_at    INTEGER,
     ended_at      INTEGER,
     seen_at       INTEGER,
-    cold          INTEGER NOT NULL DEFAULT 1
+    cold          INTEGER NOT NULL DEFAULT 1,
+    capped        INTEGER NOT NULL DEFAULT 0
 );
 ";
 
-/// A store whose `leases` table has no `cold` column gets it, defaulting to
-/// cold (the safe side), so its rows keep working.
-fn add_cold_column(conn: &Connection) -> Result<(), String> {
+/// Each command `lease-run` ran under a lease: its command line and wall time
+/// (so the next tuning of the hold caps uses measured build times, not
+/// estimates). A row with no `ended_at` is a run in progress: `tick` leaves the
+/// cap to `lease-run` while one exists, because freeing the place under a build
+/// that is still running would let a third cargo start beside two (2026-08-23).
+const LEASE_RUNS_TABLE: &str = "
+CREATE TABLE IF NOT EXISTS lease_runs (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    lease_id   INTEGER NOT NULL,
+    command    TEXT NOT NULL,
+    started_at INTEGER NOT NULL,
+    ended_at   INTEGER,
+    exit_code  INTEGER,
+    capped     INTEGER NOT NULL DEFAULT 0
+);
+";
+
+/// A store whose `leases` table lacks `column` gets it (`cold` defaults to
+/// cold, the safe side; `capped` to not capped), so its rows keep working.
+fn add_lease_column(conn: &Connection, column: &str, ddl: &str) -> Result<(), String> {
     let has = |c: &Connection| -> Result<bool, String> {
         let sql: String = c
             .query_row("SELECT sql FROM sqlite_master WHERE type='table' AND name='leases'", [], |r| r.get(0))
             .map_err(|e| e.to_string())?;
-        Ok(sql.contains("cold"))
+        Ok(sql.contains(column))
     };
     if has(conn)? {
         return Ok(());
@@ -370,8 +400,8 @@ fn add_cold_column(conn: &Connection) -> Result<(), String> {
     if has(&tx)? {
         return Ok(()); // another session added it first
     }
-    tx.execute_batch("ALTER TABLE leases ADD COLUMN cold INTEGER NOT NULL DEFAULT 1;")
-        .map_err(|e| format!("adding the cold column to the build-lease table: {e}"))?;
+    tx.execute_batch(&format!("ALTER TABLE leases ADD COLUMN {column} {ddl};"))
+        .map_err(|e| format!("adding the {column} column to the build-lease table: {e}"))?;
     tx.commit().map_err(|e| e.to_string())
 }
 
@@ -476,8 +506,16 @@ pub fn open(db: &Path) -> Result<Connection, String> {
     conn.pragma_update(None, "journal_mode", "WAL").map_err(|e| e.to_string())?;
     conn.execute_batch(SCHEMA).map_err(|e| e.to_string())?;
     conn.execute_batch(LEASES_TABLE).map_err(|e| e.to_string())?;
+    conn.execute_batch(LEASE_RUNS_TABLE).map_err(|e| e.to_string())?;
     upgrade_leases(&conn)?;
-    add_cold_column(&conn)?;
+    add_lease_column(&conn, "cold", "INTEGER NOT NULL DEFAULT 1")?;
+    add_lease_column(&conn, "capped", "INTEGER NOT NULL DEFAULT 0")?;
+    // The hold caps are rows of meta, so they can be seen and tuned there.
+    conn.execute(
+        "INSERT OR IGNORE INTO meta(key, value) VALUES ('max_hold_warm_min', ?1), ('max_hold_cold_min', ?2)",
+        params![DEFAULT_HOLD_WARM_MIN.to_string(), DEFAULT_HOLD_COLD_MIN.to_string()],
+    )
+    .map_err(|e| e.to_string())?;
     upgrade_priority(&conn)?;
     let imported: Option<String> = conn
         .query_row("SELECT value FROM meta WHERE key='todo_md_imported'", [], |r| r.get(0))
@@ -1530,14 +1568,22 @@ fn update_question(conn: &Connection, args: &Args) -> Result<Value, String> {
 /// silent for [`WAIT_TIMEOUT_SECS`] ends `timed_out` at that deadline.
 fn tick(conn: &Connection, max: u32) -> Result<(), String> {
     let t = now();
+    let (warm, cold) = hold_caps(conn);
     loop {
-        let lapse: Option<(i64, i64)> = conn
+        // A holding lease also lapses at its hold cap, unless a `lease-run` is
+        // running its command right now: that process stops its own child at the
+        // cap and then releases the place (see CAP_AT and LEASE_RUNS_TABLE).
+        let lapse: Option<(i64, i64, bool)> = conn
             .query_row(
-                "SELECT id, MIN(expires_at, COALESCE(seen_at, started_at) + ?2) AS lapse FROM leases
-                 WHERE state='holding' AND MIN(expires_at, COALESCE(seen_at, started_at) + ?2) <= ?1
-                 ORDER BY lapse, id LIMIT 1",
-                params![t, HOLD_IDLE_SECS],
-                |r| Ok((r.get(0)?, r.get(1)?)),
+                &format!(
+                    "SELECT id, MIN(expires_at, COALESCE(seen_at, started_at) + ?2, {CAP_AT}) AS lapse,
+                            {CAP_AT} < MIN(expires_at, COALESCE(seen_at, started_at) + ?2) AS capped
+                     FROM leases
+                     WHERE state='holding' AND MIN(expires_at, COALESCE(seen_at, started_at) + ?2, {CAP_AT}) <= ?1
+                     ORDER BY lapse, id LIMIT 1"
+                ),
+                params![t, HOLD_IDLE_SECS, warm, cold],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get::<_, i64>(2)? != 0)),
             )
             .optional()
             .map_err(|e| e.to_string())?;
@@ -1552,9 +1598,12 @@ fn tick(conn: &Connection, max: u32) -> Result<(), String> {
             .map_err(|e| e.to_string())?;
         match (lapse, silent) {
             (None, None) => break,
-            (Some((id, at)), s) if s.map_or(true, |(_, deadline)| at < deadline) => {
-                conn.execute("UPDATE leases SET state='expired', ended_at=?2 WHERE id=?1", params![id, at])
+            (Some((id, at, capped)), s) if s.map_or(true, |(_, deadline)| at < deadline) => {
+                conn.execute("UPDATE leases SET state='expired', ended_at=?2, capped=?3 WHERE id=?1", params![id, at, capped as i64])
                     .map_err(|e| e.to_string())?;
+                if capped {
+                    post_cap_status(conn, id, warm, cold, at)?;
+                }
                 promote(conn, max, at)?;
             }
             (_, Some((id, deadline))) => {
@@ -1565,6 +1614,60 @@ fn tick(conn: &Connection, max: u32) -> Result<(), String> {
         }
     }
     promote(conn, max, t)
+}
+
+/// When a holding lease reaches its hold cap, in seconds since the epoch: its
+/// start plus the warm or cold cap (`?3` and `?4` in the query), or never while
+/// a `lease-run` is running a command under it.
+const CAP_AT: &str = "(CASE WHEN EXISTS (SELECT 1 FROM lease_runs r WHERE r.lease_id = leases.id AND r.ended_at IS NULL)
+                           THEN 9223372036854775807
+                           ELSE started_at + CASE cold WHEN 0 THEN ?3 ELSE ?4 END END)";
+
+/// The hold caps in seconds, (warm, cold), from the store's meta (minutes,
+/// fractions allowed: a test sets a few seconds), or the defaults.
+fn hold_caps(conn: &Connection) -> (i64, i64) {
+    let get = |key: &str, default: i64| -> i64 {
+        let min = conn
+            .query_row("SELECT value FROM meta WHERE key=?1", [key], |r| r.get::<_, String>(0))
+            .ok()
+            .and_then(|v| v.trim().parse::<f64>().ok())
+            .filter(|m| *m > 0.0)
+            .unwrap_or(default as f64);
+        ((min * 60.0).round() as i64).max(1)
+    };
+    (get("max_hold_warm_min", DEFAULT_HOLD_WARM_MIN), get("max_hold_cold_min", DEFAULT_HOLD_COLD_MIN))
+}
+
+/// A cap as minutes for a message: "20", or "0.5" for a short test cap.
+fn cap_min(secs: i64) -> String {
+    if secs % 60 == 0 {
+        (secs / 60).to_string()
+    } else {
+        format!("{:.1}", secs as f64 / 60.0)
+    }
+}
+
+/// A lease held without `lease-run` had nothing to stop at its cap, so its place
+/// was freed; say so in the status feed, naming the holder, so the Code Reviewer
+/// sees who held a place that long.
+fn post_cap_status(conn: &Connection, id: i64, warm: i64, cold: i64, at: i64) -> Result<(), String> {
+    let (agent, command, is_cold): (String, String, i64) = conn
+        .query_row("SELECT agent, command, cold FROM leases WHERE id=?1", [id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+        .map_err(|e| e.to_string())?;
+    let cap = if is_cold != 0 { cold } else { warm };
+    conn.execute(
+        "INSERT INTO status(agent, text, at) VALUES ('dev tools', ?1, ?2)",
+        params![
+            format!(
+                "Lease {id} ({agent}, {}, \"{command}\") reached its {}-min hold cap and was not running under lease-run, so its place was freed. Run builds through `storylight-dev-mcp lease-run`.",
+                if is_cold != 0 { "cold" } else { "warm" },
+                cap_min(cap)
+            ),
+            at
+        ],
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(())
 }
 
 /// Fill free places at time `at`, first come first served, from the waiters
@@ -1684,11 +1787,27 @@ fn lease_line(conn: &Connection, id: i64) -> Result<String, String> {
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?)),
         )
         .map_err(|e| e.to_string())?;
+    let (cold, capped): (bool, bool) = conn
+        .query_row("SELECT cold, capped FROM leases WHERE id=?1", [id], |r| Ok((r.get::<_, i64>(0)? != 0, r.get::<_, i64>(1)? != 0)))
+        .map_err(|e| e.to_string())?;
+    let (warm_cap, cold_cap) = hold_caps(conn);
+    let cap = if cold { cold_cap } else { warm_cap };
+    let kind = if cold { "cold" } else { "warm" };
     let when = match state.as_str() {
         "holding" => {
             let estimate_end = expires.unwrap_or(0);
             let silence_end = seen + HOLD_IDLE_SECS;
-            let (lapse, why) = if estimate_end <= silence_end {
+            let cap_end = started.unwrap_or(0) + cap;
+            let running: i64 = conn
+                .query_row("SELECT COUNT(*) FROM lease_runs WHERE lease_id=?1 AND ended_at IS NULL", [id], |r| r.get(0))
+                .map_err(|e| e.to_string())?;
+            let (lapse, why) = if cap_end < estimate_end && cap_end < silence_end {
+                if running > 0 {
+                    (cap_end, format!("lease-run stops its command at the {}-min {kind} cap", cap_min(cap)))
+                } else {
+                    (cap_end, format!("is freed at the {}-min {kind} cap", cap_min(cap)))
+                }
+            } else if estimate_end <= silence_end {
                 (estimate_end, "expires".to_string())
             } else {
                 (silence_end, format!("lapses unless {agent} checks in"))
@@ -1715,6 +1834,17 @@ fn lease_line(conn: &Connection, id: i64) -> Result<String, String> {
             ended.map(hhmm).unwrap_or_default(),
             WAIT_TIMEOUT_SECS / 60
         ),
+        "expired" if capped => format!(
+            "over cap, freed {}: held {} min, the {kind} cap is {} min, and it was not running under lease-run",
+            ended.map(hhmm).unwrap_or_default(),
+            cap_min(ended.unwrap_or(0) - started.unwrap_or(0)),
+            cap_min(cap)
+        ),
+        "released" if capped => format!(
+            "released {}: lease-run stopped its command at the {}-min {kind} cap",
+            ended.map(hhmm).unwrap_or_default(),
+            cap_min(cap)
+        ),
         "expired" if ended.is_some_and(|e| expires.is_some_and(|x| e < x)) => format!(
             "lapsed {}: no check-in from {agent} for {} min",
             ended.map(hhmm).unwrap_or_default(),
@@ -1723,9 +1853,6 @@ fn lease_line(conn: &Connection, id: i64) -> Result<String, String> {
         "expired" => format!("lapsed at its estimate {}", ended.map(hhmm).unwrap_or_default()),
         _ => String::new(),
     };
-    let cold: bool = conn
-        .query_row("SELECT cold FROM leases WHERE id=?1", [id], |r| Ok(r.get::<_, i64>(0)? != 0))
-        .map_err(|e| e.to_string())?;
     let when = if state == "holding" || state == "waiting" {
         format!("{when} [{}]", if cold { "cold" } else { "warm" })
     } else {
@@ -1765,7 +1892,9 @@ fn create_lease(conn: &Connection, max: u32, args: &Args) -> Result<Value, Strin
     let state: String = tx.query_row("SELECT state FROM leases WHERE id=?1", [id], |r| r.get(0)).map_err(|e| e.to_string())?;
     tx.commit().map_err(|e| e.to_string())?;
     let next = if state == "holding" {
-        format!("You hold the build lease: run your command now. It lapses at its estimate, or {} min after your last dev-tool call naming you as agent: run long commands through `storylight-dev-mcp lease-run --agent <you> -- <command>`, which checks you in while it runs. Release the lease when done (state:'released').", HOLD_IDLE_SECS / 60)
+        let (warm, cold) = hold_caps(conn);
+        let cold_flag = args.bool("cold").unwrap_or(true);
+        format!("You hold the build lease: run your command now. It lapses at its estimate, or {} min after your last dev-tool call naming you as agent, and never holds longer than {} min ({}): run long commands through `storylight-dev-mcp lease-run --agent <you> -- <command>`, which checks you in while it runs and stops the command at the cap (exit {LEASE_CAP_EXIT}). Release the lease when done (state:'released').", HOLD_IDLE_SECS / 60, cap_min(if cold_flag { cold } else { warm }), if cold_flag { "cold" } else { "warm" })
     } else {
         format!(
             "Every place is taken (max concurrent builds). Poll build_lease_list {{agent:'{agent}'}}; your lease starts holding by itself when it reaches the front and a place frees up. Don't build until it says holding. Each poll naming you (or any dev-tool call with you as agent) is a check-in: after {} min without one, a waiting lease ends timed_out, which is final. To wait without polling by hand, run `storylight-dev-mcp lease-wait --agent <you>` in the background: it checks you in every minute and exits when the lease holds.",
@@ -1796,7 +1925,11 @@ fn update_lease(conn: &Connection, max: u32, args: &Args) -> Result<Value, Strin
         return Err(format!("Refused: lease {id} belongs to {owner}; only the agent that took it can update it."));
     }
     if cur == "expired" || cur == "released" || cur == "timed_out" {
+        let capped: bool = tx
+            .query_row("SELECT capped FROM leases WHERE id=?1", [id], |r| Ok(r.get::<_, i64>(0)? != 0))
+            .map_err(|e| e.to_string())?;
         let why = match cur.as_str() {
+            "expired" if capped => " (it reached its hold cap, and a renewal cannot go past it: run builds through lease-run, which stops them at the cap)".to_string(),
             "expired" => " (it lapsed at its estimate, or its agent made no dev-tool call for a while)".to_string(),
             "timed_out" => format!(" (it waited {} min with no check-in from its agent)", WAIT_TIMEOUT_SECS / 60),
             _ => String::new(),
@@ -2113,14 +2246,75 @@ pub fn run_with_lease(
             ))
         }
     }
-    let mut child = std::process::Command::new(program)
-        .args(args)
-        .spawn()
-        .map_err(|e| format!("could not start {program}: {e}"))?;
+    let paths = resolve(&s.normalised())?;
+    let conn = open(&paths.db)?;
+    // The lease's hold cap, from when it started holding. Until this command
+    // ends, `tick` leaves the cap to us (see CAP_AT): we stop our own child, so
+    // the place never frees under a build that is still running.
+    let (id, started, cold): (i64, i64, bool) = conn
+        .query_row(
+            "SELECT id, COALESCE(started_at, ?2), cold FROM leases WHERE agent=?1 AND state='holding' ORDER BY id DESC LIMIT 1",
+            params![agent, now()],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get::<_, i64>(2)? != 0)),
+        )
+        .map_err(|e| e.to_string())?;
+    let (warm_cap, cold_cap) = hold_caps(&conn);
+    let cap = if cold { cold_cap } else { warm_cap };
+    let (cap_at, warn_at) = (started + cap, started + cap * 3 / 4);
+    let command_line = std::iter::once(program).chain(args.iter().map(String::as_str)).collect::<Vec<_>>().join(" ");
+    conn.execute(
+        "INSERT INTO lease_runs(lease_id, command, started_at) VALUES (?1, ?2, ?3)",
+        params![id, command_line, now()],
+    )
+    .map_err(|e| e.to_string())?;
+    let run = conn.last_insert_rowid();
+    let end_run = |code: Option<i32>, capped: bool| {
+        // The wall time stays on record whatever else happens.
+        let _ = conn.execute(
+            "UPDATE lease_runs SET ended_at=?2, exit_code=?3, capped=?4 WHERE id=?1",
+            params![run, now(), code, capped as i64],
+        );
+    };
+    let mut child = match std::process::Command::new(program).args(args).spawn() {
+        Ok(c) => c,
+        Err(e) => {
+            end_run(None, false);
+            return Err(format!("could not start {program}: {e}"));
+        }
+    };
     let mut last = std::time::Instant::now();
+    let mut warned = false;
     loop {
         if let Some(status) = child.try_wait().map_err(|e| e.to_string())? {
+            end_run(status.code(), false);
             return Ok(status.code().unwrap_or(1));
+        }
+        let t = now();
+        if t >= cap_at {
+            kill_tree(&mut child);
+            let _ = child.wait();
+            // The lease is still ours (tick skipped it while the run was live):
+            // mark why it ends and give the place up while the run still counts as
+            // live, so no other call can free it first and call it unattended.
+            let _ = conn.execute("UPDATE leases SET capped=1 WHERE id=?1", [id]);
+            let _ = call(s, "build_lease_set", Some(&json!({"id": id, "agent": agent, "state": "released"})));
+            end_run(None, true);
+            eprintln!(
+                "lease cap reached after {} min: re-queue, or split the command (lease {id}, {})",
+                cap_min(t - started),
+                if cold { "cold" } else { "warm" }
+            );
+            return Ok(LEASE_CAP_EXIT);
+        }
+        if !warned && t >= warn_at {
+            warned = true;
+            eprintln!(
+                "lease-run: {} of the {} min {} cap used; the command is stopped at the cap.{}",
+                cap_min(t - started),
+                cap_min(cap),
+                if cold { "cold" } else { "warm" },
+                if cold { " A cold build this long can be avoided: seed the worktree first (scripts\\worktree.cmd seed), so its first build compiles only our crates." } else { "" }
+            );
         }
         if last.elapsed() >= every {
             // A store that is briefly busy must not stop the build.
@@ -2129,6 +2323,19 @@ pub fn run_with_lease(
         }
         std::thread::sleep(std::time::Duration::from_millis(200));
     }
+}
+
+/// Stop `child` and everything it started (cargo's rustc and linker
+/// processes), not just the process itself. Cargo's incremental output
+/// survives, so the next run resumes.
+fn kill_tree(child: &mut std::process::Child) {
+    #[cfg(windows)]
+    {
+        let _ = std::process::Command::new("taskkill")
+            .args(["/PID", &child.id().to_string(), "/T", "/F"])
+            .output();
+    }
+    let _ = child.kill();
 }
 
 /// Open the dev store to read it. Unlike [`open`] this creates nothing and
@@ -2237,11 +2444,19 @@ pub fn overview(s: &DevSettings, status: &str, query: &str, priority: &str) -> R
         Ok(json!({"name": r.get::<_, String>(0)?, "note": r.get::<_, String>(1)?}))
     })?;
     let t_now = now();
+    // A store older than the `capped` column is only read here, never migrated.
+    let has_capped: bool = conn
+        .query_row("SELECT sql FROM sqlite_master WHERE type='table' AND name='leases'", [], |r| r.get::<_, String>(0))
+        .map_err(|e| e.to_string())?
+        .contains("capped");
     let leases = collect(
         &conn,
-        "SELECT id, agent, worktree_path, command, estimate_min, state, created_at, expires_at, ended_at,
-                COALESCE(seen_at, started_at, created_at)
-         FROM leases ORDER BY id DESC",
+        &format!(
+            "SELECT id, agent, worktree_path, command, estimate_min, state, created_at, expires_at, ended_at,
+                    COALESCE(seen_at, started_at, created_at), {}
+             FROM leases ORDER BY id DESC",
+            if has_capped { "capped" } else { "0" }
+        ),
         [],
         |r| {
             let state: String = r.get(5)?;
@@ -2249,6 +2464,7 @@ pub fn overview(s: &DevSettings, status: &str, query: &str, priority: &str) -> R
             let seen: i64 = r.get(9)?;
             Ok(json!({"id": r.get::<_, i64>(0)?, "agent": r.get::<_, String>(1)?, "worktree": r.get::<_, String>(2)?,
                 "command": r.get::<_, String>(3)?, "estimate_min": r.get::<_, i64>(4)?, "state": state,
+                "capped": r.get::<_, i64>(10)? != 0,
                 "at": hhmm(r.get(6)?), "expires": expires.map(hhmm), "ended": r.get::<_, Option<i64>>(8)?.map(hhmm),
                 "lapsed": state == "holding" && (expires.is_some_and(|e| e < t_now) || seen + HOLD_IDLE_SECS < t_now)}))
         },
@@ -2297,6 +2513,7 @@ pub fn overview(s: &DevSettings, status: &str, query: &str, priority: &str) -> R
         "sections": sections,
         "schema_version": shipped_schema(&paths.repo)?,
         "max_builds": max_builds_of(&conn, s.max_builds),
+        "hold_caps": {"warm_min": hold_caps(&conn).0 as f64 / 60.0, "cold_min": hold_caps(&conn).1 as f64 / 60.0},
     }))
 }
 
@@ -2886,6 +3103,8 @@ mod tests {
     #[test]
     fn a_command_run_under_the_lease_keeps_it_and_passes_its_exit_code_through() {
         let w = World::new("leaserun");
+        // This test is about check-ins over 40 minutes, not the hold cap.
+        set_meta(&w, "max_hold_cold_min", "240");
         let lease = |agent: &str, est: i64| {
             w.ok("build_lease_add", json!({"agent": agent, "worktree_path": "C:/wt/x", "command": "cargo test -j 2", "estimate_min": est}))
         };
@@ -2922,11 +3141,220 @@ mod tests {
         assert_eq!(lease_state(&w, b), "timed_out", "b said nothing for 40 min");
     }
 
+    fn set_meta(w: &World, key: &str, value: &str) {
+        w.call("build_lease_list", json!({})); // makes the store if it is not there yet
+        Connection::open(w.repo.join(".git").join(DB_FILE))
+            .unwrap()
+            .execute("INSERT OR REPLACE INTO meta(key, value) VALUES (?1, ?2)", params![key, value])
+            .unwrap();
+    }
+
+    fn store(w: &World) -> Connection {
+        Connection::open(w.repo.join(".git").join(DB_FILE)).unwrap()
+    }
+
+    /// #578: no lease holds past its cap, 20 min warm and 40 cold, however it is
+    /// renewed and however faithfully its agent checks in; the place frees at the
+    /// cap, the next waiter takes it, and a lease nobody is running under
+    /// `lease-run` leaves a status line naming its holder.
+    #[test]
+    fn a_lease_ends_at_its_hold_cap_warm_20_and_cold_40() {
+        let w = World::new("holdcap");
+        w.set(true, 2);
+        let add = |agent: &str, cold: bool| {
+            lease_id(&w.ok("build_lease_add", json!({"agent": agent, "worktree_path": "C:/wt/x", "command": "cargo test", "estimate_min": 120, "cold": cold})))
+        };
+        let (warm, cold) = (add("warm", false), add("cold", true));
+        let queued = add("queued", false);
+        assert_eq!(lease_state(&w, queued), "waiting", "both places are taken");
+        // Five-minute steps, everyone checking in and renewing: nothing lapses early.
+        let step = |mins: i64| {
+            for _ in 0..mins / 5 {
+                advance_clock(5 * 60);
+                for a in ["warm", "cold", "queued"] {
+                    w.call("build_lease_list", json!({"agent": a}));
+                }
+                for (id, a) in [(warm, "warm"), (cold, "cold")] {
+                    w.call("build_lease_set", json!({"id": id, "agent": a, "estimate_min": 120}));
+                }
+            }
+        };
+        step(15);
+        assert_eq!(lease_state(&w, warm), "holding", "15 min in, under the 20-min warm cap");
+        step(5 + 5);
+        assert_eq!(lease_state(&w, warm), "expired", "past 20 min the warm lease is over its cap, renewed or not");
+        assert_eq!(lease_state(&w, cold), "holding", "the cold cap is 40");
+        assert_eq!(lease_state(&w, queued), "holding", "the place freed at the cap and the next waiter took it");
+        w.refused("build_lease_set", json!({"id": warm, "agent": "warm", "estimate_min": 120}), "hold cap");
+        let list = w.ok("build_lease_list", json!({"all": true}));
+        assert!(list.contains("over cap") && list.contains("20-min warm cap"), "the listing marks it: {list}");
+        let status = w.ok("status_list", json!({}));
+        assert!(status.contains("(warm, warm,") && status.contains("hold cap"), "the feed names the holder: {status}");
+        step(20);
+        assert_eq!(lease_state(&w, cold), "expired", "the cold lease ends at 40 min");
+        let status = w.ok("status_list", json!({}));
+        assert!(status.contains("(cold, cold,"), "and so is its holder: {status}");
+        // The caps are the store's meta, 20 and 40 by default.
+        let m = |k: &str| -> String { store(&w).query_row("SELECT value FROM meta WHERE key=?1", [k], |r| r.get(0)).unwrap() };
+        assert_eq!((m("max_hold_warm_min"), m("max_hold_cold_min")), ("20".into(), "40".into()));
+        // An omitted flag counts as cold, so it gets 40.
+        let o = lease_id(&w.ok("build_lease_add", json!({"agent": "omit", "worktree_path": "x", "command": "y", "estimate_min": 120})));
+        assert!(w.ok("build_lease_list", json!({"all": true})).contains(&format!("{o} | omit | holding")));
+        set_meta(&w, "max_hold_cold_min", "5");
+        advance_clock(6 * 60);
+        w.call("build_lease_list", json!({"agent": "omit"}));
+        assert_eq!(lease_state(&w, o), "expired", "the cap is read from meta, so it can be tuned there");
+    }
+
+    /// #578, the Code Reviewer's point: while `lease-run` is running a command
+    /// under a lease, `tick` must not free the place at the cap, or a third cargo
+    /// starts beside two. `lease-run` stops its own child; only a lease with no
+    /// live run is freed by `tick`.
+    #[test]
+    fn tick_leaves_the_cap_to_a_live_lease_run() {
+        let w = World::new("liverun");
+        w.set(true, 2);
+        let a = lease_id(&w.ok("build_lease_add", json!({"agent": "a", "worktree_path": "x", "command": "y", "estimate_min": 120, "cold": false})));
+        let b = lease_id(&w.ok("build_lease_add", json!({"agent": "b", "worktree_path": "x", "command": "y", "estimate_min": 120, "cold": false})));
+        let c = lease_id(&w.ok("build_lease_add", json!({"agent": "c", "worktree_path": "x", "command": "y", "estimate_min": 120, "cold": false})));
+        assert_eq!(lease_state(&w, c), "waiting");
+        // a has a run in progress, b has none.
+        store(&w)
+            .execute("INSERT INTO lease_runs(lease_id, command, started_at) VALUES (?1, 'cargo test', ?2)", params![a, now()])
+            .unwrap();
+        for _ in 0..5 {
+            advance_clock(5 * 60);
+            for ag in ["a", "b", "c"] {
+                w.call("build_lease_list", json!({"agent": ag}));
+            }
+        }
+        assert_eq!(lease_state(&w, b), "expired", "b has no live run: freed at 20 min");
+        assert_eq!(lease_state(&w, a), "holding", "a's run is live at 25 min: lease-run owns the cap, tick keeps hands off");
+        assert_eq!(lease_state(&w, c), "holding", "b's place went to c, not a's");
+        // The run ends (lease-run does this just before it releases): tick takes over.
+        store(&w).execute("UPDATE lease_runs SET ended_at=?1", [now()]).unwrap();
+        w.call("build_lease_list", json!({"agent": "a"}));
+        assert_eq!(lease_state(&w, a), "expired", "no live run, past the cap");
+    }
+
+    /// #578: `lease-run` stops its own command (and what it started) at the cap,
+    /// releases the lease, gives the place to the next waiter, exits with the cap
+    /// code, and a command that ends by itself leaves its command line and wall
+    /// time on record.
+    #[test]
+    fn lease_run_stops_its_command_at_the_cap_and_records_every_run() {
+        let w = World::new("runcap");
+        w.set(true, 1);
+        let s = w.settings.borrow().clone();
+        let every = std::time::Duration::from_millis(50);
+        let a = lease_id(&w.ok("build_lease_add", json!({"agent": "a", "worktree_path": "x", "command": "y", "estimate_min": 120, "cold": false})));
+        let b = lease_id(&w.ok("build_lease_add", json!({"agent": "b", "worktree_path": "x", "command": "y", "estimate_min": 120, "cold": false})));
+        let c = lease_id(&w.ok("build_lease_add", json!({"agent": "c", "worktree_path": "x", "command": "y", "estimate_min": 120, "cold": false})));
+        assert_eq!(lease_state(&w, b), "waiting");
+        // A command that ends by itself: recorded with its exit code and wall time.
+        let quick = vec!["/C".to_string(), "ping -n 2 127.0.0.1 >nul & exit 7".to_string()];
+        assert_eq!(run_with_lease(&s, "a", "cmd", &quick, every).unwrap(), 7);
+        let (cmd, ended, started, code, capped): (String, Option<i64>, i64, Option<i32>, i64) = store(&w)
+            .query_row("SELECT command, ended_at, started_at, exit_code, capped FROM lease_runs WHERE lease_id=?1", [a], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+            })
+            .unwrap();
+        assert!(cmd.starts_with("cmd /C ping -n 2"), "the child's command line is stored: {cmd}");
+        assert_eq!((code, capped), (Some(7), 0));
+        assert!(ended.unwrap() >= started + 1, "its wall time is stored: {started} -> {ended:?}");
+        w.ok("build_lease_set", json!({"id": a, "agent": "a", "state": "released"}));
+        assert_eq!(lease_state(&w, b), "holding");
+        // A cap of six seconds, and a command that would run for half a minute.
+        set_meta(&w, "max_hold_warm_min", "0.1");
+        let slow = vec!["/C".to_string(), "ping -n 30 127.0.0.1 >nul".to_string()];
+        let began = std::time::Instant::now();
+        assert_eq!(run_with_lease(&s, "b", "cmd", &slow, every).unwrap(), LEASE_CAP_EXIT);
+        assert!(began.elapsed() < std::time::Duration::from_secs(20), "stopped at the cap, not at the end: {:?}", began.elapsed());
+        assert_eq!(lease_state(&w, b), "released");
+        assert_eq!(lease_state(&w, c), "holding", "the place went to the next waiter");
+        let (n, capped): (i64, i64) = store(&w)
+            .query_row("SELECT COUNT(*), SUM(capped) FROM lease_runs WHERE lease_id=?1 AND ended_at IS NOT NULL", [b], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap();
+        assert_eq!((n, capped), (1, 1), "the run is on record, stopped at the cap");
+        let list = w.ok("build_lease_list", json!({"all": true}));
+        assert!(list.contains("lease-run stopped its command"), "{list}");
+        assert!(!w.ok("status_list", json!({})).contains("hold cap"), "lease-run stopped it: no unattended-holder alarm");
+    }
+
+    /// Whether a process with this id is running (`tasklist` lists it).
+    fn pid_alive(pid: u32) -> bool {
+        let out = std::process::Command::new("tasklist").args(["/FI", &format!("PID eq {pid}"), "/NH"]).output().unwrap();
+        String::from_utf8_lossy(&out.stdout).split_whitespace().any(|t| t == pid.to_string())
+    }
+
+    /// The safety property of #578: at the cap `lease-run` kills everything its
+    /// command started, not just the command. If a grandchild (cargo's rustc) lived
+    /// on, the place would free while it still compiled. Here the command is a
+    /// PowerShell that starts a long `ping` and waits on it; both are named by pid
+    /// and neither may be alive once `lease-run` returns.
+    #[test]
+    fn lease_run_at_the_cap_leaves_no_process_of_the_tree_alive() {
+        let w = World::new("treekill");
+        w.set(true, 1);
+        let s = w.settings.borrow().clone();
+        w.ok("build_lease_add", json!({"agent": "a", "worktree_path": "x", "command": "y", "estimate_min": 60, "cold": false}));
+        set_meta(&w, "max_hold_warm_min", "0.15"); // nine seconds
+        let pids = w.root.join("pids.txt");
+        let script = format!(
+            "$p = Start-Process ping -ArgumentList '-n','60','127.0.0.1' -PassThru -WindowStyle Hidden; \
+             Set-Content -Path '{}' -Value ([string]$PID + ' ' + [string]$p.Id); Wait-Process -Id $p.Id",
+            pids.display()
+        );
+        let cmd = vec!["-NoProfile".to_string(), "-Command".to_string(), script];
+        let code = run_with_lease(&s, "a", "powershell", &cmd, std::time::Duration::from_millis(50)).unwrap();
+        assert_eq!(code, LEASE_CAP_EXIT);
+        let text = std::fs::read_to_string(&pids).expect("the command started its grandchild before the cap (PowerShell was slow?)");
+        let ids: Vec<u32> = text.split_whitespace().map(|n| n.parse().unwrap()).collect();
+        assert_eq!(ids.len(), 2, "{text}");
+        // A kill is asynchronous on a busy machine: give it a moment.
+        for _ in 0..30 {
+            if !ids.iter().any(|p| pid_alive(*p)) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        for (what, pid) in [("the command (powershell)", ids[0]), ("its grandchild (ping)", ids[1])] {
+            assert!(!pid_alive(pid), "{what} is still running after lease-run stopped at the cap (pid {pid})");
+        }
+    }
+
+    /// A `lease-run` that is killed hard leaves its run row unended. The skip
+    /// covers only the cap: the 15-minute no-check-in lapse still frees the place,
+    /// so a dead `lease-run` cannot hold one for ever.
+    #[test]
+    fn an_unended_run_row_does_not_stop_the_silence_lapse() {
+        let w = World::new("orphanrun");
+        w.set(true, 1);
+        let a = lease_id(&w.ok("build_lease_add", json!({"agent": "a", "worktree_path": "x", "command": "y", "estimate_min": 120, "cold": false})));
+        let b = lease_id(&w.ok("build_lease_add", json!({"agent": "b", "worktree_path": "x", "command": "y", "estimate_min": 120, "cold": false})));
+        store(&w)
+            .execute("INSERT INTO lease_runs(lease_id, command, started_at) VALUES (?1, 'cargo test', ?2)", params![a, now()])
+            .unwrap();
+        // a's lease-run is gone: no check-in from a. b keeps checking in (waiting).
+        for _ in 0..3 {
+            advance_clock(4 * 60);
+            w.call("build_lease_list", json!({"agent": "b"}));
+        }
+        assert_eq!(lease_state(&w, a), "holding", "12 min of silence: still inside the limit");
+        advance_clock(4 * 60);
+        w.call("build_lease_list", json!({"agent": "b"}));
+        assert_eq!(lease_state(&w, a), "expired", "16 min of silence frees it, run row or not");
+        assert_eq!(lease_state(&w, b), "holding", "and the waiter takes the place");
+        let status = w.ok("status_list", json!({}));
+        assert!(!status.contains("hold cap"), "it was the silence limit, not the cap: {status}");
+    }
+
     /// `lease_step` is one turn of waiting in line from the command line: it
     /// checks the agent in, so waiting a long time keeps the place.
     #[test]
     fn waiting_from_the_command_line_checks_in_and_reports_when_the_lease_holds() {
         let w = World::new("leasestep");
+        set_meta(&w, "max_hold_cold_min", "240"); // about check-ins over 40 minutes, not the hold cap
         let lease = |agent: &str, est: i64| {
             w.ok("build_lease_add", json!({"agent": agent, "worktree_path": "C:/wt/x", "command": "cargo test -j 2", "estimate_min": est}))
         };

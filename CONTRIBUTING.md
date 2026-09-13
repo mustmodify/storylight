@@ -275,7 +275,23 @@ count. A foreground build cannot make a dev-tool call until it ends, so
 --agent <you> -- cargo test -j 2 ...` runs it, checks you in every minute while
 it runs, and exits with its exit code (it refuses to run unless your lease is
 holding). A dead session's place then frees 15 minutes after its process is
-gone. To wait in line without polling by hand, run `storylight-dev-mcp
+gone.
+**No lease holds longer than its cap** (JW, 2026-09-12: "do set a time limit
+on leases"), counted from when it started holding, however often it is renewed
+or checked in: **20 min warm, 40 min cold** (a lease that doesn't say counts as
+cold). The numbers are the dev store's `max_hold_warm_min` and
+`max_hold_cold_min`, shown in the `<dev>` tab. At **75% of the cap**,
+`lease-run` warns on stderr (a cold run is told to seed the worktree first,
+section 1: a seeded first build is about 10 min). **At the cap `lease-run` stops
+its own command**, with the rustc and linker processes under it (cargo's
+incremental output survives, so the re-run resumes), releases the lease, prints
+"lease cap reached after N min: re-queue, or split the command" and exits
+**124**. Re-queue with a new lease, or split the command (build, then test).
+`lease-run` also keeps each run's command line and wall time in the store, so
+the caps are tuned on measured builds. A lease held **without** `lease-run`
+(only `build_lease_add`) has nothing to stop: its renewal is refused at the cap,
+the place frees, `build_lease_list` marks it "over cap", and the status feed
+names the holder. So run builds through `lease-run`. To wait in line without polling by hand, run `storylight-dev-mcp
 lease-wait --agent <you>` in the background: it checks you in every minute and
 exits when the lease holds. A background poll of the sqlite file does not check
 you in. `expired`, `timed_out` and `released` are
@@ -374,7 +390,8 @@ The protocol, agreed by the three sessions of 2026-08-23 and kept since:
      Name='rustc.exe'"` lists each one's `CommandLine` and `ParentProcessId`;
      follow the parents up until you reach rust-analyzer or a shell. Say whose claim you replace:
      `TAKING CARGO SLOT (<session>'s <time> claim lapsed)`.
-   - A build that is running is never interrupted, claim or no claim.
+   - Another session's running build is never interrupted, claim or no claim;
+     your own `lease-run` stops your build at the lease's hold cap (section 1).
    - **The slot is a queue.** Before taking it, read the board back to the
      last `CARGO SLOT FREE`, not just its last few lines: a `QUEUED` posted
      there goes first, and a `FREE -> @<session>` hands the slot to that

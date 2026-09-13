@@ -367,7 +367,9 @@ tab's read; saving Settings also writes the builds-at-once and worktree-folder
 settings into the store, where the program reads them.
 
 Its tables: `todos`, `sections` (a note per todo section), `claims` (they
-give each todo its status), `status` updates, `leases` (build leases),
+give each todo its status), `status` updates, `leases` (build leases; none holds past its 20 min warm or
+40 min cold cap, the tab shows them) and `lease_runs` (the command line and wall
+time of each `lease-run`; #578),
 `schema_claims`, `questions` (JW's open questions and his answers; #569),
 `commands` and `stamps` (command timing, written by the app
 in dev mode: one row per request and one per log event, stamped in unix seconds
