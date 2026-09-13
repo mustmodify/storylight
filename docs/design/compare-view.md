@@ -1,6 +1,6 @@
 # Winnow: choosing the best frames of a stack side by side
 
-**Status:** v0.9 draft (2026-09-12; answered: all frames side by side (124), pages of 8 and a second pass over the picks, a toggle remembered per stack (125), the name **Winnow** with `/winnow` and `/survey` as an alias (128); open: 126 pass 2, 127 the key; stacks are near-duplicates, JW, so the matching point is a small registration), planner. JW's
+**Status: DRAFT, NOT READY TO BUILD (JW items 126 and 127 open).** v0.9 (2026-09-12; answered: all frames side by side (124), pages of 8 and a second pass over the picks, a toggle remembered per stack (125), the name **Winnow** with `/winnow` and `/survey` as an alias (128); open: 126 pass 2, 127 the key; stacks are near-duplicates, JW, so the matching point is a small registration), planner. JW's
 requirement, open questions in §6 (asked one at a time). Not ready to build
 until they are answered.
 
