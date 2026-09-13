@@ -737,6 +737,8 @@ pub async fn library_scan_progress(
             let want = m.payload.get("paused").and_then(|v| v.as_bool()).unwrap_or(false);
             // Edge-triggered: announce the transition only when it actually
             // changes, so a repeated pause doesn't spam scan/paused.
+            // The queue keeps this collection's fingerprints back, or lets them go on.
+            crate::work::hold_collection(mpath, want);
             if paused.swap(want, Relaxed) != want {
                 crate::bus_bridge::publish(
                     if want { "scan/paused" } else { "scan/resumed" },
@@ -825,17 +827,39 @@ pub async fn library_scan_progress(
     let counter2 = counter.clone();
     let buf2 = buf.clone();
     let scan_params = params.clone();
-    let paused_scan = paused.clone();
+    // The scan is a job per frame on the work queue (#45 Phase C): the fingerprints
+    // stream into `buf` (the ticker above clusters them for the partial piles), and
+    // this waits for the last one. The final clustering is `scan_collection_into`'s
+    // own last step.
+    let known = cat.0.clone();
     let scanned = tauri::async_runtime::spawn_blocking(move || {
-        lib::scan_collection_into(&scan_path, scan_params, &counter2, &buf2, &piled, &paused_scan)
+        if !std::path::Path::new(&scan_path).is_dir() {
+            anyhow::bail!("collection folder is missing: {scan_path}");
+        }
+        // In the order the photos were shot (#225), by the capture times the catalog
+        // already holds: the first partial piles then hold the first frames.
+        let stored: std::collections::HashMap<String, i64> =
+            known.images_of(&scan_path).unwrap_or_default().into_iter().filter_map(|i| i.captured_at.map(|t| (i.path, t))).collect();
+        let files = crate::work::capture_order(lib::scan_files(&scan_path, &piled), &stored);
+        Ok((scan_path, files))
     })
-    .await;
+    .await
+    .map_err(err)
+    .and_then(|r: anyhow::Result<(String, Vec<PathBuf>)>| r.map_err(err));
+    let scanned = match scanned {
+        Ok((scan_path, files)) => {
+            let rx = crate::work::start_scan(&scan_path, &files, buf2.clone(), counter2.clone(), task);
+            let _ = rx.await;
+            Ok(buf2.cluster(&scan_path, &scan_params))
+        }
+        Err(e) => Err(e),
+    };
     done.store(true, Relaxed);
     // The scan is over; `_pause_sub` unsubscribes when this fn returns (RAII) —
     // no mailbox to retire.
     let fingerprint_ms = t0.elapsed().as_secs_f64() * 1000.0;
 
-    let groupings = match scanned.map_err(err).and_then(|r| r.map_err(err)) {
+    let groupings = match scanned {
         Ok(g) => g,
         Err(e) => {
             active.fail(&e);

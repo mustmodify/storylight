@@ -2,7 +2,8 @@
 //! #45 Phase B, slices B2-B3). The library owns the queue and the workers
 //! (`storylight_library::work`); this module owns what a job does here: the
 //! chores on the queue (the quality pass, the image-stats pass and the post-import
-//! analysis), and the screen's attention that decides which photos go first.
+//! analysis), the grouping scan's fingerprints, and the screen's attention that
+//! decides which photos go first.
 //!
 //! One measurement per photo serves every pass that wants it: a pass is a `Run`
 //! registered for its collection, each job's measurement is handed to every run
@@ -47,7 +48,6 @@ static RUNTIME: OnceLock<Runtime> = OnceLock::new();
 fn runtime() -> &'static Runtime {
     RUNTIME.get_or_init(|| {
         let queue = WorkQueue::new();
-        lib::hold_while_scanning(&queue);
         let workers = Workers::start(&queue, lib::work::default_workers(), run);
         apply_band(&queue, tasks::band_for(tasks::Resource::IndexCpu));
         let q = queue.clone();
@@ -184,7 +184,28 @@ trait Run: Send + Sync {
     fn record(&self, photo: &str, m: &lib::Measured, env: &Env) -> (bool, bool);
     /// The pass is over (called once): store, announce, start what follows.
     fn complete(&self, env: &Env);
+    /// Where its jobs sit in a lane, before the photo's place in the pass: the
+    /// grouping scan goes ahead of every chore of its collection.
+    fn order_base(&self) -> u64 {
+        CHORE_ORDER
+    }
+    /// Whether it is a grouping scan: fed fingerprints, not measurements.
+    fn wants_fingerprint(&self) -> bool {
+        false
+    }
+    /// Take `photo`'s fingerprint (a scan): whether it was taken, whether the scan is over.
+    fn record_fingerprint(&self, _photo: &str, _item: &Option<(lib::Frame, lib::Signature)>) -> (bool, bool) {
+        (false, false)
+    }
+    /// A second pass of this kind and collection joins the one running (the
+    /// chores), or runs beside it (each scan returns its own groupings).
+    fn joins_the_running_one(&self) -> bool {
+        true
+    }
 }
+
+/// Jobs of the chores sort after every scan job of the lane: grouping first.
+const CHORE_ORDER: u64 = 1 << 32;
 
 /// What every pass keeps: its task, the photos still to come, and the clock.
 struct Body {
@@ -256,8 +277,10 @@ fn launch(queue: &WorkQueue, run: Arc<dyn Run>, files: &[PathBuf]) -> u64 {
     let key = canon(run.collection());
     {
         let mut all = registry();
-        if let Some(other) = all.iter().find(|r| r.kind() == run.kind() && canon(r.collection()) == key) {
-            return other.task(); // that pass is the one
+        if run.joins_the_running_one() {
+            if let Some(other) = all.iter().find(|r| r.kind() == run.kind() && canon(r.collection()) == key) {
+                return other.task(); // that pass is the one
+            }
         }
         all.push(run.clone());
     }
@@ -266,11 +289,15 @@ fn launch(queue: &WorkQueue, run: Arc<dyn Run>, files: &[PathBuf]) -> u64 {
         finish(&run, &Env::real());
         return run.task();
     }
-    let want = Want { sharp: true, stats: true, blown: true, subjects: true, ..Default::default() };
+    let want = if run.wants_fingerprint() {
+        Want { signature: true, ..Default::default() }
+    } else {
+        Want { sharp: true, stats: true, blown: true, subjects: true, ..Default::default() }
+    };
     let base = run.lane();
     for (i, p) in files.iter().enumerate() {
         let photo = p.to_string_lossy().into_owned();
-        let (lane, order) = rank(&photo, run.collection(), base, i as u64);
+        let (lane, order) = rank(&photo, run.collection(), base, run.order_base() + i as u64);
         queue.push(Job { lane, photo, collection: run.collection().to_string(), want, order });
     }
     run.task()
@@ -563,6 +590,8 @@ struct Env {
     publish: Box<dyn Fn(&str, serde_json::Value) + Send + Sync>,
     /// Counts the clipped photosites of a raw (the raw check's frame job).
     raw_clip: Box<dyn Fn(&Path) -> Option<lib::RawClip> + Send + Sync>,
+    /// Fingerprints a frame (a grouping scan's job).
+    fingerprint: Box<dyn Fn(&Path) -> Option<(lib::Frame, lib::Signature)> + Send + Sync>,
 }
 
 impl Env {
@@ -574,6 +603,7 @@ impl Env {
             measure: Box::new(|path| std::panic::catch_unwind(|| lib::measure_frame(path)).unwrap_or_default()),
             publish: Box::new(crate::bus_bridge::publish),
             raw_clip: Box::new(|path| std::panic::catch_unwind(|| lib::raw_clip_job(path)).unwrap_or(None)),
+            fingerprint: Box::new(lib::fingerprint_frame),
         }
     }
 }
@@ -612,19 +642,26 @@ fn raw_clip_on(queue: &WorkQueue, collection: &str, path: &Path) -> Option<lib::
 }
 
 /// Measure the job's photo once and hand the measurement to every pass of its
-/// collection that still wants it; count its raw if the raw check asked.
+/// collection that still wants it; fingerprint it once for the grouping scans;
+/// count its raw if the raw check asked.
 fn step(job: &Job, env: &Env) {
     let wants_measure = job.want.sharp || job.want.stats || job.want.blown || job.want.subjects;
     let key = canon(&job.collection);
-    let runs: Vec<Arc<dyn Run>> =
-        if wants_measure { registry().iter().filter(|r| canon(r.collection()) == key).cloned().collect() } else { Vec::new() };
-    if runs.is_empty() && !job.want.raw_blown {
+    let runs: Vec<Arc<dyn Run>> = if wants_measure || job.want.signature {
+        registry().iter().filter(|r| canon(r.collection()) == key).cloned().collect()
+    } else {
+        Vec::new()
+    };
+    let (scans, chores): (Vec<_>, Vec<_>) = runs.into_iter().partition(|r| r.wants_fingerprint());
+    let scans = if job.want.signature { scans } else { Vec::new() };
+    let chores = if wants_measure { chores } else { Vec::new() };
+    if scans.is_empty() && chores.is_empty() && !job.want.raw_blown {
         return;
     }
     // The user is waiting for an Action or Open job: the health trickle holds
     // back background work, not that (principle 3).
     if job.lane > Lane::Open {
-        (env.throttle)(runs.first().map_or(0, |r| r.task()));
+        (env.throttle)(scans.first().or(chores.first()).map_or(0, |r| r.task()));
     }
     if job.want.raw_blown {
         let clip = (env.raw_clip)(Path::new(&job.photo));
@@ -636,16 +673,156 @@ fn step(job: &Job, env: &Env) {
             let _ = tx.send(clip);
         }
     }
-    if runs.is_empty() {
+    if !scans.is_empty() {
+        let item = (env.fingerprint)(Path::new(&job.photo));
+        for run in scans {
+            let (taken, over) = run.record_fingerprint(&job.photo, &item);
+            if taken && over {
+                finish(&run, env);
+            }
+        }
+    }
+    if chores.is_empty() {
         return;
     }
     let m = (env.measure)(Path::new(&job.photo));
-    for run in runs {
+    for run in chores {
         let (taken, over) = run.record(&job.photo, &m, env);
         if taken && over {
             finish(&run, env);
         }
     }
+}
+
+// ---- the grouping scan
+
+/// One grouping scan of a collection: a fingerprint job per file, each result
+/// pushed into the scan's buffer as it arrives (the ticker clusters that for the
+/// partial piles); `done` fires when the last file is in, and the command clusters
+/// the lot with its own parameters. Each call of the command is its own scan, so
+/// two for one collection run beside each other, and the queue joins their jobs,
+/// one fingerprint a photo.
+struct ScanRun {
+    collection: String,
+    task: u64,
+    todo: Mutex<HashSet<String>>,
+    buf: Arc<lib::ScanBuffer>,
+    /// Frames fingerprinted so far, which the ticker reports.
+    progress: Arc<std::sync::atomic::AtomicUsize>,
+    done: Mutex<Option<tokio::sync::oneshot::Sender<()>>>,
+}
+
+impl Run for ScanRun {
+    fn kind(&self) -> &'static str {
+        "grouping"
+    }
+    fn collection(&self) -> &str {
+        &self.collection
+    }
+    fn task(&self) -> u64 {
+        self.task
+    }
+    fn lane(&self) -> Lane {
+        Lane::Collection
+    }
+    fn order_base(&self) -> u64 {
+        0
+    }
+    fn wants_fingerprint(&self) -> bool {
+        true
+    }
+    fn joins_the_running_one(&self) -> bool {
+        false
+    }
+    fn record(&self, _photo: &str, _m: &lib::Measured, _env: &Env) -> (bool, bool) {
+        (false, false)
+    }
+    fn record_fingerprint(&self, photo: &str, item: &Option<(lib::Frame, lib::Signature)>) -> (bool, bool) {
+        let (was, over) = {
+            let mut todo = lock(&self.todo);
+            let was = todo.remove(photo);
+            (was, todo.is_empty())
+        };
+        if !was {
+            return (false, false);
+        }
+        if let Some(item) = item {
+            self.buf.push(item.clone());
+            self.progress.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
+        (true, over)
+    }
+    fn complete(&self, _env: &Env) {
+        if let Some(tx) = lock(&self.done).take() {
+            let _ = tx.send(());
+        }
+    }
+}
+
+/// Queue the fingerprints of `files` for a grouping scan of `collection` and say
+/// when the last is in. The scan's task is `task` (the command registers it and its
+/// ticker reports progress; `progress` counts the frames fingerprinted).
+pub fn start_scan(
+    collection: &str,
+    files: &[PathBuf],
+    buf: Arc<lib::ScanBuffer>,
+    progress: Arc<std::sync::atomic::AtomicUsize>,
+    task: u64,
+) -> tokio::sync::oneshot::Receiver<()> {
+    begin_scan(&runtime().queue, collection, files, buf, progress, task)
+}
+
+fn begin_scan(
+    queue: &WorkQueue,
+    collection: &str,
+    files: &[PathBuf],
+    buf: Arc<lib::ScanBuffer>,
+    progress: Arc<std::sync::atomic::AtomicUsize>,
+    task: u64,
+) -> tokio::sync::oneshot::Receiver<()> {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    // The user has just opened this collection: it is the one being looked at, even
+    // if the screen's own message has not arrived yet (it follows the first render),
+    // so a scan of it never sits behind the chores of the collection they left.
+    {
+        let mut focus = lock(&FOCUS);
+        let f = focus.get_or_insert_with(Focus::default);
+        f.collection = Some(canon(collection));
+    }
+    queue.reprioritise(|j| rank(&j.photo, &j.collection, base_lane(&j.collection), j.order));
+    let run = Arc::new(ScanRun {
+        collection: collection.to_string(),
+        task,
+        todo: Mutex::new(files.iter().map(|p| p.to_string_lossy().into_owned()).collect()),
+        buf,
+        progress,
+        done: Mutex::new(Some(tx)),
+    });
+    launch(queue, run, files);
+    rx
+}
+
+/// `files` in the order the user shot them (#225): by the capture time the catalog
+/// already holds for a photo (`stored`, by canonical path), else the file's own
+/// time, then by name. The scan queues them in this order, so the first partial
+/// piles hold the first frames, not whichever finished first.
+pub fn capture_order(mut files: Vec<PathBuf>, stored: &std::collections::HashMap<String, i64>) -> Vec<PathBuf> {
+    let key = |p: &PathBuf| -> (i64, String) {
+        let epoch = stored.get(&canon(&p.to_string_lossy())).copied().or_else(|| {
+            let m = std::fs::metadata(p).ok()?.modified().ok()?;
+            Some(m.duration_since(std::time::UNIX_EPOCH).ok()?.as_secs() as i64)
+        });
+        (epoch.unwrap_or(i64::MAX), p.file_name().map(|n| n.to_string_lossy().to_ascii_lowercase()).unwrap_or_default())
+    };
+    files.sort_by_cached_key(key);
+    files
+}
+
+/// A user action in `collection` asked its scan to stand aside (`control/pause`),
+/// or to go on: its queued fingerprints are kept back, in place, and no worker
+/// sleeps for it.
+pub fn hold_collection(collection: &str, held: bool) {
+    runtime().queue.set_collection_hold(collection, held);
 }
 
 #[cfg(test)]
@@ -741,6 +918,7 @@ mod tests {
             }),
             publish: Box::new(move |_, v| published.lock().unwrap().push(v)),
             raw_clip: Box::new(|_| None),
+            fingerprint: Box::new(|_| None),
         }
     }
 
@@ -994,5 +1172,123 @@ mod tests {
             let between = w[1].0.duration_since(w[0].1);
             assert!(between >= gap, "a batch started {between:?} after the last ended, less than the {gap:?} gap");
         }
+    }
+
+    /// A fingerprint as a scan would get one, for a file named `name`.
+    fn frame_of(path: &Path) -> Option<(lib::Frame, lib::Signature)> {
+        let filename = path.file_name()?.to_string_lossy().into_owned();
+        let frame = lib::Frame {
+            path: path.to_string_lossy().into_owned(),
+            filename,
+            captured: "2026-10-26 06:00:00".into(),
+            epoch: 0,
+            mtime: 0,
+            size: 1,
+            phash: "0".into(),
+            raw: false,
+            ev: None,
+            unreadable: false,
+        };
+        Some((frame, lib::Signature::default()))
+    }
+
+    /// #45 Phase C: a grouping scan through the real queue and workers: every
+    /// fingerprint streams into the scan's buffer, progress counts them, and the
+    /// scan says when the last is in (the command then clusters the lot).
+    #[test]
+    fn a_scan_through_the_real_queue_streams_its_fingerprints_and_says_when_it_is_done() {
+        let dir = folder("scan", &["s1.jpg", "s2.jpg", "s3.jpg", "s4.jpg", "s5.jpg"]);
+        let (published, measured) = (Published::default(), Arc::new(AtomicUsize::new(0)));
+        let mut env = stub_env(&published, &measured);
+        env.fingerprint = Box::new(frame_of);
+        let (q, env) = (WorkQueue::new(), Arc::new(env));
+        let buf = Arc::new(lib::ScanBuffer::default());
+        let progress = Arc::new(AtomicUsize::new(0));
+        let files = lib::scan_files(&dir, &HashSet::new());
+        assert_eq!(files.len(), 5);
+        let rx = begin_scan(&q, &dir, &files, buf.clone(), progress.clone(), 9_000_001);
+        let workers = Workers::start(&q, 2, {
+            let env = env.clone();
+            move |j| step(&j, &env)
+        });
+        rx.blocking_recv().expect("the scan says it is done");
+        workers.stop();
+        assert_eq!((buf.len(), progress.load(SeqCst)), (5, 5));
+        assert_eq!(measured.load(SeqCst), 0, "a scan measures nothing");
+        assert!(registry().iter().all(|r| canon(r.collection()) != canon(&dir)), "the scan left the registry");
+        set_focus(&json!({ "screen": "home" }));
+    }
+
+    /// #45 Phase C (review): a scan's jobs go ahead of any chore of its collection,
+    /// so a quality pass queued mid-scan does not start before the grouping reply.
+    /// A frame both want is one job, at the scan's place; the chore-only ones follow.
+    #[test]
+    fn a_scan_is_served_before_the_chores_of_its_collection() {
+        let _own = lock(&FOCUS_TEST);
+        let dir = folder("scan-first", &["a.jpg", "b.jpg", "c.jpg", "d.jpg", "e.jpg"]);
+        let q = WorkQueue::new();
+        set_focus(&json!({ "screen": "home" }));
+        begin_quality(&q, &dir, Vec::new(), Box::new(|| {})); // the chores first, as if asked mid-scan
+        let files: Vec<PathBuf> = ["c.jpg", "d.jpg", "e.jpg"].iter().map(|n| Path::new(&dir).join(n)).collect(); // the scan handles the last three (a and b are already grouped)
+        let _rx = begin_scan(&q, &dir, &files, Arc::new(lib::ScanBuffer::default()), Arc::new(AtomicUsize::new(0)), 9_000_002);
+        let order: Vec<(String, bool)> = std::iter::from_fn(|| q.try_pop_up_to(Lane::Background))
+            .map(|j| (Path::new(&j.photo).file_name().unwrap().to_string_lossy().into_owned(), j.want.signature))
+            .collect();
+        let names: Vec<&str> = order.iter().map(|o| o.0.as_str()).collect();
+        assert_eq!(names, ["c.jpg", "d.jpg", "e.jpg", "a.jpg", "b.jpg"], "the scan's frames first, then the chore-only ones: {order:?}");
+        assert!(order[..3].iter().all(|o| o.1) && order[3..].iter().all(|o| !o.1), "the scan's frames carry the fingerprint want: {order:?}");
+        set_focus(&json!({ "screen": "home" }));
+        registry().retain(|r| canon(r.collection()) != canon(&dir));
+    }
+
+    /// #225 (backend): the scan's files go in the order the photos were taken: the
+    /// stored capture time first, the file's own time for the rest, then the name.
+    #[test]
+    fn capture_order_sorts_by_the_stored_time_then_the_files_own_then_the_name() {
+        let dir = folder("order", &["z1.jpg", "y2.jpg", "x3.jpg", "b.jpg", "a.jpg"]);
+        let path = |n: &str| Path::new(&dir).join(n);
+        let mut stored = HashMap::new();
+        for (n, t) in [("z1.jpg", 300), ("y2.jpg", 100), ("x3.jpg", 200)] {
+            stored.insert(canon(&path(n).to_string_lossy()), t);
+        }
+        let sorted = capture_order(["a.jpg", "b.jpg", "x3.jpg", "y2.jpg", "z1.jpg"].iter().map(|n| path(n)).collect(), &stored);
+        let names: Vec<String> = sorted.iter().map(|p| p.file_name().unwrap().to_string_lossy().into_owned()).collect();
+        assert_eq!(names, ["y2.jpg", "x3.jpg", "z1.jpg", "a.jpg", "b.jpg"], "known times first (shot order), then by file time and name");
+    }
+
+    /// #225 (backend): after the first few fingerprints of a scan the partial holds the
+    /// first frames of the shoot (the queue serves the jobs in capture order; a pool
+    /// that finishes out of order had 2-3 of the first 10).
+    #[test]
+    fn the_first_partial_of_a_scan_holds_the_first_frames() {
+        let names: Vec<String> = (0..12).map(|i| format!("p{i:02}.jpg")).collect();
+        let dir = folder("first-partial", &names.iter().map(String::as_str).collect::<Vec<_>>());
+        let (published, measured) = (Published::default(), Arc::new(AtomicUsize::new(0)));
+        let mut env = stub_env(&published, &measured);
+        // A fingerprint takes a moment, and the later frames are the quicker ones, so a
+        // pool that took them all at once would finish them out of order.
+        env.fingerprint = Box::new(|p| {
+            let i: u64 = p.file_stem().unwrap().to_string_lossy()[1..].parse().unwrap();
+            std::thread::sleep(Duration::from_millis(40 - i.min(11) * 3));
+            frame_of(p)
+        });
+        let (q, env) = (WorkQueue::new(), Arc::new(env));
+        let buf = Arc::new(lib::ScanBuffer::default());
+        // Handed over in reverse, as a directory listing could be; capture order puts them right.
+        let mut files = lib::scan_files(&dir, &HashSet::new());
+        files.reverse();
+        let files = capture_order(files, &HashMap::new());
+        let rx = begin_scan(&q, &dir, &files, buf.clone(), Arc::new(AtomicUsize::new(0)), 9_000_003);
+        let workers = Workers::start(&q, 3, {
+            let env = env.clone();
+            move |j| step(&j, &env)
+        });
+        eventually("four fingerprints", || buf.len() >= 4);
+        let first: Vec<String> = buf.cluster(&dir, &lib::GroupingParams::default()).into_iter().flat_map(|g| g.frames).map(|f| f.filename).collect();
+        assert!(first.len() >= 4, "{first:?}");
+        assert!(first.iter().all(|n| names[..7].contains(n)), "the first partial holds the first frames of the shoot: {first:?}");
+        rx.blocking_recv().unwrap();
+        workers.stop();
+        set_focus(&json!({ "screen": "home" }));
     }
 }
