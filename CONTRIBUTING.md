@@ -259,8 +259,10 @@ are in @docs/app.md "Developer mode".
 The build lease replaces the cargo slot below for sessions that use it. It is
 advisory (the app runs no builds) and works like the slot: `max concurrent
 builds` (a setting, default 1, at most 3) leases hold at once; the rest wait
-first come, first served, and start holding by themselves when a place frees
-up, so poll `build_lease_list {agent: <you>}` and build only once yours
+first come, first served (one exception: a cold lease at the head, blocked
+only because a cold one already holds, does not hold up a **warm** lease behind
+it, which takes the free place; a freed place goes to the cold head first), and
+start holding by themselves when a place frees up, so poll `build_lease_list {agent: <you>}` and build only once yours
 says `holding`. A holding lease lapses at its estimate, or **15 minutes after
 your last check-in** if that comes first (`expired`); renew it with a new
 `estimate_min` before every cargo command. A waiting lease whose agent hasn't

@@ -1582,28 +1582,40 @@ fn promote(conn: &Connection, max: u32, at: i64) -> Result<(), String> {
         if holding >= max as i64 {
             return Ok(());
         }
+        // The live waiters, in order: first come, first served.
+        let waiting = "SELECT id, estimate_min, cold FROM leases
+                 WHERE state='waiting' AND created_at <= ?1 AND COALESCE(seen_at, created_at) + ?2 > ?1";
+        let row = |r: &rusqlite::Row| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?, r.get::<_, i64>(2)? != 0));
         let next: Option<(i64, i64, bool)> = conn
-            .query_row(
-                "SELECT id, estimate_min, cold FROM leases
-                 WHERE state='waiting' AND created_at <= ?1 AND COALESCE(seen_at, created_at) + ?2 > ?1
-                 ORDER BY id LIMIT 1",
-                params![at, WAIT_TIMEOUT_SECS],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get::<_, i64>(2)? != 0)),
-            )
+            .query_row(&format!("{waiting} ORDER BY id LIMIT 1"), params![at, WAIT_TIMEOUT_SECS], row)
             .optional()
             .map_err(|e| e.to_string())?;
-        let Some((id, est, cold)) = next else { return Ok(()) };
+        let Some(mut head) = next else { return Ok(()) };
         // A cold build uses every core; two of them only compete (measured:
         // docs/design/landing-flow.md). A cold lease waits while a cold one holds.
-        // Strictly first come, first served: it does not let a warm one behind it pass.
-        if cold {
+        // The head goes first whenever it fits. When it is blocked only by that
+        // rule, the free place is not left empty: the first WARM waiter behind it
+        // takes it (#581; a cold one behind it is blocked by the same rule). The
+        // head is checked again every time a place frees, so a freed cold place
+        // goes to the cold head before any warm waiter.
+        if head.2 {
             let cold_holder: i64 = conn
                 .query_row("SELECT COUNT(*) FROM leases WHERE state='holding' AND cold=1", [], |r| r.get(0))
                 .map_err(|e| e.to_string())?;
             if cold_holder > 0 {
-                return Ok(());
+                let warm: Option<(i64, i64, bool)> = conn
+                    .query_row(
+                        &format!("{waiting} AND cold=0 ORDER BY id LIMIT 1"),
+                        params![at, WAIT_TIMEOUT_SECS],
+                        row,
+                    )
+                    .optional()
+                    .map_err(|e| e.to_string())?;
+                let Some(w) = warm else { return Ok(()) };
+                head = w;
             }
         }
+        let (id, est, _) = head;
         // Conditional on a free place, checked in the same statement, so the
         // count above can never be acted on stale.
         let promoted = conn
@@ -2617,6 +2629,35 @@ mod tests {
         assert_eq!(lease_state(&w, e), "holding");
         let f = lease_id(&lease("f", 10));
         assert_eq!(lease_state(&w, f), "waiting", "never more than 3 hold");
+    }
+
+    /// #581: a cold head blocked only by the two-cold rule does not stop a warm
+    /// lease behind it from taking the free place; the head still goes first
+    /// whenever it fits, and a cold lease never passes a blocked cold head.
+    #[test]
+    fn a_warm_lease_passes_a_cold_head_blocked_only_by_the_two_cold_rule() {
+        let w = World::new("warmpass");
+        w.set(true, 2);
+        let add = |agent: &str, cold: bool| {
+            lease_id(&w.ok("build_lease_add", json!({"agent": agent, "worktree_path": "C:/wt/x", "command": "cargo build", "estimate_min": 30, "cold": cold})))
+        };
+        let a = add("a", true);
+        let b = add("b", true);
+        let c = add("c", false);
+        let d = add("d", true);
+        assert_eq!(lease_state(&w, a), "holding");
+        assert_eq!(lease_state(&w, b), "waiting", "cold, and a cold one holds");
+        assert_eq!(lease_state(&w, c), "holding", "(a) warm, behind the blocked cold head: takes the free place");
+        assert_eq!(lease_state(&w, d), "waiting", "(c) cold, behind a blocked cold head: never passes it");
+
+        // (b) the cold holder goes while the bypassing warm one still holds: the
+        // cold head takes that place before a second warm one that arrived meanwhile.
+        let e = add("e", false);
+        assert_eq!(lease_state(&w, e), "waiting", "both places are held");
+        w.ok("build_lease_set", json!({"id": a, "agent": "a", "state": "released"}));
+        assert_eq!(lease_state(&w, b), "holding", "the cold head is admitted next");
+        assert_eq!(lease_state(&w, e), "waiting", "ahead of the warm one that arrived later");
+        assert_eq!(lease_state(&w, d), "waiting");
     }
 
     /// Two builds that both use every core only compete. With two places, a cold
