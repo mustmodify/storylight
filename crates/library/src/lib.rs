@@ -2199,6 +2199,13 @@ pub fn stored_record_probe(path: &str) -> Option<(Option<subjects::Subjects>, Op
     Some((m.subjects, m.sharp, m.blown, issues, rank))
 }
 
+/// For tests outside this crate: a measurement holding `stats`, as a pass that
+/// measured the frame would hand over. Not used by the app.
+#[doc(hidden)]
+pub fn measured_with_stats_probe(stats: ImageStats) -> Measured {
+    Measured { stats: Some(stats), ..Measured::default() }
+}
+
 /// For the `queue_bench` example: measure one frame as the quality pass does
 /// (sharpness, tone, blown area; no detectors), storing the record. Not used by
 /// the app.
