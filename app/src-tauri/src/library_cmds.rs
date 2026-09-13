@@ -1984,8 +1984,12 @@ pub fn library_recycle_file(
         return Err(format!("Not a file: {path}"));
     }
     recycle(p).map_err(|e| format!("Could not recycle {path}: {e}"))?;
-    // Drop our note about it; if the file ever comes back it gets re-probed.
-    let _ = cat.0.set_decode_error(&path, "");
+    // The file is gone: out of its pile and its collection, with its decode note
+    // (if it ever comes back it is re-probed). The recycle is done, so a catalog
+    // error here is logged, not returned (#314).
+    if let Err(e) = cat.0.photo_forget(&path) {
+        applog::warn("proc", &format!("recycled {path} but could not drop it from the catalog: {e}"));
+    }
     applog::ui_line("info", &format!("recycled undecodable file: {path}"));
     crate::bus_bridge::publish("file/recycled", serde_json::json!({ "path": path }));
     Ok(())

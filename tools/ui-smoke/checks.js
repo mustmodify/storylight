@@ -1311,6 +1311,38 @@
     }
   });
 
+  // --- #316: after a drag-out the drawer is the pile that is left -------------
+  section("a rank repaint after a frame was dragged out does not bring it back", () => {
+    const body = document.getElementById("library-body");
+    const saved = { html: body.innerHTML, coll: openCollection, groupings, flagMap, qualityScores };
+    try {
+      const mk = (key, names) => ({ key, uuid: `u-${key}`, count: names.length, seed: 1, frames: names.map((n) => ({ filename: `${n}.cr3`, path: `E:/x/${n}.cr3` })) });
+      openCollection = { path: "E:/x", name: "x" };
+      flagMap = {};
+      qualityScores = {};
+      groupings = [mk("k1", ["a", "b", "c"]), mk("k2", ["d", "e"])];
+      body.innerHTML = `<div class="groupings">${groupings.map(groupingCardHtml).join("")}</div>`;
+      tagGroupingFrames();
+      expandStack(groupings[0], null);
+      const shown = () => [...document.querySelectorAll(".stack-loupe figure[data-file]")].map((f) => f.dataset.file).join(",");
+      ok("the drawer opens with the whole pile", shown() === "a.cr3,b.cr3,c.cr3", shown());
+      // c is dragged onto the other pile: the same key stays with the two that are left.
+      groupings = [mk("k1", ["a", "b"]), mk("k2", ["c", "d", "e"])];
+      refreshLoupeAfterMove(["a.cr3", "b.cr3"], [], { left: 0, top: 0, width: 1, height: 1 });
+      ok("the drawer shows what is left", shown() === "a.cr3,b.cr3", shown());
+      reorderOpenDrawer(); // a rank repaint (sharpness scores arriving)
+      ok("...and a rank repaint keeps it so", shown() === "a.cr3,b.cr3", shown());
+      ok("...as does the frame list the keys act on", loupeFrames.map((f) => f.filename).join(",") === "a.cr3,b.cr3", loupeFrames.map((f) => f.filename).join(","));
+    } finally {
+      removeLoupe();
+      body.innerHTML = saved.html;
+      openCollection = saved.coll;
+      groupings = saved.groupings;
+      flagMap = saved.flagMap;
+      qualityScores = saved.qualityScores;
+    }
+  });
+
   // --- #303: a pile reply is adopted for the collection it was asked for ------
   section("adoptPiles keeps a reply for its own collection and paints only an open one", () => {
     const saved = { coll: openCollection, groupings, scan: scanActive };
@@ -2063,6 +2095,36 @@
       }
     } catch (e) {
       results.push({ name: "late pile replies (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
+    // --- #314: a recycled file's tile goes --------------------------------
+    try {
+      const body = document.getElementById("library-body");
+      const saved = { html: body.innerHTML, coll: openCollection, groupings, scan: scanActive, canned: { ...window.__SL_CANNED }, undec: undecodable };
+      const mk = (key, names) => ({ key, uuid: `u-${key}`, count: names.length, seed: 1, frames: names.map((n) => ({ filename: `${n}.cr3`, path: `E:/x/${n}.cr3` })) });
+      try {
+        scanActive = false;
+        openCollection = { path: "E:/x", name: "x" };
+        groupings = [mk("k1", ["a", "bad", "c"])];
+        undecodable = { "e:/x/bad.cr3": "decoder gap" };
+        // The catalog has dropped the recycled file: the piles it now sends lack it.
+        window.__SL_CANNED.library_open = [mk("k1", ["a", "c"])];
+        const n0 = window.__SL_CALLS.length;
+        await afterRecycle("E:/x/bad.cr3");
+        ok("the piles are read again from the catalog", window.__SL_CALLS.slice(n0).some((c) => c.cmd === "library_open"));
+        ok("the recycled file is no longer in the pile on screen", groupings[0].frames.map((f) => f.filename).join(",") === "a.cr3,c.cr3", JSON.stringify(groupings[0].frames.map((f) => f.filename)));
+        ok("...and its undecodable mark is gone", !undecodable["e:/x/bad.cr3"]);
+      } finally {
+        body.innerHTML = saved.html;
+        openCollection = saved.coll;
+        groupings = saved.groupings;
+        scanActive = saved.scan;
+        undecodable = saved.undec;
+        groupingsCache.delete("E:/x");
+        if ("library_open" in saved.canned) window.__SL_CANNED.library_open = saved.canned.library_open; else delete window.__SL_CANNED.library_open;
+      }
+    } catch (e) {
+      results.push({ name: "recycled file's tile (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
     // --- the one preload-then-swap loader (review #40) --------------------

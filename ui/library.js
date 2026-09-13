@@ -142,14 +142,27 @@ This can be undone from the Recycle Bin.`, { okLabel: "Recycle", cancelLabel: "K
       return;
     try {
       await invoke("library_recycle_file", { path: full });
-      delete undecodable[String(full).toLowerCase()];
       slog(`recycled undecodable file: ${file}`);
-      if (openCollection) renderCollectionLive(true);
-      else showHome();
+      await afterRecycle(full);
     } catch (err) {
       alert(`Could not recycle it: ${err}`);
     }
   });
+}
+
+/// A file was sent to the Recycle Bin (#314). The catalog has dropped it from its
+/// pile and collection, so read the piles again: the pile on screen still named
+/// it, and its tile stayed, picture-less, until the next rescan.
+async function afterRecycle(full) {
+  delete undecodable[String(full).toLowerCase()];
+  if (!openCollection) return showHome();
+  const path = openCollection.path;
+  try {
+    if (!adoptPiles(path, await invoke("library_open", { path }))) return;
+  } catch (e) {
+    slog(`reload after recycling failed: ${e}`, "error");
+  }
+  renderCollectionLive(true);
 }
 
 /// Load the undecodable-file list for a collection. `rerender` redraws the
@@ -1661,6 +1674,10 @@ function refreshLoupeAfterMove(remainingFilenames, movedRects, targetRect) {
     const scrollTop = scroll.scrollTop;
 
     openGrouping = g.key;
+    // The open pile is now this one. reorderOpenDrawer rebuilds the drawer from
+    // openLoupeG whenever scores arrive, so leaving the old pile there put the
+    // dragged-out frames back (#316).
+    openLoupeG = g;
     const gd = Object.assign({}, g, { frames: drawerFrames(g.frames) });
     loupeFrames = gd.frames;
     frameSelection = new Set();
