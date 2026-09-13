@@ -144,8 +144,11 @@ variant was no better (3.7 s) and was dropped
 (`crates/library/examples/queue_bench.rs`, docs/design/per-photo-scheduling.md).
 A photo that two passes of one collection both want (quality and stats) is one
 job and one measurement; each pass takes what it still wants from it. The raw
-check waits while any queue has work in hand. EXIF and the raw check still use
-the pools below until B3b.
+check's frames are jobs of their own at `Background` (B3b: one at a time, its
+driver thread waiting for each, so they obey the same limits); the plain library
+version waits while any queue has work in hand. EXIF stays on the index pool: it
+is metadata only (3.2 ms a file) and must run beside the grouping scan, which the
+queue holds back.
 
 Verified root cause of our own early starvation: the raw decoder (`rawler`)
 itself uses rayon's **global** thread pool — so when a background scan saturated

@@ -16,7 +16,7 @@ pub use rawclip::{count_clipped, raw_clip_probe, RawClip};
 pub mod brackets;
 pub mod work;
 pub mod rawcheck;
-pub use rawcheck::{raw_check_collection, store_raw_clip, PlanFrame, RawCheckReport};
+pub use rawcheck::{raw_check_collection, raw_check_collection_with, raw_clip_job, store_raw_clip, PlanFrame, RawCheckReport};
 pub mod rubric;
 pub mod presenter;
 pub mod sheet;

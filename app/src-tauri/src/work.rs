@@ -456,6 +456,8 @@ struct Env {
     throttle: Box<dyn Fn(u64) + Send + Sync>,
     measure: Box<dyn Fn(&Path) -> lib::Measured + Send + Sync>,
     publish: Box<dyn Fn(&str, serde_json::Value) + Send + Sync>,
+    /// Counts the clipped photosites of a raw (the raw check's frame job).
+    raw_clip: Box<dyn Fn(&Path) -> Option<lib::RawClip> + Send + Sync>,
 }
 
 impl Env {
@@ -466,6 +468,7 @@ impl Env {
             // one does), so the pass still ends.
             measure: Box::new(|path| std::panic::catch_unwind(|| lib::measure_frame(path)).unwrap_or_default()),
             publish: Box::new(crate::bus_bridge::publish),
+            raw_clip: Box::new(|path| std::panic::catch_unwind(|| lib::raw_clip_job(path)).unwrap_or(None)),
         }
     }
 }
@@ -476,18 +479,60 @@ fn run(job: Job) {
     step(&job, ENV.get_or_init(Env::real));
 }
 
+/// Raw-check frames waiting for a worker: the photo's path and where the answer goes.
+type ClipSender = std::sync::mpsc::Sender<Option<lib::RawClip>>;
+static RAW_WAITERS: Mutex<Vec<(String, ClipSender)>> = Mutex::new(Vec::new());
+
+/// Count the clipped photosites of the raw at `path` on the work queue (the raw
+/// check's `clip_of`): one job at the `Background` lane, so it obeys the lane
+/// limits (a scan, a machine at red) and the orange trickle, and it waits for
+/// the answer. Called from the raw check's own driver thread, never the window's
+/// or a worker's, so the wait is allowed (CONTRIBUTING 6b).
+pub fn raw_clip_via_queue(collection: &str, path: &Path) -> Option<lib::RawClip> {
+    raw_clip_on(&runtime().queue, collection, path)
+}
+
+fn raw_clip_on(queue: &WorkQueue, collection: &str, path: &Path) -> Option<lib::RawClip> {
+    let photo = path.to_string_lossy().into_owned();
+    let (tx, rx) = std::sync::mpsc::channel();
+    lock(&RAW_WAITERS).push((photo.clone(), tx));
+    queue.push(Job {
+        photo,
+        collection: collection.to_string(),
+        want: Want { raw_blown: true, ..Default::default() },
+        lane: Lane::Background,
+        order: 0,
+    });
+    rx.recv().ok().flatten()
+}
+
 /// Measure the job's photo once and hand the measurement to every pass of its
-/// collection that still wants it.
+/// collection that still wants it; count its raw if the raw check asked.
 fn step(job: &Job, env: &Env) {
+    let wants_measure = job.want.sharp || job.want.stats || job.want.blown || job.want.subjects;
     let key = canon(&job.collection);
-    let runs: Vec<Arc<dyn Run>> = registry().iter().filter(|r| canon(r.collection()) == key).cloned().collect();
-    if runs.is_empty() {
+    let runs: Vec<Arc<dyn Run>> =
+        if wants_measure { registry().iter().filter(|r| canon(r.collection()) == key).cloned().collect() } else { Vec::new() };
+    if runs.is_empty() && !job.want.raw_blown {
         return;
     }
     // The user is waiting for an Action or Open job: the health trickle holds
     // back background work, not that (principle 3).
     if job.lane > Lane::Open {
-        (env.throttle)(runs[0].task());
+        (env.throttle)(runs.first().map_or(0, |r| r.task()));
+    }
+    if job.want.raw_blown {
+        let clip = (env.raw_clip)(Path::new(&job.photo));
+        let waiter = {
+            let mut waiting = lock(&RAW_WAITERS);
+            waiting.iter().position(|(p, _)| *p == job.photo).map(|i| waiting.remove(i))
+        };
+        if let Some((_, tx)) = waiter {
+            let _ = tx.send(clip);
+        }
+    }
+    if runs.is_empty() {
+        return;
     }
     let m = (env.measure)(Path::new(&job.photo));
     for run in runs {
@@ -552,6 +597,7 @@ mod tests {
                 lib::Measured::default()
             }),
             publish: Box::new(move |_, v| published.lock().unwrap().push(v)),
+            raw_clip: Box::new(|_| None),
         }
     }
 
@@ -677,6 +723,42 @@ mod tests {
         });
         eventually("the analysis to be measured", || measured.load(SeqCst) == 2);
         eventually("the run to leave the registry", || registry().iter().all(|r| canon(r.collection()) != canon(&dir)));
+        workers.stop();
+    }
+
+    /// #45 B3b: a raw-check frame is a job on the queue: the driver waits for its
+    /// answer, and under the red hold the frame waits too (no raw decode at red),
+    /// then runs at green.
+    #[test]
+    fn a_raw_check_frame_waits_under_the_red_hold_and_runs_at_green() {
+        let dir = folder("rawcheck", &["a.jpg"]);
+        let (published, measured) = (Published::default(), Arc::new(AtomicUsize::new(0)));
+        let clips = Arc::new(AtomicUsize::new(0));
+        let mut env = stub_env(&published, &measured);
+        env.raw_clip = {
+            let clips = clips.clone();
+            Box::new(move |_| {
+                clips.fetch_add(1, SeqCst);
+                None
+            })
+        };
+        let (q, env) = (WorkQueue::new(), Arc::new(env));
+        assert!(apply_band(&q, Band::Red));
+        let workers = Workers::start(&q, 2, {
+            let env = env.clone();
+            move |j| step(&j, &env)
+        });
+        let driver = {
+            let (q, dir) = (q.clone(), dir.clone());
+            std::thread::spawn(move || raw_clip_on(&q, &dir, &Path::new(&dir).join("a.jpg")))
+        };
+        std::thread::sleep(Duration::from_millis(150));
+        assert_eq!(clips.load(SeqCst), 0, "no raw decode at red");
+        assert!(!driver.is_finished(), "the driver is still waiting for its frame");
+        assert!(!apply_band(&q, Band::Green));
+        eventually("the raw frame to run at green", || clips.load(SeqCst) == 1);
+        assert_eq!(driver.join().unwrap(), None, "the answer reaches the driver");
+        assert_eq!(measured.load(SeqCst), 0, "a raw-only job measures nothing");
         workers.stop();
     }
 }
