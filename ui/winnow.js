@@ -22,7 +22,15 @@ const WINNOW_WORDS = {
   allBack: "All frames",
   allBackTitle: "Back to every frame of the stack",
   none: "no picks yet",
+  notMatched: "not matched",
+  notMatchedTitle: "This frame could not be lined up with the one you are holding: it shows the same place by position only",
 };
+
+/// Hold this long on a frame, without moving, and every frame zooms to 100% (a move first is
+/// the drag that makes a stack, a quick click still selects).
+const WINNOW_HOLD_MS = 300;
+/// A pointer that moves more than this before the hold is a drag, not a hold.
+const WINNOW_HOLD_SLOP = 6;
 
 /// Most frames on one page (the doc, §3.2a).
 const WINNOW_PAGE_MAX = 8;
@@ -136,6 +144,7 @@ function winnowMount(loupe, g) {
 function winnowToggle(on = !winnowState.on) {
   if (!document.querySelector(".stack-loupe")) return;
   winnowState.on = !!on;
+  if (!winnowState.on) winnowRelease();
   winnowState.page = 0;
   winnowState.pass = 1;
   winnowRemember();
@@ -234,6 +243,7 @@ function winnowLayout(grid) {
   const cs = getComputedStyle(grid);
   const w = grid.clientWidth - (parseFloat(cs.paddingLeft) || 0) - (parseFloat(cs.paddingRight) || 0);
   const h = scroll ? Math.max(160, scroll.clientHeight - 40) : 400;
+  winnowDeclarePage(page);
   const ars = page.map((f) => Math.max(0.3, Math.min(3, +f.dataset.ar || 1.5)));
   const g = winnowGrid(ars, w, h, 6);
   grid.style.setProperty("--winnow-cols", String(g.cols));
@@ -246,4 +256,139 @@ function winnowRefresh() {
   if (!winnowState.on) return;
   winnowPaintHeader();
   layoutDrawer();
+}
+
+// ---- press and hold: every frame at 100% around the matching point ----------------------
+
+let winnowDeclared = ""; // the page the backend was last told about
+
+/// Tell the backend which page is on screen (nearest the cursor first), so it holds those
+/// full previews and decodes the missing ones in the background: the first hold is then a
+/// crop, not a decode.
+function winnowDeclarePage(page) {
+  const paths = page
+    .slice()
+    .sort((a, b) => (a.dataset.file === focusFile ? -1 : b.dataset.file === focusFile ? 1 : 0))
+    .map((f) => f.dataset.path);
+  const sig = paths.join("|");
+  if (sig === winnowDeclared) return;
+  winnowDeclared = sig;
+  invoke("winnow_page", { paths }).catch(() => {});
+}
+
+/// Winnow closed (or the drawer did): the backend drops the previews.
+function winnowRelease() {
+  winnowEndHold();
+  if (!winnowDeclared) return;
+  winnowDeclared = "";
+  invoke("winnow_release").catch(() => {});
+}
+
+/// The crop URL for a frame: `size` px of it at 100% around (cx, cy), fractions of the frame.
+const winnowCropSrc = (path, cx, cy, size) =>
+  `http://preview.localhost/?path=${encodeURIComponent(path)}&cx=${cx.toFixed(5)}&cy=${cy.toFixed(5)}&size=${size}`;
+
+// The hold in progress: { fig, start: {x, y}, timer, active, points: [{fig, path, cx, cy, matched, w, h}] }.
+let winnowHold = null;
+
+/// Where a pointer is on a frame as fractions of the picture (the picture sits letterboxed in its cell).
+function winnowFrameFraction(fig, ev) {
+  const r = fig.getBoundingClientRect();
+  const ar = Math.max(0.3, Math.min(3, +fig.dataset.ar || 1.5));
+  const w = Math.min(r.width, r.height * ar), h = w / ar;
+  const left = r.left + (r.width - w) / 2, top = r.top + (r.height - h) / 2;
+  return { x: Math.max(0, Math.min(1, (ev.clientX - left) / w)), y: Math.max(0, Math.min(1, (ev.clientY - top) / h)) };
+}
+
+function winnowEndHold() {
+  if (!winnowHold) return;
+  clearTimeout(winnowHold.timer);
+  if (winnowHold.active) {
+    for (const p of winnowHold.points) {
+      p.fig.querySelector(".winnow-zoom")?.remove();
+      p.fig.querySelector(".winnow-note")?.remove();
+      p.fig.classList.remove("winnow-zooming");
+    }
+  }
+  winnowHold = null;
+}
+
+/// Show each point's crop in its figure: at 100% (one device pixel per picture pixel), the cell's
+/// larger side wide, centred on the matching point; frames that did not line up say so.
+function winnowShowCrops() {
+  if (!winnowHold) return;
+  const dpr = window.devicePixelRatio || 1;
+  for (const p of winnowHold.points) {
+    const r = p.fig.getBoundingClientRect();
+    const side = Math.max(r.width, r.height);
+    let img = p.fig.querySelector(".winnow-zoom");
+    if (!img) {
+      img = document.createElement("img");
+      img.className = "winnow-zoom";
+      img.draggable = false;
+      p.fig.appendChild(img);
+    }
+    img.src = winnowCropSrc(p.path, p.cx, p.cy, Math.ceil(side * dpr));
+    p.fig.classList.add("winnow-zooming");
+    let note = p.fig.querySelector(".winnow-note");
+    if (!p.matched) {
+      if (!note) {
+        note = document.createElement("span");
+        note.className = "winnow-note";
+        note.textContent = WINNOW_WORDS.notMatched;
+        note.title = WINNOW_WORDS.notMatchedTitle;
+        p.fig.appendChild(note);
+      }
+    } else if (note) note.remove();
+  }
+}
+
+async function winnowStartHold(hold) {
+  const figs = winnowFigures().filter((f) => !f.classList.contains("winnow-off"));
+  const f = winnowFrameFraction(hold.fig, hold.last);
+  let pts = [];
+  try {
+    pts = await invoke("winnow_points", { held: hold.fig.dataset.path, x: f.x, y: f.y, paths: figs.map((g) => g.dataset.path) });
+  } catch (e) {}
+  if (winnowHold !== hold) return; // released while the points were being worked out
+  const byPath = new Map((pts || []).map((p) => [p.path, p]));
+  hold.points = figs.map((fig) => {
+    const p = byPath.get(fig.dataset.path) || {};
+    // A frame the backend knows nothing about zooms on the same fractions, marked not matched.
+    return { fig, path: fig.dataset.path, cx: p.cx ?? f.x, cy: p.cy ?? f.y, matched: p.matched ?? fig === hold.fig, w: p.w || 0, h: p.h || 0 };
+  });
+  hold.active = true;
+  winnowShowCrops();
+}
+
+if (typeof document !== "undefined") {
+  document.addEventListener("pointerdown", (e) => {
+    if (!winnowState.on || e.button !== 0) return;
+    const fig = e.target.closest && e.target.closest(".stack-loupe .frame-grid.winnow figure");
+    if (!fig) return;
+    winnowEndHold();
+    const hold = { fig, start: { x: e.clientX, y: e.clientY }, last: e, active: false, points: [], timer: null };
+    hold.timer = setTimeout(() => winnowStartHold(hold), WINNOW_HOLD_MS);
+    winnowHold = hold;
+  });
+  document.addEventListener("pointermove", (e) => {
+    const hold = winnowHold;
+    if (!hold) return;
+    if (!hold.active) {
+      // Moving first is the drag that makes a stack, not a hold.
+      if (Math.hypot(e.clientX - hold.start.x, e.clientY - hold.start.y) > WINNOW_HOLD_SLOP) winnowEndHold();
+      else hold.last = e;
+      return;
+    }
+    // Panning: the picture follows the pointer, so the crop centre moves the other way.
+    const dx = e.clientX - hold.last.clientX, dy = e.clientY - hold.last.clientY;
+    const dpr = window.devicePixelRatio || 1;
+    for (const p of hold.points) {
+      if (p.w > 0) p.cx = Math.max(0, Math.min(1, p.cx - (dx * dpr) / p.w));
+      if (p.h > 0) p.cy = Math.max(0, Math.min(1, p.cy - (dy * dpr) / p.h));
+    }
+    hold.last = e;
+    if (!hold.raf) hold.raf = requestAnimationFrame(() => { hold.raf = 0; winnowShowCrops(); });
+  });
+  for (const type of ["pointerup", "pointercancel"]) document.addEventListener(type, () => winnowEndHold());
 }

@@ -2370,6 +2370,7 @@ function removeLoupe() {
 }
 
 function closeLoupe() {
+  winnowRelease(); // the held previews go with the drawer (ui/winnow.js)
   const l = document.querySelector(".stack-loupe");
   const gg = document.querySelector(".groupings");
   clearFrameSelection();

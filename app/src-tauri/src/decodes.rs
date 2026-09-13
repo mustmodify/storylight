@@ -714,6 +714,11 @@ impl DecodePool {
         DecodePool(Arc::new(Handle { shared }))
     }
 
+    /// Bytes the held decodes hold now (the previews of Winnow share the budget with them).
+    pub fn held_bytes(&self) -> usize {
+        self.0.shared.lock().store.bytes()
+    }
+
     /// How many photos after the current one may decode beside it while it is
     /// being decoded ([`NEXT_BESIDE_THE_CURRENT`] as the pool starts; 0 is alone).
     /// For the measurement of #575 and the tests.
@@ -867,7 +872,7 @@ fn workers_now() -> usize {
 
 /// The memory the budget is planned from: what the health monitor last saw
 /// available.
-fn available_memory_now() -> usize {
+pub fn available_memory_now() -> usize {
     available_from(crate::health::latest().as_ref())
 }
 

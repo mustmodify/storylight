@@ -3412,6 +3412,85 @@
       results.push({ name: "drawer focus (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
+    // --- Winnow, slice 2 (#579): press and hold zooms every frame to 100% -----------------
+    try {
+      const calls = (cmd) => window.__SL_CALLS.filter((c) => c.cmd === cmd);
+      const saved = { html: body0().innerHTML, coll: openCollection, groupings, flagMap, qualityScores, focus: focusFile, wasActive: views.library.classList.contains("active") };
+      function body0() { return document.getElementById("library-body"); }
+      views.library.classList.add("active");
+      const names = "abcdef".split("");
+      const g = { key: "kw", uuid: "u-kw", count: 6, seed: 1, frames: names.map((n) => ({ filename: `${n}.cr3`, path: `E:/x/${n}.cr3` })) };
+      openCollection = { path: "E:/x", name: "x" };
+      groupings = [g];
+      flagMap = {};
+      qualityScores = {};
+      body0().innerHTML = `<div class="groupings">${groupingCardHtml(g)}</div>`;
+      tagGroupingFrames();
+      try { localStorage.removeItem("storylight.winnow:u-kw"); } catch (e) {}
+      const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+      const fig = (n) => document.querySelector(`.stack-loupe .frame-grid figure[data-file="${n}.cr3"]`);
+      const zoomed = () => [...document.querySelectorAll(".stack-loupe .frame-grid figure .winnow-zoom")];
+      const ptr = (type, el, x, y) => el.dispatchEvent(new PointerEvent(type, { bubbles: true, cancelable: true, button: 0, clientX: x, clientY: y, pointerId: 1 }));
+
+      expandStack(g, null);
+      focusFile = "c.cr3";
+      winnowToggle(true);
+      const page = calls("winnow_page").slice(-1)[0];
+      ok("Winnow tells the backend which page is on screen, the cursor frame first", !!page && page.args.paths[0] === "E:/x/c.cr3" && page.args.paths.length === 6, JSON.stringify(page && page.args));
+
+      // A press held 300 ms zooms every frame.
+      const n0 = calls("winnow_points").length;
+      ptr("pointerdown", fig("a"), 100, 100);
+      await wait(120);
+      ok("before the hold time, nothing zooms", zoomed().length === 0);
+      await wait(300);
+      ok("held 300 ms: every frame of the page zooms", zoomed().length === 6 && calls("winnow_points").length === n0 + 1, `${zoomed().length} ${calls("winnow_points").length - n0}`);
+      const asked = calls("winnow_points").slice(-1)[0].args;
+      ok("...asking where each frame zooms for the held frame", asked.held === "E:/x/a.cr3" && asked.paths.length === 6, JSON.stringify(asked));
+      ok("...each from its full preview at 100%", zoomed().every((i) => /^http:\/\/preview\.localhost\/\?path=.*&cx=.*&cy=.*&size=\d+/.test(i.src)), zoomed()[0] && zoomed()[0].src);
+      ptr("pointerup", document, 100, 100);
+      ok("letting go puts them all back", zoomed().length === 0);
+
+      // A move first is the drag that makes a stack, not a hold.
+      const n1 = calls("winnow_points").length;
+      ptr("pointerdown", fig("a"), 100, 100);
+      ptr("pointermove", document, 130, 100);
+      await wait(400);
+      ok("a move before the hold time is a drag: no zoom", zoomed().length === 0 && calls("winnow_points").length === n1);
+      ptr("pointerup", document, 130, 100);
+
+      // A quick click is a click.
+      ptr("pointerdown", fig("b"), 100, 100);
+      ptr("pointerup", document, 100, 100);
+      await wait(400);
+      ok("a quick click does not zoom", zoomed().length === 0 && calls("winnow_points").length === n1);
+
+      // A frame that did not line up says so.
+      window.__SL_WINNOW_POINTS = (args) => args.paths.map((path) => ({ path, cx: 0.4, cy: 0.5, matched: !path.endsWith("/d.cr3"), w: 8000, h: 6000 }));
+      ptr("pointerdown", fig("a"), 100, 100);
+      await wait(450);
+      const notes = [...document.querySelectorAll(".stack-loupe .winnow-note")];
+      ok("a frame that did not match carries the note", notes.length === 1 && notes[0].closest("figure").dataset.file === "d.cr3", String(notes.length));
+      ptr("pointerup", document, 100, 100);
+      delete window.__SL_WINNOW_POINTS;
+
+      // Closing the drawer lets the backend drop the previews.
+      const r0 = calls("winnow_release").length;
+      closeLoupe();
+      ok("closing the stack releases the held previews", calls("winnow_release").length === r0 + 1);
+
+      winnowState = { on: false, page: 0, pass: 1, id: null };
+      body0().innerHTML = saved.html;
+      openCollection = saved.coll;
+      groupings = saved.groupings;
+      flagMap = saved.flagMap;
+      qualityScores = saved.qualityScores;
+      focusFile = saved.focus;
+      if (!saved.wasActive) views.library.classList.remove("active");
+    } catch (e) {
+      results.push({ name: "winnow hold (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
     // --- holding an arrow key does not open every frame it passes (#227) ----------
     // Each key repeat started its own full decode, and none were stopped. A held key
     // now moves the position (and the nav) at once but opens only the frame it
