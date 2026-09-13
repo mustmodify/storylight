@@ -1,6 +1,6 @@
 # Compare: choosing the best frames of a stack side by side
 
-**Status:** v0.4 draft (2026-09-12; 124 answered: Survey; JW's Lightroom Survey screenshot for the layout; stacks are near-duplicates, JW, so the matching point is a small registration), planner. JW's
+**Status:** v0.5 draft (2026-09-12; pages of 8 and a second pass over the picks, JW; 124 answered: Survey; JW's Lightroom Survey screenshot for the layout; stacks are near-duplicates, JW, so the matching point is a small registration), planner. JW's
 requirement, open questions in §6 (asked one at a time). Not ready to build
 until they are answered.
 
@@ -69,6 +69,30 @@ Images: `thumb://` at the size the layout needs (up to 1024 px, the cache
 limit) for the overview; above 1024 px the embedded preview through a new
 `preview://` path that shares `preview_crop_jpeg`'s decode.
 
+### 3.2a Pages, and a second pass over the picks (JW)
+
+JW (2026-09-12): "I think what we will have to do is pages. If we have 50
+'high-speed shots of basically the same thing', maybe just pick looking at 8
+at a time, then once we're done, we'll make a second pass of the selected
+ones, to get best-of-the-best."
+
+- **Pages of at most 8** (a constant beside the stack cap, #580). A stack of
+  8 or fewer is one page. A larger one (true duplicates may exceed the cap,
+  e.g. a 50-frame burst) is cut into pages in capture order, sized evenly
+  (50 -> 7 pages of 7-8, not six 8s and a 2). The header says "page 3 of 7";
+  PageDown / PageUp and buttons move between pages; the arrow keys cross
+  page edges.
+- **Pass 1** is ordinary flagging: P / X / U on each page.
+- **Pass 2** starts when the last page is done (a button "Compare the picks",
+  and offered automatically when the user leaves the last page): Survey
+  shows only this stack's picks, paged the same way, so the best of each
+  page meet. Repeat while there are more than 8 picks.
+- What marks "best of the best" in pass 2 is JW's call (§6); the plan's
+  recommendation is that pass 2 needs no new mark: un-picking (U) or
+  rejecting (X) a pick sends it back, and whatever is still picked at the
+  end is the result, the same flags Lightroom and the XMP sidecars already
+  carry.
+
 ### 3.3 Press and hold to zoom all
 
 - Hold the pointer on a frame for ~300 ms without moving (a move first is
@@ -131,4 +155,5 @@ different orientation without a face shows the centre and the note.
    Compare.
 2. (125) Compare always when a stack opens, a toggle, or remembered per stack?
 3. (126) Matching point: face-first, as in §3.3, acceptable?
-4. (127) Names: the mode's name ("Compare"?) and its key.
+4. (127) Names: the mode, "page", the pass-2 button.
+5. (126 if not used above, else a new number) Pass 2: un-pick to send back, the survivors are the result (rec), or a separate mark such as a star rating? the mode's name ("Compare"?) and its key.
