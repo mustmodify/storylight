@@ -363,12 +363,56 @@ fn begin_quality(queue: &WorkQueue, collection: &str, piles: Vec<Vec<lib::PileFr
 
 type StatsRows = Vec<(String, lib::ImageStats)>;
 
+/// The catalog sink (#45 B5): rows a pass has produced are stored in one short
+/// transaction when `ROWS` of them have gathered or `EVERY` has passed since the
+/// first, and what is left when the pass ends. A transaction of a whole
+/// collection's rows held the catalog's one writer for 85 to 130 ms (1,800 rows,
+/// `examples/writer_hold.rs`), and a flag press waited all that; batches of 200 hold it
+/// about 13 ms, the longest press wait measured 10 ms.
+///
+/// And the writer is left free for `SINK_GAP` between two batches: its lock is not
+/// fair, and a thread that stores again at once takes it again at once, so a flag
+/// press would wait for every batch (measured: 95 to 265 ms, as bad as one
+/// transaction). When the frames are already measured, rows arrive faster than
+/// that and 200 can gather in well under 5 ms; the gap is explicit, not left to
+/// the arrival rate.
+const SINK_ROWS: usize = 200;
+const SINK_EVERY: std::time::Duration = std::time::Duration::from_millis(500);
+const SINK_GAP: std::time::Duration = std::time::Duration::from_millis(5);
+
 struct StatsRun {
     body: Body,
     total: usize,
-    rows: Mutex<StatsRows>,
-    /// Stores the finished pass's rows (one catalog transaction, as before).
+    /// Rows waiting for their transaction, and when the oldest arrived.
+    pending: Mutex<(StatsRows, Option<Instant>)>,
+    stored: std::sync::atomic::AtomicUsize,
+    rows: usize,
+    every: std::time::Duration,
+    gap: std::time::Duration,
+    /// When the last batch finished storing; held while one stores, so batches go
+    /// one at a time with [`SINK_GAP`] between them.
+    last_stored: Mutex<Option<Instant>>,
+    /// Stores one batch (one catalog transaction).
     store: Box<dyn Fn(StatsRows) + Send + Sync>,
+}
+
+impl StatsRun {
+    /// Store `batch`, outside the lock of the rows (the writer may be busy), after the
+    /// gap since the last batch: the catalog's writer is free in between.
+    fn flush(&self, batch: StatsRows) {
+        if batch.is_empty() {
+            return;
+        }
+        self.stored.fetch_add(batch.len(), std::sync::atomic::Ordering::SeqCst);
+        let mut last = lock(&self.last_stored);
+        if let Some(t) = *last {
+            if let Some(wait) = self.gap.checked_sub(t.elapsed()) {
+                std::thread::sleep(wait);
+            }
+        }
+        (self.store)(batch);
+        *last = Some(Instant::now());
+    }
 }
 
 impl Run for StatsRun {
@@ -390,7 +434,18 @@ impl Run for StatsRun {
             return (false, false);
         }
         if let Some(s) = m.stats() {
-            lock(&self.rows).push((storylight_ingest::pathkey::key_from_path(Path::new(photo)), s.clone()));
+            let ready = {
+                let mut pending = lock(&self.pending);
+                pending.0.push((storylight_ingest::pathkey::key_from_path(Path::new(photo)), *s));
+                let first = *pending.1.get_or_insert_with(Instant::now);
+                (pending.0.len() >= self.rows || first.elapsed() >= self.every).then(|| {
+                    pending.1 = None;
+                    std::mem::take(&mut pending.0)
+                })
+            };
+            if let Some(batch) = ready {
+                self.flush(batch);
+            }
         }
         tasks::progress(self.body.task, self.body.done_count(self.total));
         (true, over)
@@ -399,9 +454,9 @@ impl Run for StatsRun {
         if !self.body.end() {
             return;
         }
-        let rows = std::mem::take(&mut *lock(&self.rows));
-        let n = rows.len();
-        (self.store)(rows);
+        let rest = std::mem::take(&mut lock(&self.pending).0);
+        self.flush(rest);
+        let n = self.stored.load(std::sync::atomic::Ordering::SeqCst);
         crate::applog::proc(&format!("image-stats pass DONE: {} - {n} new in {:.0} ms", self.body.label, self.body.ms()));
     }
 }
@@ -424,8 +479,31 @@ pub fn start_stats(catalog: Arc<Catalog>, collection: &str, skip: &HashSet<Strin
 }
 
 fn begin_stats(queue: &WorkQueue, collection: &str, skip: &HashSet<String>, store: Box<dyn Fn(StatsRows) + Send + Sync>) -> u64 {
+    begin_stats_batched(queue, collection, skip, store, SINK_ROWS, SINK_EVERY, SINK_GAP)
+}
+
+/// [`begin_stats`] with the sink's two limits given, so a test can see each.
+fn begin_stats_batched(
+    queue: &WorkQueue,
+    collection: &str,
+    skip: &HashSet<String>,
+    store: Box<dyn Fn(StatsRows) + Send + Sync>,
+    rows: usize,
+    every: std::time::Duration,
+    gap: std::time::Duration,
+) -> u64 {
     let files = lib::media_files_under(collection, skip);
-    let run = Arc::new(StatsRun { body: Body::new("stats", "Analyzing photos", collection, &files), total: files.len(), rows: Mutex::new(Vec::new()), store });
+    let run = Arc::new(StatsRun {
+        body: Body::new("stats", "Analyzing photos", collection, &files),
+        total: files.len(),
+        pending: Mutex::new((Vec::new(), None)),
+        stored: std::sync::atomic::AtomicUsize::new(0),
+        rows,
+        every,
+        gap,
+        last_stored: Mutex::new(None),
+        store,
+    });
     launch(queue, run, &files)
 }
 
@@ -763,12 +841,11 @@ mod tests {
             let env = env.clone();
             move |j| step(&j, &env)
         });
-        eventually("both passes to finish", || {
-            published.lock().unwrap().iter().any(|m| m["done"] == true) && stored.lock().unwrap().len() == 1
-        });
+        let left = || registry().iter().filter(|r| canon(r.collection()) == canon(&dir)).count() == 0;
+        eventually("both passes to finish", || published.lock().unwrap().iter().any(|m| m["done"] == true) && left());
         workers.stop();
         assert_eq!(measured.load(SeqCst), 3, "three photos, three measurements, not six");
-        assert_eq!(registry().iter().filter(|r| canon(r.collection()) == canon(&dir)).count(), 0, "both passes left the registry");
+        assert!(stored.lock().unwrap().is_empty(), "these frames have no tone measurement, so nothing is stored (no empty transaction)");
     }
 
     /// #45 B3a: the post-import analysis queues at Background (nothing on screen
@@ -825,5 +902,97 @@ mod tests {
         assert_eq!(driver.join().unwrap(), None, "the answer reaches the driver");
         assert_eq!(measured.load(SeqCst), 0, "a raw-only job measures nothing");
         workers.stop();
+    }
+
+    /// An environment whose every frame measures to a tone measurement.
+    fn stats_env(published: &Published, measured: &Arc<AtomicUsize>) -> Env {
+        let mut env = stub_env(published, measured);
+        let count = measured.clone();
+        env.measure = Box::new(move |_| {
+            count.fetch_add(1, SeqCst);
+            lib::measured_with_stats_probe(lib::ImageStats::default())
+        });
+        env
+    }
+
+    /// #45 B5: the stats rows are stored in transactions of 200, the rest when
+    /// the pass ends, not one transaction for the whole collection; none lost.
+    #[test]
+    fn stats_rows_are_stored_in_batches_of_200_and_the_rest_at_the_end() {
+        let names: Vec<String> = (0..450).map(|i| format!("f{i:03}.jpg")).collect();
+        let dir = folder("sink", &names.iter().map(String::as_str).collect::<Vec<_>>());
+        let (published, measured) = (Published::default(), Arc::new(AtomicUsize::new(0)));
+        let (q, env) = (WorkQueue::new(), Arc::new(stats_env(&published, &measured)));
+        let batches = Arc::new(Mutex::new(Vec::<usize>::new()));
+        let b = batches.clone();
+        begin_stats(&q, &dir, &HashSet::new(), Box::new(move |rows| b.lock().unwrap().push(rows.len())));
+        let workers = Workers::start(&q, 2, {
+            let env = env.clone();
+            move |j| step(&j, &env)
+        });
+        eventually("the pass to end and store its rows", || batches.lock().unwrap().iter().sum::<usize>() == 450 && q.pending() == 0);
+        workers.stop();
+        let mut sizes = batches.lock().unwrap().clone();
+        sizes.sort();
+        assert_eq!(sizes, [50, 200, 200], "two full batches as they gathered, the rest at the end");
+    }
+
+    /// #45 B5: rows that have waited `every` are stored without waiting for a full
+    /// batch (so a slow pass doesn't keep them back for ever).
+    #[test]
+    fn stats_rows_that_have_waited_long_enough_are_stored_before_a_batch_fills() {
+        let dir = folder("sink-time", &["a.jpg", "b.jpg", "c.jpg"]);
+        let (published, measured) = (Published::default(), Arc::new(AtomicUsize::new(0)));
+        let (q, env) = (WorkQueue::new(), Arc::new(stats_env(&published, &measured)));
+        let batches = Arc::new(Mutex::new(Vec::<usize>::new()));
+        let b = batches.clone();
+        begin_stats_batched(&q, &dir, &HashSet::new(), Box::new(move |rows| b.lock().unwrap().push(rows.len())), 1000, Duration::ZERO, Duration::ZERO);
+        let workers = Workers::start(&q, 2, {
+            let env = env.clone();
+            move |j| step(&j, &env)
+        });
+        eventually("the rows", || batches.lock().unwrap().iter().sum::<usize>() == 3 && q.pending() == 0);
+        workers.stop();
+        assert_eq!(batches.lock().unwrap().len(), 3, "each row went as soon as it had waited the (zero) limit, not in one batch of 3");
+    }
+
+    /// #45 B5 (review): rows that arrive instantly (frames already measured) still
+    /// leave the writer free between batches: no two batches start closer than the
+    /// gap, however fast they fill.
+    #[test]
+    fn batches_are_spaced_by_the_gap_even_when_rows_arrive_instantly() {
+        let names: Vec<String> = (0..6).map(|i| format!("g{i}.jpg")).collect();
+        let dir = folder("sink-gap", &names.iter().map(String::as_str).collect::<Vec<_>>());
+        let (published, measured) = (Published::default(), Arc::new(AtomicUsize::new(0)));
+        let (q, env) = (WorkQueue::new(), Arc::new(stats_env(&published, &measured)));
+        let starts = Arc::new(Mutex::new(Vec::<(Instant, Instant)>::new()));
+        let st = starts.clone();
+        // One row to a batch, so every row is a batch; each "store" takes 1 ms.
+        let gap = Duration::from_millis(30);
+        begin_stats_batched(
+            &q,
+            &dir,
+            &HashSet::new(),
+            Box::new(move |_rows| {
+                let t = Instant::now();
+                std::thread::sleep(Duration::from_millis(1));
+                st.lock().unwrap().push((t, Instant::now()));
+            }),
+            1,
+            Duration::from_secs(60),
+            gap,
+        );
+        let workers = Workers::start(&q, 4, {
+            let env = env.clone();
+            move |j| step(&j, &env)
+        });
+        eventually("six batches", || starts.lock().unwrap().len() == 6);
+        workers.stop();
+        let mut spans = starts.lock().unwrap().clone();
+        spans.sort_by_key(|s| s.0);
+        for w in spans.windows(2) {
+            let between = w[1].0.duration_since(w[0].1);
+            assert!(between >= gap, "a batch started {between:?} after the last ended, less than the {gap:?} gap");
+        }
     }
 }

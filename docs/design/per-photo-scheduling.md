@@ -521,6 +521,26 @@ the queue, and where it differs from the plan above:
   measurable over today's path (2 runs each; the process also keeps the chores
   running during the action, which is most of the difference to the chores-only
   run).
+- **B5: the catalog sink, for the one chore that writes the catalog.** The only
+  catalog write the queue's chores make is the image-stats rows (the quality pass
+  and the raw check write analysis records, which are files; EXIF stays off the
+  queue). They are stored in transactions of 200 rows, or sooner when the oldest has
+  waited 500 ms, and the rest when the pass ends (`work.rs` `StatsRun`, run by the
+  worker that finds the batch full: no thread of its own). Measured
+  (`crates/catalog/examples/writer_hold.rs`, 1,800 rows of 450 bytes, a flag
+  pressed every 2 ms meanwhile, 3 rounds): one transaction holds the catalog's one
+  writer for 85 to 130 ms and a press waits all of it (longest 83.6-129.3 ms);
+  batches of 200, spaced as a sink spaces them (5 ms here, up to 500 ms for
+  real), hold it about 13 ms each and the longest press wait was 9.7-10.7 ms
+  (median 0.3 ms), inside the 20 ms budget of `photo.flag.set`. Batching without
+  spacing does nothing: the writer's lock is not fair, and the same thread
+  takes it again at once (the first measurement: a press waited for all the batches,
+  95 to 265 ms). So the sink leaves the writer free for 5 ms between two batches
+  (`SINK_GAP`, stores one at a time), also when the frames are already measured and
+  200 rows gather in well under 5 ms; the writer_hold run with all rows ready and
+  a 5 ms gap is that case: longest press wait 9.7-10.7 ms.
+  Nothing is published after a stats commit (nothing listens); the rule "the fact
+  after the commit" applies when something does.
 - `attention/set` gained `open` (the open stack's paths) in B2; `visible` and the
   left-collection demotion are B4. Workers: two until B3.
 - Under load (4 normal-priority busy threads) the opened stack takes 6.1 s
