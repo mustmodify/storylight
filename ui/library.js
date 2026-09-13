@@ -1111,7 +1111,11 @@ listen("library://scan-partial", (ev) => {
   if (p.scanId !== scanGen || !scanActive) return;
   if (!Array.isArray(p.groupings) || !p.groupings.length) return;
   const held = openCollection && heldOrders.get(heldKey(openCollection.path));
-  groupings = held ? applyHeldOrder(p.groupings, held) : p.groupings;
+  // An incremental scan's partial holds only the photos it is adding: fold it into
+  // the piles already on screen instead of replacing them, or drops onto an old
+  // pile, and the grid after a drawer closes, lose them until the scan ends (#322).
+  const merged = reconcileMidScan(groupings, p.groupings).sort((x, y) => (x.start || "").localeCompare(y.start || ""));
+  groupings = held ? applyHeldOrder(merged, held) : merged;
   if (openCollection) groupingsCache.set(openCollection.path, groupings); // for instant re-entry
   if (document.querySelector(".stack-loupe")) {
     // Don't yank a loupe out from under the user mid-cull; catch up on close.
