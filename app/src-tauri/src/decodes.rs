@@ -402,6 +402,28 @@ impl State {
                 self.jobs.push(job);
             }
         }
+        // The user waits for a current photo that has not started (#575): nothing
+        // else decodes beside it, as a neighbour's decode slowed it from 467 to
+        // 761 ms. The neighbours already running are stopped and queued again;
+        // `take` starts them once the current photo is made. A current photo that
+        // is already running (the user stepped onto a neighbour) does not stop
+        // them: they go on, and with them the next arrows stay instant.
+        if self.current_pending() && !self.current_running() {
+            let current = self.pos.current.clone();
+            let mut stopped = Vec::new();
+            self.jobs.retain(|j| {
+                let stop = j.running && j.waiters.is_empty() && Some(&j.key) != current.as_ref();
+                if stop {
+                    j.flag.set();
+                    stopped.push(j.key.clone());
+                }
+                !stop
+            });
+            for key in stopped {
+                let job = self.new_job(key, None, Vec::new());
+                self.jobs.push(job);
+            }
+        }
         let rank: HashMap<&PathKey, usize> = queue.iter().enumerate().map(|(i, k)| (k, i)).collect();
         self.jobs.sort_by_key(|j| {
             if j.running {
@@ -415,6 +437,17 @@ impl State {
         (budget, queue.len())
     }
 
+    /// The current photo has a decode, queued or running: the user is waiting for
+    /// it, and nothing else is decoded until it is made or has failed.
+    fn current_pending(&self) -> bool {
+        self.pos.current.as_ref().is_some_and(|c| self.jobs.iter().any(|j| j.key == *c))
+    }
+
+    /// A worker is decoding the current photo.
+    fn current_running(&self) -> bool {
+        self.pos.current.as_ref().is_some_and(|c| self.jobs.iter().any(|j| j.running && j.key == *c))
+    }
+
     /// A newer open overtakes the older ones: they stop waiting.
     fn release_waiters(&mut self) {
         for job in &mut self.jobs {
@@ -425,9 +458,14 @@ impl State {
     }
 
     /// The next queued job for a worker, marked running, with how it is to be
-    /// decoded; with `only_waited`, the next one an open is waiting for.
+    /// decoded; with `only_waited`, the next one an open is waiting for. While the
+    /// current photo is pending only its own job is taken ([`Self::current_pending`]).
     fn take(&mut self, only_waited: bool) -> Option<(DecodeJob, CancelFlag, u64)> {
-        let i = self.jobs.iter().position(|j| !j.running && (!only_waited || !j.waiters.is_empty()))?;
+        let pending = self.current_pending();
+        let current = self.pos.current.clone();
+        let i = self.jobs.iter().position(|j| {
+            !j.running && (!only_waited || !j.waiters.is_empty()) && (!pending || Some(&j.key) == current.as_ref())
+        })?;
         let (key, profile) = (self.jobs[i].key.clone(), self.jobs[i].profile.clone());
         let is_current = self.pos.current.as_ref() == Some(&key);
         let mapped = is_current;
@@ -591,7 +629,9 @@ impl Drop for Handle {
 /// Position changes ([`DecodePool::set_position`], [`DecodePool::open`]) and
 /// finished decodes each recompute the list. Entries that fell off it are
 /// cancelled, new ones queued, and up to [`DecodePool::workers`] threads decode
-/// them in list order, the current photo first. A cancelled decode stays on its
+/// them in list order, the current photo first and alone: while it is being
+/// decoded nothing else is, and the neighbours already running are stopped and
+/// queued again, starting once it is made (#575). A cancelled decode stays on its
 /// thread, and counts against that number, until it returns, and one on rawler's
 /// mapped read runs to the end of its decompress. A job an open is waiting for
 /// therefore does not wait for a free place: it starts at once as one decode
@@ -1213,32 +1253,34 @@ mod tests {
         }
     }
 
-    /// Plan test 4. Three workers hold the first three entries of the list at 4,
-    /// {4, 5, 3}. The list at 8 holds eleven, [8, 9, 7, 10, 6, 11, 12, 5, 13, 14,
-    /// 4]: 5 and 4 are still on it, 3 is not. The decode of 3 is told to stop and
-    /// publishes nothing, the worker it frees takes the current photo, and the ones
-    /// that are still on the list are not touched. With no room at all only the
-    /// current photo stays on the list, and the budget does not cancel it.
+    /// Plan test 4. The current photo, 4, is made first and alone; then three
+    /// workers hold the next three on the list, {5, 3, 6}. The user jumps to 8,
+    /// which is not made: all three are told to stop and publish nothing, 8 is
+    /// decoded alone, and the neighbours that are queued again wait for it. With no
+    /// room at all only the current photo stays on the list, and the budget does
+    /// not cancel it.
     #[test]
     fn recomputing_the_queue_cancels_in_flight_decodes_that_fell_off_it() {
         let h = harness(3, 11);
         h.pool.set_position(develop(20, 4));
-        wait_for("the first three decodes to start", || h.fake.started() == [3, 4, 5]);
-        let (f3, f4, f5) = (h.fake.flag_of(3), h.fake.flag_of(4), h.fake.flag_of(5));
+        wait_for("the current photo to start", || h.fake.started() == [4]);
+        h.fake.release(4);
+        wait_for("its neighbours to start", || h.fake.started() == [3, 4, 5, 6]);
+        let (f3, f5, f6) = (h.fake.flag_of(3), h.fake.flag_of(5), h.fake.flag_of(6));
 
         h.pool.set_position(develop(20, 8));
-        wait_for("the decode that fell off the list to be told to stop", || f3.is_set());
+        wait_for("the neighbours to be told to stop", || f3.is_set() && f5.is_set() && f6.is_set());
+        wait_for("the current photo to start", || h.fake.started().contains(&8));
         settle();
-        assert!(!f4.is_set() && !f5.is_set(), "4 and 5 are still on the list: not cancelled");
-        wait_for("the freed worker to take the current photo", || h.fake.started().contains(&8));
-        assert!(h.pool.stored().is_empty(), "a cancelled decode publishes nothing: {:?}", h.pool.stored());
+        assert_eq!(h.pool.stored(), [photo(4)], "a cancelled decode publishes nothing");
         let f8 = h.fake.flag_of(8);
 
         h.memory.store(0, SeqCst);
-        h.pool.set_position(develop(20, 5)); // room for nothing: [5], which was in flight as a neighbour
-        wait_for("everything but the current photo to be told to stop", || f4.is_set() && f8.is_set());
+        h.pool.set_position(develop(20, 5)); // room for nothing: [5], which was stopped as a neighbour
+        wait_for("everything but the current photo to be told to stop", || f8.is_set());
+        wait_for("the current photo to start again", || h.fake.starts_of(5).len() == 2);
         settle();
-        assert!(!f5.is_set(), "the current photo is never cancelled, whatever the budget");
+        assert!(!h.fake.flag_of(5).is_set(), "the current photo is never cancelled, whatever the budget");
     }
 
     /// Plan test 11. A photo that moved or was removed is no longer in the sequence:
@@ -1248,16 +1290,18 @@ mod tests {
     fn a_moved_photo_leaves_the_list_and_its_decode_is_cancelled() {
         let h = harness(3, 20);
         h.pool.set_position(develop(20, 4));
-        wait_for("the first three decodes to start", || h.fake.started() == [3, 4, 5]);
-        let (f3, f4, f5) = (h.fake.flag_of(3), h.fake.flag_of(4), h.fake.flag_of(5));
+        wait_for("the current photo to start", || h.fake.started() == [4]);
+        h.fake.release(4);
+        wait_for("its neighbours to start", || h.fake.started() == [3, 4, 5, 6]);
+        let (f3, f5, f6) = (h.fake.flag_of(3), h.fake.flag_of(5), h.fake.flag_of(6));
 
         let mut without_5 = develop(20, 4);
         without_5.sequence.retain(|k| *k != photo(5));
         h.pool.set_position(without_5);
         wait_for("the moved photo's decode to be told to stop", || f5.is_set());
         settle();
-        assert!(!f3.is_set() && !f4.is_set(), "the photos still in the pile are not cancelled");
-        wait_for("the freed worker to take the next photo of the pile", || h.fake.started().contains(&6));
+        assert!(!f3.is_set() && !f6.is_set(), "the photos still in the pile are not cancelled");
+        wait_for("the freed worker to take the next photo of the pile", || h.fake.started().contains(&7));
     }
 
     /// Plan test 13, the worker's half. The worker fixes how the file is read when
@@ -1268,18 +1312,19 @@ mod tests {
     fn a_worker_starts_current_on_the_mapped_read_and_every_other_entry_on_the_chunked_one() {
         let h = harness(3, 20);
         h.pool.set_position(develop(20, 5));
-        wait_for("the first three decodes to start", || h.fake.started() == [4, 5, 6]);
-        for i in 4..=6 {
+        wait_for("the current photo to start", || h.fake.started() == [5]);
+        assert!(h.fake.starts_of(5)[0].mapped, "the current photo is read mapped");
+        h.fake.release(5);
+        wait_for("its neighbours to start", || h.fake.started() == [4, 5, 6, 7]);
+        for i in 4..=7 {
             let starts = h.fake.starts_of(i);
             assert_eq!(starts.len(), 1, "photo {i} is started once");
             assert_eq!(starts[0].mapped, i == 5, "photo {i}: only the current photo is read mapped");
         }
 
-        h.pool.set_position(develop(20, 6)); // 5 is now behind, 6 is now current
+        h.pool.set_position(develop(20, 6)); // 6 is now current
         settle();
-        assert_eq!(h.fake.starts_of(5).len(), 1, "5 is still wanted: it goes on, it is not started again");
-        assert!(h.fake.starts_of(5)[0].mapped, "...on the read it started with");
-        assert_eq!(h.fake.starts_of(6).len(), 1);
+        assert_eq!(h.fake.starts_of(6).len(), 1, "6 is in flight: it is not started again");
         assert!(!h.fake.starts_of(6)[0].mapped, "6 began as a neighbour: it keeps the chunked read");
     }
 
@@ -1289,14 +1334,102 @@ mod tests {
     fn entries_beyond_one_photo_either_side_run_below_normal() {
         let h = harness(3, 20);
         h.pool.set_position(develop(20, 5));
-        wait_for("the first three decodes to start", || h.fake.started() == [4, 5, 6]);
-        h.fake.release(4); // the worker it frees takes the next on the list, 7
-        wait_for("7 to start", || h.fake.started().contains(&7));
-        h.fake.release(6); // and the next, 3
+        wait_for("the current photo to start", || h.fake.started() == [5]);
+        h.fake.release(5);
+        wait_for("its neighbours to start", || h.fake.started() == [4, 5, 6, 7]);
+        h.fake.release(4); // the worker it frees takes the next on the list, 3
         wait_for("3 to start", || h.fake.started().contains(&3));
         for (i, below) in [(5, false), (6, false), (4, false), (7, true), (3, true)] {
             assert_eq!(h.fake.starts_of(i)[0].below_normal, below, "photo {i}");
         }
+    }
+
+    /// #575. Opening a photo is the user waiting: its decode runs alone, however
+    /// many workers are free, because a neighbour's decode beside it slowed it from
+    /// 467 to 761 ms (cold, on the SSD). The neighbours start once it is made.
+    #[test]
+    fn the_current_photo_is_decoded_alone_and_its_neighbours_start_when_it_is_made() {
+        let h = harness(3, 20);
+        h.pool.set_position(develop(10, 4));
+        wait_for("the current photo to start", || h.fake.started() == [4]);
+        settle();
+        assert_eq!(h.fake.started(), [4], "three workers are free, but the neighbours wait");
+        h.fake.release(4);
+        wait_for("the neighbours to start once it is made", || h.fake.started() == [3, 4, 5, 6]);
+    }
+
+    /// #575. A jump to a photo that is not made, and not started, stops the
+    /// neighbours that are being decoded and decodes it alone; its own neighbours
+    /// start once it is made.
+    #[test]
+    fn a_jump_to_an_undecoded_photo_stops_the_neighbours_and_decodes_it_alone() {
+        let h = harness(3, 20);
+        h.pool.set_position(develop(20, 4));
+        wait_for("the current photo to start", || h.fake.started() == [4]);
+        h.fake.release(4);
+        wait_for("its neighbours to start", || h.fake.started() == [3, 4, 5, 6]);
+        let (f3, f5, f6) = (h.fake.flag_of(3), h.fake.flag_of(5), h.fake.flag_of(6));
+
+        h.pool.set_position(develop(20, 9));
+        wait_for("the neighbours to be stopped", || f3.is_set() && f5.is_set() && f6.is_set());
+        wait_for("the current photo to start", || h.fake.started().contains(&9));
+        settle();
+        assert_eq!(h.fake.started(), [3, 4, 5, 6, 9], "9 is decoded alone: its neighbours wait");
+        h.fake.release(9);
+        wait_for("9's neighbours to start behind it", || h.fake.started().contains(&10) && h.fake.started().contains(&8));
+    }
+
+    /// #575. An arrow onto a photo that is already being decoded as a neighbour
+    /// leaves the other neighbours running: stopping them would only start them
+    /// over, one at a time, and the next arrows would wait for them (measured: 250
+    /// to 440 ms an arrow against 0). No new neighbour starts until it is made.
+    #[test]
+    fn an_arrow_to_a_photo_in_flight_leaves_the_other_neighbours_running() {
+        let h = harness(3, 20);
+        h.pool.set_position(develop(20, 4));
+        wait_for("the current photo to start", || h.fake.started() == [4]);
+        h.fake.release(4);
+        wait_for("its neighbours to start", || h.fake.started() == [3, 4, 5, 6]);
+        let (f3, f5, f6) = (h.fake.flag_of(3), h.fake.flag_of(5), h.fake.flag_of(6));
+
+        h.pool.set_position(develop(20, 5)); // 5 is in flight: the user now waits for it
+        settle();
+        assert!(!f3.is_set() && !f5.is_set() && !f6.is_set(), "nothing is stopped");
+        h.fake.release(3); // a worker is free, but 5 is not made yet
+        settle();
+        assert_eq!(h.fake.started(), [3, 4, 5, 6], "no new neighbour starts while the current photo is being decoded");
+        h.fake.release(5);
+        wait_for("the neighbours to start once 5 is made", || h.fake.started().len() > 4);
+    }
+
+    /// #575. An arrow to a photo that is already made does not stop the neighbours:
+    /// nobody is waiting, and what they have done is kept.
+    #[test]
+    fn an_arrow_to_a_made_photo_leaves_the_neighbours_running() {
+        let h = harness(3, 20);
+        h.pool.set_position(develop(20, 4));
+        wait_for("the current photo to start", || h.fake.started() == [4]);
+        h.fake.release(4);
+        wait_for("its neighbours to start", || h.fake.started() == [3, 4, 5, 6]);
+        h.fake.release(5);
+        wait_for("5 to be made", || h.pool.stored().contains(&photo(5)));
+        wait_for("the worker 5 freed to take the next", || h.fake.started().len() == 5);
+        let (f3, f6) = (h.fake.flag_of(3), h.fake.flag_of(6));
+
+        h.pool.set_position(develop(20, 5)); // made
+        settle();
+        assert!(!f3.is_set() && !f6.is_set(), "nobody waits for 5: the neighbours go on");
+    }
+
+    /// #575. A current photo whose decode fails does not hold the neighbours back.
+    #[test]
+    fn a_current_photo_that_fails_does_not_hold_the_neighbours_back() {
+        let h = harness(3, 20);
+        h.fake.fails.lock().unwrap().insert(photo(4));
+        h.pool.set_position(develop(10, 4));
+        wait_for("the current photo to start", || h.fake.started() == [4]);
+        h.fake.release(4);
+        wait_for("the neighbours to start", || h.fake.started() == [3, 4, 5, 6]);
     }
 
     /// The same rule as the OS sees it, from inside the decode: one worker takes
@@ -1328,15 +1461,17 @@ mod tests {
     fn only_as_many_decodes_run_at_once_as_the_pool_allows() {
         let h = harness(2, 20);
         h.pool.set_position(develop(20, 8));
-        wait_for("two decodes to start", || h.fake.started().len() >= 2);
+        wait_for("the current photo to start", || h.fake.started() == [8]);
+        h.fake.release(8);
+        wait_for("two neighbours to start", || h.fake.started().len() == 3);
         settle();
-        assert_eq!(h.fake.started().len(), 2, "many are listed, two may run");
+        assert_eq!(h.fake.started().len(), 3, "many are listed, two may run");
 
         h.workers.store(3, SeqCst);
-        h.fake.release(8);
-        wait_for("the pool to run three at once", || h.fake.started().len() == 4);
+        h.fake.release(9);
+        wait_for("the pool to run three at once", || h.fake.started().len() == 5);
         settle();
-        assert_eq!(h.fake.started().len(), 4, "one finished, three run");
+        assert_eq!(h.fake.started().len(), 5, "one finished, three run");
         assert!(h.fake.most.load(SeqCst) <= 3);
     }
 
@@ -1352,10 +1487,14 @@ mod tests {
             for i in [3, 4, 5, 10, 15] {
                 h.fake.stubborn.lock().unwrap().insert(photo(i)); // runs on, flag or no flag
             }
-            h.pool.set_position(develop(20, 4));
-            wait_for("every worker to take a decode", || h.fake.started().len() >= workers);
+            // The user steps on before each photo is made: the decode of the one
+            // they left is stopped, runs on (it is stubborn), and holds its worker.
+            for k in 0..workers {
+                h.pool.set_position(develop(20, 3 + k));
+                wait_for("the current photo to take a worker", || h.fake.started().contains(&(3 + k)));
+            }
             settle();
-            assert_eq!(h.fake.started().len(), workers, "{workers} workers: the list alone keeps to the cap");
+            assert_eq!(h.fake.started().len(), workers, "{workers} workers: one decode at a time starts, each held");
             let flags: Vec<CancelFlag> = h.fake.started().iter().map(|i| h.fake.flag_of(*i)).collect();
 
             h.pool.set_position(develop(20, 15)); // the user jumped: those fell off the list
@@ -1387,19 +1526,20 @@ mod tests {
     }
 
     /// Plan test 8, the open's half: it waits for the current photo only. The
-    /// neighbours go on decoding behind it, and the open is answered as soon as
-    /// its own photo is made.
+    /// neighbours start behind it, and the open is answered as soon as its own
+    /// photo is made, not when they are.
     #[test]
     fn an_open_awaits_only_the_current_photo() {
         let h = harness(3, 20);
         h.pool.set_position(develop(10, 4));
-        wait_for("the current photo and its neighbours to start", || h.fake.started() == [3, 4, 5]);
+        wait_for("the current photo to start", || h.fake.started() == [4]);
         let mut rx = h.pool.open(&photo(4), None, 1);
         settle();
         assert!(poll(&mut rx).is_none(), "nothing is made yet");
         h.fake.release(4);
         let opened = answer(rx).ok().expect("the open is answered");
         assert!(!opened.hit, "it was decoded for this open");
+        wait_for("the neighbours to start behind it", || h.fake.started() == [3, 4, 5, 6]);
         assert_eq!(h.pool.stored(), [photo(4)], "the neighbours are still decoding: only the current photo is made");
     }
 

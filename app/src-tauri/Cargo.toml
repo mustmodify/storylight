@@ -37,7 +37,8 @@ tokio = { version = "1", features = ["sync", "time"] }
 image = "0.25"
 # The global allocator (main.rs, #575), and its options.
 mimalloc = { workspace = true }
-libmimalloc-sys = { version = "0.1", features = ["extended"] }
+# Pinned with mimalloc (workspace Cargo.toml): main.rs sets an option by its index.
+libmimalloc-sys = { version = "=0.1.49", features = ["extended"] }
 
 [dependencies.windows]
 version = "0.61"

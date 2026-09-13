@@ -46,6 +46,23 @@ This is a queue, not a log.
   (`the_app_allocates_through_mimalloc` fails once the app no longer allocates
   through it).
 
+- **The photo being opened is decoded alone; its neighbours start when it is
+  made** (Dev-3, 2026-09-13, #575; decided by the Planner). Why: with mimalloc a
+  cold decode is 467 ms alone and 761 ms with two neighbours beside it (SSD,
+  median of 5). The cost, for JW to judge: the neighbours now start after the
+  open instead of beside it, so the first arrow (300 ms after the open, in the
+  measurement) waits 500 to 600 ms for its neighbour, where it waited 0; later
+  arrows stay at 0. What it buys, through the real pool and decoder on the SSD:
+  first open 569–627 ms (719–1894 with neighbours beside it), re-entering Develop
+  429–437 ms (697–723). A first attempt also stopped the running neighbours
+  whenever the user stepped onto one of them: every later arrow then waited
+  250 to 440 ms, so it now does that only for a photo whose decode has not
+  started (a jump). Reverse: delete `State::current_pending`, its use in
+  `State::take`, and the stop step at the end of `State::recompute`
+  (`app/src-tauri/src/decodes.rs`); the pool tests named `the_current_photo_is_
+  decoded_alone...` and `a_jump_to_an_undecoded_photo...` then fail, and the
+  tests that wait for `started() == [4]` first need their old expectations.
+
 - **`ingest_relink` runs off the window thread** (audit-fixer session,
   2026-08-30). It was on the synchronous list for "catalog write, order
   matters", but it now looks up the event's card (a probe of every lettered
