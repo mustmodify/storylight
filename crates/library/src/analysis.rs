@@ -176,6 +176,27 @@ fn record_file(path: &Path, mtime: u64, len: u64) -> PathBuf {
     cache_dir().join(format!("{}.json", key(&storylight_ingest::pathkey::key_from_path(path), mtime, len)))
 }
 
+/// `to` is `from` moved: give it the analysis record `from` has (#315). The
+/// record is keyed by path, mtime and size, and a move keeps the last two.
+/// Linked (copied where a link is not possible); `from`'s record stays, and a
+/// record `to` already has is left alone.
+pub(crate) fn carry(from: &Path, to: &Path) {
+    // Each side by its own stamp: the key `to` will be read by.
+    let (Some((mtime, len)), Some((to_mtime, to_len))) = (stamp(from), stamp(to)) else { return };
+    link_or_copy(&record_file(from, mtime, len), &record_file(to, to_mtime, to_len));
+}
+
+/// `new` becomes another name for `old`'s bytes (a copy where a link is not
+/// possible). Nothing is done when `old` is not there or `new` already is.
+pub(crate) fn link_or_copy(old: &Path, new: &Path) {
+    if old == new || new.exists() || !old.exists() {
+        return;
+    }
+    if fs::hard_link(old, new).is_err() {
+        let _ = fs::copy(old, new);
+    }
+}
+
 /// Where a record for this spelling of `path` was written before records were
 /// keyed case-insensitively.
 fn old_record_file(path: &Path, mtime: u64, len: u64) -> PathBuf {
@@ -444,6 +465,60 @@ pub(crate) mod tests {
         let p = dir.join(format!("{name}.jpg"));
         img.save(&p).unwrap();
         p
+    }
+
+    /// `from` moved to a folder of its own, mtime kept.
+    fn moved(from: &Path, folder: &str) -> PathBuf {
+        let dir = root().join(folder);
+        fs::create_dir_all(&dir).unwrap();
+        let to = dir.join(from.file_name().unwrap());
+        storylight_ingest::copy_verified(from, &to).unwrap();
+        assert_eq!(stamp(from), stamp(&to), "a verified copy keeps the mtime");
+        to
+    }
+
+    #[test]
+    fn a_moved_frame_keeps_its_analysis_record() {
+        let from = frame("carry-an-from");
+        let to = moved(&from, "carry-an-to");
+        let (m, l) = stamp(&from).unwrap();
+        fs::create_dir_all(cache_dir()).unwrap();
+        fs::write(record_file(&from, m, l), b"{\"kept\":1}").unwrap();
+        assert!(!record_file(&to, m, l).exists());
+        carry(&from, &to);
+        assert_eq!(fs::read(record_file(&to, m, l)).unwrap(), b"{\"kept\":1}");
+        assert!(record_file(&from, m, l).exists(), "the old record stays");
+        // A record the new path already has is not replaced; a frame with none is a no-op.
+        fs::write(record_file(&to, m, l), b"{\"newer\":2}").unwrap();
+        carry(&from, &to);
+        assert_eq!(fs::read(record_file(&to, m, l)).unwrap(), b"{\"newer\":2}");
+        carry(&root().join("nope.jpg"), &root().join("nope2.jpg"));
+    }
+
+    /// The umbrella the move calls: thumbnails, analysis record and signature in one.
+    #[test]
+    fn carry_caches_moves_all_three_caches() {
+        let from = frame("carry-all-from");
+        let to = moved(&from, "carry-all-to");
+        let (m, l) = stamp(&from).unwrap();
+        let (f, t) = (storylight_ingest::pathkey::from_path(&from), storylight_ingest::pathkey::from_path(&to));
+        storylight_ingest::thumbnail_cache_put(&f, THUMB_PX, b"thumb");
+        fs::create_dir_all(cache_dir()).unwrap();
+        fs::write(record_file(&from, m, l), b"{\"kept\":1}").unwrap();
+        let sigs = crate::sig_cache_dir();
+        fs::create_dir_all(&sigs).unwrap();
+        let rec = crate::CachedRecord { sig: crate::Signature { dhash: 5, color: [2; 48] }, facts: Default::default() };
+        fs::write(crate::record_file(&sigs, &f, m, l), crate::encode_record(&rec, false)).unwrap();
+
+        crate::carry_caches(&from, &to);
+
+        assert_eq!(storylight_ingest::thumbnail_cache_try(&t, THUMB_PX).as_deref(), Some(&b"thumb"[..]));
+        assert_eq!(fs::read(record_file(&to, m, l)).unwrap(), b"{\"kept\":1}");
+        assert_eq!(
+            fs::read(crate::record_file(&sigs, &t, m, l)).unwrap(),
+            crate::encode_record(&rec, false),
+            "the signature came along"
+        );
     }
 
     const ALL: Want = Want { sharp: true, stats: true, blown: false, subjects: false };

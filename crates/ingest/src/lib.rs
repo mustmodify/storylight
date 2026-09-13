@@ -791,6 +791,35 @@ pub fn thumbnail_cache_put(path: &str, max_px: u32, bytes: &[u8]) {
     }
 }
 
+/// The sizes the app asks thumbnails at (a key hashes the size, so they cannot
+/// be listed from the folder): the grid and analysis 320, Develop's info 200,
+/// the sheets 420, the Analysis view 1024, and the probes 256 and 640.
+const THUMB_SIZES: [u32; 6] = [200, 256, 320, 420, 640, 1024];
+
+/// `to` is `from` moved: give it the thumbnails `from` has (#315). A moved file
+/// keeps its mtime and size, so the one thing that changes in its cache key is
+/// its path. Each size `from` has cached is linked to `to`'s key (a copy where a
+/// link is not possible); `from`'s entries stay, and an entry `to` already has is
+/// left alone. A size with nothing cached, or a file that cannot be read, is
+/// skipped.
+pub fn thumbnail_cache_carry(from: &Path, to: &Path) {
+    let (from, to) = (from.to_string_lossy(), to.to_string_lossy());
+    let dir = thumb_cache_dir();
+    for px in THUMB_SIZES {
+        let (Some(old), Some(new)) = (thumb_cache_key(&from, px), thumb_cache_key(&to, px)) else {
+            // One of the two cannot be read; no size will be any different.
+            return;
+        };
+        let (old, new) = (dir.join(format!("{old}.jpg")), dir.join(format!("{new}.jpg")));
+        if old == new || new.exists() || !old.exists() {
+            continue;
+        }
+        if fs::hard_link(&old, &new).is_err() {
+            let _ = fs::copy(&old, &new);
+        }
+    }
+}
+
 fn store_thumb(key: &str, bytes: &[u8]) {
     let dir = thumb_cache_dir();
     let _ = fs::create_dir_all(&dir);
@@ -3259,5 +3288,71 @@ mod stale_temp_tests {
         assert!(!old.exists(), "a dead run's old temp is swept");
         assert!(fresh.exists(), "a recent temp is left alone");
         fs::remove_dir_all(&dir).ok();
+    }
+}
+
+#[cfg(test)]
+mod cache_carry_tests {
+    use super::*;
+
+    /// A shoot folder holding `a.jpg` (its mtime well in the past, so the key
+    /// is not the copy's own timestamp by accident) and a folder to move it to.
+    fn shoot(tag: &str) -> (PathBuf, PathBuf, PathBuf) {
+        let root = std::env::temp_dir().join(format!("sl-thumbcarry-{tag}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("shoot")).unwrap();
+        fs::create_dir_all(root.join("moved")).unwrap();
+        let from = root.join("shoot").join("a.jpg");
+        fs::write(&from, vec![7u8; 3000]).unwrap();
+        fs::File::options()
+            .write(true)
+            .open(&from)
+            .unwrap()
+            .set_modified(SystemTime::now() - std::time::Duration::from_secs(40 * 86_400))
+            .unwrap();
+        (root.clone(), from, root.join("moved").join("a.jpg"))
+    }
+
+    fn s(p: &Path) -> String {
+        pathkey::from_path(p)
+    }
+
+    #[test]
+    fn a_moved_photo_keeps_the_thumbnails_it_had() {
+        let (root, from, to) = shoot("keeps");
+        let _cache = localdata::redirect_local_data(root.join("cache"));
+        thumbnail_cache_put(&s(&from), 320, b"grid");
+        thumbnail_cache_put(&s(&from), 1024, b"big");
+        copy_verified(&from, &to).unwrap();
+        assert!(thumbnail_cache_try(&s(&to), 320).is_none(), "a new path starts cold");
+        thumbnail_cache_carry(&from, &to);
+        assert_eq!(thumbnail_cache_try(&s(&to), 320).as_deref(), Some(&b"grid"[..]));
+        assert_eq!(thumbnail_cache_try(&s(&to), 1024).as_deref(), Some(&b"big"[..]));
+        assert!(thumbnail_cache_try(&s(&to), 200).is_none(), "a size that was never cached is not invented");
+        assert_eq!(thumbnail_cache_try(&s(&from), 320).as_deref(), Some(&b"grid"[..]), "the old entry stays");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_carry_leaves_an_entry_the_new_path_already_has() {
+        let (root, from, to) = shoot("leaves");
+        let _cache = localdata::redirect_local_data(root.join("cache"));
+        thumbnail_cache_put(&s(&from), 320, b"old");
+        copy_verified(&from, &to).unwrap();
+        thumbnail_cache_put(&s(&to), 320, b"fresh");
+        thumbnail_cache_carry(&from, &to);
+        assert_eq!(thumbnail_cache_try(&s(&to), 320).as_deref(), Some(&b"fresh"[..]));
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_carry_with_nothing_cached_or_a_missing_file_does_nothing() {
+        let (root, from, to) = shoot("nothing");
+        let _cache = localdata::redirect_local_data(root.join("cache"));
+        copy_verified(&from, &to).unwrap();
+        thumbnail_cache_carry(&from, &to);
+        assert!(thumbnail_cache_try(&s(&to), 320).is_none());
+        thumbnail_cache_carry(&root.join("shoot").join("gone.jpg"), &root.join("moved").join("gone.jpg"));
+        let _ = fs::remove_dir_all(&root);
     }
 }

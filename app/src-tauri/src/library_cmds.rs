@@ -1876,6 +1876,9 @@ fn move_to_new_collection(
             copied.push(n.clone());
             if n != *f {
                 sidecars.push((f.clone(), n));
+            } else {
+                // The new path starts with the caches the old one had (#315).
+                lib::carry_caches(&src.join(&n), &to);
             }
         }
     }
@@ -2428,6 +2431,23 @@ mod new_collection_tests {
         assert!(cat.develop_get(&dest.join("IMG_0001.CR3").to_string_lossy()).unwrap().is_some(), "the edit came along");
         assert_eq!(cat.piles_of(&src.to_string_lossy()).unwrap()[0].files, vec!["IMG_0003.CR3".to_string()]);
         assert!(!dest_str.is_empty());
+    }
+
+    /// #315: moving photos to a new collection took their thumbnails with the
+    /// old path; the new paths started cold and every tile was decoded again.
+    #[test]
+    fn the_move_carries_the_photos_thumbnails_to_the_new_paths() {
+        let (root, cat, src, dest) = setup("thumbs");
+        let _cache = storylight_ingest::localdata::redirect_local_data(root.0.join("cache"));
+        let key = |dir: &Path, f: &str| storylight_ingest::pathkey::from_path(&dir.join(f));
+        storylight_ingest::thumbnail_cache_put(&key(&src, "IMG_0001.CR3"), 320, b"one");
+        storylight_ingest::thumbnail_cache_put(&key(&src, "IMG_0002.CR3"), 320, b"two");
+        storylight_ingest::thumbnail_cache_put(&key(&src, "IMG_0003.CR3"), 320, b"three");
+        move_to_new_collection(&cat, &src, &dest, &two(), "Moved").unwrap();
+        let at = |f: &str| storylight_ingest::thumbnail_cache_try(&key(&dest, f), 320);
+        assert_eq!(at("IMG_0001.CR3").as_deref(), Some(&b"one"[..]), "the moved photo kept its thumbnail");
+        assert_eq!(at("IMG_0002.CR3").as_deref(), Some(&b"two"[..]));
+        assert!(at("IMG_0003.CR3").is_none(), "a photo that stayed has nothing at the new folder");
     }
 
     #[test]
