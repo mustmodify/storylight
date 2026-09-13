@@ -1346,6 +1346,7 @@ function pileMetaHtml(g, c, tr) {
   if (c.pick) parts.push(`<span class="pk">${c.pick} picked</span>`);
   if (c.rej) parts.push(`<span class="rj">${c.rej} rejected</span>`);
   if (c.normal) parts.push(`<span class="nm">${c.normal} normal</span>`);
+  if (g.hidden) parts.push(`<span class="hd">${g.hidden} hidden</span>`);
   if (tr) parts.push(esc(tr));
   return parts.join(" \u00b7 ");
 }
@@ -1376,6 +1377,14 @@ function stackHdrBadge(g) {
   return badge("", `HDR ${h.raws}${extra ? `+${extra}` : ""}`, `HDR bracket: ${h.raws} raws${extra ? ` + ${extra} finished` : ""}`);
 }
 
+/// A tile is a stack's (counts, bar, badge) when it holds several frames, or held
+/// several before a filter hid some.
+const isStackTile = (g) => g.count > 1 || g.hidden > 0;
+
+/// What a tile's markup depends on besides the flag counts: how many frames it shows
+/// of how many. A change (the filter, a flag moving a frame in or out) rebuilds it.
+const stackSig = (g) => `${g.hidden || 0}/${(g.frames || []).length}`;
+
 function groupingInnerHtml(g) {
   // Up to 5 sheets so a big pile reads as a stack; cover = the ranked winner.
   const sheets = pileSheets(g);
@@ -1390,7 +1399,7 @@ function groupingInnerHtml(g) {
       ? `<span class="grouping-name unnamed" title="Draft pile — naming it keeps it">${plural(g.count, "image")}</span>`
       : "";
   const tr = timeRange(g.start, g.end);
-  const isPile = g.count > 1;
+  const isPile = isStackTile(g);
   const c = pileFlagCounts(g);
   const badge = pileBadge(c);
   const meta = isPile ? pileMetaHtml(g, c, tr) : esc(tr);
@@ -1409,7 +1418,7 @@ function groupingInnerHtml(g) {
 }
 
 function groupingCardHtml(g) {
-  return `<div class="grouping" data-key="${esc(g.key)}">${groupingInnerHtml(g)}</div>`;
+  return `<div class="grouping" data-key="${esc(g.key)}" data-sig="${stackSig(g)}">${groupingInnerHtml(g)}</div>`;
 }
 
 /// Stamp each rendered card with the set of filenames it holds, so the next
@@ -1526,7 +1535,8 @@ function updateStackCountInPlace(el, g) {
 }
 
 /// Apply one streaming snapshot to the live grid without reflowing it.
-function applyPartialLive(next) {
+function applyPartialLive(next0) {
+  const next = visibleStacks(next0, flagFilter);
   const container = document.querySelector("#library-body .groupings");
   if (!container) {
     // No grid yet (first partial): establish it with a normal render.
@@ -1575,6 +1585,7 @@ function applyPartialLive(next) {
           best.innerHTML = groupingInnerHtml(g);
           touched.push(g);
         }
+        best.dataset.sig = stackSig(g);
       }
       // Other on-screen piles that fed frames into g are being merged into it —
       // process these whether or not g's own node changed.
@@ -1611,6 +1622,7 @@ function applyPartialLive(next) {
     const el = document.createElement("div");
     el.className = "grouping arriving";
     el.dataset.key = g.key;
+    el.dataset.sig = stackSig(g);
     el.__frames = frameSetOf(g);
     el.innerHTML = groupingInnerHtml(g);
     let before = null;
@@ -1636,6 +1648,8 @@ function applyPartialLive(next) {
   applyFlagFilter();
   const pilesEl = document.querySelector(".collection-head .event-meta span:nth-child(3)");
   if (pilesEl) pilesEl.textContent = `${container.children.length} piles`;
+  const photosEl = document.querySelector(".collection-head .event-meta span:nth-child(2)");
+  if (photosEl) photosEl.textContent = shownCountText();
 
   if (atEdge && !userScrolled) autoScrollToEdge(container);
 }
@@ -1739,7 +1753,7 @@ function refreshLoupeAfterMove(remainingFilenames, movedRects, targetRect) {
     panel.outerHTML = framePanel(gd);
     const newPanel = loupe.querySelector(".frame-panel");
     loupe.querySelector(".loupe-scroll").scrollTop = scrollTop;
-    loupe.querySelector(".loupe-sub").textContent = `${g.count} photo${g.count === 1 ? "" : "s"}`;
+    loupe.querySelector(".loupe-sub").textContent = loupeSubText(g);
     wireFrameFigures(gd, newPanel);
     probeDrawerAspects(newPanel);
     layoutDrawer();
@@ -1781,13 +1795,14 @@ function renderCollection(keepLoupe = false) {
   // a frame dragged out of the open drawer onto another stack shouldn't close
   // the drawer it was dragged out of).
   if (!keepLoupe) removeLoupe();
+  const shown = visibleStacks(groupings, flagFilter);
   const head = `
     <div class="collection-head">
       <h2>${esc(c.name)}</h2>
       <div class="event-meta">
         <span>${c.start ? esc(dateAndRange(c.start, c.end)) : ""}</span>
-        <span>${plural(c.count, "photo")}</span>
-        <span>${groupings.length} piles</span>
+        <span>${shownCountText()}</span>
+        <span>${shown.length} piles</span>
         <span>${fmtBytes(c.total_bytes)}</span>
       </div>
       ${scanActive ? `
@@ -1816,7 +1831,7 @@ function renderCollection(keepLoupe = false) {
 
   const childSection = childCollectionsHtml();
 
-  const body = groupings.map(groupingCardHtml).join("");
+  const body = shown.map(groupingCardHtml).join("");
 
   $("library-body").innerHTML =
     head + childSection + `<div class="groupings">${body}</div>`;
@@ -1876,7 +1891,7 @@ function renderCollection(keepLoupe = false) {
     cs.textContent = "Sharpness ✓";
   }
   cs.onclick = () => ensureQuality(c.path);
-  groupings.forEach(wireGrouping);
+  shown.forEach(wireGrouping);
   mountCompactHeader(c);
   updateGroupingMergeBar();
   // Re-apply badges to any expanded grid after a re-render.
@@ -2026,7 +2041,7 @@ function flagFirst(frames) {
   return frames.map((f, i) => ({ f, i, g: group(f) })).sort((a, b) => a.g - b.g || a.i - b.i).map((x) => x.f);
 }
 function drawerFrames(frames) {
-  frames = frames.filter((f) => !isIgnored(f));
+  frames = frames.filter((f) => !isIgnored(f) && framePasses(f.path));
   const ordered = loupeSort === "rating" ? rankFrames(frames).frames : loupeSort === "flag" ? flagFirst(frames) : frames;
   // Tuck a bracket's other frames behind its base, unless the user opened it.
   // A bracket whose base is not in this stack (it was split) stays as it is.
@@ -2147,7 +2162,8 @@ function wireGrouping(g) {
   const cur = () => groupings.find((x) => x.key === root.dataset.key) || g;
   root.querySelector('[data-act="rename"]').onclick = () => beginGroupingRename(cur(), root);
   const stack = root.querySelector(".stack");
-  wireStackDrag(g, stack);
+  // Dragging and opening act on the real stack; the scrub shows what the tile shows.
+  wireStackDrag(groupings.find((x) => x.key === g.key) || g, stack);
   wireStackScrub(stack, sampleAcross(g.frames, Math.min(5, g.count)).map((f) => f.path));
   // Right-click for grid actions: flag the selection, rename, merge (#130).
   stack.addEventListener("contextmenu", (ev) => {
@@ -2586,9 +2602,11 @@ function updateCoversFor(frames) {
 function repaintCovers(gs) {
   gs.forEach((g) => {
     const card = document.querySelector(`#library-body .grouping[data-key="${CSS.escape(g.key)}"]`);
-    if (!card) return;
-    card.innerHTML = groupingInnerHtml(g);
-    wireGrouping(g);
+    const v = visibleStacks([g], flagFilter)[0];
+    if (!card || !v) return;
+    card.innerHTML = groupingInnerHtml(v);
+    card.dataset.sig = stackSig(v);
+    wireGrouping(v);
   });
   // The rebuilt cards have no flag badge: put the counts (and the flag filter)
   // back, or every ranking reply makes the picks and rejects look lost (#217).
@@ -2634,7 +2652,9 @@ if (window.Bus) window.Bus.on("quality/stale", (p) => {
   if (p && openCollection && openCollection.path === p.collection) ensureQuality(p.collection);
 });
 
-function expandStack(g, stackEl) {
+function expandStack(g0, stackEl) {
+  // The real stack, whatever reduced one the tile was drawn from (#591).
+  const g = groupings.find((x) => x.key === g0.key) || g0;
   // Clicking the pile that is already open closes it.
   if (openGrouping === g.key && document.querySelector(".stack-loupe")) {
     closeLoupe();
@@ -2675,7 +2695,7 @@ function expandStack(g, stackEl) {
     <header class="loupe-head">
       <h2 class="loupe-title" title="Click to name this stack">${esc(title)}</h2>
       <button class="icon-btn loupe-rename" title="Rename this stack">✎</button>
-      <span class="loupe-sub">${g.count} photo${g.count === 1 ? "" : "s"}</span>
+      <span class="loupe-sub">${loupeSubText(g)}</span>
       <button class="link" data-act="dissolve" style="display:none"
               title="Break this pile apart: its frames become single photos (Ctrl+Z brings it back)">Dissolve pile</button>
       <span style="flex:1"></span>
@@ -2808,15 +2828,33 @@ const FLAG_FILTERS = [
 ];
 let flagFilter = "all";
 
-/// Does one frame survive the filter?
-const framePasses = (path) => {
+/// Does one frame survive `filter`?
+const framePassesFilter = (filter, path) => {
   const f = flagOf(path);
-  return flagFilter === "all" || (flagFilter === "picks" ? f === 1 : f !== -1);
+  return filter === "all" || (filter === "picks" ? f === 1 : f !== -1);
 };
 
-/// Does a whole card survive? A pile stays while any member does — hiding a
-/// pile because some of it is rejected would lose the picks inside it.
-const groupingPasses = (g) => flagFilter === "all" || (g.frames || []).some((f) => framePasses(f.path));
+/// The stacks the screen renders under `filter` (#591): each reduced to the frames
+/// that pass, with `hidden` = how many were dropped; a stack with no passing frame is
+/// left out; with the filter off the list comes back as it is. A reduced stack keeps its
+/// real key, uuid and everything else, so every action still addresses the real stack
+/// (look it up in `groupings` by key); the renderers draw what they are given and do
+/// not know a filter exists, apart from printing "N hidden". The cover is the ranked
+/// winner of the frames that pass, so a rejected cover is never shown under a filter
+/// (display only: nothing saved changes).
+function visibleStacks(list, filter = flagFilter) {
+  if (filter === "all") return list;
+  const out = [];
+  for (const g of list) {
+    const frames = (g.frames || []).filter((f) => framePassesFilter(filter, f.path));
+    if (!frames.length) continue;
+    out.push(frames.length === g.frames.length ? g : Object.assign({}, g, { frames, count: frames.length, hidden: g.frames.length - frames.length }));
+  }
+  return out;
+}
+
+/// Does one frame survive the current filter?
+const framePasses = (path) => framePassesFilter(flagFilter, path);
 
 function flagFilterHtml() {
   return `<div class="flag-filter" id="flag-filter" role="group" aria-label="Filter by flag">${FLAG_FILTERS.map(
@@ -2856,6 +2894,9 @@ function setFlagFilter(v) {
   document.querySelectorAll("#flag-filter [data-filter]").forEach((b) => {
     b.classList.toggle("on", b.dataset.filter === v);
   });
+  // The grid is drawn from the stacks that pass; so is an open drawer (#591).
+  renderCollectionLive(!!document.querySelector(".stack-loupe"));
+  reorderOpenDrawer();
   applyFlagFilter();
   const label = FLAG_FILTERS.find(([, k]) => k === v);
   slog(`flag filter: ${label ? label[0] : v}`);
@@ -2865,22 +2906,35 @@ function setFlagFilter(v) {
 /// any open drawer. Called after every flag change so a frame you just rejected
 /// leaves the view immediately under "Hide rejects".
 function applyFlagFilter() {
-  const byKey = new Map(groupings.map((g) => [g.key, g]));
-  document.querySelectorAll("#library-body .grouping").forEach((n) => {
-    const g = byKey.get(n.dataset.key);
-    n.classList.toggle("filtered-out", !!g && !groupingPasses(g));
-  });
-  document.querySelectorAll(".stack-loupe .frame-panel figure").forEach((fig) => {
-    fig.classList.toggle("filtered-out", !framePasses(fig.dataset.path));
-  });
-  // Rows are justified to a target height from the frames in them, so hiding
-  // some has to re-run the layout or the drawer keeps gaps where they were.
-  if (typeof scheduleDrawerLayout === "function") scheduleDrawerLayout();
+  // The header and an open drawer say what is shown, not what is there (#591).
+  const photosEl = document.querySelector(".collection-head .event-meta span:nth-child(2)");
+  if (photosEl) photosEl.textContent = shownCountText();
+  if (openLoupeG) {
+    const sub = document.querySelector(".stack-loupe .loupe-sub");
+    if (sub) sub.textContent = loupeSubText(openLoupeG);
+  }
   const empty = document.querySelector("#library-body");
   if (empty) {
-    const anyVisible = !!empty.querySelector(".grouping:not(.filtered-out)");
+    const anyVisible = !!empty.querySelector(".grouping");
     empty.classList.toggle("all-filtered", !anyVisible && flagFilter !== "all");
   }
+}
+
+/// The collection header's photo count: "312 of 1797 photos shown" while a filter is
+/// on, the plain count otherwise (#591).
+function shownCountText() {
+  const total = groupings.reduce((n, g) => n + g.frames.length, 0);
+  if (flagFilter === "all") return plural(openCollection && openCollection.count != null ? openCollection.count : total, "photo");
+  const shown = visibleStacks(groupings, flagFilter).reduce((n, g) => n + g.frames.length, 0);
+  return `${shown} of ${total} photos shown`;
+}
+
+/// The open drawer's count under the filter: "3 photos \u00b7 9 hidden".
+function loupeSubText(g) {
+  const v = visibleStacks([g], flagFilter)[0];
+  const shown = v ? v.frames.length : 0;
+  const hidden = g.frames.length - shown;
+  return `${shown} photo${shown === 1 ? "" : "s"}${hidden ? ` \u00b7 ${hidden} hidden` : ""}`;
 }
 
 function paintFlags(panel) {
@@ -2891,6 +2945,16 @@ function paintFlags(panel) {
     const badge = fig.querySelector(".flag-badge");
     if (badge) badge.textContent = f === 1 ? "⚑" : f === -1 ? "✕" : "";
   });
+  // Under a filter the drawer holds only the frames that pass: a flag that moves one
+  // in or out redraws it (#591).
+  if (flagFilter !== "all" && openLoupeG) {
+    const want = drawerFrames(openLoupeG.frames).map((f) => f.filename).join("|");
+    const have = [...panel.querySelectorAll("figure[data-file]")].map((f) => f.dataset.file).join("|");
+    if (want !== have) {
+      reorderOpenDrawer();
+      if (focusFile && !loupeFrames.some((f) => f.filename === focusFile)) focusFile = loupeFrames[0] ? loupeFrames[0].filename : null;
+    }
+  }
   applyFlagFilter();
 }
 
@@ -2960,17 +3024,39 @@ function advanceAfterFlag() {
 // frame in the selected piles/singles. A pile shows an aggregate of its
 // members' flags; a single shows its own flag, mirroring the drawer glyphs.
 
+let gridRepainting = false;
+
 /// Paint each grid card's flag state from flagMap: a single gets ⚑/✕; a pile
 /// gets counts of picks/rejects (only the nonzero ones). Cheap — flagMap is
 /// already loaded for the whole collection (enterCollection).
 function paintGridFlags() {
-  const byKey = new Map(groupings.map((g) => [g.key, g]));
+  // What the grid shows is derived from the flags: when a flag (or the filter) changed
+  // which frames a tile shows, or which stacks there are, draw the grid again (#591).
+  const shown = visibleStacks(groupings, flagFilter);
+  const onScreen = new Map([...document.querySelectorAll("#library-body .grouping")].map((n) => [n.dataset.key, n]));
+  // Only while a filter is on, or was when the grid was drawn: with it off the grid
+  // follows `groupings` through its own paths (streaming partials, edits).
+  const filtering = flagFilter !== "all" || [...onScreen.values()].some((n) => (n.dataset.sig || "0").split("/")[0] !== "0");
+  const stale = filtering && (
+    shown.some((g) => { const n = onScreen.get(g.key); return n && n.dataset.sig !== undefined && n.dataset.sig !== stackSig(g); }) ||
+    (!scanActive && onScreen.size && (shown.length !== onScreen.size || shown.some((g) => !onScreen.has(g.key)))) ||
+    (!scanActive && !onScreen.size && shown.length && document.querySelector("#library-body .groupings")));
+  if (stale && !gridRepainting) {
+    gridRepainting = true;
+    try {
+      renderCollectionLive(!!document.querySelector(".stack-loupe"));
+    } finally {
+      gridRepainting = false;
+    }
+    return;
+  }
+  const byKey = new Map(shown.map((g) => [g.key, g]));
   document.querySelectorAll("#library-body .grouping").forEach((n) => {
     const g = byKey.get(n.dataset.key);
     const stack = n.querySelector(".stack");
     if (!g || !stack) return;
     const { pick, rej, normal } = pileFlagCounts(g);
-    if (g.count > 1) {
+    if (isStackTile(g)) {
       // A pile: the bar, the corner badge and the caption's counts.
       const badge = pileBadge({ pick, rej, normal });
       const count = stack.querySelector(".count");
