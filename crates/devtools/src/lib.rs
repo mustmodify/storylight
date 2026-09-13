@@ -2292,7 +2292,7 @@ pub fn overview(s: &DevSettings, status: &str, query: &str, priority: &str) -> R
 /// screen's reminder: Claude Code needs it added as its own MCP server.
 #[derive(Serialize, Clone, Debug, PartialEq)]
 pub struct ServerStatus {
-    /// Where `scripts/install-dev-mcp.ps1` puts the exe (empty if the local
+    /// Where `scripts/dev-mcp-install.ps1` puts the exe (empty if the local
     /// app data folder is unknown).
     pub path: String,
     /// The exe is there.
