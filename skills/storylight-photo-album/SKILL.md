@@ -30,7 +30,7 @@ describes every tool.
 Workflow:
 
 1. `collection_list` -> the `collection_id`.
-2. **Survey** without opening files: `sheet_get` with `collection_id` and a
+2. **Look over the shoot** without opening files: `sheet_get` with `collection_id` and a
    `stride` (every Nth frame) - or `sheet_list` then `sheet_get` per
    `stack_id` to see the shoot pile by pile. `frame_list` enumerates
    filenames, flags and tags cheaply; `flag:"pick"` shows what the user already

@@ -19,7 +19,7 @@
   },
   {
     "name": "sheet_list",
-    "description": "List a collection's stacks (piles) in shoot order, each with its stack_id, name, frame count and first-last frame; single-frame stacks are listed separately at the end. Pass a stack_id to sheet_get to see the images, or to stack_rank_get to order it. A collection nobody has opened in the app yet has no stacks - survey it with sheet_get {collection_id, stride} instead.",
+    "description": "List a collection's stacks (piles) in shoot order, each with its stack_id, name, frame count and first-last frame; single-frame stacks are listed separately at the end. Pass a stack_id to sheet_get to see the images, or to stack_rank_get to order it. A collection nobody has opened in the app yet has no stacks - look it over with sheet_get {collection_id, stride} instead.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -57,7 +57,7 @@
   },
   {
     "name": "sheet_get",
-    "description": "Render a contact sheet and return it as an image plus a text key mapping each numbered tile to its filename. Three ways to choose the frames: a stack (stack_id, from sheet_list); chosen frames (collection_id + filenames); or a sample across a whole collection (collection_id alone, optionally with stride = every Nth frame) - the fast way to survey a shoot without opening files. Tiles are numbered in reading order; refer to frames by that number or by filename. Existing pick/reject flags are drawn on each tile. At most `count` tiles per sheet; when more remain, the key prints the exact offset for the next sheet - pass that. For detail (eyes, expressions, rough focus) use few tiles and a big `tile`: 4-8 tiles at tile 700-1100; a 20-tile sheet can hide closed eyes. Cost: ~10 s for a cold 20-tile sheet, 2-4 s warm.",
+    "description": "Render a contact sheet and return it as an image plus a text key mapping each numbered tile to its filename. Three ways to choose the frames: a stack (stack_id, from sheet_list); chosen frames (collection_id + filenames); or a sample across a whole collection (collection_id alone, optionally with stride = every Nth frame) - the fast way to look over a shoot without opening files. Tiles are numbered in reading order; refer to frames by that number or by filename. Existing pick/reject flags are drawn on each tile. At most `count` tiles per sheet; when more remain, the key prints the exact offset for the next sheet - pass that. For detail (eyes, expressions, rough focus) use few tiles and a big `tile`: 4-8 tiles at tile 700-1100; a 20-tile sheet can hide closed eyes. Cost: ~10 s for a cold 20-tile sheet, 2-4 s warm.",
     "inputSchema": {
       "type": "object",
       "properties": {

@@ -700,7 +700,7 @@ fn photo_search(
 
 /// Which frames a contact sheet shows. A kept or draft pile is the original
 /// case; the other two cover a folder that was never clustered, a hand-picked
-/// selection, and "every Nth frame across the shoot" — the survey an assistant
+/// selection, and "every Nth frame across the shoot" — the look-over an assistant
 /// otherwise builds with hand-rolled montage scripts (TODO #153).
 enum SheetSource {
     Stack(String),
