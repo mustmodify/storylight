@@ -104,6 +104,9 @@ struct State {
     /// The worst lane the workers may take from right now, per reason
     /// ([`WorkQueue::set_limit`]); the best of them holds.
     limits: HashMap<&'static str, Lane>,
+    /// Collections whose jobs are not served right now
+    /// ([`WorkQueue::set_collection_hold`]), by canonical path.
+    held: std::collections::HashSet<String>,
 }
 
 /// The queue. Cloning shares it.
@@ -169,12 +172,38 @@ impl WorkQueue {
         self.inner.1.notify_all();
     }
 
-    fn take_first(s: &mut State, worst: Lane) -> Option<Job> {
-        let (&key, _) = s.by_key.iter().next()?;
-        let limit = s.limits.values().copied().min().unwrap_or(Lane::Background);
-        if key.0 > worst.min(limit) {
-            return None; // sorted: nothing behind it is better
+    /// Do not serve `collection`'s jobs while `held` (a user action in it asked the
+    /// scan to stand aside, `control/pause`): they stay queued, in place, and no
+    /// worker parks for it; the other collections' jobs go on. Held for good until
+    /// released.
+    pub fn set_collection_hold(&self, collection: &str, held: bool) {
+        let key = storylight_ingest::pathkey::canon(collection);
+        let mut s = self.lock();
+        if held {
+            s.held.insert(key);
+        } else {
+            s.held.remove(&key);
         }
+        drop(s);
+        self.inner.1.notify_all();
+    }
+
+    fn take_first(s: &mut State, worst: Lane) -> Option<Job> {
+        let limit = s.limits.values().copied().min().unwrap_or(Lane::Background);
+        let allowed = worst.min(limit);
+        let mut found = None;
+        for (&key, photo) in s.by_key.iter() {
+            if key.0 > allowed {
+                break; // sorted: nothing behind it is better
+            }
+            let held = !s.held.is_empty()
+                && s.jobs.get(photo).is_some_and(|e| s.held.contains(&storylight_ingest::pathkey::canon(&e.job.collection)));
+            if !held {
+                found = Some(key);
+                break;
+            }
+        }
+        let key = found?;
         let photo = s.by_key.remove(&key)?;
         let job = s.jobs.remove(&photo).map(|e| e.job);
         if job.is_some() {
@@ -481,6 +510,20 @@ mod tests {
         gate.open();
         eventually("nothing left in hand", || q.pending() == 0);
         w.stop();
+    }
+
+    #[test]
+    fn a_held_collection_is_skipped_in_place_and_the_others_go_on() {
+        let q = WorkQueue::new();
+        q.push(job("a1", "C:/a", Lane::Collection, 0));
+        q.push(job("b1", "C:/b", Lane::Collection, 1));
+        q.push(job("a2", "C:/a", Lane::Collection, 2));
+        q.set_collection_hold("c:\\A", true); // spelled differently: the same collection
+        assert_eq!(q.try_pop_up_to(Lane::Background).map(|j| j.photo).as_deref(), Some("b1"));
+        assert!(q.try_pop_up_to(Lane::Background).is_none(), "collection a stays queued while held");
+        assert_eq!(q.len(), 2);
+        q.set_collection_hold("C:/a", false);
+        assert_eq!(drain(&q), ["a1", "a2"], "released, in the place it kept");
     }
 
     #[test]

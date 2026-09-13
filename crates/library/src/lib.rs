@@ -519,7 +519,6 @@ struct ScanRunning;
 impl ScanRunning {
     fn start() -> ScanRunning {
         SCANS_RUNNING.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        hold_queues();
         ScanRunning
     }
 }
@@ -527,37 +526,6 @@ impl ScanRunning {
 impl Drop for ScanRunning {
     fn drop(&mut self) {
         SCANS_RUNNING.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
-        hold_queues();
-    }
-}
-
-/// The work queues that keep their chores back while a grouping scan runs.
-static HELD_QUEUES: std::sync::Mutex<Vec<work::WorkQueue>> = std::sync::Mutex::new(Vec::new());
-
-/// Keep `queue`'s collection and background jobs queued while any grouping scan
-/// runs (the user is waiting for those piles), as [`wait_for_scans`] does for
-/// the chore pool; `Open` and `Action` jobs still run. The queue's workers never
-/// sleep for it, so an `Open` job always finds a free worker. Phase C of #45
-/// puts the scan on the queue and this goes.
-pub fn hold_while_scanning(queue: &work::WorkQueue) {
-    HELD_QUEUES.lock().unwrap_or_else(|e| e.into_inner()).push(queue.clone());
-    hold_queues();
-}
-
-/// Whether any work queue has chore work in hand (queued or running): the chores
-/// that run on the queue no longer hold [`ChoreRunning`], so the raw check asks
-/// the queues instead.
-fn queues_busy() -> bool {
-    HELD_QUEUES.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|q| q.pending() > 0)
-}
-
-/// Set every held queue's limit from the number of scans running now (read
-/// under the lock, so the last caller's view is the one that stays).
-fn hold_queues() {
-    let held = HELD_QUEUES.lock().unwrap_or_else(|e| e.into_inner());
-    let limit = if SCANS_RUNNING.load(std::sync::atomic::Ordering::SeqCst) > 0 { work::Lane::Open } else { work::Lane::Background };
-    for q in held.iter() {
-        q.set_limit("scan", limit);
     }
 }
 
@@ -643,7 +611,6 @@ impl Drop for ChoreRunning {
 fn wait_for_other_work() {
     while SCANS_RUNNING.load(std::sync::atomic::Ordering::SeqCst) > 0
         || CHORES_RUNNING.load(std::sync::atomic::Ordering::SeqCst) > 0
-        || queues_busy()
     {
         std::thread::sleep(std::time::Duration::from_millis(50));
     }
@@ -704,7 +671,8 @@ impl ScanBuffer {
         let items = self.inner.lock().map(|v| v.clone()).unwrap_or_default();
         cluster_items(dir, items, params)
     }
-    fn push(&self, item: (Frame, Signature)) {
+    /// Add one fingerprinted frame (what a scan does as each completes).
+    pub fn push(&self, item: (Frame, Signature)) {
         if let Ok(mut v) = self.inner.lock() {
             v.push(item);
         }
@@ -712,6 +680,28 @@ impl ScanBuffer {
     fn take(&self) -> Vec<(Frame, Signature)> {
         self.inner.lock().map(|mut v| std::mem::take(&mut *v)).unwrap_or_default()
     }
+}
+
+/// The media files a grouping scan of `dir` handles: those directly under it whose
+/// lowercased filename is not in `skip` (the ones grouping has already handled).
+/// What the work queue is given a job for (#45 Phase C).
+pub fn scan_files(dir: &str, skip: &std::collections::HashSet<String>) -> Vec<PathBuf> {
+    walkdir::WalkDir::new(PathBuf::from(dir))
+        .max_depth(1)
+        .into_iter()
+        .filter_map(|e| e.ok())
+        .filter(|e| e.file_type().is_file() && is_media(e.path()))
+        .filter(|e| e.path().file_name().map(|f| !skip.contains(&f.to_string_lossy().to_ascii_lowercase())).unwrap_or(false))
+        .map(|e| e.into_path())
+        .collect()
+}
+
+/// Fingerprint one frame as the grouping scan does: its look from the signature
+/// cache (decoding the preview on a miss), its identity and capture time. `None` for
+/// a frame that cannot be read (a decoder panic is caught, as in a scan). One job of
+/// the scan on the work queue.
+pub fn fingerprint_frame(path: &Path) -> Option<(Frame, Signature)> {
+    fingerprint_one(&path.to_path_buf())
 }
 
 /// As `scan_collection`, but bumps `progress` once per frame fingerprinted so a
@@ -752,19 +742,7 @@ pub fn scan_collection_into(
     // Incremental cluster: skip images grouping has already handled (`skip`
     // holds lowercased filenames), so only the ungrouped ones are fingerprinted
     // and clustered. An empty `skip` is a full scan.
-    let paths: Vec<PathBuf> = walkdir::WalkDir::new(&root)
-        .max_depth(1)
-        .into_iter()
-        .filter_map(|e| e.ok())
-        .filter(|e| e.file_type().is_file() && is_media(e.path()))
-        .filter(|e| {
-            e.path()
-                .file_name()
-                .map(|f| !skip.contains(&f.to_string_lossy().to_ascii_lowercase()))
-                .unwrap_or(false)
-        })
-        .map(|e| e.into_path())
-        .collect();
+    let paths = scan_files(dir, skip);
 
     // Fingerprints come from an on-disk cache, so a second visit to a collection
     // costs a few disk reads rather than hundreds of raw decodes. The par_iter
@@ -2867,7 +2845,6 @@ mod frame_hook_tests {
 #[cfg(test)]
 mod quality_pass_tests {
     use super::*;
-    use std::time::{Duration, Instant};
 
     /// A folder of three frames (the analysis tests' setup: caches and models
     /// pointed at throwaway places).
@@ -2921,32 +2898,6 @@ mod quality_pass_tests {
             let got = &out[n];
             assert_eq!((got.score, got.rank_score, got.issues.len()), (q.score, q.rank_score, q.issues.len()), "{n}");
         }
-    }
-
-    /// #45 B2: a grouping scan keeps collection work queued but never stops an
-    /// Open job (a worker is never put to sleep for the scan).
-    #[test]
-    fn a_running_scan_holds_collection_jobs_but_not_open_ones() {
-        use crate::work::{Job, Lane, Want, WorkQueue};
-        let q = WorkQueue::new();
-        hold_while_scanning(&q);
-        let job = |p: &str, lane| Job { photo: p.into(), collection: "c".into(), want: Want::default(), lane, order: 0 };
-        let scan = ScanRunning::start();
-        q.push(job("col", Lane::Collection));
-        q.push(job("open", Lane::Open));
-        assert_eq!(q.try_pop_up_to(Lane::Background).map(|j| j.photo).as_deref(), Some("open"));
-        q.job_done(); // popped by hand, so finished by hand: the queue stays registered and a job left "running" would hold the raw check for ever
-        assert!(q.try_pop_up_to(Lane::Background).is_none(), "the collection job stays queued during a scan");
-        assert_eq!(q.len(), 1);
-        drop(scan);
-        // Another test's scan may still be running: it ends soon.
-        let t = Instant::now();
-        while q.try_pop_up_to(Lane::Background).is_none() {
-            assert!(t.elapsed() < Duration::from_secs(10), "the collection job never came back after the scan");
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        q.job_done();
-        assert_eq!(q.pending(), 0);
     }
 }
 
