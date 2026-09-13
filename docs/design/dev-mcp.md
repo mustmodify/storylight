@@ -129,11 +129,18 @@ scripts\dev-mcp-install.cmd            (-Source <exe> for another build)
 It writes the real `%LOCALAPPDATA%\Storylight\bin` and every
 `Packages\Claude_*\LocalCache\Local\Storylight\bin` (made if missing), renames a running exe
 aside (`.old-<stamp>`: Windows allows renaming a running exe, not overwriting it), deletes
-`.old-*` / `.keep-*` files nothing holds any more (it says which it kept), then verifies each
+`.old-*` / `.keep-*` files nothing holds any more, only after every target verified (it says
+which it kept), then verifies each
 target by sha256 and by starting that exact file and doing an MCP `initialize` + `tools/list`,
 printing per target the path, file id, sha, version and tool count. It exits nonzero if any
 target fails. It does all of this from a process started OUTSIDE the package through WMI, so
-a run from a Claude session and one from a normal shell behave the same. **It cannot see
+a run from a Claude session and one from a normal shell behave the same. The entry process
+hands the worker its source and target and reads back two files the worker writes under
+`%TEMP%` (`sl-dev-mcp-install-<pid>.log` and `.exit`, the worker's output and exit code); it
+prints the log as it grows and exits with that code. **Verified only from inside a Claude
+session** (the 17/17 `test-dev-mcp-install.ps1` run, 2026-09-12); a run from JW's own shell is
+the case the first real install exercises, so check `%TEMP%` is the same folder for the
+entry and the worker if that run prints nothing. **It cannot see
 what a session started afterwards runs: the proof of an install is a session started after
 it that reports the new `serverInfo.version`.** `scripts/dev-mcp-facts.ps1` is the read-only
 diagnostic (per folder: file id, size, sha, `--version`, handshake; which copy a running
