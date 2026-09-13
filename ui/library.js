@@ -2186,6 +2186,7 @@ function wireFrameFigures(g, panel) {
         frameAnchor = file;
       }
       focusFile = file;
+      noteStackFocus();
       paintFrameSelection(panel);
     });
 
@@ -2261,17 +2262,48 @@ function publishLibraryAttention() {
   const open = paths(openStackFrames);
   const visible = groupings.filter((g) => visibleKeys.has(g.key)).flatMap((g) => paths(g.frames));
   const collection = openCollection ? openCollection.path : null;
-  const key = JSON.stringify([collection, open, visible]);
+  // Where the user has rested in the open drawer: the decoder gets that frame and
+  // its neighbours ready, so Edit is not a cold open (#355). The work queue reads
+  // the same message and only needs the lists, which it still carries.
+  const focus = stackFocusSettled && loupeFrames.some((f) => f.filename === stackFocusSettled) ? stackFocusSettled : null;
+  const at = focus ? loupeFrames.findIndex((f) => f.filename === focus) : -1;
+  const window3 = at < 0 ? [] : paths(loupeFrames.slice(Math.max(0, at - 1), at + 2));
+  const current = at < 0 ? null : loupeFrames[at].path;
+  const key = JSON.stringify([collection, open, visible, current, window3]);
   if (key === lastOpenStack) return; // nothing new to say
   lastOpenStack = key;
-  Bus.publish("attention/set", { screen: "library", current: null, sequence: [], index: null, collection, open, visible });
+  if (current) {
+    Bus.publish("attention/set", { screen: "stack", current, sequence: window3, index: window3.indexOf(current), collection, open, visible });
+  } else {
+    Bus.publish("attention/set", { screen: "library", current: null, sequence: [], index: null, collection, open, visible });
+  }
 }
 let lastOpenStack = "";
+
+/// The frame the user has rested on in the open drawer, once they have paused on it
+/// (STACK_FOCUS_PAUSE_MS): arrowing through a pile decodes nothing on the way.
+const STACK_FOCUS_PAUSE_MS = 400;
+let stackFocusSettled = null;
+let stackFocusTimer = null;
+function noteStackFocus() {
+  clearTimeout(stackFocusTimer);
+  stackFocusSettled = null;
+  stackFocusTimer = setTimeout(() => {
+    stackFocusTimer = null;
+    stackFocusSettled = focusFile;
+    publishLibraryAttention();
+  }, STACK_FOCUS_PAUSE_MS);
+}
 let openStackFrames = [];
 
 /// The open stack changed (opened, closed, or the collection left): say so at once.
 function publishOpenStack(frames) {
   openStackFrames = frames || [];
+  if (!openStackFrames.length) {
+    clearTimeout(stackFocusTimer);
+    stackFocusTimer = null;
+    stackFocusSettled = null;
+  }
   publishLibraryAttention();
 }
 
@@ -2620,6 +2652,7 @@ function expandStack(g, stackEl) {
   frameSelection = new Set();
   frameAnchor = null;
   focusFile = gd.frames[0] ? gd.frames[0].filename : null;
+  noteStackFocus(); // the frame it opens on is the likeliest Edit
 
   const rect = stackEl ? stackEl.getBoundingClientRect() : null;
   const gg = document.querySelector(".groupings");
@@ -3121,6 +3154,7 @@ function moveFocus(delta) {
   let i = focusFile ? order.indexOf(focusFile) : -1;
   i = Math.max(0, Math.min(order.length - 1, (i < 0 ? 0 : i) + delta));
   focusFile = order[i];
+  noteStackFocus();
   frameSelection = new Set([focusFile]);
   frameAnchor = focusFile;
   paintFrameSelection(panel);
