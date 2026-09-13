@@ -93,8 +93,8 @@ Tags only exist after the collection has been opened in the app once.
    through a crowd** (the blurred foreground drags it down) - sharp frames
    grade D/F. When a grade is in doubt, look: `crop_get` on the eyes or the
    subject shows it at 100%, and your eyes outrank the grade.
-4. **Render.** `frame_render {collection_id, filenames, out_dir, long_edge}`,
-   plus `min_score` only when step 3's histogram says the grades mean something
+4. **Render.** `frame_render {collection_id, filenames, out_dir, long_edge}`
+   (`out_dir` an absolute path; a relative one is refused), plus `min_score` only when step 3's histogram says the grades mean something
    for this shoot. Report skipped frames to the user; don't drop silently. A
    frame whose source is smaller than `long_edge` is never enlarged: it is
    written at its own size and the reply names it with that size; tell the

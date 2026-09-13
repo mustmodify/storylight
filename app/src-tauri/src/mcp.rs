@@ -10,9 +10,11 @@
 //! not apply (docs/incident-2026-08-08-appdata-and-review.md).
 //!
 //! Transport: JSON-RPC 2.0, one JSON object per line, over
-//! `\\.\pipe\storylight-mcp`. Server→client notifications ride the same pipe, so
-//! the app can later forward bus events (e.g. "ranks ready") as MCP notifications
-//! without the relay needing any logic.
+//! `\\.\pipe\storylight-mcp`. The relay (crates/mcp-proxy) is lock-step: it writes one
+//! request and takes the next line as its reply, so the app must never write an
+//! unsolicited line. Forwarding bus events (e.g. "ranks ready") as MCP notifications
+//! needs a relay that reads the pipe on its own thread and routes lines by id
+//! (replies to the waiting request, id-less lines to stdout): todo #241's scope.
 
 use std::io::{BufRead, Write};
 use std::sync::Arc;
@@ -1121,6 +1123,27 @@ fn crop_get(cat: &Catalog, collection_id: &str, filename: &str, x: f32, y: f32, 
     ]}))
 }
 
+/// Where frame_render writes: the caller's `out_dir`, which must be absolute (a
+/// relative one would be resolved against the app's own working folder, which the
+/// caller cannot see, and the reply would then name a folder it never wrote to,
+/// #393), else a fresh temporary folder.
+fn export_dir(out_dir: Option<&str>) -> Result<std::path::PathBuf, String> {
+    match out_dir {
+        Some(d) if !d.trim().is_empty() => {
+            let p = std::path::PathBuf::from(d.trim());
+            if !p.is_absolute() {
+                return Err(format!(
+                    "out_dir must be an absolute path (for example C:/Users/you/albums/june); '{d}' is relative to a folder you cannot see. Pass the full path, or leave out_dir out for a temporary folder."
+                ));
+            }
+            Ok(p)
+        }
+        _ => Ok(std::env::temp_dir().join("storylight-mcp-exports").join(
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0).to_string(),
+        )),
+    }
+}
+
 /// An absolute, plain spelling of `p` (no `\?\` prefix) without touching the disk.
 fn plain_absolute(p: &std::path::Path) -> String {
     let abs = std::path::absolute(p).unwrap_or_else(|_| p.to_path_buf());
@@ -1240,16 +1263,7 @@ fn frame_render(
             _ => to_render.push(name),
         }
     }
-    let out = match out_dir {
-        Some(d) if !d.trim().is_empty() => std::path::PathBuf::from(d),
-        _ => std::env::temp_dir().join("storylight-mcp-exports").join(
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.as_secs())
-                .unwrap_or(0)
-                .to_string(),
-        ),
-    };
+    let out = export_dir(out_dir)?;
     refuse_library_dir(cat, &out)?;
     let out_str = out.to_string_lossy().into_owned();
     std::fs::create_dir_all(&out).map_err(|e| format!("could not create {}: {e}", pathkey::display(&out_str)))?;
@@ -1404,7 +1418,7 @@ fn update_frame(
         ));
     }
     out.push_str(&format!(
-        "\n{changed} frame(s) actually changed (frames already at '{word}' are left alone). Wrote the catalog flag and queued it for the XMP sidecar. Undoable: the `history_undo` tool (or Ctrl+Z in the app) reverses this as one step. Pass sequence_id to chain more updates onto this sequence.\n"
+        "\n{changed} frame(s) actually changed (frames already at '{word}' are left alone). Wrote the catalog flag and queued it for the XMP sidecar. Undoable: the `history_undo` tool (or Ctrl+Z in the app) reverses this as one step. Each update_frame call is its own undo step; calls are not chained.\n"
     ));
     Ok(text_reply(out))
 }
@@ -1936,6 +1950,20 @@ pub fn serve_pipe(_ctx: McpCtx) {}
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// #393: a relative out_dir is refused, not resolved against the app's working
+    /// folder; an absolute one is used as given; none gives a temporary folder.
+    #[test]
+    fn a_relative_out_dir_is_refused() {
+        let msg = export_dir(Some("images")).expect_err("relative");
+        assert!(msg.contains("absolute"), "{msg}");
+        assert!(export_dir(Some(r".\images")).is_err());
+        assert!(export_dir(Some(r"..\album")).is_err());
+        assert_eq!(export_dir(Some(r"C:\Users\jw\albums\june")).unwrap(), std::path::PathBuf::from(r"C:\Users\jw\albums\june"));
+        let temp = export_dir(None).unwrap();
+        assert!(temp.is_absolute(), "{temp:?}");
+        assert!(export_dir(Some("  ")).unwrap().is_absolute(), "blank means the temporary folder");
+    }
 
     /// A screen the app ships is a screen screen_get knows: the dev
     /// tab reports "dev", and an agent asking where JW is must not be told it

@@ -73,7 +73,7 @@ fn mul(m: &[[f32; 3]; 3], v: [f32; 3]) -> [f32; 3] {
 }
 
 /// One pixel through the default look: linear sRGB in (edits applied), linear
-/// sRGB out in 0..1. The CPU twin of `base_tone_rgb` in pipeline_common.wgsl.
+/// sRGB out in 0..1. The CPU twin of `base_tone` in pipeline_common.wgsl.
 pub fn apply(rgb: [f32; 3]) -> [f32; 3] {
     let pp = mul(&SRGB_TO_PROPHOTO, rgb).map(|c| c.max(0.0));
     let toned = crate::acr3_curve::rgb_tone(pp, base_tone);

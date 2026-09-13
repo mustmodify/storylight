@@ -42,7 +42,7 @@ Workflow:
    chosen `filenames`). Don't flag frames in their catalog (`photo_flag_set`)
    unless they ask.
 5. **Render**: `frame_render` with the chosen `filenames`, `out_dir` = the
-   album's `images/` folder, `long_edge` 2048 (the default), and - after
+   album's `images/` folder as an ABSOLUTE path (a relative one is refused), `long_edge` 2048 (the default), and - after
    checking the spread with `frame_metrics_get` - a `min_score` so a soft
    frame cannot slip into the album unnoticed. **Read the histogram first:**
    the sharpness score is calibrated on detailed subjects, and fog, haze, sky

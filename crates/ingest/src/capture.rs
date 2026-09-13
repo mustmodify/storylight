@@ -103,11 +103,22 @@ fn capture_time_exif(p: &Path) -> Option<i64> {
     None
 }
 
+/// Whether rawler may be handed this file at all: it must carry a TIFF or ISO-BMFF
+/// header. rawler reads bogus sizes out of a zeroed or truncated header and tries a
+/// multi-GB allocation, which aborts the process and which `catch_unwind` cannot
+/// stop (#127), so every rawler call in this module asks first (#391).
+fn rawler_may_read(p: &Path) -> bool {
+    crate::looks_like_raw(p)
+}
+
 /// The EXIF `OffsetTimeOriginal` a file carries, if any (`"-05:00"`).
 ///
 /// Diagnostic: it is what tells a timezone difference apart from a genuinely
 /// wrong mtime, and the two need very different treatment.
 pub fn capture_offset(p: &Path) -> Option<String> {
+    if !rawler_may_read(p) {
+        return None;
+    }
     let _quiet = PanicQuiet::new();
     let owned = p.to_path_buf();
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
@@ -130,6 +141,9 @@ pub fn capture_offset(p: &Path) -> Option<String> {
 /// rawler can *panic* rather than return `Err` on an unusual real file, and a
 /// panic here would take down whatever background pass is walking the library.
 fn capture_time_rawler(p: &Path) -> Option<i64> {
+    if !rawler_may_read(p) {
+        return None;
+    }
     let _quiet = PanicQuiet::new();
     let owned = p.to_path_buf();
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
@@ -434,6 +448,35 @@ fn flash_text(v: u16) -> String {
         (true, _) => "Fired".into(),
         (false, 2) => "Off".into(),
         (false, _) => "Did not fire".into(),
+    }
+}
+
+#[cfg(test)]
+mod rawler_guard_tests {
+    use super::*;
+
+    /// #391: the capture-time readers handed every file to rawler with no header
+    /// check. A zeroed header (a failed card copy) gets no rawler call at all.
+    #[test]
+    fn rawler_is_only_asked_about_files_with_a_raw_header() {
+        let dir = std::env::temp_dir().join(format!("sl-rawler-guard-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let zeroed = dir.join("zeroed.CR2");
+        std::fs::write(&zeroed, vec![0u8; 4096]).unwrap();
+        let tiff = dir.join("ok.CR2");
+        let mut bytes = b"II* ".to_vec();
+        bytes.extend(vec![0u8; 64]);
+        std::fs::write(&tiff, bytes).unwrap();
+        let short = dir.join("short.CR2");
+        std::fs::write(&short, b"II").unwrap();
+
+        assert!(!rawler_may_read(&zeroed), "a zeroed header is refused");
+        assert!(!rawler_may_read(&short), "a file too short to have a header is refused");
+        assert!(rawler_may_read(&tiff), "a TIFF header passes");
+        assert_eq!(capture_time(&zeroed), None);
+        assert_eq!(capture_offset(&zeroed), None);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
 

@@ -1993,17 +1993,12 @@ impl Viewport {
 
     /// Decode a raw file, upload the Bayer plane, and demosaic it on the GPU
     /// into the working image texture. Returns per-stage timings.
-    /// Load with the camera's own measured profile — the default.
+    /// Load with the default profile: the camera's Adobe Standard (with the default
+    /// look) when it is installed, else the camera's own measured matrix.
     pub fn load_image(&mut self, path: &Path) -> Result<LoadStats> {
         self.load_image_with(path, None)
     }
 
-    /// Load with a named profile. `None` means the camera's own; a name that
-    /// isn't installed falls back to it rather than failing the open, since a
-    /// missing profile should not stop someone looking at their photo.
-    ///
-    /// Also reports which profiles this camera has, so the UI can offer them
-    /// without a second decode.
     /// Decode a raw to a `DecodedRaw` — the CPU half of a load (rawler decode +
     /// orientation + colour-profile resolution), ~800 ms and no GPU. Takes no
     /// `&self`, so a worker can decode a frame *ahead* of the open and hand the
@@ -2252,7 +2247,14 @@ impl Viewport {
         })
     }
 
-    /// Decode a raw and load it — the ~800 ms decode then the fast GPU upload.
+    /// Decode a raw and load it — the ~800 ms decode then the fast GPU upload, with a
+    /// named profile. `None` means the default profile (see `load_image`);
+    /// `Some("Camera neutral")` is the camera's own measured matrix; a name that
+    /// isn't installed falls back to the default rather than failing the open, since
+    /// a missing profile should not stop someone looking at their photo.
+    ///
+    /// Also reports which profiles this camera has, so the UI can offer them
+    /// without a second decode.
     pub fn load_image_with(&mut self, path: &Path, profile: Option<&str>) -> Result<LoadStats> {
         let d = Self::decode_raw(path, profile, &CancelFlag::default(), true)?;
         self.load_decoded(&d)
@@ -2928,10 +2930,6 @@ impl Viewport {
     }
 }
 
-/// Quick half-resolution demosaic: each Bayer 2×2 quad becomes one linear RGB
-/// pixel (R, mean of the two Gs, B), black-level subtracted, white-balanced,
-/// normalized to [0,1]. Placeholder until the WGSL demosaic lands.
-/// Public so slcli can reuse it for contact-sheet thumbnails.
 /// EXIF orientation (1..8) read from the raw's metadata. The RawImage's own
 /// `orientation` field is unreliable (Normal on CR3), so go through the decoder.
 /// Only the tests read it this way now; `decode_raw` takes the orientation from
@@ -3112,6 +3110,10 @@ pub(crate) fn reconstruct_highlights(cam: [f32; 3], raw: [f32; 3]) -> [f32; 3] {
     out
 }
 
+/// Quick half-resolution demosaic: each Bayer 2×2 quad becomes one linear RGB
+/// pixel (R, mean of the two Gs, B), black-level subtracted, white-balanced,
+/// normalized to [0,1], through the camera's own matrix. The CPU path (slcli's
+/// contact-sheet thumbnails, the parity tests); the viewport demosaics on the GPU.
 pub fn demosaic_half(raw: &rawler::RawImage) -> Result<(Vec<f32>, u32, u32)> {
     demosaic_half_with(raw, &color::camera_neutral(raw))
 }

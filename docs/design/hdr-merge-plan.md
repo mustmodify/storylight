@@ -304,6 +304,45 @@ two tools (Storylight via the CPU half-size path, see Goal); the report exists a
 
 ## WP4 — Merge screen (after JW reads the WP3 report)
 
+**Go (JW, item 117, 2026-09-13: "sure, get started" / "yes go").** Before
+the screen, the engine takes these changes from the WP3 report's comparison
+with Lightroom (hdr-merge-spike.md §9) and from LightCraft v0.14
+(`.research/lightcraft`, `crates/merge/src/hdr.rs`, `refine.rs`, `flow.rs`,
+`docs/merge.md`; MIT OR Apache-2.0, port ideas, don't depend). Each is
+measured on Juniper Picnic 91 set 2 against Lightroom's merge with the #577
+harness (`crates/pipeline/examples/hdr_vs_lr.rs`) before and after, and on
+the sets #585 adds:
+
+- **E1. Edge-tolerant ghost test.** Compare after allowing a one-pixel shift
+  (or on a small blur), open the mask (erode, then dilate) so a two-pixel
+  outline is not motion, and never let "the Base wins" take a pixel the Base
+  clips unless a second frame also shows motion there. Target: the cloud-rim
+  blow-out and fringe (§9 item 5).
+- **E2. Leave out pixels next to clipped photosites.** LightCraft's weight
+  uses the max over the 3x3 neighbourhood (`1 - smoothstep(0.80·clip,
+  0.96·clip, max within 1 px)`): a pixel next to clipped photosites reads low
+  in the clipped channel, which gave them a magenta tinge round bright
+  windows on real brackets. Likely part of our green-yellow fringe; measure
+  E1 and E2 separately.
+- **E3. Colour noise in the merged shadows**: a chroma-only smoothing, or the
+  low-noise frames weighted in where the frames agree. Measure first; part of
+  Lightroom's advantage is its lossy codec.
+- **E4. Keep** the per-wing gain fit (matches Lightroom within 0.022 stop) and
+  "the best exposed frame wins" where things move.
+- **E5. Scale the output to the merge's ceiling** with `BaselineExposure`, as
+  Lightroom and LightCraft both do, so a reader that clips at the white level
+  still opens it at the Base's brightness. Format (WP6, measured): 16-bit
+  half float with lossless compression (LightCraft: Deflate with the
+  floating-point predictor) or lossless JPEG XL; never lossy for a master.
+- **E6. Handheld alignment, measured first.** Our alignment is one shift of
+  the whole frame, enough on a tripod. LightCraft fits features with RANSAC
+  (translation, similarity or homography), refines at full size, then
+  corrects small local shifts (parallax) and resamples once (Lanczos-3,
+  clamped to the 4x4 neighbourhood's range). Run ours on the Estatoe Falls
+  handheld set (#585) first; port their refinement only if the residual
+  misalignment shows in the numbers. Keep merging on the Bayer plane (theirs
+  merges after demosaic at ~4 GB for three 67 MP frames).
+
 Build in this order, each step shippable behind the "Merge HDR..." entry:
 
 **4a Shell.** "Merge HDR..." beside the badge in the open stack opens the
