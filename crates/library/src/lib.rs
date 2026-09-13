@@ -243,7 +243,7 @@ fn signature(thumb_jpeg: &[u8]) -> Option<Signature> {
 
 /// Distance between two frames on a 0..64 scale, so it reads in the same units
 /// as the old pure-Hamming threshold. Structure and colour both get a say.
-pub fn distance(a: &Signature, b: &Signature) -> f32 {
+fn distance(a: &Signature, b: &Signature) -> f32 {
     let structure = (a.dhash ^ b.dhash).count_ones() as f32 / 64.0;
     let sum: u32 = a
         .color
@@ -258,7 +258,7 @@ pub fn distance(a: &Signature, b: &Signature) -> f32 {
 
 /// Running mean of a set of signatures, used as a grouping's representative so
 /// membership is judged against the whole pile rather than the last frame.
-pub fn centroid(sigs: &[Signature]) -> Signature {
+fn centroid(sigs: &[Signature]) -> Signature {
     if sigs.is_empty() {
         return Signature::default();
     }
@@ -837,7 +837,7 @@ pub fn read_exif_under_with(
 /// file in a collection kills the whole scan task for every other file in it.
 /// Caught here and treated the same as any other per-file decode failure:
 /// skip this frame, keep going.
-pub fn fingerprint_one(p: &PathBuf) -> Option<(Frame, Signature)> {
+fn fingerprint_one(p: &PathBuf) -> Option<(Frame, Signature)> {
     let _quiet = storylight_ingest::PanicQuiet::new();
     match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| fingerprint_one_inner(p))) {
         Ok(result) => result,
@@ -984,21 +984,21 @@ pub fn cluster_items(dir: &str, items: Vec<(Frame, Signature)>, params: &Groupin
 /// signature it is judged by (the Base frame's, for a bracket) and the path of
 /// the frame that has it (the first member's when none does).
 #[derive(Clone, Debug)]
-pub struct PictureRep {
-    pub sig: Signature,
-    pub path: String,
+struct PictureRep {
+    sig: Signature,
+    path: String,
 }
 
 /// [`cluster_items`], and with each grouping its pictures in capture order. For
 /// measuring how alike a stack's pictures are and drawing them
 /// (examples/stack_stats.rs); nothing else needs it.
-pub fn cluster_with_reps(dir: &str, items: Vec<(Frame, Signature)>, params: &GroupingParams) -> Vec<(Grouping, Vec<PictureRep>)> {
+fn cluster_with_reps(dir: &str, items: Vec<(Frame, Signature)>, params: &GroupingParams) -> Vec<(Grouping, Vec<PictureRep>)> {
     cluster_with_reps_at(dir, items, params, NEIGHBOUR)
 }
 
 /// [`cluster_with_reps`] with the neighbour reach given, to compare settings
 /// (a threshold of 22 with a reach of 22 is how stacks were grouped before #580).
-pub fn cluster_with_reps_at(
+fn cluster_with_reps_at(
     dir: &str,
     items: Vec<(Frame, Signature)>,
     params: &GroupingParams,
@@ -2010,6 +2010,39 @@ pub fn stored_record_probe(path: &str) -> Option<(Option<subjects::Subjects>, Op
 #[doc(hidden)]
 pub fn measure_probe(path: &Path) {
     analysis::measure(path, analysis::Want { sharp: true, stats: true, blown: true, subjects: false });
+}
+
+/// For the `stack_stats` example (#580): fingerprint the media files directly
+/// under `dir` (from the signature cache when there), cluster them with join reach
+/// `max_distance` from the centroid and `neighbour` from the frame before (the
+/// default when `None`), and return each stack as (its file count, its first file's
+/// name, its pictures in capture order as (path of the frame shown, distance to the
+/// stack's centroid, distance to the picture before)). A picture is a loose frame or
+/// a whole bracket, judged by its Base frame. Not used by the app.
+#[doc(hidden)]
+pub fn stack_stats_probe(dir: &str, max_distance: u32, neighbour: Option<f32>) -> Vec<(usize, String, Vec<(String, f32, f32)>)> {
+    let paths: Vec<PathBuf> = walkdir::WalkDir::new(dir)
+        .max_depth(1)
+        .into_iter()
+        .filter_map(|e| e.ok())
+        .filter(|e| e.file_type().is_file() && is_media(e.path()))
+        .map(|e| e.into_path())
+        .collect();
+    let items: Vec<(Frame, Signature)> = index_pool().install(|| paths.par_iter().filter_map(fingerprint_one).collect());
+    let params = GroupingParams { max_distance, ..GroupingParams::default() };
+    cluster_with_reps_at(dir, items, &params, neighbour.unwrap_or(NEIGHBOUR))
+        .into_iter()
+        .map(|(g, reps)| {
+            let sigs: Vec<Signature> = reps.iter().map(|r| r.sig).collect();
+            let c = centroid(&sigs);
+            let pictures = reps
+                .iter()
+                .enumerate()
+                .map(|(i, r)| (r.path.clone(), distance(&c, &r.sig), if i == 0 { 0.0 } else { distance(&sigs[i - 1], &r.sig) }))
+                .collect();
+            (g.frames.len(), g.frames[0].filename.clone(), pictures)
+        })
+        .collect()
 }
 
 /// For tests outside this crate: store `s` as the frame's people and face

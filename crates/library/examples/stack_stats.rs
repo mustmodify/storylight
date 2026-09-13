@@ -15,14 +15,11 @@
 
 use std::path::PathBuf;
 
-use rayon::prelude::*;
-use storylight_library::{
-    centroid, cluster_with_reps, cluster_with_reps_at, distance, fingerprint_one, Frame, GroupingParams, Signature, MAX_STACK,
-};
+use storylight_library::{stack_stats_probe, GroupingParams, MAX_STACK};
 
-fn is_media(p: &std::path::Path) -> bool {
-    storylight_ingest::is_media_path(p)
-}
+/// One stack as `stack_stats_probe` returns it: (files, first file, pictures as
+/// (path shown, distance to the stack's centroid, distance to the picture before)).
+type Stack = (usize, String, Vec<(String, f32, f32)>);
 
 /// The same tiny generator everywhere, so a sample is the same sample next time.
 struct Lcg(u64);
@@ -67,20 +64,9 @@ fn sheets(folders: &[String], out: &std::path::Path, thresholds: &[(u32, f32)], 
     for dir in folders {
         let name = PathBuf::from(dir).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         let slug: String = name.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
-        let paths: Vec<PathBuf> = walkdir::WalkDir::new(dir)
-            .max_depth(1)
-            .into_iter()
-            .filter_map(|e| e.ok())
-            .filter(|e| e.file_type().is_file() && is_media(e.path()))
-            .map(|e| e.into_path())
-            .collect();
-        let items: Vec<(Frame, Signature)> = paths.par_iter().filter_map(fingerprint_one).collect();
-        let runs: Vec<_> = thresholds
-            .iter()
-            .map(|(t, n)| cluster_with_reps_at(dir, items.clone(), &GroupingParams { max_distance: *t, ..GroupingParams::default() }, *n))
-            .collect();
+        let runs: Vec<Vec<Stack>> = thresholds.iter().map(|(t, n)| stack_stats_probe(dir, *t, Some(*n))).collect();
         // Anchors: pictures that lead a stack of 4 or more under the first threshold.
-        let mut cands: Vec<String> = runs[0].iter().filter(|(_, r)| r.len() >= 4).map(|(_, r)| r[0].path.clone()).collect();
+        let mut cands: Vec<String> = runs[0].iter().filter(|(_, _, r)| r.len() >= 4).map(|(_, _, r)| r[0].0.clone()).collect();
         let mut rng = Lcg(580);
         let mut picked = vec![];
         while picked.len() < anchors && !cands.is_empty() {
@@ -88,11 +74,9 @@ fn sheets(folders: &[String], out: &std::path::Path, thresholds: &[(u32, f32)], 
         }
         picked.sort();
         for ((t, nb), groupings) in thresholds.iter().zip(&runs) {
-            let rows: Vec<&(storylight_library::Grouping, Vec<storylight_library::PictureRep>)> = picked
-                .iter()
-                .filter_map(|a| groupings.iter().find(|(_, r)| r.iter().any(|p| p.path == *a)))
-                .collect();
-            let lines: usize = rows.iter().map(|(_, r)| r.len().min(PER_ROW * 2).div_ceil(PER_ROW)).sum();
+            let rows: Vec<&Stack> =
+                picked.iter().filter_map(|a| groupings.iter().find(|(_, _, r)| r.iter().any(|p| p.0 == *a))).collect();
+            let lines: usize = rows.iter().map(|(_, _, r)| r.len().min(PER_ROW * 2).div_ceil(PER_ROW)).sum();
             let (w, h) = (LABEL + PER_ROW as u32 * TW, 70 + lines as u32 * (TH + 6) + rows.len() as u32 * 10);
             let mut sheet = RgbImage::from_pixel(w, h, Rgb([24, 24, 24]));
             draw_text_mut(
@@ -108,11 +92,11 @@ fn sheets(folders: &[String], out: &std::path::Path, thresholds: &[(u32, f32)], 
                 ),
             );
             let mut y = 64u32;
-            for (_, reps) in rows {
+            for (_, _, reps) in rows {
                 let first_y = y;
                 for (i, rep) in reps.iter().take(PER_ROW * 2).enumerate() {
                     let (col, line) = ((i % PER_ROW) as u32, (i / PER_ROW) as u32);
-                    if let Ok(jpeg) = storylight_ingest::thumbnail_cached(&rep.path, 256) {
+                    if let Ok(jpeg) = storylight_ingest::thumbnail_cached(&rep.0, 256) {
                         if let Ok(img) = image::load_from_memory(&jpeg) {
                             let th = imageops::resize(&img.to_rgb8(), TW - 4, TH, imageops::FilterType::Triangle);
                             let th = if th.width() > TW - 4 { imageops::crop_imm(&th, 0, 0, TW - 4, TH).to_image() } else { th };
@@ -130,7 +114,11 @@ fn sheets(folders: &[String], out: &std::path::Path, thresholds: &[(u32, f32)], 
             }
             let file = out.join(format!("{slug}-centroid-{t}-neighbour-{nb}.jpg"));
             sheet.save(&file)?;
-            let sizes: Vec<usize> = picked.iter().filter_map(|a| groupings.iter().find(|(_, r)| r.iter().any(|p| p.path == *a))).map(|(_, r)| r.len()).collect();
+            let sizes: Vec<usize> = picked
+                .iter()
+                .filter_map(|a| groupings.iter().find(|(_, _, r)| r.iter().any(|p| p.0 == *a)))
+                .map(|(_, _, r)| r.len())
+                .collect();
             println!("{}  (sizes of the {} stacks: {sizes:?})", file.display(), sizes.len());
         }
     }
@@ -182,25 +170,14 @@ fn main() -> anyhow::Result<()> {
     let mut stacks: Vec<(String, usize, Vec<(f32, f32)>, String)> = vec![];
     for dir in &folders {
         let name = PathBuf::from(dir).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        let paths: Vec<PathBuf> = walkdir::WalkDir::new(dir)
-            .max_depth(1)
-            .into_iter()
-            .filter_map(|e| e.ok())
-            .filter(|e| e.file_type().is_file() && is_media(e.path()))
-            .map(|e| e.into_path())
-            .collect();
-        let items: Vec<(Frame, Signature)> = paths.par_iter().filter_map(fingerprint_one).collect();
-        let groupings = match neighbour {
-            Some(n) => cluster_with_reps_at(dir, items, &params, n),
-            None => cluster_with_reps(dir, items, &params),
-        };
+        let groupings: Vec<Stack> = stack_stats_probe(dir, params.max_distance, neighbour);
 
         // Sizes are in pictures: a bracket (3 raws and a JPG) is one, as the cap counts it.
         let mut hist = [0usize; 14]; // 1..=12, 13+
         let (mut multi, mut at_cap, mut over_cap, mut largest, mut frames) = (0usize, 0usize, 0usize, 0usize, 0usize);
-        for (g, reps) in &groupings {
+        for (files, first, reps) in &groupings {
             let n = reps.len();
-            frames += g.frames.len();
+            frames += files;
             largest = largest.max(n);
             hist[(n.min(13)) - 1] += 1;
             if n >= 2 {
@@ -213,14 +190,8 @@ fn main() -> anyhow::Result<()> {
                 over_cap += 1;
             }
             if n >= 3 {
-                let sigs: Vec<Signature> = reps.iter().map(|r| r.sig).collect();
-                let c = centroid(&sigs);
-                let per: Vec<(f32, f32)> = sigs
-                    .iter()
-                    .enumerate()
-                    .map(|(i, s)| (distance(&c, s), if i == 0 { 0.0 } else { distance(&sigs[i - 1], s) }))
-                    .collect();
-                stacks.push((name.clone(), n, per, g.frames[0].filename.clone()));
+                let per: Vec<(f32, f32)> = reps.iter().map(|r| (r.1, r.2)).collect();
+                stacks.push((name.clone(), n, per, first.clone()));
             }
         }
         println!("\n{name}: {frames} frames, {} groupings, {multi} stacks of 2 or more pictures, largest {largest} pictures", groupings.len());
