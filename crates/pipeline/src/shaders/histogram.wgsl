@@ -15,6 +15,15 @@
 
 @group(0) @binding(3) var<storage, read_write> buckets: array<atomic<u32>, 1024>;
 
+/// Each workgroup (16 x 16 pixels) counts into its own copy of the buckets in
+/// workgroup memory and adds the copy to `buckets` once at the end. Counting
+/// straight into `buckets` made every pixel of the image (four adds each)
+/// contend for the same 1024 global addresses, and a flat sky is one address;
+/// this keeps the contention inside a workgroup, and a workgroup touches the
+/// global buckets only for the buckets it filled. The counts are integers, so
+/// the result is exactly the same as counting globally.
+var<workgroup> local_buckets: array<atomic<u32>, 1024>;
+
 /// Image space -> display space: the inverse of the EXIF swizzle display.wgsl
 /// applies. Orientations 2,3,4,5,7 are their own inverse; 6 and 8 are the
 /// quarter-turns, and are each other's.
@@ -57,25 +66,42 @@ fn inside_crop(suv: vec2<f32>) -> bool {
 }
 
 @compute @workgroup_size(16, 16, 1)
-fn histogram_cs(@builtin(global_invocation_id) gid: vec3<u32>) {
-    let dims = textureDimensions(img);
-    if (gid.x >= dims.x || gid.y >= dims.y) {
-        return;
+fn histogram_cs(
+    @builtin(global_invocation_id) gid: vec3<u32>,
+    @builtin(local_invocation_index) li: u32,
+) {
+    // Every invocation of the workgroup reaches both barriers (a barrier must be
+    // in uniform control flow), so a pixel that is off the image or outside the
+    // crop just counts nothing instead of returning early.
+    for (var i = li; i < 1024u; i += 256u) {
+        atomicStore(&local_buckets[i], 0u);
     }
-    let suv = (vec2<f32>(gid.xy) + vec2<f32>(0.5)) / vec2<f32>(dims);
-    if (!inside_crop(suv)) {
-        return;
-    }
-    let raw = textureLoad(img, vec2<i32>(gid.xy), 0).rgb;
-    var c = graded_color(raw, suv);
-    c = display_encode(c);
+    workgroupBarrier();
 
-    let r = min(u32(c.r * 256.0), 255u);
-    let g = min(u32(c.g * 256.0), 255u);
-    let b = min(u32(c.b * 256.0), 255u);
-    let l = min(u32(luma(c) * 256.0), 255u);
-    atomicAdd(&buckets[r], 1u);
-    atomicAdd(&buckets[256u + g], 1u);
-    atomicAdd(&buckets[512u + b], 1u);
-    atomicAdd(&buckets[768u + l], 1u);
+    let dims = textureDimensions(img);
+    if (gid.x < dims.x && gid.y < dims.y) {
+        let suv = (vec2<f32>(gid.xy) + vec2<f32>(0.5)) / vec2<f32>(dims);
+        if (inside_crop(suv)) {
+            let raw = textureLoad(img, vec2<i32>(gid.xy), 0).rgb;
+            var c = graded_color(raw, suv);
+            c = display_encode(c);
+
+            let r = min(u32(c.r * 256.0), 255u);
+            let g = min(u32(c.g * 256.0), 255u);
+            let b = min(u32(c.b * 256.0), 255u);
+            let l = min(u32(luma(c) * 256.0), 255u);
+            atomicAdd(&local_buckets[r], 1u);
+            atomicAdd(&local_buckets[256u + g], 1u);
+            atomicAdd(&local_buckets[512u + b], 1u);
+            atomicAdd(&local_buckets[768u + l], 1u);
+        }
+    }
+    workgroupBarrier();
+
+    for (var i = li; i < 1024u; i += 256u) {
+        let n = atomicLoad(&local_buckets[i]);
+        if (n > 0u) {
+            atomicAdd(&buckets[i], n);
+        }
+    }
 }

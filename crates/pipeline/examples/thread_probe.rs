@@ -175,6 +175,45 @@ fn main() -> anyhow::Result<()> {
             pump();
         }
         stats("histogram", h);
+        // The exact buckets, for comparing one build of the histogram shader with
+        // another on the same photo and params: THREAD_PROBE_HISTOGRAM_DUMP=<file>
+        // writes them, THREAD_PROBE_HISTOGRAM_COMPARE=<file> checks them against one.
+        {
+            // The whole frame, then a crop, a straightened crop, a quarter turn with
+            // a flip: the crop test is where the shader decides which pixels count.
+            let cases: [(&str, [f32; 4], f32, i32, bool); 4] = [
+                ("whole frame", [0.0, 0.0, 1.0, 1.0], 0.0, 0, false),
+                ("crop", [0.2, 0.1, 0.6, 0.7], 0.0, 0, false),
+                ("crop + straighten 7", [0.15, 0.2, 0.5, 0.6], 7.0, 0, false),
+                ("quarter turn + flip + crop", [0.1, 0.05, 0.7, 0.8], -3.0, 1, true),
+            ];
+            let mut text = String::new();
+            for (name, c, straighten, quarters, flip) in cases {
+                (v.params.crop_x, v.params.crop_y, v.params.crop_w, v.params.crop_h) = (c[0], c[1], c[2], c[3]);
+                (v.params.straighten, v.params.rotate_quarters, v.params.flip_h) = (straighten, quarters, flip);
+                let hd = v.histogram()?;
+                let flat: Vec<u32> = [&hd.r, &hd.g, &hd.b, &hd.luma].iter().flat_map(|c| c.iter().copied()).collect();
+                println!("  histogram buckets, {name}: {} pixels counted per channel, checksum {:016x}", hd.r.iter().sum::<u32>(), {
+                    use std::hash::{Hash, Hasher};
+                    let mut s = std::collections::hash_map::DefaultHasher::new();
+                    flat.hash(&mut s);
+                    s.finish()
+                });
+                text.push_str(&flat.iter().map(|n| n.to_string()).collect::<Vec<_>>().join(" "));
+                text.push(' ');
+            }
+            let text = text.trim_end().to_string();
+            (v.params.crop_x, v.params.crop_y, v.params.crop_w, v.params.crop_h) = (0.0, 0.0, 1.0, 1.0);
+            (v.params.straighten, v.params.rotate_quarters, v.params.flip_h) = (0.0, 0, false);
+            if let Ok(p) = std::env::var("THREAD_PROBE_HISTOGRAM_DUMP") {
+                std::fs::write(&p, &text)?;
+            }
+            if let Ok(p) = std::env::var("THREAD_PROBE_HISTOGRAM_COMPARE") {
+                let want = std::fs::read_to_string(&p)?;
+                let diff = want.split_whitespace().zip(text.split_whitespace()).filter(|(a, b)| a != b).count();
+                println!("  histogram buckets vs {p}: {}", if diff == 0 && want.trim() == text { "IDENTICAL".to_string() } else { format!("{diff} of {} buckets differ", want.split_whitespace().count()) });
+            }
+        }
         let mut rs = Vec::new();
         for i in 0..60 {
             let (w, hh) = SIZES[i % 2];
@@ -284,6 +323,32 @@ fn main() -> anyhow::Result<()> {
     run_pumping("open GPU half", 4, &|_| Cmd::Load, &|_| {});
     run_pumping("render", 300, &|i| Cmd::Render(i), &|_| {});
     run_pumping("histogram", 30, &|_| Cmd::Histogram, &|_| {});
+    // What a slider frame waits behind a histogram: a histogram is sent, a render
+    // follows 2 ms later (the histogram has started), and the time from sending the
+    // render to its answer is what the slider felt.
+    {
+        let mut behind = Vec::new();
+        for i in 0..40 {
+            cmd_tx.send(Cmd::Histogram).unwrap();
+            let t0 = Instant::now();
+            while t0.elapsed() < Duration::from_millis(2) {
+                pump();
+                std::thread::yield_now();
+            }
+            let t = Instant::now();
+            cmd_tx.send(Cmd::Render(i)).unwrap();
+            let mut answers = 0;
+            while answers < 2 {
+                pump();
+                if done_rx.try_recv().is_ok() {
+                    answers += 1;
+                }
+                std::thread::yield_now();
+            }
+            behind.push(ms(t));
+        }
+        stats("render sent behind a histogram", behind);
+    }
     run_pumping(
         "move(win thr) + resize",
         60,
