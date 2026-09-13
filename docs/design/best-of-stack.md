@@ -100,6 +100,26 @@ face rank; JW said weights aren't due yet):
   eyes is a blink and is capped. A frame with no burst neighbours is capped
   unless the head is bowed 8 degrees or more (looking down)
   (docs/design/eye-state-trial.md, "Burst and head tilt").
+- **Every face of a group counts** (JW, 2026-09-12, #174: "if there are four
+  faces, any blink is bad. As we grow from that, we have to subtract less per
+  blink because large crowds often have blinking"). The cap is on the group:
+  n is the counting faces whose eyes could be read (`rubric::face::counting`:
+  confident, at least 4% of the frame's height, and at least half the height of
+  the tallest such face, so a crowd behind the group is not the group; an unread
+  face is no evidence either way, the Code Reviewer's call on the plan's first
+  point), b the ones whose `eyes_call` has a penalty (a held look or a look down
+  stays free), w = min(1, 4b/n), and the sharpness sub-score is capped at
+  `1 - w * (1 - the worst blink's grade)` (`GroupEyes::cap`). Up to four faces
+  one blink on any face is the whole cap; with 8 read, one blink is half and
+  two are the whole; with 20, one blink is a fifth. One face is as before.
+  Sharpness and the face's light are still the largest face's. Each frame's
+  burst (its largest face's lids) calls every face. On four collections
+  (Gertrude, Asheville Oak Chorus, PRHS Prom, 1,374 frames in stacks) 17% of the
+  frames carry a blink on some counting face, and the stack winner changed in 4
+  of the 5 stacks examined, each time to a frame with no blink
+  (`examples/group_blinks.rs`; sheets in `_pictures\group-blinks\`). Limits seen:
+  a frame in which people look down (undetected faces) can win on having fewer
+  faces to blink; 29% of the counting faces have no trusted eye reading.
 - **Blown** is unchanged: the whole-frame and subject blown areas and the
   face's light still cap the exposure sub-score.
 

@@ -1735,8 +1735,11 @@ fn rank_parts_in(m: &analysis::Measured, burst: rubric::face::Burst) -> (f32, f3
     // reading (no eye models, a face the mesh couldn't follow) is unchanged.
     // Lowered lids held across the burst, or on a bowed head with no burst to
     // ask, are a pose and cost nothing (`rubric::face::eyes_call`).
-    let sharp = match face.and_then(|f| rubric::face::eyes_call(f, burst)).and_then(rubric::face::EyesCall::penalty) {
-        Some(s) => sharp.min(s.unit_interval()),
+    // In a group every face counts (JW, 2026-09-12, #174): "if there are four
+    // faces, any blink is bad", and less per blink as the group grows
+    // (`rubric::face::group_eyes`). With one face read this is that face's grade.
+    let sharp = match m.subjects.as_ref().map(|s| rubric::face::group_eyes(s, burst)).and_then(|g| g.cap()) {
+        Some(cap) => sharp.min(cap),
         None => sharp,
     };
     let (exposure, contrast, color) = m.tone_scores().unwrap_or((0.6, 0.5, 0.4));
@@ -1900,6 +1903,149 @@ mod rank_tests {
         assert!(["a3", "b1", "b2", "b3", "b4", "c_level"].iter().all(|n| alone[*n].issues.iter().any(|i| i.kind == "eyes-closed")));
     }
 
+    /// A frame of `n` equally big faces side by side (the first is the judged
+    /// one), each with the given blink coefficient (`None`: no eye reading).
+    fn group(blinks: &[Option<f32>]) -> analysis::Measured {
+        let mut m = frame(500.0);
+        let faces: Vec<subjects::Face> = blinks
+            .iter()
+            .enumerate()
+            .map(|(i, b)| {
+                let mut f = face(500.0, b.and_then(eyes));
+                f.rect = subjects::Rect { x1: 0.02 + 0.045 * i as f32, y1: 0.2, x2: 0.02 + 0.045 * i as f32 + 0.04, y2: 0.35 };
+                f
+            })
+            .collect();
+        m.subjects = Some(subjects::Subjects {
+            models: "test".into(),
+            provider: "cpu".into(),
+            preview_px: (8192, 5464),
+            persons: vec![],
+            faces,
+            tiled: false,
+            persons_searched: true,
+            objects: vec![],
+        });
+        m
+    }
+
+    /// The sharpness sub-score with no eyes cap: the face's own, `FaceSharpnessRank` of 500.
+    fn uncapped() -> f32 {
+        use rubric::Rubric;
+        rubric::face::FaceSharpnessRank.judge(500.0).unit_interval()
+    }
+
+    /// #174, JW 2026-09-12: "if there are four faces, any blink is bad. As we
+    /// grow from that, we have to subtract less per blink because large crowds
+    /// often have blinking." Up to four faces one blink is the whole penalty,
+    /// whichever face blinks; with more it is `4 / n` of it per blink.
+    #[test]
+    fn a_blink_on_any_face_of_a_small_group_costs_the_whole_penalty() {
+        let open = Some(0.1);
+        let shut = Some(0.9);
+        let none = group(&[open; 4]);
+        assert_eq!(rank_parts(&none).0, uncapped(), "no blink, no cap");
+        // The blink is on the third face, not the judged (largest) one.
+        let third = group(&[open, open, shut, open]);
+        assert_eq!(rank_parts(&third).0, 0.0, "four faces, one blink: the full penalty (the eyes' grade is 0)");
+        assert!(rank_parts(&third).4 < rank_parts(&none).4 - 1.0);
+        // One face is as before: its own blink.
+        assert_eq!(rank_parts(&group(&[shut])).0, 0.0);
+        assert_eq!(rank_parts(&group(&[open])).0, uncapped());
+        // Two faces too.
+        assert_eq!(rank_parts(&group(&[open, shut])).0, 0.0);
+    }
+
+    #[test]
+    fn in_a_crowd_each_blink_costs_less() {
+        let open = Some(0.1);
+        let shut = Some(0.9);
+        let crowd = |n: usize, blinks: usize| {
+            let mut v = vec![open; n];
+            for b in v.iter_mut().skip(1).take(blinks) {
+                *b = shut;
+            }
+            rank_parts(&group(&v)).0
+        };
+        // 8 faces: one blink half, two the whole.
+        assert!((crowd(8, 1) - 0.5).abs() < 1e-6, "{}", crowd(8, 1));
+        assert_eq!(crowd(8, 2), 0.0);
+        // 20 faces: one blink a fifth, five the whole.
+        assert!((crowd(20, 1) - 0.8).abs() < 1e-6, "{}", crowd(20, 1));
+        assert!((crowd(20, 2) - 0.6).abs() < 1e-6);
+        assert_eq!(crowd(20, 5), 0.0);
+        // The cap never raises a sub-score the face's sharpness already has lower.
+        assert_eq!(crowd(20, 0), uncapped());
+    }
+
+    /// The penalty is on the 0..1 scale of the eyes' grade: a half-closed face
+    /// (blink 0.6 grades 2 of 4) in a group of eight is 1 - 0.5 * (1 - 0.5).
+    #[test]
+    fn the_weight_scales_the_worst_blinks_own_penalty() {
+        let mut v = vec![Some(0.1); 8];
+        v[3] = Some(0.6);
+        let half = rank_parts(&group(&v)).0;
+        assert!((half - 0.75).abs() < 1e-6, "{half}");
+    }
+
+    /// The Code Reviewer's call on the plan's point 1 (2026-09-13): the faces
+    /// counted are the ones with a trusted eye reading. An unread face is no
+    /// evidence either way, and JW's rule is about how many of the faces we can
+    /// judge blinked: 8 faces, 6 read, 1 blink is w = 4 / 6, not 4 / 8.
+    #[test]
+    fn the_weight_counts_only_the_faces_whose_eyes_could_be_read() {
+        let mut v = vec![None, None];
+        v.extend(vec![Some(0.1); 5]);
+        v.push(Some(0.9));
+        let capped = rank_parts(&group(&v)).0;
+        assert!((capped - (1.0 - 4.0 / 6.0)).abs() < 1e-6, "{capped}");
+        // Unread faces beside a single read one: that one is the group.
+        let mut one = vec![None; 7];
+        one.insert(0, Some(0.9));
+        assert_eq!(rank_parts(&group(&one)).0, 0.0);
+    }
+
+    /// A held look is a pose for every face, and a face that cannot be read
+    /// cannot blink.
+    #[test]
+    fn a_held_pose_costs_nothing_in_a_group_and_an_unread_face_cannot_blink() {
+        let m = group(&[Some(0.1), Some(0.9), Some(0.1), Some(0.1)]);
+        assert_eq!(rank_parts_in(&m, rubric::face::Burst::Held).0, uncapped(), "held: a pose");
+        assert_eq!(rank_parts_in(&m, rubric::face::Burst::Brief).0, 0.0, "in a burst with open eyes beside: a blink");
+        let unread = group(&[Some(0.1), None, None, None]);
+        assert_eq!(rank_parts(&unread).0, uncapped());
+    }
+
+    /// Faces under half the height of the largest are the background (a crowd
+    /// behind the group): a blink there is not the group's.
+    #[test]
+    fn a_small_face_behind_the_group_does_not_count() {
+        let mut m = group(&[Some(0.1), Some(0.1), Some(0.1), Some(0.1), Some(0.9)]);
+        // The fifth face is under half the height of the others (still big enough to be a face).
+        m.subjects.as_mut().unwrap().faces[4].rect = subjects::Rect { x1: 0.8, y1: 0.2, x2: 0.82, y2: 0.2 + 0.15 * 0.4 };
+        assert_eq!(rank_parts(&m).0, uncapped());
+        // Made as big as the others it counts.
+        m.subjects.as_mut().unwrap().faces[4].rect = subjects::Rect { x1: 0.8, y1: 0.2, x2: 0.84, y2: 0.35 };
+        assert!(rank_parts(&m).0 < uncapped());
+    }
+
+    /// The issue the app shows says how many of the faces blinked, and goes
+    /// with the rank: a crowd's one blink is a small issue.
+    #[test]
+    fn the_eyes_closed_issue_counts_the_faces() {
+        let kinds = |m: &analysis::Measured| issues_of(m).into_iter().filter(|i| i.kind == "eyes-closed").collect::<Vec<_>>();
+        let mut v = vec![Some(0.1); 20];
+        v[7] = Some(0.9);
+        let issues = kinds(&group(&v));
+        assert_eq!(issues.len(), 1);
+        assert!(issues[0].detail.contains("1 of 20 faces"), "{}", issues[0].detail);
+        assert!((issues[0].score - 4.0 * 0.8).abs() < 1e-5, "{}", issues[0].score);
+        let small = kinds(&group(&[Some(0.1), Some(0.9)]));
+        assert_eq!((small.len(), small[0].score), (1, 0.0));
+        assert!(small[0].detail.contains("1 of 2 faces"), "{}", small[0].detail);
+        assert!(kinds(&group(&[Some(0.1), Some(0.1)])).is_empty());
+    }
+
     const HEAD_DOWN: f32 = rubric::face::HEAD_DOWN_DEG + 4.0;
 
     /// A record made without the person model (no persons, not searched) ranks
@@ -2023,13 +2169,20 @@ fn subject_issues(s: &subjects::Subjects, burst: rubric::face::Burst) -> Vec<Iss
         if let (Some(score), Some(v)) = (g.sharp, f.sharp) {
             push("face-soft", score, format!("the face's sharpness is {v:.0} (variance of Laplacian)"));
         }
-        let penalty = rubric::face::eyes_call(f, burst).and_then(rubric::face::EyesCall::penalty);
-        if let (Some(score), Some(b)) = (penalty, f.eyes.as_ref().and_then(rubric::face::blink_of)) {
+        // The group's blinks, weighted as the rank has them: one face's own grade,
+        // or, with more faces read, less per blink (`rubric::face::group_eyes`).
+        let g = rubric::face::group_eyes(s, burst);
+        if let (Some(cap), Some(b)) = (g.cap(), g.worst_blink) {
             let why = match burst {
                 rubric::face::Burst::Brief => "a blink: the eyes are open in the frames beside it",
                 _ => "no burst to compare with, and the head isn't bowed, so not a look down",
             };
-            push("eyes-closed", score, format!("the eyes look closed (blink {b:.2} of 1); {why}"));
+            let what = if g.read == 1 {
+                format!("the eyes look closed (blink {b:.2} of 1)")
+            } else {
+                format!("the eyes look closed on {} of {} faces (the worst blink {b:.2} of 1)", g.blinks, g.read)
+            };
+            push("eyes-closed", rubric::Score::new(4.0 * cap), format!("{what}; {why}"));
         }
     }
     out

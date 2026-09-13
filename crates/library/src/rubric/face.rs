@@ -340,6 +340,72 @@ pub fn judged(s: &Subjects) -> Option<&Face> {
     s.faces.iter().find(|f| f.score >= MIN_FACE_SCORE).filter(|f| f.rect.height() >= MIN_FACE_HEIGHT)
 }
 
+/// A face counts toward a group's blinks when it is at least this share of the
+/// height of the tallest face that could be judged: the group, not the crowd or
+/// the passers-by behind it (#174; a starting value, checked on the Gertrude,
+/// Asheville and PRHS frames: it dropped 167 of 3,592 faces, mostly the choir
+/// and audience behind a group).
+pub(crate) const COUNT_HEIGHT_SHARE: f32 = 0.5;
+/// Up to this many faces one blink is the whole penalty; with more faces each
+/// blink costs this many over the faces read (JW, 2026-09-12: "if there are four
+/// faces, any blink is bad. As we grow from that, we have to subtract less per
+/// blink because large crowds often have blinking.").
+pub(crate) const FULL_PENALTY_FACES: f32 = 4.0;
+
+/// The faces of a frame that count as its group: confident enough and tall
+/// enough ([`MIN_FACE_SCORE`], [`MIN_FACE_HEIGHT`]) and at least
+/// [`COUNT_HEIGHT_SHARE`] of the tallest such face.
+pub(crate) fn counting(s: &Subjects) -> Vec<&Face> {
+    let ok: Vec<&Face> = s.faces.iter().filter(|f| f.score >= MIN_FACE_SCORE && f.rect.height() >= MIN_FACE_HEIGHT).collect();
+    let tallest = ok.iter().map(|f| f.rect.height()).fold(0.0f32, f32::max);
+    ok.into_iter().filter(|f| f.rect.height() >= tallest * COUNT_HEIGHT_SHARE).collect()
+}
+
+/// What the eyes of a frame's group say (#174).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct GroupEyes {
+    /// The counting faces whose eyes could be read ([`eyes_call`] is not `None`):
+    /// a face that could not be read is no evidence either way.
+    pub read: usize,
+    /// Of those, the ones with a penalty (a held pose or a look down is free).
+    pub blinks: usize,
+    /// `min(1, 4 * blinks / read)`: 0 without a blink, 1 from a quarter of the
+    /// faces read (and always for up to four).
+    pub weight: f32,
+    /// The worst blink's grade.
+    pub worst: Option<Score>,
+    /// The most closed eye among the blinks, `eyeBlink` 0..1.
+    pub worst_blink: Option<f32>,
+}
+
+impl GroupEyes {
+    /// What the group's blinks cap the sharpness sub-score at (0..1, the eyes'
+    /// grade's scale): `1 - weight * (1 - worst)`. With one face read this is
+    /// that face's grade, as the rank had it. `None` without a blink.
+    pub(crate) fn cap(&self) -> Option<f32> {
+        self.worst.map(|w| 1.0 - self.weight * (1.0 - w.unit_interval()))
+    }
+}
+
+/// The group's eyes in a frame whose place in its burst is `burst` (the burst
+/// is the largest face's: every face is called by it).
+pub(crate) fn group_eyes(s: &Subjects, burst: Burst) -> GroupEyes {
+    let (mut read, mut blinks) = (0usize, 0usize);
+    let (mut worst, mut worst_blink): (Option<Score>, Option<f32>) = (None, None);
+    for f in counting(s) {
+        let Some(call) = eyes_call(f, burst) else { continue };
+        read += 1;
+        if let Some(p) = call.penalty() {
+            blinks += 1;
+            worst = Some(worst.map_or(p, |w| if p < w { p } else { w }));
+            let b = f.eyes.as_ref().and_then(blink_of).unwrap_or(0.0);
+            worst_blink = Some(worst_blink.map_or(b, |w: f32| w.max(b)));
+        }
+    }
+    let weight = if read == 0 { 0.0 } else { (FULL_PENALTY_FACES * blinks as f32 / read as f32).min(1.0) };
+    GroupEyes { read, blinks, weight, worst, worst_blink }
+}
+
 /// One face's grades, each `None` when its value wasn't measured.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct FaceScores {

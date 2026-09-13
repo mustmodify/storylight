@@ -5337,6 +5337,7 @@ dependencies = [
  "bytemuck",
  "half",
  "image",
+ "jxl-oxide",
  "mimalloc",
  "pollster",
  "raw-window-handle",

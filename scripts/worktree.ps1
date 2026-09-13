@@ -34,10 +34,32 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+
+# Run a native command (git, cargo) so that what it writes to stderr is shown and
+# is NOT an error: only its exit code is, which the caller reads ($LASTEXITCODE).
+# git ("Preparing worktree ...") and cargo ("Removed N files", "Blocking waiting for
+# file lock") report progress on stderr, and under $ErrorActionPreference Stop a
+# host that takes a native command's stderr as error records (a Claude session's
+# PowerShell tool) ended this script at the first such line, leaving a half-made
+# seed (#583). Stdout is returned.
+function Native([scriptblock]$Command) {
+    $saved = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try {
+        & $Command 2>&1 | ForEach-Object {
+            if ($_ -is [System.Management.Automation.ErrorRecord]) { Write-Host $_.ToString() } else { $_ }
+        }
+    } finally {
+        $ErrorActionPreference = $saved
+    }
+}
+
 $repo = Split-Path -Parent $PSScriptRoot
-$common = (git -C $repo rev-parse --path-format=absolute --git-common-dir).Trim()
+$common = (Native { git -C $repo rev-parse --path-format=absolute --git-common-dir } | Select-Object -First 1).Trim()
 $main = [System.IO.Path]::GetFullPath((Split-Path -Parent $common))
-$root = "$main-wt"
+# STORYLIGHT_WT_ROOT moves the worktree root (and the seed in it) for a test
+# (scripts\test-worktree-seed.ps1); nothing else sets it.
+$root = if ($env:STORYLIGHT_WT_ROOT) { $env:STORYLIGHT_WT_ROOT } else { "$main-wt" }
 $seed = Join-Path $root '_deps'
 
 Add-Type -Namespace SlWt -Name Native -MemberDefinition @'
@@ -66,15 +88,16 @@ function Copy-Linked([string]$from, [string]$to) {
 
 function Ensure-Staging {
     $dir = Join-Path $root 'staging'
-    git -C $repo rev-parse --verify --quiet refs/heads/staging | Out-Null
+    Native { git -C $repo rev-parse --verify --quiet refs/heads/staging } | Out-Null
     if ($LASTEXITCODE -ne 0) {
-        git -C $repo branch staging main
+        Native { git -C $repo branch staging main }
+        if ($LASTEXITCODE -ne 0) { throw "git branch staging failed" }
         Write-Host "created branch staging at main"
     }
     if (Test-Path (Join-Path $dir '.git')) {
         Write-Host "staging worktree: $dir"
     } else {
-        git -C $repo worktree add $dir staging
+        Native { git -C $repo worktree add $dir staging }
         if ($LASTEXITCODE -ne 0) { throw "git worktree add failed" }
         Write-Host "created the staging worktree at $dir"
         Seed-Into $dir
@@ -101,9 +124,12 @@ switch ($Action) {
         if (Test-Path $tmp) { Remove-Item -Recurse -Force $tmp }
         $n = Copy-Linked $src $tmp
         # Our own crates out, by cargo's own list of their files.
-        $names = ((cargo metadata --format-version 1 --no-deps --manifest-path (Join-Path $repo 'Cargo.toml')) | ConvertFrom-Json).packages | ForEach-Object { $_.name }
+        $manifest = Join-Path $repo 'Cargo.toml'
+        $json = (Native { cargo metadata --format-version 1 --no-deps --manifest-path $manifest }) -join "`n"
+        if ($LASTEXITCODE -ne 0) { Remove-Item -Recurse -Force $tmp; throw "cargo metadata failed; seed not replaced" }
+        $names = ($json | ConvertFrom-Json).packages | ForEach-Object { $_.name }
         $pkgs = @(); foreach ($p in $names) { $pkgs += @('-p', $p) }
-        cargo clean --manifest-path (Join-Path $repo 'Cargo.toml') --target-dir $tmp @pkgs
+        Native { cargo clean --manifest-path $manifest --target-dir $tmp @pkgs }
         if ($LASTEXITCODE -ne 0) { Remove-Item -Recurse -Force $tmp; throw "cargo clean failed; seed not replaced" }
         # Uplifted exes, pdbs and .d files at a profile's top level are our binaries.
         Get-ChildItem $tmp -Directory | ForEach-Object {
@@ -117,7 +143,7 @@ switch ($Action) {
     'new' {
         if (-not $Arg) { throw "usage: worktree.ps1 new <name>" }
         $dir = Join-Path $root $Arg
-        git -C $repo worktree add $dir -b "wt/$Arg" main
+        Native { git -C $repo worktree add $dir -b "wt/$Arg" main }
         if ($LASTEXITCODE -ne 0) { throw "git worktree add failed" }
         Seed-Into $dir
     }
