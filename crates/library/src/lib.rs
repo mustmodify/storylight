@@ -2968,10 +2968,10 @@ mod measure_many_tests {
     fn measure_many_agrees_with_one_by_one_keeps_its_order_and_decodes_each_frame_once() {
         let mut paths = frames("measure-many", 4);
         let missing = paths[0].parent().unwrap().join("not-there.jpg");
-        paths.insert(2, missing);
+        paths.insert(1, missing); // off the middle, so a reversed result is noticed
         let together = measure_many(&paths, false);
         assert_eq!(together.len(), 5);
-        assert_eq!(together[2], analysis::Measured::default(), "the unreadable one keeps its place, empty");
+        assert_eq!(together[1], analysis::Measured::default(), "the unreadable one keeps its place, empty");
         for (i, p) in paths.iter().enumerate() {
             assert_eq!(together[i], quality_inputs(p, false), "{}", p.display());
         }

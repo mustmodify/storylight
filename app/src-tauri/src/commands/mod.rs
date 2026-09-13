@@ -650,9 +650,14 @@ mod tests {
 
     /// After B6 the change and the read-back are separate pieces: a slow
     /// `reply` lands between `readback_started` and `readback_done`, not before
-    /// `applied`, and the events follow each other in order.
+    /// `applied`, and the events follow each other in order. Checked by ordering
+    /// (the reply stamps the moment it runs, and that moment must fall after
+    /// `applied` and inside the read-back), never by how long the change took: a
+    /// wall-clock bound on the change failed whenever the machine was busy (#582).
     #[test]
     fn execute_stamps_applied_before_readback_after_b6() {
+        /// When the slow reply ran, on the clock the events are stamped with.
+        static REPLY_AT: std::sync::Mutex<Option<f64>> = std::sync::Mutex::new(None);
         fn ok(_: &Ctx) -> Result<(), String> {
             Ok(())
         }
@@ -665,6 +670,7 @@ mod tests {
                 cause: "update",
                 label: Box::new(|_| "Pick".into()),
                 reply: Box::new(|_, _| {
+                    *REPLY_AT.lock().unwrap() = Some(timing::now());
                     std::thread::sleep(std::time::Duration::from_millis(40));
                     Ok(json!({}))
                 }),
@@ -689,8 +695,11 @@ mod tests {
             "each event once, in the order they happened"
         );
         let at = |n: &str| events.iter().find(|e| e.name == n).unwrap().at;
+        // A floor, not a ceiling: the sleep always takes at least this long, loaded or not.
         assert!(at("readback_done") - at("readback_started") >= 0.040, "the slow reply is the read-back");
-        assert!(at("applied") - at("writer_acquired") < 0.035, "...and not the change");
+        let reply_at = REPLY_AT.lock().unwrap().expect("the reply ran");
+        assert!(at("applied") <= reply_at, "...and ran after the change was applied, not inside it");
+        assert!(at("readback_started") <= reply_at && reply_at <= at("readback_done"), "...inside the read-back window");
         assert!(events.windows(2).all(|w| w[0].at <= w[1].at), "stamps never go backwards here: {events:?}");
     }
 }

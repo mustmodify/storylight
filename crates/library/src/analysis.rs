@@ -539,18 +539,38 @@ pub(crate) mod tests {
         });
         let (tx, rx) = std::sync::mpsc::channel();
         let worker_path = p.clone();
+        let done_jobs = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counted = done_jobs.clone();
         std::thread::spawn(move || {
             crate::chore_pool().install(|| {
                 (0..64).into_par_iter().for_each(|_| {
                     measure(&worker_path, ALL);
+                    counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                 });
             });
             let _ = tx.send(());
         });
-        let finished = rx.recv_timeout(ms(20_000));
+        // A deadlock makes no progress at all; a loaded machine only makes it slowly. So
+        // wait while jobs keep finishing, and call it hung only after a long stretch
+        // with none (a fixed wall-clock limit failed at full CPU load, #582).
+        let mut last = (0usize, std::time::Instant::now());
+        let finished = loop {
+            match rx.recv_timeout(ms(500)) {
+                Ok(()) => break true,
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break false,
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                    let now = done_jobs.load(std::sync::atomic::Ordering::SeqCst);
+                    if now != last.0 {
+                        last = (now, std::time::Instant::now());
+                    } else if last.1.elapsed() > ms(60_000) {
+                        break false;
+                    }
+                }
+            }
+        };
         *IN_DECODE.lock().unwrap() = None;
         assert!(
-            finished.is_ok(),
+            finished,
             "hung: a chore worker inside the decode's rayon join took a job for the same frame and waits on its own claim"
         );
         assert_eq!(decodes_of(&p), 1, "the frame is decoded once however many jobs measure it");

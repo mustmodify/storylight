@@ -1156,7 +1156,10 @@ mod tests {
 
     /// The cost of going through the thread instead of calling directly:
     /// message there, render, answer back. Printed for the record (§6b:
-    /// measured, not assumed); asserted only loosely.
+    /// measured, not assumed). What it asserts is that every message was answered
+    /// and the thread did not stall (10 ms a message would be a stall, five
+    /// thousand times the measured cost); the old bound of 2 ms failed whenever
+    /// the machine was at full load (#582), which says nothing about this thread.
     #[test]
     fn round_trip_cost() {
         let (r, _log) = start(0);
@@ -1169,6 +1172,6 @@ mod tests {
         }
         let us = t.elapsed().as_secs_f64() * 1e6 / n as f64;
         eprintln!("render thread round trip: {us:.1} µs per message (fake render, no GPU)");
-        assert!(us < 2000.0);
+        assert!(us < 10_000.0, "{us} µs per message: the render thread stalled");
     }
 }
