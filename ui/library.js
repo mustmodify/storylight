@@ -733,7 +733,10 @@ async function onPileFact(p) {
   const path = openCollection.path;
   try {
     const persisted = await invoke("library_open", { path });
-    if (adoptPiles(path, persisted)) renderCollection(true);
+    if (adoptPiles(path, persisted)) {
+      if (openLoupeG && document.querySelector(".stack-loupe")) refreshOpenDrawer();
+      else renderCollection(true);
+    }
   } catch (e) {
     slog(`reload after pile change failed: ${e}`, "error");
   }
@@ -1647,6 +1650,39 @@ function applyPartialLive(next) {
 /// actually on screen should visibly move.
 function rectIsVisible(r, viewport) {
   return r.bottom > viewport.top - 40 && r.top < viewport.bottom + 40;
+}
+
+/// The pile (two frames or more) that holds most of `names`, or null.
+function pileHolding(names) {
+  const set = new Set(names);
+  let best = null;
+  let bestN = 0;
+  for (const x of groupings) {
+    if (x.frames.length < 2) continue;
+    const n = x.frames.filter((f) => set.has(f.filename)).length;
+    if (n > bestN) ((best = x), (bestN = n));
+  }
+  return best;
+}
+
+/// The piles were changed from outside (an undo or redo, Claude): bring the open
+/// drawer in step with the pile that now holds its frames, found by membership
+/// since the key can change; close it when no pile does. A drawer whose pile came
+/// out the same is left alone, so a change elsewhere does not clear the user's
+/// selection in it (#584).
+function refreshOpenDrawer() {
+  const g = pileHolding(openLoupeG.frames.map((f) => f.filename));
+  const same = g && g.frames.length === openLoupeG.frames.length && g.frames.every((f) => openLoupeG.frames.some((o) => o.filename === f.filename));
+  if (same) {
+    openLoupeG = g;
+    openGrouping = g.key;
+    renderCollection(true);
+  } else if (g) {
+    refreshLoupeAfterMove(g.frames.map((f) => f.filename), [], null);
+  } else {
+    closeLoupe();
+    renderCollectionLive();
+  }
 }
 
 /// After dragging frame(s) out of the OPEN drawer onto a different stack:
