@@ -207,6 +207,11 @@ window.__TAURI__ = {
         if (!window.__SL_PEEK) return new Promise(() => {});
         try { return Promise.resolve(window.__SL_PEEK(args)); } catch (e) { return Promise.reject(e); }
       }
+      // winnow_points (where each frame zooms): scripted by a check with
+      // window.__SL_WINNOW_POINTS = (args) => points, else every frame at the press, matched.
+      if (cmd === "winnow_points") {
+        return Promise.resolve(window.__SL_WINNOW_POINTS ? window.__SL_WINNOW_POINTS(args) : args.paths.map((path) => ({ path, cx: args.x, cy: args.y, matched: true, w: 8000, h: 6000 })));
+      }
       if (cmd === "dev_overview" && window.__SL_DEV_OVERVIEW) {
         try { return Promise.resolve(window.__SL_DEV_OVERVIEW(args)); } catch (e) { return Promise.reject(e); }
       }

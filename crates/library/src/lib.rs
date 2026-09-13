@@ -8,6 +8,16 @@
 
 mod analysis;
 pub use analysis::Measured;
+
+/// The faces stored in a frame's analysis record, each as `[x1, y1, x2, y2]` fractions of
+/// the upright frame, largest first; `None` when the frame has no record or none with
+/// detections. Reads the record only: no decode, no waiting for a pass (Winnow's matching
+/// point, #579).
+pub fn stored_face_boxes(path: &std::path::Path) -> Option<Vec<[f32; 4]>> {
+    let m = analysis::stored(path)?;
+    let s = m.subjects?;
+    Some(s.faces.iter().map(|f| [f.rect.x1, f.rect.y1, f.rect.x2, f.rect.y2]).collect())
+}
 pub mod subjects;
 mod blown;
 pub use blown::{blown_probe, BlownArea};

@@ -592,21 +592,28 @@ pub fn preview_crop_jpeg(path: &str, cx: f32, cy: f32, size: u32) -> Result<(Vec
     let _quiet = PanicQuiet::new();
     let run = || -> Result<_> {
         let rgb = oriented_preview_rgb(&path)?;
-        let (w, h) = (rgb.width(), rgb.height());
-        // Not `clamp`: it panics when a tiny image is under the 64 px floor.
-        let side = size.max(64).min(w.min(h));
-        let left = ((cx.clamp(0.0, 1.0) * w as f32) as i64 - side as i64 / 2).clamp(0, (w - side) as i64) as u32;
-        let top = ((cy.clamp(0.0, 1.0) * h as f32) as i64 - side as i64 / 2).clamp(0, (h - side) as i64) as u32;
-        let crop = image::imageops::crop_imm(&rgb, left, top, side, side).to_image();
-        drop(rgb);
-        let mut out = Vec::new();
-        image::DynamicImage::ImageRgb8(crop).write_to(&mut std::io::Cursor::new(&mut out), image::ImageFormat::Jpeg)?;
-        Ok((out, (w, h), (left, top)))
+        crop_jpeg(&rgb, cx, cy, size)
     };
     match std::panic::catch_unwind(std::panic::AssertUnwindSafe(run)) {
         Ok(result) => result,
         Err(_) => anyhow::bail!("preview extract panicked (corrupt or unusual raw metadata)"),
     }
+}
+
+/// The 100% crop of an already decoded preview: a square of `size` px centred at
+/// (`cx`, `cy`) as fractions of the frame, clamped to stay inside it, as JPEG bytes,
+/// with the frame's size and the crop's top-left corner (what [`preview_crop_jpeg`]
+/// returns, from a preview a caller holds: Winnow's press-and-hold zoom, #579).
+pub fn crop_jpeg(rgb: &image::RgbImage, cx: f32, cy: f32, size: u32) -> Result<(Vec<u8>, (u32, u32), (u32, u32))> {
+    let (w, h) = (rgb.width(), rgb.height());
+    // Not `clamp`: it panics when a tiny image is under the 64 px floor.
+    let side = size.max(64).min(w.min(h));
+    let left = ((cx.clamp(0.0, 1.0) * w as f32) as i64 - side as i64 / 2).clamp(0, (w - side) as i64) as u32;
+    let top = ((cy.clamp(0.0, 1.0) * h as f32) as i64 - side as i64 / 2).clamp(0, (h - side) as i64) as u32;
+    let crop = image::imageops::crop_imm(rgb, left, top, side, side).to_image();
+    let mut out = Vec::new();
+    image::DynamicImage::ImageRgb8(crop).write_to(&mut std::io::Cursor::new(&mut out), image::ImageFormat::Jpeg)?;
+    Ok((out, (w, h), (left, top)))
 }
 
 /// The frame's embedded preview at full size (a CR3's is ~45 MP), upright, as
@@ -3354,5 +3361,31 @@ mod cache_carry_tests {
         assert!(thumbnail_cache_try(&s(&to), 320).is_none());
         thumbnail_cache_carry(&root.join("shoot").join("gone.jpg"), &root.join("moved").join("gone.jpg"));
         let _ = fs::remove_dir_all(&root);
+    }
+}
+
+#[cfg(test)]
+mod crop_tests {
+    use super::*;
+
+    /// Winnow's zoom crops a preview it already holds (#579): the crop is a square of
+    /// the asked size centred where asked, kept inside the frame, and says where it is.
+    #[test]
+    fn a_crop_of_a_held_preview_is_centred_clamped_and_reports_its_corner() {
+        let rgb = image::RgbImage::from_fn(400, 300, |x, y| image::Rgb([(x % 256) as u8, (y % 256) as u8, 0]));
+        let (jpeg, dims, corner) = crop_jpeg(&rgb, 0.5, 0.5, 100).unwrap();
+        assert_eq!(dims, (400, 300));
+        assert_eq!(corner, (150, 100), "100 px centred on the middle");
+        let img = image::load_from_memory(&jpeg).unwrap();
+        assert_eq!((img.width(), img.height()), (100, 100));
+        // At an edge the square stays inside the frame.
+        let (_, _, corner) = crop_jpeg(&rgb, 0.0, 1.0, 100).unwrap();
+        assert_eq!(corner, (0, 200));
+        let (_, _, corner) = crop_jpeg(&rgb, 2.0, -1.0, 100).unwrap();
+        assert_eq!(corner, (300, 0), "a point outside the frame lands on its nearest edge");
+        // Larger than the frame, or under the 64 px floor: no panic.
+        let (jpeg, _, _) = crop_jpeg(&rgb, 0.5, 0.5, 5000).unwrap();
+        assert_eq!(image::load_from_memory(&jpeg).unwrap().height(), 300);
+        assert!(crop_jpeg(&rgb, 0.5, 0.5, 10).is_ok());
     }
 }

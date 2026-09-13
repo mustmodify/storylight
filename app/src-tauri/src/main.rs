@@ -12,6 +12,7 @@ mod devtools;
 mod health;
 mod mcp;
 mod mutations;
+mod previews;
 mod ingest_cmds;
 mod library_cmds;
 mod render;
@@ -611,6 +612,28 @@ fn edit_from_read(path: &str, read: anyhow::Result<Option<(String, i64)>>) -> Re
             }
         },
     }
+}
+
+/// Winnow: the page on screen is `paths` (frames nearest the cursor first). Hold their
+/// full previews within the shared memory budget and decode the missing ones in the
+/// background, so press-and-hold zoom is a crop, not a decode (previews.rs, #579).
+#[tauri::command(async)]
+fn winnow_page(paths: Vec<String>, pool: tauri::State<'_, decodes::DecodePool>) {
+    previews::declare_page(paths, decodes::available_memory_now(), pool.held_bytes());
+}
+
+/// Winnow closed: drop the held previews.
+#[tauri::command(async)]
+fn winnow_release() {
+    previews::release();
+}
+
+/// Where each frame of the page zooms for a press at (`x`, `y`) (fractions) on `held`:
+/// the same face, else the same spot after registering the frames, else the same
+/// fractions marked not matched.
+#[tauri::command(async)]
+fn winnow_points(held: String, x: f32, y: f32, paths: Vec<String>) -> Vec<previews::Point> {
+    previews::points(&held, x, y, &paths)
 }
 
 /// A photo's stored edit, alone: one catalog read, so Develop can put it on the
@@ -1432,6 +1455,28 @@ fn thumb_not_found() -> tauri::http::Response<Vec<u8>> {
 /// Serve `thumb://localhost/?path=<abs>&px=<n>` from the on-disk JPEG cache,
 /// generating on miss. Every code path must produce a response — an unanswered
 /// request leaves the WebView2 deferral pending forever.
+/// A 100% crop of a frame's full preview, as JPEG: cut from the held preview when
+/// Winnow holds it, else decoded for this request.
+async fn preview_response(uri: &str) -> tauri::http::Response<Vec<u8>> {
+    let Ok(url) = tauri::Url::parse(uri) else { return thumb_not_found() };
+    let (mut path, mut cx, mut cy, mut size) = (None, 0.5f32, 0.5f32, 700u32);
+    for (k, v) in url.query_pairs() {
+        match k.as_ref() {
+            "path" => path = Some(v.into_owned()),
+            "cx" => cx = v.parse().unwrap_or(0.5),
+            "cy" => cy = v.parse().unwrap_or(0.5),
+            "size" => size = v.parse().unwrap_or(700),
+            _ => {}
+        }
+    }
+    let Some(path) = path else { return thumb_not_found() };
+    let size = size.clamp(64, 2048);
+    match tauri::async_runtime::spawn_blocking(move || previews::crop(&path, cx, cy, size)).await {
+        Ok(Ok((bytes, _, _))) => thumb_ok(bytes),
+        _ => thumb_not_found(),
+    }
+}
+
 async fn thumb_response(uri: &str) -> tauri::http::Response<Vec<u8>> {
     let Ok(url) = tauri::Url::parse(uri) else {
         return thumb_not_found();
@@ -1556,6 +1601,13 @@ fn main() {
         // http://thumb.localhost/) instead of travelling as base64 data URIs.
         // Even this async variant's *closure* runs on the Windows UI thread, so
         // it must do nothing but capture and hop to the async runtime.
+        // Winnow's 100% crops: preview://localhost/?path=&cx=&cy=&size= (previews.rs).
+        .register_asynchronous_uri_scheme_protocol("preview", |_ctx, request, responder| {
+            let uri = request.uri().to_string();
+            tauri::async_runtime::spawn(async move {
+                responder.respond(preview_response(&uri).await);
+            });
+        })
         .register_asynchronous_uri_scheme_protocol("thumb", |_ctx, request, responder| {
             let uri = request.uri().to_string();
             tauri::async_runtime::spawn(async move {
@@ -1749,6 +1801,9 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             set_viewport_rect,
             open_preview,
+            winnow_page,
+            winnow_release,
+            winnow_points,
             develop_peek,
             open_image,
             set_params,
