@@ -789,46 +789,6 @@ pub fn scan_collection_into(
     Ok(cluster_items(dir, items, &params))
 }
 
-/// One image's loaded capture time (the Load pass writes these to the catalog).
-#[derive(Debug, Clone)]
-pub struct LoadedCapture {
-    pub path: String,
-    /// EXIF capture time in unix seconds, falling back to mtime; `None` only if
-    /// neither can be read.
-    pub captured_at: Option<i64>,
-}
-
-/// The Load pass: read each media file's capture time (EXIF, mtime fallback) for
-/// every file under `dir` whose filename is **not** already in `skip`. Runs on
-/// the index pool; each read is panic-safe (rawler can panic on some files).
-/// Incremental by design — pass the filenames already loaded as `skip`.
-pub fn load_captures(dir: &str, skip: &std::collections::HashSet<String>) -> Vec<LoadedCapture> {
-    let root = PathBuf::from(dir);
-    let paths: Vec<PathBuf> = walkdir::WalkDir::new(&root)
-        .max_depth(1)
-        .into_iter()
-        .filter_map(|e| e.ok())
-        .filter(|e| e.file_type().is_file() && is_media(e.path()))
-        .filter(|e| {
-            e.path()
-                .file_name()
-                .map(|f| !skip.contains(f.to_string_lossy().as_ref()))
-                .unwrap_or(false)
-        })
-        .map(|e| e.into_path())
-        .collect();
-    index_pool().install(|| {
-        paths
-            .par_iter()
-            .map(|p| LoadedCapture {
-                path: storylight_ingest::pathkey::from_path(p),
-                captured_at: storylight_ingest::capture::capture_time(p)
-                    .or_else(|| storylight_ingest::capture::mtime_of(p)),
-            })
-            .collect()
-    })
-}
-
 /// Read camera facts (EXIF) for the media files directly under `dir`, skipping
 /// canonical paths in `skip` (already done — the incremental skip list). Runs on the
 /// isolated index pool (below-normal priority — a chore), metadata only (no pixel
