@@ -166,6 +166,7 @@ CANNED.dev_overview = {
   sections: [{ name: "Sec <b>one</b>", note: "note <img src=x onerror=window.__XSS=1>" }],
   schema_version: 14,
   max_builds: 1,
+  hold_caps: { warm_min: 20, cold_min: 40 },
 };
 window.__SL_CANNED = CANNED;
 

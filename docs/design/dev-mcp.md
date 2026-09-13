@@ -116,6 +116,26 @@ HEAD under `.git/worktrees/<name>` and the branch in the main `.git`), so a comm
 re-stamps the next build. `+dirty` is as of the last run of that script, so an edit
 to another crate between builds is not seen until this crate rebuilds.
 
+### Hold caps (#578)
+
+A lease holds at most `max_hold_warm_min` (default 20) or `max_hold_cold_min` (40) minutes
+from `started_at`, by its `cold` flag; both are rows of the store's `meta` (minutes; read each
+tick; the `<dev>` tab shows them, nothing in the app sets them). Dev-2 measured 284 leases
+(2026-08-30 to 09-12): median hold 3.5 min, p90 16.5, 19 over 20, 8 over 30, nearly all of those
+cold first builds. `tick` expires a holding lease at the earlier of its estimate, 15 min of
+silence and its cap (`leases.capped = 1`, and a `dev tools` line in the status feed naming
+the holder). The exception is a lease with a run in progress: `lease_runs` holds one row per
+command `lease-run` ran (command line, `started_at`, `ended_at`, exit code, `capped`), and while
+a row has no `ended_at`, `tick` skips the cap. Freeing the place under a build that is still
+running would let a third cargo start beside two (2026-08-23). `lease-run` owns the cap then: at
+`started_at` + cap it stops its child tree (`taskkill /T /F`), sets `capped`, releases the lease,
+ends the run row and exits 124.
+
+**Known gap:** if `lease-run` itself dies while its child lives on (its terminal killed, say),
+the run row never gets an `ended_at` and nothing stops the child; the place is still freed by the
+15-minute silence limit, but the orphaned build keeps running beside the next holders. A watchdog
+(the child exiting with its parent, a Windows job object) would close it; not built.
+
 ### Install and the Claude package (#573, measured 2026-09-12)
 
 **To install:** build under a lease, then run the launcher (it sets `-ExecutionPolicy Bypass`,

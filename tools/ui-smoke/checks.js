@@ -1523,6 +1523,7 @@
       ok("claims, leases and schema numbers are listed",
         view.querySelectorAll("[data-claim]").length === 1 && view.querySelectorAll("[data-lease]").length === 1 && view.querySelectorAll("[data-schema]").length === 1);
       ok("a lapsed lease says so", /lapsed/i.test(view.querySelector("[data-lease]")?.textContent || ""));
+      ok("the leases heading shows the hold caps", /hold cap 20 min warm, 40 cold/.test(view.textContent || ""));
       ok("JW's questions are listed, open and answered, with the answer shown",
         view.querySelectorAll("[data-question]").length === 2 && /yes/.test(view.querySelector("[data-question='32']")?.textContent || "")
           && /rec/.test(view.querySelector("[data-question='34']")?.textContent || ""),

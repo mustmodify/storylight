@@ -172,7 +172,7 @@ function renderDevBoard() {
     devSection("Status updates", (d.status || []).length, `<ul class="dev-posts">${posts}</ul>`) +
     devSection(`Todos (${devBoard.status})`, (d.todos || []).length, todos || `<p class="dev-empty">None.</p>`) +
     devSection(
-      `Build leases (${Number(d.max_builds)} at once)`,
+      `Build leases (${Number(d.max_builds)} at once; hold cap ${Number((d.hold_caps || {}).warm_min || 0)} min warm, ${Number((d.hold_caps || {}).cold_min || 0)} cold)`,
       (d.leases || []).length,
       `<table><tr><th>#</th><th>Agent</th><th>State</th><th>Since</th><th>Command</th><th>Worktree</th></tr>${leases}</table>`
     ) +
