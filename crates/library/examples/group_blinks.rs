@@ -26,7 +26,7 @@
 
 use std::path::{Path, PathBuf};
 
-use storylight_library::rubric::face::{self, Burst, EyesCall, MIN_FACE_HEIGHT, MIN_FACE_SCORE};
+use storylight_library::rubric::face::{self, EyesCall, MIN_FACE_HEIGHT, MIN_FACE_SCORE};
 use storylight_library::rubric::{sharpness::SharpnessRamp, Rubric};
 use storylight_library::subjects::{Face, Subjects};
 use storylight_library::{rank_pile, stack_stats_probe, stored_record_probe};
@@ -57,6 +57,8 @@ struct Row {
     readings: usize,
     old_rank: f32,
     new_rank: f32,
+    /// The library's own rank (`rank_pile`), which must equal `new_rank`.
+    lib_rank: f32,
     /// (penalised, held or looking down, open) among the faces that count
     calls: (usize, usize, usize),
     boxes: Vec<(f32, f32, f32, f32, char)>,
@@ -81,10 +83,13 @@ fn rows_of(paths: &[String]) -> Vec<Row> {
     for (i, (p, _)) in frames.iter().enumerate() {
         let burst = face::burst_at(&seq, i);
         let rec = stored_record_probe(p);
-        let mut row = Row { name: Path::new(p).file_name().unwrap().to_string_lossy().into_owned(), path: p.clone(), old_rank: old[i].0 .4, ..Row::default() };
-        let (sharp_old, exposure, contrast, color) = (old[i].0 .0, old[i].0 .1, old[i].0 .2, old[i].0 .3);
+        let mut row = Row { name: Path::new(p).file_name().unwrap().to_string_lossy().into_owned(), path: p.clone(), ..Row::default() };
+        // `rank_pile` is the library's rank, which now weighs the group (#174): its
+        // exposure, contrast and colour are used here, and its rank checks this tool's.
+        let (exposure, contrast, color, lib_rank) = (old[i].0 .1, old[i].0 .2, old[i].0 .3, old[i].0 .4);
         // The sharpness before any eyes cap, as rank_parts_in makes it.
-        let mut sharp = sharp_old;
+        let mut sharp = old[i].0 .0;
+        let mut old_sharp = old[i].0 .0;
         if let Some((Some(s), sh, ..)) = &rec {
             let (faces, all) = counting(s);
             row.n = faces.len();
@@ -121,16 +126,19 @@ fn rows_of(paths: &[String]) -> Vec<Row> {
                 };
                 row.boxes.push((f.rect.x1, f.rect.y1, f.rect.x2, f.rect.y2, kind));
             }
-            row.w = if row.n == 0 { 0.0 } else { (4.0 * row.b as f32 / row.n as f32).min(1.0) };
+            // The faces counted are the ones whose eyes could be read (the Code
+            // Reviewer's call on the plan's point 1).
+            row.w = if row.readings == 0 { 0.0 } else { (4.0 * row.b as f32 / row.readings as f32).min(1.0) };
             if let Some(p) = worst {
                 sharp = uncapped.min(1.0 - row.w * (1.0 - p));
             }
-            // The rank as it is: only the largest face's call counts.
-            let old_check = judged.and_then(|f| face::eyes_call(f, burst)).and_then(EyesCall::penalty).map_or(uncapped, |s| uncapped.min(s.unit_interval()));
-            debug_assert!((old_check - sharp_old).abs() < 1e-4 || sh.is_none(), "{}: the old sharpness is {sharp_old}, recomputed {old_check}", row.name);
+            // The rank as it was: only the largest face's call counted.
+            old_sharp = judged.and_then(|f| face::eyes_call(f, burst)).and_then(EyesCall::penalty).map_or(uncapped, |s| uncapped.min(s.unit_interval()));
         }
-        let rank = ((W_SHARP * sharp + W_EXPOSURE * exposure + W_CONTRAST * contrast + W_COLOR * color) * 4.0).clamp(0.0, 4.0);
-        row.new_rank = rank;
+        let rank_of = |sharp: f32| ((W_SHARP * sharp + W_EXPOSURE * exposure + W_CONTRAST * contrast + W_COLOR * color) * 4.0).clamp(0.0, 4.0);
+        row.old_rank = rank_of(old_sharp);
+        row.new_rank = rank_of(sharp);
+        row.lib_rank = lib_rank;
         out.push(row);
     }
     out
@@ -238,6 +246,7 @@ fn stacks(out: &Path, folders: &[String]) -> anyhow::Result<()> {
     // frames with a counting face, counting faces, with a trusted eye reading, blinks, held or looking down, frames with a blink
     let mut totals: (usize, usize, usize, usize, usize, usize) = (0, 0, 0, 0, 0, 0);
     let mut by_n = [(0usize, 0usize); 13]; // by faces that count: frames, frames with a blink
+    let (mut checked, mut mismatched) = (0usize, Vec::<String>::new());
     for dir in folders {
         let name = Path::new(dir).file_name().unwrap().to_string_lossy().into_owned();
         for (_, _, pics) in stack_stats_probe(dir, 12, None) {
@@ -247,6 +256,10 @@ fn stacks(out: &Path, folders: &[String]) -> anyhow::Result<()> {
             let paths: Vec<String> = pics.iter().map(|p| p.0.clone()).collect();
             let rows = rows_of(&paths);
             for r in &rows {
+                checked += 1;
+                if (r.lib_rank - r.new_rank).abs() > 1e-4 {
+                    mismatched.push(format!("{} {:.4} against {:.4}", r.name, r.lib_rank, r.new_rank));
+                }
                 if r.n >= 1 {
                     totals.0 += 1;
                     totals.1 += r.n;
@@ -296,6 +309,12 @@ fn stacks(out: &Path, folders: &[String]) -> anyhow::Result<()> {
         half_rule.0, half_rule.1, half_rule.2
     );
     println!(
+        "check: this tool's new rank equals the library's (rank_pile) on {} of {} frames{}",
+        checked - mismatched.len(),
+        checked,
+        if mismatched.is_empty() { String::new() } else { format!("; differs: {}", mismatched.iter().take(5).cloned().collect::<Vec<_>>().join(", ")) }
+    );
+    println!(
         "frames in stacks of 2+ with a counting face: {}; counting faces {}; of those with a trusted eye reading {} ({:.0}%); called blinks {} ({:.1}% of the read faces; {} frames have one); held or looking down {}",
         totals.0,
         totals.1,
@@ -310,8 +329,19 @@ fn stacks(out: &Path, folders: &[String]) -> anyhow::Result<()> {
     small.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap());
     crowds.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap());
     println!("candidates: {} stacks of 2-4 faces with some blinks, {} crowds of 8+", small.len(), crowds.len());
-    let chosen: Vec<(&str, &(f32, String, Vec<Row>))> =
-        small.iter().take(3).map(|s| ("stack", s)).chain(crowds.iter().take(2).map(|s| ("crowd", s))).collect();
+    // GROUP_BLINKS_PIN: file names, comma separated; the stacks that hold them are
+    // shown instead, to compare the same stacks across runs.
+    let pins: Vec<String> = std::env::var("GROUP_BLINKS_PIN").map(|v| v.split(',').map(|s| s.trim().to_string()).collect()).unwrap_or_default();
+    let chosen: Vec<(&str, &(f32, String, Vec<Row>))> = if pins.is_empty() {
+        small.iter().take(3).map(|s| ("stack", s)).chain(crowds.iter().take(2).map(|s| ("crowd", s))).collect()
+    } else {
+        small
+            .iter()
+            .map(|s| ("stack", s))
+            .chain(crowds.iter().map(|s| ("crowd", s)))
+            .filter(|(_, s)| s.2.iter().any(|r| pins.iter().any(|p| *p == r.name)))
+            .collect()
+    };
     for (k, (kind, (_, name, rows))) in chosen.iter().enumerate() {
         let best = |f: fn(&Row) -> f32| rows.iter().enumerate().max_by(|a, b| f(a.1).partial_cmp(&f(b.1)).unwrap()).unwrap().0;
         let (wo, wn) = (best(|r| r.old_rank), best(|r| r.new_rank));

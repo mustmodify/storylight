@@ -664,7 +664,11 @@ cap the rank's exposure sub-score, like blown), `face-soft` and
 `eyes-closed` (the more-closed eye's blink over 0.5, judged only when Face
 Mesh is 0.5 sure of the face). In the
 rank, the judged face's sharpness replaces the whole frame's
-(`rubric::face::FaceSharpnessRank`) and the eyes' grade caps it. Lowered lids
+(`rubric::face::FaceSharpnessRank`) and the eyes' grade caps it: of every
+counting face in a group (at least half the largest's height), with the
+weight `min(1, 4 * blinks / faces read)` (#174: up to four faces a blink on
+any is the whole penalty, with more each costs less; the issue says how many
+of the faces blinked). Lowered lids
 are told apart by the burst (`rubric::face::burst_at`): the collection's
 quality pass (`library_quality`, a job per photo on the work queue, #45 Phase B
 slice B2) and MCP `stack_rank_get` judge each pile's frames
