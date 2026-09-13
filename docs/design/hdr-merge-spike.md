@@ -388,6 +388,8 @@ The rows are the harness's own lines: section 9's items 3, 4, 4b, 5 and 6.
 | E1a edge-tolerant ghost mask (3x3 tolerance, opened) | +0.52 / 6.6% | 0.261 / 0.275 | 1.01x | -0.022 / +0.011 | 3.91% / 1.65% | 0.22% | same |
 | E1b a clipped Base is not overruled by one wing's mask | unchanged | unchanged | unchanged | unchanged | unchanged (DNG byte-identical to E1a) | 0.22% | same |
 | E2 leave out pixels next to a clipped photosite (3x3 max, 0.80 to 0.96) | +0.52 / 6.6% | 0.261 / 0.275 | 1.01x | **-0.005** / +0.011 | 3.91% / 1.65% | **0.04%** (LR 0.00%) | merge stages 4.7 s (4.5 before) |
+| E3 colour noise: measured, no change (see below) | | | | | | | |
+| E5 scale to the ceiling, write BaselineExposure +3.234 | unchanged | unchanged | unchanged | unchanged | unchanged | 0.04% | merge and write stages unchanged (the early stages' wall times that run were 3x slower: the machine was busy with other builds) |
 
 E0 reproduces section 9 to the digit, so the harness and the inputs are the
 same as when section 9 was written.
@@ -465,3 +467,28 @@ is the place, on the merged file like any other. **Recommendation: no change to 
 for E3; the gap is not a merge defect.** If JW wants it closed in the merge anyway, the
 cheap form is a chroma-only median on the demosaiced half-size view, which is a Develop
 feature, not a WP4 engine one.
+
+**The end-to-end check for E3 stays open until WP6** (Tech Lead's ruling on E3, relayed
+2026-09-13: not a merge defect, no chroma smoothing in the merge; a merged raw is a master and
+denoise is an edit). "Left to Develop's colour noise reduction" holds only once Develop can
+open the float DNG: today the GPU path reads a float raw as zeros (WP6). So the check that
+closes E3 is the merged DNG in Develop with colour NR at its default, exported, compared with
+Lightroom's export (JW, item 142: the export is the deliverable). Not done; waits for WP6.
+
+**E5 reading.** The file is written divided by the merge's ceiling (`hdr::ceiling`: the
+larger of the darkest frame at its clip, 8.0 here, and the data's own maximum, 9.41: a pixel
+clipped in every frame takes the darkest frame's raw value, which the sensor carries past the
+declared white; the first version used the scale alone and the read-back maximum was 1.18,
+caught by the check below) and carries `BaselineExposure` +3.234 (`log2` of it, in thousandths,
+tag 50730 as a signed rational). Lightroom's is +3.56 (the 3.29 stops its ceiling is above
+the Base's white, and 0.27 of its own). Checks: the read-back DNG's maximum is exactly 1.0,
+its white level 1, `BaselineExposure` read back from the file; and with the harness adding
+the exposure back (a reader that applies the tag), every figure above is the same as before
+the scaling, to the digit (clipped p50, noise, foliage, gains, disagreement, cloud rim). A
+reader that clips at the white level now loses nothing; one that ignores the tag shows the
+picture 3.2 stops dark, as it would Lightroom's. **Storylight's own readers do not apply
+`BaselineExposure` yet** (rawler 0.8 does not put it in `RawImage`; the CPU half-size path
+and the thumbnails of a merged DNG would be dark): that belongs to WP6 with the Develop path,
+and is the reason a merged DNG must not be offered to the library before it. Format (half
+float with lossless compression, or lossless JPEG XL) is WP6's measurement, unchanged:
+this file is still 179 MB uncompressed 32-bit float.

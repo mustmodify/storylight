@@ -327,6 +327,13 @@ the sets #585 adds:
 - **E3. Colour noise in the merged shadows**: a chroma-only smoothing, or the
   low-noise frames weighted in where the frames agree. Measure first; part of
   Lightroom's advantage is its lossy codec.
+- **E3 status (measured 2026-09-13, hdr-merge-spike.md section 10): no engine change.** The
+  merge's colour noise already equals the best input's; the gap to Lightroom is not a merge
+  defect (Tech Lead: a merged raw is a master and denoise is an edit). "Left to Develop's
+  colour NR" holds only once Develop can open the float DNG (today the GPU path reads a
+  float raw as zeros, WP6), so the end-to-end check stays **open until WP6**: the merged DNG
+  in Develop with colour NR at its default, exported, compared with Lightroom's export
+  (JW, item 142: the export is the deliverable).
 - **E4. Keep** the per-wing gain fit (matches Lightroom within 0.022 stop) and
   "the best exposed frame wins" where things move.
 - **E5. Scale the output to the merge's ceiling** with `BaselineExposure`, as
