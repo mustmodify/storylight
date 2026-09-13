@@ -207,6 +207,15 @@ fn read_record(file: &Path) -> Option<Measured> {
     serde_json::from_slice::<Measured>(&fs::read(file).ok()?).ok().filter(|r| r.v == ANALYSIS_VERSION)
 }
 
+/// Whether the old per-pass sharpness cache may stand in for a measurement: only
+/// while the records are still version 1, the version that cache's numbers were
+/// measured under. After a bump a frame with no current record must be decoded
+/// again; re-stamping its old `.txt` number under the new version would keep it
+/// forever (#372).
+fn legacy_sharpness_applies(version: u32) -> bool {
+    version == 1
+}
+
 /// The sharpness the old per-pass cache stored, if any. It hashed the caller's
 /// spelling lowercased, and the collection pass spelled paths walkdir's way
 /// (`e:/shoot\img.cr3`), so try that and the canonical one. Reading it here
@@ -341,7 +350,7 @@ fn measure_claimed(path: &Path, want: Want, mtime: u64, len: u64, file: &Path) -
     };
     let before = m.clone();
 
-    if want.sharp && m.sharp.is_none() {
+    if want.sharp && m.sharp.is_none() && legacy_sharpness_applies(ANALYSIS_VERSION) {
         m.sharp = old_sharpness(&[&spelled, &canon], mtime, len);
     }
     // The tone measurement comes from the thumbnail, so a cached thumbnail
@@ -1161,6 +1170,15 @@ pub(crate) mod tests {
         let again = measure(&p, ALL);
         assert_eq!(decodes_of(&p), 1, "the second pass must read the record");
         assert_eq!(first, again);
+    }
+
+    /// #372: the legacy `.txt` sharpness is read only at ANALYSIS_VERSION 1; a bump
+    /// makes every frame without a current record decode again.
+    #[test]
+    fn the_old_sharpness_cache_stops_standing_in_after_a_version_bump() {
+        assert!(legacy_sharpness_applies(1));
+        assert!(!legacy_sharpness_applies(2));
+        assert!(!legacy_sharpness_applies(ANALYSIS_VERSION + 1));
     }
 
     #[test]
