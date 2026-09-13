@@ -235,7 +235,7 @@ fn signature(thumb_jpeg: &[u8]) -> Option<Signature> {
 
 /// Distance between two frames on a 0..64 scale, so it reads in the same units
 /// as the old pure-Hamming threshold. Structure and colour both get a say.
-fn distance(a: &Signature, b: &Signature) -> f32 {
+pub fn distance(a: &Signature, b: &Signature) -> f32 {
     let structure = (a.dhash ^ b.dhash).count_ones() as f32 / 64.0;
     let sum: u32 = a
         .color
@@ -250,7 +250,7 @@ fn distance(a: &Signature, b: &Signature) -> f32 {
 
 /// Running mean of a set of signatures, used as a grouping's representative so
 /// membership is judged against the whole pile rather than the last frame.
-fn centroid(sigs: &[Signature]) -> Signature {
+pub fn centroid(sigs: &[Signature]) -> Signature {
     if sigs.is_empty() {
         return Signature::default();
     }
@@ -829,7 +829,7 @@ pub fn read_exif_under_with(
 /// file in a collection kills the whole scan task for every other file in it.
 /// Caught here and treated the same as any other per-file decode failure:
 /// skip this frame, keep going.
-fn fingerprint_one(p: &PathBuf) -> Option<(Frame, Signature)> {
+pub fn fingerprint_one(p: &PathBuf) -> Option<(Frame, Signature)> {
     let _quiet = storylight_ingest::PanicQuiet::new();
     match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| fingerprint_one_inner(p))) {
         Ok(result) => result,
@@ -940,6 +940,14 @@ fn collapse_brackets(mut items: Vec<(Frame, Signature)>) -> Vec<Unit> {
 /// is just the same function over the complete set. Brackets are found first and
 /// placed as units (see [`Unit`]), then expanded back into their frames.
 pub fn cluster_items(dir: &str, items: Vec<(Frame, Signature)>, params: &GroupingParams) -> Vec<Grouping> {
+    cluster_with_reps(dir, items, params).into_iter().map(|(g, _)| g).collect()
+}
+
+/// [`cluster_items`], and with each grouping the signatures of its pictures in
+/// capture order (a picture is a loose frame or a whole bracket, judged by the
+/// bracket's Base frame). For measuring how alike a stack's pictures are
+/// (examples/stack_stats.rs); nothing else needs it.
+pub fn cluster_with_reps(dir: &str, items: Vec<(Frame, Signature)>, params: &GroupingParams) -> Vec<(Grouping, Vec<Signature>)> {
     let units = collapse_brackets(items);
 
     let threshold = params.max_distance as f32;
@@ -1015,20 +1023,22 @@ pub fn cluster_items(dir: &str, items: Vec<(Frame, Signature)>, params: &Groupin
         }
     }
 
-    let mut merged: BTreeMap<usize, Vec<(Frame, Signature)>> = BTreeMap::new();
+    let mut merged: BTreeMap<usize, (Vec<(Frame, Signature)>, Vec<Signature>)> = BTreeMap::new();
     for (i, run) in runs.into_iter().enumerate() {
         let root_i = find(&mut parent, i);
-        merged.entry(root_i).or_default().extend(run.into_iter().flat_map(|u| u.members));
+        let entry = merged.entry(root_i).or_default();
+        entry.1.extend(run.iter().map(|u| u.rep));
+        entry.0.extend(run.into_iter().flat_map(|u| u.members));
     }
 
-    let mut out: Vec<Grouping> = merged
+    let mut out: Vec<(Grouping, Vec<Signature>)> = merged
         .into_values()
-        .map(|mut g| {
+        .map(|(mut g, reps)| {
             g.sort_by(|a, b| a.0.epoch.cmp(&b.0.epoch).then(a.0.filename.cmp(&b.0.filename)));
-            build_grouping(dir, g.into_iter().map(|(f, _)| (f, 0u64)).collect())
+            (build_grouping(dir, g.into_iter().map(|(f, _)| (f, 0u64)).collect()), reps)
         })
         .collect();
-    out.sort_by_key(|g| g.frames.first().map(|f| f.epoch).unwrap_or(0));
+    out.sort_by_key(|(g, _)| g.frames.first().map(|f| f.epoch).unwrap_or(0));
     out
 }
 
