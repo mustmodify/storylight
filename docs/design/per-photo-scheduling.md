@@ -503,6 +503,24 @@ the queue, and where it differs from the plan above:
   demotion, #224: its jobs continue but wait behind the collection being looked
   at). A Develop message leaves the collection as it was; a home message clears
   it.
+- **B4 step 3: no `push_and_wait` (§3.6 changed).** Measured with
+  `examples/action_bench.rs` (60 CR3s, 5 workers, 3 runs, median; a cold 12-frame
+  stack asked for 3 s into a chore pass): on a quiet machine ranking inline, frame
+  after frame, took 4.8 s, the frames sent to the queue at `Action` 3.5 s; on a
+  busy machine (other sessions building, wide spreads) inline took 16.4 s
+  (6.0-19.4), the action measuring the frames itself on 5 threads of its own at
+  normal priority 4.0 s (3.9-4.3), the queue 4.1 s (3.4-5.6), and with 4 busy
+  threads beside the workers inline 25.0 s, own threads 4.5 s (4.2-6.2), queue
+  13.2 s (9.2-15.4). The gain is the parallelism; the queue's workers are lowest
+  priority and starve under load. So `lib::measure_many` (crate-private) runs an
+  action's frames on scoped threads at the caller's priority, each still through
+  `measure` (record before claim, the poison guards); `rank_pile` uses it. Peak
+  memory of the bench process while the chore pass ran: chores alone 1,508 MB
+  working set; with the action inline 2,701 MB (commit 2,860); with
+  `measure_many` 2,657 MB (commit 2,860), so the extra threads added nothing
+  measurable over today's path (2 runs each; the process also keeps the chores
+  running during the action, which is most of the difference to the chores-only
+  run).
 - `attention/set` gained `open` (the open stack's paths) in B2; `visible` and the
   left-collection demotion are B4. Workers: two until B3.
 - Under load (4 normal-priority busy threads) the opened stack takes 6.1 s

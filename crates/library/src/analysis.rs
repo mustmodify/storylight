@@ -409,7 +409,7 @@ pub(crate) mod tests {
         }
     }
 
-    fn decodes_of(p: &Path) -> usize {
+    pub(crate) fn decodes_of(p: &Path) -> usize {
         let canon = storylight_ingest::pathkey::from_path(p);
         DECODED.lock().unwrap().iter().filter(|d| **d == canon).count()
     }

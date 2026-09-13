@@ -2412,12 +2412,44 @@ fn bursts_of(frames: &[(Option<i64>, &analysis::Measured)]) -> Vec<rubric::face:
     out
 }
 
+/// Measure `paths` for a user action ([`quality_inputs`] each), at the caller's
+/// priority on up to [`work::default_workers`] threads of their own, and give the
+/// measurements in the order of `paths`. The frames' decodes then overlap instead
+/// of queueing one after another: a cold 12-frame stack took 4.0 s this way
+/// against 4.8 s one by one on a quiet machine, and stayed at 4.5 s with four busy
+/// threads beside the workers while the one-by-one path took 8.9 to 25 s
+/// (`examples/action_bench.rs`, 2026-09-13; the machine was busy during the
+/// second run, so those spreads are wide). Each frame still goes through
+/// `analysis::measure`: the record is read before the claim, a frame a chore is
+/// decoding is waited for rather than decoded twice, the poison-file guards apply.
+/// A path that cannot be read gives an empty measurement, as it does one by one.
+pub(crate) fn measure_many(paths: &[PathBuf], detect: bool) -> Vec<analysis::Measured> {
+    let threads = paths.len().min(work::default_workers());
+    if threads <= 1 {
+        return paths.iter().map(|p| quality_inputs(p, detect)).collect();
+    }
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let out: std::sync::Mutex<Vec<Option<analysis::Measured>>> = std::sync::Mutex::new(paths.iter().map(|_| None).collect());
+    std::thread::scope(|s| {
+        for _ in 0..threads {
+            s.spawn(|| loop {
+                let i = next.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                let Some(p) = paths.get(i) else { break };
+                let m = quality_inputs(p, detect);
+                out.lock().unwrap_or_else(|e| e.into_inner())[i] = Some(m);
+            });
+        }
+    });
+    out.into_inner().unwrap_or_else(|e| e.into_inner()).into_iter().map(Option::unwrap_or_default).collect()
+}
+
 /// The rank and acceptability of one pile's frames, each judged in its burst:
 /// for each of `frames` (full paths with capture times, unix seconds), in the
 /// order given, [`rank_breakdown`]'s five numbers and [`frame_issues`]' issues.
 /// Reads the stored records only (no detection), like those two.
 pub fn rank_pile(frames: &[(String, Option<i64>)]) -> Vec<((f32, f32, f32, f32, f32), Vec<Issue>)> {
-    let ms: Vec<analysis::Measured> = frames.iter().map(|(p, _)| quality_inputs(Path::new(p), false)).collect();
+    let paths: Vec<PathBuf> = frames.iter().map(|(p, _)| PathBuf::from(p)).collect();
+    let ms = measure_many(&paths, false);
     let bursts = bursts_of(&frames.iter().zip(&ms).map(|((_, t), m)| (*t, m)).collect::<Vec<_>>());
     ms.iter().zip(bursts).map(|(m, b)| (rank_parts_in(m, b), issues_in(m, b))).collect()
 }
@@ -2908,5 +2940,46 @@ mod quality_pass_tests {
         }
         q.job_done();
         assert_eq!(q.pending(), 0);
+    }
+}
+
+#[cfg(test)]
+mod measure_many_tests {
+    use super::*;
+
+    /// A folder of a few real frames (the analysis tests' setup: caches and models
+    /// pointed at throwaway places), as paths.
+    fn frames(name: &str, n: usize) -> Vec<PathBuf> {
+        let first = analysis::tests::frame(name);
+        let dir = first.parent().unwrap().to_path_buf();
+        let mut out = vec![first];
+        for i in 1..n {
+            let p = dir.join(format!("copy{i}.jpg"));
+            std::fs::copy(&out[0], &p).unwrap();
+            out.push(p);
+        }
+        out
+    }
+
+    /// #45 B4 step 3: the same measurements as one by one, in the order asked, an
+    /// unreadable path in the middle keeping its place as an empty measurement,
+    /// and a frame measured is never decoded again.
+    #[test]
+    fn measure_many_agrees_with_one_by_one_keeps_its_order_and_decodes_each_frame_once() {
+        let mut paths = frames("measure-many", 4);
+        let missing = paths[0].parent().unwrap().join("not-there.jpg");
+        paths.insert(2, missing);
+        let together = measure_many(&paths, false);
+        assert_eq!(together.len(), 5);
+        assert_eq!(together[2], analysis::Measured::default(), "the unreadable one keeps its place, empty");
+        for (i, p) in paths.iter().enumerate() {
+            assert_eq!(together[i], quality_inputs(p, false), "{}", p.display());
+        }
+        for p in paths.iter().filter(|p| p.exists()) {
+            assert_eq!(analysis::tests::decodes_of(p), 1, "{} decoded once, and not again by the second pass", p.display());
+        }
+        // One path (or none) takes the plain path.
+        assert_eq!(measure_many(&paths[..1], false)[0], together[0]);
+        assert!(measure_many(&[], false).is_empty());
     }
 }
