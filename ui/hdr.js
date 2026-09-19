@@ -414,7 +414,11 @@ function hdrAskUndo(file) {
     };
     $("hdr-undo-ok").onclick = () => done(true);
     $("hdr-undo-cancel").onclick = () => done(false);
-    dlg.onclose = () => done(false); // Esc
+    // Esc closes it. A close event queued by an earlier question can arrive after this one has opened:
+    // the dialog is open then, and the event is not this question's.
+    dlg.onclose = () => {
+      if (!dlg.open) done(false);
+    };
     try {
       dlg.showModal();
     } catch (_) {

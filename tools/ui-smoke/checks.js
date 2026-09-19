@@ -2936,7 +2936,7 @@
         $("hdr-undo-ok").click();
         await p3;
         await wait(20);
-        ok("ticking Don't show this again turns the Settings option off and saves it", settings.confirm_hdr_undo === false && offSaves() === s0 + 1, `${settings.confirm_hdr_undo} ${offSaves()} vs ${s0}`);
+        ok("ticking Don't show this again turns the Settings option off and saves it", settings.confirm_hdr_undo === false && offSaves() === s0 + 1, `${settings.confirm_hdr_undo} ${offSaves()} vs ${s0}; dialog open=${dlg().open}; undo requests=${requests("history.undo").length}; last=${JSON.stringify(requests("history.undo").slice(-2))}`);
 
         const n3 = requests("history.undo").length;
         await stepLibraryHistory(false);
