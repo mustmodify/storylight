@@ -219,12 +219,10 @@ function loadBrackets(dir, still) {
 let focusFile = null;
 let loupeFrames = []; // frame objects of the open stack, in display order
 
-// Key bindings. A lookup table, not hard-coded keys, so it's genuinely
-// configurable: persisted overrides (catalog meta key "keymap", a JSON
-// {action: [keys]} object of just what differs from these defaults) are
-// merged in at startup below, and setKeyBinding() rebinds + persists one
-// action at runtime — there's no settings panel wired to it yet, but the
-// mechanism is real (callable from devtools today, a future UI tomorrow).
+// Key bindings. A lookup table, not hard-coded keys, so it's configurable: persisted
+// overrides (catalog meta key "keymap", a JSON {action: [keys]} object of just what
+// differs from these defaults) are merged in at startup below, and setKeyBinding()
+// rebinds + persists one action at runtime; the Settings dialog's keymap editor calls it.
 // Values are matched case-insensitively against KeyboardEvent.key.
 const KEYMAP = {
   pick: ["p"],
@@ -301,17 +299,12 @@ invoke("command_list")
 async function setKeyBinding(action, keys) {
   KEYMAP[action] = keys;
   keymapOverrides[action] = keys; // survives the registry's defaults arriving later
-  const overrides = {};
-  for (const [act, ks] of Object.entries(KEYMAP)) {
-    // Persist only what's actually been rebound — so a future default-map
-    // change (a new action, a changed default) isn't shadowed forever by a
-    // stale full snapshot.
-    if (act === action) overrides[act] = ks;
-  }
+  // Persist only what has been rebound (keymapOverrides: what was stored at startup, plus this
+  // session's rebinds), so a future change of a default is not shadowed for ever by a snapshot.
+  // Written from memory, with no read first: reading the stored map and merging into it let two quick
+  // rebinds overwrite each other (SHL-59).
   try {
-    const existing = await invoke("keymap_get");
-    const merged = { ...(existing ? JSON.parse(existing) : {}), ...overrides };
-    await Bus.request("keymap.set", { json: JSON.stringify(merged) });
+    await Bus.request("keymap.set", { json: JSON.stringify(keymapOverrides) });
   } catch (e) {
     slog(`keymap save failed: ${e}`, "error");
   }
@@ -406,6 +399,9 @@ document.addEventListener(
 );
 
 function keyAction(e) {
+  // The bindings are bare keys: Ctrl+C, Ctrl+P, Alt+X and the like are the browser's and the
+  // system's, not the cover, pick and reject keys.
+  if (e.ctrlKey || e.altKey || e.metaKey) return null;
   const k = e.key.length === 1 ? e.key.toLowerCase() : e.key;
   for (const [act, keys] of Object.entries(KEYMAP)) {
     if (keys.some((b) => (b.length === 1 ? b.toLowerCase() : b) === k)) return act;
@@ -433,7 +429,7 @@ function scatterAngles(seed, n) {
   };
   const out = [];
   for (let i = 0; i < n; i++) {
-    // Deeper sheets lean further out.
+    // Each sheet leans 4 to 14 degrees, either way, by its own random draw.
     const mag = 4 + rnd() * 10;
     out.push((rnd() < 0.5 ? -1 : 1) * mag);
   }
@@ -489,18 +485,23 @@ function rememberLocation() {
 async function restoreLocationOnce() {
   if (restoredLocation) return false;
   restoredLocation = true; // one attempt per session, success or not
+  // The user may go somewhere while the saved location is being read: a collection opened, or
+  // another screen. Then the saved location has no claim on the screen (true: nothing to draw).
+  const wentElsewhere = () => !!openCollection || !views.library.classList.contains("active");
   let saved = null;
   try {
     saved = JSON.parse((await invoke("ui_location_get")) || "{}");
   } catch (_) {
     return false;
   }
+  if (wentElsewhere()) return true;
   if (!saved || !saved.path) return false;
   // Ask the backend for the collection rather than trusting the stored blob:
   // its name, count and dates may all have changed since, and a folder that no
   // longer exists must not become a card pointing at nothing.
   try {
     const c = await invoke("library_describe", { path: saved.path });
+    if (wentElsewhere()) return true;
     if (!c || !c.path) return false;
     // A folder that is gone (an unplugged drive) lands at the root, not in a
     // collection of dead thumbnails with no message (#325).
@@ -535,7 +536,19 @@ async function renderLibraryRoot() {
     `<button class="btn" id="add-collection">+ Add collection</button>`;
   wireAddCollection();
   $("library-body").innerHTML = '<div class="empty">Reading library…</div>';
-  collections = await invoke("library_collections");
+  let listed;
+  try {
+    listed = await invoke("library_collections");
+  } catch (e) {
+    slog(`library_collections failed: ${e}`, "error");
+    if (!openCollection) {
+      $("library-body").innerHTML = `<div class="empty">Couldn’t read the library.<br><small>${esc(String(e))}</small></div>`;
+    }
+    return;
+  }
+  // The user opened a collection while this was reading: its screen is not for the list to draw over.
+  if (openCollection) return;
+  collections = listed;
   if (!collections.length) {
     $("library-body").innerHTML =
       '<div class="empty">No collections yet.<br><small>Import a card, or “+ Add collection” to point at an existing folder.</small></div>';
@@ -547,12 +560,12 @@ async function renderLibraryRoot() {
       .map(
         (c, i) =>
           `<div class="coll-card ${c.present ? "" : "missing"}" data-i="${i}">
-             <img class="thumb ph" loading="lazy" decoding="async" ${c.cover ? `src="${esc(thumbSrc(c.cover))}"` : ""} alt="">
+             <img class="thumb${c.cover ? " ph" : ""}" loading="lazy" decoding="async" ${c.cover ? `src="${esc(thumbSrc(c.cover))}"` : ""} alt="">
              <h3>${esc(c.name)}</h3>
              <small>${c.present ? "" : "folder missing · "}${
             c.start ? esc(dateAndRange(c.start, c.end)) : ""
           }</small>
-             <small>${c.count} photos · ${fmtBytes(c.total_bytes)}</small>
+             <small>${plural(c.count, "photo")} · ${fmtBytes(c.total_bytes)}</small>
            </div>`
       )
       .join("") +
@@ -595,6 +608,12 @@ let scanGen = 0;
 // and that scan's events would then paint into the new collection (#306).
 let nextScanId = 0;
 let scanActive = false;
+
+/// What an open collection with nothing to group says, in one place to reword.
+const EMPTY_COLLECTION_TEXT = {
+  noPhotos: "No photos in this folder",
+  onlySubCollections: "Only sub-collections here",
+};
 
 /// A Map keyed by a folder path, where every spelling of the path is one key:
 /// slashes either way, any case, a trailing slash or not. A collection's path
@@ -1346,7 +1365,7 @@ function pileBadge(c) {
 /// A named pile has no "N images" label above it, so it leads with the total.
 function pileMetaHtml(g, c, tr) {
   const parts = [];
-  if (g.name) parts.push(esc(`${g.count} photos`));
+  if (g.name) parts.push(esc(plural(g.count, "photo")));
   if (c.pick) parts.push(`<span class="pk">${c.pick} picked</span>`);
   if (c.rej) parts.push(`<span class="rj">${c.rej} rejected</span>`);
   if (c.normal) parts.push(`<span class="nm">${c.normal} normal</span>`);
@@ -1409,7 +1428,7 @@ function groupingInnerHtml(g) {
   const meta = isPile ? pileMetaHtml(g, c, tr) : esc(tr);
   return `
       <div class="stack" data-act="open">
-        ${isPile ? `<span class="count ${badge.cls}" title="${g.count} photos">${badge.text}</span>` : ""}
+        ${isPile ? `<span class="count ${badge.cls}" title="${plural(g.count, "photo")}">${badge.text}</span>` : ""}
         ${dngCover}
         ${isPile ? stackHdrBadge(g) : ""}
         ${pile}
@@ -1788,7 +1807,9 @@ function refreshLoupeAfterMove(remainingFilenames, movedRects, targetRect) {
 }
 
 function renderCollection(keepLoupe = false) {
-  if (openCollection) setWindowTitle(openCollection.name);
+  // A render in the background (a partial, a ranking) must not take the title from the screen
+  // the user is on.
+  if (openCollection && views.library.classList.contains("active")) setWindowTitle(openCollection.name);
   // Every frame the backend sends carries its mtime as `epoch`; bank those so
   // thumbSrc can version its URLs (#99) without threading a version through a
   // dozen call sites that only have a path.
@@ -1815,10 +1836,10 @@ function renderCollection(keepLoupe = false) {
         <div class="scan-track"><div class="scan-fill" id="scan-strip-fill"></div></div>
       </div>` : ""}
       <div class="actions">
-        ${flagFilterHtml()}
-        <button type="button" class="btn toggle${autoAdvance ? " on" : ""}" id="auto-advance"
-                title="After picking or rejecting a frame, move to the next one (#83)">Auto-advance</button>
-        <label style="display:flex;gap:8px;align-items:center;color:var(--dim)"
+        <span class="frame-only">${flagFilterHtml()}</span>
+        <button type="button" class="btn toggle frame-only${autoAdvance ? " on" : ""}" id="auto-advance"
+                title="After picking or rejecting a frame, move to the next one">Auto-advance</button>
+        <label class="frame-only" style="display:flex;gap:8px;align-items:center;color:var(--dim)"
                title="How alike frames must look to land in the same draft pile">
           Similarity
           <input type="range" id="similarity" min="8" max="32" step="1"
@@ -1827,8 +1848,8 @@ function renderCollection(keepLoupe = false) {
             similarityWord(groupingParams.max_distance)
           }</span>
         </label>
-        <button class="btn" id="check-sharpness">Check sharpness</button>
-        <button class="btn" id="reset-groupings" title="Forget merges, splits and kept piles — back to fresh drafts">Reset to drafts</button>
+        <button class="btn frame-only" id="check-sharpness">Check sharpness</button>
+        <button class="btn frame-only" id="reset-groupings" title="Forget merges, splits and kept piles — back to fresh drafts">Reset to drafts</button>
         <button class="btn" id="reveal-collection">Show in Explorer</button>
       </div>
     </div>`;
@@ -1836,9 +1857,16 @@ function renderCollection(keepLoupe = false) {
   const childSection = childCollectionsHtml();
 
   const body = shown.map(groupingCardHtml).join("");
+  // A folder with no photos of its own (the count is the scan's input, so this is no flash before
+  // grouping): say so, and the head's frame-only controls go away.
+  const noPhotos = c.count === 0 && !scanActive;
+  const emptyNote = noPhotos
+    ? `<div class="empty">${esc(childSection ? EMPTY_COLLECTION_TEXT.onlySubCollections : EMPTY_COLLECTION_TEXT.noPhotos)}</div>`
+    : "";
 
   $("library-body").innerHTML =
-    head + childSection + `<div class="groupings">${body}</div>`;
+    head + childSection + emptyNote + `<div class="groupings">${body}</div>`;
+  $("library-body").querySelector(".collection-head").classList.toggle("no-frames", noPhotos);
   tagGroupingFrames();
 
   wireChildCollections();
@@ -2371,7 +2399,7 @@ function removeLoupe() {
 
 function closeLoupe() {
   winnowRelease(); // the held previews go with the drawer (ui/winnow.js)
-  if (openCollection) setWindowTitle(openCollection.name);
+  if (openCollection && views.library.classList.contains("active")) setWindowTitle(openCollection.name);
   const l = document.querySelector(".stack-loupe");
   const gg = document.querySelector(".groupings");
   clearFrameSelection();
@@ -4953,7 +4981,8 @@ function packHeight(tiles, cols) {
     }
     return true;
   };
-  for (const [w, h] of tiles) {
+  for (const [footprintW, h] of tiles) {
+    const w = Math.min(footprintW, cols); // wider than the grid: it takes the whole row, not for ever
     for (let r = 0; ; r++) {
       ensure(r + h - 1);
       let c = 0;

@@ -831,7 +831,8 @@ mod tests {
     use serde_json::json;
 
     /// The tests that set the process-wide focus take this, so they don't see each
-    /// other's.
+    /// other's: that is every test that calls `set_focus` or `begin_scan` (which sets the
+    /// focused collection), or its jobs are ranked against another test's screen (#603).
     static FOCUS_TEST: Mutex<()> = Mutex::new(());
 
     /// #45 B2/B4: the open stack's frames, or the Develop photo, go to the Open lane;
@@ -1197,6 +1198,7 @@ mod tests {
     /// scan says when the last is in (the command then clusters the lot).
     #[test]
     fn a_scan_through_the_real_queue_streams_its_fingerprints_and_says_when_it_is_done() {
+        let _own = lock(&FOCUS_TEST); // begin_scan sets the process-wide focus (#603)
         let dir = folder("scan", &["s1.jpg", "s2.jpg", "s3.jpg", "s4.jpg", "s5.jpg"]);
         let (published, measured) = (Published::default(), Arc::new(AtomicUsize::new(0)));
         let mut env = stub_env(&published, &measured);
@@ -1261,6 +1263,7 @@ mod tests {
     /// that finishes out of order had 2-3 of the first 10).
     #[test]
     fn the_first_partial_of_a_scan_holds_the_first_frames() {
+        let _own = lock(&FOCUS_TEST); // begin_scan sets the process-wide focus (#603)
         let names: Vec<String> = (0..12).map(|i| format!("p{i:02}.jpg")).collect();
         let dir = folder("first-partial", &names.iter().map(String::as_str).collect::<Vec<_>>());
         let (published, measured) = (Published::default(), Arc::new(AtomicUsize::new(0)));
