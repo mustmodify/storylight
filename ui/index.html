@@ -1280,6 +1280,23 @@
     .frame-grid figure.trophy .flag-badge { left: 32px; }
     .stack-loupe .frame-grid figure.trophy { box-shadow: inset 0 0 0 3px rgba(217,164,65,.9); }
 
+    /* A flag border (#610): 1px in the flag's colour on a picked or rejected photo, 2px on hover,
+       in the drawer and in Winnow (it reuses these figures). A ::after drawn inside the figure,
+       so the picture is not shifted or clipped and the focus ring and the trophy ring (both
+       inset shadows) are not replaced. The 2px accent outline of a selected figure paints over
+       it, so selection still reads; the grey hover outline gives way to the flag's own. */
+    .stack-loupe .frame-grid figure.pick::after,
+    .stack-loupe .frame-grid figure.reject::after {
+      content: ""; position: absolute; inset: 0; z-index: 4; pointer-events: none;
+      border: 1px solid var(--flag-border); border-radius: 6px;
+    }
+    .stack-loupe .frame-grid figure.pick { --flag-border: var(--good); }
+    .stack-loupe .frame-grid figure.reject { --flag-border: var(--bad); }
+    .stack-loupe .frame-grid figure.pick:hover::after,
+    .stack-loupe .frame-grid figure.reject:hover::after { border-width: 2px; }
+    .stack-loupe .frame-grid figure.pick:hover:not(.selected),
+    .stack-loupe .frame-grid figure.reject:hover:not(.selected) { outline: none; }
+
     /* settings */
     dialog {
       background: var(--panel); color: var(--text); border: 1px solid var(--line);

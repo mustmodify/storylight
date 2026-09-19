@@ -235,6 +235,45 @@
     }
   });
 
+  // --- flag borders in the drawer and in Winnow (#610) -------------------------------
+  // A picked photo has a 1px green border, a rejected one 1px red, 2px on hover; a photo with
+  // no flag has none. Hover cannot be forced here, so the hover rule is read from the sheet.
+  section("flag borders", () => {
+    const host = document.createElement("div");
+    host.className = "stack-loupe";
+    host.style.cssText = "position:fixed;left:0;top:0;width:600px;visibility:hidden";
+    host.innerHTML = ["", " winnow"].map((m) => `<div class="frame-grid${m}">` +
+      ["", " pick", " reject", " pick selected"].map((c) => `<figure class="${c.trim()}" style="width:100px;height:80px"><img alt=""></figure>`).join("") + "</div>").join("");
+    document.body.appendChild(host);
+    const rgb = { pick: "rgb(111, 174, 122)", reject: "rgb(205, 90, 85)" };
+    try {
+      for (const [where, grid] of [["in the drawer", host.children[0]], ["in Winnow", host.children[1]]]) {
+        const [none, pick, reject] = grid.children;
+        const edge = (f) => { const cs = getComputedStyle(f, "::after"); return cs.content === "none" ? "none" : `${cs.borderTopWidth} ${cs.borderTopColor}`; };
+        ok(`a photo with no flag has no border ${where}`, edge(none) === "none", edge(none));
+        ok(`a pick has a 1px green border ${where}`, edge(pick) === `1px ${rgb.pick}`, edge(pick));
+        ok(`a reject has a 1px red border ${where}`, edge(reject) === `1px ${rgb.reject}`, edge(reject));
+      }
+      const rule = (sel) => {
+        for (const sheet of document.styleSheets) {
+          let rules; try { rules = sheet.cssRules; } catch (e) { continue; }
+          for (const r of rules) if (r.selectorText && r.selectorText.split(",").some((x) => x.trim() === sel)) return r;
+        }
+        return null;
+      };
+      for (const flag of ["pick", "reject"]) {
+        const r = rule(`.stack-loupe .frame-grid figure.${flag}:hover::after`);
+        ok(`a ${flag} border is 2px on hover`, !!r && r.style.borderWidth === "2px", r ? r.style.cssText : "no rule");
+        const h = rule(`.stack-loupe .frame-grid figure.${flag}:hover:not(.selected)`);
+        ok(`...and the grey hover outline gives way to it`, !!h && h.style.outlineStyle === "none", h ? h.style.cssText : "no rule");
+      }
+      const sel = host.children[0].children[3];
+      ok("a selected pick keeps the accent outline over its border", getComputedStyle(sel).outlineColor !== getComputedStyle(host.children[0].children[1]).outlineColor && parseFloat(getComputedStyle(sel).outlineWidth) >= 3, `${getComputedStyle(sel).outlineWidth} ${getComputedStyle(sel).outlineColor}`);
+    } finally {
+      host.remove();
+    }
+  });
+
   // --- the drawer's S/M/L sizes and its resize bar (#513 WP0) ------------
   // Review findings on the stack-view work: (a) for a small stack the fit
   // height already exceeded the "large" tile edge, so S, M and L laid out
