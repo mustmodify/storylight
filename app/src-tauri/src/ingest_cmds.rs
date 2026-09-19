@@ -322,69 +322,88 @@ fn verified_event(key: &str, destination: &str, report: &ing::VerifyReport) -> s
 /// its size and header checked, and published. It never verifies the copies
 /// itself, whatever the setting says: the fresh ones come back in
 /// `copied_files` for the `verify` chore ([`start_verify`]), unverified.
-fn copy_step<F: FnMut(ing::ImportProgress), P: FnMut()>(
+fn copy_step<F: FnMut(ing::ImportProgress), P: FnMut(), L: FnMut(ing::Landed)>(
     key: &str,
     shots: &[ing::Shot],
     dest: &std::path::Path,
     on_progress: F,
     pace: P,
+    on_landed: L,
 ) -> anyhow::Result<ing::ImportOutcome> {
-    ing::import_group(key, shots, dest, false, on_progress, pace)
+    ing::import_group_landing(key, shots, dest, false, on_progress, pace, on_landed)
 }
 
-/// Copy a group into the library, then record it. Each file is hashed as it
-/// comes off the card and its size and header are checked before it is
-/// published; when the setting is on, a background job verifies the fresh
-/// copies afterwards ([`start_verify`]). Refuses while the same group is already
-/// importing.
-/// `extra_copy` targets a second destination without touching the import record's
-/// primary destination (the "Make Another Copy" path).
-#[tauri::command]
-pub async fn ingest_import(
+/// What an import does before its first byte (#559, import-flow.md section
+/// 3.1), so the Library can open the collection while the copy runs: the folder
+/// exists, the record says "started" and, for a primary import, the folder is a
+/// collection already, named after the event. An extra copy (another folder) is
+/// none of that: it creates no collection and leaves the record alone.
+///
+/// The record is written as started (not verified) before anything is copied, so
+/// an import that dies part-way (the app closed, the machine slept, a crash)
+/// still shows as "imported, NOT verified" with Finish import, instead of looking
+/// never imported while half its files sit in the folder. A second event into the
+/// same folder (the destination override) finds the collection there:
+/// `collection_add` dedupes by path.
+fn prepare_import(
+    cat: &storylight_catalog::Catalog,
+    key: &str,
+    name: &str,
+    content_hash: &str,
+    dest: &std::path::Path,
+    extra_copy: bool,
+) -> Result<(), String> {
+    if extra_copy {
+        return Ok(());
+    }
+    std::fs::create_dir_all(dest).map_err(|e| format!("cannot create {}: {e}", dest.display()))?;
+    let destination = dest.to_string_lossy().into_owned();
+    let prev = cat.import_get(key).map_err(err)?;
+    let started = ing::ImportRecord {
+        destination: destination.clone(),
+        // Empty until it finishes: that is what marks it unfinished.
+        imported_at: String::new(),
+        file_count: prev.as_ref().map(|r| r.file_count).unwrap_or(0),
+        verified: false,
+        content_hash: content_hash.to_string(),
+        copies: prev.map(|r| r.copies).unwrap_or_default(),
+    };
+    cat.import_put(key, &started).map_err(err)?;
+    // Named after the event (the folder's name if it has none).
+    let display = if name.trim().is_empty() { ing::pathkey::display_name(&destination) } else { name.trim().to_string() };
+    cat.collection_add(&destination, &display, "import").map_err(err)?;
+    Ok(())
+}
+
+/// What `ingest_import` answers. A primary import answers at once with where it
+/// is going and nothing else: the copy goes on as the job it is, and its outcome
+/// arrives as the `ingest://done` event. An extra copy keeps the awaited answer
+/// (`outcome` and `record` set).
+#[derive(serde::Serialize, Clone)]
+pub struct ImportReply {
+    pub destination: String,
+    pub outcome: Option<ing::ImportOutcome>,
+    pub record: Option<ing::ImportRecord>,
+}
+
+/// The copy of an import and what follows it: the files copied and checked, the
+/// landed ones recorded and announced in 250 ms batches (primary imports), the
+/// record written, the new frames queued for analysis, the verify started.
+async fn run_import(
     app: tauri::AppHandle,
-    cat: tauri::State<'_, CatalogState>,
+    cat: std::sync::Arc<storylight_catalog::Catalog>,
     key: String,
     name: String,
-    start: String,
     content_hash: String,
     shots: Vec<ing::Shot>,
-    override_dest: Option<String>,
+    dest: PathBuf,
     extra_copy: bool,
+    verify_after_copy: bool,
 ) -> Result<ImportResult, String> {
-    let Some(_running) = ImportingKey::take(&key) else {
-        return Err(ALREADY_IMPORTING.into());
-    };
-    // Deliberately two reads (before/after the long copy) so a name typed
-    // during the copy isn't clobbered by stale state.
-    let settings = cat.0.settings();
-    if settings.library_root.trim().is_empty() && override_dest.is_none() {
-        return Err("No library folder set — choose one with the settings cog first.".into());
-    }
-    let dest: PathBuf = match &override_dest {
-        Some(d) => PathBuf::from(d),
-        None => ing::destination_for(&settings, &name, &start),
-    };
-    // Recorded as started (not verified) before anything is copied, so an
-    // import that dies part-way (the app closed, the machine slept, a crash)
-    // still shows as "imported, NOT verified" with Finish import, instead of
-    // looking never imported while half its files sit in the folder.
-    if !extra_copy {
-        let prev = cat.0.import_get(&key).map_err(err)?;
-        let started = ing::ImportRecord {
-            destination: dest.to_string_lossy().into_owned(),
-            // Empty until it finishes: that is what marks it unfinished.
-            imported_at: String::new(),
-            file_count: prev.as_ref().map(|r| r.file_count).unwrap_or(0),
-            verified: false,
-            content_hash: content_hash.clone(),
-            copies: prev.map(|r| r.copies).unwrap_or_default(),
-        };
-        cat.0.import_put(&key, &started).map_err(err)?;
-    }
-
     let app2 = app.clone();
     let key2 = key.clone();
     let dest2 = dest.clone();
+    let cat2 = cat.clone();
     let total_shots = shots.len();
     let import_label = if name.trim().is_empty() {
         "Import".to_string()
@@ -402,47 +421,59 @@ pub async fn ingest_import(
             total: total_shots,
         },
         move || {
-            // The command returns once the files are copied and checked; the
-            // verify of the copies is a job of its own, after the record is
-            // written (below).
-            copy_step(
+            // The job ends once the files are copied and checked; the verify of
+            // the copies is a job of its own, after the record is written (below).
+            // Landed files go to the catalog and the bus in batches; an extra copy
+            // is in no collection, so announces nothing.
+            let batcher = (!extra_copy).then(|| {
+                std::cell::RefCell::new(crate::landing::Batcher::new(
+                    crate::landing::CatalogSink(cat2),
+                    &dest2.to_string_lossy(),
+                    crate::landing::BATCH_EVERY,
+                    std::time::Instant::now(),
+                ))
+            });
+            let outcome = copy_step(
                 &key2,
                 &shots,
                 &dest2,
                 |p| {
                     let _ = app2.emit("ingest://progress", p);
+                    // A file that landed a moment ago goes out as the next starts.
+                    if let Some(b) = &batcher {
+                        b.borrow_mut().tick(std::time::Instant::now());
+                    }
                 },
                 crate::tasks::pace,
+                |landed| {
+                    if let Some(b) = &batcher {
+                        b.borrow_mut().landed(landed, std::time::Instant::now());
+                    }
+                },
             )
-            .map_err(|e| anyhow::anyhow!(e.to_string()))
+            .map_err(|e| anyhow::anyhow!(e.to_string()));
+            // Whatever landed before an error is announced too.
+            if let Some(b) = &batcher {
+                b.borrow_mut().flush(std::time::Instant::now());
+            }
+            outcome
         },
     )
     .await?;
 
     let (record, verify_job) = finish_import(
-        &cat.0,
+        &cat,
         &key,
         content_hash,
         &outcome,
         extra_copy,
-        settings.verify_after_copy,
+        verify_after_copy,
         chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string(),
     )?;
     if !extra_copy {
-        // The freshly imported folder is a collection; name it after the event
-        // (falling back to the current name if the row already exists — the
-        // catalog dedupes by path).
-        let display = if name.trim().is_empty() {
-            ing::pathkey::display_name(&record.destination)
-        } else {
-            name.trim().to_string()
-        };
-        cat.0
-            .collection_add(&record.destination, &display, "import")
-            .map_err(err)?;
         // Sidecars that rode along with the files (an LR-managed folder, or a
         // re-import) seed flags/edits for photos we know nothing about yet.
-        crate::library_cmds::seed_sidecars(&cat.0, &record.destination);
+        crate::library_cmds::seed_sidecars(&cat, &record.destination);
         // While the copied bytes are still in the OS file cache, measure the
         // new frames once each (thumbnail, sharpness, stats; #165), so the
         // first open of this collection reads instead of decoding. A chore,
@@ -461,10 +492,75 @@ pub async fn ingest_import(
     // `tasks::acquire`), so the next import, an action, starts at once.
     if let Some(job) = verify_job {
         let event = if name.trim().is_empty() { crate::applog::base(&job.destination).to_string() } else { name.trim().to_string() };
-        start_verify(app.clone(), cat.0.clone(), job, event);
+        start_verify(app.clone(), cat.clone(), job, event);
     }
 
     Ok(ImportResult { outcome, record })
+}
+
+/// Copy a group into the library, then record it. Each file is hashed as it
+/// comes off the card and its size and header are checked before it is
+/// published; when the setting is on, a background job verifies the fresh
+/// copies afterwards ([`start_verify`]). Refuses while the same group is already
+/// importing.
+///
+/// A primary import RETURNS AT ONCE (#559): the folder and the collection exist
+/// ([`prepare_import`]), the reply names the destination, and the copy goes on as
+/// the job it is. Each landed file is recorded and announced as `photo.added` in
+/// 250 ms batches ([`crate::landing`]), `ingest://progress` keeps counting, and
+/// the outcome arrives as `ingest://done` (`{key, destination, outcome, record}`,
+/// or `{key, destination, error}`). The import key is held until then.
+///
+/// `extra_copy` targets a second destination without touching the import record's
+/// primary destination (the "Make Another Copy" path); it keeps the awaited
+/// answer and makes no collection.
+#[tauri::command]
+pub async fn ingest_import(
+    app: tauri::AppHandle,
+    cat: tauri::State<'_, CatalogState>,
+    key: String,
+    name: String,
+    start: String,
+    content_hash: String,
+    shots: Vec<ing::Shot>,
+    override_dest: Option<String>,
+    extra_copy: bool,
+) -> Result<ImportReply, String> {
+    let Some(running) = ImportingKey::take(&key) else {
+        return Err(ALREADY_IMPORTING.into());
+    };
+    let settings = cat.0.settings();
+    if settings.library_root.trim().is_empty() && override_dest.is_none() {
+        return Err("No library folder set — choose one with the settings cog first.".into());
+    }
+    let dest: PathBuf = match &override_dest {
+        Some(d) => PathBuf::from(d),
+        None => ing::destination_for(&settings, &name, &start),
+    };
+    prepare_import(&cat.0, &key, &name, &content_hash, &dest, extra_copy)?;
+    let destination = dest.to_string_lossy().into_owned();
+    let verify = settings.verify_after_copy;
+
+    if extra_copy {
+        let done = run_import(app, cat.0.clone(), key, name, content_hash, shots, dest, true, verify).await?;
+        drop(running);
+        return Ok(ImportReply { destination, outcome: Some(done.outcome), record: Some(done.record) });
+    }
+
+    let (cat2, key2, dest_str) = (cat.0.clone(), key.clone(), destination.clone());
+    tauri::async_runtime::spawn(async move {
+        let _running = running; // held until the import has ended
+        let app2 = app.clone();
+        let event = match run_import(app, cat2, key2.clone(), name, content_hash, shots, dest, false, verify).await {
+            Ok(done) => serde_json::json!({ "key": key2, "destination": dest_str, "outcome": done.outcome, "record": done.record }),
+            Err(e) => {
+                crate::applog::warn("proc", &format!("import of {dest_str} failed: {e}"));
+                serde_json::json!({ "key": key2, "destination": dest_str, "error": e })
+            }
+        };
+        let _ = app2.emit("ingest://done", event);
+    });
+    Ok(ImportReply { destination, outcome: None, record: None })
 }
 
 /// Run `f` on a plain thread of its own at the lowest OS priority, like the
@@ -722,7 +818,7 @@ mod priority_tests {
         let d = std::env::temp_dir().join(format!("sl-verify-priority-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         let shots = raf_card(&d.join("card"));
-        let out = copy_step("smoke|DSCF0000.RAF|1", &shots, &d.join("dest"), |_| {}, || {}).unwrap();
+        let out = copy_step("smoke|DSCF0000.RAF|1", &shots, &d.join("dest"), |_| {}, || {}, |_| {}).unwrap();
         assert_eq!(out.copied_files.len(), 3, "{:?}", out.failures);
 
         let (caller, before) = (std::thread::current().id(), priority());
@@ -784,7 +880,7 @@ mod copy_step_tests {
         let _ = std::fs::remove_dir_all(&d);
         let shots = raf_card(&d.join("card"));
         let mut events = Vec::new();
-        let out = copy_step("smoke|DSCF0000.RAF|1", &shots, &d.join("dest"), |p| events.push(p), || {}).unwrap();
+        let out = copy_step("smoke|DSCF0000.RAF|1", &shots, &d.join("dest"), |p| events.push(p), || {}, |_| {}).unwrap();
         assert_eq!((out.copied, out.failures.len(), out.copied_files.len()), (3, 0, 3), "{:?}", out.failures);
         assert!(!out.verified, "a fresh copy is not verified by the copy that made it");
         assert!(events.iter().all(|p| p.phase != "verify"), "no verify pass inside the import: {events:?}");
@@ -864,7 +960,7 @@ mod verify_tests {
         let d = scratch(tag);
         let shots = raf_card(&d.join("card"));
         let dest = d.join("dest");
-        let out = copy_step(KEY, &shots, &dest, |_| {}, || {}).unwrap();
+        let out = copy_step(KEY, &shots, &dest, |_| {}, || {}, |_| {}).unwrap();
         let (_, job) = finish_import(cat, KEY, "hash".into(), &out, false, true, WHEN.into()).unwrap();
         (job.expect("fresh copies with the setting on get a verify job"), dest)
     }
@@ -945,7 +1041,7 @@ mod verify_tests {
             size: 0,
             is_raw: true,
         });
-        let out = copy_step(KEY, &shots, &files.join("dest"), |_| {}, || {}).unwrap();
+        let out = copy_step(KEY, &shots, &files.join("dest"), |_| {}, || {}, |_| {}).unwrap();
         assert_eq!((out.copied, out.failures.len(), out.warnings.len()), (4, 0, 1), "{out:?}");
 
         let (record, job) = finish_import(&cat, KEY, "hash".into(), &out, false, true, WHEN.into()).unwrap();
@@ -1124,5 +1220,150 @@ mod verify_tests {
         assert!(!s.verified, "a clean extra copy does not verify the primary import");
         assert_eq!((s.destination.as_str(), s.imported_at.as_str(), s.copies), (DEST, WHEN, vec!["F:/Backup/Shoot".to_string()]));
         std::fs::remove_dir_all(dir).ok();
+    }
+}
+
+#[cfg(test)]
+mod prepare_tests {
+    //! An import opens its collection before the first byte and announces each
+    //! file as it lands (#559).
+    use super::copy_step_tests::raf_card;
+    use super::*;
+    use std::time::{Duration, Instant};
+    use storylight_catalog::Catalog;
+
+    fn scratch(tag: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("sl-prepare-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    fn catalog(root: &std::path::Path) -> std::sync::Arc<Catalog> {
+        std::sync::Arc::new(Catalog::open_at(&root.join("c.slcat"), None, None).unwrap().0)
+    }
+
+    fn collection_names(cat: &Catalog) -> Vec<String> {
+        cat.collections().unwrap().into_iter().map(|(_, name, ..)| name).collect()
+    }
+
+    #[test]
+    fn the_collection_row_exists_before_the_first_file_is_copied() {
+        let root = scratch("before");
+        let cat = catalog(&root);
+        let dest = root.join("library").join("Zoo");
+        prepare_import(&cat, "k1", "Zoo", "hash", &dest, false).unwrap();
+        // Nothing has been copied, and the Library can already open it.
+        assert!(dest.is_dir() && std::fs::read_dir(&dest).unwrap().count() == 0);
+        assert_eq!(collection_names(&cat), vec!["Zoo"]);
+        let rec = cat.import_get("k1").unwrap().expect("the record is written as started");
+        assert_eq!(rec.imported_at, "", "empty until the import finishes: that is what marks it unfinished");
+
+        // And it is still there, and readable, while a slow copy is half way.
+        let (gate_tx, gate_rx) = std::sync::mpsc::channel::<()>();
+        let (reached_tx, reached_rx) = std::sync::mpsc::channel::<()>();
+        let shots = raf_card(&root.join("card"));
+        let dest2 = dest.clone();
+        let copier = std::thread::spawn(move || {
+            copy_step("k1", &shots, &dest2, |_| {}, move || {
+                // before each file: the first goes through, the second waits for the gate
+                static CALLS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+                if CALLS.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 1 {
+                    reached_tx.send(()).unwrap();
+                    gate_rx.recv().unwrap();
+                }
+            }, |_| {})
+            .unwrap()
+        });
+        reached_rx.recv_timeout(Duration::from_secs(10)).expect("the copy reached its second file");
+        assert_eq!(collection_names(&cat), vec!["Zoo"], "the collection is readable while the copy runs");
+        assert_eq!(std::fs::read_dir(&dest).unwrap().count(), 1, "one file has landed, two to go");
+        gate_tx.send(()).unwrap();
+        let out = copier.join().unwrap();
+        assert_eq!(out.copied, 3);
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    #[test]
+    fn an_extra_copy_makes_no_collection_and_leaves_the_record_alone() {
+        let root = scratch("extra");
+        let cat = catalog(&root);
+        prepare_import(&cat, "k1", "Zoo", "hash", &root.join("library").join("Zoo"), false).unwrap();
+        let before = cat.import_get("k1").unwrap();
+        prepare_import(&cat, "k1", "Zoo", "other-hash", &root.join("backup"), true).unwrap();
+        assert_eq!(collection_names(&cat), vec!["Zoo"], "no second collection");
+        assert_eq!(cat.import_get("k1").unwrap().map(|r| (r.destination, r.content_hash)), before.map(|r| (r.destination, r.content_hash)));
+        assert!(!root.join("backup").exists(), "the copy job makes that folder, not the preparation");
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    /// Each file that lands gets its photos row at once, in the order they landed,
+    /// and a flag set on one of them meanwhile is still there when the import ends.
+    #[test]
+    fn each_landed_file_gets_a_row_and_a_flag_set_during_the_import_survives_it() {
+        let root = scratch("rows");
+        let cat = catalog(&root);
+        let dest = root.join("library").join("Zoo");
+        prepare_import(&cat, "k1", "Zoo", "hash", &dest, false).unwrap();
+        let shots = raf_card(&root.join("card"));
+        let dest_str = dest.to_string_lossy().into_owned();
+        // A batch per file (no waiting), so the test needs no clock.
+        let batcher = std::cell::RefCell::new(crate::landing::Batcher::new(
+            crate::landing::CatalogSink(cat.clone()),
+            &dest_str,
+            Duration::ZERO,
+            Instant::now(),
+        ));
+        let mut flagged = None;
+        let out = copy_step("k1", &shots, &dest, |_| {}, || {}, |landed| {
+            let first = flagged.is_none();
+            batcher.borrow_mut().landed(landed.clone(), Instant::now());
+            if first {
+                // The user picks the first photo while the others are still copying.
+                cat.set_flag(&landed.path, 1, storylight_catalog::Actor::User, storylight_catalog::SeqId::next()).unwrap();
+                flagged = Some(landed.path);
+            }
+        })
+        .unwrap();
+        batcher.borrow_mut().flush(Instant::now());
+        assert_eq!(out.copied, 3);
+        let listed: Vec<String> = cat.images_of(&dest_str).unwrap().into_iter().map(|i| i.filename).collect();
+        assert_eq!(listed.len(), 3, "a row for every landed file: {listed:?}");
+        assert_eq!(cat.photo_flag_label(&flagged.unwrap()).unwrap().0, 1, "the flag survived the rows written after it");
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    /// A second event can still go into the same folder (the destination
+    /// override): it is the same collection, and it grows.
+    #[test]
+    fn a_second_event_into_the_same_folder_grows_the_same_collection() {
+        let root = scratch("second");
+        let cat = catalog(&root);
+        let dest = root.join("library").join("Zoo");
+        let dest_str = dest.to_string_lossy().into_owned();
+        for (key, card) in [("k1", "card1"), ("k2", "card2")] {
+            prepare_import(&cat, key, "Zoo", "hash", &dest, false).unwrap();
+            let shots = raf_card(&root.join(card));
+            // Same names on both cards: the second event's files take numbered names.
+            let batcher = std::cell::RefCell::new(crate::landing::Batcher::new(
+                crate::landing::CatalogSink(cat.clone()),
+                &dest_str,
+                Duration::ZERO,
+                Instant::now(),
+            ));
+            let mut shots = shots;
+            if key == "k2" {
+                for (i, s) in shots.iter_mut().enumerate() {
+                    let bytes = [b"FUJIFILMCCD-RAW ".as_slice(), &[100 + i as u8; 2500]].concat();
+                    std::fs::write(&s.path, &bytes).unwrap();
+                    s.size = bytes.len() as u64;
+                }
+            }
+            copy_step(key, &shots, &dest, |_| {}, || {}, |l| batcher.borrow_mut().landed(l, Instant::now())).unwrap();
+            batcher.borrow_mut().flush(Instant::now());
+        }
+        assert_eq!(collection_names(&cat), vec!["Zoo"], "one collection, not two");
+        assert_eq!(cat.images_of(&dest_str).unwrap().len(), 6, "it grew by the second event's files");
+        std::fs::remove_dir_all(root).ok();
     }
 }

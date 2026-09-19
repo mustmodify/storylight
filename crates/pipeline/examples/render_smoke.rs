@@ -93,7 +93,12 @@ fn main() -> anyhow::Result<()> {
     vp.params.dehaze_adaptive = 0.0;
     vp.render()?;
 
-    let h = vp.histogram()?;
+    let h = loop {
+        match vp.histogram() {
+            Err(e) if e.to_string().contains("still compiling") => std::thread::sleep(std::time::Duration::from_millis(20)),
+            other => break other?,
+        }
+    };
     let (rs, gs, bs, ls): (u32, u32, u32, u32) =
         (h.r.iter().sum(), h.g.iter().sum(), h.b.iter().sum(), h.luma.iter().sum());
     println!(

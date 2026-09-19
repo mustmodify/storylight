@@ -22,7 +22,24 @@ pub mod name;
 pub mod order;
 pub mod pile;
 
-use storylight_catalog::Catalog;
+use serde_json::Value;
+use storylight_catalog::{Actor, Catalog};
+
+/// Who made the change a request asks for: the payload's `actor`, the user when absent.
+pub fn actor_of(payload: &Value) -> Actor {
+    payload
+        .get("actor")
+        .and_then(|a| serde_json::from_value(a.clone()).ok())
+        .unwrap_or(Actor::User)
+}
+
+/// The actor's name as history stores it.
+pub fn actor_name(actor: Actor) -> String {
+    serde_json::to_value(actor)
+        .ok()
+        .and_then(|v| v.as_str().map(str::to_string))
+        .unwrap_or_else(|| "user".into())
+}
 
 /// A full re-cluster of one collection (the shell's synchronous scan), for the
 /// reset receiver. `params` are the UI's grouping parameters, if it sent any.

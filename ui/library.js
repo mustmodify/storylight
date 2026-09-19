@@ -219,12 +219,10 @@ function loadBrackets(dir, still) {
 let focusFile = null;
 let loupeFrames = []; // frame objects of the open stack, in display order
 
-// Key bindings. A lookup table, not hard-coded keys, so it's genuinely
-// configurable: persisted overrides (catalog meta key "keymap", a JSON
-// {action: [keys]} object of just what differs from these defaults) are
-// merged in at startup below, and setKeyBinding() rebinds + persists one
-// action at runtime — there's no settings panel wired to it yet, but the
-// mechanism is real (callable from devtools today, a future UI tomorrow).
+// Key bindings. A lookup table, not hard-coded keys, so it's configurable: persisted
+// overrides (catalog meta key "keymap", a JSON {action: [keys]} object of just what
+// differs from these defaults) are merged in at startup below, and setKeyBinding()
+// rebinds + persists one action at runtime; the Settings dialog's keymap editor calls it.
 // Values are matched case-insensitively against KeyboardEvent.key.
 const KEYMAP = {
   pick: ["p"],
@@ -301,17 +299,12 @@ invoke("command_list")
 async function setKeyBinding(action, keys) {
   KEYMAP[action] = keys;
   keymapOverrides[action] = keys; // survives the registry's defaults arriving later
-  const overrides = {};
-  for (const [act, ks] of Object.entries(KEYMAP)) {
-    // Persist only what's actually been rebound — so a future default-map
-    // change (a new action, a changed default) isn't shadowed forever by a
-    // stale full snapshot.
-    if (act === action) overrides[act] = ks;
-  }
+  // Persist only what has been rebound (keymapOverrides: what was stored at startup, plus this
+  // session's rebinds), so a future change of a default is not shadowed for ever by a snapshot.
+  // Written from memory, with no read first: reading the stored map and merging into it let two quick
+  // rebinds overwrite each other (SHL-59).
   try {
-    const existing = await invoke("keymap_get");
-    const merged = { ...(existing ? JSON.parse(existing) : {}), ...overrides };
-    await Bus.request("keymap.set", { json: JSON.stringify(merged) });
+    await Bus.request("keymap.set", { json: JSON.stringify(keymapOverrides) });
   } catch (e) {
     slog(`keymap save failed: ${e}`, "error");
   }
@@ -406,6 +399,9 @@ document.addEventListener(
 );
 
 function keyAction(e) {
+  // The bindings are bare keys: Ctrl+C, Ctrl+P, Alt+X and the like are the browser's and the
+  // system's, not the cover, pick and reject keys.
+  if (e.ctrlKey || e.altKey || e.metaKey) return null;
   const k = e.key.length === 1 ? e.key.toLowerCase() : e.key;
   for (const [act, keys] of Object.entries(KEYMAP)) {
     if (keys.some((b) => (b.length === 1 ? b.toLowerCase() : b) === k)) return act;
@@ -433,7 +429,7 @@ function scatterAngles(seed, n) {
   };
   const out = [];
   for (let i = 0; i < n; i++) {
-    // Deeper sheets lean further out.
+    // Each sheet leans 4 to 14 degrees, either way, by its own random draw.
     const mag = 4 + rnd() * 10;
     out.push((rnd() < 0.5 ? -1 : 1) * mag);
   }
@@ -489,18 +485,23 @@ function rememberLocation() {
 async function restoreLocationOnce() {
   if (restoredLocation) return false;
   restoredLocation = true; // one attempt per session, success or not
+  // The user may go somewhere while the saved location is being read: a collection opened, or
+  // another screen. Then the saved location has no claim on the screen (true: nothing to draw).
+  const wentElsewhere = () => !!openCollection || !views.library.classList.contains("active");
   let saved = null;
   try {
     saved = JSON.parse((await invoke("ui_location_get")) || "{}");
   } catch (_) {
     return false;
   }
+  if (wentElsewhere()) return true;
   if (!saved || !saved.path) return false;
   // Ask the backend for the collection rather than trusting the stored blob:
   // its name, count and dates may all have changed since, and a folder that no
   // longer exists must not become a card pointing at nothing.
   try {
     const c = await invoke("library_describe", { path: saved.path });
+    if (wentElsewhere()) return true;
     if (!c || !c.path) return false;
     // A folder that is gone (an unplugged drive) lands at the root, not in a
     // collection of dead thumbnails with no message (#325).
@@ -535,7 +536,19 @@ async function renderLibraryRoot() {
     `<button class="btn" id="add-collection">+ Add collection</button>`;
   wireAddCollection();
   $("library-body").innerHTML = '<div class="empty">Reading library…</div>';
-  collections = await invoke("library_collections");
+  let listed;
+  try {
+    listed = await invoke("library_collections");
+  } catch (e) {
+    slog(`library_collections failed: ${e}`, "error");
+    if (!openCollection) {
+      $("library-body").innerHTML = `<div class="empty">Couldn’t read the library.<br><small>${esc(String(e))}</small></div>`;
+    }
+    return;
+  }
+  // The user opened a collection while this was reading: its screen is not for the list to draw over.
+  if (openCollection) return;
+  collections = listed;
   if (!collections.length) {
     $("library-body").innerHTML =
       '<div class="empty">No collections yet.<br><small>Import a card, or “+ Add collection” to point at an existing folder.</small></div>';
@@ -547,12 +560,12 @@ async function renderLibraryRoot() {
       .map(
         (c, i) =>
           `<div class="coll-card ${c.present ? "" : "missing"}" data-i="${i}">
-             <img class="thumb ph" loading="lazy" decoding="async" ${c.cover ? `src="${esc(thumbSrc(c.cover))}"` : ""} alt="">
+             <img class="thumb${c.cover ? " ph" : ""}" loading="lazy" decoding="async" ${c.cover ? `src="${esc(thumbSrc(c.cover))}"` : ""} alt="">
              <h3>${esc(c.name)}</h3>
              <small>${c.present ? "" : "folder missing · "}${
             c.start ? esc(dateAndRange(c.start, c.end)) : ""
           }</small>
-             <small>${c.count} photos · ${fmtBytes(c.total_bytes)}</small>
+             <small>${plural(c.count, "photo")} · ${fmtBytes(c.total_bytes)}</small>
            </div>`
       )
       .join("") +
@@ -595,6 +608,12 @@ let scanGen = 0;
 // and that scan's events would then paint into the new collection (#306).
 let nextScanId = 0;
 let scanActive = false;
+
+/// What an open collection with nothing to group says, in one place to reword.
+const EMPTY_COLLECTION_TEXT = {
+  noPhotos: "No photos in this folder",
+  onlySubCollections: "Only sub-collections here",
+};
 
 /// A Map keyed by a folder path, where every spelling of the path is one key:
 /// slashes either way, any case, a trailing slash or not. A collection's path
@@ -751,6 +770,217 @@ async function onPileFact(p) {
   }
 }
 if (window.Bus) for (const topic of ["pile.added", "pile.changed", "pile.removed"]) window.Bus.on(topic, onPileFact);
+
+// ========================================================== importing (#559)
+// While an import fills a collection the Library shows it as the files land
+// (docs/design/import-flow.md section 3): each `photo.added` fact appends its
+// photos to the end of the grid as loose singles, in capture order and without
+// moving a tile that is already on screen, each fading in a moment after the one
+// before. Grouping them waits for the first ARRIVE_FIRST_PASS_AT photos, then
+// runs at most once per ARRIVE_REGROUP_EVERY_MS, and once more when the import
+// ends. The two numbers are meant to be tuned; they sit side by side.
+const ARRIVE_FIRST_PASS_AT = 10;
+let ARRIVE_REGROUP_EVERY_MS = 2000;
+/// Collections an import is filling, by path: { key (the event), done, total
+/// (files copied of files to copy), frames (path -> frame of each photo that has
+/// landed), lastPass, passed (frames the last pass knew), pass (one is running),
+/// timer, ended }. Gone once the import has ended and its last pass is done.
+const importingColls = new PathMap();
+
+/// The Import screen has started an import into `path` (event `key`, `total` files).
+function markImporting(path, key, total = 0) {
+  importingColls.set(path, { key, done: 0, total, frames: new Map(), lastPass: 0, passed: 0, pass: false, timer: null, ended: false });
+}
+
+const importStatusText = (st) => `importing ${st.done} of ${st.total}`;
+
+function paintImportStatus() {
+  const st = openCollection && importingColls.get(openCollection.path);
+  const el = document.getElementById("import-status");
+  if (st && el) el.textContent = importStatusText(st);
+}
+
+listen("ingest://progress", (e) => {
+  const p = e.payload;
+  for (const st of importingColls.values()) {
+    if (st.key !== p.key) continue;
+    st.done = p.phase === "done" ? p.total : p.done;
+    st.total = p.total;
+  }
+  paintImportStatus();
+});
+
+const two = (n) => String(n).padStart(2, "0");
+const localStamp = (sec) => {
+  const d = new Date(sec * 1000);
+  return `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())} ${two(d.getHours())}:${two(d.getMinutes())}:${two(d.getSeconds())}`;
+};
+
+/// A frame for a photo that has just landed. The mtime stands in for the capture
+/// time until the EXIF pass finds the real one, as it does for the scan.
+function landedFrame(path, mtime) {
+  const filename = String(path).split(/[\\/]/).pop();
+  const ext = filename.split(".").pop().toLowerCase();
+  const stamp = localStamp(mtime || 0);
+  return { path, filename, captured: stamp, epoch: mtime || 0, mtime: mtime || 0, size: 0, phash: "", raw: RAW_EXTS.includes(ext) };
+}
+
+/// A loose single for a landed frame, as the scan would make it.
+function landedGrouping(f, dir) {
+  return { key: `${PathMap.key(dir)}|${f.filename}`, uuid: null, name: null, count: 1, is_pile: false, seed: 1, start: f.captured, end: f.captured, frames: [f] };
+}
+
+/// `list` plus a single for every landed photo it does not have: a pass or a
+/// reload that began before a photo landed does not know it.
+function withLanded(st, list) {
+  const have = new Set(list.flatMap((g) => g.frames.map((f) => PathMap.key(f.path))));
+  const dir = openCollection ? openCollection.path : "";
+  return list.concat([...st.frames.values()].filter((f) => !have.has(PathMap.key(f.path))).map((f) => landedGrouping(f, dir)));
+}
+
+/// A `photo.added` fact: photos have landed in a collection (`paths`, with their
+/// `mtimes`). Always remembered; shown at once only when the collection's grid is
+/// what is on screen (a drawer or Develop ignores it, and the grid is drawn from
+/// the remembered photos when it comes back).
+function onPhotoAdded(p) {
+  const st = p && importingColls.get(p.collection);
+  if (!st) return;
+  const fresh = [];
+  (p.paths || []).forEach((path, i) => {
+    if (st.frames.has(PathMap.key(path))) return;
+    const f = landedFrame(path, (p.mtimes || [])[i]);
+    st.frames.set(PathMap.key(path), f);
+    fresh.push(f);
+  });
+  if (!fresh.length || !openCollection || !samePath(openCollection.path, p.collection)) return;
+  const singles = fresh.map((f) => landedGrouping(f, p.collection));
+  groupings = groupings.concat(singles);
+  groupingsCache.set(p.collection, groupings);
+  const container = document.querySelector("#library-body .groupings");
+  if (!container || document.querySelector(".stack-loupe") || !views.library.classList.contains("active")) {
+    pendingRegroup = true; // drawn from `groupings` when the drawer closes or the grid comes back
+  } else {
+    // The batch fades in one tile after another: 50 ms apart, or squeezed into a
+    // quarter second when it is bigger than five (index.html: --arrive-fade/-step).
+    // Only the stacks that pass the filter are drawn (#591: the UI stays dumb);
+    // `groupings` above has all of them.
+    const shown = visibleStacks(singles, flagFilter);
+    shown.forEach((g, i) => {
+      const el = document.createElement("div");
+      el.className = "grouping landing";
+      el.dataset.key = g.key;
+      el.__frames = frameSetOf(g);
+      el.style.setProperty("--n", String(i));
+      if (shown.length > 5) el.style.setProperty("--arrive-step", `${250 / shown.length}ms`);
+      el.innerHTML = groupingInnerHtml(g);
+      container.appendChild(el);
+      wireGrouping(g);
+    });
+    updateGroupingMergeBar();
+    paintGridFlags();
+    applyFlagFilter();
+    const pilesEl = document.querySelector(".collection-head .event-meta span:nth-child(3)");
+    if (pilesEl) pilesEl.textContent = `${container.children.length} piles`;
+  }
+  scheduleRegroup(p.collection);
+}
+if (window.Bus) window.Bus.on("photo.added", onPhotoAdded);
+
+/// Group what has landed: once ARRIVE_FIRST_PASS_AT photos are in, then at most
+/// one pass per ARRIVE_REGROUP_EVERY_MS, and one when the import has ended.
+function scheduleRegroup(path) {
+  const st = importingColls.get(path);
+  if (!st || st.pass || st.frames.size === st.passed) return;
+  if (!st.ended && st.frames.size < ARRIVE_FIRST_PASS_AT) return;
+  const wait = st.ended ? 0 : Math.max(0, st.lastPass + ARRIVE_REGROUP_EVERY_MS - Date.now());
+  clearTimeout(st.timer);
+  st.timer = setTimeout(() => regroupImporting(path), wait);
+}
+
+/// One incremental grouping pass over a collection being imported into: the
+/// photos with no pile yet are clustered and the result replaces the loose
+/// singles on screen (the grid settles them into piles).
+async function regroupImporting(path) {
+  const st = importingColls.get(path);
+  if (!st || st.pass) return;
+  const open = () => !!openCollection && samePath(openCollection.path, path);
+  st.pass = true;
+  st.lastPass = Date.now();
+  st.passed = st.frames.size;
+  try {
+    if (open()) {
+      const gen = ++nextScanId;
+      scanGen = gen;
+      inflightScans.set(path, gen);
+      const result = await invoke("library_scan_progress", { path, params: groupingParams, scanId: gen });
+      if (inflightScans.get(path) === gen) inflightScans.delete(path);
+      const next = withLanded(st, result || []);
+      groupingsCache.set(path, next);
+      if (open()) {
+        groupings = next;
+        if (document.querySelector(".stack-loupe") || !views.library.classList.contains("active")) pendingRegroup = true;
+        else renderCollectionLive();
+      }
+    }
+  } catch (e) {
+    slog(`grouping pass during the import failed: ${e}`, "error");
+  } finally {
+    st.pass = false;
+    if (st.ended && st.frames.size === st.passed) finishImporting(path);
+    else scheduleRegroup(path);
+  }
+}
+
+/// The import has ended and its last pass is done: this is an ordinary collection again.
+function finishImporting(path) {
+  const st = importingColls.get(path);
+  if (!st) return;
+  clearTimeout(st.timer);
+  importingColls.delete(path);
+  if (openCollection && samePath(openCollection.path, path)) {
+    openCollection.count = groupings.reduce((n, g) => n + g.frames.length, 0);
+    renderCollection(!!document.querySelector(".stack-loupe"));
+    afterGrouping(path); // ranking and the develop-state stats, as after any scan
+  }
+}
+
+/// The import into `path` has ended (the Import screen heard ingest://done).
+function importEnded(path, key) {
+  const st = importingColls.get(path);
+  if (!st) return;
+  st.ended = true;
+  st.done = st.total;
+  if (st.frames.size === st.passed && !st.pass) finishImporting(path);
+  else scheduleRegroup(path);
+  paintImportStatus();
+}
+
+/// The Library for a collection an import is filling: its stored piles and the
+/// photos landed so far, with no scan of the half-copied folder; the passes
+/// above group it as it grows.
+async function enterImporting(c) {
+  const st = importingColls.get(c.path);
+  const gen = ++nextScanId;
+  scanGen = gen;
+  scanActive = false;
+  const here = () => gen === scanGen && openCollection && openCollection.path === c.path;
+  Bus.send("recent.collection.add", { path: c.path });
+  groupings = withLanded(st, groupingsCache.get(c.path) || []);
+  renderCollection();
+  loadChildStrip(c);
+  try {
+    const opened = await invoke("library_open", { path: c.path });
+    if (!here()) return;
+    groupings = withLanded(st, opened || []);
+    groupingsCache.set(c.path, groupings);
+    renderCollection();
+  } catch (e) {
+    slog(`library_open failed for ${c.name} while importing: ${e}`, "error");
+  }
+  if (!here()) return;
+  invoke("library_flags", { dir: c.path }).then((m) => here() && (flagMap = m || {})).catch(() => {});
+  scheduleRegroup(c.path);
+}
 
 // A cover change from anywhere (an undo, Claude) — keep the in-memory copies
 // in step; the tiles themselves refetch whenever Home / the library root open.
@@ -956,6 +1186,9 @@ async function enterCollection(c, focusFrame) {
   // the background, @docs/async.md), re-adopt its generation instead of starting
   // a second scan that would compete with it and leave both crawling — the cause
   // of the stuck "Grouping 0/678" on re-entry. Its partials render here.
+  // A collection an import is filling is not scanned as a whole: it shows what has
+  // landed, and the grouping passes of `regroupImporting` take it from there (#559).
+  if (importingColls.has(c.path)) return enterImporting(c);
   const running = inflightScans.get(c.path);
   if (running != null) {
     scanGen = running;
@@ -1346,7 +1579,7 @@ function pileBadge(c) {
 /// A named pile has no "N images" label above it, so it leads with the total.
 function pileMetaHtml(g, c, tr) {
   const parts = [];
-  if (g.name) parts.push(esc(`${g.count} photos`));
+  if (g.name) parts.push(esc(plural(g.count, "photo")));
   if (c.pick) parts.push(`<span class="pk">${c.pick} picked</span>`);
   if (c.rej) parts.push(`<span class="rj">${c.rej} rejected</span>`);
   if (c.normal) parts.push(`<span class="nm">${c.normal} normal</span>`);
@@ -1409,7 +1642,7 @@ function groupingInnerHtml(g) {
   const meta = isPile ? pileMetaHtml(g, c, tr) : esc(tr);
   return `
       <div class="stack" data-act="open">
-        ${isPile ? `<span class="count ${badge.cls}" title="${g.count} photos">${badge.text}</span>` : ""}
+        ${isPile ? `<span class="count ${badge.cls}" title="${plural(g.count, "photo")}">${badge.text}</span>` : ""}
         ${dngCover}
         ${isPile ? stackHdrBadge(g) : ""}
         ${pile}
@@ -1652,8 +1885,7 @@ function applyPartialLive(next0) {
   applyFlagFilter();
   const pilesEl = document.querySelector(".collection-head .event-meta span:nth-child(3)");
   if (pilesEl) pilesEl.textContent = `${container.children.length} piles`;
-  const photosEl = document.querySelector(".collection-head .event-meta span:nth-child(2)");
-  if (photosEl) photosEl.textContent = shownCountText();
+  paintShownCount();
 
   if (atEdge && !userScrolled) autoScrollToEdge(container);
 }
@@ -1788,7 +2020,9 @@ function refreshLoupeAfterMove(remainingFilenames, movedRects, targetRect) {
 }
 
 function renderCollection(keepLoupe = false) {
-  if (openCollection) setWindowTitle(openCollection.name);
+  // A render in the background (a partial, a ranking) must not take the title from the screen
+  // the user is on.
+  if (openCollection && views.library.classList.contains("active")) setWindowTitle(openCollection.name);
   // Every frame the backend sends carries its mtime as `epoch`; bank those so
   // thumbSrc can version its URLs (#99) without threading a version through a
   // dozen call sites that only have a path.
@@ -1805,7 +2039,7 @@ function renderCollection(keepLoupe = false) {
       <h2>${esc(c.name)}</h2>
       <div class="event-meta">
         <span>${c.start ? esc(dateAndRange(c.start, c.end)) : ""}</span>
-        <span>${shownCountText()}</span>
+        <span>${importingColls.has(c.path) ? `<span id="import-status">${esc(importStatusText(importingColls.get(c.path)))}</span>` : shownCountText()}</span>
         <span>${shown.length} piles</span>
         <span>${fmtBytes(c.total_bytes)}</span>
       </div>
@@ -1815,10 +2049,10 @@ function renderCollection(keepLoupe = false) {
         <div class="scan-track"><div class="scan-fill" id="scan-strip-fill"></div></div>
       </div>` : ""}
       <div class="actions">
-        ${flagFilterHtml()}
-        <button type="button" class="btn toggle${autoAdvance ? " on" : ""}" id="auto-advance"
-                title="After picking or rejecting a frame, move to the next one (#83)">Auto-advance</button>
-        <label style="display:flex;gap:8px;align-items:center;color:var(--dim)"
+        <span class="frame-only">${flagFilterHtml()}</span>
+        <button type="button" class="btn toggle frame-only${autoAdvance ? " on" : ""}" id="auto-advance"
+                title="After picking or rejecting a frame, move to the next one">Auto-advance</button>
+        <label class="frame-only" style="display:flex;gap:8px;align-items:center;color:var(--dim)"
                title="How alike frames must look to land in the same draft pile">
           Similarity
           <input type="range" id="similarity" min="8" max="32" step="1"
@@ -1827,8 +2061,8 @@ function renderCollection(keepLoupe = false) {
             similarityWord(groupingParams.max_distance)
           }</span>
         </label>
-        <button class="btn" id="check-sharpness">Check sharpness</button>
-        <button class="btn" id="reset-groupings" title="Forget merges, splits and kept piles — back to fresh drafts">Reset to drafts</button>
+        <button class="btn frame-only" id="check-sharpness">Check sharpness</button>
+        <button class="btn frame-only" id="reset-groupings" title="Forget merges, splits and kept piles — back to fresh drafts">Reset to drafts</button>
         <button class="btn" id="reveal-collection">Show in Explorer</button>
       </div>
     </div>`;
@@ -1836,9 +2070,16 @@ function renderCollection(keepLoupe = false) {
   const childSection = childCollectionsHtml();
 
   const body = shown.map(groupingCardHtml).join("");
+  // A folder with no photos of its own (the count is the scan's input, so this is no flash before
+  // grouping): say so, and the head's frame-only controls go away.
+  const noPhotos = c.count === 0 && !scanActive;
+  const emptyNote = noPhotos
+    ? `<div class="empty">${esc(childSection ? EMPTY_COLLECTION_TEXT.onlySubCollections : EMPTY_COLLECTION_TEXT.noPhotos)}</div>`
+    : "";
 
   $("library-body").innerHTML =
-    head + childSection + `<div class="groupings">${body}</div>`;
+    head + childSection + emptyNote + `<div class="groupings">${body}</div>`;
+  $("library-body").querySelector(".collection-head").classList.toggle("no-frames", noPhotos);
   tagGroupingFrames();
 
   wireChildCollections();
@@ -2387,7 +2628,7 @@ function removeLoupe() {
 
 function closeLoupe() {
   winnowRelease(); // the held previews go with the drawer (ui/winnow.js)
-  if (openCollection) setWindowTitle(openCollection.name);
+  if (openCollection && views.library.classList.contains("active")) setWindowTitle(openCollection.name);
   const l = document.querySelector(".stack-loupe");
   const gg = document.querySelector(".groupings");
   clearFrameSelection();
@@ -2937,8 +3178,7 @@ function setFlagFilter(v) {
 /// leaves the view immediately under "Hide rejects".
 function applyFlagFilter() {
   // The header and an open drawer say what is shown, not what is there (#591).
-  const photosEl = document.querySelector(".collection-head .event-meta span:nth-child(2)");
-  if (photosEl) photosEl.textContent = shownCountText();
+  paintShownCount();
   if (openLoupeG) {
     const sub = document.querySelector(".stack-loupe .loupe-sub");
     if (sub) sub.textContent = loupeSubText(openLoupeG);
@@ -2952,6 +3192,13 @@ function applyFlagFilter() {
 
 /// The collection header's photo count: "312 of 1797 photos shown" while a filter is
 /// on, the plain count otherwise (#591).
+/// The header's photo count, as shown. While an import is filling the collection that cell is the
+/// import's own status (#import-status, kept by paintImportStatus), which a count must not replace.
+function paintShownCount() {
+  const photosEl = document.querySelector(".collection-head .event-meta span:nth-child(2)");
+  if (photosEl && !photosEl.querySelector("#import-status")) photosEl.textContent = shownCountText();
+}
+
 function shownCountText() {
   const total = groupings.reduce((n, g) => n + g.frames.length, 0);
   if (flagFilter === "all") return plural(openCollection && openCollection.count != null ? openCollection.count : total, "photo");
@@ -3168,13 +3415,13 @@ async function stepLibraryHistory(redo, confirmed = false) {
     const payload = { scope: "library" };
     // Undoing an HDR merge deletes its file: the history asks first ({ status: "confirm" }), unless
     // Settings has turned the question off or the person just said yes.
-    if (!redo && (confirmed || (typeof settings !== "undefined" && settings && settings.confirm_hdr_undo === false))) payload.confirmed = true;
+    if (!redo && (confirmed || (typeof settings !== "undefined" && settings && settings.hdr_confirm_undo === false))) payload.confirmed = true;
     const r = await Bus.request(redo ? "history.redo" : "history.undo", payload);
     const verb = redo ? "redo" : "undo";
     if (r.status === "confirm") {
       const a = await hdrAskUndo(r.file);
       if (a.dontAsk && typeof settings !== "undefined" && settings) {
-        settings = { ...settings, confirm_hdr_undo: false };
+        settings = { ...settings, hdr_confirm_undo: false };
         Bus.request("ingest.settings.set", { settings }).catch((e) => slog(`settings not saved: ${e}`, "warn"));
       }
       if (a.yes) return stepLibraryHistory(false, true);
@@ -4985,7 +5232,8 @@ function packHeight(tiles, cols) {
     }
     return true;
   };
-  for (const [w, h] of tiles) {
+  for (const [footprintW, h] of tiles) {
+    const w = Math.min(footprintW, cols); // wider than the grid: it takes the whole row, not for ever
     for (let r = 0; ; r++) {
       ensure(r + h - 1);
       let c = 0;

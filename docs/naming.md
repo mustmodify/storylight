@@ -11,8 +11,15 @@ rather than repeating them.
 JW, 2026-09-06: "I want to be most involved in naming things ... Names
 matter." (CONTRIBUTING §1, "Builder and Code Reviewer".)
 
-A new user-visible name, or a new public name in the code (a type, function,
-command, tool, setting, message topic), goes to JW as a question before it is
+**Internal names don't wait** (item 155, JW 2026-09-13: "yes but I do want to
+be involved in naming new, large concepts and would like a chance to review
+what was decided"). Rust and JS function, type, constant and module names
+follow the conventions (§2, §4) without asking. Each new one goes on the list
+in §7, so JW can review what was decided.
+
+**These still go to JW first:** a new large concept (a new kind of thing in the
+app, like stack, Winnow or draft), and anything user-visible: a label, a
+command, an MCP tool, a setting, or a bus topic. Ask as a question before it is
 built: one question at a time, with a number from the Code Reviewer, a line on
 what the thing does, and the grep result (below). Until he answers, use a
 working name and say it is one. When JW asks for options, give them, each
@@ -97,6 +104,13 @@ available, and rename that one, which is not always the newest.
 | `throttle_for_job` / `throttle_for_item` | the health throttle per job and per item (`throttle_for` renamed) | item 80, 2026-09-12 |
 | `scan_files`, `fingerprint_frame`, `ScanBuffer::push`, `WorkQueue::set_collection_hold` | Rust functions in the scan and the work queue | item 135: kept as they are. The noun-first rule covers commands, tools and bus topics, not Rust functions |
 | `thumbnail_cache_carry`, `carry_caches` | carrying a photo's thumbnails and caches along when it moves to a new collection | item 136: "sure" ("carry" is the exact word; "move" was the alternative) |
+| "Merge HDR…", screen `hdr` | the HDR merge command's label and its screen | item 156, 2026-09-13: both stay as they are |
+| `hdr_confirm_undo` | the setting that asks before undoing an HDR merge | item 156: JW's pick |
+| `task.cancel`, verb `cancel` | cancel any running task (the generic cancel, HDR merge and export use it) | item 157, 2026-09-13: "yes". `cancel` joins the verb list (commands-and-ops.md §3.3a) |
+| `hdr.merge.run`, `hdr.merge.get` | start an HDR merge; read a merge's state | item 157 |
+| `hdr.region.set` | change one region's frame choice in a merge | item 157 |
+| `screen.changed` | the fact that the UI moved to another screen | item 157 |
+| `histogram.ready` | the fact that a photo's histogram has been computed | item 157 |
 | noun-first MCP tool names | `frame_list`, `photo_flag_set`, ... (the old `list_frames`, `update_frame` retired) | commands-and-ops.md §3.3a, 2026-09-05 |
 
 Answers not repeated here live in todo #537 (and the question store,
@@ -107,3 +121,33 @@ Answers not repeated here live in todo #537 (and the question store,
 
 - Winnow's working words "page" and "Winnow the picks" (the key is W, item
   127).
+
+## 7. Internal names for JW's review
+
+Item 155: internal names are decided without asking, and listed here so JW can
+review them. Add a row when a new public function, type or constant lands
+(newest at the bottom). A sha on a branch not yet on main is marked with the
+branch. JW's changes go in §5.
+
+| Name | What it is | Crate | Sha |
+|---|---|---|---|
+| `Bus::wait_idle` | waits until the bus has delivered every queued message (exit flush) | bus | 24cdb67 (wt/exitdrain) |
+| `WriterGuard` | holds the catalog's single writer lock for one write | catalog | 99b1f62 (wt/checkpoint) |
+| `Catalog::checkpoint_truncate` | folds the catalog's write-ahead log back into the main file | catalog | 99b1f62 (wt/checkpoint) |
+| `BackgroundMode` | marks a stretch of file reading as low-priority I/O | library | 0c64948 (wt/nits469) |
+| `background_current_thread` | drops the calling thread to background priority | library | 0c64948 (wt/nits469) |
+| `work::on_background_job` | says whether the current thread is running a background job | library | 0c64948 (wt/nits469) |
+| `Viewport::new_offscreen` | a Develop viewport that draws to a texture, not a window (export) | pipeline | f8cdab4 (wt/export) |
+| `Viewport::export_rgb8` | renders the developed photo at full size, tile by tile, as 8-bit RGB | pipeline | f8cdab4 (wt/export) |
+| `Viewport::export_fit_rgb8` | the same, shrunk to a long edge, from the half-size working image | pipeline | 9cb917b (wt/export) |
+| `Viewport::export_frame_size` | the output size after crop and rotation | pipeline | f8cdab4 (wt/export) |
+| `Viewport::gpu_memory_bytes` | GPU memory the viewport holds (export measurement) | pipeline | fc1682f (wt/export) |
+| `ExportImage` | the rendered pixels plus their size | pipeline | f8cdab4 (wt/export) |
+| `ExportTimes` | per-stage export timings | pipeline | fc1682f (wt/export) |
+| `EXPORT_TILE_MARGIN` | overlap between export tiles | pipeline | f8cdab4 (wt/export) |
+| `ExportMeta` | the camera metadata copied into an exported JPEG | ingest | 619b7d4 (wt/export) |
+| `srgb_icc` | the embedded sRGB colour profile | ingest | 619b7d4 (wt/export) |
+| `encode_jpeg` | writes the JPEG bytes with profile and metadata | ingest | 619b7d4 (wt/export) |
+| `write_new` | writes a file without overwriting (numbered suffix) | ingest | 619b7d4 (wt/export) |
+| `develop_photo` | decodes a photo and applies its edit, ready to render | app | 9cb917b (wt/export) |
+| `export_photo` | exports one photo to the export folder | app | eb74b2c (wt/export) |

@@ -14,7 +14,7 @@ use serde_json::Value;
 use storylight_bus::Message;
 use storylight_catalog::{order_positions, pathkey, Actor, Catalog, Element, Op, SeqId};
 
-use super::{flag, history};
+use super::history;
 use crate::commands::{apply_change, Change, Done, Run};
 
 pub const TOPIC: &str = "pile.order.set";
@@ -27,7 +27,7 @@ pub fn run(msg: &Message) -> Result<Run, String> {
     let path = msg.payload.get("path").and_then(Value::as_str).ok_or("path is required")?.to_string();
     let order: Vec<Element> = serde_json::from_value(msg.payload.get("order").cloned().unwrap_or(Value::Null))
         .map_err(|e| format!("order: {e}"))?;
-    let actor = flag::actor_of(&msg.payload);
+    let actor = super::actor_of(&msg.payload);
     let p = path.clone();
     Ok(Run::Ops(change(&path, order, actor, Box::new(move |cat, _| super::read_piles(cat, &p)))))
 }

@@ -18,8 +18,8 @@
    * @returns {string}
    */
   function scoreColor(score) {
-    // Clamp to the score domain, then map linearly onto a 0–175° hue window
-    // (0 = red, 175 = cyan) at fixed saturation 0.95 / value 0.85.
+    // Clamp to the score domain, then map onto a hue (0 = red, 172 = teal-green) at fixed
+    // saturation 0.95 / value 0.85, piecewise by the anchors below.
     const clamped = Math.max(0.0, Math.min(4.3, Number(score)));
     // Hue anchored to the README score table (F red, D orange, C yellow, B green,
     // A teal), piecewise-linear so each grade lands on its band's colour — the
@@ -50,18 +50,5 @@
     return `#${toHex(r)}${toHex(g)}${toHex(b)}`;
   }
 
-  /**
-   * A readable text colour (near-black or near-white) for text sitting on a
-   * `scoreColor` background — the saturated reds want light text, the bright
-   * greens/teals want dark. Chosen by perceived luminance.
-   * @param {string} hex - a "#RRGGBB" colour
-   * @returns {string}
-   */
-  function scoreTextColor(hex) {
-    const n = parseInt(hex.slice(1), 16);
-    const r = (n >> 16) & 255, g = (n >> 8) & 255, b = n & 255;
-    return 0.299 * r + 0.587 * g + 0.114 * b > 140 ? "#141410" : "#f5f5f2";
-  }
-
-  window.SLScore = { color: scoreColor, textColor: scoreTextColor };
+  window.SLScore = { color: scoreColor };
 })();

@@ -32,7 +32,7 @@ This is a queue, not a log.
   item 157): the command ids `hdr.merge.run` and `task.cancel` (and the verb `cancel`, added to the
   list in the id rule); the lane step `hdr.merge.finish` (not a command, like `pile.reset.begin`);
   the task kind `hdr-merge` and label "HDR merge <file>"; the history label "HDR merge"; the setting
-  `confirm_hdr_undo` (Settings, under the gear: "Ask before undoing an HDR merge", on by default);
+  `hdr_confirm_undo` (Settings, under the gear: "Ask before undoing an HDR merge", on by default);
   the request field `confirmed` on `history.undo` and the reply status `confirm` / `working`.
   After a merge the screen offers **Photo | Problems | Compare** (ui/hdr.js): Problems is the merged
   picture with what no frame held (red: too bright in every frame; blue: too dark) and what moved
@@ -134,7 +134,7 @@ This is a queue, not a log.
   matters", but it now looks up the event's card (a probe of every lettered
   drive, which can stall on a disconnected mapped drive), and the order of two
   relinks of one event is not a real concern: it is a deliberate dialog action.
-  Reverse: restore the entry in `app/src-tauri/src/sync_commands.rs` and move
+  Reverse: restore the entry in `app/src-tauri/src/window_thread_commands.rs` and move
   the card probe out of the command.
 
 - **A failed timestamp on a copy is ignored; a failed flush stays fatal**
@@ -1808,3 +1808,21 @@ the builder's, except the two marked DECIDED (JW has ruled).
   Reverse: rename them in `crates/ingest`, `crates/catalog`,
   `app/src-tauri/src/ingest_cmds.rs`, `ui/main.js` and the docs that name them
   (@docs/app.md, @docs/architecture/ingest.md, @docs/design/import-flow.md).
+- **#559 I1: an import answers at once and ends with `ingest://done`** (Dev-3,
+  2026-09-13; the plan is docs/design/import-flow.md v1.5, the split was
+  decided with the Code Reviewer). `ingest_import` for a primary import creates
+  the folder, writes the record as started and adds the collection before the
+  first byte, then returns `{destination}` while the copy goes on; the outcome
+  (`outcome` and `record`, or `error`) reaches the Import screen as the new event
+  `ingest://done`. An extra copy keeps the awaited reply and makes no
+  collection. **Why:** the Library has to open on the collection while the copy
+  runs, which cannot wait for the command to end. **Costs:** the done card now
+  depends on an event: a page reloaded mid-import misses it (the card is rebuilt
+  by the next card scan; "already importing" resumes as before). **Reverse:**
+  make `ingest_import` await `run_import` again and return its `ImportResult`
+  (the `started` branch of `runImport` in `ui/main.js` and the `ingest://done`
+  listener go with it). **Names for JW to confirm** (only `photo.added` and
+  "importing N of M" were named): the event `ingest://done`; `Catalog::photo_add`;
+  `ing::Landed` and `ing::import_group_landing`; the module `landing` with
+  `Batcher`; the UI functions `markImporting` and `importEnded`; the constants
+  `ARRIVE_FIRST_PASS_AT` (10) and `ARRIVE_REGROUP_EVERY_MS` (2000).

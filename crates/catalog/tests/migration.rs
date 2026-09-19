@@ -275,7 +275,7 @@ fn seeded_edits_are_stored_under_the_canonical_key() {
         },
     )
     .unwrap();
-    let (_, edits) = cat.seed_dir_from_sidecars(&shoot).unwrap();
+    let (_, edits) = cat.seed_dir_from_sidecars(&shoot).unwrap().counts();
     assert_eq!(edits, 1);
 
     // The column as stored, not through develop_get (which canonicalises its argument).
@@ -308,7 +308,7 @@ fn seeds_from_sidecars_unless_db_is_fresher() {
     )
     .unwrap();
 
-    let (flags, edits) = cat.seed_dir_from_sidecars(&shoot).unwrap();
+    let (flags, edits) = cat.seed_dir_from_sidecars(&shoot).unwrap().counts();
     assert_eq!((flags, edits), (1, 1));
     let flags = cat.flags_under(&shoot.to_string_lossy()).unwrap();
     assert_eq!(flags.values().next(), Some(&-1));
@@ -326,7 +326,7 @@ fn seeds_from_sidecars_unless_db_is_fresher() {
     // The DB row is now fresher than the sidecar file: re-seeding must not
     // clobber a newer in-app change.
     cat.set_flag(&media.to_string_lossy(), 1, storylight_catalog::Actor::User, storylight_catalog::SeqId::next()).unwrap();
-    let (flags2, edits2) = cat.seed_dir_from_sidecars(&shoot).unwrap();
+    let (flags2, edits2) = cat.seed_dir_from_sidecars(&shoot).unwrap().counts();
     assert_eq!((flags2, edits2), (0, 0));
     let flags = cat.flags_under(&shoot.to_string_lossy()).unwrap();
     assert_eq!(flags.values().next(), Some(&1), "in-app flag survives re-seed");
