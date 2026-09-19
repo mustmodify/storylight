@@ -771,6 +771,217 @@ async function onPileFact(p) {
 }
 if (window.Bus) for (const topic of ["pile.added", "pile.changed", "pile.removed"]) window.Bus.on(topic, onPileFact);
 
+// ========================================================== importing (#559)
+// While an import fills a collection the Library shows it as the files land
+// (docs/design/import-flow.md section 3): each `photo.added` fact appends its
+// photos to the end of the grid as loose singles, in capture order and without
+// moving a tile that is already on screen, each fading in a moment after the one
+// before. Grouping them waits for the first ARRIVE_FIRST_PASS_AT photos, then
+// runs at most once per ARRIVE_REGROUP_EVERY_MS, and once more when the import
+// ends. The two numbers are meant to be tuned; they sit side by side.
+const ARRIVE_FIRST_PASS_AT = 10;
+let ARRIVE_REGROUP_EVERY_MS = 2000;
+/// Collections an import is filling, by path: { key (the event), done, total
+/// (files copied of files to copy), frames (path -> frame of each photo that has
+/// landed), lastPass, passed (frames the last pass knew), pass (one is running),
+/// timer, ended }. Gone once the import has ended and its last pass is done.
+const importingColls = new PathMap();
+
+/// The Import screen has started an import into `path` (event `key`, `total` files).
+function markImporting(path, key, total = 0) {
+  importingColls.set(path, { key, done: 0, total, frames: new Map(), lastPass: 0, passed: 0, pass: false, timer: null, ended: false });
+}
+
+const importStatusText = (st) => `importing ${st.done} of ${st.total}`;
+
+function paintImportStatus() {
+  const st = openCollection && importingColls.get(openCollection.path);
+  const el = document.getElementById("import-status");
+  if (st && el) el.textContent = importStatusText(st);
+}
+
+listen("ingest://progress", (e) => {
+  const p = e.payload;
+  for (const st of importingColls.values()) {
+    if (st.key !== p.key) continue;
+    st.done = p.phase === "done" ? p.total : p.done;
+    st.total = p.total;
+  }
+  paintImportStatus();
+});
+
+const two = (n) => String(n).padStart(2, "0");
+const localStamp = (sec) => {
+  const d = new Date(sec * 1000);
+  return `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())} ${two(d.getHours())}:${two(d.getMinutes())}:${two(d.getSeconds())}`;
+};
+
+/// A frame for a photo that has just landed. The mtime stands in for the capture
+/// time until the EXIF pass finds the real one, as it does for the scan.
+function landedFrame(path, mtime) {
+  const filename = String(path).split(/[\\/]/).pop();
+  const ext = filename.split(".").pop().toLowerCase();
+  const stamp = localStamp(mtime || 0);
+  return { path, filename, captured: stamp, epoch: mtime || 0, mtime: mtime || 0, size: 0, phash: "", raw: RAW_EXTS.includes(ext) };
+}
+
+/// A loose single for a landed frame, as the scan would make it.
+function landedGrouping(f, dir) {
+  return { key: `${PathMap.key(dir)}|${f.filename}`, uuid: null, name: null, count: 1, is_pile: false, seed: 1, start: f.captured, end: f.captured, frames: [f] };
+}
+
+/// `list` plus a single for every landed photo it does not have: a pass or a
+/// reload that began before a photo landed does not know it.
+function withLanded(st, list) {
+  const have = new Set(list.flatMap((g) => g.frames.map((f) => PathMap.key(f.path))));
+  const dir = openCollection ? openCollection.path : "";
+  return list.concat([...st.frames.values()].filter((f) => !have.has(PathMap.key(f.path))).map((f) => landedGrouping(f, dir)));
+}
+
+/// A `photo.added` fact: photos have landed in a collection (`paths`, with their
+/// `mtimes`). Always remembered; shown at once only when the collection's grid is
+/// what is on screen (a drawer or Develop ignores it, and the grid is drawn from
+/// the remembered photos when it comes back).
+function onPhotoAdded(p) {
+  const st = p && importingColls.get(p.collection);
+  if (!st) return;
+  const fresh = [];
+  (p.paths || []).forEach((path, i) => {
+    if (st.frames.has(PathMap.key(path))) return;
+    const f = landedFrame(path, (p.mtimes || [])[i]);
+    st.frames.set(PathMap.key(path), f);
+    fresh.push(f);
+  });
+  if (!fresh.length || !openCollection || !samePath(openCollection.path, p.collection)) return;
+  const singles = fresh.map((f) => landedGrouping(f, p.collection));
+  groupings = groupings.concat(singles);
+  groupingsCache.set(p.collection, groupings);
+  const container = document.querySelector("#library-body .groupings");
+  if (!container || document.querySelector(".stack-loupe") || !views.library.classList.contains("active")) {
+    pendingRegroup = true; // drawn from `groupings` when the drawer closes or the grid comes back
+  } else {
+    // The batch fades in one tile after another: 50 ms apart, or squeezed into a
+    // quarter second when it is bigger than five (index.html: --arrive-fade/-step).
+    // Only the stacks that pass the filter are drawn (#591: the UI stays dumb);
+    // `groupings` above has all of them.
+    const shown = visibleStacks(singles, flagFilter);
+    shown.forEach((g, i) => {
+      const el = document.createElement("div");
+      el.className = "grouping landing";
+      el.dataset.key = g.key;
+      el.__frames = frameSetOf(g);
+      el.style.setProperty("--n", String(i));
+      if (shown.length > 5) el.style.setProperty("--arrive-step", `${250 / shown.length}ms`);
+      el.innerHTML = groupingInnerHtml(g);
+      container.appendChild(el);
+      wireGrouping(g);
+    });
+    updateGroupingMergeBar();
+    paintGridFlags();
+    applyFlagFilter();
+    const pilesEl = document.querySelector(".collection-head .event-meta span:nth-child(3)");
+    if (pilesEl) pilesEl.textContent = `${container.children.length} piles`;
+  }
+  scheduleRegroup(p.collection);
+}
+if (window.Bus) window.Bus.on("photo.added", onPhotoAdded);
+
+/// Group what has landed: once ARRIVE_FIRST_PASS_AT photos are in, then at most
+/// one pass per ARRIVE_REGROUP_EVERY_MS, and one when the import has ended.
+function scheduleRegroup(path) {
+  const st = importingColls.get(path);
+  if (!st || st.pass || st.frames.size === st.passed) return;
+  if (!st.ended && st.frames.size < ARRIVE_FIRST_PASS_AT) return;
+  const wait = st.ended ? 0 : Math.max(0, st.lastPass + ARRIVE_REGROUP_EVERY_MS - Date.now());
+  clearTimeout(st.timer);
+  st.timer = setTimeout(() => regroupImporting(path), wait);
+}
+
+/// One incremental grouping pass over a collection being imported into: the
+/// photos with no pile yet are clustered and the result replaces the loose
+/// singles on screen (the grid settles them into piles).
+async function regroupImporting(path) {
+  const st = importingColls.get(path);
+  if (!st || st.pass) return;
+  const open = () => !!openCollection && samePath(openCollection.path, path);
+  st.pass = true;
+  st.lastPass = Date.now();
+  st.passed = st.frames.size;
+  try {
+    if (open()) {
+      const gen = ++nextScanId;
+      scanGen = gen;
+      inflightScans.set(path, gen);
+      const result = await invoke("library_scan_progress", { path, params: groupingParams, scanId: gen });
+      if (inflightScans.get(path) === gen) inflightScans.delete(path);
+      const next = withLanded(st, result || []);
+      groupingsCache.set(path, next);
+      if (open()) {
+        groupings = next;
+        if (document.querySelector(".stack-loupe") || !views.library.classList.contains("active")) pendingRegroup = true;
+        else renderCollectionLive();
+      }
+    }
+  } catch (e) {
+    slog(`grouping pass during the import failed: ${e}`, "error");
+  } finally {
+    st.pass = false;
+    if (st.ended && st.frames.size === st.passed) finishImporting(path);
+    else scheduleRegroup(path);
+  }
+}
+
+/// The import has ended and its last pass is done: this is an ordinary collection again.
+function finishImporting(path) {
+  const st = importingColls.get(path);
+  if (!st) return;
+  clearTimeout(st.timer);
+  importingColls.delete(path);
+  if (openCollection && samePath(openCollection.path, path)) {
+    openCollection.count = groupings.reduce((n, g) => n + g.frames.length, 0);
+    renderCollection(!!document.querySelector(".stack-loupe"));
+    afterGrouping(path); // ranking and the develop-state stats, as after any scan
+  }
+}
+
+/// The import into `path` has ended (the Import screen heard ingest://done).
+function importEnded(path, key) {
+  const st = importingColls.get(path);
+  if (!st) return;
+  st.ended = true;
+  st.done = st.total;
+  if (st.frames.size === st.passed && !st.pass) finishImporting(path);
+  else scheduleRegroup(path);
+  paintImportStatus();
+}
+
+/// The Library for a collection an import is filling: its stored piles and the
+/// photos landed so far, with no scan of the half-copied folder; the passes
+/// above group it as it grows.
+async function enterImporting(c) {
+  const st = importingColls.get(c.path);
+  const gen = ++nextScanId;
+  scanGen = gen;
+  scanActive = false;
+  const here = () => gen === scanGen && openCollection && openCollection.path === c.path;
+  Bus.send("recent.collection.add", { path: c.path });
+  groupings = withLanded(st, groupingsCache.get(c.path) || []);
+  renderCollection();
+  loadChildStrip(c);
+  try {
+    const opened = await invoke("library_open", { path: c.path });
+    if (!here()) return;
+    groupings = withLanded(st, opened || []);
+    groupingsCache.set(c.path, groupings);
+    renderCollection();
+  } catch (e) {
+    slog(`library_open failed for ${c.name} while importing: ${e}`, "error");
+  }
+  if (!here()) return;
+  invoke("library_flags", { dir: c.path }).then((m) => here() && (flagMap = m || {})).catch(() => {});
+  scheduleRegroup(c.path);
+}
+
 // A cover change from anywhere (an undo, Claude) — keep the in-memory copies
 // in step; the tiles themselves refetch whenever Home / the library root open.
 if (window.Bus) window.Bus.on("collection.cover.changed", (p) => {
@@ -975,6 +1186,9 @@ async function enterCollection(c, focusFrame) {
   // the background, @docs/async.md), re-adopt its generation instead of starting
   // a second scan that would compete with it and leave both crawling — the cause
   // of the stuck "Grouping 0/678" on re-entry. Its partials render here.
+  // A collection an import is filling is not scanned as a whole: it shows what has
+  // landed, and the grouping passes of `regroupImporting` take it from there (#559).
+  if (importingColls.has(c.path)) return enterImporting(c);
   const running = inflightScans.get(c.path);
   if (running != null) {
     scanGen = running;
@@ -1671,8 +1885,7 @@ function applyPartialLive(next0) {
   applyFlagFilter();
   const pilesEl = document.querySelector(".collection-head .event-meta span:nth-child(3)");
   if (pilesEl) pilesEl.textContent = `${container.children.length} piles`;
-  const photosEl = document.querySelector(".collection-head .event-meta span:nth-child(2)");
-  if (photosEl) photosEl.textContent = shownCountText();
+  paintShownCount();
 
   if (atEdge && !userScrolled) autoScrollToEdge(container);
 }
@@ -1826,7 +2039,7 @@ function renderCollection(keepLoupe = false) {
       <h2>${esc(c.name)}</h2>
       <div class="event-meta">
         <span>${c.start ? esc(dateAndRange(c.start, c.end)) : ""}</span>
-        <span>${shownCountText()}</span>
+        <span>${importingColls.has(c.path) ? `<span id="import-status">${esc(importStatusText(importingColls.get(c.path)))}</span>` : shownCountText()}</span>
         <span>${shown.length} piles</span>
         <span>${fmtBytes(c.total_bytes)}</span>
       </div>
@@ -2949,8 +3162,7 @@ function setFlagFilter(v) {
 /// leaves the view immediately under "Hide rejects".
 function applyFlagFilter() {
   // The header and an open drawer say what is shown, not what is there (#591).
-  const photosEl = document.querySelector(".collection-head .event-meta span:nth-child(2)");
-  if (photosEl) photosEl.textContent = shownCountText();
+  paintShownCount();
   if (openLoupeG) {
     const sub = document.querySelector(".stack-loupe .loupe-sub");
     if (sub) sub.textContent = loupeSubText(openLoupeG);
@@ -2964,6 +3176,13 @@ function applyFlagFilter() {
 
 /// The collection header's photo count: "312 of 1797 photos shown" while a filter is
 /// on, the plain count otherwise (#591).
+/// The header's photo count, as shown. While an import is filling the collection that cell is the
+/// import's own status (#import-status, kept by paintImportStatus), which a count must not replace.
+function paintShownCount() {
+  const photosEl = document.querySelector(".collection-head .event-meta span:nth-child(2)");
+  if (photosEl && !photosEl.querySelector("#import-status")) photosEl.textContent = shownCountText();
+}
+
 function shownCountText() {
   const total = groupings.reduce((n, g) => n + g.frames.length, 0);
   if (flagFilter === "all") return plural(openCollection && openCollection.count != null ? openCollection.count : total, "photo");

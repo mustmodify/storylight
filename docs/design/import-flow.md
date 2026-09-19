@@ -1,6 +1,6 @@
 # Import: go to the collection right away, cull while the files land
 
-**Status:** v1.5 (2026-09-12; JW: the first grouping pass waits for 10 photos. v1.4: JW: arrive first as singles, group a moment later, both visible. v1.3: JW: new tiles fade in staggered, 200 ms each, 50 ms apart. v1.2: review: rows written per 250 ms batch in one transaction, the fact after the commit. v1.1: multi-select dropped by JW), planner, for the
+**Status:** v1.5, **I1 built 2026-09-13 (Dev-3, #559)**: lane A (the collection row, the early reply, `ingest://done`, the 250 ms `photo.added` batches in `app/src-tauri/src/landing.rs`, `Catalog::photo_add`, `ing::import_group_landing`) and lane B (the importing header, appended tiles with the staggered fade, the throttled passes in `ui/library.js`); the rescan of section 3.2 is the incremental scan run by `regroupImporting`. I2 (Phase D) is still to do. v1.5 (2026-09-12; JW: the first grouping pass waits for 10 photos. v1.4: JW: arrive first as singles, group a moment later, both visible. v1.3: JW: new tiles fade in staggered, 200 ms each, 50 ms apart. v1.2: review: rows written per 250 ms batch in one transaction, the fact after the commit. v1.1: multi-select dropped by JW), planner, for the
 Code Reviewer, then a builder. JW's words (2026-09-12): "once we start an
 import, moving to the collection screen and showing images as they appear so
 I can get started with filtering / grouping / etc." and "Let's just not worry

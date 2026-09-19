@@ -187,6 +187,18 @@ On a real card, 90 s gave 77 events where an hour gave 11.)
   when files were freshly copied, and Delete from card is not offered.
   `import_group(verify: true)` runs the same verification before it returns
   (tests, `rawler_check`); the app passes `false` and starts the chore.
+- **A primary import returns at once and the Library opens its collection
+  (#559, docs/design/import-flow.md).** `ingest_import` creates the folder,
+  writes the import record as started and adds the collection (named after the
+  event) before the first byte, then answers `{destination}` and nothing else;
+  the copy goes on as the job it is, and its outcome arrives as the
+  `ingest://done` event (`key`, `destination`, `outcome`, `record`; or `key`,
+  `destination`, `error`). Each file the copy publishes is collected into a
+  250 ms batch (`landing.rs`): one `photo_add` transaction, then one
+  `photo.added` fact (`collection`, `paths`, `mtimes`) after the commit.
+  `ui/main.js` goes to the Library on the early reply and builds the done card
+  from `ingest://done` (`importFinished`, also used by an extra copy, which keeps
+  the awaited answer, makes no collection and announces no file).
 - **The Import screen follows the verify** (`ui/main.js`). The import's reply
   comes before the verify, so a fresh copy is never verified in it. The **done
   card** says what was copied and, in its headline, where things stand:
@@ -244,7 +256,14 @@ Opening a collection never blocks: the scan runs on the isolated index pool and
 fingerprinting continues (adaptively: a warm re-open renders once with no
 intermediate flash; a new pile is placed where capture order puts it, before the
 later piles already on screen, not at the end, and the view follows it only when
-it is the latest; #225), with a progress bar, a generation token so a departed
+it is the latest; #225), with a progress bar,
+**a collection an import is filling is not scanned as a whole (#559):** the
+header reads "importing N of M", each `photo.added` fact appends its photos at
+the end of the grid as loose singles (no tile already on screen moves; each fades
+in 200 ms after the one before it, 50 ms apart, `--arrive-fade`/`--arrive-step`
+in `index.html`), a drawer or Develop ignores the fact, grouping waits for the
+first 10 photos and then runs at most once per 2 s (`ARRIVE_FIRST_PASS_AT`,
+`ARRIVE_REGROUP_EVERY_MS` in `ui/library.js`) and once more when the import ends, a generation token so a departed
 collection's late events can't repaint the current view, and a registered entry
 in the Tasks button. Full design: [async.md](async.md).
 

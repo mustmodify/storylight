@@ -93,11 +93,13 @@ first build is just cold.
   in the commands here is harmless and stays (a `-j N` or `CARGO_BUILD_JOBS`
   overrides the setting, so don't raise it). Hold a build lease while any
   cargo command runs (**two leases may hold at once** since 2026-09-12, JW:
-  "let's shoot for 2 and see how that affects the machine", **but never two
-  cold builds**: say `cold: true` on the lease when the worktree is new or
-  freshly seeded, `Cargo.lock` or the toolchain changed, or you touched a low
-  crate such as `bus`, `catalog` or `ingest`; a cold build uses every core, a
-  warm one about a sixth of them, so the second place is for warm builds; the
+  "let's shoot for 2 and see how that affects the machine", **but a cold build
+  always runs alone**, JW 2026-09-13: "yes": say `cold: true` on the lease when
+  the worktree is new or freshly seeded, `Cargo.lock` or the toolchain changed,
+  or you touched a low crate such as `bus`, `catalog` or `ingest`; a cold
+  build uses every core, a warm one about a sixth of them, so while a cold
+  lease holds no other lease does, and a cold lease starts only when none
+  does; the second place is for two warm builds; the
   board's cargo slot is the fallback, section 2 rule 6), and don't bulk-copy `target/`
   while JW is working (the seed's hard links copy no data). A slower cold
   build is better than a frozen machine; if the machine feels bad to JW he
@@ -149,7 +151,10 @@ Code Reviewer**; nobody else commits on main, and nothing is rebased.
 4. **The batch run.** Every **third landing, or two hours after the last
    green run if anything landed** (docs-only landings don't count), the
    builder who landed last runs the full set on main, in the staging
-   worktree under one lease: `git merge --ff-only main` there, then
+   worktree under one lease (run `lease-run` / `lease-wait` from the installed
+   copy in `%LOCALAPPDATA%\Storylight\bin`, never from a `target/` you are
+   building: cargo cannot replace an exe that is running, 2026-09-12):
+   `git merge --ff-only main` there, then
    `cargo test -j 2 --no-fail-fast --workspace` (every crate; ignored tests
    stay ignored) and headless ui-smoke: `node tools/ui-smoke/build.js
    target/ui-smoke.html`, then `chrome.exe --headless=new --disable-gpu
@@ -261,9 +266,10 @@ are in @docs/app.md "Developer mode".
 The build lease replaces the cargo slot below for sessions that use it. It is
 advisory (the app runs no builds) and works like the slot: `max concurrent
 builds` (a setting, default 1, at most 3) leases hold at once; the rest wait
-first come, first served (one exception: a cold lease at the head, blocked
-only because a cold one already holds, does not hold up a **warm** lease behind
-it, which takes the free place; a freed place goes to the cold head first), and
+first come, first served (one exception: a cold lease at the head, which
+waits for every holder to end, does not hold up a **warm** lease behind it
+while only warm leases hold: that one takes the free place, but never while a
+cold lease holds; the cold head is checked again each time a place frees), and
 start holding by themselves when a place frees up, so poll `build_lease_list {agent: <you>}` and build only once yours
 says `holding`. A holding lease lapses at its estimate, or **15 minutes after
 your last check-in** if that comes first (`expired`); renew it with a new
@@ -303,9 +309,12 @@ covering the whole full test set (section 1), with no claim (claims are for
 `wt/` branches and todos; `staging` is neither); say what it covers with
 `status_add` (`BATCH RUN <sha>`, then `GREEN <sha>` or `REVERTED ...`).
 `max concurrent builds` is **2** (JW, 2026-09-12; was 1), each build still
-`-j 2`, and **two cold builds never hold together**: `build_lease_add` takes
-`cold` (omitted counts as cold) and the second place opens only when the new
-lease or the current holder is warm (section 1; #556). JW drops it to 1 with
+`-j 2`, and **a cold build always runs alone** (JW, 2026-09-13, after the
+machine froze twice with a cold build beside a warm one): `build_lease_add`
+takes `cold` (omitted counts as cold); a cold lease starts holding only when
+no lease holds, and no lease starts holding while a cold one does; two warm
+leases may hold together (section 1; #556, #606). The store enforces it too
+(trigger `cold_holds_alone`), so an older server can't break it. JW drops it to 1 with
 `BUILDS 1` or in Settings > Advanced when the machine feels bad. **The lease is the queue.** A session whose dev tools are
 down posts on the board instead (`TAKING CARGO SLOT (...)` / `CARGO SLOT
 FREE`) and, before taking a place, counts the lease list's holders as well as
