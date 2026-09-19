@@ -1,7 +1,7 @@
 //! Lightweight application logger.
 //!
 //! Deliberately *not* the `tracing`/`log` ecosystem: one daily file, our own
-//! format, and full control over rotation, retention and volume. Three buckets,
+//! format, and full control over rotation, retention and volume. Four buckets,
 //! matching what we actually want visibility into:
 //!
 //!   - `ui`   — discrete user actions coming up from the WebView (a view change,
@@ -21,12 +21,32 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 
-use chrono::Local;
+use chrono::{Local, NaiveDate};
 
 /// How many days of logs to keep. Older daily files are pruned at startup.
 const RETENTION_DAYS: i64 = 5;
 
-static SINK: OnceLock<Mutex<Option<File>>> = OnceLock::new();
+/// The open log file and the day it is for.
+struct Sink {
+    day: NaiveDate,
+    file: Option<File>,
+}
+
+static SINK: OnceLock<Mutex<Sink>> = OnceLock::new();
+
+fn file_for(dir: &Path, day: NaiveDate) -> PathBuf {
+    dir.join(format!("storylight-{}.log", day.format("%Y-%m-%d")))
+}
+
+/// Make `sink` the file for `today`: a session that crosses midnight starts the new day's
+/// file instead of going on with the one it opened at startup (MSG-17).
+fn rotate(sink: &mut Sink, dir: &Path, today: NaiveDate) {
+    if sink.day != today {
+        let _ = fs::create_dir_all(dir);
+        sink.file = OpenOptions::new().create(true).append(true).open(file_for(dir, today)).ok();
+        sink.day = today;
+    }
+}
 
 fn logs_dir() -> PathBuf {
     storylight_ingest::localdata::local_data_dir().join("logs")
@@ -43,9 +63,10 @@ pub fn log_path() -> PathBuf {
 pub fn init() {
     let dir = logs_dir();
     let _ = fs::create_dir_all(&dir);
-    prune(&dir);
-    let file = OpenOptions::new().create(true).append(true).open(log_path()).ok();
-    let _ = SINK.set(Mutex::new(file));
+    prune(&dir, Local::now().date_naive());
+    let day = Local::now().date_naive();
+    let file = OpenOptions::new().create(true).append(true).open(file_for(&dir, day)).ok();
+    let _ = SINK.set(Mutex::new(Sink { day, file }));
 
     let cores = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(0);
     sys(&format!(
@@ -56,16 +77,17 @@ pub fn init() {
     ));
 }
 
-/// Delete daily files older than the retention window.
-fn prune(dir: &Path) {
-    let cutoff = Local::now().date_naive() - chrono::Duration::days(RETENTION_DAYS);
+/// Delete daily files older than the retention window: `today` and the days before it, in
+/// all `RETENTION_DAYS` files.
+fn prune(dir: &Path, today: NaiveDate) {
+    let cutoff = today - chrono::Duration::days(RETENTION_DAYS);
     let Ok(rd) = fs::read_dir(dir) else { return };
     for e in rd.flatten() {
         let name = e.file_name();
         let name = name.to_string_lossy();
         if let Some(date) = name.strip_prefix("storylight-").and_then(|s| s.strip_suffix(".log")) {
             if let Ok(d) = chrono::NaiveDate::parse_from_str(date, "%Y-%m-%d") {
-                if d < cutoff {
+                if d <= cutoff {
                     let _ = fs::remove_file(e.path());
                 }
             }
@@ -80,7 +102,8 @@ fn write(level: &str, cat: &str, msg: &str) {
 
     let Some(m) = SINK.get() else { return };
     let Ok(mut guard) = m.lock() else { return };
-    if let Some(f) = guard.as_mut() {
+    rotate(&mut guard, &logs_dir(), Local::now().date_naive());
+    if let Some(f) = guard.file.as_mut() {
         let ts = Local::now().format("%Y-%m-%d %H:%M:%S%.3f");
         let _ = writeln!(f, "{ts} {level:<5} {cat:<4} {msg}");
         // Low volume, so flush each line — a crash should not eat the tail that
@@ -113,7 +136,6 @@ pub fn warn(cat: &str, msg: &str) {
     write("WARN", cat, msg);
 }
 
-#[allow(dead_code)]
 pub fn error(cat: &str, msg: &str) {
     write("ERROR", cat, msg);
 }
@@ -128,7 +150,7 @@ pub fn ui_line(level: &str, msg: &str) {
 }
 
 /// A timing measurement. Logged at INFO within `budget_ms`, promoted to a WARN
-/// (bucket **c**) when it runs over — the WARN names the budget so the overage
+/// (the `perf` bucket) when it runs over — the WARN names the budget so the overage
 /// is obvious. Pass `budget_ms <= 0.0` for "just record it, no budget".
 pub fn perf(label: &str, ms: f64, budget_ms: f64) {
     if budget_ms > 0.0 && ms > budget_ms {
@@ -145,4 +167,50 @@ pub fn perf(label: &str, ms: f64, budget_ms: f64) {
 /// The basename of a path, for compact log labels.
 pub fn base(path: &str) -> &str {
     path.rsplit(['\\', '/']).next().unwrap_or(path)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn day(s: &str) -> NaiveDate {
+        NaiveDate::parse_from_str(s, "%Y-%m-%d").unwrap()
+    }
+
+    fn scratch(test: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("sl-applog-{test}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    /// MSG-17: the first line after midnight goes to the new day's file.
+    #[test]
+    fn a_session_across_midnight_starts_the_new_days_file() {
+        let dir = scratch("rotate");
+        let mut sink = Sink { day: day("2026-10-25"), file: None };
+        rotate(&mut sink, &dir, day("2026-10-25"));
+        assert!(!file_for(&dir, day("2026-10-25")).exists(), "same day: nothing reopened");
+        rotate(&mut sink, &dir, day("2026-10-26"));
+        writeln!(sink.file.as_mut().unwrap(), "after midnight").unwrap();
+        let body = fs::read_to_string(file_for(&dir, day("2026-10-26"))).unwrap();
+        assert!(body.contains("after midnight"), "{body}");
+        assert!(!file_for(&dir, day("2026-10-25")).exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// MSG-17: five days kept, today included (it kept six).
+    #[test]
+    fn retention_keeps_five_files_today_included() {
+        let dir = scratch("prune");
+        for d in 20..=26 {
+            fs::write(file_for(&dir, day(&format!("2026-10-{d}"))), b"x").unwrap();
+        }
+        prune(&dir, day("2026-10-26"));
+        let mut left: Vec<String> = fs::read_dir(&dir).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+        left.sort();
+        assert_eq!(left.len(), 5, "{left:?}");
+        assert_eq!(left[0], "storylight-2026-10-22.log");
+        let _ = fs::remove_dir_all(&dir);
+    }
 }

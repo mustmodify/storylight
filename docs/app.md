@@ -365,7 +365,7 @@ slider, crop, straighten, flip or rotation off its default) as not applied;
 with an optional `min_score` check). `sheet_get` shows a pile, chosen
 frames, or a stride sample of a whole collection, capped and paged at 30 tiles. `photo_flag_set` is the first **write** — set/clear a
 frame's pick/reject flag by sending the same `photo.flag.set` request the culling UI
-sends, so it is recorded in the library history and undoable — and it carries an `Actor`/`SeqId` origin (attribution + a chaining id;
+sends, so it is recorded in the library history and undoable — and it carries an `Actor`/`SeqId` origin (attribution + an origin id that is only carried: it never chains writes or groups undo;
 @docs/design/task-system.md §5). `pile_set` (make, change, rename or dissolve a stack)
 lets an assistant reorganise stacks through the same `pile.set` and
 `pile.name.set` requests, and `history_list` / `history_undo` / `history_redo` step the library

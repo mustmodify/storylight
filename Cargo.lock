@@ -5236,6 +5236,7 @@ dependencies = [
  "serde",
  "serde_json",
  "storylight-ingest",
+ "storylight-library",
  "uuid",
 ]
 

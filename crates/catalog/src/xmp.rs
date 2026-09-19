@@ -126,13 +126,13 @@ fn our_props(s: &SidecarState) -> Vec<(&'static str, &'static str, Option<String
         //
         // Not claiming a property leaves any foreign value in place, which is
         // what we want. The cost is that a slider deliberately returned to 0
-        // no longer clears a previously-written crs value — acceptable, since
+        // does not clear a previously-written crs value: acceptable, since
         // `storylight:Params` is the authoritative payload and is always
         // written in full; crs is interop only.
         //
-        // The real fix is to import crs on read so our params ARE Lightroom's
-        // values before we ever write, and to make untouched-vs-zero
-        // distinguishable. Tracked with the read gap; they are one job.
+        // Closing the gap takes both of these: our params start from Lightroom's
+        // crs values before we write, and untouched is distinguishable from zero
+        // (todo #463, XMP-24).
         let claim = |x: f64| x != 0.0;
         out.push(("crs", "ProcessVersion", Some("11.0".into())));
         if let Some(x) = num(v, "exposure").filter(|x| claim(*x)) {
@@ -166,8 +166,8 @@ fn our_props(s: &SidecarState) -> Vec<(&'static str, &'static str, Option<String
             out.push(("crs", "CropTop", Some(format!("{t:.6}"))));
             out.push(("crs", "CropRight", Some(format!("{:.6}", 1.0 - r))));
             out.push(("crs", "CropBottom", Some(format!("{:.6}", 1.0 - b))));
-            // SIGN STILL UNVERIFIED against a real Lightroom (@TODO.md #92 —
-            // that test has never been run). Adobe's CropAngle is believed to
+            // The sign is unverified against a real Lightroom (dev-store todo #92:
+            // that test has not been run). Adobe's CropAngle is believed to
             // be the angle the *image* turns counter-clockwise, and our
             // `straighten` is positive-clockwise, so it is negated here.
             //
@@ -371,6 +371,20 @@ fn merge_into_existing(original: &str, s: &SidecarState) -> Result<String> {
     Ok(String::from_utf8(writer.into_inner()).context("xmp not utf8")?)
 }
 
+/// Copy a sidecar Storylight cannot merge into beside it as `.xmp.storylight-bak`, or
+/// `.xmp.storylight-bak.2`, `.3`, … when an earlier backup is there: each unreadable sidecar
+/// keeps its own copy.
+fn back_up_foreign_sidecar(path: &Path) -> Result<()> {
+    let mut bak = path.with_extension("xmp.storylight-bak");
+    let mut n = 1;
+    while bak.exists() {
+        n += 1;
+        bak = path.with_extension(format!("xmp.storylight-bak.{n}"));
+    }
+    std::fs::copy(path, &bak).with_context(|| format!("backing up {} before replacing it", path.display()))?;
+    Ok(())
+}
+
 /// Write (or merge into) the sidecar for `media`. Atomic: temp + rename.
 ///
 /// A no-op `Ok` when `media` does not own its sidecar (a JPEG beside its raw,
@@ -382,16 +396,17 @@ pub fn write_sidecar(media: &Path, s: &SidecarState) -> Result<()> {
     }
     let path = sidecar_path(media);
     let content = if path.exists() {
-        let original = std::fs::read_to_string(&path)?;
-        match merge_into_existing(&original, s) {
+        let bytes = std::fs::read(&path)?;
+        // A sidecar that is not UTF-8 is as foreign as one that does not parse.
+        let merged = String::from_utf8(bytes)
+            .map_err(anyhow::Error::from)
+            .and_then(|original| merge_into_existing(&original, s));
+        match merged {
             Ok(c) => c,
             Err(_) => {
-                // Unparseable foreign sidecar: keep the user's bytes, then
-                // start fresh.
-                let bak = path.with_extension("xmp.storylight-bak");
-                if !bak.exists() {
-                    let _ = std::fs::copy(&path, &bak);
-                }
+                // Foreign sidecar we cannot merge into: keep the user's bytes, then
+                // start fresh. A failed backup stops the write; the bytes are not ours to lose.
+                back_up_foreign_sidecar(&path)?;
                 fresh_sidecar(s)
             }
         }
@@ -658,9 +673,8 @@ mod tests {
     }
 
     /// A photo edited in Lightroom and never touched here must arrive with its
-    /// develop settings, not just its flag and label. We used to read none of
-    /// the `crs:` namespace at all, so all of that work was silently dropped on
-    /// import.
+    /// develop settings, not just its flag and label: the `crs:` namespace is
+    /// read, so none of that work is dropped on import.
     #[test]
     fn lightrooms_settings_are_recovered_on_read() {
         let dir = std::env::temp_dir().join(format!("sl-xmp-crsread-{}", std::process::id()));
@@ -760,7 +774,7 @@ mod tests {
         .unwrap();
 
         // The user touches exposure only. Every other slider is still at its
-        // default, which serializes as 0 — exactly the case that used to blank
+        // default, which serializes as 0: exactly the case that must not blank
         // Lightroom's work.
         let st = SidecarState {
             flag: 0,
@@ -917,6 +931,40 @@ mod tests {
         write_sidecar(&media, &state()).unwrap();
         assert!(sidecar_path(&media).with_extension("xmp.storylight-bak").exists());
         assert!(read_sidecar(&media).unwrap().flag == Some(1));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// XMP-13: a sidecar that is not UTF-8 is a foreign sidecar too: backed up byte for byte,
+    /// then replaced, not an error on every later write.
+    #[test]
+    fn a_sidecar_that_is_not_utf8_is_backed_up_and_replaced() {
+        let dir = std::env::temp_dir().join(format!("sl-xmp-latin1-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let media = dir.join("IMG_0030.CR3");
+        let bytes: &[u8] = &[0xff, 0xfe, b'<', b'x', 0xe9];
+        std::fs::write(sidecar_path(&media), bytes).unwrap();
+        write_sidecar(&media, &state()).unwrap();
+        assert_eq!(std::fs::read(sidecar_path(&media).with_extension("xmp.storylight-bak")).unwrap(), bytes);
+        assert_eq!(read_sidecar(&media).unwrap().flag, Some(1));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// XMP-13: a second unreadable sidecar does not overwrite the first one's backup.
+    #[test]
+    fn a_second_unreadable_sidecar_keeps_the_first_backup() {
+        let dir = std::env::temp_dir().join(format!("sl-xmp-bak2-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let media = dir.join("IMG_0031.CR3");
+        let first = sidecar_path(&media).with_extension("xmp.storylight-bak");
+        std::fs::write(sidecar_path(&media), "first garbage <<<").unwrap();
+        write_sidecar(&media, &state()).unwrap();
+        std::fs::write(sidecar_path(&media), "second garbage <<<").unwrap();
+        write_sidecar(&media, &state()).unwrap();
+        assert_eq!(std::fs::read_to_string(&first).unwrap(), "first garbage <<<");
+        let second = sidecar_path(&media).with_extension("xmp.storylight-bak.2");
+        assert_eq!(std::fs::read_to_string(&second).unwrap(), "second garbage <<<");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

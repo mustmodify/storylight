@@ -184,7 +184,9 @@ harmless duplicate, never a loss:
 
 1. validate names (bare filenames in the source folder — no traversal),
 2. `copy_verified` every file *before* removing any source, cleaning up on
-   mismatch,
+   mismatch; after each photo's verified copy its caches are carried to the
+   new path (`carry_caches`: thumbnails, analysis record, signature; hard-linked,
+   the old entries stay, #315),
 3. register the collection in the catalog,
 4. only then remove sources; a failed removal is reported as an orphan.
 

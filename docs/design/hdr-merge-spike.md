@@ -2,7 +2,7 @@
 
 **Status:** 2026-09-12, Storylight Todos 1 (todo #564, continuing #513). Harness
 design: @docs/design/hdr-wp3-spike-design.md. Plan: @docs/design/hdr-merge-plan.md
-WP3. Code: `crates/pipeline/examples/hdr_spike.rs` (about 1,000 lines, 4 unit tests)
+WP3. Code: the engine is `crates/pipeline/src/hdr.rs` (module `storylight_pipeline::hdr`, moved there from the example in WP4 step 0b, #588, no change of behaviour: the DNG and every PNG came out byte-identical), the driver `crates/pipeline/examples/hdr_spike.rs` (decode, roles, renders, report); 4 unit tests in the module
 plus the float branch in `demosaic_half_with` (`crates/pipeline/src/lib.rs`, 2 tests).
 
 **The answer in four lines.**
@@ -367,3 +367,285 @@ matrix, exposure, one shoulder): `against-lr-sun-minus2ev-…`, `against-lr-sun-
 Not measured: Lightroom's own HDR display and export (a separate path, out of
 scope), a second set (only set 2 has a Lightroom merge), and anything on JW's
 screen.
+
+## 10. WP4 engine changes, measured (#588)
+
+Each change of docs/design/hdr-merge-plan.md WP4 (E1-E6) is run on set 2 of
+Juniper Picnic 91 (`_T1A5939/40/41.CR3`) with the section 9 harness, before and
+after, and the numbers go in this table. Commands (release; outputs under
+`C:\Users\jw\storylight-wt\_pictures\hdr-wp4\<step>\`, outside any collection):
+
+```text
+hdr_spike <out>/ours <S>\_T1A5939.CR3 <S>\_T1A5940.CR3 <S>\_T1A5941.CR3
+hdr_vs_lr --ours <out>/ours/_T1A5939-SL-HDR.dng --lr <S>\_T1A5939-HDR.dng --out <out>/vs <the three CR3>
+```
+
+The rows are the harness's own lines: section 9's items 3, 4, 4b, 5 and 6.
+
+| step | clipped px: p50 / ceiling share | colour noise R/G, B/G (stops) | foliage detail vs Base | gain wing 1 / wing 2 vs LR (stops) | px differing > 0.5 / > 1 stop | cloud rim: G/R > 0.8 | time |
+|---|---|---|---|---|---|---|---|
+| E0 baseline (main 0aaf79f, run 2026-09-13) | +0.52 / 6.6% | 0.311 / 0.313 (LR 0.144 / 0.148) | 1.01x (LR 0.46x) | -0.022 / +0.011 | 9.51% / 2.63% | 0.22% (LR 0.00%) | merge 10.7 s end to end |
+| E1a edge-tolerant ghost mask (3x3 tolerance, opened) | +0.52 / 6.6% | 0.261 / 0.275 | 1.01x | -0.022 / +0.011 | 3.91% / 1.65% | 0.22% | same |
+| E1b a clipped Base is not overruled by one wing's mask | unchanged | unchanged | unchanged | unchanged | unchanged (DNG byte-identical to E1a) | 0.22% | same |
+| E2 leave out pixels next to a clipped photosite (3x3 max, 0.80 to 0.96) | +0.52 / 6.6% | 0.261 / 0.275 | 1.01x | **-0.005** / +0.011 | 3.91% / 1.65% | **0.04%** (LR 0.00%) | merge stages 4.7 s (4.5 before) |
+| E3 colour noise: measured, no change (see below) | | | | | | | |
+| E5 scale to the ceiling, write BaselineExposure +3.234 | unchanged | unchanged | unchanged | unchanged | unchanged | 0.04% | merge and write stages unchanged (the early stages' wall times that run were 3x slower: the machine was busy with other builds) |
+
+E0 reproduces section 9 to the digit, so the harness and the inputs are the
+same as when section 9 was written.
+
+**0b, the engine move (no change of behaviour).** The spike's engine (the alignment,
+the radiometric fit, the ghost mask, the merge, the DNG writer) now lives in
+`crates/pipeline/src/hdr.rs`: arrays and frame metadata in (`Src`: name, raw plane, ev100,
+black, white), the merged plane (`Run`, `merge_set`) and the DNG (`write_dng`) out, no catalog
+types, so the WP4 merge task and the harness call the same functions. The example keeps
+what is not engine: reading headers, bracket roles, the renders and the report.
+Run again on set 2 after the move: `_T1A5939-SL-HDR.dng`, `base.png`, `merge.png`,
+`weights.png`, both ghost overlays, `merge-tm+3.png`, `readback.png` byte-identical to E0,
+`report.json` equal apart from timings and the path.
+
+Also read from `report.json` (ghost masks, share of compared pixels, wing 1 = the ISO 100
+frame, wing 2 = the 1/13 s frame) and the flags (the Base's value used where a wing was
+masked, "other"):
+
+| step | ghost area wing 1 / wing 2 | flagged "other" | foliage correlation with the Base / wing 1 / wing 2 |
+|---|---|---|---|
+| E0 | 1.55% / 15.37% | 0.270% | 1.000 / 0.140 / 0.547 |
+| E1a | 0.46% / 6.62% | 0.028% | 1.000 / 0.140 / 0.547 |
+
+**E1a reading.** The mask drops to under a third (the cloud rim, ridge and ray edges are
+no longer outlined) and the pixels that disagree with Lightroom by more than half a stop
+fall from 9.51% to 3.91% (more than a stop: 2.63% to 1.65%), with the foliage still the
+Base's (the correlations do not move: the bush that moved is still masked, as whole areas).
+Colour noise falls from 0.311 / 0.313 to 0.261 / 0.275 stops because the ISO 100 frame
+now contributes where it used to be masked at edges. The cloud rim's green-yellow fringe
+(G/R above 0.8, 0.22%) did not move: it is not the ghost mask's (E1b and E2 are next).
+A feature narrower than five half-resolution pixels (ten full-resolution) is no longer
+a ghost; the foliage numbers are the check that this costs nothing visible on this set.
+
+**E1b reading.** On set 2 the rule changes nothing (the DNG is byte-identical to E1a's):
+after E1a no pixel is left where the Base is clipped and exactly one wing is masked. On five
+other Juniper Picnic 91 brackets (`_T1A5811`, `5815`, `5823`, `5831`, `5835`, each with and
+without the rule): four come out byte-identical, and `5835` changes 664 of 11.2 million
+half-resolution pixels (0.006%, a band along y 725-832) with the "Base value used" flag
+going from 0.0025% to 0.0001%. So the rule is correct, small, and costs nothing; it is kept.
+Outputs: `_pictures\hdr-wp4\e1b-sets\{with,without}`.
+
+**E2 reading.** The weight of a pixel falls to nothing as the brightest photosite within one
+pixel of it (the plane's 3x3, all colours) nears the clip (1 up to 0.80 of the range, 0 from
+0.96, a smoothstep between). The green-yellow fringe along the cloud rim by the sun, which
+neither the ghost mask nor E1b touched, goes from 0.22% of those 4,601 pixels above G/R 0.8
+to 0.04% (Lightroom 0.00%); the ISO 100 wing's implied gain against Lightroom's closes from
+-0.022 to -0.005 stops; nothing else in the table moves, and the cost is a 3x3 maximum per
+frame per pixel inside the merge (stage time 4.5 s to 4.7 s). Measured one change at a
+time: E1a, then E1b, then this, each on the build that had only the changes before it.
+
+**E3, measured, no engine change.** The harness now also prints the colour noise of each
+input frame over the same darkest blocks (a ratio of channels needs no gain), and an
+`engine id` at the top: FNV-1a of `src/hdr.rs` at build time, which `hdr_spike` also writes
+into `report.json` and `hdrstep`-style runs compare with the file on disk (a stale build
+shows as a different id; added after a stale binary gave E2 the numbers of E1).
+
+| in the 107 darkest 32x32 blocks, sigma of log2 R/G, B/G (stops) | |
+|---|---|
+| `_T1A5939` (the Base, 1/125) | 0.905 / 0.892 |
+| `_T1A5940` (ISO 100 wing) | 0.887 / 0.876 |
+| `_T1A5941` (1/13 s wing, the longest) | 0.275 / 0.285 |
+| **ours** | **0.261 / 0.275** |
+| Lightroom (lossy JPEG XL, distance 0.5) | 0.145 / 0.148 |
+
+The merge already is the best frame it was made from, a little better (0.261 against 0.275):
+the weights follow exposure time, which is the noise-optimal weighting, and the
+1/13 s frame carries the shadows. The other two frames are three times noisier there and
+cannot lower the figure. So "weight the low-noise frames in where the frames agree" is
+what it does; what separates it from Lightroom (a factor of 1.8) is something done to the
+colour after the merge (a denoise in Lightroom's merge, or its codec: its file is lossy and
+quantises colour harder than brightness; no lossless export exists to tell the two apart).
+A chroma-only smoothing in the merge would bake a processing step into the raw master and
+blur real colour edges on a mosaic; Develop's own noise reduction (Luminance / Color, docs/app.md, docs/architecture/pipeline.md)
+is the place, on the merged file like any other. **Recommendation: no change to the merge
+for E3; the gap is not a merge defect.** If JW wants it closed in the merge anyway, the
+cheap form is a chroma-only median on the demosaiced half-size view, which is a Develop
+feature, not a WP4 engine one.
+
+**The end-to-end check for E3 stays open until WP6** (Tech Lead's ruling on E3, relayed
+2026-09-13: not a merge defect, no chroma smoothing in the merge; a merged raw is a master and
+denoise is an edit). "Left to Develop's colour noise reduction" holds only once Develop can
+open the float DNG: today the GPU path reads a float raw as zeros (WP6). So the check that
+closes E3 is the merged DNG in Develop with colour NR at its default, exported, compared with
+Lightroom's export (JW, item 142: the export is the deliverable). Not done; waits for WP6.
+
+**E5 reading.** The file is written divided by the merge's ceiling (`hdr::ceiling`: the
+larger of the darkest frame at its clip, 8.0 here, and the data's own maximum, 9.41: a pixel
+clipped in every frame takes the darkest frame's raw value, which the sensor carries past the
+declared white; the first version used the scale alone and the read-back maximum was 1.18,
+caught by the check below) and carries `BaselineExposure` +3.234 (`log2` of it, in thousandths,
+tag 50730 as a signed rational). Lightroom's is +3.56 (the 3.29 stops its ceiling is above
+the Base's white, and 0.27 of its own). Checks: the read-back DNG's maximum is exactly 1.0,
+its white level 1, `BaselineExposure` read back from the file; and with the harness adding
+the exposure back (a reader that applies the tag), every figure above is the same as before
+the scaling, to the digit (clipped p50, noise, foliage, gains, disagreement, cloud rim). A
+reader that clips at the white level now loses nothing; one that ignores the tag shows the
+picture 3.2 stops dark, as it would Lightroom's. **Storylight's own readers do not apply
+`BaselineExposure` yet** (rawler 0.8 does not put it in `RawImage`; the CPU half-size path
+and the thumbnails of a merged DNG would be dark): that belongs to WP6 with the Develop path,
+and is the reason a merged DNG must not be offered to the library before it. Format (half
+float with lossless compression, or lossless JPEG XL) is WP6's measurement, unchanged:
+this file is still 179 MB uncompressed 32-bit float.
+
+### E6, hand-held alignment: measured on Estatoe Falls (2026-08-23, 11 brackets, #585)
+
+All ten three-frame brackets of `E:\Photography6\Estatoe Falls with Meadow Wardens`
+(`_T1A9023` to `_T1A9064`; `_T1A9018-21` is four frames and the bracket detector refuses it
+as one set) were merged with `hdr_spike` as it stood after E5, then again with the shift
+window raised. Per wing: the whole-frame shift in full-resolution pixels, and the share of
+bitmap pixels that still disagree at that shift (`xor`: at no shift to at the shift, the
+merge's own alignment score; 0.000-0.001 on every tripod set), and the share of compared
+pixels the ghost test then masks.
+
+| set (first frame) | wing 1 shift | xor no shift to shift | ghost | wing 2 shift | xor | ghost | what it is |
+|---|---|---|---|---|---|---|---|
+| 9034 | 0, 0 | 0.000 / 0.000 | 0.2% | 0, 0 | 0.000 / 0.000 | 0.1% | still (Lightroom's merge exists: 0.19% of pixels differ by more than half a stop, section 9's harness) |
+| 9030 | 2, 0 | 0.005 to 0.001 | 0.7% | 6, 0 | 0.038 to 0.006 | 1.8% | hand-held, translation fixes it |
+| 9042 | -4, -20 | 0.062 to 0.005 | 0.7% | -10, -56 | 0.100 to 0.016 | 16.4% | hand-held, translation fixes it; water |
+| 9050 | 10, 34 | 0.040 to 0.006 | 6.3% | 8, 22 | 0.029 to 0.007 | 9.1% | hand-held, translation fixes it |
+| 9054 | 2, **-78** (was -64, capped) | 0.014 to 0.003 | 24.6% | 42, **-88** (was -64) | 0.050 to 0.016 (was 0.022 at the cap) | 24.9% | hand-held, **capped before**; blur at the left of the frame |
+| 9023 | **-90** (was -64, capped) | 0.091 to 0.081 | 23.6% | 0, 0 | 0.064 to 0.064 | 26.1% | camera moving during the exposure (blurred sides) |
+| 9038 | -126, -50 (was -64) | 0.188 to 0.173 | 46.3% | -124, -34 | 0.127 to 0.117 | 35.5% | **intentional camera movement**: every frame a different smear; not a bracket to merge |
+| 9046 | 0, 10 | 0.056 to 0.053 | 15.7% | 0, 8 | 0.053 to 0.047 | 19.9% | hand-held, sharp; the shift does not help: foreground and water |
+| 9058 | 0, -2 | 0.018 to 0.017 | 1.0% | 0, -2 | 0.031 to 0.030 | 9.6% | hand-held, big rock close to the lens |
+| 9062 | -4, -2 | 0.034 to 0.021 | 0.6% | -4, -4 | 0.050 to 0.030 | 2.4% | hand-held, big rock close to the lens |
+
+**What the numbers say.** (1) One shift of the whole frame is enough where the scene is far
+away: sets 9030, 9042 and 9050 fall to 0.001-0.016 after it, 4 to 56 px of shift, no rotation
+visible in the score. (2) **The window was too small**: 9054, 9023 and 9038 asked for 78, 88,
+90, 124 and 126 pixels and were clamped to 64 (`capped`), and 9054's second wing reads
+0.022 at the cap and 0.016 free. The window is now 64 half-resolution pixels (128 at full
+resolution; the pyramid reaches 63); the change is the constant `MAX_SHIFT_HALF` and a test
+(a 50 px shift on a 1024 px noise image: found, not clamped; red at 32). (3) What is left,
+0.017-0.05 on 9046, 9058 and 9062 (hand-held, a big rock or the stream in the near
+foreground), is either parallax or rotation that a single shift cannot take out, or the
+scene moving (water, leaves); the numbers cannot tell which. A block-by-block residual
+search was tried on top (each 128 px block aligned on its own with `align_luma`) and does not
+separate them: on the tripod set it reports the same 2 px median residual, the bitmaps of
+frames three stops apart disagree at that scale from noise, so it was not kept. (4) 9038 is
+not a merge case at all (the camera swept during all three frames), and 9023, whose sides are blurred the same way, is close to it.
+
+**Recommendation for E6, not a port yet.** Keep the one-shift alignment with the larger
+window: it is right for the far-scene hand-held sets and the cost is a constant. Whether
+LightCraft's feature fit, per-block refinement and one resample would take the remaining
+0.02-0.05 down needs a reference we do not have for a hand-held set: Lightroom's merge of
+`_T1A9042` and of `_T1A9058` (hand-held, the first with water, the second with a rock
+close to the lens; both Auto Align on, Deghost default, saved next to the originals) would
+give the harness the same comparison section 9 makes on a tripod set (the ghost areas and the
+foreground detail against what JW actually gets). Until then the numbers do not show a
+residual misalignment that the ghost test does not already contain (its masks, 0.6-25%,
+send those pixels to the Base). Ask JW for those two merges (through the Code Reviewer).
+Memory: the merge stays on the Bayer plane (3 frames of 45 MP, 4.6 s of merge stages here),
+unlike LightCraft's after-demosaic ~4 GB.
+
+## 11. WP4 4c, the segmentation measured first (#588; probe: `crates/pipeline/examples/hdr_seg.rs`)
+
+Question: can the Eligibility tab's mosaic (hdr-merge-plan.md 4c: one segmentation shared by all
+exposures, tiles grouped into 5-20 regions by equal eligibility) be made from a superpixel
+segmentation, at what cost, and is it stable enough to keep? The probe runs the engine on a
+bracket, takes the merged picture at a working size of about 1/16 of the frame (512 x 341 for a
+45 MP raw; a working pixel is 8 half-resolution pixels), segments it with SLIC superpixels on
+(log luminance, log R/G, log B/G, position), gives every tile an eligibility per exposure (usable
+where under 20% of it is clipped, under 20% crushed and, for a wing, under 25% moved by the engine's ghost
+mask; these three numbers are the probe's own picks), groups touching tiles of equal eligibility into
+regions and absorbs regions under 0.25% of the picture into the neighbour they share the longest border
+with. Edge recall is the share of the picture's strongest edges (top 6% of gradient) that lie within one
+working pixel of a tile border, against a plain grid of the same number of tiles.
+
+| set (frames) | tiles | edge recall: tiles / grid | distinct eligibility patterns | regions raw to absorbed | regions over 1% | largest region |
+|---|---|---|---|---|---|---|
+| Sunrise Jul 30 set 2 (tripod, sun, foliage) | 1176 | 0.60 / 0.53 | 7 | 36 to 16 | 8 | 41% |
+| Estatoe 9034 (still) | 1177 | 0.76 / 0.53 | 5 | 26 to 6 | 1 | 98% |
+| Estatoe 9042 (water, hand-held) | 1178 | 0.74 / 0.53 | 6 | 67 to 19 | 9 | 66% |
+| Estatoe 9046 (water, foreground) | 1177 | 0.73 / 0.53 | 6 | 103 to 26 | 13 | 35% |
+| Estatoe 9058 (rock close to the lens) | 1176 | 0.72 / 0.54 | 5 | 54 to 15 | 7 | 68% |
+
+(compactness 3 for all five rows.) **Compactness matters more than the tile count**: on set 2 and 9046, at
+about 1200 tiles, compactness 0.5 / 1 / 3 gives edge recall 0.81 / 0.77 / 0.60 (set 2) and 0.80 / 0.85 / 0.73
+(9046); at 600 tiles 0.70 / 0.66 / 0.50 and 0.68 / 0.75 / 0.63; at 2400 tiles 0.92 / 0.89 / 0.76 and 0.92 / 0.95 / 0.87,
+against a grid at 0.40 / 0.53 / 0.71 for those counts: tiles follow the picture's edges clearly better than a grid
+(about +0.25 at 1200 tiles with compactness 1) but not perfectly. Regions after absorbing stay at 13-29
+whatever the tile count (more tiles make more raw regions, which absorbing folds back), so the plan's
+5-20 on a typical frame holds with an absorbing threshold of 0.25-1% of the picture; the hand-held brackets
+with water and a near foreground (9046) are the top of the range. Time, in seconds, at the working size:
+the working picture 0.1, the segmentation 0.02-0.2 (4.6 s in the one case of compactness 0.5 with 600 tiles
+and a busy picture, from the probe's naive small-piece absorption, which scans the picture once per
+piece; a union-find with border counts would not), eligibility and regions 0.08; for scale the merge
+itself (load 1.8 + engine 2.7 on this machine) is the cost, and the segmentation is under a tenth of it.
+Pictures: `_pictures\hdr-wp4\seg\<set>	iles-and-regions.png`.
+
+**What this does not settle** (to decide before the UI): the three eligibility thresholds and the reasons
+shown to the user ("Bright: 12% clipped" needs the per-tile numbers kept); whether the Draft re-render
+(weights times the user's overrides) is under 300 ms at 1/4 resolution (not measured; the engine's
+weighting and merge stage takes 0.2-0.5 s at full size, so 1/16 of the pixels should be tens of
+milliseconds, but it has to be measured on the real code path); and the persisted mosaic (tile
+ids, regions, algorithm version, shifts, source identities).
+
+### 11.1 With the Tech Lead's rulings, the Draft measured, the persisted mosaic defined (2026-09-13)
+
+Rulings applied to the probe: SLIC at about 1200 tiles, compactness 1; pieces under 0.5% of the picture
+absorbed by union-find with border counts (nothing rescanned); the three eligibility thresholds are the
+named constants `CLIPPED_MAX` 0.20, `CRUSHED_MAX` 0.20 and `MOVED_MAX` 0.25 side by side (starting values,
+tunable), and the per-tile, per-exposure percentages are kept (the reasons shown to the user are made from them).
+
+| set | tiles | edge recall (grid ~0.53) | regions | over 1% | largest regions | segmentation | **Draft render, 1/4 size** |
+|---|---|---|---|---|---|---|---|
+| Sunrise Jul 30 set 2 | 1174 | 0.77 | 11 | 8 | 41 / 30 / 17% | 0.02 s + 0.07 s | **25 ms** |
+| Estatoe 9034 (still) | 1233 | 0.87 | 1 | 1 | 100% | 0.03 s + 0.08 s | **25 ms** |
+| Estatoe 9042 (water, hand-held) | 1229 | 0.87 | 10 | 7 | 68 / 9 / 7% | 0.03 s + 0.07 s | **25 ms** |
+| Estatoe 9046 (water, foreground) | 1205 | 0.86 | 17 | 10 | 40 / 28 / 10% | 0.03 s + 0.07 s | **25 ms** |
+| Estatoe 9058 (rock close to the lens) | 1207 | 0.87 | 11 | 6 | 67 / 19 / 6% | 0.03 s + 0.07 s | **25 ms** |
+
+The union-find absorption takes the segmentation's slow case (4.6 s) to 0.03 s; regions land at 1-17 (the
+still bracket is one region, as it should be: nothing in it is a problem), against the plan's 5-20 for a
+typical frame. **The Draft re-render is 22-28 ms per edit against the 300 ms target**, at 2048 x 1366 (1/4 of an
+8192-wide frame), on the code the probe has for it: the exposures binned once to RGB at that size (one-off 0.06-0.11 s,
+read where the engine's alignment puts them: without the alignment shifts a hand-held bracket shows
+doubled edges, which the first version of the probe did, and the render below is made with them), then per
+edit the engine's weights (the hat on each exposure's own value, by exposure time, zero where unusable, scaled by
+(1 - moved)) times the user's choice per region (Exclude: zero; Include: at least 15% of the weight there, D3's
+floor; Auto: unchanged), summed and tone-mapped, across all cores. An edit that changes one region's choice for
+one exposure re-renders the whole Draft: 10x under the target before any caching. What it leaves out and the
+real path must add: the alignment's sub-pixel handling (whole-pixel shifts here), the engine's neighbour rule
+(E2) on binned data, and the display transform of the real preview.
+
+**The persisted mosaic** (Tech Lead's review, 2026-09-13: it lives in the catalog; undo, reopen and the Draft need it, and it is
+never re-made silently). One catalog row per merge, beside the merge's recipe and history entry, so undo, relink, backup and
+delete cover it; a catalog table means a schema number, claimed when it is built and coordinated with #590's v16. The JSON below
+is the row's text column and the label map is its blob (about 350 KB); if a file is ever needed it goes under the app's data
+folder keyed by the merge's uuid, never next to the photos. (The 4b recipe, still loose `hdr-recipes\<entry id>.json` files in
+local data, moves into the same row when the table is built: the request, the file it made, the Problems picture's shares.)
+
+```text
+merge:     <merge uuid>                                          // the row's key; the history entry names it
+version:   { "algorithm": "slic-1", "engine": <hdr::ENGINE_ID>, "constants": { clipped_max, crushed_max, moved_max,
+             min_region, tiles, compact }, "format": 1 }
+sources:   [ { "photo": <the photo's catalog uuid>, "size", "mtime", "ev", "role" } ]   // identity: the uuid, with size and
+                                                                 // mtime as the content check; never the path (relinks and
+                                                                 // moves change paths); listed in the order of every list below
+alignment: [ { "kind": "shift", "half_px": [dx, dy] } ]          // per source, a tagged value (a later alignment kind adds
+                                                                 // its own `kind`, e.g. a homography, without a new format)
+working:   { "w", "h", "half_px_per_pixel": 8 }                  // the label map's size and what a pixel of it is
+tiles:     N, label map (the blob): tile id per working pixel, u16 little-endian (about 350 KB at 512 x 341)
+tile_stats: per tile, per source: { clipped, crushed, moved } as shares 0..1 (u8 percent is enough); `usable`
+            is derived from them and the constants, never stored, so a changed constant needs no re-segmentation
+regions:   [ { "id", "tiles": [tile ids], "parent": null | region id, "choice": [ "auto"|"include"|"exclude" per source ] } ]
+next_region_id
+```
+
+Rules: tile ids are the segmentation's output and stay as they are for the mosaic's life; region ids are never
+reused (Refine gives its children new ids and records the `parent`; Recombine of siblings removes them and
+restores the parent); the choices are stored by region id and the regions by tile ids, so they survive the
+preview-to-full-resolution scale (a full-size pixel finds its tile through the label map, nearest). Opening a merge
+whose sources, alignment, engine id or algorithm version differ from the stored mosaic's does not use it: the
+screen says the mosaic is out of date and offers to make a new one (the choices are then re-asked, not guessed).
+Every edit (a choice, a Refine, a Recombine) is a library history entry on the mosaic like any other; its command ids
+(working id `hdr.region.set`) are named together with JW's item 157 (the verb `cancel`, `task.cancel`, `hdr.merge.run`, the merge
+id): the working ids stay until then. A merge's undo removes its mosaic row with its file (the row is deleted in the same step).
+

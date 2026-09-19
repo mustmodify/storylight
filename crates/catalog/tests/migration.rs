@@ -253,6 +253,40 @@ fn accessors_round_trip() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// #383: an edit read from a sidecar is stored under the canonical (lowercased) key,
+/// like every other path key. A keep-case row is invisible to `collection_relink`,
+/// which matches the lowercased prefix byte for byte, so the seeded edit stayed
+/// behind under the dead path.
+#[test]
+fn seeded_edits_are_stored_under_the_canonical_key() {
+    let dir = scratch_dir("seed-key");
+    let cat = open_migrated(&dir);
+    let shoot = dir.join("Shoot Mixed");
+    std::fs::create_dir_all(&shoot).unwrap();
+    let media = shoot.join("IMG_0100.CR3");
+    std::fs::write(&media, b"raw bytes").unwrap();
+    storylight_catalog::xmp::write_sidecar(
+        &media,
+        &storylight_catalog::xmp::SidecarState {
+            flag: 0,
+            label: None,
+            params_json: Some(r#"{"exposure":1.25}"#.into()),
+            params_version: 1,
+        },
+    )
+    .unwrap();
+    let (_, edits) = cat.seed_dir_from_sidecars(&shoot).unwrap().counts();
+    assert_eq!(edits, 1);
+
+    // The column as stored, not through develop_get (which canonicalises its argument).
+    let raw = rusqlite::Connection::open(dir.join("catalog.slcat")).unwrap();
+    let stored: String = raw
+        .query_row("SELECT path FROM develop_edits WHERE params LIKE '%1.25%'", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(stored, storylight_catalog::canon(&media.to_string_lossy()), "the stored key is the canonical one");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn seeds_from_sidecars_unless_db_is_fresher() {
     let dir = scratch_dir("seed");
@@ -274,7 +308,7 @@ fn seeds_from_sidecars_unless_db_is_fresher() {
     )
     .unwrap();
 
-    let (flags, edits) = cat.seed_dir_from_sidecars(&shoot).unwrap();
+    let (flags, edits) = cat.seed_dir_from_sidecars(&shoot).unwrap().counts();
     assert_eq!((flags, edits), (1, 1));
     let flags = cat.flags_under(&shoot.to_string_lossy()).unwrap();
     assert_eq!(flags.values().next(), Some(&-1));
@@ -292,7 +326,7 @@ fn seeds_from_sidecars_unless_db_is_fresher() {
     // The DB row is now fresher than the sidecar file: re-seeding must not
     // clobber a newer in-app change.
     cat.set_flag(&media.to_string_lossy(), 1, storylight_catalog::Actor::User, storylight_catalog::SeqId::next()).unwrap();
-    let (flags2, edits2) = cat.seed_dir_from_sidecars(&shoot).unwrap();
+    let (flags2, edits2) = cat.seed_dir_from_sidecars(&shoot).unwrap().counts();
     assert_eq!((flags2, edits2), (0, 0));
     let flags = cat.flags_under(&shoot.to_string_lossy()).unwrap();
     assert_eq!(flags.values().next(), Some(&1), "in-app flag survives re-seed");

@@ -71,6 +71,22 @@ fn half_cam_rgb(path: &Path) -> Result<(Plane, rawler::RawImage)> {
     Ok((Plane { w: w as usize, h: h as usize, rgb }, raw))
 }
 
+/// The file's `BaselineExposure` (DNG tag 50730, stops; 0 without the tag): what a reader
+/// adds to the samples to show the picture at its intended brightness.
+fn baseline_exposure(path: &Path) -> Result<f64> {
+    let mut f = File::open(path)?; // read-only
+    let mut h = [0u8; 8];
+    f.read_exact(&mut h)?;
+    if &h[0..2] != b"II" || rd16(&h[2..]) != 42 {
+        bail!("not a little-endian TIFF");
+    }
+    let ifd0 = read_ifd(&mut f, rd32(&h[4..]) as u64)?;
+    Ok(match ifd0.iter().position(|e| e.tag == 50730) {
+        Some(i) => rationals(&mut f, &ifd0[i])?.first().copied().unwrap_or(0.0),
+        None => 0.0,
+    })
+}
+
 // ------------------------------------------------------- Lightroom's JPEG XL DNG
 
 fn rd16(b: &[u8]) -> u16 {
@@ -328,12 +344,21 @@ fn main() -> Result<()> {
     let report = |s: String| {
         println!("{s}");
     };
+    // Which engine source this was built against, so a stale build shows (#588).
+    report(format!("engine id (src/hdr.rs at build time): {:016x}", storylight_pipeline::hdr::ENGINE_ID));
 
     // ---- inputs
     let t0 = std::time::Instant::now();
-    let (o, ours_raw) = half_cam_rgb(&ours)?;
+    let (mut o, ours_raw) = half_cam_rgb(&ours)?;
+    // A reader applies BaselineExposure (E5, #588: the file is scaled to the merge's ceiling);
+    // this puts ours back in the Base's units, where its white is 1, as every figure below assumes.
+    let ours_exposure = baseline_exposure(&ours)?;
+    if ours_exposure != 0.0 {
+        let k = 2f64.powf(ours_exposure) as f32;
+        o.rgb.iter_mut().for_each(|v| *v *= k);
+    }
     report(format!(
-        "ours: {}  {}x{} half-res from a {}x{} float CFA, white {:?}, black {:?}",
+        "ours: {} BaselineExposure {ours_exposure:+.3}  {}x{} half-res from a {}x{} float CFA, white {:?}, black {:?}",
         ours.file_name().unwrap().to_string_lossy(),
         o.w,
         o.h,
@@ -565,6 +590,14 @@ fn main() -> Result<()> {
             "   colour noise (sigma of log2 R/G, log2 B/G, in stops): ours {:.3} / {:.3}, Lightroom {:.3} / {:.3}",
             mo_c.0, mo_c.1, ml_c.0, ml_c.1
         ));
+        // E3 (#588): the same spread in each input frame over the same blocks (a ratio of
+        // channels needs no gain), so the merge's colour noise can be read against the
+        // best frame it was made from.
+        for (n, f, _) in &inputs {
+            let c: Vec<(f64, f64)> = blocks.iter().take(take).map(|&(_, bx, by)| chroma(f, [1.0; 3], (bx, by))).collect();
+            let m = medc(&c);
+            report(format!("   colour noise of the input {n}: {:.3} / {:.3}", m.0, m.1));
+        }
     }
 
     // ---- 4b. sharpness where the foliage moves: mean relative gradient of G over

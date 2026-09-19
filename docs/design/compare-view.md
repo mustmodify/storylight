@@ -1,6 +1,6 @@
 # Winnow: choosing the best frames of a stack side by side
 
-**Status: DRAFT, NOT READY TO BUILD (JW items 126 and 127 open).** v0.9 (2026-09-12; answered: all frames side by side (124), pages of 8 and a second pass over the picks, a toggle remembered per stack (125), the name **Winnow** with `/winnow` and `/survey` as an alias (128); open: 126 pass 2, 127 the key; stacks are near-duplicates, JW, so the matching point is a small registration), planner. JW's
+**Status: slice 1 built (ui/winnow.js, 2026-09-13: pages, layout, the W toggle, pass 2, remembered per stack); slice 2 (press-and-hold zoom, `preview://`) and the palette command are not.** Ready to build. v1.1 (2026-09-13: 127 answered, the key is W; 126 answered, pass 2 un-picks; 2026-09-12; answered: all frames side by side (124), pages of 8 and a second pass over the picks, a toggle remembered per stack (125), the name **Winnow** with `/winnow` and `/survey` as an alias (128); stacks are near-duplicates, JW, so the matching point is a small registration), planner. JW's
 requirement, open questions in §6 (asked one at a time). Not ready to build
 until they are answered.
 
@@ -59,9 +59,10 @@ never a second command. "Winnow" is unused anywhere in the repo (grep,
   the stack, or over the selected frames when two or more are selected. The
   registry id and the palette word follow commands-and-ops.md and
   command-palette.md (the word table maps `winnow` and `survey` to it);
-- a **key**, bound through KEYMAP and the registry like the others, so it
-  can be rebound in Settings. Recommendation **N** (Lightroom's key for its similar view);
-  free in KEYMAP today (`ui/library.js` ~:215). The key is JW's to confirm.
+- the key **W** (JW, item 127, 2026-09-13: "ok, let's start with W"; free in
+  KEYMAP, `ui/library.js` ~:215; plain W, not Ctrl+W, which most apps use to
+  close a window), bound through KEYMAP and the registry like the others, so
+  it can be rebound in Settings.
 The same toggle, key or Esc returns to the grid. **The toggle is remembered per stack**
 (JW, item 125: "toggle remembered locally", then "yes each stack remembers its
 setting. As with other local settings, that is forgotten after whatever time
@@ -107,15 +108,14 @@ ones, to get best-of-the-best."
   PageDown / PageUp and buttons move between pages; the arrow keys cross
   page edges.
 - **Pass 1** is ordinary flagging: P / X / U on each page.
-- **Pass 2** starts when the last page is done (a button "Compare the picks",
+- **Pass 2** starts when the last page is done (a button "Winnow the picks", a working label: "Compare" is taken by the HDR merge screen's Compare view, hdr-merge-plan.md 4b;
   and offered automatically when the user leaves the last page): the view
   shows only this stack's picks, paged the same way, so the best of each
   page meet. Repeat while there are more than 8 picks.
-- What marks "best of the best" in pass 2 is JW's call (§6); the plan's
-  recommendation is that pass 2 needs no new mark: un-picking (U) or
-  rejecting (X) a pick sends it back, and whatever is still picked at the
-  end is the result, the same flags Lightroom and the XMP sidecars already
-  carry.
+- **Pass 2 needs no new mark** (JW, item 126, 2026-09-13: "yes, option to
+  un-pick"): un-picking (U) or rejecting (X) a pick sends it back, and
+  whatever is still picked at the end is the result, the same flags
+  Lightroom and the XMP sidecars already carry.
 
 ### 3.3 Press and hold to zoom all
 
@@ -192,7 +192,7 @@ different orientation without a face shows the centre and the note.
 3. (settled by the planner, technical, not asked) Matching point:
    face-first when the held point is on a face, else the shift registration,
    as in §3.3.
-4. (127) Names: Winnow, `/winnow` and the `/survey` alias are settled (128).
-   Left: the
-   key (rec N), "page", the pass-2 button's label.
-5. (126) Pass 2: un-pick to send back, the survivors are the result (rec), or a separate mark such as a star rating? the mode's name ("Compare"?) and its key.
+4. (127, answered) The key is W. Winnow, `/winnow` and the `/survey` alias
+   are settled (128). "Page" and the pass-2 button's label "Winnow the picks"
+   are working words; JW can rename them when he sees them.
+5. (126, answered) Pass 2: un-pick or reject to send a pick back; the survivors are the result. No new mark.

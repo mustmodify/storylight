@@ -9,6 +9,7 @@ pub mod acr3_curve;
 pub mod base_tone;
 pub mod color;
 pub mod dcp;
+pub mod hdr;
 mod cancel;
 pub mod rawread;
 
@@ -1111,7 +1112,9 @@ pub struct HistogramData {
 }
 
 struct HistogramPass {
-    pipeline: wgpu::ComputePipeline,
+    /// Filled by the thread `new` starts: FXC takes seconds to compile the whole grading chain
+    /// (8 s in release, #598), which would otherwise hold up the first photo.
+    pipeline: std::sync::Arc<std::sync::OnceLock<wgpu::ComputePipeline>>,
     bind_layout: wgpu::BindGroupLayout,
     buckets_buf: wgpu::Buffer,
     staging_buf: wgpu::Buffer,
@@ -1119,18 +1122,6 @@ struct HistogramPass {
 
 impl HistogramPass {
     fn new(device: &wgpu::Device) -> Self {
-        // pipeline_common.wgsl declares bindings 0-2 (img, sampler, params);
-        // this adds binding 3, the atomic bucket array it writes into.
-        let source = format!(
-            "{}\n{}",
-            include_str!("shaders/pipeline_common.wgsl"),
-            include_str!("shaders/histogram.wgsl"),
-        );
-        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("histogram"),
-            source: wgpu::ShaderSource::Wgsl(source.into()),
-        });
-
         let bind_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("histogram-bind"),
             entries: &[
@@ -1173,20 +1164,17 @@ impl HistogramPass {
             ],
         });
 
-        let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("histogram-layout"),
-            bind_group_layouts: &[&bind_layout],
-            push_constant_ranges: &[],
-        });
-
-        let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-            label: Some("histogram-pipeline"),
-            layout: Some(&layout),
-            module: &shader,
-            entry_point: Some("histogram_cs"),
-            compilation_options: Default::default(),
-            cache: None,
-        });
+        // The compile runs on its own thread; `histogram()` says it is not ready until it lands.
+        let pipeline = std::sync::Arc::new(std::sync::OnceLock::new());
+        {
+            let (device, bind_layout, pipeline) = (device.clone(), bind_layout.clone(), pipeline.clone());
+            std::thread::Builder::new()
+                .name("histogram-pipeline".into())
+                .spawn(move || {
+                    let _ = pipeline.set(histogram_pipeline(&device, &bind_layout));
+                })
+                .expect("spawn the histogram pipeline thread");
+        }
 
         let bytes = (1024 * std::mem::size_of::<u32>()) as u64;
         let buckets_buf = device.create_buffer(&wgpu::BufferDescriptor {
@@ -1204,6 +1192,34 @@ impl HistogramPass {
 
         Self { pipeline, bind_layout, buckets_buf, staging_buf }
     }
+}
+
+/// The histogram's compute pipeline: `bind_layout` is `HistogramPass`'s.
+fn histogram_pipeline(device: &wgpu::Device, bind_layout: &wgpu::BindGroupLayout) -> wgpu::ComputePipeline {
+    // pipeline_common.wgsl declares bindings 0-2 (img, sampler, params);
+    // this adds binding 3, the atomic bucket array it writes into.
+    let source = format!(
+        "{}\n{}",
+        include_str!("shaders/pipeline_common.wgsl"),
+        include_str!("shaders/histogram.wgsl"),
+    );
+    let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some("histogram"),
+        source: wgpu::ShaderSource::Wgsl(source.into()),
+    });
+    let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: Some("histogram-layout"),
+        bind_group_layouts: &[bind_layout],
+        push_constant_ranges: &[],
+    });
+    device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+        label: Some("histogram-pipeline"),
+        layout: Some(&layout),
+        module: &shader,
+        entry_point: Some("histogram_cs"),
+        compilation_options: Default::default(),
+        cache: None,
+    })
 }
 
 /// How many mip levels to build for the working image (levels 0..8): enough
@@ -1993,17 +2009,12 @@ impl Viewport {
 
     /// Decode a raw file, upload the Bayer plane, and demosaic it on the GPU
     /// into the working image texture. Returns per-stage timings.
-    /// Load with the camera's own measured profile — the default.
+    /// Load with the default profile: the camera's Adobe Standard (with the default
+    /// look) when it is installed, else the camera's own measured matrix.
     pub fn load_image(&mut self, path: &Path) -> Result<LoadStats> {
         self.load_image_with(path, None)
     }
 
-    /// Load with a named profile. `None` means the camera's own; a name that
-    /// isn't installed falls back to it rather than failing the open, since a
-    /// missing profile should not stop someone looking at their photo.
-    ///
-    /// Also reports which profiles this camera has, so the UI can offer them
-    /// without a second decode.
     /// Decode a raw to a `DecodedRaw` — the CPU half of a load (rawler decode +
     /// orientation + colour-profile resolution), ~800 ms and no GPU. Takes no
     /// `&self`, so a worker can decode a frame *ahead* of the open and hand the
@@ -2252,7 +2263,14 @@ impl Viewport {
         })
     }
 
-    /// Decode a raw and load it — the ~800 ms decode then the fast GPU upload.
+    /// Decode a raw and load it — the ~800 ms decode then the fast GPU upload, with a
+    /// named profile. `None` means the default profile (see `load_image`);
+    /// `Some("Camera neutral")` is the camera's own measured matrix; a name that
+    /// isn't installed falls back to the default rather than failing the open, since
+    /// a missing profile should not stop someone looking at their photo.
+    ///
+    /// Also reports which profiles this camera has, so the UI can offer them
+    /// without a second decode.
     pub fn load_image_with(&mut self, path: &Path, profile: Option<&str>) -> Result<LoadStats> {
         let d = Self::decode_raw(path, profile, &CancelFlag::default(), true)?;
         self.load_decoded(&d)
@@ -2869,10 +2887,14 @@ impl Viewport {
     /// minus the vignette (position-dependent, not part of the tonal edit),
     /// and counting only the pixels inside the crop. Blocks on GPU readback,
     /// so callers should throttle this (it's not meant to run every
-    /// render-hot-path frame during a drag).
+    /// render-hot-path frame during a drag). Fails while the histogram shader is
+    /// still compiling after the viewport was created (a few seconds at most): ask again.
     pub fn histogram(&mut self) -> Result<HistogramData> {
         let Some(img) = &self.image else {
             return Ok(HistogramData { r: [0; 256], g: [0; 256], b: [0; 256], luma: [0; 256] });
+        };
+        let Some(pipeline) = self.histogram.pipeline.get() else {
+            return Err(anyhow!("the histogram shader is still compiling"));
         };
         let (w, h) = (img.width, img.height);
         // The composed orientation and the real display aspect, not the raw
@@ -2898,7 +2920,7 @@ impl Viewport {
                 label: Some("histogram"),
                 timestamp_writes: None,
             });
-            pass.set_pipeline(&self.histogram.pipeline);
+            pass.set_pipeline(pipeline);
             pass.set_bind_group(0, bg, &[]);
             pass.dispatch_workgroups(w.div_ceil(16), h.div_ceil(16), 1);
         }
@@ -2928,10 +2950,6 @@ impl Viewport {
     }
 }
 
-/// Quick half-resolution demosaic: each Bayer 2×2 quad becomes one linear RGB
-/// pixel (R, mean of the two Gs, B), black-level subtracted, white-balanced,
-/// normalized to [0,1]. Placeholder until the WGSL demosaic lands.
-/// Public so slcli can reuse it for contact-sheet thumbnails.
 /// EXIF orientation (1..8) read from the raw's metadata. The RawImage's own
 /// `orientation` field is unreliable (Normal on CR3), so go through the decoder.
 /// Only the tests read it this way now; `decode_raw` takes the orientation from
@@ -3112,6 +3130,10 @@ pub(crate) fn reconstruct_highlights(cam: [f32; 3], raw: [f32; 3]) -> [f32; 3] {
     out
 }
 
+/// Quick half-resolution demosaic: each Bayer 2×2 quad becomes one linear RGB
+/// pixel (R, mean of the two Gs, B), black-level subtracted, white-balanced,
+/// normalized to [0,1], through the camera's own matrix. The CPU path (slcli's
+/// contact-sheet thumbnails, the parity tests); the viewport demosaics on the GPU.
 pub fn demosaic_half(raw: &rawler::RawImage) -> Result<(Vec<f32>, u32, u32)> {
     demosaic_half_with(raw, &color::camera_neutral(raw))
 }

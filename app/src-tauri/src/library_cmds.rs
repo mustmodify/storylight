@@ -278,13 +278,17 @@ fn apply_stored(mut groupings: Vec<lib::Grouping>, path: &str, d: &Decoration) -
 /// a catalog rebuild) for files the catalog has no fresher row for. Quiet
 /// unless something was actually seeded. Used on open and after an import.
 pub(crate) fn seed_sidecars(cat: &storylight_catalog::Catalog, dir: &str) {
-    if let Ok((flags, edits)) = cat.seed_dir_from_sidecars(Path::new(dir)) {
+    if let Ok(seeded) = cat.seed_dir_from_sidecars(Path::new(dir)) {
+        let (flags, edits) = seeded.counts();
         if flags + edits > 0 {
             crate::applog::proc(&format!(
                 "seeded from sidecars: {flags} flag(s), {edits} edit(s) in {}",
                 crate::applog::base(dir)
             ));
         }
+        // The flags a sidecar changed are flag changes like any other: one fact for the whole
+        // seed, so the screens already showing those photos repaint. A Lightroom pick is the user's.
+        crate::mutations::flag::publish_changed(&seeded.flag_changes, &seeded.by, storylight_catalog::Actor::User);
     }
 }
 
@@ -1663,6 +1667,12 @@ pub fn library_dissolve_pile(
     library_scan(cat, path, params)
 }
 
+/// The name a folder is registered under: its last component, or the whole path for a drive
+/// root or a share root, which have none.
+fn registered_name(path: &str) -> String {
+    ing::pathkey::display_name(path)
+}
+
 /// Register an existing folder as a library collection.
 #[tauri::command(async)]
 pub fn library_add_collection(
@@ -1673,10 +1683,7 @@ pub fn library_add_collection(
     if !p.is_dir() {
         return Err(format!("Not a folder: {path}"));
     }
-    let name = p
-        .file_name()
-        .map(|s| s.to_string_lossy().into_owned())
-        .ok_or("Folder has no name")?;
+    let name = registered_name(&path);
     cat.0.collection_add(&path, &name, "registered").map_err(err)?;
     Ok(lib::describe_collection(&path, &name, None))
 }
@@ -1876,6 +1883,9 @@ fn move_to_new_collection(
             copied.push(n.clone());
             if n != *f {
                 sidecars.push((f.clone(), n));
+            } else {
+                // The new path starts with the caches the old one had (#315).
+                lib::carry_caches(&src.join(&n), &to);
             }
         }
     }
@@ -2430,6 +2440,23 @@ mod new_collection_tests {
         assert!(!dest_str.is_empty());
     }
 
+    /// #315: moving photos to a new collection took their thumbnails with the
+    /// old path; the new paths started cold and every tile was decoded again.
+    #[test]
+    fn the_move_carries_the_photos_thumbnails_to_the_new_paths() {
+        let (root, cat, src, dest) = setup("thumbs");
+        let _cache = storylight_ingest::localdata::redirect_local_data(root.0.join("cache"));
+        let key = |dir: &Path, f: &str| storylight_ingest::pathkey::from_path(&dir.join(f));
+        storylight_ingest::thumbnail_cache_put(&key(&src, "IMG_0001.CR3"), 320, b"one");
+        storylight_ingest::thumbnail_cache_put(&key(&src, "IMG_0002.CR3"), 320, b"two");
+        storylight_ingest::thumbnail_cache_put(&key(&src, "IMG_0003.CR3"), 320, b"three");
+        move_to_new_collection(&cat, &src, &dest, &two(), "Moved").unwrap();
+        let at = |f: &str| storylight_ingest::thumbnail_cache_try(&key(&dest, f), 320);
+        assert_eq!(at("IMG_0001.CR3").as_deref(), Some(&b"one"[..]), "the moved photo kept its thumbnail");
+        assert_eq!(at("IMG_0002.CR3").as_deref(), Some(&b"two"[..]));
+        assert!(at("IMG_0003.CR3").is_none(), "a photo that stayed has nothing at the new folder");
+    }
+
     #[test]
     fn a_failed_catalog_step_undoes_the_copies_and_leaves_the_source_whole() {
         let (_root, cat, src, dest) = setup("fails");
@@ -2661,6 +2688,78 @@ mod new_collection_tests {
 }
 
 #[cfg(test)]
+mod seed_fact_tests {
+    use super::*;
+    use std::sync::{Arc, Mutex};
+
+    /// XMP-22: the flags a sidecar seed changes are announced like any other flag change.
+    #[test]
+    fn seeding_sidecars_publishes_one_fact_for_the_flags_it_changed() {
+        let root = std::env::temp_dir().join(format!("sl-seed-fact-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let shoot = root.join("Shoot");
+        std::fs::create_dir_all(&shoot).unwrap();
+        let (cat, _) = storylight_catalog::Catalog::open_at(&root.join("t.slcat"), None, None).unwrap();
+        let mut keys = Vec::new();
+        for (i, flag) in [1i8, -1].into_iter().enumerate() {
+            let media = shoot.join(format!("IMG_00{i}.CR3"));
+            std::fs::write(&media, b"raw").unwrap();
+            storylight_catalog::xmp::write_sidecar(
+                &media,
+                &storylight_catalog::xmp::SidecarState { flag, label: None, params_json: None, params_version: 1 },
+            )
+            .unwrap();
+            keys.push(storylight_catalog::canon(&media.to_string_lossy()));
+        }
+
+        let seen: Arc<Mutex<Vec<serde_json::Value>>> = Arc::default();
+        let sink = seen.clone();
+        let _sub = storylight_bus::bus().subscribe(storylight_bus::Filter::exact("photo.flag.changed"), move |m| {
+            if m.payload["by"].as_str().is_some_and(|b| b.starts_with("sidecar-")) {
+                sink.lock().unwrap().push(m.payload.clone());
+            }
+        });
+        seed_sidecars(&cat, &shoot.to_string_lossy());
+
+        // The bus delivers off-thread: wait for this seed's fact.
+        let mine_now = || -> Vec<serde_json::Value> {
+            seen.lock()
+                .unwrap()
+                .iter()
+                .filter(|p| p["changes"].as_array().is_some_and(|c| c.iter().any(|c| keys.iter().any(|k| c["path"] == *k))))
+                .cloned()
+                .collect()
+        };
+        for _ in 0..150 {
+            if !mine_now().is_empty() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        let mine = mine_now();
+        assert_eq!(mine.len(), 1, "one fact for the whole seed: {mine:?}");
+        let fact = &mine[0];
+        assert_eq!(fact["actor"], "user");
+        let mut after: Vec<(String, i64)> = fact["changes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|c| keys.iter().any(|k| c["path"] == *k))
+            .map(|c| (c["path"].as_str().unwrap().to_string(), c["after"].as_i64().unwrap()))
+            .collect();
+        after.sort();
+        assert_eq!(after, vec![(keys[0].clone(), 1), (keys[1].clone(), -1)]);
+
+        // Seeding the same sidecars again changes nothing, so announces nothing.
+        let before = seen.lock().unwrap().len();
+        seed_sidecars(&cat, &shoot.to_string_lossy());
+        std::thread::sleep(std::time::Duration::from_millis(300)); // long enough for a fact to arrive, if one were sent
+        assert_eq!(seen.lock().unwrap().len(), before, "a second seed is not news");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+}
+
+#[cfg(test)]
 mod path_spelling_tests {
     use super::*;
 
@@ -2673,6 +2772,17 @@ mod path_spelling_tests {
         for sp in spellings {
             assert_eq!(pathkey_of(sp), first, "for {sp:?}");
         }
+    }
+
+    /// LIB-138: a drive root or a share root has no last component and used to be refused
+    /// ("Folder has no name").
+    #[test]
+    fn a_drive_root_or_share_root_is_registered_under_its_own_name() {
+        assert_eq!(registered_name(r"E:\Photos\Shoot"), "Shoot");
+        assert_eq!(registered_name(r"E:\"), "E:");
+        assert_eq!(registered_name("E:/"), "E:");
+        assert!(!registered_name(r"\server\photos").is_empty());
+        assert!(std::path::Path::new(r"E:\").file_name().is_none(), "why the old file_name() lookup refused it");
     }
 
     #[test]

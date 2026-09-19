@@ -116,6 +116,20 @@ HEAD under `.git/worktrees/<name>` and the branch in the main `.git`), so a comm
 re-stamps the next build. `+dirty` is as of the last run of that script, so an edit
 to another crate between builds is not seen until this crate rebuilds.
 
+### Old servers and the two-cold rule (#587)
+
+Every server ticks the queue, so a server older than a rule can break it: on 2026-09-13 a
+`lease-wait` run from a stale copy of the exe (`<worktree root>\_tools`, built before #556)
+admitted a second cold lease beside a holding one (08:31 and 08:37 that morning; the leases
+table showed 364/365 and 365/366 holding together). The same overlaps on 2026-09-12 16:19-04:00
+were sessions still running a pre-#556 exe. So the rule lives in the store too: the trigger
+`two_cold_never_hold_together` skips (`RAISE(IGNORE)`, no error) any update that would make a
+cold lease hold while another cold one does, so an old server simply promotes nothing and keeps
+working. Rules that need more than that (a new cap, a new state) still need the old servers
+gone: **run the tools only from the installed copy** (`%LOCALAPPDATA%\Storylightin\storylight-dev-mcp.exe`,
+never a `_tools` or `target\debug` copy) and restart sessions after an install; a session's
+server is the exe it started with, and the process list shows which ones predate the install.
+
 ### Hold caps (#578)
 
 A lease holds at most `max_hold_warm_min` (default 20) or `max_hold_cold_min` (40) minutes

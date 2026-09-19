@@ -8,6 +8,16 @@
 
 mod analysis;
 pub use analysis::Measured;
+
+/// The faces stored in a frame's analysis record, each as `[x1, y1, x2, y2]` fractions of
+/// the upright frame, largest first; `None` when the frame has no record or none with
+/// detections. Reads the record only: no decode, no waiting for a pass (Winnow's matching
+/// point, #579).
+pub fn stored_face_boxes(path: &std::path::Path) -> Option<Vec<[f32; 4]>> {
+    let m = analysis::stored(path)?;
+    let s = m.subjects?;
+    Some(s.faces.iter().map(|f| [f.rect.x1, f.rect.y1, f.rect.x2, f.rect.y2]).collect())
+}
 pub mod subjects;
 mod blown;
 pub use blown::{blown_probe, BlownArea};
@@ -333,6 +343,27 @@ fn record_file(dir: &Path, path: &str, mtime_secs: u64, size: u64) -> PathBuf {
     dir.join(format!("{}.sig", h.finalize().to_hex()))
 }
 
+/// `to` is `from` moved: give it the thumbnails, the analysis record and the
+/// signature `from` has cached, so a move out of a collection (#315) does not
+/// make the photos decode and measure all over again. Everything is keyed by
+/// path, mtime and size and a move keeps the last two; the old entries stay.
+pub fn carry_caches(from: &Path, to: &Path) {
+    storylight_ingest::thumbnail_cache_carry(from, to);
+    analysis::carry(from, to);
+    carry_signature_in(&sig_cache_dir(), from, to);
+}
+
+fn carry_signature_in(dir: &Path, from: &Path, to: &Path) {
+    let (Ok(old), Ok(new)) = (fs::metadata(from), fs::metadata(to)) else { return };
+    let secs = |m: &fs::Metadata| m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_secs());
+    let (Some(old_secs), Some(new_secs)) = (secs(&old), secs(&new)) else { return };
+    let spell = |p: &Path| storylight_ingest::pathkey::from_path(p);
+    analysis::link_or_copy(
+        &record_file(dir, &spell(from), old_secs, old.len()),
+        &record_file(dir, &spell(to), new_secs, new.len()),
+    );
+}
+
 fn encode_record(r: &CachedRecord, raw: bool) -> Vec<u8> {
     let mut out = Vec::with_capacity(RECORD_V2);
     out.extend_from_slice(&r.sig.dhash.to_le_bytes());
@@ -448,8 +479,9 @@ fn index_pool() -> &'static rayon::ThreadPool {
 /// workers finish their own queue before taking a new job, so a long chore on
 /// the shared pool would keep a just-opened collection on "Grouping 0/N"
 /// until the chore was nearly done. These threads run at the lowest OS
-/// priority, and each frame first waits while any grouping scan is running
-/// ([`wait_for_scans`]).
+/// priority, in background mode. (The app's chores run on the work queue, which holds a
+/// collection's jobs back while a scan of it runs; this pool serves the library's own
+/// passes, the examples' and the tests'.)
 fn chore_pool() -> &'static rayon::ThreadPool {
     use std::sync::OnceLock;
     static POOL: OnceLock<rayon::ThreadPool> = OnceLock::new();
@@ -530,25 +562,6 @@ fn raw_check_pool() -> &'static rayon::ThreadPool {
     })
 }
 
-/// How many grouping scans are running. The user is waiting for those piles,
-/// so the analysis chores pause between frames while this is above zero.
-static SCANS_RUNNING: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-
-struct ScanRunning;
-
-impl ScanRunning {
-    fn start() -> ScanRunning {
-        SCANS_RUNNING.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        ScanRunning
-    }
-}
-
-impl Drop for ScanRunning {
-    fn drop(&mut self) {
-        SCANS_RUNNING.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
-    }
-}
-
 /// What the app hands an analysis pass to run around each frame: `total` is
 /// called once with how many frames the pass will visit (the denominator, #223;
 /// the pass counts them itself, so the caller never walks the folder), `before`
@@ -594,46 +607,6 @@ fn media_count_under(dir: &str, skip: &std::collections::HashSet<String>) -> usi
 /// directory-walk order: what a pass on the work queue is given to queue.
 pub fn media_files_under(dir: &str, skip: &std::collections::HashSet<String>) -> Vec<PathBuf> {
     media_under(dir, skip)
-}
-
-/// Park a chore-pool worker while a grouping scan runs. Only ever called on
-/// [`chore_pool`] threads: parking an [`index_pool`] worker would hold up the
-/// very scan it waits for.
-fn wait_for_scans() {
-    while SCANS_RUNNING.load(std::sync::atomic::Ordering::SeqCst) > 0 {
-        std::thread::sleep(std::time::Duration::from_millis(50));
-    }
-}
-
-/// How many analysis chores (the post-import pass, the stats and quality
-/// passes) are running. The raw check ([`rawcheck`]) is the lowest of the
-/// chores and waits for these too.
-static CHORES_RUNNING: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-
-struct ChoreRunning;
-
-impl ChoreRunning {
-    fn start() -> ChoreRunning {
-        CHORES_RUNNING.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        ChoreRunning
-    }
-}
-
-impl Drop for ChoreRunning {
-    fn drop(&mut self) {
-        CHORES_RUNNING.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
-    }
-}
-
-/// Wait while a grouping scan or any other analysis chore runs: for the raw
-/// check, which yields to all of them. Called off the chore pool, between
-/// batches: a pool thread parked here would hold up the chore it waits for.
-fn wait_for_other_work() {
-    while SCANS_RUNNING.load(std::sync::atomic::Ordering::SeqCst) > 0
-        || CHORES_RUNNING.load(std::sync::atomic::Ordering::SeqCst) > 0
-    {
-        std::thread::sleep(std::time::Duration::from_millis(50));
-    }
 }
 
 /// Drop the calling thread to the lowest OS priority: what every chore thread
@@ -737,7 +710,6 @@ pub fn scan_collection_progress(
         progress,
         &ScanBuffer::default(),
         &std::collections::HashSet::new(),
-        &std::sync::atomic::AtomicBool::new(false),
     )
 }
 
@@ -750,14 +722,12 @@ pub fn scan_collection_into(
     progress: &std::sync::atomic::AtomicUsize,
     buf: &ScanBuffer,
     skip: &std::collections::HashSet<String>,
-    pause: &std::sync::atomic::AtomicBool,
 ) -> Result<Vec<Grouping>> {
     use std::sync::atomic::Ordering::Relaxed;
     let root = PathBuf::from(dir);
     if !root.is_dir() {
         anyhow::bail!("collection folder is missing: {dir}");
     }
-    let _running = ScanRunning::start();
 
     // Incremental cluster: skip images grouping has already handled (`skip`
     // holds lowercased filenames), so only the ungrouped ones are fingerprinted
@@ -770,13 +740,6 @@ pub fn scan_collection_into(
     // any nested decode work) to that pool instead of the global one.
     index_pool().install(|| {
         paths.par_iter().for_each(|p| {
-            // Cooperative pause: a user action (stacking mid-scan) sets this, and
-            // each worker parks here before its next decode — freeing the machine
-            // so the action is served at once. Continue-don't-cancel: the scan
-            // resumes exactly where it left off, so no decided stack is undone.
-            while pause.load(Relaxed) {
-                std::thread::sleep(std::time::Duration::from_millis(15));
-            }
             let Some(item) = fingerprint_one(p) else { return };
             progress.fetch_add(1, Relaxed);
             buf.push(item);
@@ -1534,11 +1497,9 @@ pub fn image_stats_under_with(
         return Vec::new();
     }
     let done = std::sync::atomic::AtomicUsize::new(0);
-    let _chore = ChoreRunning::start();
     chore_pool().install(|| {
         todo.par_iter()
             .filter_map(|p| {
-                wait_for_scans();
                 (hooks.before)();
                 let key = storylight_ingest::pathkey::key_from_path(p);
                 let want = analysis::Want { stats: true, blown: true, subjects: true, ..Default::default() };
@@ -1554,8 +1515,7 @@ pub fn image_stats_under_with(
 /// (thumbnail, sharpness, stats, rank inputs; #165), skipping frames already
 /// measured. Run right after an import, while the copied bytes are still in the
 /// OS file cache, so opening the collection afterwards finds everything stored.
-/// On the chore pool, pausing while any grouping scan runs. Returns how many
-/// frames it looked at.
+/// On the chore pool. Returns how many frames it looked at.
 pub fn analyse_folder(dir: &str) -> usize {
     analyse_folder_with(dir, &FrameHooks::NONE)
 }
@@ -1566,10 +1526,8 @@ pub fn analyse_folder_with(dir: &str, hooks: &FrameHooks) -> usize {
     (hooks.total)(paths.len());
     let want = analysis::Want { sharp: true, stats: true, blown: true, subjects: true };
     let done = std::sync::atomic::AtomicUsize::new(0);
-    let _chore = ChoreRunning::start();
     chore_pool().install(|| {
         paths.par_iter().for_each(|p| {
-            wait_for_scans();
             (hooks.before)();
             analysis::measure(p, want);
             (hooks.after)(done.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1);
@@ -2229,7 +2187,7 @@ pub type PileFrame = (String, Option<i64>);
 /// [`rubric::face::burst_at`]), so lowered lids held across the burst are a
 /// pose and a brief blink is penalised; a frame in no pile, or with no
 /// neighbours, is judged alone. Runs `hooks` around each frame measured. Runs
-/// on the chore pool, pausing while any grouping scan runs. The burst reads only
+/// on the chore pool. The burst reads only
 /// what the frames' records hold: no decode beyond the per-frame one.
 pub fn collection_quality_in_piles(
     dir: &str,
@@ -2241,12 +2199,10 @@ pub fn collection_quality_in_piles(
     (hooks.total)(paths.len());
     let done = std::sync::atomic::AtomicUsize::new(0);
 
-    let _chore = ChoreRunning::start();
     let measured: std::collections::BTreeMap<String, analysis::Measured> = chore_pool().install(|| {
         paths
             .par_iter()
             .filter_map(|p| {
-                wait_for_scans();
                 (hooks.before)();
                 let name = p.file_name()?.to_string_lossy().into_owned();
                 let m = quality_inputs(p, true);

@@ -46,7 +46,14 @@ pub fn write_atomic(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()>
     name.push(format!(".tmp.{}.{seq}", std::process::id()));
     let tmp = path.with_file_name(name);
 
-    if let Err(e) = std::fs::write(&tmp, bytes) {
+    // Flushed to disk before the rename: after a power cut the target is the old file or the
+    // whole new one, not a zero-filled file that replaced a sidecar of Lightroom's.
+    let written = std::fs::File::create(&tmp).and_then(|mut f| {
+        use std::io::Write;
+        f.write_all(bytes)?;
+        f.sync_all()
+    });
+    if let Err(e) = written {
         let _ = std::fs::remove_file(&tmp);
         return Err(e);
     }
@@ -592,21 +599,28 @@ pub fn preview_crop_jpeg(path: &str, cx: f32, cy: f32, size: u32) -> Result<(Vec
     let _quiet = PanicQuiet::new();
     let run = || -> Result<_> {
         let rgb = oriented_preview_rgb(&path)?;
-        let (w, h) = (rgb.width(), rgb.height());
-        // Not `clamp`: it panics when a tiny image is under the 64 px floor.
-        let side = size.max(64).min(w.min(h));
-        let left = ((cx.clamp(0.0, 1.0) * w as f32) as i64 - side as i64 / 2).clamp(0, (w - side) as i64) as u32;
-        let top = ((cy.clamp(0.0, 1.0) * h as f32) as i64 - side as i64 / 2).clamp(0, (h - side) as i64) as u32;
-        let crop = image::imageops::crop_imm(&rgb, left, top, side, side).to_image();
-        drop(rgb);
-        let mut out = Vec::new();
-        image::DynamicImage::ImageRgb8(crop).write_to(&mut std::io::Cursor::new(&mut out), image::ImageFormat::Jpeg)?;
-        Ok((out, (w, h), (left, top)))
+        crop_jpeg(&rgb, cx, cy, size)
     };
     match std::panic::catch_unwind(std::panic::AssertUnwindSafe(run)) {
         Ok(result) => result,
         Err(_) => anyhow::bail!("preview extract panicked (corrupt or unusual raw metadata)"),
     }
+}
+
+/// The 100% crop of an already decoded preview: a square of `size` px centred at
+/// (`cx`, `cy`) as fractions of the frame, clamped to stay inside it, as JPEG bytes,
+/// with the frame's size and the crop's top-left corner (what [`preview_crop_jpeg`]
+/// returns, from a preview a caller holds: Winnow's press-and-hold zoom, #579).
+pub fn crop_jpeg(rgb: &image::RgbImage, cx: f32, cy: f32, size: u32) -> Result<(Vec<u8>, (u32, u32), (u32, u32))> {
+    let (w, h) = (rgb.width(), rgb.height());
+    // Not `clamp`: it panics when a tiny image is under the 64 px floor.
+    let side = size.max(64).min(w.min(h));
+    let left = ((cx.clamp(0.0, 1.0) * w as f32) as i64 - side as i64 / 2).clamp(0, (w - side) as i64) as u32;
+    let top = ((cy.clamp(0.0, 1.0) * h as f32) as i64 - side as i64 / 2).clamp(0, (h - side) as i64) as u32;
+    let crop = image::imageops::crop_imm(rgb, left, top, side, side).to_image();
+    let mut out = Vec::new();
+    image::DynamicImage::ImageRgb8(crop).write_to(&mut std::io::Cursor::new(&mut out), image::ImageFormat::Jpeg)?;
+    Ok((out, (w, h), (left, top)))
 }
 
 /// The frame's embedded preview at full size (a CR3's is ~45 MP), upright, as
@@ -631,7 +645,10 @@ fn oriented_preview_rgb(path: &str) -> Result<image::RgbImage> {
         if !looks_like_raw(p) {
             anyhow::bail!("unrecognizable or corrupt raw header (refusing to decode {path})");
         }
-        rawler::analyze::extract_thumbnail_pixels(p, &Default::default())
+        // The preview, not the thumbnail: for a DNG the thumbnail call returns the IFD0
+        // reduced image (256 px wide), the preview call the SubIFD image (1024 px on
+        // Lightroom's DNGs). On a Canon CR3 both are the full camera JPEG (#344).
+        rawler::analyze::extract_preview_pixels(p, &Default::default())
             .map_err(|e| anyhow::anyhow!("preview failed: {e:?}"))?
             .into_rgb8()
     } else if IMG_EXTS.contains(&ext.as_str()) {
@@ -788,6 +805,35 @@ pub fn thumbnail_cached(path: &str, max_px: u32) -> Result<Vec<u8>> {
 pub fn thumbnail_cache_put(path: &str, max_px: u32, bytes: &[u8]) {
     if let Some(k) = thumb_cache_key(path, max_px) {
         store_thumb(&k, bytes);
+    }
+}
+
+/// The sizes the app asks thumbnails at (a key hashes the size, so they cannot
+/// be listed from the folder): the grid and analysis 320, Develop's info 200,
+/// the sheets 420, the Analysis view 1024, and the probes 256 and 640.
+const THUMB_SIZES: [u32; 6] = [200, 256, 320, 420, 640, 1024];
+
+/// `to` is `from` moved: give it the thumbnails `from` has (#315). A moved file
+/// keeps its mtime and size, so the one thing that changes in its cache key is
+/// its path. Each size `from` has cached is linked to `to`'s key (a copy where a
+/// link is not possible); `from`'s entries stay, and an entry `to` already has is
+/// left alone. A size with nothing cached, or a file that cannot be read, is
+/// skipped.
+pub fn thumbnail_cache_carry(from: &Path, to: &Path) {
+    let (from, to) = (from.to_string_lossy(), to.to_string_lossy());
+    let dir = thumb_cache_dir();
+    for px in THUMB_SIZES {
+        let (Some(old), Some(new)) = (thumb_cache_key(&from, px), thumb_cache_key(&to, px)) else {
+            // One of the two cannot be read; no size will be any different.
+            return;
+        };
+        let (old, new) = (dir.join(format!("{old}.jpg")), dir.join(format!("{new}.jpg")));
+        if old == new || new.exists() || !old.exists() {
+            continue;
+        }
+        if fs::hard_link(&old, &new).is_err() {
+            let _ = fs::copy(&old, &new);
+        }
     }
 }
 
@@ -3366,5 +3412,111 @@ mod stale_temp_tests {
         assert!(!old.exists(), "a dead run's old temp is swept");
         assert!(fresh.exists(), "a recent temp is left alone");
         fs::remove_dir_all(&dir).ok();
+    }
+}
+
+#[cfg(test)]
+mod cache_carry_tests {
+    use super::*;
+
+    /// A shoot folder holding `a.jpg` (its mtime well in the past, so the key
+    /// is not the copy's own timestamp by accident) and a folder to move it to.
+    fn shoot(tag: &str) -> (PathBuf, PathBuf, PathBuf) {
+        let root = std::env::temp_dir().join(format!("sl-thumbcarry-{tag}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("shoot")).unwrap();
+        fs::create_dir_all(root.join("moved")).unwrap();
+        let from = root.join("shoot").join("a.jpg");
+        fs::write(&from, vec![7u8; 3000]).unwrap();
+        fs::File::options()
+            .write(true)
+            .open(&from)
+            .unwrap()
+            .set_modified(SystemTime::now() - std::time::Duration::from_secs(40 * 86_400))
+            .unwrap();
+        (root.clone(), from, root.join("moved").join("a.jpg"))
+    }
+
+    fn s(p: &Path) -> String {
+        pathkey::from_path(p)
+    }
+
+    #[test]
+    fn a_moved_photo_keeps_the_thumbnails_it_had() {
+        let (root, from, to) = shoot("keeps");
+        let _cache = localdata::redirect_local_data(root.join("cache"));
+        thumbnail_cache_put(&s(&from), 320, b"grid");
+        thumbnail_cache_put(&s(&from), 1024, b"big");
+        copy_verified(&from, &to).unwrap();
+        assert!(thumbnail_cache_try(&s(&to), 320).is_none(), "a new path starts cold");
+        thumbnail_cache_carry(&from, &to);
+        assert_eq!(thumbnail_cache_try(&s(&to), 320).as_deref(), Some(&b"grid"[..]));
+        assert_eq!(thumbnail_cache_try(&s(&to), 1024).as_deref(), Some(&b"big"[..]));
+        assert!(thumbnail_cache_try(&s(&to), 200).is_none(), "a size that was never cached is not invented");
+        assert_eq!(thumbnail_cache_try(&s(&from), 320).as_deref(), Some(&b"grid"[..]), "the old entry stays");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_carry_leaves_an_entry_the_new_path_already_has() {
+        let (root, from, to) = shoot("leaves");
+        let _cache = localdata::redirect_local_data(root.join("cache"));
+        thumbnail_cache_put(&s(&from), 320, b"old");
+        copy_verified(&from, &to).unwrap();
+        thumbnail_cache_put(&s(&to), 320, b"fresh");
+        thumbnail_cache_carry(&from, &to);
+        assert_eq!(thumbnail_cache_try(&s(&to), 320).as_deref(), Some(&b"fresh"[..]));
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_carry_with_nothing_cached_or_a_missing_file_does_nothing() {
+        let (root, from, to) = shoot("nothing");
+        let _cache = localdata::redirect_local_data(root.join("cache"));
+        copy_verified(&from, &to).unwrap();
+        thumbnail_cache_carry(&from, &to);
+        assert!(thumbnail_cache_try(&s(&to), 320).is_none());
+        thumbnail_cache_carry(&root.join("shoot").join("gone.jpg"), &root.join("moved").join("gone.jpg"));
+        let _ = fs::remove_dir_all(&root);
+    }
+}
+
+#[cfg(test)]
+mod crop_tests {
+    use super::*;
+
+    /// #344: for a DNG the embedded image rawler calls its thumbnail is the IFD0 reduced
+    /// image (256 px wide), and the loupe, the mask trial and the instant preview cut their
+    /// "100% crop" from that. The preview is the SubIFD image (1024 px on Lightroom's DNGs,
+    /// 4x more). Needs a real DNG: set `STORYLIGHT_TEST_DNG` (SKIP without one).
+    #[test]
+    fn a_dngs_full_preview_is_its_preview_image_not_the_ifd0_thumbnail() {
+        let Some(dng) = std::env::var_os("STORYLIGHT_TEST_DNG") else {
+            eprintln!("skipping: STORYLIGHT_TEST_DNG not set");
+            return;
+        };
+        let rgb = preview_rgb_full(&dng.to_string_lossy()).expect("a DNG's preview");
+        assert!(rgb.width().max(rgb.height()) >= 1000, "the preview is {}x{}: the 256 px IFD0 thumbnail?", rgb.width(), rgb.height());
+    }
+
+    /// Winnow's zoom crops a preview it already holds (#579): the crop is a square of
+    /// the asked size centred where asked, kept inside the frame, and says where it is.
+    #[test]
+    fn a_crop_of_a_held_preview_is_centred_clamped_and_reports_its_corner() {
+        let rgb = image::RgbImage::from_fn(400, 300, |x, y| image::Rgb([(x % 256) as u8, (y % 256) as u8, 0]));
+        let (jpeg, dims, corner) = crop_jpeg(&rgb, 0.5, 0.5, 100).unwrap();
+        assert_eq!(dims, (400, 300));
+        assert_eq!(corner, (150, 100), "100 px centred on the middle");
+        let img = image::load_from_memory(&jpeg).unwrap();
+        assert_eq!((img.width(), img.height()), (100, 100));
+        // At an edge the square stays inside the frame.
+        let (_, _, corner) = crop_jpeg(&rgb, 0.0, 1.0, 100).unwrap();
+        assert_eq!(corner, (0, 200));
+        let (_, _, corner) = crop_jpeg(&rgb, 2.0, -1.0, 100).unwrap();
+        assert_eq!(corner, (300, 0), "a point outside the frame lands on its nearest edge");
+        // Larger than the frame, or under the 64 px floor: no panic.
+        let (jpeg, _, _) = crop_jpeg(&rgb, 0.5, 0.5, 5000).unwrap();
+        assert_eq!(image::load_from_memory(&jpeg).unwrap().height(), 300);
+        assert!(crop_jpeg(&rgb, 0.5, 0.5, 10).is_ok());
     }
 }

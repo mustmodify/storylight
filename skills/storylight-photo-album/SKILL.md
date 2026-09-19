@@ -30,7 +30,7 @@ describes every tool.
 Workflow:
 
 1. `collection_list` -> the `collection_id`.
-2. **Survey** without opening files: `sheet_get` with `collection_id` and a
+2. **Look over the shoot** without opening files: `sheet_get` with `collection_id` and a
    `stride` (every Nth frame) - or `sheet_list` then `sheet_get` per
    `stack_id` to see the shoot pile by pile. `frame_list` enumerates
    filenames, flags and tags cheaply; `flag:"pick"` shows what the user already
@@ -42,7 +42,7 @@ Workflow:
    chosen `filenames`). Don't flag frames in their catalog (`photo_flag_set`)
    unless they ask.
 5. **Render**: `frame_render` with the chosen `filenames`, `out_dir` = the
-   album's `images/` folder, `long_edge` 2048 (the default), and - after
+   album's `images/` folder as an ABSOLUTE path (a relative one is refused), `long_edge` 2048 (the default), and - after
    checking the spread with `frame_metrics_get` - a `min_score` so a soft
    frame cannot slip into the album unnoticed. **Read the histogram first:**
    the sharpness score is calibrated on detailed subjects, and fog, haze, sky

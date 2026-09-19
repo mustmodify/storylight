@@ -27,6 +27,8 @@ const DEV_PRIO_CHIPS = ["any", "critical", "high", "med", "low", "unset"];
 /// Show the tab in dev mode, hide it otherwise (and leave it if you are on it).
 function applyDevMode(on) {
   if (window.Bus && Bus.timing) Bus.timing.on = !!on;
+  devModeOn = !!on;
+  refreshWindowTitle(); // the build is part of the title in developer mode
   const tab = $("tab-dev");
   if (tab) tab.hidden = !on;
   if (!on && activeViewName() === "dev") showHome();

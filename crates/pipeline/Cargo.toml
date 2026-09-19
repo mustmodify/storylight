@@ -10,6 +10,8 @@ wgpu = "25"
 bytemuck = { version = "1", features = ["derive"] }
 pollster = "0.4"
 rawler = "0.8"
+# The HDR merge engine (src/hdr.rs) works its rows in parallel.
+rayon = "1"
 raw-window-handle = "0.6"
 # JPEG/PNG/TIFF decode for the non-raw develop path.
 image = "0.25"
@@ -29,7 +31,6 @@ features = ["Win32_Foundation", "Win32_System_Threading"]
 
 [dev-dependencies]
 half = { version = "2", features = ["bytemuck"] }
-rayon = "1"
 walkdir = "2"
 # The HDR merge spike (examples/hdr_spike.rs) takes roles and exposure from the
 # library's bracket detection and the header reader.
@@ -48,9 +49,4 @@ features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging", "Win32_System_Li
 # readers, the buffered and the unbuffered), which runs with the crate's tests.
 [[example]]
 name = "decode_stages"
-test = true
-
-# The HDR spike's pure steps (alignment, the hat weight, the ghost mask) have unit tests.
-[[example]]
-name = "hdr_spike"
 test = true

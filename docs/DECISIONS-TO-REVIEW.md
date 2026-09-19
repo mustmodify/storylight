@@ -76,7 +76,7 @@ This is a queue, not a log.
   matters", but it now looks up the event's card (a probe of every lettered
   drive, which can stall on a disconnected mapped drive), and the order of two
   relinks of one event is not a real concern: it is a deliberate dialog action.
-  Reverse: restore the entry in `app/src-tauri/src/sync_commands.rs` and move
+  Reverse: restore the entry in `app/src-tauri/src/window_thread_commands.rs` and move
   the card probe out of the command.
 
 - **A failed timestamp on a copy is ignored; a failed flush stays fatal**

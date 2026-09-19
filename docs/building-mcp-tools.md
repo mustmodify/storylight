@@ -98,8 +98,9 @@ don't collapse them (@docs/design/best-of-stack.md).
 | `storylight_library::sheet::{frames_from_paths, default_cols, render}` | a numbered contact sheet: `Sheet { jpeg, cols, rows, index, undecodable }` |
 
 **Writes.** A tool that changes the user's library is a different kind of
-thing from a read: it needs attribution (`Actor::Assistant`), a sequence id
-(`SeqId::or_new`, so writes can chain and be undone together), and must reach
+thing from a read: it needs attribution (`Actor::Assistant`), an origin id
+(`SeqId::or_new`; today it is only carried and echoed: it does not chain writes
+or group undo, each call is its own history step), and must reach
 the app's live state and the XMP drain. Copy `photo_flag_set` rather than
 calling a catalog write directly, and check @docs/design/task-system.md §5 and
 whatever the current mutation path is (the messaging work of 2026-08-23 moves

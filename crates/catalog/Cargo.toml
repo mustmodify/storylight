@@ -18,3 +18,7 @@ storylight-ingest = { path = "../ingest" }
 # Stable public ids (schema v4). Already in the lock file as a transitive
 # dependency, so this adds nothing to the build.
 uuid = { version = "1", features = ["v4"] }
+
+[dev-dependencies]
+# examples/bracket_sets.rs reads bracket sets out of a catalog copy (#585).
+storylight-library = { path = "../library" }

@@ -1,7 +1,7 @@
 //! `history.undo` and `history.redo` — step a history scope back or forward.
 //!
 //! JW's decisions (2026-08-23): one history for the library and one per image
-//! (Develop; not moved here yet); kept across restarts; Ctrl+Z undoes the last
+//! (Develop); kept across restarts; Ctrl+Z undoes the last
 //! entry whoever made it; no history panel yet, but reachable over MCP.
 //!
 //! A change is recorded as the [`Op`] that made it and the Op that reverses it
@@ -17,7 +17,8 @@
 //! never apply again, so it is dropped and reported rather than overwriting the
 //! newer change.
 //!
-//! Request payload: `{ "scope"?: "library", "actor"?: "user" | "assistant" }`.
+//! Request payload: `{ "scope"?: "library", "image"?: <photo path>, "actor"?: "user" | "assistant" }`;
+//! `image` names that photo's Develop history and wins over `scope`.
 //! Reply: `{ "status": "applied" | "nothing" | "conflict", "label", … }`.
 
 use serde_json::{json, Value};
@@ -28,7 +29,7 @@ use super::{develop, flag};
 
 pub const UNDO: &str = "history.undo";
 pub const REDO: &str = "history.redo";
-/// The library's history scope: flags and pile edits.
+/// The library's history scope: flags, piles (stacking, names, order) and covers.
 pub const LIBRARY: &str = "library";
 
 #[derive(Debug, PartialEq)]
@@ -54,7 +55,7 @@ fn scope_of(payload: &Value) -> String {
 pub fn handle(cat: &Catalog, msg: &Message, redo: bool) -> Result<Value, String> {
     let scope = scope_of(&msg.payload);
     let scope = scope.as_str();
-    let actor = flag::actor_of(&msg.payload);
+    let actor = super::actor_of(&msg.payload);
     let cause = if redo { "redo" } else { "undo" };
     match step(cat, scope, redo, actor).map_err(|e| e.to_string())? {
         Outcome::Nothing => Ok(json!({ "status": "nothing", "scope": scope })),
@@ -112,7 +113,7 @@ pub fn record(tx: &CatalogTx, e: &Entry, forward: &Op, inverse: &Op) -> anyhow::
         scope: e.scope.into(),
         msg_id: e.msg_id.into(),
         topic: e.topic.into(),
-        actor: flag::actor_name(e.actor),
+        actor: super::actor_name(e.actor),
         label: e.label.clone(),
         op: serde_json::to_string(forward)?,
         inverse: serde_json::to_string(inverse)?,
@@ -176,7 +177,14 @@ pub fn step(cat: &Catalog, scope: &str, redo: bool, actor: Actor) -> anyhow::Res
             Err(err) => {
                 return Err(match err.downcast::<Conflict>() {
                     Ok(c) => dropped(c.paths),
-                    Err(err) => err,
+                    // Any other failure (a collection that is not registered, an
+                    // op that no longer fits) is the same to the user: this step
+                    // cannot be undone. Drop it with the reason in the log, or it
+                    // stays on top and blocks every older step (#377).
+                    Err(err) => {
+                        crate::applog::warn("history", &format!("history entry {} ({}) cannot be applied: {err:#}; dropping it", e.id, e.label));
+                        dropped(to_apply.targets().into_iter().map(|(k, _)| k).collect())
+                    }
                 })
             }
         };
@@ -370,6 +378,34 @@ mod tests {
         assert_eq!(flag_of(&c, A), 0);
     }
 
+    /// #377: a step that fails to apply for any reason (here its collection is not
+    /// registered) is dropped like a stale one; it must not stay on top and block
+    /// every older step.
+    #[test]
+    fn a_step_that_errors_is_dropped_and_the_one_below_still_undoes() {
+        let c = cat("errors");
+        set(&c, "m1", &[A], 1);
+        c.transaction(|tx| {
+            tx.history_push(&storylight_catalog::NewHistory {
+                scope: LIBRARY.into(),
+                msg_id: "m2".into(),
+                topic: pile::TOPIC.into(),
+                actor: "user".into(),
+                label: "Pile edit".into(),
+                op: r#"{"op":"set_piles","collection":"C:/nowhere","piles":[],"remove":[],"ungroup":[]}"#.into(),
+                inverse: r#"{"op":"set_piles","collection":"C:/nowhere","piles":[],"remove":[],"ungroup":[]}"#.into(),
+                prev: "[]".into(),
+            })?;
+            Ok(())
+        })
+        .unwrap();
+        let out = step(&c, LIBRARY, false, Actor::User).expect("an erroring step is an outcome, not an Err");
+        assert!(matches!(out, Outcome::Conflict { .. }), "{out:?}");
+        let out = step(&c, LIBRARY, false, Actor::User).unwrap();
+        assert!(matches!(out, Outcome::Applied { .. }), "the older step is not blocked: {out:?}");
+        assert_eq!(flag_of(&c, A), 0);
+    }
+
     #[test]
     fn undo_then_redo_round_trips() {
         let c = cat("roundtrip");
@@ -460,7 +496,7 @@ mod tests {
     /// A stack made from the partial results of a first scan takes photos
     /// grouping hasn't handled. Undoing it returns them to that state (no
     /// entry), not to loose, so the next scan still groups them; redo stacks
-    /// them again (review of the v14 entries tree).
+    /// them again.
     #[test]
     fn undoing_a_mid_scan_stack_leaves_its_photos_for_the_scan() {
         let c = cat("pile-midscan");
@@ -499,9 +535,9 @@ mod tests {
         assert_eq!(positions(), placed);
     }
 
-    /// After a reorder, what the user does in place stays in place (review of
-    /// 47e99c8 #2): a dissolved pile's photos take its position, and a pile
-    /// stacked from loose photos takes theirs, rather than going to the end.
+    /// After a reorder, what the user does in place stays in place: a dissolved pile's
+    /// photos take its position, and a pile stacked from loose photos takes theirs,
+    /// rather than going to the end.
     #[test]
     fn edits_after_a_reorder_stay_where_they_happen() {
         use storylight_catalog::Element;

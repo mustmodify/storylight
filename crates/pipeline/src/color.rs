@@ -20,8 +20,8 @@
 //! - **Taste** — the opinion on top. Adobe's Landscape pushes greens and blues,
 //!   Portrait softens skin. Same correction underneath, different flavour.
 //!
-//! This module implements the correction half only. Taste layers (ours) and
-//! reading Adobe's DCP files are TODO #123.
+//! This module implements the correction half only. Adobe's DCP files are read in
+//! `dcp.rs`, and the taste layer we apply by default is `base_tone.rs`.
 //!
 //! ## Two traps, both hit on the first attempt
 //!
@@ -45,8 +45,8 @@ use rawler::imgop::matrix::{multiply, normalize, pseudo_inverse};
 use rawler::imgop::xyz::{Illuminant, SRGB_TO_XYZ_D65};
 use rawler::RawImage;
 
-/// The name of the default profile: the camera's own measured characterisation
-/// with no taste on top. A constant because the UI, the loader and the stored
+/// The name of the camera's own measured profile: its characterisation with no taste
+/// on top (not the default: that is Adobe Standard when it is installed). A constant because the UI, the loader and the stored
 /// develop edit all have to agree on the spelling.
 pub const CAMERA_NEUTRAL: &str = "Camera neutral";
 

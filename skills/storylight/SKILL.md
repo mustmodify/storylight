@@ -1,6 +1,6 @@
 ---
 name: storylight
-description: How to use the Storylight photo app's MCP tools (mcp__storylight__*) to look at, cull, rank and export the user's photos - the tool menu, what each returns, and the survey -> cull -> rank -> render workflow. Use whenever a task involves the user's photo shoots, collections, stacks/piles, picks and rejects, contact sheets, or exporting JPEGs from their raws.
+description: How to use the Storylight photo app's MCP tools (mcp__storylight__*) to look at, cull, rank and export the user's photos - the tool menu, what each returns, and the look over -> cull -> rank -> render workflow. Use whenever a task involves the user's photo shoots, collections, stacks/piles, picks and rejects, contact sheets, or exporting JPEGs from their raws.
 ---
 
 # Using Storylight
@@ -67,12 +67,12 @@ the Storylight repo.
 
 Tags only exist after the collection has been opened in the app once.
 
-## Workflow: survey -> cull -> rank -> render
+## Workflow: look over -> cull -> rank -> render
 
-1. **Survey without opening files.** `sheet_get {collection_id, stride}` shows
+1. **Look over the shoot without opening files.** `sheet_get {collection_id, stride}` shows
    every Nth frame of the shoot; `sheet_list` (stacks in shoot order,
    first-last frame each) + `sheet_get {stack_id}` walks it pile by pile. A
-   collection nobody has opened in the app has **no stacks**: survey it by
+   collection nobody has opened in the app has **no stacks**: look it over by
    stride and skip step 2's `stack_rank_get`. ~20-tile sheets map the shoot and
    show obvious rejects; they do **not** show eyes or expressions reliably (a
    20-tile sheet hid closed eyes). A vision model downscales each image to
@@ -93,8 +93,8 @@ Tags only exist after the collection has been opened in the app once.
    through a crowd** (the blurred foreground drags it down) - sharp frames
    grade D/F. When a grade is in doubt, look: `crop_get` on the eyes or the
    subject shows it at 100%, and your eyes outrank the grade.
-4. **Render.** `frame_render {collection_id, filenames, out_dir, long_edge}`,
-   plus `min_score` only when step 3's histogram says the grades mean something
+4. **Render.** `frame_render {collection_id, filenames, out_dir, long_edge}`
+   (`out_dir` an absolute path; a relative one is refused), plus `min_score` only when step 3's histogram says the grades mean something
    for this shoot. Report skipped frames to the user; don't drop silently. A
    frame whose source is smaller than `long_edge` is never enlarged: it is
    written at its own size and the reply names it with that size; tell the

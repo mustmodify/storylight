@@ -242,14 +242,15 @@ fn end(id: u64, state: &str, detail: &str) {
 // closure; this module registers the task, runs it, and records its terminal
 // outcome — success, failure, or a panic/cancel — exactly once.
 //
-// Deliberately NOT here yet (the scheduler pass, design §7 / TODO #45–#46, held
-// until a real collection cycle): health throttling, the AIMD cap, and per-resource
-// queues. `Resource`/`Class` are declared now so callers commit to them at the
-// call site; today every unit runs on the blocking pool regardless. When the
-// throttle lands it reads these fields — no call site changes.
+// What this module does with them: `Resource` picks the health score a chore is held
+// on and `Class` decides whether it is held at all (see the throttle below: a chore
+// waits at red and trickles at orange, an action never waits). Per-photo work has its
+// own queue (`work.rs`); the AIMD cap of design §7 is not built. Every unit here
+// still runs on the blocking pool.
 
-/// Which scarce thing a unit of work leans on. The scheduler will route and cap
-/// per resource; today it only annotates the call site.
+/// Which scarce thing a unit of work leans on: it picks the health score the throttle
+/// holds a chore on (`score_for`), and `GpuDecode` is also capped by a semaphore
+/// (`acquire`).
 ///
 /// The taxonomy is complete on purpose: `CatalogWrite` has no producer yet — it
 /// arrives when the mutations refactor wraps catalog writes as serialized tasks
@@ -268,12 +269,9 @@ pub enum Resource {
 }
 
 /// Priority class. An action is something the user is waiting on right now; a
-/// chore is background upkeep. Actions jump the queue ahead of chores (design
-/// §7); today this only annotates the call site.
-///
-/// `Action` has no producer yet — every background job today is a chore; the
-/// first actions are user mutations (flag/merge) once they run as tasks.
-#[allow(dead_code)]
+/// chore is background upkeep. An action is never held by the throttle; a chore
+/// waits at red and trickles at orange. Actions today are the user-started jobs
+/// (move photos to a new collection, bracket detection, an import's copy).
 #[derive(Serialize, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Class {
     Action,
@@ -333,10 +331,10 @@ impl Active {
 impl Drop for Active {
     fn drop(&mut self) {
         if !self.settled {
-            // Dropped without an explicit outcome: an early return, a cancel, or
-            // a panic unwinding through it. `end` no-ops if the task already
-            // settled, so this only fires for a genuine loose end.
-            end(self.id, "error", "cancelled");
+            // Dropped without an explicit outcome: an early return or a cancel, or a
+            // panic unwinding through it, which is its own outcome (MSG-26). `end` no-ops
+            // if the task already settled, so this only fires for a genuine loose end.
+            end(self.id, "error", if std::thread::panicking() { "panicked" } else { "cancelled" });
         }
     }
 }
@@ -367,9 +365,9 @@ pub async fn acquire(resource: Resource) -> Option<tokio::sync::SemaphorePermit<
 //
 // Throttling (design §7): decide whether a unit of work may run *now*,
 // given machine health. This is the first actuation on top of the `metrics`
-// sensor + the `health` monitor service — the AIMD cap and per-resource *queues*
-// are still the deferred scheduler pass (#46); this is the admission decision,
-// which is the load-bearing half.
+// sensor + the `health` monitor service — the AIMD cap is not built, and per-photo
+// work has its own queue (`work.rs`); this is the admission decision for the jobs
+// and chores started through `run_job`.
 //
 // Ordered by the priority order, exactly as the design states it: an **action**
 // never waits (principle 3 sits above principle 2), so it returns immediately;
@@ -1060,6 +1058,26 @@ mod progress_tests {
 
     /// #223: a pass that counts its own frames sets the denominator after it
     /// started with none, and progress steps then follow it.
+    /// MSG-26: a task whose work panics is recorded as panicked, not as cancelled.
+    #[test]
+    fn a_task_that_panics_is_recorded_as_panicked_not_cancelled() {
+        let spec = |label: &str| Spec { kind: "test", label: label.into(), resource: Resource::Io, class: Class::Chore, total: 0 };
+        let panicking = Active::start(&spec("panics"));
+        let id = panicking.id();
+        let _quiet = storylight_ingest::PanicQuiet::new();
+        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+            let _held = panicking;
+            panic!("a decoder blew up");
+        }));
+        assert!(r.is_err());
+        let detail = |id: u64| list().into_iter().find(|t| t.id == id).map(|t| (t.state, t.detail)).unwrap();
+        assert_eq!(detail(id), ("error".to_string(), "panicked".to_string()));
+        let early = Active::start(&spec("returns early"));
+        let id = early.id();
+        drop(early);
+        assert_eq!(detail(id), ("error".to_string(), "cancelled".to_string()), "a plain drop is still a cancel");
+    }
+
     #[test]
     fn a_pass_sets_its_total_after_the_task_started() {
         let task = Active::start(&Spec {
