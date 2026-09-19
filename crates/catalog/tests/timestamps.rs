@@ -6,25 +6,11 @@
 //! that a bookkeeping write is not mistaken for a modification, because two
 //! of these columns are version tokens the XMP sidecar drain compares.
 
+mod common;
+use common::{tmpdir, version_of};
+
 use rusqlite::Connection;
 use storylight_catalog::{schema, Catalog};
-
-fn tmpdir(name: &str) -> std::path::PathBuf {
-    let d = std::env::temp_dir().join(format!("storylight-stamp-test-{name}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&d);
-    std::fs::create_dir_all(&d).unwrap();
-    d
-}
-
-fn version_of(db: &std::path::Path) -> i64 {
-    let conn = Connection::open(db).unwrap();
-    conn.query_row("SELECT value FROM meta WHERE key='schema_version'", [], |r| {
-        r.get::<_, String>(0)
-    })
-    .unwrap()
-    .parse()
-    .unwrap()
-}
 
 /// Every table in the catalog. Spelled out rather than read from
 /// `sqlite_master` so a table added without timestamps fails this test

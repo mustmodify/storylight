@@ -150,8 +150,9 @@ pub struct Loaded<S> {
 type Reply<T> = oneshot::Sender<Result<T, String>>;
 
 pub enum Msg<T: Target> {
-    /// Where the viewport sits, in the web page's CSS pixels. A zero size
-    /// hides it behind the rest of the UI.
+    /// Where the viewport sits, in the web page's CSS pixels. A zero size hides the window
+    /// (`place` answers 0 x 0): nothing is resized or drawn, and the size it had is kept, so a
+    /// target made while it is hidden is not 1 x 1.
     Rect { x: f64, y: f64, w: f64, h: f64 },
     /// Blank the screen before a decode, unless the embedded preview of the
     /// photo being opened is already up.
@@ -280,9 +281,26 @@ fn place_window(hwnd: isize, x: f64, y: f64, w: f64, h: f64) -> (u32, u32) {
     use windows::Win32::Foundation::HWND;
     use windows::Win32::UI::HiDpi::GetDpiForWindow;
     use windows::Win32::UI::WindowsAndMessaging::{
-        SetWindowPos, HWND_TOP, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_SHOWWINDOW,
+        SetWindowPos, HWND_TOP, SWP_ASYNCWINDOWPOS, SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
+        SWP_SHOWWINDOW,
     };
     let hwnd = HWND(hwnd as *mut _);
+    // A zero size is "hide it": the window goes away where it is, instead of becoming a 1 x 1 window raised
+    // over the page with its swapchain reconfigured and redrawn (SHL-21). 0 x 0 tells the caller.
+    if w <= 0.0 || h <= 0.0 {
+        unsafe {
+            let _ = SetWindowPos(
+                hwnd,
+                None,
+                0,
+                0,
+                0,
+                0,
+                SWP_HIDEWINDOW | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS,
+            );
+        }
+        return (0, 0);
+    }
     let dpi = unsafe { GetDpiForWindow(hwnd) };
     let scale = if dpi == 0 { 1.0 } else { dpi as f64 / 96.0 };
     let (px, py, pw, ph) = (
@@ -578,6 +596,9 @@ fn apply_batch<T, P>(
                     continue;
                 }
                 let (pw, ph) = place(x, y, w, h);
+                if pw == 0 || ph == 0 {
+                    continue; // hidden: nothing to size or draw, and the last size stays (SHL-21)
+                }
                 *size = (pw, ph);
                 if let Some(t) = target.as_mut() {
                     t.resize(pw, ph);
@@ -874,6 +895,24 @@ mod tests {
         let l = log.take();
         assert_eq!(l[0], "make 1x1");
         assert_eq!(l[1], "resize 800x600");
+    }
+
+    /// SHL-21: a zero rectangle hides the viewport: nothing is resized or drawn for it, and the size
+    /// before it is kept.
+    #[test]
+    fn a_zero_rect_hides_without_resizing_and_keeps_the_size() {
+        let (r, log) = start(0);
+        rect(&r, 800.0, 600.0);
+        assert!(wait(params(&r, 1.0)).is_ok());
+        log.take();
+        rect(&r, 0.0, 0.0);
+        assert!(wait(params(&r, 2.0)).is_ok());
+        let l = log.take();
+        assert!(!l.iter().any(|e| e.starts_with("resize")), "a hidden viewport is not resized: {l:?}");
+        // Shown again at the same place: it is resized to the new rectangle.
+        rect(&r, 800.0, 600.0);
+        assert!(wait(params(&r, 3.0)).is_ok());
+        assert!(log.take().contains(&"resize 800x600".to_string()));
     }
 
     /// If making it fails, a command is told so rather than left waiting;
