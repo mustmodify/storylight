@@ -674,6 +674,8 @@
     .home-grid .home-import, .home-grid .home-pile { grid-column: span 2; grid-row: span 2; }
     .home-grid .home-tile .art { width: auto; height: auto; flex: 1 1 auto; min-height: 0; }
     .home-grid .home-tile .cap { flex: 0 0 auto; }
+    /* A collection with no photos of its own: the head keeps only what works without frames. */
+    .collection-head.no-frames .frame-only { display: none !important; }
     /* A filler photo keeps the filmstrip look on Welcome: the base .home-photo
        treatment applies (scaled to 90% of the cell, nudged up, with sprocket
        bands top & bottom, springing to full size on hover). The 1x1 cell

@@ -2357,6 +2357,55 @@
       results.push({ name: "library root errors (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
     try {
+      // LIB-129: the saved location does not pull you away from where you went meanwhile.
+      const savedR = { restored: restoredLocation, open: openCollection, loc: CANNED.ui_location_get, desc: CANNED.library_describe };
+      const describe = { name: "Saved", path: "E:/saved", count: 1, total_bytes: 1, start: "", end: "", present: true, cover: null };
+      const reached = (n0) => window.__SL_CALLS.slice(n0).filter((c) => c.cmd === "library_exif").length;
+      CANNED.ui_location_get = JSON.stringify({ path: "E:/saved" });
+      CANNED.library_describe = describe;
+      showView("library");
+      restoredLocation = false;
+      let n0 = window.__SL_CALLS.length;
+      let p = restoreLocationOnce();
+      openCollection = { name: "Elsewhere", path: "E:/elsewhere", count: 1 };
+      const a = await p;
+      ok("a collection opened while the saved location was read is not replaced by it", reached(n0) === 0 && a === true, `reached ${reached(n0)}, returned ${a}`);
+      openCollection = null;
+      restoredLocation = false;
+      n0 = window.__SL_CALLS.length;
+      p = restoreLocationOnce();
+      showView("develop");
+      const b = await p;
+      ok("...nor does it pull you out of another screen", reached(n0) === 0 && b === true, `reached ${reached(n0)}, returned ${b}`);
+      restoredLocation = savedR.restored;
+      openCollection = savedR.open;
+      CANNED.ui_location_get = savedR.loc;
+      CANNED.library_describe = savedR.desc;
+    } catch (e) {
+      results.push({ name: "location restore (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+    try {
+      // LIB-148: an empty collection says so, and shows no frame-only controls.
+      const savedE = { open: openCollection, groupings, scan: scanActive, children: childCollections };
+      showView("library");
+      openCollection = { name: "Empty", path: "E:/empty", count: 0, total_bytes: 0, start: "", end: "", present: true };
+      groupings = []; scanActive = false; childCollections = [];
+      renderCollection();
+      const text = $("library-body").textContent;
+      ok("a folder with no photos says so", text.includes(EMPTY_COLLECTION_TEXT.noPhotos), text.slice(0, 200));
+      ok("...and hides the controls that need frames", [$("check-sharpness"), $("reset-groupings"), $("similarity").closest("label"), $("auto-advance")].every((el) => getComputedStyle(el).display === "none"), $("library-body").querySelector(".collection-head").className);
+      childCollections = [{ name: "Inner", path: "E:/empty/inner", count: 2, total_bytes: 2, start: "", end: "", present: true, cover: null }];
+      renderCollection();
+      ok("a folder with only sub-collections says that", $("library-body").textContent.includes(EMPTY_COLLECTION_TEXT.onlySubCollections), $("library-body").textContent.slice(0, 200));
+      openCollection = { ...openCollection, count: 3 };
+      groupings = []; scanActive = true; childCollections = [];
+      renderCollection();
+      ok("a collection still being grouped does not claim to be empty", !$("library-body").textContent.includes(EMPTY_COLLECTION_TEXT.noPhotos));
+      openCollection = savedE.open; groupings = savedE.groupings; scanActive = savedE.scan; childCollections = savedE.children;
+    } catch (e) {
+      results.push({ name: "empty collection (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+    try {
       // LIB-135: a render in the background does not take the title from the screen you are on.
       const was = openCollection;
       showView("develop");

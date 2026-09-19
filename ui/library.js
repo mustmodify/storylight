@@ -482,18 +482,23 @@ function rememberLocation() {
 async function restoreLocationOnce() {
   if (restoredLocation) return false;
   restoredLocation = true; // one attempt per session, success or not
+  // The user may go somewhere while the saved location is being read: a collection opened, or
+  // another screen. Then the saved location has no claim on the screen (true: nothing to draw).
+  const wentElsewhere = () => !!openCollection || !views.library.classList.contains("active");
   let saved = null;
   try {
     saved = JSON.parse((await invoke("ui_location_get")) || "{}");
   } catch (_) {
     return false;
   }
+  if (wentElsewhere()) return true;
   if (!saved || !saved.path) return false;
   // Ask the backend for the collection rather than trusting the stored blob:
   // its name, count and dates may all have changed since, and a folder that no
   // longer exists must not become a card pointing at nothing.
   try {
     const c = await invoke("library_describe", { path: saved.path });
+    if (wentElsewhere()) return true;
     if (!c || !c.path) return false;
     // A folder that is gone (an unplugged drive) lands at the root, not in a
     // collection of dead thumbnails with no message (#325).
@@ -600,6 +605,12 @@ let scanGen = 0;
 // and that scan's events would then paint into the new collection (#306).
 let nextScanId = 0;
 let scanActive = false;
+
+/// What an open collection with nothing to group says, in one place to reword.
+const EMPTY_COLLECTION_TEXT = {
+  noPhotos: "No photos in this folder",
+  onlySubCollections: "Only sub-collections here",
+};
 
 /// A Map keyed by a folder path, where every spelling of the path is one key:
 /// slashes either way, any case, a trailing slash or not. A collection's path
@@ -1822,10 +1833,10 @@ function renderCollection(keepLoupe = false) {
         <div class="scan-track"><div class="scan-fill" id="scan-strip-fill"></div></div>
       </div>` : ""}
       <div class="actions">
-        ${flagFilterHtml()}
-        <button type="button" class="btn toggle${autoAdvance ? " on" : ""}" id="auto-advance"
+        <span class="frame-only">${flagFilterHtml()}</span>
+        <button type="button" class="btn toggle frame-only${autoAdvance ? " on" : ""}" id="auto-advance"
                 title="After picking or rejecting a frame, move to the next one">Auto-advance</button>
-        <label style="display:flex;gap:8px;align-items:center;color:var(--dim)"
+        <label class="frame-only" style="display:flex;gap:8px;align-items:center;color:var(--dim)"
                title="How alike frames must look to land in the same draft pile">
           Similarity
           <input type="range" id="similarity" min="8" max="32" step="1"
@@ -1834,8 +1845,8 @@ function renderCollection(keepLoupe = false) {
             similarityWord(groupingParams.max_distance)
           }</span>
         </label>
-        <button class="btn" id="check-sharpness">Check sharpness</button>
-        <button class="btn" id="reset-groupings" title="Forget merges, splits and kept piles — back to fresh drafts">Reset to drafts</button>
+        <button class="btn frame-only" id="check-sharpness">Check sharpness</button>
+        <button class="btn frame-only" id="reset-groupings" title="Forget merges, splits and kept piles — back to fresh drafts">Reset to drafts</button>
         <button class="btn" id="reveal-collection">Show in Explorer</button>
       </div>
     </div>`;
@@ -1843,9 +1854,16 @@ function renderCollection(keepLoupe = false) {
   const childSection = childCollectionsHtml();
 
   const body = shown.map(groupingCardHtml).join("");
+  // A folder with no photos of its own (the count is the scan's input, so this is no flash before
+  // grouping): say so, and the head's frame-only controls go away.
+  const noPhotos = c.count === 0 && !scanActive;
+  const emptyNote = noPhotos
+    ? `<div class="empty">${esc(childSection ? EMPTY_COLLECTION_TEXT.onlySubCollections : EMPTY_COLLECTION_TEXT.noPhotos)}</div>`
+    : "";
 
   $("library-body").innerHTML =
-    head + childSection + `<div class="groupings">${body}</div>`;
+    head + childSection + emptyNote + `<div class="groupings">${body}</div>`;
+  $("library-body").querySelector(".collection-head").classList.toggle("no-frames", noPhotos);
   tagGroupingFrames();
 
   wireChildCollections();
