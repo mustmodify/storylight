@@ -1281,19 +1281,32 @@
     .stack-loupe .frame-grid figure.trophy { box-shadow: inset 0 0 0 3px rgba(217,164,65,.9); }
 
     /* A flag border (#610): 1px in the flag's colour on a picked or rejected photo, 2px on hover,
-       in the drawer and in Winnow (it reuses these figures). A ::after drawn inside the figure,
-       so the picture is not shifted or clipped and the focus ring and the trophy ring (both
-       inset shadows) are not replaced. The 2px accent outline of a selected figure paints over
-       it, so selection still reads; the grey hover outline gives way to the flag's own. */
+       in the drawer and in Winnow (it reuses these figures), with a 2px gap to the photo. Every
+       photo, flagged or not, is inset 4px in its tile (the gap plus the widest border), so all
+       photos are one size and nothing moves when a flag changes or the pointer comes. The
+       border is a ::after whose INNER edge is fixed 2px from the tile's edge: at rest it is
+       inset 1px with a 1px border, on hover inset 0 with a 2px one, so it grows outward and the
+       gap holds. The grey hover outline of an unflagged photo is drawn in that same place
+       (outline 2px, offset -2px), and gives way on a pick or reject. The 3px accent outline of
+       a selected figure and the inset focus and trophy rings paint over the border: selection
+       still reads. The badges and the caption move in with the photo. */
+    .stack-loupe .frame-grid figure > img:not(.winnow-zoom) {
+      width: calc(100% - 8px); height: calc(100% - 8px); margin: 4px; border-radius: 4px;
+    }
+    .stack-loupe .frame-grid .flag-badge { top: 10px; left: 11px; }
+    .stack-loupe .frame-grid figure.trophy .flag-badge { left: 36px; }
+    .stack-loupe .frame-grid .trophy-badge { top: 9px; left: 11px; }
+    .stack-loupe .frame-grid .q-badge { top: 11px; right: 11px; }
+    .stack-loupe .frame-grid figcaption { left: 4px; right: 4px; bottom: 4px; border-radius: 0 0 4px 4px; }
     .stack-loupe .frame-grid figure.pick::after,
     .stack-loupe .frame-grid figure.reject::after {
-      content: ""; position: absolute; inset: 0; z-index: 4; pointer-events: none;
-      border: 1px solid var(--flag-border); border-radius: 6px;
+      content: ""; position: absolute; inset: 1px; z-index: 4; pointer-events: none;
+      border: 1px solid var(--flag-border); border-radius: 5px;
     }
     .stack-loupe .frame-grid figure.pick { --flag-border: var(--good); }
     .stack-loupe .frame-grid figure.reject { --flag-border: var(--bad); }
     .stack-loupe .frame-grid figure.pick:hover::after,
-    .stack-loupe .frame-grid figure.reject:hover::after { border-width: 2px; }
+    .stack-loupe .frame-grid figure.reject:hover::after { inset: 0; border-width: 2px; border-radius: 6px; }
     .stack-loupe .frame-grid figure.pick:hover:not(.selected),
     .stack-loupe .frame-grid figure.reject:hover:not(.selected) { outline: none; }
 

@@ -254,6 +254,19 @@
         ok(`a pick has a 1px green border ${where}`, edge(pick) === `1px ${rgb.pick}`, edge(pick));
         ok(`a reject has a 1px red border ${where}`, edge(reject) === `1px ${rgb.reject}`, edge(reject));
       }
+      // The photo is inset the same 4px in every tile, flagged or not, so photos are one size
+      // and nothing moves; the border's inner edge sits 2px outside the photo, at rest and (read
+      // from the hover rule) on hover, so it grows outward and the gap holds.
+      for (const [where, grid] of [["in the drawer", host.children[0]], ["in Winnow", host.children[1]]]) {
+        const fits = [...grid.children].slice(0, 3).map((f) => {
+          const fr = f.getBoundingClientRect(), ir = f.querySelector("img").getBoundingClientRect();
+          return [ir.left - fr.left, ir.top - fr.top, ir.width, ir.height].map((n) => Math.round(n * 10) / 10).join(",");
+        });
+        ok(`every photo is inset 4px and one size, flagged or not ${where}`, fits.every((x) => x === "4,4,92,72"), fits.join(" | "));
+        const cs = getComputedStyle(grid.children[1], "::after");
+        const inner = parseFloat(cs.top) + parseFloat(cs.borderTopWidth);
+        ok(`the resting border's inner edge is 2px from the tile, 2px outside the photo ${where}`, inner === 2, `top ${cs.top} + border ${cs.borderTopWidth}`);
+      }
       const rule = (sel) => {
         for (const sheet of document.styleSheets) {
           let rules; try { rules = sheet.cssRules; } catch (e) { continue; }
@@ -264,6 +277,7 @@
       for (const flag of ["pick", "reject"]) {
         const r = rule(`.stack-loupe .frame-grid figure.${flag}:hover::after`);
         ok(`a ${flag} border is 2px on hover`, !!r && r.style.borderWidth === "2px", r ? r.style.cssText : "no rule");
+        ok(`...grown outward: inset 0 + 2px, the same inner edge as at rest`, !!r && parseFloat(r.style.getPropertyValue("inset")) === 0 && r.style.borderWidth === "2px", r ? r.style.cssText : "no rule");
         const h = rule(`.stack-loupe .frame-grid figure.${flag}:hover:not(.selected)`);
         ok(`...and the grey hover outline gives way to it`, !!h && h.style.outlineStyle === "none", h ? h.style.cssText : "no rule");
       }
