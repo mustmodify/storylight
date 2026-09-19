@@ -186,9 +186,6 @@ fn decode_job(job: &decodes::DecodeJob, cancel: &storylight_pipeline::CancelFlag
     Ok(decoded)
 }
 
-/// The SQLite catalog, managed once at setup. Commands take
-/// `tauri::State<'_, CatalogState>` and go through `.0`'s typed accessors;
-/// the Arc is shared with the XMP sidecar writer thread.
 /// The catalog, reachable from the `thumb://` protocol handler.
 ///
 /// That handler is registered on the builder *before* `setup` runs, so it can
@@ -205,6 +202,9 @@ static CATALOG: std::sync::OnceLock<std::sync::Arc<storylight_catalog::Catalog>>
 /// of the process panicking out of the setup hook and vanishing.
 static STARTUP_ERROR: std::sync::OnceLock<String> = std::sync::OnceLock::new();
 
+/// The SQLite catalog, managed once at setup. Commands take
+/// `tauri::State<'_, CatalogState>` and go through `.0`'s typed accessors;
+/// the Arc is shared with the XMP sidecar writer thread.
 pub struct CatalogState(pub std::sync::Arc<storylight_catalog::Catalog>);
 
 /// Serializes sidecar drains: the periodic writer thread and the exit-flush
@@ -370,7 +370,28 @@ fn emit_pointer(hwnd: HWND, kind: &'static str, lp: LPARAM, wp: WPARAM) {
     );
 }
 
+/// A panic must not unwind out of a window procedure: across the `extern "system"` boundary it aborts
+/// the whole app. Run `f`; if it panics, log it and answer with `fallback` (SHL-52).
+fn contain_panic<T>(what: &str, f: impl FnOnce() -> T, fallback: impl FnOnce() -> T) -> T {
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)) {
+        Ok(v) => v,
+        Err(p) => {
+            let why = p.downcast_ref::<&str>().map(|s| s.to_string()).or_else(|| p.downcast_ref::<String>().cloned()).unwrap_or_default();
+            applog::sys(&format!("{what} panicked ({why}); carrying on with the default handling"));
+            fallback()
+        }
+    }
+}
+
 extern "system" fn viewport_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    contain_panic(
+        "the viewport window procedure",
+        || viewport_wndproc_inner(hwnd, msg, wp, lp),
+        || unsafe { windows::Win32::UI::WindowsAndMessaging::DefWindowProcW(hwnd, msg, wp, lp) },
+    )
+}
+
+fn viewport_wndproc_inner(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     match msg {
         WM_XBUTTONUP => {
             let xbutton = ((wp.0 >> 16) & 0xFFFF) as u16;
@@ -1104,6 +1125,30 @@ async fn histogram(app: tauri::AppHandle) -> Result<HistogramResult, String> {
 /// is why it drives a warning rather than blocking anything.
 #[tauri::command(async)]
 fn lightroom_running() -> bool {
+    static LAST: Mutex<Option<(std::time::Instant, bool)>> = Mutex::new(None);
+    cached_probe(&LAST, std::time::Instant::now(), LIGHTROOM_PROBE_EVERY, probe_lightroom)
+}
+
+/// The process list is read at most this often: the UI asks on every window focus, and each answer
+/// is a `tasklist.exe` process (SHL-16).
+const LIGHTROOM_PROBE_EVERY: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// `probe`'s answer, kept in `cache` for `ttl`: asked again inside that time it is not run again.
+fn cached_probe(
+    cache: &Mutex<Option<(std::time::Instant, bool)>>, now: std::time::Instant, ttl: std::time::Duration, probe: impl FnOnce() -> bool,
+) -> bool {
+    let mut last = cache.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((at, answer)) = *last {
+        if now.saturating_duration_since(at) < ttl {
+            return answer;
+        }
+    }
+    let answer = probe();
+    *last = Some((now, answer));
+    answer
+}
+
+fn probe_lightroom() -> bool {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -1505,31 +1550,42 @@ async fn thumb_response(uri: &str) -> tauri::http::Response<Vec<u8>> {
 
     // Known-bad: answer immediately instead of re-running a decode that will
     // panic again. This is what keeps a library of unreadable DNGs from
-    // re-decoding on every render.
-    if let Some(cat) = CATALOG.get() {
-        if matches!(cat.decode_error(&path), Ok(Some(_))) {
-            return thumb_not_found();
-        }
+    // re-decoding on every render. The catalog read runs on the blocking pool, not on
+    // an async worker (SHL-14).
+    let known = path.clone();
+    let known_bad = tauri::async_runtime::spawn_blocking(move || {
+        CATALOG.get().is_some_and(|cat| matches!(cat.decode_error(&known), Ok(Some(_))))
+    })
+    .await
+    .unwrap_or(false);
+    if known_bad {
+        return thumb_not_found();
     }
 
     // Miss: generate under the GpuDecode admission cap. thumbnail_cached
     // re-checks the cache first, so requests racing on the same tile mostly
     // collapse to one decode.
-    let _permit = tasks::acquire(tasks::Resource::GpuDecode).await;
+    let permit = tasks::acquire(tasks::Resource::GpuDecode).await;
     let record = path.clone();
-    match tauri::async_runtime::spawn_blocking(move || storylight_ingest::thumbnail_cached(&path, px)).await
-    {
+    let made = tauri::async_runtime::spawn_blocking(move || storylight_ingest::thumbnail_cached(&path, px)).await;
+    // The permit is for the decode; the bookkeeping below does not hold it (SHL-14).
+    drop(permit);
+    match made {
         Ok(Ok(bytes)) => thumb_ok(bytes),
         Ok(Err(e)) => {
             // A decode failure is deterministic: the same file will fail the
             // same way forever. Record it so the UI can explain itself and so we
             // stop paying for the decode on every re-render. A *missing* file
             // is not recorded — an unplugged card must recover on its own.
-            if std::path::Path::new(&record).is_file() {
-                if let Some(cat) = CATALOG.get() {
-                    let _ = cat.set_decode_error(&record, &e.to_string());
+            let why = e.to_string();
+            let _ = tauri::async_runtime::spawn_blocking(move || {
+                if std::path::Path::new(&record).is_file() {
+                    if let Some(cat) = CATALOG.get() {
+                        let _ = cat.set_decode_error(&record, &why);
+                    }
                 }
-            }
+            })
+            .await;
             thumb_not_found()
         }
         Err(_) => thumb_not_found(),
@@ -2000,6 +2056,40 @@ mod decode_guard_tests {
         let e = decode_guarded(&jpg.to_string_lossy(), None, &flag, false).err().expect("a cancelled decode makes nothing");
         assert!(e.downcast_ref::<Cancelled>().is_some(), "cancelled, not failed: {e:#}");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod nit_tests {
+    use super::*;
+
+    /// SHL-16: the process list is read once per window, not once per focus.
+    #[test]
+    fn a_probe_asked_again_inside_its_window_is_not_run_again() {
+        let cache = Mutex::new(None);
+        let t0 = std::time::Instant::now();
+        let ttl = std::time::Duration::from_secs(5);
+        let runs = std::cell::Cell::new(0);
+        let probe = |answer: bool| {
+            let runs = &runs;
+            move || {
+                runs.set(runs.get() + 1);
+                answer
+            }
+        };
+        assert!(cached_probe(&cache, t0, ttl, probe(true)));
+        assert!(cached_probe(&cache, t0 + std::time::Duration::from_secs(4), ttl, probe(false)), "the kept answer, not a new probe");
+        assert_eq!(runs.get(), 1);
+        assert!(!cached_probe(&cache, t0 + std::time::Duration::from_secs(6), ttl, probe(false)), "after the window it asks again");
+        assert_eq!(runs.get(), 2);
+    }
+
+    /// SHL-52: a panic inside the window procedure is logged and answered with the default handling.
+    #[test]
+    fn a_panic_in_a_window_procedure_is_contained() {
+        let out = contain_panic("a test", || -> i32 { panic!("boom") }, || -7);
+        assert_eq!(out, -7);
+        assert_eq!(contain_panic("a test", || 3, || -7), 3);
     }
 }
 
