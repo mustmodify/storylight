@@ -426,7 +426,7 @@ function scatterAngles(seed, n) {
   };
   const out = [];
   for (let i = 0; i < n; i++) {
-    // Deeper sheets lean further out.
+    // Each sheet leans 4 to 14 degrees, either way, by its own random draw.
     const mag = 4 + rnd() * 10;
     out.push((rnd() < 0.5 ? -1 : 1) * mag);
   }
@@ -528,7 +528,19 @@ async function renderLibraryRoot() {
     `<button class="btn" id="add-collection">+ Add collection</button>`;
   wireAddCollection();
   $("library-body").innerHTML = '<div class="empty">Reading library…</div>';
-  collections = await invoke("library_collections");
+  let listed;
+  try {
+    listed = await invoke("library_collections");
+  } catch (e) {
+    slog(`library_collections failed: ${e}`, "error");
+    if (!openCollection) {
+      $("library-body").innerHTML = `<div class="empty">Couldn’t read the library.<br><small>${esc(String(e))}</small></div>`;
+    }
+    return;
+  }
+  // The user opened a collection while this was reading: its screen is not for the list to draw over.
+  if (openCollection) return;
+  collections = listed;
   if (!collections.length) {
     $("library-body").innerHTML =
       '<div class="empty">No collections yet.<br><small>Import a card, or “+ Add collection” to point at an existing folder.</small></div>';
@@ -540,12 +552,12 @@ async function renderLibraryRoot() {
       .map(
         (c, i) =>
           `<div class="coll-card ${c.present ? "" : "missing"}" data-i="${i}">
-             <img class="thumb ph" loading="lazy" decoding="async" ${c.cover ? `src="${esc(thumbSrc(c.cover))}"` : ""} alt="">
+             <img class="thumb${c.cover ? " ph" : ""}" loading="lazy" decoding="async" ${c.cover ? `src="${esc(thumbSrc(c.cover))}"` : ""} alt="">
              <h3>${esc(c.name)}</h3>
              <small>${c.present ? "" : "folder missing · "}${
             c.start ? esc(dateAndRange(c.start, c.end)) : ""
           }</small>
-             <small>${c.count} photos · ${fmtBytes(c.total_bytes)}</small>
+             <small>${plural(c.count, "photo")} · ${fmtBytes(c.total_bytes)}</small>
            </div>`
       )
       .join("") +
@@ -1339,7 +1351,7 @@ function pileBadge(c) {
 /// A named pile has no "N images" label above it, so it leads with the total.
 function pileMetaHtml(g, c, tr) {
   const parts = [];
-  if (g.name) parts.push(esc(`${g.count} photos`));
+  if (g.name) parts.push(esc(plural(g.count, "photo")));
   if (c.pick) parts.push(`<span class="pk">${c.pick} picked</span>`);
   if (c.rej) parts.push(`<span class="rj">${c.rej} rejected</span>`);
   if (c.normal) parts.push(`<span class="nm">${c.normal} normal</span>`);
@@ -1402,7 +1414,7 @@ function groupingInnerHtml(g) {
   const meta = isPile ? pileMetaHtml(g, c, tr) : esc(tr);
   return `
       <div class="stack" data-act="open">
-        ${isPile ? `<span class="count ${badge.cls}" title="${g.count} photos">${badge.text}</span>` : ""}
+        ${isPile ? `<span class="count ${badge.cls}" title="${plural(g.count, "photo")}">${badge.text}</span>` : ""}
         ${dngCover}
         ${isPile ? stackHdrBadge(g) : ""}
         ${pile}
@@ -1781,7 +1793,9 @@ function refreshLoupeAfterMove(remainingFilenames, movedRects, targetRect) {
 }
 
 function renderCollection(keepLoupe = false) {
-  if (openCollection) setWindowTitle(openCollection.name);
+  // A render in the background (a partial, a ranking) must not take the title from the screen
+  // the user is on.
+  if (openCollection && views.library.classList.contains("active")) setWindowTitle(openCollection.name);
   // Every frame the backend sends carries its mtime as `epoch`; bank those so
   // thumbSrc can version its URLs (#99) without threading a version through a
   // dozen call sites that only have a path.
@@ -2364,7 +2378,7 @@ function removeLoupe() {
 
 function closeLoupe() {
   winnowRelease(); // the held previews go with the drawer (ui/winnow.js)
-  if (openCollection) setWindowTitle(openCollection.name);
+  if (openCollection && views.library.classList.contains("active")) setWindowTitle(openCollection.name);
   const l = document.querySelector(".stack-loupe");
   const gg = document.querySelector(".groupings");
   clearFrameSelection();
@@ -4946,7 +4960,8 @@ function packHeight(tiles, cols) {
     }
     return true;
   };
-  for (const [w, h] of tiles) {
+  for (const [footprintW, h] of tiles) {
+    const w = Math.min(footprintW, cols); // wider than the grid: it takes the whole row, not for ever
     for (let r = 0; ; r++) {
       ensure(r + h - 1);
       let c = 0;
