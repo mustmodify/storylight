@@ -21,7 +21,7 @@ use serde_json::{json, Value};
 use storylight_bus::{bus, timing, Message, Receiver};
 use storylight_catalog::{ops::By, Actor, Catalog, CatalogTx, Fact, Op, SeqId};
 
-use crate::mutations::{cover, develop, flag, history, name, order, pile};
+use crate::mutations::{cover, develop, flag, hdr, history, name, order, pile};
 
 /// What a command can see when it is asked to run (or whether it can).
 pub struct Ctx<'a> {
@@ -192,6 +192,9 @@ const COVER_PARAMS: &str = r#"{"type":"object","properties":{"collection":{"type
 const DEVELOP_PARAMS: &str = r#"{"type":"object","properties":{"path":{"type":"string"},"before":{"type":"object","description":"The edit before the gesture."},"after":{"type":"object","description":"The edit after it."},"actor":{"type":"string"}},"required":["path","before","after"]}"#;
 const HISTORY_PARAMS: &str = r#"{"type":"object","properties":{"scope":{"type":"string","description":"'library' (default)."},"image":{"type":"string","description":"A photo path: that photo's Develop history instead."},"actor":{"type":"string"}}}"#;
 
+const HDR_MERGE_PARAMS: &str = r#"{"type":"object","properties":{"collection":{"type":"string","description":"The collection the bracket is in."},"bracket":{"type":"string","description":"The bracket's id (its first frame by name)."},"files":{"type":"array","items":{"type":"string"},"description":"The bracket's mergeable raws (paths)."},"base":{"type":"string","description":"The Base among them (path)."},"actor":{"type":"string"}},"required":["collection","bracket","files","base"]}"#;
+const TASK_CANCEL_PARAMS: &str = r#"{"type":"object","properties":{"task":{"type":"integer","description":"The task's id (task/started, or the reply of the command that started it)."}},"required":["task"]}"#;
+
 const FLAG_AGENT: Agent = Agent {
     about: "Set, or clear, the pick/reject flag on frames of one collection - the P/X/U cull, from an assistant. Pass `flag`: 'pick', 'reject', or null (also 'clear') to remove the flag. Sends the same request the culling UI does: the catalog flag is written (queued for the XMP sidecar), a running app repaints, and the change is recorded in the library history so history_undo (or Ctrl+Z) reverses it. Frames already at that flag are left alone. This changes your library - use it only when you mean to.",
     params: r#"{"type":"object","properties":{"collection_id":{"type":"string","description":"The collection's id from collection_list (a uuid)."},"filenames":{"type":"array","description":"Frame filenames within the collection.","items":{"type":"string"}},"flag":{"type":["string","null"],"description":"'pick', 'reject', or null (also 'clear'/'unflagged') to remove the flag."},"sequence_id":{"type":"string","description":"Optional, and only echoed: it does not chain writes or group undo; every call is its own undo step."}},"required":["collection_id","filenames"],"additionalProperties":false}"#,
@@ -333,6 +336,29 @@ pub static COMMANDS: &[CommandSpec] = &[
         run: |c| history::handle(c.cat, c.msg, true).map(Run::Done),
         mcp: Some(REDO_AGENT),
     },
+    CommandSpec {
+        id: "hdr.merge.run",
+        label: "HDR merge",
+        menu: &[],
+        bindings: &[],
+        params: HDR_MERGE_PARAMS,
+        enabled: hdr::enabled,
+        run: hdr::run,
+        mcp: None,
+    },
+    CommandSpec {
+        id: "task.cancel",
+        label: "Cancel task",
+        menu: &[],
+        bindings: &[],
+        params: TASK_CANCEL_PARAMS,
+        enabled: always,
+        run: |c| {
+            let id = c.msg.payload.get("task").and_then(Value::as_u64).ok_or("task (the task's id) is required")?;
+            Ok(Run::Done(json!({ "cancelled": crate::tasks::cancel(id) })))
+        },
+        mcp: None,
+    },
 ];
 
 /// The row for an id.
@@ -401,11 +427,13 @@ pub fn init_on(bus: &'static storylight_bus::Bus, cat: Arc<Catalog>) -> Vec<Rece
     // seconds. It sends the lane its two quick steps (pile::RESET_BEGIN and
     // RESET_FINISH, which are not commands) and runs the scan on its own thread.
     let mut ids: Vec<&str> = COMMANDS.iter().map(|c| c.id).filter(|id| *id != "pile.reset").collect();
-    ids.extend([pile::RESET_BEGIN, pile::RESET_FINISH]);
+    ids.extend([pile::RESET_BEGIN, pile::RESET_FINISH, hdr::FINISH]);
+    hdr::init(cat.clone());
     let lane_cat = cat.clone();
     let mut receivers = bus.receive_lane(&ids, move |m| match m.topic.as_str() {
         pile::RESET_BEGIN => pile::reset_begin(&lane_cat, m),
         pile::RESET_FINISH => pile::reset_finish(&lane_cat, m),
+        hdr::FINISH => hdr::finish(&lane_cat, m),
         topic => match find(topic) {
             Some(spec) => execute(spec, &lane_cat, bus, m),
             None => Err(format!("{topic} is not a command")),
@@ -420,7 +448,7 @@ pub fn init_on(bus: &'static storylight_bus::Bus, cat: Arc<Catalog>) -> Vec<Rece
 mod tests {
     use super::*;
 
-    const VERBS: &str = "set|add|remove|open|close|toggle|select|undo|redo|reset|list|get|run|search|render";
+    const VERBS: &str = "set|add|remove|open|close|toggle|select|undo|redo|reset|list|get|run|search|render|cancel";
 
     fn well_named(id: &str) -> bool {
         let verbs: Vec<&str> = VERBS.split('|').collect();

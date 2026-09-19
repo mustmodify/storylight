@@ -517,7 +517,7 @@
         tabs.map((t) => t.textContent.trim()).join(",") === "Automatic,Eligibility,Contribution" && !tabs[0].disabled && tabs[1].disabled && tabs[2].disabled && tabs[0].classList.contains("active"),
         tabs.map((t) => t.textContent + (t.disabled ? "(off)" : "")).join(","));
       ok("one Merge HDR button, and nothing computed (opening asked the backend for nothing)",
-        $("hdr-merge").textContent.trim() === HDR_WORDS.merge && $("hdr-merge").disabled && strayCalls().length === 0,
+        $("hdr-merge").textContent.trim() === HDR_WORDS.merge && !$("hdr-merge").disabled && strayCalls().length === 0,
         `${$("hdr-merge").outerHTML} calls ${JSON.stringify((window.__SL_CALLS || []).slice(callsBefore))}`);
       cards[0].click();
       ok("clicking a source puts it in the picture", document.querySelector("#hdr-main img").alt === "m2.CR3" && document.querySelector("#hdr-sources .hdr-source.shown").dataset.path === "C:/p/m2.CR3");
@@ -2776,6 +2776,139 @@
     }
   } catch (e) {
       results.push({ name: "pile tile focus (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
+    // --- HDR merge (WP4 4b): the button asks for hdr.merge.run, the screen follows the task ----
+    // The backend answers { task } at once and the task's own facts (task/progress, task/done with
+    // the new file's path, or task/error "cancelled") drive the screen; Cancel sends task.cancel.
+    try {
+      const saved = { map: bracketMap, open: openLoupeG, coll: openCollection, reply: window.__SL_BUS_REPLY, body: document.body.style.cssText };
+      const fr = (name) => ({ path: `C:/p/${name}`, filename: name });
+      const tag = (id, role, ev) => ({ id, role, size: 4, ev });
+      const fact = (topic, payload) => window.__SL_EMIT("bus://message", { topic, payload, origin: "backend" });
+      const requests = (topic) => window.__SL_CALLS.filter((c) => c.cmd === "bus_request" && c.args.topic === topic).map((c) => c.args.payload);
+      try {
+        bracketMap = {
+          "c:/p/m1.cr3": tag("m1.CR3", "base", 8), "c:/p/m2.cr3": tag("m1.CR3", "wing", 10), "c:/p/m3.cr3": tag("m1.CR3", "wing", 6),
+        };
+        openLoupeG = { frames: [fr("m1.CR3"), fr("m2.CR3"), fr("m3.CR3")] };
+        openCollection = { path: "C:/p", name: "p" };
+        window.__SL_BUS_REPLY = { "hdr.merge.run": { task: 41 }, "task.cancel": { cancelled: true } };
+        hdrState.merge = { status: "idle", task: null, done: 0, total: 0, message: "", result: null };
+        hdrOpen("m1.CR3");
+        ok("before the merge the button is open and there is nothing to cancel", !$("hdr-merge").disabled && !$("hdr-cancel"));
+
+        $("hdr-merge").click();
+        await wait(30);
+        const asked = requests("hdr.merge.run");
+        ok("Merge HDR sends hdr.merge.run with the bracket's raws and its Base",
+          asked.length === 1 && asked[0].collection === "C:/p" && asked[0].bracket === "m1.CR3" && asked[0].base === "C:/p/m1.CR3" && asked[0].files.length === 3,
+          JSON.stringify(asked));
+        ok("...and the screen is running that task, button off, Cancel on offer",
+          hdrState.merge.status === "running" && hdrState.merge.task === 41 && $("hdr-merge").disabled && !!$("hdr-cancel"), JSON.stringify(hdrState.merge));
+
+        fact("task/progress", { id: 99, done: 5, total: 13 }); // another task's
+        ok("another task's progress is not this merge's", hdrState.merge.done === 0);
+        fact("task/progress", { id: 41, done: 5, total: 13 });
+        await wait(10);
+        ok("its own progress shows as step 5 of 13", hdrState.merge.done === 5 && /step 5 of 13/.test($("hdr-panel").textContent), $("hdr-panel").textContent);
+
+        $("hdr-cancel").click();
+        await wait(30);
+        ok("Cancel sends task.cancel for that task", JSON.stringify(requests("task.cancel")) === JSON.stringify([{ task: 41 }]), JSON.stringify(requests("task.cancel")));
+        fact("task/error", { id: 41, label: "HDR merge m1.CR3", detail: "cancelled" });
+        await wait(10);
+        ok("a cancelled merge ends as idle with 'Nothing was saved', and can be started again",
+          hdrState.merge.status === "idle" && /Nothing was saved/.test($("hdr-panel").textContent) && !$("hdr-merge").disabled, `${hdrState.merge.status} | ${$("hdr-panel").textContent}`);
+
+        window.__SL_BUS_REPLY["hdr.merge.run"] = { task: 42 };
+        $("hdr-merge").click();
+        await wait(30);
+        fact("task/done", { id: 42, label: "HDR merge m1.CR3", detail: "C:/p/m1-SL-HDR.dng" });
+        await wait(10);
+        ok("a finished merge shows its file as the picture and a card of its own",
+          hdrState.merge.status === "done" && hdrState.shown === "C:/p/m1-SL-HDR.dng" && !!document.querySelector("#hdr-sources .hdr-source.result") && document.querySelector("#hdr-main img").alt === "m1-SL-HDR.dng",
+          JSON.stringify(hdrState.merge));
+        ok("...says where it went, and the button stays off", /m1-SL-HDR\.dng is in the stack/.test($("hdr-panel").textContent) && $("hdr-merge").disabled, $("hdr-panel").textContent);
+
+        hdrState.merge = { status: "idle", task: null, done: 0, total: 0, message: "", result: null };
+        hdrRenderSide();
+        $("hdr-merge").click();
+        await wait(30);
+        fact("task/error", { id: 42, label: "x", detail: "no exposure in the header" });
+        ok("a task that ends as error says why and the screen goes on", hdrState.merge.status === "failed" && /no exposure in the header/.test($("hdr-panel").textContent) && !$("hdr-merge").disabled, $("hdr-panel").textContent);
+      } finally {
+        bracketMap = saved.map;
+        openLoupeG = saved.open;
+        openCollection = saved.coll;
+        if (saved.reply === undefined) delete window.__SL_BUS_REPLY; else window.__SL_BUS_REPLY = saved.reply;
+        document.body.style.cssText = saved.body;
+        hdrState.merge = { status: "idle", task: null, done: 0, total: 0, message: "", result: null };
+        if (views.hdr.classList.contains("active")) showView("library");
+      }
+    } catch (e) {
+      results.push({ name: "HDR merge task (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
+    // --- HDR merge undo (WP4 4b, D1): undoing a merge deletes its file, so the history asks first ----
+    // The reply { status: "confirm" } makes the UI ask "Are you sure? This can't be undone." with a
+    // "Don't show this again" box; yes asks again with confirmed: true; the box turns the Settings
+    // option off, and with it off the first request already says confirmed.
+    try {
+      const saved = { reply: window.__SL_BUS_REPLY, settings };
+      const requests = (topic) => window.__SL_CALLS.filter((c) => c.cmd === "bus_request" && c.args.topic === topic).map((c) => c.args.payload);
+      const dlg = () => $("hdr-undo-dialog");
+      try {
+        settings = { ...(settings || { library_root: "", folder_template: "", gap_secs: 60, verify_after_copy: false, store_lightroom_sidecars: true }), confirm_hdr_undo: true };
+        window.__SL_BUS_REPLY = { "history.undo": { status: "confirm", label: "HDR merge", file: "b-SL-HDR.dng" } };
+        const n0 = requests("history.undo").length;
+        const offSaves = () => requests("ingest.settings.set").filter((r) => r.settings && r.settings.confirm_hdr_undo === false).length;
+        const s0 = offSaves();
+        const p1 = stepLibraryHistory(false);
+        await wait(40);
+        ok("the first undo of a merge is not confirmed, and the screen asks", requests("history.undo").length === n0 + 1 && requests("history.undo")[n0].confirmed === undefined && dlg().open, `open=${dlg().open} ${JSON.stringify(requests("history.undo").slice(n0))}`);
+        ok("...in the words JW chose, naming the file and saying it is deleted for good",
+          /Are you sure\? This can't be undone\./.test($("hdr-undo-text").textContent) && /b-SL-HDR\.dng/.test($("hdr-undo-text").textContent) && /Recycle Bin/.test($("hdr-undo-text").textContent) && $("hdr-undo-dont-label").textContent === "Don't show this again",
+          $("hdr-undo-text").textContent);
+        $("hdr-undo-cancel").click();
+        await p1;
+        ok("keeping it asks nothing more", requests("history.undo").length === n0 + 1 && !dlg().open);
+
+        const p2 = stepLibraryHistory(false);
+        await wait(40);
+        window.__SL_BUS_REPLY["history.undo"] = { status: "applied", label: "HDR merge", deleted: "C:/p/b-SL-HDR.dng" };
+        $("hdr-undo-ok").click();
+        await p2;
+        const asked = requests("history.undo").slice(n0 + 1);
+        ok("saying yes asks again with confirmed: true", asked.length === 2 && asked[1].confirmed === true && asked[1].scope === "library", JSON.stringify(asked));
+        ok("...and the question stays on (the box was not ticked)", settings.confirm_hdr_undo === true && offSaves() === s0);
+
+        window.__SL_BUS_REPLY["history.undo"] = { status: "confirm", label: "HDR merge", file: "b-SL-HDR.dng" };
+        const p3 = stepLibraryHistory(false);
+        await wait(40);
+        window.__SL_BUS_REPLY["history.undo"] = { status: "applied", label: "HDR merge" };
+        $("hdr-undo-dont").checked = true;
+        $("hdr-undo-ok").click();
+        await p3;
+        await wait(20);
+        ok("ticking Don't show this again turns the Settings option off and saves it", settings.confirm_hdr_undo === false && offSaves() === s0 + 1, `${settings.confirm_hdr_undo} ${offSaves()} vs ${s0}`);
+
+        const n3 = requests("history.undo").length;
+        await stepLibraryHistory(false);
+        ok("with the option off, undo says confirmed at once and asks nothing", requests("history.undo").length === n3 + 1 && requests("history.undo")[n3].confirmed === true && !dlg().open);
+
+        // A redo is never asked about; it answers with the task that makes the picture again.
+        window.__SL_BUS_REPLY["history.redo"] = { status: "working", label: "HDR merge", redo: true, task: 7 };
+        const n4 = requests("history.redo").length;
+        await stepLibraryHistory(true);
+        ok("redo sends no confirmation", requests("history.redo").length === n4 + 1 && requests("history.redo")[n4].confirmed === undefined);
+      } finally {
+        settings = saved.settings;
+        if (saved.reply === undefined) delete window.__SL_BUS_REPLY; else window.__SL_BUS_REPLY = saved.reply;
+        if ($("hdr-undo-dialog").open) $("hdr-undo-dialog").close();
+      }
+    } catch (e) {
+      results.push({ name: "HDR merge undo (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
     // --- #325: restoring the last location skips a folder that is gone -------

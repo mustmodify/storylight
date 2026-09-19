@@ -1243,6 +1243,7 @@ function openSettings() {
   syncGapPreset();
   $("verify").checked = settings.verify_after_copy;
   $("xmp-sidecars").checked = settings.store_lightroom_sidecars !== false;
+  $("confirm-hdr-undo").checked = settings.confirm_hdr_undo !== false;
   updateTmplPreview();
   refreshClaudeStatus();
   loadDevSettings();
@@ -1427,6 +1428,7 @@ $("settings-save").onclick = async () => {
     gap_secs: Number($("gap").value),
     verify_after_copy: $("verify").checked,
     store_lightroom_sidecars: $("xmp-sidecars").checked,
+    confirm_hdr_undo: $("confirm-hdr-undo").checked,
   };
   await Bus.request("ingest.settings.set", { settings });
   if (devSettings) {

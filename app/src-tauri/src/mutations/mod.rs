@@ -16,6 +16,7 @@
 pub mod cover;
 pub mod develop;
 pub mod flag;
+pub mod hdr;
 pub mod history;
 pub mod name;
 pub mod order;

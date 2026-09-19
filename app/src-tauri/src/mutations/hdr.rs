@@ -1,0 +1,766 @@
+//! `hdr.merge.run` — merge one exposure bracket into a float DNG next to its sources, as a task
+//! the user can cancel (docs/design/hdr-merge-plan.md WP4 4b, #588).
+//!
+//! Request payload: `{ "collection": <path>, "bracket": <bracket id>, "files": [<path>..],
+//! "base": <path>, "actor"?: "user" }`. The reply is `{ "task": <id> }` at once; the merge runs
+//! as the task (an Action: the user is waiting, so the health throttle never holds it), and the
+//! screen follows `task/progress` and `task/done` (or `task/error` with the detail `cancelled`),
+//! whose detail is the new file's path. Cancel it with `task.cancel`.
+//!
+//! The merge works in memory and writes the DNG only when it has finished, so a cancelled or
+//! failed merge leaves nothing behind. When it has written the file the job registers it in
+//! the collection (the collection scan finds a new file like any other), and one step on the
+//! command lane ([`FINISH`], which is not a command: the same shape as `pile.reset`'s steps)
+//! puts it in the stack the bracket's Base is in and records ONE library history entry,
+//! "HDR merge" (the stack's `pile.*` facts are the proof for any screen showing it).
+//!
+//! One merge at a time: three frames of 45 MP are about a gigabyte, and a second request while
+//! one runs is refused.
+
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, OnceLock};
+
+use serde_json::{json, Value};
+use storylight_bus::Message;
+use storylight_catalog::{pathkey, Actor, Catalog, PileSnap};
+use storylight_pipeline::hdr::{self, Src};
+use storylight_pipeline::CancelFlag;
+
+use super::{flag, history, pile};
+use crate::commands::Run;
+use crate::tasks;
+
+pub const TOPIC: &str = "hdr.merge.run";
+/// The quick step that follows the merge, on the command lane (not a command).
+pub const FINISH: &str = "hdr.merge.finish";
+
+/// How long the job waits for its turn on the lane after the merge: the step is quick, but a
+/// long command may be ahead of it.
+const LANE_TURN: std::time::Duration = std::time::Duration::from_secs(300);
+
+/// A merge is running (see the module doc).
+static RUNNING: AtomicBool = AtomicBool::new(false);
+
+/// The catalog the job needs after the request has been answered (it registers the new file),
+/// handed over once at startup by `commands::init_on`.
+static CATALOG: OnceLock<Arc<Catalog>> = OnceLock::new();
+
+pub fn init(cat: Arc<Catalog>) {
+    let _ = CATALOG.set(cat);
+}
+
+/// What the request asks for, parsed.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Request {
+    pub collection: String,
+    pub bracket: String,
+    pub files: Vec<PathBuf>,
+    pub base: PathBuf,
+    pub actor: Actor,
+}
+
+pub fn parse(payload: &Value) -> Result<Request, String> {
+    let text = |k: &str| payload.get(k).and_then(Value::as_str).filter(|s| !s.is_empty()).ok_or(format!("{k} is required"));
+    let files: Vec<PathBuf> = payload
+        .get("files")
+        .and_then(Value::as_array)
+        .ok_or("files is required")?
+        .iter()
+        .filter_map(|v| v.as_str().map(PathBuf::from))
+        .collect();
+    let base = PathBuf::from(text("base")?);
+    if files.len() < 2 {
+        return Err("a merge needs at least two frames".into());
+    }
+    if !files.iter().any(|f| same_file(f, &base)) {
+        return Err("base is not one of the files".into());
+    }
+    Ok(Request {
+        collection: text("collection")?.to_string(),
+        bracket: text("bracket")?.to_string(),
+        files,
+        base,
+        actor: flag::actor_of(payload),
+    })
+}
+
+fn same_file(a: &Path, b: &Path) -> bool {
+    pathkey::canon(&a.to_string_lossy()) == pathkey::canon(&b.to_string_lossy())
+}
+
+/// Refuse a second merge while one runs.
+pub fn enabled(_: &crate::commands::Ctx) -> Result<(), String> {
+    if RUNNING.load(Ordering::SeqCst) {
+        Err("A merge is already running".into())
+    } else {
+        Ok(())
+    }
+}
+
+/// Check the request against the catalog's own bracket detection, so the screen cannot ask for
+/// anything the library does not call a mergeable raw of that bracket: every file is a Base or
+/// Wing of `bracket`, and `base` is the Base.
+pub fn check(req: &Request, tags: &std::collections::BTreeMap<String, storylight_library::brackets::BracketTag>) -> Result<(), String> {
+    use storylight_library::brackets::Role;
+    for f in &req.files {
+        let key = pathkey::canon(&f.to_string_lossy());
+        let tag = tags.get(&key).ok_or_else(|| format!("{} is not in a bracket", f.display()))?;
+        if tag.id != req.bracket {
+            return Err(format!("{} is in another bracket", f.display()));
+        }
+        if !tag.mergeable() {
+            return Err(format!("{} is not a raw a merge can read", f.display()));
+        }
+        if same_file(f, &req.base) && tag.role != Role::Base {
+            return Err("base is not the Base of the bracket".into());
+        }
+    }
+    Ok(())
+}
+
+pub fn run(ctx: &crate::commands::Ctx) -> Result<Run, String> {
+    let req = parse(&ctx.msg.payload)?;
+    let tags = crate::library_cmds::brackets_of(ctx.cat, &req.collection).map_err(|e| e.to_string())?;
+    check(&req, &tags)?;
+    if RUNNING.swap(true, Ordering::SeqCst) {
+        return Err("A merge is already running".into());
+    }
+    let by = ctx.msg.id.clone();
+    let spec = tasks::Spec {
+        kind: "hdr-merge",
+        label: format!("HDR merge {}", base_name(&req.base)),
+        resource: tasks::Resource::IndexCpu,
+        class: tasks::Class::Action,
+        total: req.files.len() + STEPS,
+    };
+    let id = tasks::spawn_job_task(spec, move |task| {
+        let _running = Running;
+        job(task, &req, &by, Mode::Record)
+    });
+    Ok(Run::Done(json!({ "task": id })))
+}
+
+/// Clears [`RUNNING`] when the job ends, however it ends.
+struct Running;
+impl Drop for Running {
+    fn drop(&mut self) {
+        RUNNING.store(false, Ordering::SeqCst);
+    }
+}
+
+fn base_name(p: &Path) -> String {
+    p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
+}
+
+/// What the job does when the file is made: record the merge as a new history entry, or redo the
+/// entry of an earlier one that was undone.
+#[derive(Debug, Clone)]
+enum Mode {
+    Record,
+    Redo { scope: String },
+}
+
+/// Progress steps after the frames are loaded: the engine's eight, the preview and the write.
+const STEPS: usize = 10;
+
+/// One frame, read: its pixels and what the merge needs of its header.
+fn load(path: &Path) -> anyhow::Result<(Src, rawler::decoders::RawMetadata)> {
+    use anyhow::Context;
+    let name = base_name(path);
+    let facts = storylight_ingest::capture::read_exif(path).with_context(|| format!("{name}: no header facts"))?;
+    let ev = storylight_library::rawcheck::ev100(&facts).with_context(|| format!("{name}: no exposure in the header"))?;
+    let raw = rawler::decode_file(path).map_err(|e| anyhow::anyhow!("{name}: {e}"))?;
+    if raw.cpp != 1 {
+        anyhow::bail!("{name}: not a Bayer mosaic");
+    }
+    let source = rawler::rawsource::RawSource::new(path).map_err(|e| anyhow::anyhow!("{name}: {e}"))?;
+    let decoder = rawler::get_decoder(&source).map_err(|e| anyhow::anyhow!("{name}: {e}"))?;
+    let meta = decoder.raw_metadata(&source, &Default::default()).map_err(|e| anyhow::anyhow!("{name}: {e}"))?;
+    let black = raw.blacklevel.levels.first().map(|b| b.as_f32()).unwrap_or(0.0);
+    let white = raw.whitelevel.0.first().copied().unwrap_or(u16::MAX as u32) as f32;
+    Ok((Src { name, raw, ev, black, white }, meta))
+}
+
+/// The merge as the task runs it: read, merge, write the file, register it, put it in the stack.
+/// Returns the new file's path (the task's `done` detail). A redo makes the same file again and
+/// ends by redoing the history entry instead of recording a new one.
+fn job(task: u64, req: &Request, by: &str, mode: Mode) -> anyhow::Result<String> {
+    let cancel = CancelFlag::default();
+    tasks::register_cancel(task, cancel.clone());
+    let mut done = 0usize;
+    let mut step = |n: usize| {
+        done += n;
+        tasks::progress(task, done);
+    };
+
+    let mut loaded = Vec::new();
+    for f in &req.files {
+        cancel.check()?;
+        loaded.push(load(f)?);
+        step(1);
+    }
+    let base = req.files.iter().position(|f| same_file(f, &req.base)).expect("parse checked that the base is a file");
+    let metas: Vec<rawler::decoders::RawMetadata> = loaded.iter().map(|(_, m)| m.clone()).collect();
+    let frames: Vec<Src> = loaded.into_iter().map(|(s, _)| s).collect();
+
+    let run = hdr::merge_set(frames, base, false, &cancel, &mut |_, _| step(1))?;
+    cancel.check()?;
+    let hdr::Run { frames, scales, gains, merged, .. } = run;
+    let names: Vec<String> = frames.iter().map(|f| f.name.clone()).collect();
+    let mut merged_raw = hdr::merged_raw(&frames[base].raw, merged.e);
+    let picture = hdr::preview(&merged_raw, 0.0)?;
+    step(1);
+    cancel.check()?;
+
+    // The file's white is the merge's ceiling and BaselineExposure says by how much (E5).
+    let hdr_samples = match &mut merged_raw.data {
+        rawler::RawImageData::Float(v) => v,
+        _ => anyhow::bail!("the merge is float"),
+    };
+    let ceiling = hdr::ceiling(&scales, &gains, hdr_samples);
+    let baseline = hdr::baseline_exposure(ceiling);
+    hdr::scale_to_ceiling(hdr_samples, ceiling);
+    let out_dir = req.base.parent().ok_or_else(|| anyhow::anyhow!("the Base has no folder"))?;
+    let path = hdr::unique_dng_path(out_dir, &base_name(&req.base));
+    let note = format!(
+        "Storylight HDR merge of {}. Scaled to the merge's ceiling ({ceiling:.3}x the Base's white); BaselineExposure {:+.3}.",
+        names.join(", "),
+        baseline.0 as f32 / baseline.1 as f32
+    );
+    cancel.check()?; // the last place to stop: after this a file exists
+    hdr::write_dng(&path, &merged_raw, &metas[base], &picture, &note, Some(baseline)).map_err(anyhow::Error::msg)?;
+    step(1);
+
+    // What undo and redo need, kept apart from the catalog: the request, and the file it made.
+    write_recipe(by, req, &path);
+
+    // Register the new file like any other in the collection, then put it in the Base's stack.
+    let cat = CATALOG.get().ok_or_else(|| anyhow::anyhow!("the catalog is not ready"))?;
+    let registered = crate::library_cmds::scan_now(cat, &req.collection, None).map(|_| ());
+    let stacked = registered.map_err(anyhow::Error::msg).and_then(|()| {
+        let mut payload = json!({ "collection": req.collection, "base": base_name(&req.base), "file": base_name(&path), "by": by, "actor": flag::actor_name(req.actor) });
+        if let Mode::Redo { scope } = &mode {
+            payload["redo"] = json!(true);
+            payload["scope"] = json!(scope);
+        }
+        storylight_bus::bus()
+            .call(
+                Message::backend(FINISH, payload),
+                LANE_TURN,
+            )
+            .map_err(anyhow::Error::msg)
+    });
+    if let Err(e) = stacked {
+        // The file is there and good; the stack just did not take it.
+        crate::applog::warn("proc", &format!("hdr merge: {} was written but not put in its stack: {e}", path.display()));
+    }
+    Ok(path.to_string_lossy().into_owned())
+}
+
+// ------------------------------------------------------------------ undo and redo (D1)
+//
+// An HDR merge makes a file, so its history entry is more than a stack edit (hdr-merge-plan.md D1):
+// undo takes the file out of the stack and DELETES it for good (not the Recycle Bin), after "Are
+// you sure? This can't be undone." (the history handler asks first, see `history::handle`), and
+// redo makes the merge again from its recipe. The recipe is a small JSON file in the app's local
+// data (keyed by the entry's message id), not a catalog row: it holds what the request held.
+
+fn recipe_path(by: &str) -> PathBuf {
+    let safe: String = by.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' { c } else { '_' }).collect();
+    storylight_ingest::localdata::local_data_dir().join("hdr-recipes").join(format!("{safe}.json"))
+}
+
+/// Remember the merge of history entry `by`: its request and the file it made.
+fn write_recipe(by: &str, req: &Request, file: &Path) {
+    let json = json!({
+        "collection": req.collection, "bracket": req.bracket, "base": req.base, "files": req.files,
+        "file": file, "actor": flag::actor_name(req.actor),
+    });
+    let path = recipe_path(by);
+    if let Some(dir) = path.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    if let Err(e) = std::fs::write(&path, serde_json::to_vec_pretty(&json).unwrap_or_default()) {
+        crate::applog::warn("proc", &format!("hdr merge: could not keep the recipe of {by} ({e}): undo cannot delete its file and redo cannot repeat it"));
+    }
+}
+
+/// The request and the output file the recipe of entry `by` holds.
+fn read_recipe(by: &str) -> Option<(Request, PathBuf)> {
+    let v: Value = serde_json::from_slice(&std::fs::read(recipe_path(by)).ok()?).ok()?;
+    let req = parse(&v).ok()?;
+    let file = PathBuf::from(v.get("file")?.as_str()?);
+    Some((req, file))
+}
+
+/// The file the merge of history entry `by` made, if its recipe is there.
+pub fn output_of(by: &str) -> Option<PathBuf> {
+    read_recipe(by).map(|(_, f)| f)
+}
+
+/// After an undo of the merge `by`: delete its file for good and forget its catalog row. A file
+/// that is already gone is not an error (nothing is left to delete). Returns the path.
+pub fn delete_output(cat: &Catalog, by: &str) -> Option<PathBuf> {
+    let file = output_of(by)?;
+    match std::fs::remove_file(&file) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => crate::applog::warn("proc", &format!("hdr merge undo: could not delete {} ({e})", file.display())),
+    }
+    if let Err(e) = cat.photo_forget(&pathkey::from_path(&file)) {
+        crate::applog::warn("proc", &format!("hdr merge undo: could not forget {} ({e})", file.display()));
+    }
+    Some(file)
+}
+
+/// Redo of the merge `by` (the history asks for it): make its file again from the recipe, as a
+/// task. The entry itself is redone by the step after the merge, on the lane (`finish`), once the
+/// file and its row exist again: redoing the stack edit first would put a member in a stack whose
+/// row is gone. Returns the task's id, or why not.
+pub fn redo_start(by: &str, scope: &str, actor: Actor, label: &str) -> Result<u64, String> {
+    let (req, _) = read_recipe(by).ok_or("this merge's recipe is gone, so it cannot be repeated")?;
+    if RUNNING.swap(true, Ordering::SeqCst) {
+        return Err("A merge is already running".into());
+    }
+    let (by, scope) = (by.to_string(), scope.to_string());
+    let req = Request { actor, ..req };
+    let _ = label;
+    let spec = tasks::Spec {
+        kind: "hdr-merge",
+        label: format!("HDR merge {}", base_name(&req.base)),
+        resource: tasks::Resource::IndexCpu,
+        class: tasks::Class::Action,
+        total: req.files.len() + STEPS,
+    };
+    Ok(tasks::spawn_job_task(spec, move |task| {
+        let _running = Running;
+        job(task, &req, &by, Mode::Redo { scope })
+    }))
+}
+
+/// The step on the lane: the new file joins the stack the Base is in (if it is in one), and the
+/// whole merge is recorded as one library history entry.
+pub fn finish(cat: &Catalog, msg: &Message) -> Result<Value, String> {
+    let get = |k: &str| msg.payload.get(k).and_then(Value::as_str).ok_or(format!("{k} is required"));
+    let (collection, base, file, by) = (get("collection")?, get("base")?, get("file")?, get("by")?);
+    let actor = flag::actor_of(&msg.payload);
+    let coll = pathkey::canon_keep_case(collection);
+    if msg.payload.get("redo").and_then(Value::as_bool).unwrap_or(false) {
+        return redo_entry(cat, msg, &coll, base, file, actor);
+    }
+    let kinds = cat
+        .transaction(|tx| {
+            let row = tx.collection_row(&coll)?;
+            let Some(uuid) = tx.piles_holding(row, &[base.to_string()])?.into_iter().next() else {
+                return Ok(None);
+            };
+            let mut now: PileSnap = pile::snaps(tx, &[uuid.clone()])?.into_iter().next().ok_or_else(|| anyhow::anyhow!("the stack is gone"))?;
+            // The collection scan that registered the file usually grouped it with its own bracket
+            // already (same capture time); if not, put it in.
+            let mut ungrouped = Vec::new();
+            let was_in = now.files.iter().any(|f| f == file);
+            if !was_in {
+                let mut images = now.files.clone();
+                images.push(file.to_string());
+                ungrouped = tx.without_entry(row, &[file.to_string()])?;
+                tx.update_pile(Some(&uuid), Some(&images), actor, Some(&coll))?;
+                now = pile::snaps(tx, &[uuid.clone()])?.into_iter().next().ok_or_else(|| anyhow::anyhow!("the stack is gone"))?;
+            }
+            // The merge is ONE step whichever way the file got into the stack: undo takes it out
+            // (and, in the history's own handler, deletes the file); the step before is the same
+            // stack without it.
+            let mut before = now.clone();
+            before.files.retain(|f| f != file);
+            let (before, after) = (vec![before], vec![now]);
+            let kinds = pile::kinds_of(&before, &after);
+            let (forward, inverse) = pile::ops_of(&coll, &before, &after, ungrouped);
+            history::record(
+                tx,
+                &history::Entry { scope: history::LIBRARY, msg_id: by, topic: TOPIC, actor, label: "HDR merge".into() },
+                &forward,
+                &inverse,
+            )?;
+            Ok(Some(kinds))
+        })
+        .map_err(|e| e.to_string())?;
+    if let Some(kinds) = kinds {
+        pile::publish(collection, by, "update", &kinds);
+    }
+    Ok(Value::Null)
+}
+
+/// The end of a redo (on the lane): the file and its row exist again. The collection scan that
+/// registered the file has usually grouped it with its bracket already (same capture time); then
+/// the stack is as the entry left it and the entry is only marked done again. If not, the history
+/// redoes the stack edit as recorded.
+fn redo_entry(cat: &Catalog, msg: &Message, coll: &str, base: &str, file: &str, actor: Actor) -> Result<Value, String> {
+    let scope = msg.payload.get("scope").and_then(Value::as_str).unwrap_or(history::LIBRARY);
+    let by = msg.payload.get("by").and_then(Value::as_str).unwrap_or_default();
+    let marked = cat
+        .transaction(|tx| {
+            let row = tx.collection_row(coll)?;
+            let Some(uuid) = tx.piles_holding(row, &[base.to_string()])?.into_iter().next() else { return Ok(None) };
+            let grouped = pile::snaps(tx, &[uuid.clone()])?.first().is_some_and(|p| p.files.iter().any(|f| f == file));
+            if !grouped {
+                return Ok(None);
+            }
+            let Some(entry) = tx.history_redo_next(scope)?.filter(|e| e.msg_id == by) else { return Ok(None) };
+            // What `history::step` does after it applies an entry, for a stack that already is as the entry left it.
+            for p in &entry.prev {
+                tx.set_last_change(&p.key, &p.field, &entry.msg_id)?;
+            }
+            tx.history_set_state(entry.id, false)?;
+            Ok(Some(uuid))
+        })
+        .map_err(|e| e.to_string())?;
+    if let Some(uuid) = marked {
+        pile::publish(&pathkey::canon_keep_case(coll), by, "redo", &storylight_catalog::PileKinds { changed: vec![uuid], ..Default::default() });
+        return Ok(json!({ "status": "applied" }));
+    }
+    match history::step(cat, scope, true, actor).map_err(|e| e.to_string())? {
+        history::Outcome::Applied { facts, .. } => {
+            crate::commands::publish_facts(&facts, by, actor, "redo");
+            Ok(json!({ "status": "applied" }))
+        }
+        history::Outcome::Conflict { paths, .. } => Err(format!("the merge was made again but its stack changed meanwhile ({})", paths.join(", "))),
+        history::Outcome::Nothing => Ok(json!({ "status": "nothing" })),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use storylight_library::brackets::{BracketTag, Role};
+
+    fn payload(files: &[&str], base: &str) -> Value {
+        json!({ "collection": "E:/shoot", "bracket": "a.cr3", "files": files, "base": base })
+    }
+
+    #[test]
+    fn a_request_needs_two_frames_a_collection_and_a_base_among_them() {
+        let ok = parse(&payload(&["E:/shoot/a.cr3", "E:/shoot/b.cr3"], "E:/shoot/A.CR3")).unwrap();
+        assert_eq!(ok.files.len(), 2);
+        assert!(parse(&payload(&["E:/shoot/a.cr3"], "E:/shoot/a.cr3")).unwrap_err().contains("two frames"));
+        assert!(parse(&payload(&["E:/shoot/a.cr3", "E:/shoot/b.cr3"], "E:/shoot/c.cr3")).unwrap_err().contains("base"));
+        assert!(parse(&json!({ "bracket": "a", "files": ["a", "b"], "base": "a" })).unwrap_err().contains("collection"));
+    }
+
+    fn tag(id: &str, role: Role) -> BracketTag {
+        BracketTag { id: id.into(), role, size: 4, ev: Some(8.0) }
+    }
+
+    /// The screen cannot ask for a merge of anything the library does not call a mergeable raw of
+    /// that bracket: a JPG result, a frame of another bracket, a stray file, or a wrong Base.
+    #[test]
+    fn a_request_is_checked_against_the_librarys_own_brackets() {
+        let tags: std::collections::BTreeMap<String, BracketTag> = [
+            ("e:/shoot/a.cr3", tag("a.cr3", Role::Base)),
+            ("e:/shoot/b.cr3", tag("a.cr3", Role::Wing)),
+            ("e:/shoot/c.jpg", tag("a.cr3", Role::Result)),
+            ("e:/shoot/z.cr3", tag("z.cr3", Role::Base)),
+        ]
+        .into_iter()
+        .map(|(k, v)| (k.to_string(), v))
+        .collect();
+        let req = |files: &[&str], base: &str| parse(&payload(files, base)).unwrap();
+        assert!(check(&req(&["E:/shoot/a.cr3", "E:/shoot/b.cr3"], "E:/shoot/a.cr3"), &tags).is_ok());
+        assert!(check(&req(&["E:/shoot/a.cr3", "E:/shoot/c.jpg"], "E:/shoot/a.cr3"), &tags).unwrap_err().contains("not a raw"));
+        assert!(check(&req(&["E:/shoot/a.cr3", "E:/shoot/z.cr3"], "E:/shoot/a.cr3"), &tags).unwrap_err().contains("another bracket"));
+        assert!(check(&req(&["E:/shoot/a.cr3", "E:/shoot/q.cr3"], "E:/shoot/a.cr3"), &tags).unwrap_err().contains("not in a bracket"));
+        assert!(check(&req(&["E:/shoot/a.cr3", "E:/shoot/b.cr3"], "E:/shoot/b.cr3"), &tags).unwrap_err().contains("Base"));
+    }
+
+    fn cat(tag: &str) -> Catalog {
+        let d = std::env::temp_dir().join(format!("storylight-hdr-test-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        Catalog::open_at(&d.join("catalog.slcat"), None, None).unwrap().0
+    }
+
+    const COLL: &str = "e:/photography/shoot";
+
+    fn finish_msg(file: &str) -> Message {
+        Message::backend(FINISH, json!({ "collection": COLL, "base": "b.cr3", "file": file, "by": "m-hdr-1" }))
+    }
+
+    fn pile_files(c: &Catalog) -> Vec<String> {
+        c.piles_of(COLL).unwrap().into_iter().find(|p| p.files.iter().any(|f| f == "b.cr3")).map(|p| p.files).unwrap_or_default()
+    }
+
+    /// The step after the merge: the new file joins the stack its Base is in (when the scan has not
+    /// already put it there) and the merge is ONE library history entry, "HDR merge", whichever way it
+    /// got in; undoing it takes the file out of the stack, redo puts it back.
+    #[test]
+    fn the_merge_is_one_history_entry_and_undo_takes_the_file_out_of_the_stack() {
+        for already_grouped in [false, true] {
+            let c = cat(if already_grouped { "grouped" } else { "ungrouped" });
+            c.collection_add(COLL, "Shoot", "registered").unwrap();
+            let mut files = vec!["a.cr3".to_string(), "b.cr3".to_string(), "c.cr3".to_string()];
+            if already_grouped {
+                files.push("b-SL-HDR.dng".into()); // the collection scan grouped it by capture time
+            }
+            c.replace_draft_piles(COLL, &[storylight_catalog::NewDraftPile { name: None, files }]).unwrap();
+            assert_eq!(finish(&c, &finish_msg("b-SL-HDR.dng")).unwrap(), Value::Null);
+            assert!(pile_files(&c).iter().any(|f| f == "b-SL-HDR.dng"), "in the Base's stack: {:?}", pile_files(&c));
+            let entries = c.history_list("library", 10).unwrap();
+            assert_eq!(entries.iter().map(|e| (e.label.as_str(), e.topic.as_str())).collect::<Vec<_>>(), vec![("HDR merge", TOPIC)], "one entry, {already_grouped}");
+
+            let undone = history::step(&c, history::LIBRARY, false, Actor::User).unwrap();
+            assert!(matches!(undone, history::Outcome::Applied { ref label, .. } if label == "HDR merge"), "{undone:?}");
+            assert!(!pile_files(&c).iter().any(|f| f == "b-SL-HDR.dng"), "undo takes it out of the stack");
+            assert_eq!(pile_files(&c).len(), 3, "and leaves the exposures where they were");
+            let redone = history::step(&c, history::LIBRARY, true, Actor::User).unwrap();
+            assert!(matches!(redone, history::Outcome::Applied { .. }), "{redone:?}");
+            assert!(pile_files(&c).iter().any(|f| f == "b-SL-HDR.dng"), "redo puts it back");
+        }
+    }
+
+    /// A Base that is in no stack leaves nothing to record: the step is quiet, not an error.
+    #[test]
+    fn a_base_in_no_stack_records_nothing() {
+        let c = cat("nopile");
+        c.collection_add(COLL, "Shoot", "registered").unwrap();
+        assert_eq!(finish(&c, &finish_msg("b-SL-HDR.dng")).unwrap(), Value::Null);
+        assert!(c.history_list("library", 10).unwrap().is_empty());
+    }
+
+    /// A merge in a scratch collection: its stack, the file it made, its recipe and its history
+    /// entry, as the job leaves them. Holds the local-data redirect (recipes go there).
+    struct Merged {
+        c: Catalog,
+        dng: PathBuf,
+        _cache: storylight_ingest::localdata::LocalDataRedirect,
+        root: PathBuf,
+    }
+
+    fn merged(tag: &str) -> Merged {
+        let root = std::env::temp_dir().join(format!("storylight-hdr-d1-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let dir = root.join("shoot");
+        std::fs::create_dir_all(&dir).unwrap();
+        let _cache = storylight_ingest::localdata::redirect_local_data(root.join("cache"));
+        let c = Catalog::open_at(&root.join("catalog.slcat"), None, None).unwrap().0;
+        let coll = dir.to_string_lossy().replace('\\', "/");
+        c.collection_add(&coll, "Shoot", "registered").unwrap();
+        c.replace_draft_piles(
+            &coll,
+            &[storylight_catalog::NewDraftPile { name: None, files: ["a.cr3", "b.cr3", "c.cr3"].map(String::from).to_vec() }],
+        )
+        .unwrap();
+        let dng = dir.join("b-SL-HDR.dng");
+        std::fs::write(&dng, b"a merged picture").unwrap();
+        // The row the collection scan would have made for it.
+        c.set_flag(&pathkey::from_path(&dng), 1, Actor::User, storylight_catalog::SeqId::next()).unwrap();
+        let req = Request {
+            collection: coll.clone(),
+            bracket: "a.cr3".into(),
+            files: ["a.cr3", "b.cr3", "c.cr3"].iter().map(|n| dir.join(n)).collect(),
+            base: dir.join("b.cr3"),
+            actor: Actor::User,
+        };
+        write_recipe("m-hdr-d1", &req, &dng);
+        let msg = Message::backend(FINISH, json!({ "collection": coll, "base": "b.cr3", "file": "b-SL-HDR.dng", "by": "m-hdr-d1" }));
+        finish(&c, &msg).unwrap();
+        Merged { c, dng, _cache, root }
+    }
+
+    /// The files of the stack the merge's Base is in.
+    fn stack(m: &Merged) -> Vec<String> {
+        let coll = m.dng.parent().unwrap().to_string_lossy().replace('\\', "/");
+        m.c.piles_of(&coll).unwrap().into_iter().find(|p| p.files.iter().any(|f| f == "b.cr3")).map(|p| p.files).unwrap_or_default()
+    }
+
+    fn undo_msg(confirmed: Option<bool>) -> Message {
+        let mut p = json!({ "scope": "library" });
+        if let Some(c) = confirmed {
+            p["confirmed"] = json!(c);
+        }
+        Message::backend(history::UNDO, p)
+    }
+
+    /// D1: undoing a merge deletes its file for good, so the history asks first; nothing is touched
+    /// until the answer is yes, and a yes deletes the file and forgets its row.
+    #[test]
+    fn undo_asks_before_it_deletes_the_merged_file_and_a_yes_deletes_it_for_good() {
+        let m = merged("undo");
+        let asked = history::handle(&m.c, &undo_msg(None), false).unwrap();
+        assert_eq!(asked["status"], "confirm", "{asked}");
+        assert_eq!(asked["label"], "HDR merge");
+        assert_eq!(asked["file"], "b-SL-HDR.dng", "the dialog can name what it deletes");
+        assert!(m.dng.exists(), "asking changes nothing");
+        assert!(stack(&m).iter().any(|f| f == "b-SL-HDR.dng"));
+        assert!(m.c.photo_exists(&pathkey::from_path(&m.dng)).unwrap());
+        assert_eq!(m.c.history_list("library", 10).unwrap().len(), 1);
+
+        let declined = history::handle(&m.c, &undo_msg(Some(false)), false).unwrap();
+        assert_eq!(declined["status"], "confirm", "a sender that says no is asked again, not obeyed");
+        assert!(m.dng.exists());
+
+        let done = history::handle(&m.c, &undo_msg(Some(true)), false).unwrap();
+        assert_eq!(done["status"], "applied", "{done}");
+        assert_eq!(done["deleted"], m.dng.to_string_lossy().as_ref());
+        assert!(!m.dng.exists(), "deleted for good, not moved to the Recycle Bin");
+        assert!(!m.c.photo_exists(&pathkey::from_path(&m.dng)).unwrap(), "its row is gone");
+        assert!(!stack(&m).iter().any(|f| f == "b-SL-HDR.dng"), "and it left the stack");
+        let _ = std::fs::remove_dir_all(&m.root);
+    }
+
+    /// Undoing anything else is not asked about.
+    #[test]
+    fn undoing_something_else_is_not_asked_about() {
+        let c = cat("other");
+        c.collection_add(COLL, "Shoot", "registered").unwrap();
+        crate::mutations::flag::set(&c, "m1", &["e:/photography/shoot/a.cr3".to_string()], 1, Actor::User, storylight_catalog::SeqId::next()).unwrap();
+        let r = history::handle(&c, &undo_msg(None), false).unwrap();
+        assert_eq!(r["status"], "applied", "{r}");
+    }
+
+    /// The conflict the plan asks for (mirroring the dissolve one): if the merged file was moved out
+    /// of its collection since, the undo is a conflict, not a ghost; nothing is deleted.
+    #[test]
+    fn undoing_a_merge_after_its_file_moved_is_a_conflict_and_deletes_nothing() {
+        let m = merged("moved");
+        let coll = m.dng.parent().unwrap().to_string_lossy().replace('\\', "/");
+        m.c.collection_adopt_files(&coll, &format!("{coll}-moved"), "Moved", &["b-SL-HDR.dng".to_string()]).unwrap();
+        let r = history::handle(&m.c, &undo_msg(Some(true)), false).unwrap();
+        assert_eq!(r["status"], "conflict", "{r}");
+        assert!(m.dng.exists(), "a conflict deletes nothing");
+        let _ = std::fs::remove_dir_all(&m.root);
+    }
+
+    /// Redo makes the merge again from its recipe, as a task, and the step after it redoes the
+    /// entry once the file and its row exist again (the stack edit first would name a member whose
+    /// row is gone). The fixture's frames are not raws, so the task ends as an error: what is
+    /// checked is that redo starts a task and lets go of the one-merge-at-a-time lock, and that the
+    /// closing step redoes the entry however the scan grouped the new file.
+    #[test]
+    fn redo_makes_the_merge_again_and_the_step_after_it_redoes_the_entry() {
+        for scan_grouped_it in [false, true] {
+            let m = merged(if scan_grouped_it { "redo-grouped" } else { "redo-loose" });
+            let coll = m.dng.parent().unwrap().to_string_lossy().replace('\\', "/");
+            assert_eq!(history::handle(&m.c, &undo_msg(Some(true)), false).unwrap()["status"], "applied");
+            let redo = Message::backend(history::REDO, json!({ "scope": "library" }));
+            let r = history::handle(&m.c, &redo, true).unwrap();
+            assert_eq!(r["status"], "working", "{r}");
+            assert!(!stack(&m).iter().any(|f| f == "b-SL-HDR.dng"), "not back in the stack until the file is");
+            let task = r["task"].as_u64().expect("a task that repeats the merge");
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            while tasks::list().iter().any(|t| t.id == task && t.state == "running") {
+                assert!(std::time::Instant::now() < deadline, "the task did not end");
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            assert!(!RUNNING.load(Ordering::SeqCst), "the lock is released when the task ends");
+
+            // What the job leaves when it succeeds: the file, its row (the scan's), maybe the scan's grouping.
+            std::fs::write(&m.dng, b"a merged picture, again").unwrap();
+            m.c.set_flag(&pathkey::from_path(&m.dng), 1, Actor::User, storylight_catalog::SeqId::next()).unwrap();
+            if scan_grouped_it {
+                let uuid = m.c.piles_of(&coll).unwrap().into_iter().find(|p| p.files.iter().any(|f| f == "b.cr3")).unwrap().uuid;
+                let mut images = stack(&m);
+                images.push("b-SL-HDR.dng".into());
+                m.c.transaction(|tx| tx.update_pile(Some(&uuid), Some(&images), Actor::Algorithm, Some(&coll)).map(|_| ())).unwrap();
+            }
+            let end = Message::backend(
+                FINISH,
+                json!({ "collection": coll, "base": "b.cr3", "file": "b-SL-HDR.dng", "by": "m-hdr-d1", "redo": true, "scope": "library" }),
+            );
+            assert_eq!(finish(&m.c, &end).unwrap()["status"], "applied");
+            assert!(stack(&m).iter().any(|f| f == "b-SL-HDR.dng"), "back in its stack");
+            assert_eq!(m.c.transaction(|tx| tx.history_undo_next("library")).unwrap().map(|e| e.label), Some("HDR merge".to_string()), "the entry is applied again, so undo finds it");
+            let _ = std::fs::remove_dir_all(&m.root);
+        }
+    }
+
+    /// The whole merge on real raws, through the task body and the lane step: three frames of
+    /// the Estatoe Falls set (E:\Photography, JW's), copied to a scratch folder; run by hand with
+    /// `cargo test -p storylight -- --ignored an_estatoe_bracket`. It is not in the default run (it
+    /// needs the files, about 15 s and 600 MB of disk).
+    #[test]
+    #[ignore = "needs JW's Estatoe Falls raws on E:; run by hand"]
+    fn an_estatoe_bracket_merges_registers_and_is_one_history_entry() {
+        let src = Path::new(r"E:\Photography\2026\Estatoe Falls with Meadow Wardens");
+        let names = ["_T1A9034.CR3", "_T1A9035.CR3", "_T1A9036.CR3"];
+        if !names.iter().all(|n| src.join(n).exists()) {
+            eprintln!("the Estatoe set is not on this machine; nothing to run");
+            return;
+        }
+        let root = std::env::temp_dir().join(format!("sl-hdrmerge-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let dir = root.join("shoot");
+        std::fs::create_dir_all(&dir).unwrap();
+        for n in names {
+            std::fs::copy(src.join(n), dir.join(n)).unwrap();
+        }
+        // Everything the merge keeps in the app's local data (the recipe, the thumbnails) goes to the scratch folder.
+        let _cache = storylight_ingest::localdata::redirect_local_data(root.join("cache"));
+        let (cat, _) = Catalog::open_at(&root.join("catalog.slcat"), None, None).unwrap();
+        let cat = Arc::new(cat);
+        let collection = dir.to_string_lossy().replace('\\', "/");
+        cat.collection_add(&collection, "shoot", "registered").unwrap();
+        crate::library_cmds::scan_now(&cat, &collection, None).unwrap();
+        let _receivers = crate::commands::init_on(storylight_bus::bus(), cat.clone());
+
+        let files: Vec<PathBuf> = names.iter().map(|n| dir.join(n)).collect();
+        let req = Request { collection: collection.clone(), bracket: names[0].into(), files: files.clone(), base: files[0].clone(), actor: Actor::User };
+        let task = tasks::spawn_job_task(
+            tasks::Spec { kind: "hdr-merge", label: "test".into(), resource: tasks::Resource::IndexCpu, class: tasks::Class::Action, total: 13 },
+            move |task| job(task, &req, "test-merge-1", Mode::Record),
+        );
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(180);
+        let detail = loop {
+            let t = tasks::list().into_iter().find(|t| t.id == task).expect("the task is registered");
+            if t.state != "running" {
+                assert_eq!(t.state, "done", "{}", t.detail);
+                break t.detail;
+            }
+            assert!(std::time::Instant::now() < deadline, "the merge did not finish");
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        };
+        let dng = PathBuf::from(&detail);
+        assert_eq!(dng.file_name().unwrap().to_string_lossy(), "_T1A9034-SL-HDR.dng", "named after the Base, next to the sources");
+        assert!(dng.exists() && dng.parent() == Some(dir.as_path()));
+        let back = rawler::decode_file(&dng).expect("rawler reads the file back");
+        let rawler::RawImageData::Float(samples) = &back.data else { panic!("float") };
+        let max = samples.iter().copied().fold(f32::MIN, f32::max);
+        assert!((max - 1.0).abs() < 1e-3, "scaled to the merge's ceiling: {max}");
+        // The library can draw it: the thumbnail path reads the picture embedded in the DNG, so the
+        // screen's picture and the grid's tile are the merge's own preview, not black.
+        let jpeg = storylight_ingest::thumbnail_cached(&pathkey::from_path(&dng), 420).expect("a thumbnail of the merged DNG");
+        let tile = image::load_from_memory(&jpeg).expect("a JPEG").to_luma8();
+        let mean = tile.pixels().map(|p| p.0[0] as f64).sum::<f64>() / tile.pixels().len() as f64;
+        assert!(tile.width() > 100 && mean > 20.0, "a picture, not black: {}x{} mean {mean}", tile.width(), tile.height());
+        // One history entry, "HDR merge", and the file is in the stack its Base is in.
+        let entries = cat.history_list("library", 10).unwrap();
+        assert!(entries.iter().any(|e| e.label == "HDR merge"), "{:?}", entries.iter().map(|e| e.label.clone()).collect::<Vec<_>>());
+        let piles = cat.piles_of(&collection).unwrap();
+        let mine = piles.iter().find(|p| p.files.iter().any(|f| f == names[0])).expect("the Base is in a pile");
+        assert!(mine.files.iter().any(|f| f == "_T1A9034-SL-HDR.dng"), "{:?}", mine.files);
+
+        // Undo (asked, then confirmed): the file is deleted for good and leaves the stack; redo makes it
+        // again from the recipe, and the entry is back.
+        let undo = |confirmed| Message::backend(history::UNDO, json!({ "scope": "library", "confirmed": confirmed }));
+        assert_eq!(history::handle(&cat, &undo(false), false).unwrap()["status"], "confirm");
+        assert!(dng.exists());
+        assert_eq!(history::handle(&cat, &undo(true), false).unwrap()["status"], "applied");
+        assert!(!dng.exists(), "deleted");
+        let r = history::handle(&cat, &Message::backend(history::REDO, json!({ "scope": "library" })), true).unwrap();
+        assert_eq!(r["status"], "working", "{r}");
+        let redo_task = r["task"].as_u64().unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(180);
+        loop {
+            let t = tasks::list().into_iter().find(|t| t.id == redo_task).unwrap();
+            if t.state != "running" {
+                assert_eq!(t.state, "done", "{}", t.detail);
+                break;
+            }
+            assert!(std::time::Instant::now() < deadline, "the second merge did not finish");
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        assert!(dng.exists(), "made again");
+        let again = cat.piles_of(&collection).unwrap().into_iter().find(|p| p.files.iter().any(|f| f == names[0])).unwrap();
+        assert!(again.files.iter().any(|f| f == "_T1A9034-SL-HDR.dng"), "back in its stack: {:?}", again.files);
+        assert_eq!(cat.transaction(|tx| tx.history_undo_next("library")).unwrap().map(|e| e.label), Some("HDR merge".to_string()));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+}

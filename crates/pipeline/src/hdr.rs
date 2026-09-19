@@ -24,7 +24,7 @@ use rawler::tags::{DngTag, ExifTag, TiffCommonTag};
 use rawler::{RawImage, RawImageData};
 use rayon::prelude::*;
 
-use crate::crop_to_visible_frame;
+use crate::{crop_to_visible_frame, CancelFlag};
 
 /// Which engine source a build was made from: FNV-1a 64 of this file's bytes at
 /// compile time. The spike writes it into its report and the harness prints it, and
@@ -417,11 +417,14 @@ fn separable(data: &[f32], w: usize, h: usize, r: usize, mean: bool) -> Vec<f32>
 /// areas, and survives both.
 #[allow(clippy::too_many_arguments)]
 fn ghost_mask(
-    yb: &[f32], okb: &[u8], yw: &[f32], okw: &[u8], hw: usize, hh: usize, shift: (i32, i32), eps: f32,
+    yb: &[f32], okb: &[u8], yw: &[f32], okw: &[u8], hw: usize, hh: usize, shift: (i32, i32), eps: f32, cancel: &CancelFlag,
 ) -> (Vec<f32>, f64) {
     let mut disagrees = vec![0f32; hw * hh];
     let (mut compared, mut ghosts) = (0u64, 0u64);
     for y in 0..hh {
+        if y % 64 == 0 && cancel.is_set() {
+            break; // the caller sees the flag after the step and drops this
+        }
         let ys = y as i32 + shift.1;
         if ys < 0 || ys >= hh as i32 {
             continue;
@@ -507,7 +510,7 @@ fn counted_ghost(own: f32, other: f32, base_clipped: bool) -> f32 {
 #[allow(clippy::too_many_arguments)]
 fn merge(
     frames: &[Src], base: usize, scales: &[f32], gains: &[f32], offsets: &[f32], sigma_raw: f32, shifts: &[(i32, i32)],
-    ghosts: &[Vec<f32>],
+    ghosts: &[Vec<f32>], cancel: &CancelFlag,
 ) -> Merged {
     let (w, h) = (frames[base].raw.width, frames[base].raw.height);
     let hw = w / 2;
@@ -521,6 +524,9 @@ fn merge(
         .enumerate()
         .map(|(y, (erow, drow))| {
             let mut flags = [0u64; 5];
+            if cancel.is_set() {
+                return flags; // a row left unmade: the caller sees the flag and drops the result
+            }
             for x in 0..w {
                 let (mut sw, mut swe) = (0f32, 0f32);
                 let mut best = (0f32, 0usize);
@@ -643,9 +649,14 @@ pub struct Run {
 /// Merge the frames of one bracket. `base` indexes the Base; the frames are
 /// uncropped and all one size (checked after the crop). `calibrate` applies each
 /// wing's fitted gain where the fit is believable (the header's exposure otherwise).
+///
+/// `cancel` is checked between the steps and at the start of every block of rows of the
+/// long ones; once it is set the merge returns `Err(Cancelled)` (recognise it with
+/// `err.downcast_ref::<Cancelled>()`) and nothing is left half-made: the merge works in
+/// memory and writes nothing.
 pub fn merge_set(
-    mut frames: Vec<Src>, base: usize, calibrate: bool, on_stage: &mut dyn FnMut(&str, f64),
-) -> Result<Run, String> {
+    mut frames: Vec<Src>, base: usize, calibrate: bool, cancel: &CancelFlag, on_stage: &mut dyn FnMut(&str, f64),
+) -> anyhow::Result<Run> {
     let mut times: Vec<(String, f64)> = Vec::new();
     // --- noise, then crop every frame to the picture --------------------------
     let (sigma_raw, sigma_how) = read_noise(&frames[base].raw);
@@ -654,7 +665,7 @@ pub fn merge_set(
     }
     let (w, h) = (frames[base].raw.width, frames[base].raw.height);
     if frames.iter().any(|f| (f.raw.width, f.raw.height) != (w, h)) {
-        return Err("the frames differ in size".into());
+        anyhow::bail!("the frames differ in size");
     }
     let (hw, hh) = (w / 2, h / 2);
     let ev_base = frames[base].ev;
@@ -666,11 +677,14 @@ pub fn merge_set(
     let (luma, ok): (Vec<_>, Vec<_>) = stage(&mut times, on_stage, "half-res luminance", || {
         frames.iter().enumerate().map(|(i, f)| half_luma(f, scales[i], sigma_raw)).unzip()
     });
+    cancel.check()?;
     let pyr: Vec<Vec<Level>> = stage(&mut times, on_stage, "MTB pyramids", || luma.iter().map(|y| pyramid(y, hw, hh)).collect());
+    cancel.check()?;
     let aligned: Vec<Option<Aligned>> = stage(&mut times, on_stage, "align", || {
         (0..frames.len()).map(|i| (i != base).then(|| align(&pyr[base], &pyr[i]))).collect()
     });
     drop(pyr);
+    cancel.check()?;
     let shifts: Vec<(i32, i32)> = aligned.iter().map(|a| a.as_ref().map_or((0, 0), |a| a.shift)).collect();
 
     // --- exposure normalisation check, after alignment -----------------------------
@@ -707,6 +721,7 @@ pub fn merge_set(
     }
 
     // --- radiometric fit: what the header gets wrong about each wing -----------------------
+    cancel.check()?;
     let fits: Vec<Option<Fit>> = stage(&mut times, on_stage, "radiometric fit", || {
         (0..frames.len()).map(|i| (i != base).then(|| radiometric_fit(&frames[base], &frames[i], scales[i], shifts[i]))).collect()
     });
@@ -717,17 +732,20 @@ pub fn merge_set(
 
     // --- ghosts ---------------------------------------------------------------------
     let eps = CRUSH_SIGMAS * sigma_lin;
+    cancel.check()?;
     let ghost_out: Vec<Option<(Vec<f32>, f64)>> = stage(&mut times, on_stage, "ghost masks", || {
         (0..frames.len())
-            .map(|i| (i != base).then(|| ghost_mask(&luma[base], &ok[base], &luma[i], &ok[i], hw, hh, shifts[i], eps)))
+            .map(|i| (i != base).then(|| ghost_mask(&luma[base], &ok[base], &luma[i], &ok[i], hw, hh, shifts[i], eps, cancel)))
             .collect()
     });
     let ghost_area: Vec<f64> = ghost_out.iter().map(|g| g.as_ref().map_or(0.0, |g| g.1)).collect();
     let ghosts: Vec<Vec<f32>> = ghost_out.into_iter().map(|g| g.map_or_else(Vec::new, |g| g.0)).collect();
     drop((luma, ok));
+    cancel.check()?;
 
     // --- merge --------------------------------------------------------------------------
-    let merged = stage(&mut times, on_stage, "weights + merge", || merge(&frames, base, &scales, &gains, &offsets, sigma_raw, &shifts, &ghosts));
+    let merged = stage(&mut times, on_stage, "weights + merge", || merge(&frames, base, &scales, &gains, &offsets, sigma_raw, &shifts, &ghosts, cancel));
+    cancel.check()?;
 
     Ok(Run { frames, base, scales, sigma_raw, sigma_how, sigma_lin, shifts, aligned, deltas, fits, ghost_area, gains, ghosts, merged, times })
 }
@@ -784,6 +802,23 @@ pub fn unique_dng_path(out_dir: &Path, base_name: &str) -> PathBuf {
     p
 }
 
+/// Half-size sRGB 8-bit of a raw (integer or float) through the pipeline's CPU path, with a
+/// plain `x^(1/2.2)` curve and `stops` of exposure applied first: the merge's own picture for
+/// the DNG's embedded preview and thumbnail, and for a person looking at what came out. It is
+/// not Develop's rendering (a float raw's Develop path is WP6).
+pub fn preview(raw: &RawImage, stops: f32) -> anyhow::Result<image::RgbImage> {
+    let profile = crate::color::camera_neutral(raw);
+    let (rgb, w, h) = crate::demosaic_half_with(raw, &profile)?;
+    let k = 2f32.powf(stops);
+    let mut img = image::RgbImage::new(w, h);
+    for (i, px) in img.pixels_mut().enumerate() {
+        for c in 0..3 {
+            px.0[c] = ((rgb[i * 3 + c] * k).clamp(0.0, 1.0).powf(1.0 / 2.2) * 255.0 + 0.5) as u8;
+        }
+    }
+    Ok(img)
+}
+
 /// `baseline_exposure` is [`baseline_exposure`]'s answer for a file scaled by [`ceiling`]
 /// (`None` writes no tag: the samples are in the Base's units, as before E5).
 pub fn write_dng(
@@ -825,6 +860,7 @@ pub fn write_dng(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::Cancelled;
 
     /// A smooth textured image with structure at every scale of the pyramid.
     fn texture(x: i32, y: i32) -> f32 {
@@ -918,6 +954,87 @@ mod tests {
         assert_eq!(narrow.shift.0, 20);
     }
 
+    /// A synthetic frame: the scene's radiance `scene(x, y)` (the Base's white = 1, so more
+    /// than 1 is light the Base cannot hold) as the raw a sensor at this `ev100` would
+    /// record: black 512, white 16383, clipped, quantised. A darker frame has the higher EV.
+    fn synthetic(name: &str, w: usize, h: usize, ev: f64, ev_base: f64, scene: &dyn Fn(usize, usize) -> f32) -> Src {
+        use rawler::rawimage::{BlackLevel, RawPhotometricInterpretation, WhiteLevel};
+        let (black, white) = (512.0f32, 16383.0f32);
+        let k = 2f64.powf(ev_base - ev) as f32; // the light this frame catches, against the Base's
+        let data: Vec<u16> = (0..h)
+            .flat_map(|y| (0..w).map(move |x| (x, y)))
+            .map(|(x, y)| (black + scene(x, y) * k * (white - black)).clamp(0.0, white).round() as u16)
+            .collect();
+        let raw = RawImage::new_with_data(
+            rawler::decoders::Camera::default(),
+            RawImageData::Integer(data),
+            w,
+            h,
+            1,
+            [1.0; 4],
+            RawPhotometricInterpretation::BlackIsZero,
+            Some(BlackLevel::new(&[black as u32], 1, 1, 1)),
+            Some(WhiteLevel::new(vec![white as u32])),
+            false,
+        );
+        Src { name: name.to_string(), raw, ev, black, white }
+    }
+
+    /// Three frames of a smooth scene whose brightest part is 1.8 of the Base's white.
+    fn bracket() -> (Vec<Src>, impl Fn(usize, usize) -> f32) {
+        let (w, h) = (128, 96);
+        let scene = move |x: usize, y: usize| 0.02 + 1.78 * (x as f32 / (w - 1) as f32) * (0.5 + 0.5 * y as f32 / (h - 1) as f32);
+        let frames = vec![
+            synthetic("base", w, h, 8.0, 8.0, &scene),
+            synthetic("dark", w, h, 10.0, 8.0, &scene),
+            synthetic("bright", w, h, 6.0, 8.0, &scene),
+        ];
+        (frames, scene)
+    }
+
+    /// E4/#588 engine on synthetic data: what the merge is for. The Base clips above 1;
+    /// the dark frame holds the rest, so the merge recovers 1.8 and the shadows too.
+    #[test]
+    fn a_synthetic_bracket_merges_back_to_the_scene() {
+        let (frames, scene) = bracket();
+        let run = merge_set(frames, 0, false, &CancelFlag::default(), &mut |_, _| {}).unwrap();
+        let (w, h) = (run.frames[0].raw.width, run.frames[0].raw.height);
+        let mut worst = 0f32;
+        for (x, y) in [(2, 2), (40, 30), (64, 48), (100, 80), (126, 94), (120, 10)] {
+            let want = scene(x, y);
+            let got = run.merged.e[y * w + x];
+            worst = worst.max(((got - want) / want).abs());
+        }
+        assert!(worst < 0.03, "merged radiance within 3% of the scene, worst {worst}");
+        assert!(run.merged.e[(h - 2) * w + (w - 2)] > 1.5, "the highlight the Base clipped is recovered");
+        assert_eq!(run.shifts, vec![(0, 0); 3], "frames of one scene need no shift");
+    }
+
+    /// #588 4b: the merge is a task the user can cancel. A flag set before it starts stops it
+    /// at once; one set between two steps stops it before the next one reports.
+    #[test]
+    fn a_cancelled_merge_returns_cancelled_and_stops_early() {
+        let (frames, _) = bracket();
+        let flag = CancelFlag::default();
+        flag.set();
+        let err = merge_set(frames, 0, false, &flag, &mut |_, _| {}).err().expect("a flag that is set stops the merge");
+        assert!(err.downcast_ref::<Cancelled>().is_some(), "{err}");
+
+        let (frames, _) = bracket();
+        let flag = CancelFlag::default();
+        let mut stages: Vec<String> = Vec::new();
+        let err = merge_set(frames, 0, false, &flag, &mut |name, _| {
+            stages.push(name.to_string());
+            if name == "align" {
+                flag.set();
+            }
+        })
+        .err()
+        .expect("cancelled during the alignment");
+        assert!(err.downcast_ref::<Cancelled>().is_some());
+        assert_eq!(stages.last().map(String::as_str), Some("align"), "nothing after the step that was running: {stages:?}");
+    }
+
     /// Smooth value noise at four scales: structure at every scale of the pyramid
     /// that, unlike `texture`'s sines, repeats nowhere (a repeat lets a coarse level
     /// settle on the wrong period).
@@ -990,13 +1107,13 @@ mod tests {
         };
         let (base, wing) = (edge(16), edge(17));
         let ok = vec![1u8; w * h];
-        let (mask, area) = ghost_mask(&base, &ok, &wing, &ok, w, h, (0, 0), 0.001);
+        let (mask, area) = ghost_mask(&base, &ok, &wing, &ok, w, h, (0, 0), 0.001, &CancelFlag::default());
         assert!(mask.iter().all(|m| *m < 0.01), "no pixel of the shifted edge is masked");
         assert!(area < 1e-9, "{area}");
         // A real change of level at the edge's size, though, still is.
         let moved: Vec<f32> = (0..w * h).map(|i| if i % w < 16 { 0.2 } else { 0.8 }).collect();
         let darker: Vec<f32> = moved.iter().map(|v| v * 0.25).collect();
-        let (mask, _) = ghost_mask(&moved, &ok, &darker, &ok, w, h, (0, 0), 0.001);
+        let (mask, _) = ghost_mask(&moved, &ok, &darker, &ok, w, h, (0, 0), 0.001, &CancelFlag::default());
         assert!(mask[16 * w + 8] > 0.9 && mask[16 * w + 24] > 0.9, "a whole area two stops down is motion");
     }
 
@@ -1011,14 +1128,14 @@ mod tests {
             }
         }
         let ok = vec![1u8; w * h];
-        let (mask, area) = ghost_mask(&base, &ok, &wing, &ok, w, h, (0, 0), 0.001);
+        let (mask, area) = ghost_mask(&base, &ok, &wing, &ok, w, h, (0, 0), 0.001, &CancelFlag::default());
         assert!(mask[13 * w + 13] > 0.9, "the changed pixels are masked");
         assert!(mask[2 * w + 2] < 0.01, "the unchanged ones are not");
         assert!((area - 64.0 / 1024.0).abs() < 1e-6, "{area}");
         // Where the Base is not usable there is no test, so no ghost.
         let mut bad = ok.clone();
         bad[13 * w + 13] = 0;
-        let (mask, _) = ghost_mask(&base, &bad, &wing, &ok, w, h, (0, 0), 0.001);
+        let (mask, _) = ghost_mask(&base, &bad, &wing, &ok, w, h, (0, 0), 0.001, &CancelFlag::default());
         assert!(mask[13 * w + 13] > 0.0, "a dilated neighbour still reaches it");
     }
 }

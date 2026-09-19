@@ -3163,11 +3163,26 @@ if (window.Bus) window.Bus.on("photo.flag.changed", (p) => {
 // one per image in Develop (which keeps its own Ctrl+Z there). Ctrl+Z steps back
 // the newest change whoever made it; it's a request, and the photo.flag.changed fact
 // above repaints whatever it touched.
-async function stepLibraryHistory(redo) {
+async function stepLibraryHistory(redo, confirmed = false) {
   try {
-    const r = await Bus.request(redo ? "history.redo" : "history.undo", { scope: "library" });
+    const payload = { scope: "library" };
+    // Undoing an HDR merge deletes its file: the history asks first ({ status: "confirm" }), unless
+    // Settings has turned the question off or the person just said yes.
+    if (!redo && (confirmed || (typeof settings !== "undefined" && settings && settings.confirm_hdr_undo === false))) payload.confirmed = true;
+    const r = await Bus.request(redo ? "history.redo" : "history.undo", payload);
     const verb = redo ? "redo" : "undo";
-    if (r.status === "applied") slog(`${verb}: ${r.label}`);
+    if (r.status === "confirm") {
+      const a = await hdrAskUndo(r.file);
+      if (a.dontAsk && typeof settings !== "undefined" && settings) {
+        settings = { ...settings, confirm_hdr_undo: false };
+        Bus.request("ingest.settings.set", { settings }).catch((e) => slog(`settings not saved: ${e}`, "warn"));
+      }
+      if (a.yes) return stepLibraryHistory(false, true);
+      slog(`undo: kept "${r.label}"`);
+      return;
+    }
+    if (r.status === "working") slog(`${verb}: ${r.label} (making the merged picture again)`);
+    else if (r.status === "applied") slog(`${verb}: ${r.label}`);
     else if (r.status === "conflict") slog(`can't ${verb} "${r.label}": those photos changed since, so it was dropped`, "error");
     else slog(`nothing to ${verb}`);
   } catch (e) {

@@ -56,11 +56,39 @@ pub fn handle(cat: &Catalog, msg: &Message, redo: bool) -> Result<Value, String>
     let scope = scope.as_str();
     let actor = flag::actor_of(&msg.payload);
     let cause = if redo { "redo" } else { "undo" };
+    // An HDR merge is a file (hdr-merge-plan.md D1): undoing it deletes the file for good, so the
+    // history asks first ("Are you sure? This can't be undone."), unless the sender already has an
+    // answer (`confirmed`: the dialog's yes, or Settings turned the question off); redoing it
+    // makes the file again from its recipe.
+    let hdr = cat
+        .transaction(|tx| if redo { tx.history_redo_next(scope) } else { tx.history_undo_next(scope) })
+        .ok()
+        .flatten()
+        .filter(|e| e.topic == super::hdr::TOPIC);
+    if let Some(e) = &hdr {
+        let confirmed = msg.payload.get("confirmed").and_then(Value::as_bool).unwrap_or(false);
+        if !redo && !confirmed {
+            let file = super::hdr::output_of(&e.msg_id).and_then(|f| f.file_name().map(|n| n.to_string_lossy().into_owned()));
+            return Ok(json!({ "status": "confirm", "scope": scope, "label": e.label, "file": file }));
+        }
+        if redo {
+            // The file is gone and so is its row: the merge is made again first, and the step that
+            // follows it on the lane redoes the entry (`hdr::finish`). The reply is the task.
+            return super::hdr::redo_start(&e.msg_id, scope, actor, &e.label).map(|task| {
+                json!({ "status": "working", "scope": scope, "label": e.label, "redo": true, "task": task })
+            });
+        }
+    }
     match step(cat, scope, redo, actor).map_err(|e| e.to_string())? {
         Outcome::Nothing => Ok(json!({ "status": "nothing", "scope": scope })),
         Outcome::Applied { label, facts } => {
             crate::commands::publish_facts(&facts, &msg.id, actor, cause);
             let mut reply = json!({ "status": "applied", "scope": scope, "label": label, "redo": redo });
+            if let Some(e) = &hdr {
+                if let Some(file) = super::hdr::delete_output(cat, &e.msg_id) {
+                    reply["deleted"] = json!(file.to_string_lossy());
+                }
+            }
             for fact in &facts {
                 match fact {
                     Fact::Flags(changes) => reply["changes"] = json!(changes),

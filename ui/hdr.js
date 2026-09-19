@@ -5,6 +5,12 @@
 // computed here: the previews are the thumbnails the library already has, and the one
 // Merge HDR button does nothing until step 4b (the merge task) gives it work.
 //
+// 4b: the Merge HDR button asks for `hdr.merge.run`, which answers at once with a task id; the
+// screen follows `task/progress` and `task/done` (or `task/error`, whose detail is "cancelled" when
+// the user stopped it) for that id on the bus, and Cancel sends `task.cancel`. The result is a
+// float DNG next to the sources, and the stack takes it as a new member (the `pile.*` facts repaint
+// the stack as for any pile edit); this screen shows its preview.
+//
 // The screen is exactly the window (no page scroll); every region sizes by the box it sits
 // in, not by the picture's width (the `.fit` boxes), so a picture stays registered with
 // whatever is drawn over it later (the mosaic of 4c) when it is letterboxed.
@@ -26,6 +32,23 @@ const HDR_WORDS = {
   baseTitle: "The reference frame: the mid exposure, the one the others are lined up to",
   merge: "Merge HDR",
   mergeNote: "Nothing is computed until you press Merge HDR.",
+  mergeTitle: "Merge these exposures into one picture, saved next to them",
+  working: "Merging\u2026",
+  step: (done, total) => `step ${done} of ${total}`,
+  cancel: "Cancel",
+  cancelTitle: "Stop the merge; nothing is saved",
+  cancelled: "Cancelled. Nothing was saved.",
+  failed: (why) => `The merge failed: ${why}`,
+  merged: (name) => `Merged: ${name} is in the stack next to its exposures.`,
+  result: "Merged",
+  resultTitle: "The merged picture, as saved",
+  undoTitle: "Undo the HDR merge?",
+  undoSure: "Are you sure? This can't be undone.",
+  undoDeletes: (name) => `This deletes ${name} for good (it does not go to the Recycle Bin).`,
+  undoDeletesIt: "This deletes the merged file for good (it does not go to the Recycle Bin).",
+  undoDont: "Don't show this again",
+  undoOk: "Undo and delete",
+  undoCancel: "Keep it",
   automaticHelp: "The merge makes one picture from these exposures: it lines them up, leaves out the parts of each that are too dark, too bright or moving, and blends the rest.",
   noEv: "exposure unknown",
   noBracket: "This bracket is not in the open stack.",
@@ -74,7 +97,11 @@ function hdrSources(frames, bracketFor, bracketId) {
   return mine;
 }
 
-const hdrState = { bracketId: null, sources: [], shown: null, tab: "auto", layout: "left", watching: false };
+const hdrState = {
+  bracketId: null, sources: [], shown: null, tab: "auto", layout: "left", watching: false,
+  // The merge: idle, running (a task id and its last progress), done (the file) or failed.
+  merge: { status: "idle", task: null, done: 0, total: 0, message: "", result: null },
+};
 
 function hdrEl() {
   return $("hdr");
@@ -100,9 +127,23 @@ function hdrFitImages(root) {
   }
 }
 
+/// The merged picture's own card at the top of the column, once there is one.
+function hdrFileName(path) {
+  return String(path).split(/[\\/]/).pop();
+}
+
+function hdrResultHtml(path) {
+  const name = hdrFileName(path);
+  return `<button type="button" class="hdr-source result${path === hdrState.shown ? " shown" : ""}" data-path="${esc(path)}" title="${esc(HDR_WORDS.resultTitle)}">
+      <span class="hdr-source-head"><b class="hdr-ev">${esc(HDR_WORDS.result)}</b><span class="hdr-name">${esc(name)}</span></span>
+      <span class="fit"><img alt="${esc(name)}" draggable="false" src="${esc(thumbSrc(path, 420))}"></span>
+    </button>`;
+}
+
 function hdrRenderSources() {
   const host = $("hdr-sources");
-  host.innerHTML = hdrState.sources.map(hdrSourceHtml).join("");
+  const m = hdrState.merge;
+  host.innerHTML = (m.result ? hdrResultHtml(m.result) : "") + hdrState.sources.map(hdrSourceHtml).join("");
   hdrFitImages(host);
   host.querySelectorAll(".hdr-source").forEach((b) => {
     b.onclick = () => {
@@ -116,7 +157,8 @@ function hdrRenderSources() {
 function hdrRenderMain() {
   const s = hdrState.sources.find((x) => x.path === hdrState.shown);
   const host = $("hdr-main");
-  host.innerHTML = s ? `<img alt="${esc(s.filename)}" draggable="false" src="${esc(thumbSrc(s.path, 1024))}">` : "";
+  const shown = s ? { path: s.path, name: s.filename } : hdrState.shown && hdrState.shown === hdrState.merge.result ? { path: hdrState.shown, name: hdrFileName(hdrState.shown) } : null;
+  host.innerHTML = shown ? `<img alt="${esc(shown.name)}" draggable="false" src="${esc(thumbSrc(shown.path, 1024))}">` : "";
   hdrFitImages(host);
 }
 
@@ -135,9 +177,78 @@ function hdrRenderSide() {
       hdrRenderSide();
     };
   });
-  $("hdr-panel").innerHTML = `<h3>${esc(t.name)}</h3><p>${esc(HDR_WORDS.automaticHelp)}</p>`;
-  $("hdr-merge-note").textContent = HDR_WORDS.mergeNote;
+  const m = hdrState.merge;
+  let body = `<p>${esc(HDR_WORDS.automaticHelp)}</p>`;
+  if (m.status === "running") {
+    const total = Math.max(m.total, 1);
+    body += `<p class="hdr-status"><b>${esc(HDR_WORDS.working)}</b> ${esc(HDR_WORDS.step(Math.min(m.done, total), total))}</p>
+             <progress max="${total}" value="${Math.min(m.done, total)}"></progress>
+             <button type="button" id="hdr-cancel" class="btn" title="${esc(HDR_WORDS.cancelTitle)}">${esc(HDR_WORDS.cancel)}</button>`;
+  } else if (m.status === "done") {
+    body += `<p class="hdr-status done">${esc(HDR_WORDS.merged(hdrFileName(m.result)))}</p>`;
+  } else if (m.message) {
+    body += `<p class="hdr-status${m.status === "failed" ? " failed" : ""}">${esc(m.message)}</p>`;
+  }
+  $("hdr-panel").innerHTML = `<h3>${esc(t.name)}</h3>${body}`;
+  const cancel = $("hdr-cancel");
+  if (cancel) cancel.onclick = () => hdrCancelMerge();
+  const go = $("hdr-merge");
+  go.disabled = m.status === "running" || m.status === "done";
+  go.title = HDR_WORDS.mergeTitle;
+  $("hdr-merge-note").textContent = m.status === "idle" && !m.message ? HDR_WORDS.mergeNote : "";
 }
+
+/// Ask for the merge of the open bracket and follow its task.
+async function hdrStartMerge() {
+  const m = hdrState.merge;
+  if (m.status === "running" || !hdrState.sources.length) return;
+  const base = hdrState.sources.find((s) => s.base) || hdrState.sources[0];
+  Object.assign(m, { status: "running", task: null, done: 0, total: 0, message: "", result: null });
+  hdrRenderSide();
+  try {
+    const r = await Bus.request("hdr.merge.run", {
+      collection: typeof openCollection !== "undefined" && openCollection ? openCollection.path : "",
+      bracket: hdrState.bracketId,
+      files: hdrState.sources.map((s) => s.path),
+      base: base.path,
+    });
+    m.task = r && r.task != null ? r.task : null;
+  } catch (e) {
+    Object.assign(m, { status: "failed", message: HDR_WORDS.failed(String((e && e.message) || e)) });
+    hdrRenderSide();
+  }
+}
+
+function hdrCancelMerge() {
+  const m = hdrState.merge;
+  if (m.status !== "running" || m.task == null) return;
+  Bus.request("task.cancel", { task: m.task }).catch(() => {});
+}
+
+// The task's own facts: progress (a fifth at a time), then done with the file, or error.
+Bus.on("task/progress", (p) => {
+  const m = hdrState.merge;
+  if (!p || m.status !== "running" || p.id !== m.task) return;
+  m.done = p.done;
+  m.total = p.total;
+  hdrRenderSide();
+});
+Bus.on("task/done", (p) => {
+  const m = hdrState.merge;
+  if (!p || m.status !== "running" || p.id !== m.task) return;
+  Object.assign(m, { status: "done", result: String(p.detail || ""), message: "" });
+  hdrState.shown = m.result;
+  hdrRenderSources();
+  hdrRenderMain();
+  hdrRenderSide();
+});
+Bus.on("task/error", (p) => {
+  const m = hdrState.merge;
+  if (!p || m.status !== "running" || p.id !== m.task) return;
+  const cancelled = p.detail === "cancelled";
+  Object.assign(m, { status: cancelled ? "idle" : "failed", message: cancelled ? HDR_WORDS.cancelled : HDR_WORDS.failed(String(p.detail || "")) });
+  hdrRenderSide();
+});
 
 /// Pick `left` or `top` from the work area's width and apply it.
 function hdrFit() {
@@ -163,6 +274,8 @@ function hdrOpen(bracketId) {
   hdrState.sources = sources;
   hdrState.shown = (sources.find((s) => s.base) || sources[0]).path;
   hdrState.tab = "auto";
+  // Opening a bracket starts from before any merge; one still running keeps running.
+  if (hdrState.merge.status !== "running") hdrState.merge = { status: "idle", task: null, done: 0, total: 0, message: "", result: null };
   showView("hdr");
   hdrRenderSources();
   hdrRenderMain();
@@ -190,7 +303,38 @@ window.addEventListener("keydown", (e) => {
   hdrClose();
 });
 
+/// "Are you sure? This can't be undone." before an undo that deletes a merged file (JW, D1). Resolves
+/// `{ yes, dontAsk }`. "Don't show this again" is a setting (Settings, under the gear), on by default;
+/// `hdrAskUndo` is only the question, the caller saves the answer.
+function hdrAskUndo(file) {
+  const dlg = $("hdr-undo-dialog");
+  $("hdr-undo-title").textContent = HDR_WORDS.undoTitle;
+  $("hdr-undo-text").textContent = `${HDR_WORDS.undoSure} ${file ? HDR_WORDS.undoDeletes(file) : HDR_WORDS.undoDeletesIt}`;
+  $("hdr-undo-dont-label").textContent = HDR_WORDS.undoDont;
+  $("hdr-undo-dont").checked = false;
+  $("hdr-undo-ok").textContent = HDR_WORDS.undoOk;
+  $("hdr-undo-cancel").textContent = HDR_WORDS.undoCancel;
+  return new Promise((resolve) => {
+    const done = (yes) => {
+      const dontAsk = $("hdr-undo-dont").checked;
+      $("hdr-undo-ok").onclick = $("hdr-undo-cancel").onclick = null;
+      dlg.onclose = null;
+      if (dlg.open) dlg.close();
+      resolve({ yes, dontAsk });
+    };
+    $("hdr-undo-ok").onclick = () => done(true);
+    $("hdr-undo-cancel").onclick = () => done(false);
+    dlg.onclose = () => done(false); // Esc
+    try {
+      dlg.showModal();
+    } catch (_) {
+      dlg.setAttribute("open", "");
+    }
+  });
+}
+
 $("hdr-back").onclick = () => hdrClose();
 $("hdr-back").title = HDR_WORDS.backTitle;
 $("hdr-back").textContent = HDR_WORDS.back;
 $("hdr-merge").textContent = HDR_WORDS.merge;
+$("hdr-merge").onclick = () => hdrStartMerge();
