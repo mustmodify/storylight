@@ -3175,6 +3175,34 @@
       results.push({ name: "header dropdowns (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
+    // --- the pending-thumbnail shimmer runs on the compositor (SHL-51) -------------
+    // Animating background-position repaints every pending tile every frame (100 tiles
+    // cost 149 ms/s of main thread, 300 cost 393; an opacity pulse costs under 1).
+    try {
+      const img = document.createElement("img");
+      img.className = "thumb ph";
+      document.body.appendChild(img);
+      const name = getComputedStyle(img).animationName;
+      img.remove();
+      const props = new Set();
+      let reducedOptOut = false;
+      for (const sheet of document.styleSheets) {
+        for (const rule of sheet.cssRules) {
+          if (rule.type === CSSRule.KEYFRAMES_RULE && rule.name === name) {
+            for (const kf of rule.cssRules) for (const p of kf.style) props.add(p);
+          }
+          if (rule.type === CSSRule.MEDIA_RULE && /prefers-reduced-motion/.test(rule.conditionText)) {
+            for (const r of rule.cssRules) if (r.selectorText === ".thumb.ph" && r.style.animationName === "none") reducedOptOut = true;
+          }
+        }
+      }
+      ok("a pending thumbnail animates opacity", props.has("opacity"), `${name}: ${[...props].join(",")}`);
+      ok("...and no property that repaints it (background-position)", ![...props].some((p) => p.startsWith("background")), [...props].join(","));
+      ok("...and reduced motion turns the animation off", reducedOptOut);
+    } catch (e) {
+      results.push({ name: "thumbnail shimmer (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
     // --- the histogram is asked for again while its shader compiles (#598) ----
     try {
       const pathWas = currentDevelopPath;
