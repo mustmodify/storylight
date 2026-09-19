@@ -529,7 +529,7 @@ scene moving (water, leaves); the numbers cannot tell which. A block-by-block re
 search was tried on top (each 128 px block aligned on its own with `align_luma`) and does not
 separate them: on the tripod set it reports the same 2 px median residual, the bitmaps of
 frames three stops apart disagree at that scale from noise, so it was not kept. (4) 9038 is
-not a merge case at all (the camera swept during all three frames) and 9023 half is.
+not a merge case at all (the camera swept during all three frames), and 9023, whose sides are blurred the same way, is close to it.
 
 **Recommendation for E6, not a port yet.** Keep the one-shift alignment with the larger
 window: it is right for the far-scene hand-held sets and the cost is a constant. Whether
