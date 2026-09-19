@@ -2310,6 +2310,25 @@
       results.push({ name: "splash stops on a busy machine (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
+    // --- the message log costs nothing until the panel is opened (SHL-28, #376) ---
+    // It used to JSON.stringify every payload on arrival and keep 500 of them: 0.4 MB and 0.5 ms
+    // for each pile reply of a big collection, 198 MB held in the worst case.
+    try {
+      let early = 0, late = 0;
+      window.Bus.publish("test.log.early", { toJSON() { early++; return { big: "early" }; } });
+      for (let i = 0; i < 150; i++) window.Bus.publish("test.log.filler", { i });
+      window.Bus.publish("test.log.late", { toJSON() { late++; return { big: "late" }; } });
+      ok("a payload is not stringified while the panel is closed", early === 0 && late === 0, `early ${early}, late ${late}`);
+      window.Bus.showMessages();
+      const rows = [...document.querySelectorAll("#bus-log .bus-row")];
+      const rowOf = (topic) => rows.find((r) => r.textContent.includes(topic));
+      ok("opening it shows a recent message's payload", !!rowOf("test.log.late") && rowOf("test.log.late").textContent.includes('"big":"late"'), String(rowOf("test.log.late") && rowOf("test.log.late").textContent));
+      ok("...and an old message is still listed, its payload not kept", !!rowOf("test.log.early") && !rowOf("test.log.early").textContent.includes('"big":"early"') && early === 0, `early ${early}`);
+      document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+    } catch (e) {
+      results.push({ name: "message log is lazy (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
     // --- the message panel shows the UI's own requests (MSG-33) --------------
     try {
       const req = window.Bus.request("test.panel.set", { n: 1 });
