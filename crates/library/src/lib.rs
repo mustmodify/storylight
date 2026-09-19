@@ -491,7 +491,10 @@ fn chore_pool() -> &'static rayon::ThreadPool {
         rayon::ThreadPoolBuilder::new()
             .num_threads(n)
             .thread_name(|i| format!("sl-chore-{i}"))
-            .start_handler(|_| lowest_current_thread_priority())
+            .start_handler(|_| {
+                lowest_current_thread_priority();
+                background_current_thread();
+            })
             .build()
             .expect("chore pool")
     })
@@ -529,11 +532,17 @@ fn decode_pool() -> &'static rayon::ThreadPool {
 /// action) it keeps the caller's priority and rayon's global pool.
 pub(crate) fn off_pool_for_claim<T: Send>(f: impl FnOnce() -> T + Send) -> T {
     let background = rayon::current_thread_index().is_some() || work::on_worker();
+    // The decode reads the file: in background mode when no user waits on this frame (a
+    // chore-pool thread, or a worker on a background-lane job; MSG-48).
+    let background_io = rayon::current_thread_index().is_some() || work::on_background_job();
     std::thread::scope(|s| {
         s.spawn(move || {
             if background {
                 lowest_current_thread_priority();
-                decode_pool().install(f)
+                decode_pool().install(move || {
+                    let _mode = background_io.then(BackgroundMode::begin);
+                    f()
+                })
             } else {
                 f()
             }
@@ -556,7 +565,10 @@ fn raw_check_pool() -> &'static rayon::ThreadPool {
         rayon::ThreadPoolBuilder::new()
             .num_threads(1)
             .thread_name(|_| "sl-raw-check".into())
-            .start_handler(|_| lowest_current_thread_priority())
+            .start_handler(|_| {
+                lowest_current_thread_priority();
+                background_current_thread();
+            })
             .build()
             .expect("raw check pool")
     })
@@ -623,6 +635,79 @@ pub fn lowest_current_thread_priority() {
 
 #[cfg(not(windows))]
 pub fn lowest_current_thread_priority() {}
+
+/// Background mode on the calling thread for as long as the guard lives: the lowest CPU
+/// priority as `lowest_current_thread_priority` gives, and also low I/O and memory
+/// priority, so the thread's disk reads wait behind a user's (MSG-48: a foreground read of
+/// a preview took 61-88 ms instead of 25-30 beside four chore threads at the lowest CPU
+/// priority, 28-30 ms with them in background mode; `examples/chore_io_priority.rs`).
+/// Non-fatal if it fails. Not for work a user waits on.
+pub struct BackgroundMode {
+    on: bool,
+}
+
+impl BackgroundMode {
+    pub fn begin() -> BackgroundMode {
+        BackgroundMode { on: begin_background_mode() }
+    }
+
+    /// Whether the thread really is in the mode.
+    pub fn is_on(&self) -> bool {
+        self.on
+    }
+}
+
+impl Drop for BackgroundMode {
+    fn drop(&mut self) {
+        if self.on {
+            end_background_mode();
+        }
+    }
+}
+
+/// Put the calling thread in background mode for the rest of its life: a chore thread.
+pub fn background_current_thread() {
+    std::mem::forget(BackgroundMode::begin());
+}
+
+#[cfg(windows)]
+fn begin_background_mode() -> bool {
+    use windows::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_MODE_BACKGROUND_BEGIN};
+    // SAFETY: GetCurrentThread is a pseudo-handle to the calling thread.
+    unsafe { SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_BEGIN).is_ok() }
+}
+
+#[cfg(windows)]
+fn end_background_mode() {
+    use windows::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_MODE_BACKGROUND_END};
+    // SAFETY: as in begin_background_mode.
+    unsafe {
+        let _ = SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_END);
+    }
+}
+
+/// Whether the calling thread is in background mode (its I/O priority is lowered).
+#[cfg(windows)]
+pub(crate) fn in_background_mode() -> bool {
+    use windows::Win32::System::Threading::{GetCurrentThread, GetThreadPriority, THREAD_PRIORITY_LOWEST};
+    // SAFETY: as in begin_background_mode.
+    let p = unsafe { GetThreadPriority(GetCurrentThread()) };
+    // Background mode reports a priority below the lowest ordinary one (idle, -15).
+    p < THREAD_PRIORITY_LOWEST.0
+}
+
+#[cfg(not(windows))]
+fn begin_background_mode() -> bool {
+    false
+}
+
+#[cfg(not(windows))]
+fn end_background_mode() {}
+
+#[cfg(not(windows))]
+pub(crate) fn in_background_mode() -> bool {
+    false
+}
 
 /// Drop the calling thread to below-normal OS priority (principle 4/2 — a chore
 /// yields to actions and stays a good neighbour). Applied to every index-pool
@@ -2925,5 +3010,30 @@ mod measure_many_tests {
         // One path (or none) takes the plain path.
         assert_eq!(measure_many(&paths[..1], false)[0], together[0]);
         assert!(measure_many(&[], false).is_empty());
+    }
+}
+
+#[cfg(all(test, windows))]
+mod background_mode_tests {
+    use super::*;
+
+    /// MSG-48: the guard puts the thread in background mode and takes it out again, back to
+    /// the priority it had. Run on a thread of its own: it changes the thread's priority.
+    #[test]
+    fn background_mode_lasts_as_long_as_its_guard() {
+        std::thread::spawn(|| {
+            lowest_current_thread_priority();
+            assert!(!in_background_mode(), "the lowest CPU priority alone is not background mode");
+            {
+                let guard = BackgroundMode::begin();
+                assert!(guard.is_on());
+                assert!(in_background_mode());
+            }
+            assert!(!in_background_mode(), "dropped: out of it again");
+            background_current_thread();
+            assert!(in_background_mode(), "a chore thread stays in it");
+        })
+        .join()
+        .unwrap();
     }
 }

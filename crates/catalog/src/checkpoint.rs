@@ -49,6 +49,10 @@ pub(crate) struct Checkpointer {
     /// A pause inside a checkpoint, in milliseconds, so a test can show the writer is free meanwhile.
     #[cfg(test)]
     pause_ms: AtomicU64,
+    /// True while the thread is inside such a pause: a test waits on this, not on a count, so it
+    /// knows the thread really is stuck before it presses.
+    #[cfg(test)]
+    paused: AtomicBool,
 }
 
 impl Checkpointer {
@@ -65,6 +69,8 @@ impl Checkpointer {
             ended: AtomicBool::new(false),
             #[cfg(test)]
             pause_ms: AtomicU64::new(0),
+            #[cfg(test)]
+            paused: AtomicBool::new(false),
         }
     }
 
@@ -100,6 +106,11 @@ impl Checkpointer {
         self.pause_ms.store(ms, Relaxed);
     }
 
+    #[cfg(test)]
+    pub(crate) fn is_paused(&self) -> bool {
+        self.paused.load(Relaxed)
+    }
+
     fn log_pages(&self) -> u64 {
         std::fs::metadata(&self.wal).map(|m| m.len() / PAGE).unwrap_or(0)
     }
@@ -131,9 +142,11 @@ impl Checkpointer {
             {
                 let ms = self.pause_ms.load(Relaxed);
                 let t = std::time::Instant::now();
+                self.paused.store(ms > 0, Relaxed);
                 while t.elapsed() < Duration::from_millis(ms) && !self.state.lock().unwrap_or_else(|p| p.into_inner()).stop {
                     std::thread::sleep(Duration::from_millis(10));
                 }
+                self.paused.store(false, Relaxed);
             }
             // PASSIVE: copies what it can and never waits for a reader or the writer. A
             // pass that could not finish is tried again at the next write.
