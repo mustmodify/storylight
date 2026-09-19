@@ -6136,8 +6136,13 @@
         await wait(100);
         const h1 = viewportEl.getBoundingClientRect().height;
         ok("develop: opening the strip shrinks the viewport placeholder", r.isOpen() && h1 < h0, `${h0} -> ${h1}`);
-        const rects = window.__SL_CALLS.slice(calls0).filter((c) => c.cmd === "set_viewport_rect").map((c) => c.args);
-        ok("develop: ...and the native photo is told its new rectangle", rects.some((x) => Math.abs(x.h - h1) < 1), `${h0} -> ${h1}; ${JSON.stringify(rects)}`);
+        // The ResizeObserver reports at the next rendering opportunity: give it a few.
+        const rects = () => window.__SL_CALLS.slice(calls0).filter((c) => c.cmd === "set_viewport_rect").map((c) => c.args);
+        for (let i = 0; i < 20 && !rects().some((x) => Math.abs(x.h - h1) < 1); i++) {
+          await Promise.race([new Promise((res) => requestAnimationFrame(res)), wait(100)]);
+          await wait(50);
+        }
+        ok("develop: ...and the native photo is told its new rectangle", rects().some((x) => Math.abs(x.h - h1) < 1), `${h0} -> ${h1}; ${JSON.stringify(rects())}; develop active ${views.develop.classList.contains("active")}, overlays ${viewportOverlays.size}, calls ${window.__SL_CALLS.length - calls0}`);
         r.type("pick 5812");
         ok("develop: only the open photo can be named", !r.rows().some((x) => x.classList.contains("photo")) && /no photo here matches/.test(r.rows().map((x) => x.textContent).join()));
         const n0 = sent("photo.flag.set").length;
