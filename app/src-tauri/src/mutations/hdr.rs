@@ -27,7 +27,7 @@ use storylight_catalog::{pathkey, Actor, Catalog, PileSnap};
 use storylight_pipeline::hdr::{self, Src};
 use storylight_pipeline::CancelFlag;
 
-use super::{flag, history, pile};
+use super::{history, pile};
 use crate::commands::Run;
 use crate::tasks;
 
@@ -81,7 +81,7 @@ pub fn parse(payload: &Value) -> Result<Request, String> {
         bracket: text("bracket")?.to_string(),
         files,
         base,
-        actor: flag::actor_of(payload),
+        actor: super::actor_of(payload),
     })
 }
 
@@ -243,7 +243,7 @@ fn job(task: u64, req: &Request, by: &str, mode: Mode) -> anyhow::Result<String>
     let cat = CATALOG.get().ok_or_else(|| anyhow::anyhow!("the catalog is not ready"))?;
     let registered = crate::library_cmds::scan_now(cat, &req.collection, None).map(|_| ());
     let stacked = registered.map_err(anyhow::Error::msg).and_then(|()| {
-        let mut payload = json!({ "collection": req.collection, "base": base_name(&req.base), "file": base_name(&path), "by": by, "actor": flag::actor_name(req.actor) });
+        let mut payload = json!({ "collection": req.collection, "base": base_name(&req.base), "file": base_name(&path), "by": by, "actor": super::actor_name(req.actor) });
         if let Mode::Redo { scope } = &mode {
             payload["redo"] = json!(true);
             payload["scope"] = json!(scope);
@@ -285,7 +285,7 @@ fn problems_path(by: &str) -> PathBuf {
 fn write_recipe(by: &str, req: &Request, file: &Path, problems: Option<&(image::RgbImage, hdr::ProblemStats)>) {
     let mut json = json!({
         "collection": req.collection, "bracket": req.bracket, "base": req.base, "files": req.files,
-        "file": file, "actor": flag::actor_name(req.actor),
+        "file": file, "actor": super::actor_name(req.actor),
     });
     let path = recipe_path(by);
     if let Some(dir) = path.parent() {
@@ -371,7 +371,7 @@ pub fn redo_start(by: &str, scope: &str, actor: Actor, label: &str) -> Result<u6
 pub fn finish(cat: &Catalog, msg: &Message) -> Result<Value, String> {
     let get = |k: &str| msg.payload.get(k).and_then(Value::as_str).ok_or(format!("{k} is required"));
     let (collection, base, file, by) = (get("collection")?, get("base")?, get("file")?, get("by")?);
-    let actor = flag::actor_of(&msg.payload);
+    let actor = super::actor_of(&msg.payload);
     let coll = pathkey::canon_keep_case(collection);
     if msg.payload.get("redo").and_then(Value::as_bool).unwrap_or(false) {
         return redo_entry(cat, msg, &coll, base, file, actor);
