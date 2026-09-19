@@ -49,7 +49,7 @@ pub fn run(msg: &Message) -> Result<Run, String> {
         .and_then(|v| serde_json::from_value(v.clone()).ok())
         .ok_or("paths is required (a list of photo paths)")?;
     let flag = flag_of_word(msg.payload.get("flag"))?;
-    let actor = actor_of(&msg.payload);
+    let actor = super::actor_of(&msg.payload);
     let seq = SeqId::or_new(msg.payload.get("seq").and_then(Value::as_str).and_then(SeqId::parse));
     Ok(Run::Ops(change(&paths, flag, actor, seq)))
 }
@@ -126,20 +126,6 @@ fn label(flag: i8, n: usize, actor: Actor) -> String {
         Actor::Assistant => format!("Claude: {what}"),
         _ => what,
     }
-}
-
-pub fn actor_of(payload: &Value) -> Actor {
-    payload
-        .get("actor")
-        .and_then(|a| serde_json::from_value(a.clone()).ok())
-        .unwrap_or(Actor::User)
-}
-
-pub fn actor_name(actor: Actor) -> String {
-    serde_json::to_value(actor)
-        .ok()
-        .and_then(|v| v.as_str().map(str::to_string))
-        .unwrap_or_else(|| "user".into())
 }
 
 #[cfg(test)]

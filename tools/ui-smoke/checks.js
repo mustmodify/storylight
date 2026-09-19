@@ -2310,6 +2310,21 @@
       results.push({ name: "splash stops on a busy machine (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
+    // --- the message panel shows the UI's own requests (MSG-33) --------------
+    try {
+      const req = window.Bus.request("test.panel.set", { n: 1 });
+      req.catch(() => {});
+      window.Bus.showMessages();
+      const rows = [...document.querySelectorAll("#bus-log .bus-row")];
+      const mine = rows.find((r) => r.textContent.includes("test.panel.set"));
+      ok("a request the UI sends shows in the message panel", !!mine, rows.length + " rows");
+      ok("...as a frontend row, with the request's id", !!mine && mine.querySelector(".bus-origin-frontend") && mine.querySelector(".bus-id") && mine.querySelector(".bus-id").title === req.id);
+      ok("...and its payload", !!mine && mine.textContent.includes('"n":1'));
+      document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+    } catch (e) {
+      results.push({ name: "message panel requests (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
     // --- the message panel is an overlay like the others (MSG-35) ------------
     try {
       const prev = activeViewName();

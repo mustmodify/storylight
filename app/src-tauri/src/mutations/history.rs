@@ -1,7 +1,7 @@
 //! `history.undo` and `history.redo` — step a history scope back or forward.
 //!
 //! JW's decisions (2026-08-23): one history for the library and one per image
-//! (Develop; not moved here yet); kept across restarts; Ctrl+Z undoes the last
+//! (Develop); kept across restarts; Ctrl+Z undoes the last
 //! entry whoever made it; no history panel yet, but reachable over MCP.
 //!
 //! A change is recorded as the [`Op`] that made it and the Op that reverses it
@@ -17,7 +17,8 @@
 //! never apply again, so it is dropped and reported rather than overwriting the
 //! newer change.
 //!
-//! Request payload: `{ "scope"?: "library", "actor"?: "user" | "assistant" }`.
+//! Request payload: `{ "scope"?: "library", "image"?: <photo path>, "actor"?: "user" | "assistant" }`;
+//! `image` names that photo's Develop history and wins over `scope`.
 //! Reply: `{ "status": "applied" | "nothing" | "conflict", "label", … }`.
 
 use serde_json::{json, Value};
@@ -28,7 +29,7 @@ use super::{develop, flag};
 
 pub const UNDO: &str = "history.undo";
 pub const REDO: &str = "history.redo";
-/// The library's history scope: flags and pile edits.
+/// The library's history scope: flags, piles (stacking, names, order) and covers.
 pub const LIBRARY: &str = "library";
 
 #[derive(Debug, PartialEq)]
@@ -54,7 +55,7 @@ fn scope_of(payload: &Value) -> String {
 pub fn handle(cat: &Catalog, msg: &Message, redo: bool) -> Result<Value, String> {
     let scope = scope_of(&msg.payload);
     let scope = scope.as_str();
-    let actor = flag::actor_of(&msg.payload);
+    let actor = super::actor_of(&msg.payload);
     let cause = if redo { "redo" } else { "undo" };
     match step(cat, scope, redo, actor).map_err(|e| e.to_string())? {
         Outcome::Nothing => Ok(json!({ "status": "nothing", "scope": scope })),
@@ -112,7 +113,7 @@ pub fn record(tx: &CatalogTx, e: &Entry, forward: &Op, inverse: &Op) -> anyhow::
         scope: e.scope.into(),
         msg_id: e.msg_id.into(),
         topic: e.topic.into(),
-        actor: flag::actor_name(e.actor),
+        actor: super::actor_name(e.actor),
         label: e.label.clone(),
         op: serde_json::to_string(forward)?,
         inverse: serde_json::to_string(inverse)?,
@@ -495,7 +496,7 @@ mod tests {
     /// A stack made from the partial results of a first scan takes photos
     /// grouping hasn't handled. Undoing it returns them to that state (no
     /// entry), not to loose, so the next scan still groups them; redo stacks
-    /// them again (review of the v14 entries tree).
+    /// them again.
     #[test]
     fn undoing_a_mid_scan_stack_leaves_its_photos_for_the_scan() {
         let c = cat("pile-midscan");
@@ -534,9 +535,9 @@ mod tests {
         assert_eq!(positions(), placed);
     }
 
-    /// After a reorder, what the user does in place stays in place (review of
-    /// 47e99c8 #2): a dissolved pile's photos take its position, and a pile
-    /// stacked from loose photos takes theirs, rather than going to the end.
+    /// After a reorder, what the user does in place stays in place: a dissolved pile's
+    /// photos take its position, and a pile stacked from loose photos takes theirs,
+    /// rather than going to the end.
     #[test]
     fn edits_after_a_reorder_stay_where_they_happen() {
         use storylight_catalog::Element;
