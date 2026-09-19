@@ -3097,12 +3097,30 @@ const FLAG_FILTERS = [
   ["Picks only", "picks"],
   ["Hide rejects", "keep"],
 ];
+/// The filter is a set of flags to show, any of pick (p), normal (n), reject (r) (#592).
+/// The three buttons are presets of it; the palette's /show can ask for the others. It is
+/// kept as the letters of its flags, with the presets under their button names.
+const FILTER_LETTERS = { all: "pnr", picks: "p", keep: "pn" };
 let flagFilter = "all";
+
+/// The filter for these letters ("pnr" = everything): a button's name when one matches.
+const filterForLetters = (letters) => {
+  const l = ["p", "n", "r"].filter((c) => String(letters).includes(c)).join("") || "pnr";
+  return Object.keys(FILTER_LETTERS).find((k) => FILTER_LETTERS[k] === l) || l;
+};
+
+/// What a filter with no button of its own shows, in words: "Showing: rejected".
+function flagFilterNote(filter) {
+  if (FILTER_LETTERS[filter]) return "";
+  const names = { p: "picked", n: "normal", r: "rejected" };
+  return `Showing: ${[...(filter || "")].map((c) => names[c]).join(", ")}`;
+}
 
 /// Does one frame survive `filter`?
 const framePassesFilter = (filter, path) => {
+  if (filter === "all") return true;
   const f = flagOf(path);
-  return filter === "all" || (filter === "picks" ? f === 1 : f !== -1);
+  return (FILTER_LETTERS[filter] || filter).includes(f === 1 ? "p" : f === -1 ? "r" : "n");
 };
 
 /// The stacks the screen renders under `filter` (#591): each reduced to the frames
@@ -3131,7 +3149,7 @@ function flagFilterHtml() {
   return `<div class="flag-filter" id="flag-filter" role="group" aria-label="Filter by flag">${FLAG_FILTERS.map(
     ([label, v]) =>
       `<button type="button" data-filter="${v}" class="${v === flagFilter ? "on" : ""}">${esc(label)}</button>`
-  ).join("")}</div><button type="button" id="picks-first" class="flag-toggle${picksFirst ? " on" : ""}" title="Show the piles with picks first, then the ones with normal photos, then the all-rejected ones">Picks first</button>`;
+  ).join("")}</div><span id="flag-filter-note" class="flag-filter-note">${esc(flagFilterNote(flagFilter))}</span><button type="button" id="picks-first" class="flag-toggle${picksFirst ? " on" : ""}" title="Show the piles with picks first, then the ones with normal photos, then the all-rejected ones">Picks first</button>`;
 }
 
 /// "Picks first": the grid shows piles with at least one pick, then piles with
@@ -3169,6 +3187,8 @@ function setFlagFilter(v) {
   renderCollectionLive(!!document.querySelector(".stack-loupe"));
   reorderOpenDrawer();
   applyFlagFilter();
+  const note = $("flag-filter-note");
+  if (note) note.textContent = flagFilterNote(v);
   const label = FLAG_FILTERS.find(([, k]) => k === v);
   slog(`flag filter: ${label ? label[0] : v}`);
 }
@@ -5530,3 +5550,111 @@ function renderHome() {
 }
 
 tabs.home.onclick = () => showHome(); // showHome always refetches
+
+// ------------------------------------------------ hooks for the command palette
+// ui/palette.js is the component; these are the parts only this file can answer: what is
+// open, what is selected, which tile a photo is. Nothing here decides anything.
+
+/// The stack that is open, or null. closeLoupe() clears openGrouping but leaves openLoupeG
+/// holding the last one, so openGrouping is what says a drawer is up.
+function paletteOpenStack() {
+  return openGrouping && document.querySelector(".stack-loupe") ? openLoupeG : null;
+}
+
+/// The photos a command or a search may name (docs/design/command-palette.md section 4):
+/// in Develop the open photo only (a search there looks through the open collection, since
+/// Enter steps to the result); in Library the open stack, else the open collection; nowhere
+/// else. Each is { filename, path }.
+function paletteTargets(forSearch = false) {
+  const develop = views.develop.classList.contains("active");
+  if (develop && !forSearch) {
+    return currentDevelopPath ? [{ filename: currentDevelopPath.split(/[\/]/).pop(), path: currentDevelopPath }] : [];
+  }
+  if (!develop && !views.library.classList.contains("active")) return [];
+  if (!develop && paletteOpenStack()) return paletteOpenStack().frames.map((f) => ({ filename: f.filename, path: f.path }));
+  return groupings.flatMap((g) => g.frames.map((f) => ({ filename: f.filename, path: f.path })));
+}
+
+/// What "." names, as the keyboard sees it and not expanded: in Develop the open photo;
+/// in an open stack the selected frames, else the one under the cursor; on the grid the
+/// selected stacks. { stacks: [keys], frames: [paths] }.
+function paletteSelection() {
+  if (views.develop.classList.contains("active")) {
+    return { stacks: [], frames: currentDevelopPath ? [currentDevelopPath] : [] };
+  }
+  const open = paletteOpenStack();
+  if (open) {
+    const files = frameSelection.size ? [...frameSelection] : focusFile ? [focusFile] : [];
+    const byFile = new Map(open.frames.map((f) => [f.filename, f.path]));
+    return { stacks: [], frames: withBracketMates(files).map((f) => byFile.get(f)).filter(Boolean) };
+  }
+  return { stacks: [...selectedGroupings], frames: [] };
+}
+
+/// The stack a stack command means by ".": the open one, else the selected ones.
+function paletteStacks() {
+  const open = paletteOpenStack();
+  if (open) return [open];
+  return groupings.filter((g) => selectedGroupings.has(g.key));
+}
+
+/// Border the tiles for these photo paths and scroll the first into view; none clears.
+/// A photo inside a stack that is not open gets its stack's tile bordered (the stack opens
+/// only when the palette is told to, never as the match narrows).
+function markTarget(paths) {
+  document.querySelectorAll(".palette-target").forEach((n) => n.classList.remove("palette-target"));
+  let first = null;
+  for (const p of paths || []) {
+    const lower = String(p).toLowerCase();
+    let el = null;
+    const open = paletteOpenStack();
+    if (open) {
+      const f = open.frames.find((x) => x.path.toLowerCase() === lower);
+      if (f) el = document.querySelector(`.stack-loupe figure[data-file="${CSS.escape(f.filename)}"]`);
+    } else {
+      const g = groupings.find((x) => x.frames.some((f) => f.path.toLowerCase() === lower));
+      if (g) el = document.querySelector(`.grouping[data-key="${CSS.escape(g.key)}"]`);
+    }
+    if (el) {
+      el.classList.add("palette-target");
+      first = first || el;
+    }
+  }
+  if (first) first.scrollIntoView({ block: "nearest" });
+}
+
+/// Go to a photo and select it: Develop opens it; Library opens its stack if it has one,
+/// then selects the frame (or the single's tile) and scrolls to it.
+function paletteGoTo(path) {
+  const lower = String(path).toLowerCase();
+  const g = groupings.find((x) => x.frames.some((f) => f.path.toLowerCase() === lower));
+  if (!g) return false;
+  const frame = g.frames.find((f) => f.path.toLowerCase() === lower);
+  if (views.develop.classList.contains("active")) {
+    openInDevelop(frame.path, g);
+    return true;
+  }
+  if (g.frames.length > 1 || g.count > 1) {
+    if (openGrouping !== g.key || !document.querySelector(".stack-loupe")) {
+      const tile = document.querySelector(`.grouping[data-key="${CSS.escape(g.key)}"] .stack`);
+      expandStack(g, tile);
+    }
+    const panel = document.querySelector(".stack-loupe .frame-panel");
+    focusFile = frame.filename;
+    frameSelection = new Set([frame.filename]);
+    frameAnchor = frame.filename;
+    if (panel) {
+      paintFrameSelection(panel);
+      panel.querySelector(`figure[data-file="${CSS.escape(frame.filename)}"]`)?.scrollIntoView({ block: "nearest" });
+    }
+    return true;
+  }
+  selectedGroupings.clear();
+  selectedGroupings.add(g.key);
+  document.querySelectorAll("#library-body .grouping").forEach((el) => {
+    el.classList.toggle("selected", selectedGroupings.has(el.dataset.key));
+  });
+  updateGroupingMergeBar();
+  document.querySelector(`.grouping[data-key="${CSS.escape(g.key)}"]`)?.scrollIntoView({ block: "nearest" });
+  return true;
+}

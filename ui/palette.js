@@ -1,0 +1,444 @@
+// The command palette (docs/design/command-palette.md): `/` opens a strip across the top of
+// the window, in Library and Develop. Type `command target value`; Enter runs, Esc closes.
+//
+//   /pick .                      the selection         /caption . misty morning (when #529 lands)
+//   /pick 5811                   a photo by filename   /name . golden hour
+//   /show pn                     view words: /search /s, /winnow, /show
+//
+// The strip is an in-flow row of the page (in #banners), so opening it pushes the page down
+// and the Develop viewport follows by its own ResizeObserver; it never covers the photo.
+// This file is the component. The word table and the matching are in ui/palette-words.js
+// (pure, tested on their own); what is open and selected is answered by hooks in
+// ui/library.js (paletteTargets, paletteSelection, paletteStacks, markTarget, paletteGoTo).
+//
+// A command is sent as a bus request on its registry id, the same request the keyboard
+// sends, and is not awaited: the screen repaints from the fact the command publishes, and
+// a refusal comes back as a note (section 7).
+
+const palette = {
+  open: false,
+  sel: 0, // the highlighted row
+  lock: null, // { tok, entry }: the command the first token meant when the space was typed
+  lastKey: "",
+  returnTo: null, // where keyboard focus was, to give back on close
+  registry: null, // command_list's reply by id, when it has arrived
+};
+const PALETTE_RECENT_KEY = "storylight.palette.recent";
+const PALETTE_ROWS = 8;
+
+/// The words run lately, newest first, as { word: rank } (a convenience on this machine,
+/// not data: localStorage, and fine if it is not there).
+function paletteRecent() {
+  try {
+    const list = JSON.parse(localStorage.getItem(PALETTE_RECENT_KEY) || "[]");
+    return Object.fromEntries(list.map((w, i) => [w, i]));
+  } catch {
+    return {};
+  }
+}
+
+function paletteNoteRun(word) {
+  try {
+    const list = JSON.parse(localStorage.getItem(PALETTE_RECENT_KEY) || "[]").filter((w) => w !== word);
+    list.unshift(word);
+    localStorage.setItem(PALETTE_RECENT_KEY, JSON.stringify(list.slice(0, 50)));
+  } catch {
+    // no storage: the ranking just has no memory
+  }
+}
+
+/// The words on offer: a word for a registry command is hidden if the registry has come
+/// back and does not know the command.
+function paletteEntries() {
+  return PALETTE_WORDS.filter((e) => !e.command || !palette.registry || palette.registry.has(e.command));
+}
+
+// ------------------------------------------------------------------ reading the line
+
+function paletteParse(text) {
+  const t = String(text).replace(/^\s*\/?\s*/, "");
+  const m = /^(\S*)(\s+)?([\s\S]*)$/.exec(t);
+  return { cmdTok: m[1], spaced: !!m[2], rest: m[3] || "" };
+}
+
+/// The target token and the value: the value is the rest of the line, verbatim.
+function paletteSplit(rest) {
+  const m = /^(\S*)\s*([\s\S]*)$/.exec(rest);
+  return { targetTok: m[1], value: m[2].trim() };
+}
+
+const paletteStem = (name) => String(name).replace(/\.[^.]*$/, "");
+
+// ------------------------------------------------------------------ what to do
+
+/// The frames a "." names, for a command that acts on photos: the selected frames, plus
+/// every frame of a selected stack, exactly as P/X/U do on the grid (applyGridFlag).
+function paletteSelectedPaths() {
+  const sel = paletteSelection();
+  const byKey = new Map(groupings.map((g) => [g.key, g]));
+  const paths = [...sel.frames];
+  for (const k of sel.stacks) for (const f of (byKey.get(k) || { frames: [] }).frames) paths.push(f.path);
+  return [...new Set(paths)];
+}
+
+/// What Enter would do for the line as typed: { error } (shown in the strip, nothing is
+/// sent), or { run } with the function that does it, and { rows } for the list under it.
+function paletteCompute(text) {
+  const p = paletteParse(text);
+  const entries = paletteEntries();
+  const recent = paletteRecent();
+  const cands = p.cmdTok
+    ? paletteRankCommands(p.cmdTok, entries, recent)
+    : entries.slice().sort((a, b) => Math.min(...a.words.map((w) => recent[w] ?? 1e9)) - Math.min(...b.words.map((w) => recent[w] ?? 1e9)) || a.label.localeCompare(b.label));
+
+  if (!p.spaced) {
+    palette.lock = null;
+    const rows = cands.slice(0, PALETTE_ROWS).map((entry) => ({ kind: "command", entry, label: entry.label, hint: paletteUsage(entry) }));
+    if (cands.length > PALETTE_ROWS) rows.push({ kind: "more", label: `+${cands.length - PALETTE_ROWS} more` });
+    if (!cands.length) rows.push({ kind: "note", label: `no command matches "${p.cmdTok}"` });
+    const first = cands[Math.min(palette.sel, cands.length - 1)];
+    const plan = first ? paletteStageB(first, "", p).plan : { error: `no command matches "${p.cmdTok}"` };
+    return { p, rows, plan, entry: first, stage: "command", marks: [] };
+  }
+
+  if (!palette.lock || palette.lock.tok !== p.cmdTok) {
+    palette.lock = { tok: p.cmdTok, entry: cands[Math.min(palette.sel, cands.length - 1)] };
+  }
+  const entry = palette.lock.entry;
+  if (!entry) return { p, rows: [{ kind: "note", label: `no command matches "${p.cmdTok}"` }], plan: { error: `no command matches "${p.cmdTok}"` }, stage: "target", marks: [] };
+  return paletteStageB(entry, p.rest, p, true);
+}
+
+/// "pick <photo | .>", the usage hint shown beside a command.
+function paletteUsage(e) {
+  const w = e.words[0];
+  const target = e.takes === "photos" || e.takes === "photo" ? " <photo | .>" : e.takes === "stack" ? " ." : "";
+  const value = e.value === "flag" ? " <pick | reject | clear>" : e.value === "text" ? " <text>" : e.value === "flags" ? " [pick normal reject | pnr]" : "";
+  return `/${w}${target}${value}`;
+}
+
+function paletteSelectionRow() {
+  const sel = paletteSelection();
+  const n = sel.frames.length;
+  const s = sel.stacks.length;
+  const bits = [];
+  if (s) bits.push(`${s} stack${s === 1 ? "" : "s"}`);
+  if (n) bits.push(`${n} photo${n === 1 ? "" : "s"}`);
+  return { kind: "selection", label: bits.length ? `the selection: ${bits.join(" and ")}` : "the selection: nothing selected" };
+}
+
+function palettePhotoRows(frames, max = PALETTE_ROWS) {
+  const rows = frames.slice(0, max).map((f) => ({ kind: "photo", frame: f, label: f.filename }));
+  if (frames.length > max) rows.push({ kind: "more", label: `+${frames.length - max} more` });
+  return rows;
+}
+
+/// The second stage: a command is chosen and `rest` is the target and the value.
+function paletteStageB(entry, rest, p, spaced = false) {
+  const need = (msg) => ({ error: msg });
+  const word = entry.words[0];
+
+  // ---- view words: no target, the rest of the line is the value ----------
+  if (entry.view === "search") {
+    const q = rest.trim();
+    const hits = q ? paletteMatchPhotos(q, paletteTargets(true)) : [];
+    const rows = q ? palettePhotoRows(hits) : [{ kind: "note", label: "type part of a filename" }];
+    if (q && !hits.length) rows.push({ kind: "note", label: `no photo here matches "${q}"` });
+    const marks = hits.map((f) => f.path);
+    const plan = !q
+      ? need("type part of a filename")
+      : !hits.length
+      ? need(`no photo here matches "${q}"`)
+      : { run: () => paletteGoTo((rows[palette.sel] && rows[palette.sel].frame ? rows[palette.sel].frame : hits[0]).path), what: "search", word };
+    return { p, rows, plan, entry, stage: "target", marks };
+  }
+  if (entry.view === "winnow") {
+    const ok = views.library.classList.contains("active") && !!paletteOpenStack();
+    return {
+      p,
+      rows: [{ kind: "note", label: ok ? "turn Winnow on or off for the open stack" : "open a stack first" }],
+      plan: ok ? { run: () => winnowToggle(), what: "winnow", word } : need("open a stack first"),
+      entry,
+      stage: "target",
+      marks: [],
+    };
+  }
+  if (entry.view === "show") {
+    const parsed = paletteParseShow(rest);
+    const inLibrary = views.library.classList.contains("active");
+    const names = { p: "picked", n: "normal", r: "rejected" };
+    const label = parsed.error ? parsed.error : parsed.letters === "pnr" ? "show everything" : `show only: ${[...parsed.letters].map((c) => names[c]).join(", ")}`;
+    return {
+      p,
+      rows: [{ kind: parsed.error ? "note" : "selection", label }],
+      plan: parsed.error ? need(parsed.error) : !inLibrary ? need("open a collection first") : { run: () => setFlagFilter(filterForLetters(parsed.letters)), what: "show", word },
+      entry,
+      stage: "target",
+      marks: [],
+    };
+  }
+
+  // ---- registry words ----------------------------------------------------
+  if (entry.takes === "none") {
+    const extra = rest.trim();
+    return {
+      p,
+      rows: [{ kind: "note", label: entry.label }],
+      plan: extra ? need(`${word} takes nothing after it`) : { topic: entry.command, payload: { ...entry.params }, what: entry.label, word },
+      entry,
+      stage: "target",
+      marks: [],
+    };
+  }
+
+  const { targetTok, value } = paletteSplit(rest);
+  if (!targetTok) {
+    const hint = entry.takes === "stack" ? `${word} what? "." names the open or selected stack` : `${word} what? Name a photo, or "." for the selection`;
+    return { p, rows: [{ kind: "note", label: hint }, ...(entry.takes === "stack" ? [] : [paletteSelectionRow()])], plan: need(hint), entry, stage: "target", marks: [] };
+  }
+
+  const frames = paletteTargets();
+  const dot = targetTok === ".";
+  const matches = dot ? [] : paletteMatchPhotos(targetTok, frames);
+  const rows = dot ? [paletteSelectionRow()] : palettePhotoRows(matches);
+  if (!dot && !matches.length) rows.push({ kind: "note", label: `no photo here matches "${targetTok}"` });
+  const one = dot ? null : paletteOnePhoto(targetTok, frames);
+  const marks = dot ? [] : one && one.frame ? [one.frame.path] : [];
+
+  let plan;
+  if (entry.command === "photo.flag.set") {
+    // The target first: a line that names no photo is refused for that, whatever follows it.
+    let paths;
+    if (dot) {
+      paths = paletteSelectedPaths();
+      if (!paths.length) plan = need("nothing is selected");
+    } else if (one.error) plan = need(one.error);
+    else paths = [one.frame.path];
+    if (!plan) {
+      let flag;
+      if (entry.params.flag !== undefined) {
+        flag = entry.params.flag;
+        if (value) plan = need(`${word} takes a photo or ".", nothing after it`);
+      } else {
+        const v = paletteFlagValue(value);
+        if (!v) {
+          plan = need(`${word} what? pick, reject or clear`);
+          rows.push(...[["pick", "pick"], ["reject", "reject"], ["clear", "clear the flag"]].map(([w, l]) => ({ kind: "note", label: `${word} ${dot ? "." : targetTok} ${w}: ${l}` })));
+        } else flag = v.flag;
+      }
+      if (!plan) {
+        const verb = flag === "pick" ? "Pick" : flag === "reject" ? "Reject" : "Clear the flag on";
+        plan = { topic: "photo.flag.set", payload: { paths, flag }, what: `${verb} ${paths.length} photo${paths.length === 1 ? "" : "s"}`, word };
+      }
+    }
+  } else if (entry.command === "pile.name.set") {
+    const stacks = paletteStacks();
+    if (!dot) plan = need(`${word} takes "." (the open or selected stack)`);
+    else if (!stacks.length) plan = need("open a stack, or select one, first");
+    else if (stacks.length > 1) plan = need(`${stacks.length} stacks are selected: name one at a time`);
+    else plan = { topic: "pile.name.set", payload: { key: stacks[0].key, name: value || null, actor: "user" }, what: value ? `Name the stack "${value}"` : "Clear the stack's name", word };
+  } else if (entry.command === "pile.cover.set") {
+    let frame;
+    let err;
+    if (dot && value) {
+      const r = paletteOnePhoto(value.split(/\s+/)[0], frames);
+      if (r.error) err = r.error;
+      else frame = r.frame;
+    } else if (dot) {
+      const sel = paletteSelectedPaths();
+      if (sel.length === 1) frame = frames.find((f) => f.path === sel[0]);
+      else err = `${word} what? Name the photo: /${word} 5813`;
+    } else if (one.error) err = one.error;
+    else frame = one.frame;
+    if (!err && !openCollection) err = "open a collection first";
+    plan = err ? need(err) : { topic: "pile.cover.set", payload: { collection: openCollection.path, cover: frame.path, actor: "user" }, what: `Make ${frame.filename} the cover`, word };
+  } else {
+    plan = need(`${word} is not wired yet`);
+  }
+  return { p, rows, plan, entry, stage: "target", marks: dot ? [] : marks };
+}
+
+// ------------------------------------------------------------------ drawing
+
+function paletteDraw() {
+  const input = $("palette-input");
+  let c = paletteCompute(input.value);
+  // A new first token or target starts the highlight over. The first compute may need the
+  // old highlight (it is how the command is chosen when the space is typed), so the line
+  // is read again after the reset.
+  const key = `${c.p.spaced}|${c.p.cmdTok}|${c.p.spaced ? paletteSplit(c.p.rest).targetTok : ""}`;
+  if (key !== palette.lastKey) {
+    palette.lastKey = key;
+    palette.sel = 0;
+    c = paletteCompute(input.value);
+  }
+  palette.view = c;
+  const list = $("palette-list");
+  list.innerHTML = c.rows
+    .map((r, i) => {
+      const cls = `palette-row ${r.kind}${i === palette.sel && (r.kind === "command" || r.kind === "photo") ? " sel" : ""}`;
+      const thumb = r.kind === "photo" ? `<img class="palette-thumb" alt="" src="${esc(thumbSrc(r.frame.path))}">` : "";
+      const hint = r.hint ? `<span class="palette-hint">${esc(r.hint)}</span>` : "";
+      return `<div class="${cls}" data-i="${i}">${thumb}<span class="palette-label">${esc(r.label)}</span>${hint}</div>`;
+    })
+    .join("");
+  $("palette-status").textContent = "";
+  $("palette-status").classList.remove("error");
+  markTarget(c.marks);
+}
+
+function paletteSay(text, isError = true) {
+  const el = $("palette-status");
+  el.textContent = text;
+  el.classList.toggle("error", isError);
+}
+
+// ------------------------------------------------------------------ doing
+
+function paletteEnter(keepOpen) {
+  const input = $("palette-input");
+  const c = paletteCompute(input.value);
+  const plan = c.plan;
+  if (plan.error) return paletteSay(plan.error);
+  if (plan.topic) {
+    Bus.request(plan.topic, plan.payload).then(
+      () => slog(`palette: ${plan.what}`),
+      (e) => {
+        slog(`palette: ${plan.what} failed: ${e}`, "error");
+        if (typeof showKeyHint === "function") showKeyHint(`${plan.what} failed: ${e}`);
+      }
+    );
+  } else {
+    plan.run();
+  }
+  paletteNoteRun(plan.word);
+  if (keepOpen) {
+    input.value = "";
+    palette.lock = null;
+    palette.sel = 0;
+    paletteDraw();
+    input.focus();
+  } else {
+    paletteClose();
+  }
+}
+
+/// Tab: take the highlighted row into the line. A command becomes its word and a space; a
+/// photo becomes its name, and the stack it is in opens (only now, never as you type).
+function paletteAccept() {
+  const input = $("palette-input");
+  const c = palette.view || paletteCompute(input.value);
+  const row = c.rows[palette.sel];
+  if (!row) return;
+  if (row.kind === "command") {
+    input.value = `${row.entry.words[0]} `;
+  } else if (row.kind === "photo") {
+    if (c.p.spaced) {
+      const { value } = c.entry.view === "search" ? { value: "" } : paletteSplit(c.p.rest);
+      const word = c.p.cmdTok;
+      input.value = c.entry.view === "search" ? `${word} ${paletteStem(row.frame.filename)}` : `${word} ${paletteStem(row.frame.filename)} ${value}`;
+      if (!views.develop.classList.contains("active") && !paletteOpenStack()) {
+        const g = groupings.find((x) => x.frames.some((f) => f.path === row.frame.path));
+        if (g && g.frames.length > 1) expandStack(g, document.querySelector(`.grouping[data-key="${CSS.escape(g.key)}"] .stack`));
+      }
+    }
+  }
+  palette.sel = 0;
+  palette.lock = null;
+  paletteDraw();
+}
+
+function paletteOpen() {
+  if (palette.open) return $("palette-input").focus();
+  palette.open = true;
+  palette.returnTo = document.activeElement;
+  palette.sel = 0;
+  palette.lock = null;
+  palette.lastKey = "";
+  $("palette").hidden = false;
+  $("palette-input").value = "";
+  paletteDraw();
+  $("palette-input").focus();
+  if (!palette.registry) {
+    invoke("command_list")
+      .then((list) => {
+        if (!Array.isArray(list) || !list.length) return;
+        palette.registry = new Map(list.map((c) => [c.id, c]));
+        if (palette.open) paletteDraw();
+      })
+      .catch(() => {});
+  }
+}
+
+function paletteClose() {
+  if (!palette.open) return;
+  palette.open = false;
+  $("palette").hidden = true;
+  markTarget([]);
+  const back = palette.returnTo;
+  palette.returnTo = null;
+  if (back && document.contains(back) && typeof back.focus === "function") back.focus();
+  else if (document.activeElement && document.activeElement.blur) document.activeElement.blur();
+}
+
+// ------------------------------------------------------------------ keys
+
+window.addEventListener("keydown", (e) => {
+  if (e.key !== "/" || e.ctrlKey || e.altKey || e.metaKey || palette.open) return;
+  const t = e.target;
+  if (t && t.nodeType === 1 && (t.matches("input, textarea, select") || t.isContentEditable)) return;
+  if (document.querySelector("dialog[open]")) return;
+  const view = typeof activeViewName === "function" ? activeViewName() : null;
+  if (view !== "library" && view !== "develop") return;
+  e.preventDefault();
+  paletteOpen();
+});
+
+$("palette-input").addEventListener("keydown", (e) => {
+  const rows = (palette.view && palette.view.rows) || [];
+  const pickable = rows.map((r, i) => (r.kind === "command" || r.kind === "photo" ? i : -1)).filter((i) => i >= 0);
+  const move = (d) => {
+    if (!pickable.length) return;
+    const at = Math.max(0, pickable.indexOf(palette.sel));
+    palette.sel = pickable[Math.max(0, Math.min(pickable.length - 1, at + d))];
+    paletteDraw();
+  };
+  switch (e.key) {
+    case "Escape":
+      e.preventDefault();
+      e.stopPropagation();
+      return paletteClose();
+    case "ArrowDown":
+      e.preventDefault();
+      e.stopPropagation();
+      return move(1);
+    case "ArrowUp":
+      e.preventDefault();
+      e.stopPropagation();
+      return move(-1);
+    case "Tab":
+      e.preventDefault();
+      e.stopPropagation();
+      return paletteAccept();
+    case "Enter":
+      e.preventDefault();
+      e.stopPropagation();
+      return paletteEnter(e.shiftKey);
+    default:
+      e.stopPropagation(); // the single-letter hotkeys are off while you type here
+  }
+});
+
+$("palette-input").addEventListener("input", () => paletteDraw());
+
+$("palette-list").addEventListener("click", (e) => {
+  const row = e.target.closest(".palette-row");
+  if (!row) return;
+  const i = Number(row.dataset.i);
+  const r = palette.view && palette.view.rows[i];
+  if (!r || (r.kind !== "command" && r.kind !== "photo")) return;
+  palette.sel = i;
+  if (palette.view.entry && palette.view.entry.view === "search" && r.kind === "photo") return paletteEnter(false);
+  paletteAccept();
+  $("palette-input").focus();
+});
