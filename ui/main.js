@@ -1498,6 +1498,50 @@ function suspendViewportForOverlay(suspend, who = "overlay") {
 // Develop is entered from the Library (openInDevelop/stepDevelop in
 // library.js) — sliders live in develop.js (buildDevelopPanel / pushDevelop).
 
+// ------------------------------------------------------------------ export (#84)
+// "Export..." saves photos with their Develop edits as full-size JPEGs in a folder the person
+// picks (and the next export starts in). The backend runs it as a task; the Tasks panel shows
+// it, and when it ends a dialog says what happened.
+const EXPORT_FOLDER_KEY = "storylight.export.folder";
+const exportsRunning = new Map(); // task id -> the folder it writes to
+
+async function exportPhotos(paths) {
+  if (!paths || !paths.length) return;
+  let last = "";
+  try { last = localStorage.getItem(EXPORT_FOLDER_KEY) || ""; } catch (_) {}
+  const dest = await open({
+    directory: true,
+    defaultPath: last || undefined,
+    title: paths.length === 1 ? "Export this photo to a folder" : `Export ${paths.length} photos to a folder`,
+  });
+  if (!dest) return;
+  try { localStorage.setItem(EXPORT_FOLDER_KEY, dest); } catch (_) {}
+  try {
+    const id = await invoke("export_photos", { paths, dest });
+    exportsRunning.set(id, dest);
+    slog(`export started: ${paths.length} photo(s) to ${dest}`);
+  } catch (e) {
+    slog(`export refused: ${e}`, "error");
+    try { await window.__TAURI__.dialog.message(String(e), { title: "Export", kind: "error" }); } catch (_) {}
+  }
+}
+
+Bus.on("task/", async (payload, msg) => {
+  const ended = msg.topic === "task/done" || msg.topic === "task/error";
+  const dest = ended && payload ? exportsRunning.get(payload.id) : undefined;
+  if (dest === undefined) return;
+  exportsRunning.delete(payload.id);
+  if (msg.topic === "task/error") {
+    slog(`export did not finish: ${payload.detail}`, "error");
+    try { await window.__TAURI__.dialog.message(`${payload.label}: ${payload.detail}`, { title: "Export", kind: "error" }); } catch (_) {}
+    return;
+  }
+  slog(`export finished: ${payload.detail} in ${dest}`);
+  if (await askUser(`${payload.detail}.\n\n${dest}`, { title: "Export", kind: "info", okLabel: "Show folder", cancelLabel: "Close" })) {
+    invoke("ingest_reveal", { path: dest }).catch(() => {});
+  }
+});
+
 // ------------------------------------------------------------- background tasks
 // The tasks button mirrors the backend task registry: a spinner + count while
 // anything runs, and a dropdown panel listing every queued/running/finished

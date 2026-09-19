@@ -193,9 +193,9 @@ pub fn cancel(task: u64) -> bool {
 
 /// Export these photos, each with its own edit, into `dest`, one after another as one task
 /// (an action: the user is waiting). Returns the task id at once; the outcome is the task's
-/// (done / error in the Tasks panel) and an `export/done` message naming the files written and
-/// the photos that failed. `dest` must be an absolute folder outside the photo library.
-/// (Working names: the command and the message topic.)
+/// (`task/done` or `task/error`, with its text in the detail: "3 exported", "2 exported, 1
+/// failed", or why nothing was). `dest` must be an absolute folder outside the photo library.
+/// (A working name: the command.)
 #[tauri::command]
 pub async fn export_photos(cat: tauri::State<'_, crate::CatalogState>, paths: Vec<String>, dest: String) -> Result<u64, String> {
     use crate::tasks::{Active, Class, Resource, Spec};
@@ -243,10 +243,6 @@ pub async fn export_photos(cat: tauri::State<'_, crate::CatalogState>, paths: Ve
             }
         }
         RUNNING.lock().unwrap_or_else(|e| e.into_inner()).retain(|(id, _)| *id != task);
-        crate::bus_bridge::publish(
-            "export/done",
-            serde_json::json!({ "task": task, "folder": dest_dir.to_string_lossy(), "files": written, "failed": problems.iter().map(|(p, why)| serde_json::json!({ "path": p, "why": why })).collect::<Vec<_>>() }),
-        );
         let n = written.len();
         if cancel.is_set() {
             active.fail("cancelled");

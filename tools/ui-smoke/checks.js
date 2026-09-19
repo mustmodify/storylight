@@ -2310,6 +2310,45 @@
       results.push({ name: "splash stops on a busy machine (threw)", pass: false, detail: String((e && e.stack) || e) });
     }
 
+    // --- Export... (#84) ------------------------------------------------------
+    try {
+      const calls = () => window.__SL_CALLS.filter((c) => c.cmd === "export_photos");
+      try { localStorage.removeItem(EXPORT_FOLDER_KEY); } catch (_) {}
+      window.__SL_OPEN_ANSWER = null;
+      await exportPhotos(["E:/Shoot/IMG_1.CR3"]);
+      ok("cancelling the folder dialog exports nothing", calls().length === 0);
+      window.__SL_OPEN_ANSWER = "E:/Out";
+      const before = calls().length;
+      await exportPhotos(["E:/Shoot/IMG_1.CR3", "E:/Shoot/IMG_2.CR3"]);
+      const call = calls()[before];
+      ok("the photos and the folder go to the backend", !!call && call.args.dest === "E:/Out" && call.args.paths.length === 2, JSON.stringify(call));
+      ok("the folder is remembered", (() => { try { return localStorage.getItem(EXPORT_FOLDER_KEY) === "E:/Out"; } catch (_) { return true; } })());
+      window.__SL_OPEN_ANSWER = "E:/Other";
+      await exportPhotos(["E:/Shoot/IMG_3.CR3"]);
+      const opens = window.__SL_OPENS;
+      ok("the next export starts in the last folder", opens[opens.length - 1].defaultPath === "E:/Out", JSON.stringify(opens[opens.length - 1]));
+      // The task ends: the person is told, and can open the folder.
+      window.__SL_CONFIRM_ANSWER = true;
+      const nConfirms = (window.__SL_CONFIRMS || []).length;
+      const id = 4242;
+      exportsRunning.set(id, "E:/Out");
+      window.__SL_EMIT("bus://message", { topic: "task/done", payload: { id, label: "Export 2 photos", detail: "2 exported" }, origin: "backend" });
+      await new Promise((r) => setTimeout(r, 60));
+      const asked = (window.__SL_CONFIRMS || []).slice(nConfirms);
+      ok("a finished export says what it did and offers the folder", asked.length === 1 && asked[0].message.includes("2 exported") && asked[0].opts.okLabel === "Show folder", JSON.stringify(asked));
+      ok("...and 'Show folder' reveals it", window.__SL_CALLS.some((c) => c.cmd === "ingest_reveal" && c.args.path === "E:/Out"));
+      const messages = (window.__SL_MESSAGES || []).length;
+      exportsRunning.set(4243, "E:/Out");
+      window.__SL_EMIT("bus://message", { topic: "task/error", payload: { id: 4243, label: "Export 1 photo", detail: "Not enough graphics memory to export while Develop is open" }, origin: "backend" });
+      await new Promise((r) => setTimeout(r, 60));
+      const said = (window.__SL_MESSAGES || []).slice(messages);
+      ok("a failed export shows why", said.length === 1 && said[0].message.includes("graphics memory"), JSON.stringify(said));
+      window.__SL_CONFIRM_ANSWER = undefined;
+      window.__SL_OPEN_ANSWER = undefined;
+    } catch (e) {
+      results.push({ name: "Export (threw)", pass: false, detail: String((e && e.stack) || e) });
+    }
+
     // --- the message panel shows the UI's own requests (MSG-33) --------------
     try {
       const req = window.Bus.request("test.panel.set", { n: 1 });
