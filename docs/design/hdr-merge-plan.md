@@ -362,7 +362,11 @@ right, three tabs, no page scroll at 1600×900, 1280×720 and 900×1400. Use the
 left/top layout switch (±10% of the breakpoint). Before any merge: previews +
 one **Merge HDR** button, nothing computed.
 
-**4b Automatic.** Merge runs as a user-initiated task at **normal** priority
+**4b Automatic. Built 2026-09-13 (Dev-3, #588), without Views and Save as separate steps: the
+merge writes the file (Tech Lead's ruling); see DECISIONS-TO-REVIEW.md for the names and the
+history/undo/redo design (D1), `app/src-tauri/src/mutations/hdr.rs`, `ui/hdr.js`. Still to do from
+this paragraph: the Problems overlay and the Compare view.**
+Merge runs as a user-initiated task at **normal** priority
 (not the chore pool; see @docs/design/task-system.md §7). Progress and cancel
 go through the task system and messages (@docs/design/messaging.md); **no
 waiting call on the window thread** (CONTRIBUTING §6b) — the command returns
