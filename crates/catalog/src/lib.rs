@@ -4100,10 +4100,13 @@ mod tests {
         let (cat, dir) = bulk_catalog("cp-free", 4000);
         // Let the setup's own writes settle, then make the next checkpoint a long one.
         settle(&cat);
-        let (runs, wakes) = (cat.checkpointer.runs(), cat.checkpointer.wakes());
+        let runs = cat.checkpointer.runs();
         cat.checkpointer.pause_inside_checkpoints(60_000);
         grow_the_log(&cat, 4000);
-        eventually("the thread woke", || cat.checkpointer.wakes() > wakes);
+        // Wait for the pause itself, not for a wake count: a wake from the setup's writes can
+        // still be in flight when the pause is set and reach it first, and the count of the
+        // wake this test caused would then never move.
+        eventually("the thread is inside its checkpoint", || cat.checkpointer.is_paused());
         assert_eq!(cat.checkpointer.runs(), runs, "the thread is still inside its checkpoint");
         let t = std::time::Instant::now();
         cat.set_flag("c:/bench/shoot/img_00001.cr3", 1, super::Actor::User, super::SeqId::next()).unwrap();

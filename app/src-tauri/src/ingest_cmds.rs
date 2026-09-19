@@ -571,6 +571,9 @@ fn on_lowest_priority_thread<T: Send>(f: impl FnOnce() -> T + Send) -> T {
     std::thread::scope(|s| {
         s.spawn(move || {
             storylight_library::lowest_current_thread_priority();
+            // The copies' verify reads every file back: background I/O, so a photo the user
+            // opens meanwhile is not queued behind it (#469 MSG-48).
+            storylight_library::background_current_thread();
             f()
         })
         .join()
@@ -810,7 +813,7 @@ mod priority_tests {
     }
 
     /// The `verify` chore's hashing, as `start_verify` runs it, goes through a
-    /// thread of its own at the lowest OS priority: every file is hashed there,
+    /// thread of its own at the lowest OS priority, in background mode: every file is hashed there,
     /// and the thread that called for it (a pooled blocking thread in the app)
     /// is left as it was.
     #[test]
@@ -831,7 +834,9 @@ mod priority_tests {
             {
                 use windows::Win32::System::Threading::{THREAD_PRIORITY_LOWEST, THREAD_PRIORITY_NORMAL};
                 assert_eq!(before, THREAD_PRIORITY_NORMAL.0, "a test thread starts at normal priority");
-                assert_eq!(inside, THREAD_PRIORITY_LOWEST.0, "the hashing runs at the lowest priority");
+                // Background mode reports a priority below the lowest ordinary one, and also
+                // lowers the thread's I/O priority (#469 MSG-48).
+                assert!(inside <= THREAD_PRIORITY_LOWEST.0, "the hashing runs at the lowest priority or below: {inside}");
             }
             let _ = inside;
         }

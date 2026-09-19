@@ -311,3 +311,25 @@ filename".
   (`.` or a photo); the value is the rest of the line, no quoting. Test 12.
 - **Q1/Q2.** Decided (JW): Shift+Enter runs and stays open; recent-use
   ranking per machine.
+
+## 13. As built (2026-09-13, Dev-2, Library; Develop's keys unchecked)
+
+Built as §0 says: no greying (a refusal shows in the strip and nothing is sent), "stack" in the words,
+#592 `/show` with it. Where the code differs from the text above:
+
+1. **Views stay in the UI.** `/search`, `/winnow` (`/survey`) and `/show` are palette words with no registry
+   command: commands-and-ops §3.3a keeps `view.*` local until an agent or a test needs one, so there is no
+   `view.filter.set` row in Rust. The filter is now a set of flags (`FILTER_LETTERS` in library.js; the three
+   buttons are presets) and a set with no button shows "Showing: rejected".
+2. **`.` sends what the keyboard sends.** `photo.flag.set` takes `paths`, not stacks, so a selected stack is
+   expanded to its frames exactly as P/X/U do on the grid; test 10 is "sends the same paths as P".
+3. **`/cover`** is `pile.cover.set {collection, cover}`, which is the *collection's* cover: `/cover 5813` and
+   `/cover . 5813` both pin that photo; `/cover .` alone uses the one selected frame.
+4. **A photo token matches in a row** (exact, prefix, inside), never as scattered letters; a command token
+   matches as §6 says. An exact filename or stem beats longer names that contain it.
+5. **Not built yet:** the Settings top/bottom toggle (the strip is top), "elsewhere" search and
+   `library_search` (tests 14, 15), `/caption` (#529), the Develop focus check of §8 (by eye, on the real
+   app), `name`/`cover` words for several stacks. The word table has no `dissolve`, `keep`, `sort` or `reset
+   drafts` because the registry has no command for them yet.
+6. **Tab** on a photo row opens a collapsed stack (never a keystroke); Enter on `/search` goes to the photo
+   (opening its stack); Enter on a command runs it without opening anything.

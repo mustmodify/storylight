@@ -309,6 +309,14 @@ impl WorkQueue {
 
 thread_local! {
     static ON_WORKER: Cell<bool> = const { Cell::new(false) };
+    static BACKGROUND_JOB: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Whether the calling worker is running a background job: one for the rest of the open
+/// collection or another collection, which no user is waiting on. Its disk reads go in
+/// background mode ([`crate::BackgroundMode`]); a job on a better lane keeps normal I/O.
+pub fn on_background_job() -> bool {
+    BACKGROUND_JOB.with(|b| b.get())
 }
 
 /// Whether the calling thread is one of the [`Workers`]. Work done there is
@@ -346,8 +354,10 @@ impl Workers {
                         crate::lowest_current_thread_priority();
                         ON_WORKER.with(|w| w.set(true));
                         while let Some(job) = queue.pop() {
+                            BACKGROUND_JOB.with(|b| b.set(job.lane >= Lane::Collection));
                             // A job that panics must not take its worker with it.
                             let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(job)));
+                            BACKGROUND_JOB.with(|b| b.set(false));
                             queue.job_done();
                         }
                     })
@@ -561,6 +571,32 @@ mod tests {
         }
         eventually("every job to run despite the panics", || q.is_empty() && ran.load(SeqCst) == 7);
         w.stop();
+    }
+
+    /// MSG-48: a worker knows whether the job it runs is background work (the rest of the
+    /// collection, other collections), whose disk reads then yield to the user's; a job a
+    /// user waits on (an action, the open stack, the stacks on screen) is not.
+    #[test]
+    fn a_worker_knows_whether_its_job_is_background_work() {
+        assert!(!on_background_job());
+        let q = WorkQueue::new();
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let w = {
+            let seen = seen.clone();
+            Workers::start(&q, 2, move |j| seen.lock().unwrap().push((j.photo, on_background_job())))
+        };
+        for (name, lane) in [("action", Lane::Action), ("open", Lane::Open), ("visible", Lane::Visible), ("collection", Lane::Collection), ("other", Lane::Background)] {
+            q.push(job(name, "a", lane, 0));
+        }
+        eventually("the jobs to run", || seen.lock().unwrap().len() == 5);
+        w.stop();
+        let mut got = seen.lock().unwrap().clone();
+        got.sort();
+        assert_eq!(
+            got,
+            [("action".to_string(), false), ("collection".to_string(), true), ("open".to_string(), false), ("other".to_string(), true), ("visible".to_string(), false)]
+        );
+        assert!(!on_background_job(), "the flag belongs to the worker thread");
     }
 
     #[test]
