@@ -115,6 +115,7 @@ available, and rename that one, which is not always the newest.
 | `/full` | the palette word that opens full-view (#605; joins the word table when full-view is built) | JW, 2026-09-13, right after item 168: "/full" |
 | `/preview`, `/prev` | the palette words that open the preview pane (#612, working name; join the word table when it's built) | JW, 2026-09-13: "also `/preview` or `/prev` yes this could conflict with preview but I don't anticipate using /prev /next that'd be five characters instead of one." So `/prev` never means the previous frame (that stays the `prev` key, an arrow) |
 | `/back` | the palette word for Back: one level out, exactly what Esc and the mouse's side button do (goBack in ui/library.js), so Back from Develop returns to wherever it came from (#613) | JW, 2026-09-13: "I use the side button but we should have side AND esc AND /back" |
+| `show_flag_in_preview` | the setting that turns the flag glow on or off around the big photo in full-view and the preview pane (#614); on by default | JW, 2026-09-13: "show-flag-in-preview" (his second try, after "show-preview-flag"). Stored snake_case like the other Settings keys (item 155). Not "halo" (the pipeline's word for a sharpening artifact) |
 | noun-first MCP tool names | `frame_list`, `photo_flag_set`, ... (the old `list_frames`, `update_frame` retired) | commands-and-ops.md §3.3a, 2026-09-05 |
 
 Answers not repeated here live in todo #537 (and the question store,
