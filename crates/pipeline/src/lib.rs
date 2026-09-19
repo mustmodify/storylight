@@ -1541,7 +1541,10 @@ pub struct Viewport {
     denoise: DenoisePass,
     mipgen: MipGenPass,
     convert: ConvertPass,
-    histogram: HistogramPass,
+    /// The histogram's compute pipeline. Compiling it takes 8 of the 9.5 s a release build
+    /// spends making a device (FXC optimises the whole grading shader), so an offscreen
+    /// viewport, which never draws a histogram, does not make one.
+    histogram: Option<HistogramPass>,
     bind_group: Option<wgpu::BindGroup>,
     histogram_bind_group: Option<wgpu::BindGroup>,
     image: Option<ImagePlane>,
@@ -1601,7 +1604,7 @@ impl Viewport {
             })?
         };
 
-        Self::with_gpu(instance, Some(surface), width, height, wgpu::TextureFormat::Bgra8Unorm)
+        Self::with_gpu(instance, Some(surface), width, height, wgpu::TextureFormat::Bgra8Unorm, true)
     }
 
     /// A viewport with no window, drawing into a texture of its own (`format`: Rgba8Unorm
@@ -1613,7 +1616,7 @@ impl Viewport {
             backends: wgpu::Backends::DX12,
             ..Default::default()
         });
-        Self::with_gpu(instance, None, width, height, format)
+        Self::with_gpu(instance, None, width, height, format, false)
     }
 
     fn with_gpu(
@@ -1622,6 +1625,7 @@ impl Viewport {
         width: u32,
         height: u32,
         offscreen_format: wgpu::TextureFormat,
+        with_histogram: bool,
     ) -> Result<Self> {
         let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
             power_preference: wgpu::PowerPreference::HighPerformance,
@@ -1723,7 +1727,7 @@ impl Viewport {
         let denoise = DenoisePass::new(&device);
         let mipgen = MipGenPass::new(&device);
         let convert = ConvertPass::new(&device);
-        let histogram = HistogramPass::new(&device);
+        let histogram = with_histogram.then(|| HistogramPass::new(&device));
         let no_detail = device
             .create_texture(&wgpu::TextureDescriptor {
                 label: Some("no-detail"),
@@ -2603,16 +2607,18 @@ impl Viewport {
         // from it via `textureSampleLevel`.
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
         self.bind_group = Some(self.display_bind(&view, &view, &self.no_detail));
-        self.histogram_bind_group = Some(self.device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("histogram-bind"),
-            layout: &self.histogram.bind_layout,
-            entries: &[
-                wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&view) },
-                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&self.sampler) },
-                wgpu::BindGroupEntry { binding: 2, resource: self.params_buf.as_entire_binding() },
-                wgpu::BindGroupEntry { binding: 3, resource: self.histogram.buckets_buf.as_entire_binding() },
-            ],
-        }));
+        self.histogram_bind_group = self.histogram.as_ref().map(|hp| {
+            self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("histogram-bind"),
+                layout: &hp.bind_layout,
+                entries: &[
+                    wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&view) },
+                    wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&self.sampler) },
+                    wgpu::BindGroupEntry { binding: 2, resource: self.params_buf.as_entire_binding() },
+                    wgpu::BindGroupEntry { binding: 3, resource: hp.buckets_buf.as_entire_binding() },
+                ],
+            })
+        });
         self.image = Some(ImagePlane {
             texture,
             view,
@@ -2697,16 +2703,18 @@ impl Viewport {
 
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
         self.bind_group = Some(self.display_bind(&view, &view, &self.no_detail));
-        self.histogram_bind_group = Some(self.device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("histogram-bind"),
-            layout: &self.histogram.bind_layout,
-            entries: &[
-                wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&view) },
-                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&self.sampler) },
-                wgpu::BindGroupEntry { binding: 2, resource: self.params_buf.as_entire_binding() },
-                wgpu::BindGroupEntry { binding: 3, resource: self.histogram.buckets_buf.as_entire_binding() },
-            ],
-        }));
+        self.histogram_bind_group = self.histogram.as_ref().map(|hp| {
+            self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("histogram-bind"),
+                layout: &hp.bind_layout,
+                entries: &[
+                    wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&view) },
+                    wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&self.sampler) },
+                    wgpu::BindGroupEntry { binding: 2, resource: self.params_buf.as_entire_binding() },
+                    wgpu::BindGroupEntry { binding: 3, resource: hp.buckets_buf.as_entire_binding() },
+                ],
+            })
+        });
         self.image = Some(ImagePlane {
             texture,
             view,
@@ -3106,6 +3114,9 @@ impl Viewport {
     /// so callers should throttle this (it's not meant to run every
     /// render-hot-path frame during a drag).
     pub fn histogram(&mut self) -> Result<HistogramData> {
+        let Some(hp) = &self.histogram else {
+            return Ok(HistogramData { r: [0; 256], g: [0; 256], b: [0; 256], luma: [0; 256] });
+        };
         let Some(img) = &self.image else {
             return Ok(HistogramData { r: [0; 256], g: [0; 256], b: [0; 256], luma: [0; 256] });
         };
@@ -3120,7 +3131,7 @@ impl Viewport {
         let rotated = matches!(orient, 5 | 6 | 7 | 8);
         let (dw, dh) = if rotated { (h as f32, w as f32) } else { (w as f32, h as f32) };
         self.write_params(orient as f32, 1.0, 1.0, false, dw / dh.max(1e-6), &PaneUniform::WHOLE);
-        self.queue.write_buffer(&self.histogram.buckets_buf, 0, &[0u8; 1024 * 4]);
+        self.queue.write_buffer(&hp.buckets_buf, 0, &[0u8; 1024 * 4]);
 
         let Some(bg) = &self.histogram_bind_group else {
             return Ok(HistogramData { r: [0; 256], g: [0; 256], b: [0; 256], luma: [0; 256] });
@@ -3133,26 +3144,26 @@ impl Viewport {
                 label: Some("histogram"),
                 timestamp_writes: None,
             });
-            pass.set_pipeline(&self.histogram.pipeline);
+            pass.set_pipeline(&hp.pipeline);
             pass.set_bind_group(0, bg, &[]);
             pass.dispatch_workgroups(w.div_ceil(16), h.div_ceil(16), 1);
         }
         encoder.copy_buffer_to_buffer(
-            &self.histogram.buckets_buf,
+            &hp.buckets_buf,
             0,
-            &self.histogram.staging_buf,
+            &hp.staging_buf,
             0,
             (1024 * std::mem::size_of::<u32>()) as u64,
         );
         self.queue.submit([encoder.finish()]);
 
-        let slice = self.histogram.staging_buf.slice(..);
+        let slice = hp.staging_buf.slice(..);
         slice.map_async(wgpu::MapMode::Read, |_| {});
         self.device
             .poll(wgpu::PollType::Wait)
             .map_err(|e| anyhow!("gpu poll failed: {e:?}"))?;
         let buckets: Vec<u32> = bytemuck::cast_slice(&slice.get_mapped_range()).to_vec();
-        self.histogram.staging_buf.unmap();
+        hp.staging_buf.unmap();
 
         let mut out = HistogramData { r: [0; 256], g: [0; 256], b: [0; 256], luma: [0; 256] };
         out.r.copy_from_slice(&buckets[0..256]);
