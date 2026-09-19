@@ -5,6 +5,7 @@
 
 pub mod capture;
 pub mod copycheck;
+pub mod export_file;
 pub mod localdata;
 pub mod pathkey;
 
