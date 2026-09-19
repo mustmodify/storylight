@@ -88,7 +88,7 @@ Not a Tauri command but also in-process: the MCP server
 
 Convention: commands return `Result<T, String>` (the UI shows the string on
 error) or a plain value for infallible reads. Slow work (`import`, `quality`)
-runs on `spawn_blocking` and streams progress via events (`ingest://progress`).
+runs on `spawn_blocking` and streams progress via events (`ingest://progress`); a primary import returns at once and ends with `ingest://done` (#559).
 
 ## UI patterns worth knowing
 

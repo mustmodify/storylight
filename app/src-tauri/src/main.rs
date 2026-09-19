@@ -14,6 +14,7 @@ mod mcp;
 mod mutations;
 mod previews;
 mod ingest_cmds;
+mod landing;
 mod library_cmds;
 mod render;
 mod tasks;
