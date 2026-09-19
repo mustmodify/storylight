@@ -4014,6 +4014,20 @@ mod tests {
         }
     }
 
+    /// Wait until the checkpoint thread has nothing left from earlier writes: neither its wake
+    /// count nor its run count moves for 150 ms (a checkpoint the burst started can finish after
+    /// its last wake, on a busy machine).
+    fn settle(cat: &super::Catalog) {
+        let mut last = (u64::MAX, u64::MAX);
+        eventually("the thread settled", || {
+            let now = (cat.checkpointer.wakes(), cat.checkpointer.runs());
+            let held = now == last;
+            last = now;
+            std::thread::sleep(std::time::Duration::from_millis(150));
+            held && (cat.checkpointer.wakes(), cat.checkpointer.runs()) == now
+        });
+    }
+
     /// Enough chunked stats writes to push the log well past the checkpoint threshold.
     fn grow_the_log(cat: &super::Catalog, n: usize) {
         let rows: Vec<super::StatsRow> = (0..n)
@@ -4046,15 +4060,7 @@ mod tests {
     fn an_idle_catalog_does_no_checkpoint_work() {
         let (cat, dir) = bulk_catalog("cp-idle", 1000);
         grow_the_log(&cat, 1000);
-        // Let the burst's wakes drain: the count holds still for 150 ms.
-        let mut last = u64::MAX;
-        eventually("the thread settled", || {
-            let now = cat.checkpointer.wakes();
-            let held = now == last;
-            last = now;
-            std::thread::sleep(std::time::Duration::from_millis(150));
-            held && cat.checkpointer.wakes() == now
-        });
+        settle(&cat);
         let (runs, wakes) = (cat.checkpointer.runs(), cat.checkpointer.wakes());
         std::thread::sleep(std::time::Duration::from_millis(500));
         assert_eq!((cat.checkpointer.runs(), cat.checkpointer.wakes()), (runs, wakes), "no wake-ups and no checkpoints while idle");
@@ -4077,14 +4083,7 @@ mod tests {
     fn a_checkpoint_in_progress_does_not_hold_the_writer() {
         let (cat, dir) = bulk_catalog("cp-free", 4000);
         // Let the setup's own writes settle, then make the next checkpoint a long one.
-        let mut last = u64::MAX;
-        eventually("the thread settled", || {
-            let now = cat.checkpointer.wakes();
-            let held = now == last;
-            last = now;
-            std::thread::sleep(std::time::Duration::from_millis(150));
-            held && cat.checkpointer.wakes() == now
-        });
+        settle(&cat);
         let (runs, wakes) = (cat.checkpointer.runs(), cat.checkpointer.wakes());
         cat.checkpointer.pause_inside_checkpoints(60_000);
         grow_the_log(&cat, 4000);
