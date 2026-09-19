@@ -1744,6 +1744,66 @@
     }
   });
 
+  // --- Winnow: mixed orientations share a row height (#594) and the title names the page ---
+  section("winnow mixed orientations", () => {
+    ok("frames of one orientation are not 'mixed'", !winnowMixed([1.5, 1.5, 1.4]) && !winnowMixed([0.67, 0.7]));
+    ok("landscape and portrait together are", winnowMixed([1.5, 1.5, 0.67]));
+    const ars = [1.5, 1.5, 1.5, 0.67, 0.67];
+    const W = 1400, H = 700, GAP = 6;
+    const rows = winnowRows(ars, W, H, GAP);
+    const flat = rows.flatMap((r) => r.items.map((i) => i.index));
+    ok("every frame is in a row, once, in order", flat.join() === "0,1,2,3,4", flat.join());
+    ok("the frames of a row share its height", rows.every((r) => r.items.every((i) => Math.abs(i.h - r.items[0].h) < 1e-6)));
+    ok("each frame keeps its own aspect", rows.every((r) => r.items.every((i) => Math.abs(i.w / i.h - ars[i.index]) < 1e-6)));
+    ok("the rows fit the room", rows.every((r) => r.items.reduce((s2, i) => s2 + i.w, 0) + GAP * (r.items.length - 1) <= W + 1e-6) && rows.reduce((s2, r) => s2 + r.items[0].h, 0) + GAP * (rows.length - 1) <= H + 1e-6);
+    // The rows cover more picture than equal cells with the frames letterboxed.
+    const area = (arr) => arr.reduce((s2, i) => s2 + i.w * i.h, 0);
+    const rowsArea = area(rows.flatMap((r) => r.items));
+    const g = winnowGrid(ars, W, H, GAP);
+    const gridArea = ars.reduce((s2, a2) => { const fw = Math.min(g.cellW, g.cellH * a2); return s2 + fw * (fw / a2); }, 0);
+    ok("...and cover more picture than equal cells would", rowsArea > gridArea, `${Math.round(rowsArea)} vs ${Math.round(gridArea)}`);
+  });
+
+  section("winnow names its page in the title", () => {
+    const body = document.getElementById("library-body");
+    const saved = { html: body.innerHTML, coll: openCollection, groupings, flagMap, qualityScores, wasActive: views.library.classList.contains("active"), focus: focusFile };
+    const titles = () => window.__SL_CALLS.filter((c) => c.cmd === "set_window_title").map((c) => c.args.title);
+    const last = () => titles().slice(-1)[0];
+    try {
+      views.library.classList.add("active");
+      openCollection = { path: "E:/x", name: "Shoot" };
+      flagMap = {};
+      qualityScores = {};
+      const names = "abcdefghij".split("");
+      const g = { key: "kt", uuid: "u-kt", name: "Golden hour", count: 10, seed: 1, frames: names.map((n) => ({ filename: `${n}.cr3`, path: `E:/x/${n}.cr3` })) };
+      groupings = [g];
+      body.innerHTML = `<div class="groupings">${groupingCardHtml(g)}</div>`;
+      tagGroupingFrames();
+      try { localStorage.removeItem("storylight.winnow:u-kt"); } catch (e) {}
+      expandStack(g, null);
+      ok("the stack's title has no page before Winnow", last() === "Storylight \u2014 Shoot \u2014 Golden hour", last());
+      winnowToggle(true);
+      ok("Winnow on: the title names the page", last() === `Storylight \u2014 Shoot \u2014 Golden hour \u2014 ${WINNOW_WORDS.page(1, 2)}`, last());
+      winnowMovePage(1);
+      ok("...and follows the page", last() === `Storylight \u2014 Shoot \u2014 Golden hour \u2014 ${WINNOW_WORDS.page(2, 2)}`, last());
+      winnowToggle(false);
+      ok("Winnow off: the page leaves the title", last() === "Storylight \u2014 Shoot \u2014 Golden hour", last());
+    } finally {
+      winnowToggle(false);
+      closeLoupe();
+      winnowState = { on: false, page: 0, pass: 1, id: null };
+      try { localStorage.removeItem("storylight.winnow:u-kt"); } catch (e) {}
+      body.innerHTML = saved.html;
+      openCollection = saved.coll;
+      groupings = saved.groupings;
+      flagMap = saved.flagMap;
+      qualityScores = saved.qualityScores;
+      focusFile = saved.focus;
+      if (!saved.wasActive) views.library.classList.remove("active");
+      refreshWindowTitle();
+    }
+  });
+
   // --- pick/reject counts survive a cover repaint (#217) -----------------
   // library_quality replies (and the raw check's quality/stale) repaint every
   // card's cover; that used to rebuild the card without its flag badge.

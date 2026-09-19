@@ -76,10 +76,53 @@ function winnowGrid(aspects, w, h, gap = 6) {
   return best ? { cols: best.cols, rows: best.rows, cellW: best.cellW, cellH: best.cellH } : { cols: 1, rows: n, cellW: w, cellH: h / n };
 }
 
+/// Does this page mix landscape and portrait frames?
+function winnowMixed(aspects) {
+  return aspects.some((a) => a > 1.05) && aspects.some((a) => a < 0.95);
+}
+
+/// Rows for a page of mixed orientations (the doc, 3.2): frames in order, each row one
+/// height shared by its frames, each frame keeping its own aspect, the rows scaled to fit
+/// the `w` x `h` room. The number of rows is the one that covers the most picture.
+/// Returns [{ h, items: [{ index, w, h }] }].
+function winnowRows(aspects, w, h, gap = 6) {
+  const n = aspects.length;
+  const total = aspects.reduce((s, a) => s + a, 0);
+  let best = null;
+  for (let r = 1; r <= n; r++) {
+    // Cut the frames into r runs of about equal summed aspect (equal row heights).
+    const groups = [];
+    let cur = [], sum = 0;
+    for (let i = 0; i < n; i++) {
+      cur.push(i);
+      sum += aspects[i];
+      const rowsLeft = r - groups.length - 1;
+      const framesLeft = n - i - 1;
+      if (rowsLeft > 0 && (sum >= total / r || framesLeft === rowsLeft)) {
+        groups.push(cur);
+        cur = [];
+        sum = 0;
+      }
+    }
+    if (cur.length) groups.push(cur);
+    const heights = groups.map((g) => (w - gap * (g.length - 1)) / g.reduce((s, i) => s + aspects[i], 0));
+    const room = h - gap * (groups.length - 1);
+    const scale = Math.min(1, room / heights.reduce((s, x) => s + x, 0));
+    if (!(scale > 0)) continue;
+    const rows = groups.map((g, k) => ({
+      h: heights[k] * scale,
+      items: g.map((i) => ({ index: i, w: heights[k] * scale * aspects[i], h: heights[k] * scale })),
+    }));
+    const area = rows.reduce((s, row) => s + row.items.reduce((t, it) => t + it.w * it.h, 0), 0);
+    if (!best || area > best.area + 1e-6) best = { rows, area };
+  }
+  return best ? best.rows : [];
+}
+
 // ---- the view -----------------------------------------------------------------------
 
 // State of the open drawer's Winnow. One stack is open at a time.
-let winnowState = { on: false, page: 0, pass: 1, id: null };
+let winnowState = { on: false, page: 0, pass: 1, id: null, title: "" };
 
 const WINNOW_KEY = "storylight.winnow";
 const WINNOW_KEEP_MS = 60 * 24 * 3600 * 1000; // the #524 stopgap: forgotten after 60 days unused
@@ -129,7 +172,7 @@ function winnowRecalled(id) {
 
 /// Called as a drawer opens for `g`: the header button and the remembered mode.
 function winnowMount(loupe, g) {
-  winnowState = { on: false, page: 0, pass: 1, id: g.uuid || g.key };
+  winnowState = { on: false, page: 0, pass: 1, id: g.uuid || g.key, title: g.name || timeRange(g.start, g.end) };
   const btn = loupe.querySelector('[data-act="winnow"]');
   if (btn) {
     btn.textContent = WINNOW_WORDS.button;
@@ -192,6 +235,12 @@ function winnowShowFocus() {
 function winnowPaintHeader() {
   const loupe = document.querySelector(".stack-loupe");
   if (!loupe) return;
+  // The title names the page while Winnow is on (#586).
+  if (openCollection) {
+    const pages = winnowState.on ? winnowPages(winnowPassFigures()).length || 1 : 0;
+    const page = Math.min(winnowState.page, Math.max(0, pages - 1)) + 1;
+    setWindowTitle(openCollection.name, winnowState.title, winnowState.on ? WINNOW_WORDS.page(page, pages) : "");
+  }
   const btn = loupe.querySelector('[data-act="winnow"]');
   if (btn) btn.classList.toggle("on", winnowState.on);
   const nav = loupe.querySelector(".winnow-nav");
@@ -245,6 +294,20 @@ function winnowLayout(grid) {
   const h = scroll ? Math.max(160, scroll.clientHeight - 40) : 400;
   winnowDeclarePage(page);
   const ars = page.map((f) => Math.max(0.3, Math.min(3, +f.dataset.ar || 1.5)));
+  // Mixed landscape and portrait frames: rows that share a height, each frame its own aspect.
+  if (w > 0 && winnowMixed(ars)) {
+    grid.classList.add("winnow-rows");
+    grid.style.minHeight = `${Math.floor(h)}px`;
+    for (const row of winnowRows(ars, w, h, 6)) {
+      for (const it of row.items) {
+        page[it.index].style.width = `${Math.floor(it.w)}px`;
+        page[it.index].style.height = `${Math.floor(it.h)}px`;
+      }
+    }
+    return true;
+  }
+  grid.classList.remove("winnow-rows");
+  grid.style.minHeight = "";
   const g = winnowGrid(ars, w, h, 6);
   grid.style.setProperty("--winnow-cols", String(g.cols));
   grid.style.setProperty("--winnow-cell-h", `${Math.floor(g.cellH)}px`);
