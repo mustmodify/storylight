@@ -9,6 +9,7 @@ mod bus_bridge;
 mod commands;
 mod decodes;
 mod devtools;
+mod export;
 mod health;
 mod mcp;
 mod mutations;
@@ -1925,6 +1926,7 @@ fn main() {
             library_cmds::library_dissolve_pile,
             library_cmds::library_add_collection,
             library_cmds::library_new_collection,
+            export::export_photos,
         ])
         .build(tauri::generate_context!())
         .expect("error while building Storylight")

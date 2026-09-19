@@ -14,6 +14,8 @@ mod cancel;
 pub mod rawread;
 
 pub use cancel::{CancelFlag, Cancelled};
+/// The texture format an offscreen viewport draws into (`Viewport::new_offscreen`).
+pub use wgpu::TextureFormat;
 
 /// Drop the calling thread to below-normal OS priority. Used for startup/index
 /// chores (the DCP scan warm-up) so they yield their core to any interactive

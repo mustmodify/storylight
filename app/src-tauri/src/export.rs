@@ -1,0 +1,351 @@
+//! Export: the developed photo, full size, as a JPEG file (docs/design/export.md).
+//!
+//! The picture is drawn by the Develop pipeline itself, tile by tile, on an offscreen viewport
+//! of its own (`Viewport::new_offscreen`): never Develop's window viewport, which the render
+//! thread owns. That viewport's device takes about a second to make, so one is kept for
+//! [`IDLE`] after an export and dropped then; the photo it held is unloaded as soon as the
+//! export ends, so an idle engine costs a few MB of the graphics memory, not the 400 MB an
+//! export of a 45 MP raw holds while it runs.
+
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+
+use storylight_catalog::Catalog;
+use storylight_ingest::export_file::{encode_jpeg, write_new, ExportMeta};
+use storylight_pipeline::{CancelFlag, Cancelled, Decoded, Viewport, EXPORT_TILE_MARGIN};
+
+/// Pixels on a side of a tile (an export of 45 MP is 12 of them: measured 0.6 s in all, the
+/// slowest tile 0.19 s, so far from the driver's 2 s limit).
+const TILE: u32 = 2048;
+
+/// How long the offscreen viewport is kept after an export.
+const IDLE: Duration = Duration::from_secs(10 * 60);
+
+/// JPEG quality until the export settings (docs/design/export.md section 6) say otherwise.
+pub const JPEG_QUALITY: u8 = 90;
+
+/// What the user is told when the graphics device cannot be made.
+const NO_GRAPHICS: &str = "Not enough graphics memory to export while Develop is open";
+
+struct Parked {
+    vp: Viewport,
+    since: Instant,
+}
+
+static ENGINE: Mutex<Option<Parked>> = Mutex::new(None);
+static REAPER: AtomicBool = AtomicBool::new(false);
+
+/// The offscreen viewport: the parked one, else a new one. A failure is a plain message, never
+/// a panic, and never a fall back to Develop's device.
+fn take_engine() -> Result<Viewport, String> {
+    if let Some(p) = ENGINE.lock().unwrap_or_else(|e| e.into_inner()).take() {
+        if p.vp.lost().is_none() {
+            return Ok(p.vp);
+        }
+    }
+    let made = std::panic::catch_unwind(|| Viewport::new_offscreen(TILE, TILE, wgpu_rgba8()));
+    match made {
+        Ok(Ok(vp)) => Ok(vp),
+        Ok(Err(e)) => Err(format!("{NO_GRAPHICS} ({e:#})")),
+        Err(_) => Err(format!("{NO_GRAPHICS} (the graphics driver failed)")),
+    }
+}
+
+/// 8-bit RGBA, what an 8-bit export draws into (Phase 2's 16-bit TIFF passes another).
+fn wgpu_rgba8() -> storylight_pipeline::TextureFormat {
+    storylight_pipeline::TextureFormat::Rgba8Unorm
+}
+
+/// Put the viewport back with no photo in it, and make sure something will drop it.
+fn park(mut vp: Viewport) {
+    if vp.lost().is_some() {
+        return; // a lost device is not worth keeping
+    }
+    vp.clear();
+    *ENGINE.lock().unwrap_or_else(|e| e.into_inner()) = Some(Parked { vp, since: Instant::now() });
+    if !REAPER.swap(true, SeqCst) {
+        let _ = std::thread::Builder::new().name("export-engine-idle".into()).spawn(|| loop {
+            std::thread::sleep(Duration::from_secs(30));
+            let mut engine = ENGINE.lock().unwrap_or_else(|e| e.into_inner());
+            match engine.as_ref() {
+                Some(p) if p.since.elapsed() >= IDLE => {
+                    *engine = None;
+                    REAPER.store(false, SeqCst);
+                    return;
+                }
+                Some(_) => {}
+                None => {
+                    REAPER.store(false, SeqCst);
+                    return;
+                }
+            }
+        });
+    }
+}
+
+/// Whether the parked viewport exists (for the tests).
+#[cfg(test)]
+fn engine_parked() -> bool {
+    ENGINE.lock().unwrap_or_else(|e| e.into_inner()).is_some()
+}
+
+/// A photo exported.
+#[derive(Debug)]
+pub struct Exported {
+    pub path: PathBuf,
+    pub width: u32,
+    pub height: u32,
+    pub bytes: usize,
+    pub tiles: usize,
+}
+
+/// Why an export did not produce a file.
+#[derive(Debug)]
+pub enum Failure {
+    /// Stopped on request. Nothing was written.
+    Cancelled,
+    Failed(String),
+}
+
+impl Failure {
+    pub fn message(&self) -> String {
+        match self {
+            Failure::Cancelled => "cancelled".into(),
+            Failure::Failed(m) => m.clone(),
+        }
+    }
+}
+
+fn failed<E: std::fmt::Display>(e: E) -> Failure {
+    Failure::Failed(e.to_string())
+}
+
+/// The file's name without its extension, spelled as the disk has it: the catalog keys paths in
+/// lower case, and an export named `img_0001.jpg` for `IMG_0001.CR3` would not be the file the
+/// photographer expects.
+fn file_stem_as_stored(src: &str) -> String {
+    let real = std::fs::canonicalize(src).ok();
+    let p = real.as_deref().unwrap_or(Path::new(src));
+    p.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "photo".into())
+}
+
+/// Export `src` with its stored Develop edit into `dest` as `<name>.jpg` (or the next free
+/// `<name>-2.jpg`...). `progress` is asked before each tile with (done, in all) and says
+/// whether to go on; `cancel` stops the raw decode at its next stop point. Nothing is written
+/// unless the whole picture was made.
+pub fn export_photo(
+    cat: &Catalog,
+    src: &str,
+    dest: &Path,
+    quality: u8,
+    cancel: &CancelFlag,
+    progress: &mut dyn FnMut(usize, usize) -> bool,
+) -> Result<Exported, Failure> {
+    let edit = crate::stored_edit(cat, src).map_err(failed)?.unwrap_or_default();
+    // A profile only means something to a raw.
+    let profile = edit.profile.clone().filter(|_| crate::decodes_as_raw(Path::new(src)));
+    let decoded = crate::decode_guarded(src, profile.as_deref(), cancel, true).map_err(|e| match e.downcast_ref::<Cancelled>() {
+        Some(_) => Failure::Cancelled,
+        None => failed(format!("{e:#}")),
+    })?;
+    let mut vp = take_engine().map_err(Failure::Failed)?;
+    let drawn = (|| -> anyhow::Result<storylight_pipeline::ExportImage> {
+        match &decoded {
+            Decoded::Raw(d) => vp.load_decoded(d)?,
+            Decoded::Image(d) => vp.load_decoded_image(d)?,
+        };
+        crate::apply_edit(&mut vp, &edit);
+        vp.export_rgb8(TILE, EXPORT_TILE_MARGIN, progress)
+    })();
+    park(vp);
+    let image = drawn.map_err(|e| match e.downcast_ref::<Cancelled>() {
+        Some(_) => Failure::Cancelled,
+        None => failed(format!("{e:#}")),
+    })?;
+    let meta = ExportMeta {
+        facts: storylight_ingest::capture::read_exif(Path::new(src)).unwrap_or_default(),
+        flag: cat.transaction(|tx| tx.flag_of(src)).unwrap_or(0),
+    };
+    let jpeg = encode_jpeg(&image.rgb, image.w, image.h, quality, &meta).map_err(|e| failed(format!("{e:#}")))?;
+    let stem = file_stem_as_stored(src);
+    let path = write_new(dest, &stem, "jpg", &jpeg).map_err(|e| failed(format!("could not write the file: {e}")))?;
+    Ok(Exported { path, width: image.w, height: image.h, bytes: jpeg.len(), tiles: image.times.tiles })
+}
+
+/// The cancel flag of each running export task, by task id, for [`cancel`].
+static RUNNING: Mutex<Vec<(u64, CancelFlag)>> = Mutex::new(Vec::new());
+
+/// Ask a running export to stop: its raw decode at the next stop point, its drawing before the
+/// next tile. False when no export has that task id. (The generic task cancel is Dev-3's
+/// #588 4b; it calls this for an export until it owns the flag itself.)
+pub fn cancel(task: u64) -> bool {
+    let running = RUNNING.lock().unwrap_or_else(|e| e.into_inner());
+    match running.iter().find(|(id, _)| *id == task) {
+        Some((_, flag)) => {
+            flag.set();
+            true
+        }
+        None => false,
+    }
+}
+
+/// Export these photos, each with its own edit, into `dest`, one after another as one task
+/// (an action: the user is waiting). Returns the task id at once; the outcome is the task's
+/// (done / error in the Tasks panel) and an `export/done` message naming the files written and
+/// the photos that failed. `dest` must be an absolute folder outside the photo library.
+/// (Working names: the command and the message topic.)
+#[tauri::command]
+pub async fn export_photos(cat: tauri::State<'_, crate::CatalogState>, paths: Vec<String>, dest: String) -> Result<u64, String> {
+    use crate::tasks::{Active, Class, Resource, Spec};
+    if paths.is_empty() {
+        return Err("Choose at least one photo to export.".into());
+    }
+    let dest_dir = PathBuf::from(dest.trim());
+    if !dest_dir.is_absolute() {
+        return Err("Choose a folder to export into.".into());
+    }
+    let cat = cat.0.clone();
+    crate::mcp::refuse_library_dir(&cat, &dest_dir)?;
+    std::fs::create_dir_all(&dest_dir).map_err(|e| format!("Could not create the folder {}: {e}", dest_dir.display()))?;
+    let label = match paths.as_slice() {
+        [one] => format!("Export {}", crate::applog::base(one)),
+        many => format!("Export {} photos", many.len()),
+    };
+    let active = Active::start(&Spec { kind: "export", label, resource: Resource::GpuDecode, class: Class::Action, total: 0 });
+    let task = active.id();
+    let cancel = CancelFlag::default();
+    RUNNING.lock().unwrap_or_else(|e| e.into_inner()).push((task, cancel.clone()));
+    tauri::async_runtime::spawn_blocking(move || {
+        let (mut written, mut problems) = (Vec::<String>::new(), Vec::<(String, String)>::new());
+        let (mut base_done, mut base_total) = (0usize, 0usize);
+        for src in &paths {
+            let mut last = (0usize, 0usize);
+            let result = export_photo(&cat, src, &dest_dir, JPEG_QUALITY, &cancel, &mut |done, total| {
+                crate::tasks::set_total(task, base_total + total);
+                crate::tasks::progress(task, base_done + done);
+                last = (done, total);
+                !cancel.is_set()
+            });
+            base_done += last.1;
+            base_total += last.1;
+            match result {
+                Ok(e) => written.push(e.path.to_string_lossy().into_owned()),
+                Err(Failure::Cancelled) => {
+                    problems.push((src.clone(), "cancelled".into()));
+                    break;
+                }
+                Err(Failure::Failed(why)) => {
+                    crate::applog::warn("export", &format!("{}: {why}", crate::applog::base(src)));
+                    problems.push((src.clone(), why));
+                }
+            }
+        }
+        RUNNING.lock().unwrap_or_else(|e| e.into_inner()).retain(|(id, _)| *id != task);
+        crate::bus_bridge::publish(
+            "export/done",
+            serde_json::json!({ "task": task, "folder": dest_dir.to_string_lossy(), "files": written, "failed": problems.iter().map(|(p, why)| serde_json::json!({ "path": p, "why": why })).collect::<Vec<_>>() }),
+        );
+        let n = written.len();
+        if cancel.is_set() {
+            active.fail("cancelled");
+        } else if n == 0 {
+            active.fail(&problems.first().map(|(_, why)| why.clone()).unwrap_or_else(|| "nothing was exported".into()));
+        } else if problems.is_empty() {
+            active.finish(&format!("{n} exported"));
+        } else {
+            active.finish(&format!("{n} exported, {} failed", problems.len()));
+        }
+    });
+    Ok(task)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Fixture {
+        dir: PathBuf,
+        cat: Catalog,
+        src: String,
+        dest: PathBuf,
+    }
+
+    /// A 1200x800 JPEG in a folder of its own, a throwaway catalog and an empty destination.
+    fn fixture(name: &str) -> Fixture {
+        let dir = std::env::temp_dir().join(format!("sl-export-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("dest")).unwrap();
+        let img = image::RgbImage::from_fn(1200, 800, |x, y| image::Rgb([(x / 5) as u8, (y / 4) as u8, 90]));
+        let src = dir.join("IMG_0001.jpg");
+        img.save(&src).unwrap();
+        let (cat, _) = Catalog::open_at(&dir.join("c.slcat"), None, None).unwrap();
+        Fixture { src: storylight_ingest::pathkey::canon(&src.to_string_lossy()), dest: dir.join("dest"), cat, dir }
+    }
+
+    fn no_progress() -> impl FnMut(usize, usize) -> bool {
+        |_, _| true
+    }
+
+    fn skip_without_gpu() -> bool {
+        match take_engine() {
+            Ok(vp) => {
+                park(vp);
+                false
+            }
+            Err(e) => {
+                eprintln!("skipping: {e}");
+                true
+            }
+        }
+    }
+
+    /// The whole path on a JPEG source: the stored edit's crop sets the size, the flag is in the
+    /// file, the engine is kept for the next export, and a second export never replaces the first.
+    #[test]
+    fn an_export_writes_the_developed_photo_and_never_replaces_a_file() {
+        if skip_without_gpu() {
+            return;
+        }
+        let f = fixture("whole");
+        f.cat.develop_set(&f.src, r#"{"crop_left":0.25,"crop_right":0.25}"#).unwrap();
+        f.cat.set_flag(&f.src, 1, storylight_catalog::Actor::User, storylight_catalog::SeqId::next()).unwrap();
+        let cancel = CancelFlag::default();
+        let a = export_photo(&f.cat, &f.src, &f.dest, JPEG_QUALITY, &cancel, &mut no_progress()).expect("exported");
+        assert_eq!(a.path.file_name().unwrap(), "IMG_0001.jpg");
+        assert_eq!((a.width, a.height), (600, 800), "the crop is half the width");
+        let bytes = std::fs::read(&a.path).unwrap();
+        let img = image::load_from_memory_with_format(&bytes, image::ImageFormat::Jpeg).expect("a JPEG");
+        assert_eq!((img.width(), img.height()), (600, 800));
+        let has = |needle: &[u8]| bytes.windows(needle.len()).any(|w| w == needle);
+        assert!(has(b"xmpDM:pick=\"1\"") && has(b"ICC_PROFILE\0") && has(b"Exif\0\0"), "pick flag, profile and EXIF are in the file");
+        assert!(engine_parked(), "the device is kept for the next export");
+        let b = export_photo(&f.cat, &f.src, &f.dest, JPEG_QUALITY, &cancel, &mut no_progress()).expect("exported again");
+        assert_eq!(b.path.file_name().unwrap(), "IMG_0001-2.jpg", "the first file is left alone");
+        assert_eq!(std::fs::read(&a.path).unwrap(), bytes);
+        let _ = std::fs::remove_dir_all(&f.dir);
+    }
+
+    /// Stopped between tiles: the typed outcome and no file.
+    #[test]
+    fn a_cancelled_export_leaves_no_file() {
+        if skip_without_gpu() {
+            return;
+        }
+        let f = fixture("cancel");
+        let r = export_photo(&f.cat, &f.src, &f.dest, JPEG_QUALITY, &CancelFlag::default(), &mut |_, _| false);
+        assert!(matches!(r, Err(Failure::Cancelled)), "{r:?}");
+        assert_eq!(std::fs::read_dir(&f.dest).unwrap().count(), 0, "nothing was written");
+        assert!(engine_parked(), "the engine is still usable after a cancel");
+        let _ = std::fs::remove_dir_all(&f.dir);
+    }
+
+    #[test]
+    fn a_missing_or_unreadable_photo_is_a_plain_failure() {
+        let f = fixture("missing");
+        let r = export_photo(&f.cat, "C:/nope/none.jpg", &f.dest, JPEG_QUALITY, &CancelFlag::default(), &mut no_progress());
+        assert!(matches!(r, Err(Failure::Failed(_))), "{r:?}");
+        let _ = std::fs::remove_dir_all(&f.dir);
+    }
+}

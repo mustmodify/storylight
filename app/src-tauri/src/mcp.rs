@@ -1145,7 +1145,7 @@ fn export_dir(out_dir: Option<&str>) -> Result<std::path::PathBuf, String> {
 }
 
 /// An absolute, plain spelling of `p` (no `\?\` prefix) without touching the disk.
-fn plain_absolute(p: &std::path::Path) -> String {
+pub(crate) fn plain_absolute(p: &std::path::Path) -> String {
     let abs = std::path::absolute(p).unwrap_or_else(|_| p.to_path_buf());
     let s = abs.to_string_lossy().into_owned();
     s.strip_prefix(r"\\?\").map(str::to_string).unwrap_or(s)
@@ -1155,7 +1155,7 @@ fn plain_absolute(p: &std::path::Path) -> String {
 /// not be one where photos live, or a re-encode could replace an original (a
 /// JPEG, or the JPEG half of a RAW+JPEG pair). Refused: any registered
 /// collection, and the library root, with everything under them.
-fn refuse_library_dir(cat: &Catalog, out: &std::path::Path) -> Result<(), String> {
+pub(crate) fn refuse_library_dir(cat: &Catalog, out: &std::path::Path) -> Result<(), String> {
     let here = plain_absolute(out);
     let mut homes: Vec<String> = cat.collections_with_ids().unwrap_or_default().into_iter().map(|(_, p, _)| p).collect();
     let root = cat.settings().library_root;
