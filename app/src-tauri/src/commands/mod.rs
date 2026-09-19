@@ -347,6 +347,16 @@ pub static COMMANDS: &[CommandSpec] = &[
         mcp: None,
     },
     CommandSpec {
+        id: "hdr.merge.get",
+        label: "HDR merge result",
+        menu: &[],
+        bindings: &[],
+        params: r#"{"type":"object","properties":{"by":{"type":"string","description":"The id hdr.merge.run answered with."}},"required":["by"]}"#,
+        enabled: always,
+        run: |c| hdr::get(c.msg),
+        mcp: None,
+    },
+    CommandSpec {
         id: "task.cancel",
         label: "Cancel task",
         menu: &[],

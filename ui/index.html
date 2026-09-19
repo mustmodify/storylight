@@ -1126,6 +1126,18 @@
     .hdr-undo p { margin: 0 0 10px; color: var(--dim); font-size: 13px; }
     .hdr-undo .checkline { margin-bottom: 12px; font-size: 12px; }
     .hdr-undo-buttons { display: flex; justify-content: flex-end; gap: 8px; }
+    .hdr-views { display: flex; gap: 3px; padding: 3px; background: #1a1a1d; border-radius: 7px; margin: 12px 0 8px; }
+    .hdr-view { flex: 1 1 0; border: 0; background: transparent; color: var(--text); border-radius: 5px; padding: 4px 8px; font: inherit; cursor: pointer; }
+    .hdr-view.active { background: var(--accent); color: #111; }
+    .hdr-view:disabled { opacity: .45; cursor: default; }
+    .hdr-legend { list-style: none; margin: 4px 0 0; padding: 0; font-size: 12px; color: var(--dim); }
+    .hdr-legend li { display: flex; align-items: center; gap: 7px; padding: 2px 0; }
+    .hdr-legend i { width: 10px; height: 10px; border-radius: 2px; flex: 0 0 auto; }
+    .hdr-legend b { margin-left: auto; color: var(--text); font-variant-numeric: tabular-nums; }
+    .hdr-main.compare { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; place-items: stretch; }
+    .hdr-cmp { margin: 0; display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+    .hdr-cmp .fit { flex: 1 1 0; }
+    .hdr-cmp figcaption { padding: 3px 6px; font-size: 11px; color: var(--dim); text-align: center; background: var(--panel); }
     .hdr-status { margin-top: 8px !important; }
     .hdr-status.failed { color: #e07a6b !important; }
     .hdr-status.done { color: var(--text) !important; }

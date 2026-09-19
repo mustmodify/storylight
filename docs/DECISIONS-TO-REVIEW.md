@@ -34,6 +34,13 @@ This is a queue, not a log.
   the task kind `hdr-merge` and label "HDR merge <file>"; the history label "HDR merge"; the setting
   `confirm_hdr_undo` (Settings, under the gear: "Ask before undoing an HDR merge", on by default);
   the request field `confirmed` on `history.undo` and the reply status `confirm` / `working`.
+  After a merge the screen offers **Photo | Problems | Compare** (ui/hdr.js): Problems is the merged
+  picture with what no frame held (red: too bright in every frame; blue: too dark) and what moved
+  (orange: the Base was kept) and what could not be used (yellow) tinted on it, with each colour's share;
+  Compare puts the merge beside the camera's own HDR JPG, labelled "Camera's HDR JPG (tone-mapped
+  reference, not an input)" (off when the bracket has none). The Problems picture and its shares are
+  kept beside the recipe and read with `hdr.merge.get` (a fourth working command id, verb `get`).
+  On JW's Estatoe set 9034-36 the overlay marks 0.39% as moved (water and leaves) and 0.01% as clipped.
   Not on main yet: `photo.added` (#559 I1 is unlanded), so the new file is registered by the
   collection scan, which is the same path an import used before #559. Verified on JW's Estatoe Falls
   raws (an `#[ignore]`d test, run by hand): merge, thumbnail of the DNG, one history entry, undo

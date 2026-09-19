@@ -776,6 +776,58 @@ pub fn baseline_exposure(ceiling: f32) -> (i32, i32) {
     ((ceiling.max(1e-6).log2() * 1000.0).round() as i32, 1000)
 }
 
+/// How much of the picture each kind of problem covers, as fractions of its pixels.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct ProblemStats {
+    /// Too bright in every frame: nothing holds it (the sun's core).
+    pub clipped: f64,
+    /// Too dark in every frame.
+    pub crushed: f64,
+    /// Something moved between the frames there, so the Base was kept (a wing's ghost mask).
+    pub moved: f64,
+    /// No frame was usable for another reason (or the frames disagree on which was).
+    pub other: f64,
+}
+
+/// The Problems view (hdr-merge.md 4.2): `picture` (the merge, half size; `dominant` and `ghosts` are
+/// the merge's own, `(w, h)` its full size) with the places the merge
+/// could not do its job tinted over it, and how much of it each covers. Red: clipped in every
+/// frame. Blue: crushed in every frame. Orange: something moved, so the Base was kept. Yellow:
+/// no frame was usable. A pixel is counted once, in that order.
+pub fn problems_picture(
+    dominant: &[u8], ghosts: &[Vec<f32>], (w, h): (usize, usize), picture: &image::RgbImage,
+) -> (image::RgbImage, ProblemStats) {
+    let (hw, hh) = (w / 2, h / 2);
+    let mut out = picture.clone();
+    let (pw, ph) = (picture.width() as usize, picture.height() as usize);
+    let mut counts = [0u64; 4];
+    for py in 0..ph {
+        for px in 0..pw {
+            // The picture is half size already; take the merge's own pixel at the same place.
+            let (x, y) = ((px * hw / pw.max(1)).min(hw - 1), (py * hh / ph.max(1)).min(hh - 1));
+            let code = dominant[(2 * y) * w + 2 * x];
+            let moved = ghosts.iter().any(|g| !g.is_empty() && g[y * hw + x] > 0.5);
+            let class = match code {
+                c if c == 250 + FLAG_CLIPPED_EVERYWHERE => Some(0),
+                c if c == 250 + FLAG_CRUSHED_EVERYWHERE => Some(1),
+                _ if moved => Some(2),
+                c if c == 250 + FLAG_OTHER => Some(3),
+                _ => None,
+            };
+            let Some(k) = class else { continue };
+            counts[k] += 1;
+            const TINT: [[f32; 3]; 4] = [[255.0, 40.0, 40.0], [50.0, 100.0, 255.0], [255.0, 150.0, 30.0], [255.0, 230.0, 60.0]];
+            let px_out = out.get_pixel_mut(px as u32, py as u32);
+            for c in 0..3 {
+                px_out.0[c] = (px_out.0[c] as f32 * 0.45 + TINT[k][c] * 0.55) as u8;
+            }
+        }
+    }
+    let total = (pw * ph).max(1) as f64;
+    let f = |n: u64| n as f64 / total;
+    (out, ProblemStats { clipped: f(counts[0]), crushed: f(counts[1]), moved: f(counts[2]), other: f(counts[3]) })
+}
+
 /// The merge as a raw: the Base's tags and mosaic with the merged radiance as
 /// 32-bit float samples, white 1 (the Base's white), black 0.
 pub fn merged_raw(base: &RawImage, e: Vec<f32>) -> RawImage {
@@ -990,6 +1042,30 @@ mod tests {
             synthetic("bright", w, h, 6.0, 8.0, &scene),
         ];
         (frames, scene)
+    }
+
+    /// The Problems view: a spot too bright for every frame is red, a block that moved in one
+    /// frame is orange, and the rest of the picture is left as it was.
+    #[test]
+    fn the_problems_picture_tints_what_no_frame_holds_and_what_moved() {
+        let (w, h) = (128usize, 96usize);
+        let hot = |x: usize, y: usize| (100..110).contains(&x) && (10..20).contains(&y);
+        let calm = move |x: usize, y: usize| if hot(x, y) { 40.0 } else { 0.02 + 0.9 * (x as f32 / (w - 1) as f32) };
+        // The dark wing saw something move in the block (20..40 x 40..60): three times the light there.
+        let moved = move |x: usize, y: usize| if (20..40).contains(&x) && (40..60).contains(&y) { calm(x, y) * 3.0 + 0.2 } else { calm(x, y) };
+        let frames = vec![synthetic("base", w, h, 8.0, 8.0, &calm), synthetic("dark", w, h, 10.0, 8.0, &moved), synthetic("bright", w, h, 6.0, 8.0, &calm)];
+        let run = merge_set(frames, 0, false, &CancelFlag::default(), &mut |_, _| {}).unwrap();
+        let gray = image::RgbImage::from_pixel((w / 2) as u32, (h / 2) as u32, image::Rgb([100, 100, 100]));
+        let (out, stats) = problems_picture(&run.merged.dominant, &run.ghosts, (w, h), &gray);
+        let at = |x: u32, y: u32| out.get_pixel(x, y).0;
+        let hot_px = at(52, 7); // full-res (104, 14)
+        assert!(hot_px[0] > 150 && hot_px[1] < 100 && hot_px[2] < 100, "the spot no frame holds is red: {hot_px:?}");
+        let moved_px = at(15, 25); // full-res (30, 50)
+        assert!(moved_px[0] > 150 && moved_px[1] > 100 && moved_px[2] < 90, "what moved is orange: {moved_px:?}");
+        assert_eq!(at(5, 40), [100, 100, 100], "the rest is the picture as it was");
+        assert!(stats.clipped > 0.004 && stats.clipped < 0.02, "{stats:?}");
+        assert!(stats.moved > 0.01 && stats.moved < 0.1, "{stats:?}");
+        assert_eq!(stats.crushed, 0.0);
     }
 
     /// E4/#588 engine on synthetic data: what the merge is for. The Base clips above 1;

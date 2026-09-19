@@ -42,6 +42,21 @@ const HDR_WORDS = {
   merged: (name) => `Merged: ${name} is in the stack next to its exposures.`,
   result: "Merged",
   resultTitle: "The merged picture, as saved",
+  views: [
+    { id: "photo", name: "Photo", hint: "The merged picture" },
+    { id: "problems", name: "Problems", hint: "Where the merge could not do its job, tinted on the picture" },
+    { id: "compare", name: "Compare", hint: "The merge beside the camera's own HDR JPG" },
+  ],
+  noCamera: "This bracket has no camera JPG to compare with",
+  cameraJpg: "Camera's HDR JPG (tone-mapped reference, not an input)",
+  mergedCaption: "Merged",
+  problemRows: [
+    { key: "clipped", color: "#ff2828", text: "Too bright in every frame" },
+    { key: "crushed", color: "#3264ff", text: "Too dark in every frame" },
+    { key: "moved", color: "#ff961e", text: "Something moved: the Base was kept" },
+    { key: "other", color: "#ffe63c", text: "No frame was usable" },
+  ],
+  problemsNone: "Nothing marked: every part of the picture had a frame to take it from.",
   undoTitle: "Undo the HDR merge?",
   undoSure: "Are you sure? This can't be undone.",
   undoDeletes: (name) => `This deletes ${name} for good (it does not go to the Recycle Bin).`,
@@ -100,8 +115,14 @@ function hdrSources(frames, bracketFor, bracketId) {
 const hdrState = {
   bracketId: null, sources: [], shown: null, tab: "auto", layout: "left", watching: false,
   // The merge: idle, running (a task id and its last progress), done (the file) or failed.
-  merge: { status: "idle", task: null, done: 0, total: 0, message: "", result: null },
+  merge: { status: "idle", task: null, by: null, done: 0, total: 0, message: "", result: null, problems: null },
+  // Which picture the main area shows once there is a merge: photo, problems or compare.
+  view: "photo",
+  // The camera's own HDR JPG of the bracket, if it has one (a finished picture: role "result").
+  camera: null,
 };
+
+const hdrNewMerge = () => ({ status: "idle", task: null, by: null, done: 0, total: 0, message: "", result: null, problems: null });
 
 function hdrEl() {
   return $("hdr");
@@ -157,9 +178,47 @@ function hdrRenderSources() {
 function hdrRenderMain() {
   const s = hdrState.sources.find((x) => x.path === hdrState.shown);
   const host = $("hdr-main");
-  const shown = s ? { path: s.path, name: s.filename } : hdrState.shown && hdrState.shown === hdrState.merge.result ? { path: hdrState.shown, name: hdrFileName(hdrState.shown) } : null;
-  host.innerHTML = shown ? `<img alt="${esc(shown.name)}" draggable="false" src="${esc(thumbSrc(shown.path, 1024))}">` : "";
+  const m = hdrState.merge;
+  const merged = m.status === "done" && m.result;
+  host.classList.toggle("compare", !!merged && hdrState.view === "compare" && !!hdrState.camera);
+  if (merged && hdrState.view === "problems" && m.problems && m.problems.image) {
+    host.innerHTML = `<img alt="Problems" draggable="false" src="${esc(thumbSrc(m.problems.image, 1024))}">`;
+  } else if (merged && hdrState.view === "compare" && hdrState.camera) {
+    const cam = hdrState.camera;
+    host.innerHTML = `<figure class="hdr-cmp"><span class="fit"><img alt="${esc(hdrFileName(m.result))}" draggable="false" src="${esc(thumbSrc(m.result, 1024))}"></span><figcaption>${esc(HDR_WORDS.mergedCaption)}</figcaption></figure>
+      <figure class="hdr-cmp"><span class="fit"><img alt="${esc(cam.filename)}" draggable="false" src="${esc(thumbSrc(cam.path, 1024))}"></span><figcaption>${esc(HDR_WORDS.cameraJpg)}</figcaption></figure>`;
+  } else {
+    const shown = s ? { path: s.path, name: s.filename } : hdrState.shown && hdrState.shown === m.result ? { path: hdrState.shown, name: hdrFileName(hdrState.shown) } : null;
+    host.innerHTML = shown ? `<img alt="${esc(shown.name)}" draggable="false" src="${esc(thumbSrc(shown.path, 1024))}">` : "";
+  }
   hdrFitImages(host);
+}
+
+/// "Photo | Problems | Compare" and, in the Problems view, what the colours mean and how much each covers.
+function hdrViewsHtml() {
+  const m = hdrState.merge;
+  if (m.status !== "done") return "";
+  const buttons = HDR_WORDS.views
+    .map((v) => {
+      const off = v.id === "compare" && !hdrState.camera;
+      return `<button type="button" class="hdr-view${v.id === hdrState.view ? " active" : ""}" data-view="${v.id}"${off ? ` disabled title="${esc(HDR_WORDS.noCamera)}"` : ` title="${esc(v.hint)}"`}>${esc(v.name)}</button>`;
+    })
+    .join("");
+  let legend = "";
+  if (hdrState.view === "problems") {
+    const p = m.problems;
+    const rows = p ? HDR_WORDS.problemRows.filter((r) => (p[r.key] || 0) > 0) : [];
+    legend = rows.length
+      ? `<ul class="hdr-legend">${rows.map((r) => `<li><i style="background:${r.color}"></i>${esc(r.text)} <b>${esc(hdrPercent(p[r.key]))}</b></li>`).join("")}</ul>`
+      : `<p>${esc(HDR_WORDS.problemsNone)}</p>`;
+  }
+  return `<div class="hdr-views" role="tablist">${buttons}</div>${legend}`;
+}
+
+/// A share of the picture as a percentage, with two significant figures at least ("0.39%", "12%").
+function hdrPercent(share) {
+  const v = share * 100;
+  return `${v >= 10 ? v.toFixed(0) : v >= 1 ? v.toFixed(1) : v.toFixed(2)}%`;
 }
 
 function hdrRenderSide() {
@@ -189,7 +248,14 @@ function hdrRenderSide() {
   } else if (m.message) {
     body += `<p class="hdr-status${m.status === "failed" ? " failed" : ""}">${esc(m.message)}</p>`;
   }
-  $("hdr-panel").innerHTML = `<h3>${esc(t.name)}</h3>${body}`;
+  $("hdr-panel").innerHTML = `<h3>${esc(t.name)}</h3>${body}${hdrViewsHtml()}`;
+  $("hdr-panel").querySelectorAll(".hdr-view").forEach((b) => {
+    b.onclick = () => {
+      hdrState.view = b.dataset.view;
+      hdrRenderSide();
+      hdrRenderMain();
+    };
+  });
   const cancel = $("hdr-cancel");
   if (cancel) cancel.onclick = () => hdrCancelMerge();
   const go = $("hdr-merge");
@@ -203,7 +269,8 @@ async function hdrStartMerge() {
   const m = hdrState.merge;
   if (m.status === "running" || !hdrState.sources.length) return;
   const base = hdrState.sources.find((s) => s.base) || hdrState.sources[0];
-  Object.assign(m, { status: "running", task: null, done: 0, total: 0, message: "", result: null });
+  Object.assign(m, hdrNewMerge(), { status: "running" });
+  hdrState.view = "photo";
   hdrRenderSide();
   try {
     const r = await Bus.request("hdr.merge.run", {
@@ -213,6 +280,7 @@ async function hdrStartMerge() {
       base: base.path,
     });
     m.task = r && r.task != null ? r.task : null;
+    m.by = r && r.by ? r.by : null;
   } catch (e) {
     Object.assign(m, { status: "failed", message: HDR_WORDS.failed(String((e && e.message) || e)) });
     hdrRenderSide();
@@ -241,7 +309,23 @@ Bus.on("task/done", (p) => {
   hdrRenderSources();
   hdrRenderMain();
   hdrRenderSide();
+  hdrFetchResult(m);
 });
+
+/// What the screen shows beside the picture after a merge: the Problems picture and its shares
+/// (`hdr.merge.get`, kept with the merge's recipe).
+async function hdrFetchResult(m) {
+  if (!m.by) return;
+  try {
+    const r = await Bus.request("hdr.merge.get", { by: m.by });
+    if (hdrState.merge !== m) return; // another merge was started meanwhile
+    m.problems = r && r.problems ? r.problems : null;
+    hdrRenderSide();
+    hdrRenderMain();
+  } catch (e) {
+    // The picture is there; the Problems view just has nothing to show.
+  }
+}
 Bus.on("task/error", (p) => {
   const m = hdrState.merge;
   if (!p || m.status !== "running" || p.id !== m.task) return;
@@ -275,7 +359,13 @@ function hdrOpen(bracketId) {
   hdrState.shown = (sources.find((s) => s.base) || sources[0]).path;
   hdrState.tab = "auto";
   // Opening a bracket starts from before any merge; one still running keeps running.
-  if (hdrState.merge.status !== "running") hdrState.merge = { status: "idle", task: null, done: 0, total: 0, message: "", result: null };
+  if (hdrState.merge.status !== "running") hdrState.merge = hdrNewMerge();
+  hdrState.view = "photo";
+  const cam = frames.find((f) => {
+    const b = bracketOf(f);
+    return b && b.id === bracketId && b.role === "result" && /\.jpe?g$/i.test(f.filename || "");
+  });
+  hdrState.camera = cam ? { path: cam.path, filename: cam.filename } : null;
   showView("hdr");
   hdrRenderSources();
   hdrRenderMain();

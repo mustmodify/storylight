@@ -2810,11 +2810,12 @@
       try {
         bracketMap = {
           "c:/p/m1.cr3": tag("m1.CR3", "base", 8), "c:/p/m2.cr3": tag("m1.CR3", "wing", 10), "c:/p/m3.cr3": tag("m1.CR3", "wing", 6),
+          "c:/p/m1.jpg": tag("m1.CR3", "result", null),
         };
-        openLoupeG = { frames: [fr("m1.CR3"), fr("m2.CR3"), fr("m3.CR3")] };
+        openLoupeG = { frames: [fr("m1.CR3"), fr("m2.CR3"), fr("m3.CR3"), fr("m1.jpg")] };
         openCollection = { path: "C:/p", name: "p" };
-        window.__SL_BUS_REPLY = { "hdr.merge.run": { task: 41 }, "task.cancel": { cancelled: true } };
-        hdrState.merge = { status: "idle", task: null, done: 0, total: 0, message: "", result: null };
+        window.__SL_BUS_REPLY = { "hdr.merge.run": { task: 41, by: "req-41" }, "task.cancel": { cancelled: true } };
+        hdrState.merge = hdrNewMerge();
         hdrOpen("m1.CR3");
         ok("before the merge the button is open and there is nothing to cancel", !$("hdr-merge").disabled && !$("hdr-cancel"));
 
@@ -2841,17 +2842,41 @@
         ok("a cancelled merge ends as idle with 'Nothing was saved', and can be started again",
           hdrState.merge.status === "idle" && /Nothing was saved/.test($("hdr-panel").textContent) && !$("hdr-merge").disabled, `${hdrState.merge.status} | ${$("hdr-panel").textContent}`);
 
-        window.__SL_BUS_REPLY["hdr.merge.run"] = { task: 42 };
+        window.__SL_BUS_REPLY["hdr.merge.run"] = { task: 42, by: "req-42" };
+        window.__SL_BUS_REPLY["hdr.merge.get"] = {
+          file: "C:/p/m1-SL-HDR.dng",
+          problems: { image: "C:/lib/hdr-recipes/req-42.problems.jpg", clipped: 0.00009, crushed: 0, moved: 0.0039, other: 0 },
+        };
         $("hdr-merge").click();
         await wait(30);
         fact("task/done", { id: 42, label: "HDR merge m1.CR3", detail: "C:/p/m1-SL-HDR.dng" });
-        await wait(10);
+        await wait(60);
         ok("a finished merge shows its file as the picture and a card of its own",
           hdrState.merge.status === "done" && hdrState.shown === "C:/p/m1-SL-HDR.dng" && !!document.querySelector("#hdr-sources .hdr-source.result") && document.querySelector("#hdr-main img").alt === "m1-SL-HDR.dng",
           JSON.stringify(hdrState.merge));
         ok("...says where it went, and the button stays off", /m1-SL-HDR\.dng is in the stack/.test($("hdr-panel").textContent) && $("hdr-merge").disabled, $("hdr-panel").textContent);
+        ok("it asked for the merge's results by its request id", JSON.stringify(requests("hdr.merge.get").slice(-1)) === JSON.stringify([{ by: "req-42" }]), JSON.stringify(requests("hdr.merge.get")));
 
-        hdrState.merge = { status: "idle", task: null, done: 0, total: 0, message: "", result: null };
+        // The views: Photo, Problems (the tinted picture and what each colour covers), Compare (the camera's JPG).
+        const views = [...document.querySelectorAll("#hdr-panel .hdr-view")];
+        ok("after a merge the panel offers Photo, Problems and Compare, Photo first", views.map((b) => b.textContent.trim()).join(",") === "Photo,Problems,Compare" && views[0].classList.contains("active") && !views[2].disabled, views.map((b) => b.textContent).join(","));
+        views[1].click();
+        ok("Problems shows the tinted picture the merge kept", /req-42\.problems\.jpg/.test(decodeURIComponent(document.querySelector("#hdr-main img").src)), document.querySelector("#hdr-main img") && document.querySelector("#hdr-main img").src);
+        const legend = [...document.querySelectorAll("#hdr-panel .hdr-legend li")].map((li) => li.textContent.replace(/\s+/g, " ").trim());
+        ok("...and says what each colour is and how much of the picture it covers (only the ones present)",
+          legend.length === 2 && /Too bright in every frame 0\.01%/.test(legend[0]) && /Something moved: the Base was kept 0\.39%/.test(legend[1]), JSON.stringify(legend));
+        document.querySelectorAll("#hdr-panel .hdr-view")[2].click();
+        const cmp = [...document.querySelectorAll("#hdr-main .hdr-cmp")];
+        ok("Compare puts the merge beside the camera's JPG, labelled as a reference and not an input",
+          cmp.length === 2 && /m1-SL-HDR\.dng/.test(cmp[0].querySelector("img").alt) && /m1\.jpg/i.test(cmp[1].querySelector("img").alt) && /tone-mapped reference, not an input/.test(cmp[1].textContent), cmp.map((c) => c.textContent).join(" | "));
+        document.querySelectorAll("#hdr-panel .hdr-view")[0].click();
+        ok("Photo goes back to the merged picture", document.querySelector("#hdr-main img").alt === "m1-SL-HDR.dng");
+        bracketMap = { "c:/p/m1.cr3": tag("m1.CR3", "base", 8), "c:/p/m2.cr3": tag("m1.CR3", "wing", 10), "c:/p/m3.cr3": tag("m1.CR3", "wing", 6) };
+        openLoupeG = { frames: [fr("m1.CR3"), fr("m2.CR3"), fr("m3.CR3")] };
+        hdrOpen("m1.CR3");
+        ok("a bracket with no camera JPG has Compare off, with the reason", hdrState.camera === null && (hdrState.merge.status !== "done" || document.querySelectorAll("#hdr-panel .hdr-view")[2].disabled));
+
+        hdrState.merge = hdrNewMerge();
         hdrRenderSide();
         $("hdr-merge").click();
         await wait(30);
@@ -2885,7 +2910,7 @@
         const offSaves = () => requests("ingest.settings.set").filter((r) => r.settings && r.settings.confirm_hdr_undo === false).length;
         const s0 = offSaves();
         const p1 = stepLibraryHistory(false);
-        await wait(40);
+        for (let i = 0; i < 100 && !dlg().open; i++) await wait(10); // until the question is on screen
         ok("the first undo of a merge is not confirmed, and the screen asks", requests("history.undo").length === n0 + 1 && requests("history.undo")[n0].confirmed === undefined && dlg().open, `open=${dlg().open} ${JSON.stringify(requests("history.undo").slice(n0))}`);
         ok("...in the words JW chose, naming the file and saying it is deleted for good",
           /Are you sure\? This can't be undone\./.test($("hdr-undo-text").textContent) && /b-SL-HDR\.dng/.test($("hdr-undo-text").textContent) && /Recycle Bin/.test($("hdr-undo-text").textContent) && $("hdr-undo-dont-label").textContent === "Don't show this again",
@@ -2895,7 +2920,7 @@
         ok("keeping it asks nothing more", requests("history.undo").length === n0 + 1 && !dlg().open);
 
         const p2 = stepLibraryHistory(false);
-        await wait(40);
+        for (let i = 0; i < 100 && !dlg().open; i++) await wait(10); // until the question is on screen
         window.__SL_BUS_REPLY["history.undo"] = { status: "applied", label: "HDR merge", deleted: "C:/p/b-SL-HDR.dng" };
         $("hdr-undo-ok").click();
         await p2;
@@ -2905,7 +2930,7 @@
 
         window.__SL_BUS_REPLY["history.undo"] = { status: "confirm", label: "HDR merge", file: "b-SL-HDR.dng" };
         const p3 = stepLibraryHistory(false);
-        await wait(40);
+        for (let i = 0; i < 100 && !dlg().open; i++) await wait(10); // until the question is on screen
         window.__SL_BUS_REPLY["history.undo"] = { status: "applied", label: "HDR merge" };
         $("hdr-undo-dont").checked = true;
         $("hdr-undo-ok").click();

@@ -138,7 +138,7 @@ pub fn run(ctx: &crate::commands::Ctx) -> Result<Run, String> {
         let _running = Running;
         job(task, &req, &by, Mode::Record)
     });
-    Ok(Run::Done(json!({ "task": id })))
+    Ok(Run::Done(json!({ "task": id, "by": ctx.msg.id })))
 }
 
 /// Clears [`RUNNING`] when the job ends, however it ends.
@@ -206,10 +206,13 @@ fn job(task: u64, req: &Request, by: &str, mode: Mode) -> anyhow::Result<String>
 
     let run = hdr::merge_set(frames, base, false, &cancel, &mut |_, _| step(1))?;
     cancel.check()?;
-    let hdr::Run { frames, scales, gains, merged, .. } = run;
+    let hdr::Run { frames, scales, gains, merged, ghosts, .. } = run;
     let names: Vec<String> = frames.iter().map(|f| f.name.clone()).collect();
+    let size = (frames[base].raw.width, frames[base].raw.height);
     let mut merged_raw = hdr::merged_raw(&frames[base].raw, merged.e);
     let picture = hdr::preview(&merged_raw, 0.0)?;
+    // The Problems view: the picture with what no frame held and what moved tinted over it.
+    let problems = hdr::problems_picture(&merged.dominant, &ghosts, size, &picture);
     step(1);
     cancel.check()?;
 
@@ -232,8 +235,9 @@ fn job(task: u64, req: &Request, by: &str, mode: Mode) -> anyhow::Result<String>
     hdr::write_dng(&path, &merged_raw, &metas[base], &picture, &note, Some(baseline)).map_err(anyhow::Error::msg)?;
     step(1);
 
-    // What undo and redo need, kept apart from the catalog: the request, and the file it made.
-    write_recipe(by, req, &path);
+    // What undo and redo need, kept apart from the catalog: the request, and the file it made; and the
+    // Problems picture the screen shows.
+    write_recipe(by, req, &path, Some(&problems));
 
     // Register the new file like any other in the collection, then put it in the Base's stack.
     let cat = CATALOG.get().ok_or_else(|| anyhow::anyhow!("the catalog is not ready"))?;
@@ -271,15 +275,29 @@ fn recipe_path(by: &str) -> PathBuf {
     storylight_ingest::localdata::local_data_dir().join("hdr-recipes").join(format!("{safe}.json"))
 }
 
-/// Remember the merge of history entry `by`: its request and the file it made.
-fn write_recipe(by: &str, req: &Request, file: &Path) {
-    let json = json!({
+/// Where the Problems picture of the merge `by` is kept, beside its recipe.
+fn problems_path(by: &str) -> PathBuf {
+    recipe_path(by).with_extension("problems.jpg")
+}
+
+/// Remember the merge of history entry `by`: its request, the file it made and (when there is one)
+/// how much of the picture the Problems view marks; the Problems picture itself goes beside it.
+fn write_recipe(by: &str, req: &Request, file: &Path, problems: Option<&(image::RgbImage, hdr::ProblemStats)>) {
+    let mut json = json!({
         "collection": req.collection, "bracket": req.bracket, "base": req.base, "files": req.files,
         "file": file, "actor": flag::actor_name(req.actor),
     });
     let path = recipe_path(by);
     if let Some(dir) = path.parent() {
         let _ = std::fs::create_dir_all(dir);
+    }
+    if let Some((picture, stats)) = problems {
+        let at = problems_path(by);
+        if picture.save(&at).is_ok() {
+            json["problems"] = json!({
+                "image": at, "clipped": stats.clipped, "crushed": stats.crushed, "moved": stats.moved, "other": stats.other,
+            });
+        }
     }
     if let Err(e) = std::fs::write(&path, serde_json::to_vec_pretty(&json).unwrap_or_default()) {
         crate::applog::warn("proc", &format!("hdr merge: could not keep the recipe of {by} ({e}): undo cannot delete its file and redo cannot repeat it"));
@@ -292,6 +310,15 @@ fn read_recipe(by: &str) -> Option<(Request, PathBuf)> {
     let req = parse(&v).ok()?;
     let file = PathBuf::from(v.get("file")?.as_str()?);
     Some((req, file))
+}
+
+/// `hdr.merge.get`: what the screen asks for after a merge: the file it made and its Problems
+/// picture with the share each kind of problem covers. Request payload: `{ "by": <the request id
+/// `hdr.merge.run` answered with> }`.
+pub fn get(msg: &Message) -> Result<Run, String> {
+    let by = msg.payload.get("by").and_then(Value::as_str).ok_or("by is required")?;
+    let v: Value = serde_json::from_slice(&std::fs::read(recipe_path(by)).map_err(|_| "no such merge".to_string())?).map_err(|e| e.to_string())?;
+    Ok(Run::Done(json!({ "file": v.get("file"), "problems": v.get("problems") })))
 }
 
 /// The file the merge of history entry `by` made, if its recipe is there.
@@ -559,7 +586,7 @@ mod tests {
             base: dir.join("b.cr3"),
             actor: Actor::User,
         };
-        write_recipe("m-hdr-d1", &req, &dng);
+        write_recipe("m-hdr-d1", &req, &dng, None);
         let msg = Message::backend(FINISH, json!({ "collection": coll, "base": "b.cr3", "file": "b-SL-HDR.dng", "by": "m-hdr-d1" }));
         finish(&c, &msg).unwrap();
         Merged { c, dng, _cache, root }
@@ -730,6 +757,18 @@ mod tests {
         let tile = image::load_from_memory(&jpeg).expect("a JPEG").to_luma8();
         let mean = tile.pixels().map(|p| p.0[0] as f64).sum::<f64>() / tile.pixels().len() as f64;
         assert!(tile.width() > 100 && mean > 20.0, "a picture, not black: {}x{} mean {mean}", tile.width(), tile.height());
+        // What the screen asks for afterwards: the file and its Problems picture, with the shares.
+        let got = match get(&Message::backend("hdr.merge.get", json!({ "by": "test-merge-1" }))).unwrap() {
+            Run::Done(v) => v,
+            _ => panic!("hdr.merge.get answers at once"),
+        };
+        let problems = &got["problems"];
+        let image = PathBuf::from(problems["image"].as_str().expect("a Problems picture"));
+        assert!(image.exists());
+        eprintln!("PROBLEMS clipped {} crushed {} moved {} other {}", problems["clipped"], problems["crushed"], problems["moved"], problems["other"]);
+        if let Ok(keep) = std::env::var("STORYLIGHT_KEEP_PROBLEMS") {
+            let _ = std::fs::copy(&image, keep);
+        }
         // One history entry, "HDR merge", and the file is in the stack its Base is in.
         let entries = cat.history_list("library", 10).unwrap();
         assert!(entries.iter().any(|e| e.label == "HDR merge"), "{:?}", entries.iter().map(|e| e.label.clone()).collect::<Vec<_>>());
