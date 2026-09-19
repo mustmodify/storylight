@@ -543,3 +543,47 @@ residual misalignment that the ghost test does not already contain (its masks, 0
 send those pixels to the Base). Ask JW for those two merges (through the Code Reviewer).
 Memory: the merge stays on the Bayer plane (3 frames of 45 MP, 4.6 s of merge stages here),
 unlike LightCraft's after-demosaic ~4 GB.
+
+## 11. WP4 4c, the segmentation measured first (#588; probe: `crates/pipeline/examples/hdr_seg.rs`)
+
+Question: can the Eligibility tab's mosaic (hdr-merge-plan.md 4c: one segmentation shared by all
+exposures, tiles grouped into 5-20 regions by equal eligibility) be made from a superpixel
+segmentation, at what cost, and is it stable enough to keep? The probe runs the engine on a
+bracket, takes the merged picture at a working size of about 1/16 of the frame (512 x 341 for a
+45 MP raw; a working pixel is 8 half-resolution pixels), segments it with SLIC superpixels on
+(log luminance, log R/G, log B/G, position), gives every tile an eligibility per exposure (usable
+where under 20% of it is clipped, under 20% crushed and, for a wing, under 25% moved by the engine's ghost
+mask; these three numbers are the probe's own picks), groups touching tiles of equal eligibility into
+regions and absorbs regions under 0.25% of the picture into the neighbour they share the longest border
+with. Edge recall is the share of the picture's strongest edges (top 6% of gradient) that lie within one
+working pixel of a tile border, against a plain grid of the same number of tiles.
+
+| set (frames) | tiles | edge recall: tiles / grid | distinct eligibility patterns | regions raw to absorbed | regions over 1% | largest region |
+|---|---|---|---|---|---|---|
+| Sunrise Jul 30 set 2 (tripod, sun, foliage) | 1176 | 0.60 / 0.53 | 7 | 36 to 16 | 8 | 41% |
+| Estatoe 9034 (still) | 1177 | 0.76 / 0.53 | 5 | 26 to 6 | 1 | 98% |
+| Estatoe 9042 (water, hand-held) | 1178 | 0.74 / 0.53 | 6 | 67 to 19 | 9 | 66% |
+| Estatoe 9046 (water, foreground) | 1177 | 0.73 / 0.53 | 6 | 103 to 26 | 13 | 35% |
+| Estatoe 9058 (rock close to the lens) | 1176 | 0.72 / 0.54 | 5 | 54 to 15 | 7 | 68% |
+
+(compactness 3 for all five rows.) **Compactness matters more than the tile count**: on set 2 and 9046, at
+about 1200 tiles, compactness 0.5 / 1 / 3 gives edge recall 0.81 / 0.77 / 0.60 (set 2) and 0.80 / 0.85 / 0.73
+(9046); at 600 tiles 0.70 / 0.66 / 0.50 and 0.68 / 0.75 / 0.63; at 2400 tiles 0.92 / 0.89 / 0.76 and 0.92 / 0.95 / 0.87,
+against a grid at 0.40 / 0.53 / 0.71 for those counts: tiles follow the picture's edges clearly better than a grid
+(about +0.25 at 1200 tiles with compactness 1) but not perfectly. Regions after absorbing stay at 13-29
+whatever the tile count (more tiles make more raw regions, which absorbing folds back), so the plan's
+5-20 on a typical frame holds with an absorbing threshold of 0.25-1% of the picture; the hand-held brackets
+with water and a near foreground (9046) are the top of the range. Time, in seconds, at the working size:
+the working picture 0.1, the segmentation 0.02-0.2 (4.6 s in the one case of compactness 0.5 with 600 tiles
+and a busy picture, from the probe's naive small-piece absorption, which scans the picture once per
+piece; a union-find with border counts would not), eligibility and regions 0.08; for scale the merge
+itself (load 1.8 + engine 2.7 on this machine) is the cost, and the segmentation is under a tenth of it.
+Pictures: `_pictures\hdr-wp4\seg\<set>	iles-and-regions.png`.
+
+**What this does not settle** (to decide before the UI): the three eligibility thresholds and the reasons
+shown to the user ("Bright: 12% clipped" needs the per-tile numbers kept); whether the Draft re-render
+(weights times the user's overrides) is under 300 ms at 1/4 resolution (not measured; the engine's
+weighting and merge stage takes 0.2-0.5 s at full size, so 1/16 of the pixels should be tens of
+milliseconds, but it has to be measured on the real code path); and the persisted mosaic (tile
+ids, regions, algorithm version, shifts, source identities).
+
