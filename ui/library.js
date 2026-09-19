@@ -4733,7 +4733,7 @@ window.addEventListener("keydown", (e) => {
     // The crop tool is the innermost thing open: develop.js closes it (this handler runs first).
     if (cropToolOn) return;
     e.preventDefault();
-    backToGrouping();
+    goBack(); // the same order as the side button: one zoom level out first (#613)
   }
 });
 

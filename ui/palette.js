@@ -3,7 +3,7 @@
 //
 //   /pick .                      the selection         /caption . misty morning (when #529 lands)
 //   /pick 5811                   a photo by filename   /name . golden hour
-//   /show pn                     view words: /search /s, /winnow, /show
+//   /show pn                     view words: /search /s, /winnow, /show, /back
 //
 // The strip is an in-flow row of the page (in #banners), so opening it pushes the page down
 // and the Develop viewport follows by its own ResizeObserver; it never covers the photo.
